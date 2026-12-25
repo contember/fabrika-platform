@@ -218,7 +218,7 @@ export async function applyPostgresMigrations(
 			}
 		}
 		if (plan.application !== undefined) await checkDatabaseCode(db, plan, manifests)
-		await installLive(db, plan.application)
+		await installLive(db, plan, applied)
 		if (plan.application?.runtimeRole !== undefined) {
 			await grantRuntimeRole(db, plan.application.schema, plan.ledgerTable, plan.application.runtimeRole)
 			if (plan.application.standbyRole !== undefined) {
@@ -243,14 +243,27 @@ export async function applyPostgresMigrations(
 	return fresh
 }
 
-/** The last step before the runtime role's grants, under the same lock and limits as a file. */
-async function installLive(db: SqlDatabase, application: PostgresApplicationMigrationSettings | undefined): Promise<void> {
+/**
+ * The last step before the runtime role's grants, under the same lock and limits as a file. A live table left without its
+ * triggers fails the run, so no deploy ends well with pages that are told nothing. Only a database ahead of the release,
+ * as after a rollback, may lack what they read: the release then runs with those pages asking by the clock.
+ */
+async function installLive(db: SqlDatabase, plan: PostgresMigrationPlan, applied: ReadonlyMap<string, unknown>): Promise<void> {
+	const { application } = plan
 	if (application?.liveTriggers === undefined) return
 	const { functions, log } = application.liveTriggers
 	try {
 		const { changed, untold } = await installLiveTriggers(db, application.schema, functions, () => applicationSettings(db, application))
 		if (changed.length > 0) log?.(`live triggers brought to the contract: ${changed.join(', ')}`)
-		if (untold.length > 0) log?.(`no live triggers, since the database lacks the table or a column of it: ${untold.join(', ')}`)
+		if (untold.length === 0) return
+		const without = untold.map(({ table, lacks }) => `${table} (${lacks.join(', ')})`).join(', ')
+		const files = new Set(
+			plan.bundles.flatMap((bundle) => bundle.migrations.map((migration) => postgresMigrationIdentity(bundle.name, migration.name))),
+		)
+		if ([...applied.keys()].every((identity) => files.has(identity))) {
+			throw new PostgresMigrationError(`live_triggers_missing: the database lacks what the live triggers of the contract read: ${without}`)
+		}
+		log?.(`no live triggers, since a later release took away what they read: ${without}`)
 	} catch (error) {
 		if (error instanceof PostgresMigrationError) throw error
 		throw new PostgresMigrationError('the live-triggers step failed', { cause: error })

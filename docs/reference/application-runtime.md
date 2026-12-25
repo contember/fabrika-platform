@@ -1482,15 +1482,23 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   with a read action of their own have topics of their own names, so a change that only some readers may see is not told
   to the others.
 - `live` of a table's policy: `{ ignore: ['<column>'] }` for columns whose change is no news,
-  `{ person: '<column>' }` for rows that concern one person, `false` for a table nobody hears of.
+  `{ person: '<column>' }` for rows that concern one person, `false` for a table nobody hears of,
+  `{ published: { when: { … }, columns: ['<column>'] } }` for what the application shows of the table to people who may
+  not read it, and `{ readers: ['<relation>'] }` for rows that an access view lists.
+- For `readers` the trigger marks the row, `notes%member=<key>`, and the view is asked who reads it once the transaction is
+  committed, so a slow or failing view holds up no write. Where a transaction marked more than 100 rows of the table or
+  wrote 1,000 topics, or the view answers with more than 1,000 readers, counted for each row, none of them is told and
+  their pages ask by the clock.
 - The triggers follow the contract, not the migrations: `fabrika db migrate` and the deploy of a Postgres environment on
   Cloudflare put them in place after the last migration, and a Durable Object when it boots. The log then says
   `live triggers brought to the contract: <tables>`, and nothing where nothing differed. The object names
   under `fabrika_live_` are theirs; anything else found there is dropped.
 - A migration writes nothing down, and one that drops a column a trigger reads drops the table's live triggers with it.
   They are back after the last migration. What is written in between is told to nobody.
-- After a rollback the database may lack a column the older contract reads. The table then has no triggers, and the log
-  says `no live triggers, since the database lacks the table or a column of it`.
+- A deploy that would leave a live table without triggers fails with `live_triggers_missing` and names what the database
+  lacks, usually a column that a migration dropped and the policy still reads. Only after a rollback, when the database is
+  ahead of the release, is the table left without them, and the log says
+  `no live triggers, since a later release took away what they read`.
 
 ### In the page
 

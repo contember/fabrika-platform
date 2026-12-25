@@ -117,8 +117,8 @@ export interface LiveTriggersStep {
 export interface LiveTriggersResult {
 	/** The tables whose triggers this run put in place, changed or dropped. */
 	readonly changed: readonly string[]
-	/** The tables of the contract that tell nothing, because the database has no such table or lacks a column of it. */
-	readonly untold: readonly string[]
+	/** The tables of the contract that tell nothing, each with what its triggers read and the database lacks. */
+	readonly untold: readonly { readonly table: string; readonly lacks: readonly string[] }[]
 }
 
 /**
@@ -126,8 +126,8 @@ export interface LiveTriggersResult {
  * `settings`. Anything else under the reserved name is dropped: a table that is no longer live, a hand-made object.
  * Fails with `live_triggers_mismatch` where the catalog then holds anything else.
  *
- * A database ahead of the contract, as after a rollback, may lack a column its triggers read. That table gets none, so
- * the application writes on, and its open pages ask on their own.
+ * A database ahead of the contract, as after a rollback, may lack a column its triggers read. That table gets
+ * none, so the application writes on, and its open pages ask on their own; whether that may be, the caller decides.
  */
 export async function installLiveTriggers(
 	db: SqlDatabase,
@@ -137,9 +137,14 @@ export async function installLiveTriggers(
 ): Promise<LiveTriggersResult> {
 	const run = (statements: readonly string[]) => db.batch([...settings(), ...statements.map((statement) => db.prepare(statement))])
 	const now = await installed(db, schema)
-	const tells = (made: LiveTriggerFunction): boolean =>
-		now.columns.has(CHANGES_TABLE) && made.reads.every((column) => now.columns.get(made.table)?.has(column) === true)
-	const live = new Map(wanted.filter(tells).map((made) => [made.table, made]))
+	const lacks = ({ table, reads }: LiveTriggerFunction): string[] => {
+		const columns = now.columns.get(table)
+		return [
+			...(now.columns.has(CHANGES_TABLE) ? [] : [CHANGES_TABLE]),
+			...(columns === undefined ? [table] : reads.filter((column) => !columns.has(column)).map((column) => `${table}.${column}`)),
+		]
+	}
+	const live = new Map(wanted.filter((made) => lacks(made).length === 0).map((made) => [made.table, made]))
 	const changed: string[] = []
 	for (const [table, triggers] of now.triggers) {
 		if (live.has(table)) continue
@@ -157,7 +162,7 @@ export async function installLiveTriggers(
 	// By the name alone: only a function without an overload is dropped so, and an overload cannot run as a trigger.
 	if (dropped.length > 0) await run(dropped.map((name) => `DROP ROUTINE ${quoted(schema)}.${escaped(name)}`))
 	if (changed.length > 0 || dropped.length > 0) assertInstalled([...live.values()], await installed(db, schema))
-	return { changed, untold: wanted.filter((made) => !live.has(made.table)).map((made) => made.table) }
+	return { changed, untold: wanted.filter((made) => !live.has(made.table)).map((made) => ({ table: made.table, lacks: lacks(made) })) }
 }
 
 function assertInstalled(wanted: readonly LiveTriggerFunction[], now: Installed): void {

@@ -240,20 +240,45 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 
 	test('a contract older than the database gets no triggers on the table it does not fit, and the application writes on', async () => {
 		await deploy([initial('jsonb'), dropped], liveOf(SHORTER))
-		const lines = await deploy([initial('jsonb'), dropped], liveOf())
+		const lines = await deploy([initial('jsonb')], liveOf())
 		expect(lines).toEqual([
 			'live triggers brought to the contract: books',
-			'no live triggers, since the database lacks the table or a column of it: books',
+			'no live triggers, since a later release took away what they read: books (books.note)',
 		])
 		expect(await kinds()).toEqual(EVERY.filter((object) => object.includes('shelves')))
 		expect(await told("insert into shelves values ('a', 'A')", "insert into books (id, shelf_id, title) values ('1', 'a', 'One')"))
 			.toEqual(['shelves@*', 'shelves@shelf/a'])
 	})
 
-	test("a framework release before the table of changes gets none, whatever the platform's reader says", async () => {
+	test('no deploy ends well with a live table that tells nothing', async () => {
 		const older = FRAMEWORK_MIGRATIONS.filter((migration) => !migration.name.endsWith('_live_changes.sql'))
-		await migrationsOf(liveOf(), undefined, older).migrate(url ?? '', [initial('jsonb')])
-		expect(await kinds()).toEqual([])
+		const without = migrationsOf(liveOf(), undefined, older).migrate(url ?? '', [initial('jsonb')])
+		expect(await without.catch((error: unknown) => error)).toMatchObject({ message: expect.stringContaining('shelves (fabrika_live_changes)') })
+		expect(await deploy([initial('jsonb')], liveOf([...BOOKS, 'isbn'])).catch((error: unknown) => error)).toMatchObject({
+			message: 'live_triggers_missing: the database lacks what the live triggers of the contract read: books (books.isbn)',
+		})
+	})
+
+	test('where the step fails after its migrations, the release that serves writes on, and the next deploy or a rollback goes through', async () => {
+		await deploy([initial('jsonb')], liveOf())
+		await told("insert into shelves values ('a', 'A')", "insert into books values ('1', 'a', 'One')")
+		const failing = definePostgresApplicationMigrations({
+			appId,
+			directory: '/unused',
+			framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
+			liveTriggers: { functions: postgresLiveTriggers(schema, liveOf(SHORTER)).map((made) => ({ ...made, body: 'no body' })) },
+		})
+		for (let attempt = 0; attempt < 2; attempt++) {
+			expect(await failing.migrate(url ?? '', [initial('jsonb'), dropped]).catch((error: unknown) => error))
+				.toMatchObject({ message: 'the live-triggers step failed' })
+			// The migration stays applied, and the release before it writes to both tables.
+			expect(await told("update books set title = 'Two'", "update shelves set name = name || '!'")).toEqual(['shelves@*', 'shelves@shelf/a'])
+		}
+		// Back to the release before: its files end before the migration, and its contract reads the column that is gone.
+		expect(await deploy([initial('jsonb')], liveOf())).toEqual(['no live triggers, since a later release took away what they read: books (books.note)'])
+		expect(await told("update books set title = 'Three'", "update shelves set name = name || '!'")).toEqual(['shelves@*', 'shelves@shelf/a'])
+		expect(await deploy([initial('jsonb'), dropped], liveOf(SHORTER))).toEqual(['live triggers brought to the contract: books'])
+		expect(await told("update books set title = 'Four'")).toEqual(['books@*', 'books@shelf/a'])
 	})
 
 	test('migrations and codegen run over them, and no migration may name one', async () => {
@@ -358,10 +383,20 @@ alter table books_new rename to books;`,
 	test('a contract older than the database gets none on the table it does not fit, writes on, and settles', async () => {
 		const { boot, triggers, told } = open()
 		await boot([initial('text'), dropped], liveOf(SHORTER))
-		expect(await boot([initial('text'), dropped], liveOf())).toBe(true)
+		expect(await boot([initial('text')], liveOf())).toBe(true)
 		expect(triggers()).toEqual(EVERY.filter((name) => name.includes('shelves')))
 		told("insert into shelves values ('a', 'A')")
 		expect(told("insert into books (id, shelf_id, title) values ('1', 'a', 'One')")).toEqual([])
-		expect(await boot([initial('text'), dropped], liveOf())).toBe(false)
+		expect(await boot([initial('text')], liveOf())).toBe(false)
+	})
+
+	test('no boot ends well with a live table that tells nothing, and nothing of it is written', async () => {
+		const { boot, triggers } = open()
+		const missing = { message: 'live_triggers_missing: the database lacks what the live triggers of the contract read, on books' }
+		expect(await boot([initial('text')], liveOf([...BOOKS, 'isbn'])).catch((error: unknown) => error)).toMatchObject(missing)
+		expect(triggers()).toEqual([])
+		await boot([initial('text'), dropped], liveOf(SHORTER))
+		expect(await boot([initial('text'), dropped], liveOf()).catch((error: unknown) => error)).toMatchObject(missing)
+		expect(triggers()).toEqual(EVERY)
 	})
 })

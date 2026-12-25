@@ -313,7 +313,7 @@ export async function planSqliteMigrations(
 	const stale = planned.filter((bundle) => digests.get(bundle.bundle) !== bundle.digest)
 	if (stale.length === 0) {
 		if (holdsTriggers(target, triggers)) return { ledger: null, pending: [], writes: false, apply: () => [] }
-		return { ledger: null, pending: [], writes: true, apply: () => target.transactionSync(() => (replaceTriggers(target, triggers), [])) }
+		return { ledger: null, pending: [], writes: true, apply: () => target.transactionSync(() => (replaceTriggers(target, planned, triggers), [])) }
 	}
 	const ledger = await readSqliteLedger(target)
 	const recorded = new Map(ledger.entries.map((entry) => [`${entry.bundle}/${entry.name}`, entry.checksum]))
@@ -323,7 +323,7 @@ export async function planSqliteMigrations(
 		ledger,
 		pending: pending.map(({ bundle, name, checksum }) => ({ bundle, name, checksum })),
 		writes: true,
-		apply: () => applyAtomically(target, stale, pending, triggers),
+		apply: () => applyAtomically(target, planned, stale, pending, triggers),
 	}
 }
 
@@ -357,13 +357,26 @@ function dropTriggers(target: SqliteMigrationTarget): void {
 	for (const { name } of target.exec(LIVE_TRIGGERS).toArray()) target.exec(`DROP TRIGGER "${String(name).replaceAll('"', '""')}"`)
 }
 
-function replaceTriggers(target: SqliteMigrationTarget, wanted: readonly SqliteTrigger[]): void {
+/**
+ * Refuses to leave a live table without its triggers, unless a later release took away what they read: the database is
+ * then ahead of `planned`, as after a rollback, and the pages of that table ask by the clock.
+ */
+function replaceTriggers(target: SqliteMigrationTarget, planned: readonly PlannedBundle[], wanted: readonly SqliteTrigger[]): void {
 	dropTriggers(target)
-	for (const trigger of installable(target, wanted)) target.exec(trigger.sql)
+	const fitting = installable(target, wanted)
+	if (fitting.length < wanted.length) {
+		const files = new Set(planned.flatMap((bundle) => bundle.migrations.map((migration) => `${migration.bundle}/${migration.name}`)))
+		if ([...readLedger(target).keys()].every((identity) => files.has(identity))) {
+			const without = [...new Set(wanted.filter((trigger) => !fitting.includes(trigger)).map((trigger) => trigger.table))]
+			throw new SqliteMigrationError(`live_triggers_missing: the database lacks what the live triggers of the contract read, on ${without.join(', ')}`)
+		}
+	}
+	for (const trigger of fitting) target.exec(trigger.sql)
 }
 
 function applyAtomically(
 	target: SqliteMigrationTarget,
+	planned: readonly PlannedBundle[],
 	stale: readonly PlannedBundle[],
 	pending: readonly PlannedMigration[],
 	triggers: readonly SqliteTrigger[],
@@ -384,12 +397,13 @@ function applyAtomically(
 				)
 			}
 			for (const bundle of stale) recordDigest(target, bundle)
-			replaceTriggers(target, triggers)
+			replaceTriggers(target, planned, triggers)
 			if (target.exec('PRAGMA foreign_key_check').toArray().length > 0) {
 				throw new ForeignKeyViolation('a row violates a foreign key')
 			}
 		})
 	} catch (error) {
+		if (error instanceof SqliteMigrationError) throw error
 		const files = pending.map((migration) => `${migration.bundle}/${migration.name}`).join(', ')
 		throw new SqliteMigrationError(
 			error instanceof ForeignKeyViolation

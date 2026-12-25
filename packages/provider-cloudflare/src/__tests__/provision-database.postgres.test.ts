@@ -34,7 +34,13 @@ const NOTES_TABLE: TablePolicyArtifact = {
 	version: null,
 	createdBy: null,
 	columns: {},
-	live: { key: 'id', nodes: [], person: null, version: null, streams: [{ name: 'notes', when: null, columns: ['body', 'id'], rows: true }] },
+	live: {
+		key: 'id',
+		nodes: [],
+		person: null,
+		version: null,
+		streams: [{ name: 'notes', when: null, columns: ['body', 'id'], kind: 'rows', readers: null }],
+	},
 }
 const created: { readonly appId: string; readonly scope: string }[] = []
 const roles: string[] = []
