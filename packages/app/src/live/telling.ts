@@ -12,6 +12,8 @@ import { LIVE_ENDS, type LivePort } from './port'
 
 /** How often one process looks for what nobody told, at most. */
 const LOOK_AGAIN_MS = 5_000
+/** A principal's id is a UUID, so a longer text is nobody's. An end too large for the way to the hub would hold up every change. */
+const PRINCIPAL_LENGTH = 1_000
 /** How many transactions a process remembers that a view did not answer about. */
 const UNANSWERED = 1_000
 
@@ -113,7 +115,7 @@ export class LiveTeller {
 		const { to, changes, data } = this.#parts
 		if (to === null || batch.lost === null) return
 		const session = data.direct()
-		const people = (await batch.lost(session)).map((principal) => ({ principal }))
+		const people = (await batch.lost(session)).filter((principal) => principal.length <= PRINCIPAL_LENGTH).map((principal) => ({ principal }))
 		// Up to now, also where the change is an older one that nobody told: nothing says when it was committed, and until then
 		// a connection was admitted by what it took away. Where that was long ago, a page connects once more than it had to.
 		for (const ends of chunks(people, LIVE_ENDS)) await to.hub.remove(ends, Date.now())

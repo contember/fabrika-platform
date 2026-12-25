@@ -501,6 +501,16 @@ function suite(name: string, database: Database | null): void {
 			expect([ann.closed, ann.heard().length]).toEqual([LIVE_CLOSE.removed, 1])
 		})
 
+		test('what can be nobody is no end, so it holds up no change', async () => {
+			const { environment, near, one } = setup()
+			const ann = environment.page('ann', ROOM)
+			await run(`update members set who = '${'x'.repeat(1_001)}'`)
+			await run('delete from fabrika_live_changes')
+			await one.call('empty', 'x')
+			await one.kit.drain()
+			expect([near.calls, ann.closed, await run('select topic from fabrika_live_changes')]).toEqual([['publish'], null, []])
+		})
+
 		test('a change whose end was told keeps its name, so a page that heard of it is not told again', async () => {
 			const { environment, near, one, other } = setup()
 			const bob = environment.page('bob', ROOM)
