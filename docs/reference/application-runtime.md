@@ -1438,6 +1438,54 @@ A mutation whose request carries `Idempotency-Key` is answered from a receipt wh
 - `request-receipts.test.ts` (`@fabrika/app`) holds each rule with its negative control; the `@fabrika/db` test of the
   same name runs the statements on both dialects.
 
+## MCP tools
+
+A procedure of a group that admits `agent` may declare that it is a tool of an MCP client
+([ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)). The contract holds and checks the
+declaration and the approval shows it. **No proxy serves it yet**: `/mcp` answers as it did.
+
+```ts
+get: r.query({
+	input: z.strictObject({ task: TaskId }),
+	output: z.strictObject({
+		id: TaskId,
+		brief: untrusted(z.string().max(4000), 'email'),
+	}),
+	access: { action: 'work.read', on: 'task', from: 'task' },
+	mcp: {
+		name: 'get_task',
+		description: 'Reads one task: its brief and its state.',
+	},
+})
+```
+
+- **`mcp`** holds the tool's `name` (3 to 64 lowercase letters, digits and `_`, a letter first, unique in the
+  application) and its `description` (1 to 1,024 characters, a line break allowed, no invisible character), which the
+  model reads. A mutation also takes `destructive` (`true` without it) and `idempotent` (`false` without it); that a
+  query only reads follows from its kind.
+- **What is no tool.** The build refuses `mcp`, naming the procedure, on a group without `agent`, a public procedure, a
+  link, an export and `defineContract`; on a procedure that takes or answers a file, answers an attachment or a redirect,
+  takes a urlencoded body or reads `http.query`; on one whose input is no object or has a field `idempotency_key`; and on a
+  mutation whose output holds an `untrusted()` text or a `.default()`. It refuses a second tool of a name, a 65th tool, more than 256 KiB of
+  definitions, and an endpoint of the application that serves `/mcp`. The page of the root SPA does not count: it answers
+  what nothing else claims.
+- **`untrusted(schema, source)`**, from `@fabrika/app/schema`, marks a text somebody outside wrote: `'email'`, `'call'`, `'chat'`, `'form'`, `'file'` or
+  `'web'`. It takes a `z.string()` or a string format of either `z`, and goes around each text, inside a list, an optional
+  value or a union. A later check (`.max(200)`) keeps the mark. It changes no answer of the API, no shape and no export's
+  description. In a tool's result the text is `{ "untrusted": "email", "text": "…" }`, and the output schema says so under
+  `x-fabrika-untrusted`. Two options of a union that mark one place differently are labelled `mixed`, and a plain text of
+  one option is labelled where another option marks one; a record's mark covers each field of the other options.
+- **The artifact** holds the tools under `mcpTools`, by endpoint id: name, description, hints and the marks of the output.
+  It is absent without a tool, so every other contract keeps its digest. `mcpToolDefinitions` (`@fabrika/auth-core`)
+  derives what a client reads. The input schema checks structure, an enum, a number's range and a text's longest length; a
+  format, a pattern, a shortest length over 1 and a fractional step stand in the field's `description`, because clients
+  check them by other rules than the application, which checks them all. The output schema states structure only. An
+  answer that is no object stands under `result`. `idempotency_key` is offered where the application answers a repeat from
+  its receipt ([Repeated requests](#repeated-requests)); not where the answer may hold a list with an element left out or a
+  URL in a union.
+- **The approval** shows a new tool as a widening with its whole description, a changed one as a line that widens nothing
+  and a removed one as a narrowing.
+
 ## Webhooks
 
 ```ts
