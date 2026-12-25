@@ -21,6 +21,7 @@ import {
 	isFileShape,
 	isRedirectShape,
 	matchAction,
+	MCP_VIA,
 	parseRelationInside,
 	type PermissionEntry,
 	permits,
@@ -35,6 +36,7 @@ import {
 	type ScopeBinding,
 	scopedValues,
 	sha256Hex,
+	VIA_HEADER,
 	type WebhookScheme,
 } from '@fabrika/auth-core'
 import { DatabaseError } from '@fabrika/db'
@@ -120,7 +122,7 @@ import {
 import { multipartBoundary, MultipartError, multipartParts, type MultipartReader } from './multipart'
 import { notifier, type Notify, type NotifyRules } from './notify'
 import { paramsObject, urlParams } from './params'
-import { globalHolds } from './principal'
+import { type AgentGrant, globalHolds } from './principal'
 import { project, ProjectionRefusedError } from './project'
 import { bucketsOf, DEFAULT_ADMISSION, type InFlightShare, type ProcedureAdmission, requestClient } from './public'
 import { pushInboxRequest, type PushSubscriptionAnswer, pushSubscriptionRequest } from './push-subscription'
@@ -801,7 +803,7 @@ export class ContractRuntime {
 						const ctx = Object.freeze({
 							principal: caller.principal,
 							// Only a group that lists `agent` has `ctx.agent`, so its handler tells the person from the person's agent.
-							...(served.row.callers.includes(AGENT_CALLER) ? { agent: caller.agent } : {}),
+							...(served.row.callers.includes(AGENT_CALLER) ? { agent: caller.agent, via: viaOf(request, caller.agent) } : {}),
 							requestId: frame.id,
 							signal,
 							client: requestClient(request, this.#parts.clientVouched),
@@ -2124,6 +2126,11 @@ function holdsOnChain(perms: PermissionEntry[], action: string, dimension: strin
  * The output, projected and validated whole: JSON, or a redirect to its validated target. `carried` are the texts the
  * request's verified tokens carry: a URL among them is a target the application signed.
  */
+/** `ctx.via`. An older proxy passes a client's own header on, so only an agent's call can have come through a tool. */
+function viaOf(request: Request, agent: AgentGrant | null): 'mcp' | 'http' {
+	return agent !== null && request.headers.get(VIA_HEADER) === MCP_VIA ? 'mcp' : 'http'
+}
+
 function outputResponse(row: EndpointRow, schema: Schema, result: unknown, request: Request, carried: ReadonlySet<string>): Response {
 	const output = validatedOutput(row, schema, result)
 	if (row.output !== null && isRedirectShape(row.output)) {

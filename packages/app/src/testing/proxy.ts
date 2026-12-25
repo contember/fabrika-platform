@@ -1,7 +1,7 @@
 // The proxy in front of the test kit's application: production's decision, proxy-core's verify service over the
 // endpoint table `contractProxyTable` compiles from the contract, asked the way the Cloudflare proxy Worker asks it.
 
-import { DELEGATION_HEADER, ENDPOINT_HEADER, type IamGrantRpc, type IamRevocationRpc, rawRequestTarget } from '@fabrika/auth-core'
+import { DELEGATION_HEADER, ENDPOINT_HEADER, type IamGrantRpc, type IamRevocationRpc, MCP_PATH, rawRequestTarget } from '@fabrika/auth-core'
 import {
 	APP_QUERY_PARAM,
 	createVerifyService,
@@ -12,14 +12,17 @@ import {
 	FORWARDED_METHOD_HEADER,
 	FORWARDED_PROTO_HEADER,
 	FORWARDED_URI_HEADER,
+	type ForwardToUpstream,
 	type IamGateway,
+	MCP_SERVICE_PATH,
 	PREFLIGHT_HEADER,
 	PROXY_TOKEN_HEADER,
 	REQUEST_ID_HEADER,
+	servesMcp,
 	type TokenCache,
 } from '@fabrika/proxy-core'
 import { applyCrossOriginHeaders, crossOriginHeaders } from '@fabrika/proxy-core/headers'
-import { contractProxyEntry, type ContractProxyTable } from '@fabrika/proxy-core/manifest'
+import { contractProxyEntry, type ContractProxyTable, type ProxyMcp } from '@fabrika/proxy-core/manifest'
 
 /** What the proxy did with a request: answered it itself, or forwarded it with what only the proxy may set. */
 export type ProxyOutcome =
@@ -42,6 +45,10 @@ export interface ProxiedRequest {
 	readonly method: string
 	readonly url: string
 	readonly headers: Headers
+	/** Read only for a request the proxy answers from it, a tool's call. */
+	readonly body?: ReadableStream<Uint8Array> | null
+	/** Aborted when the client goes away, which ends a tool's call at the application too. */
+	readonly signal?: AbortSignal
 }
 
 export type TestProxy = (request: ProxiedRequest) => Promise<ProxyOutcome>
@@ -63,31 +70,34 @@ export interface EndpointProxyOptions {
 	readonly revocations?: IamRevocationRpc
 	/** The origins the environment lists for the contract's cross-origin endpoints; none when omitted. */
 	readonly crossOrigins?: readonly string[]
+	/** The tools of the contract and the way to the application, which a call of one takes (ADR-0109). */
+	readonly mcp?: { readonly tools: ProxyMcp; readonly forward: ForwardToUpstream }
 }
 
 const ASSERTED_HEADERS = [PROXY_TOKEN_HEADER, REQUEST_ID_HEADER, ENDPOINT_HEADER, DELEGATION_HEADER]
 
 /** The production proxy: the verify service over the contract's endpoint table, asked the way an enforcement point asks it. */
 export function endpointProxy(options: EndpointProxyOptions): TestProxy {
+	const entry = contractProxyEntry({
+		id: options.appId,
+		hosts: [options.host],
+		upstream: 'app',
+		scheme: 'https',
+		table: options.table,
+		...(options.crossOrigins === undefined ? {} : { crossOrigins: options.crossOrigins }),
+		...(options.mcp === undefined ? {} : { mcp: options.mcp.tools }),
+	})
 	const verify = createVerifyService({
-		manifest: {
-			apps: [contractProxyEntry({
-				id: options.appId,
-				hosts: [options.host],
-				upstream: 'app',
-				scheme: 'https',
-				table: options.table,
-				...(options.crossOrigins === undefined ? {} : { crossOrigins: options.crossOrigins }),
-			})],
-		},
+		manifest: { apps: [entry] },
 		iam: options.iam,
 		issuer: options.issuer,
 		delegations: options.delegations,
 		...(options.grants === undefined ? {} : { grants: options.grants }),
 		...(options.cache === undefined ? {} : { cache: options.cache }),
 		...(options.revocations === undefined ? {} : { revocations: options.revocations }),
+		...(options.mcp === undefined ? {} : { forward: options.mcp.forward }),
 	})
-	const verifyUrl = `https://fabrika-proxy.internal${DEFAULT_VERIFY_PATH}?${APP_QUERY_PARAM}=${encodeURIComponent(options.appId)}`
+	const serviceUrl = (path: string) => `https://fabrika-proxy.internal${path}?${APP_QUERY_PARAM}=${encodeURIComponent(options.appId)}`
 	return async (request) => {
 		const headers = new Headers(request.headers)
 		const target = rawRequestTarget(request.url)
@@ -95,7 +105,15 @@ export function endpointProxy(options: EndpointProxyOptions): TestProxy {
 		headers.set(FORWARDED_URI_HEADER, `${target.pathname}${target.search}`)
 		headers.set(FORWARDED_HOST_HEADER, new URL(request.url).host)
 		headers.set(FORWARDED_PROTO_HEADER, 'https')
-		const verification = await verify(new Request(verifyUrl, { method: 'GET', headers }))
+		if (servesMcp(entry) && new URL(request.url).pathname.toLowerCase() === MCP_PATH) {
+			return {
+				outcome: 'answer',
+				response: await verify(
+					new Request(serviceUrl(MCP_SERVICE_PATH), { method: request.method, headers, body: request.body ?? null, signal: request.signal ?? null }),
+				),
+			}
+		}
+		const verification = await verify(new Request(serviceUrl(DEFAULT_VERIFY_PATH), { method: 'GET', headers }))
 		if (!verification.ok) {
 			return { outcome: 'answer', response: verification }
 		}
