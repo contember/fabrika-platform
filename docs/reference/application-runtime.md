@@ -1496,6 +1496,8 @@ get: r.query({
   call becomes an ordinary request for its procedure and passes the decision every request passes, so the list shows what
   the grant could call and the application checks the input. The application receives what the same request sent directly
   would carry, plus `X-Fabrika-Via: mcp`, which a group that lists `agent` reads as `ctx.via` (`'mcp'` or `'http'`).
+- **A client** connects with `fabrika agent mcp <origin>`, a stdio server that relays to `/mcp` with the grant
+  `fabrika agent login` asked for ([the CLI](cli-device-grant.md#with-the-cli)), or sends the bearer itself.
 - **The key of a repeat.** The proxy takes `idempotency_key` out of the input and sends `Idempotency-Key: mcp-<digest>` of
   the grant, the tool and the key. A request that comes no other way than before keeps the key it sent.
 - **What a call answers.** The answer as `structuredContent` and the same JSON as text. A tool that does not exist and one

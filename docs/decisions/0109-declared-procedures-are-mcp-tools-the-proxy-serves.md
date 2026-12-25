@@ -127,6 +127,8 @@ caller's key. So the same key of another agent, or for another tool, is another 
 - A call becomes an ordinary request for the procedure: its method, its path, its input, the caller's token. It passes the
   same `authorize` as every other request, on Cloudflare in the proxy Worker, elsewhere in the authorization service behind
   Caddy. **Invariant:** `/mcp` decides nothing about access; it asks the decision every request asks.
+- A client of the command line connects through `fabrika agent mcp`, which relays its messages with the person's grant and
+  keeps the token in its own process. It holds no list of tools.
 - The list of tools shows only what the grant could call: its actions, and no mutation to a grant that only reads. A tool
   that does not exist and a tool outside the grant get the same answer.
 - The application validates the input, as it does for every request. The result of a refused call names the fields and no
