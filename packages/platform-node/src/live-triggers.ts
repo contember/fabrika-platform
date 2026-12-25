@@ -34,11 +34,17 @@ const quoted = (name: string): string => {
 	return `"${name}"`
 }
 
+/**
+ * A live function runs as its owner: whoever may write the application's table may write its change down, also a role that
+ * somebody gave a right to that table alone. What it calls is then looked up where no such role can put anything.
+ */
+const pathOf = (schema: string): string => `${schema}, pg_catalog, pg_temp`
+
 const bodyOf = (made: LiveTriggerFunction): string => `\n${made.body}`
 
 /** What stands in the catalog under the reserved name, each object with everything that decides what it does. */
 interface Installed {
-	/** Trigger function → its body, or `null` where it is not as plain as the ones this step creates. */
+	/** Trigger function → its body, or `null` where anything else of it is not as this step creates them. */
 	readonly functions: ReadonlyMap<string, string | null>
 	/** Table → trigger → what it is, as `described` says it. */
 	readonly triggers: ReadonlyMap<string, ReadonlyMap<string, string>>
@@ -75,7 +81,7 @@ ORDER BY 1`).all<{ object: string }>()
 
 async function installed(db: SqlDatabase, schema: string): Promise<Installed> {
 	const functions = await db.prepare(`SELECT p.proname::pg_catalog.text AS name, p.prosrc AS body,
-	(l.lanname = 'plpgsql' AND p.provolatile = 'v' AND NOT p.prosecdef AND p.proconfig IS NULL) AS plain
+	(l.lanname = 'plpgsql' AND p.provolatile = 'v' AND p.prosecdef AND p.proconfig = ARRAY['search_path=${pathOf(schema)}']) AS plain
 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid = p.prolang
 WHERE p.pronamespace = '${schema}'::pg_catalog.regnamespace AND ${reserved('p.proname')} AND ${TRIGGER_FUNCTION} ORDER BY 1`)
 		.all<{ name: string; body: string; plain: boolean }>()
@@ -107,7 +113,8 @@ WHERE c.relnamespace = '${schema}'::pg_catalog.regnamespace AND c.relkind IN ('r
 const createFunction = (schema: string, made: LiveTriggerFunction): string => {
 	const tag = [TAG, TRIAL_TAG].find((tag) => made.body.includes(tag))
 	if (tag !== undefined) throw new PostgresMigrationError(`live_triggers: the function of ${made.table} holds ${tag}`)
-	return `CREATE OR REPLACE FUNCTION ${quoted(schema)}.${quoted(made.name)}() RETURNS trigger LANGUAGE plpgsql AS ${TAG}${bodyOf(made)}${TAG}`
+	return `CREATE OR REPLACE FUNCTION ${quoted(schema)}.${quoted(made.name)}() RETURNS trigger LANGUAGE plpgsql
+	SECURITY DEFINER SET search_path TO ${pathOf(schema)} AS ${TAG}${bodyOf(made)}${TAG}`
 }
 
 const createTrigger = (schema: string, table: string, run: string, trigger: Trigger): string => {

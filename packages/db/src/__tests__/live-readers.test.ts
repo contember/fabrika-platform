@@ -10,7 +10,7 @@ import { z } from 'zod/v4'
 import { type Database, sessionOf, type SqlDialect } from '../database'
 import { liveChanges } from '../live-changes'
 import { LIVE_READERS, type Told, toldOf } from '../live-readers'
-import { liveTables } from '../live-tables'
+import { type LiveTables, liveTables } from '../live-tables'
 import { LIVE_MARKS, postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
 import { FRAMEWORK_MIGRATIONS } from '../migrations'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '../migrations-sqlite'
@@ -85,10 +85,10 @@ insert into shelves values ('a'), ('b');`
 const frameworkSql = (migrations: readonly { readonly name: string; readonly sql: string }[]): string =>
 	migrations.find((migration) => migration.name.endsWith('live_changes.sql'))?.sql ?? ''
 
-function migratedStorage(key: string) {
+function migratedStorage(key: string, tables: LiveTables = live) {
 	const storage = bunSqliteStorage()
 	for (const sql of [frameworkSql(SQLITE_FRAMEWORK_MIGRATIONS), TABLES(key)]) storage.sql.exec(sql)
-	for (const trigger of sqliteLiveTriggers(live)) storage.sql.exec(trigger.sql)
+	for (const trigger of sqliteLiveTriggers(tables)) storage.sql.exec(trigger.sql)
 	return storage
 }
 
@@ -367,6 +367,26 @@ test('a view that is asked of two columns that name a person is two questions, e
 	const { marked } = toldOf({ ...live, maps: { ...maps, streams } }, [`${first.name}=1`, `${second.name}=1`])
 	expect(marked.map(({ view }) => view)).toEqual([same.view, same.view])
 	expect(new Set(marked.map(({ name }) => name)).size).toBe(2)
+})
+
+test('on SQLite a row of an import costs the same however much the import has told', () => {
+	/** Processor time of one large statement, with the triggers of `tables`. */
+	const costOf = (tables: LiveTables): number => {
+		const { sql } = migratedStorage('text', tables)
+		sql.exec("insert into loans values ('1', 'ann')")
+		const from = process.cpuUsage()
+		sql.exec(numbered('books (id, shelf_id)', 30_000, "'x' || n, 'a'"))
+		const { user, system } = process.cpuUsage(from)
+		return user + system
+	}
+	const told = Object.fromEntries(
+		Object.entries(live).map(([name, table]) => [name, { ...table, streams: table.streams.filter(({ readers }) => readers === null) }]),
+	)
+	// Counting anew for each row makes it some 25 times as much.
+	expect(costOf(live)).toBeLessThan(12 * costOf(told))
+	const { sql } = migratedStorage('text')
+	sql.exec(numbered('books (id, shelf_id)', LIVE_MARKS.topics * 2, "'x' || n, 'a'"))
+	expect(toldOf(live, topicRows.parse(sql.exec('select topic from fabrika_live_changes').toArray()).map(({ topic }) => topic)).marked).toEqual([])
 })
 
 test('on SQLite what earlier transactions told, and nobody took yet, does not count for this one', () => {

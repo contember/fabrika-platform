@@ -168,6 +168,9 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 			[null, `alter table ${schema}.books disable trigger fabrika_live_insert`],
 			[null, `create or replace function ${schema}.fabrika_live_books() returns trigger language plpgsql as $$ begin return null; end $$`],
 			[null, `alter function ${schema}.fabrika_live_books() immutable`],
+			[null, `alter function ${schema}.fabrika_live_books() security invoker`],
+			[null, `alter function ${schema}.fabrika_live_books() reset search_path`],
+			[null, `alter function ${schema}.fabrika_live_books() set search_path to pg_temp`],
 			[null, `drop function ${schema}.fabrika_live_books() cascade`],
 			[
 				'fabrika_live_other, books.fabrika_live_extra',
@@ -284,12 +287,42 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		expect(failed).toEqual([])
 	}, 120_000)
 
-	test('one changed to run as its owner stops the deploy, as any database code that escapes', async () => {
+	test('a role that may write a live table and nothing else of the framework writes it, and that is told', async () => {
 		await deploy([initial('jsonb')], liveOf())
-		await owner.unsafe(`alter function ${schema}.fabrika_live_books() security definer`)
-		expect(await deploy([initial('jsonb')], liveOf()).catch((error: unknown) => error)).toMatchObject({
-			message: expect.stringContaining('fabrika_live_books is SECURITY DEFINER'),
-		})
+		const role = `import_${appId}`
+		await owner.unsafe(`create role ${role}`)
+		try {
+			await owner.unsafe(`grant usage on schema ${schema} to ${role}`)
+			await owner.unsafe(`grant select, insert, update, delete on ${schema}.shelves, ${schema}.books to ${role}`)
+			await owner.begin(async (tx) => {
+				await tx.unsafe(`set local role ${role}`)
+				// Whatever its session looks names up in, and also where it has a table of the same name of its own.
+				await tx.unsafe('create temporary table fabrika_live_changes (tx xid8, topic text, primary key (tx, topic))')
+				await tx.unsafe('set local search_path to pg_temp')
+				await tx.unsafe(`insert into ${schema}.shelves values ('a', 'A')`)
+				await tx.unsafe(`insert into ${schema}.books (id, shelf_id, title) values ('1', 'a', 'One')`)
+				await tx.unsafe(`update ${schema}.books set title = 'Two'`)
+				await tx.unsafe(`delete from ${schema}.books`)
+			})
+			expect(bare(names.parse(await owner.unsafe(`select topic from ${schema}.fabrika_live_changes`)).map((row) => row.topic)))
+				.toEqual(['books@*', 'books@shelf/a', 'shelves@*', 'shelves@shelf/a'])
+		} finally {
+			await owner.unsafe(`drop owned by ${role}`)
+			await owner.unsafe(`drop role ${role}`)
+		}
+	})
+
+	test('a value too long for an index is told for the whole table only, and takes no write with it, not even of a row from before them', async () => {
+		const files = [{ ...initial('jsonb'), sql: initial('jsonb').sql.replace('references shelves (id)', 'references shelves (id) on delete cascade') }]
+		// Not one letter many times over, which the index would compress. The key itself has just room in its own.
+		const long = Buffer.from(crypto.getRandomValues(new Uint8Array(2_010))).toString('base64url')
+		await deploy(files, {})
+		const add = (book: string) => `insert into books (id, shelf_id, title) values ('${book}', '${long}', 'One')`
+		await told(`insert into shelves values ('${long}', 'A')`, add('1'))
+		await deploy(files, liveOf())
+		expect(await told(add('2'), "update books set title = 'Two'", "delete from books where id = '1'")).toEqual(['books@*'])
+		expect(await told('delete from shelves')).toEqual(['books@*', 'shelves@*'])
+		expect(await told(`insert into shelves values ('${long}', 'A')`)).toEqual(['shelves@*'])
 	})
 
 	test('a session that wrote through them before the table changed writes on after', async () => {
