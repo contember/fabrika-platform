@@ -294,6 +294,21 @@ describe('the way into a room (ADR-0112)', () => {
 		expect((await ask(everywhere)).status).toBe(404)
 	})
 
+	test('is a 503 while the triggers in the database are not those of this release, as nothing would end the grant then', async () => {
+		const bare = await pushDatabase('live-rows.test.ts, no triggers')
+		const log = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const app = serve(contract, { database: scoped(liveTables) })
+			const env = environment({ ...frameworkEnvFor(app), [FABRIKA_LIVE_KEYS]: KEYS })
+			const served = bootApp(app, { database: bare.database, environment: env, live: new FakeHub() })
+			const { token } = await person(read, { aff: 'internal' })
+			expect((await send(served, LIVE_JOIN_PATH, { token, body: NOTE })).status).toBe(503)
+		} finally {
+			log.mockRestore()
+			await bare.close()
+		}
+	})
+
 	test('is nobody else than a person, and 503 where there is no hub', async () => {
 		const app = roomy(new FakeHub())
 		expect((await send(app, LIVE_JOIN_PATH, { body: NOTE })).status).toBe(401)

@@ -587,6 +587,8 @@ export function AlsoHere(
 - `others` names principals. Take the names from a query of the application, such as one over `ctx.members.list()`.
 - `set` says the whole state. Call it at every key: it sends once a second at most, and a field of `expires` turns off by
   itself. Keep what somebody writes out of the state: everybody in the room receives it.
+- Whoever loses a role for one object, but may still open the application, stays in its room for five minutes at most.
+  Where that is too long, call `ctx.live.close(input.person)` in the handler that takes it away.
 - External people see nobody. `showToExternal: 'active'` shows them who is typing, while they are. Ask before you add it.
 - `usePresence(room, key, { hidden: true })` watches without being shown, for a support view.
 - `online: { action: 'people.list' }` in the contract and `useOnline()` list who has the application open. The action has to

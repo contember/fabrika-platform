@@ -1643,7 +1643,9 @@ online: { action: 'people.list' },
 
 - `on` and `action` say who may be in the room of one object, as `access: { action, on }` of an endpoint does. Whoever may
   not, and a room or an object that does not exist, is a 404. The grant lasts five minutes, and no longer than the access
-  it rests on; the page renews it.
+  it rests on; the page renews it. Whoever loses the right to the object but not to the application sees the others in the
+  room until the grant ends, five minutes at most, where no row the policies know of was what gave it, such as with a
+  role in IAM. `ctx.live.close(person)` ends it at once, and the person does not get in again.
 - `state` is an object whose fields are a boolean, an enum, a literal, a number without a step, or a string with `min` and
   `max` alone, each `.optional()` unless it is a boolean, which starts as `false`. A state is 512 bytes at most. The hub
   drops one that does not fit, and one that comes more often than once a second for long; the connection stays.

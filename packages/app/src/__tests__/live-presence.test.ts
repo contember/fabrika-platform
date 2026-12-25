@@ -10,6 +10,7 @@ import { z } from 'zod/v4'
 import { runFixedStatement, sessionOf } from '../../../db/src/database'
 import { LiveClient } from '../client/live'
 import { joinRoom, roomOf, type RoomView, watchOnline } from '../client/presence'
+import type { RpcFetch } from '../client/transport'
 import { compileContract } from '../contract/compile'
 import type { PersonTestCaller } from '../testing/caller'
 import { bootTestKit } from '../testing/kit'
@@ -61,6 +62,16 @@ const members = app.group({ callers: ['human'] }, (r) => ({
 		await ctx.db.target.members.remove(input.member)
 		return {}
 	}),
+	/** For access that no row gives. */
+	shut: r.mutation({
+		input: z.strictObject({ room: z.string(), person: z.string() }),
+		output: None,
+		access: { action: 'post.write', in: 'room', from: 'room' },
+	})
+		.handle(({ input, ctx }) => {
+			ctx.live.close(input.person)
+			return {}
+		}),
 }))
 let looked: readonly string[] = []
 const remind = app.cron('0 3 * * *', { actions: ['post.read'] }).handle(async ({ ctx }) => {
@@ -119,10 +130,9 @@ function suite(name: string, database: Database | null): void {
 		const start = () => {
 			const environment = new Environment(undefined, compiled)
 			const { kit } = bootTestKit(serve(contract, { database: scoped(tables) }), { database }, { live: environment.port(), liveKeys: KEY })
-			const page = (person: PersonTestCaller, visible = true) => {
+			const page = (person: PersonTestCaller, visible = true, browser: RpcFetch = kit.browser(person)) => {
 				const line = new LiveClient({ refresh: async () => true, wipe: () => {} })
 				const joins: number[] = []
-				const browser = kit.browser(person)
 				stops.push(line.start({ live: 'socket', looks: true, release: null }, {
 					fetch: async (input, init) => {
 						const answer = await browser(input, init)
@@ -200,6 +210,31 @@ function suite(name: string, database: Database | null): void {
 			expect(Date.now()).toBeGreaterThanOrEqual(ends - 5)
 			expect(Date.now()).toBeLessThan(ends + 1_000)
 		}, 15_000)
+
+		test('a role that is gone leaves a person in the room until the grant ends, unless the application closes', async () => {
+			const { kit, page, clerk } = start()
+			const ann = joinRoom(page(clerk('ann')), desk, { roomId: 'a' })
+			const held = (room: string) => kit.testCaller([{ role: 'host', scope: { type: 'room', value: room } }], { id: 'gus' })
+			let now = held('a')
+			const gus = page({ ...now, id: 'gus' }, true, (input, init) => kit.browser(now)(input, init))
+			const view = joinRoom(gus, desk, { roomId: 'a' })
+			await until(() => names(ann)[0] === 'gus')
+			now = held('b')
+			await Bun.sleep(300)
+			expect([names(ann), names(view)]).toEqual([['gus'], ['ann']])
+			const shut = await kit.browser(kit.testCaller([{ role: 'head' }], { id: 'head' }))('/api/members.shut', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ room: 'a', person: 'gus' }),
+			})
+			expect(shut.status).toBe(200)
+			await until(() => names(ann).length === 0 && names(view).length === 0)
+			// The page connects again, and asks to be let in as before.
+			await until(() => gus.joins.length === 2, 20_000)
+			expect(gus.joins).toEqual([200, 404])
+			await Bun.sleep(100)
+			expect([names(ann), names(view)]).toEqual([[], []])
+		}, 30_000)
 
 		test('a guest from outside sees a colleague only while they type, and gets no word of anybody before', async () => {
 			const { kit, page, clerk, environment } = start()

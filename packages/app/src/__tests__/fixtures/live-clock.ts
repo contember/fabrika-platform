@@ -23,8 +23,11 @@ export class Clock {
 	/** Lets `ms` pass, timer by timer, and the answers of the requests each started. */
 	async pass(ms: number): Promise<void> {
 		const end = this.time + ms
+		let runs = 0
 		for (;;) {
 			await answered()
+			// A timer that sets itself again for now would keep the test here for ever.
+			if (runs++ > 10_000) throw new Error('the page never comes to rest')
 			const next = [...this.#timers].filter(({ at }) => at <= end).sort((left, right) => left.at - right.at)[0]
 			if (next === undefined) break
 			this.#timers.delete(next)

@@ -168,7 +168,9 @@ function setup(rules: RoomRules | null = RULES, told?: (room: string, present: r
 			const step = () => {
 				for (const page of open()) {
 					if (!page.alive || !pinging) continue
-					if (page.connection().visible === true && now - (page.pingedAt ?? 0) >= ROOM_WIRE.pingMs) page.pingedAt = now
+					// As the page does: only one in a room pings that often.
+					const inRoom = (page.connection().rooms ?? []).length > 0
+					if (inRoom && page.connection().visible === true && now - (page.pingedAt ?? 0) >= ROOM_WIRE.pingMs) page.pingedAt = now
 					const { principal, external, id, renewAt } = page.connection()
 					if (renewAt <= now + SECOND) hub.renew(id, caller(principal, external))
 				}
