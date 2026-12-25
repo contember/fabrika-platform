@@ -54,7 +54,7 @@ export class LiveTeller {
 		const { promise: ended, resolve } = Promise.withResolvers<void>()
 		const told = async (): Promise<void> => {
 			try {
-				await this.#publish([read], origin, 'keep', resolve)
+				await this.#publish(read, origin, 'keep', resolve)
 			} catch {
 				failed()
 			}
@@ -68,15 +68,20 @@ export class LiveTeller {
 		return { ...batch, ...this.#parts.changes.told(this.#parts.tables, batch) }
 	}
 
-	/** What others committed and did not tell, unless this process looked a moment ago. It never rejects. */
-	async rest(): Promise<void> {
+	/** What others committed and did not tell; `null` where this process looked a moment ago. It never rejects. */
+	rest(): Promise<void> | null {
 		const now = Date.now()
-		if (this.#parts.to === null || now - this.#looked < LOOK_AGAIN_MS) return
+		if (this.#parts.to === null || now - this.#looked < LOOK_AGAIN_MS) return null
 		this.#looked = now
+		return this.#rest()
+	}
+
+	async #rest(): Promise<void> {
 		const { changes, data } = this.#parts
 		try {
 			for (let left = await changes.left(data.direct()); left.length > 0; left = await changes.left(data.direct())) {
-				await this.#publish(left.map((batch) => this.#read(batch)), null, 'forget')
+				// Each by itself: the hub knows one that it was told before, and nobody hears of that a second time.
+				for (const batch of left) await this.#publish(this.#read(batch), null, 'forget')
 			}
 		} catch {
 			failed()
@@ -84,34 +89,33 @@ export class LiveTeller {
 	}
 
 	/**
-	 * Asks the views who reads the marked rows, tells the hub, and deletes what it told. The hub counts a change whose ids
-	 * it all knows as told. So a batch whose view did not answer goes under another name and stays for one more try.
+	 * Asks the views who reads the marked rows, tells the hub, and deletes what it told. The hub counts a change whose id
+	 * it knows as told. So a batch whose view did not answer goes under another name and stays for one more try.
 	 */
-	async #publish(batches: readonly ReadBatch[], origin: string | null, unanswered: 'keep' | 'forget', ended = () => {}): Promise<void> {
+	async #publish(batch: ReadBatch, origin: string | null, unanswered: 'keep' | 'forget', ended = () => {}): Promise<void> {
 		const { to, changes, data } = this.#parts
 		if (to === null) return
 		/** Before the views are asked: whoever loses access from here on is told nothing of what they answer. */
 		const at = Date.now()
-		const lost = new Set((await Promise.all(batches.map(({ lost }) => lost?.(data.direct()) ?? []))).flat())
-		for (const ends of chunks([...lost].map((principal) => ({ principal })), LIVE_ENDS)) await to.hub.remove(ends, Date.now())
+		const lost = await batch.lost?.(data.direct()) ?? []
+		// Up to now, also where the change is an older one that nobody told: nothing says when it was committed, and until then
+		// a connection was admitted by what it took away. Where that was long ago, a page connects once more than it had to.
+		for (const ends of chunks(lost.map((principal) => ({ principal })), LIVE_ENDS)) await to.hub.remove(ends, Date.now())
 		ended()
 		const reports: Promise<void>[] = []
-		const told = await Promise.all(batches.map(async ({ key, id, topics, marked, gained }) => {
-			const gains = (await gained?.(data.direct()) ?? []).map(gainTopic)
-			const asked = await Promise.all(marked.map(async ({ table, view, topics }) => {
-				try {
-					return await topics(data.direct())
-				} catch (error) {
-					reports.push(this.#parts.unanswered(table, view, error))
-					return null
-				}
-			}))
-			const whole = asked.every((answer) => answer !== null)
-			return { key, id: whole ? id : `${id}?`, topics: [...topics, ...gains, ...asked.flatMap((answer) => answer ?? [])], whole }
+		const gains = (await batch.gained?.(data.direct()) ?? []).map(gainTopic)
+		const asked = await Promise.all(batch.marked.map(async ({ table, view, topics }) => {
+			try {
+				return await topics(data.direct())
+			} catch (error) {
+				reports.push(this.#parts.unanswered(table, view, error))
+				return null
+			}
 		}))
-		const topics = new Set(told.flatMap((batch) => batch.topics))
-		if (topics.size > 0) await to.hub.publish({ ids: told.map(({ id }) => id), topics: to.keys.published(topics), at, origin })
-		await changes.forget(data.direct(), told.filter(({ whole }) => whole || unanswered === 'forget').map(({ key }) => key))
+		const whole = asked.every((answer) => answer !== null)
+		const topics = new Set([...batch.topics, ...gains, ...asked.flatMap((answer) => answer ?? [])])
+		if (topics.size > 0) await to.hub.publish({ ids: [whole ? batch.id : `${batch.id}?`], topics: to.keys.published(topics), at, origin })
+		if (whole || unanswered === 'forget') await changes.forget(data.direct(), [batch.key])
 		await Promise.all(reports)
 	}
 }

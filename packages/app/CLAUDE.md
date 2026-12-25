@@ -510,7 +510,9 @@ src/
   published**, and the answer waits for that alone (`Telling.ended`, 2 s at most), never for `told`. `LiveChange.at` is
   taken after the commit and before the views are asked: the hub tells nothing of a change to a person whose access ended
   since, so never take it later. What was not told is told by the next commit or the next renewal
-  (`rest`). A trigger's topic may name a person, so nothing of it reaches a log.
+  (`rest`), each batch by itself, or the hub could not leave out the one it knows. A trigger's topic may name a person, so
+  nothing of it reaches a log. **`LivePort.remove` settles once every process that holds connections ended them**
+  (`LiveLine.remove`): one that only sent the message would let another process tell the person of a later change.
 - **The proxy reads the contract's endpoint table**, `contractProxyTable(artifact)` from
   `@fabrika/proxy-core/manifest`; nothing else describes an application to the proxy, and
   the strict manifest parser refuses any other form (ADR-0022 rule 3).

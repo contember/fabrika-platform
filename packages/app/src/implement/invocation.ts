@@ -407,15 +407,18 @@ export class Invocation {
 	 * `performance.now()` time), whose abort timer synchronous work may have kept from firing.
 	 */
 	async commit(signal: AbortSignal | null, deadlineAt?: number): Promise<void> {
-		if (signal?.aborted === true || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {
+		const inTime = async (): Promise<void> => {
+			if (signal?.aborted !== true && (deadlineAt === undefined || performance.now() < deadlineAt)) return
 			await this.#transaction.rollback()
 			throw new ServerFault(
 				'request_cancelled',
 				`request ${this.#frame.id} was cancelled or outlived its budget before its transaction committed; nothing it wrote is kept`,
 			)
 		}
+		await inTime()
 		if (this.#live !== null && this.#transaction.opened && !this.#transaction.ended) {
 			await this.#live.beforeCommit(await this.#transaction.session())
+			await inTime()
 		}
 		await this.#transaction.commit()
 	}

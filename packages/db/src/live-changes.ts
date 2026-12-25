@@ -48,7 +48,12 @@ const POSTGRES_AGO = (ms: number): string => `clock_timestamp() - interval '${ms
 /** One transaction writes at a time, so what waits is its own, or an earlier one's that nobody took. */
 const SQLITE_TAKE = `update ${T} set batch = ?1 where batch is null`
 
-const DROP: DialectTexts = { postgres: `delete from ${T} where ${OWN}`, sqlite: `delete from ${T} where batch is null` }
+/**
+ * What a deferred trigger does at the commit is part of the transaction, and would come after its last statement; so it does
+ * it now. A deferred constraint that is broken refuses the transaction here as it would there.
+ */
+const SETTLED = 'set constraints all immediate'
+const DROP: DialectTexts = { postgres: `${SETTLED}; delete from ${T} where ${OWN}`, sqlite: `delete from ${T} where batch is null` }
 const FORGET_OLD: DialectTexts = {
 	postgres: `delete from ${T} where at < ${POSTGRES_AGO(LIVE_FORGOTTEN_MS)}`,
 	sqlite: `delete from ${T} where at < ?1`,
@@ -65,7 +70,12 @@ export function liveChanges(): LiveChanges {
 	return Object.freeze({
 		async written(session: Session): Promise<LiveBatch | null> {
 			if (session.failed) return null
-			if (session.dialect === 'postgres') return batchesOf(await runFixedStatement(session, `${POSTGRES_ROWS} where ${OWN}`, []))[0] ?? null
+			if (session.dialect === 'postgres') {
+				// Two statements in one message, so there are the rows of each, and the transaction holds its locks no longer for it.
+				const [, rows] = await runFixedStatement(session, `${SETTLED}; ${POSTGRES_ROWS} where ${OWN}`, [])
+				if (!Array.isArray(rows)) throw new QueryRefusedError('unexpected_row', `${T} did not answer what the transaction wrote`)
+				return batchesOf(rows)[0] ?? null
+			}
 			return batchesOf(await runFixedStatement(session, `${SQLITE_TAKE} returning batch as key, '' as at, topic`, [crypto.randomUUID()]))[0] ?? null
 		},
 		told: (tables: LiveTables, batch: LiveBatch): Told => toldOf(tables, batch.written),

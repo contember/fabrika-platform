@@ -22,6 +22,7 @@ import { LiveKeys } from '../live/grant'
 import type { LiveChange } from '../live/hub'
 import type { LivePort } from '../live/port'
 import { LIVE_CONNECTION_HEADER } from '../live/protocol'
+import { LiveTeller } from '../live/telling'
 import { bootTestKit } from '../testing/kit'
 import { bootApp, grant, send, token } from './fixtures/implement/harness'
 
@@ -101,6 +102,11 @@ const letters = app.group({ callers: ['human'] }, (r) => ({
 			await ctx.sql(Nothing)`update letters set title = 'again'`
 			return {}
 		}),
+	nothing: r.mutation({ input: Nothing, output: Nothing, access: { action: 'letters.write', app: true }, sql: 'write' })
+		.handle(async ({ ctx }) => {
+			await ctx.sql(Nothing)`update letters set title = 'again' where id = 'none'`
+			return {}
+		}),
 	bind: r.mutation({
 		input: Nothing,
 		output: z.strictObject({ url: z.string(), secret: z.string() }),
@@ -169,10 +175,20 @@ CREATE VIEW letter_readers AS SELECT letter, who FROM copies WHERE CASE WHEN who
 CREATE TABLE visits (id TEXT PRIMARY KEY, by TEXT NOT NULL)${strict};
 `
 
+/** Postgres runs it at the commit, after every statement of the transaction. */
+const DEFERRED = `
+CREATE FUNCTION at_last() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+	IF NEW.title = 'refused' THEN RAISE EXCEPTION 'no' USING ERRCODE = '23514'; END IF;
+	IF NEW.title = 'last' THEN INSERT INTO visits VALUES (NEW.id, 'at the commit'); END IF;
+	RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER at_last AFTER INSERT ON letters DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION at_last();
+`
+
 const directory = mkdtempSync(join(tmpdir(), 'fabrika-live-telling-'))
-for (const [name, dialect] of [['sqlite', SQLITE], ['postgres', POSTGRES]] as const) {
+for (const [name, text] of [['sqlite', migration(SQLITE)], ['postgres', migration(POSTGRES) + DEFERRED]] as const) {
 	mkdirSync(join(directory, name))
-	writeFileSync(join(directory, name, '20261225120000_desk.sql'), migration(dialect))
+	writeFileSync(join(directory, name, '20261225120000_desk.sql'), text)
 }
 const live = contractLiveTables(compileContract(contract, tables))
 const label = 'live-telling.test.ts'
@@ -247,6 +263,18 @@ function suite(name: string, database: Database | null): void {
 		}
 		const add = (headers: Record<string, string> = {}) => call('letters.add', { room: 'a', title: 'Hello' }, headers)
 
+		/** What waits was written `ms` earlier. */
+		const age = async (ms: number) => await run(`update fabrika_live_changes set at = at - ${name === 'SQLite' ? ms : `interval '${ms} milliseconds'`}`)
+		const logged = async (work: () => Promise<void>): Promise<string> => {
+			const log = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				await work()
+				return log.mock.calls.flat().join('\n')
+			} finally {
+				log.mockRestore()
+			}
+		}
+
 		beforeEach(async () => {
 			await kit.drain()
 			Object.assign(hub, { away: false, during: async () => {} })
@@ -300,6 +328,25 @@ function suite(name: string, database: Database | null): void {
 			expect(await left()).toBe(0)
 		})
 
+		test.skipIf(name === 'SQLite')('what a deferred trigger writes at the commit is told with the rest', async () => {
+			expect(await call('letters.add', { room: 'a', title: 'last' })).toBe(200)
+			await kit.drain()
+			expect(hub.heard()).toEqual([{ names: [...LETTER, ...VISIT], origin: null }])
+			expect(await left()).toBe(0)
+			// Nobody would ever delete it where no hub runs.
+			const runtime = bootApp(serve(contract, { database: scoped(tables) }), { database })
+			const write = grant('letters.write', { type: 'room', value: 'a' })
+			const body = { room: 'a', title: 'last' }
+			expect((await send(runtime, '/api/letters.add', { token: await token('user', [write]), body })).status).toBe(200)
+			expect(await left()).toBe(0)
+		})
+
+		test.skipIf(name === 'SQLite')('what a deferred constraint refuses at the commit fails as it always did', async () => {
+			const refused = await logged(async () => expect(await call('letters.add', { room: 'a', title: 'refused' })).toBe(500))
+			expect(refused).toBe('fabrika: api.letters.add: handler_failed')
+			expect([await run('select id from letters'), hub.heard(), await left()]).toEqual([[], [], 0])
+		})
+
 		test('every other site tells what it wrote: a statement of its own, a visitor, a webhook, a relay and a job with its claim', async () => {
 			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
 			await run('delete from fabrika_live_changes')
@@ -334,18 +381,6 @@ function suite(name: string, database: Database | null): void {
 			expect(hub.heard()).toEqual([{ names: [...COPY, ...LETTER], origin: null }])
 		})
 
-		/** What waits was written `ms` earlier. */
-		const age = async (ms: number) => await run(`update fabrika_live_changes set at = at - ${name === 'SQLite' ? ms : `interval '${ms} milliseconds'`}`)
-		const logged = async (work: () => Promise<void>): Promise<string> => {
-			const log = spyOn(console, 'error').mockImplementation(() => {})
-			try {
-				await work()
-				return log.mock.calls.flat().join('\n')
-			} finally {
-				log.mockRestore()
-			}
-		}
-
 		test('a hub that is away hears of it once it is back, from whoever renews next', async () => {
 			hub.away = true
 			const log = await logged(async () => {
@@ -377,6 +412,53 @@ function suite(name: string, database: Database | null): void {
 				name === 'SQLite' ? [{ names: [...LETTER, ...VISIT], origin: null }] : [{ names: VISIT, origin: null }, { names: LETTER, origin: null }],
 			)
 			expect(await left()).toBe(0)
+		})
+
+		test('and so does the next one that commits, though it changed nothing itself', async () => {
+			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
+			await age(6_000)
+			const other = new Hub()
+			const next = start(other)
+			const headers = { 'Content-Type': 'application/json' }
+			expect((await next.clerk('/api/letters.nothing', { method: 'POST', body: '{}', headers })).status).toBe(200)
+			await next.kit.drain()
+			expect(other.heard()).toEqual([{ names: LETTER, origin: null }])
+			expect(await left()).toBe(0)
+		})
+
+		test('what is told again comes by itself, so the hub knows it and nobody hears of it beside something new', async () => {
+			for (const id of ['1', '2']) {
+				await run(`insert into rooms values ('${id}', 'B')`)
+				await run(`insert into visits values ('${id}', 'x')`)
+				// On SQLite whoever reads next names what waits.
+				await run(name === 'SQLite' ? `update fabrika_live_changes set batch = 'batch ${id}' where batch is null` : 'select 1')
+			}
+			await age(6_000)
+			const other = new Hub()
+			await start(other).renew()
+			const ids = other.told.map(({ ids }) => ids)
+			expect(ids.every((names) => names.length === 1)).toBe(true)
+			expect(new Set(ids.flat()).size).toBe(ids.length)
+			expect(ids.length).toBeGreaterThan(1)
+		})
+
+		test('a request that ran out of time while its changes were read keeps nothing and tells nothing', async () => {
+			const clock = performance.now.bind(performance)
+			let ahead = 0
+			const now = spyOn(performance, 'now').mockImplementation(() => clock() + ahead)
+			const read = spyOn(LiveTeller.prototype, 'written').mockImplementation(async () => {
+				ahead = 60_000
+				return null
+			})
+			try {
+				const log = await logged(async () => expect(await add()).toBe(500))
+				expect(log).toContain('request_cancelled')
+			} finally {
+				now.mockRestore()
+				read.mockRestore()
+			}
+			await kit.drain()
+			expect([await run('select id from letters'), hub.heard(), await left()]).toEqual([[], [], 0])
 		})
 
 		test('two who tell the same change name it alike, so the hub counts one', async () => {

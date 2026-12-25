@@ -30,9 +30,9 @@ export interface LiveSite {
 	/** The last statement of the site's transaction, once nothing else can write in it. */
 	readonly beforeCommit: (session: Session) => Promise<void>
 	/**
-	 * After the commit: tells of the changes and sends what was asked for; `null` when that is nothing. It never rejects:
-	 * the changes a hub was not told of wait in the table, and a connection it was not told to close ends by the proxy's
-	 * decision.
+	 * After the commit: tells of the changes, its own and what others left, and sends what was asked for; `null` when that
+	 * is nothing. It never rejects: the changes a hub was not told of wait in the table, and a connection it was not told to
+	 * close ends by the proxy's decision.
 	 */
 	readonly send: () => Telling | null
 }
@@ -40,6 +40,7 @@ export interface LiveSite {
 /** `origin` is the live connection of the page whose request the site serves, which the page names itself. */
 export function liveSite(reach: LiveReach, site: string, check: () => void, origin: string | null = null): LiveSite {
 	let written: LiveBatch | null = null
+	let committed = false
 	const asked = new Map<string, LiveEnd>()
 	const close = (person: unknown, options?: unknown): void => {
 		check()
@@ -55,12 +56,14 @@ export function liveSite(reach: LiveReach, site: string, check: () => void, orig
 		context: reach.declared ? { live: Object.freeze({ close }) } : {},
 		beforeCommit: async (session) => {
 			written = await reach.teller?.written(session) ?? null
+			committed = true
 		},
 		send: () => {
 			const closed = reach.hub === null || asked.size === 0 ? null : endLive(reach.hub, site, [...asked.values()])
-			const telling = reach.teller === null || written === null ? null : reach.teller.tell(written, origin)
-			if (closed === null) return telling
-			return { told: Promise.all([closed, telling?.told]).then(() => undefined), ended: telling?.ended ?? null }
+			const telling = written === null ? null : reach.teller?.tell(written, origin) ?? null
+			// A site that changed nothing live looks for what waits all the same.
+			const told = telling?.told ?? (committed ? reach.teller?.rest() : null) ?? null
+			return closed === null && told === null ? null : { told: Promise.all([closed, told]).then(() => undefined), ended: telling?.ended ?? null }
 		},
 	}
 }

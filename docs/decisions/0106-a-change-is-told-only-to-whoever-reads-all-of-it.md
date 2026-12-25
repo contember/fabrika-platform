@@ -170,13 +170,15 @@ triggers must not make the same contract look like another.
 
 Every site that writes (a request, a webhook, a step of a relay, a job and the claim of its queue) reads what the triggers
 wrote down, as the last statement of its transaction. After the commit, and beside the answer, it asks the views, tells
-the hub the fingerprints and deletes the rows. A transaction that was rolled back wrote nothing down.
+the hub the fingerprints and deletes the rows. A transaction that was rolled back wrote nothing down. On Postgres the same
+message first runs what was deferred to the commit (`set constraints all immediate`): a deferred trigger may write too, and
+whom it takes access away from has to be known before the answer.
 
 - **What was not told waits in the table.** The process may die between the commit and the hub, the hub may be away, and
-  `psql` tells nobody. The next transaction of a process, or the next page that renews its connection, finds what is older
+  `psql` tells nobody. The next write of a process, whatever it writes, or the next page that renews its connection, finds what is older
   than 5 s and tells it. A page renews twice a minute, so wherever somebody listens somebody tells, and no job polls the
   database. After ten minutes a change is deleted untold: whoever holds a grant by then read the rows later.
-- **A change has one name, whoever tells it**, so the hub hears it once. A change whose view failed goes under another name
+- **A change has one name, whoever tells it, and is told by itself**, so the hub hears it once. A change whose view failed goes under another name
   and stays for one more try, so its readers may still be named when the view answers again.
 - **The page names its own connection** in `Fabrika-Connection`, and the hub hands it on as the change's `origin`, only to
   that connection. A page is not told by whom something changed.
@@ -200,6 +202,12 @@ end of a path is looked up after the commit.
 - **The answer of the write waits for that**, for two seconds at most. So once the one who took the access away sees it
   done, nothing more reaches the other person. If the hub does not answer in time, the end waits in the table as every change
   does, and the grants run out by themselves.
+- **Where several processes hold connections, each says that it did it** (Bun on Postgres, ADR-0105). A process tells its own
+  pages of its own changes at once, so one that had not yet heard of the end could still tell that person something. All of
+  them hear the messages of `NOTIFY` in one order, and each has said that it is there before it takes a connection. So the
+  one that asks waits for everybody it heard of before its own message came back. One that crashed is waited for until it
+  was silent for 45 s, two seconds each time, and the log says `live_remove_unheard`. A process learns within a second after
+  its start who else is there, and a removal in that second waits for its end.
 - **A write that was under way does not come after it either.** A change carries the time its teller knew that it was
   committed and before it asked whom it is for. The hub tells nothing of a change to a person whose access ended after that
   time, neither at once nor when they come back.
