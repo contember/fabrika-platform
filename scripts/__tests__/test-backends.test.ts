@@ -60,7 +60,9 @@ describe("ci.yml's test job", () => {
 		// After a passed push run of the same commit, the nightly run tests only the majors the gate does not.
 		const nightlyOnly = NIGHTLY_POSTGRES_MAJORS.filter((major) => !POSTGRES_MAJORS.includes(major))
 		const nightly = `(needs.nightly-gate.outputs.tested == 'true' && '${majors(nightlyOnly)}' || '${majors(NIGHTLY_POSTGRES_MAJORS)}')`
-		expect(job.strategy.matrix.postgres).toBe(`\${{ fromJSON(github.event_name == 'schedule' && ${nightly} || '${majors(POSTGRES_MAJORS)}') }}`)
+		expect(job.strategy.matrix.postgres).toBe(
+			`\${{ fromJSON((github.event_name == 'schedule' || inputs.nightly) && ${nightly} || '${majors(POSTGRES_MAJORS)}') }}`,
+		)
 		expect(job.services.postgres.image).toBe(postgresImage('${{ matrix.postgres }}'))
 		const s3Start = job.steps.find((step) => step.name === S3_START_STEP_NAME)?.run ?? ''
 		expect(s3Start).toContain(SEAWEEDFS_IMAGE)

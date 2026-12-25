@@ -13,6 +13,11 @@ This repository verifies every pull request and `main` push. Version tags reuse 
 5. **Images** build the proxy's, the platform services' and the Cloudflare runner's image from the commit and check what each holds.
 6. **OpenTofu** checks the AWS and Google Cloud modules against what the providers render. The ruleset of `main` does not require this one, so look at it before a merge.
 
+Two more jobs run only in the nightly run of `main`, or in one started by hand with `gh workflow run ci.yml`, so they hold no pull request and no tag:
+
+- **ClamAV** runs the file scan's suites against a real `clamscan` with refreshed signatures (`bun run test:clamscan`), and fails when one of their tests skips.
+- **The local stack** runs `local:up` and `local:smoke`. A failure prints the end of each container's log.
+
 The workflow is also callable by `.github/workflows/release.yml`. A tag cannot reach its publish job until all of them pass.
 
 Nothing is published before the full CI of its commit is green:
