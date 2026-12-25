@@ -8,7 +8,7 @@ export const rowList = z.array(z.record(z.string(), z.unknown()))
 export type Row = z.infer<typeof rowList>[number]
 
 /** Mulberry32: the same writes for the same seed, whatever the machine. */
-function randomOf(seed: number): () => number {
+export function randomOf(seed: number): () => number {
 	let state = seed >>> 0
 	return () => {
 		state = (state + 0x6D2B79F5) >>> 0

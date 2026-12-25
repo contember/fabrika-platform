@@ -15,6 +15,7 @@ import { readTables } from '../policy'
 import { openSqlite } from '../sqlite'
 import { bunSqliteStorage } from '../sqlite-bun'
 import { contractLiveTables, tablePolicies, withCallerAccess } from '../tables'
+import { randomOf } from './fixtures/live-writes'
 
 const url = process.env['FABRIKA_TEST_POSTGRES_URL']
 if (url === undefined) console.info('live-access.test.ts: the Postgres half is skipped; set FABRIKA_TEST_POSTGRES_URL to run it')
@@ -149,17 +150,6 @@ async function openOnPostgres(): Promise<World> {
 			await sql.unsafe(`drop schema ${schema} cascade`)
 			await sql.close()
 		},
-	}
-}
-
-/** The same numbers for the same seed. */
-function randomOf(seed: number): () => number {
-	let state = seed >>> 0
-	return () => {
-		state = (state + 0x6d2b79f5) >>> 0
-		let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
-		mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
-		return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296
 	}
 }
 

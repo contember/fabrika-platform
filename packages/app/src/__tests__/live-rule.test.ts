@@ -1,0 +1,520 @@
+// The rule that telling keeps (ADR-0106), however things come together: the hub is sent no change while there is an end it
+// has not taken, whoever committed that and however, and no end is lost before it was told or its time is over. Random
+// worlds of two processes and one of an older release, which does not know every way to a person, over one database: writes,
+// rows that gave access and go, statements by hand, `ctx.live.close` of a site that writes nothing, transactions that take
+// their time, views that are slow or fail, a hub that is slow, refuses, loses its answer or never gives one, and processes
+// that die in between. One thing is started or let go at a time, and the rule is asked after each. LIVE_WORLDS sets how many
+// worlds, FABRIKA_TEST_SEED which is the first. On SQLite always, on Postgres when FABRIKA_TEST_POSTGRES_URL is set.
+
+import { contractLiveTables, type LiveTables } from '@fabrika/db/tables'
+import { testDatabase as postgresDatabase } from '@fabrika/db/testing'
+import { testDatabase as sqliteDatabase } from '@fabrika/db/testing-sqlite'
+import { afterAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { z } from 'zod/v4'
+import { randomOf } from '../../../db/src/__tests__/fixtures/live-writes'
+import { type Database, InvocationTransaction, runFixedStatement, type Session, sessionOf } from '../../../db/src/database'
+import { LIVE_FORGOTTEN_MS, LIVE_LEFT_MS, liveChanges } from '../../../db/src/live-changes'
+import type { DataAccess } from '../../../db/src/orm'
+import { readTables } from '../../../db/src/policy'
+import { tablePolicies } from '../../../db/src/tables'
+import { RequestFrame } from '../implement/capability'
+import { Invocation } from '../implement/invocation'
+import { liveSite } from '../implement/live-site'
+import { LiveKeys } from '../live/grant'
+import type { LiveEnd } from '../live/hub'
+import type { LivePort } from '../live/port'
+import { LiveTeller } from '../live/telling'
+
+const inRoom = { columns: ['room_id'], table: 'rooms', references: ['id'] }
+const actions = { read: 'letters.read' }
+/** What a release knows of the tables: an older one does not know yet that a helper is somebody by the row of a person. */
+const tablesOf = (release: 'old' | 'new'): LiveTables =>
+	contractLiveTables({
+		tables: tablePolicies(readTables(
+			{
+				rooms: { columns: ['id'], foreignKeys: [] },
+				people: { columns: ['id', 'account'], foreignKeys: [] },
+				members: { columns: ['id', 'room_id', 'who'], foreignKeys: [inRoom] },
+				helpers: { columns: ['id', 'room_id', 'person_id'], foreignKeys: [inRoom, { columns: ['person_id'], table: 'people', references: ['id'] }] },
+				letters: { columns: ['id', 'room_id', 'title'], foreignKeys: [inRoom] },
+				letter_readers: { columns: ['letter', 'who'], view: true },
+			},
+			{
+				rooms: { scope: { dimension: 'room' }, actions },
+				people: { scope: { app: 'who has an account' }, actions, live: false },
+				members: { scope: { child: 'rooms' }, actions, confers: { works: { principal: 'who' } } },
+				helpers: { scope: { child: 'rooms' }, actions, ...(release === 'old' ? {} : { confers: { helps: { principal: 'person_id.account' } } }) },
+				letters: {
+					scope: { child: 'rooms' },
+					actions,
+					access: { listed: { view: 'letter_readers', row: 'letter', principal: 'who' } },
+					live: { readers: ['listed'] },
+				},
+			},
+			{
+				dimensions: { room: {} },
+				actions: { 'letters.read': 'Read letters' },
+				relations: { works: { dimension: 'room' }, listed: { dimension: 'room' }, ...(release === 'old' ? {} : { helps: { dimension: 'room' } }) },
+			},
+		)),
+	})
+const TABLES = { old: tablesOf('old'), new: tablesOf('new') }
+
+/** How many people of each kind a world has to take access from. */
+const PEOPLE = 6
+const names = (kind: string): readonly string[] => Array.from({ length: PEOPLE }, (_, index) => `${kind}${index}`)
+const DATA = ['letters', 'members', 'helpers', 'people', 'fabrika_live_changes'].map((table) => `delete from ${table}`)
+const PLACED = [
+	`insert into members (id, room_id, who) values ${names('member').map((name) => `('${name}', 'a', '${name}')`).join(', ')}`,
+	`insert into people (id, account) values ${names('helper').map((name) => `('id-${name}', '${name}')`).join(', ')}`,
+	`insert into helpers (id, room_id, person_id) values ${names('helper').map((name) => `('${name}', 'a', 'id-${name}')`).join(', ')}`,
+	'delete from fabrika_live_changes',
+]
+
+const directory = mkdtempSync(join(tmpdir(), 'fabrika-live-rule-'))
+for (const [name, strict] of [['sqlite', ' STRICT'], ['postgres', '']] as const) {
+	mkdirSync(join(directory, name))
+	writeFileSync(
+		join(directory, name, '20261225120000_rooms.sql'),
+		`
+CREATE TABLE rooms (id TEXT PRIMARY KEY)${strict};
+CREATE TABLE people (id TEXT PRIMARY KEY, account TEXT NOT NULL)${strict};
+CREATE TABLE members (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), who TEXT NOT NULL)${strict};
+CREATE TABLE helpers (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), person_id TEXT NOT NULL REFERENCES people (id))${strict};
+CREATE TABLE letters (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), title TEXT NOT NULL)${strict};
+CREATE VIEW letter_readers AS SELECT l.id AS letter, m.who AS who FROM letters l JOIN members m ON m.room_id = l.room_id;
+INSERT INTO rooms VALUES ('a');
+`,
+	)
+}
+const label = 'live-rule.test.ts'
+const sqlite = await sqliteDatabase({ migrations: join(directory, 'sqlite'), label, live: TABLES.new })
+const postgres = await postgresDatabase({ migrations: join(directory, 'postgres'), label, live: TABLES.new })
+afterAll(async () => {
+	await sqlite.close()
+	await postgres?.close()
+	rmSync(directory, { recursive: true })
+})
+
+/** One request, look or statement by hand. It is over, or it waits for something that a step lets go, or for good. */
+interface Action {
+	waits: number
+	over: boolean
+}
+
+/** An access that ends: by a row of its own, by the row of a person, or because a handler says so. */
+interface Ending {
+	readonly by: 'member' | 'helper' | 'close'
+	/** Since when it is written down, and whether that is committed. */
+	readonly at: number
+	/** Which of the commits it was; `null` before that. */
+	committed: number | null
+	/** Its transaction has not decided yet: whoever is told now knows nothing, as the access is there still. */
+	open: boolean
+	taken: boolean
+}
+
+interface Process {
+	readonly release: 'old' | 'new'
+	readonly port: LivePort
+	teller: LiveTeller
+}
+
+const keys = new LiveKeys([Buffer.alloc(32, 5)])
+const topicRows = z.array(z.object({ topic: z.string() }))
+
+class World {
+	/** What happened, for whoever reads why it failed. */
+	readonly story: string[] = []
+	readonly broken: string[] = []
+	/** Everything goes well from now on. */
+	calm = false
+	published = 0
+	/** The time that was let pass. */
+	ahead = 0
+	readonly #database: Database
+	readonly #random: () => number
+	readonly #running = new AsyncLocalStorage<Action>()
+	readonly #actions = new Set<Action>()
+	#gates: { readonly action: Action; readonly of: Process | null; readonly open: () => void }[] = []
+	/** The transaction that takes its time: on SQLite whoever writes waits for it. */
+	#holding: Action | null = null
+	readonly #endings = new Map<string, Ending>()
+	#commits = 0
+	/** How many commits there were when the step began, and when each change was read, right before its own. */
+	#began = 0
+	readonly #read = new Map<string, number>()
+	readonly #left = { member: [...names('member')], helper: [...names('helper')], close: [...names('closed')] }
+	readonly #data: DataAccess
+	#letters = 0
+	#processes: readonly Process[]
+
+	constructor(database: Database, random: () => number) {
+		this.#database = database
+		this.#random = random
+		const none = () => {
+			throw new Error('a teller asks for no such thing')
+		}
+		this.#data = {
+			invocation: (readOnly) => new InvocationTransaction(database, readOnly),
+			direct: () => sessionOf({ database }),
+			transaction: none,
+			handles: none,
+			sql: none,
+		}
+		this.#processes = [this.#process('new'), this.#process('new'), this.#process('old')]
+	}
+
+	get now(): number {
+		return performance.timeOrigin + performance.now() + this.ahead
+	}
+
+	#pick<T>(all: readonly T[]): T {
+		const [one] = all.slice(Math.floor(this.#random() * all.length))
+		if (one === undefined) throw new Error('nothing to pick from')
+		return one
+	}
+
+	#process(release: 'old' | 'new'): Process {
+		const port: LivePort = {
+			open: () => Promise.resolve(new Response(null)),
+			renew: () => Promise.resolve(true),
+			remove: (ends) => this.#asked(process, `remove ${ends.map(({ principal }) => principal).join()}`, () => this.#took(ends)),
+			publish: async ({ ids }) => {
+				// What was committed before the change, and what the sender had every chance to see before it sent that.
+				const waiting = this.#untold(Math.max(this.#began, ...ids.map((id) => this.#read.get(id.split('%')[0] ?? '') ?? 0)))
+				if (waiting.length > 0) this.broken.push(`a change was sent before the end of ${waiting.join()}`)
+				await this.#asked(process, 'publish', () => {
+					this.published++
+				})
+			},
+		}
+		const process: Process = { release, port, teller: this.#teller(release, port, () => process) }
+		return process
+	}
+
+	#teller(release: 'old' | 'new', hub: LivePort, process: () => Process): LiveTeller {
+		const changes = liveChanges()
+		return new LiveTeller({
+			to: { hub, keys },
+			tables: TABLES[release],
+			data: this.#data,
+			unanswered: async () => {},
+			changes: {
+				...changes,
+				written: async (...of) => {
+					const batch = await changes.written(...of)
+					if (batch !== null) this.#read.set(batch.id, this.#commits)
+					return batch
+				},
+				told: (tables, batch) => {
+					const told = changes.told(tables, batch)
+					const marked = told.marked.map((rows) => ({ ...rows, topics: (session: Session) => this.#viewed(process(), () => rows.topics(session)) }))
+					return { ...told, marked }
+				},
+			},
+		})
+	}
+
+	#took(ends: readonly LiveEnd[]): void {
+		for (const { principal } of ends) {
+			const ending = this.#endings.get(principal)
+			if (ending !== undefined && !ending.open) ending.taken = true
+		}
+	}
+
+	/** Whose access ended by one of the first `commits`, and the hub does not know. Of one that only another release can name, nothing any more once no grant can be left. */
+	#untold(commits: number): readonly string[] {
+		return [...this.#endings]
+			.filter(([, { by, at, committed, taken }]) =>
+				committed !== null && committed <= commits && !taken && (by !== 'helper' || this.now - at < LIVE_FORGOTTEN_MS)
+			)
+			.map(([name]) => name)
+	}
+
+	/** What the hub makes of a call. */
+	async #asked(of: Process, call: string, take: () => void): Promise<void> {
+		const chance = this.calm ? 0 : this.#random()
+		const way = chance < 0.5
+			? 'taken'
+			: chance < 0.64
+			? 'refused'
+			: chance < 0.7
+			? 'taken, unheard'
+			: chance < 0.88
+			? 'slow'
+			: chance < 0.95
+			? 'dies'
+			: 'taken, dies'
+		this.story.push(`    ${call}: ${way}`)
+		if (way === 'slow') await this.#gate(of)
+		if (way === 'dies') await this.#never()
+		const refused = way === 'refused' || (way === 'slow' && !this.calm && this.#random() < 0.5)
+		if (!refused) take()
+		if (way === 'taken, dies') await this.#never()
+		if (refused || way === 'taken, unheard') throw new Error('the hub is away')
+	}
+
+	async #viewed(of: Process, ask: () => Promise<readonly string[]>): Promise<readonly string[]> {
+		const chance = this.calm ? 0 : this.#random()
+		if (chance > 0.85) throw new Error('the view failed')
+		const answer = await ask()
+		if (chance > 0.55) {
+			this.story.push('    a view takes its time')
+			await this.#gate(of)
+		}
+		return answer
+	}
+
+	#current(): Action {
+		const action = this.#running.getStore()
+		if (action === undefined) throw new Error('nobody asked')
+		return action
+	}
+
+	#gate(of: Process | null): Promise<void> {
+		const action = this.#current()
+		const { promise, resolve } = Promise.withResolvers<void>()
+		action.waits++
+		this.#gates.push({
+			action,
+			of,
+			open: () => {
+				action.waits--
+				resolve()
+			},
+		})
+		return promise
+	}
+
+	#never(): Promise<never> {
+		this.#current().waits++
+		return new Promise(() => {})
+	}
+
+	async #start(name: string, work: (action: Action) => Promise<void>): Promise<void> {
+		this.story.push(name)
+		this.#began = this.#commits
+		const action: Action = { waits: 0, over: false }
+		this.#actions.add(action)
+		void this.#running.run(action, () => work(action)).catch((error: unknown) => this.broken.push(`${name}: ${String(error)}`)).finally(() => {
+			action.over = true
+			this.#actions.delete(action)
+		})
+		await this.#settled()
+	}
+
+	/** Once whatever runs is over or waits. */
+	async #settled(): Promise<void> {
+		for (let turns = 0;; turns++) {
+			await new Promise((resolve) => setImmediate(resolve))
+			// Whoever waits for the transaction that holds SQLite does not say so.
+			const held = this.#database.dialect === 'sqlite' && this.#holding !== null && turns > 20
+			if (held || [...this.#actions].every((action) => action.waits > 0)) return
+		}
+	}
+
+	/** Somebody whose access is still to end, and how it is said. */
+	#leaves(by: Ending['by']): { readonly name: string; readonly statement: string; readonly ending: Ending } | null {
+		const name = this.#left[by].pop()
+		if (name === undefined) return null
+		const ending = { by, at: this.now, committed: null, open: false, taken: false }
+		return { name, ending, statement: `delete from ${by}s where id = '${name}'` }
+	}
+
+	#letter(): string {
+		return `insert into letters (id, room_id, title) values ('${++this.#letters}', 'a', 'Hello')`
+	}
+
+	/** A request of the application, as the runtime serves one: its work, its commit, and what it tells afterwards. */
+	async #site(
+		of: Process,
+		statements: readonly string[],
+		ends: readonly { readonly name: string; readonly ending: Ending }[],
+		slow = false,
+	): Promise<void> {
+		const closed = ends.flatMap(({ name, ending }) => ending.by === 'close' ? [name] : [])
+		const what = [
+			...statements.map((text) => text.split(' ').slice(0, 3).join(' ')),
+			...ends.map(({ name }) => name),
+			...(slow ? ['takes its time'] : []),
+		]
+		await this.#start(`${of.release} site: ${what.join(', ')}`, async (action) => {
+			const live = liveSite({ declared: true, hub: of.port, teller: of.teller }, "'a site'", () => {})
+			const invocation = new Invocation(new RequestFrame('r1'), this.#data, false, live)
+			const { session } = invocation.frameworkSite('a site')
+			await invocation.enclose(
+				async () => {
+					for (const statement of statements) await runFixedStatement(await session(), statement, [])
+					for (const name of closed) live.context.live?.close(name)
+					for (const { name, ending } of ends) this.#endings.set(name, ending)
+					if (slow) {
+						this.#holding = action
+						for (const { ending } of ends) ending.open = true
+						await this.#gate(null)
+						for (const { ending } of ends) ending.open = false
+					}
+					await invocation.commit(null)
+				},
+				"'a site'",
+				() => {},
+			)
+			if (slow) this.#holding = null
+			this.#commits++
+			for (const { ending } of ends) ending.committed = this.#commits
+			const telling = live.send()
+			await telling?.ended
+			await telling?.told
+		})
+	}
+
+	async #byHand(statement: string, name: string, ending: Ending): Promise<void> {
+		await this.#start(`by hand: ${name}`, async () => {
+			await sessionOf({ database: this.#database }).transaction((session) => runFixedStatement(session, statement, []))
+			this.#endings.set(name, ending)
+			ending.committed = ++this.#commits
+		})
+	}
+
+	/** What a page's renewal and every write do besides: look for what others left. */
+	async #look(of: Process): Promise<void> {
+		await this.#start(`${of.release} look`, async () => {
+			await of.teller.rest()
+		})
+	}
+
+	async #pass(ms: number): Promise<void> {
+		this.story.push(`${ms / 1_000} s pass`)
+		this.ahead += ms
+		// SQLite is told the time by the test; the clock of Postgres stands, so its rows grow older instead.
+		await this.#run(
+			this.#database.dialect === 'sqlite'
+				? `update world_clock set ahead = ${this.ahead}`
+				: `update fabrika_live_changes set at = at - interval '${ms} milliseconds'`,
+		)
+	}
+
+	#run(sql: string): Promise<readonly unknown[]> {
+		return runFixedStatement(sessionOf({ database: this.#database }), sql, [])
+	}
+
+	async step(): Promise<void> {
+		const of = this.#pick(this.#processes)
+		const chance = this.#random()
+		if (chance < 0.2) await this.#site(of, [this.#letter()], [], this.#holding === null && this.#random() < 0.2)
+		else if (chance < 0.36) {
+			const leaver = this.#leaves(this.#pick(['member', 'helper'] as const))
+			if (leaver !== null) {
+				const slow = this.#holding === null && this.#random() < 0.15
+				await this.#site(of, [...(this.#random() < 0.5 ? [this.#letter()] : []), leaver.statement], [leaver], slow)
+			}
+		} else if (chance < 0.44) {
+			const leaver = this.#leaves(this.#pick(['member', 'helper'] as const))
+			if (leaver !== null) await this.#byHand(leaver.statement, leaver.name, leaver.ending)
+		} else if (chance < 0.52) {
+			const leaver = this.#leaves('close')
+			if (leaver !== null) await this.#site(of, this.#random() < 0.3 ? [this.#letter()] : [], [leaver])
+		} else if (chance < 0.64) await this.#look(of)
+		else if (chance < 0.86) await this.#letGo()
+		else if (chance < 0.95) await this.#pass(LIVE_LEFT_MS + 1_000)
+		else if (chance < 0.97) await this.#pass(LIVE_FORGOTTEN_MS + 1_000)
+		else this.#restarted(of)
+		await this.check()
+	}
+
+	async #letGo(): Promise<void> {
+		if (this.#gates.length === 0) return
+		const gate = this.#pick(this.#gates)
+		this.#gates = this.#gates.filter((one) => one !== gate)
+		this.story.push('one that waited goes on')
+		this.#began = this.#commits
+		gate.open()
+		await this.#settled()
+	}
+
+	/** Its requests under way end where they are, and it remembers nothing. */
+	#restarted(of: Process): void {
+		this.story.push(`${of.release} restarts`)
+		this.#gates = this.#gates.filter((gate) => gate.of !== of)
+		of.teller = this.#teller(of.release, of.port, () => of)
+	}
+
+	/** Every end is told, is in the table, or is of an access that no grant can rest on any more. */
+	async check(): Promise<void> {
+		const rows = topicRows.parse(await this.#run("select topic from fabrika_live_changes where topic like '-%'")).map(({ topic }) => topic)
+		for (const name of this.#untold(this.#commits)) {
+			if (!rows.some((topic) => topic === `-#${name}` || topic === `-people.id.account=id-${name}`)) this.broken.push(`the end of ${name} is lost`)
+		}
+	}
+
+	/** Nothing goes wrong any more: whatever waits is told, and nobody is kept from hearing of a change for good. */
+	async rest(): Promise<void> {
+		this.calm = true
+		while (this.#gates.length > 0) await this.#letGo()
+		const [release, spare] = this.#random() < 0.5 ? ['old', 'new'] as const : ['new', 'old'] as const
+		this.#processes = this.#processes.filter((process) => process.release === release)
+		this.story.push(`only the ${release} release is left, not the ${spare} one`)
+		const [last] = this.#processes
+		if (last === undefined) throw new Error('nobody is left')
+		for (const ms of release === 'new' ? [LIVE_LEFT_MS + 1_000] : [LIVE_LEFT_MS + 1_000, LIVE_FORGOTTEN_MS, LIVE_LEFT_MS + 1_000]) {
+			await this.#pass(ms)
+			await this.#look(last)
+			await this.check()
+		}
+		const before = this.published
+		await this.#site(last, [this.#letter()], [])
+		if (this.published === before) this.broken.push('a change is told to nobody, and nothing waits')
+		const rows = await this.#run('select topic from fabrika_live_changes')
+		if (rows.length > 0) this.broken.push(`${JSON.stringify(rows)} is left`)
+	}
+}
+
+function suite(name: string, database: Database | null, worlds: number): void {
+	describe.skipIf(database === null)(`on ${name}`, () => {
+		if (database === null) return
+		const run = (sql: string) => runFixedStatement(sessionOf({ database }), sql, [])
+
+		if (database.dialect === 'sqlite') {
+			beforeEach(async () => {
+				await run('create table if not exists world_clock (ahead integer)')
+				await run('delete from world_clock')
+				await run('insert into world_clock values (0)')
+				await run(`create trigger if not exists world_time after insert on fabrika_live_changes begin
+					update fabrika_live_changes set at = cast((julianday('now') - 2440587.5) * 86400000 as integer) + (select ahead from world_clock)
+						where topic = new.topic and batch is null; end`)
+			})
+		}
+
+		test('no change before an end, and no end lost', async () => {
+			const first = Number(process.env['FABRIKA_TEST_SEED'] ?? Math.floor(Math.random() * 1e9))
+			const count = Number(process.env['LIVE_WORLDS'] ?? worlds)
+			let told = 0
+			for (let seed = first; seed < first + count; seed++) {
+				for (const sql of [...DATA, ...PLACED]) await run(sql)
+				if (database.dialect === 'sqlite') await run('update world_clock set ahead = 0')
+				const world = new World(database, randomOf(seed))
+				const clock = spyOn(Date, 'now').mockImplementation(() => Math.floor(world.now))
+				const logs = [spyOn(console, 'error').mockImplementation(() => {}), spyOn(console, 'warn').mockImplementation(() => {})]
+				try {
+					for (let step = 0; step < 30 && world.broken.length === 0; step++) await world.step()
+					if (world.broken.length === 0) await world.rest()
+				} finally {
+					clock.mockRestore()
+					for (const log of logs) log.mockRestore()
+				}
+				if (world.broken.length > 0) {
+					throw new Error(`FABRIKA_TEST_SEED=${seed} LIVE_WORLDS=1 on ${name}: ${world.broken.join('; ')}\n${world.story.join('\n')}`)
+				}
+				told += world.published
+			}
+			expect(told).toBeGreaterThan(count)
+		}, 60_000)
+	})
+}
+
+suite('SQLite', sqlite.database, 150)
+suite('Postgres', postgres?.database ?? null, 12)
