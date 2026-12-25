@@ -1,7 +1,9 @@
 // From the commit to the open pages (ADR-0106): what a transaction wrote down of its changes is read right before its
 // commit, told to the hub after it and only then deleted. The hub hears fingerprints, never a name. Whoever lost access to
-// something holds nothing any more before anybody hears of a change. Nothing here fails a request: what was not told stays
-// in the table, and the next transaction or the next page that renews tells it.
+// something holds nothing any more before anybody hears of a change: right before each change is told, every end that the
+// table still holds is told and taken out of it, whoever wrote it down, and while the hub does not take one, nothing is told
+// at all. Nothing here fails a request: what was not told stays in the table, and the next transaction or the next page that
+// renews tells it.
 
 import type { DataAccess, LiveBatch, LiveChanges, Session, Told } from '@fabrika/db/framework'
 import type { LiveTables } from '@fabrika/db/tables'
@@ -38,10 +40,6 @@ interface ReadBatch extends LiveBatch, Told {}
 export class LiveTeller {
 	readonly #parts: LiveTellerParts
 	#looked = Number.NEGATIVE_INFINITY
-	/** The transactions being told by the requests that made them. */
-	readonly #telling = new Set<string>()
-	/** The look under way. */
-	#resting: Promise<void> | null = null
 	/** The transactions a view did not answer about once. */
 	readonly #unanswered = new Set<string>()
 
@@ -49,48 +47,50 @@ export class LiveTeller {
 		this.#parts = parts
 	}
 
-	/** What the transaction of `session` changed, as its last statement. */
-	async written(session: Session): Promise<LiveBatch | null> {
-		if (this.#parts.to !== null) return await this.#parts.changes.written(session)
+	/** What the transaction of `session` changed, as its last statement; it takes access from the people `closed` too. */
+	async written(session: Session, closed: readonly string[]): Promise<LiveBatch | null> {
+		if (this.#parts.to !== null) {
+			await this.#parts.changes.take(session, closed)
+			return await this.#parts.changes.written(session)
+		}
 		await this.#parts.changes.drop(session)
 		return null
 	}
 
-	/** After the commit. `origin` is the connection whose page asked for the change. */
-	tell(batch: LiveBatch, origin: string | null): Telling {
+	/**
+	 * After the commit. `origin` is the connection whose page asked for the change, and `closed` settles once single
+	 * connections that the transaction closed are gone.
+	 */
+	tell(batch: LiveBatch, origin: string | null, closed: Promise<void> | null): Telling {
 		const read = this.#read(batch)
 		const { promise: ended, resolve } = Promise.withResolvers<void>()
-		this.#telling.add(batch.key)
 		const told = async (): Promise<void> => {
 			try {
-				await this.#end(read)
+				await Promise.all([closed, this.#end(read)])
 				resolve()
-				// Whose access ended before, and could not be told then, hears nothing of what changed since.
-				await this.rest()
 				await this.#publish(read, origin)
 			} catch {
 				failed()
 			}
-			this.#telling.delete(batch.key)
 			resolve()
+			await this.rest()
 		}
-		return { told: told(), ended: read.lost === null ? null : ended }
+		return { told: told(), ended: read.lost === null && closed === null ? null : ended }
 	}
 
 	#read(batch: LiveBatch): ReadBatch {
 		return { ...batch, ...this.#parts.changes.told(this.#parts.tables, batch) }
 	}
 
-	/** Tells what others committed and did not tell; `null` where this process looked a moment ago. It never rejects. */
+	/**
+	 * Tells what others committed and did not tell; `null` where this process looked a moment ago. It never rejects. Nobody
+	 * waits for a look that another request began: on Workers that one may end with its request.
+	 */
 	rest(): Promise<void> | null {
 		const now = Date.now()
-		if (this.#parts.to !== null && this.#resting === null && now - this.#looked >= LOOK_AGAIN_MS) {
-			this.#looked = now
-			this.#resting = this.#rest().finally(() => {
-				this.#resting = null
-			})
-		}
-		return this.#resting
+		if (this.#parts.to === null || now - this.#looked < LOOK_AGAIN_MS) return null
+		this.#looked = now
+		return this.#rest()
 	}
 
 	async #rest(): Promise<void> {
@@ -99,10 +99,8 @@ export class LiveTeller {
 			let after: string | null = null
 			do {
 				const left: readonly LiveBatch[] = await changes.left(data.direct(), after)
-				const found = left.filter(({ key }) => !this.#telling.has(key)).map((batch) => this.#read(batch))
-				for (const batch of found) await this.#end(batch)
 				// Each by itself: the hub knows one that it was told before, and nobody hears of that a second time.
-				for (const batch of found) await this.#publish(batch, null)
+				for (const batch of left) await this.#publish(this.#read(batch), null)
 				after = left.at(-1)?.key ?? null
 			} while (after !== null)
 		} catch {
@@ -110,23 +108,37 @@ export class LiveTeller {
 		}
 	}
 
-	/** Tells the hub who lost access to something, before anybody hears what changed. */
-	async #end({ lost }: ReadBatch): Promise<void> {
-		const { to, data } = this.#parts
-		if (to === null || lost === null) return
-		const people = (await lost(data.direct())).map((principal) => ({ principal }))
+	/** Tells the hub whose access `batch` ended, and takes that out of the table: no later attempt ends anything again. */
+	async #end(batch: ReadBatch): Promise<void> {
+		const { to, changes, data } = this.#parts
+		if (to === null || batch.lost === null) return
+		const session = data.direct()
+		const people = (await batch.lost(session)).map((principal) => ({ principal }))
 		// Up to now, also where the change is an older one that nobody told: nothing says when it was committed, and until then
 		// a connection was admitted by what it took away. Where that was long ago, a page connects once more than it had to.
 		for (const ends of chunks(people, LIVE_ENDS)) await to.hub.remove(ends, Date.now())
+		await changes.ended(session, batch)
+	}
+
+	/** Tells every end that waits, of this process or another, however old. */
+	async #ends(): Promise<void> {
+		const { changes, data } = this.#parts
+		for (;;) {
+			const ends = await changes.ends(data.direct())
+			if (ends.length === 0) return
+			for (const batch of ends) await this.#end(this.#read(batch))
+		}
 	}
 
 	/**
 	 * Tells the hub what changed, asks the views who reads the marked rows, and deletes what was told. The marks of a view
-	 * that did not answer stay, for one more try.
+	 * that did not answer stay, for one more try. It rejects while the hub does not take an end that waits: whoever lost
+	 * access would hear of what changed since.
 	 */
 	async #publish(batch: ReadBatch, origin: string | null): Promise<void> {
 		const { to, changes, data } = this.#parts
 		if (to === null) return
+		await this.#ends()
 		/** Before the views are asked: whoever loses access from here on is told nothing of what they answer. */
 		const at = Date.now()
 		// One question after another, so that telling holds one connection of the few there are.
@@ -137,10 +149,10 @@ export class LiveTeller {
 		const ids = topics.size === 0 ? [] : [batch.id]
 		const kept: string[] = []
 		const reports: Promise<void>[] = []
-		for (const { table, view, marks, topics: ask } of batch.marked) {
+		for (const { table, view, name, marks, topics: ask } of batch.marked) {
 			try {
 				for (const topic of await ask(session)) topics.add(topic)
-				ids.push(`${batch.id}%${to.keys.topics([`${table}%${view}`]).join()}`)
+				ids.push(`${batch.id}%${to.keys.topics([name]).join()}`)
 			} catch (error) {
 				kept.push(...marks)
 				reports.push(this.#parts.unanswered(table, view, error))

@@ -6,7 +6,6 @@
 
 import { z } from 'zod/v4'
 import type { LiveKeys } from './grant'
-import type { LiveEnd } from './hub'
 import { randomId } from './log'
 import { callerSchema, changeSchema, endsSchema, LIVE_TELL_MS } from './port'
 
@@ -26,18 +25,13 @@ export interface Channel {
 export type OpenChannel = () => Channel
 
 const messageSchema = z.discriminatedUnion('kind', [
-	/** The sender hears itself. `asks`: it heard nobody until now, so whoever is there says so. */
-	z.object({ kind: z.literal('beat'), beat: z.string(), asks: z.boolean() }),
-	z.object({ kind: z.literal('here') }),
+	/** The sender hears itself. */
+	z.object({ kind: z.literal('beat'), beat: z.string() }),
 	z.object({ kind: z.literal('changed'), change: changeSchema }),
-	z.object({ kind: z.literal('remove'), call: z.string(), at: z.number(), ends: endsSchema }),
-	/** The sender holds no connection any more that the removal `call` ends. */
-	z.object({ kind: z.literal('removed'), call: z.string() }),
+	z.object({ kind: z.literal('remove'), at: z.number(), ends: endsSchema }),
 	z.object({ kind: z.literal('renew'), call: z.string(), connection: z.string(), caller: callerSchema }),
 	/** The renewal `call` found its connection. */
 	z.object({ kind: z.literal('renewed'), call: z.string() }),
-	/** The sender leaves the line, and holds no connection any more. */
-	z.object({ kind: z.literal('gone') }),
 ])
 export type LineMessage = z.output<typeof messageSchema>
 
@@ -54,14 +48,6 @@ const SILENT_MS = 60_000
 const RETRY_MS = { first: 1_000, most: 30_000 }
 /** How long a client may take to end before that is reported. */
 const CLOSE_MS = 5_000
-/** How long a removal waits for the others to say that they did it. */
-const REMOVED_MS = 2_000
-/** How long a process that stops takes at most to say so. */
-const GONE_MS = 1_000
-/** A process that does not hear itself for two beats sends its pages away, so one that was not heard for longer has none. */
-const BEATS_HEARD = 3
-/** How long the others get to say that they are there, once a process hears them. */
-const HERE_MS = 1_000
 
 export interface LineOptions {
 	readonly open: OpenChannel
@@ -77,14 +63,6 @@ export interface LineOptions {
 	readonly retryMs?: number
 	readonly tellMs?: number
 	readonly closeMs?: number
-	readonly removedMs?: number
-}
-
-/** A removal under way: who has yet to say that it is done, which is known once this process heard its own. */
-interface Removal {
-	readonly done: Set<string>
-	waiting: ReadonlySet<string> | null
-	readonly settle: (everybody: true) => void
 }
 
 /**
@@ -106,11 +84,6 @@ export class LiveLine {
 	#awaited: string | null = null
 	#heardAt = 0
 	#timer: ReturnType<typeof setTimeout> | undefined
-	/** The other processes that may hold a connection, by when each was heard. One beats before it takes its first. */
-	readonly #others = new Map<string, number>()
-	/** Settles once whoever was there before this process had the time to say so; `null` from then on. */
-	#asking: Promise<void> | null = null
-	readonly #removals = new Map<string, Removal>()
 	/** The parts of a message as they come; one arrives whole before the next, because it was sent in one transaction. */
 	#parts: { readonly id: string; readonly count: number; text: string; next: number } | null = null
 
@@ -137,32 +110,6 @@ export class LiveLine {
 		throw new Error('the live line did not take the message in time')
 	}
 
-	/**
-	 * Has the others end connections, and answers whether every process that may hold one said that it did. All hear the
-	 * messages of the line in one order, so whatever is told on it from here on finds those connections ended, in every
-	 * process. The wait is for what was told right before, and may still be on its way to a page. Once this process hears its
-	 * own message, it has heard the beat of everybody who took a connection before it. One that only sends, a job's, hears
-	 * nobody and does not wait.
-	 */
-	async remove(ends: readonly LiveEnd[], at: number): Promise<boolean> {
-		const call = randomId()
-		const message: LineMessage = { kind: 'remove', call, at, ends: [...ends] }
-		if (!this.#listens) {
-			await this.send(message)
-			return true
-		}
-		const { promise, resolve } = Promise.withResolvers<boolean>()
-		this.#removals.set(call, { done: new Set(), waiting: null, settle: resolve })
-		const late = setTimeout(() => resolve(false), this.#options.removedMs ?? REMOVED_MS)
-		try {
-			await this.send(message)
-			return await promise
-		} finally {
-			clearTimeout(late)
-			this.#removals.delete(call)
-		}
-	}
-
 	/** The first message after a lost connection may be the one that finds out; said twice, it says the same. */
 	#say(channel: Channel, message: LineMessage): Promise<void> {
 		const payloads = this.#sealed(message)
@@ -172,11 +119,7 @@ export class LiveLine {
 	async close(): Promise<void> {
 		this.#closed = true
 		const channel = this.#channel
-		if (channel !== null) {
-			// Unsaid, the others wait for this one until they no longer count on it.
-			if (this.#up) await settled(this.#say(channel, { kind: 'gone' }), GONE_MS).catch(() => undefined)
-			this.#replace(channel)
-		}
+		if (channel !== null) this.#replace(channel)
 		await settled(this.#ending ?? Promise.resolve(), this.#closeMs).catch(() => undefined)
 	}
 
@@ -213,10 +156,6 @@ export class LiveLine {
 		begin(this.#options.retryMs ?? RETRY_MS.first)
 	}
 
-	get #beatMs(): number {
-		return this.#options.beatMs ?? BEAT_MS
-	}
-
 	get #silentMs(): number {
 		return this.#options.silentMs ?? SILENT_MS
 	}
@@ -231,11 +170,11 @@ export class LiveLine {
 		}
 		const beat = randomId()
 		this.#awaited = beat
-		this.#schedule(this.#beatMs, () => {
+		this.#schedule(this.#options.beatMs ?? BEAT_MS, () => {
 			if (this.#awaited !== null) this.#lost()
 			this.#beat()
 		})
-		this.#say(channel, { kind: 'beat', beat, asks: !this.#up }).catch(() => {
+		this.#say(channel, { kind: 'beat', beat }).catch(() => {
 			if (channel === this.#channel) this.#lost()
 		})
 	}
@@ -274,7 +213,6 @@ export class LiveLine {
 
 	#down(): void {
 		this.#parts = null
-		this.#others.clear()
 		if (!this.#up) return
 		this.#up = false
 		this.#options.lost()
@@ -296,19 +234,8 @@ export class LiveLine {
 		// A kind of another release is none of ours to act on.
 		const message = envelope.success ? messageSchema.safeParse(envelope.data.message) : null
 		if (!envelope.success || message === null || !message.success) return
-		if (envelope.data.from !== this.#id) {
-			this.#heard(envelope.data.from, message.data)
-			return
-		}
-		if (message.data.kind === 'changed') {
-			this.#options.receive(message.data)
-			return
-		}
-		if (message.data.kind === 'remove') {
-			const removal = this.#removals.get(message.data.call)
-			if (removal === undefined) return
-			if (this.#asking === null) this.#count(removal)
-			else this.#asking.then(() => this.#count(removal))
+		if (envelope.data.from !== this.#id || message.data.kind === 'changed') {
+			if (message.data.kind !== 'beat') this.#options.receive(message.data)
 			return
 		}
 		if (message.data.kind === 'beat' && message.data.beat === this.#awaited) {
@@ -317,60 +244,8 @@ export class LiveLine {
 			this.#reported = false
 			if (this.#up) return
 			this.#up = true
-			const { promise: asking, resolve } = Promise.withResolvers<void>()
-			this.#asking = asking
-			setTimeout(() => {
-				resolve()
-				if (this.#asking === asking) this.#asking = null
-			}, HERE_MS).unref?.()
 			this.#options.heard()
 		}
-	}
-
-	#heard(from: string, message: LineMessage): void {
-		switch (message.kind) {
-			case 'beat':
-				this.#others.set(from, Date.now())
-				// Unheard, it learns of this process by the next beat.
-				if (message.asks) this.send({ kind: 'here' }).catch(() => undefined)
-				return
-			case 'here':
-				this.#others.set(from, Date.now())
-				return
-			case 'gone':
-				this.#others.delete(from)
-				for (const removal of this.#removals.values()) this.#done(removal, from)
-				return
-			case 'removed': {
-				const removal = this.#removals.get(message.call)
-				if (removal !== undefined) this.#done(removal, from)
-				return
-			}
-			case 'remove':
-				this.#options.receive(message)
-				// Unheard, whoever asked waits for as long as it would for a process that is gone.
-				this.send({ kind: 'removed', call: message.call }).catch(() => undefined)
-				return
-			default:
-				this.#options.receive(message)
-		}
-	}
-
-	/** Waits for everybody who may hold a connection that was opened before `removal`. */
-	#count(removal: Removal): void {
-		const since = Date.now() - BEATS_HEARD * this.#beatMs
-		for (const [other, heardAt] of this.#others) if (heardAt < since) this.#others.delete(other)
-		removal.waiting = new Set(this.#others.keys())
-		this.#settle(removal)
-	}
-
-	#done(removal: Removal, other: string): void {
-		removal.done.add(other)
-		this.#settle(removal)
-	}
-
-	#settle({ done, waiting, settle }: Removal): void {
-		if (waiting !== null && [...waiting].every((other) => done.has(other))) settle(true)
 	}
 
 	/** The whole sealed text once its last part came. Anybody may send here, so a part out of place only drops what it is part of. */

@@ -175,10 +175,10 @@ message first runs what was deferred to the commit (`set constraints all immedia
 whom it takes access away from has to be known before the answer.
 
 - **What was not told waits in the table.** The process may die between the commit and the hub, the hub may be away, and
-  `psql` tells nobody. The next write of a process, whatever it writes, or the next page that renews its connection, finds what is older
-  than 5 s and tells it before anything of its own. A page renews twice a minute, so wherever somebody listens somebody
-  tells, and no job polls the database. A transaction whose last change is ten minutes old is deleted untold: whoever holds
-  a grant by then read the rows later. Only whose access it took away is kept until it was told.
+  `psql` tells nobody. The next write of a process, whatever it writes, or the next page that renews its connection, finds
+  what is older than 5 s and tells it. A page renews twice a minute, so wherever somebody listens somebody tells, and no job
+  polls the database. A transaction whose last change is ten minutes old is deleted untold: whoever holds a grant by then
+  read the rows later. Only whose access it took away is kept until it was told.
 - **A change has one name, whoever tells it, and is told by itself**, so the hub hears it once. Where a view failed, the
   rest is told and only the marks of its rows stay, for one more try. What a view answers has a name of its own, so its
   readers are still named when it answers again, and nobody hears twice of what was told before.
@@ -198,32 +198,35 @@ membership that a view reads, or a guest's row with what it lets them see in `co
 what they lost: `-#<person>` when the row goes, names somebody else, ends sooner, no longer meets its condition or moves
 under another node, and `+#<person>` when it gives something more. A row that ended by itself more than a day ago does
 neither, so clearing away old ones disturbs nobody. A trigger never reads another table, so a person at the end of a path is
-looked up after the commit.
+looked up after the commit, and a row on such a path that changes its key says itself whom it held. Of the row `caller`
+reads, every change of a column that a rule compares counts: the application compares the value it has read, and the
+database may hold it in another form (JSON) or take two spellings for one. A person it still admits connects once more.
+`ctx.live.close(person)` writes down the same, so it is told as surely. The end of a single connection is told once: that
+person keeps their access, and where the hub does not take it, the page goes on until the proxy refuses it (ADR-0105).
 
-- **Whoever tells a change first ends the connections of those who lost something by it**, and only then tells the rest.
-  The page drops everything it shows, as after `ctx.live.close`, and comes back with what it may read now.
-- **The answer of the write waits for that**, for two seconds at most. So once the one who took the access away sees it
-  done, nothing more reaches the other person. If the hub does not answer in time, the end waits in the table as every change
-  does, and the grants run out by themselves.
+- **Right before a change is told, every end that waits in the table is told, whoever wrote it down and however lately**,
+  and taken out of it. While the hub does not take one, nothing is told at all: the pages read again when their grants run
+  out, and the log says `live_publish_failed`. So there is one order to keep, whichever process tells and whatever failed
+  before. The person's page drops everything it shows and comes back with what it may read now.
+- **The answer of the write waits for its own ends**, for two seconds at most. So once the one who took the access away
+  sees it done, nothing more reaches the other person. If the hub does not answer in time, the end waits in the table, and
+  the grants run out by themselves.
 - **Where several processes hold connections, all of them hear ends and changes in one order** (Bun on Postgres, ADR-0105),
-  that of `NOTIFY`. A process tells its own pages of its own changes only once it heard them there too. So wherever that
-  person's connection is, it ended before anybody hears of a change told after the end. A change told right before it may
-  still be on its way, so each process says that it did it, and the one that asks waits for everybody it heard of before its
-  own message came back. One that crashed is waited for until it was silent for 45 s, two seconds each time, and the log
-  says `live_remove_unheard`. A process learns within a second after its start who else is there, and a removal in that
-  second waits for its end. Nobody waits for a process that took longer than that second to answer, nor where a job's own
-  process took the access away, which hears nobody and answers nobody. A page there can hear one change more, told before
-  the end and not yet arrived.
-- **An end that nobody told in time ends what was opened up to the moment it is told.** Nothing says when a transaction
-  was committed, and until then a connection was admitted by what it took away. A page that came back meanwhile connects
-  once more.
+  that of `NOTIFY`. A process tells its own pages of its own changes only once it heard them there too. So whatever is told
+  after an end reaches nobody it ended, in any process. A change told right before it may still be on its way to another
+  process while the answer is given, and a page there can hear that one: that something changed, before the access ended.
+  Waiting until each process says that it is done would need a list of who is there, which nobody has for certain. With one
+  hub, as on Cloudflare, nothing is on its way.
+- **An end told late ends what was opened up to the moment it is told.** Nothing says when a transaction was committed, and
+  until then a connection was admitted by what it took away. A page that came back meanwhile connects once more.
 - **A write that was under way does not come after it either.** A change carries the time its teller knew that it was
   committed and before it asked whom it is for. The hub tells nothing of a change to a person whose access ended after that
   time, neither at once nor when they come back.
 - Whoever gained something hears one topic of their own, and their page reads again.
 
 Not covered at once: a relation that ends because a condition in another table's row changed, a view's list without a
-declared `access`, and a role taken away in IAM, which the proxy finds out within 70 s (ADR-0105).
+declared `access`, a role taken away in IAM, which the proxy finds out within 70 s (ADR-0105), and while a deploy replaces a
+release that does not know the path to a person which the new one's triggers name, what that release tells.
 
 ## Consequences
 

@@ -1461,16 +1461,20 @@ The connection says that something changed, never what. It ends within 70 s of t
   connection again after that.
 - After the end of a connection or of what it was granted, the page hears at most that something changed, from a message
   the hub began to handle before that end. After a `close` it hears nothing more.
-- When the hub cannot be told, the write stands, the log says `live_close_failed`, and the 70 s apply. They apply too when
-  the clock of the process that closes is too far behind the hub's. When it is far ahead, the person gets no connection
-  until then. The log says `live_clocks_apart` for a clock, also the proxy's, that is more than 30 s off.
+- The answer waits for it, for two seconds at most, and nobody hears of what the site changed before that.
+- When the hub cannot be told, the write stands, the log says `live_publish_failed`, and the 70 s apply. Nobody is told of
+  any change until the hub took the end, which every later write and renewal tries again; the pages refresh as their grants
+  run out. For a single connection, and for a site that opened no transaction, the log says `live_close_failed` and nobody
+  tries again. The 70 s apply too when the clock of the process that closes is too far behind the hub's. When it is far
+  ahead, the person gets no connection until then. The log says `live_clocks_apart` for a clock, also the proxy's, that is
+  more than 30 s off.
 - A person holds at most 20 connections in one hub. One more closes the one the proxy admitted first.
 
 On Bun with Postgres the processes of an environment tell each other over one database client each, which holds two of the
 process's connections. While a process does not hear the others it serves no live connection and says why once:
 `live_line_down`, or `live_line_stuck` when its client could not be closed and it therefore opens no other. Its pages
-refresh by the clock until then. The end of a connection waits until each of the others did it, for two seconds at most:
-`live_remove_unheard` says that one did not answer, because it crashed less than 45 s ago or because it hangs.
+refresh by the clock until then. All of them hear of ends and changes in one order, so nothing told after an end reaches
+the person. A change told right before it may still be on its way to another process when the answer is given.
 
 ### What is written down of a change
 

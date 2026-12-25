@@ -15,6 +15,8 @@ export const LIVE_READERS = 1000
 export interface MarkedRows {
 	readonly table: string
 	readonly view: string
+	/** Tells this question from the others of the transaction: a view may be asked of two columns that name a person. */
+	readonly name: string
 	/** What stands for them in the table. */
 	readonly marks: readonly string[]
 	/** Asks the view who reads the rows now, in a session that sees the commit, and names each of them in a topic. */
@@ -72,11 +74,12 @@ export function toldOf(tables: LiveTables, written: readonly string[]): Told {
 	}
 	return {
 		topics,
-		marked: [...views.values()].filter(({ rows }) => rows.size <= LIVE_MARKS.rows && written.length <= LIVE_MARKS.topics).map((
-			{ table, readers, marks, rows },
+		marked: [...views].filter(([, { rows }]) => rows.size <= LIVE_MARKS.rows && written.length <= LIVE_MARKS.topics).map((
+			[name, { table, readers, marks, rows }],
 		) => ({
 			table,
 			view: readers.view,
+			name,
 			marks,
 			topics: (session) => askView(tables, session, table, readers, rows),
 		})),

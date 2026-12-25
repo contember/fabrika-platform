@@ -498,10 +498,11 @@ src/
   failure report. A grant's `from` says since when the page was told: a topic it already hears is not told again when its
   query is read anew.
 - **`ctx.live.close(person, { connection }?)` ends connections at once** (`implement/live-site.ts`), in every site that has
-  `ctx.notify`, a job's transaction included. It records; `send` tells the hub after the commit, in the background of a
-  request and beside a job, whose run ends after it and whose attempt does not count it, and never fails the site. A job in
-  a process of its own reaches the hubs over the line, which it only sends on. **The end carries the time after the
-  commit**, and the hub compares it with when the proxy decided the handshake (`isBefore`): what is not later by
+  `ctx.notify`, a job's transaction included. It records; `beforeCommit` writes a whole person down as `-#<person>`, so
+  that the teller treats it as any loss of access and it survives a hub that is away. The end of one connection, and that
+  of a site that opened no transaction, `send` tells the hub itself after the commit, once. Neither fails the site, and a
+  job's attempt does not count the time. A job in a process of its own reaches the hubs over the line, which it only sends
+  on. **The end carries the time after the commit**, and the hub compares it with when the proxy decided the handshake (`isBefore`): what is not later by
   `LIVE_LIMITS.clocksMs` ends or does not open, so neither the order nor a repetition of messages matters. Without
   `realtime` a site has no `ctx.live` at all. A test reads `kit.live.closed`.
 - **A site tells what it wrote after its commit** (ADR-0106, `live/telling.ts`): `LiveSite.written` reads
@@ -509,10 +510,11 @@ src/
   deletes the rows. Every new kind of site that commits must do both. **Whoever lost access is ended before anything is
   published**, and the answer waits for that alone (`Telling.ended`, 2 s at most), never for `told`. `LiveChange.at` is
   taken after the commit and before the views are asked: the hub tells nothing of a change to a person whose access ended
-  since, so never take it later. What was not told is told by the next commit or the next renewal
-  (`rest`), each batch by itself, or the hub could not leave out the one it knows. A trigger's topic may name a person, so
-  nothing of it reaches a log. **`LivePort.remove` settles once every process that holds connections ended them**
-  (`LiveLine.remove`): one that only sent the message would let another process tell the person of a later change.
+  since, so never take it later. **`#publish` first tells every end the table holds, and rejects while the hub does not
+  take one**: never tell a change past it, and keep no list of them elsewhere. What was not told is told by the next commit
+  or the next renewal (`rest`), each batch by itself, or the hub could not leave out the one it knows. A trigger's topic may
+  name a person, so nothing of it reaches a log. **`LivePort.publish` on Bun reaches the process's own pages over the line
+  too**, or a page would hear of a change before an end that was told first.
 - **The proxy reads the contract's endpoint table**, `contractProxyTable(artifact)` from
   `@fabrika/proxy-core/manifest`; nothing else describes an application to the proxy, and
   the strict manifest parser refuses any other form (ADR-0022 rule 3).

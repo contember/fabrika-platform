@@ -420,7 +420,7 @@ function suite(name: string, database: Database | null): void {
 			expect(await left()).toBe(0)
 		})
 
-		test('what a process did not live to tell, the next one that commits tells before its own', async () => {
+		test('what a process did not live to tell, the next one that commits tells after its own', async () => {
 			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
 			await age(6_000)
 			const other = new Hub()
@@ -429,7 +429,7 @@ function suite(name: string, database: Database | null): void {
 			await next.kit.drain()
 			expect(other.heard()).toEqual(
 				// SQLite does not tell apart who wrote what waits, and it is no less told.
-				name === 'SQLite' ? [{ names: [...LETTER, ...VISIT], origin: null }] : [{ names: LETTER, origin: null }, { names: VISIT, origin: null }],
+				name === 'SQLite' ? [{ names: [...LETTER, ...VISIT], origin: null }] : [{ names: VISIT, origin: null }, { names: LETTER, origin: null }],
 			)
 			expect(await left()).toBe(0)
 		})

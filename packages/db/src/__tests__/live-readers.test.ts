@@ -355,6 +355,18 @@ test("a topic whose person or node holds the mark's sign is told as it is, and a
 	expect(marked).toHaveLength(1)
 })
 
+test('a view that is asked of two columns that name a person is two questions, each with a name of its own', () => {
+	const maps = live['maps']
+	if (maps === undefined) throw new Error('no maps')
+	const [first, second] = maps.streams.flatMap(({ name, readers }) => readers === null ? [] : [{ name, readers }])
+	if (first === undefined || second === undefined) throw new Error('maps have two lists of readers')
+	const same = { ...first.readers, principal: 'another' }
+	const streams = maps.streams.map((stream) => stream.name === second.name ? { ...stream, readers: same } : stream)
+	const { marked } = toldOf({ ...live, maps: { ...maps, streams } }, [`${first.name}=1`, `${second.name}=1`])
+	expect(marked.map(({ view }) => view)).toEqual([same.view, same.view])
+	expect(new Set(marked.map(({ name }) => name)).size).toBe(2)
+})
+
 test('on SQLite what earlier transactions told, and nobody took yet, does not count for this one', () => {
 	const { sql } = migratedStorage('text')
 	sql.exec(`insert into fabrika_live_changes (topic, at, batch)

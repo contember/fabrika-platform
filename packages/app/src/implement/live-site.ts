@@ -1,6 +1,7 @@
 // What a writing site tells the hub of the live connections, after its commit. Its changes: what the triggers wrote down in
 // its transaction (ADR-0106). And what it asked for by `ctx.live.close(person)` (ADR-0105), which ends what the person
-// holds open, for an application that took access away and does not wait until the proxy decides their connections again.
+// holds open, for an application that took access away and does not wait until the proxy decides their connections again:
+// it is written down in the transaction as the loss of access that a trigger sees, so it is told as surely and as early.
 // A page that comes back at once is decided on what the site wrote, and a rollback tells nothing.
 
 import type { LiveBatch, Session } from '@fabrika/db/framework'
@@ -52,18 +53,22 @@ export function liveSite(reach: LiveReach, site: string, check: () => void, orig
 		}
 		asked.set(end, { principal, ...(connection === undefined ? {} : { connection }) })
 	}
+	const people = () => [...asked.values()].flatMap(({ principal, connection }) => connection === undefined ? [principal] : [])
 	return {
 		context: reach.declared ? { live: Object.freeze({ close }) } : {},
 		beforeCommit: async (session) => {
-			written = await reach.teller?.written(session) ?? null
+			written = await reach.teller?.written(session, people()) ?? null
 			committed = true
 		},
 		send: () => {
-			const closed = reach.hub === null || asked.size === 0 ? null : endLive(reach.hub, site, [...asked.values()])
-			const telling = written === null ? null : reach.teller?.tell(written, origin) ?? null
+			// The table does not hold the end of a single connection, and a site that opened no transaction wrote nothing there.
+			const ends = [...asked.values()].filter((end) => end.connection !== undefined || written === null)
+			const closed = reach.hub === null || ends.length === 0 ? null : endLive(reach.hub, site, ends)
+			const telling = written === null ? null : reach.teller?.tell(written, origin, closed) ?? null
+			if (telling !== null) return telling
 			// A site that changed nothing live looks for what waits all the same.
-			const told = telling?.told ?? (committed ? reach.teller?.rest() : null) ?? null
-			return closed === null && told === null ? null : { told: Promise.all([closed, told]).then(() => undefined), ended: telling?.ended ?? null }
+			const rest = (committed ? reach.teller?.rest() : null) ?? null
+			return closed === null && rest === null ? null : { told: Promise.all([closed, rest]).then(() => undefined), ended: closed }
 		},
 	}
 }

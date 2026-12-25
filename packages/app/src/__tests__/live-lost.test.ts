@@ -83,6 +83,13 @@ const rooms = app.group({ callers: ['human'] }, (r) => ({
 		for (const { id } of items) await ctx.db.target.members.remove(id)
 		return {}
 	}),
+	/** Takes away what no row says, of a person or of one connection of theirs, and writes about it. */
+	dismiss: r.mutation({ input: Room, output: Nothing, access: inside, caller: false }).handle(async ({ input, ctx }) => {
+		await ctx.db.target.letters.insert({ title: 'Dismissed' })
+		const [person = '', connection] = input.text.split(' ')
+		ctx.live.close(person, connection === undefined ? undefined : { connection })
+		return {}
+	}),
 	leave: r.mutation({ input: Nothing, output: Nothing, access: { action: 'letters.write', app: true }, caller: false, sql: 'write' })
 		.handle(async ({ ctx }) => {
 			await ctx.sql(Nothing)`update people set state = 'left' where account = 'ann'`
@@ -384,6 +391,180 @@ function suite(name: string, database: Database | null): void {
 			// First of all, whatever was written since: she hears nothing of it.
 			expect([ann.closed, ann.heard()]).toEqual([LIVE_CLOSE.removed, []])
 			expect(bob.heard().length).toBeGreaterThan(0)
+		})
+
+		/** Runs `work` while the hub takes nothing of `kind`, and answers the log. */
+		const refusing = async (line: Line, kind: 'remove' | 'publish', work: () => Promise<void>): Promise<string> => {
+			line.before = (call) => call === kind ? Promise.reject(new Error('away')) : Promise.resolve()
+			const log = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				await work()
+				return log.mock.calls.flat().join()
+			} finally {
+				log.mockRestore()
+				line.before = async () => {}
+			}
+		}
+		const later = () => run(`update fabrika_live_changes set at = at - ${name === 'SQLite' ? 6_000 : "interval '6 seconds'"}`)
+
+		test('while the hub does not take that, the process tells of no change, and once it does, of her end first', async () => {
+			const { environment, near, one } = setup()
+			const [ann, bob] = [environment.page('ann', ROOM), environment.page('bob', ROOM)]
+			const said = await refusing(near, 'remove', async () => {
+				await one.call('empty', 'x')
+				await one.kit.drain()
+				await one.call('write', 'y')
+				await one.kit.drain()
+			})
+			expect(said).toContain('live_publish_failed')
+			expect([ann.closed, ann.heard(), bob.heard()]).toEqual([null, [], []])
+			// Not only what is old enough for others to look for.
+			await one.call('write', 'z')
+			await one.kit.drain()
+			expect([ann.closed, ann.heard()]).toEqual([LIVE_CLOSE.removed, []])
+			expect(bob.heard()).toMatchObject([{ type: 'changed' }])
+		})
+
+		test('nor does another process, which finds such an end in the table, however lately it came there', async () => {
+			const { environment, near, far, one, other } = setup()
+			const [ann, bob] = [environment.page('ann', ROOM), environment.page('bob', ROOM)]
+			await refusing(near, 'remove', async () => {
+				await one.call('empty', 'x')
+				await one.kit.drain()
+			})
+			await refusing(far, 'remove', async () => {
+				await other.call('write', 'y')
+				await other.kit.drain()
+			})
+			expect([ann.closed, ann.heard(), bob.heard()]).toEqual([null, [], []])
+			await other.call('write', 'z')
+			await other.kit.drain()
+			expect([ann.closed, ann.heard()]).toEqual([LIVE_CLOSE.removed, []])
+			expect(bob.heard()).toMatchObject([{ type: 'changed' }])
+		})
+
+		test('of many changes that nobody told, however old, an end is told first', async () => {
+			const { environment, near, far, one, other } = setup()
+			const [ann, bob] = [environment.page('ann', ROOM), environment.page('bob', ROOM)]
+			await refusing(near, 'publish', async () => {
+				for (let index = 0; index < 25; index++) await one.call('write', `${index}`)
+				await one.kit.drain()
+			})
+			await refusing(near, 'remove', async () => {
+				await one.call('empty', 'x')
+				await one.kit.drain()
+			})
+			await later()
+			await other.call('write', 'y')
+			await other.kit.drain()
+			expect(far.calls).toEqual(['remove 1', ...Array.from({ length: 27 }, () => 'publish')])
+			expect([ann.closed, ann.heard()]).toEqual([LIVE_CLOSE.removed, []])
+			expect(bob.heard()).toHaveLength(27)
+		})
+
+		test('an end is told once, so a page that came back stays when only the change was not told, whoever tells that', async () => {
+			const { environment, near, far, one, other } = setup()
+			const ann = environment.page('ann', ROOM)
+			await refusing(near, 'publish', async () => {
+				await one.call('empty', 'x')
+				await one.kit.drain()
+			})
+			expect(ann.closed).toBe(LIVE_CLOSE.removed)
+			environment.ahead = LIVE_LIMITS.clocksMs + 1_000
+			const again = environment.page('ann', ROOM)
+			await later()
+			await other.call('write', 'y')
+			await other.kit.drain()
+			expect([far.calls, again.closed]).toEqual([['publish', 'publish'], null])
+			expect(await run('select topic from fabrika_live_changes')).toEqual([])
+		})
+
+		test('an end that is written down while older changes are told goes before the rest of them', async () => {
+			const { environment, near, far, one, other } = setup()
+			const ann = environment.page('ann', ROOM)
+			await refusing(near, 'publish', async () => {
+				for (let index = 0; index < 21; index++) await one.call('write', `${index}`)
+				await one.kit.drain()
+			})
+			await later()
+			far.before = async () => {
+				far.before = async () => {}
+				await run(
+					name === 'SQLite'
+						? "insert into fabrika_live_changes (topic, at, batch) values ('-#ann', 0, '9999999999999.x'), ('letters@room/a', 0, '9999999999999.x')"
+						: "insert into fabrika_live_changes (tx, topic, at) select pg_current_xact_id(), topic, now() - interval '6 seconds' from (values ('-#ann'), ('letters@room/a')) t (topic)",
+				)
+			}
+			await other.call('write', 'y')
+			await other.kit.drain()
+			expect(far.calls.slice(0, 3)).toEqual(['publish', 'remove 1', 'publish'])
+			expect([ann.closed, ann.heard().length]).toEqual([LIVE_CLOSE.removed, 1])
+		})
+
+		test('a change whose end was told keeps its name, so a page that heard of it is not told again', async () => {
+			const { environment, near, one, other } = setup()
+			const bob = environment.page('bob', ROOM)
+			await run("insert into people values ('2', 'bob', null)")
+			await run('delete from fabrika_live_changes')
+			for (const [age, topic] of [[7, '-#ann'], [6, 'letters@room/a']] as const) {
+				await run(
+					name === 'SQLite'
+						? `insert into fabrika_live_changes (topic, at, batch) values ('${topic}', ${Date.now() - age * 1_000}, '1.x')`
+						: `insert into fabrika_live_changes (tx, topic, at) values ('5', '${topic}', now() - interval '${age} seconds')`,
+				)
+			}
+			// The hub took it, and nobody learned that it did.
+			const publish = near.publish.bind(near)
+			near.publish = async (change) => {
+				await publish(change)
+				throw new Error('the answer was lost')
+			}
+			const log = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				await one.renew(bob)
+			} finally {
+				log.mockRestore()
+			}
+			const changes = () => bob.heard().filter(({ type }) => type === 'changed').length
+			expect([near.calls, changes()]).toEqual([['remove 1', 'publish'], 1])
+			expect([await other.renew(bob), changes()]).toEqual([200, 0])
+			expect(await run('select topic from fabrika_live_changes')).toEqual([])
+		})
+
+		test('whom the handler lets go of itself goes before anybody hears of the change, and is not forgotten when the hub is away', async () => {
+			const { environment, near, one } = setup()
+			const [ann, bob] = [environment.page('ann', ROOM), environment.page('bob', ROOM)]
+			await one.call('dismiss', 'ann')
+			expect([ann.closed, ann.heard()]).toEqual([LIVE_CLOSE.removed, []])
+			await one.kit.drain()
+			expect([near.calls, ann.heard()]).toEqual([['remove 1', 'publish'], []])
+			expect(bob.heard()).toMatchObject([{ type: 'changed' }])
+			await refusing(near, 'remove', async () => {
+				await one.call('dismiss', 'bob')
+				await one.kit.drain()
+			})
+			expect([bob.closed, bob.heard()]).toEqual([null, []])
+			await one.call('write', 'z')
+			await one.kit.drain()
+			expect([bob.closed, bob.heard()]).toEqual([LIVE_CLOSE.removed, []])
+		})
+
+		test('nor does anybody hear of it before a single connection is gone that the handler let go of', async () => {
+			const { environment, near, one } = setup()
+			const [ann, second] = [environment.page('ann', ROOM), environment.page('ann', ROOM)]
+			const [asked, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+			near.before = (call) => {
+				asked.resolve()
+				return call === 'remove' ? release.promise : Promise.resolve()
+			}
+			const work = one.call('dismiss', `ann ${ann.id}`)
+			await asked.promise
+			await Bun.sleep(50)
+			expect(near.calls).toEqual(['remove 1'])
+			release.resolve()
+			await work
+			await one.kit.drain()
+			expect([near.calls, ann.closed, ann.heard(), second.closed]).toEqual([['remove 1', 'publish'], LIVE_CLOSE.removed, [], null])
 		})
 
 		test('somebody the application no longer admits at all, by the row `caller` reads', async () => {
