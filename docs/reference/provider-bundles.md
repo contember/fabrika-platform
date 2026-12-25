@@ -901,10 +901,12 @@ application, whose state remains in the account: do not name the default of one.
 An installation in which an environment already names the default of another registered application, or a namespace that
 another application names, keeps running it, and its next deploy or save is refused. The operator step: when an
 environment names another application's default, that environment moves, even if the state in it is its own; otherwise
-decide which one moves. Create a KV namespace, copy the state of the moving environment to it (the key is the environment's
-name, with the installation's prefix), and save its title without the prefix as the environment's `stateNamespace`. Without the
-copy the environment starts there without a record: its next deploy keeps the Workers and the resources that its own
-Workers bind, as after a lost state (above), and cannot redeploy a KV namespace.
+decide which one moves. Create a KV namespace, copy the state of the moving environment to it (the key is the
+environment's name, with the installation's prefix), and save its title without the prefix as the environment's
+`stateNamespace`. When both applications deployed an environment of that name, the key holds the entries of both: keep
+only those of the moving application under `resources`. Without the copy the environment starts there without a record:
+its next deploy keeps the Workers and the resources that its own Workers bind, as after a lost state (above), and cannot
+redeploy a KV namespace.
 
 An application that declares a KV namespace whose title ends in `-state` stops deploying once its installation runs a release with this check; the refusal
 names the title. The operator step: rename the resource in its `fabrika.config.ts` (for example `session-state` to

@@ -391,7 +391,7 @@ const stateNamespaceRefusal = (
 	const deployed = deployments.some((deployment) => deployment.app === app)
 	const named = new Set(deployments.filter((deployment) => deployment.app !== app).map((deployment) => recordedStateNamespace(deployment.target)))
 	if (!deployed && named.has(ownDefault)) {
-		return `an environment of another application keeps its deployment state in \`${ownDefault}\`, the default of application \`${app}\`; choose another application id`
+		return `an environment of another application keeps its deployment state in \`${ownDefault}\`, the default of application \`${app}\`; move that environment's state, or choose another application id`
 	}
 	if (namespace === ownDefault) return null
 	const foreign = named.has(namespace) || applications.some((id) => id !== app && namespace === `${id}${STATE_NAMESPACE_SUFFIX}`)
