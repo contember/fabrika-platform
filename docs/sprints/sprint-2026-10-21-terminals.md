@@ -165,7 +165,7 @@ path through IAM and the proxy, and the existing handoff tests still pass unchan
     assert → callback → token with `terminal` → sign-out → next bounce opens a new identification.
   - `docs/reference/human-authentication.md` gains a "Terminals" section.
   - The `docs/decisions/README.md` index row; `cross-host-sso.md` mentions the sign-out path.
-- **Acceptance / witness.** The test passes. `bun run check:ci` is green.
+- **Acceptance / witness.** The test passes. `bun run check:local` and CI are green.
 
 ## Out of scope (explicit)
 

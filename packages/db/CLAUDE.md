@@ -218,7 +218,7 @@ pass a recording one); `Database.fromEngine` takes another engine (`openSqlite`)
 ## Postgres through Hyperdrive (`hyperdrive.ts`)
 
 On Cloudflare a Postgres application runs `openHyperdrive({ schema, client })` over the postgres.js client of the event
-that runs. It is dialect `postgres` like `openPostgres`, and must answer alike: `bun run test` (and so CI and `check:ci`)
+that runs. It is dialect `postgres` like `openPostgres`, and must answer alike: `bun run test` (and so CI)
 runs this package's suites and the app suites that drive jobs and the ORM through Postgres a second time with
 `FABRIKA_TEST_POSTGRES_DRIVER=postgres-js` (`test:postgres-js` in the root `package.json`); a new suite that exercises a
 Postgres path of the engine belongs in that list. `hyperdrive.test.ts` compares the two drivers' rows and parameters type
