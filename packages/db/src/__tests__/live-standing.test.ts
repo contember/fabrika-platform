@@ -5,7 +5,7 @@ import { SQL } from 'bun'
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { RefGrant, WithinGrant } from '../capability'
 import { type Database, sessionOf } from '../database'
-import { liveReach } from '../live-reach'
+import { liveReach, referenceReach } from '../live-reach'
 import { standingOf, standingQuestion } from '../live-standing'
 import { modelOf, readTables, tableModels } from '../policy'
 import { openSqlite } from '../sqlite'
@@ -42,7 +42,14 @@ const models = tableModels(readTables(
 	{
 		firms: { scope: { dimension: 'firm' }, actions: { read: 'work.read', appCount: ['work.count'] } },
 		projects: { scope: { dimension: 'project', in: { dimension: 'firm', column: 'firm_id' } }, actions: { read: 'work.read' } },
-		members: { scope: { child: 'projects' }, actions: { read: 'work.read' }, confers: { member: { principal: 'who', expires: 'until' } } },
+		members: {
+			scope: { child: 'projects' },
+			actions: { read: 'work.read' },
+			confers: {
+				member: { principal: 'who', expires: 'until' },
+				lodger: { principal: 'who', expires: 'until', when: { until: { gt: { now: true } } } },
+			},
+		},
 		guests: { scope: { child: 'projects' }, actions: { read: 'work.read' }, confers: { guest: { principal: 'who' } } },
 		tasks: { scope: { dimension: 'task', in: { dimension: 'project', column: 'project_id' } }, actions: { read: 'work.read' } },
 		watchers: { scope: { child: 'tasks' }, actions: { read: 'work.read' }, confers: { watcher: { principal: 'who' } } },
@@ -57,7 +64,7 @@ const models = tableModels(readTables(
 	{
 		dimensions: { firm: {}, project: { in: 'firm' }, task: { in: 'project' } },
 		actions: { 'work.read': 'Read', 'work.count': 'Count', 'work.write': 'Write', 'work.audit': 'Audit' },
-		relations: { member: { dimension: 'project' }, guest: { dimension: 'project' }, watcher: { dimension: 'task' } },
+		relations: { member: { dimension: 'project' }, lodger: { dimension: 'project' }, guest: { dimension: 'project' }, watcher: { dimension: 'task' } },
 	},
 ))
 const { relations } = layerReach(models)
@@ -129,6 +136,20 @@ describe.each(Object.keys(openers))('on %s', (name) => {
 		},
 	)
 
+	test.skipIf(name === 'Postgres' && url === undefined)(
+		'a relation that the clock decides is at no node for sure, and ends when its row says',
+		async () => {
+			const database = await openers[name]?.()
+			if (database === undefined) throw new Error('no database')
+			const question = { principal: ANN, relations: ['lodger'], grants: [] }
+			expect(await standingOf(models, relations, sessionOf({ database }), question, new Date('2026-01-01T00:00:00.000Z'), 10)).toEqual({
+				relations: {},
+				nodes: {},
+				endsAt: Date.parse('2100-01-01T00:00:00.000Z'),
+			})
+		},
+	)
+
 	test.skipIf(name === 'Postgres' && url === undefined)('a key two firms use names the node of each, and its reader hears of both', async () => {
 		const database = await openers[name]?.(`insert into firms values ('${SECOND}'); insert into projects values ('${OWN}', '${SECOND}');`)
 		const guests = modelOf(models, 'guests')
@@ -149,8 +170,8 @@ describe.each(Object.keys(openers))('on %s', (name) => {
 			relations: [],
 			revealing: [],
 		}
-		const { topics, whole } = liveReach(relations, guests, within, standing)
-		expect({ topics: [...topics].sort(), whole }).toEqual({ topics: [`guests@project/${FIRM}/${OWN}`, `guests@project/${SECOND}/${OWN}`], whole: true })
+		const { topics, gaps } = liveReach(relations, guests, within, standing)
+		expect({ topics: [...topics].sort(), gaps }).toEqual({ topics: [`guests@project/${FIRM}/${OWN}`, `guests@project/${SECOND}/${OWN}`], gaps: [] })
 	})
 
 	const ref: RefGrant = {
@@ -181,7 +202,7 @@ insert into watchers values ('${id(61)}', '${here}', '${OWN}', '${FIRM}', '${ANN
 		for (const inside of [null, { dimension: 'firm', values: [FIRM] }]) {
 			expect(await reachOf(twins, { ...ref, relations: [{ relation: 'watcher', inside }] })).toEqual({
 				topics: [`tasks@task/${FIRM}/${OWN}/${here}`],
-				whole: true,
+				gaps: [],
 			})
 		}
 	})
@@ -198,13 +219,13 @@ insert into watchers values ('${id(61)}', '${here}', '${OWN}', '${FIRM}', '${ANN
 			relations: [],
 			revealing: [],
 		}
-		expect(await reachOf('', ref)).toEqual({ topics: [`tasks@project/${FIRM}/${OWN}`], whole: true })
-		expect(await reachOf('', within)).toEqual({ topics: [`tasks@firm/${FIRM}`], whole: true })
-		expect(await reachOf('', { ...ref, id: OWN.toUpperCase() })).toEqual({ topics: [], whole: false })
-		expect(await reachOf('', { ...within, values: [FIRM.toUpperCase()] })).toEqual({ topics: [], whole: false })
+		expect(await reachOf('', ref)).toEqual({ topics: [`tasks@project/${FIRM}/${OWN}`], gaps: [] })
+		expect(await reachOf('', within)).toEqual({ topics: [`tasks@firm/${FIRM}`], gaps: [] })
+		expect(await reachOf('', { ...ref, id: OWN.toUpperCase() })).toEqual({ topics: [], gaps: ['unplaced'] })
+		expect(await reachOf('', { ...within, values: [FIRM.toUpperCase()] })).toEqual({ topics: [], gaps: ['unplaced'] })
 		const watching = (firm: string) => ({ ...within, values: [], relations: [{ relation: 'watcher', inside: { dimension: 'firm', values: [firm] } }] })
-		expect(await reachOf('', watching(FIRM))).toEqual({ topics: [], whole: true })
-		expect(await reachOf('', watching(FIRM.toUpperCase()))).toEqual({ topics: [], whole: false })
+		expect(await reachOf('', watching(FIRM))).toEqual({ topics: [], gaps: [] })
+		expect(await reachOf('', watching(FIRM.toUpperCase()))).toEqual({ topics: [], gaps: ['unplaced'] })
 	})
 })
 
@@ -225,14 +246,30 @@ test('an id of a dimension without a table is a node only as a column of any typ
 	expect(await known('1e2', '100.0', '100.', '.5e1', '1E+2', '0x64', '0b11', '-0o7')).toEqual([])
 })
 
+test('a table that says it is silent is asked for by the clock, whoever reads it and however', () => {
+	const silent = tableModels(readTables(
+		{ logs: { columns: ['id'], foreignKeys: [] }, words: { columns: ['id'], foreignKeys: [] } },
+		{
+			logs: { scope: { app: 'what happened' }, actions: { read: 'work.read' }, live: false },
+			words: { scope: { reference: 'the same for everybody' }, actions: { read: 'work.read' }, live: false },
+		},
+		{ dimensions: { firm: {} }, actions: { 'work.read': 'Read' } },
+	))
+	const [logs, words] = [modelOf(silent, 'logs'), modelOf(silent, 'words')]
+	if (logs === undefined || words === undefined) throw new Error('no table')
+	const grant = { kind: 'app', actions: ['work.read'], principal: ANN, public: false } as const
+	expect(liveReach({}, logs, grant, { relations: {}, nodes: {} })).toEqual({ topics: [], gaps: ['table_off'] })
+	expect(referenceReach(words)).toEqual({ topics: [], gaps: ['table_off'] })
+})
+
 test('whoever may count more rows than they read hears of those they read, and looks for the rest by the clock', () => {
 	const firms = modelOf(models, 'firms')
 	if (firms === undefined) throw new Error('no table')
 	const reach = (...actions: [string, ...string[]]) =>
 		liveReach(relations, firms, { kind: 'app', actions, principal: ANN, public: false }, { relations: {}, nodes: {} })
-	expect(reach('work.read')).toEqual({ topics: ['firms@*'], whole: true })
-	expect(reach('work.read', 'work.count')).toEqual({ topics: ['firms@*'], whole: false })
-	expect(reach('work.count')).toEqual({ topics: [], whole: false })
+	expect(reach('work.read')).toEqual({ topics: ['firms@*'], gaps: [] })
+	expect(reach('work.read', 'work.count')).toEqual({ topics: ['firms@*'], gaps: ['counted'] })
+	expect(reach('work.count')).toEqual({ topics: [], gaps: ['unread'] })
 })
 
 test('whoever may also write what they may not read hears of what they read, and looks for the rest by the clock', () => {
@@ -242,9 +279,9 @@ test('whoever may also write what they may not read hears of what they read, and
 		liveReach(relations, settings, { kind: 'app', actions, principal: ANN, public: false }, { relations: {}, nodes: {} })
 	// `work.count` reads every setting here.
 	const told = [expect.stringMatching(/^settings\?[0-9a-f]{12}@\*$/)]
-	expect(reach('work.read')).toEqual({ topics: told, whole: true })
+	expect(reach('work.read')).toEqual({ topics: told, gaps: [] })
 	// Written by the one action, a closed row is read by its key; and by the other one also a column of its own.
-	expect(reach('work.read', 'work.write')).toEqual({ topics: told, whole: false })
-	expect(reach('work.count', 'work.write')).toEqual({ topics: ['settings@*'], whole: true })
-	expect(reach('work.count', 'work.audit')).toEqual({ topics: ['settings@*'], whole: false })
+	expect(reach('work.read', 'work.write')).toEqual({ topics: told, gaps: ['written'] })
+	expect(reach('work.count', 'work.write')).toEqual({ topics: ['settings@*'], gaps: [] })
+	expect(reach('work.count', 'work.audit')).toEqual({ topics: ['settings@*'], gaps: ['written'] })
 })

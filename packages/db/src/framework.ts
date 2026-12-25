@@ -25,6 +25,7 @@ export type { JobLeases, JobLeaseState, JobOutcome, LeaseChange, LeaseProjection
 export type { FinishWakes, JobWakes, NewWake, ScheduledFire, Wake, WakeReason } from './job-wakes'
 export type { LiveBatch, LiveChanges, LiveSilence } from './live-changes'
 export type { ChangedAccess, MarkedRows, Told } from './live-readers'
+export type { LiveAnswer, LiveQuestion, ReadLog, SiteRead } from './live-reads'
 export type { NewNotification, NotificationAbout, Notifications, StoredNotification } from './notifications'
 export type { DataAccess, DataHandles, DataSite } from './orm'
 export type { PushBinding, PushInboxSubscription, PushRecordOutcome, PushSubscriptionKeys, PushSubscriptions } from './push-subscriptions'

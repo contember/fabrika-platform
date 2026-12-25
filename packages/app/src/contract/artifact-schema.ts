@@ -550,6 +550,7 @@ const tablePolicy: z.ZodType<TablePolicyArtifact> = z.strictObject({
 			through: z.strictObject({ table: name, key: name, column: name }).nullable(),
 			when: condition.nullable(),
 			columns: names,
+			tells: names.nonempty().optional(),
 			expires: nullableName,
 		})).nonempty().optional(),
 	}).refine((live) => live.streams.length > 0 || live.access !== undefined, 'a table that tells nobody of a change has no live').optional(),
