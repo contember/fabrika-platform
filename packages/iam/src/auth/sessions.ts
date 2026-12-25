@@ -65,7 +65,7 @@ export async function currentLogin(request: Request, services: Services): Promis
 /** A login a proven first factor opens. */
 export interface LoginInput {
 	principalId: string
-	/** `sign_in_revision` of the principal, as its first factor saw it; a login that a password action opens reads it once the action is done. */
+	/** `sign_in_revision` of the principal, as its first factor saw it. */
 	signInRevision: number
 	idpSub?: string | null
 	email?: string | null

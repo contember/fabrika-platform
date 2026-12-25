@@ -51,7 +51,7 @@ describe('password persistence', () => {
 		})
 
 		expect(await h.repositories.passwords.completeAction({ tokenHash: 'enrollment-hash', purpose: 'enrollment', password: STORED }))
-			.toEqual({ principalId: principal.id })
+			.toMatchObject({ principalId: principal.id })
 		expect(
 			await h.repositories.passwords.completeAction({
 				tokenHash: 'enrollment-hash',

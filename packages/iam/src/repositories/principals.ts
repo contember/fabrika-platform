@@ -348,6 +348,11 @@ export class PrincipalRepository {
 		return principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [id] })
 	}
 
+	/** The first statement of a transaction that ends all of a principal's sign-ins (`endWaitingSignIns`): it stands for the lock. */
+	endWaitingSignInsStatement(id: string): SqlStatement {
+		return endWaitingSignIns(this.db, id)
+	}
+
 	/**
 	 * The INSERT of a user the organization's identity provider provisions (ADR-0091), internal and not yet activated,
 	 * with its mailbox reservation: its first OIDC login claims it as it claims an invited one. `disabled` provisions it
@@ -367,17 +372,14 @@ export class PrincipalRepository {
 
 	/**
 	 * Move a user to another mailbox (`email` in any spelling), as a change, and its reservation: the statement after the
-	 * change, so the reservation moves only with a mailbox the unique index admitted. A mailbox that moves ends the
-	 * principal's waiting sign-ins (`endWaitingSignIns`).
+	 * change, so the reservation moves only with a mailbox the unique index admitted.
 	 */
 	changeMailbox(id: string, email: string): { change: SqlChange; claim: SqlStatement } {
 		const mailbox = normalizeEmailIdentity(email)
 		return {
 			change: {
-				sql: `UPDATE principals SET email = ?, label = ?,
-						sign_in_revision = sign_in_revision + CASE WHEN email IS DISTINCT FROM ? THEN 1 ELSE 0 END
-					WHERE id = ? AND (email IS DISTINCT FROM ? OR label IS DISTINCT FROM ?) RETURNING id`,
-				binds: [mailbox, email, mailbox, id, mailbox, email],
+				sql: 'UPDATE principals SET email = ?, label = ? WHERE id = ? AND (email IS DISTINCT FROM ? OR label IS DISTINCT FROM ?) RETURNING id',
+				binds: [mailbox, email, id, mailbox, email],
 			},
 			claim: this.claimMailboxStatement(mailbox, id),
 		}

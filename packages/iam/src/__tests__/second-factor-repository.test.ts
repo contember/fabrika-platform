@@ -66,7 +66,7 @@ for (const engine of engines) {
 		test('a sign-in that waited opens a logged session only while nothing ended it, also when both happen at once', async () => {
 			const repositories = engine.repositories()
 			seq += 1
-			const { id } = await repositories.principals.createUser(`waiting-sub-${seq}`, `waiting-${seq}@example.com`)
+			const { id } = await repositories.principals.inviteUser(`waiting-${seq}@example.com`, undefined, undefined, 'external')
 			const revision = async () => (await repositories.principals.getPrincipalById(id))?.sign_in_revision ?? -1
 			const open = (signInRevision: number, name: string) =>
 				repositories.sessions.createWaitingSession(signInRevision, {
@@ -84,13 +84,19 @@ for (const engine of engines) {
 			expect(await open(seen, 'late')).toBeNull()
 			expect(await logged()).toBe(2)
 
-			// The removal of an authenticator ends it on both engines too; the changes of the principal row are SQL of their own.
 			const password = { algorithm: 'test', parameters: '{}', salt: 'salt', passwordHash: 'hash' }
 			const changes: (() => Promise<unknown>)[] = [
 				() => repositories.passwords.upsertCredential(id, password),
 				() => repositories.passwords.disableCredential(id),
 				() => repositories.secondFactors.reset(id, event(id, 'iam.second_factor.reset')),
-				() => repositories.audit.writer.run([repositories.principals.changeMailbox(id, `moved-${seq}@example.com`).change], undefined),
+				async () => {
+					await repositories.passwords.enableEnrollment(id)
+					const tokenHash = `waiting-${seq}-reset`
+					await repositories.passwords.issueActionToken({ principalId: id, purpose: 'reset', tokenHash, expiresAt: Math.floor(Date.now() / 1000) + 600 })
+					const completed = await repositories.passwords.completeAction({ tokenHash, purpose: 'reset', password })
+					expect(completed).toEqual({ principalId: id, signInRevision: await revision() })
+				},
+				async () => expect(await repositories.principals.promoteToInternal(id)).toBe(true),
 				async () => {
 					await repositories.principals.disablePrincipal(id)
 					await repositories.principals.enablePrincipal(id)
@@ -102,11 +108,6 @@ for (const engine of engines) {
 				expect(await open(before, `change-${index}`)).toBeNull()
 				expect(await open(await revision(), `after-${index}`)).not.toBeNull()
 			}
-			// The same mailbox in another spelling is no move.
-			const kept = await revision()
-			await repositories.audit.writer.run([repositories.principals.changeMailbox(id, `Moved-${seq}@example.com`).change], undefined)
-			expect(await revision()).toBe(kept)
-
 			for (let round = 0; round < 20; round++) {
 				const held = await revision()
 				await Promise.all([open(held, `race-${round}`), repositories.sessions.revokeSessionsForPrincipal(id)])

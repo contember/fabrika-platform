@@ -133,7 +133,7 @@ export class SessionRepository {
 	/**
 	 * `createSession` for a login that waited for its second factor, while the principal's sign-ins are still at the
 	 * revision its first factor saw (`endWaitingSignIns`). Null otherwise, and nothing is written. On Postgres both sides
-	 * start at the principal row, so a change comes either before this and refuses it, or after it and ends the session.
+	 * start at the principal row, so a change that comes first refuses this, and one that comes after finds the session.
 	 */
 	async createWaitingSession(signInRevision: number, input: NewSession, log: AuthLogInput): Promise<string | null> {
 		const id = uuidv7()
@@ -382,8 +382,8 @@ export class SessionRepository {
 	}
 
 	/**
-	 * The revocation of every live session of a principal, as a change an audited deprovisioning groups with others. Its
-	 * waiting sign-ins end with the change of the principal row in the same transaction (`endWaitingSignIns`).
+	 * The revocation of every live session of a principal, as a change an audited deprovisioning groups with others. The
+	 * same transaction ends its waiting sign-ins: with the disabling, or with `endWaitingSignIns` as its first statement.
 	 */
 	revokeSessionsForPrincipalChange(principalId: string): SqlChange {
 		return { sql: 'UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL RETURNING id', binds: [unixNow(), principalId] }

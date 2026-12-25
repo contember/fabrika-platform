@@ -399,7 +399,7 @@ export async function handlePasswordAction(
 	// session issued here makes silent.
 	return issueSession(request, services, env, ctx, {
 		principalId: completedPrincipal.id,
-		signInRevision: completedPrincipal.sign_in_revision,
+		signInRevision: completed.signInRevision,
 		email: completedPrincipal.email,
 		authenticationMethod: 'password',
 		redirect: landingUrl(presentation),

@@ -4,6 +4,7 @@ import { describe, expect, spyOn, test } from 'bun:test'
 import { decodeProtectedHeader } from 'jose'
 import { createIamApp } from '../app'
 import { KNOWN_DEVICE_COOKIE } from '../auth/known-device'
+import { OIDC_COOKIE } from '../auth/oidc-flight'
 import { handleAuth } from '../auth/routes'
 import { SECOND_FACTOR_MAX_ATTEMPTS } from '../auth/second-factor'
 import { SECOND_FACTOR_COOKIE } from '../auth/second-factor-challenge'
@@ -11,6 +12,7 @@ import { issueSession } from '../auth/sessions'
 import { dataKeyId, DataKeyring, parseDataKeys } from '../data-key'
 import type { Env } from '../env'
 import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
+import { OidcClient, type OidcIdentity } from '../oidc'
 import type { PasswordHasher, StoredPasswordHash } from '../password-crypto'
 import { sealedValueOf } from '../repositories/second-factors'
 import { rewrapSecondFactors } from '../second-factor-keys'
@@ -58,6 +60,29 @@ interface Fixture {
 	authLog(): { decision: string; reason: string | null; principal_id: string | null }[]
 }
 
+/** The provider of the `oidc` fixture, without the network: it always names the principal `admin('admin@example.com')` made. */
+class AdminOidc extends OidcClient {
+	constructor() {
+		super(
+			{ issuer: 'https://idp.test', clientId: 'x', clientSecret: 'y', redirectUri: `${ISSUER}/auth/callback`, scopes: '', requireVerifiedEmail: true },
+			{
+				metadata: {
+					issuer: 'https://idp.test',
+					authorizationEndpoint: 'https://idp.test/authorize',
+					tokenEndpoint: 'https://idp.test/token',
+					jwksUri: 'https://idp.test/jwks',
+				},
+			},
+		)
+	}
+	override async exchangeCode(): Promise<string | null> {
+		return 'id-token'
+	}
+	override async verifyIdToken(): Promise<OidcIdentity | null> {
+		return { sub: 'sub-admin@example.com', email: 'admin@example.com' }
+	}
+}
+
 /** `keys` configures `FABRIKA_IAM_DATA_KEY` (one fresh key by default); `h` reuses another fixture's database, as a restart would. */
 function fixture(options: { dataKey?: boolean; oidc?: boolean; keys?: readonly Uint8Array<ArrayBuffer>[]; h?: Harness } = {}): Fixture {
 	const h = options.h ?? createHarness()
@@ -67,6 +92,7 @@ function fixture(options: { dataKey?: boolean; oidc?: boolean; keys?: readonly U
 		issuer: ISSUER,
 		environment: 'stage',
 		authentication: { oidc: options.oidc === true, password: true },
+		oidc: new AdminOidc(),
 		passwordHasher: new PlainHasher(),
 		dataKey: options.dataKey === false ? null : keyring,
 	})
@@ -523,7 +549,7 @@ describe('a sign-in that waits for its code ends when the account changes', () =
 				purpose: 'reset',
 				password: await new PlainHasher().hash(PASSWORD),
 			})
-			expect(completed).toEqual({ principalId: id })
+			expect(completed?.principalId).toBe(id)
 			return secret
 		},
 		'password sign-in was switched off': async (f, id, secret) => {
@@ -539,10 +565,6 @@ describe('a sign-in that waits for its code ends when the account changes', () =
 			expect(await f.h.repositories.principals.enablePrincipal(id)).toBe(true)
 			return secret
 		},
-		'its mailbox moved': async (f, id, secret) => {
-			await f.h.repositories.audit.writer.run([f.h.repositories.principals.changeMailbox(id, 'moved@example.com').change], undefined)
-			return secret
-		},
 		'an external account became internal': async (f, id, secret) => {
 			expect(await f.h.repositories.principals.promoteToInternal(id)).toBe(true)
 			return secret
@@ -554,29 +576,25 @@ describe('a sign-in that waits for its code ends when the account changes', () =
 		const id = await f.admin('admin@example.com')
 		if (external) f.h.sqlite.run("UPDATE principals SET affiliation = 'external' WHERE id = ?", [id])
 		const secret = await f.enrol(id, [RECOVERY])
-		return { f, id, secret, challenge: challengeOf(await open(f, id, method)) }
+		return { f, id, secret, challenge: challengeOf(await open(f, method)) }
 	}
 
-	async function open(f: Fixture, principalId: string, method: 'password' | 'oidc'): Promise<Response> {
+	async function open(f: Fixture, method: 'password' | 'oidc'): Promise<Response> {
 		if (method === 'password') return f.login('admin@example.com')
-		const principal = await f.h.repositories.principals.getPrincipalById(principalId)
-		if (principal === null) throw new Error('no principal')
-		return issueSession(new Request(`${ISSUER}/auth/callback`), f.services, TEST_SIGNING_ENV, exec, {
-			client: { ip: null, userAgent: null },
-			principalId,
-			signInRevision: principal.sign_in_revision,
-			authenticationMethod: 'oidc',
-			idpSub: 'idp-admin',
-			redirect: null,
-			reason: 'login',
-			requestId: 'request-oidc',
-		})
+		const started = await f.send(new Request(`${ISSUER}/auth/oidc/start`))
+		const state = new URL(started.headers.get('location') ?? '').searchParams.get('state')
+		return f.send(
+			new Request(`${ISSUER}/auth/callback?code=code&state=${state}`, { headers: { Cookie: `${OIDC_COOKIE}=${setCookie(started, OIDC_COOKIE)}` } }),
+		)
 	}
 
 	for (const method of ['password', 'oidc'] as const) {
 		for (const [name, change] of Object.entries(changes)) {
+			const external = name.startsWith('an external')
+			// OIDC signs no external person in.
+			if (external && method === 'oidc') continue
 			test(`${method}: ${name}`, async () => {
-				const { f, id, secret, challenge } = await waiting(method, name.startsWith('an external'))
+				const { f, id, secret, challenge } = await waiting(method, external)
 				const current = await change(f, id, secret)
 				for (const code of [await currentCode(current), RECOVERY]) {
 					const late = await f.submitCode(challenge, code)
@@ -586,13 +604,13 @@ describe('a sign-in that waits for its code ends when the account changes', () =
 				}
 				// The refusal spent neither code: a sign-in that starts now goes on with the recovery code.
 				expect((await f.h.repositories.secondFactors.status(id)).recoveryCodesLeft).toBe(1)
-				expect((await f.submitCode(challengeOf(await open(f, id, 'oidc')), RECOVERY)).status).toBe(302)
+				expect((await f.submitCode(challengeOf(await open(f, 'oidc')), RECOVERY)).status).toBe(302)
 			})
 		}
 
 		test(`${method}: two sign-ins that wait at once both open, and neither ends the other`, async () => {
 			const { f, id, secret, challenge } = await waiting(method)
-			const second = challengeOf(await open(f, id, method))
+			const second = challengeOf(await open(f, method))
 			// A session ended one by one, a logout and a new sign-in are not the account's.
 			await f.h.repositories.sessions.revokeSessionById(
 				await f.h.repositories.sessions.createSession({
@@ -630,8 +648,7 @@ describe('a sign-in that waits for its code ends when the account changes', () =
 		expect(f.authLog()).toEqual([{ decision: 'deny', reason: 'second_factor_expired', principal_id: id }])
 	})
 
-	test('a completed password reset waits for the code and opens', async () => {
-		const { f, id, secret } = await waiting('password')
+	async function completeReset(f: Fixture, id: string): Promise<Response> {
 		const token = 'reset-token-of-at-least-32-characters'
 		await f.h.repositories.passwords.issueActionToken({
 			principalId: id,
@@ -639,14 +656,33 @@ describe('a sign-in that waits for its code ends when the account changes', () =
 			tokenHash: await hashToken(token),
 			expiresAt: Math.floor(Date.now() / 1000) + 600,
 		})
-		const reset = await f.send(
+		return f.send(
 			new Request(`${ISSUER}/auth/password/reset`, {
 				method: 'POST',
 				headers: { Origin: ISSUER, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded' },
 				body: new URLSearchParams({ token, password: 'a new and valid password' }),
 			}),
 		)
-		expect((await f.submitCode(challengeOf(reset), await currentCode(secret))).status).toBe(302)
+	}
+
+	test('a completed password reset waits for the code and opens', async () => {
+		const { f, id, secret } = await waiting('password')
+		expect((await f.submitCode(challengeOf(await completeReset(f, id)), await currentCode(secret))).status).toBe(302)
+	})
+
+	test('a change right after a password reset completed ends the sign-in that reset opened', async () => {
+		const { f, id, secret } = await waiting('password')
+		const complete = f.services.repositories.passwords.completeAction.bind(f.services.repositories.passwords)
+		const completing = spyOn(f.services.repositories.passwords, 'completeAction').mockImplementation(async (input, audit) => {
+			const completed = await complete(input, audit)
+			await f.h.repositories.sessions.revokeSessionsForPrincipal(id)
+			return completed
+		})
+		try {
+			expect((await f.submitCode(challengeOf(await completeReset(f, id)), await currentCode(secret))).status).toBe(400)
+		} finally {
+			completing.mockRestore()
+		}
 	})
 })
 

@@ -840,10 +840,10 @@ fails if that stops being true — it is the guard, not documentation of one.
 - **A LOGIN THAT WAITS FOR ITS CODE ENDS WITH THE ACCOUNT STATE IT BEGAN UNDER** (`principals.sign_in_revision`, migration
   0068). The cookie holds the revision the first factor saw, and `createWaitingSession` writes the session only while the
   principal is enabled and still at it, behind the principal lock. Whatever ends all of a principal's sign-ins, changes
-  or disables its password, removes its second factor, disables it, moves its mailbox or promotes it moves the revision
-  on in the same transaction: with `endWaitingSignIns`, or in its own update of the principal row, because one Postgres
-  statement updates a row once. A new change of that kind must do the same. A revision, not a time: IAM's timestamps are whole seconds, and
-  a sign-out with no open session leaves no other trace.
+  or disables its password, removes its second factor, disables or promotes it, or moves its mailbox or enables it through
+  SCIM, moves the revision on in the same transaction: with `endWaitingSignIns`, or in its own update of the principal
+  row, because one Postgres statement updates a row once. A new change of that kind must do the same. A revision, not a
+  time: IAM's timestamps are whole seconds, and a sign-out with no open session leaves no other trace.
 - **ONLY AN ADMINISTRATOR ENROLS, AND THE SECRET IS SEALED UNDER `FABRIKA_IAM_DATA_KEY`** (`src/data-key.ts`,
   `repositories/second-factors.ts`). Enrolment (`/auth/second-factor/enrol`) needs a current login whose principal
   `administersIam`. The secret is sealed with Control's vault construction (AES-256-GCM envelope), with the principal
