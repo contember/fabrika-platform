@@ -1,5 +1,5 @@
 import { parseJsonStringArray } from '@fabrika/auth-core'
-import { type SqlDatabase, type SqlStatement } from '@fabrika/platform'
+import { ID_SET, idSet, type SqlDatabase, type SqlStatement } from '@fabrika/platform'
 import { type AuditEventInput, AuditWriter, type AuthLogInput, authLogStatement, type SqlChange, type SqlGuard } from './audit'
 import type { LogoutLogInput } from './sessions'
 import { unixNow } from './sql'
@@ -115,9 +115,9 @@ export class TerminalRepository {
 			return byTerminal
 		}
 		const { results } = await this.db
-			.prepare(`SELECT terminal_id, app, ceiling FROM terminal_asserters WHERE terminal_id IN (${terminalIds.map(() => '?').join(', ')})
+			.prepare(`SELECT terminal_id, app, ceiling FROM terminal_asserters WHERE terminal_id IN (${ID_SET})
 				ORDER BY terminal_id, app`)
-			.bind(...terminalIds)
+			.bind(idSet(terminalIds))
 			.all<TerminalAsserterRow>()
 		for (const row of results) {
 			const asserters = byTerminal.get(row.terminal_id) ?? []

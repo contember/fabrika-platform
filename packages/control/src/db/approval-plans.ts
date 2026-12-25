@@ -1,4 +1,4 @@
-import type { SqlDatabase } from '@fabrika/platform'
+import { ID_SET, idSet, type SqlDatabase } from '@fabrika/platform'
 import { firstRow } from './returning'
 
 export type ApprovalPlanRowState = 'pending' | 'approved' | 'rejected' | 'revoked'
@@ -239,9 +239,9 @@ export class ApprovalPlanRepository {
 		if (reviewIds.length === 0) return new Set()
 		const { results } = await this.db
 			.prepare(
-				`SELECT review_id FROM approval_plan_github_reviews WHERE app_id = ? AND env = ? AND review_id IN (${reviewIds.map(() => '?').join(', ')})`,
+				`SELECT review_id FROM approval_plan_github_reviews WHERE app_id = ? AND env = ? AND review_id IN (${ID_SET})`,
 			)
-			.bind(appId, env, ...reviewIds)
+			.bind(appId, env, idSet(reviewIds))
 			.all<{ review_id: string }>()
 		return new Set(results.map((row) => row.review_id))
 	}

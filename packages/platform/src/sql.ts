@@ -59,3 +59,15 @@ export interface SqlDatabase {
 	prepare(sql: string): SqlStatement
 	batch<T = Record<string, unknown>>(statements: SqlStatement[]): Promise<SqlQueryResult<T>[]>
 }
+
+/**
+ * A set of ids in ONE bound value: D1 binds at most 100 values to a statement, so an `IN (?, ?, …)` over a list that can
+ * grow past that fails on Cloudflare alone. Write `id IN (${ID_SET})` and bind `idSet(ids)`; an empty set matches nothing.
+ * A JSON object, because `json_each` over an object is the one form with a text `key` in SQLite and Postgres alike.
+ */
+export const ID_SET = 'SELECT key FROM json_each(?)'
+
+/** The value `ID_SET` binds. */
+export function idSet(ids: Iterable<string>): string {
+	return JSON.stringify(Object.fromEntries(Array.from(ids, (id) => [id, 0])))
+}
