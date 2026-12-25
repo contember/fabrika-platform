@@ -1221,7 +1221,8 @@ export interface RecoveryTarget {
  * refused because of a rewound migration, the environment's newest bookmark migration; under a finished maintenance,
  * backup or the like, a restore or a relocation that is not settled (`unsettledPointerMove`), which only opens. Any other
  * running one resumes or opens, a restore or a relocation only while no maintenance opened the environment after it, since
- * a resume brings the data it copied before; a failed one opens, and rolls back and opens first when `startRecovery` would accept that. `null` while nothing is stuck.
+ * a resume brings the data it copied before; a failed one opens, and rolls back and opens first when `startRecovery` would
+ * accept that. `null` while nothing is stuck.
  */
 export async function recoveryTarget(
 	deps: { repositories: RecoveryRecords },
@@ -1253,8 +1254,9 @@ export async function recoveryTarget(
 	}
 	const stoppedBy = operation.id === newest.id ? null : newest
 	if (operation.state === 'running') {
-		const reopened = PASS_OWNED.has(operation.kind)
-			&& (await records.finishedSince(target.appId, target.env, operation.id, 'maintenance'))
+		const root = await chainRoot(records, operation)
+		const reopened = PASS_OWNED.has(root.kind)
+			&& (await records.finishedSince(target.appId, target.env, root.id, 'maintenance'))
 				.some((maintenance) => maintenance.state === 'succeeded' && maintenance.target_mode === 'open')
 		return { operation, resolutions: reopened ? ['open'] : ['resume', 'open'], stoppedBy }
 	}
@@ -1264,6 +1266,19 @@ export async function recoveryTarget(
 	}
 	// A failed recovery of an operation that ended since: the recovery itself is what an open recovers.
 	return { operation: newest, resolutions: ['open'], stoppedBy: null }
+}
+
+/** The operation a chain of recoveries starting at `operation` recovers. */
+async function chainRoot(records: ControlRepositories['dataOperations'], operation: DataOperationRow): Promise<DataOperationRow> {
+	const seen = new Set<string>()
+	let root = operation
+	while (root.kind === 'recovery' && root.recovers_operation_id !== null && !seen.has(root.id)) {
+		seen.add(root.id)
+		const recovered = await records.get(root.recovers_operation_id)
+		if (recovered === null) break
+		root = recovered
+	}
+	return root
 }
 
 type RecoveryRecords = Pick<ControlRepositories, 'dataOperations' | 'restores' | 'relocations' | 'runs'>
@@ -3954,18 +3969,16 @@ class OperationDriver {
 	 * What a recovery that names `operation` acts on, `null` when that is not what the environment is stuck on now
 	 * (`recoveryTarget`) or the target does not take `resolution`. The target may be named by its own id, by the newest
 	 * operation that stopped on it, or by one whose chain leads to the same operation: another recovery of it, or the
-	 * operation itself under a recovery that still runs. A maintenance or a backup above an unsettled restore or relocation
-	 * records no link to it, so the target itself is recovered.
+	 * operation itself under a recovery that still runs. A maintenance, a backup or a recovery of one above an unsettled
+	 * restore or relocation records no link to it, so the target itself is recovered.
 	 */
 	async stuckOn(operation: DataOperationRow, resolution: DataOperationResolution): Promise<DataOperationRow | null> {
 		const target = await recoveryTarget(this.deps, this.target)
 		this.lease.assertHeld()
 		if (target === null || !target.resolutions.includes(resolution)) return null
-		if (operation.id === target.operation.id) return operation
-		if (operation.id === target.stoppedBy?.id) {
-			return operation.kind !== 'recovery' && PASS_OWNED.has(target.operation.kind) ? target.operation : operation
-		}
-		return (await this.recovered(operation.id)).id === (await this.recovered(target.operation.id)).id ? operation : null
+		if ((await this.recovered(operation.id)).id === (await this.recovered(target.operation.id)).id) return operation
+		if (operation.id !== target.stoppedBy?.id) return null
+		return PASS_OWNED.has(target.operation.kind) ? target.operation : operation
 	}
 
 	private async require(id: string): Promise<DataOperationRow> {
