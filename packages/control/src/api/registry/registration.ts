@@ -210,7 +210,8 @@ export async function assertTargetFree(
 		env: row.env,
 		target: parseStoredEnvelope(row.provider_target_json, `target for ${row.app_id}/${row.env}`),
 	}))
-	const refusal = c.provider.targetRefusal({ appId: app.id, target, registered })
+	const applications = (await c.repositories.registry.listApps()).map(({ id }) => id)
+	const refusal = c.provider.targetRefusal({ appId: app.id, target, registered, applications })
 	if (refusal !== null) fail(409, refusal)
 }
 

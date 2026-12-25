@@ -1099,7 +1099,8 @@ export interface ControlProvider {
 	normalizeRegistration?(input: ProviderRegistrationInput): ProviderRegistration
 	/**
 	 * Why an environment of `appId` may not have this normalized target, or null: it names what belongs to another
-	 * application among `registered`, every deployment of this provider. Pure. Control asks before it saves an environment
+	 * application. `registered` is every deployment of this provider, `applications` the id of every application, with or
+	 * without an environment. Pure. Control asks before it saves an environment
 	 * and refuses the save with the answer, so the answer does not say which application. Absent means a target names nothing
 	 * two applications could share.
 	 */
@@ -1107,6 +1108,7 @@ export interface ControlProvider {
 		readonly appId: string
 		readonly target: ProviderEnvelope
 		readonly registered: readonly ProviderRegisteredDeployment[]
+		readonly applications: readonly string[]
 	}): string | null
 	resolveSource?(input: ProviderSourceResolutionInput): Promise<ProviderSourceResolution>
 	/**

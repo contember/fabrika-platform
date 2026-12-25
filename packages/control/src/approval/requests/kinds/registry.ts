@@ -156,7 +156,7 @@ const NEW_ENVIRONMENT: EnvironmentFields = {
  * Refuse, when it is asked for, what the put would refuse before it calls the provider. An absent environment reaches
  * here only when it starts protected (`requestReachOf`), and its creation is checked as the put checks it.
  */
-async function admitEnvironmentPut(c: RequestActionContext, input: PutEnvironmentInput): Promise<void> {
+export async function admitEnvironmentPut(c: RequestActionContext, input: PutEnvironmentInput): Promise<void> {
 	const app = (await c.repositories.registry.getApp(input.appId)) ?? fail(404, 'app not found')
 	const appEnv = await c.repositories.registry.getAppEnv(input.appId, input.env)
 	const body = input.environment

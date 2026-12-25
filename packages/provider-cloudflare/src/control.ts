@@ -372,22 +372,29 @@ const recordedStateNamespace = (target: ProviderEnvelope | undefined): string | 
 
 /**
  * Why a deployment of `app` may not keep its oblaka state in the namespace its target names, or null. The state records
- * what an application owns, so it is another application's when it is the default `<app>-state` of a registered one or
- * one that an environment of it names. A registered application keeps its own default whoever else names it: the one
- * that names it is refused. Environments of one application may share a namespace, which keeps their state by environment.
+ * what an application owns, so it is another application's when it is the default `<app>-state` of one of `applications`
+ * or one that a deployment of it names. A deployed application keeps its own default whoever else names it: the one that
+ * names it is refused. So an application without a deployment is refused while another one names its default, whatever
+ * it names itself. Environments of one application may share a namespace, which keeps their state by environment.
  */
-const stateNamespaceRefusal = (app: string, target: ProviderEnvelope, deployments: readonly InstallationDeployment[]): string | null => {
-	const named = recordedStateNamespace(target)
+const stateNamespaceRefusal = (
+	app: string,
+	target: ProviderEnvelope,
+	deployments: readonly InstallationDeployment[],
+	applications: readonly string[],
+): string | null => {
 	const ownDefault = `${app}${STATE_NAMESPACE_SUFFIX}`
-	const namespace = named ?? ownDefault
-	if (named !== undefined && PLATFORM_RESOURCE_NAMES.has(named)) {
-		return `state namespace \`${named}\` is a Fabrika platform resource and cannot be used by an app`
+	const namespace = recordedStateNamespace(target) ?? ownDefault
+	if (PLATFORM_RESOURCE_NAMES.has(namespace)) {
+		return `state namespace \`${namespace}\` is a Fabrika platform resource and cannot be used by an app`
 	}
-	if (namespace === ownDefault && deployments.some((deployment) => deployment.app === app)) return null
-	const foreign = deployments.some((deployment) =>
-		deployment.app !== app
-		&& (namespace === `${deployment.app}${STATE_NAMESPACE_SUFFIX}` || namespace === recordedStateNamespace(deployment.target))
-	)
+	const deployed = deployments.some((deployment) => deployment.app === app)
+	const named = new Set(deployments.filter((deployment) => deployment.app !== app).map((deployment) => recordedStateNamespace(deployment.target)))
+	if (!deployed && named.has(ownDefault)) {
+		return `an environment of another application keeps its deployment state in \`${ownDefault}\`, the default of application \`${app}\`; choose another application id`
+	}
+	if (namespace === ownDefault) return null
+	const foreign = named.has(namespace) || applications.some((id) => id !== app && namespace === `${id}${STATE_NAMESPACE_SUFFIX}`)
 	return foreign
 		? `state namespace \`${namespace}\` keeps the deployment state of another application; name one in the target's \`stateNamespace\` that only this application uses`
 		: null
@@ -495,7 +502,9 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 	}
 	const stateless = release !== undefined && !runsInObject(release)
 	if (stateless) assertStatelessEnvironment(input.managedEnvironment, release)
-	const refusal = stateNamespaceRefusal(input.app.id, input.environment.target, deployments ?? [])
+	const refusal = deployments === undefined
+		? null
+		: stateNamespaceRefusal(input.app.id, input.environment.target, deployments, deployments.map(({ app }) => app))
 	if (refusal !== null) throw new Error(`cloudflare: ${refusal}`)
 	const source = await awaitWithSignal(input.signal, () => options.prepareClone(input.app.source, input.signal, input.sourceBinding))
 	const installationApps = deployments?.map((deployment) => appEnvironmentId(deployment.app, deployment.env))
@@ -686,8 +695,10 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	// A contract's private service runs in a container the platform owns (ADR-0097); `buildJob` refuses it below the gate.
 	servesServices: true,
 	normalizeRegistration,
-	targetRefusal: ({ appId, target, registered }) =>
-		stateNamespaceRefusal(appId, target, registered.map((deployment) => ({ app: deployment.appId, env: deployment.env, target: deployment.target }))),
+	targetRefusal: ({ appId, target, registered, applications }) => {
+		const deployments = registered.map((deployment) => ({ app: deployment.appId, env: deployment.env, target: deployment.target }))
+		return stateNamespaceRefusal(appId, target, deployments, applications)
+	},
 	environmentRemains: async ({ environment, signal }) => {
 		if (environment.kind === 'dev') throw new Error('Cloudflare runs no dev environment (ADR-0049)')
 		const target = decodeEnvelope('target', 'cloudflare', environment.target, cloudflareStoredTargetCodec)

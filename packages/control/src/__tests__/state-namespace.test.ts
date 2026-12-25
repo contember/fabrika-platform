@@ -7,6 +7,7 @@ import type { ControlProvider, ProviderEnvelope } from '@fabrika/provider-contra
 import { describe, expect, test } from 'bun:test'
 import { admitNewAppEnvPut, putAppEnvUseCase } from '../api/registry/environments'
 import { registerAppUseCase } from '../api/registry/registration'
+import { admitEnvironmentPut } from '../approval/requests/kinds/registry'
 import { createHarness } from './helpers/harness'
 import { allowAllAuth } from './helpers/iam'
 
@@ -49,6 +50,8 @@ function open() {
 			if (app === null) throw new Error(`no application ${id}`)
 			await admitNewAppEnvPut(c, app, env, { target: target(stateNamespace), artifact })
 		},
+		request: (appId: string, env: string, stateNamespace?: string) =>
+			admitEnvironmentPut(c, { appId, env, environment: { target: target(stateNamespace), artifact } }),
 		stored: async (id: string, env: string) => (await repositories.registry.getAppEnv(id, env))?.provider_target_json,
 	}
 }
@@ -83,14 +86,33 @@ describe('the state namespace of a Cloudflare environment', () => {
 	test('a new application is refused while an environment of another one names its default', async () => {
 		const f = open()
 		await f.register('notes', 'shop-state')
-		await expect(f.register('shop')).rejects.toThrow(FOREIGN)
+		// Also with a namespace of its own: once registered, its default would be refused to the application that uses it.
+		for (const named of [undefined, 'shop-deploys']) {
+			await expect(f.register('shop', named)).rejects.toThrow('an environment of another application keeps its deployment state in `shop-state`')
+		}
 		expect(await f.repositories.registry.getApp('shop')).toBeNull()
-		await f.register('shop', 'shop-deploys')
+		await f.put('notes', 'prod', 'shop-state')
+	})
+
+	test('is refused when it is the default one of a registered application that has no environment', async () => {
+		const f = open()
+		await f.repositories.registry.createApp({ id: 'shop', repoUrl: 'github.com/acme/shop' })
+		await expect(f.register('notes', 'shop-state')).rejects.toThrow(FOREIGN)
+		await f.put('shop', 'prod')
+	})
+
+	test('is refused to an approval request that changes an environment', async () => {
+		const f = open()
+		await f.register('shop')
+		await f.register('notes')
+		await expect(f.request('notes', 'prod', 'shop-state')).rejects.toThrow(FOREIGN)
+		await f.request('notes', 'prod', 'notes-deploys')
 	})
 
 	test("is refused when it is one of the platform's own", async () => {
 		const f = open()
 		await expect(f.register('notes', 'fabrika-iam-state')).rejects.toThrow('is a Fabrika platform resource')
+		await expect(f.register('fabrika-iam')).rejects.toThrow('is a Fabrika platform resource')
 	})
 
 	test("the application's own stays free: its default by name, one its environments share, and an unchanged one", async () => {
