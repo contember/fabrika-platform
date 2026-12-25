@@ -200,7 +200,6 @@ export class LiveHub {
 		const topics = new Set(change.topics)
 		const logged = this.#ports.log.append(change.ids, [...topics], now)
 		if (logged === null) return
-		const cursor = this.#place(now)
 		for (const socket of this.#ports.sockets()) {
 			const connection = socket.connection()
 			const heard = connection.held.filter((group) => group.until > now).flatMap((group) => group.topics.filter((topic) => topics.has(topic)))
@@ -208,7 +207,7 @@ export class LiveHub {
 			this.#tell(socket, now, {
 				type: 'changed',
 				topics: heard,
-				...(connection.external ? {} : { cursor }),
+				...this.#cursor(connection, now),
 				...(change.origin === connection.id ? { origin: connection.id } : {}),
 			})
 		}

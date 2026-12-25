@@ -361,6 +361,18 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			expect(back.heard()).toMatchObject([{ type: 'cursor' }])
 		})
 
+		test('gets a cursor nobody else gets, not even with the same change', () => {
+			const s = setup()
+			const pages = ['eva', 'eva', 'petr'].map((principal) => {
+				const page = s.connect(principal)
+				s.send(page, { type: 'sub', grants: [s.grant(principal, ['tasks@1'])] })
+				return page
+			})
+			s.change(['tasks@1'])
+			const cursors = pages.flatMap((page) => page.heard().flatMap((frame) => 'cursor' in frame && frame.cursor !== undefined ? [frame.cursor] : []))
+			expect([cursors.length, new Set(cursors).size]).toEqual([6, 6])
+		})
+
 		test('cannot tell whether anything happened where it may not look', () => {
 			/** Every frame of a page that listens to one topic, comes and goes, while others may work on something else. */
 			const lived = (others: (s: ReturnType<typeof setup>) => void) => {
