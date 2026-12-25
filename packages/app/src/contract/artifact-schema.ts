@@ -549,7 +549,6 @@ const tablePolicy: z.ZodType<TablePolicyArtifact> = z.strictObject({
 			person: name,
 			through: z.strictObject({ table: name, key: name, column: name }).nullable(),
 			when: condition.nullable(),
-			exact: z.literal(true).optional(),
 			columns: names,
 			expires: nullableName,
 		})).nonempty().optional(),

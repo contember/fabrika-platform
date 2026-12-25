@@ -83,9 +83,7 @@ describe("defineApp's caller in the static reader", () => {
 			return readContractSource(files.set('fabrika.contract.ts', CONTRACT.replace('=> ({', `$&\n\t${page}`)))
 		}
 		const [declared, plain] = [live(CALLER), live('')]
-		const given = { person: 'created_by', through: null, columns: [], expires: null }
-		const when = { anyOf: [{ name: { isNull: true } }, { name: { notEq: 'archived' } }] }
-		expect(declared.tables['orgs']?.live?.access).toEqual([{ ...given, when, exact: true }])
+		expect(declared.tables['orgs']?.live?.access).toEqual([{ person: 'created_by', through: null, when: null, columns: ['name'], expires: null }])
 		expect(plain.tables['orgs']?.live).not.toHaveProperty('access')
 		expect(contractDigest(declared)).toBe(contractDigest(plain))
 	})

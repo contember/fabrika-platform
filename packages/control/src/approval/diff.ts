@@ -2793,13 +2793,11 @@ function keptAccess(name: string, from: TablePolicyArtifact | undefined, to: Tab
 	const conferred = Object.values(from?.confers ?? {})
 	const same = (one: unknown, other: unknown) => canonicalJson(one) === canonicalJson(other)
 	const lost = (from?.live?.access ?? []).flatMap((rule) => {
-		const { person, through, when, exact, columns, expires } = rule
+		const { person, through, when, columns, expires } = rule
 		const relation = conferred.some(({ principal, node, expires: until }) =>
 			principal.split('.')[0] === person && same(columns, [node]) && until === expires
 		)
-		const alike = now.filter((other) =>
-			other.person === person && same(other.through, through) && other.expires === expires && same(other.when, when) && other.exact === exact
-		)
+		const alike = now.filter((other) => other.person === person && same(other.through, through) && other.expires === expires && same(other.when, when))
 		const unsaid = columns.filter((column) => !alike.some((other) => other.columns.includes(column)))
 		if (relation || (alike.length > 0 && unsaid.length === 0)) return []
 		if (alike.length > 0) return [`a change of ${listOf(unsaid, '')} in a row of \`${name}\``]

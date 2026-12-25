@@ -6,7 +6,7 @@ import { installLiveTriggers, PostgresDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
-import { type Database, sessionOf, type SqlDialect } from '../database'
+import { type Database, runFixedStatement, type Session, sessionOf, type SqlDialect } from '../database'
 import { toldOf } from '../live-readers'
 import { postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
 import { FRAMEWORK_MIGRATIONS } from '../migrations'
@@ -80,7 +80,7 @@ const policies = tablePolicies(readTables(
 		},
 	},
 ))
-const stays = { person: 'principal_id', when: { anyOf: [{ state: { isNull: true } }, { state: { notEq: 'left' } }] } } as const
+const stays = { person: 'principal_id', columns: ['state'] } as const
 // An application has one of them; here both kinds of table are one.
 const live = contractLiveTables({
 	tables: withCallerAccess(withCallerAccess(policies, { table: 'people', ...stays }), { table: 'accounts', ...stays }),
@@ -150,6 +150,134 @@ async function openOnPostgres(): Promise<World> {
 			await sql.close()
 		},
 	}
+}
+
+/** The same numbers for the same seed. */
+function randomOf(seed: number): () => number {
+	let state = seed >>> 0
+	return () => {
+		state = (state + 0x6d2b79f5) >>> 0
+		let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
+		mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
+		return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296
+	}
+}
+
+const PERSONS = ['ann', 'bob', 'eva', null]
+const PLACES = ['a', 'b']
+const IDS = ['1', '2', '3', '4']
+const ENDS = [null, '2020-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z', '2040-01-01T00:00:00.000Z']
+const NOTES = [null, 'x', 'y']
+/** The tables whose rows give access, and what their columns may hold. */
+const ACCESS_TABLES: readonly { readonly table: string; readonly columns: Readonly<Record<string, readonly (string | null)[]>> }[] = [
+	{ table: 'staff', columns: { shop_id: PLACES, who: PERSONS, until: ENDS, role: ['lead', 'clerk', null], note: NOTES } },
+	{ table: 'helpers', columns: { shop_id: PLACES, person_id: IDS } },
+	{ table: 'watchers', columns: { shop_id: PLACES, who: ['ann', 'bob', 'eva'], customer_id: IDS } },
+	{ table: 'customers', columns: { shop_id: PLACES, principal_id: PERSONS, state: ['active', 'invited'], sections: NOTES, seen_at: NOTES } },
+	{ table: 'guests', columns: { shop_id: PLACES, principal_id: PERSONS, leaves_at: ENDS } },
+	{ table: 'people', columns: { principal_id: PERSONS, state: [null, 'left', 'LEFT', 'here'], name: NOTES } },
+	{ table: 'accounts', columns: { principal_id: PERSONS, state: [null, 'left', 'here'], name: NOTES } },
+	{ table: 'members', columns: { principal_id: PERSONS, state: ['active', 'ACTIVE', 'gone', null] } },
+]
+
+function randomWrite(random: () => number): string {
+	const one = <T>(all: readonly T[]): T => {
+		const [picked = all[0]] = all.slice(Math.floor(random() * all.length))
+		if (picked === undefined) throw new Error('nothing to pick from')
+		return picked
+	}
+	const text = (value: string | null): string => value === null ? 'null' : `'${value}'`
+	const { table, columns } = one(ACCESS_TABLES)
+	const names = Object.keys(columns)
+	const value = (name: string): string => text(one(columns[name] ?? []))
+	const id = one(IDS)
+	const kind = random()
+	if (kind < 0.4) {
+		const conflict = random() < 0.5 ? 'do nothing' : `(id) do update set ${names.map((name) => `${name} = excluded.${name}`).join(', ')}`
+		return `insert into ${table} (id, ${names.join(', ')}) values ('${id}', ${names.map(value).join(', ')}) on conflict ${conflict}`
+	}
+	if (kind < 0.55) return `delete from ${table} where id = '${id}'`
+	if (kind < 0.65) {
+		const to = one(IDS)
+		return `update ${table} set id = '${to}' where id = '${id}' and not exists (select 1 from ${table} where id = '${to}')`
+	}
+	const name = one(names)
+	return `update ${table} set ${name} = ${value(name)}${random() < 0.8 ? ` where id = '${id}'` : ''}`
+}
+
+const heldRows = z.array(z.record(z.string(), z.union([z.string(), z.null()])))
+
+interface Held {
+	/** What each person has access to, and until when. */
+	readonly access: ReadonlyMap<string, ReadonlyMap<string, string>>
+	/** Every row that names them, as it is. */
+	readonly rows: ReadonlyMap<string, string>
+}
+
+/** Who has access to what, read from the rows as the policies above state it and nothing the triggers are made of. */
+async function heldNow(session: Session): Promise<Held> {
+	const read = async (table: string): Promise<z.output<typeof heldRows>> => {
+		const { columns } = ACCESS_TABLES.find((one) => one.table === table) ?? { columns: {} }
+		const texts = ['id', ...Object.keys(columns)].map((name) => `cast(${name} as text) as ${name}`)
+		return heldRows.parse(await runFixedStatement(session, `select ${texts.join(', ')} from ${table} order by id`, []))
+	}
+	const access = new Map<string, Map<string, string>>()
+	const rows = new Map<string, string>()
+	const give = (person: string | null | undefined, to: string, until: string | null | undefined = null): void => {
+		if (typeof person !== 'string' || (typeof until === 'string' && until < '2021')) return
+		const held = access.get(person) ?? new Map<string, string>()
+		access.set(person, held)
+		const [ends, had] = [until ?? 'never', held.get(to)]
+		if (had === undefined || had < ends) held.set(to, ends)
+	}
+	const named = (person: string | null | undefined, row: unknown): void => {
+		if (typeof person === 'string') rows.set(person, `${rows.get(person) ?? ''}\n${JSON.stringify(row)}`)
+	}
+	const people = await read('people')
+	for (const row of people) {
+		give(row['principal_id'], `people ${row['state']}`)
+		named(row['principal_id'], row)
+	}
+	for (const row of await read('accounts')) {
+		give(row['principal_id'], `accounts ${row['state']}`)
+		named(row['principal_id'], row)
+	}
+	for (const row of await read('members')) {
+		if (row['state']?.toLowerCase() === 'active') give(row['principal_id'], 'members')
+		named(row['principal_id'], row)
+	}
+	for (const row of await read('staff')) {
+		give(row['who'], `works ${row['shop_id']}`, row['until'])
+		if (row['role'] === 'lead') give(row['who'], `leads ${row['shop_id']}`)
+		named(row['who'], row)
+	}
+	for (const row of await read('helpers')) {
+		const person = people.find((one) => one['id'] === row['person_id'])?.['principal_id']
+		give(person, `helps ${row['shop_id']}`)
+		named(person, row)
+	}
+	for (const row of await read('watchers')) {
+		give(row['who'], `watches ${row['shop_id']}`)
+		named(row['who'], row)
+	}
+	for (const row of await read('customers')) {
+		if (row['state'] === 'active') give(row['principal_id'], `customers ${row['shop_id']} ${row['sections']}`)
+		named(row['principal_id'], row)
+	}
+	for (const row of await read('guests')) {
+		give(row['principal_id'], `guests ${row['shop_id']}`)
+		named(row['principal_id'], row)
+	}
+	return { access, rows }
+}
+
+/** Who has less now than before, and who has more. */
+function comparedHeld(before: Held, now: Held): { readonly less: readonly string[]; readonly more: readonly string[] } {
+	const short = (had: Held, has: Held): string[] =>
+		[...had.access].filter(([person, held]) => [...held].some(([to, until]) => (has.access.get(person)?.get(to) ?? '') < until)).map(([person]) =>
+			person
+		)
+	return { less: short(before, now), more: short(now, before) }
 }
 
 function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
@@ -245,18 +373,24 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 			expect(await after('delete from watchers')).toEqual(lost('ann'))
 		})
 
-		test('the row `caller` reads, once a rule of it refuses the person', async () => {
-			expect(await after("update people set state = 'away' where id in ('p1', 'p3')")).toEqual(nobody)
-			expect(await after("update people set state = 'left' where id = 'p1'")).toEqual(lost('ann'))
-			expect(await after("update people set state = 'left' where id = 'p1'")).toEqual(nobody)
-			expect(await after("update people set state = null where id = 'p1'")).toEqual(gained('ann'))
+		test('a person whose row, and what names it, change together with the row that gave them access', async () => {
+			await world.commit("insert into helpers values ('1', 'a', 'p1')")
+			expect((await after('delete from helpers', "update people set id = 'p9' where id = 'p1'")).lost).toEqual(['ann'])
+			await world.commit("update people set id = 'p1' where id = 'p9'")
 		})
 
-		test('that rule compares the value itself, a declared one as the column does', async () => {
-			expect(await after("update people set state = 'LEFT' where id = 'p1'")).toEqual(nobody)
-			expect(await after("update people set state = 'left' where id = 'p1'")).toEqual(lost('ann'))
-			expect(await after("update people set state = 'Left' where id = 'p1'")).toEqual(gained('ann'))
-			await world.commit("update people set state = null where id = 'p1'")
+		test('the row `caller` reads: any other value of what a rule of it compares, as only the application knows how', async () => {
+			const both = { lost: ['ann'], gained: ['ann'] }
+			expect(await after("update people set name = 'Anna' where id = 'p1'", 'update people set state = state')).toEqual(nobody)
+			expect(await after("update people set state = 'LEFT' where id in ('p1', 'p3')")).toEqual(both)
+			// The column's collation takes the two for one, and the rule does not.
+			expect(await after("update people set state = 'left' where id = 'p1'")).toEqual(both)
+			expect(await after("update people set state = null where id = 'p1'")).toEqual(both)
+			expect(await after("insert into people values ('p4', 'dan', 'left', null)")).toEqual(gained('dan'))
+			expect(await after("delete from people where id = 'p4'")).toEqual(lost('dan'))
+		})
+
+		test('a declared condition compares as the column does', async () => {
 			expect(await after("insert into members values ('1', 'ann', 'ACTIVE')")).toEqual(gained('ann'))
 			expect(await after("update members set state = 'Active'")).toEqual(nobody)
 			expect(await after("update members set state = 'gone'")).toEqual(lost('ann'))
@@ -264,17 +398,18 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 
 		test('the row that `caller` reads of a table without a key', async () => {
 			expect(await after("insert into accounts values ('1', 'ann', null, 'Ann'), ('2', 'bob', 'left', 'Bob'), ('3', null, null, 'Nobody yet')")).toEqual(
-				gained('ann'),
+				gained('ann', 'bob'),
 			)
-			expect(await after("update accounts set name = 'X'", "update accounts set state = 'away' where id = '1'")).toEqual(nobody)
-			expect(await after("update accounts set state = 'left' where id = '1'")).toEqual(lost('ann'))
-			expect(await after("update accounts set state = null where id in ('1', '2')")).toEqual(gained('ann', 'bob'))
+			expect(await after("update accounts set name = 'X'")).toEqual(nobody)
+			expect(await after("update accounts set state = 'left' where id = '1'")).toEqual({ lost: ['ann'], gained: ['ann'] })
+			expect(await after("update accounts set state = null where id in ('1', '2')")).toEqual({ lost: ['ann', 'bob'], gained: ['ann', 'bob'] })
 			expect(await after("update accounts set principal_id = 'eva' where id = '1'")).toEqual({ lost: ['ann'], gained: ['eva'] })
 			expect(await after("delete from accounts where id = '1'")).toEqual(lost('eva'))
 			await world.commit('delete from accounts')
-			// Of two rows for one person, the one that stops to admit them is told.
+			// Of two rows for one person, the one that changes is told.
 			await world.commit("insert into accounts values ('1', 'ann', null, 'Ann'), ('2', 'ann', null, 'Ann')")
-			expect(await after("update accounts set state = 'left' where id = '1'")).toEqual(lost('ann'))
+			expect(await after("update accounts set state = 'left' where id = '1'")).toEqual({ lost: ['ann'], gained: ['ann'] })
+			expect(await after("delete from accounts where id = '1'")).toEqual(lost('ann'))
 		})
 
 		test('what `live.access` declares: a state, what the access is to, and nothing else of the row', async () => {
@@ -311,6 +446,35 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 			expect(await told.lost?.(sessionOf(world))).toEqual(['ann'])
 		})
 
+		test('whatever is written, whoever has less by it is named, and nobody whose rows stayed as they were', async () => {
+			const seed = Number(process.env['FABRIKA_TEST_SEED'] ?? Math.floor(Math.random() * 1e9))
+			const random = randomOf(seed)
+			await world.commit(...ACCESS_TABLES.map(({ table }) => `delete from ${table}`))
+			const session = sessionOf(world)
+			let before = await heldNow(session)
+			const seen = { lost: 0, gained: 0 }
+			for (let round = 0; round < (dialect === 'sqlite' ? 1_500 : 400); round++) {
+				const statements = Array.from({ length: 1 + Math.floor(random() * 4) }, () => randomWrite(random))
+				const told = await after(...statements)
+				const now = await heldNow(session)
+				const context = { seed, round, statements }
+				const { less, more } = comparedHeld(before, now)
+				seen.lost += less.length
+				seen.gained += more.length
+				expect({ ...context, missing: less.filter((person) => !told.lost.includes(person)) }).toEqual({ ...context, missing: [] })
+				expect({ ...context, missing: more.filter((person) => !told.gained.includes(person)) }).toEqual({ ...context, missing: [] })
+				const untouched = [...told.lost, ...told.gained].filter((person) => before.rows.get(person) === now.rows.get(person))
+				// A row that came and went, or was changed and changed back, by statements of one transaction leaves no trace here.
+				if (statements.length === 1) expect({ ...context, untouched }).toEqual({ ...context, untouched: [] })
+				before = now
+			}
+			expect([seen.lost > 100, seen.gained > 100]).toEqual([true, true])
+			await world.commit(
+				'delete from people',
+				"insert into people values ('p1', 'ann', null, 'Ann'), ('p2', 'bob', 'here', 'Bob'), ('p3', null, null, 'Nobody yet')",
+			)
+		}, 120_000)
+
 		test('however many lose it at once, each is named', async () => {
 			const many = 'insert into staff (id, shop_id, who) with recursive c (n) as (select 1 union all select n + 1 from c where n < 2500)'
 			expect((await after(`${many} select 'm' || n, 'a', 'who' || n from c`)).gained).toHaveLength(2500)
@@ -324,7 +488,7 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 }
 
 test('a view that `caller` reads gets no trigger, which no database would take', () => {
-	expect(withCallerAccess(policies, { table: 'badges', person: 'who', when: null })).toBe(policies)
+	expect(withCallerAccess(policies, { table: 'badges', person: 'who', columns: [] })).toBe(policies)
 })
 
 suite('sqlite', openOnSqlite)

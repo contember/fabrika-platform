@@ -7,7 +7,7 @@ import { z } from 'zod/v4'
 import { DataSchema } from '../schema/data-schema'
 import { attachmentOf } from './attachment'
 import { buildArtifact } from './build'
-import { callerCondition } from './caller'
+import { callerColumns } from './caller'
 import {
 	type AttachmentDeclaration,
 	type ContractDeclaration,
@@ -40,7 +40,7 @@ export function compileContract<DB, P>(
 	if (caller === undefined) return buildArtifact(described, policies)
 	// The row that says whether the application serves a person at all gives them access as a relation's does.
 	const { table, principal: person } = caller
-	return buildArtifact(described, withCallerAccess(policies, { table, person, when: callerCondition(caller) }))
+	return buildArtifact(described, withCallerAccess(policies, { table, person, columns: callerColumns(caller) }))
 }
 
 /** The contract with its schemas read as shapes; throws `ContractError` for a schema outside the subset. */

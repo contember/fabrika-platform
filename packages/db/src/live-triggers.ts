@@ -61,14 +61,10 @@ function literal(dialect: Dialect, value: unknown): string {
 	return dialect === 'postgres' && value.includes('\\') ? `E'${text.replaceAll('\\', '\\\\')}'` : `'${text}'`
 }
 
-/** The text of `column`, whatever type it has, compared byte by byte. */
-const exactSql = (dialect: Dialect, column: string): string =>
-	dialect === 'postgres' ? `cast(${column} as pg_catalog.text) collate pg_catalog."C"` : `${column} collate binary`
-
 const COMPARISONS: Readonly<Record<string, string>> = { eq: '=', notEq: '<>', lt: '<', lte: '<=', gt: '>', gte: '>=' }
 
-/** `condition` over the row `row`, as `conditionNode` builds it for a read; `exact` compares a text byte by byte. */
-export function conditionSql(dialect: Dialect, condition: ConditionArtifact, row: string, exact = false): string {
+/** `condition` over the row `row`, as `conditionNode` builds it for a read. */
+export function conditionSql(dialect: Dialect, condition: ConditionArtifact, row: string): string {
 	const all = (terms: readonly unknown[], joint: string): string => {
 		if (terms.length === 0) throw new PolicyError('a live condition states nothing')
 		return `(${terms.join(joint)})`
@@ -76,16 +72,14 @@ export function conditionSql(dialect: Dialect, condition: ConditionArtifact, row
 	const tests: string[] = []
 	for (const [name, test] of Object.entries(condition)) {
 		if (name === 'allOf' && Array.isArray(test)) {
-			tests.push(all(test.map((term) => conditionSql(dialect, term, row, exact)), ' and '))
+			tests.push(all(test.map((term) => conditionSql(dialect, term, row)), ' and '))
 		} else if (name === 'anyOf' && Array.isArray(test)) {
-			tests.push(all(test.map((term) => conditionSql(dialect, term, row, exact)), ' or '))
+			tests.push(all(test.map((term) => conditionSql(dialect, term, row)), ' or '))
 		} else if (name === 'not') {
-			tests.push(`not (${conditionSql(dialect, test, row, exact)})`)
+			tests.push(`not (${conditionSql(dialect, test, row)})`)
 		} else {
-			const stored = `${row}.${quoted(name)}`
+			const column = `${row}.${quoted(name)}`
 			for (const [operator, value] of Object.entries(test)) {
-				const isText = Array.isArray(value) ? value.some((item) => typeof item === 'string') : typeof value === 'string'
-				const column = exact && isText ? exactSql(dialect, stored) : stored
 				const comparison = Object.hasOwn(COMPARISONS, operator) ? COMPARISONS[operator] : undefined
 				if (operator === 'isNull') tests.push(`${column} is ${value === true ? '' : 'not '}null`)
 				else if ((operator === 'in' || operator === 'notIn') && Array.isArray(value)) {
@@ -162,13 +156,14 @@ const givenTo = (dialect: Dialect, sign: string, { person, through }: LiveAccess
 }
 
 /**
- * Whether `row` gives access by one rule. One that ended by itself gives none, but for a day's sake: whoever still holds
- * what it gave was told of its end by another clock.
+ * Whether `row` gives access by one rule. One that ended by itself long ago gives none. For at least a day it counts all
+ * the same, since whoever still holds what it gave was told of its end by another clock; on SQLite up to two, as a date
+ * alone compares with every form a time is stored in.
  */
-function gives(dialect: Dialect, { when, exact, expires }: LiveAccessArtifact, row: string): string[] {
+function gives(dialect: Dialect, { when, expires }: LiveAccessArtifact, row: string): string[] {
 	const ends = `${row}.${expires === null ? '' : quoted(expires)}`
 	return [
-		...(when === null ? [] : [conditionSql(dialect, when, row, exact)]),
+		...(when === null ? [] : [conditionSql(dialect, when, row)]),
 		...(expires === null ? [] : [
 			dialect === 'postgres'
 				? `(${ends} is null or ${ends} > pg_catalog.now() - interval '1 day')`
@@ -225,10 +220,9 @@ function askedOf(dialect: Dialect, live: LiveTableArtifact, before: string, afte
 	})
 	const access = (live.access ?? []).map((given) => {
 		const [was, is] = [before, after].map((row) => ask(holds(gives(dialect, given, row), row)))
-		const another = ask(differSql(dialect, [given.person], before, after))
-		// Where the row lies is what it gives access to. On Postgres a row that moved pairs with none, as `sameRow` says.
-		const to = [...new Set([...given.columns, ...live.nodes.map((node) => node.column)])]
-		const other = to.length === 0 ? [] : [ask(differSql(dialect, to, before, after))]
+		// Whom it names, what else the access rests on, and where the row lies, which is what it gives access to. On Postgres a
+		// row that moved pairs with none, as `sameRow` says.
+		const another = ask(differSql(dialect, [...new Set([given.person, ...given.columns, ...live.nodes.map((node) => node.column)])], before, after))
 		const ends = (sooner: string, later: string): string[] => {
 			if (given.expires === null) return []
 			const [first, second] = [`${sooner}.${quoted(given.expires)}`, `${later}.${quoted(given.expires)}`]
@@ -236,9 +230,9 @@ function askedOf(dialect: Dialect, live: LiveTableArtifact, before: string, afte
 		}
 		return {
 			given,
-			lost: `${was} and (${['not ' + is, another, ...other, ...ends(after, before)].join(' or ')})`,
+			lost: `${was} and (${['not ' + is, another, ...ends(after, before)].join(' or ')})`,
 			// A row that gives access to something else takes the one away and gives the other.
-			gained: `${is} and (${['not ' + was, another, ...other, ...ends(before, after)].join(' or ')})`,
+			gained: `${is} and (${['not ' + was, another, ...ends(before, after)].join(' or ')})`,
 		}
 	})
 	return { answers: `(select ${asked.map((question, index) => `${question} as a${index}`).join(', ')}) f`, streams, access }

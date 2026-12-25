@@ -227,7 +227,9 @@ function accessOf(model: TableModel): readonly { readonly table: string; readonl
 					expires: expires ?? null,
 				},
 			},
-			...(path === undefined ? [] : [{ table: path.table, access: { person: path.column, through: null, when: null, columns: [], expires: null } }]),
+			...(path === undefined
+				? []
+				: [{ table: path.table, access: { person: path.column, through: null, when: null, columns: [path.key], expires: null } }]),
 		]),
 	]
 }
@@ -236,18 +238,22 @@ function accessOf(model: TableModel): readonly { readonly table: string; readonl
 export interface CallerAccess {
 	readonly table: string
 	readonly person: string
-	/** The row admits its person while this holds. */
-	readonly when: ConditionArtifact | null
+	/** What decides whether the row admits its person. */
+	readonly columns: readonly string[]
 }
 
-/** `tables` with the row that `caller` reads as one that gives access. A view has no triggers, so nothing says when a row of one goes. */
+/**
+ * `tables` with the row that `caller` reads as one that gives access. The application compares a value it has read, which
+ * the database holds in another form (JSON) or compares in another way (a collation), so any change of one of `columns`
+ * takes access away: a person it still admits connects once more. A view has no triggers, so nothing says when a row of one goes.
+ */
 export function withCallerAccess(
 	tables: Readonly<Record<string, TablePolicyArtifact>>,
-	{ table, person, when }: CallerAccess,
+	{ table, person, columns }: CallerAccess,
 ): Readonly<Record<string, TablePolicyArtifact>> {
 	const policy = ownEntry(tables, table)
 	if (policy === undefined || policy.view === true || policy.scope.mode === 'inbox') return tables
-	const access = { person, through: null, when, ...(when === null ? {} : { exact: true as const }), columns: [], expires: null }
+	const access = { person, through: null, when: null, columns: [...columns].sort(), expires: null }
 	const key = policy.scope.mode === 'reference' ? null : policy.scope.key
 	return { ...tables, [table]: { ...policy, live: withAccess(policy.live ?? silent(key, []), access) } }
 }
