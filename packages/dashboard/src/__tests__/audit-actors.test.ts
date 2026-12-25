@@ -93,9 +93,12 @@ describe('audit actors', () => {
 
 	test('an event made through an agent names it beside the person, and one the person made does not', () => {
 		const resolved = new Map([[USER_ID, principal(USER_ID, 'Ada')]])
-		expect(auditActorLabel(event({ actorId: 'oauth:grant-1', actorLabel: 'release bot' }), resolved)).toBe('Ada via release bot')
+		expect(auditActorLabel(event({ actorId: 'oauth:grant-1', actorLabel: 'release bot' }), resolved)).toBe('Ada via “\u2068release bot\u2069”')
 		expect(auditActorLabel(event({ actorId: 'oauth:grant-1' }), resolved)).toBe('Ada via an unnamed agent')
 		expect(auditActorLabel(event({}), resolved)).toBe('Ada')
+		// An IAM of an older release answers without the two fields.
+		const { actorId: _id, actorLabel: _label, ...older } = event({})
+		expect(auditActorLabel(JSON.parse(JSON.stringify(older)), resolved)).toBe('Ada')
 	})
 
 	test('a name narrows the log to its principal, as the rest of the row does', () => {

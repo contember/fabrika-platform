@@ -277,10 +277,11 @@ function AuditRow({ event, people, current }: { event: AuditEventDto; people: Re
 							</div>
 							{agent !== null && (
 								<div>
-									<h4>Agent</h4>
+									<h4>Acted through</h4>
 									<div className="cell-stack">
 										<span>{agent}</span>
 										<code className="small">{event.actorId}</code>
+										<span className="muted small">An agent chooses its own name. Nothing checks it.</span>
 									</div>
 								</div>
 							)}
