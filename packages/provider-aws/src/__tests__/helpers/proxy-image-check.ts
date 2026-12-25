@@ -10,7 +10,8 @@
 // - The image is then started with no secrets (placeholders for what the auth service refuses to boot without). Caddy's
 //   health listener must answer, and so must the auth service on its loopback port: `start.sh`, both processes and the
 //   unprivileged user work together.
-// - The image's own Caddy then runs the proxy's live suites (`LIVE_SUITES`), which skip everywhere else.
+// - The image's own Caddy then runs the proxy's live suites, which skip everywhere else. They come from the working tree,
+//   not the commit, and run on the host, so a host that is not linux/amd64 runs none.
 // - The container and the image are removed afterwards, also when SIGINT or SIGTERM interrupts the check (a Ctrl-C
 //   reaches every process of its group, this one included).
 
@@ -41,10 +42,7 @@ const AUTH_PORT = 9000
 const PLACEHOLDER_ENV: readonly string[] = ['FABRIKA_IAM_ISSUER=https://iam.example.com', 'FABRIKA_IAM_KEY=check-only']
 
 /** The suites that prove the generated chain in a running Caddy. */
-const LIVE_SUITES: readonly string[] = [
-	'packages/proxy/src/__tests__/caddy.live.test.ts',
-	'packages/proxy/src/__tests__/caddy-cross-origin.live.test.ts',
-]
+const LIVE_SUITES = new Bun.Glob('packages/proxy/src/__tests__/caddy*.live.test.ts')
 
 /** The commands in flight: an interrupt ends them before it cleans up, so an interrupted `docker run` cannot outlive the removal. */
 const inFlight = new Set<Subprocess>()
@@ -168,9 +166,13 @@ async function main(): Promise<void> {
 		}
 		console.info(`proxy image: built for linux/amd64; Caddy serves its health route on :${HEALTH_PORT} and the auth service answers on :${AUTH_PORT}`)
 
+		if (process.platform !== 'linux' || process.arch !== 'x64') {
+			console.warn("proxy image: the live suites did not run: the image's Caddy needs a linux/amd64 host")
+			return
+		}
 		const caddy = join(context, 'caddy')
 		await run(['docker', 'cp', `${CONTAINER}:/app/caddy`, caddy])
-		await run([process.execPath, 'scripts/test-live.ts', ...LIVE_SUITES], { FABRIKA_TEST_CADDY_BIN: caddy })
+		await run([process.execPath, 'scripts/test-live.ts', ...LIVE_SUITES.scanSync({ cwd: ROOT })], { FABRIKA_TEST_CADDY_BIN: caddy })
 	} finally {
 		await cleanUp(context)
 	}
