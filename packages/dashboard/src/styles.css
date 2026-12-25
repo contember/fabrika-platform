@@ -5594,6 +5594,13 @@ th.numeric {
 }
 
 /* Your own Admin, one line per environment: its chip, then what you hold or the control that grants it. */
+.tool-list {
+	display: grid;
+	gap: 0.35rem;
+	margin: 0;
+	padding-left: 1.1rem;
+}
+
 .self-admin {
 	list-style: none;
 	margin: 0;

@@ -20,6 +20,7 @@ import {
 	type DataOperationListInput,
 	dataOperationListInputSchema,
 	type DataRecoveryDto,
+	ENVIRONMENT_MCP_MODES,
 	githubSourceConnectionListInputSchema,
 	type MailContentDto,
 	type MailMessageDetailDto,
@@ -69,6 +70,7 @@ import { deleteAppVarUseCase, listAppSecretsUseCase, listAppVarsUseCase, putAppV
 import { type RegistryUseCaseContext } from './api/registry/context'
 import { reservedInstallationHosts } from './api/registry/domain-ownership'
 import { deleteAppEnvUseCase, listAppEnvsUseCase, putAppEnvUseCase, rotateTokenKeyUseCase } from './api/registry/environments'
+import { setAppEnvMcpUseCase } from './api/registry/mcp'
 import { registerAppUseCase } from './api/registry/registration'
 import { inspectOnboardingRepositoryUseCase, listOnboardingRepositoriesUseCase } from './api/registry/repositories'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from './api/registry/suspension'
@@ -236,6 +238,7 @@ const protectionChallengeInput = z.object({
 	}).strict().optional(),
 }).strict()
 const protectEnvironmentInput = protectionChallengeInput.extend({ stepUp: stepUpAssertionSchema.optional() }).strict()
+const environmentMcpInput = z.object({ appId: nonEmpty, env: nonEmpty, mcp: z.enum(ENVIRONMENT_MCP_MODES) }).strict()
 const accessDigest = z.string().regex(/^sha256:[0-9a-f]{64}$/)
 const approvalDecision = z.enum(['approve', 'reject'])
 const approvalChallengeInput = z.object({
@@ -470,6 +473,10 @@ export function createControlRpcRouter(
 				),
 				protectChallenge: rpc.procedure.input(protectionChallengeInput).mutation(({ ctx, input }) =>
 					controlCall(() => challengeProtectionUseCase(approvalContext(ctx), input))
+				),
+				// `access.approve` for the whole installation is checked inside, with the human rule (ADR-0109).
+				setMcp: rpc.procedure.input(environmentMcpInput).mutation(({ ctx, input }) =>
+					controlCall(() => setAppEnvMcpUseCase(registryContext(ctx), input))
 				),
 				rotateTokenKey: rpc.procedure.input(appEnvironment).require(CONTROL_ACTIONS.SECRET_MANAGE, ({ appId }) => appScope(appId)).mutation((
 					{ ctx, input },

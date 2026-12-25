@@ -107,6 +107,11 @@ export interface ProviderEnvironment {
 	 */
 	readonly crossOrigins?: readonly string[]
 	/**
+	 * The clients the environment serves the tools of its approved contract to at `/mcp`, as the installation's
+	 * administrator set it (ADR-0109): `cli`, a person's agent signed in on the command line. Absent, it serves none.
+	 */
+	readonly mcp?: 'cli'
+	/**
 	 * The origin of the environment's active Operations ingest DSN, never the DSN: a contract application's proxy admits
 	 * it in `connect-src`. Control sets it on a deploy; absent while the environment has no active ingest.
 	 */
@@ -457,6 +462,8 @@ export interface ProviderNamespaceMember {
 	readonly domain?: string
 	/** See `ProviderEnvironment.crossOrigins`: the namespace proxy's entry for this member lists them. */
 	readonly crossOrigins?: readonly string[]
+	/** See `ProviderEnvironment.mcp`: the namespace proxy's entry for this member serves the tools. */
+	readonly mcp?: 'cli'
 	readonly artifact: ProviderEnvelope
 	/**
 	 * The secret the namespace proxy authenticates itself to this application environment with (ADR-0022 rule 5).
@@ -728,6 +735,11 @@ export interface ProviderNamespaceCapabilities {
 	 * release whose manifest parser does not read the flag. Absent means no member of the namespace can be suspended.
 	 */
 	assertSuspendable?(namespace: ProviderDeploymentNamespace): void
+	/**
+	 * Throws, naming the remedy, when the namespace's entry point cannot serve MCP tools (ADR-0109): one pinned to a release
+	 * whose manifest parser does not read them. Absent means no member of the namespace serves tools.
+	 */
+	assertServesTools?(namespace: ProviderDeploymentNamespace): void
 	/**
 	 * Read-only: whether each claimed resource still exists, one answer per key. Throws when it cannot tell, so Control
 	 * releases a claim only over a resource the provider confirmed gone. Absent means no claim can be released.

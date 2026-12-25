@@ -50,6 +50,7 @@ const CONTROL: Readonly<Record<string, Judged>> = {
 	'apps.environments.protectChallenge': {
 		exempt: `a passkey challenge for a change of the approval configuration, which IAM issues and nothing else changes: ${ALWAYS_A_PERSON}`,
 	},
+	'apps.environments.setMcp': { exempt: `who an environment serves its MCP tools to (ADR-0109): ${ALWAYS_A_PERSON}` },
 	'apps.environments.rotateTokenKey': { category: 'secrets' },
 	'apps.environments.suspend': { category: 'data' },
 	'apps.environments.resume': { category: 'data' },

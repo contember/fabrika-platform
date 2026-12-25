@@ -27,6 +27,7 @@ import {
 	IAM_SERVICE_ENV,
 	INSTALLATION_APPS_ENV,
 	LOCATION_HINT_ENV,
+	MCP_CLIENTS_ENV,
 	OPERATIONS_ORIGIN_ENV,
 	readBuildManifest,
 	RUNNER_OUTCOME_FILE_ENV,
@@ -599,6 +600,8 @@ export class Runner {
 		else env[FILE_RETENTION_ENV] = String(this.job.fileRetentionDays)
 		if (this.job.crossOrigins === undefined) delete env[CROSS_ORIGINS_ENV]
 		else env[CROSS_ORIGINS_ENV] = JSON.stringify(this.job.crossOrigins)
+		if (this.job.mcp === undefined) delete env[MCP_CLIENTS_ENV]
+		else env[MCP_CLIENTS_ENV] = this.job.mcp
 		if (this.job.applicationObjects === undefined) delete env[APPLICATION_OBJECTS_ENV]
 		else env[APPLICATION_OBJECTS_ENV] = JSON.stringify(this.job.applicationObjects)
 		if (this.job.filesLocation === undefined) delete env[FILES_LOCATION_ENV]

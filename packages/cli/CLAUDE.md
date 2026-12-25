@@ -165,11 +165,14 @@ holds no write: a triage, alert or health-check procedure is never reachable fro
   grant above. IAM is found from the application's own resource metadata.
 - **One stored grant per IAM, origin, scope and set of actions** (`agentCredentialKey`): a helper keys by origin alone, so each grant gets an
   origin of its own under `.invalid`, and an application that names another IAM finds no grant to send there. Changing that key orphans every stored grant.
-- `--action` needs `agent_action_scopes_supported` in IAM's metadata: both commands stop without it, before anyone is asked
+- `--action` needs `agent_action_scopes_supported` in IAM's metadata: every command stops without it, before anyone is asked
   or a refresh is spent.
 - The access token never leaves the process: `call` sends it to the application's origin alone, follows no redirect, and
   drops an answer that repeats it. stdout carries the procedure's `result` only.
-- `packages/local-stack/__tests__/agent-login.e2e.test.ts` runs both commands against IAM and the proxy.
+- `mcp` (`src/agent-mcp.ts`) relays an MCP client's stdio messages to `<origin>/mcp` and answers what the proxy answered.
+  stdout holds JSON-RPC lines alone: a note goes to stderr. It knows no tool and checks no access, so it never needs an
+  update with an application; keep it so.
+- `packages/local-stack/__tests__/agent-login.e2e.test.ts` runs `login`, `call` and `mcp` against IAM and the proxy.
 
 ## The `db` area
 

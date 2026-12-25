@@ -1,3 +1,4 @@
+import type { EnvironmentMcpMode } from '@fabrika/control-contract'
 import { type DeployLocks, type SqlDatabase, SqlDeployLocks, type SqlStatement } from '@fabrika/platform'
 import type { ProviderSourceBinding } from '@fabrika/provider-contract'
 import { type LeaseFence, namespaceLeaseKey, runLeaseKey } from '../lease'
@@ -1495,6 +1496,21 @@ export class ControlRegistryRepository {
 			this.d1.prepare(
 				'UPDATE app_envs SET suspended_at = ?, suspended_from_mode = ? WHERE app_id = ? AND env = ? AND suspended_at IS NOT DISTINCT FROM ? RETURNING *',
 			).bind(suspension?.at ?? null, suspension?.fromMode ?? null, appId, env, expectedAt),
+		])
+		return results[lock.length]?.results[0] ?? null
+	}
+
+	/**
+	 * Set which clients the environment serves its MCP tools to (ADR-0109), under its coordinate lock. It changes no
+	 * `generation`: nothing a publication or a protection change compares depends on it. Null when the environment is not
+	 * the one `read` was any more: gone, another under its name, or set by somebody else meanwhile.
+	 */
+	async setAppEnvMcp(read: Pick<AppEnvRow, 'app_id' | 'env' | 'generation' | 'mcp'>, mcp: EnvironmentMcpMode): Promise<AppEnvRow | null> {
+		const lock = coordinateLockStatements(this.d1, read.app_id, read.env)
+		const results = await this.d1.batch<AppEnvRow>([
+			...lock,
+			this.d1.prepare('UPDATE app_envs SET mcp = ? WHERE app_id = ? AND env = ? AND generation = ? AND mcp = ? RETURNING *')
+				.bind(mcp, read.app_id, read.env, read.generation, read.mcp),
 		])
 		return results[lock.length]?.results[0] ?? null
 	}

@@ -358,6 +358,25 @@ export const APP_ENV_KINDS = ['standard', 'dev'] as const
 
 export type AppEnvKind = (typeof APP_ENV_KINDS)[number]
 
+/**
+ * Which clients an environment serves its application's MCP tools to (ADR-0109): `off` none, `cli` a person's agent
+ * signed in on the command line.
+ */
+export const ENVIRONMENT_MCP_MODES = ['off', 'cli'] as const
+
+export type EnvironmentMcpMode = (typeof ENVIRONMENT_MCP_MODES)[number]
+
+export interface SetEnvironmentMcpRequest {
+	appId: string
+	env: string
+	mcp: EnvironmentMcpMode
+}
+
+export interface SetEnvironmentMcpResponse extends AppEnvDto {
+	/** Present when the change committed but Control could not record its audit entry; it names a log reference. */
+	readonly warning?: string
+}
+
 export interface AppEnvDto {
 	appId: string
 	env: string
@@ -404,6 +423,8 @@ export interface AppEnvDto {
 	 * and from a Control released before it.
 	 */
 	suspendedAt?: number
+	/** Which clients the environment serves its MCP tools to; absent from a Control released before it, which serves none. */
+	mcp?: EnvironmentMcpMode
 	namespaceId: string | null
 	provider: string
 	target: ProviderEnvelopeDto

@@ -8,7 +8,7 @@ import { requirePersonToPointDomain, requirePersonToPointPublicOrigin, requirePe
 import { writeNewEnvironmentGates } from '../../approval/iam-mirror'
 import { approvedSnapshot } from '../../approval/snapshot'
 import { snapshotSurface } from '../../approval/surface'
-import { appEnvCrossOrigins, AppEnvDomainConflictError, type AppEnvRow, type AppRow, NamespaceResourceClaimConflictError } from '../../db'
+import { appEnvCrossOrigins, AppEnvDomainConflictError, appEnvMcp, type AppEnvRow, type AppRow, NamespaceResourceClaimConflictError } from '../../db'
 import { normalizeRepoUrl } from '../../github/triggers/push-event'
 import { fail } from '../domain'
 import { parseStoredEnvelope } from '../provider-envelope'
@@ -283,6 +283,7 @@ export function toAppEnvDto(row: AppEnvRow): AppEnvDto {
 		surface: snapshotSurface(snapshot),
 		accessMap: snapshotAccessMap(snapshot),
 		...(row.suspended_at === null ? {} : { suspendedAt: row.suspended_at }),
+		mcp: appEnvMcp(row),
 		...(snapshot.framework === undefined ? {} : { framework: snapshot.framework }),
 		namespaceId: row.namespace_id,
 		provider: row.provider,

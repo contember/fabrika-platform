@@ -4,6 +4,7 @@ import { AccessMapSection } from '../../components/app-detail/AccessMapSection'
 import { AdminAccessSection } from '../../components/app-detail/AdminAccessSection'
 import { DeviationsSection } from '../../components/app-detail/DeviationsSection'
 import { SurfaceSection } from '../../components/app-detail/SurfaceSection'
+import { ToolsSection } from '../../components/app-detail/ToolsSection'
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
 import { EmptyState } from '../../components/Table'
 import { api } from '../../lib/api'
@@ -57,6 +58,7 @@ export default createPage()
 					: (
 						<>
 							<SurfaceSection env={env} published={published?.id === env.publishedRunId ? published : null} />
+							<ToolsSection key={env.env} env={env} onDone={invalidate} />
 							<AccessMapSection env={env} people={peopleApps.includes(appEnvironmentId(env.appId, env.env))} holders={holders} />
 							<DeviationsSection env={env} />
 						</>

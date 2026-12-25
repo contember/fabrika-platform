@@ -680,6 +680,18 @@ describe('Runner pipeline', () => {
 		expect(absent).not.toHaveProperty('FABRIKA_CROSS_ORIGINS')
 	})
 
+	test('the clients an environment serves MCP tools to reach the executor, and no job-supplied name replaces or plants them', async () => {
+		const rec: RecordedSpawn[] = []
+		const spawn = makeSpawner(rec, () => ({ exitCode: 0 }))
+		const executorEnv = async (job: CloudflareRunnerJob) => {
+			rec.length = 0
+			await new Runner(job, makeEnv(spawn)).run()
+			return rec.find((r) => isDeploy(r.spec))?.spec.env
+		}
+		expect((await executorEnv(baseJob({ mcp: 'cli', secrets: { FABRIKA_MCP_CLIENTS: 'other' } })))?.['FABRIKA_MCP_CLIENTS']).toBe('cli')
+		expect(await executorEnv(baseJob({ vars: { FABRIKA_MCP_CLIENTS: 'cli' } }))).not.toHaveProperty('FABRIKA_MCP_CLIENTS')
+	})
+
 	test('the recorded application objects reach the executor as JSON, and no job-supplied name replaces or plants them', async () => {
 		const rec: RecordedSpawn[] = []
 		const spawn = makeSpawner(rec, () => ({ exitCode: 0 }))

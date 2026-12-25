@@ -7,7 +7,7 @@ export const tables = defineTables(vocabulary, columns)({
 		scope: { dimension: 'note', key: 'id', in: { dimension: 'project', column: 'project_id' } },
 		actions: { read: 'example.read', insert: 'example.write', update: 'example.write' },
 		insert: ['title', 'attachment'],
-		update: ['reviewed_at'],
+		update: ['title', 'reviewed_at'],
 		files: { attachment: 'attachments' },
 		version: 'version',
 		createdBy: 'created_by',

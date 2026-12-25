@@ -110,7 +110,8 @@ export const WorkloadRow = z.strictObject({
 ### A tool of an MCP client: `mcp` and `untrusted()`
 
 A procedure of a group whose callers include `'agent'` may say that it is a tool (ADR-0109). Declare one only when the
-human asks for tools: the approver sees each with its whole description, and no platform release serves them yet.
+human asks for tools: the approver sees each with its whole description. An environment serves them only after a person
+turns them on in the console, so tell the human that; `kit.fetch('/mcp')` with the token of `kit.agentGrant` tests one.
 
 - `mcp: { name: 'get_task', description: 'Reads one task: its brief and its state.' }` beside `access`. The `name` is 3 to
   64 lowercase letters, digits and `_`, unique in the application. The `description` is what the model reads (at most 1,024

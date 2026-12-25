@@ -3,6 +3,7 @@
 
 const ALWAYS_A_PERSON = 'it always takes a person in the console, whatever the mode'
 const CONFIGURATION = `the approval configuration (the flag, the modes, the settings): ${ALWAYS_A_PERSON}`
+const TOOLS = `who an environment serves its MCP tools to, which sends its data to a model (ADR-0109): ${ALWAYS_A_PERSON}`
 const DECIDING = `deciding a pending item: ${ALWAYS_A_PERSON}`
 const PROTECTED_DELETE = `deleting a protected environment, or an application with one: ${ALWAYS_A_PERSON}`
 const SOURCE = 'source connections are a browser flow with GitHub, which a person completes'
@@ -18,6 +19,7 @@ const REFUSED: Readonly<Record<string, string>> = {
 	'apps.environments.protect': CONFIGURATION,
 	'apps.environments.protectChallenge': CONFIGURATION,
 	'iam.grantApproval.set': CONFIGURATION,
+	'apps.environments.setMcp': TOOLS,
 	'approvals.complete': DECIDING,
 	'approvals.requests.decide': DECIDING,
 	'approvals.challenge': DECIDING,

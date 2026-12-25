@@ -89,6 +89,7 @@ const CONTROL_ACTION_LABELS = new Map<string, string>([
 	['app.env.delete', 'Environment deleted'],
 	['app.env.suspend', 'Environment taken offline'],
 	['app.env.resume', 'Environment back online'],
+	['app.env.mcp', 'Tools for AI agents changed'],
 	['app.env.token_key.rotate', 'Token key rotation requested'],
 	['app.secret.set', 'Secret set'],
 	['app.secret.upsert', 'Secret set'],
@@ -158,6 +159,8 @@ const controlMetadata = z.object({
 	daily: z.boolean().optional().catch(undefined),
 	from: z.boolean().optional().catch(undefined),
 	to: z.boolean().optional().catch(undefined),
+	mcp: z.string().optional().catch(undefined),
+	previous: z.string().optional().catch(undefined),
 	state: z.string().optional().catch(undefined),
 })
 
@@ -182,6 +185,11 @@ function controlOutcomeLabel(action: string, label: string, metadata: ControlMet
 			if (metadata.from === false && metadata.to === true) return 'Approval turned on'
 			if (metadata.from === true && metadata.to === false) return 'Approval turned off'
 			return null
+		case 'app.env.mcp':
+			// A repeated call publishes the same setting again.
+			if (metadata.mcp !== undefined && metadata.mcp === metadata.previous) return 'Tools for AI agents published again'
+			if (metadata.mcp === 'off') return 'Tools for AI agents turned off'
+			return metadata.mcp === 'cli' ? 'Tools for AI agents turned on' : null
 		case 'data.backups.schedule':
 			return metadata.daily === undefined ? null : metadata.daily ? 'Daily backups turned on' : 'Daily backups turned off'
 		// Audited before the use case answers; the data operation's state says whether the mode took effect.

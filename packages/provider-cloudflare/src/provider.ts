@@ -45,7 +45,7 @@ import {
 	type SchemaReconciler,
 } from '@fabrika/provider-contract'
 import { isPolicyOrigin } from '@fabrika/proxy-core/headers'
-import { contractProxyTable, FABRIKA_PROXY_MANIFEST_JSON } from '@fabrika/proxy-core/manifest'
+import { contractProxyMcp, contractProxyTable, FABRIKA_PROXY_MANIFEST_JSON } from '@fabrika/proxy-core/manifest'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -177,6 +177,7 @@ type ApplicationTarget = Pick<
 	| 'namePrefix'
 	| 'domain'
 	| 'crossOrigins'
+	| 'mcp'
 	| 'operationsOrigin'
 	| 'iamService'
 	| 'traceSampling'
@@ -790,6 +791,7 @@ const platformProxied = (authored: Worker, served: ServedContract, run: Applicat
 	if (authored.options.name === name) {
 		throw new Error(`cloudflare: application Worker \`${name}\` takes the name of the proxy Worker the platform builds; rename it`)
 	}
+	const mcp = contractProxyMcp(served.contract, run.mcp !== undefined)
 	return createCloudflareProxyWorker({
 		name,
 		app: authored,
@@ -798,6 +800,7 @@ const platformProxied = (authored: Worker, served: ServedContract, run: Applicat
 		...(run.domain === undefined ? {} : { domain: run.domain }),
 		...(run.crossOrigins === undefined ? {} : { crossOrigins: run.crossOrigins }),
 		endpoints: contractProxyTable(served.contract, served.digest, { ops }),
+		...(mcp === undefined ? {} : { mcp }),
 		...operationsOrigin(run),
 		...(run.iamService === undefined ? {} : { iamRemoteService: run.iamService }),
 		...(run.traceSampling === undefined ? {} : { traceSampling: run.traceSampling }),
@@ -1324,6 +1327,8 @@ export interface CloudflareDeployRun {
 	readonly domain?: string
 	/** The environment's cross-origin list from Control's registry (ADR-0022); the proxy Worker's manifest entry lists it. */
 	readonly crossOrigins?: readonly string[]
+	/** The clients the environment serves its MCP tools to, from Control's registry (ADR-0109); absent, none. */
+	readonly mcp?: 'cli'
 	/** The origin of the environment's Operations ingest, from Control; the proxy Worker's `connect-src` admits it. */
 	readonly operationsOrigin?: string
 	/** Every origin IAM may hand this environment a session at, registered under `<app>@<env>`. */
@@ -1605,6 +1610,8 @@ export const composeLocalApplication = (options: LocalApplicationOptions): Worke
 		appId: config.id,
 		env,
 		...domain,
+		// A local run serves the tools the contract declares: its data is on the developer's own machine.
+		mcp: 'cli',
 		vars: {},
 		secrets: {},
 		managedEnvironment: parseManagedEnvironment({

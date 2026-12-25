@@ -13,6 +13,7 @@ import {
 	parseFilesLocationEnvironment,
 	parseIamService,
 	parseInstallationApps,
+	parseMcpClients,
 	parseReturnOrigins,
 	parseStateNamespaces,
 	readApprovedAccess,
@@ -215,6 +216,15 @@ describe('parseCrossOrigins', () => {
 	test('anything malformed fails the deploy', () => {
 		expect(() => parseCrossOrigins('https://partner.example.org')).toThrow('FABRIKA_CROSS_ORIGINS is not a JSON array')
 		expect(() => parseCrossOrigins('[42]')).toThrow('is not a JSON array of strings')
+	})
+})
+
+describe('parseMcpClients', () => {
+	test('decodes the clients the runner writes; absent or empty is none, and another value fails the deploy', () => {
+		expect(parseMcpClients('cli')).toBe('cli')
+		expect(parseMcpClients('')).toBeUndefined()
+		expect(parseMcpClients(undefined)).toBeUndefined()
+		expect(() => parseMcpClients('connectors')).toThrow('FABRIKA_MCP_CLIENTS names no clients this release knows')
 	})
 })
 

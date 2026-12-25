@@ -1,10 +1,10 @@
-// The notes of a project: a write that may carry a file, a read of them back, the download of a note's file, and the
-// job that stamps every note it has not reviewed yet.
+// The notes of a project: a write that may carry a file, a read of them back, a new title, the download of a note's
+// file, and the job that stamps every note it has not reviewed yet. An agent reads and renames them as MCP tools.
 
 import { NotFoundError } from '@fabrika/app'
 import { file } from '@fabrika/app/contract'
 import { app } from '../app-kit'
-import { Created, InProject, NewNote, NoteList, OneNote } from '../schemas'
+import { Created, NewNote, NoteList, NotesPage, NoteTitle, OneNote, Renamed } from '../schemas'
 
 export const notes = app.group({ callers: ['human', 'machine', 'agent'] }, (r) => ({
 	create: r.mutation({ input: NewNote, output: Created, access: { action: 'example.write', in: 'project', from: 'projectId' } })
@@ -12,12 +12,41 @@ export const notes = app.group({ callers: ['human', 'machine', 'agent'] }, (r) =
 			const { id } = await ctx.db.target.notes.insert({ title: input.title, attachment: input.attachment ?? null })
 			return { id }
 		}),
-	list: r.query({ input: InProject, output: NoteList, access: { action: 'example.read', in: 'project', from: 'projectId' } })
-		.handle(async ({ ctx }) => {
-			const page = await ctx.db.target.notes.list({ orderBy: [['created_at', 'asc']] })
+	list: r.query({
+		input: NotesPage,
+		output: NoteList,
+		access: { action: 'example.read', in: 'project', from: 'projectId' },
+		mcp: {
+			name: 'list_notes',
+			description:
+				'Lists the notes of one project, oldest first: id, title, version, when each was reviewed, and its file. When `next` is set there are more: call again with it as `after`.',
+		},
+	})
+		.handle(async ({ input, ctx }) => {
+			const page = await ctx.db.target.notes.list({ orderBy: [['created_at', 'asc']], after: input.after })
 			return {
-				items: page.items.map((note) => ({ id: note.id, title: note.title, reviewedAt: note.reviewed_at, attachment: note.attachment })),
+				items: page.items.map((note) => ({
+					id: note.id,
+					title: note.title,
+					version: note.version,
+					reviewedAt: note.reviewed_at,
+					attachment: note.attachment,
+				})),
+				next: page.next,
 			}
+		}),
+	rename: r.mutation({
+		input: NoteTitle,
+		output: Renamed,
+		access: { action: 'example.write', on: 'note', from: 'id' },
+		mcp: {
+			name: 'rename_note',
+			description: 'Gives a note another title. `expectVersion` is the version `list_notes` told: a note changed since is refused.',
+		},
+	})
+		.handle(async ({ input, ctx }) => {
+			const { id, version } = await ctx.db.target.update({ title: input.title }, { expectVersion: input.expectVersion })
+			return { id, title: input.title, version }
 		}),
 	attachment: r.query({ input: OneNote, output: file('attachments'), access: { action: 'example.read', on: 'note', from: 'id' } })
 		.handle(async ({ ctx }) => {
