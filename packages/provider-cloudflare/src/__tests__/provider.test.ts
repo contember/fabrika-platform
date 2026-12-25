@@ -3505,6 +3505,82 @@ describe('a Worker of the account this installation does not own', () => {
 	})
 })
 
+describe('a Worker of the installation another application deployed, and a renamed application Worker', () => {
+	const ISSUER = 'https://iam.example.com'
+	const handed = { FABRIKA_IAM_ISSUER: ISSUER, FABRIKA_IAM_APP_ID: 'demo@stage' }
+	const applicationId = (id: string): Record<string, string> => ({ type: 'plain_text', name: 'FABRIKA_IAM_APP_ID', text: id })
+	const fronts = (script: string): Record<string, string> => ({ type: 'service', name: 'APP', service: script, environment: 'production' })
+	const OBJECT = { type: 'durable_object_namespace', name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication', namespace_id: 'ns-1' }
+	const named = (name: string): CloudflareAppConfig =>
+		config({ resources: () => new Worker({ dir: '.', ...PRIVATE, name, compatibility_flags: [], bindings: {}, main: ENTRY }) })
+	const touched = (): string[] => rec.commands.filter((command) => command.command === 'wrangler').map((command) => command.args.join(' '))
+	const taken = (script: string, id: string): string =>
+		`cloudflare: the Worker ${script} already exists in the account and belongs to \`${id}\` (its FABRIKA_IAM_APP_ID), not to \`demo@stage\`; the deploy does not take it over. Give the application Worker another name in \`resources\`, or delete that Worker once nothing uses it or its data`
+
+	test('a Worker of another application is refused before any resource, migration or Worker, whether that one is registered or not', async () => {
+		const cloudflareApi = fakeCloudflareApi({ workers: { 'stage-shared': ISSUER }, workerBindings: { 'stage-shared': [applicationId('notes@stage')] } })
+		for (const installationApps of [[{ app: 'demo', env: 'stage' }, { app: 'notes', env: 'stage' }], [{ app: 'demo', env: 'stage' }]]) {
+			const result = await deploy(rec, named('shared'), { managedEnvironment: handed, installationApps, cloudflareApi })
+			expect(stepError(result, 'provision-resources')).toBe(taken('stage-shared', 'notes@stage'))
+			expect(changedNothing(result.steps)).toBe(true)
+			expect(rec.provisions).toEqual([])
+			expect(touched()).toEqual([])
+		}
+	})
+
+	test("a Worker of another environment of the application is refused while that environment is registered, and a deleted one's is taken over", async () => {
+		// `x-api` of `stage` and `api` of `stage-x` are both `stage-x-api`.
+		const cloudflareApi = fakeCloudflareApi({ workers: { 'stage-x-api': ISSUER }, workerBindings: { 'stage-x-api': [applicationId('demo@stage-x')] } })
+		const run = { managedEnvironment: handed, cloudflareApi }
+		const self = { app: 'demo', env: 'stage' }
+		const refused = await deploy(rec, named('x-api'), { ...run, installationApps: [self, { app: 'demo', env: 'stage-x' }] })
+		expect(stepError(refused, 'provision-resources')).toBe(taken('stage-x-api', 'demo@stage-x'))
+		expect(rec.provisions).toEqual([])
+		expect((await deploy(rec, named('x-api'), { ...run, installationApps: [self] })).status).toBe('succeeded')
+	})
+
+	test('a Worker that names no application deploys and names it from then on; the next deploy finds its own', async () => {
+		const workers = { 'stage-shared': ISSUER, 'stage-demo-proxy': ISSUER }
+		const bound = { 'stage-demo-proxy': [fronts('stage-shared')] }
+		const first = await deploy(rec, named('shared'), {
+			managedEnvironment: handed,
+			cloudflareApi: fakeCloudflareApi({ workers, workerBindings: bound }),
+		})
+		expect(first.status).toBe('succeeded')
+		expect(rec.applicationVars.at(-1)).toMatchObject({ FABRIKA_IAM_ISSUER: ISSUER, FABRIKA_IAM_APP_ID: 'demo@stage' })
+		const recorded = fakeCloudflareApi({ workers, workerBindings: { ...bound, 'stage-shared': [applicationId('demo@stage'), OBJECT] } })
+		expect((await deploy(rec, named('shared'), { managedEnvironment: handed, cloudflareApi: recorded })).status).toBe('succeeded')
+	})
+
+	const renamed = (bindings: ReadonlyArray<Record<string, string>> | null) =>
+		deploy(rec, named('demo'), {
+			managedEnvironment: handed,
+			cloudflareApi: fakeCloudflareApi({
+				workers: { 'stage-demo-proxy': ISSUER, ...(bindings === null ? {} : { 'stage-old-name': ISSUER }) },
+				workerBindings: { 'stage-demo-proxy': [fronts('stage-old-name')], ...(bindings === null ? {} : { 'stage-old-name': bindings }) },
+			}),
+		})
+
+	test('a rename away from a Worker that holds the data in its object is refused before anything changes', async () => {
+		for (const bindings of [[applicationId('demo@stage'), OBJECT], [OBJECT]]) {
+			const result = await renamed(bindings)
+			expect(stepError(result, 'provision-resources')).toBe(
+				"cloudflare: the environment runs in the Worker stage-old-name, whose Durable Object holds the application's data; deployed as stage-demo it would start with an empty one. Keep the Worker's old name in `resources` (without the environment before it), or delete stage-old-name first if its data is not needed",
+			)
+			expect(changedNothing(result.steps)).toBe(true)
+			expect(rec.provisions).toEqual([])
+			expect(touched()).toEqual([])
+		}
+	})
+
+	test('a rename deploys when the old Worker holds no data of the environment', async () => {
+		const stateless = [applicationId('demo@stage')]
+		const postgres = [applicationId('demo@stage'), OBJECT, { type: 'hyperdrive', name: 'FABRIKA_DATABASE', id: 'hd-1' }]
+		const anotherApplications = [applicationId('notes@stage'), OBJECT]
+		for (const bindings of [stateless, postgres, anotherApplications, null]) expect((await renamed(bindings)).status).toBe('succeeded')
+	})
+})
+
 describe('a D1 database, KV namespace, R2 bucket or queue this installation does not own', () => {
 	// oblaka adopts an existing D1 database, R2 bucket or queue by name when the deployment's state has no record of it.
 	const ISSUER = 'https://iam.example.com'

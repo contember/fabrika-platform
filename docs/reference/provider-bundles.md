@@ -869,6 +869,20 @@ first deploy that failed before it uploaded the application, which carries no va
 another issuer is refused whatever the state says, because two installations without a prefix share one state
 namespace, so an installation whose IAM issuer changes cannot redeploy its existing environments.
 
+Within the installation, an application Worker belongs to the environment whose IAM id (`<app>@<env>`) it carries as its
+plain `FABRIKA_IAM_APP_ID` variable, which every deploy writes. The same read refuses a Worker that carries the id of
+another application, registered or deleted, or of another registered environment of the same application, and names that
+id. The way out is another Worker name in `resources`, or deleting that Worker once nothing uses it or its data. A Worker
+that a deleted environment of the same application left is taken over, and one that carries no id deploys as before and
+carries it from then on, so an existing environment needs no step.
+
+The deploy also keeps an environment on the Worker that holds its data. A Durable Object namespace belongs to its Worker,
+so an application Worker under a new name would start with an empty object. The environment's proxy names the Worker it
+fronts (its `APP` binding): when that Worker still exists, belongs to this environment, and binds the application's object
+(`FABRIKA_APPLICATION`) without a Hyperdrive database (`FABRIKA_DATABASE`), a deploy under another name is refused before
+any resource, naming both. Keep the old name in `resources`, or delete the old Worker first when its data is not needed. A
+stateless Worker, one on Postgres and one that no longer exists may be renamed.
+
 oblaka adopts an existing D1 database, R2 bucket or queue by its name when the deployment's own state has no record of
 it, so before provisioning an application deploy also refuses each D1 database, KV namespace, R2 bucket or queue it
 declares that the account already holds and the installation does not own. It owns one its own oblaka state (the

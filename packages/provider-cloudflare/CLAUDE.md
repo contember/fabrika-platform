@@ -504,6 +504,10 @@ this one import.
   upload, so a first deploy that failed after `provision-resources` leaves a Worker only the state proves. A 404 is
   free. A Worker that carries another issuer is refused whatever the state says: installations without a prefix share
   one state namespace. Both marks are the installation's own records, never the name.
+  - A Worker of the installation is refused when its plain `FABRIKA_IAM_APP_ID` names another application, or another
+    registered environment of this one (`anotherApplication`). One without the id deploys and gets it.
+  - `assertApplicationWorkerKept` refuses a renamed application Worker while the Worker the deployed proxy fronts (`APP`)
+    holds the environment's data in its object: a namespace belongs to its script, so the new Worker would start empty.
 - **An application deploy binds no Worker or queue of another installation by name** (`src/foreign-references.ts`).
   With an empty prefix the bounds pass every name, so the deploy checks what its configs name without deploying it
   (`nameReferences` in `src/bounds.ts`; the run's own Workers and the installation's IAM left out), twice: on the
