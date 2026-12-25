@@ -2344,17 +2344,32 @@ function externalChange(name: string, before: true | undefined, after: true | un
 	])
 }
 
-/** `image/png, at most 262144 bytes, served only after a clean scan`, and `, shown inline` for an inline kind. */
+/** `image/png, at most 262144 bytes, served only after a clean scan`, and what else the kind does with its files. */
 function fileKindPhrase(kind: FileKindArtifact): string {
-	return `${listOf(kind.types, 'no types')}, at most ${bytes(kind.maxBytes)}${kind.scan === true ? ', served only after a clean scan' : ''}${
-		kind.inline === true ? ', shown inline' : ''
-	}`
+	return [
+		kind.opaque === true ? 'files of any type, unverified and only downloaded' : listOf(kind.types, 'no types'),
+		`at most ${bytes(kind.maxBytes)}`,
+		...(kind.scan === true ? ['served only after a clean scan'] : []),
+		...(kind.inline === true ? ['shown inline'] : []),
+		...(kind.ranges === true ? ['readable in byte ranges'] : []),
+	].join(', ')
 }
 
 function fileKindChanges(name: string, from: FileKindArtifact, to: FileKindArtifact): RuledLine[] {
 	const kind = `File kind \`${name}\``
+	const reopened = (from.opaque === true) !== (to.opaque === true)
 	return [
-		...ruled('file-kind.types', setChanges(kind, from.types, to.types, 'admits', 'no longer admits')),
+		// Any type against a list of verified ones: the lists do not compare.
+		...ruled(
+			'file-kind.types',
+			reopened
+				? [
+					to.opaque === true
+						? widening(`${kind} admits files of any type, unverified and only downloaded, instead of ${listOf(from.types, 'no types')}`)
+						: narrowing(`${kind} admits only ${listOf(to.types, 'no types')} instead of files of any type`),
+				]
+				: setChanges(kind, from.types, to.types, 'admits', 'no longer admits'),
+		),
 		...ruled('file-kind.size-limit', limitChange(`${kind} size limit`, from.maxBytes, to.maxBytes)),
 		...ruled(
 			'file-kind.scan',
@@ -2372,6 +2387,15 @@ function fileKindChanges(name: string, from: FileKindArtifact, to: FileKindArtif
 				to.inline === true,
 				widening(`${kind} shows its files inline instead of as downloads`),
 				narrowing(`${kind} serves its files as downloads`),
+			),
+		),
+		...ruled(
+			'file-kind.ranges',
+			flagChange(
+				from.ranges === true,
+				to.ranges === true,
+				neutral(`${kind} answers byte ranges of its files, each authorized like the whole file`),
+				neutral(`${kind} answers its files only whole`),
 			),
 		),
 	]

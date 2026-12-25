@@ -61,6 +61,7 @@ import {
 	MESSAGE_KINDS,
 	type MessageKind,
 	type MountArtifact,
+	OPAQUE_FILE_TYPE,
 	type OutputShape,
 	parseEgressEntry,
 	planEndpoint,
@@ -2286,8 +2287,21 @@ class ArtifactBuilder {
 
 	// ── Sections ────────────────────────────────────────────────────────────────────────────────
 
-	/** The media types, the scan and the inline serving of a file kind: exact types, a scan that can vouch for each file. */
-	#fileTypes(where: string, declared: Pick<FileKindDeclaration, 'types' | 'maxBytes' | 'scan' | 'inline'>): void {
+	/** An opaque kind verifies no type and shows no file, so it names neither. */
+	#opaqueFiles(where: string, declared: FileKindDeclaration): void {
+		if (declared.types.length > 0) {
+			this.#problem(where, 'is opaque and names types: an opaque kind verifies none (allowed: types, or opaque: true)')
+		}
+		if (declared.inline !== undefined) {
+			this.#problem(
+				where,
+				'is opaque and names inline: a file of a type nobody verified is only ever an attachment (allowed: opaque: true without inline)',
+			)
+		}
+	}
+
+	/** The media types and the inline serving of a file kind: exact types, a scan that can vouch for each file. */
+	#fileTypes(where: string, declared: FileKindDeclaration): void {
 		this.#unique(where, 'types', declared.types)
 		for (const type of declared.types) {
 			if (!MIME_TYPE.test(type)) {
@@ -2295,10 +2309,10 @@ class ArtifactBuilder {
 			}
 		}
 		if (declared.types.length === 0) {
-			this.#problem(where, 'admits no media type (allowed: types: [<exact media types>])')
+			this.#problem(where, 'admits no media type (allowed: types: [<exact media types>]; or opaque: true for any bytes, only ever downloaded)')
 		}
-		if (declared.scan !== undefined && typeof declared.scan !== 'boolean') {
-			this.#problem(where, 'scan is true or false')
+		if (declared.types.includes(OPAQUE_FILE_TYPE)) {
+			this.#problem(where, `admits '${OPAQUE_FILE_TYPE}', which names no type to verify (allowed: opaque: true in place of types)`)
 		}
 		if (declared.inline !== undefined && typeof declared.inline !== 'boolean') {
 			this.#problem(where, 'inline is true or false')
@@ -2318,6 +2332,15 @@ class ArtifactBuilder {
 				`scans its files and admits '${type}', an archive the framework does not open, so no scan can vouch for its contents (allowed: application/zip, which the framework checks entry by entry)`,
 			)
 		}
+	}
+
+	/** The options of any file kind, whatever its files are. */
+	#fileOptions(where: string, declared: FileKindDeclaration): void {
+		for (const option of ['scan', 'opaque', 'ranges'] as const) {
+			if (declared[option] !== undefined && typeof declared[option] !== 'boolean') {
+				this.#problem(where, `${option} is true or false`)
+			}
+		}
 		if (declared.scan === true && declared.maxBytes > FILE_LIMITS.maxScannedBytes) {
 			this.#problem(
 				where,
@@ -2326,7 +2349,7 @@ class ArtifactBuilder {
 		}
 	}
 
-	/** The file kinds (`c.files({ types, maxBytes, scan?, inline? })`), before the mounts that name them. */
+	/** The file kinds (`c.files({ … })`), before the mounts that name them. */
 	#readFileKinds(): Record<string, FileKindArtifact> {
 		const kinds: Record<string, FileKindArtifact> = {}
 		for (const [name, declared] of Object.entries(this.#contract.files)) {
@@ -2353,12 +2376,20 @@ class ArtifactBuilder {
 					`admits ${declared.maxBytes} bytes per file, more than the ${PROCEDURE_LIMITS.maxFileBodyBytes} bytes a request may carry (allowed: maxBytes: ${PROCEDURE_LIMITS.maxFileBodyBytes} or less)`,
 				)
 			}
-			this.#fileTypes(where, declared)
+			this.#fileOptions(where, declared)
+			const opaque = declared.opaque === true
+			if (opaque) {
+				this.#opaqueFiles(where, declared)
+			} else {
+				this.#fileTypes(where, declared)
+			}
 			kinds[name] = {
-				types: [...declared.types],
+				types: opaque ? [OPAQUE_FILE_TYPE] : [...declared.types],
 				maxBytes: declared.maxBytes,
 				...(declared.scan === true ? { scan: true } : {}),
-				...(declared.inline === true ? { inline: true } : {}),
+				...(!opaque && declared.inline === true ? { inline: true } : {}),
+				...(opaque ? { opaque: true } : {}),
+				...(declared.ranges === true ? { ranges: true } : {}),
 			}
 		}
 		return kinds

@@ -1,5 +1,6 @@
 // A small file the testing kits write: the leading bytes `files/sniff.ts` accepts for its type, then a text marker.
 
+import { OPAQUE_FILE_TYPE } from '@fabrika/auth-core'
 import { INLINE_DOCUMENT_TYPES } from '@fabrika/proxy-core/headers'
 
 const randomHex = (): string => crypto.randomUUID().replaceAll('-', '').slice(0, 8)
@@ -33,6 +34,8 @@ const SAMPLE_HEADS: Readonly<Record<string, readonly number[]>> = {
 	'audio/x-wav': WAV_HEAD,
 	'application/msword': LEGACY_OFFICE_HEAD,
 	'application/vnd.ms-excel': LEGACY_OFFICE_HEAD,
+	// Nothing verifies the bytes of an opaque kind.
+	[OPAQUE_FILE_TYPE]: [],
 	...Object.fromEntries(INLINE_DOCUMENT_TYPES.map((type) => [type, ascii('<?xml version="1.0"?>\n')])),
 }
 const TEXT_TYPES: ReadonlySet<string> = new Set(['text/plain', 'text/csv', 'text/markdown', 'application/json', 'image/svg+xml'])

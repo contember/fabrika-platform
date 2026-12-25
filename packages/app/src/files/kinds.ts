@@ -1,11 +1,11 @@
-// The runtime of file kinds (`c.files({ types, maxBytes, scan?, inline? })`): a stored file is a value in a table column, and
-// the table's policy is its authority. This module stages a file (an incoming part or a `ctx.files.put`): its pending
+// The runtime of file kinds (`c.files({ … })`): a stored file is a value in a table column, and the table's policy is its
+// authority. This module stages a file (an incoming part or a `ctx.files.put`): its pending
 // row first, on a connection of its own, then its object, sniffed and bounded by the kind. It serves and opens a file
 // only through a reference the work holds and may read, and only a live one, by its scanned version. The sweep
 // deletes the files no declared column references, and their objects once past the runtime's retention window, and the
 // scan job decides about the quarantined ones (`scan.ts`).
 
-import type { ContractArtifact, FileKindArtifact } from '@fabrika/auth-core'
+import { type ContractArtifact, type FileKindArtifact, OPAQUE_FILE_TYPE } from '@fabrika/auth-core'
 import {
 	type FileBinding,
 	type FileColumnRef,
@@ -15,11 +15,12 @@ import {
 	holdsFile,
 	isScopedDatabase,
 	QueryRefusedError,
+	type ServedFile,
 	type StoredFiles,
 	type SweepCursor,
 	type UnreferencedWindow,
 } from '@fabrika/db/framework'
-import { type FileObjectStore, type StoredObject, uuidv7 } from '@fabrika/platform'
+import { type FileObjectStore, type ObjectRange, type StoredObject, uuidv7 } from '@fabrika/platform'
 import { RESERVED_FILE_KIND_PREFIX } from '../contract/artifact-schema'
 import type { FileRef } from '../contract/file'
 import { HttpError, NotFoundError } from '../errors'
@@ -28,10 +29,11 @@ import { ServerFault } from '../implement/faults'
 import type { ImplementationDatabase } from '../implement/implement'
 import type { OperationsReporter } from '../jobs/report'
 import type { OpenedFile } from './handle'
+import { askedBytes, entityTag } from './range'
 import { type FileScanner, runScanPass, type ScanningKind } from './scan'
 import { bytesAreOfType, SNIFF_BYTES, SNIFFABLE_TYPES } from './sniff'
-import { cleanName, digesting, isNamed, readExactly, readHead } from './streams'
-import { FileDownload } from './treatment'
+import { cleanName, digesting, exactly, isNamed, readExactly, readHead } from './streams'
+import { FileDownload, rangeNotSatisfiable } from './treatment'
 
 export { FILE_SWEEP_JOB, FILE_SWEEP_SCHEDULE } from './job-names'
 export const FILE_SWEEP_TIMEOUT_MS = 10 * 60_000
@@ -145,6 +147,7 @@ export class StoredFileKinds {
 			request: work.request,
 			graceMs: FILE_PENDING_GRACE_MS,
 			scans: (kind) => this.#kinds.get(kind)?.artifact.scan === true,
+			opaque: (kind) => this.#kinds.get(kind)?.artifact.opaque === true,
 		}
 	}
 
@@ -161,7 +164,8 @@ export class StoredFileKinds {
 
 	/**
 	 * One incoming file of a request's file field, staged for `work`: its declared type must be one the kind admits and
-	 * its first bytes that type. `null` for an empty part without a file name: a file input the visitor left empty.
+	 * its first bytes that type; an opaque kind takes any bytes and drops the type. `null` for an empty part without a
+	 * file name: a file input the visitor left empty.
 	 */
 	async receive(work: FileWork, kind: string, part: FilePart): Promise<FileRef | null> {
 		const { head, stream } = await readHead(part.body, SNIFF_BYTES)
@@ -189,17 +193,19 @@ export class StoredFileKinds {
 	async #stage(
 		work: FileWork,
 		kind: Kind,
-		type: string | null,
+		claimed: string | null,
 		name: string | null,
 		head: Uint8Array,
 		stream: ReadableStream<Uint8Array>,
 	): Promise<FileRef> {
 		const { artifact } = kind
+		const opaque = artifact.opaque === true
+		const type = opaque ? OPAQUE_FILE_TYPE : claimed
 		if (type === null || !artifact.types.includes(type)) {
 			await stream.cancel()
 			throw new HttpError(415, 'unsupported_media_type', `files of kind '${kind.name}' are ${artifact.types.join(', ')}`)
 		}
-		if (!bytesAreOfType(type, head)) {
+		if (!opaque && !bytesAreOfType(type, head)) {
 			await stream.cancel()
 			throw new HttpError(415, 'unsupported_media_type', `The bytes of the file are not ${type}`)
 		}
@@ -220,7 +226,7 @@ export class StoredFileKinds {
 			const sha256 = body.digest()
 			await this.#files.written(id, { size, sha256 })
 			work.digested(id, sha256)
-			return fileReference({ id, kind: kind.name, name, type, size, status: 'pending', sha256 }, work.holder, true)
+			return fileReference({ id, kind: kind.name, name, type, size, status: 'pending', sha256 }, work.holder, true, opaque)
 		} catch (error) {
 			if (isNamed(error, 'ObjectExistsError')) {
 				// The key holds an object this work did not write: never delete it; the sweep removes the row.
@@ -275,11 +281,7 @@ export class StoredFileKinds {
 	 * and only a live one. A pending or quarantined file is 409 `file_not_ready`, a rejected one 409 `file_rejected`, and
 	 * one the sweep deleted since the read 404.
 	 */
-	async #object(
-		work: FileWork,
-		where: string,
-		reference: unknown,
-	): Promise<{ readonly file: FileRef & { readonly kind: string }; readonly object: StoredObject }> {
+	async #live(work: FileWork, where: string, reference: unknown): Promise<ServedFile> {
 		const holding = fileHoldingOf(reference)
 		if (holding === undefined || !holdsFile(work.holder, holding.id)) {
 			throw new CapabilityRefusedError(
@@ -297,10 +299,13 @@ export class StoredFileKinds {
 		if (file.status === 'rejected') {
 			throw new HttpError(409, 'file_rejected', 'The file was refused by the malware scan')
 		}
+		return file
+	}
+
+	/** A live file's object, whole or `range` of it: by its scanned version when its kind scans, and of the size its row records. */
+	async #object(file: ServedFile, range: ObjectRange | null): Promise<StoredObject> {
 		const scans = this.#kinds.get(file.kind)?.artifact.scan === true
-		const object = scans
-			? file.objectVersion === null ? null : await this.#store.readVersion(file.objectKey, file.objectVersion)
-			: await this.#store.read(file.objectKey)
+		const object = scans && file.objectVersion === null ? null : await this.#read(file, scans ? file.objectVersion : null, range)
 		if (object === null && scans) {
 			// No byte of a replaced object is served: the scan decides about the bytes stored now.
 			await this.#files.requarantine(file.id, file.objectVersion)
@@ -313,12 +318,28 @@ export class StoredFileKinds {
 			await object.body.cancel()
 			throw new ServerFault('file_object_mismatch', `the object of a file of kind '${file.kind}' has another size than its row records`)
 		}
-		return { file, object }
+		return object
+	}
+
+	async #read(file: ServedFile, version: string | null, range: ObjectRange | null): Promise<StoredObject | null> {
+		if (range === null) {
+			return version === null ? await this.#store.read(file.objectKey) : await this.#store.readVersion(file.objectKey, version)
+		}
+		try {
+			return await this.#store.readRange(file.objectKey, version, range)
+		} catch (error) {
+			// The range lies inside the size the row records, so an object that does not hold it is another one.
+			if (isNamed(error, 'ObjectRangeError')) {
+				throw new ServerFault('file_object_mismatch', `the object of a file of kind '${file.kind}' does not hold a range of its recorded size`)
+			}
+			throw error
+		}
 	}
 
 	/** `ctx.files.open(ref)`: the bytes of a live file, read whole, at most `maxBytes` (the kind's by default). */
 	async open(work: FileWork, reference: unknown, options: { readonly maxBytes?: number } = {}): Promise<OpenedFile> {
-		const { file, object } = await this.#object(work, 'ctx.files.open', reference)
+		const file = await this.#live(work, 'ctx.files.open', reference)
+		const object = await this.#object(file, null)
 		const maxBytes = options.maxBytes ?? this.#kinds.get(file.kind)?.artifact.maxBytes ?? file.size
 		if (file.size > maxBytes) {
 			await object.body.cancel()
@@ -328,17 +349,37 @@ export class StoredFileKinds {
 		if (bytes === null) {
 			throw new ServerFault('file_object_mismatch', `the object of a file of kind '${file.kind}' has another size than its row records`)
 		}
-		return Object.freeze({ id: file.id, name: file.name, type: file.type, size: file.size, bytes })
+		return Object.freeze({ id: file.id, name: file.name, type: this.#typeOf(file), size: file.size, bytes })
 	}
 
-	/** The answer of a procedure whose output is a file: the file the handler returned, streamed. */
-	async download(work: FileWork, endpoint: string, kind: string, reference: unknown): Promise<FileDownload> {
+	/** The type a file is served as: a kind that became opaque vouches for none, not even one an earlier contract verified. */
+	#typeOf(file: ServedFile): string {
+		return this.#kinds.get(file.kind)?.artifact.opaque === true ? OPAQUE_FILE_TYPE : file.type
+	}
+
+	/**
+	 * The answer of a procedure whose output is a file: the file the handler returned, streamed. A `GET` of a `ranges`
+	 * kind answers the byte range `request` asks for, or 416. The range is read only here, after the request was
+	 * authorized, the handler returned the file and its state let it be read: nothing about a file's size leaves before.
+	 */
+	async download(work: FileWork, endpoint: string, kind: string, reference: unknown, request: Request): Promise<FileDownload | Response> {
 		const holding = fileHoldingOf(reference)
 		if (holding !== undefined && holding.kind !== kind) {
 			throw new ServerFault('file_output_kind', `'${endpoint}' answers files of kind '${kind}', and its handler returned a file of another kind`)
 		}
-		const { file, object } = await this.#object(work, `'${endpoint}'`, reference)
-		return new FileDownload({ body: object.body, size: file.size, contentType: file.type, name: file.name })
+		const file = await this.#live(work, `'${endpoint}'`, reference)
+		const answer = { size: file.size, contentType: this.#typeOf(file), name: file.name }
+		if (request.method !== 'GET' || this.#kinds.get(file.kind)?.artifact.ranges !== true) {
+			return new FileDownload({ ...answer, body: (await this.#object(file, null)).body })
+		}
+		const tag = entityTag(file.sha256)
+		const asked = askedBytes(request.headers, file.size, tag)
+		if (asked.kind === 'unsatisfiable') {
+			return rangeNotSatisfiable(file.size)
+		}
+		const part = asked.kind === 'range' ? asked.range : null
+		const { body } = await this.#object(file, part)
+		return new FileDownload({ ...answer, body: part === null ? body : exactly(body, part.length), ranges: { tag, part } })
 	}
 
 	#serialized<T>(work: () => Promise<T>): Promise<T> {
@@ -500,7 +541,7 @@ export function storedFileKinds(
 		if (name.startsWith(RESERVED_FILE_KIND_PREFIX)) {
 			problems.push(`files '${name}' is a file kind name the framework reserves (${RESERVED_FILE_KIND_PREFIX}*)`)
 		}
-		for (const type of kind.types.filter((candidate) => !SNIFFABLE_TYPES.includes(candidate))) {
+		for (const type of kind.opaque === true ? [] : kind.types.filter((candidate) => !SNIFFABLE_TYPES.includes(candidate))) {
 			problems.push(`files '${name}' admits '${type}', whose bytes the framework cannot verify (allowed: ${SNIFFABLE_TYPES.join(', ')})`)
 		}
 	}

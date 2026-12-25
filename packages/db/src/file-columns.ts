@@ -22,6 +22,8 @@ export interface FileBinding {
 	readonly graceMs: number
 	/** Whether files of `kind` wait for a clean scan: a claimed one is `quarantined` until then. */
 	scans(kind: string): boolean
+	/** Whether nobody verifies the type of a file of `kind`, which its reference then says. */
+	opaque(kind: string): boolean
 }
 
 /**
@@ -104,7 +106,7 @@ export async function answerFiles<R>(
 			if (meta === undefined) {
 				throw new QueryRefusedError('unexpected_row', `${model.name}.${column} references a file that is not stored`)
 			}
-			defineValue(row, column, fileReference(meta, binding.holder, readsFile(model, column, reach, held)))
+			defineValue(row, column, fileReference(meta, binding.holder, readsFile(model, column, reach, held), binding.opaque(meta.kind)))
 		}
 	}
 	return rows

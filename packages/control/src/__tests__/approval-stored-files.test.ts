@@ -71,6 +71,32 @@ describe('files as values in the approval', () => {
 		)
 	})
 
+	test('a kind that opens to any bytes widens, and says what it takes; one that verifies its types again narrows', () => {
+		const opened: ContractArtifact = {
+			...artifact,
+			fileKinds: { ...artifact.fileKinds, catalog: { types: ['application/octet-stream'], maxBytes: 262144, opaque: true } },
+		}
+		expect(linesOf(artifact, opened)).toEqual([
+			'widens: File kind `catalog` admits files of any type, unverified and only downloaded, instead of `image/png`',
+		])
+		expect(linesOf(opened, artifact)).toEqual(['narrows: File kind `catalog` admits only `image/png` instead of files of any type'])
+		expect(linesOf({ ...artifact, fileKinds: {} }, opened)).toContain(
+			'neutral: New file kind `catalog`: files of any type, unverified and only downloaded, at most 262144 bytes',
+		)
+	})
+
+	test('byte ranges add no reach: each is authorized like the whole file', () => {
+		const ranged: ContractArtifact = {
+			...artifact,
+			fileKinds: { ...artifact.fileKinds, catalog: { types: ['image/png'], maxBytes: 262144, ranges: true } },
+		}
+		expect(linesOf(artifact, ranged)).toEqual(['neutral: File kind `catalog` answers byte ranges of its files, each authorized like the whole file'])
+		expect(linesOf(ranged, artifact)).toEqual(['neutral: File kind `catalog` answers its files only whole'])
+		expect(linesOf({ ...artifact, fileKinds: {} }, ranged)).toContain(
+			'neutral: New file kind `catalog`: `image/png`, at most 262144 bytes, readable in byte ranges',
+		)
+	})
+
 	test('the surface notes a file output and the kinds a procedure takes', () => {
 		const surface = snapshotSurface(snapshot(artifact))
 		expect(surface.find((endpoint) => endpoint.id === 'api.shop.image')?.noteFacts).toContainEqual({

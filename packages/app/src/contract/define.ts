@@ -423,7 +423,28 @@ export interface RelayMount<M extends RelayMethod, Acts extends string, St exten
 	readonly steps: St
 }
 
-/** A file kind `c.files({ types, maxBytes, scan?, inline? })` declares: what a file column of that kind holds. */
+/** The files of a kind whose types the framework verifies from their first bytes. */
+interface VerifiedFiles {
+	readonly types: readonly [string, ...string[]]
+	/**
+	 * Each file is shown, not downloaded (`Content-Disposition: inline`): a feed or a sitemap a machine reads. Every
+	 * type is an inert image or `application/xml`, `text/xml`, `application/rss+xml`, `application/atom+xml`.
+	 */
+	readonly inline?: boolean
+	readonly opaque?: false
+}
+
+/**
+ * The files of a kind that admits any bytes: a type nobody verified. The type a client claims is dropped; each file is an
+ * `application/octet-stream` attachment, and its reference says `opaque: true`, so a screen can warn before the download.
+ */
+interface OpaqueFiles {
+	readonly opaque: true
+	readonly types?: undefined
+	readonly inline?: undefined
+}
+
+/** A file kind `c.files({ … })` declares: what a file column of that kind holds. */
 export interface FileKind extends FileKindDeclaration {}
 
 export interface CronJob<Acts extends string> extends CronDeclaration {
@@ -567,16 +588,16 @@ export interface Kit<A extends string, D extends string, CD extends string> {
 	 */
 	files(
 		kind:
+			& (VerifiedFiles | OpaqueFiles)
 			& {
-				readonly types: readonly [string, ...string[]]
 				readonly maxBytes: number
 				/** Each file is scanned for malware and served only after a clean verdict; until then it answers 409. */
 				readonly scan?: boolean
 				/**
-				 * Each file is shown, not downloaded (`Content-Disposition: inline`): a feed or a sitemap a machine reads. Every
-				 * type is an inert image or `application/xml`, `text/xml`, `application/rss+xml`, `application/atom+xml`.
+				 * A `GET` query that answers a file of this kind answers one byte range of it (`Range`, 206 and 416): what a browser
+				 * plays and seeks video and audio with. Every range is a request of its own, authorized like the whole file.
 				 */
-				readonly inline?: boolean
+				readonly ranges?: boolean
 			}
 			& Owned<'kind'>,
 	): FileKind
@@ -675,10 +696,12 @@ export function surfaceKit<A extends string, D extends string, CD extends string
 		}),
 		files: (kind) => ({
 			kind: 'file-kind',
-			types: kind.types,
+			types: kind.types ?? [],
 			maxBytes: kind.maxBytes,
 			scan: kind.scan,
 			inline: kind.inline,
+			opaque: kind.opaque,
+			ranges: kind.ranges,
 			unknownOptions: unknownOptions(kind, 'fileKind'),
 		}),
 		cron: (schedule, options) => ({

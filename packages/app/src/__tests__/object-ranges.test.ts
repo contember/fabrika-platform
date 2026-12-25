@@ -6,8 +6,9 @@
 import { AzureBlobStore, S3BlobStore, STORAGE_TOKEN_RESOURCE } from '@fabrika/platform-node'
 import { MemoryFileObjects } from '@fabrika/platform/testing'
 import { describe, expect, test } from 'bun:test'
-import { type Bucket, describeObjectRanges, pattern, writingBucket } from './fixtures/object-ranges'
+import { type Bucket, bytesOf, describeObjectRanges, pattern, writingBucket } from './fixtures/object-ranges'
 import { httpBucket, type HttpStore } from './fixtures/object-server'
+import { describeRangeAnswers, rangeWorld } from './fixtures/range-answers'
 
 const HTTP: readonly HttpStore[] = ['S3', 'Blob Storage', 'Cloud Storage']
 const variable = (name: string): string => process.env[name] ?? ''
@@ -56,6 +57,7 @@ if (variable('FABRIKA_TEST_AZURITE_URL') !== '') {
 
 for (const { label, open } of stores) {
 	describeObjectRanges(label, open)
+	describeRangeAnswers(label, open)
 }
 
 describe.each(HTTP)('%s answering a range wrong', (name) => {
@@ -73,6 +75,30 @@ describe.each(HTTP)('%s answering a range wrong', (name) => {
 			await bucket.place('a', pattern(1200))
 			bucket.server.fault = fault
 			await expect(bucket.store.readRange('a', null, { offset: 10, length: 20 })).rejects.toMatchObject({ name: 'ObjectRangeError' })
+			const file = await (await rangeWorld(bucket)).file(pattern(1200))
+			await expect(file.ask({ Range: 'bytes=10-29' })).rejects.toMatchObject({ name: 'ServerFault', reason: 'file_object_mismatch' })
+		})
+	})
+
+	test.each(['short', 'long'] as const)('the right headers over a %s body: the download breaks, and never ends as if whole', async (fault) => {
+		await wrong(async (bucket) => {
+			const file = await (await rangeWorld(bucket)).file(pattern(200_000))
+			bucket.server.fault = fault
+			const answer = await file.ask({ Range: 'bytes=10-150009' })
+			expect([answer.status, answer.headers.get('Content-Length')]).toEqual([206, '150000'])
+			await expect(bytesOf(answer.body ?? new Blob([]).stream())).rejects.toThrow('another byte')
+		})
+	})
+
+	test('a client that leaves in the middle of a range ends the read of the store', async () => {
+		await wrong(async (bucket) => {
+			const file = await (await rangeWorld(bucket)).file(pattern(4_000_000))
+			const answer = await file.ask({ Range: 'bytes=10-' })
+			const reader = answer.body?.getReader()
+			await reader?.read()
+			await reader?.cancel()
+			for (let waited = 0; bucket.server.left() === 0 && waited < 200; waited++) await Bun.sleep(10)
+			expect(bucket.server.left()).toBe(1)
 		})
 	})
 })

@@ -105,7 +105,7 @@ src/
     bindings.ts       the bindings the object boots with, read structurally: IAM (keys, membership, workload tokens),
                       ASSETS (a mount's index for a path that names no file), FABRIKA_CONNECT_<IMPORT>
     r2-files.ts       r2FileObjectStore: the FileObjectStore port over the FABRIKA_FILES bucket (conditional puts,
-                      multipart above R2_PART_BYTES, the etag as the version)
+                      multipart above R2_PART_BYTES, the etag as the version; a range R2 would cut is refused)
     names.ts          the class and binding names the provider shares: FabrikaApplication, FABRIKA_APPLICATION,
                       FABRIKA_FILES, ASSETS, FABRIKA_VERSION, FabrikaService, FABRIKA_SERVICE, FabrikaServiceEgress,
                       FABRIKA_DATABASE (the Hyperdrive binding of an application on Postgres)
@@ -1154,8 +1154,15 @@ vocabulary (`packages/db/CLAUDE.md`).
   inline kind with any type outside `inlineFileTypes('inline-file')`, and a procedure input that takes a file of an
   inline kind. Never let a file choose its own disposition.
 - **The type is the sniffed one.** A file is stored only when its first `SNIFF_BYTES` are the declared type, and the
-  recorded type is what a download sends. The size bound is the object store's (`FileObjectStore.write`), enforced
+  recorded type is what a download sends. A file of an `opaque: true` kind has no type: the claimed one is dropped in
+  `#stage`, and `#typeOf` and `fileReference` answer `OPAQUE_FILE_TYPE` whatever the row records. Never store, log or
+  answer the type a client claimed for one. `MEDIA_SIGNATURES` stay out of the text rule, so a new signature never
+  narrows what a text type admits. The size bound is the object store's (`FileObjectStore.write`), enforced
   while the body streams.
+- **A range is read last.** `StoredFileKinds.download` looks at `Range` only after `#live` let the file be read, so a
+  refusal never depends on it and never tells a size; keep anything about a file's bytes (`Content-Range`, `ETag`, 416)
+  after that line. `askedBytes` (`files/range.ts`) serves one range and answers everything else whole. A 206 goes through
+  `exactly`: neither Bun nor workerd ends a short body as an error on its own.
 - **`ctx.files` is `put` and `open` only** (`storedFilesHandle`): `open` reads a live file whose reference this request
   holds and may read (an input file, a put, or a file column read under its table's read action, or claimed with its queue row while the job holds that action), and refuses any
   other (`wrong_capability`). A query creates no file. Never read a file by its id alone.

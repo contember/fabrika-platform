@@ -26,6 +26,7 @@ const EXPECTED: Readonly<Record<string, string>> = {
 	'22-app-caller-on-rpc-mount.ts': `Type '"app:billing"' is not assignable to type 'RpcCaller'`,
 	'23-member-access-in-export.ts': `Type '{ readonly member: true; }' is not assignable to type 'ExportAccessDeclaration'`,
 	'24-unsupported-locale.ts': `Type '"de"' is not assignable to type '"en" | "cs" | "uk" | undefined'`,
+	'25-opaque-kind-with-types.ts': `Type 'string[]' is not assignable to type`,
 }
 
 describe('the contract mistakes are type errors', () => {

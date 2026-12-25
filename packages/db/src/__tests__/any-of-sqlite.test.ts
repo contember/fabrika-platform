@@ -450,7 +450,7 @@ describe('a file column under several read actions', () => {
 	/** What `work` reads under `actions`, and the files whose references it may open. */
 	async function readBadges(actions: readonly [string, ...string[]], work: (handle: unknown) => Promise<unknown>) {
 		const holder = {}
-		const binding: FileBinding = { holder, request: 'read', graceMs: 3_600_000, scans: () => false }
+		const binding: FileBinding = { holder, request: 'read', graceMs: 3_600_000, scans: () => false, opaque: () => false }
 		const transaction = badges.invocation(true)
 		const site: DataSite = {
 			kind: 'query',

@@ -59,13 +59,18 @@ deal_attachments: {
 },
 ```
 
-- A **file kind** (`c.files({ types, maxBytes, scan?, inline? })` under `files: { <kind>: … }`) has no owner, no actions
-  and no endpoint. A `scan: true` kind admits files of at most 100 MiB, the most the scanner reads. An `inline: true`
+- A **file kind** (`c.files({ types, maxBytes, scan?, inline?, ranges? })` under `files: { <kind>: … }`) has no owner,
+  no actions and no endpoint. Its `types` are only ones the framework verifies from a file's first bytes. A `scan: true` kind admits files of at most 100 MiB, the most the scanner reads. An `inline: true`
   kind is shown rather than downloaded (a feed or a sitemap a machine reads) and admits only the types ADR-0022 rule 2
   shows inline. The choice is the kind's, in the contract, so review sees it beside the types; a file written at run
   time cannot ask for it, and a user upload stays an attachment unless its kind says otherwise. A file of an inline
   kind can render as a static page (ADR-0022 rule 2), so only `ctx.files.put` fills one: no procedure input takes a
   file of an inline kind, and the put stores what the application rendered, never bytes a caller sent.
+- An **opaque kind** (`c.files({ opaque: true, maxBytes, scan?, ranges? })`) admits any bytes: a project file of an editor,
+  a disk image, an attachment as it arrived. Nobody verified its type, so nothing may act on one. The type a client
+  claims is dropped at the door; the file is stored, recorded and served as `application/octet-stream`, always an
+  attachment, and its reference says `opaque: true`, so a screen can warn before the download. It names no `types` and is
+  never `inline`; the build and the artifact parser refuse either, and `application/octet-stream` among `types`.
 - A **file column** (`files: { <column>: '<kind>' }` in a table policy) holds the id of a row of `fabrika_files`. The
   application's migration writes `<column> uuid references fabrika_files (id)` and an index the column leads; the
   checker's `file-column-migration` rule verifies both for every declared file column.
@@ -134,6 +139,15 @@ none. A reference from another top-level scope is then refused.
   the file treatment of ADR-0022 rule 2 from the row, denials included. A public `GET` query may cache a file answer
   (`http.cache`, ADR-0012 §11); inline display is limited to inert images, and on an `inline-file` row to XML
   documents.
+- A `GET` that answers a file of a kind declared `ranges: true` answers **one byte range** (`Range`, RFC 9110 §14): 206 with
+  those bytes, 416 past the end. A browser plays and seeks video and audio this way, and Safari does not play an
+  MP4 without it. More than one range, or a header that is not one, gets the whole file. The `ETag` is the file's SHA-256, and an
+  `If-Range` that is another tag gets the whole file. Every range is a request of its own, decided in full like the
+  first: the framework reads `Range` only after the request was authorized, the handler returned the file and its state
+  let it be read, so a caller who may not read a file is told what a missing one answers, and never its size. The bytes
+  come from one ranged read of the object store, by the scanned version on a scanning kind. A store that answers another
+  range fails the request, and one that sends fewer or more bytes than it said breaks the download: a client never takes
+  a cut answer for a whole one. A kind that does not declare it answers every request whole (`Accept-Ranges: none`).
 - The typed client gives `api.<group>.<procedure>.url(input)` for a `GET` file procedure and a same-origin session,
   and `download(api.<group>.<procedure>, input)` for any file output, with the caller's credential. A link holder's
   key never goes into a URL, so a link page uses `download`.
@@ -198,6 +212,10 @@ does next.
 - An `sql: 'write'` site can write any file id into a column. The approval already treats it as full reach.
 - **Mixed proxy versions.** A row with the file-response profile is refused by an older proxy's strict manifest
   parser, instead of served without the file treatment.
+- **`opaque` and `ranges` are declared, never inferred.** Each is absent from the artifact unless a kind declares it, so
+  every other contract keeps its digest and its files are served as before. A Control of an earlier release refuses a
+  contract that declares one, by its strict artifact parser, so an installation is upgraded before the first application
+  uses them. The proxies read neither: they already pass `Range`, `If-Range`, a 206 and its headers, and need no re-pin.
 - **0.4, 0.5 and 0.6 applications.** The platform keeps serving their collection rows, their link-served collection rows
   and the form rows of 0.5.5 and 0.6.0 with files, and keeps `0005_form_files.sql` and `0006_form_bytes.sql` in the
   framework bundle: migration identity is `(bundle, filename)` (ADR-0017), and no released migration is changed or
@@ -231,5 +249,9 @@ does next.
   memory.
 - **Inline display chosen per file at write time** (`ctx.files.put(…, { inline: true })`). The choice would be run-time
   data review never sees, and an upload path could set it. The kind declares it in the contract instead.
+- **`application/octet-stream` as one more entry of `types`.** Every other type there was verified, and a kind could mix
+  it with them, so a reader of the contract, a handler and a screen could not tell which files nobody looked at.
+- **Ranges for every kind.** No contract would change, but every application would start to answer 206 on the day it
+  upgrades, and an old file without a digest has no tag to resume by. The kind opts in.
 - **Every XML type always inline.** Simplest, but a user upload of an XML type would turn from a download into a page
   without any declaration. An inline kind opts in.

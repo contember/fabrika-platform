@@ -896,7 +896,12 @@ deal_attachments: {
   `maxBytes` (413), and its size and SHA-256 are recorded. A text type (`text/plain`, `text/csv`, `text/markdown`,
   `application/json`, `image/svg+xml`) must be UTF-8 without NUL bytes or a binary signature; an XML type
   (`application/xml`, `text/xml`, `application/rss+xml`, `application/atom+xml`) also starts with `<` after a byte
-  order mark and white space, so a feed in another encoding is refused. The name is cut at 255
+  order mark and white space, so a feed in another encoding is refused. Each other type has a signature: the images
+  (PNG, JPEG, GIF, WebP, and `image/heic` by its brands), `application/pdf`, ZIP, gzip and Office Open XML, `video/mp4`,
+  `video/quicktime` and `video/webm`, `audio/mp4` (also as `audio/x-m4a`), `audio/mpeg` and `audio/wav` (also as
+  `audio/x-wav`), and the legacy `application/msword` and `application/vnd.ms-excel`, which share one signature. A
+  browser names an `.m4a` file `audio/x-m4a`, so a kind for uploaded recordings lists both names. An `opaque: true` kind
+  drops the declared type, checks no byte and records `application/octet-stream`. The name is cut at 255
   code points and loses its control characters. A `scan: true` kind refuses an empty file (400 `empty`). `put` exists
   in a mutation, a job, a public mutation and a webhook, never in a query; it works inside a transaction too, and its
   connection counts against the pool. A job puts a large file before its transaction, so the upload holds no row lock.
@@ -915,7 +920,8 @@ deal_attachments: {
   of the bytes, recorded when the object was written, as an input file and a put carry it too; it is `null` for a file
   migrated from a collection that recorded none. A reference read under an action that does not read the file (a
   `getForUpdate` under `update`) carries the metadata only, with `sha256` `null`: it can be neither served, opened nor
-  written into another column. A file list is a query of the table that holds the column.
+  written into another column. A reference to a file nobody verified also carries `opaque: true`. A file list is a query
+  of the table that holds the column.
 - **Serving.** `ctx.files.open(ref, { maxBytes? })` reads a file whole (`{ id, name, type, size, bytes }`), at most the
   kind's `maxBytes` unless the site asks for less (413 `too_large`). A procedure whose output is `file('<kind>')`
   answers the file its handler returned: a query is a `GET` by default, its input read from flat URL parameters, and a
@@ -933,7 +939,18 @@ deal_attachments: {
   applies the same treatment to the answer of the row it selected. The file itself gets `Content-Type` from the
   recorded type, `Content-Disposition: inline` only for PNG, JPEG, GIF and WebP, and on the row of a kind declared
   `inline: true` (`response: 'inline-file'`) also for the four XML types, the file name as RFC 8187 `filename*`,
-  and `Accept-Ranges: none`: a `Range` request gets the whole file.
+  and `Accept-Ranges: none`: a `Range` request gets the whole file, unless its kind declares ranges.
+- **Byte ranges** (`ranges: true` on the kind; a `GET` only). The answer carries `Accept-Ranges: bytes` and an `ETag`, the
+  quoted SHA-256 (none for a legacy file without one). `Range: bytes=<first>-<last>`, `bytes=<first>-` or
+  `bytes=-<length>` answers 206 with `Content-Range`; a range that starts past the end, or `bytes=-0`, is 416
+  `range_not_satisfiable` with `Content-Range: bytes */<size>`. Several ranges, another unit, a header that does not
+  parse, an `If-Range` that is not the current `ETag`, and any range of an empty file answer the whole file with 200.
+  `Range` is read only once the file may be served, so every refusal is the one a request without it gets; each range is
+  authorized, runs the handler and counts against `perMinute` like any call. A 206 is always `private, no-store`: the
+  row's `cache` covers only a 200. The bytes come from `FileObjectStore.readRange`; an object that does not hold the range
+  its row's size promises is the fault `file_object_mismatch` (500), and a body of another length than announced breaks the
+  connection. A `HEAD` selects no endpoint, for a file as for any procedure (403 at the proxy); `Range: bytes=0-0`
+  tells the size.
 - **Removing.** Clearing the column or deleting the row removes the reference. The framework's sweep job
   (`fabrika-file-sweep`, `FILE_SWEEP_JOB`, a reserved name, hourly at minute 41) first finishes the deletions a crash
   interrupted, then adopts the legacy files a declared column references, then deletes, in batches, every file past the
