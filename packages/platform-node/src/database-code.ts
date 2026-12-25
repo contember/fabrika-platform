@@ -3,7 +3,7 @@
 // transaction, before its commit, and `@fabrika/db`'s codegen runs it at every start. It refuses what escapes the
 // schema and any database object that no migration declares, such as one created at runtime.
 
-import { LIVE_OBJECT_PREFIX } from './live-trigger-names'
+import { LIVE_OBJECT_PREFIX, LIVE_SEARCH_PATH } from './live-trigger-names'
 import type { DatabaseObject } from './migration-classify'
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/
@@ -31,9 +31,10 @@ const catalog = (table: string): string => `'pg_catalog.${table}'::pg_catalog.re
  * collation outside the schema and `pg_catalog`; a routine that shadows a `pg_catalog` name or has more than one
  * signature; a sequence other than an identity column's. Undeclared: a function, procedure or aggregate, operator,
  * trigger (a foreign key's excepted), rule, view, policy or domain that `declared` does not name. The live triggers and
- * their functions are none of a migration: the step that installs them holds them to the contract. Every name is
- * qualified with `pg_catalog`, the query has no backslash, and the manifest is
- * hex text, so the session's `search_path` and `standard_conforming_strings` cannot change what it finds.
+ * their functions are none of a migration: the step that installs them holds them to the contract. Theirs is the one `SET`
+ * clause that is no escape: it has them find everything in `pg_catalog`. Every name is qualified with
+ * `pg_catalog`, the query has no backslash, and the manifest is hex text, so the session's `search_path` and
+ * `standard_conforming_strings` cannot change what it finds.
  */
 export function databaseCodeQuery(schema: string, declared: readonly DatabaseObject[]): string {
 	if (!IDENTIFIER.test(schema)) throw new Error(`Invalid application schema: ${schema}`)
@@ -111,7 +112,9 @@ violations AS (
 	SELECT 'function ' || p.proname || ' is SECURITY DEFINER' AS violation
 	FROM pg_catalog.pg_proc p WHERE p.pronamespace = ${namespace} AND p.prosecdef
 	UNION ALL
-	SELECT 'function ' || p.proname || ' has a SET clause' FROM pg_catalog.pg_proc p WHERE p.pronamespace = ${namespace} AND p.proconfig IS NOT NULL
+	SELECT 'function ' || p.proname || ' has a SET clause' FROM pg_catalog.pg_proc p
+	WHERE p.pronamespace = ${namespace} AND p.proconfig IS NOT NULL
+		AND (${migrated('p.proname')} OR p.proconfig <> ARRAY['search_path=${LIVE_SEARCH_PATH}'])
 	UNION ALL
 	SELECT 'function ' || p.proname || ' is in the language ' || l.lanname
 	FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid = p.prolang

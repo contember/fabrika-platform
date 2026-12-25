@@ -95,7 +95,8 @@ Read this before moving a service onto this driver.
   `fabrika_live_` to what the contract asks for and touches only a table that differs. **Whatever else has that name it
   never drops**: it fails with `live_triggers_foreign` before it changes anything, and in a database ahead of the release
   leaves it and logs it. `databaseCodeQuery` leaves that
-  prefix to it, except code that escapes integrity. `liveTriggers` of the application's migrations carries the functions:
+  prefix to it, except code that escapes integrity; the functions' fixed `search_path` (`LIVE_SEARCH_PATH`) is the one
+  `SET` clause it passes, so that they find every operator, function and type in `pg_catalog`. `liveTriggers` of the application's migrations carries the functions:
   `undefined` leaves what stands (a contract that cannot be read), `functions: null` refuses a
   database that has any (the same in a release), `functions: []` removes all. A migration's
   transaction writes no topic (`fabrika.live_off`), ends everybody's access once (`endLiveStanding`: it may have taken some

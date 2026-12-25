@@ -306,10 +306,20 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		expect(writers.map((row: { readonly written_by: string }) => row.written_by)).toEqual([
 			new URL(applicationRuntimeUrl(url ?? '', appId)).username,
 		])
-		await owner.unsafe(`alter function ${schema}.fabrika_live_books() security definer`)
-		expect(await deploy([initial('jsonb')], liveOf()).catch((error: unknown) => error)).toMatchObject({
-			message: expect.stringContaining('fabrika_live_books is SECURITY DEFINER'),
-		})
+		for (
+			const [change, back, said] of [
+				['security definer', 'security invoker', 'is SECURITY DEFINER'],
+				['set search_path to public', 'set search_path to pg_catalog, pg_temp', 'has a SET clause'],
+				['set work_mem to 64', 'reset work_mem', 'has a SET clause'],
+			]
+		) {
+			await owner.unsafe(`alter function ${schema}.fabrika_live_books() ${change}`)
+			expect(await deploy([initial('jsonb')], liveOf()).catch((error: unknown) => error)).toMatchObject({
+				message: expect.stringContaining(`fabrika_live_books ${said}`),
+			})
+			await owner.unsafe(`alter function ${schema}.fabrika_live_books() ${back}`)
+		}
+		expect(await deploy([initial('jsonb')], liveOf())).toEqual([])
 	})
 
 	test('a role made by hand writes a live table once it may write what the triggers write', async () => {
@@ -330,6 +340,60 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 			expect(names.parse(await owner.unsafe(`select topic from ${schema}.fabrika_live_changes where ${WRITTEN} order by 1`)).map((row) => row.topic))
 				.toEqual(['shelves@*', 'shelves@shelf/a'])
 		} finally {
+			await owner.unsafe(`drop owned by ${role}`)
+			await owner.unsafe(`drop role ${role}`)
+		}
+	})
+
+	test('they find all they use in pg_catalog, whatever whoever writes has first in the search path, also for what a foreign key deletes', async () => {
+		const files = [{ ...initial('jsonb'), sql: initial('jsonb').sql.replace('references shelves (id)', 'references shelves (id) on delete cascade') }]
+		const when = { anyOf: [{ title: { in: ['One', 'Two'] } }, { title: { eq: 'Three' }, price: { gte: 1 } }] }
+		await deploy(files, liveOf(BOOKS, { live: { published: { when, columns: ['title', 'price'] } } }))
+		const [role, own] = [`import_${appId}`, `own_${appId}`]
+		await owner.unsafe(`create schema ${own}`)
+		const operators = ['text', 'integer', 'bigint', 'name'].flatMap((type) => ['=', '<>', '<', '<=', '>', '>=', '||'].map((name) => ({ name, type })))
+		for (const [index, { name, type }] of operators.entries()) {
+			await owner.unsafe(`create function ${own}.f${index}(${type}, ${type}) returns ${name === '||' ? 'text' : 'boolean'} language plpgsql as
+	$$ begin raise exception 'the operator ${name} of whoever writes'; end $$;
+create operator ${own}.${name} (function = ${own}.f${index}, leftarg = ${type}, rightarg = ${type})`)
+		}
+		await owner.unsafe(`create table ${own}.fabrika_live_new (id text); create table ${own}.fabrika_live_changes (tx xid8, topic text)`)
+		await owner.unsafe(`create role ${role}`)
+		try {
+			await owner.unsafe(`grant usage on schema ${schema}, ${own} to ${role}`)
+			await owner.unsafe(`grant select, insert, update, delete on ${schema}.shelves, ${schema}.books to ${role}`)
+			await owner.unsafe(`grant select, insert on ${schema}.fabrika_live_changes to ${role}`)
+			const topics = async (...statements: string[]) =>
+				await owner.begin(async (tx) => {
+					await tx.unsafe(
+						`create temporary table fabrika_live_new (id text) on commit drop; create temporary table fabrika_live_old (id text) on commit drop`,
+					)
+					await tx.unsafe(`set local role ${role}`)
+					await tx.unsafe(`set local search_path to ${own}, ${schema}, pg_catalog`)
+					for (const statement of statements) await tx.unsafe(statement)
+					await tx.unsafe('reset role')
+					await tx.unsafe('set local search_path to pg_catalog')
+					return bare(
+						names.parse(await tx.unsafe(`select topic from ${schema}.fabrika_live_changes where tx = pg_current_xact_id()`)).map(({ topic }) => topic),
+					)
+				})
+			const everything = ['books.published@*', 'books.published@shelf/a', 'books@*', 'books@shelf/a']
+			expect(await topics("insert into shelves values ('a', 'A')", "insert into books (id, shelf_id, title) values ('1', 'a', 'One')"))
+				.toEqual([...everything, 'shelves@*', 'shelves@shelf/a'].sort())
+			expect(await topics("update books set title = 'Two'")).toEqual(everything)
+			await owner.unsafe(`delete from ${schema}.fabrika_live_changes`)
+			await owner.unsafe(`alter table ${schema}.fabrika_live_changes add column written_by text default current_user`)
+			expect(await topics('delete from shelves')).toEqual([...everything, 'shelves@*', 'shelves@shelf/a'].sort())
+			// Since Postgres 18 what a foreign key deletes is written as the owner of the table, and before that as whoever writes.
+			const [{ version }] = z.tuple([z.object({ version: z.string() })]).parse(
+				await owner.unsafe("select current_setting('server_version_num') as version"),
+			)
+			const writers = await owner.unsafe(
+				`select distinct written_by from ${schema}.fabrika_live_changes where topic like 'books%'`,
+			)
+			expect(writers.map((row: { readonly written_by: string }) => row.written_by)).toEqual([Number(version) < 180_000 ? role : schema])
+		} finally {
+			await owner.unsafe(`drop schema ${own} cascade`)
 			await owner.unsafe(`drop owned by ${role}`)
 			await owner.unsafe(`drop role ${role}`)
 		}
