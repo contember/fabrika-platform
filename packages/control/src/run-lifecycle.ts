@@ -1908,7 +1908,7 @@ async function applyNarrowing(
 		return
 	}
 	try {
-		await deps.iamSchema.apply({ app: appEnvironmentId(run.app_id, run.env), schema: narrowing.schema, signal })
+		await deps.iamSchema.apply({ app: appEnvironmentId(run.app_id, run.env), schema: narrowing.schema, beforePublish: true, signal })
 	} catch (error) {
 		signal.throwIfAborted()
 		throw new Error(`IAM did not take the narrowing of the authz schema, so the version is not published: ${failureReason(error)}`)

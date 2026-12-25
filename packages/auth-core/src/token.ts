@@ -57,6 +57,12 @@ export const API_KEY_PREFIX = 'px_'
  */
 export const WORKLOAD_TOKEN_PATH = '/auth/workload/token'
 
+/**
+ * `?beforePublish=1` of `PUT /admin/apps/:app/schema`: a deploy writes ahead of its version's publish, so IAM keeps the
+ * workload and membership transport keys the written schema does not need.
+ */
+export const SCHEMA_BEFORE_PUBLISH_PARAMETER = 'beforePublish'
+
 /** Signing algorithm IAM issues with and the SDK verifies (ECDSA P-256 — compact, ubiquitous). */
 export const TOKEN_ALG = 'ES256'
 /** JWT `typ` of an OAuth resource access token (RFC 9068). Native app tokens carry no `typ`. */

@@ -917,13 +917,13 @@ issues that key from the approved snapshot while the contract has an endpoint wi
 below a dimension with members (its read-only member directory, `ctx.members.get` and `list`), an `app` endpoint of
 the application's own `members.list`, a share-link mount, or a job that declares `memberChanges`
 ([ADR-0111](0111-an-application-asks-iam-who-lost-access.md)),
-rotates it like a workload key, and writes it with IAM's origin as `FABRIKA_IAM_RPC_KEY` and `FABRIKA_IAM_RPC_URL`;
-the reconcile that takes the last of them away deletes it. An application that had none keeps a key issued for the
-version about to be published, whatever is written before that version. The key pins the application id: a call for another
-application or environment is refused. It adds no authority, because every operation still acts as the caller's token,
-and scope creation and membership changes spend the proxy's grant; issuing and revoking a share link needs none, as
-on Cloudflare. It is no principal kind and no `px_` credential IAM resolves, so it mints
-nothing. The surface serves no `requestDelegation`: only the proxy obtains a grant. Work unit F3 built this.
+rotates it like a workload key, and writes it with IAM's origin as `FABRIKA_IAM_RPC_KEY` and `FABRIKA_IAM_RPC_URL`; the
+reconcile of a whole schema that has none of them deletes it. What a deploy writes ahead of its publish deletes none, as
+the key may be issued for the version about to be published; nor does it revoke a new workload's key. The key pins the
+application id: a call for another application or environment is refused. It adds no authority, because every operation
+still acts as the caller's token, and scope creation and membership changes spend the proxy's grant; issuing and
+revoking a share link needs none, as on Cloudflare. It is no principal kind and no `px_` credential IAM resolves, so it
+mints nothing. The surface serves no `requestDelegation`: only the proxy obtains a grant. Work unit F3 built this.
 
 ## Consequences
 

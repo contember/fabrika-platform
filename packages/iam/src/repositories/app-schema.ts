@@ -142,6 +142,8 @@ export interface AppSchemaReconcile {
 	terminal?: { identify: string } | null
 	/** The schema admits the caller `agent` (ADR-0090); absent or false removes the row. */
 	agentCallers?: boolean
+	/** The write goes ahead of a version's publish: a key this schema does not need stays, as that version may. */
+	beforePublish?: boolean
 }
 
 /** A row of `contractAdminActionsQuery`: a declared action, or the JSON actions of a public procedure. */
@@ -446,7 +448,6 @@ export class AppSchemaRepository {
 					return: true,
 				}),
 			),
-			...(usesMembershipTransport(input) ? [] : [this.dropTransportKeysStatement(app)]),
 			this.db.prepare('DELETE FROM app_scopes WHERE app = ?').bind(app),
 			this.db.prepare('DELETE FROM app_actions WHERE app = ?').bind(app),
 			this.db.prepare(`DELETE FROM roles WHERE app = ? AND origin = 'app'`).bind(app),
@@ -609,16 +610,6 @@ export class AppSchemaRepository {
 					.bind(app, workload.kind, workload.name, JSON.stringify(workload.actions), workload.issues ?? null, workload.memberChanges === true ? 1 : 0),
 			)
 		}
-		// A workload no longer declared keeps no key: its keys are revoked in the same transaction.
-		statements.push(
-			this.db
-				.prepare(`UPDATE credentials SET revoked_at = ?
-					WHERE revoked_at IS NULL AND principal_id IN (
-						SELECT w.principal_id FROM workload_principals w
-						WHERE w.app = ? AND NOT EXISTS (
-							SELECT 1 FROM app_workloads a WHERE a.app = w.app AND a.kind = w.kind AND a.name = w.name))`)
-				.bind(unixNow(), app),
-		)
 		// Removing a link mount, or moving it to another dimension, revokes its keys in the same transaction.
 		statements.push(
 			this.db
@@ -628,32 +619,34 @@ export class AppSchemaRepository {
 						WHERE m.app = credentials.app AND m.mount = credentials.link_mount AND m.dimension = credentials.link_dimension)`)
 				.bind(unixNow(), app),
 		)
+		// Control issues the keys of the version to come before it writes ahead of its publish: the whole schema, which
+		// follows once the version is live, or a later deploy's, takes away the keys it does not need.
+		if (input.beforePublish !== true) statements.push(...this.dropUnusedKeysStatements(app))
 		return statements
 	}
 
-	/**
-	 * Deletes the app's membership transport keys when the schema IAM holds uses the transport: run before a write whose
-	 * schema does not. An app that never used it keeps a key: Control issued it for the version it is about to publish, and
-	 * writes what that version narrows first.
-	 */
-	private dropTransportKeysStatement(app: string): SqlStatement {
-		return this.db
-			.prepare(`DELETE FROM membership_transport_keys
-				WHERE app = ? AND (EXISTS (SELECT 1 FROM app_delegated_endpoints d WHERE d.app = ?)
-					OR EXISTS (SELECT 1 FROM app_link_mounts m WHERE m.app = ?)
-					OR EXISTS (SELECT 1 FROM app_scopes s WHERE s.app = ? AND s.members_list IS NOT NULL)
-					OR EXISTS (SELECT 1 FROM app_members p WHERE p.app = ?)
-					OR EXISTS (SELECT 1 FROM app_terminals t WHERE t.app = ?)
-					OR EXISTS (SELECT 1 FROM app_workloads w WHERE w.app = ? AND w.member_changes = 1))`)
-			.bind(app, app, app, app, app, app, app)
+	/** Run after the schema's rows are written: what they do not declare keeps no key. */
+	private dropUnusedKeysStatements(app: string): SqlStatement[] {
+		return [
+			// A workload no longer declared.
+			this.db
+				.prepare(`UPDATE credentials SET revoked_at = ?
+					WHERE revoked_at IS NULL AND principal_id IN (
+						SELECT w.principal_id FROM workload_principals w
+						WHERE w.app = ? AND NOT EXISTS (
+							SELECT 1 FROM app_workloads a WHERE a.app = w.app AND a.kind = w.kind AND a.name = w.name))`)
+				.bind(unixNow(), app),
+			// An app left with no delegated endpoint, no link mount, no dimension that lists its members, no people of its own,
+			// no terminal and no job that hears of its people calls no operation of the membership transport.
+			this.db
+				.prepare(`DELETE FROM membership_transport_keys
+					WHERE app = ? AND NOT EXISTS (SELECT 1 FROM app_delegated_endpoints d WHERE d.app = ?)
+						AND NOT EXISTS (SELECT 1 FROM app_link_mounts m WHERE m.app = ?)
+						AND NOT EXISTS (SELECT 1 FROM app_scopes s WHERE s.app = ? AND s.members_list IS NOT NULL)
+						AND NOT EXISTS (SELECT 1 FROM app_members p WHERE p.app = ?)
+						AND NOT EXISTS (SELECT 1 FROM app_terminals t WHERE t.app = ?)
+						AND NOT EXISTS (SELECT 1 FROM app_workloads w WHERE w.app = ? AND w.member_changes = 1)`)
+				.bind(app, app, app, app, app, app, app),
+		]
 	}
-}
-
-/**
- * Whether a schema calls an operation of the membership transport: a delegated endpoint, a link mount, a dimension that
- * lists its members, people of its own, a terminal, or a job that hears of its people. `dropTransportKeysStatement` reads the same.
- */
-function usesMembershipTransport(input: AppSchemaReconcile): boolean {
-	return (input.delegations ?? []).length > 0 || (input.links ?? []).length > 0 || input.scopes.some((scope) => scope.members?.list != null)
-		|| input.members != null || input.terminal != null || (input.workloads ?? []).some((workload) => workload.memberChanges === true)
 }

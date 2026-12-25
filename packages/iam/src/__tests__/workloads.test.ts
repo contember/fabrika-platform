@@ -62,8 +62,8 @@ function call(h: Harness, path: string, init: { method: string; bearer?: string;
 	)
 }
 
-async function reconcile(h: Harness, body: AppSchema): Promise<Response> {
-	return call(h, `/admin/apps/${encodeURIComponent(APP)}/schema`, { method: 'PUT', bearer: PROVISIONING_KEY, body })
+async function reconcile(h: Harness, body: AppSchema, query = ''): Promise<Response> {
+	return call(h, `/admin/apps/${encodeURIComponent(APP)}/schema${query}`, { method: 'PUT', bearer: PROVISIONING_KEY, body })
 }
 
 interface Issued {
@@ -150,6 +150,21 @@ describe('a workload key', () => {
 		const job = await issued(h, { kind: 'job', name: 'nightly' })
 		expect((await reconcile(h, schema([]))).status).toBe(200)
 		expect(await minted(h, job.key)).toBe('invalid_key')
+	})
+
+	test('issued for a version not published yet, outlives what is written ahead of the publish and not a whole schema without it', async () => {
+		const h = createHarness()
+		const job: AppSchema['workloads'] = [{ kind: 'job', name: 'nightly', actions: ['notes.purge'] }]
+		expect((await reconcile(h, schema([]))).status).toBe(200)
+		const { key } = await issued(h, { kind: 'job', name: 'nightly' })
+		expect((await reconcile(h, schema([]), '?beforePublish=1')).status).toBe(200)
+		expect(actionsOf(await minted(h, key))).toEqual([])
+		expect((await reconcile(h, schema(job))).status).toBe(200)
+		expect(actionsOf(await minted(h, key))).toEqual(['notes.purge@global'])
+		expect((await reconcile(h, schema([]), '?beforePublish=1')).status).toBe(200)
+		expect(actionsOf(await minted(h, key))).toEqual([])
+		expect((await reconcile(h, schema([]))).status).toBe(200)
+		expect(await minted(h, key)).toBe('invalid_key')
 	})
 
 	test('calls no management operation', async () => {

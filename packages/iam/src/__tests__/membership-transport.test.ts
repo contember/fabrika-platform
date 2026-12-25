@@ -377,7 +377,8 @@ describe('membershipKeys.issue', () => {
 		expect((await t.f.putSchema(none)).status).toBe(200)
 		const { key } = await t.issue()
 		// What a deploy writes ahead of its publish: the running schema with a role the new version narrows.
-		expect((await t.f.putSchema({ ...none, roles: Object.fromEntries(Object.entries(none.roles).slice(1)) })).status).toBe(200)
+		const narrowed = { ...none, roles: Object.fromEntries(Object.entries(none.roles).slice(1)) }
+		expect((await t.f.putSchema(narrowed, APP, { beforePublish: true })).status).toBe(200)
 		const workloads: AppSchema['workloads'] = [{ kind: 'job', name: 'personAccess', actions: [], memberChanges: true }]
 		expect((await t.f.putSchema({ ...none, workloads })).status).toBe(200)
 		const request = { app: APP, credential: await (await t.f.workload('job', 'personAccess')).token(), requestId: 'job-3', since: null }
@@ -385,6 +386,24 @@ describe('membershipKeys.issue', () => {
 		// Dropping the last use still deletes it.
 		expect((await t.f.putSchema(none)).status).toBe(200)
 		await expect(t.client(key).memberChanges(request)).rejects.toBeInstanceOf(IamTransportError)
+	})
+
+	test('a key issued for a version that never ran goes with the next whole schema that needs none', async () => {
+		const t = await transport()
+		const owner = await t.f.person('owner')
+		const { links: _links, delegations: _delegations, ...rest } = NOTES_SCHEMA
+		const none = withoutMembers(rest)
+		expect((await t.f.putSchema(none)).status).toBe(200)
+		const { key } = await t.issue()
+		const answers = async () =>
+			t.client(key).listMembers({ ...(await caller(owner)), scope: { type: 'workspace', value: 'w' } }).then(() => true, () => false)
+		// The deploy the key was issued for fails after what it writes ahead, and the next version needs no transport either.
+		for (const _deploy of ['the failed one', 'the next one']) {
+			expect((await t.f.putSchema(none, APP, { beforePublish: true })).status).toBe(200)
+			expect(await answers()).toBe(true)
+		}
+		expect((await t.f.putSchema(none)).status).toBe(200)
+		expect(await answers()).toBe(false)
 	})
 
 	test("a member lists its value's members through the key with no delegation grant; a non-member is refused", async () => {

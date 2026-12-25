@@ -69,6 +69,14 @@ describe('reconcileSchema', () => {
 		expect(req.body).toEqual(SCHEMA)
 	})
 
+	test('says in the address, not in the schema, that the write goes ahead of a publish', async () => {
+		const spy = stubFetch(200)
+		await reconcileSchema({ url: 'https://iam.example.com', app: 'opice', schema: SCHEMA, beforePublish: true })
+		const req = captured(spy)
+		expect(req.url).toBe('https://iam.example.com/admin/apps/opice/schema?beforePublish=1')
+		expect(req.body).toEqual(SCHEMA)
+	})
+
 	test('forwards the admin key as an Authorization: Bearer header when provided', async () => {
 		const spy = stubFetch(200)
 		await reconcileSchema({ url: 'https://iam.example.com', app: 'opice', schema: SCHEMA, adminKey: 'px_admin-key' })
