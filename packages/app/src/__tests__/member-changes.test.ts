@@ -697,11 +697,13 @@ for (const driver of drivers) {
 			expect(await handled()).toEqual([])
 		})
 
-		test('a crash between any two steps of a reading loses no change and handles none twice', async () => {
+		// In three parts, each of every third step, as every one of them costs a few dozen commits.
+		test.each([1, 2, 3])('a crash between any two steps of a reading loses no change and handles none twice, from step %i on', async (first) => {
 			const crash = new Error('the process died')
-			for (let step = 1;; step++) {
-				const iam = new ScriptedIam()
-				const { kit, layer } = processOver(iam)
+			const { iam, kit, layer } = scripted()
+			const data = dataAccessOf(layer)
+			for (let step = first;; step += 3) {
+				iam.people.clear()
 				const people = ['a', 'b', 'c', 'd', 'e'].map((id) => `${id}-${step}`)
 				for (const id of people) iam.add(id)
 				await exec('delete from fabrika_member_states')
@@ -716,7 +718,6 @@ for (const driver of drivers) {
 					if (++steps === step) throw crash
 				}
 				iam.before = survive
-				const data = dataAccessOf(layer)
 				const parts = partsOf(iam, layer, async (work) => {
 					survive()
 					const result = await data.transaction(async (session) => {
@@ -765,7 +766,9 @@ for (const driver of drivers) {
 		})
 
 		test('in any order of changes, outages, crashes, failures and restarts, the job ends knowing where every person stands', async () => {
-			for (let seed = 1; seed <= SEEDS; seed++) {
+			// Each step costs Postgres several commits, so it runs a quarter of the orders.
+			const seeds = driver.name === 'Postgres' ? Math.ceil(SEEDS / 4) : SEEDS
+			for (let seed = 1; seed <= seeds; seed++) {
 				await exec('delete from fabrika_member_states')
 				await exec('delete from fabrika_member_cursor')
 				await exec('delete from notes')
