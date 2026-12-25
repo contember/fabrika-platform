@@ -84,6 +84,15 @@ export const IAM_CLIENT_ADDRESS_HEADER_VARIABLE = 'FABRIKA_IAM_CLIENT_ADDRESS_HE
 export const RELAY_STEP_HEADER = 'X-Fabrika-Relay-Step'
 
 /**
+ * Header the proxy sets on a request it composed itself, naming what the client sent instead: `mcp` for a call of an
+ * application's tool (ADR-0109). Every other request has none. It decides nothing; `ctx.via` hands it on to be recorded.
+ */
+export const VIA_HEADER = 'X-Fabrika-Via'
+
+/** The `VIA_HEADER` value of a tool's call. */
+export const MCP_VIA = 'mcp'
+
+/**
  * Every `X-Fabrika-*` name a proxy hop carries to an application. Caddy's first step and the Cloudflare proxy Worker
  * delete each of them from the client's request before anything else, then set only what the decision asserts. A new
  * header the proxy sets joins this list in the same change. The Operations upload headers are not hop headers: a
@@ -96,4 +105,5 @@ export const FABRIKA_HOP_HEADERS: readonly string[] = [
 	DELEGATION_HEADER,
 	PROXY_SECRET_HEADER,
 	RELAY_STEP_HEADER,
+	VIA_HEADER,
 ]
