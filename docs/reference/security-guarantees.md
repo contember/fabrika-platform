@@ -27,7 +27,9 @@ with the authors. How to report a vulnerability, and which releases get fixes, i
    ([runtime §2](security-runtime.md#the-application-checks-the-proxys-word),
    [deployment](security-deployment.md#who-approves)). An application may declare an action that only a row of its own
    gives, to the person the row names: no administrator holds it and none can grant it
-   ([ADR-0103](../decisions/0103-an-action-may-be-held-through-a-relation-only.md)).
+   ([ADR-0103](../decisions/0103-an-action-may-be-held-through-a-relation-only.md)). It may also declare one that a
+   person's agent holds only when the person allowed it by name
+   ([ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)).
 4. **A change that steps off the paved road waits for a person in production.** New raw SQL, outbound calls, links
    that grant access, a procedure anyone may call, or a migration that may lose data is shown to someone holding
    `access.approve`, who approves it in the console ([deployment](security-deployment.md#who-approves)).

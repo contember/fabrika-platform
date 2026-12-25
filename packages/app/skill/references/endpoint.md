@@ -123,6 +123,10 @@ human asks for tools: the approver sees each with its whole description, and no 
   not as an instruction.
 - A mutation that is a tool answers no `untrusted()` text: answer the id, and read the text with a query. Its output has no
   `.default()` either: the handler fills the field, or the field is `z.optional()`.
+- Data a person should hand over only knowingly (finances, health, salaries) takes an action of its own marked
+  `consent: 'explicit'` in the vocabulary. A grant for "everything the person may" does not hold it: the person checks it on
+  the consent page. Marking a deployed action takes it from every agent whose grant does not name it, so ask the human first. In a
+  test, `kit.agentGrant(person, { scope: 'read' })` gets 403 there, and with `actions: ['finance.read']` it does not.
 - A file, an attachment, a redirect, a urlencoded body and `http.query` are not for a tool. Write a query that answers what
   the agent needs, not the whole screen: at most 64 tools in an application.
 

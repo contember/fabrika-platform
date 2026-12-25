@@ -46,6 +46,12 @@ Data of an application reaches a model through a tool only when all three hold:
   shows it unchecked, and a grant holds it only when it names it. A grant without a list of actions means "everything the
   person may" and does not hold it; a pattern such as `finance.*` or `*` does not either. The rule applies at each exchange
   of the token, so it also applies to grants issued before the application asked for it.
+- A client that sends no list of actions gets everything else, and the page says which actions it leaves out. The person
+  cannot add one there: a grant says "everything" or names its actions, and has no words for "everything and this one".
+- A client that takes its scopes whole, a registered one or the platform's command line, needs the box of each such action
+  its scopes name. Without them the page issues nothing.
+- The rule stands in IAM alone, for every client that acts for a person. The person's own permissions, an API key and the
+  application's own jobs keep what they hold.
 
 ### 2. A procedure says that it is a tool
 
@@ -144,6 +150,14 @@ These are additive changes of the protocol ([ADR-0062](0062-a-platform-release-s
   migration writes `off`.
 - An older proxy refuses a manifest with an unknown field. Control sends the tools only to a proxy that reads them.
 - An older console shows the new lines of an approval as text, as it does every line.
+- IAM keeps the mark of an action in a column that is empty after the upgrade (`0066_action_consent`), so no grant changes
+  until an application marks one. A schema with a marked action is sent as `{ needs: ['consent'], schema }`, which an IAM
+  without the column does not read as a schema: it answers 400 and stores nothing. Sent plainly, it would be stored
+  without the mark or without the action. A deploy that brings the first marks asks before it publishes. Upgrade the
+  platform first, then mark the action.
+- Marking an action that is deployed takes it from every grant that names no action, at the grant's next exchange. A token
+  already exchanged keeps it until it ends, at most five minutes. The mark reaches IAM before the version that declares it
+  is published, and the removal of a mark only after. The person hands the action over with a new grant that names it.
 
 ## Consequences
 

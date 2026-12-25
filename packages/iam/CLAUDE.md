@@ -1059,6 +1059,13 @@ fails if that stops being true — it is the guard, not documentation of one.
   the exchange. The agent's `agent_label` (at most 64 characters, no control character, `isAgentLabel`) travels from the
   attempt to the grant; every `iam.oauth.grant.create`/`revoke` record names the label, the approving login and the
   expiry (`grantRecord`). Like every OAuth path, it needs `OAUTH_CONFIG`.
+- **AN ACTION MARKED `consent: 'explicit'` IS IN A CLIENT'S TOKEN ONLY WHEN THE GRANT NAMES IT** (ADR-0109,
+  `app_actions.consent`, migration `0066_action_consent`). Every token minted for a client of a person passes
+  `getConsentRule(app)` to auth-core: `narrowToAgentGrant` at the agent's exchange, `narrowToClientGrant` for a client
+  with a permission ceiling. The rule is a required argument, so a new mint cannot leave it out; `NO_CONSENT` only
+  answers the device page what the person holds without it. Read live at every mint, it covers the grants given before the mark. The device page asks for
+  such an action unchecked in a list of its own, and names those a request without a list does not get. A client that
+  takes its scopes whole (a registered one, `fabrika-cli`) needs every box of its page checked (`consent-boxes.ts`).
 - **`write` IS SERVED ONLY WHERE CONTROL'S `agent-write` GATE IS `open`, OR `passkey` WITH A CONFIRMED APPROVAL** (ADR-0090 §5). Control mirrors each
   environment's gate into `app_grant_approvals.agent_write` beside `credentials` (`open` unprotected, `passkey` by default
   when protected, `refuse` when chosen); no row, NULL, a gate this release does not know, or one written at another
