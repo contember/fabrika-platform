@@ -402,13 +402,14 @@ CREATE TABLE ${MEMBER_STATES_TABLE} (
 CREATE INDEX ${MEMBER_STATES_TABLE}_waiting ON ${MEMBER_STATES_TABLE} (changed_at, principal_id) WHERE handled_at IS NULL;
 -- How far the reading got: one row. since is IAM's clock (epoch seconds) at the start of the last reading that ended,
 -- null until the first one did; every other time is this database's, in epoch milliseconds: when the reading was first
--- tried, when everyone was last listed, when IAM last answered, when its silence was last reported, and when the job was
--- last kicked.
+-- tried, when everyone was last listed, when such a list was last believed, when IAM last answered a whole reading, when
+-- its silence was last reported, and when the job was last kicked.
 CREATE TABLE ${MEMBER_CURSOR_TABLE} (
 	id INTEGER PRIMARY KEY CHECK (id = 1),
 	started_at BIGINT NOT NULL,
 	since BIGINT,
 	listed_at BIGINT,
+	agreed_at BIGINT,
 	answered_at BIGINT,
 	reported_at BIGINT,
 	kicked_at BIGINT

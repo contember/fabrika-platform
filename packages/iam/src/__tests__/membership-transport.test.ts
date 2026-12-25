@@ -242,7 +242,7 @@ describe('the membership transport', () => {
 		const request = { app: APP, credential: await job.token(), requestId: 'job-1', since: null }
 		const { key } = await t.issue()
 		const answered = await t.client(key).memberChanges(request)
-		expect(answered).toMatchObject({ ok: true, changes: [{ principalId: member.id, state: 'active', changedAt: null }], next: null })
+		expect(answered).toMatchObject({ ok: true, changes: [{ principalId: member.id, state: 'active', changedAt: expect.any(Number) }], next: null })
 		// The same job's token over another application's key: that key pins the other application.
 		const other = await t.issue('billing@prod')
 		expect(await t.client(other.key).memberChanges(request)).toEqual({ ok: false, reason: 'not_allowed' })
@@ -258,6 +258,15 @@ describe('the membership transport', () => {
 		expect((await t.f.putSchema({ ...only, workloads })).status).toBe(200)
 		const request = { app: APP, credential: await (await t.f.workload('job', 'personAccess')).token(), requestId: 'job-2', since: null }
 		expect(await t.client(key).memberChanges(request)).toMatchObject({ ok: true })
+		// Another job takes the declaration over: it was never without one, so the key stays.
+		const moved: AppSchema['workloads'] = [
+			{ kind: 'job', name: 'personAccess', actions: [] },
+			{ kind: 'job', name: 'cleanup', actions: [], memberChanges: true },
+		]
+		expect((await t.f.putSchema({ ...only, workloads: moved })).status).toBe(200)
+		expect(await t.client(key).memberChanges(request)).toEqual({ ok: false, reason: 'not_allowed' })
+		const cleanup = { ...request, credential: await (await t.f.workload('job', 'cleanup')).token() }
+		expect(await t.client(key).memberChanges(cleanup)).toMatchObject({ ok: true })
 		expect((await t.f.putSchema({ ...only, workloads: [{ kind: 'job', name: 'personAccess', actions: [] }] })).status).toBe(200)
 		await expect(t.client(key).memberChanges(request)).rejects.toBeInstanceOf(IamTransportError)
 	})

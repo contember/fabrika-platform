@@ -2026,9 +2026,11 @@ stored token, assigned work) is the application's to clean up, and this job does
   whose provider schedules none, and on the object's alarm on Cloudflare.
 - Nothing is lost while either side is down. The reading resumes from where the last complete one began
   (`fabrika_member_cursor`), a page and the job's kick commit together, and once a day everyone is read. Operations hears
-  when IAM has not answered for 15 minutes, then hourly. A failing job keeps its change waiting and is not started again by
+  when IAM has not answered in full for 15 minutes, then hourly, and when the daily list leaves out more people than it
+  names: that list is believed only once the last believed one is 30 days old, as long as IAM names an erased person. A failing job keeps its change waiting and is not started again by
   the reading: its own schedule is its retry, so give it one, daily at least.
-- The first reading starts no work: it records everyone as they stand. `includeInitial: true` also answers those people,
+- The first reading starts no work: it records everyone as they stand, except whoever left after the first question (or in
+  the two minutes before it, as the clocks may differ). `includeInitial: true` also answers those people,
   until the job marks them.
 - IAM answers only the job that declares it, and only about people who hold or held a grant naming this application or
   signed in to it. A role at every application is not one of this application's, so its holder is `no_access` here.

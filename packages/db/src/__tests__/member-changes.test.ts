@@ -41,23 +41,34 @@ function suite(name: string, backend: () => Backend, skip: boolean): void {
 		const settled = async (page: readonly ListedMember[] = []) => {
 			await members.reading(session())
 			await members.record(session(), page, Date.now())
-			await members.ended(session(), T, true)
+			await members.ended(session(), T, 'agreed')
 		}
 
 		test('the first reading starts once, and where it stands is what the last one that ended left', async () => {
 			const first = await members.reading(session())
-			expect(first).toMatchObject({ since: null, listedAt: null })
+			expect(first).toMatchObject({ since: null, listedAt: null, agreedAt: first.startedAt })
 			expect(Math.abs(first.now - Date.now())).toBeLessThan(MINUTE)
-			await members.ended(session(), T, true)
+			await members.ended(session(), T, 'agreed')
 			const next = await members.reading(session())
 			expect(next).toMatchObject({ startedAt: first.startedAt, since: T })
 			expect(next.listedAt).toBeGreaterThanOrEqual(first.startedAt)
+			expect(next.agreedAt).toBe(next.listedAt ?? 0)
+		})
+
+		test('a doubted listing is not due again at once, and leaves the last believed one where it was', async () => {
+			await settled()
+			await backend().exec(`update ${MEMBER_CURSOR_TABLE} set listed_at = listed_at - ${MINUTE}, agreed_at = agreed_at - ${MINUTE}`)
+			const before = await members.reading(session())
+			await members.ended(session(), T + 1, 'doubted')
+			const after = await members.reading(session())
+			expect(after).toMatchObject({ since: T + 1, agreedAt: before.agreedAt })
+			expect(after.listedAt).toBeGreaterThan(before.listedAt ?? 0)
 		})
 
 		test('the cursor only grows: a reading that ended with an older clock never moves it back', async () => {
 			await members.reading(session())
-			await members.ended(session(), T + 10, false)
-			await members.ended(session(), T, false)
+			await members.ended(session(), T + 10, null)
+			await members.ended(session(), T, null)
 			expect((await members.reading(session())).since).toBe(T + 10)
 		})
 
@@ -190,7 +201,11 @@ function suite(name: string, backend: () => Backend, skip: boolean): void {
 			expect(await members.claimSilence(session(), 15 * MINUTE, 60 * MINUTE)).toBeNull()
 			await backend().exec(`update ${MEMBER_CURSOR_TABLE} set reported_at = reported_at - ${61 * MINUTE}`)
 			expect(await members.claimSilence(session(), 15 * MINUTE, 60 * MINUTE)).not.toBeNull()
-			await members.ended(session(), T, false)
+			// A question answered is not yet a whole reading: the silence lasts until one ends.
+			await members.ended(session(), T, null)
+			await backend().exec(`update ${MEMBER_CURSOR_TABLE} set reported_at = reported_at - ${61 * MINUTE}`)
+			expect(await members.claimSilence(session(), 15 * MINUTE, 60 * MINUTE)).not.toBeNull()
+			await members.answered(session())
 			expect(await members.claimSilence(session(), 15 * MINUTE, 60 * MINUTE)).toBeNull()
 		})
 
@@ -281,7 +296,7 @@ describe('Postgres', () => {
 		const people = Array.from({ length: 40 }, (_, index) => `p-${String(index).padStart(2, '0')}`)
 		await members.reading(session())
 		await members.record(session(), people.map((id) => person(id, 'active')), Date.now())
-		await members.ended(session(), T, true)
+		await members.ended(session(), T, 'agreed')
 		for (let round = 1; round <= 12; round++) {
 			const state = round % 2 === 0 ? 'no_access' : 'disabled'
 			await members.record(session(), people.map((id) => person(id, state, T + round)), null)

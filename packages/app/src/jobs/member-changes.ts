@@ -6,7 +6,7 @@
 // in the transaction that handled it (`tx.memberChanges.done`), so a crash between the two delivers it again.
 
 import type { IamMembership } from '@fabrika/auth'
-import { MEMBER_ACCESS_STATES } from '@fabrika/auth-core'
+import { ERASED_ACCESS_RETENTION_SECONDS, MEMBER_ACCESS_STATES } from '@fabrika/auth-core'
 import { QueryRefusedError } from '@fabrika/db'
 import type { DataAccess, FrameworkTables, Session } from '@fabrika/db/framework'
 import { uuidv7 } from '@fabrika/platform'
@@ -22,7 +22,9 @@ export const MEMBER_CHANGES_LIMITS = Object.freeze({
 	timeoutMs: 5 * 60_000,
 	/** Everyone is listed this often: it finds what a gap hid, and who IAM forgot. */
 	listEveryMs: 24 * 60 * 60_000,
-	/** Operations hears once IAM answered nothing for this long, and then once per `reportEveryMs`. */
+	/** A listing that leaves out most people is not believed while the last believed one is younger: IAM still names who it erased since. */
+	doubtMs: ERASED_ACCESS_RETENTION_SECONDS * 1_000,
+	/** Operations hears once a question went unanswered for this long, and then once per `reportEveryMs`. */
 	silentMs: 15 * 60_000,
 	reportEveryMs: 60 * 60_000,
 	/** How far IAM's clock may lag this database's for a departure during the first reading to still count as one. */
@@ -97,17 +99,20 @@ export async function readMemberChanges(parts: MemberReadingParts, reporter: Ope
 		const reading = await data.transaction((session) => members.reading(session))
 		if (reading.since !== null) {
 			const started = await read(reading.since, null)
-			await data.transaction((session) => members.ended(session, started, false))
+			await data.transaction((session) => members.ended(session, started, null))
 		}
 		if (reading.since === null || reading.listedAt === null || reading.now - reading.listedAt >= listEveryMs) {
 			const listed = new Set<string>()
 			const from = reading.since === null ? reading.startedAt - clockSkewMs : null
 			const started = await read(null, from, (principalId) => listed.add(principalId))
-			await forgetUnlisted(parts, listed, store, reporter)
-			await data.transaction((session) => members.ended(session, started, true))
+			const agreed = await forgetUnlisted(parts, listed, reading.now - reading.agreedAt, store, reporter)
+			await data.transaction((session) => members.ended(session, started, agreed ? 'agreed' : 'doubted'))
 		}
-		// The job may have handled a part of what waited: it is kicked for the rest.
-		await store(() => Promise.resolve(false))
+		await store(async (session) => {
+			await members.answered(session)
+			// The job may have handled a part of what waited: it is kicked for the rest.
+			return false
+		})
 	} catch (error) {
 		if (!(error instanceof Unanswered)) throw error
 		console.error(`fabrika: job '${job}' heard nothing about people's access: IAM did not answer (${error.message}); the next minute asks again`)
@@ -116,9 +121,9 @@ export async function readMemberChanges(parts: MemberReadingParts, reporter: Ope
 			await reporter.report({
 				fingerprint: ['fabrika-member-changes-unanswered'],
 				type: 'MemberChangesUnanswered',
-				message: `IAM has not answered who lost access to the application for ${
+				message: `IAM has not answered in full who lost access to the application for ${
 					Math.floor(silent / 60_000)
-				} min; job '${job}' hears of it once IAM answers`,
+				} min; job '${job}' hears of the rest once IAM does`,
 				tags: { job, code: error.message },
 			})
 		}
@@ -128,15 +133,17 @@ export async function readMemberChanges(parts: MemberReadingParts, reporter: Ope
 
 /**
  * The recorded people a complete listing left out: IAM keeps naming a person of the application for as long as it knows it,
- * and an erased one for 30 days, so whoever is missing was erased while nobody read. A listing that leaves out more people
- * than it names is not believed: it is another IAM's, or one restored from before them.
+ * and an erased one for 30 days, so whoever is missing was erased while nobody read for longer. A listing that leaves out
+ * more people than it names is not believed until the last believed one is that old, `sinceAgreed` ago: before that nothing
+ * explains it but another IAM, or one restored from before them. Answers whether it was believed.
  */
 async function forgetUnlisted(
 	{ data, job, tables: { members } }: MemberReadingParts,
 	listed: ReadonlySet<string>,
+	sinceAgreed: number,
 	store: (work: (session: Session) => Promise<boolean>) => Promise<void>,
 	reporter: OperationsReporter,
-): Promise<void> {
+): Promise<boolean> {
 	const missing: string[] = []
 	let after: string | null = null
 	do {
@@ -145,7 +152,7 @@ async function forgetUnlisted(
 		missing.push(...page.filter((principalId) => !listed.has(principalId)))
 		after = page.length < MEMBER_CHANGES_LIMITS.maxPage ? null : (page.at(-1) ?? null)
 	} while (after !== null)
-	if (missing.length > listed.size) {
+	if (missing.length > listed.size && sinceAgreed < MEMBER_CHANGES_LIMITS.doubtMs) {
 		console.error(
 			`fabrika: IAM's list of the application's people leaves out ${missing.length} of them and names ${listed.size}; nobody is taken for erased`,
 		)
@@ -153,15 +160,18 @@ async function forgetUnlisted(
 			fingerprint: ['fabrika-member-listing-doubted'],
 			type: 'MemberListingDoubted',
 			message:
-				`IAM's list of the application's people leaves out ${missing.length} people the application knows and names ${listed.size}: nobody is taken for erased. Check that the application asks its own IAM, and that IAM was not restored from an old backup`,
+				`IAM's list of the application's people leaves out ${missing.length} people the application knows and names ${listed.size}: nobody is taken for erased until the lists have disagreed for ${
+					ERASED_ACCESS_RETENTION_SECONDS / 86_400
+				} days. Check that the application asks its own IAM, and that IAM was not restored from an old backup`,
 			tags: { job },
 		})
-		return
+		return false
 	}
 	for (let start = 0; start < missing.length; start += MEMBER_CHANGES_LIMITS.maxPage) {
 		const batch = missing.slice(start, start + MEMBER_CHANGES_LIMITS.maxPage)
 		await store((session) => members.unlisted(session, batch))
 	}
+	return true
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

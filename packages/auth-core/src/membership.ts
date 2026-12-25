@@ -388,7 +388,7 @@ export type MemberAccessState = (typeof MEMBER_ACCESS_STATES)[number]
 export interface MemberAccess {
 	principalId: string
 	state: MemberAccessState
-	/** When the access ended or came back (unix seconds); null when IAM knows of no change. */
+	/** When the access ended, came back or was first given (unix seconds); null when IAM knows of no such time. */
 	changedAt: number | null
 }
 
@@ -397,6 +397,12 @@ export const MAX_MEMBER_CHANGES_PAGE = 500
 
 /** How far before `since` IAM reads, so a change committed after a read that already covered its second is not missed. */
 export const MEMBER_CHANGES_OVERLAP_SECONDS = 120
+
+/**
+ * How long IAM still names an erased person to the applications that knew it. So a person missing from a listing of
+ * everyone was erased only when the last listing that named it is older than this.
+ */
+export const ERASED_ACCESS_RETENTION_SECONDS = 30 * 24 * 60 * 60
 
 /**
  * One page of the application's people and where their access stands (ADR-0111): everyone for `since` null, else those

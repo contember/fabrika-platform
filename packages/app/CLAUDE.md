@@ -1212,8 +1212,12 @@ vocabulary (`packages/db/CLAUDE.md`).
   makes (`member-changes.test.ts` crashes between every two, and runs random orders of changes, outages and crashes).
 - **A change is marked in the transaction that handled it** (`tx.memberChanges.done`), and only while it is the person's
   newest. Nothing else marks one, and the reading never deletes one that waits.
-- An IAM that does not answer fails no run: the cursor stays, and Operations hears after 15 minutes. IAM's error is
-  logged as a fixed code, since its text may quote an address.
+- An IAM that does not answer fails no run: the cursor stays, and Operations hears after 15 minutes without a whole
+  reading, so the daily listing failing alone is heard of too. IAM's error is logged as a fixed code, since its text may
+  quote an address.
+- **A person missing from a listing is taken for erased**, but a listing that leaves out more people than it names only once
+  the last believed one is older than IAM keeps an erased person (`ERASED_ACCESS_RETENTION_SECONDS`): before that IAM
+  would still name them. Never doubt without that end, or an erasure is lost for good.
 
 ## The typed client and the test kit
 

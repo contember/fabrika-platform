@@ -276,6 +276,7 @@ CREATE TABLE ${MEMBER_CURSOR_TABLE} (
 	started_at INTEGER NOT NULL,
 	since INTEGER,
 	listed_at INTEGER,
+	agreed_at INTEGER,
 	answered_at INTEGER,
 	reported_at INTEGER,
 	kicked_at INTEGER

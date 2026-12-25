@@ -335,7 +335,7 @@ for (const driver of drivers) {
 			tables: frameworkTablesOf(layer),
 		})
 		/** Moves the reading's marks `minutes` into the past: the database's clock is real. */
-		const longAgo = (column: 'started_at' | 'answered_at' | 'listed_at' | 'reported_at', minutes: number) =>
+		const longAgo = (column: 'started_at' | 'answered_at' | 'listed_at' | 'agreed_at' | 'reported_at', minutes: number) =>
 			exec(`update fabrika_member_cursor set ${column} = ${column} - ${minutes * 60_000}`)
 
 		test('an application without the declaration runs no such job, and its tables stay empty', async () => {
@@ -402,6 +402,22 @@ for (const driver of drivers) {
 			expect(everyone.filter((line) => line.endsWith(' disabled'))).toHaveLength(50)
 			await kit.runJob('offboard')
 			expect(await handled()).toEqual([])
+		})
+
+		test('the first reading knows when each of them left, a year or five minutes ago, and still starts no work', async () => {
+			const { iam, read, layer } = scripted()
+			const started = iam.now
+			iam.pageSize = 500
+			for (let index = 0; index < 200; index++) iam.add(`person-${String(index).padStart(3, '0')}`)
+			for (let index = 0; index < 50; index++) {
+				iam.now = started - 5 * 60 - index * 7 * DAY
+				iam[index % 2 === 0 ? 'disable' : 'revoke'](`person-${String(index * 4).padStart(3, '0')}`)
+			}
+			iam.now = started
+			expect(await read()).toEqual(SUCCEEDED)
+			expect(seen.runs).toBe(0)
+			expect(await waiting(layer)).toEqual([])
+			expect((await waiting(layer, true)).filter((line) => !line.endsWith(' active'))).toHaveLength(50)
 		})
 
 		test('whoever leaves while IAM does not yet answer the first reading is a change', async () => {
@@ -513,6 +529,37 @@ for (const driver of drivers) {
 			expect(reports).toHaveLength(1)
 		})
 
+		test('Operations hears when the daily listing alone goes unanswered, though the question of each minute is', async () => {
+			const { iam, read, reports } = scripted()
+			for (const id of ['ann', 'ben']) iam.add(id)
+			await read()
+			await longAgo('listed_at', 25 * 60)
+			iam.before = () => {
+				if (iam.asked.at(-1)?.since === null) throw new Error('the listing takes too long')
+			}
+			iam.now += 60
+			iam.disable('ann')
+			expect(await read()).toEqual(SUCCEEDED)
+			// What the minute's question answered is handled all the same.
+			expect(await handled()).toEqual(['ann disabled'])
+			expect(reports).toEqual([])
+			await longAgo('answered_at', 20)
+			for (let minute = 0; minute < 3; minute++) await read()
+			expect(reports).toMatchObject([{ type: 'MemberChangesUnanswered', tags: { code: 'unavailable' } }])
+			// An hour later it is said again, and the listing that ends ends the silence.
+			await longAgo('reported_at', 61)
+			await read()
+			expect(reports).toHaveLength(2)
+			iam.before = null
+			await read()
+			await longAgo('reported_at', 61)
+			iam.before = () => {
+				throw new Error('IAM is out')
+			}
+			await read()
+			expect(reports).toHaveLength(2)
+		})
+
 		test('a change on a page already read, while the rest is read, is in the next reading', async () => {
 			const { iam, read } = scripted()
 			for (const id of ['a', 'b', 'c', 'd', 'e']) iam.add(id)
@@ -554,6 +601,39 @@ for (const driver of drivers) {
 			await read()
 			expect(await exec("select principal_id from fabrika_member_states where principal_id = 'ann'")).toEqual([])
 			expect(await handled()).toEqual(['ann erased'])
+		})
+
+		test('off past those thirty days, an application hears of it even when nobody it knew is left', async () => {
+			const { iam, read, reports } = scripted()
+			for (const id of ['ann', 'ben']) iam.add(id)
+			await read()
+			for (const id of ['ann', 'ben']) iam.erase(id)
+			iam.now += 41 * DAY
+			iam.prune()
+			expect(iam.people.size).toBe(0)
+			for (const column of ['answered_at', 'listed_at', 'agreed_at'] as const) await longAgo(column, 41 * 24 * 60)
+			await read()
+			expect(await handled()).toEqual(['ann erased', 'ben erased'])
+			expect(reports).toEqual([])
+		})
+
+		test('a doubted listing is believed once it has been so for thirty days', async () => {
+			const { iam, read, reports, layer } = scripted()
+			for (const id of ['ann', 'ben', 'cat']) iam.add(id)
+			await read()
+			for (const id of ['ann', 'ben']) iam.people.delete(id)
+			for (const days of [1, 28]) {
+				await longAgo('listed_at', days * 24 * 60 + 1)
+				await longAgo('agreed_at', days * 24 * 60 + 1)
+				await read()
+				expect(await waiting(layer)).toEqual([])
+			}
+			expect(reports.map(({ type }) => type)).toEqual(['MemberListingDoubted', 'MemberListingDoubted'])
+			await longAgo('listed_at', 24 * 60 + 1)
+			await longAgo('agreed_at', 24 * 60 + 1)
+			await read()
+			expect(await handled()).toEqual(['ann erased', 'ben erased'])
+			expect(reports).toHaveLength(2)
 		})
 
 		test('a listing that leaves out most people is not believed: nobody is taken for erased, and Operations hears', async () => {

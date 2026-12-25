@@ -104,6 +104,11 @@ async function grantOf(f: Fixture, person: Person, roleKey: string): Promise<str
 	return grant.id
 }
 
+/** When the person was first given what it holds at the application. */
+async function givenAt(f: Fixture, person: Person): Promise<number> {
+	return Math.min(...(await f.repositories.grants.getActiveGrants(person.id)).filter((row) => row.app === APP).map((row) => row.created_at))
+}
+
 async function erase(f: Fixture, person: Person): Promise<void> {
 	await f.repositories.principals.disablePrincipal(person.id)
 	await f.exec(`UPDATE principals SET disabled_at = disabled_at - ${ERASE_AFTER_DISABLED_SECONDS + 1} WHERE id = '${person.id}'`)
@@ -276,7 +281,8 @@ for (const backend of ['SQLite', 'Postgres']) {
 			expect((await f.states(since))[two.id]?.[0]).toBe('active')
 			// What happened at the other application is not this one's to know, not even that something did.
 			expect((await f.states(since))[elsewhere.id]).toBeUndefined()
-			expect((await f.states(null))[elsewhere.id]).toEqual(['active', null])
+			expect((await f.states(null))[elsewhere.id]).toEqual(['active', await givenAt(f, elsewhere)])
+			expect(await givenAt(f, elsewhere)).toBeLessThan(since)
 		}, 30_000)
 
 		test('an account enabled again and a role given back arrive as active', async () => {
@@ -290,8 +296,17 @@ for (const backend of ['SQLite', 'Postgres']) {
 			await f.adminRpc('principals.update', { principalId: back.id, disabled: false })
 			await f.repositories.grants.createRoleGrantUnlessHeld({ principalId: regranted.id, app: APP, roleKey: 'staff' })
 			const window = await f.states(since)
-			expect(window[back.id]?.[0]).toBe('active')
-			expect(window[regranted.id]?.[0]).toBe('active')
+			// At the time the access came back, not the one it had ended an hour before.
+			expect(window[back.id]).toEqual(['active', expect.any(Number)])
+			expect(window[back.id]?.[1]).toBeGreaterThanOrEqual(since)
+			expect(window[regranted.id]).toEqual(['active', expect.any(Number)])
+			expect(window[regranted.id]?.[1]).toBeGreaterThanOrEqual(since)
+			// Another role of a person that has access is no change of it.
+			const held = window[regranted.id]
+			await f.exec(`UPDATE grants SET created_at = created_at - 60 WHERE principal_id = '${regranted.id}'`)
+			await f.exec(`UPDATE app_access_changes SET changed_at = changed_at - 60 WHERE principal_id = '${regranted.id}'`)
+			await f.repositories.grants.createRoleGrantUnlessHeld({ principalId: regranted.id, app: APP, roleKey: 'support' })
+			expect((await f.states(since - 120))[regranted.id]).toEqual(['active', (held?.[1] ?? 0) - 60])
 		}, 30_000)
 
 		test('an expired grant arrives by itself, at the time it expired, and an unexpired one does not', async () => {
@@ -301,7 +316,7 @@ for (const backend of ['SQLite', 'Postgres']) {
 			await anHourPasses(f)
 			const since = now()
 			expect(await f.states(since)).toEqual({})
-			expect((await f.states(null))[temporary.id]).toEqual(['active', null])
+			expect((await f.states(null))[temporary.id]).toEqual(['active', await givenAt(f, temporary)])
 			await f.exec(`UPDATE grants SET expires_at = ${since - 5} WHERE principal_id = '${temporary.id}'`)
 			expect(await f.states(since)).toEqual({ [temporary.id]: ['no_access', since - 5] })
 			// Removing the grant that had expired changes nothing: the access had already ended.
@@ -320,8 +335,8 @@ for (const backend of ['SQLite', 'Postgres']) {
 			const all = await f.states(null)
 			// The installation's administrator is not a person of the application: it is told nothing about it.
 			expect(all[admin.id]).toBeUndefined()
-			expect(all[local.id]).toEqual(['active', null])
-			expect(all[inline.id]).toEqual(['active', null])
+			expect(all[local.id]).toEqual(['active', await givenAt(f, local)])
+			expect(all[inline.id]).toEqual(['active', await givenAt(f, inline)])
 		}, 30_000)
 
 		test('a person that only signed in is one of its people, with no change to tell', async () => {

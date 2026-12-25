@@ -47,21 +47,25 @@ nothing, runs no such job, and writes nothing into the two tables.
    complete reading began, and IAM answers from two minutes before it, as a transaction may commit after the time it
    recorded. The cursor moves only after the last page. A page is stored, and the kick written as a durable wake, in one
    transaction fenced by the reading job's lease. Once a day the framework reads everyone, which finds what a gap hid.
-   IAM out or refusing leaves the cursor where it was, and the next minute asks again; after 15 minutes Operations hears,
-   and then hourly.
+   IAM out or refusing leaves the cursor where it was, and the next minute asks again; after 15 minutes without a whole
+   answer, the daily one included when it is due, Operations hears, and then hourly.
 6. **The first reading starts no work.** It records everyone as they stand, handled, so deploying the declaration does not
    offboard every account disabled in the past year. Who leaves after the application first asked, even while that first
-   reading keeps failing, is a change. `pending({ includeInitial: true })` also answers the people as first seen, for a
-   job that wants to clean up the past.
+   reading keeps failing, is a change. The application's clock and IAM's may differ, so that starts two minutes before the
+   first question: better to hear of somebody who had just left than to miss one. `pending({ includeInitial: true })` also
+   answers the people as first seen, for a job that wants to clean up the past.
 7. **An erased person's id is kept 30 days in IAM.** Erasure removes the person, every grant and every sign-in; the row in
    `app_access_changes` is then all that says the application had such a person, so IAM keeps it for 30 days and deletes
    it. That id alone identifies nobody: it is random, IAM has nothing left to resolve it with, and it is told only to
    the application that already stores it with its own rows. An application down for longer misses the row and finds the
    person missing from the daily reading of everyone, which it takes as erased. A reading that leaves out more people
-   than it names is not believed and is reported instead: it is another IAM's, or one restored from an old backup. Once
-   the job handled the erasure, the next daily reading deletes the id from the application's table as well.
-8. **The declaration is reach.** The approval diff shows it as a widening, and dropping it as a narrowing that IAM applies
-   before the version is published. One job may declare it, since each change is handled once.
+   than it names is not believed, and is reported instead, while the last one believed is younger than those 30 days: IAM
+   would still name whoever it erased since, so it is another IAM's, or one restored from an old backup. After 30 days of
+   it the reading is believed, so no erasure waits for good, whatever the size of the application. Once the job handled the erasure, the next daily reading deletes the id from the application's table as well.
+8. **The declaration is reach.** The approval diff shows it as a widening, and dropping it as a narrowing. One job may
+   declare it, since each change is handled once. Dropping it, moving it to another job or removing the job reaches IAM
+   with the whole schema, once the new version is live, and not with the part that goes ahead of the publish: IAM would
+   delete the application's transport key with it, under the version that still uses it.
 
 The delay is at most about two minutes: one for the question, and the kick. Offboarding that has to be faster than a
 minute is IAM's own: it mints no token from the moment of the change.

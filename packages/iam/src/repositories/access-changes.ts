@@ -65,16 +65,14 @@ export function accessChange(target: AccessChangeTarget, now: number = unixNow()
 	}
 }
 
-/** How long an erased person's rows are kept: longer than an application may be down and still hear of it from them. */
-export const ERASED_ACCESS_RETENTION_SECONDS = 30 * 24 * 60 * 60
-
 interface AccessRow {
 	principal_id: string
 	/** NULL once the principal is erased. */
 	type: string | null
 	disabled_at: number | null
 	changed_at: number | null
-	holds: number
+	/** When the oldest of its grants that count at the application was given, or NULL when none does. */
+	held_since: number | null
 	/** When the last of its grants at the application stopped counting, or NULL when it holds no grant row there. */
 	stopped_at: number | null
 }
@@ -99,9 +97,8 @@ export class AccessChangeRepository {
 		const people = related(input)
 		const { results } = await queryStatement(this.db, {
 			sql: `SELECT page.principal_id, p.type, p.disabled_at, c.changed_at,
-					CASE WHEN EXISTS (
-						SELECT 1 FROM grants g LEFT JOIN roles r ON r.app = g.app AND r.role_key = g.role_key
-						WHERE g.principal_id = p.id AND g.app = ? AND ${COUNTED_GRANT}) THEN 1 ELSE 0 END AS holds,
+					(SELECT MIN(g.created_at) FROM grants g LEFT JOIN roles r ON r.app = g.app AND r.role_key = g.role_key
+						WHERE g.principal_id = p.id AND g.app = ? AND ${COUNTED_GRANT}) AS held_since,
 					(SELECT MAX(CASE WHEN g.expires_at <= ? THEN g.expires_at ELSE g.created_at END)
 						FROM grants g WHERE g.principal_id = p.id AND g.app = ?) AS stopped_at
 				FROM (SELECT principal_id FROM (${people.sql}) person ORDER BY principal_id LIMIT ?) page
@@ -149,14 +146,15 @@ function related({ app, since, after, now }: { app: string; since: number | null
 }
 
 /**
- * `changedAt` is when the access ended or came back, or null when IAM knows of no change: a person that has held its
- * access all along, or signed in and never held any. It is the same value on every read until the access changes again.
+ * `changedAt` is when the access ended, or when it was given or came back: a role returned an hour after the last one was
+ * removed is an hour newer, and one more role of a person that has access is no change. Null for a person that signed in
+ * and never held any. It is the same value on every read until the access changes again.
  */
 function accessOf(row: AccessRow): MemberAccess {
 	const person = { principalId: row.principal_id }
 	if (row.type === null) return { ...person, state: 'erased', changedAt: row.changed_at }
 	if (row.disabled_at !== null) return { ...person, state: 'disabled', changedAt: row.disabled_at }
-	if (row.holds !== 0) return { ...person, state: 'active', changedAt: row.changed_at }
+	if (row.held_since !== null) return { ...person, state: 'active', changedAt: Math.max(row.held_since, row.changed_at ?? 0) }
 	const times = [row.changed_at, row.stopped_at].filter((time) => time !== null)
 	return { ...person, state: 'no_access', changedAt: times.length === 0 ? null : Math.max(...times) }
 }

@@ -39,6 +39,8 @@ export interface MemberReading {
 	readonly since: number | null
 	/** When everyone was last listed, or null. */
 	readonly listedAt: number | null
+	/** When such a listing was last believed, or when the reading was first tried. */
+	readonly agreedAt: number
 	/** This database's clock now. */
 	readonly now: number
 }
@@ -60,16 +62,21 @@ export interface MemberStates {
 	 * the job; one whose erasure the job already handled is forgotten. Answers whether a change waits for the job now.
 	 */
 	unlisted(session: Session, principalIds: readonly string[]): Promise<boolean>
-	/** A reading ended: the next one starts at `since` (IAM's clock), which only grows. `listed` when it named everyone. */
-	ended(session: Session, since: number, listed: boolean): Promise<void>
+	/**
+	 * A question was answered to its last page: the next one starts at `since` (IAM's clock), which only grows. `listing`
+	 * when it asked for everyone: whether the answer was believed.
+	 */
+	ended(session: Session, since: number, listing: 'agreed' | 'doubted' | null): Promise<void>
+	/** IAM answered every question that was due: its silence is over. */
+	answered(session: Session): Promise<void>
 	/**
 	 * Whether the job is to be kicked now, recorded as kicked: a change waits, and either one arrived (`changed`) or the
 	 * job handled some since the last kick. A job that handles nothing is left to its own schedule.
 	 */
 	kick(session: Session, changed: boolean): Promise<boolean>
 	/**
-	 * How long IAM has answered nothing, when that is at least `silentMs` and was not reported within `everyMs`: the one
-	 * caller that gets a time reports it. `null` otherwise.
+	 * How long ago IAM last answered every question that was due, when that is at least `silentMs` and was not reported
+	 * within `everyMs`: the one caller that gets a time reports it. `null` otherwise.
 	 */
 	claimSilence(session: Session, silentMs: number, everyMs: number): Promise<number | null>
 	/** The changes that wait for the job, oldest first, at most `limit`; with `includeInitial`, also the people recorded as first seen. */
@@ -92,9 +99,10 @@ const SQL_START: DialectTexts = {
 
 // A BIGINT is read as float8, which every driver answers as a number and which holds each of these exactly.
 const SQL_READING: DialectTexts = {
-	postgres: `select started_at::float8 as started_at, since::float8 as since, listed_at::float8 as listed_at, ${PG_NOW}::float8 as now
+	postgres: `select started_at::float8 as started_at, since::float8 as since, listed_at::float8 as listed_at,
+	coalesce(agreed_at, started_at)::float8 as agreed_at, ${PG_NOW}::float8 as now
 from ${C} where id = 1`,
-	sqlite: `select started_at, since, listed_at, ${SQLITE_NOW} as now from ${C} where id = 1`,
+	sqlite: `select started_at, since, listed_at, coalesce(agreed_at, started_at) as agreed_at, ${SQLITE_NOW} as now from ${C} where id = 1`,
 }
 
 const SQL_HOLD: DialectTexts = {
@@ -142,9 +150,14 @@ where state <> 'erased' and principal_id in (select value from json_each(?1)) re
 
 const SQL_ENDED: DialectTexts = {
 	postgres: `update ${C} set since = greatest(since, $1::bigint), listed_at = case when $2::int = 1 then ${PG_NOW} else listed_at end,
-	answered_at = ${PG_NOW}, reported_at = null where id = 1`,
+	agreed_at = case when $3::int = 1 then ${PG_NOW} else agreed_at end where id = 1`,
 	sqlite: `update ${C} set since = max(coalesce(since, ?1), ?1), listed_at = case when ?2 = 1 then ${SQLITE_NOW} else listed_at end,
-	answered_at = ${SQLITE_NOW}, reported_at = null where id = 1`,
+	agreed_at = case when ?3 = 1 then ${SQLITE_NOW} else agreed_at end where id = 1`,
+}
+
+const SQL_ANSWERED: DialectTexts = {
+	postgres: `update ${C} set answered_at = ${PG_NOW}, reported_at = null where id = 1`,
+	sqlite: `update ${C} set answered_at = ${SQLITE_NOW}, reported_at = null where id = 1`,
 }
 
 const SQL_KICK: DialectTexts = {
@@ -222,6 +235,7 @@ export function memberStates(): MemberStates {
 					startedAt: whole(row, 'started_at'),
 					since: wholeOrNull(row, 'since'),
 					listedAt: wholeOrNull(row, 'listed_at'),
+					agreedAt: whole(row, 'agreed_at'),
 					now: whole(row, 'now'),
 				}
 			})
@@ -260,8 +274,12 @@ export function memberStates(): MemberStates {
 			})
 		},
 
-		async ended(session: Session, since: number, listed: boolean): Promise<void> {
-			await run(session, SQL_ENDED, [since, listed ? 1 : 0])
+		async ended(session: Session, since: number, listing: 'agreed' | 'doubted' | null): Promise<void> {
+			await run(session, SQL_ENDED, [since, listing === null ? 0 : 1, listing === 'agreed' ? 1 : 0])
+		},
+
+		async answered(session: Session): Promise<void> {
+			await run(session, SQL_ANSWERED)
 		},
 
 		async kick(session: Session, changed: boolean): Promise<boolean> {

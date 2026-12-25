@@ -8,9 +8,9 @@
 // on every redeploy. The operation is idempotent (a DELETE by cutoff), so a duplicate run from an
 // overlapping cron is harmless either way.
 
+import { ERASED_ACCESS_RETENTION_SECONDS } from '@fabrika/auth-core'
 import type { Env, RequestContext } from './env'
 import { recordMovedPasskeys } from './passkeys'
-import { ERASED_ACCESS_RETENTION_SECONDS } from './repositories/access-changes'
 import { rewrapSecondFactors } from './second-factor-keys'
 import { buildServices } from './services'
 
