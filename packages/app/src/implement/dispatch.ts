@@ -143,7 +143,7 @@ import { serveStatic, type SpaAssets, type StaticEndpoint, type StaticParts } fr
 import { type TerminalIdentification, terminalIdentification } from './terminals'
 import type { SignedTokens } from './tokens'
 import type { AppUrl } from './urls'
-import { githubAccounts, verifyDelivery } from './verifiers'
+import { githubAccounts, signedDeliveryId, verifyDelivery } from './verifiers'
 import {
 	APP_BINDING_SCOPE,
 	type BindableWebhook,
@@ -194,11 +194,16 @@ export function admitInvocation(kind: InvocationKind): InvocationAdmission | nul
 /** How long a refused caller waits before it tries again, in seconds. */
 const MAINTENANCE_RETRY_AFTER_S = 30
 
-/** The answer while maintenance refuses an invocation: 503 with `Retry-After`, the fixed body of every 503. */
-export function maintenanceRefusal(): Response {
+/** 503 with `Retry-After`, the fixed body of every 503. */
+function comeBackIn(seconds: number): Response {
 	const response = serverError(503)
-	response.headers.set('Retry-After', String(MAINTENANCE_RETRY_AFTER_S))
+	response.headers.set('Retry-After', String(seconds))
 	return response
+}
+
+/** The answer while maintenance refuses an invocation. */
+export function maintenanceRefusal(): Response {
+	return comeBackIn(MAINTENANCE_RETRY_AFTER_S)
 }
 
 /**
@@ -1876,8 +1881,8 @@ export class ContractRuntime {
 
 	/**
 	 * A webhook delivery, in order: the binding the path names, the signature over the raw body with that binding's
-	 * secret, the account a GitHub payload names, the input, then the delivery key — the hash of the binding and the
-	 * signed body, so a replay is ignored whatever its unsigned headers say. The handler gets a `Ref` of the bound
+	 * secret, the account a GitHub payload names, the input, then the delivery key — the hash of the binding, the signed
+	 * id and the signed body, so a replay is ignored whatever its unsigned headers say. The handler gets a `Ref` of the bound
 	 * value for each declared action, or mints application-wide ones when the webhook is bound to `'app'`, and the
 	 * key; it runs at least once: a failed run is forgotten and redelivered.
 	 */
@@ -1940,11 +1945,16 @@ export class ContractRuntime {
 		if (unheld !== undefined) {
 			throw new ServerFault('workload_unauthorized', `the token IAM signed for the key of webhook '${served.webhook}' does not carry '${unheld}'`, 503)
 		}
-		const key = await deliveryKey(binding.id, body)
+		const key = await deliveryKey(binding.id, body, signedDeliveryId(served.scheme, request.headers))
 		const budgetMs = served.timeoutMs
 		const now = Date.now()
-		const claim = await tables.claimDelivery(binding.id, key, now, budgetMs + WEBHOOK_CLAIM_GRACE_MS, now - WEBHOOK_REPLAY_RETENTION_MS)
+		const leaseMs = budgetMs + WEBHOOK_CLAIM_GRACE_MS
+		const claim = await tables.claimDelivery(binding.id, key, now, leaseMs, now - WEBHOOK_REPLAY_RETENTION_MS)
 		if (claim === null) {
+			// A copy still holds the claim, and may never commit: answered as received, its event would be lost with it.
+			if (!(await tables.deliveryCompleted(binding.id, key))) {
+				return comeBackIn(Math.ceil(leaseMs / 1000))
+			}
 			return jsonResponse({ result: { received: true } }, 200)
 		}
 		const frame = new RequestFrame(crypto.randomUUID())
@@ -2013,7 +2023,8 @@ export class ContractRuntime {
 				}
 				await this.#recordKicks(invocation, kicks)
 				committing = true
-				await invocation?.commit(signal)
+				// Late or abandoned, it still commits: the claim fences a second copy, and a rollback would only repeat the work.
+				await invocation?.commit(null)
 			})
 			this.#kickAll(kicks.kicked(), exec)
 		} catch (error) {

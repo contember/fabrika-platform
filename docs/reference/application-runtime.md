@@ -848,7 +848,8 @@ work first and the external call after. `ctx.sql` (`sql: 'read' | 'write'`) runs
   handler's time limit plus 30 s); the handler's transaction completes the claim right before it commits. A handler
   that throws rolls its transaction back and gives the claim back, so the provider's redelivery runs it again from
   nothing. A claim whose lease passed without completion (a process that died before its commit) is taken over by the
-  next redelivery; a completion that a takeover fenced out commits nothing (`webhook_claim_lost`).
+  next redelivery, and one that arrives before gets 503 with `Retry-After`. A delivery commits also past its
+  `limits.timeoutMs` or after the sender left: a rollback would only make the provider send the same slow work again; a completion that a takeover fenced out commits nothing (`webhook_claim_lost`).
 - **A job reads outside its transaction and writes inside it.** `ctx.db` of a job attempt reads, each statement on its
   own; every write and `tx.sql` runs in `ctx.transaction((tx) => …)`, fenced by the attempt's lease. An attempt
   retries, so its writes are idempotent. There is no `ctx.jobs.enqueue`: work for later is a row a run claims
@@ -1541,10 +1542,12 @@ export const stripe = app.webhook('/hooks/stripe', {
 - **A delivery** is checked in order: the binding (404), the signature (401), for `github-sha256` the account its
   payload names (403), the input, parsed with its schema after every undeclared field is dropped (400), and the
   webhook's credential (503 when IAM refuses its key, cannot be asked, or signs a token without a declared action; a
-  delivery that cannot run is one the provider must redeliver). Then the delivery key, `sha256(bindingId ‖ raw body)`,
-  is claimed under a lease ([The staged kit's data handles](#the-staged-kits-data-handles-ctxdb)): a key the binding
-  completed in the last 30 days, or one another delivery holds, is answered 200 and not run again, whatever the
-  provider's unsigned delivery header says. The handler gets `ctx.delivery.key`, and `ctx.files` to put and open
+  delivery that cannot run is one the provider must redeliver). Then the delivery key is
+  claimed under a lease ([The staged kit's data handles](#the-staged-kits-data-handles-ctxdb)). It is the SHA-256 of the
+  binding id, the event's id where the scheme signs one (`standard-webhooks`, an `hmac` with `id`), and the raw body; under
+  any other scheme two events with the same body count as one. A key the binding completed in the last 30 days is
+  answered 200 and not run again, whatever the provider's unsigned delivery header says. A key another copy holds is
+  answered 503 with `Retry-After`: that copy may still fail, and a 200 would lose the event with it. The handler gets `ctx.delivery.key`, and `ctx.files` to put and open
   stored files. **It runs at least once**, so it writes idempotently: `insert(…, { onConflict })` needs no `sql`.
 - **Limits.** `limits.maxBytes` is 1 MiB by default and at most 48 MiB, so an inbound mail can carry its attachments
   for `ctx.files.put` (each within its kind's `maxBytes`); the body is read within the deadline it derives.

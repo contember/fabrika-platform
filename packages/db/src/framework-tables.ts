@@ -53,6 +53,8 @@ export interface WebhookTables {
 	 * `retainedSince` are dropped first, so the table stays bounded.
 	 */
 	claimDelivery(bindingId: string, deliveryKey: string, now: number, leaseMs: number, retainedSince: number): Promise<DeliveryClaim | null>
+	/** Whether a copy of the delivery completed: what tells the two reasons `claimDelivery` answers `null` apart. */
+	deliveryCompleted(bindingId: string, deliveryKey: string): Promise<boolean>
 	/**
 	 * Completes a claimed delivery in `using`, the transaction its handler wrote in, so the work and the completion
 	 * commit together; `false` when another copy took the claim over meanwhile, and that transaction must not commit.
@@ -91,6 +93,11 @@ returning delivery_id`,
 	sqlite: `update ${D} set lease_until = null
 where binding_id = ?1 and delivery_id = ?2 and lease_until = ?3
 returning delivery_id`,
+}
+
+const SQL_COMPLETED: DialectTexts = {
+	postgres: `select delivery_id from ${D} where binding_id = $1 and delivery_id = $2 and lease_until is null`,
+	sqlite: `select delivery_id from ${D} where binding_id = ?1 and delivery_id = ?2 and lease_until is null`,
 }
 
 const SQL_RELEASE: DialectTexts = {
@@ -208,6 +215,10 @@ export function webhookTables(runtime: () => DataLayerRuntime): WebhookTables {
 			// The primary key decides between concurrent copies of one delivery: exactly one inserts or takes over.
 			const claimed = await run(session(), SQL_CLAIM, [bindingId, deliveryKey, now, leaseUntil])
 			return claimed.length === 0 ? null : Object.freeze({ bindingId, key: deliveryKey, leaseUntil })
+		},
+
+		async deliveryCompleted(bindingId: string, deliveryKey: string): Promise<boolean> {
+			return (await run(session(), SQL_COMPLETED, [bindingId, deliveryKey])).length > 0
 		},
 
 		async completeDelivery(claim: DeliveryClaim, using?: Session): Promise<boolean> {

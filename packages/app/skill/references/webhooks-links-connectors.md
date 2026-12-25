@@ -57,10 +57,11 @@ export const integrations = app.group({ callers: ['human'] }, (r) => ({
   once.
 - The framework checks the signature, the account and the input (undeclared fields are dropped).
   `ctx.refs['<action>']` is a `Ref` of the bound org for each declared action.
-- It claims the delivery key (a digest of the binding and the body) under a lease before the handler runs, marks it
-  complete in the handler's transaction, and answers a body it already ran in the last 30 days without running it
-  again. A handler that throws commits nothing, and a process that dies before the commit leaves the lease to expire,
-  so GitHub's redelivery runs it again from nothing. So make every effect idempotent, and key an external effect after
+- It claims the delivery key (a digest of the binding, the event's id where the scheme signs one, and the body) under a
+  lease before the handler runs, marks it complete in the handler's transaction, and answers a delivery it already ran in
+  the last 30 days without running it again. A copy that arrives while another one runs gets 503 with `Retry-After`. A
+  handler that outlives `limits.timeoutMs` still commits; only `ctx.signal` ends. A handler that throws commits nothing, and a process that dies before the commit leaves the lease to expire,
+  so the provider's next redelivery runs it again from nothing. So make every effect idempotent, and key an external effect after
   the data work on `ctx.delivery.key`; never rely on exactly one run.
 - An idempotent write needs no `sql`: `insert(values, { onConflict: { columns: ['<unique column>'], do: 'nothing' } })`
   (or `do: 'update'`) on a unique index (`references/table-and-migration.md`).

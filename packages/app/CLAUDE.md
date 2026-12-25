@@ -760,7 +760,9 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **Every handler's `ctx.signal` ends with its request** (`handlerSignal` in `bounded.ts`): the request's own signal
   (the client left, the runtime closed the connection) or `REQUEST_BUDGET_MS`, which equals `Bun.serve`'s default
   `idleTimeout`. A procedure commits only while it is live (`request_cancelled` otherwise). A webhook delivery gets one
-  too, but commits regardless: its delivery key already decides a redelivery.
+  too, but commits regardless (`commit(null)`): its claim fences a second copy, and a rollback would make the provider
+  send the same slow work again until it gives up. A copy that finds the claim held gets 503 with `Retry-After`; only a
+  completed delivery is answered as received (`webhook-delivery.test.ts`).
 - **Output is projected, then validated:** `project` walks the output's zod schema
   and keeps the fields it declares; a union takes the first branch, in order, whose
   schema accepts the value reduced to it. The strict output schema then validates
@@ -962,11 +964,11 @@ vocabulary (`packages/db/CLAUDE.md`).
   key. The credential is asked before the key is recorded, so GitHub redelivers a delivery
   that could not run. Never verify the signature after parsing.
 - **Replay protection keys on authenticated content only**: the delivery key is
-  `sha256(bindingId ‖ raw body)`, kept per binding for `WEBHOOK_REPLAY_RETENTION_MS`
+  the SHA-256 of the binding id, the id the scheme signs (if any) and the raw body, kept per binding for `WEBHOOK_REPLAY_RETENTION_MS`
   (30 days). `X-GitHub-Delivery` is unsigned, the caller's word: it decides nothing and reaches no log line. A redelivery of one event therefore has the same key and is ignored.
 - **A webhook handler is at-least-once, and a delivery is recoverable.** The key is claimed before the handler runs,
   outside its transaction, under a lease of the handler's time limit plus `WEBHOOK_CLAIM_GRACE_MS`; a copy that finds
-  the claim held is answered as received at once, without waiting. The handler's transaction completes the claim
+  the claim held is told to come back at once, without waiting. The handler's transaction completes the claim
   (clears the lease, fenced by it) right before it commits, so the work and the completion commit together. A failure
   gives the claim back, so the provider's redelivery runs it again; a crash before the commit leaves the claim to expire,
   and the next redelivery takes it over. A completion that finds its claim taken over fails the delivery
@@ -1101,8 +1103,8 @@ vocabulary (`packages/db/CLAUDE.md`).
   JSON loses or changes into one the schema refuses (`undefined`) is the `step_output_unencodable` fault, and on every
   runtime the relay gets the parsed-back value, whose text (`StepOutcome.body`) is the answer, serialized once. The
   commit passes the step's absolute deadline (`Deadline.at`, `Invocation.commit`'s optional `deadlineAt`), so a step
-  whose synchronous work kept its abort timer from firing rolls back (`request_cancelled`); ordinary procedures pass
-  none yet. The check runs before the commit is requested, so past it the outcome can still be unknown on every
+  whose synchronous work kept its abort timer from firing rolls back (`request_cancelled`); an
+  ordinary procedure passes its own (`request-deadline.test.ts`). The check runs before the commit is requested, so past it the outcome can still be unknown on every
   runtime (a lost commit acknowledgement; on Cloudflare a lost answer, or a deadline the object's frozen clock could
   not see, since a deployed Worker's clock moves only on I/O). `ctx.run` makes one attempt and never retries; a step
   that writes must be safe to run again, its write keyed on something the caller repeats (an id in its input), as a
@@ -1151,7 +1153,7 @@ vocabulary (`packages/db/CLAUDE.md`).
   and the sweep decides from the database, past `FILE_PENDING_GRACE_MS`. Never write an object without a row first.
   On SQLite there is one database, so a put inside a handler's enclosure writes its pending row in that transaction and
   it rolls back with it: the work records each object it wrote (`FileWork.wrote`), and a known rollback deletes an
-  object whose row is gone (`writtenKey`). A commit the maintenance fence refused (`MaintenanceFenceError`) is a known
+  object whose row is gone (`writtenKey`). A commit refused past the request's time or by the maintenance fence (`MaintenanceFenceError`) is a known
   rollback. An incoming file is staged before the enclosure opens, so its pending row commits on its own; such a put's
   object has no durable intent until its commit, and an eviction before it leaks the bytes.
 - **Every answer of a file output carries the file treatment**, denials and errors included: `ContractRuntime.fetch`
