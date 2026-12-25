@@ -243,7 +243,9 @@ whom it takes access away from has to be known before the answer.
   what is shown outside stayed as it was.
 - **One transaction takes a tenth of what a hub remembers at most**, 10,000 topics. Where more are left, the innermost nodes
   are one word under every other node, and past that nothing is told for what lies deepest: whoever looks at one place
-  reads it when their grant ends.
+  reads it when their grant ends. Only up to there does how a change is told say nothing of what else changed: past it one
+  row changed in a project is told as many, so whoever may read all of the project learns that a transaction was large, and
+  not where or what it changed.
 - **That the hub forgot is not told to a person from outside.** It forgets when others change much at once, which is not
   theirs to know. They hear what is still known, and what was forgotten with their next grant. Everybody else reads anew.
 - **The page names its own connection** in `Fabrika-Connection`, and the hub hands it on as the change's `origin`, only to

@@ -108,12 +108,16 @@ export function toldOf(tables: LiveTables, written: readonly string[], many = LI
  * by itself, so that how a change is told says nothing of what else changed elsewhere.
  *
  * Only where that leaves more than `LIVE_MOST` is there one for the innermost nodes under every other, and past that
- * nothing for what lies deepest: whoever looks at one place then reads it when their grant ends.
+ * nothing for what lies deepest: whoever looks at one place then reads it when their grant ends. That is counted for the
+ * whole transaction, so whoever may read every task of a project learns there that much changed at once, not where or what.
  */
 function fewer(topics: readonly string[], depthOf: (stream: string) => number, many: number): readonly string[] {
 	let told = topics.length <= many ? topics : folded(topics, depthOf, many)
 	if (told.length > LIVE_MOST) told = folded(told, depthOf, 0)
-	for (let depth = Math.max(...told.map(depthIn)); told.length > LIVE_MOST && depth > 0; depth--) told = told.filter((topic) => depthIn(topic) < depth)
+	// Not `Math.max(...)`: there may be more of them than a call takes arguments.
+	let deepest = 0
+	for (const topic of told) deepest = Math.max(deepest, depthIn(topic))
+	for (let depth = deepest; told.length > LIVE_MOST && depth > 0; depth--) told = told.filter((topic) => depthIn(topic) < depth)
 	return told
 }
 

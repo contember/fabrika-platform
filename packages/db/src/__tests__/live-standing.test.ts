@@ -322,6 +322,12 @@ test('one transaction takes a small part of what a hub remembers, however many n
 	expect(told(12_000, 1)).toEqual(['tasks@*', `tasks@firm/${FIRM}`, 'other@*'])
 })
 
+test('nor however many rows it changed, of a table whose rows are under nothing too', () => {
+	// More than a call takes arguments, which on V8 is a tenth of this.
+	const firms = Array.from({ length: 1_000_000 }, (_, firm) => `firms@firm/${firm}`)
+	expect(toldOf(liveTables(world), ['tasks@*', ...firms]).topics).toEqual(['tasks@*'])
+})
+
 test('whoever reads every task of a project hears that many changed, and whoever reads one of them alone does not', () => {
 	const tasks = modelOf(models, 'tasks')
 	if (tasks === undefined) throw new Error('no table')

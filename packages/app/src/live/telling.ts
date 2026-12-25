@@ -82,13 +82,15 @@ export class LiveTeller {
 	 * connections that the transaction closed are gone.
 	 */
 	tell(batch: LiveBatch, origin: string | null, closed: Promise<void> | null): Telling {
-		const read = this.#read(batch)
+		const read = this.#readable(batch)
 		const { promise: ended, resolve } = Promise.withResolvers<void>()
 		const told = async (): Promise<void> => {
 			try {
-				await Promise.all([closed, this.#end(read)])
+				// Nobody knows whose access one ended that cannot be read, so whoever's still waits in the table is told of it.
+				await Promise.all([closed, read === null ? this.#ends() : this.#end(read)])
 				resolve()
-				await this.#publish(read, origin)
+				if (read === null) failed()
+				else await this.#publish(read, origin)
 			} catch {
 				failed()
 			}
@@ -97,14 +99,23 @@ export class LiveTeller {
 		const done = told()
 		const after = async (): Promise<void> => {
 			await done
-			await this.#ask(marksOf(read))
+			if (read !== null) await this.#ask(marksOf(read))
 			await this.rest()
 		}
-		return { told: done, ended: read.lost === null && closed === null ? null : ended, after: after() }
+		return { told: done, ended: read !== null && read.lost === null && closed === null ? null : ended, after: after() }
 	}
 
 	#read(batch: LiveBatch): ReadBatch {
 		return { ...batch, ...this.#parts.changes.told(this.#parts.tables, batch) }
+	}
+
+	/** `null` for one that cannot be read: its change was committed, so no request fails for it, and no other batch waits for it. */
+	#readable(batch: LiveBatch): ReadBatch | null {
+		try {
+			return this.#read(batch)
+		} catch {
+			return null
+		}
 	}
 
 	/**
@@ -131,7 +142,11 @@ export class LiveTeller {
 				const left: readonly LiveBatch[] = await changes.left(data.direct(), after)
 				for (const batch of left) {
 					if (Date.now() >= until) break
-					const read = this.#read(batch)
+					const read = this.#readable(batch)
+					if (read === null) {
+						whole = false
+						continue
+					}
 					marks.push(...marksOf(read))
 					// Each by itself: the hub knows one that it was told before, and one that it does not take holds up no other.
 					await this.#publish(read, null).catch(() => {

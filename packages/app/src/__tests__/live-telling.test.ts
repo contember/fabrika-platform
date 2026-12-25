@@ -784,11 +784,14 @@ function telling(
 	ask: (rows: readonly string[]) => Promise<readonly string[]>,
 	tables = live,
 	silent: LiveSilence | null = null,
-	end: LiveBatch | null = null,
+	/** The end that waits once so many were told and taken out. */
+	waits: (gone: number) => LiveBatch | null = () => null,
+	others: LiveBatch[] = [],
 ) {
 	const hub = new Hub()
 	const said: LiveSilence[] = []
 	const unanswered: string[] = []
+	let gone = 0
 	const teller = new LiveTeller({
 		to: { hub, keys: new LiveKeys([Buffer.from(KEY, 'base64url')]) },
 		tables,
@@ -803,25 +806,46 @@ function telling(
 			written: async () => null,
 			drop: async () => {},
 			forgetOld: async () => {},
-			left: async () => [],
-			waiting: async () => ({ end, silent: silent === null ? null : { why: silent, ms: Number.POSITIVE_INFINITY } }),
-			ended: async () => {},
+			left: async () => others.splice(0),
+			waiting: async () => ({ end: waits(gone), silent: silent === null ? null : { why: silent, ms: Number.POSITIVE_INFINITY } }),
+			ended: async () => void gone++,
 			forget: async () => {},
-			told: (_tables, { written }) => ({
-				topics: [],
-				lost: written.includes('-#ann') ? async () => ['ann'] : null,
-				gained: null,
-				marked: written.length === 0 ? [] : [{ table: 'letters', view: 'letter_readers', name: 'v', marks: written, topics: () => ask(written) }],
-			}),
+			told(_tables, { written }) {
+				if (written.includes('unreadable')) throw new RangeError('too many')
+				return {
+					topics: written.filter((name) => name.startsWith('letters#')),
+					lost: written.includes('-#ann') ? async () => ['ann'] : null,
+					gained: null,
+					marked: written.length === 0 ? [] : [{ table: 'letters', view: 'letter_readers', name: 'v', marks: written, topics: () => ask(written) }],
+				}
+			},
 		},
 	})
 	const change = (row: string, origin: string | null = null) => teller.tell({ key: row, id: row, written: [row] }, origin, null).after
-	return { hub, change, unanswered, said }
+	return { hub, change, unanswered, said, teller }
 }
+
+test('one that cannot be read fails nobody and holds up no other, and whose access it ended is told all the same', async () => {
+	const waits: LiveBatch = { key: '7', id: '7', written: ['-#ann'] }
+	const others = ['unreadable', 'letters#1'].map((name): LiveBatch => ({ key: name, id: name, written: [name] }))
+	const { hub, teller } = telling(async () => [], live, null, (gone) => gone === 0 ? waits : null, others)
+	const log = spyOn(console, 'error').mockImplementation(() => {})
+	try {
+		const { told, ended, after } = teller.tell({ key: '8', id: '8', written: ['unreadable', '-#ann'] }, null, null)
+		expect(ended).not.toBeNull()
+		await Promise.all([told, ended])
+		expect([hub.ended, hub.told]).toEqual([['ann'], []])
+		await after
+		expect(hub.told.flatMap(({ ids }) => ids)).toEqual(['letters#1'])
+		expect(log.mock.calls.flat().join('\n')).toContain('live_publish_failed')
+	} finally {
+		log.mockRestore()
+	}
+})
 
 test('an end that does not go out of the table once it was told holds up every change, and nobody looks for it for ever', async () => {
 	const stuck: LiveBatch = { key: '7', id: '7', written: ['-#ann'] }
-	const { hub, change } = telling(async () => [], live, null, stuck)
+	const { hub, change } = telling(async () => [], live, null, () => stuck)
 	const log = spyOn(console, 'error').mockImplementation(() => {})
 	try {
 		expect(await Promise.race([change('1').then(() => 'over'), Bun.sleep(5_000)])).toBe('over')
