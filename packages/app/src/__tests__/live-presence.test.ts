@@ -5,7 +5,7 @@ import { defineApp, defineVocabulary } from '@fabrika/app/contract'
 import { serve } from '@fabrika/app/implement'
 import { type Database, scoped, type TypedColumnList } from '@fabrika/db'
 import { contractLiveTables, defineTables } from '@fabrika/db/tables'
-import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { z } from 'zod/v4'
 import { runFixedStatement, sessionOf } from '../../../db/src/database'
 import { LiveClient } from '../client/live'
@@ -243,6 +243,36 @@ function suite(name: string, database: Database | null): void {
 			expect(all.online.map(({ principal }) => principal).sort()).toEqual(['ann', 'bob', 'head'])
 			expect(await kit.runJob('remind')).toMatchObject({ status: 'succeeded' })
 			expect(looked).toEqual(['ann'])
+		})
+
+		test('a job goes on as if nobody looked when the hub does not say so in time, or not at all', async () => {
+			const environment = new Environment(undefined, compiled)
+			const never = new Promise<readonly string[]>(() => {})
+			for (const visible of [() => never, () => Promise.reject(new Error('the hub is away'))]) {
+				looked = ['before']
+				const live = Object.assign(environment.port(), { visible })
+				const { kit } = bootTestKit(serve(contract, { database: scoped(tables) }), { database }, { live, liveKeys: KEY })
+				const at = performance.now()
+				expect(await kit.runJob('remind')).toMatchObject({ status: 'succeeded' })
+				expect(looked).toEqual([])
+				expect(performance.now() - at).toBeLessThan(4_000)
+			}
+		}, 15_000)
+
+		test('a job of a contract that shows nobody is told why it cannot ask', async () => {
+			const plain = app.contract((c) => ({
+				web: c.spa('/', { dir: 'dist/web', access: { member: true } }),
+				api: c.rpc('/api', { members }),
+				jobs: { remind },
+			}))
+			const { kit } = bootTestKit(serve(plain, { database: scoped(tables) }), { database }, { live: new Environment().port(), liveKeys: KEY })
+			const log = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				expect(await kit.runJob('remind')).toMatchObject({ status: 'failed' })
+				expect(JSON.stringify(log.mock.calls)).toContain('in a contract without rooms and online')
+			} finally {
+				log.mockRestore()
+			}
 		})
 	})
 }

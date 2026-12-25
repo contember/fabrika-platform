@@ -7,6 +7,7 @@ import { z } from 'zod/v4'
 import { BunLive, type LiveSocketData } from '../../live/bun'
 import { LiveKeys } from '../../live/grant'
 import { admitted } from './live-admitted'
+import { RULES } from './live-room-rules'
 
 const { url, channel, key } = z.object({ url: z.string(), channel: z.string(), key: z.string() }).parse(JSON.parse(process.argv[2] ?? '{}'))
 const keys = new LiveKeys([Buffer.from(key, 'base64url')])
@@ -15,6 +16,7 @@ const live = new BunLive({
 	release: null,
 	channel: () => openPostgresChannel({ url, channel }),
 })
+live.present(RULES)
 const server = Bun.serve<LiveSocketData>({
 	port: 0,
 	hostname: '127.0.0.1',

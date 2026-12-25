@@ -597,6 +597,18 @@ describe.skipIf(url === '')('two processes of the operating system on one Postgr
 		await until(() => page.closed !== null)
 		expect(page.closed).toBe(LIVE_CLOSE.removed)
 	}, 30_000)
+
+	test('who is in a room of one is in the same room of the other', async () => {
+		const channel = `live_test_${Bun.randomUUIDv7().replaceAll('-', '')}`
+		const [a, b] = await Promise.all([spawned(channel), spawned(channel)])
+		const [ann, bob] = [await present(a.origin, 'ann'), await present(b.origin, 'bob')]
+		await sees(ann, ['bob'], 10_000)
+		await sees(bob, ['ann'], 10_000)
+		say(bob, { typing: true })
+		await until(() => shown(ann)?.[0]?.state['typing'] === true)
+		expect(await a.post('/remove', 'bob')).toBe(204)
+		await sees(ann, [])
+	}, 30_000)
 })
 
 describe.skipIf(url === '')('an application served on Bun', () => {

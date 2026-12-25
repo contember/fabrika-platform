@@ -36,7 +36,7 @@ export const CAPABILITY_REFUSALS = {
 	undeclared_signs: 'the site signed a token of a purpose it does not declare in signs, or for longer than the purpose allows',
 	undeclared_egress: 'the site called an origin it does not declare in egress',
 	refused_live:
-		'ctx.live was handed something it does not take: close no person, something beside a connection of theirs or too many people; until no time; nodes no dimension or no ids',
+		'ctx.live was handed something it does not take: close no person, something beside a connection of theirs or too many people; until no time; nodes no dimension or no ids; visible no list of people, or in a contract without rooms and online',
 	undeclared_notify: 'the site notified a person, and the contract declares no notifications',
 	refused_notification: 'ctx.notify was handed a person, a title, a body, a path or what the notification is about that the inbox does not store',
 	refused_egress:
