@@ -7,13 +7,14 @@ import { statusOf, testKit } from '@fabrika/app/testing'
 import { testDatabase } from '@fabrika/db/testing-sqlite'
 import { MemoryFileObjects } from '@fabrika/platform/testing'
 import { afterAll, describe, expect, test } from 'bun:test'
+import { z } from 'zod/v4'
 import { contract } from '../../fabrika.contract'
 import app from '../app'
 
 const sqlite = await testDatabase({ migrations: new URL('../../db/migrations/', import.meta.url), label: 'app.test.ts' })
 afterAll(() => sqlite.close())
 const objects = new MemoryFileObjects()
-const kit = testKit(app, { database: sqlite.database, files: objects })
+const kit = testKit(app, { database: sqlite.database, files: objects, agentWrite: 'off' })
 const DEMO = { type: 'project', value: 'demo' } as const
 const ACME = { type: 'organization', value: 'acme' } as const
 
@@ -83,7 +84,7 @@ describe('notes', () => {
 
 	test('an editor writes a note and the project reads it back; a viewer cannot write, another project reads nothing', async () => {
 		const { id } = await editorApi.create({ projectId: 'demo', title: 'first' })
-		expect((await viewerApi.list({ projectId: 'demo' })).items).toContainEqual({ id, title: 'first', reviewedAt: null, attachment: null })
+		expect((await viewerApi.list({ projectId: 'demo' })).items).toContainEqual({ id, title: 'first', version: 1, reviewedAt: null, attachment: null })
 		expect(await statusOf(viewerApi.create({ projectId: 'demo', title: 'refused' }))).toBe(403)
 		expect(await statusOf(outsiderApi.list({ projectId: 'demo' }))).toBe(403)
 		expect((await outsiderApi.list({ projectId: 'other' })).items).toEqual([])
@@ -108,6 +109,33 @@ describe('notes', () => {
 		const pdf = new File(['%PDF-1.7'], 'a.pdf', { type: 'application/pdf' })
 		expect(await statusOf(editorApi.create({ projectId: 'demo', title: 'refused', attachment: pdf }))).toBe(415)
 		expect(objects.objects.size).toBe(stored)
+	})
+
+	test("an editor's agent reads the project and renames a note as tools; one that may only read is not offered the rename", async () => {
+		const { id } = await editorApi.create({ projectId: 'demo', title: 'draft' })
+		const writer = (await kit.agentGrant(editor, { scope: 'write' })).token
+		const tool = async (token: string, method: string, params: Record<string, unknown>): Promise<unknown> => {
+			const response = await kit.fetch('/mcp', {
+				method: 'POST',
+				headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+				body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+			})
+			return await response.json()
+		}
+		expect(await tool(writer, 'tools/call', { name: 'list_projects', arguments: {} })).toMatchObject({
+			result: { structuredContent: { all: false, values: ['demo'] } },
+		})
+		expect(await tool(writer, 'tools/call', { name: 'rename_note', arguments: { id, title: 'final', expectVersion: 1 } })).toMatchObject({
+			result: { structuredContent: { id, title: 'final', version: 2 } },
+		})
+		expect((await viewerApi.list({ projectId: 'demo' })).items.find((note) => note.id === id)?.title).toBe('final')
+
+		const reader = (await kit.agentGrant(editor, { scope: 'read' })).token
+		const listed = z.object({ result: z.object({ tools: z.array(z.object({ name: z.string() })) }) }).parse(await tool(reader, 'tools/list', {}))
+		expect(listed.result.tools.map(({ name }) => name).toSorted()).toEqual(['list_notes', 'list_projects'])
+		expect(await tool(reader, 'tools/call', { name: 'rename_note', arguments: { id, title: 'refused', expectVersion: 2 } })).toMatchObject({
+			error: { code: -32602 },
+		})
 	})
 
 	test('the review job stamps every unreviewed note once', async () => {
@@ -139,4 +167,20 @@ describe("a person's agent (ADR-0090)", () => {
 		expect(await statusOf(download(agent.attachment, { id: elsewhere.id }))).toBe(404)
 		expect(await statusOf(agent.create({ projectId: 'demo', title: 'refused' }))).toBe(403)
 	})
+})
+
+// Last, because it fills the project past its first page.
+test('the list of notes goes on where the page before it ended', async () => {
+	const api = createClient(contract, 'notes', { fetch: kit.browser(kit.testCaller([{ role: 'editor', scope: DEMO }])) })
+	const created: string[] = []
+	for (let n = 0; n < 51; n++) created.push((await api.create({ projectId: 'demo', title: `page ${n}` })).id)
+	const ids: string[] = []
+	let after: string | undefined
+	do {
+		const page = await api.list({ projectId: 'demo', after })
+		ids.push(...page.items.map((note) => note.id))
+		after = page.next ?? undefined
+	} while (after !== undefined)
+	expect(new Set(ids).size).toBe(ids.length)
+	expect(ids).toEqual(expect.arrayContaining(created))
 })
