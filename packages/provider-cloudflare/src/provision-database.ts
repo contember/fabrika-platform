@@ -17,6 +17,7 @@ import type {
 } from '@fabrika/platform-node'
 import { environmentDatabaseRoleNames, RETIRE_ACTIVITY_WINDOW_MS } from '@fabrika/platform-node/sql'
 import { findHyperdriveConfig, hyperdriveConfigUser, writeHyperdriveConfig } from './database'
+import { MIN_PROVISIONING_PASSWORD_LENGTH } from './provisioning-credential'
 import type { WorkerSecretsOptions } from './worker-secrets'
 
 /** What provisions the database: `@fabrika/platform-node` by default, a stand-in in tests. */
@@ -104,14 +105,6 @@ export interface ProvisionDatabaseInput {
 	readonly signal: AbortSignal
 	readonly log: (line: string) => void
 }
-
-/**
- * The shortest provisioning password the Cloudflare deployer accepts. Every role's password is
- * `HMAC-SHA-256(password, "fabrika-db-role:<role>")`, and the runtime role's reaches Hyperdrive: whoever reads one derived
- * password can test guesses of the provisioning password offline, so it must be long and random. Below 16 characters it
- * would also slip past the by-value leak check (`holdsProvisioningCredential`). Zerops generates its own and is not checked.
- */
-export const MIN_PROVISIONING_PASSWORD_LENGTH = 20
 
 const POSTGRES_SCHEMES: ReadonlySet<string> = new Set(['postgres:', 'postgresql:'])
 

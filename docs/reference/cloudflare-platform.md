@@ -155,7 +155,7 @@ PostgreSQL 18 cluster with 25 connection slots.
   refuses a run of an environment that also has a variable of that name, and the runner refuses such a job, or one with
   a variable that holds the URL or its password under another name, before the build: variables reach the build sandbox.
   An environment's first preview has no published config, so no secret is named yet: there the runner compares the
-  variables with every secret that is a Postgres URL with a password of 16 characters or more, and a variable that holds
+  variables with every secret that is a Postgres URL with a password a deploy accepts, and a variable that holds
   the URL while no secret does is not found. A value that is no `postgres://` URL, or whose password holds a `%` that
   starts no escape, is refused as unreadable. Two more rules on its value, each refused before the database is reached, by
   the secret's name and never its value:
@@ -439,8 +439,9 @@ commit's `database` strands nothing: the environment takes the database of its n
 any other failure, delete the environment and create it again, or deploy the change to a new one. A suspended environment
 keeps its database too, because each database is taken offline its own way: resume it first.
 
-**Its Worker's name.** A config that writes its own `resources` names the application Worker `<app>` or `<app>-…`; a
-deploy refuses any other name on Postgres. Control finds the Worker to switch off through the proxy and writes only to a
+**Its Worker's name.** A config that writes its own `resources` names the application Worker `<app>` or `<app>-…`, in
+lower-case letters, digits and `-`, at most 63 characters with the environment before it; a deploy refuses any other
+name on Postgres. Control finds the Worker to switch off through the proxy and writes only to a
 name of the application's own, so an environment under another name could not be taken offline, nor brought back.
 
 **Taking it offline.** "Take offline" (`apps.environments.suspend`) cannot close the environment's object, which runs

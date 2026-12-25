@@ -737,6 +737,7 @@ describe('build values', () => {
 		expect(refusalOf('postgres://reader:another@db.example.com/reports')).toBeNull()
 		// No provisioning URL: another service's key, which the operator may keep twice, and a password too short for one.
 		expect(refusalOf('sk-0123456789abcdef', 'sk-0123456789abcdef')).toBeNull()
-		expect(refusalOf('notes', 'postgres://notes:notes@db.example.com/notes')).toBeNull()
+		expect(refusalOf('local-development', 'postgres://notes:local-development@db.example.com/notes')).toBeNull()
+		expect(refusalOf('postgres://notes@db.example.com/notes', 'postgres://notes@db.example.com/notes')).toBeNull()
 	})
 })

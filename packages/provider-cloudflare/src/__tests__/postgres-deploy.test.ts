@@ -626,8 +626,9 @@ describe('what a Postgres deploy refuses before anything runs', () => {
 	})
 
 	test('an application Worker named outside the application, whose environment Control could not take offline', async () => {
-		for (const name of ['web', 'notesweb']) {
-			expect(await refusal({ config: appConfig({ worker: appWorker({ name }) }) })).toContain(`the config names its application Worker \`${name}\``)
+		// Control writes to no Worker of a name longer than Cloudflare's 63 characters, nor of one with other characters.
+		for (const name of ['web', 'notesweb', 'notes-web_ui', `notes-${'a'.repeat(60)}`]) {
+			expect(await refusal({ config: appConfig({ worker: appWorker({ name }) }) })).toContain(`the application Worker \`${name}\` would run as`)
 		}
 		expect(rec.order).toEqual([])
 		for (const name of ['notes', 'notes-web']) {

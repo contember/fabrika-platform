@@ -113,7 +113,7 @@ import {
 } from './proxy'
 import { awaitQueuesListed } from './queue-visibility'
 import { assertResourcesOwned } from './resource-ownership'
-import { CHECKOUT_INSTALL_ARGS, type LocationHint, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
+import { CHECKOUT_INSTALL_ARGS, isWorkerName, type LocationHint, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
 import { defaultReconcileSchema } from './schema'
 import { serviceContainerName, ServiceObjectBinding, serviceRuntime } from './service-container'
 import { assertServiceClassKept, assertServiceContainerOwned, deleteOwnServiceContainer, type ServiceContainerTarget } from './service-ownership'
@@ -788,10 +788,11 @@ const withObservability = (authored: Worker, traceRate: number | undefined): Wor
  * proxy and writes only when its name is the application's own (`applicationScript`). Under another name `suspend` would
  * fail in an incident, and `resume` could not clear the suspension it recorded.
  */
-const assertSwitchableName = (appId: string, name: string): void => {
-	if (isUnderPrefix(name, appId)) return
+const assertSwitchableName = (run: Pick<CloudflareDeployRun, 'namePrefix' | 'env' | 'appId'>, name: string): void => {
+	const remote = remoteName(runRemoteEnv(run), name)
+	if (isUnderPrefix(name, run.appId) && isWorkerName(remote)) return
 	throw new Error(
-		`cloudflare: the config names its application Worker \`${name}\`; an environment on Postgres is taken offline through its Worker, which Control finds only under the application's own name, so name it \`${appId}\` or \`${appId}-…\``,
+		`cloudflare: the application Worker \`${name}\` would run as \`${remote}\`; an environment on Postgres is taken offline through its Worker, which Control finds only under the application's own name, so name it \`${run.appId}\` or \`${run.appId}-…\`, in lower-case letters, digits and \`-\`, at most 63 characters with the environment before it`,
 	)
 }
 
@@ -1716,7 +1717,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const schema = configSchema(loaded.config)
 	assertContractSchema(schema, contract, platformResources)
 	const authored = runnerWorkerGraph(loaded.config.resources({ env: run.env, domain: run.domain }))
-	if (database !== null) assertSwitchableName(run.appId, applicationWorker(authored).options.name)
+	if (database !== null) assertSwitchableName(run, applicationWorker(authored).options.name)
 	// Only a release Control named pins the entry or serves ops; a local deploy names none and keeps its authored `main`.
 	const release = run.approved?.framework
 	// A Postgres environment has no ops channel (ADR-0065 §10); its migrations run in `provision-database`, before the Worker deploys.
