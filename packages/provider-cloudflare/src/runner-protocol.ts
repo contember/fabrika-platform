@@ -41,6 +41,8 @@ export const STATE_NAMESPACES_ENV = 'FABRIKA_INSTALLATION_STATE_NAMESPACES'
 
 /** The executor's copy of `CloudflareRunnerJob.crossOrigins`: a JSON array of the environment's exact origins. */
 export const CROSS_ORIGINS_ENV = 'FABRIKA_CROSS_ORIGINS'
+/** The executor's copy of `CloudflareRunnerJob.mcp`: the clients the environment serves its MCP tools to. */
+export const MCP_CLIENTS_ENV = 'FABRIKA_MCP_CLIENTS'
 
 /** The executor's copy of `CloudflareRunnerJob.operationsOrigin`: the origin of the environment's Operations ingest. */
 export const OPERATIONS_ORIGIN_ENV = 'FABRIKA_OPERATIONS_ORIGIN'

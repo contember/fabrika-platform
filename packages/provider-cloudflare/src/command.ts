@@ -22,6 +22,7 @@ import {
 	isWorkerName,
 	LOCATION_HINT_ENV,
 	type LocationHint,
+	MCP_CLIENTS_ENV,
 	OPERATIONS_ORIGIN_ENV,
 	parseFileRetention,
 	parseLocationHint,
@@ -96,6 +97,13 @@ export const parseCrossOrigins = (raw: string | undefined): readonly string[] | 
 	const origins = crossOriginsSchema.safeParse(decoded)
 	if (!origins.success) throw new Error(`${CROSS_ORIGINS_ENV} is not a JSON array of strings`)
 	return origins.data.length === 0 ? undefined : origins.data
+}
+
+/** Decode `FABRIKA_MCP_CLIENTS` as the runner writes it. Undefined when absent; a value this release does not know fails the deploy. */
+export const parseMcpClients = (raw: string | undefined): 'cli' | undefined => {
+	if (raw === undefined || raw === '') return undefined
+	if (raw !== 'cli') throw new Error(`${MCP_CLIENTS_ENV} names no clients this release knows`)
+	return raw
 }
 
 /**
@@ -266,6 +274,7 @@ type ControlValues = Pick<
 	CloudflareDeployRun,
 	| 'domain'
 	| 'crossOrigins'
+	| 'mcp'
 	| 'operationsOrigin'
 	| 'returnOrigins'
 	| 'installationApps'
@@ -285,6 +294,7 @@ export const controlValues = (): ControlValues => {
 	const installationApps = parseInstallationApps(environmentValue(INSTALLATION_APPS_ENV))
 	const stateNamespaces = parseStateNamespaces(environmentValue(STATE_NAMESPACES_ENV))
 	const crossOrigins = parseCrossOrigins(environmentValue(CROSS_ORIGINS_ENV))
+	const mcp = parseMcpClients(environmentValue(MCP_CLIENTS_ENV))
 	const operationsOrigin = environmentValue(OPERATIONS_ORIGIN_ENV)
 	const applicationObjects = parseApplicationObjectsEnvironment(environmentValue(APPLICATION_OBJECTS_ENV))
 	const iamService = parseIamService(environmentValue(IAM_SERVICE_ENV))
@@ -295,6 +305,7 @@ export const controlValues = (): ControlValues => {
 	return {
 		...(domain === undefined ? {} : { domain }),
 		...(crossOrigins === undefined ? {} : { crossOrigins }),
+		...(mcp === undefined ? {} : { mcp }),
 		...(operationsOrigin === undefined ? {} : { operationsOrigin }),
 		...(returnOrigins === undefined ? {} : { returnOrigins }),
 		...(installationApps === undefined ? {} : { installationApps }),

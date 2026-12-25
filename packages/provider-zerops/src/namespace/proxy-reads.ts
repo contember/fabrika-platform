@@ -5,8 +5,8 @@
 
 import { type ProviderApprovedAccess, ProviderNamespaceError } from '@fabrika/provider-contract'
 import { contractProxyTable, type OlderProxyReaders } from '@fabrika/proxy-core/manifest'
-import { zeropsProxyAcceptsSandboxes, zeropsProxyAcceptsSuspension } from '../proxy-manifest-carrier'
-import { ZEROPS_PROXY_SANDBOXES_UNSUPPORTED, ZEROPS_PROXY_SUSPENSION_UNSUPPORTED } from './errors'
+import { zeropsProxyAcceptsSandboxes, zeropsProxyAcceptsSuspension, zeropsProxyServesTools } from '../proxy-manifest-carrier'
+import { ZEROPS_PROXY_SANDBOXES_UNSUPPORTED, ZEROPS_PROXY_SUSPENSION_UNSUPPORTED, ZEROPS_PROXY_TOOLS_UNSUPPORTED } from './errors'
 import type { ZeropsNamespaceProxySource } from './types'
 
 export type { OlderProxyReader, OlderProxyReaders } from '@fabrika/proxy-core/manifest'
@@ -78,6 +78,16 @@ export function assertNamespaceProxyAcceptsSuspension(namespace: string, pinned:
 	throw new ProviderNamespaceError(
 		`the proxy of deployment namespace \`${namespace}\` is pinned to a source that cannot take an environment offline; re-pin it with \`fabrika control namespaces update --namespace=${namespace} --proxy-source=current\`, wait for the namespace to be ready, then suspend again, or stop the application's service in the Zerops GUI`,
 		ZEROPS_PROXY_SUSPENSION_UNSUPPORTED,
+		false,
+	)
+}
+
+/** Refuses MCP tools for a namespace whose pinned proxy cannot parse them: they are left out of its manifest (ADR-0109). */
+export function assertNamespaceProxyServesTools(namespace: string, pinned: ZeropsNamespaceProxySource): void {
+	if (zeropsProxyServesTools(pinned.descriptor.contents)) return
+	throw new ProviderNamespaceError(
+		`the proxy of deployment namespace \`${namespace}\` is pinned to a source that serves no MCP tools; re-pin it with \`fabrika control namespaces update --namespace=${namespace} --proxy-source=current\`, wait for the namespace to be ready, then try again`,
+		ZEROPS_PROXY_TOOLS_UNSUPPORTED,
 		false,
 	)
 }

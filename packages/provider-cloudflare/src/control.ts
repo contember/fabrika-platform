@@ -104,6 +104,8 @@ export interface CloudflareRunnerJob {
 	readonly domain?: string
 	/** The environment's cross-origin list from Control's registry (ADR-0022); the proxy Worker's manifest entry lists it. */
 	readonly crossOrigins?: readonly string[]
+	/** The clients the environment serves its MCP tools to, from Control's registry (ADR-0109); absent, none. */
+	readonly mcp?: 'cli'
 	/** The origin of the environment's Operations ingest, from Control; the proxy Worker's `connect-src` admits it. */
 	readonly operationsOrigin?: string
 	/** `<app>@<env>` of every Cloudflare deployment in Control's registry; the deploy refuses another application's names. */
@@ -211,6 +213,7 @@ export const cloudflareRunnerJobSchema = z.object({
 	stateNamespace: z.string().min(1).optional(),
 	domain: z.string().refine((value) => isProxyHost(value.toLowerCase())).optional(),
 	crossOrigins: z.array(z.string().refine(isCrossOrigin)).max(MAX_CROSS_ORIGINS).optional(),
+	mcp: z.literal('cli').optional(),
 	operationsOrigin: z.string().refine((origin) => isPolicyOrigin(origin, ['https:', 'http:'])).optional(),
 	installationApps: z.array(deploymentIdSchema).optional(),
 	stateNamespaces: z.array(z.object({ deployment: deploymentIdSchema, namespace: z.string().min(1) })).optional(),
@@ -449,6 +452,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 		...(input.environment.crossOrigins === undefined || input.environment.crossOrigins.length === 0
 			? {}
 			: { crossOrigins: input.environment.crossOrigins }),
+		...(input.environment.mcp === undefined ? {} : { mcp: input.environment.mcp }),
 		...(input.environment.operationsOrigin === undefined ? {} : { operationsOrigin: input.environment.operationsOrigin }),
 		...(installationApps === undefined ? {} : { installationApps }),
 		...(stateNamespaces === undefined || stateNamespaces.length === 0 ? {} : { stateNamespaces }),

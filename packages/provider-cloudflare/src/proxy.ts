@@ -7,6 +7,7 @@ import {
 	parseProxyManifest,
 	type ProxyApp,
 	type ProxyManifest,
+	type ProxyMcp,
 } from '@fabrika/proxy-core/manifest'
 import { ServiceReference, Worker } from 'oblaka-iac'
 import { workerTraces } from './runner-protocol'
@@ -48,6 +49,8 @@ interface CloudflareContractProxyOptions {
 	readonly operationsOrigin?: string
 	/** The origins the environment lists for its cross-origin endpoints, from Control's registry (ADR-0022). */
 	readonly crossOrigins?: readonly string[]
+	/** What the proxy serves at `/mcp` (`contractProxyMcp`); absent for a contract without a tool. */
+	readonly mcp?: ProxyMcp
 }
 
 /**
@@ -215,5 +218,6 @@ function proxyApp(placement: Pick<ProxyApp, 'id' | 'hosts' | 'upstream' | 'schem
 		table: options.endpoints,
 		...(options.operationsOrigin === undefined ? {} : { operationsOrigin: options.operationsOrigin }),
 		...(options.crossOrigins === undefined ? {} : { crossOrigins: options.crossOrigins }),
+		...(options.mcp === undefined ? {} : { mcp: options.mcp }),
 	})
 }

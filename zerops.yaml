@@ -111,6 +111,7 @@ zerops:
         FABRIKA_PROXY_MANIFEST_BRAND: "1"
         FABRIKA_PROXY_MANIFEST_SANDBOXES: "2"
         FABRIKA_PROXY_MANIFEST_SUSPEND: "1"
+        FABRIKA_PROXY_MANIFEST_MCP: "1"
       prepareCommands:
         - "CGO_ENABLED=0 GOBIN=/tmp/gobin go install github.com/caddyserver/caddy/v2/cmd/caddy@v2.10.2"
       buildCommands:

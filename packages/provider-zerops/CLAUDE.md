@@ -345,6 +345,10 @@ bun test
   key, so the build would fail and the previous manifest would keep serving the environment. `assertSuspendable`
   refuses such a namespace for Control before it records anything, and `deployProxy` refuses a republish carrying one
   before any platform write (`ZEROPS_PROXY_SUSPENSION_UNSUPPORTED`). Never drop the marker from the generated proxy setup.
+- **MCP tools reach only a proxy that parses them** (ADR-0109). `compileNamespaceProxyManifest` writes an entry's `mcp`
+  only with `readsTools`, which `deployProxy` takes from `FABRIKA_PROXY_MANIFEST_MCP: "1"` in the pin's proxy build
+  (`zeropsProxyServesTools`). Behind an older pin the field is left out and the republish goes on: refusing it would stop
+  every deploy of the namespace once one application declares a tool. `assertServesTools` refuses the setting there.
 - **`fabrika app build` refuses a credential in plain configuration** (`src/plain-credentials.ts`): a `zerops.yaml`
   `envVariables` or `routing.headers` value that `plainCredentialFinding` flags, unless `target.notSecret` names it. It
   runs in `compileFabrikaManifest` after the parse and NEVER in `parseFabrikaManifest`: a decode-time refusal would stop

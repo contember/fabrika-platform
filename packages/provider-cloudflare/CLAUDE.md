@@ -228,6 +228,9 @@ this one import.
   `ProviderEnvironment.crossOrigins` → `CloudflareRunnerJob.crossOrigins` → `FABRIKA_CROSS_ORIGINS` (a JSON array the
   runner sets last, like `FABRIKA_INSTALLATION_APPS`) → `CloudflareDeployRun.crossOrigins` → `createCloudflareProxyWorker`.
   There is no namespace proxy to republish: an operator's change applies on the environment's next deploy.
+- **So does whether it serves MCP tools** (ADR-0109): `ProviderEnvironment.mcp` → `CloudflareRunnerJob.mcp` →
+  `FABRIKA_MCP_CLIENTS` → `CloudflareDeployRun.mcp`. The proxy Worker gets the contract's tools, or an empty list without
+  the setting; an older runner reads no such field and serves none.
 - **The generated wrangler configs are the one thing checked** (`src/bounds.ts`), never the objects that
   emitted them: a checkout's own `Bindable`, a `ServiceReference` subclass or a raw option writes whatever it
   likes into a config. `generateWranglerConfigs` runs oblaka's own `ResourceProcessor` (a deep import of

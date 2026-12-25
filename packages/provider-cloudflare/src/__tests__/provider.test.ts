@@ -19,7 +19,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { D1Database, DurableObject, type GeneratedConfig, KVNamespace, Queue, R2Bucket, ServiceReference, VersionMetadata, Worker } from 'oblaka-iac'
-import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { notesArtifact, notesToolsArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import type { CloudflareAppConfig, CloudflareCollaborators, CommandResult, CommandRunner, CommandSpec, ProvisionInput } from '..'
 import {
 	composeLocalApplication,
@@ -227,6 +227,7 @@ const deploy = (
 		readonly managedEnvironment?: Readonly<Record<string, string | null>>
 		readonly returnOrigins?: readonly string[]
 		readonly crossOrigins?: readonly string[]
+		readonly mcp?: 'cli'
 		readonly operationsOrigin?: string
 		/** `stage.example.com` by default; `null` deploys an environment without a domain. */
 		readonly domain?: string | null
@@ -312,6 +313,7 @@ const deploy = (
 		...(options.domain === null ? {} : { domain: options.domain ?? 'stage.example.com' }),
 		...(options.returnOrigins === undefined ? {} : { returnOrigins: options.returnOrigins }),
 		...(options.crossOrigins === undefined ? {} : { crossOrigins: options.crossOrigins }),
+		...(options.mcp === undefined ? {} : { mcp: options.mcp }),
 		...(options.operationsOrigin === undefined ? {} : { operationsOrigin: options.operationsOrigin }),
 		// Never above a fixture: the check step empties `node_modules` where the runner installed.
 		cwd: options.cwd ?? options.checkoutDir ?? REPO,
@@ -1627,6 +1629,20 @@ describe('a contract application on Cloudflare (ADR-0048)', () => {
 		}
 		expect((await entry(['https://partner.example.org']))?.crossOrigins).toEqual(['https://partner.example.org'])
 		expect(await entry()).not.toHaveProperty('crossOrigins')
+	})
+
+	test("the platform's proxy entry serves the contract's MCP tools where the environment does, holds the path where it does not, and has none without a tool", async () => {
+		const entry = async (contract: ContractArtifact, mcp?: 'cli') => {
+			rec.provisions.length = 0
+			await deploy(rec, config({ schema: CONTRACT_SCHEMA }), { contract, ...(mcp === undefined ? {} : { mcp }) })
+			const manifest = proxyManifestJson(provisioned().root)
+			const [app] = parseProxyManifestJson(typeof manifest === 'string' ? manifest : '')?.apps ?? []
+			return app !== undefined && isApplicationEntry(app) ? app : null
+		}
+		expect((await entry(notesToolsArtifact, 'cli'))?.mcp?.tools.map((tool) => tool.name)).toEqual(['list_notes'])
+		expect((await entry(notesToolsArtifact))?.mcp).toEqual({ tools: [] })
+		expect(await entry(notesArtifact, 'cli')).not.toHaveProperty('mcp')
+		expect(await entry(notesArtifact, 'cli')).toEqual(await entry(notesArtifact))
 	})
 
 	test('a binding cannot overwrite, drop or add a framework variable in the generated config', async () => {

@@ -5,12 +5,22 @@ import {
 	type ProviderNamespaceMember,
 	type ProviderNamespaceMemberRouting,
 } from '@fabrika/provider-contract'
-import { contractProxyEntry, contractProxyTable, devSandboxEntryId, type ProxyManifest } from '@fabrika/proxy-core/manifest'
+import { contractProxyEntry, contractProxyMcp, contractProxyTable, devSandboxEntryId, type ProxyManifest } from '@fabrika/proxy-core/manifest'
 import { assertFabrikaManifestCoordinates, zeropsArtifactCodec } from '../manifest'
 import { SANDBOX_UPSTREAM } from '../sandbox-host'
 
+/** What the proxy the manifest is for reads beyond what every one does. */
+export interface NamespaceProxyReads {
+	/** Whether it serves MCP tools (`zeropsProxyServesTools`); a proxy that does not refuses an entry that names any. */
+	readonly readsTools: boolean
+}
+
 /** Compile every public member of one deployment namespace into its strict proxy manifest. */
-export function compileNamespaceProxyManifest(namespaceId: string, members: readonly ProviderNamespaceMember[]): ProxyManifest {
+export function compileNamespaceProxyManifest(
+	namespaceId: string,
+	members: readonly ProviderNamespaceMember[],
+	{ readsTools }: NamespaceProxyReads = { readsTools: false },
+): ProxyManifest {
 	const apps: ProxyManifest['apps'] = []
 	const ids = new Set<string>()
 	const hosts = new Set<string>()
@@ -19,6 +29,10 @@ export function compileNamespaceProxyManifest(namespaceId: string, members: read
 		if (hosts.has(host)) throw new Error(`duplicate proxy host \`${host}\` in deployment namespace ${namespaceId}`)
 		ids.add(id)
 		hosts.add(host)
+	}
+	const toolsOf = (member: ProviderNamespaceMember, access: ProviderApprovedAccess) => {
+		const mcp = readsTools ? contractProxyMcp(access.contract, member.mcp !== undefined) : undefined
+		return mcp === undefined ? {} : { mcp }
 	}
 	for (const member of members) {
 		// A dev member is served only through its workspaces' sandboxes, each behind the namespace's own sandbox host; its
@@ -38,6 +52,7 @@ export function compileNamespaceProxyManifest(namespaceId: string, members: read
 					scheme: 'https',
 					suspended: member.suspended === true,
 					table: contractProxyTable(sandbox.access.contract, sandbox.access.contractDigest),
+					...toolsOf(member, sandbox.access),
 					...(member.operationsOrigin === undefined ? {} : { operationsOrigin: member.operationsOrigin }),
 					...(member.crossOrigins === undefined ? {} : { crossOrigins: member.crossOrigins }),
 				}))
@@ -59,6 +74,7 @@ export function compileNamespaceProxyManifest(namespaceId: string, members: read
 			scheme: 'https',
 			suspended: member.suspended === true,
 			table: contractProxyTable(access.contract, access.contractDigest),
+			...toolsOf(member, access),
 			...(member.operationsOrigin === undefined ? {} : { operationsOrigin: member.operationsOrigin }),
 			...(member.crossOrigins === undefined ? {} : { crossOrigins: member.crossOrigins }),
 		}))
