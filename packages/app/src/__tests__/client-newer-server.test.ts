@@ -8,6 +8,7 @@ import { serve } from '@fabrika/app/implement'
 import { testKit } from '@fabrika/app/testing'
 import { contractDigest } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
+import { join } from 'node:path'
 import { z } from 'zod/v4'
 import { readAnswer } from '../client/answer'
 import { contract as dataContract } from './fixtures/implement/fabrika.data-contract'
@@ -258,4 +259,14 @@ describe('a union in an answer of a newer server', () => {
 		const named = z.strictObject({ toString: z.enum(['x', 'y']) })
 		expect(read(named, { toString: 'x', added: 1 })).toStrictEqual({ toString: 'x' })
 	})
+})
+
+test('reading an answer brings none of the languages of zod to the page', async () => {
+	const built = await Bun.build({ entrypoints: [join(import.meta.dir, '..', 'client', 'index.ts')], target: 'browser', metafile: true })
+	const shipped = Object.values(built.metafile?.outputs ?? {}).flatMap(({ inputs }) => Object.entries(inputs)).filter(([, { bytesInOutput }]) =>
+		bytesInOutput > 0
+	)
+	const modules = shipped.map(([path]) => path)
+	expect(modules.some((path) => path.endsWith('client/answer.ts'))).toBe(true)
+	expect(modules.filter((path) => /zod\/v4\/locales\/(?!en\.)/.test(path))).toEqual([])
 })
