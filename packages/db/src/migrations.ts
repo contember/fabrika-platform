@@ -387,7 +387,7 @@ CREATE INDEX ${NOTIFICATIONS_TABLE}_created_at ON ${NOTIFICATIONS_TABLE} (create
 -- realtime and deleted once the pages were told. Empty in any other application.
 CREATE TABLE ${LIVE_CHANGES_TABLE} (
 	tx XID8 NOT NULL,
-	topic TEXT NOT NULL,
+	topic TEXT COLLATE "C" NOT NULL,
 	at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
 	PRIMARY KEY (tx, topic)
 );
