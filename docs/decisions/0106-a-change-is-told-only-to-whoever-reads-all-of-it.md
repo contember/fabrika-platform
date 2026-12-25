@@ -58,7 +58,9 @@ object, or the nodes its relations reach. `liveReach` turns the capability into 
 `whole` of it. **It errs one way only: whatever no topic matches exactly adds none**, and the read is not `whole`, so its
 page also asks by the clock. Where a caller's relations reach is read from the database once for a request, by the same
 rows and conditions that the reads themselves use. So is the node of an id: two organizations may use one, and the
-database may take a differently spelled id for the same. A node is named as the database spells it, or not at all.
+database may take a differently spelled id for the same. A node is named as the database spells it, or not at all. Where no
+table owns the dimension there is no row to ask, and an id is taken as it stands, unless it is a uuid or a number written
+as no column of that type prints it.
 
 **The name of a topic never leaves the application.** It holds a table, a node and at times a person, and that alone says
 what there is. The hub and the page know a topic by its fingerprint under the environment's key (ADR-0105).
@@ -134,17 +136,23 @@ and the log names it. A table, a view, a sequence, a type or any other routine t
 `live_triggers_foreign` before anything is changed. Only after a rollback is it left as it is and logged: a later release
 of the framework may have such a table.
 
-**A write never fails because of a trigger.** A migration may drop or rename a column that a trigger reads, and the version
-still serving would then fail on its next write. So the migration's own transaction ends by dropping the live triggers of
-such a table, and the step puts them back in their new form. What is written in between is told to nobody, and a page
-asks again when its grant ends.
+**A write never fails because of a trigger.** A migration may drop a column that a trigger reads, make another type of it, or
+rename the label of an enum that a condition names, and the version still serving would then fail on its next write.
+Postgres checks the body of a function only when it runs. So the migration's own transaction ends by running each live
+function over an empty copy of its table, taken back at once, and drops the triggers of one that fails. The step puts them
+back in their new form. What is written in between is told to nobody, and a page asks again when its grant ends.
 
 **A deploy does not end well while a live table has no triggers.** Where a migration took away a column that the contract
-still reads, the step fails with `live_triggers_missing`, and so does the deploy. It says so before it changes anything, so
-the release that serves keeps the triggers it has. A step that failed for another reason is
-made up by the next deploy, which compares the catalog again though it has no migration to run. One case is let through:
-after a rollback the database is ahead of the release, which its ledger shows, and may lack what the older contract reads.
-Refusing it would take away the way back. The log then names the tables, and their pages ask by the clock.
+still reads, the step fails with `live_triggers_missing`, and so does the deploy. It fails with `live_triggers_unfit` where
+the new functions do not run on an empty copy either. It says so before it changes any trigger, so the release that serves
+keeps those it has. A step that failed for another reason is made up by the next deploy, which compares the catalog again
+though it has no migration to run. One case is let through: after a rollback the database is ahead of the release, which its
+ledger shows, and may not fit the older contract. Refusing it would take away the way back. The log then names the tables,
+and their pages ask by the clock.
+
+On SQLite it is the object that does not boot without them, so no request meets a live table that tells nothing. A deploy
+waits for that boot where it brings a migration (ADR-0069); one that changes the contract alone ends before the object
+boots, as it did, and a failed boot shows as any other does.
 
 A release whose contract does not read says nothing of its triggers. It is not migrated where the database has any
 (`live_triggers_unread`), because its migrations might drop them, and nothing would say which to put back. An
@@ -171,6 +179,9 @@ triggers must not make the same contract look like another.
 - **A transaction is told by its statements.** A row that somebody could read only between two of them, inserted open and
   closed by the next, is told as one that came and went, though nobody saw it. A row for few people is written as such at
   once. Readers of a view are asked about after the commit, so they are told of what the row became.
+- **Ids are compared byte by byte**, as the proxy and IAM compare them. Where the collation of a column that names a node
+  takes two spellings for one (`citext`, `NOCASE`), a row spelled otherwise than its node is told under a name nobody
+  listens to, and its readers find out when their grant ends.
 - **Not told:** `truncate` on Postgres, and on SQLite the row that `insert or replace` removes. Neither is a statement the
   data layer writes.
 - The triggers of an application on Postgres come from the release of the platform that deployed it, and the topics of a

@@ -4,7 +4,7 @@
 // lock here. It ends by reading the catalog again.
 
 import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
-import { LIVE_NEW_ROWS, LIVE_OBJECT_PREFIX, LIVE_OLD_ROWS, type LiveTriggerFunction } from './live-trigger-names'
+import { LIVE_NEW_ROWS, LIVE_OBJECT_PREFIX, LIVE_OFF_SETTING, LIVE_OLD_ROWS, type LiveTriggerFunction } from './live-trigger-names'
 import { PostgresMigrationError } from './postgres-migration-error'
 
 /** Postgres gives a trigger with transition tables one kind of statement only. `type` is the catalog's `tgtype` of it. */
@@ -21,16 +21,20 @@ const CHANGES_TABLE = `${LIVE_OBJECT_PREFIX}changes`
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/
 const TAG = '$fabrika_live$'
+const TRIAL_TAG = '$fabrika_trial$'
 
-/** The first line of a function's body in the catalog: the columns it reads, which `dropBrokenLiveTriggers` compares. */
-const READS = '-- reads '
+/** The empty copy of a table that a function is tried on, and the name it is tried under. Neither outlives the trial. */
+const TRIAL = `${LIVE_OBJECT_PREFIX}trial`
+/** What ends a trial that went well, so that nothing of it stays. */
+const TRIED = 'FL000'
+const UNFIT = 'live_triggers_unfit: '
 
 const quoted = (name: string): string => {
 	if (!IDENTIFIER.test(name)) throw new PostgresMigrationError(`live_triggers: ${name} is no plain identifier`)
 	return `"${name}"`
 }
 
-const bodyOf = (made: LiveTriggerFunction): string => `\n${READS}${made.reads.join(' ')}\n${made.body}`
+const bodyOf = (made: LiveTriggerFunction): string => `\n${made.body}`
 
 /** What stands in the catalog under the reserved name, each object with everything that decides what it does. */
 interface Installed {
@@ -52,6 +56,23 @@ const reserved = (column: string): string =>
 /** A trigger function has no arguments, so its name alone says which one it is. */
 const TRIGGER_FUNCTION = `(p.prokind = 'f' AND p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype AND p.pronargs = 0)`
 
+/** Finds the schema where there is one, unlike a cast to `regnamespace`. */
+const schemaOid = (schema: string): string => `(SELECT n.oid FROM pg_catalog.pg_namespace n WHERE n.nspname = '${schema}')`
+
+async function foreignObjects(db: SqlDatabase, schema: string): Promise<readonly string[]> {
+	const found = await db.prepare(`SELECT 'routine ' || p.proname::pg_catalog.text AS object FROM pg_catalog.pg_proc p
+WHERE p.pronamespace = ${schemaOid(schema)} AND ${reserved('p.proname')} AND NOT ${TRIGGER_FUNCTION}
+UNION ALL SELECT 'type ' || t.typname::pg_catalog.text FROM pg_catalog.pg_type t
+WHERE t.typnamespace = ${schemaOid(schema)} AND ${reserved('t.typname')} AND t.typrelid = 0
+UNION ALL SELECT CASE c.relkind WHEN 'S' THEN 'sequence ' WHEN 'v' THEN 'view ' WHEN 'm' THEN 'materialized view ' WHEN 'i' THEN 'index ' ELSE 'table ' END
+	|| c.relname::pg_catalog.text
+FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid LEFT JOIN pg_catalog.pg_class o ON o.oid = i.indrelid
+WHERE c.relnamespace = ${schemaOid(schema)} AND ${reserved('c.relname')}
+	AND COALESCE(o.relname, c.relname)::pg_catalog.text OPERATOR(pg_catalog.<>) '${CHANGES_TABLE}'
+ORDER BY 1`).all<{ object: string }>()
+	return found.results.map((row) => row.object)
+}
+
 async function installed(db: SqlDatabase, schema: string): Promise<Installed> {
 	const functions = await db.prepare(`SELECT p.proname::pg_catalog.text AS name, p.prosrc AS body,
 	(l.lanname = 'plpgsql' AND p.provolatile = 'v' AND NOT p.prosecdef AND p.proconfig IS NULL) AS plain
@@ -69,16 +90,6 @@ WHERE c.relnamespace = '${schema}'::pg_catalog.regnamespace AND NOT t.tgisintern
 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
 WHERE c.relnamespace = '${schema}'::pg_catalog.regnamespace AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped`)
 		.all<{ on_table: string; name: string }>()
-	const foreign = await db.prepare(`SELECT 'routine ' || p.proname::pg_catalog.text AS object FROM pg_catalog.pg_proc p
-WHERE p.pronamespace = '${schema}'::pg_catalog.regnamespace AND ${reserved('p.proname')} AND NOT ${TRIGGER_FUNCTION}
-UNION ALL SELECT 'type ' || t.typname::pg_catalog.text FROM pg_catalog.pg_type t
-WHERE t.typnamespace = '${schema}'::pg_catalog.regnamespace AND ${reserved('t.typname')} AND t.typrelid = 0
-UNION ALL SELECT CASE c.relkind WHEN 'S' THEN 'sequence ' WHEN 'v' THEN 'view ' WHEN 'm' THEN 'materialized view ' WHEN 'i' THEN 'index ' ELSE 'table ' END
-	|| c.relname::pg_catalog.text
-FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid LEFT JOIN pg_catalog.pg_class o ON o.oid = i.indrelid
-WHERE c.relnamespace = '${schema}'::pg_catalog.regnamespace AND ${reserved('c.relname')}
-	AND COALESCE(o.relname, c.relname)::pg_catalog.text OPERATOR(pg_catalog.<>) '${CHANGES_TABLE}'
-ORDER BY 1`).all<{ object: string }>()
 	const byTable = new Map<string, Map<string, string>>()
 	for (const row of triggers.results) {
 		byTable.set(row.on_table, (byTable.get(row.on_table) ?? new Map<string, string>()).set(row.name, row.described))
@@ -89,19 +100,54 @@ ORDER BY 1`).all<{ object: string }>()
 		functions: new Map(functions.results.map((row) => [row.name, row.plain ? row.body : null])),
 		triggers: byTable,
 		columns: columnsOf,
-		foreign: foreign.results.map((row) => row.object),
+		foreign: await foreignObjects(db, schema),
 	}
 }
 
 const createFunction = (schema: string, made: LiveTriggerFunction): string => {
-	if (made.body.includes(TAG)) throw new PostgresMigrationError(`live_triggers: the function of ${made.table} holds ${TAG}`)
+	const tag = [TAG, TRIAL_TAG].find((tag) => made.body.includes(tag))
+	if (tag !== undefined) throw new PostgresMigrationError(`live_triggers: the function of ${made.table} holds ${tag}`)
 	return `CREATE OR REPLACE FUNCTION ${quoted(schema)}.${quoted(made.name)}() RETURNS trigger LANGUAGE plpgsql AS ${TAG}${bodyOf(made)}${TAG}`
 }
 
-const createTrigger = (schema: string, made: LiveTriggerFunction, trigger: Trigger): string => {
+const createTrigger = (schema: string, table: string, run: string, trigger: Trigger): string => {
 	const rows = [...(trigger.old === null ? [] : [`OLD TABLE AS ${trigger.old}`]), ...(trigger.new === null ? [] : [`NEW TABLE AS ${trigger.new}`])]
-	return `CREATE TRIGGER ${trigger.name} AFTER ${trigger.event} ON ${quoted(schema)}.${quoted(made.table)}
-	REFERENCING ${rows.join(' ')} FOR EACH STATEMENT EXECUTE FUNCTION ${quoted(schema)}.${quoted(made.name)}()`
+	return `CREATE TRIGGER ${trigger.name} AFTER ${trigger.event} ON ${quoted(schema)}.${table}
+	REFERENCING ${rows.join(' ')} FOR EACH STATEMENT EXECUTE FUNCTION ${quoted(schema)}.${run}()`
+}
+
+/**
+ * A block that runs the trigger function `run` over an empty copy of `table`, as each of its three triggers would, and takes
+ * all of it back; `failed` is what it does where the function cannot run. Postgres checks no body before that, and then it
+ * is the write that fails: a condition may compare a text with what is a number since, or with a label its enum lost. No
+ * trigger of the application's own runs, and no row is read. `table` and `run` are expressions, `start` makes what they name.
+ */
+const trial = (schema: string, { table, run, start = '', failed }: { table: string; run: string; start?: string; failed: string }): string => {
+	const copy = `${quoted(schema)}.${TRIAL}`
+	const statements = [
+		`'CREATE TABLE ${copy} (LIKE ${quoted(schema)}.%I)', ${table}`,
+		...TRIGGERS.map((trigger) => `'${createTrigger(schema, TRIAL, '%I', trigger)}', ${run}`),
+		`'INSERT INTO ${copy} SELECT * FROM ${copy}'`,
+		`'UPDATE ${copy} SET %1$I = %1$I', (SELECT a.attname FROM pg_catalog.pg_attribute a WHERE a.attrelid = pg_catalog.to_regclass('${copy}') AND a.attnum = 1)`,
+		`'DELETE FROM ${copy}'`,
+	]
+	return `BEGIN
+		${start}PERFORM pg_catalog.set_config('${LIVE_OFF_SETTING}', 'off', true);
+		${statements.map((statement) => `EXECUTE pg_catalog.format(${statement});`).join('\n\t\t')}
+		RAISE EXCEPTION SQLSTATE '${TRIED}';
+	EXCEPTION
+		WHEN SQLSTATE '${TRIED}' THEN NULL;
+		WHEN OTHERS THEN ${failed}
+	END;`
+}
+
+/** Fails, and changes nothing either way, unless the function of `made` runs on the table as it is. */
+const tryFunction = (schema: string, made: LiveTriggerFunction): string => {
+	const create = createFunction(schema, { ...made, name: TRIAL }).replaceAll("'", "''")
+	const failed = `RAISE EXCEPTION '${UNFIT}%', SQLERRM;`
+	return `DO ${TRIAL_TAG} BEGIN ${
+		trial(schema, { table: `'${made.table}'`, run: `'${TRIAL}'`, start: `EXECUTE '${create}';\n\t\t`, failed })
+	} END ${TRIAL_TAG}`
 }
 
 /** By an escaped name: a hand-made object may carry any, and it is dropped all the same. */
@@ -118,7 +164,10 @@ function changesOf(schema: string, made: LiveTriggerFunction, now: Installed): s
 		...TRIGGERS.flatMap((trigger) => {
 			const stands = standing.get(trigger.name)
 			if (stands === described(trigger, made.name)) return []
-			return [...(stands === undefined ? [] : [dropTrigger(schema, made.table, trigger.name)]), createTrigger(schema, made, trigger)]
+			return [
+				...(stands === undefined ? [] : [dropTrigger(schema, made.table, trigger.name)]),
+				createTrigger(schema, quoted(made.table), quoted(made.name), trigger),
+			]
 		}),
 		...strayOf(standing).map((name) => dropTrigger(schema, made.table, name)),
 	]
@@ -142,8 +191,8 @@ export interface LiveTriggersResult {
 	readonly removed: readonly string[]
 	/** What else goes by the reserved name in a database ahead of the contract, left as it is. */
 	readonly foreign: readonly string[]
-	/** The tables of a contract older than the database that tell nothing, each with what its triggers read and the database lacks. */
-	readonly untold: readonly { readonly table: string; readonly lacks: readonly string[] }[]
+	/** The tables of a contract older than the database that tell nothing, each with why its triggers cannot run. */
+	readonly untold: readonly { readonly table: string; readonly why: string }[]
 }
 
 export interface LiveTriggersOptions {
@@ -157,12 +206,12 @@ export interface LiveTriggersOptions {
  * Brings the schema's live triggers to exactly `wanted`, each table in a transaction of its own. Any other trigger or
  * trigger function under the reserved name is dropped: a table that is no longer live, a hand-made one. A table, a view, a
  * sequence, a type or another routine is never dropped: it stops the run with `live_triggers_foreign`, unless a later
- * release may have made it. So does a live table that lacks what its triggers read, with `live_triggers_missing`. Both
- * before anything is changed, so the release that serves keeps the triggers it has. Fails with `live_triggers_mismatch`
- * where the catalog then holds anything else.
+ * release may have made it. So does a live table that lacks what its triggers read, with `live_triggers_missing`, or whose
+ * columns they cannot run on, with `live_triggers_unfit`. All of it before anything is changed, so the release that serves
+ * keeps the triggers it has. Fails with `live_triggers_mismatch` where the catalog then holds anything else.
  *
- * Only a database ahead of the contract, as after a rollback, may lack a column its triggers read. That table gets none,
- * so the application writes on, and its open pages ask by the clock.
+ * Only a database ahead of the contract, as after a rollback, may have a table the triggers do not fit. That table gets
+ * none, so the application writes on, and its open pages ask by the clock.
  */
 export async function installLiveTriggers(
 	db: SqlDatabase,
@@ -172,13 +221,7 @@ export async function installLiveTriggers(
 ): Promise<LiveTriggersResult> {
 	const run = (statements: readonly string[]) => db.batch([...settings(), ...statements.map((statement) => db.prepare(statement))])
 	const now = await installed(db, schema)
-	if (now.foreign.length > 0 && !ahead) {
-		throw new PostgresMigrationError(
-			`live_triggers_foreign: ${LIVE_OBJECT_PREFIX} is the framework's name for its live triggers, and the schema holds ${
-				now.foreign.join(', ')
-			} under it, which no deploy makes or drops; give it another name`,
-		)
-	}
+	if (!ahead) assertNoneForeign(now.foreign)
 	const lacks = ({ table, reads }: LiveTriggerFunction): string[] => {
 		const columns = now.columns.get(table)
 		return [
@@ -187,13 +230,22 @@ export async function installLiveTriggers(
 		]
 	}
 	const live = new Map(wanted.filter((made) => lacks(made).length === 0).map((made) => [made.table, made]))
-	const untold = wanted.filter((made) => !live.has(made.table)).map((made) => ({ table: made.table, lacks: lacks(made) }))
+	const untold = wanted.filter((made) => !live.has(made.table)).map((made) => ({ table: made.table, why: lacks(made).join(', ') }))
 	if (untold.length > 0 && !ahead) {
-		throw new PostgresMigrationError(
-			`live_triggers_missing: the database lacks what the live triggers of the contract read: ${
-				untold.map(({ table, lacks }) => `${table} (${lacks.join(', ')})`).join(', ')
-			}`,
-		)
+		throw new PostgresMigrationError(`live_triggers_missing: the database lacks what the live triggers of the contract read: ${named(untold)}`)
+	}
+	for (const made of [...live.values()]) {
+		if (changesOf(schema, made, now).length === 0) continue
+		try {
+			await run([tryFunction(schema, made)])
+		} catch (error) {
+			if (!(error instanceof Error && error.message.startsWith(UNFIT))) throw error
+			untold.push({ table: made.table, why: error.message.slice(UNFIT.length) })
+			live.delete(made.table)
+		}
+	}
+	if (untold.length > 0 && !ahead) {
+		throw new PostgresMigrationError(`${UNFIT}the live triggers of the contract cannot run on the database: ${named(untold)}`)
 	}
 	const changed: string[] = []
 	for (const [table, triggers] of now.triggers) {
@@ -218,6 +270,23 @@ export async function installLiveTriggers(
 		foreign: now.foreign,
 		untold,
 	}
+}
+
+/** The tables that tell nothing, as a message says them. */
+export const named = (untold: LiveTriggersResult['untold']): string => untold.map(({ table, why }) => `${table} (${why})`).join(', ')
+
+function assertNoneForeign(foreign: readonly string[]): void {
+	if (foreign.length === 0) return
+	throw new PostgresMigrationError(
+		`live_triggers_foreign: ${LIVE_OBJECT_PREFIX} is the framework's name for its live triggers, and the schema holds ${
+			foreign.join(', ')
+		} under it, which no deploy makes or drops; give it another name`,
+	)
+}
+
+/** Refuses what `installLiveTriggers` would, before a migration is applied: no migration makes or drops an object of the name. */
+export async function refuseForeign(db: SqlDatabase, schema: string): Promise<void> {
+	assertNoneForeign(await foreignObjects(db, schema))
 }
 
 function assertInstalled(wanted: readonly LiveTriggerFunction[], now: Installed): void {
@@ -251,27 +320,29 @@ WHERE n.nspname = '${schema}' AND NOT t.tgisinternal AND ${reserved('t.tgname')}
 }
 
 /**
- * Drops, inside a migration's transaction and after its file, the live triggers of a table that lost a column their
- * function reads: the version still serving would otherwise fail on its next write there. The step puts them back once
- * the last file has run; what is written in between is told to nobody, and an open page asks again within its grant's time.
+ * Drops, inside a migration's transaction and after its file, the live triggers whose function cannot run on its table any
+ * more: the file dropped a column it reads, or made another type of one. The version still serving would otherwise fail on
+ * its next write there. The step puts them back once the last file has run; what is written in between is told to nobody,
+ * and an open page asks again within its grant's time.
  */
 export function dropBrokenLiveTriggers(schema: string): string {
-	return `DO $live$
-DECLARE broken pg_catalog.record;
+	const live = `t.tgrelid = c.oid AND NOT t.tgisinternal AND ${reserved('t.tgname')}`
+	const drop = `FOR broken IN
+			SELECT t.tgname FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON ${live} WHERE c.oid = made.on_oid AND t.tgfoid = made.run_oid
+		LOOP
+			EXECUTE pg_catalog.format('DROP TRIGGER %I ON "${schema}".%I', broken.tgname, made.on_table);
+		END LOOP;`
+	return `DO ${TRIAL_TAG}
+DECLARE
+	made pg_catalog.record;
+	broken pg_catalog.record;
 BEGIN
-	FOR broken IN
-		SELECT c.relname, t.tgname
-		FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-		WHERE c.relnamespace = '${schema}'::pg_catalog.regnamespace AND NOT t.tgisinternal AND ${reserved('t.tgname')}
-			AND EXISTS (
-				SELECT 1 FROM pg_catalog.unnest(pg_catalog.string_to_array(pg_catalog.substring(p.prosrc, '${READS}([a-z0-9_ ]+)'), ' ')) AS needed (name)
-				WHERE NOT EXISTS (
-					SELECT 1 FROM pg_catalog.pg_attribute a
-					WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped AND a.attname::pg_catalog.text OPERATOR(pg_catalog.=) needed.name
-				)
-			)
+	FOR made IN
+		SELECT DISTINCT c.oid AS on_oid, c.relname AS on_table, p.oid AS run_oid, p.proname AS run
+		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_trigger t ON ${live} JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+		WHERE c.relnamespace = '${schema}'::pg_catalog.regnamespace
 	LOOP
-		EXECUTE pg_catalog.format('DROP TRIGGER %I ON "${schema}".%I', broken.tgname, broken.relname);
+	${trial(schema, { table: 'made.on_table', run: 'made.run', failed: drop })}
 	END LOOP;
-END $live$`
+END ${TRIAL_TAG}`
 }

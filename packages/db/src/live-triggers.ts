@@ -7,7 +7,7 @@ import { sha256Hex } from '@fabrika/auth-core'
 import { LIVE_NEW_ROWS, LIVE_OBJECT_PREFIX, LIVE_OFF_SETTING, LIVE_OLD_ROWS, type LiveTriggerFunction } from '@fabrika/platform-node/sql'
 import { PolicyError } from './errors'
 import { isPlainIdentifier } from './identifier'
-import { type LiveTables, topicPart } from './live-tables'
+import type { LiveTables } from './live-tables'
 import { LIVE_CHANGES_TABLE } from './migrations'
 
 type Dialect = 'postgres' | 'sqlite'
@@ -23,13 +23,13 @@ export interface SqliteLiveTrigger {
 
 /**
  * How many changes the triggers mark for the readers of an access view (`live.readers`, `live-readers.ts`): none of a
- * statement that changed more than `rows` rows on Postgres, and none once the transaction has told `topics` topics. The
+ * statement that would mark more than `rows` rows on Postgres, and none once the transaction has told `topics` topics. The
  * readers' pages ask by the clock, as they do anyway, so an import is not asked about row by row.
  */
 export const LIVE_MARKS = { rows: 100, topics: 1000 } as const
 
 /**
- * What marks a row for the readers a view names: the stream, and the row as `markedRow` writes it. No stream's name holds
+ * What marks a row for the readers a view names: the stream, and the row as `markedRowSql` names it. No stream's name holds
  * the sign.
  */
 export const LIVE_MARK = '='
@@ -131,17 +131,15 @@ const when = (terms: readonly string[], topic: string): string => {
  * A stream whose readers a view names is told to nobody here: the row is marked, and whoever delivers asks the view once
  * the write is committed.
  */
-const markSql = (dialect: Dialect, live: LiveTableArtifact, { name }: LiveStreamArtifact, row: string): string => {
-	const places = placesOf(live).map(({ column }) => `coalesce(${partSql(dialect, row, column)}, '${NO_NODE}')`)
-	return `'${name}${LIVE_MARK}' || ${[...places, partSql(dialect, row, live.key ?? '')].join(" || '/' || ")}`
-}
+const markSql = (dialect: Dialect, live: LiveTableArtifact, { name }: LiveStreamArtifact, row: string): string =>
+	`'${name}${LIVE_MARK}' || ${markedRowSql(dialect, live, row)}`
 
-/** `markSql`'s row, for the values its columns hold; `value` answers a column's as text. */
-export const markedRow = (live: LiveTableArtifact, value: (column: string) => string | undefined): string =>
-	[...placesOf(live).map(({ column }) => value(column)), value(live.key ?? '')]
-		.map((part) => part === undefined ? NO_NODE : topicPart(part)).join('/')
+/** The name of `row` in a mark: the nodes that hold it, and its key. */
+export const markedRowSql = (dialect: Dialect, live: LiveTableArtifact, row: string): string =>
+	[...placesOf(live).map(({ column }) => `coalesce(${partSql(dialect, row, column)}, '${NO_NODE}')`), partSql(dialect, row, live.key ?? '')]
+		.join(" || '/' || ")
 
-/** The key of a row that `markedRow` wrote. */
+/** The key of a row that a mark names. */
 export const markedKey = (row: string): string => row.slice(row.lastIndexOf('/') + 1).replaceAll('~1', '/').replaceAll('~0', '~')
 
 /** The topics of a row that came or went, each `null` where its stream does not carry the row, or its mark for the readers of a view. */

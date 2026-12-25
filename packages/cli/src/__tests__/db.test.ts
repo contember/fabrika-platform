@@ -13,7 +13,7 @@ import {
 } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod/v4'
@@ -309,6 +309,10 @@ describe.skipIf(!hasPostgres)('fabrika db against real Postgres', () => {
 		edit('fabrika.contract.ts', 'app.contract(', 'app.nothing(')
 		const release = { source: { ...source, FABRIKA_RELEASE: 'r1' } }
 		expect(await failure(run(root, 'migrate', [], release))).toContain('live_triggers_unread: the contract of this release does not read')
+		// Nor where the image holds no contract at all.
+		renameSync(join(root, 'fabrika.contract.ts'), join(root, 'kept.ts'))
+		expect(await failure(run(root, 'migrate', [], release))).toContain('live_triggers_unread')
+		renameSync(join(root, 'kept.ts'), join(root, 'fabrika.contract.ts'))
 		rmSync(join(root, 'db/migrations/20990101000000_front.sql'))
 		expect(await triggers()).toEqual(kept)
 		edit('fabrika.contract.ts', 'app.nothing(', 'app.contract(')

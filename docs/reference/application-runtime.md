@@ -1495,13 +1495,14 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   under `fabrika_live_` are theirs. Another trigger or trigger function found there is dropped and named in the log; a
   table, a view or anything else stops the deploy with `live_triggers_foreign`. A test kit puts them in place in the
   database `testDatabase` opened, before its first call.
-- A migration writes nothing down, and one that drops a column a trigger reads drops the table's live triggers with it.
-  They are back after the last migration. What is written in between is told to nobody.
-- A deploy that would leave a live table without triggers fails with `live_triggers_missing`, before it changes any, and
-  names what the database lacks, usually a column that a migration dropped and the policy still reads. Only after a rollback, when the database is
-  ahead of the release, is the table left without them, and the log says
-  `no live triggers, since a later release took away what they read`.
-- A release whose contract does not read is not migrated over a database that has live triggers (`live_triggers_unread`):
+- A migration writes nothing down, and one that drops or retypes a column so that a trigger could not run drops the table's
+  live triggers with it. They are back after the last migration. What is written in between is told to nobody.
+- A deploy that would leave a live table without triggers fails before it changes any: with `live_triggers_missing`, which
+  names what the database lacks, usually a column that a migration dropped and the policy still reads, or with
+  `live_triggers_unfit`, where a condition of the policy compares a column with what its type does not take. Only after a
+  rollback, when the database is ahead of the release, is the table left without them, and the log says
+  `no live triggers, since a later release changed what they read`.
+- A release whose contract is missing or does not read is not migrated over a database that has live triggers (`live_triggers_unread`):
   nothing would say which ones to leave.
 
 ### In the page

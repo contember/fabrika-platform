@@ -160,7 +160,7 @@ const contractLiveTriggers = (appId: string, deps: DbCommandDependencies): LiveT
 	let live = false
 	try {
 		const files = readContractFiles(deps.cwd)
-		if (files === null) return undefined
+		if (files === null) return release ? { functions: null, log } : undefined
 		live = readContract(files).vocabulary.realtime === true
 		const functions = live ? postgresLiveTriggers(applicationSchema(appId), contractLiveTables(readContractSource(files))) : []
 		return { functions, log }

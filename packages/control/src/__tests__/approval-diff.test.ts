@@ -418,16 +418,30 @@ describe('classifyAccess', () => {
 		expect(said(shows(['title']), shows(['title']))).toEqual([])
 
 		const readers = { view: 'note_readers', row: 'note', principal: 'who' }
-		const asking = snapshot(realtime, told(null, [{ name: 'notes%reads', when: null, columns: ['id'], kind: 'rows', readers }]))
+		const asks = (...views: readonly (typeof readers)[]) =>
+			snapshot(
+				realtime,
+				told(null, views.map((readers, index) => ({ name: `notes%reads${index}`, when: null, columns: ['id'], kind: 'rows', readers }))),
+			)
+		const asking = asks(readers)
 		expect(said(none, asking)).toEqual([
 			{
 				effect: 'widens',
-				line: 'An open page of whoever view `note_readers` lists hears at once that a row of `notes` changed; the view is asked after each write',
+				line:
+					'An open page of whoever view `note_readers` lists in `who` for `note` hears at once that a row of `notes` changed; the view is asked after each write',
+			},
+		])
+		// The people of another column of the same view are others.
+		expect(said(asking, asks(readers, { ...readers, principal: 'editor' }))).toEqual([
+			{
+				effect: 'widens',
+				line:
+					'An open page of whoever view `note_readers` lists in `editor` for `note` hears at once that a row of `notes` changed; the view is asked after each write',
 			},
 		])
 		expect(said(asking, none)).toEqual([{
 			effect: 'narrows',
-			line: 'An open page of whoever view `note_readers` lists asks by the clock whether a row of `notes` changed',
+			line: 'An open page of whoever view `note_readers` lists in `who` for `note` asks by the clock whether a row of `notes` changed',
 		}])
 	})
 

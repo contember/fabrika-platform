@@ -6,7 +6,7 @@ import type { LiveStreamArtifact } from '@fabrika/auth-core'
 import { runFixedStatement, type Session } from './database'
 import { QueryRefusedError } from './errors'
 import { EVERYWHERE, type LiveTables, topicNode, topicOf } from './live-tables'
-import { conditionSql, LIVE_MARK, LIVE_MARKS, markedKey, markedRow, quoted } from './live-triggers'
+import { conditionSql, LIVE_MARK, LIVE_MARKS, markedKey, markedRowSql, quoted } from './live-triggers'
 
 /** How many readers, counted for each row, a view may answer with: past that none is told by name, and their pages ask by the clock. */
 export const LIVE_READERS = 1000
@@ -73,47 +73,46 @@ async function askView(
 ): Promise<readonly string[]> {
 	const live = tables[table]
 	if (live === undefined || live.key === null) return []
-	const text = (column: string): string => `cast(${column} as text)`
-	const columns = [`t.${quoted(live.key)}`, `v.${quoted(readers.principal)}`, ...live.nodes.map((node) => `t.${quoted(node.column)}`)]
+	const columns = [`v.${quoted(readers.principal)}`, ...live.nodes.map((node) => `t.${quoted(node.column)}`)]
 	// A later statement of the transaction, or somebody since, may have taken the row out of a stream that marked it.
 	const streams = live.streams.filter(({ name }) => [...rows.values()].some((marked) => marked.has(name)))
 	const carried = streams.map(({ when }) => when === null ? "'yes'" : `case when ${conditionSql(session.dialect, when, 't')} then 'yes' end`)
 	// A row for one person is news to nobody else, whomever the view lists for it.
 	const alone = live.person === null ? '' : ` and (t.${quoted(live.person)} is null or t.${quoted(live.person)} = v.${quoted(readers.principal)})`
-	const keys = [...new Set([...rows.keys()].map(markedKey))]
+	const marks = [...rows.keys()]
+	const keys = [...new Set(marks.map(markedKey))]
 	// The keys are values of the statement on Postgres, which it takes down into whatever the view is made of; by the join
 	// alone it would first work out who reads every row there is. SQLite takes one list, as a Durable Object binds a hundred
 	// values at most, with a whole number as both: a column the view computes has no type to compare the text by.
 	const postgres = session.dialect === 'postgres'
-	const listed = postgres ? keys.map((_, index) => `$${index + 1}`).join(', ') : 'select value from json_each(?1)'
+	const listed = (values: readonly string[], before: number): string => values.map((_, index) => `$${before + index + 1}`).join(', ')
 	const list = (): string =>
 		`[${keys.flatMap((key) => /^(0|-?[1-9]\d{0,18})$/.test(key) ? [JSON.stringify(key), key] : [JSON.stringify(key)]).join(',')}]`
+	// The view lists rows by their key, which one in another node may share: only a row that was marked is told of.
+	const row = markedRowSql(session.dialect, live, 't')
 	const found = await runFixedStatement(
 		session,
-		`select ${[...columns.map(text), ...carried].map((column, index) => `${column} as c${index}`).join(', ')}
+		`select ${[row, ...columns.map((column) => `cast(${column} as text)`), ...carried].map((column, index) => `${column} as c${index}`).join(', ')}
 from ${quoted(readers.view)} v join ${quoted(table)} t on t.${quoted(live.key)} = v.${quoted(readers.row)}
-where v.${quoted(readers.row)} in (${listed})${alone} limit ${LIVE_READERS + 1}`,
-		postgres ? keys : [list()],
+where v.${quoted(readers.row)} in (${postgres ? listed(keys, 0) : 'select value from json_each(?1)'})
+	and ${row} in (${postgres ? listed(marks, keys.length) : 'select value from json_each(?2)'})${alone} limit ${LIVE_READERS + 1}`,
+		postgres ? [...keys, ...marks] : [list(), JSON.stringify(marks)],
 	)
 	if (found.length > LIVE_READERS) return []
 	const topics = new Set<string>()
-	for (const row of found) {
-		if (typeof row !== 'object' || row === null) throw new QueryRefusedError('unexpected_row', `the readers ${readers.view} lists came back as no row`)
-		const [key, person, ...values]: unknown[] = Object.values(row)
-		if (typeof person !== 'string' || typeof key !== 'string') continue
-		// The view lists rows by their key, which one in another node may share: only the row that was marked is told of.
-		const held = new Map([...live.nodes.map((node, index) => [node.column, values[index]] as const), [live.key, key]])
-		const marks = rows.get(markedRow(live, (column) => {
-			const value = held.get(column)
-			return typeof value === 'string' ? value : undefined
-		}))
-		if (marks === undefined) continue
+	for (const answer of found) {
+		if (typeof answer !== 'object' || answer === null) {
+			throw new QueryRefusedError('unexpected_row', `the readers ${readers.view} lists came back as no row`)
+		}
+		const [mark, person, ...values]: unknown[] = Object.values(answer)
+		const by = typeof mark === 'string' ? rows.get(mark) : undefined
+		if (typeof person !== 'string' || by === undefined) continue
 		const nodes = live.nodes.flatMap((node, index) => {
 			const above = values.slice(0, index + 1).filter((value) => typeof value === 'string')
 			return above.length === index + 1 ? [topicNode(node.dimension, above)] : []
 		})
 		for (const [index, { name }] of streams.entries()) {
-			if (!marks.has(name) || values[live.nodes.length + index] !== 'yes') continue
+			if (!by.has(name) || values[live.nodes.length + index] !== 'yes') continue
 			for (const node of [EVERYWHERE, ...nodes]) topics.add(topicOf(name, node, person))
 		}
 	}

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { acquireMigrationLock, grantRuntimeRole, normalizeDefaultPrivileges } from './application-postgres-grants'
 import { DATABASE_CODE_FAILURE, databaseCodeCheck } from './database-code'
 import { LIVE_OFF_SETTING } from './live-trigger-names'
-import { dropBrokenLiveTriggers, installLiveTriggers, type LiveTriggersStep, refuseUnread } from './live-triggers'
+import { dropBrokenLiveTriggers, installLiveTriggers, type LiveTriggersStep, named, refuseForeign, refuseUnread } from './live-triggers'
 import { classifyMigrations, type DatabaseObject, migrationManifest } from './migration-classify'
 import { refusedStatement } from './migration-sql'
 import { PostgresMigrationError } from './postgres-migration-error'
@@ -181,7 +181,11 @@ export async function applyPostgresMigrations(
 			verifyChecksums(plan.bundles, applied)
 			manifests = classifyApplicationPlan(plan.bundles, applied, plan.application)
 		}
+		const files = new Set(plan.bundles.flatMap((bundle) => bundle.migrations.map(({ name }) => postgresMigrationIdentity(bundle.name, name))))
+		// Whether a later release migrated the database, as after a rollback.
+		const ahead = [...applied.keys()].some((identity) => !files.has(identity))
 		if (plan.application?.liveTriggers?.functions === null) await refuseUnread(db, plan.application.schema)
+		else if (plan.application?.liveTriggers !== undefined && !ahead) await refuseForeign(db, plan.application.schema)
 		await ensureLedger(db, plan)
 		if (plan.application?.runtimeRole !== undefined) await normalizeDefaultPrivileges(db, plan.application.schema)
 		for (const bundle of plan.bundles) {
@@ -225,7 +229,7 @@ export async function applyPostgresMigrations(
 				await grantRuntimeRole(db, plan.application.schema, plan.ledgerTable, plan.application.standbyRole)
 			}
 		}
-		await installLive(db, plan, applied)
+		await installLive(db, plan.application, ahead)
 	} catch (error) {
 		migrationFailed = true
 		migrationError = error
@@ -248,26 +252,19 @@ export async function applyPostgresMigrations(
  * The last step, under the same lock and limits as a file. After the runtime role's grants: the triggers write a table with
  * the rights of whoever writes the row, and the release that still serves is one. A live table left without its
  * triggers fails the run, so no deploy ends well with pages that are told nothing. Only a database ahead of the release,
- * as after a rollback, may lack what they read: the release then runs with those pages asking by the clock.
+ * as after a rollback, may have what they do not fit: the release then runs with those pages asking by the clock.
  */
-async function installLive(db: SqlDatabase, plan: PostgresMigrationPlan, applied: ReadonlyMap<string, unknown>): Promise<void> {
-	const { application } = plan
+async function installLive(db: SqlDatabase, application: PostgresApplicationMigrationSettings | undefined, ahead: boolean): Promise<void> {
 	if (application?.liveTriggers === undefined) return
 	const { functions, log } = application.liveTriggers
 	if (functions === null) return
 	try {
-		const files = new Set(
-			plan.bundles.flatMap((bundle) => bundle.migrations.map((migration) => postgresMigrationIdentity(bundle.name, migration.name))),
-		)
-		const ahead = [...applied.keys()].some((identity) => !files.has(identity))
 		const settings = () => applicationSettings(db, application)
 		const { changed, removed, foreign, untold } = await installLiveTriggers(db, application.schema, functions, { settings, ahead })
 		if (changed.length > 0) log?.(`live triggers brought to the contract: ${changed.join(', ')}`)
 		if (removed.length > 0) log?.(`live triggers the contract does not ask for were dropped: ${removed.join(', ')}`)
 		if (foreign.length > 0) log?.(`left as a later release made it: ${foreign.join(', ')}`)
-		if (untold.length === 0) return
-		const without = untold.map(({ table, lacks }) => `${table} (${lacks.join(', ')})`).join(', ')
-		log?.(`no live triggers, since a later release took away what they read: ${without}`)
+		if (untold.length > 0) log?.(`no live triggers, since a later release changed what they read: ${named(untold)}`)
 	} catch (error) {
 		if (error instanceof PostgresMigrationError) throw error
 		throw new PostgresMigrationError('the live-triggers step failed', { cause: error })

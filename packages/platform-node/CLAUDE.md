@@ -97,10 +97,11 @@ Read this before moving a service onto this driver.
   prefix to it, except code that escapes integrity. `liveTriggers` of the application's migrations carries the functions:
   `undefined` leaves what stands (a contract that cannot be read), `functions: null` refuses a
   database that has any (the same in a release), `functions: []` removes all. A migration's
-  transaction writes no topic (`fabrika.live_off`) and ends by dropping the triggers of a table that lost a column they
-  read (`dropBrokenLiveTriggers`), so a write of the version still serving never fails. A run that would then leave a live
-  table without triggers fails with `live_triggers_missing`; only where the ledger holds a file this release lacks, after
-  a rollback, does it log the table and go on.
+  transaction writes no topic (`fabrika.live_off`) and ends by running each live function over an empty copy of its table
+  and dropping the triggers of one that fails (`dropBrokenLiveTriggers`): a column it reads is gone, or of another type. So
+  a write of the version still serving never fails. A run that would then leave a live table without triggers fails with
+  `live_triggers_missing` or, where the new function does not run on such a copy, `live_triggers_unfit`; only where the
+  ledger holds a file this release lacks, after a rollback, does it log the table and go on.
 - **No stored code writes an access table.** Access tables are written only by the platform: given
   `ClassifyMigrationsOptions.accessTables` (`accessTables` of `@fabrika/db/tables`, lowercased), the classifier
   refuses a function or procedure body or a rule action whose `INSERT INTO`, `MERGE INTO`, `UPDATE` or

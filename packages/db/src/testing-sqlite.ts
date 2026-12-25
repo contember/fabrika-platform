@@ -706,7 +706,7 @@ async function openTestDatabase(
 		},
 	}
 	const database = openSqlite(storage)
-	takesLiveTriggers(database, installLive)
+	takesLiveTriggers(database, installLive, options.live)
 	return {
 		database: {
 			...testSeeding(backend),

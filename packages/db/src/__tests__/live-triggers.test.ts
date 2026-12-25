@@ -216,13 +216,15 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		) {
 			await owner.unsafe(`create ${create?.replace('%', schema)}`)
 			if (found?.startsWith('table')) await owner.unsafe(`insert into ${schema}.fabrika_live_notes values (7)`)
+			// Nor is a migration applied before that: this one would take triggers away with their column.
 			for (const live of [liveOf(), {}]) {
-				expect(await deploy(files, live).catch((error: unknown) => error), found).toMatchObject({
+				expect(await deploy([...files, dropped], live).catch((error: unknown) => error), found).toMatchObject({
 					// Some of them the check for code that no migration declares stops first.
 					message: expect.stringMatching(new RegExp(`^(live_triggers_foreign|schema ${schema} holds database code).* ${found?.split(' ')[1]} `)),
 				})
 			}
 			expect(await kinds(), found).toEqual(found?.startsWith('routine') ? [`function fabrika_live_books`, ...before].sort() : before)
+			expect(await owner.unsafe(`select note from ${schema}.books`), found).toHaveLength(0)
 			await owner.unsafe(`drop ${drop?.replace('%', schema)}`)
 		}
 		// A later release of the framework may have a table of that name: its rollback leaves it, with what it holds.
@@ -342,13 +344,55 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		expect(await told("update books set title = 'Three'")).toEqual(['books@*', 'books@shelf/a'])
 	})
 
+	test('nor where a column they compare is of another type since, or its enum lost the label', async () => {
+		const shown = (state: unknown) => liveOf([...BOOKS, 'state'], { live: { published: { when: { state: { eq: state } }, columns: ['title'] } } })
+		const states = {
+			name: '20260101100000_state.sql',
+			sql: "create type kind as enum ('out', 'in');\nalter table books add column state kind not null default 'out';",
+		}
+		const changes = [
+			{ name: '20260102000000_label.sql', sql: "alter type kind rename value 'out' to 'shown';", state: 'shown' },
+			{
+				name: '20260103000000_number.sql',
+				sql: 'alter table books alter column state drop default, alter column state type integer using length(state::text);',
+				state: 5,
+			},
+		]
+		const files = [initial('jsonb'), states]
+		let live = shown('out')
+		await deploy(files, live)
+		await told("insert into shelves values ('a', 'A')", "insert into books (id, shelf_id, title) values ('1', 'a', 'One')")
+		for (const { name, sql, state } of changes) {
+			files.push({ name, sql })
+			// The release before writes on, whether the file or the step came last.
+			await deploy(files, null)
+			expect(await told("update books set title = title || '!'"), name).toEqual([])
+			expect(await told("update shelves set name = name || '!'"), name).toEqual(['shelves@*', 'shelves@shelf/a'])
+			const before = await objects()
+			expect(await deploy(files, live).catch((error: unknown) => error), name).toMatchObject({
+				message: expect.stringMatching(/^live_triggers_unfit: the live triggers of the contract cannot run on the database: books \(/),
+			})
+			expect(await objects(), name).toEqual(before)
+			// So it does once somebody goes back to it.
+			expect(await deploy(files.slice(0, -1), live), name).toEqual([
+				'live triggers the contract does not ask for were dropped: fabrika_live_books',
+				expect.stringMatching(/^no live triggers, since a later release changed what they read: books \(/),
+			])
+			expect(await told("update books set title = title || '!'"), name).toEqual([])
+			live = shown(state)
+			expect(await deploy(files, live), name).toEqual(['live triggers brought to the contract: books'])
+			expect(await told("update books set title = title || '!'"), name).toContain('books@shelf/a')
+		}
+		expect(await owner.unsafe(`select relname from pg_class where relnamespace = '${schema}'::regnamespace and relname like '%trial%'`)).toHaveLength(0)
+	})
+
 	test('a contract older than the database gets no triggers on the table it does not fit, and the application writes on', async () => {
 		await deploy([initial('jsonb'), dropped], liveOf(SHORTER))
 		const lines = await deploy([initial('jsonb')], liveOf())
 		expect(lines).toEqual([
 			'live triggers brought to the contract: books',
 			'live triggers the contract does not ask for were dropped: fabrika_live_books',
-			'no live triggers, since a later release took away what they read: books (books.note)',
+			'no live triggers, since a later release changed what they read: books (books.note)',
 		])
 		expect(await kinds()).toEqual(EVERY.filter((object) => object.includes('shelves')))
 		expect(await told("insert into shelves values ('a', 'A')", "insert into books (id, shelf_id, title) values ('1', 'a', 'One')"))
@@ -381,14 +425,14 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		})
 		for (let attempt = 0; attempt < 2; attempt++) {
 			expect(await failing.migrate(url ?? '', [initial('jsonb'), dropped]).catch((error: unknown) => error))
-				.toMatchObject({ message: 'the live-triggers step failed' })
+				.toMatchObject({ message: expect.stringMatching(/^live_triggers_unfit: .*shelves \(syntax error/) })
 			// The migration stays applied, and the release before it writes to both tables.
 			expect(await told("update books set title = 'Two'", "update shelves set name = name || '!'")).toEqual(['shelves@*', 'shelves@shelf/a'])
 		}
 		// Back to the release before: its files end before the migration, and its contract reads the column that is gone.
 		expect(await deploy([initial('jsonb')], liveOf())).toEqual([
 			'live triggers the contract does not ask for were dropped: fabrika_live_books',
-			'no live triggers, since a later release took away what they read: books (books.note)',
+			'no live triggers, since a later release changed what they read: books (books.note)',
 		])
 		expect(await told("update books set title = 'Three'", "update shelves set name = name || '!'")).toEqual(['shelves@*', 'shelves@shelf/a'])
 		expect(await deploy([initial('jsonb'), dropped], liveOf(SHORTER))).toEqual(['live triggers brought to the contract: books'])
@@ -399,15 +443,19 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		await deploy([initial('jsonb')], {})
 		// As in a database whose framework had no such table until this deploy.
 		await owner.unsafe(`revoke all on ${schema}.fabrika_live_changes from public, ${new URL(applicationRuntimeUrl(url ?? '', appId)).username}`)
-		const functions = postgresLiveTriggers(schema, liveOf()).map((made) => made.table === 'books' ? { ...made, body: 'no body' } : made)
 		const failing = definePostgresApplicationMigrations({
 			appId,
 			directory: '/unused',
 			framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
-			liveTriggers: { functions },
+			liveTriggers: { functions: postgresLiveTriggers(schema, liveOf()) },
+			lockTimeoutMs: 200,
 		})
-		expect(await failing.migrate(url ?? '', [initial('jsonb')]).catch((error: unknown) => error)).toMatchObject({
-			message: 'the live-triggers step failed',
+		// Somebody is writing a book for longer than the step waits, so the deploy ends between the two tables.
+		await owner.begin(async (tx) => {
+			await tx.unsafe(`delete from ${schema}.books`)
+			expect(await failing.migrate(url ?? '', [initial('jsonb')]).catch((error: unknown) => error)).toMatchObject({
+				message: 'the live-triggers step failed',
+			})
 		})
 		expect(await kinds()).toContain('trigger shelves fabrika_live_insert')
 		expect(await told("insert into shelves values ('a', 'A')", "insert into books values ('1', 'a', 'One')")).toEqual(['shelves@*', 'shelves@shelf/a'])
@@ -518,7 +566,7 @@ alter table books_new rename to books;`,
 		await boot([initial('text'), dropped], liveOf(SHORTER))
 		expect(lines).toEqual([])
 		expect(await boot([initial('text')], liveOf())).toBe(true)
-		expect(lines).toEqual(['no live triggers, since a later release took away what they read: books (books.note)'])
+		expect(lines).toEqual(['no live triggers, since a later release changed what they read: books (books.note)'])
 		expect(triggers()).toEqual(EVERY.filter((name) => name.includes('shelves')))
 		told("insert into shelves values ('a', 'A')")
 		expect(told("insert into books (id, shelf_id, title) values ('1', 'a', 'One')")).toEqual([])

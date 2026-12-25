@@ -96,7 +96,7 @@ export async function standingOf(
 		// By the row wherever there is one: a value the database takes for the same one may be spelled otherwise there, and so
 		// in the topics. Such a value is then of no known node, and its reader asks by the clock.
 		if (owner === undefined && isOutermost(models, dimension)) {
-			for (const value of values) setOwn(known, value, [{ [dimension]: value }])
+			for (const value of values.filter(isAsStored)) setOwn(known, value, [{ [dimension]: value }])
 		} else if (owner?.scope.mode === 'dimension' && values.length > 0) {
 			const { key } = owner.scope
 			parts.push({
@@ -159,6 +159,15 @@ function rowOf(row: unknown): { readonly part: number; readonly values: readonly
 	const time = typeof end === 'string' ? Date.parse(end) : typeof end === 'number' ? end : null
 	if (time !== null && !Number.isFinite(time)) throw new QueryRefusedError('unexpected_row', 'a relation ends at no time')
 	return { part: Number(columns[0]), values: columns.slice(1, -1), end: time }
+}
+
+/**
+ * Whether a column of any type holds `value` in just these letters. One of uuids or of numbers takes a value written in
+ * several ways and prints it in one, so an id written in another is of no known node.
+ */
+function isAsStored(value: string): boolean {
+	if (/^[0-9a-f]{32}$/i.test(value.replaceAll(/[{}-]/g, ''))) return /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
+	return !/^\s*[+-]?[\d_]+\s*$/.test(value) || /^(0|-?[1-9]\d*)$/.test(value)
 }
 
 /** Nothing lies above it, so a value of it is a whole node by itself. */

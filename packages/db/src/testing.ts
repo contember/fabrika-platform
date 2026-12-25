@@ -719,7 +719,7 @@ async function openTestDatabase(url: string, directory: string, live: LiveTables
 	const database = openRuntimeDatabase(runtimeUrl, schema)
 	takesLiveTriggers(database, async (live) => {
 		await migrationsWith(live).migrate(url)
-	})
+	}, live)
 	let lock: ReservedSQL | undefined
 	try {
 		lock = await admin.reserve()

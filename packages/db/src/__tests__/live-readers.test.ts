@@ -232,13 +232,22 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 			expect(marked).toEqual([])
 		})
 
+		test('rows elsewhere that share the key take nothing from the readers of the one that changed', async () => {
+			const world = await worldOf()
+			await world.commit(numbered('shelves', LIVE_READERS + 1, "'s' || n"), numbered('books (id, shelf_id)', LIVE_READERS + 1, "'1', 's' || n"))
+			await world.commit("insert into loans values ('1', 'ann')")
+			expect(await after(world, "update books set title = 'Two' where shelf_id = 's7'"))
+				.toEqual(heard('ann').map((topic) => topic.replace('shelf/a', 'shelf/s7')))
+		})
+
 		test('row by row an import stops being marked too', async () => {
 			const world = await worldOf()
 			await world.commit(numbered('shelves', LIVE_MARKS.topics, "'s' || n"))
 			const told = await world.commit(numbered('books (id, shelf_id)', LIVE_MARKS.topics, "'x' || n, 's' || n"), BOOK)
 			expect(told.topics).toContain('books@shelf/a')
 			expect(told.marked).toEqual([])
-			expect(told.marks).toBeLessThan(LIVE_MARKS.topics)
+			// On Postgres the import was one statement, and by the last one the transaction had told enough.
+			expect(told.marks).toBeLessThan(dialect === 'postgres' ? 1 : LIVE_MARKS.topics)
 		})
 
 		test('a row for one person is told to them alone, whomever else the view lists', async () => {

@@ -390,7 +390,7 @@ function replaceTriggers(
 		if (!isAhead(target, planned)) {
 			throw new SqliteMigrationError(`live_triggers_missing: the database lacks what the live triggers of the contract read: ${without}`)
 		}
-		log(`no live triggers, since a later release took away what they read: ${without}`)
+		log(`no live triggers, since a later release changed what they read: ${without}`)
 	}
 	for (const trigger of fitting) target.exec(trigger.sql)
 }

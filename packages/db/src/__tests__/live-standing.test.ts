@@ -208,6 +208,22 @@ insert into watchers values ('${id(61)}', '${here}', '${OWN}', '${FIRM}', '${ANN
 	})
 })
 
+test('an id of a dimension without a table is a node only as a column of any type would print it', async () => {
+	const unowned = tableModels(readTables(
+		{ notes: { columns: ['id', 'firm_id'], foreignKeys: [] } },
+		{ notes: { scope: { dimension: 'note', in: { dimension: 'firm', column: 'firm_id' } }, actions: { read: 'work.read' } } },
+		{ dimensions: { firm: {}, note: { in: 'firm' } }, actions: { 'work.read': 'Read' } },
+	))
+	const session = sessionOf({ database: openSqlite(bunSqliteStorage()) })
+	const known = async (...values: readonly string[]) => {
+		const standing = await standingOf(unowned, {}, session, { principal: ANN, relations: [], grants: [{ dimension: 'firm', values }] }, new Date(), 10)
+		return Object.keys(standing?.nodes['firm'] ?? {}).sort()
+	}
+	const asStored = ['-7', '0', '42', 'ACME', 'acme 1', 'o/1~', FIRM]
+	expect(await known(...asStored)).toEqual(asStored.sort())
+	expect(await known(FIRM.toUpperCase(), FIRM.replaceAll('-', ''), `{${FIRM}}`, '007', '+7', ' 7', '1_000', '-0')).toEqual([])
+})
+
 test('whoever may count more rows than they read hears of those they read, and looks for the rest by the clock', () => {
 	const firms = modelOf(models, 'firms')
 	if (firms === undefined) throw new Error('no table')

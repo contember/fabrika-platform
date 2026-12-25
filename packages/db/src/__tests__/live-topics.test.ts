@@ -428,10 +428,13 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 						if (heard.length > 0) told++
 						if (heard.length > 0 && read.viewed) byName++
 						const missed = was.reach.whole && heard.length === 0 && differs
-						// A view is asked about the rows a statement wrote, as they are now: of those a reader misses none.
+						// A view is asked about the rows a statement wrote, as they are now: of those a reader misses none. It may
+						// also list a row nobody wrote, since it names one by its key, which another may come to share.
 						const [, target] = statement.match(/^(?:insert into|update|delete from) (\w+)/) ?? []
 						const known = new Set(news(read, was.rows, quietly).map((row) => JSON.stringify(row)))
-						const fresh = news(read, is?.rows ?? [], quietly).some((row) => !known.has(JSON.stringify(row)))
+						const stood = new Map((world.get(read.table) ?? []).map((row) => [rowName(row), row]))
+						const wrote = new Set((changedWorld.get(read.table) ?? []).filter((row) => !same(row, stood.get(rowName(row)))).map(rowName))
+						const fresh = news(read, is?.rows ?? [], quietly).some((row) => wrote.has(rowName(row)) && !known.has(JSON.stringify(row)))
 						if (read.viewed && target === read.table && fresh && heard.length === 0) throw new Error(`a reader of the view is not told\n${context}`)
 						if (missed && read.table !== 'audits' && same(was.standing, is?.standing)) throw new Error(`not told of a change they see\n${context}`)
 						if (differs) changed++
