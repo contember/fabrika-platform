@@ -354,15 +354,25 @@ describe('narrowingOf', () => {
 		expect(narrowing.schema.roles.reader?.permissions).toEqual([])
 	})
 
-	test('a job that no longer reads who lost access stops at once; one that starts waits for the deploy', () => {
-		const workload = { kind: 'job', name: 'offboard', actions: ['notes.read'] } as const
-		const reading: AppSchema = { ...base, workloads: [{ ...workload, actions: ['notes.read'], memberChanges: true }] }
-		const silent: AppSchema = { ...base, workloads: [{ ...workload, actions: ['notes.read'] }] }
-		const narrowing = narrowingOf(reading, silent)
+	test("who reads who lost access stays as it runs until the whole schema: IAM would delete the application's key with it", () => {
+		const jobs = (...declaring: readonly string[]): AppSchema => ({
+			...base,
+			workloads: ['offboard', 'cleanup'].map((name) => ({
+				kind: 'job',
+				name,
+				actions: ['notes.read'],
+				...(declaring.includes(name) ? { memberChanges: true as const } : {}),
+			})),
+		})
+		const reading = jobs('offboard')
+		expect(narrowingOf(reading, jobs())).toEqual({ kind: 'none' })
+		expect(narrowingOf(reading, jobs('cleanup'))).toEqual({ kind: 'none' })
+		expect(narrowingOf(reading, { ...base, workloads: [] })).toEqual({ kind: 'none' })
+		expect(narrowingOf(jobs(), reading)).toEqual({ kind: 'none' })
+		// A role that narrows beside it still goes ahead, and the declaration with it as it was.
+		const narrowing = narrowingOf(reading, { ...jobs('cleanup'), roles: {} })
 		if (narrowing.kind !== 'narrowing') throw new Error(`expected a narrowing, got ${narrowing.kind}`)
-		expect(narrowing.schema.workloads).toEqual([{ kind: 'job', name: 'offboard', actions: ['notes.read'] }])
-		expect(narrowingOf(silent, reading)).toEqual({ kind: 'none' })
-		expect(narrowingOf(reading, reading)).toEqual({ kind: 'none' })
+		expect(narrowing.schema.workloads).toEqual(reading.workloads)
 	})
 
 	test('an unchanged schema narrows nothing, an empty assigner list included', () => {

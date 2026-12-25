@@ -21,10 +21,11 @@ export type Narrowing =
  * and every action nothing kept still names. A field `after` changes rather than removes keeps `before`'s value, as
  * anything the comparison cannot show to narrow counts as a widening.
  *
- * Every workload, link mount, delegation, member declaration and terminal page of `before` stays, whatever `after` says:
- * IAM revokes a dropped workload's or mount's keys and deletes the membership transport key with the last of them, which
- * no later write restores, so a deploy that fails after this write would leave the running version without them. Each of
- * them grants only actions the roles and keys carry, so the window until the whole write is the one before this change.
+ * Every workload, link mount, delegation, member declaration and terminal page of `before` stays, whatever `after` says,
+ * and so does which job reads the changes of people's access (`memberChanges`): IAM revokes a dropped workload's or
+ * mount's keys and deletes the membership transport key with the last of them, which no later write restores, so a deploy
+ * that fails after this write would leave the running version without them. Each of them grants only actions the roles and
+ * keys carry, or tells the application of its own people, so the window until the whole write is the one before this change.
  */
 export function narrowingOf(before: AppSchema, after: AppSchema): Narrowing {
 	// A kept delegation that creates values of a dimension needs its creator role.
@@ -109,8 +110,7 @@ function emptied(role: RoleDef): RoleDef {
 
 /**
  * A workload `after` still declares keeps the actions both name; one whose actions all change keeps its own. A job that
- * issues links of a kept mount keeps the mount's `issuedBy` and grants, which IAM requires it to hold. A job that no longer
- * reads the changes of people's access stops at once.
+ * issues links of a kept mount keeps the mount's `issuedBy` and grants, which IAM requires it to hold.
  */
 function narrowWorkload(
 	workload: AppWorkloadDef,
@@ -121,10 +121,8 @@ function narrowWorkload(
 	const mount = workload.issues !== undefined && Object.hasOwn(links, workload.issues) ? links[workload.issues] : undefined
 	const issuing = mount === undefined ? [] : [mount.issuedBy, ...mount.grants]
 	const kept = next === undefined ? [] : intersect(workload.actions, next.actions)
-	const narrowed: AppWorkloadDef = { ...workload }
-	if (next !== undefined && next.memberChanges === undefined) delete narrowed.memberChanges
-	if (kept.length === 0) return narrowed
-	return { ...narrowed, actions: workload.actions.filter((action) => kept.includes(action) || issuing.includes(action)) }
+	if (kept.length === 0) return workload
+	return { ...workload, actions: workload.actions.filter((action) => kept.includes(action) || issuing.includes(action)) }
 }
 
 function narrowScope(scope: AppScopeDef, next: AppScopeDef, created: ReadonlySet<string>): AppScopeDef {
