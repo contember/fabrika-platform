@@ -19,6 +19,7 @@ export {
 	fileTableScanReady,
 	legacyStatusCheckName,
 } from './file-table-ddl'
+export { LIVE_NEW_ROWS, LIVE_OBJECT_PREFIX, LIVE_OFF_SETTING, LIVE_OLD_ROWS, type LiveTriggerFunction } from './live-trigger-names'
 export {
 	classifyMigration,
 	type ClassifyMigrationOptions,

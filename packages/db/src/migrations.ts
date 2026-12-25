@@ -386,7 +386,7 @@ CREATE INDEX ${NOTIFICATIONS_TABLE}_created_at ON ${NOTIFICATIONS_TABLE} (create
 		sql: `-- What a transaction changed, for the open pages (ADR-0106): each topic once, written by the triggers of a contract with
 -- realtime and deleted once the pages were told. Empty in any other application.
 CREATE TABLE ${LIVE_CHANGES_TABLE} (
-	tx XID8 NOT NULL DEFAULT pg_current_xact_id(),
+	tx XID8 NOT NULL,
 	topic TEXT NOT NULL,
 	at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
 	PRIMARY KEY (tx, topic)

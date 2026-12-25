@@ -104,9 +104,20 @@ function sortedCodeUnits(values: readonly string[]): string[] {
 	return [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
-/** The digest of the whole artifact, over its one canonical serialization. */
+/**
+ * The digest of what the contract's source declares, over its one canonical serialization. A table's `live` is worked
+ * out of the declarations by the release that reads them, so it is left out: an application's own release and the
+ * platform's, which may read a contract with `realtime` differently, agree on the digest.
+ */
 export function contractDigest(artifact: ContractArtifact): string {
-	return digestOf(canonicalArtifactJson(artifact))
+	return digestOf(canonicalArtifactJson(declared(artifact)))
+}
+
+function declared(artifact: ContractArtifact): ContractArtifact {
+	return artifact.realtime !== true ? artifact : {
+		...artifact,
+		tables: Object.fromEntries(Object.entries(artifact.tables).map(([name, { live: _, ...table }]) => [name, table])),
+	}
 }
 
 /**
@@ -116,7 +127,7 @@ export function contractDigest(artifact: ContractArtifact): string {
 export function canonicalArtifactDigest(canonical: ContractArtifact): string {
 	const hash = new Sha256()
 	let pending = ''
-	writeCanonicalJson(canonical, (piece) => {
+	writeCanonicalJson(declared(canonical), (piece) => {
 		pending += piece
 		if (pending.length >= HASH_CHUNK) {
 			hash.update(pending)

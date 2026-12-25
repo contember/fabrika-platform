@@ -21,6 +21,8 @@ import { type CatalogColumn, introspectSchema } from './codegen'
 import { applicationSchema, Database, openFirstConnection } from './database'
 import type { Primitive } from './description'
 import { HYPERDRIVE_CLIENT_OPTIONS, type HyperdriveClient, openHyperdrive } from './hyperdrive'
+import type { LiveTables } from './live-tables'
+import { postgresLiveTriggers } from './live-triggers'
 import { FILES_TABLE, FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from './migrations'
 import { openPostgres, type PostgresOptions } from './postgres'
 import { refuseInProduction } from './production'
@@ -81,6 +83,8 @@ export interface TestDatabaseOptions {
 	 * default. Once one file of a process gave up, every later one fails at once.
 	 */
 	readonly connectionWaitMs?: number
+	/** What the contract tells of its tables' changes (`contractLiveTables`): the database gets the triggers a deploy gives it. */
+	readonly live?: LiveTables
 }
 
 /**
@@ -466,7 +470,7 @@ export async function testDatabase(options: TestDatabaseOptions): Promise<TestDa
 	const waitMs = options.connectionWaitMs ?? DEFAULT_CONNECTION_WAIT_MS
 	let opened: OpenedTestDatabase
 	try {
-		opened = await withConnectionCapacity(() => openTestDatabase(url, migrationsDirectory(options.migrations)), { waitMs })
+		opened = await withConnectionCapacity(() => openTestDatabase(url, migrationsDirectory(options.migrations), options.live), { waitMs })
 	} catch (error) {
 		if (!(error instanceof ConnectionCapacityError)) throw error
 		// The next file of this run would wait as long again for the same full database.
@@ -694,7 +698,7 @@ export const TEST_DATABASE_CONNECTIONS = 2 + RUNTIME_CONNECTIONS
  * meets a pool that cannot connect: a refused connection there would read as a failed case. Whatever fails, nothing it
  * opened stays open.
  */
-async function openTestDatabase(url: string, directory: string): Promise<OpenedTestDatabase> {
+async function openTestDatabase(url: string, directory: string, live: LiveTables | undefined): Promise<OpenedTestDatabase> {
 	const appId = `test-${randomHex()}${randomHex()}`
 	const schema = applicationSchema(appId)
 	// The framework's tables first, as `fabrika db migrate` applies them: a job's lease and a webhook's bindings live there.
@@ -702,6 +706,7 @@ async function openTestDatabase(url: string, directory: string): Promise<OpenedT
 		appId,
 		directory,
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
+		...(live === undefined ? {} : { liveTriggers: { functions: postgresLiveTriggers(schema, live) } }),
 	})
 	const runtimeUrl = applicationRuntimeUrl(url, appId)
 	const admin = new SQL({ url, adapter: 'postgres', max: 1, prepare: false })

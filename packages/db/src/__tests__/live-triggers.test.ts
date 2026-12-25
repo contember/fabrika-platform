@@ -1,0 +1,367 @@
+// The live triggers in place (ADR-0106): put there by the step after the migrations on Postgres and by the migrating
+// boot on SQLite, never by a migration. What they tell, and whom, is `live-topics.test.ts`.
+
+import { applicationRuntimeUrl, definePostgresApplicationMigrations, dropApplicationDatabase, PostgresMigrationError } from '@fabrika/platform-node'
+import { SQL } from 'bun'
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { z } from 'zod/v4'
+import { generateSchema } from '../codegen'
+import { applicationSchema } from '../database'
+import { postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
+import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '../migrations'
+import { SQLITE_FRAMEWORK_MIGRATIONS } from '../migrations-sqlite'
+import { readTables } from '../policy'
+import { bunSqliteStorage } from '../sqlite-bun'
+import { planSqliteMigrations, SqliteMigrationError } from '../sqlite-migrate'
+import { contractLiveTables, tablePolicies } from '../tables'
+
+const url = process.env['FABRIKA_TEST_POSTGRES_URL']
+if (url === undefined) console.info('live-triggers.test.ts: the Postgres half is skipped; set FABRIKA_TEST_POSTGRES_URL to run it')
+
+const vocabulary = {
+	dimensions: { shelf: {} },
+	actions: { 'books.read': 'Read', 'books.write': 'Write', 'price.read': 'See the price' },
+}
+const actions = { read: ['books.read', 'price.read'], insert: 'books.write', update: 'books.write', delete: 'books.write' }
+
+/** What the contract tells of the two tables, `books` with these columns. */
+function liveOf(books: readonly string[] = BOOKS, policy: Record<string, unknown> = {}) {
+	const columns = {
+		shelves: { columns: ['id', 'name'], foreignKeys: [] },
+		books: { columns: books, foreignKeys: [{ columns: ['shelf_id'], table: 'shelves', references: ['id'] }] },
+	}
+	const policies = {
+		shelves: { scope: { dimension: 'shelf' }, actions },
+		books: { scope: { child: 'shelves' }, actions, columns: books.includes('price') ? { price: { read: 'price.read' } } : {}, ...policy },
+	}
+	return contractLiveTables({ tables: tablePolicies(readTables(columns, policies, vocabulary)) })
+}
+
+const BOOKS = ['id', 'shelf_id', 'title', 'note', 'details', 'price']
+/** Without `note`: what the contract says once a migration dropped the column. */
+const SHORTER = BOOKS.filter((name) => name !== 'note')
+
+const initial = (json: string) => ({
+	name: '20260101000000_init.sql',
+	sql: `create table shelves (id text primary key, name text not null);
+create table books (id text primary key, shelf_id text not null references shelves (id), title text not null, note text, details ${json}, price integer);`,
+})
+const dropped = { name: '20260102000000_note.sql', sql: "alter table books drop column note;\nupdate books set title = title || '!';" }
+
+/** The topics of one stream and whom they reach, without the digest a stream's name may end in. */
+const bare = (topics: readonly string[]): string[] => topics.map((topic) => topic.replace(/:[0-9a-f]{12}/, ':price')).sort()
+
+const names = z.array(z.object({ topic: z.string() }))
+
+describe.skipIf(url === undefined)('on Postgres', () => {
+	let appId = ''
+	let schema = ''
+	let owner: SQL
+	const opened: string[] = []
+
+	beforeEach(() => {
+		appId = `live${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`
+		schema = applicationSchema(appId)
+		opened.push(appId)
+		owner = new SQL({ url: url ?? '', adapter: 'postgres', max: 1 })
+	})
+	afterEach(() => owner.close())
+	afterAll(async () => {
+		for (const id of opened) await dropApplicationDatabase(url ?? '', id)
+	})
+
+	type Files = readonly { readonly name: string; readonly sql: string }[]
+
+	const migrationsOf = (live: ReturnType<typeof liveOf> | null, log?: (line: string) => void, framework = FRAMEWORK_MIGRATIONS) =>
+		definePostgresApplicationMigrations({
+			appId,
+			directory: '/unused',
+			framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: framework },
+			...(live === null ? {} : { liveTriggers: { functions: postgresLiveTriggers(schema, live), ...(log === undefined ? {} : { log }) } }),
+		})
+
+	/** Migrates as `fabrika db migrate` does and answers the step's lines; `null` for a caller with no contract at hand. */
+	const deploy = async (files: Files, live: ReturnType<typeof liveOf> | null): Promise<string[]> => {
+		const lines: string[] = []
+		await migrationsOf(live, (line) => lines.push(line)).migrate(url ?? '', files)
+		return lines
+	}
+
+	/** Every object under the reserved name, with the transaction that wrote it: any DDL on one shows. */
+	const objects = async (): Promise<string[]> => {
+		const rows = z.array(z.object({ object: z.string() })).parse(
+			await owner.unsafe(`select 'function ' || proname || ' ' || oid || ' ' || md5(prosrc) as object from pg_proc
+	where pronamespace = '${schema}'::regnamespace and proname like 'fabrika\\_live\\_%'
+	-- Not what writes the function's row: every deploy grants the runtime role again.
+union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || ' ' || t.xmin from pg_trigger t join pg_class c on c.oid = t.tgrelid
+	where c.relnamespace = '${schema}'::regnamespace and t.tgname like 'fabrika\\_live\\_%' order by 1`),
+		)
+		return rows.map((row) => row.object)
+	}
+	const kinds = async (): Promise<string[]> => (await objects()).map((object) => object.replace(/ \d+ \w+$/, ''))
+
+	const EVERY = [
+		'function fabrika_live_books',
+		'function fabrika_live_shelves',
+		...['books', 'shelves'].flatMap((table) => ['delete', 'insert', 'update'].map((event) => `trigger ${table} fabrika_live_${event}`)),
+	]
+
+	/** Runs `statements` in one transaction as the application's runtime role and answers what it told. */
+	const told = async (...statements: string[]): Promise<string[]> => {
+		const app = new SQL({ url: applicationRuntimeUrl(url ?? '', appId), adapter: 'postgres', max: 1, connection: { search_path: schema } })
+		try {
+			return await app.begin(async (tx) => {
+				for (const statement of statements) await tx.unsafe(statement)
+				return bare(names.parse(await tx.unsafe('select topic from fabrika_live_changes where tx = pg_current_xact_id()')).map((row) => row.topic))
+			})
+		} finally {
+			await app.close()
+		}
+	}
+
+	test('a deploy puts them in place, the runtime role writes through them, and the next deploy runs no DDL', async () => {
+		const files = [initial('jsonb')]
+		expect(await deploy(files, liveOf())).toEqual(['live triggers brought to the contract: shelves, books'])
+		expect(await kinds()).toEqual(EVERY)
+		expect(await told("insert into shelves values ('a', 'A')")).toEqual(['shelves@*', 'shelves@shelf/a'])
+		expect(await told("insert into books values ('1', 'a', 'One', null, '{\"pages\": 1}', 5)")).toEqual(['books@*', 'books@shelf/a'])
+
+		const before = await objects()
+		expect(await deploy(files, liveOf())).toEqual([])
+		expect(await objects()).toEqual(before)
+	})
+
+	test('they tell of a statement what it changed: a column of its own action, a json value, an upsert, a move', async () => {
+		await deploy([initial('json')], liveOf())
+		await told("insert into shelves values ('a', 'A'), ('b/~', 'B')", "insert into books values ('1', 'a', 'One', null, '{\"pages\": 1}', 5)")
+		expect(await told('update books set title = title, details = \'{"pages": 1}\'')).toEqual([])
+		expect(await told('update books set price = 6')).toEqual(['books:price@*', 'books:price@shelf/a'])
+		expect(await told('update books set details = \'{"pages": 2}\'')).toEqual(['books@*', 'books@shelf/a'])
+		const upsert = "insert into books (id, shelf_id, title) values ('1', 'a', 'Two') on conflict (id) do update set title = excluded.title"
+		expect(await told(upsert)).toEqual(['books@*', 'books@shelf/a'])
+		expect(await told(upsert)).toEqual([])
+		expect(await told("update books set shelf_id = 'b/~'")).toEqual(['books@*', 'books@shelf/a', 'books@shelf/b~1~0'])
+		expect(await told('delete from books', 'delete from books')).toEqual(['books@*', 'books@shelf/b~1~0'])
+	})
+
+	test('whatever changed one by hand, the next deploy brings it back', async () => {
+		const files = [initial('jsonb')]
+		await deploy(files, liveOf())
+		const other = `create function ${schema}.fabrika_live_other() returns trigger language plpgsql as $$ begin return null; end $$`
+		for (
+			const change of [
+				[`drop trigger fabrika_live_update on ${schema}.books`],
+				[`alter table ${schema}.books disable trigger fabrika_live_insert`],
+				[`create or replace function ${schema}.fabrika_live_books() returns trigger language plpgsql as $$ begin return null; end $$`],
+				[
+					`drop function ${schema}.fabrika_live_books() cascade`,
+					`create function ${schema}.fabrika_live_books() returns integer language sql as 'select 1'`,
+				],
+				[other, `create trigger fabrika_live_extra after insert on ${schema}.books execute function ${schema}.fabrika_live_other()`],
+				[
+					other,
+					`drop trigger fabrika_live_insert on ${schema}.books`,
+					`create trigger fabrika_live_insert after insert on ${schema}.books execute function ${schema}.fabrika_live_other()`,
+				],
+			]
+		) {
+			for (const statement of change) await owner.unsafe(statement)
+			expect(await deploy(files, liveOf()), change.join('; ')).toEqual(['live triggers brought to the contract: books'])
+			expect(await kinds(), change.join('; ')).toEqual(EVERY)
+			expect(
+				await told(`insert into shelves values ('a', 'A') on conflict (id) do nothing`, `insert into books values ('${crypto.randomUUID()}', 'a', 'T')`),
+			)
+				.toContain('books@shelf/a')
+		}
+		await owner.unsafe(other)
+		await deploy(files, liveOf())
+		expect(await kinds()).toEqual(EVERY)
+	})
+
+	test('one changed to run as its owner stops the deploy, as any database code that escapes', async () => {
+		await deploy([initial('jsonb')], liveOf())
+		await owner.unsafe(`alter function ${schema}.fabrika_live_books() security definer`)
+		expect(await deploy([initial('jsonb')], liveOf()).catch((error: unknown) => error)).toMatchObject({
+			message: expect.stringContaining('fabrika_live_books is SECURITY DEFINER'),
+		})
+	})
+
+	test('a session that wrote through them before the table changed writes on after', async () => {
+		await deploy([initial('jsonb')], liveOf())
+		const app = new SQL({ url: applicationRuntimeUrl(url ?? '', appId), adapter: 'postgres', max: 1, connection: { search_path: schema } })
+		try {
+			await app.unsafe("insert into shelves values ('a', 'A')")
+			await app.unsafe("insert into books (id, shelf_id, title) values ('1', 'a', 'One')")
+			await deploy([initial('jsonb'), { name: '20260102000000_isbn.sql', sql: 'alter table books add column isbn text;' }, {
+				...dropped,
+				name: '20260103000000_note.sql',
+			}], null)
+			await app.unsafe("update books set title = 'Two', isbn = '1'")
+			await deploy([initial('jsonb'), { name: '20260102000000_isbn.sql', sql: 'alter table books add column isbn text;' }, {
+				...dropped,
+				name: '20260103000000_note.sql',
+			}], liveOf([...SHORTER, 'isbn']))
+			await app.unsafe('delete from fabrika_live_changes')
+			await app.unsafe("update books set isbn = '2'")
+			expect(bare(names.parse(await app.unsafe('select topic from fabrika_live_changes')).map((row) => row.topic))).toEqual(['books@*', 'books@shelf/a'])
+		} finally {
+			await app.close()
+		}
+	})
+
+	test('a table that is no longer live, and a contract without `realtime`, leave none behind; no contract at hand leaves them', async () => {
+		const files = [initial('jsonb')]
+		await deploy(files, liveOf())
+		await deploy(files, liveOf(BOOKS, { live: false }))
+		expect(await kinds()).toEqual(EVERY.filter((object) => object.includes('shelves')))
+		await deploy(files, null)
+		expect(await kinds()).toEqual(EVERY.filter((object) => object.includes('shelves')))
+		await deploy(files, {})
+		expect(await kinds()).toEqual([])
+	})
+
+	test('an application without `realtime` gets nothing but the empty table', async () => {
+		expect(await deploy([initial('jsonb')], {})).toEqual([])
+		expect(await kinds()).toEqual([])
+		expect(await told("insert into shelves values ('a', 'A')")).toEqual([])
+	})
+
+	test('a migration may drop a column they read, write its table, and leave the version still serving able to write', async () => {
+		await deploy([initial('jsonb')], liveOf())
+		await told("insert into shelves values ('a', 'A')", "insert into books values ('1', 'a', 'One')")
+		// The migrations alone, as in the moment before the step: the old version's next write must not fail.
+		await deploy([initial('jsonb'), dropped], null)
+		expect(await told("update books set title = 'Two'")).toEqual([])
+		expect(await told("update shelves set name = 'AA'")).toEqual(['shelves@*', 'shelves@shelf/a'])
+
+		expect(await deploy([initial('jsonb'), dropped], liveOf(SHORTER))).toEqual(['live triggers brought to the contract: books'])
+		expect(await told("update books set title = 'Three'")).toEqual(['books@*', 'books@shelf/a'])
+	})
+
+	test('a contract older than the database gets no triggers on the table it does not fit, and the application writes on', async () => {
+		await deploy([initial('jsonb'), dropped], liveOf(SHORTER))
+		const lines = await deploy([initial('jsonb'), dropped], liveOf())
+		expect(lines).toEqual([
+			'live triggers brought to the contract: books',
+			'no live triggers, since the database lacks the table or a column of it: books',
+		])
+		expect(await kinds()).toEqual(EVERY.filter((object) => object.includes('shelves')))
+		expect(await told("insert into shelves values ('a', 'A')", "insert into books (id, shelf_id, title) values ('1', 'a', 'One')"))
+			.toEqual(['shelves@*', 'shelves@shelf/a'])
+	})
+
+	test("a framework release before the table of changes gets none, whatever the platform's reader says", async () => {
+		const older = FRAMEWORK_MIGRATIONS.filter((migration) => !migration.name.endsWith('_live_changes.sql'))
+		await migrationsOf(liveOf(), undefined, older).migrate(url ?? '', [initial('jsonb')])
+		expect(await kinds()).toEqual([])
+	})
+
+	test('migrations and codegen run over them, and no migration may name one', async () => {
+		await deploy([initial('jsonb')], liveOf())
+		const added = { name: '20260103000000_more.sql', sql: 'alter table books add column isbn text;' }
+		const files = [initial('jsonb'), added]
+		await deploy(files, liveOf())
+		const { source } = await generateSchema(url ?? '', schema, migrationsOf(null).objects(files))
+		expect(source).toContain('isbn')
+		for (
+			const sql of [
+				'drop trigger fabrika_live_insert on books',
+				'delete from fabrika_live_changes',
+				'create function fabrika_live_mine() returns trigger language plpgsql as $$ begin return null; end $$',
+				'create function mine() returns trigger language plpgsql as $$ begin delete from fabrika_live_changes; return null; end $$',
+			]
+		) {
+			const naming = deploy([...files, { name: '20260104000000_naming.sql', sql }], liveOf())
+			expect(await naming.catch((error: unknown) => error), sql).toBeInstanceOf(PostgresMigrationError)
+		}
+	})
+
+	test("the application's own names do not get in their way", async () => {
+		const files = [initial('jsonb'), { name: '20260103000000_text.sql', sql: 'create table text (id integer); create table record (id integer);' }]
+		await deploy(files, liveOf())
+		await owner.unsafe(`create function ${schema}.replace(text, text, text) returns text language sql as $$ select 'taken' $$`)
+		expect(await told("insert into shelves values ('a', 'A')")).toEqual(['shelves@*', 'shelves@shelf/a'])
+	})
+})
+
+describe('on SQLite', () => {
+	const open = () => {
+		const storage = bunSqliteStorage()
+		const target = { exec: storage.sql.exec, transactionSync: <T>(fn: () => T): T => storage.transactionSync(fn) }
+		const rows = (query: string) => storage.sql.exec(query).toArray()
+		/** Boots as an object does: plans, and applies what is to be written. Answers whether anything was. */
+		const boot = async (app: readonly { readonly name: string; readonly sql: string }[], live: ReturnType<typeof liveOf>): Promise<boolean> => {
+			const bundles = [{ bundle: 'fabrika', migrations: SQLITE_FRAMEWORK_MIGRATIONS }, { bundle: 'app', migrations: app }]
+			const plan = await planSqliteMigrations(target, bundles, sqliteLiveTriggers(live))
+			plan.apply()
+			return plan.writes
+		}
+		const triggers = () => rows("select name from sqlite_schema where type = 'trigger' order by name").map((row) => String(row['name']))
+		const told = (statement: string): string[] => {
+			storage.sql.exec('delete from fabrika_live_changes')
+			storage.sql.exec(statement)
+			return bare(rows('select topic from fabrika_live_changes').map((row) => String(row['topic'])))
+		}
+		return { storage, boot, triggers, told }
+	}
+	const EVERY = ['books', 'shelves'].flatMap((table) => ['delete', 'insert', 'update'].map((event) => `fabrika_live_${table}_${event}`))
+
+	test('a boot puts them in place, and the next one writes nothing', async () => {
+		const { boot, triggers, told } = open()
+		expect(await boot([initial('text')], liveOf())).toBe(true)
+		expect(triggers()).toEqual(EVERY)
+		expect(told("insert into shelves values ('a', 'A')")).toEqual(['shelves@*', 'shelves@shelf/a'])
+		expect(await boot([initial('text')], liveOf())).toBe(false)
+	})
+
+	test('a new contract alone changes them, also to none', async () => {
+		const { boot, triggers } = open()
+		await boot([initial('text')], liveOf())
+		expect(await boot([initial('text')], liveOf(BOOKS, { live: false }))).toBe(true)
+		expect(triggers()).toEqual(EVERY.filter((name) => name.includes('shelves')))
+		expect(await boot([initial('text')], {})).toBe(true)
+		expect(triggers()).toEqual([])
+		expect(await boot([initial('text')], {})).toBe(false)
+	})
+
+	test('a migration that drops a column they read or rebuilds the table ends with the ones of its contract', async () => {
+		const { boot, triggers, told } = open()
+		await boot([initial('text')], liveOf())
+		told("insert into shelves values ('a', 'A')")
+		told("insert into books values ('1', 'a', 'One', null, null, 1)")
+		await boot([initial('text'), dropped], liveOf(SHORTER))
+		expect(triggers()).toEqual(EVERY)
+		expect(told("update books set title = 'Two'")).toEqual(['books@*', 'books@shelf/a'])
+
+		const rebuilt = {
+			name: '20260103000000_rebuild.sql',
+			sql: `create table books_new (id text primary key, shelf_id text not null references shelves (id), title text, details text, price integer);
+insert into books_new select id, shelf_id, title, details, price from books;
+drop table books;
+alter table books_new rename to books;`,
+		}
+		told('delete from fabrika_live_changes')
+		await boot([initial('text'), dropped, rebuilt], liveOf(SHORTER))
+		expect(triggers()).toEqual(EVERY)
+		expect(told('update books set price = 2')).toEqual(['books:price@*', 'books:price@shelf/a'])
+	})
+
+	test('a migration that fails leaves the ones that were there', async () => {
+		const { boot, triggers, told } = open()
+		await boot([initial('text')], liveOf())
+		const broken = { name: '20260102000000_broken.sql', sql: 'alter table books drop column note;\ninsert into nowhere values (1);' }
+		expect(await boot([initial('text'), broken], liveOf(SHORTER)).catch((error: unknown) => error)).toBeInstanceOf(SqliteMigrationError)
+		expect(triggers()).toEqual(EVERY)
+		expect(told("insert into shelves values ('a', 'A')")).toEqual(['shelves@*', 'shelves@shelf/a'])
+	})
+
+	test('a contract older than the database gets none on the table it does not fit, writes on, and settles', async () => {
+		const { boot, triggers, told } = open()
+		await boot([initial('text'), dropped], liveOf(SHORTER))
+		expect(await boot([initial('text'), dropped], liveOf())).toBe(true)
+		expect(triggers()).toEqual(EVERY.filter((name) => name.includes('shelves')))
+		told("insert into shelves values ('a', 'A')")
+		expect(told("insert into books (id, shelf_id, title) values ('1', 'a', 'One')")).toEqual([])
+		expect(await boot([initial('text'), dropped], liveOf())).toBe(false)
+	})
+})

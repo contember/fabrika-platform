@@ -16,6 +16,7 @@ import {
 	type StandbyRetirement,
 	withActiveRuntime,
 } from './application-postgres-roles'
+import type { LiveTriggersStep } from './live-triggers'
 import { PostgresMigrationError } from './postgres-migration-error'
 import type { PostgresMigration } from './postgres-migrations'
 import { PostgresDatabase } from './sql-postgres'
@@ -61,6 +62,8 @@ export interface ProvisionApplicationDatabaseInput {
 	readonly migrationsDirectory: string
 	/** The framework's own tables (`fabrika_*`), applied as their own bundle first, as `fabrika db migrate` does. */
 	readonly framework?: { readonly bundle: string; readonly migrations: readonly PostgresMigration[] }
+	/** The live triggers of the approved contract, installed after the last migration (ADR-0106). */
+	readonly liveTriggers?: LiveTriggersStep
 	/**
 	 * `reset`: nothing reaches the database through the pooler yet (no Hyperdrive config), so the first runtime slot gets
 	 * its derived password. `keep`: a pooler holds one slot's password, which is changed on no slot that may log in; the
@@ -240,6 +243,7 @@ export async function provisionApplicationDatabase(input: ProvisionApplicationDa
 		directory: input.migrationsDirectory,
 		roleScope: input.roleScope,
 		...(input.framework === undefined ? {} : { framework: input.framework }),
+		...(input.liveTriggers === undefined ? {} : { liveTriggers: input.liveTriggers }),
 		...(input.advisoryLockTimeoutMs === undefined ? {} : { advisoryLockTimeoutMs: input.advisoryLockTimeoutMs }),
 	})
 	const files = readApplicationMigrationFiles(input.migrationsDirectory)

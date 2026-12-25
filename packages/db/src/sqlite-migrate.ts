@@ -5,6 +5,8 @@
 // `migrateSqlite` commits each file on its own; `planSqliteMigrations` applies every pending file of every bundle in one
 // transaction, which the migrating boot of an application's object uses (ADR-0069 §3). Runs inside a Worker: no Bun import.
 
+import { LIVE_OBJECT_PREFIX } from '@fabrika/platform-node/sql'
+
 /** What the runner needs of the database; a Durable Object's `storage.sql.exec` and `storage.transactionSync` fit it. */
 export interface SqliteMigrationTarget {
 	/** Runs `query`, which may hold several statements, and answers the rows of the last one. */
@@ -16,6 +18,16 @@ export interface SqliteMigrationTarget {
 export interface SqliteMigrationBundle {
 	readonly bundle: string
 	readonly migrations: readonly { readonly name: string; readonly sql: string }[]
+}
+
+/** A live trigger of the contract (ADR-0106), as `sqliteLiveTriggers` of `@fabrika/db/live-triggers` writes it. */
+export interface SqliteTrigger {
+	readonly name: string
+	readonly table: string
+	/** The columns it reads. Where the table lacks one, the trigger is left out: a write there would fail. */
+	readonly reads: readonly string[]
+	/** Its `CREATE TRIGGER`, spelled as `sqlite_schema` keeps it. */
+	readonly sql: string
 }
 
 export class SqliteMigrationError extends Error {
@@ -276,23 +288,32 @@ export interface SqliteMigrationPlan {
 	readonly ledger: SqliteLedger | null
 	/** The files to apply, the bundles in the order given and each bundle's files in name order. */
 	readonly pending: readonly SqliteLedgerEntry[]
-	/** Whether `apply` writes anything: a pending file, or a bundle digest that is out of date. */
+	/** Whether `apply` writes anything: a pending file, a bundle digest that is out of date, or a live trigger. */
 	readonly writes: boolean
 	/**
 	 * Applies every pending file with its ledger row, and records every out-of-date bundle digest, in one transaction
 	 * that ends with `PRAGMA foreign_key_check`: a failing file or a row the check returns rolls the whole set back.
+	 * No live trigger stands while a file runs; the contract's are there again when the transaction ends.
 	 * Answers the identities it applied.
 	 */
 	apply(): readonly string[]
 }
 
-/** Plans the bundles against the ledger without writing; refuses what `migrateSqlite` refuses, before anything runs. */
-export async function planSqliteMigrations(target: SqliteMigrationTarget, bundles: readonly SqliteMigrationBundle[]): Promise<SqliteMigrationPlan> {
+/**
+ * Plans the bundles against the ledger without writing; refuses what `migrateSqlite` refuses, before anything runs.
+ * `triggers` are the contract's live triggers: the plan brings the database to exactly these, and to none for `[]`.
+ */
+export async function planSqliteMigrations(
+	target: SqliteMigrationTarget,
+	bundles: readonly SqliteMigrationBundle[],
+	triggers: readonly SqliteTrigger[] = [],
+): Promise<SqliteMigrationPlan> {
 	const planned = await plan(bundles)
 	const digests = readDigests(target, planned)
 	const stale = planned.filter((bundle) => digests.get(bundle.bundle) !== bundle.digest)
 	if (stale.length === 0) {
-		return { ledger: null, pending: [], writes: false, apply: () => [] }
+		if (holdsTriggers(target, triggers)) return { ledger: null, pending: [], writes: false, apply: () => [] }
+		return { ledger: null, pending: [], writes: true, apply: () => target.transactionSync(() => (replaceTriggers(target, triggers), [])) }
 	}
 	const ledger = await readSqliteLedger(target)
 	const recorded = new Map(ledger.entries.map((entry) => [`${entry.bundle}/${entry.name}`, entry.checksum]))
@@ -302,7 +323,7 @@ export async function planSqliteMigrations(target: SqliteMigrationTarget, bundle
 		ledger,
 		pending: pending.map(({ bundle, name, checksum }) => ({ bundle, name, checksum })),
 		writes: true,
-		apply: () => applyAtomically(target, stale, pending),
+		apply: () => applyAtomically(target, stale, pending, triggers),
 	}
 }
 
@@ -310,11 +331,48 @@ class ForeignKeyViolation extends Error {
 	override readonly name = 'ForeignKeyViolation'
 }
 
-function applyAtomically(target: SqliteMigrationTarget, stale: readonly PlannedBundle[], pending: readonly PlannedMigration[]): readonly string[] {
+const LIVE_TRIGGERS =
+	`SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND substr(name, 1, ${LIVE_OBJECT_PREFIX.length}) = '${LIVE_OBJECT_PREFIX}'`
+
+/** The triggers of `wanted` whose table has every column they read. */
+function installable(target: SqliteMigrationTarget, wanted: readonly SqliteTrigger[]): readonly SqliteTrigger[] {
+	const columns = new Map<string, ReadonlySet<unknown>>()
+	return wanted.filter((trigger) => {
+		const known = columns.get(trigger.table)
+			?? new Set(target.exec(`PRAGMA table_xinfo('${trigger.table.replaceAll("'", "''")}')`).toArray().map((row) => row['name']))
+		columns.set(trigger.table, known)
+		return trigger.reads.every((column) => known.has(column))
+	})
+}
+
+/** Whether the live triggers in the database are the ones wanted. The columns are asked for only where the two differ. */
+function holdsTriggers(target: SqliteMigrationTarget, wanted: readonly SqliteTrigger[]): boolean {
+	const standing = new Map(target.exec(LIVE_TRIGGERS).toArray().map((row) => [row['name'], row['sql']]))
+	const holds = (triggers: readonly SqliteTrigger[]): boolean =>
+		standing.size === triggers.length && triggers.every((trigger) => standing.get(trigger.name) === trigger.sql)
+	return holds(wanted) || (wanted.length > 0 && holds(installable(target, wanted)))
+}
+
+function dropTriggers(target: SqliteMigrationTarget): void {
+	for (const { name } of target.exec(LIVE_TRIGGERS).toArray()) target.exec(`DROP TRIGGER "${String(name).replaceAll('"', '""')}"`)
+}
+
+function replaceTriggers(target: SqliteMigrationTarget, wanted: readonly SqliteTrigger[]): void {
+	dropTriggers(target)
+	for (const trigger of installable(target, wanted)) target.exec(trigger.sql)
+}
+
+function applyAtomically(
+	target: SqliteMigrationTarget,
+	stale: readonly PlannedBundle[],
+	pending: readonly PlannedMigration[],
+	triggers: readonly SqliteTrigger[],
+): readonly string[] {
 	const appliedAt = new Date().toISOString()
 	try {
 		target.transactionSync(() => {
 			target.exec(LEDGER_DDL)
+			dropTriggers(target)
 			for (const migration of pending) {
 				target.exec(migration.sql)
 				target.exec(
@@ -326,6 +384,7 @@ function applyAtomically(target: SqliteMigrationTarget, stale: readonly PlannedB
 				)
 			}
 			for (const bundle of stale) recordDigest(target, bundle)
+			replaceTriggers(target, triggers)
 			if (target.exec('PRAGMA foreign_key_check').toArray().length > 0) {
 				throw new ForeignKeyViolation('a row violates a foreign key')
 			}

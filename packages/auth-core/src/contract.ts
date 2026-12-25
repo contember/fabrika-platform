@@ -1153,14 +1153,19 @@ export interface TablePolicyArtifact {
 	 * A reader that ignores it reaches less, never more.
 	 */
 	readonly access?: Readonly<Record<string, AccessArtifact>>
+	/**
+	 * What an open page is told of the table's changes (ADR-0106). Absent without `realtime`, so the digest stays, and for
+	 * a table nobody is told of: a view, and one that declares `live: false`.
+	 */
+	readonly live?: LiveTableArtifact
 }
 
 /**
  * What an open page is told of a change of a table (ADR-0106), and all its triggers are made of. A topic is a stream at a
- * node: that a row there changed, as the stream carries it. Present only with `realtime`.
+ * node: that a row there changed, as the stream carries it.
  */
 export interface LiveTableArtifact {
-	/** The column that names a row; `null` for a reference table, whose update tells of every row at once. */
+	/** The column that names a row; `null` for a reference table, which has none. */
 	readonly key: string | null
 	/** The nodes a row lies at, outermost first. A topic names a node by its own value and those of all above it. */
 	readonly nodes: readonly { readonly dimension: string; readonly column: string }[]

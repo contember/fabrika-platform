@@ -8,9 +8,9 @@
 // SQLite and, with FABRIKA_TEST_POSTGRES_URL, on Postgres. LIVE_SEEDS and LIVE_STEPS make it longer.
 
 import { openTestPostgres } from '@fabrika/db/testing'
+import { installLiveTriggers, PostgresDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { z } from 'zod/v4'
 import type { CapabilityGrant } from '../capability'
 import type { Database, SqlDialect } from '../database'
 import { CapabilityError, NotFoundError } from '../errors'
@@ -18,7 +18,7 @@ import { bindScopedDatabaseProvisionally, type DataAccess, dataAccessOf, type Da
 import { type LiveReach, liveReach, type LiveStanding, referenceReach } from '../live-reach'
 import { standingOf } from '../live-standing'
 import { liveTables } from '../live-tables'
-import { installPostgresLive, postgresLiveFunctions, sqliteLiveTriggers } from '../live-triggers'
+import { postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
 import { FRAMEWORK_MIGRATIONS, LIVE_CHANGES_TABLE } from '../migrations'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '../migrations-sqlite'
 import { modelOf, tableModels } from '../policy'
@@ -27,6 +27,7 @@ import { bunSqliteStorage } from '../sqlite-bun'
 import { layerReach, scoped } from '../store'
 import { TestAuthority } from './fixtures/authority'
 import { liveMigration, liveWorld } from './fixtures/live-world'
+import { ALICE, insertion, PRINCIPALS, randomWrite, type Row, rowList, TABLES, type World, worldOf, Writes } from './fixtures/live-writes'
 
 const URL_VAR = 'FABRIKA_TEST_POSTGRES_URL'
 const url = process.env[URL_VAR]
@@ -42,9 +43,6 @@ const SAMPLE = { named: 0.5, other: 0.03 }
 const live = liveTables(liveWorld)
 const models = tableModels(liveWorld)
 const { relations } = layerReach(models)
-
-const rowList = z.array(z.record(z.string(), z.unknown()))
-type Row = z.infer<typeof rowList>[number]
 
 interface Backend {
 	readonly dialect: SqlDialect
@@ -74,13 +72,13 @@ async function openWorldOnSqlite(): Promise<Backend> {
 async function openWorldOnPostgres(): Promise<Backend> {
 	const schema = `live_${Bun.randomUUIDv7().replaceAll('-', '').slice(-12)}`
 	const sql = new SQL({ url, adapter: 'postgres', max: 1 })
+	const owner = PostgresDatabase.connect(url ?? '', { max: 1 })
 	await sql.unsafe(`create schema ${schema}`)
 	await sql.unsafe(`set search_path to ${schema}`)
 	await sql.unsafe(frameworkSql(FRAMEWORK_MIGRATIONS))
 	await sql.unsafe(liveMigration('postgres'))
-	for (const made of postgresLiveFunctions(schema, live)) {
-		for (const statement of installPostgresLive(schema, made)) await sql.unsafe(statement)
-	}
+	await installLiveTriggers(owner, schema, postgresLiveTriggers(schema, live))
+	await owner.close()
 	const database = openTestPostgres({ url: url ?? '', schema, max: PRINCIPALS.length })
 	return {
 		dialect: 'postgres',
@@ -93,227 +91,6 @@ async function openWorldOnPostgres(): Promise<Backend> {
 			await sql.close()
 		},
 	}
-}
-
-/** Mulberry32: the same writes for the same seed, whatever the machine. */
-function randomOf(seed: number): () => number {
-	let state = seed >>> 0
-	return () => {
-		state = (state + 0x6D2B79F5) >>> 0
-		let mixed = Math.imul(state ^ (state >>> 15), state | 1)
-		mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61)
-		return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296
-	}
-}
-
-const ALICE = 'user:alice'
-const BOB = 'user:bob'
-/** Holds both characters a topic escapes, as an id of theirs may. */
-const CAROL = 'portal/ca~rol'
-const PRINCIPALS = [ALICE, BOB, CAROL]
-
-type Value = string | number | boolean | null
-
-/** The random writes: one statement each, over few enough rows that they often meet a reader's. */
-class Writes {
-	readonly #random: () => number
-	readonly #dialect: SqlDialect
-	#next = 0
-
-	constructor(dialect: SqlDialect, seed: number) {
-		this.#dialect = dialect
-		this.#random = randomOf(seed)
-	}
-
-	pick<T>(items: readonly T[]): T {
-		const item = items[Math.floor(this.#random() * items.length)]
-		if (item === undefined) throw new Error('nothing to pick from')
-		return item
-	}
-
-	#chance(probability: number): boolean {
-		return this.#random() < probability
-	}
-
-	#literal(value: Value): string {
-		if (value === null) return 'null'
-		if (typeof value === 'boolean' && this.#dialect === 'sqlite') return value ? '1' : '0'
-		return typeof value === 'string' ? `'${value.replaceAll("'", "''")}'` : String(value)
-	}
-
-	#insert(table: string, row: Readonly<Record<string, Value>>): string {
-		const names = Object.keys(row)
-		return `insert into ${table} (${names.join(', ')}) values (${names.map((name) => this.#literal(row[name] ?? null)).join(', ')})`
-	}
-
-	id(prefix: string): string {
-		this.#next++
-		return `${prefix}${this.pick(['', '/', '~'])}${this.#next}`
-	}
-
-	/** Values a column of the world takes, by its name. */
-	value(column: string): Value {
-		switch (column) {
-			case 'budget':
-			case 'estimate':
-			case 'cost':
-				return this.pick([null, 1, 2, 3])
-			case 'cursor':
-			case 'version':
-			case 'seq':
-			case 'since':
-				return this.pick([1, 2, 3, 4, 5])
-			case 'revoked':
-			case 'shared':
-				return this.#chance(0.4)
-			case 'until':
-				return this.pick([null, null, '2099-01-01T00:00:00.000Z', '2001-01-01T00:00:00.000Z'])
-			case 'role':
-				return this.pick(['member', 'member', 'lead', 'other'])
-			case 'stage':
-				return this.pick(['open', 'closed'])
-			case 'visibility':
-				return this.pick([null, 'team', 'all', 'money', 'nobody'])
-			case 'kind':
-				return this.pick(['open', 'closed'])
-			case 'principal_id':
-			case 'owner':
-				return this.pick(PRINCIPALS)
-			case 'for_principal':
-			case 'only_for':
-				return this.pick([null, null, ...PRINCIPALS])
-			case 'secret':
-				return this.pick([null, 'a', 'b'])
-			default:
-				return this.pick(['one', 'two', 'three'])
-		}
-	}
-
-	/** A row of `table` with the columns of `parent` that place it. */
-	insert(table: string, prefix: string, placed: Readonly<Record<string, Value>>, columns: readonly string[]): string {
-		return this.#insert(table, { id: this.id(prefix), ...placed, ...Object.fromEntries(columns.map((column) => [column, this.value(column)])) })
-	}
-
-	update(table: string, columns: readonly string[], where: string): string {
-		const chosen = columns.filter(() => this.#chance(0.4))
-		const changed = chosen.length === 0 ? [this.pick(columns)] : chosen
-		const own = (column: string): string => this.#chance(0.15) ? column : this.#literal(this.value(column))
-		return `update ${table} set ${changed.map((column) => `${column} = ${own(column)}`).join(', ')}${where}`
-	}
-
-	where(table: string, rows: readonly Row[]): string {
-		if (this.#chance(0.08)) return ''
-		const row = this.pick(rows)
-		const near = ['project_id', 'task_id', 'org_id', 'thread_id'].filter((column) => column in row)
-		const by = near.length > 0 && this.#chance(0.2) ? this.pick(near) : 'id'
-		void table
-		return ` where ${by} = ${this.#literal(String(row[by]))}`
-	}
-
-	literal(value: Value): string {
-		return this.#literal(value)
-	}
-
-	chance(probability: number): boolean {
-		return this.#chance(probability)
-	}
-}
-
-/** Table → the prefix of its ids, the table and columns its place is copied from, and the columns a write sets. */
-const TABLES: Readonly<
-	Record<string, { prefix: string; under: string | null; place: Readonly<Record<string, string>>; columns: readonly string[] }>
-> = {
-	orgs: { prefix: 'o', under: null, place: {}, columns: ['name'] },
-	projects: { prefix: 'p', under: 'orgs', place: { org_id: 'id' }, columns: ['name', 'budget', 'version'] },
-	project_people: {
-		prefix: 'pp',
-		under: 'projects',
-		place: { project_id: 'id', org_id: 'org_id' },
-		columns: ['principal_id', 'role', 'revoked', 'until'],
-	},
-	people: { prefix: 'h', under: null, place: {}, columns: ['principal_id'] },
-	teams: { prefix: 'm', under: 'orgs', place: { org_id: 'id' }, columns: ['name'] },
-	team_people: { prefix: 'mp', under: 'teams', place: { team_id: 'id', org_id: 'org_id' }, columns: ['principal_id'] },
-	tasks: {
-		prefix: 't',
-		under: 'projects',
-		place: { project_id: 'id', org_id: 'org_id' },
-		columns: ['title', 'stage', 'estimate', 'cursor', 'version'],
-	},
-	task_guests: { prefix: 'g', under: 'tasks', place: { task_id: 'id', project_id: 'project_id', org_id: 'org_id' }, columns: ['principal_id'] },
-	notes: {
-		prefix: 'n',
-		under: 'tasks',
-		place: { task_id: 'id', project_id: 'project_id', org_id: 'org_id' },
-		columns: ['body', 'visibility', 'shared', 'cost'],
-	},
-	files: { prefix: 'f', under: 'tasks', place: { task_id: 'id', project_id: 'project_id', org_id: 'org_id' }, columns: ['name'] },
-	remarks: { prefix: 'r', under: 'projects', place: { project_id: 'id', org_id: 'org_id' }, columns: ['body', 'for_principal'] },
-	desks: { prefix: 'd', under: 'orgs', place: { org_id: 'id' }, columns: ['owner'] },
-	reminders: { prefix: 'e', under: 'desks', place: { desk_id: 'id', org_id: 'org_id' }, columns: ['body'] },
-	threads: { prefix: 'c', under: 'orgs', place: { org_id: 'id' }, columns: ['title'] },
-	thread_people: { prefix: 'cp', under: 'threads', place: { thread_id: 'id', org_id: 'org_id' }, columns: ['principal_id', 'since'] },
-	messages: { prefix: 'x', under: 'threads', place: { thread_id: 'id', org_id: 'org_id' }, columns: ['seq', 'body', 'only_for'] },
-	settings: { prefix: 's', under: null, place: {}, columns: ['kind', 'value', 'secret'] },
-	labels: { prefix: 'l', under: null, place: {}, columns: ['name'] },
-	audits: { prefix: 'a', under: 'projects', place: { project_id: 'id', org_id: 'org_id' }, columns: ['line'] },
-}
-
-type World = ReadonlyMap<string, readonly Row[]>
-
-async function worldOf(backend: Backend): Promise<World> {
-	const world = new Map<string, readonly Row[]>()
-	for (const table of Object.keys(TABLES)) world.set(table, await backend.rows(`select * from ${table} order by id`))
-	return world
-}
-
-function insertion(writes: Writes, world: World, table: string): string | undefined {
-	const spec = TABLES[table]
-	if (spec === undefined) return undefined
-	if (table === 'project_contacts') return undefined
-	const parents = spec.under === null ? [] : world.get(spec.under) ?? []
-	if (spec.under !== null && parents.length === 0) return undefined
-	const parent = spec.under === null ? {} : writes.pick(parents)
-	const placed = Object.fromEntries(Object.entries(spec.place).map(([column, from]) => [column, String(Reflect.get(parent, from))]))
-	return writes.insert(table, spec.prefix, placed, spec.columns)
-}
-
-function randomWrite(writes: Writes, world: World): string {
-	const table = writes.pick([...Object.keys(TABLES), 'tasks', 'notes', 'notes', 'project_people', 'messages', 'project_contacts'])
-	if (table === 'project_contacts') {
-		const [projects, people] = [world.get('projects') ?? [], world.get('people') ?? []]
-		if (projects.length === 0 || people.length === 0 || writes.chance(0.4)) {
-			return 'delete from project_contacts where id = (select min(id) from project_contacts)'
-		}
-		const project = writes.pick(projects)
-		const values = [writes.id('pc'), String(project['id']), String(project['org_id']), String(writes.pick(people)['id'])]
-		return `insert into project_contacts (id, project_id, org_id, person_id) values (${values.map((value) => writes.literal(value)).join(', ')})`
-	}
-	const rows = world.get(table) ?? []
-	const spec = TABLES[table]
-	if (spec === undefined) throw new Error(`no table ${table}`)
-	const action = writes.pick(['insert', 'update', 'update', 'update', 'update', 'delete', 'move'])
-	if (rows.length > 1 && action === 'delete' && (table !== 'orgs' || writes.chance(0.2))) {
-		return `delete from ${table} where id = ${writes.literal(String(writes.pick(rows)['id']))}`
-	}
-	if (rows.length > 0 && action === 'move' && (table === 'projects' || table === 'tasks' || table === 'threads' || table === 'orgs')) {
-		const id = writes.literal(String(writes.pick(rows)['id']))
-		if (table === 'orgs' || table === 'threads') return `update ${table} set id = ${writes.literal(writes.id(spec.prefix))} where id = ${id}`
-		if (table === 'tasks' && writes.chance(0.4)) {
-			return `update tasks set team_id = (select min(id) from teams where teams.org_id = tasks.org_id) where id = ${id}`
-		}
-		const parent = writes.pick(world.get(table === 'tasks' ? 'projects' : 'orgs') ?? [])
-		// A team stays behind: its rows belong to one organization.
-		return table === 'tasks'
-			? `update tasks set team_id = null, project_id = ${writes.literal(String(parent['id']))}, org_id = ${
-				writes.literal(String(parent['org_id']))
-			} where id = ${id}`
-			: `update projects set org_id = ${
-				writes.literal(String(parent['id']))
-			} where id = ${id} and not exists (select 1 from tasks where tasks.project_id = projects.id and team_id is not null)`
-	}
-	if (rows.length > 0 && (action === 'update' || rows.length > 9)) return writes.update(table, spec.columns, writes.where(table, rows))
-	return insertion(writes, world, table) ?? 'delete from labels where 1 = 0'
 }
 
 /** One read a caller makes: the capability, the handle it goes through, and the table. */

@@ -44,6 +44,26 @@ describe('the policies as data', () => {
 			version: 'version',
 			createdBy: 'created_by',
 			columns: { internal: { read: 'notes.delete' }, title: { read: 'notes.read' } },
+			// The app-wide reader sees a row without its title, and nobody who only reads learns that `internal` changed.
+			live: {
+				key: 'id',
+				nodes: [
+					{ dimension: 'organization', column: 'organization_id' },
+					{ dimension: 'workspace', column: 'workspace_id' },
+					{ dimension: 'note', column: 'id' },
+				],
+				person: null,
+				version: { column: 'version', unless: ['internal', 'title'] },
+				streams: [
+					{
+						name: 'notes',
+						when: null,
+						columns: ['body', 'created_at', 'created_by', 'id', 'organization_id', 'word_count', 'workspace_id'],
+						rows: true,
+					},
+					{ name: 'notes:d07ba4e137f3', when: null, columns: ['title'], rows: false },
+				],
+			},
 		})
 		expect(comments?.scope).toEqual({
 			mode: 'child',

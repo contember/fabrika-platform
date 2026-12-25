@@ -4,33 +4,20 @@
 
 import type { ConditionArtifact, LiveStreamArtifact, LiveTableArtifact } from '@fabrika/auth-core'
 import { sha256Hex } from '@fabrika/auth-core'
+import { LIVE_NEW_ROWS, LIVE_OBJECT_PREFIX, LIVE_OFF_SETTING, LIVE_OLD_ROWS, type LiveTriggerFunction } from '@fabrika/platform-node/sql'
 import { PolicyError } from './errors'
 import { isPlainIdentifier } from './identifier'
+import type { LiveTables } from './live-tables'
 import { LIVE_CHANGES_TABLE } from './migrations'
 
 type Dialect = 'postgres' | 'sqlite'
-type Live = Readonly<Record<string, LiveTableArtifact>>
-
-/** Every trigger and function of this file starts so. No migration may take such a name. */
-export const LIVE_OBJECT_PREFIX = 'fabrika_live_'
-
-/**
- * The setting under which the triggers do nothing. The runner sets it for a migration's own transaction, since the file
- * may drop a column a trigger reads and then write the table.
- */
-export const LIVE_OFF = 'fabrika.live_off'
-
-/** The function of one table, which its three triggers run, with the body the catalog keeps to the letter. */
-export interface PostgresLiveFunction {
-	readonly name: string
-	readonly table: string
-	readonly body: string
-}
 
 /** One trigger on SQLite, as `sqlite_schema` keeps it. */
 export interface SqliteLiveTrigger {
 	readonly name: string
 	readonly table: string
+	/** The columns of the table it reads: without one of them a write there would fail. */
+	readonly reads: readonly string[]
 	readonly sql: string
 }
 
@@ -79,14 +66,20 @@ export function conditionSql(dialect: Dialect, condition: ConditionArtifact, row
 	return all(tests, ' and ')
 }
 
-/** A column of `row` as a part of a topic: `topicPart` in SQL. */
-const partSql = (row: string, column: string): string => `replace(replace(cast(${row}.${quoted(column)} as text), '~', '~0'), '/', '~1')`
+/**
+ * A column of `row` as a part of a topic: `topicPart` in SQL. On Postgres by the catalog's own names, since the
+ * application's schema comes first in the search path and a table of it is a type too.
+ */
+const partSql = (dialect: Dialect, row: string, column: string): string => {
+	const own = dialect === 'postgres' ? 'pg_catalog.' : ''
+	return `${own}replace(${own}replace(cast(${row}.${quoted(column)} as ${own}text), '~', '~0'), '/', '~1')`
+}
 
 /** The topic of `stream` at each node `row` lies at, from the whole table inwards. A node with a value missing has none. */
-function topicsSql(live: LiveTableArtifact, stream: string, row: string): string[] {
-	const who = live.person === null ? '' : ` || coalesce('#' || ${partSql(row, live.person)}, '')`
+function topicsSql(dialect: Dialect, live: LiveTableArtifact, stream: string, row: string): string[] {
+	const who = live.person === null ? '' : ` || coalesce('#' || ${partSql(dialect, row, live.person)}, '')`
 	const places = live.nodes.map((node, index) => {
-		const values = live.nodes.slice(0, index + 1).map((above) => partSql(row, above.column))
+		const values = live.nodes.slice(0, index + 1).map((above) => partSql(dialect, row, above.column))
 		return `@${node.dimension}/' || ${values.join(" || '/' || ")}`
 	})
 	return ["@*'", ...places].map((place) => who === '' ? `'${stream}${place}` : `'${stream}'${who} || '${place}`)
@@ -100,14 +93,14 @@ function differSql(dialect: Dialect, columns: readonly string[], before: string,
 	if (columns.length === 0) return dialect === 'postgres' ? 'false' : '0'
 	const row = (name: string): string => `(${columns.map((column) => `${name}.${quoted(column)}`).join(', ')})`
 	return dialect === 'postgres'
-		? `(cast(row${row(before)} as record) operator(pg_catalog.*<>) cast(row${row(after)} as record))`
+		? `(cast(row${row(before)} as pg_catalog.record) operator(pg_catalog.*<>) cast(row${row(after)} as pg_catalog.record))`
 		: `(${row(before)} is not ${row(after)})`
 }
 
 /** The topics of a row that came or went, each `null` where its stream does not carry the row. */
 function wholeRow(dialect: Dialect, live: LiveTableArtifact, row: string): string[] {
 	return live.streams.filter((stream) => stream.rows).flatMap((stream) =>
-		topicsSql(live, stream.name, row).map((topic) =>
+		topicsSql(dialect, live, stream.name, row).map((topic) =>
 			stream.when === null ? topic : `case when ${conditionSql(dialect, stream.when, row)} then ${topic} end`
 		)
 	)
@@ -147,11 +140,28 @@ function changedRow(
 			const left = stream.rows ? `f.w${index} and (f.e${index} or not f.n${index})` : `f.w${index} and f.n${index} and f.e${index}`
 			const came = stream.rows ? `f.n${index} and (f.e${index} or not f.w${index})` : left
 			return [
-				...topicsSql(live, stream.name, before).map((topic) => `case when ${left} then ${topic} end`),
-				...topicsSql(live, stream.name, after).map((topic) => `case when ${came} then ${topic} end`),
+				...topicsSql(dialect, live, stream.name, before).map((topic) => `case when ${left} then ${topic} end`),
+				...topicsSql(dialect, live, stream.name, after).map((topic) => `case when ${came} then ${topic} end`),
 			]
 		}),
 	}
+}
+
+/** Every column of its table that a trigger reads: without one of them it fails, and with it the write that fired it. */
+function columnsRead(live: LiveTableArtifact): readonly string[] {
+	const conditions = (condition: ConditionArtifact): string[] =>
+		Object.entries(condition).flatMap(([name, test]) =>
+			name === 'not' ? conditions(test) : (name === 'allOf' || name === 'anyOf') && Array.isArray(test) ? test.flatMap(conditions) : [name]
+		)
+	return [
+		...new Set([
+			...(live.key === null ? [] : [live.key]),
+			...live.nodes.map((node) => node.column),
+			...(live.person === null ? [] : [live.person]),
+			...(live.version === null ? [] : [live.version.column, ...live.version.unless]),
+			...live.streams.flatMap((stream) => [...stream.columns, ...(stream.when === null ? [] : conditions(stream.when))]),
+		]),
+	].sort()
 }
 
 /** Picks one topic for each number of `k`, so that every row yields them all from one reading of its columns. */
@@ -171,43 +181,45 @@ const functionName = (table: string): string => {
 function tableDiffers(stream: LiveStreamArtifact): string {
 	const rows = (row: 'o' | 'n'): string => {
 		const admitted = stream.when === null ? '' : ` where ${conditionSql('postgres', stream.when, row)}`
-		return `select cast(row(${stream.columns.map((column) => `${row}.${quoted(column)}`).join(', ')}) as text) from fabrika_live_${
-			row === 'o' ? 'old' : 'new'
+		return `select cast(row(${stream.columns.map((column) => `${row}.${quoted(column)}`).join(', ')}) as pg_catalog.text) from ${
+			row === 'o' ? LIVE_OLD_ROWS : LIVE_NEW_ROWS
 		} ${row}${admitted}`
 	}
 	return `exists ((${rows('o')} except all ${rows('n')}) union all (${rows('n')} except all ${rows('o')}))`
 }
 
-function postgresFunction(schema: string, table: string, live: LiveTableArtifact): PostgresLiveFunction {
+function postgresFunction(schema: string, table: string, live: LiveTableArtifact): LiveTriggerFunction {
 	const write = (topics: readonly string[], from: string): string =>
-		`insert into ${quoted(schema)}.${LIVE_CHANGES_TABLE} (topic)
-	select distinct t.topic from (select ${pick(topics, 'k.i')} as topic
+		`insert into ${quoted(schema)}.${LIVE_CHANGES_TABLE} (tx, topic)
+	select distinct pg_catalog.pg_current_xact_id(), t.topic from (select ${pick(topics, 'k.i')} as topic
 	from ${from}${numbers(topics.length)} k (i)) t
 	where t.topic is not null
 	on conflict (tx, topic) do nothing;`
 	const { asked, topics } = changedRow('postgres', live, 'o', 'n')
 	const update = live.key === null
 		? write(
-			live.streams.flatMap((stream) => topicsSql(live, stream.name, 'n').map((topic) => `case when ${tableDiffers(stream)} then ${topic} end`)),
+			live.streams.flatMap((stream) =>
+				topicsSql('postgres', live, stream.name, 'n').map((topic) => `case when ${tableDiffers(stream)} then ${topic} end`)
+			),
 			'',
 		)
 		: write(
 			topics,
-			`fabrika_live_old o full join fabrika_live_new n on n.${quoted(live.key)} = o.${quoted(live.key)}
+			`${LIVE_OLD_ROWS} o full join ${LIVE_NEW_ROWS} n on n.${quoted(live.key)} = o.${quoted(live.key)}
 	cross join lateral (select ${asked.join(', ')}) f cross join `,
 		)
 	return {
 		name: functionName(table),
 		table,
-		body: `
-begin
-	if current_setting('${LIVE_OFF}', true) = 'on' then
+		reads: columnsRead(live),
+		body: `begin
+	if pg_catalog.current_setting('${LIVE_OFF_SETTING}', true) = 'on' then
 		return null;
 	end if;
 	if tg_op = 'INSERT' then
-	${write(wholeRow('postgres', live, 'n'), 'fabrika_live_new n cross join ')}
+	${write(wholeRow('postgres', live, 'n'), `${LIVE_NEW_ROWS} n cross join `)}
 	elsif tg_op = 'DELETE' then
-	${write(wholeRow('postgres', live, 'o'), 'fabrika_live_old o cross join ')}
+	${write(wholeRow('postgres', live, 'o'), `${LIVE_OLD_ROWS} o cross join `)}
 	else
 	${update}
 	end if;
@@ -217,39 +229,13 @@ end
 	}
 }
 
-/** Each live table's function, by the contract; the three triggers that run it are always the same (`POSTGRES_LIVE_TRIGGERS`). */
-export function postgresLiveFunctions(schema: string, tables: Live): readonly PostgresLiveFunction[] {
+/** The function of each live table by the contract, for the step after the migrations (`installLiveTriggers`). */
+export function postgresLiveTriggers(schema: string, tables: LiveTables): readonly LiveTriggerFunction[] {
 	return Object.entries(tables).map(([table, live]) => postgresFunction(schema, table, live))
 }
 
-/** What fires a table's function. Postgres hands a trigger that names transition tables one kind of write only. */
-export const POSTGRES_LIVE_TRIGGERS = [
-	{ name: `${LIVE_OBJECT_PREFIX}insert`, event: 'insert', old: null, new: `${LIVE_OBJECT_PREFIX}new` },
-	{ name: `${LIVE_OBJECT_PREFIX}update`, event: 'update', old: `${LIVE_OBJECT_PREFIX}old`, new: `${LIVE_OBJECT_PREFIX}new` },
-	{ name: `${LIVE_OBJECT_PREFIX}delete`, event: 'delete', old: `${LIVE_OBJECT_PREFIX}old`, new: null },
-] as const
-
-/** The statements that put a table's function and triggers in place, over whatever stands there. */
-export function installPostgresLive(schema: string, made: PostgresLiveFunction): string[] {
-	const table = `${quoted(schema)}.${quoted(made.table)}`
-	const run = `${quoted(schema)}.${quoted(made.name)}`
-	const tag = '$fabrika_live$'
-	if (made.body.includes(tag)) throw new PolicyError(`${made.table}: a live condition holds ${tag}`)
-	return [
-		`create or replace function ${run}() returns trigger language plpgsql as ${tag}${made.body}${tag}`,
-		...POSTGRES_LIVE_TRIGGERS.map((trigger) => {
-			const tables = [
-				...(trigger.old === null ? [] : [`old table as ${trigger.old}`]),
-				...(trigger.new === null ? [] : [`new table as ${trigger.new}`]),
-			].join(' ')
-			return `create or replace trigger ${trigger.name} after ${trigger.event} on ${table}
-	referencing ${tables} for each statement execute function ${run}()`
-		}),
-	]
-}
-
 /** Each live table's three triggers on SQLite, by the contract. */
-export function sqliteLiveTriggers(tables: Live): readonly SqliteLiveTrigger[] {
+export function sqliteLiveTriggers(tables: LiveTables): readonly SqliteLiveTrigger[] {
 	const now = "cast((julianday('now') - 2440587.5) * 86400000 as integer)"
 	const write = (topics: readonly string[], from: string): string =>
 		`	insert into ${LIVE_CHANGES_TABLE} (topic, at)
@@ -258,10 +244,11 @@ export function sqliteLiveTriggers(tables: Live): readonly SqliteLiveTrigger[] {
 	where t.topic is not null
 	on conflict do nothing;`
 	return Object.entries(tables).flatMap(([table, live]) => {
+		const reads = columnsRead(live)
 		const { asked, topics } = changedRow('sqlite', live, 'old', 'new')
 		const trigger = (event: string, statement: string): SqliteLiveTrigger => {
 			const name = `${LIVE_OBJECT_PREFIX}${table}_${event}`
-			return { name, table, sql: `CREATE TRIGGER ${quoted(name)} after ${event} on ${quoted(table)}\nbegin\n${statement}\nend` }
+			return { name, table, reads, sql: `CREATE TRIGGER ${quoted(name)} after ${event} on ${quoted(table)}\nbegin\n${statement}\nend` }
 		}
 		return [
 			trigger('insert', write(wholeRow('sqlite', live, 'new'), '')),

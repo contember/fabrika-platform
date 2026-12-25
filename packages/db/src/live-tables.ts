@@ -9,6 +9,9 @@ import { freeze, hasOwn, inSet, nameSet, namesOf, ownEntry, ownKeys, setOwn } fr
 import { conditionArtifact, type ConditionModel } from './conditions'
 import { type Container, includes, modelOf, type TableModel, tableModels, type Tables } from './policy'
 
+/** What is told of each table's changes, by table: only the tables somebody hears of. */
+export type LiveTables = Readonly<Record<string, LiveTableArtifact>>
+
 /** The rows one stream carries: `when` is `undefined` for every row of the table. */
 export interface RowStream {
 	readonly name: string
@@ -102,10 +105,10 @@ export function liveTableOf(model: TableModel): LiveTableArtifact | undefined {
 	const nodes = nodesOf(model)
 	const person = model.live?.person ?? null
 	const restricted = restrictedColumns(model)
-	const quiet = [...namesOf(model.live?.ignore ?? freeze({})), ...restricted.flatMap((group) => group.columns)]
+	const quiet = [...namesOf(model.live?.ignore ?? freeze({})), ...restricted.flatMap((group) => group.columns)].sort()
 	const version = model.version === undefined || quiet.length === 0 ? null : { column: model.version, unless: quiet }
 	const kept = nameSet(version === null ? quiet : [...quiet, version.column])
-	const open = namesOf(model.columns).filter((name) => !inSet(kept, name))
+	const open = namesOf(model.columns).filter((name) => !inSet(kept, name)).sort()
 	const streams: Record<string, LiveStreamArtifact> = {}
 	const add = (rows: RowStream | undefined, action: string | undefined): void => {
 		if (rows === undefined) return
@@ -114,7 +117,7 @@ export function liveTableOf(model: TableModel): LiveTableArtifact | undefined {
 		for (const group of restricted) {
 			if (action !== undefined && !includes(group.actions, action)) continue
 			const name = columnStream(rows, group.actions)
-			if (!hasOwn(streams, name)) setOwn(streams, name, { name, when, columns: group.columns, rows: false })
+			if (!hasOwn(streams, name)) setOwn(streams, name, { name, when, columns: [...group.columns].sort(), rows: false })
 		}
 	}
 	if (model.actions.readAny) {
@@ -125,6 +128,7 @@ export function liveTableOf(model: TableModel): LiveTableArtifact | undefined {
 		for (const relation of ownKeys(model.relationWhen)) add(rowStream(model, action, relation), action)
 	}
 	const names = ownKeys(streams)
+	// Sorted, as everything here that has no order of its own: the triggers are compared by their text.
 	if (names.length === 0) {
 		return undefined
 	}
@@ -133,7 +137,7 @@ export function liveTableOf(model: TableModel): LiveTableArtifact | undefined {
 		nodes: nodes.map((node) => ({ dimension: node.dimension, column: node.column })),
 		person,
 		version,
-		streams: names.flatMap((name) => ownEntry(streams, name) ?? []),
+		streams: [...names].sort().flatMap((name) => ownEntry(streams, name) ?? []),
 	})
 }
 

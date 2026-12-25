@@ -74,6 +74,11 @@
 			"types": "./src/sqlite-migrate.ts",
 			"default": "./src/sqlite-migrate.ts"
 		},
+		"./live-triggers": {
+			"bun": "./src/live-triggers.ts",
+			"types": "./src/live-triggers.ts",
+			"default": "./src/live-triggers.ts"
+		},
 		"./codegen-sqlite": {
 			"bun": "./src/codegen-sqlite.ts",
 			"types": "./src/codegen-sqlite.ts",
