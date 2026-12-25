@@ -509,7 +509,8 @@ signed-in people (`access: { member: true }`) and tables. It is a change the app
 - `ctx.live.until(date)` in a query says that the answer is over at that time, such as an offer that ends at noon: the page
   drops it then and asks again.
 - The page also holds one connection, which carries no data. When the person's access ends, because they signed out
-  elsewhere or were disabled, it closes within 70 s, and the page drops everything it shows and asks again.
+  elsewhere or were disabled, it closes within 70 s, and the page drops everything it shows and asks again. So it does
+  when another person signed in in the same browser: `useCaller()` is theirs then, too.
 - A person whose access a row gave loses their connections with that row, before the answer of the request that took it
   away: a row of `confers`, the row `caller` reads, and one a table declares with `live: { access: … }`
   (`references/table-and-migration.md`). Their pages drop everything and ask again at once, and have a connection again

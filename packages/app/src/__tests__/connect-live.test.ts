@@ -151,6 +151,25 @@ describe('connectLive', () => {
 		expect(live.status.state).toBe('connecting')
 	})
 
+	test('drops everything before it reads when the page comes back as another person’s', async () => {
+		const app = application('socket')
+		browser(`${app.origin}/desk/notes`)
+		const log: string[] = []
+		const { live } = page(app, {
+			refresh: async () => log.push('read') > 0,
+			wipe: () => void log.push('wipe'),
+		})
+		await until(() => live.status.state === 'live' && app.asked.includes('/desk/__fabrika-me.json'))
+		await Bun.sleep(50)
+		const restored = Object.assign(new Event('pageshow'), { persisted: true })
+		window.dispatchEvent(restored)
+		await until(() => log.length === 1)
+		app.state.person = 'bob'
+		window.dispatchEvent(restored)
+		await until(() => log.length === 3)
+		expect(log).toEqual(['read', 'wipe', 'read'])
+	})
+
 	test('drops everything once where the store has no `drop`, however many answers end together', async () => {
 		const app = application('socket')
 		browser(`${app.origin}/desk/notes`)

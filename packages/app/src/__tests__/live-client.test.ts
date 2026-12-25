@@ -417,6 +417,108 @@ describe('the visible queries', () => {
 	})
 })
 
+describe('whose page it is', () => {
+	/** A page whose person a test changes; `log` is what happened, in its order. */
+	const someone = (live: 'socket' | 'poll' = 'socket') => {
+		const log: string[] = []
+		const state: { another: boolean | null; answers: Promise<void> } = { another: false, answers: Promise.resolve() }
+		const made = world({
+			live,
+			queries: {
+				async another() {
+					log.push('who')
+					const { another } = state
+					await state.answers
+					if (another === true) state.another = false
+					return another
+				},
+				async refresh(again, due) {
+					log.push(again ? 'read again' : 'read')
+					due('list')
+					return true
+				},
+				wipe: () => void log.push('wipe'),
+			},
+		})
+		return { ...made, log, person: state }
+	}
+	const restart = async ({ last, sides, clock }: ReturnType<typeof someone>): Promise<void> => {
+		const count = sides.length
+		last().events.close(LIVE_CLOSE.restart)
+		while (sides.length === count) await clock.pass(100)
+	}
+
+	test('is asked once a connection is back, and nothing is read before the answer', async () => {
+		const page = someone()
+		const { last, log, person, clock } = page
+		last().hello()
+		await clock.pass(0)
+		expect(log.splice(0)).toEqual([])
+		await restart(page)
+		log.length = 0
+		const { promise, resolve } = Promise.withResolvers<void>()
+		Object.assign(person, { another: true, answers: promise })
+		last().hello()
+		await clock.pass(1_000)
+		expect(log).toEqual(['who'])
+		resolve()
+		await clock.pass(0)
+		expect(log).toEqual(['who', 'wipe', 'read'])
+	})
+
+	test('is asked after a new sign-in too, and before what the hub says changed is read', async () => {
+		const { last, log, person, clock, state, client } = someone()
+		last().hello()
+		client.reading('list').live?.().answered({
+			live: { grant: keys.sign({ principal: 'ann', external: false, startedAt: 0, until: 9_000_000, topics: keys.topics(['a']) }), for: 300_000 },
+		})
+		state.renewal = 401
+		last().say({ type: 'renew' })
+		await clock.pass(0)
+		expect(log.splice(0)).toEqual(['wipe'])
+		state.renewal = 200
+		await clock.pass(60_000)
+		log.length = 0
+		const { promise, resolve } = Promise.withResolvers<void>()
+		Object.assign(person, { another: true, answers: promise })
+		client.reading('list').live?.().answered({
+			live: { grant: keys.sign({ principal: 'ann', external: false, startedAt: 0, until: 9_000_000, topics: keys.topics(['a']) }), for: 300_000 },
+		})
+		last().hello()
+		last().say({ type: 'changed', cursor: 'y', topics: keys.topics(['a']) })
+		await clock.pass(5_000)
+		expect(log).toEqual(['who'])
+		resolve()
+		await clock.pass(0)
+		expect(log).toEqual(['who', 'wipe', 'read again'])
+	})
+
+	test('is asked in every round of a page without a connection, and in none of one that has it', async () => {
+		const polls = someone('poll')
+		await polls.clock.pass(POLL_MS)
+		polls.person.another = true
+		await polls.clock.pass(POLL_MS)
+		expect(polls.log).toEqual(['who', 'read', 'who', 'wipe', 'read'])
+		const live = someone()
+		live.last().hello()
+		await live.clock.pass(2 * POLL_MS)
+		expect(live.log).toEqual(['read', 'read'])
+	})
+
+	test('is asked again in the next round where nobody answered, and a page that the browser brought back asks', async () => {
+		const page = someone()
+		const { last, log, person, clock, turn } = page
+		last().hello()
+		person.another = null
+		turn({}, true)
+		await clock.pass(0)
+		person.another = true
+		last().events.message(LIVE_PONG)
+		await clock.pass(POLL_MS)
+		expect(log).toEqual(['who', 'read again', 'who', 'wipe', 'read'])
+	})
+})
+
 test('a request that never ends holds up neither what else is due nor the person who comes back', async () => {
 	const { client, clock, turn, seen } = world({ live: 'poll', queries: {} })
 	const read: string[][] = []

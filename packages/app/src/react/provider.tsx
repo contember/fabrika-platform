@@ -6,7 +6,7 @@
 import { createContext, type ReactNode, useContext, useEffect, useState } from 'react'
 import { z } from 'zod/v4'
 import { type PageConfig, withPageConfig } from '../client/browser-config'
-import { type PageCaller, parsePageCaller } from '../client/caller'
+import { type PageCaller, PagePerson, parsePageCaller } from '../client/caller'
 import { attachmentAt, type ClientNode, clientNodeOf, type DownloadedFile, downloadFile } from '../client/contract'
 import { installErrorReporting, reportingTargetOf } from '../client/error-reporting'
 import { browserPorts, LiveClient } from '../client/live'
@@ -21,26 +21,44 @@ export type CallerState =
 	| { readonly status: 'ready'; readonly caller: PageCaller }
 	| { readonly status: 'error'; readonly error: FabrikaError }
 
-/** The caller document, read once per provider when a view first asks for it. */
+/** How long the caller document may take. */
+const ANSWER_MS = 10_000
+
+/** What `PagePerson` learns from: `null` for a refusal, `undefined` for no answer. */
+function documentOf(state: CallerState): PageCaller | null | undefined {
+	if (state.status === 'ready') return state.caller
+	return state.status === 'error' && (state.error.kind === 'unauthenticated' || state.error.kind === 'forbidden') ? null : undefined
+}
+
+/**
+ * The caller document, read when a view first asks for it, and again when the page may be another person's
+ * (`client/live.ts`).
+ */
 export class CallerSource {
 	state: CallerState = { status: 'loading' }
 	#started = false
 	#reads = 0
 	readonly #listeners = new Set<() => void>()
+	readonly #person = new PagePerson()
 
 	constructor(private readonly url: string, private readonly fetch: RpcFetch) {}
 
 	subscribe(listener: () => void): () => void {
 		this.#listeners.add(listener)
-		if (!this.#started) {
-			this.#started = true
-			void this.#load()
-		}
+		this.start()
 		return () => this.#listeners.delete(listener)
+	}
+
+	/** Reads them, unless that began before. */
+	start(): void {
+		if (this.#started) return
+		this.#started = true
+		void this.#load()
 	}
 
 	/** Forgets the caller, and reads them again when a view asked for them before. */
 	wipe(): void {
+		this.#person.wiped()
 		if (!this.#started) return
 		this.#publish({ status: 'loading' })
 		void this.#load()
@@ -48,8 +66,23 @@ export class CallerSource {
 
 	async #load(): Promise<void> {
 		const read = ++this.#reads
+		const learned = this.#person.reading()
 		const state = await this.#read()
+		learned(documentOf(state))
 		if (read === this.#reads) this.#publish(state)
+	}
+
+	/**
+	 * Reads the caller again behind the view and answers whether they are another person (`LiveQueries.another`), who is
+	 * shown only once what the page holds of the one before is gone.
+	 */
+	async another(): Promise<boolean | null> {
+		const read = this.#reads
+		const learned = this.#person.reading()
+		const state = await this.#read()
+		const another = learned(documentOf(state))
+		if (another === false && read === this.#reads && JSON.stringify(state) !== JSON.stringify(this.state)) this.#publish(state)
+		return another
 	}
 
 	#publish(state: CallerState): void {
@@ -59,7 +92,7 @@ export class CallerSource {
 
 	async #read(): Promise<CallerState> {
 		try {
-			const response = await this.fetch(this.url, { credentials: 'same-origin' })
+			const response = await this.fetch(this.url, { credentials: 'same-origin', signal: AbortSignal.timeout(ANSWER_MS) })
 			if (!response.ok) {
 				return {
 					status: 'error',
@@ -145,6 +178,7 @@ function fabrika(clients: readonly object[], spa: string, fetch: RpcFetch): Fabr
 			caller.wipe()
 		},
 		drop: (key) => store.drop(key),
+		another: () => caller.another(),
 	})
 	return {
 		store,
@@ -218,6 +252,8 @@ export function FabrikaProvider(
 			const target = reportErrors ? reportingTargetOf(config) : null
 			const uninstall = target === null ? null : installErrorReporting(window, target, send)
 			if (live) value.live.start(config, browserPorts(window, send))
+			// Whose page it is to begin with.
+			if (live && config.live !== undefined) value.caller.start()
 			return () => uninstall?.()
 		})
 		return () => {

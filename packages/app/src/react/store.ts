@@ -55,22 +55,35 @@ export function under(id: string, prefix: string): boolean {
 	return id === prefix || id.startsWith(`${prefix}.`)
 }
 
+/** Nobody is signed in any more, so what the last person read is not to stay on the screen. */
+const signedOut = (error: FabrikaError): boolean => error.kind === 'unauthenticated'
+
 /** Whether a refusal says something about the query; no answer, and a server in trouble, do not. */
 const decides = (error: FabrikaError): boolean => error.kind !== 'other' || (error.status !== 0 && error.status !== 429 && error.status < 500)
+
+/** The store as one of its entries sees it. */
+interface Home {
+	readonly reading: Reading
+	/** A view shows the entry from now on. */
+	readonly shown: () => void
+}
 
 abstract class Entry<S extends { readonly status: QueryStatus; readonly error: FabrikaError | null; readonly fetching: boolean }> {
 	snapshot: S
 	protected sequence = 0
 	readonly #listeners = new Set<Listener>()
+	readonly #home: Home
 
 	constructor(
 		readonly target: StoreTarget,
 		readonly input: unknown,
 		private readonly initial: S,
-		private readonly key: string,
-		private readonly reading: Reading,
+		/** The name the store and the page's connection know it by. */
+		public key: string,
+		home: Home,
 	) {
 		this.snapshot = initial
+		this.#home = home
 	}
 
 	get watched(): boolean {
@@ -79,6 +92,7 @@ abstract class Entry<S extends { readonly status: QueryStatus; readonly error: F
 
 	subscribe(listener: Listener): () => void {
 		this.#listeners.add(listener)
+		if (this.#listeners.size === 1) this.#home.shown()
 		return () => this.#listeners.delete(listener)
 	}
 
@@ -89,12 +103,18 @@ abstract class Entry<S extends { readonly status: QueryStatus; readonly error: F
 
 	/** A read of all it shows begins, or of `more`. */
 	protected begin(more = false): CallOptions {
-		return this.reading(this.key, more)
+		return this.#home.reading(this.key, more)
 	}
 
-	/** Forgets what it holds and loads it again; an answer under way is dropped. */
-	wipe(): void {
+	/** Forgets what it holds; an answer under way is dropped. */
+	forget(): void {
+		this.sequence++
 		this.publish(this.initial)
+	}
+
+	/** Forgets what it holds and loads it again. */
+	wipe(): void {
+		this.forget()
 		void this.load()
 	}
 
@@ -114,8 +134,8 @@ abstract class Entry<S extends { readonly status: QueryStatus; readonly error: F
 }
 
 export class QueryEntry extends Entry<QuerySnapshot> {
-	constructor(target: StoreTarget, input: unknown, private readonly mapError: (error: unknown) => FabrikaError, key: string, reading: Reading) {
-		super(target, input, { status: 'loading', data: undefined, error: null, fetching: false }, key, reading)
+	constructor(target: StoreTarget, input: unknown, private readonly mapError: (error: unknown) => FabrikaError, key: string, home: Home) {
+		super(target, input, { status: 'loading', data: undefined, error: null, fetching: false }, key, home)
 	}
 
 	async load(): Promise<void> {
@@ -127,7 +147,8 @@ export class QueryEntry extends Entry<QuerySnapshot> {
 			this.publish({ status: 'success', data, error: null, fetching: false })
 		} catch (error) {
 			if (sequence !== this.sequence) return
-			this.publish({ ...this.snapshot, status: 'error', error: this.mapError(error), fetching: false })
+			const refusal = this.mapError(error)
+			this.publish({ status: 'error', data: signedOut(refusal) ? undefined : this.snapshot.data, error: refusal, fetching: false })
 		}
 	}
 
@@ -168,9 +189,9 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 		pages: number,
 		private readonly mapError: (error: unknown) => FabrikaError,
 		key: string,
-		reading: Reading,
+		home: Home,
 	) {
-		super(target, input, { status: 'loading', items: [], next: null, error: null, fetching: false, loadingMore: false }, key, reading)
+		super(target, input, { status: 'loading', items: [], next: null, error: null, fetching: false, loadingMore: false }, key, home)
 		this.#pages = pages
 	}
 
@@ -229,7 +250,8 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 	}
 
 	#refuse(error: FabrikaError): void {
-		this.publish({ ...this.snapshot, status: 'error', error, fetching: false, loadingMore: false })
+		const kept = signedOut(error) ? { items: [], next: null } : { items: this.snapshot.items, next: this.snapshot.next }
+		this.publish({ ...kept, status: 'error', error, fetching: false, loadingMore: false })
 	}
 
 	/** Appends the next page; nothing while a request is in flight or when the list has no more. */
@@ -257,7 +279,7 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 		} catch (error) {
 			if (sequence !== this.sequence) return
 			// The loaded rows stay; the next `loadMore` asks for the same cursor again.
-			this.publish({ ...this.snapshot, status: 'error', error: this.mapError(error), fetching: false, loadingMore: false })
+			this.#refuse(this.mapError(error))
 		}
 	}
 }
@@ -267,14 +289,37 @@ export class QueryStore {
 	/** How many times something was dropped: a value read before the last time is not shown again. */
 	wipes = 0
 	readonly #onWipe = new Set<Listener>()
+	/** What `wipes` was when an entry was let go of that no view showed: one may still hold it, and show it later. */
+	readonly #gone = new WeakMap<QueryEntry | PagesEntry, number>()
+	#apart = 0
 
 	constructor(private readonly mapError: (error: unknown) => FabrikaError, private readonly reading: Reading = () => ({})) {}
+
+	#letGo(key: string, entry: QueryEntry | PagesEntry): void {
+		this.#entries.delete(key)
+		this.#gone.set(entry, this.wipes)
+	}
+
+	/**
+	 * A view may hold an entry for a while before it shows it, or show it again: one that React rendered and put off, or hid.
+	 * An entry let go of meanwhile is taken back, without what was dropped since, and read again, as nobody told of it.
+	 */
+	#shown(entry: QueryEntry | PagesEntry): void {
+		const wipes = this.#gone.get(entry)
+		if (wipes === undefined) return
+		this.#gone.delete(entry)
+		// Another view asked for the same meanwhile and has an entry of its own.
+		if (this.#entries.has(entry.key)) entry.key = `${entry.key}\u0000${++this.#apart}`
+		this.#entries.set(entry.key, entry)
+		if (wipes !== this.wipes) entry.wipe()
+		else if (entry.snapshot.status !== 'loading' || entry.snapshot.fetching) void entry.refresh(true)
+	}
 
 	query(target: StoreTarget, input: unknown): QueryEntry {
 		const key = `query\u0000${target.id}\u0000${stableKey(input)}`
 		const found = this.#entries.get(key)
 		if (found instanceof QueryEntry) return found
-		const entry = new QueryEntry(target, input, this.mapError, key, this.reading)
+		const entry: QueryEntry = new QueryEntry(target, input, this.mapError, key, { reading: this.reading, shown: () => this.#shown(entry) })
 		this.#entries.set(key, entry)
 		return entry
 	}
@@ -283,7 +328,7 @@ export class QueryStore {
 		const key = `pages\u0000${target.id}\u0000${stableKey(input)}\u0000${pages}`
 		const found = this.#entries.get(key)
 		if (found instanceof PagesEntry) return found
-		const entry = new PagesEntry(target, input, pages, this.mapError, key, this.reading)
+		const entry: PagesEntry = new PagesEntry(target, input, pages, this.mapError, key, { reading: this.reading, shown: () => this.#shown(entry) })
 		this.#entries.set(key, entry)
 		return entry
 	}
@@ -307,7 +352,7 @@ export class QueryStore {
 	async refresh(again: boolean, due?: (key: string) => boolean): Promise<boolean> {
 		const reads: Promise<boolean>[] = []
 		for (const [key, entry] of this.#entries) {
-			if (!entry.watched) this.#entries.delete(key)
+			if (!entry.watched) this.#letGo(key, entry)
 			else if (due?.(key) !== false && (again || entry.snapshot.error?.kind !== 'unauthenticated')) reads.push(entry.refresh(due !== undefined))
 		}
 		return (await Promise.all(reads)).every((answered) => answered)
@@ -317,7 +362,10 @@ export class QueryStore {
 	drop(key: string): void {
 		const entry = this.#entries.get(key)
 		if (entry?.watched === true) entry.wipe()
-		else this.#entries.delete(key)
+		else if (entry !== undefined) {
+			entry.forget()
+			this.#letGo(key, entry)
+		}
 		this.#wiped()
 	}
 
@@ -325,7 +373,10 @@ export class QueryStore {
 	wipe(): void {
 		for (const [key, entry] of this.#entries) {
 			if (entry.watched) entry.wipe()
-			else this.#entries.delete(key)
+			else {
+				entry.forget()
+				this.#letGo(key, entry)
+			}
 		}
 		this.#wiped()
 	}
@@ -336,7 +387,7 @@ export class QueryStore {
 		for (const [key, entry] of this.#entries) {
 			if (!prefixes.some((prefix) => under(entry.target.id, prefix))) continue
 			if (entry.watched) loads.push(entry.load())
-			else this.#entries.delete(key)
+			else this.#letGo(key, entry)
 		}
 		await Promise.all(loads)
 	}

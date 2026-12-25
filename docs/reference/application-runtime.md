@@ -1589,6 +1589,9 @@ where it does not (AWS, Azure, Google Cloud, a database with too few connections
   same and connects again after the 5 s above. A connection that fails is tried again within 3 s, then after about 5, 15,
   30 and 60 s. Once it is back the page shows its grants again, and the hub says what changed since each was read; a person
   from outside is not told that something did, so their page reads. A WebSocket that a network blocks leaves the page with the clock;
+- reads the caller document (`<prefix>/__fabrika-me.json`) again whenever it was without a connection: once one is back,
+  and before each round of the clock while there is none. Is it another person's, everything the page read goes before
+  anything of theirs is shown. An open connection needs none of it: its renewal finds that it is not theirs;
 - answers `useLiveStatus()`: the state, `syncedAt` (what the page shows is no older), whether a newer release is deployed,
   and the connection's id.
 

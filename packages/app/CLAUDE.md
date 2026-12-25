@@ -191,7 +191,8 @@ src/
                       client of some groups of an RPC mount, from the group values alone; download, the call of an
                       attachment procedure; ResultOf, InputOf
     share.ts          shareKey: the key the share SPA's bootstrap kept
-    caller.ts         parsePageCaller: the caller document an SPA mount serves at <prefix>/__fabrika-me.json
+    caller.ts         parsePageCaller: the caller document an SPA mount serves at <prefix>/__fabrika-me.json; PagePerson:
+                      whether it names another person than before, who is shown nothing of theirs
     locale.ts         rememberSignInLocale: the language the next sign-in its proxy starts speaks (ADR-0077)
     rpc.ts            createRpcClient: the client of the { method, input } wire protocol (exported from the root)
     browser-config.ts   withPageConfig: <prefix>/__fabrika-config.json as the page reads it (not exported)
