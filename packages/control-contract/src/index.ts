@@ -589,7 +589,7 @@ export interface SurfaceEndpointDto {
 /**
  * What a surface note is about: an opaque root it takes, another origin it is callable from, a file it answers or
  * takes, an upload's body limit, a form's protection, a procedure's buckets and challenge (`guards`), how long it waits
- * for a body of what size and how long it runs (`limits`), a webhook's signature. A line that already says one
+ * for a body of what size and how long it runs (`limits`), a webhook's signature, the tool an agent calls it as. A line that already says one
  * (`AccessChangeDto.states`) lets the approval page leave that note out of the line's row.
  */
 export const SURFACE_NOTE_TOPICS = [
@@ -602,6 +602,7 @@ export const SURFACE_NOTE_TOPICS = [
 	'guards',
 	'limits',
 	'signature',
+	'tool',
 ] as const
 
 export type SurfaceNoteTopic = (typeof SURFACE_NOTE_TOPICS)[number]

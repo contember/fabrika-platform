@@ -26,6 +26,7 @@ import {
 	EFFECT_SECTIONS,
 	type EffectSection,
 	reviewReason,
+	statedTopics,
 	SUBJECT_TITLES,
 	surfaceNotes,
 } from '../../lib/access-changes'
@@ -591,7 +592,7 @@ function GroupRow(
  */
 function InFrontOf({ surface, changes }: { surface: SurfaceEndpointDto | undefined; changes: readonly AccessChangeDto[] }) {
 	if (surface === undefined) return <span className="muted">removed</span>
-	const stated = new Set(changes.flatMap((change) => change.states ?? []))
+	const stated = new Set(changes.flatMap(statedTopics))
 	const unsaid = surfaceNotes(surface).filter((note) => note.topic === undefined || !stated.has(note.topic))
 	const shown = unsaid.filter((note) => note.default !== true)
 	const defaults = unsaid.some((note) => note.default === true)

@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { effectCounts } from '../lib/access-changes'
+import { effectCounts, statedTopics } from '../lib/access-changes'
 import type { AccessChangeDto } from '../lib/api'
 import { ChangeList } from '../routes/approvals/detail'
 
@@ -25,6 +25,14 @@ const render = (crossOrigins?: readonly string[]) =>
 describe('access changes in the console', () => {
 	test('the approvals list counts each effect a change has, and leaves out the rest', () => {
 		expect(effectCounts([{ effect: 'narrows', line: 'Role `editor` loses `notes.delete`' }])).toBe('less access in 1 place')
+	})
+
+	test("a new tool's line says the tool's note itself, and the line of a changed tool does not", () => {
+		const line = { line: 'Endpoint `api.get` …', rule: 'endpoint.tool' }
+		expect(statedTopics({ ...line, effect: 'widens' })).toEqual(['tool'])
+		expect(statedTopics({ ...line, effect: 'neutral' })).toEqual([])
+		expect(statedTopics({ effect: 'widens', line: 'New endpoint `api.get`', states: ['cross-origin'] })).toEqual(['cross-origin'])
+		expect(statedTopics(ROLE)).toEqual([])
 	})
 
 	test('the summary leaves out the unchanged lines beside a line that changes access, and names them when they are all there is', () => {

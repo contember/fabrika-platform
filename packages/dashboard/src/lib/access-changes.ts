@@ -8,6 +8,7 @@ import {
 	type ChangeSubjectKind,
 	type SurfaceEndpointDto,
 	type SurfaceNoteDto,
+	type SurfaceNoteTopic,
 	type SurfaceReach,
 } from '@fabrika/control-contract'
 import { type Lamp, runLamp } from '../components/Status'
@@ -69,6 +70,14 @@ export type ShownNote = Pick<SurfaceNoteDto, 'text'> & Partial<Pick<SurfaceNoteD
 /** An endpoint's notes with what each is about, or as text alone when Control sent no facts. */
 export function surfaceNotes(endpoint: SurfaceEndpointDto): ShownNote[] {
 	return endpoint.noteFacts ?? endpoint.notes.map((text) => ({ text }))
+}
+
+/**
+ * The surface notes a line says already. The line of a new MCP tool holds the whole tool and lists no topic itself: a
+ * Control released before the topic would refuse to read the stored line.
+ */
+export function statedTopics({ rule, effect, states = [] }: AccessChangeDto): readonly SurfaceNoteTopic[] {
+	return rule === 'endpoint.tool' && effect === 'widens' ? [...states, 'tool'] : states
 }
 
 /** The same, inside a sentence: `reached by machines and signed-in people`. */

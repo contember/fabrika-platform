@@ -1114,6 +1114,11 @@ other environment, before the provider prepares anything, and the write maps a r
   `AppEnvDto.accessMap` and the approval detail's `ApprovalDto.accessMap` (`access-map.ts`) read the same snapshot by
   role: each role's actions, and once per action its endpoints, tables and member or link reach. They are additive
   fields; a console reads their absence as an older Control.
+- **An MCP tool is part of its endpoint (`compareTools`, `diff.ts`; ADR-0109).** `endpoint.tool` widens for a new tool,
+  in a first version too, narrows for a removed one, and is `neutral` for a changed name, description, hint or label. The
+  description stands in the line whole and as a JSON string, because a model outside the installation reads it. The
+  surface repeats the line under the note topic `tool`, and the endpoint's fragment of a plan entry holds the tool only
+  when there is one, so every other entry keeps its hash.
 - **A migration the environment applied, changed in the commit, fails the snapshot read before the build
   (`AppliedMigrationsChanged`, `read.ts`).** Applied means the stored snapshot of the environment's last succeeded run
   (`appliedMigrations`, `publish.ts`, which `unheldDataChanges` reads too), never the publication: a publication

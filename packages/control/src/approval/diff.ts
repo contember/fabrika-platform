@@ -39,6 +39,7 @@ import {
 	JOB_SITE_PREFIX,
 	type JobMailer,
 	LOCALES,
+	type McpToolArtifact,
 	MESSAGE_KINDS,
 	type MountArtifact,
 	type MountCompatibility,
@@ -62,6 +63,7 @@ import {
 	type TableActionArtifact,
 	tableActions,
 	type TablePolicyArtifact,
+	type UntrustedMarks,
 	type WebhookScheme,
 } from '@fabrika/auth-core'
 import {
@@ -463,6 +465,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	compareServices(changes, baseline.services ?? {}, candidate.services ?? {})
 	compareDeclared(changes, application, baseline.declared, candidate.declared, new Set([...relaySites(baseline), ...relaySites(candidate)]))
 	compareProcedures(changes, baseline, candidate)
+	compareTools(changes, baseline.mcpTools ?? {}, candidate.mcpTools ?? {})
 	compareDirectories(changes, baseline, candidate)
 }
 
@@ -576,6 +579,88 @@ function compareProcedures(changes: Changes, baseline: ContractArtifact, candida
 		}
 		changes.add(subject, ...named(name, procedureChanges(name, from, rules)))
 	}
+}
+
+/**
+ * The procedures an agent calls as MCP tools (ADR-0109). Whoever holds the endpoint's action reaches the same data with
+ * or without the tool, but a tool hands its answers to the model of whichever client the person works in, so a new one
+ * widens. Its description is what that model reads, so the line holds all of it, never a shortened form.
+ *
+ * No line of a tool has `states`: a stored line outlives a rollback of Control, and the parser of the release before
+ * refuses a topic it does not know, with the whole list of approvals. The page tells by the rule instead.
+ */
+function compareTools(
+	changes: Changes,
+	before: Readonly<Record<string, McpToolArtifact>>,
+	after: Readonly<Record<string, McpToolArtifact>>,
+): void {
+	for (const id of union(Object.keys(before), Object.keys(after))) {
+		const from = Object.hasOwn(before, id) ? before[id] : undefined
+		const to = Object.hasOwn(after, id) ? after[id] : undefined
+		const name = `Endpoint \`${id}\``
+		const lines = to === undefined
+			? from === undefined ? [] : [narrowing(`${name} is no longer the tool \`${from.name}\` for agents`)]
+			: from === undefined
+			? [widening(`${name} becomes callable by agents as the tool \`${to.name}\`${toolPhrase(to)}`)]
+			: toolChanges(name, from, to)
+		changes.add(subjectOf('endpoint', id), ...named(name, ruled('endpoint.tool', lines)))
+	}
+}
+
+function toolChanges(name: string, from: McpToolArtifact, to: McpToolArtifact): Line[] {
+	const lines: Line[] = []
+	if (from.name !== to.name) lines.push(neutral(`${name} is called by agents as the tool \`${to.name}\` instead of \`${from.name}\``))
+	if (from.description !== to.description) {
+		lines.push(neutral(`${name} describes its tool to a model as ${quoted(to.description)} instead of ${quoted(from.description)}`))
+	}
+	if (hintPhrase(from) !== hintPhrase(to)) lines.push(neutral(`${name} says of its tool that it ${hintPhrase(to)}`))
+	if (untrustedPhrase(from.untrusted) !== untrustedPhrase(to.untrusted)) {
+		lines.push(neutral(`${name} ${untrustedPhrase(to.untrusted)} in its tool's results`))
+	}
+	return lines
+}
+
+/** `, which only reads. It is described to a model as "…"`, with the texts its results label. */
+export function toolPhrase(tool: McpToolArtifact): string {
+	const labels = tool.untrusted === undefined ? '' : `, and ${untrustedPhrase(tool.untrusted)}`
+	return `, which ${hintPhrase(tool)}${labels}. It is described to a model as ${quoted(tool.description)}`
+}
+
+/** What the tool says it does to data. A client may ask its person before a destructive call; no hint decides anything. */
+function hintPhrase(tool: McpToolArtifact): string {
+	if (tool.destructive === undefined) return 'only reads'
+	return `${tool.destructive ? 'may overwrite or remove data' : 'changes data without overwriting or removing any'}${
+		tool.idempotent === true ? ', the same again when repeated' : ''
+	}`
+}
+
+function untrustedPhrase(marks: UntrustedMarks | undefined): string {
+	// In order of their paths: the order an output declares its fields in says nothing.
+	const places = marks === undefined ? [] : untrustedPlaces(marks, '').sort(compareText)
+	return places.length === 0 ? 'labels no text as written by outsiders' : `labels ${andList(places)} as written by outsiders`
+}
+
+/** `\`items[].brief\` (email)` for each marked text; the whole answer has no path. Two places never read alike. */
+function untrustedPlaces(marks: UntrustedMarks, path: string): string[] {
+	const dotted = (name: string) => (path === '' ? name : `${path}.${name}`)
+	const elements = marks.elements ?? []
+	return [
+		...(marks.source === undefined ? [] : [`${path === '' ? 'its whole answer' : `\`${path}\``} (${marks.source})`]),
+		...Object.entries(marks.fields ?? {}).flatMap(([name, inner]) =>
+			untrustedPlaces(inner, /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? dotted(name) : `${path}[${quoted(name)}]`)
+		),
+		...elements.flatMap((inner, position) => (inner === null ? [] : untrustedPlaces(inner, `${path}[${position}]`))),
+		...(marks.items === undefined ? [] : untrustedPlaces(marks.items, elements.length === 0 ? `${path}[]` : `${path}[${elements.length}...]`)),
+		...(marks.values === undefined ? [] : untrustedPlaces(marks.values, dotted('*'))),
+	]
+}
+
+/**
+ * A text in full, its line breaks, quotes and backticks escaped, so it cannot pass for the words around it nor for a name
+ * the dashboard sets as code.
+ */
+function quoted(text: string): string {
+	return JSON.stringify(text).replaceAll('`', '\\`')
 }
 
 const BUCKETS = [
