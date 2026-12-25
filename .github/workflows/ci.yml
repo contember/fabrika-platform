@@ -165,8 +165,8 @@ jobs:
       - name: Run a shard of the main suite
         run: bun run test:unit --shard=${{ matrix.shard }}/4 --timings=test-timings.json
 
-      # The isolated suites, spread over the shards by their measured time (36, 25, 13 and 10 s; the postgres.js run adds
-      # about 35 s to shard 4, the PgBouncer run about 15 s to shard 3).
+      # The isolated suites, spread over the shards by their measured time (36, 25, 13 and 10 s; shard 3 also takes
+      # the postgres.js run, about 50 s, and the PgBouncer run, about 20 s).
       - name: Run the builder suite
         if: matrix.shard == 1
         run: bun run test:builder
@@ -185,14 +185,14 @@ jobs:
         if: matrix.shard == 3
         run: bun run test:pooler
 
+      # The data layer's suites and the app's job suites again over postgres.js, the driver a Worker reaches Hyperdrive with.
+      - name: Run the data layer suites over postgres.js
+        if: matrix.shard == 3
+        run: bun run test:postgres-js
+
       - name: Run the example suites
         if: matrix.shard == 4
         run: bun run test:examples
-
-      # The data layer's suites and the app's job suites again over postgres.js, the driver a Worker reaches Hyperdrive with.
-      - name: Run the data layer suites over postgres.js
-        if: matrix.shard == 4
-        run: bun run test:postgres-js
 
   build:
     name: Build deployable artifacts
