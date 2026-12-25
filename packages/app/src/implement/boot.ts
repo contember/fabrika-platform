@@ -48,10 +48,10 @@ import { exportDescription } from '../contract/connect'
 import { containersOf } from '../contract/containers'
 import {
 	isProcedure,
+	isSurfaceSection,
 	type ProcedureDeclaration,
 	type ProcedureTreeDeclaration,
 	type RelayMountDeclaration,
-	SURFACE_SECTIONS,
 } from '../contract/declaration'
 import {
 	challengeRowId,
@@ -1159,7 +1159,7 @@ export function bindWorkerRelays(app: ContractImplementation, selection: WorkerS
 	installEgressGuard()
 	const { artifact, environment } = selection
 	const relays = Object.entries(app.contract.surface).flatMap(([name, mount]) =>
-		SURFACE_SECTIONS.some((section) => section === name) || typeof mount !== 'object' || !('kind' in mount) || mount.kind !== 'relay'
+		isSurfaceSection(name, mount) || typeof mount !== 'object' || !('kind' in mount) || mount.kind !== 'relay'
 			? []
 			: [{ name, mount }]
 	)
@@ -1317,7 +1317,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const handlers = app.handlers(options.environment.application, { capabilities: issuer.authority })
 	const declared = new Set<string>()
 	for (const [name, mount] of Object.entries(app.contract.surface)) {
-		if (SURFACE_SECTIONS.some((section) => section === name) || typeof mount !== 'object' || !('kind' in mount)) {
+		if (isSurfaceSection(name, mount) || typeof mount !== 'object' || !('kind' in mount)) {
 			continue
 		}
 		if (mount.kind === 'health') {

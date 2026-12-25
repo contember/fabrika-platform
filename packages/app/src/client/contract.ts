@@ -9,7 +9,7 @@ import type { RpcCaller } from '@fabrika/auth-core'
 import { z } from 'zod/v4'
 import { type AttachmentBrand, attachmentOf } from '../contract/attachment'
 import type { Unavailable } from '../contract/context'
-import { isProcedure, type ProcedureTreeDeclaration, type ProcedureType, SURFACE_SECTIONS } from '../contract/declaration'
+import { isProcedure, isSurfaceSection, type ProcedureTreeDeclaration, type ProcedureType } from '../contract/declaration'
 import { FILE_INPUT_PART } from '../contract/defaults'
 import { challengePath, declaredChallengeAction, joinPath, LINK_API_SEGMENT, procedurePath } from '../contract/defaults'
 import type { AnyContract, InputSchema, Procedure, Schema, SchemaInput, SchemaOutput, Surface } from '../contract/define'
@@ -528,7 +528,7 @@ export function createClient<const C extends AnyContract, const M extends Client
 ): ContractClient<C, M> {
 	const options: ClientOptions = rest[0] ?? {}
 	const surface: Surface = contract.surface
-	const node = SURFACE_SECTIONS.some((section) => section === mount) ? undefined : surface[mount]
+	const node = isSurfaceSection(mount, surface[mount]) ? undefined : surface[mount]
 	if (typeof node !== 'object' || !('kind' in node) || (node.kind !== 'rpc' && node.kind !== 'link')) {
 		throw new Error(`'${mount}' is not an RPC or link mount of the contract`)
 	}

@@ -1,7 +1,16 @@
 // Every default and every generated path of the contract, in one place. `buildArtifact` applies them; a reader of
 // source reaches them only through `buildArtifact`, so both producers emit the same artifact.
 
-import { type BodyAdmission, type ChallengeProvider, type EndpointRow, LIVE_RENEW_PATH, LIVE_SOCKET_PATH, RELAY_MAX_BYTES } from '@fabrika/auth-core'
+import {
+	type BodyAdmission,
+	type ChallengeProvider,
+	type ContractArtifact,
+	type EndpointRow,
+	LIVE_JOIN_PATH,
+	LIVE_RENEW_PATH,
+	LIVE_SOCKET_PATH,
+	RELAY_MAX_BYTES,
+} from '@fabrika/auth-core'
 import { WORKER_BLOB_SOURCE } from '@fabrika/proxy-core/headers'
 
 export const CONTRACT_DEFAULTS = {
@@ -217,26 +226,26 @@ export const PUSH_SERVICE_ORIGINS: readonly string[] = Object.freeze([
 /** The live connection's rows (ADR-0105): the one a page opens it at, and the one it has the proxy decide it again at. */
 export const LIVE_SOCKET_ROW_ID = '__fabrika.live.socket'
 export const LIVE_RENEW_ROW_ID = '__fabrika.live.renew'
-/** The renewal's body: `{ connection }`, one id. */
+export const LIVE_JOIN_ROW_ID = '__fabrika.live.join'
+/** The renewal's body: `{ connection }`, one id. A join's: `{ room, key }`, or `{ online: true }`. */
 export const LIVE_RENEW_MAX_BYTES = 1024
 
-/**
- * Every row a contract with `realtime` gets, sorted by id: `buildArtifact` writes these, and an artifact holds exactly
- * these. Only a signed-in person opens a connection, with any permission here; what they hear of is decided by query.
- */
-export const LIVE_ROWS: readonly EndpointRow[] = Object.freeze([
-	{
-		id: LIVE_RENEW_ROW_ID,
-		source: { kind: 'live', name: 'renew' },
-		kind: 'mutation',
-		method: 'POST',
-		path: LIVE_RENEW_PATH,
-		callers: ['human'],
-		requirement: { kind: 'member' },
-		admission: { contentTypes: ['application/json'], maxBytes: LIVE_RENEW_MAX_BYTES },
-		input: null,
-		output: null,
-	},
+/** A mutation of the framework's at the live connection: only a signed-in person asks there. */
+const liveMutation = (id: string, name: string, path: string): EndpointRow => ({
+	id,
+	source: { kind: 'live', name },
+	kind: 'mutation',
+	method: 'POST',
+	path,
+	callers: ['human'],
+	requirement: { kind: 'member' },
+	admission: { contentTypes: ['application/json'], maxBytes: LIVE_RENEW_MAX_BYTES },
+	input: null,
+	output: null,
+})
+
+const LIVE_ROWS: readonly EndpointRow[] = Object.freeze([
+	liveMutation(LIVE_RENEW_ROW_ID, 'renew', LIVE_RENEW_PATH),
 	{
 		id: LIVE_SOCKET_ROW_ID,
 		source: { kind: 'live', name: 'socket' },
@@ -250,6 +259,18 @@ export const LIVE_ROWS: readonly EndpointRow[] = Object.freeze([
 		output: null,
 	},
 ])
+const LIVE_JOIN_ROW = Object.freeze(liveMutation(LIVE_JOIN_ROW_ID, 'join', LIVE_JOIN_PATH))
+
+/** Whether people of the contract may see each other (ADR-0112): it declares a room, or who is online. */
+export const showsPeople = ({ rooms, online }: Pick<ContractArtifact, 'rooms' | 'online'>): boolean => rooms !== undefined || online !== undefined
+
+/**
+ * Every row a contract with `realtime` gets, sorted by id: `buildArtifact` writes these, and an artifact holds exactly
+ * these. Only a signed-in person opens a connection, with any permission here; what they hear of is decided by query,
+ * and whom they see by room.
+ */
+export const liveRows = (contract: Pick<ContractArtifact, 'rooms' | 'online'>): readonly EndpointRow[] =>
+	showsPeople(contract) ? [LIVE_JOIN_ROW, ...LIVE_ROWS] : LIVE_ROWS
 
 export function challengePath(action: string): string {
 	return `${CHALLENGE_PREFIX}/${action}`

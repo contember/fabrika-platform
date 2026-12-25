@@ -58,6 +58,7 @@ import {
 	relaySite,
 	type RevealsArtifact,
 	type RoleArtifact,
+	type RoomArtifact,
 	type SchemaShape,
 	type ServiceArtifact,
 	type StringShape,
@@ -285,6 +286,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	changes.add(application, ...terminalChanges(baseline, candidate))
 	changes.add(application, ...notificationsChanges(baseline, candidate))
 	changes.add(application, ...realtimeChanges(baseline, candidate))
+	changes.add(application, ...presenceChanges(baseline, candidate))
 	for (const [name, lines] of liveTableChanges(baseline, candidate)) changes.add(subjectOf('table', name), ...lines)
 	changes.add(application, ...databaseChanges(baseline, candidate))
 	const mountsShown = compareEndpoints(changes, baseline, candidate)
@@ -2750,6 +2752,50 @@ function realtimeChanges(baseline: ContractArtifact, candidate: ContractArtifact
 			)
 			: narrowing("People's open pages no longer hold a live connection"),
 	])
+}
+
+/**
+ * Who sees who else is there (ADR-0112): each room with what it takes to join it, what one says of oneself there, and
+ * whether a person from outside is shown anybody; and who sees who has the application open.
+ */
+function presenceChanges(baseline: ContractArtifact, candidate: ContractArtifact): RuledLine[] {
+	const lines = union(Object.keys(baseline.rooms ?? {}), Object.keys(candidate.rooms ?? {})).flatMap((name) => {
+		const [was, is] = [ownRoom(baseline, name), ownRoom(candidate, name)]
+		if (is === undefined) return [narrowing(`Room \`${name}\` is removed: nobody sees who else is there`)]
+		const who = `Whoever holds \`${is.action}\` on a \`${is.on}\` sees who else has it open (room \`${name}\`)`
+		const said = `, and of each ${listOf(fieldsOf(is), 'nothing more')}`
+		if (was === undefined) return [widening(`${who}${said}`), ...(is.showToExternal === 'active' ? [widening(activeLine(name))] : [])]
+		const gained = !alike(was.state, is.state)
+		return [
+			...(was.on !== is.on || was.action !== is.action
+				? [widening(`${who}${said}`)]
+				: gained
+				? [widening(`In room \`${name}\` people say ${listOf(fieldsOf(is), 'nothing')} of themselves`)]
+				: []),
+			...(was.showToExternal === is.showToExternal
+				? (is.showToExternal === 'active' && !alike(was.expires, is.expires) ? [widening(activeLine(name))] : [])
+				: [is.showToExternal === 'active' ? widening(activeLine(name)) : narrowing(`Room \`${name}\` no longer shows anybody to a person from outside`)]),
+			...(alike(was.expires, is.expires) ? [] : [neutral(`In room \`${name}\` ${expiresPhrase(is)}`)]),
+		]
+	})
+	const [saw, sees] = [baseline.online?.action, candidate.online?.action]
+	if (saw !== sees) {
+		lines.push(
+			sees === undefined
+				? narrowing('Nobody sees any more who has the application open')
+				: widening(`Whoever of the organisation's own people holds \`${sees}\` in the whole application sees who of them has it open`),
+		)
+	}
+	return ruled('application.presence', lines)
+}
+
+const alike = (one: unknown, other: unknown): boolean => canonicalJson(one ?? null) === canonicalJson(other ?? null)
+const ownRoom = ({ rooms = {} }: ContractArtifact, name: string): RoomArtifact | undefined => Object.hasOwn(rooms, name) ? rooms[name] : undefined
+const fieldsOf = ({ state }: RoomArtifact): readonly string[] => state.type === 'object' ? Object.keys(state.fields).sort(compareText) : []
+const activeLine = (name: string): string => `Room \`${name}\` shows a person from outside whoever is active there right now, by their id`
+const expiresPhrase = ({ expires = {} }: RoomArtifact): string => {
+	const fields = Object.entries(expires).map(([field, seconds]) => `\`${field}\` turns off after ${seconds} s`)
+	return fields.length === 0 ? 'nothing turns off by itself' : fields.join(', ')
 }
 
 /**

@@ -377,6 +377,47 @@ describe('classifyAccess', () => {
 		})
 	})
 
+	test('a room and who sees who is online are said with what they take, beside the row a page joins at (ADR-0112)', () => {
+		const live = snapshot(realtime, told())
+		if (live.contract === null) throw new Error('the live contract is read')
+		const { contract } = live
+		const present = (present: Pick<typeof contract, 'rooms' | 'online'>): AccessSnapshot => ({ ...live, contract: { ...contract, ...present } })
+		const state = { type: 'object', fields: { typing: { type: 'boolean' } } } as const
+		const note = { on: 'note', action: 'notes.read', state, expires: { typing: 5 } } as const
+		const said = (from: AccessSnapshot, to: AccessSnapshot) => classifyAccess(from, to).changes.map(({ effect, line }) => [effect, line])
+		const active = ['widens', 'Room `note` shows a person from outside whoever is active there right now, by their id']
+
+		expect(said(live, present({ rooms: { note } }))).toEqual([
+			['widens', 'Whoever holds `notes.read` on a `note` sees who else has it open (room `note`), and of each `typing`'],
+		])
+		expect(said(live, present({ rooms: { note: { ...note, showToExternal: 'active' } } }))).toContainEqual(active)
+		expect(said(present({ rooms: { note } }), present({ rooms: { note: { ...note, showToExternal: 'active' } } }))).toEqual([active])
+		expect(said(present({ rooms: { note: { ...note, showToExternal: 'active' } } }), present({ rooms: { note } }))).toEqual([
+			['narrows', 'Room `note` no longer shows anybody to a person from outside'],
+		])
+		const wider = { type: 'object', fields: { typing: { type: 'boolean' }, line: { type: 'optional', inner: { type: 'boolean' } } } } as const
+		expect(said(present({ rooms: { note } }), present({ rooms: { note: { ...note, state: wider } } }))).toEqual([
+			['widens', 'In room `note` people say `line`, `typing` of themselves'],
+		])
+		expect(said(present({ rooms: { note } }), present({ rooms: { note: { ...note, action: 'notes.write' } } }))).toEqual([
+			['widens', 'Whoever holds `notes.write` on a `note` sees who else has it open (room `note`), and of each `typing`'],
+		])
+		expect(said(present({ rooms: { note } }), present({ rooms: { note: { ...note, expires: { typing: 9 } } } }))).toEqual([
+			['neutral', 'In room `note` `typing` turns off after 9 s'],
+		])
+		expect(said(present({ rooms: { note } }), live)).toEqual([['narrows', 'Room `note` is removed: nobody sees who else is there']])
+		expect(said(live, present({ online: { action: 'notes.read' } }))).toEqual([
+			['widens', "Whoever of the organisation's own people holds `notes.read` in the whole application sees who of them has it open"],
+		])
+		expect(said(present({ online: { action: 'notes.read' } }), live)).toEqual([['narrows', 'Nobody sees any more who has the application open']])
+		// The row of a contract as it is built.
+		const built = edited("health: c.health('/healthz'),", "health: c.health('/healthz'),\n\tonline: { action: 'notes.read' },", realtime)
+		expect(said(live, snapshot(built, told()))).toContainEqual([
+			'widens',
+			'New endpoint `__fabrika.live.join` (POST /__fabrika/live/join) for human callers who are members',
+		])
+	})
+
 	test('who hears of a table is said where it is not everybody who reads it, and a step to more people widens (ADR-0106)', () => {
 		const said = (from: AccessSnapshot, to: AccessSnapshot) => classifyAccess(from, to).changes.filter((change) => change.line.includes('`notes`'))
 		const [silent, everybody, author, editor] = [{ notes: NOTES_TABLE }, told(), told('author'), told('editor')].map((tables) =>

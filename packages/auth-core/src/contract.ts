@@ -90,6 +90,13 @@ export interface ContractArtifact extends EndpointTable {
 	 */
 	readonly realtime?: true
 	/**
+	 * Where people see who else is there (ADR-0112), by name. The table then holds `LIVE_JOIN_PATH`. Absent unless
+	 * declared, so the digest stays.
+	 */
+	readonly rooms?: Readonly<Record<string, RoomArtifact>>
+	/** Whoever holds `action` as a global grant sees who has the application open (ADR-0112). Absent unless declared. */
+	readonly online?: { readonly action: string }
+	/**
 	 * What each procedure of the staged kit admits and how long it runs, by endpoint id, with every default applied: the
 	 * rules the application applies itself, beside the row the proxy applies. Absent for a contract with no such
 	 * procedure (a `defineContract` one, an older release's), so its digest stays.
@@ -109,6 +116,21 @@ export interface ContractArtifact extends EndpointTable {
 export interface TokenPurposeArtifact {
 	readonly claims: SchemaShape
 	readonly maxDays: number
+}
+
+/**
+ * A room of the live connection (ADR-0112): the people who have one object of dimension `on` open, each with a small state.
+ */
+export interface RoomArtifact {
+	readonly on: string
+	/** What a person needs on the object to join, checked as an endpoint's `{ action, on }`. */
+	readonly action: string
+	/** An object; `roomProblems` of `@fabrika/app` says which fields it may have. */
+	readonly state: SchemaShape
+	/** Fields that turn off by themselves this many seconds after they were last set. Absent without any. */
+	readonly expires?: Readonly<Record<string, number>>
+	/** An external person is shown whoever has a field of `expires` on. Absent for a room that shows them nobody. */
+	readonly showToExternal?: 'active'
 }
 
 /**
@@ -215,6 +237,9 @@ export const LIVE_SOCKET_PATH = `${LIVE_PREFIX}/socket`
 
 /** Where a page extends its live connection, so the proxy decides again: a mutation of the framework's. */
 export const LIVE_RENEW_PATH = `${LIVE_PREFIX}/renew`
+
+/** Where a page asks for the grant that lets it into a room (ADR-0112): a mutation of the framework's. */
+export const LIVE_JOIN_PATH = `${LIVE_PREFIX}/join`
 
 /** Whether a row is one of the live connection's: only a page's script asks there, with a browser session. */
 export function isLivePath(path: string): boolean {
