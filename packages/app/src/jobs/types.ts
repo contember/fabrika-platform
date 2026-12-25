@@ -1,6 +1,7 @@
 // The handler types of a contract's jobs: one handler per `c.cron` job under `handlers.jobs`, each with a context
 // that reaches only the actions the job declares. A job has no request and no caller, so there is no `input`.
 
+import type { MemberAccessState } from '@fabrika/auth-core'
 import type { EmailDeliveryResult, EmailSenderCapabilities } from '@fabrika/email'
 import type { CronJob, DimensionOf } from '../contract/define'
 import type { FileRef } from '../contract/file'
@@ -85,6 +86,38 @@ export interface AppMail {
 	send(message: AppMailMessage, signal?: AbortSignal): Promise<EmailDeliveryResult>
 	/** `mayRetryDelivery` over this transport: true only for an `EmailDeliveryError` that is safe to send again. */
 	mayRetry(error: unknown): boolean
+}
+
+/** A change of one person's access to the application: by principal id, never a name or an address. */
+export interface MemberChange {
+	readonly principalId: string
+	/**
+	 * Where the access stands now, not what happened: `active` holds a role again, `no_access` holds none any more,
+	 * `disabled` was disabled by an administrator, `erased` is a person IAM no longer knows.
+	 */
+	readonly state: MemberAccessState
+	/** When it changed (ISO 8601, UTC). It names the change: the person's next one has a later time. */
+	readonly changedAt: string
+}
+
+/** `ctx.memberChanges` of the job that declares `memberChanges: true`. */
+export interface PendingMemberChanges {
+	/**
+	 * The changes the job has not marked handled, oldest first: at most `limit` (50 by default, 1 to 500). A person has one
+	 * at most, the latest. With `includeInitial`, also everyone as they stood when first seen, who otherwise wait for
+	 * nobody: what a job that sets something up for the people already there reads once.
+	 */
+	pending(options?: { readonly limit?: number; readonly includeInitial?: boolean }): Promise<readonly MemberChange[]>
+}
+
+/** `tx.memberChanges` of the same job, inside `ctx.transaction`. */
+export interface HandledMemberChanges {
+	/**
+	 * Marks `change` handled, with everything else this transaction writes. `false`: it no longer waits, or the person
+	 * changed again since it was read; then nothing is marked, and the newer change is read next. Until it is marked, the
+	 * change is delivered again.
+	 */
+	done(change: MemberChange): Promise<boolean>
 }
 
 export type JobHandler<A extends string, D extends string> = (args: { readonly ctx: JobContext<A, D> }) => void | Promise<void>

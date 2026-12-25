@@ -55,14 +55,22 @@ export function schemaFromContract(artifact: ContractArtifact): AppSchema {
 }
 
 /**
- * Every job, webhook and public procedure with its exact actions, a job with the link mount it declares it `issues`, and
- * every consumer of an export with the actions of the export rows it may call: what each workload key carries (ADR-0022
+ * Every job, webhook and public procedure with its exact actions, a job with the link mount it declares it `issues` and
+ * whether it reads the changes of people's access, and every consumer of an export with the actions of the export rows it may call: what each workload key carries (ADR-0022
  * "Principal kinds").
  */
 function workloadsOf(artifact: ContractArtifact): AppWorkloadDef[] {
 	const own = contractWorkloads(artifact).map((workload): AppWorkloadDef => {
-		const issues = workload.kind === 'job' ? (artifact.declared?.[`${JOB_SITE_PREFIX}${workload.name}`]?.issues ?? null) : null
-		return { kind: workload.kind, name: workload.name, actions: [...workload.actions], ...(issues === null ? {} : { issues }) }
+		const reach = workload.kind === 'job' ? artifact.declared?.[`${JOB_SITE_PREFIX}${workload.name}`] : undefined
+		const issues = reach?.issues ?? null
+		return {
+			kind: workload.kind,
+			name: workload.name,
+			actions: [...workload.actions],
+			...(issues === null ? {} : { issues }),
+			// Absent unless declared, so every other application's schema stays as it was (ADR-0062).
+			...(reach?.memberChanges === true ? { memberChanges: true } : {}),
+		}
 	})
 	const consumers = new Map<string, Set<string>>()
 	for (const row of artifact.endpoints) {

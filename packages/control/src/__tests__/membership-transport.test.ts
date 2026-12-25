@@ -91,6 +91,9 @@ describe('needsMembershipTransport', () => {
 		expect(needsMembershipTransport(null)).toBe(false)
 		// The identifications at a terminal travel on the same transport (ADR-0067).
 		expect(needsMembershipTransport({ ...plain, terminal: { identify: '/identify' } })).toBe(true)
+		// And so does the question of who lost access (ADR-0111).
+		const reading = { sql: null, unscoped: {}, connect: [], issues: null, memberChanges: true } as const
+		expect(needsMembershipTransport({ ...plain, declared: { 'job:digest': reading } })).toBe(true)
 	})
 
 	test('an endpoint on or in a dimension with members, or below one, needs it for its member directory; a list over one does not', () => {

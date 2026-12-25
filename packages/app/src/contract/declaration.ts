@@ -88,6 +88,7 @@ export const DECLARED_FIELDS = [
 	'connect',
 	'issues',
 	'mailer',
+	'memberChanges',
 	'kicks',
 	'binds',
 	'signs',
@@ -110,7 +111,7 @@ export function kitUnknownOptions(options: object, builder: Builder): string[] {
 }
 
 /**
- * The reach a site of the staged kit declares, as written (`sql`, `unscoped`, `connect`, `issues`, `mailer`, `kicks`, `binds`, `signs`, `egress`,
+ * The reach a site of the staged kit declares, as written (`sql`, `unscoped`, `connect`, `issues`, `mailer`, `memberChanges`, `kicks`, `binds`, `signs`, `egress`,
  * `clientCertificates`, `services`): only the fields
  * its options carry. Unchecked here: the static reader copies what the source holds, and `buildArtifact` parses it.
  */
@@ -120,6 +121,7 @@ export interface DeclaredDeclaration {
 	readonly connect?: unknown
 	readonly issues?: unknown
 	readonly mailer?: unknown
+	readonly memberChanges?: unknown
 	readonly kicks?: unknown
 	readonly binds?: unknown
 	readonly signs?: unknown
@@ -136,6 +138,7 @@ export function declaredOf(options: DeclaredDeclaration): DeclaredDeclaration {
 		...(options.connect === undefined ? {} : { connect: options.connect }),
 		...(options.issues === undefined ? {} : { issues: options.issues }),
 		...(options.mailer === undefined ? {} : { mailer: options.mailer }),
+		...(options.memberChanges === undefined ? {} : { memberChanges: options.memberChanges }),
 		...(options.kicks === undefined ? {} : { kicks: options.kicks }),
 		...(options.binds === undefined ? {} : { binds: options.binds }),
 		...(options.signs === undefined ? {} : { signs: options.signs }),

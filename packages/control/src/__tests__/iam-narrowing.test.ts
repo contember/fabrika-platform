@@ -354,6 +354,17 @@ describe('narrowingOf', () => {
 		expect(narrowing.schema.roles.reader?.permissions).toEqual([])
 	})
 
+	test('a job that no longer reads who lost access stops at once; one that starts waits for the deploy', () => {
+		const workload = { kind: 'job', name: 'offboard', actions: ['notes.read'] } as const
+		const reading: AppSchema = { ...base, workloads: [{ ...workload, actions: ['notes.read'], memberChanges: true }] }
+		const silent: AppSchema = { ...base, workloads: [{ ...workload, actions: ['notes.read'] }] }
+		const narrowing = narrowingOf(reading, silent)
+		if (narrowing.kind !== 'narrowing') throw new Error(`expected a narrowing, got ${narrowing.kind}`)
+		expect(narrowing.schema.workloads).toEqual([{ kind: 'job', name: 'offboard', actions: ['notes.read'] }])
+		expect(narrowingOf(silent, reading)).toEqual({ kind: 'none' })
+		expect(narrowingOf(reading, reading)).toEqual({ kind: 'none' })
+	})
+
 	test('an unchanged schema narrows nothing, an empty assigner list included', () => {
 		const roles = { ...base.roles, owner: { name: 'owner', permissions: ['notes.read'], member: { scope: 'workspace', assignableBy: [] } } }
 		expect(narrowingOf({ ...base, roles }, { ...base, roles })).toEqual({ kind: 'none' })
