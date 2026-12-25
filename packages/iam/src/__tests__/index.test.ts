@@ -296,6 +296,20 @@ describe('Propustka RPC entrypoint (TEST-4)', () => {
 		db.run("INSERT INTO app_actions (app, action, description) VALUES ('operations', 'report.read', NULL)")
 	})
 
+	test('scheduled() prunes past the retention, through waitUntil', async () => {
+		const now = Math.floor(Date.now() / 1000)
+		for (const [request, createdAt] of [['old', now - 40 * 86_400], ['recent', now - 86_400]] as const) {
+			db.run(`INSERT INTO auth_log (request_id, app, kind, decision, created_at) VALUES (?, 'operations', 'authenticate', 'allow', ?)`, [
+				request,
+				createdAt,
+			])
+		}
+		const ctx = makeCtx()
+		await makeEntrypoint(ctx, makeEnv(db)).scheduled({ cron: '0 3 * * *', scheduledTime: now * 1000, noRetry: () => {} })
+		await settle(ctx)
+		expect(db.query('SELECT request_id FROM auth_log').all()).toEqual([{ request_id: 'recent' }])
+	})
+
 	test('device management on the Worker binding matches the shared RPC implementation', async () => {
 		const ctx = makeCtx()
 		const env = makeEnv(db)
