@@ -1,4 +1,4 @@
-import type { AppEnvKind } from '@fabrika/control-contract'
+import { type AppEnvKind, ENVIRONMENT_MCP_MODES, type EnvironmentMcpMode } from '@fabrika/control-contract'
 import { z } from 'zod'
 
 // ── Row shapes (snake_case, as migrations/0001_init.sql defines) ───────────────
@@ -67,6 +67,8 @@ export interface AppEnvRow {
 	suspended_at: number | null
 	/** On Cloudflare, the maintenance mode `resume` restores; NULL on a provider whose namespace proxy suspends. */
 	suspended_from_mode: 'open' | 'read-only' | null
+	/** Which clients the environment serves MCP tools to (ADR-0109); read through `appEnvMcp`. */
+	mcp: string
 	created_at: number
 }
 
@@ -83,6 +85,17 @@ export function appEnvCrossOrigins(row: Pick<AppEnvRow, 'app_id' | 'env' | 'cros
 export function crossOriginsField(row: Pick<AppEnvRow, 'app_id' | 'env' | 'cross_origins_json'>): { readonly crossOrigins?: readonly string[] } {
 	const origins = appEnvCrossOrigins(row)
 	return origins.length === 0 ? {} : { crossOrigins: origins }
+}
+
+/** The clients the environment serves tools to; a value of a later release is `off`, so a rollback serves nobody. */
+export function appEnvMcp(row: Pick<AppEnvRow, 'mcp'>): EnvironmentMcpMode {
+	return ENVIRONMENT_MCP_MODES.find((mode) => mode === row.mcp) ?? 'off'
+}
+
+/** The setting as a provider takes it (`ProviderEnvironment`, `ProviderNamespaceMember`): absent when it serves none. */
+export function mcpField(row: Pick<AppEnvRow, 'mcp'>): { readonly mcp?: 'cli' } {
+	const mode = appEnvMcp(row)
+	return mode === 'off' ? {} : { mcp: mode }
 }
 
 export type DeploymentNamespaceState = 'pending' | 'provisioning' | 'ready' | 'failed'

@@ -80,6 +80,8 @@ import type {
 	RunLogResponse,
 	RunStatus,
 	RunTailResponse,
+	SetEnvironmentMcpRequest,
+	SetEnvironmentMcpResponse,
 	SetEnvironmentProtectionRequest,
 	StartGitHubSourceConnectionRequest,
 	StartGitHubSourceConnectionResponse,
@@ -263,6 +265,11 @@ export interface ControlRpcContract {
 			protect: RpcProcedure<SetEnvironmentProtectionRequest, AppEnvDto>
 			/** A passkey challenge bound to one change that weakens a passkey on deciding; the same person and right as `protect`. */
 			protectChallenge: RpcProcedure<ProtectionChallengeInput, ApprovalStepUpChallenge>
+			/**
+			 * Which clients the environment serves its MCP tools to (ADR-0109). A person in the console with `access.approve`
+			 * for the whole installation; live once the namespace proxy is, on Cloudflare with the next deploy.
+			 */
+			setMcp: RpcProcedure<SetEnvironmentMcpRequest, SetEnvironmentMcpResponse>
 			/** The environment's next deploy retires the key its signed tokens are signed with and signs with a new one. */
 			rotateTokenKey: RpcProcedure<AppEnvironmentInput, RotateTokenKeyResponse>
 			/**
