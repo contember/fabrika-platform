@@ -121,8 +121,14 @@ of it under `fabrika_live_`, which a migration may not use. The step that puts t
 - on SQLite by the object's boot, in the transaction of its migrations, from the contract of the release that boots.
 
 It compares the catalog with what the contract asks for and touches only a table that differs, so an ordinary deploy
-takes no lock for it. It drops anything else under the prefix. A contract without `realtime` asks for nothing, so taking
-the declaration away takes the triggers with it, and an application that never had it is not changed by a line.
+takes no lock for it. A contract without `realtime` asks for nothing, so taking the declaration away takes the triggers
+with it, and an application that never had it is not changed by a line.
+
+**It drops triggers and trigger functions, and nothing that could hold data.** One under the prefix that the contract does
+not ask for was left by another release or made by hand, and either way it writes on every change of its table, so it goes
+and the log names it. A table, a view, a sequence, a type or any other routine there stops the deploy with
+`live_triggers_foreign` before anything is changed. Only after a rollback is it left as it is and logged: a later release
+of the framework may have such a table.
 
 **A write never fails because of a trigger.** A migration may drop or rename a column that a trigger reads, and the version
 still serving would then fail on its next write. So the migration's own transaction ends by dropping the live triggers of

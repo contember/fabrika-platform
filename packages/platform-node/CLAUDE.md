@@ -90,8 +90,10 @@ Read this before moving a service onto this driver.
   `@fabrika/db`'s codegen runs the same `databaseCodeQuery` against the whole manifest.
 - **The live triggers are the one database code that no migration declares** (ADR-0106, `live-triggers.ts`).
   `installLiveTriggers` runs last, after the runtime role's grants (the version still serving writes through a trigger as
-  soon as it stands, with its own rights), brings every object under
-  `fabrika_live_` to what the contract asks for and touches only a table that differs; `databaseCodeQuery` leaves that
+  soon as it stands, with its own rights), brings the triggers and trigger functions under
+  `fabrika_live_` to what the contract asks for and touches only a table that differs. **Whatever else has that name it
+  never drops**: it fails with `live_triggers_foreign` before it changes anything, and in a database ahead of the release
+  leaves it and logs it. `databaseCodeQuery` leaves that
   prefix to it, except code that escapes integrity. `liveTriggers` of the application's migrations carries the functions:
   `undefined` leaves what stands (a contract that cannot be read), `functions: []` removes all. A migration's
   transaction writes no topic (`fabrika.live_off`) and ends by dropping the triggers of a table that lost a column they

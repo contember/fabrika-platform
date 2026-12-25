@@ -254,14 +254,18 @@ async function installLive(db: SqlDatabase, plan: PostgresMigrationPlan, applied
 	if (application?.liveTriggers === undefined) return
 	const { functions, log } = application.liveTriggers
 	try {
-		const { changed, untold } = await installLiveTriggers(db, application.schema, functions, () => applicationSettings(db, application))
-		if (changed.length > 0) log?.(`live triggers brought to the contract: ${changed.join(', ')}`)
-		if (untold.length === 0) return
-		const without = untold.map(({ table, lacks }) => `${table} (${lacks.join(', ')})`).join(', ')
 		const files = new Set(
 			plan.bundles.flatMap((bundle) => bundle.migrations.map((migration) => postgresMigrationIdentity(bundle.name, migration.name))),
 		)
-		if ([...applied.keys()].every((identity) => files.has(identity))) {
+		const ahead = [...applied.keys()].some((identity) => !files.has(identity))
+		const settings = () => applicationSettings(db, application)
+		const { changed, removed, foreign, untold } = await installLiveTriggers(db, application.schema, functions, { settings, ahead })
+		if (changed.length > 0) log?.(`live triggers brought to the contract: ${changed.join(', ')}`)
+		if (removed.length > 0) log?.(`live triggers the contract does not ask for were dropped: ${removed.join(', ')}`)
+		if (foreign.length > 0) log?.(`left as a later release made it: ${foreign.join(', ')}`)
+		if (untold.length === 0) return
+		const without = untold.map(({ table, lacks }) => `${table} (${lacks.join(', ')})`).join(', ')
+		if (!ahead) {
 			throw new PostgresMigrationError(`live_triggers_missing: the database lacks what the live triggers of the contract read: ${without}`)
 		}
 		log?.(`no live triggers, since a later release took away what they read: ${without}`)

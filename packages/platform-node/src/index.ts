@@ -108,7 +108,7 @@ export {
 	type PostgresJobQueueOptions,
 } from './job-queue-postgres'
 export type { LiveTriggerFunction } from './live-trigger-names'
-export { installLiveTriggers, type LiveTriggersResult, type LiveTriggersStep } from './live-triggers'
+export { installLiveTriggers, type LiveTriggersOptions, type LiveTriggersResult, type LiveTriggersStep } from './live-triggers'
 export type { DatabaseObject, DatabaseObjectKind } from './migration-classify'
 export { rewritePlaceholders, type RewrittenSql } from './placeholders'
 export { postgresFailureText } from './postgres-failure'
