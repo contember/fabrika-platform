@@ -104,6 +104,52 @@ export interface ContractArtifact extends EndpointTable {
 	readonly tokens?: Readonly<Record<string, TokenPurposeArtifact>>
 	/** `owned`: the application owns its database and the platform reads no data layer (ADR-0098). Absent unless declared. */
 	readonly database?: 'owned'
+	/**
+	 * The procedures an agent may call as an MCP tool (`mcp: { name, description }` of a procedure whose group admits
+	 * `agent`, ADR-0109), by endpoint id. The endpoint's own row decides every call, so a tool changes no row and no
+	 * endpoint digest. Absent unless declared, so the digest stays.
+	 */
+	readonly mcpTools?: Readonly<Record<string, McpToolArtifact>>
+}
+
+/**
+ * One procedure as an MCP tool: the name and the description a model reads. Whether it only reads follows from the
+ * endpoint's kind; `destructive` and `idempotent` stand on a mutation only, and always.
+ */
+export interface McpToolArtifact {
+	readonly name: string
+	readonly description: string
+	/** The mutation may overwrite or remove what is there; `true` unless declared otherwise. */
+	readonly destructive?: boolean
+	/** The mutation repeated with the same input changes nothing more; `false` unless declared otherwise. */
+	readonly idempotent?: boolean
+	/**
+	 * Where the output holds texts of outsiders (`untrusted(z.string(), 'email')`), which the tool's result labels as
+	 * content. The endpoint's row and its own answer do not change by it. Absent where the output holds none.
+	 */
+	readonly untrusted?: UntrustedMarks
+}
+
+/** Where a text people outside the organization wrote came from, as `untrusted(schema, source)` names it. */
+export type UntrustedSource = 'call' | 'chat' | 'email' | 'file' | 'form' | 'web'
+
+/**
+ * How a labelled text says where it came from. `mixed`: the options of a union put texts of several sources at one place,
+ * and which option an answer is, only the application knows.
+ */
+export type UntrustedLabel = UntrustedSource | 'mixed'
+
+/**
+ * Where an answer holds texts of outsiders, as a tree over its JSON. `fields` are an object's by name, and `values` every
+ * field `fields` does not name. `elements` are a tuple's by position, `null` for one without a mark, and `items` every
+ * element of an array after them.
+ */
+export interface UntrustedMarks {
+	readonly source?: UntrustedLabel
+	readonly fields?: Readonly<Record<string, UntrustedMarks>>
+	readonly elements?: readonly (UntrustedMarks | null)[]
+	readonly items?: UntrustedMarks
+	readonly values?: UntrustedMarks
 }
 
 /** One token purpose: the claims a token of it carries, and the most days a site may sign one for. */
