@@ -59,7 +59,7 @@ import { removeEnvironment } from './environment-removal'
 import { createCloudflareFilesRelocation } from './files-relocation'
 import { assertObjectJurisdiction, exceptionsFor } from './jurisdiction-guard'
 import { environmentObjectJurisdiction } from './object-jurisdiction'
-import { isNamePrefix } from './platform-names'
+import { isNamePrefix, PLATFORM_RESOURCE_NAMES, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
 import {
 	applicationObjectsSchema,
@@ -367,6 +367,32 @@ const normalizeRegistration = (input: ProviderRegistrationInput): ProviderRegist
 	}
 }
 
+const recordedStateNamespace = (target: ProviderEnvelope | undefined): string | undefined =>
+	target === undefined ? undefined : decodeEnvelope('target', 'cloudflare', target, cloudflareStoredTargetCodec).stateNamespace
+
+/**
+ * Why a deployment of `app` may not keep its oblaka state in the namespace its target names, or null. The state records
+ * what an application owns, so it is another application's when it is the default `<app>-state` of a registered one or
+ * one that an environment of it names. A registered application keeps its own default whoever else names it: the one
+ * that names it is refused. Environments of one application may share a namespace, which keeps their state by environment.
+ */
+const stateNamespaceRefusal = (app: string, target: ProviderEnvelope, deployments: readonly InstallationDeployment[]): string | null => {
+	const named = recordedStateNamespace(target)
+	const ownDefault = `${app}${STATE_NAMESPACE_SUFFIX}`
+	const namespace = named ?? ownDefault
+	if (named !== undefined && PLATFORM_RESOURCE_NAMES.has(named)) {
+		return `state namespace \`${named}\` is a Fabrika platform resource and cannot be used by an app`
+	}
+	if (namespace === ownDefault && deployments.some((deployment) => deployment.app === app)) return null
+	const foreign = deployments.some((deployment) =>
+		deployment.app !== app
+		&& (namespace === `${deployment.app}${STATE_NAMESPACE_SUFFIX}` || namespace === recordedStateNamespace(deployment.target))
+	)
+	return foreign
+		? `state namespace \`${namespace}\` keeps the deployment state of another application; name one in the target's \`stateNamespace\` that only this application uses`
+		: null
+}
+
 const awaitWithSignal = async <T>(signal: AbortSignal, invoke: () => Promise<T>): Promise<T> => {
 	signal.throwIfAborted()
 	const interrupted = Promise.withResolvers<never>()
@@ -469,11 +495,12 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 	}
 	const stateless = release !== undefined && !runsInObject(release)
 	if (stateless) assertStatelessEnvironment(input.managedEnvironment, release)
+	const refusal = stateNamespaceRefusal(input.app.id, input.environment.target, deployments ?? [])
+	if (refusal !== null) throw new Error(`cloudflare: ${refusal}`)
 	const source = await awaitWithSignal(input.signal, () => options.prepareClone(input.app.source, input.signal, input.sourceBinding))
 	const installationApps = deployments?.map((deployment) => appEnvironmentId(deployment.app, deployment.env))
 	const stateNamespaces = deployments?.flatMap((deployment) => {
-		if (deployment.target === undefined) return []
-		const { stateNamespace } = decodeEnvelope('target', 'cloudflare', deployment.target, cloudflareStoredTargetCodec)
+		const stateNamespace = recordedStateNamespace(deployment.target)
 		return stateNamespace === undefined ? [] : [{ deployment: appEnvironmentId(deployment.app, deployment.env), namespace: stateNamespace }]
 	})
 	const managedEnvironment: Record<string, string> = {}
@@ -659,6 +686,8 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	// A contract's private service runs in a container the platform owns (ADR-0097); `buildJob` refuses it below the gate.
 	servesServices: true,
 	normalizeRegistration,
+	targetRefusal: ({ appId, target, registered }) =>
+		stateNamespaceRefusal(appId, target, registered.map((deployment) => ({ app: deployment.appId, env: deployment.env, target: deployment.target }))),
 	environmentRemains: async ({ environment, signal }) => {
 		if (environment.kind === 'dev') throw new Error('Cloudflare runs no dev environment (ADR-0049)')
 		const target = decodeEnvelope('target', 'cloudflare', environment.target, cloudflareStoredTargetCodec)

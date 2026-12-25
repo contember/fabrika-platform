@@ -21,7 +21,13 @@ import {
 	cloudflareStoredTargetCodec,
 	createCloudflareControlProvider,
 } from '..'
-import { checkoutRelativeDirectory, cloudflareRunnerJobSchema, type CloudflareRunOutcome, type CloudflareRunRecovery } from '../control'
+import {
+	checkoutRelativeDirectory,
+	cloudflareRunnerJobSchema,
+	type CloudflareRunOutcome,
+	type CloudflareRunRecovery,
+	type InstallationDeployment,
+} from '../control'
 import { splitManagedEnvironment } from '../managed-secrets'
 import { POSTGRES_DATABASE_SINCE } from '../postgres-gate'
 import { type LocationHint, runnerApprovedAccessSchema, type RunnerIamReconcile } from '../runner-protocol'
@@ -903,6 +909,46 @@ describe('Cloudflare control provider', () => {
 		// A custom state namespace travels with its deployment, so the deploy refuses it to every application.
 		expect(jobs.map((job) => job.stateNamespaces)).toEqual([[{ deployment: 'notes@prod', namespace: 'notes-shared-state' }]])
 		expect(cloudflareRunnerJobSchema.safeParse(jobs[0]).success).toBe(true)
+	})
+
+	test('refuses a deploy into the state namespace of another application, before the source is cloned or a run starts', async () => {
+		const calls: string[] = []
+		const deploy = async (own: string | undefined, others: readonly InstallationDeployment[]) => {
+			const provider = createCloudflareControlProvider({
+				accountId: 'account-1',
+				apiToken: 'token-1',
+				runnerKey: 'test-runner-key',
+				...sourceOptions,
+				installationApps: async () => others,
+				prepareClone: async (source) => {
+					calls.push('clone')
+					return { repoUrl: source.repoUrl }
+				},
+				startRun: async () => {
+					calls.push('run')
+					return { state: 'succeeded' }
+				},
+				cancelRun: async () => {},
+			})
+			const input = deployInput()
+			const target = envelope(cloudflareStoredTargetCodec, own === undefined ? {} : { stateNamespace: own })
+			return provider.deploy({ ...input, environment: { ...input.environment, target } })
+		}
+		const deployed = (app: string, env: string, stateNamespace?: string): InstallationDeployment => ({
+			app,
+			env,
+			target: envelope(cloudflareStoredTargetCodec, stateNamespace === undefined ? {} : { stateNamespace }),
+		})
+		const foreign = 'keeps the deployment state of another application'
+		await expect(deploy('notes-state', [deployed('api', 'production', 'notes-state'), deployed('notes', 'prod')])).rejects.toThrow(foreign)
+		await expect(deploy('shared', [deployed('api', 'production', 'shared'), deployed('notes', 'prod', 'shared')])).rejects.toThrow(foreign)
+		expect(calls).toEqual([])
+
+		// Its own default by name, one its environments share, and its default even while another application names it.
+		await deploy('api-state', [deployed('api', 'production', 'api-state'), deployed('notes', 'prod')])
+		await deploy('shared', [deployed('api', 'production', 'shared'), deployed('api', 'stage', 'shared')])
+		await deploy(undefined, [deployed('api', 'production'), deployed('notes', 'prod', 'api-state')])
+		expect(calls).toEqual(['clone', 'run', 'clone', 'run', 'clone', 'run'])
 	})
 
 	test("sends IAM's Worker by the name Control was deployed with, and none when it has none", async () => {

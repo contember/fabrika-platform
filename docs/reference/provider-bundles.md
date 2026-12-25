@@ -887,6 +887,19 @@ name a KV namespace another application already created and binds. The new appli
 records planted there, and the check above refuses the other application only once Control records the namespace. Pick
 a custom state namespace that no KV namespace of the account has yet.
 
+An environment keeps its state only in a namespace of its own application. Control refuses to save an environment, and
+to deploy it before its source is cloned, when the state namespace it uses is the default `<app>-state` of another
+registered application, one that an environment of another application names, or one of the platform's own. A new
+application is refused while another one names its default; a registered one keeps its default, and the one that names it
+is refused. The environments of one application may name the same namespace, because oblaka keeps the state in it by
+environment. The refusal does not say which application it is.
+
+An installation that already has an environment on another application's state namespace keeps running it, and its next
+deploy or save is refused. The operator step: decide which application the recorded state belongs to, then save a
+namespace of its own for the second one. That environment starts there without a record, so its next deploy keeps the
+Workers and the resources that its own Workers bind, as after a lost state (above), and cannot redeploy a KV namespace
+until its record is copied over.
+
 An application that declares a KV namespace whose title ends in `-state` stops deploying once its installation runs a release with this check; the refusal
 names the title. The operator step: rename the resource in its `fabrika.config.ts` (for example `session-state` to
 `session-store`) and deploy. oblaka creates the new namespace on that deploy and refuses a title that already exists,

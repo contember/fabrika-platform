@@ -291,7 +291,9 @@ this one import.
     `KVStateStorage` uses it verbatim. No name may be an application's oblaka state namespace either: the run's own
     (`DeploymentBounds.stateNamespace`), `<prefix><app>-state` of any application of the installation, or a custom
     one Control records for any Cloudflare deployment (`CloudflareRunnerJob.stateNamespaces` →
-    `DeploymentBounds.stateNamespaces`), because the state is the ownership record the guards below read. No KV
+    `DeploymentBounds.stateNamespaces`), because the state is the ownership record the guards below read. A deployment
+    keeps its state only in its own application's: `stateNamespaceRefusal` (`src/control.ts`) answers Control's save
+    (`targetRefusal`) and each deploy before the clone; environments of one application may share one. No KV
     namespace an application applies has a title ending in `-state` (`STATE_NAMESPACE_SUFFIX`): it would be the default
     state namespace of an application id not registered yet, whose first deploy would trust its records;
   - an application config has no `routes`, and `workers_dev` and `preview_urls` are `false`. Cloudflare turns

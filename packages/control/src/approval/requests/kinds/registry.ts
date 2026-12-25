@@ -16,7 +16,8 @@ import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { parseStoredEnvelope, providerEnvelopeSchema } from '../../../api/provider-envelope'
 import { updateAppUseCase } from '../../../api/registry/apps'
-import { admitAppEnvPut, admitNewAppEnvPut, putAppEnvUseCase } from '../../../api/registry/environments'
+import { admitAppEnvPut, admitNewAppEnvPut, putAppEnvUseCase, toProviderApp } from '../../../api/registry/environments'
+import { assertTargetFree } from '../../../api/registry/registration'
 import { assertCrossOrigins, assertProxyDomain, canonicalOrigin, triggerRefInput } from '../../../api/registry/validation'
 import { appEnvCrossOrigins, type AppEnvRow, type AppRow } from '../../../db'
 import { normalizeRepoUrl } from '../../../github/triggers/push-event'
@@ -171,6 +172,7 @@ async function admitEnvironmentPut(c: RequestActionContext, input: PutEnvironmen
 	}
 	await admitAppEnvPut(c, app, input.env, appEnv, body, triggerRef)
 	canonicalOrigin(body.publicOrigin, appEnv.public_origin)
+	await assertTargetFree(c, toProviderApp(app), input.env, body)
 }
 
 const sameFields = (a: EnvironmentFields, b: EnvironmentFields, field: EnvironmentField): boolean =>
