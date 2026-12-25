@@ -3,9 +3,11 @@
 
 import { inlineFileTypes } from '@fabrika/proxy-core/headers'
 import { describe, expect, test } from 'bun:test'
-import { bytesAreOfType, SNIFFABLE_TYPES } from '../files/sniff'
+import { join } from 'node:path'
+import { bytesAreOfType, SNIFF_BYTES, SNIFFABLE_TYPES } from '../files/sniff'
 import { cleanName } from '../files/streams'
 import { contentDisposition, FileDownload, fileResponse } from '../files/treatment'
+import { sampleFile } from '../testing/sample-file'
 
 const bytes = (...values: number[]) => new Uint8Array(values)
 const text = (value: string) => new TextEncoder().encode(value)
@@ -53,6 +55,87 @@ describe('sniffing', () => {
 		expect(bytesAreOfType('text/html', text('<html>'))).toBe(false)
 		expect(bytesAreOfType('application/xhtml+xml', text('<html xmlns="http://www.w3.org/1999/xhtml"/>'))).toBe(false)
 		expect(bytesAreOfType('video/mp4', bytes(0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70))).toBe(false)
+		expect(SNIFFABLE_TYPES).not.toContain('application/octet-stream')
+		expect(bytesAreOfType('application/octet-stream', text('anything'))).toBe(false)
+	})
+})
+
+/** The types of one real file of each: whole recordings a phone, a camera or a browser writes, made for these tests. */
+const SAMPLES: Readonly<Record<string, readonly string[]>> = {
+	'clip.mp4': ['video/mp4'],
+	// A fragmented file: its major brand is iso5, and mp41 is a compatible one.
+	'frag.mp4': ['video/mp4'],
+	'clip.mov': ['video/quicktime'],
+	'clip.webm': ['video/webm'],
+	// Matroska, which shares WebM's signature.
+	'clip.mkv': [],
+	'sound.m4a': ['audio/mp4', 'audio/x-m4a'],
+	'bare.mp3': ['audio/mpeg'],
+	'tagged.mp3': ['audio/mpeg'],
+	'sound.wav': ['audio/wav', 'audio/x-wav'],
+	'dot.heic': ['image/heic'],
+	'legacy-office.bin': ['application/msword', 'application/vnd.ms-excel'],
+}
+
+const u32 = (value: number): number[] => [(value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff]
+const ascii = (value: string): number[] => [...text(value)]
+/** A leading `ftyp` box; `size` is the box's own unless given. */
+const ftyp = (brands: readonly string[], size = 12 + brands.length * 4): Uint8Array =>
+	bytes(...u32(size), ...ascii('ftyp'), ...ascii(brands[0] ?? ''), ...u32(0), ...brands.slice(1).flatMap(ascii), ...u32(8), ...ascii('mdat'))
+
+describe('sniffing video, audio, HEIC and legacy Office', () => {
+	test.each(Object.entries(SAMPLES))('%s is of its type and of no other', async (name, types) => {
+		const file = await Bun.file(join(import.meta.dir, 'file-samples', name)).bytes()
+		const head = file.subarray(0, SNIFF_BYTES)
+		expect(SNIFFABLE_TYPES.filter((type) => bytesAreOfType(type, head))).toEqual([...types])
+	})
+
+	test('the bytes the testing kits write are of the type they stand for', () => {
+		for (const type of SNIFFABLE_TYPES) {
+			expect([type, bytesAreOfType(type, sampleFile('sample', [type]).bytes.subarray(0, SNIFF_BYTES))]).toEqual([type, true])
+		}
+	})
+
+	test('an ISO media file is of the type its major brand names', () => {
+		const typesOf = (brands: readonly string[], size?: number) => SNIFFABLE_TYPES.filter((type) => bytesAreOfType(type, ftyp(brands, size)))
+		for (const brand of ['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'M4V ']) expect([brand, typesOf([brand])]).toEqual([brand, ['video/mp4']])
+		expect(typesOf(['M4B ', 'isom', 'mp42'])).toEqual(['audio/mp4', 'audio/x-m4a'])
+		expect(typesOf(['qt  ', 'mp42'])).toEqual(['video/quicktime'])
+		expect(typesOf(['heix', 'mif1', 'isom'])).toEqual(['image/heic'])
+		expect(typesOf(['mif1', 'heic'])).toEqual(['image/heic'])
+		// A still image of the same family in another coding, a 3GPP file with no MP4 brand, and an unknown brand.
+		for (const brands of [['mif1', 'avif', 'miaf'], ['avif', 'mif1'], ['3gp4'], ['zzzz']]) expect([brands, typesOf(brands)]).toEqual([brands, []])
+		// Brands past the box's own end are the next box's bytes.
+		expect(typesOf(['zzzz', 'mp42'], 16)).toEqual([])
+		expect(typesOf(['isom'], 0)).toEqual([])
+	})
+
+	test('a program, a page and an empty file are none of them', () => {
+		const media = SNIFFABLE_TYPES.filter((type) => /^(video|audio)\/|heic|msword|ms-excel/.test(type))
+		expect(media).toHaveLength(11)
+		const program = bytes(0x4d, 0x5a, 0x90, 0x00, 0x03, 0, 0, 0, 0x04, 0, 0, 0, 0xff, 0xff, 0, 0)
+		for (const head of [program, text('<html><script>alert(1)</script>'), new Uint8Array(0), bytes(0xff), bytes(0xd0, 0xcf, 0x11, 0xe0)]) {
+			expect(media.filter((type) => bytesAreOfType(type, head))).toEqual([])
+		}
+	})
+
+	test('an MP3 begins with a tag or a layer III frame, never with a look-alike', () => {
+		const mp3 = (...head: number[]) => bytesAreOfType('audio/mpeg', bytes(...head))
+		expect(mp3(0xff, 0xfb, 0x90, 0x00)).toBe(true)
+		// MPEG-2 and MPEG-2.5, with and without a checksum.
+		for (const version of [0xf3, 0xf2, 0xe3, 0xfa]) expect([version, mp3(0xff, version, 0x90, 0x00)]).toEqual([version, true])
+		// Layers I and II, AAC in ADTS (layer bits 00), a reserved version, bitrate and sample rate, and a UTF-16 mark.
+		for (const head of [[0xff, 0xff, 0x90, 0], [0xff, 0xfd, 0x90, 0], [0xff, 0xf1, 0x50, 0x80], [0xff, 0xeb, 0x90, 0], [0xff, 0xfb, 0xf0, 0]]) {
+			expect([head, mp3(...head)]).toEqual([head, false])
+		}
+		expect([mp3(0xff, 0xfb, 0x9c, 0), mp3(0xff, 0xfe, 0x41, 0), mp3(0xff, 0xfb)]).toEqual([false, false, false])
+		expect(bytesAreOfType('audio/mpeg', text('ID3,name,size\n1,2,3\n'))).toBe(false)
+	})
+
+	test('a text that begins like one of them stays text', () => {
+		for (const start of ['ID3,name,size\n', 'RIFF raff WAVE', '....ftypisom', 'webm\n']) {
+			expect([start, bytesAreOfType('text/csv', text(start))]).toEqual([start, true])
+		}
 	})
 })
 
@@ -61,8 +144,12 @@ describe('the disposition of a download', () => {
 		for (const type of ['image/png', 'image/jpeg', 'image/gif', 'image/webp']) {
 			expect(contentDisposition(type, null)).toBe('inline')
 		}
-		for (const type of ['image/svg+xml', 'text/html', 'application/pdf', 'text/plain']) {
+		for (const type of ['image/svg+xml', 'text/html', 'application/pdf', 'text/plain', 'application/octet-stream']) {
 			expect(contentDisposition(type, null)).toBe('attachment')
+		}
+		for (const type of ['image/heic', 'video/mp4', 'video/quicktime', 'video/webm', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'application/msword']) {
+			expect(contentDisposition(type, null)).toBe('attachment')
+			expect(contentDisposition(type, null, inlineFileTypes('inline-file'))).toBe('attachment')
 		}
 	})
 
