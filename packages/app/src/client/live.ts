@@ -203,6 +203,7 @@ class Run {
 	/** The hub said hello before, so the next hello is after a gap. */
 	#greeted = false
 	#newVersion = false
+	/** By the page's clock. */
 	#syncedAt: number | null = null
 	/** The round of reads under way that began last, and whether its store asked for the keys one by one. */
 	#round: { readonly at: number; asks: boolean } | null = null
@@ -285,7 +286,7 @@ class Run {
 		if (this.#stopped) return
 		const next: LiveStatus = {
 			state: this.#state(),
-			syncedAt: this.#syncedAt,
+			syncedAt: this.#syncedAt === null ? null : this.ports.clock.date?.(this.#syncedAt) ?? this.#syncedAt,
 			newVersion: this.#newVersion,
 			connection: this.#link?.id ?? null,
 		}
@@ -356,7 +357,7 @@ class Run {
 		if (whole && underWay.size === 0 && (told.size === 0 || this.#reads.complete)) {
 			const since = told.size === 0 ? at : Math.min(at, heardAt)
 			// A round that began before another may end after it.
-			this.#syncedAt = Math.max(this.#syncedAt ?? 0, this.ports.clock.date?.(since) ?? since)
+			this.#syncedAt = Math.max(this.#syncedAt ?? since, since)
 		}
 		this.#told()
 	}

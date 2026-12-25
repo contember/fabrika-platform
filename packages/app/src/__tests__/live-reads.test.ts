@@ -824,6 +824,8 @@ describe('a list of several pages', () => {
 		reads.reading('list', false)().answered(answer([a], { for: 10_000, ends: true }))
 		reads.reading('other', false)().answered(answer([b], { for: 20_000, ends: true }))
 		await clock.pass(10_000)
+		// One that ends sooner than what the page counts to.
+		reads.reading('soon', false)().answered(answer([b], { for: 5_000, ends: true }))
 		reads.stop()
 		expect(timers()).toBe(0)
 	})
