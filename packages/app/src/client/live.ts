@@ -1,11 +1,12 @@
 // The page's one live connection (ADR-0105), without React: when it connects, what it answers the hub and what it tells
 // the page's queries. The hub keeps the clock of the renewals; the page only answers, because a hidden one runs its
-// timers once a minute. No answer carries a grant yet, so the visible queries are read by the clock whether or not the
-// connection is open; what the connection brings is the end of an access, within the minute.
+// timers once a minute. What the page shows is read again when the hub says that it changed (ADR-0106, `live-reads.ts`),
+// and by the clock where nobody would say so.
 
 import { LIVE_RENEW_PATH, LIVE_SOCKET_PATH } from '@fabrika/auth-core'
 import { LIVE_CLOSE, LIVE_LIMITS, LIVE_PING, LIVE_PONG, LIVE_PROTOCOL, LIVE_PROTOCOL_PARAM, parseServerFrame } from '../live/protocol'
 import type { PageConfig } from './browser-config'
+import { type LiveCall, LiveReads } from './live-reads'
 import type { RpcFetch } from './transport'
 
 /**
@@ -76,9 +77,16 @@ export interface LiveClock {
 export interface LiveQueries {
 	/**
 	 * Reads what the page shows again, behind the view; true when all of it was answered. A refusal is an answer, and takes
-	 * away what it refuses. `again` reads also what a missing sign-in refused.
+	 * away what it refuses. `again` reads also what a missing sign-in refused. `due` says of a key that `reading` was asked
+	 * for whether it is to be read now; the page is told of the others, or they are being read. A store that asks it does so
+	 * for everything it shows, and before it answers.
 	 */
-	refresh(again: boolean): Promise<boolean>
+	refresh(again: boolean, due: (key: string) => boolean): Promise<boolean>
+	/**
+	 * Like `wipe`, of what `key` shows only: the access it was read with ended by itself. So it may for a key that the store
+	 * names no more. Without it everything is wiped.
+	 */
+	drop?(key: string): void
 	/**
 	 * Drops everything the page read, and asks again for what it shows. The person may read none of it any more, so an
 	 * answer to a request from before must not bring it back.
@@ -124,16 +132,46 @@ export class LiveClient {
 		return () => this.#listeners.delete(listener)
 	}
 
-	/** Learns of changes the way `config` says, until the answered function is called. */
-	start(config: Pick<PageConfig, 'live' | 'release'>, ports: LivePorts): () => void {
-		if (config.live === undefined) return NOTHING
+	/** What a read of what `key` shows hands to its request; `more` for one that adds to it. */
+	reading(key: string, more = false): { readonly live?: LiveCall } {
+		return this.#run?.reading(key, more) ?? {}
+	}
+
+	/** What a write of the page hands to its request. */
+	writing(): { readonly live?: LiveCall } {
+		return this.#run?.writing() ?? {}
+	}
+
+	/**
+	 * The page will learn of changes, though its config did not say yet how: what it reads until then asks for a grant too,
+	 * or it would be read a second time for one.
+	 */
+	expect(ports: LivePorts): void {
+		this.#run ??= this.#made(ports)
+	}
+
+	/** Learns of nothing more, also where the config did not say yet how. */
+	stop(): void {
 		this.#run?.stop()
-		const run = new Run(config.live, config.release, ports, this.queries, (status) => {
+		this.#run = null
+	}
+
+	#made(ports: LivePorts): Run {
+		return new Run(ports, this.queries, (status) => {
 			this.status = status
 			for (const listener of [...this.#listeners]) listener()
 		})
+	}
+
+	/** Learns of changes the way `config` says, until the answered function is called. */
+	start(config: Pick<PageConfig, 'live' | 'release'>, ports: LivePorts): () => void {
+		const waiting = this.#run?.mode === null ? this.#run : null
+		if (waiting === null || config.live === undefined) this.#run?.stop()
+		this.#run = null
+		if (config.live === undefined) return NOTHING
+		const run = waiting ?? this.#made(ports)
 		this.#run = run
-		run.begin()
+		run.begin(config.live, config.release)
 		return () => {
 			if (this.#run !== run) return
 			this.#run = null
@@ -143,6 +181,9 @@ export class LiveClient {
 }
 
 class Run {
+	/** `null` until the config said how. */
+	mode: 'socket' | 'poll' | null = null
+	#release: string | null = null
 	#stopped = false
 	#status = OFF
 	#link: Link | null = null
@@ -157,20 +198,47 @@ class Run {
 	#visible: boolean
 	#cancelRetry = NOTHING
 	#cancelTick = NOTHING
+	#cancelAnew: (() => void) | null = null
 	#unlisten = NOTHING
+	readonly #reads: LiveReads
 
 	constructor(
-		private readonly mode: 'socket' | 'poll',
-		private readonly release: string | null,
 		private readonly ports: LivePorts,
 		private readonly queries: LiveQueries,
 		private readonly publish: (status: LiveStatus) => void,
 	) {
 		this.#online = ports.page.online()
 		this.#visible = ports.page.visible()
+		this.#reads = new LiveReads({
+			clock: ports.clock,
+			random: ports.random,
+			hears: () => this.#link !== null && this.#link.id !== null && !this.#silent(this.#link),
+			asks: () => this.mode !== 'poll' && this.#state() !== 'polling',
+			send: (frame) => this.#link?.socket.send(JSON.stringify(frame)),
+			read: (keys) => {
+				// What a page nobody looks at missed is read when they come back.
+				if (this.#visible && this.#online) void queries.refresh(false, (key) => keys.has(key))
+			},
+			drop: (key) => {
+				if (queries.drop === undefined) this.#wipe()
+				else queries.drop(key)
+			},
+		})
 	}
 
-	begin(): void {
+	reading(key: string, more: boolean): { readonly live: LiveCall } {
+		return { live: this.#reads.reading(key, more) }
+	}
+
+	writing(): { readonly live: LiveCall } {
+		return { live: this.#reads.writing() }
+	}
+
+	begin(mode: 'socket' | 'poll', release: string | null): void {
+		this.mode = mode
+		this.#release = release
+		this.#online = this.ports.page.online()
+		this.#visible = this.ports.page.visible()
 		this.#unlisten = this.ports.page.listen((restored) => this.#pageChanged(restored))
 		this.#tickLater()
 		this.#connect()
@@ -179,14 +247,16 @@ class Run {
 
 	stop(): void {
 		this.#stopped = true
+		this.#reads.stop()
 		this.#unlisten()
 		this.#cancelTick()
+		this.#cancelAnew?.()
 		this.#cancelRetry()
 		const link = this.#link
 		this.#link = null
 		link?.heard()
 		link?.socket.close()
-		this.publish(OFF)
+		if (this.mode !== null) this.publish(OFF)
 	}
 
 	#told(): void {
@@ -216,7 +286,7 @@ class Run {
 		this.#cancelTick = this.ports.clock.after(POLL_MS, () => {
 			this.#tickLater()
 			const link = this.#link
-			if (link !== null && link.id !== null && this.ports.clock.now() - link.heardAt > SILENCE_MS) this.#lost(link)
+			if (link !== null && link.id !== null && this.#silent(link)) this.#lost(link)
 			void this.#read(false)
 		})
 	}
@@ -225,11 +295,45 @@ class Run {
 		const now = this.ports.clock.now()
 		if (!this.#visible || !this.#online || (this.#roundAt !== null && now - this.#roundAt < ROUND_MS)) return
 		this.#roundAt = now
-		const whole = await this.queries.refresh(again)
+		const heardAt = this.#link?.heardAt ?? now
+		const asked = new Set<string>()
+		const [told, underWay] = [new Set<string>(), new Set<string>()]
+		const whole = await this.queries.refresh(again, (key) => {
+			asked.add(key)
+			const state = this.#reads.state(key)
+			if (state === 'told') told.add(key)
+			if (state === 'under way') underWay.add(key)
+			return state === 'due'
+		})
 		if (this.#roundAt !== now) return
 		this.#roundAt = null
-		if (whole) this.#syncedAt = now
+		// A store that does not ask reads everything each time, and nobody knows what it shows no more.
+		if (asked.size > 0) this.#reads.only(asked, now)
+		if (whole && underWay.size === 0 && (told.size === 0 || this.#reads.complete)) this.#syncedAt = told.size === 0 ? now : Math.min(now, heardAt)
 		this.#told()
+	}
+
+	/**
+	 * A hub that was replaced remembers nothing from before it, and one that ended the person's access takes nothing read
+	 * before that; either to the difference of two clocks. So what was refused is read once more after that, and not at once.
+	 */
+	#readAnew(): void {
+		if (this.#cancelAnew !== null) return
+		this.#cancelAnew = this.ports.clock.after(LIVE_LIMITS.clocksMs + this.ports.random() * SOON_MS, () => {
+			this.#cancelAnew = null
+			void this.#read(false)
+		})
+	}
+
+	/** Whether the hub said nothing for so long that the connection is gone. */
+	#silent(link: Link): boolean {
+		return this.ports.clock.now() - link.heardAt > SILENCE_MS
+	}
+
+	/** Nothing the page read stays, nor what a request brings that is under way. */
+	#wipe(): void {
+		this.#reads.clear()
+		this.queries.wipe()
 	}
 
 	// The page.
@@ -240,6 +344,8 @@ class Run {
 		const back = restored || (online && !this.#online) || (visible && !this.#visible)
 		this.#online = online
 		this.#visible = visible
+		// Its timers may have stood still.
+		if (visible) this.#reads.over()
 		if (back && online) {
 			void this.#read(true)
 			const link = this.#link
@@ -316,8 +422,11 @@ class Run {
 				const gap = this.#greeted
 				this.#parked = null
 				this.#greeted = true
-				if (frame.version !== null && this.release !== null && frame.version !== this.release) this.#newVersion = true
-				// Nobody tells this page what changed while it had no connection.
+				if (frame.version !== null && this.#release !== null && frame.version !== this.#release) this.#newVersion = true
+				// An external person is not told that something changed while they were away. The hub tells anybody else what did
+				// since each read, once it is shown the grants; what has none is read now.
+				if (gap && frame.cursor === undefined) this.#reads.unknown()
+				this.#reads.connected(frame.connection)
 				if (signedIn || gap) void this.#read(signedIn)
 				break
 			}
@@ -325,13 +434,25 @@ class Run {
 				void this.#renew(link)
 				break
 			case 'access':
-				this.queries.wipe()
+				this.#wipe()
+				break
+			case 'changed':
+				this.#reads.changed(frame.topics, frame.origin)
+				break
+			case 'stale':
+				this.#reads.refused(frame.grants)
+				this.#readAnew()
+				break
+			case 'full':
+				this.#reads.refused(frame.grants)
 				break
 			case 'reset':
+				this.#reads.unknown()
 				void this.#read(false)
 				break
 			default:
-				// What a grant brings; this page presents none.
+				// `expired`, which the page counts itself, and what only the answer to a `resume` brings: this page shows its
+				// grants anew instead, which are as many bytes and no second way to miss something.
 				break
 		}
 		this.#told()
@@ -346,7 +467,7 @@ class Run {
 		if (answer === 'refused') this.#signedOut()
 		else if (answer === 'gone') {
 			// Over, or no longer this person's, as after another sign-in in the same browser.
-			this.queries.wipe()
+			this.#wipe()
 			this.#lost(link)
 		}
 	}
@@ -394,7 +515,7 @@ class Run {
 		}
 		if (code === LIVE_CLOSE.removed) {
 			// Also before a hello: what the page shows may be from before the application took the access away.
-			this.queries.wipe()
+			this.#wipe()
 			this.#retry(TAKEN_BACK_MS + this.ports.random() * SOON_MS)
 			this.#told()
 			return
@@ -427,7 +548,7 @@ class Run {
 		link?.socket.close()
 		if (this.#parked !== 'signed-out') {
 			this.#parked = 'signed-out'
-			this.queries.wipe()
+			this.#wipe()
 		}
 		this.#retry(LATER_MS)
 		this.#told()

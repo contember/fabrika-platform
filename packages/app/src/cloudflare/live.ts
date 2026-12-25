@@ -7,11 +7,11 @@ import { FABRIKA_LIVE_KEYS, FABRIKA_PROXY_SECRET, LIVE_SOCKET_PATH, PROXY_SECRET
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod/v4'
 import { proxySecretDigest } from '../implement/hop.js'
-import { type LiveKeys, readLiveKeys, unpackTopics } from '../live/grant.js'
+import { type LiveKeys, readLiveKeys } from '../live/grant.js'
 import { type HubSocket, type LiveCaller, type LiveConnection, LiveHub } from '../live/hub.js'
 import { type RunSql, SqlChangeLog } from '../live/log.js'
 import { callerSchema, changeSchema, endsSchema, LIVE_TELL_MS, type LivePort, liveUnavailable } from '../live/port.js'
-import { LIVE_CLOSE, LIVE_PING, LIVE_PONG } from '../live/protocol.js'
+import { LIVE_CLOSE, LIVE_PING, LIVE_PONG, unpackTopics } from '../live/protocol.js'
 import { boundObject, proxySecretOf } from './bindings.js'
 import { CLOUDFLARE_LIVE_BINDING } from './names.js'
 

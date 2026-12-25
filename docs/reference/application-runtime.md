@@ -1576,15 +1576,21 @@ agent, a share link and an export.
 where it does not (AWS, Azure, Google Cloud, a database with too few connections, an older deploy). `FabrikaProvider`
 (`src/client/live.ts`) then:
 
-- reads the queries the page shows again every 15 s while it is visible, and at once when it becomes visible or the
-  network returns. A view changes only when the answer does;
+- reads what nobody would tell it of again every 15 s while it is visible, and at once when it becomes visible or the
+  network returns: every query without a connection, and with one those whose answer says `poll` or whose grant is about to
+  end. A view changes only when the answer does;
+- with `"socket"`, shows the hub the grant of each answer and reads a query again when one of its topics changed
+  (`src/client/live-reads.ts`): within 0.1 s, one query at most once a second, and once more where the change came while a
+  request was under way. What the page changed itself comes back marked with its own connection; it reads nothing for it
+  that the store read after the write anyway. An answer that says `ends` is dropped at that time, and until a new one is there in full, that
+  end counts. So it does for data that `keepPrevious` leaves on the screen;
 - with `"socket"`, holds one connection. The hub asks it to renew, and the page answers with a request to the proxy.
   Refused, it drops everything it read and asks again, which offers the sign-in. Closed by the application, it does the
   same and connects again after the 5 s above. A connection that fails is tried again within 3 s, then after about 5, 15,
-  30 and 60 s, and once it is back the page reads at once; a WebSocket that a network blocks leaves the page with the
-  clock;
-- answers `useLiveStatus()`: the state, when the page last read all it shows, whether a newer release is deployed, and
-  the connection's id.
+  30 and 60 s. Once it is back the page shows its grants again, and the hub says what changed since each was read; a person
+  from outside is not told that something did, so their page reads. A WebSocket that a network blocks leaves the page with the clock;
+- answers `useLiveStatus()`: the state, `syncedAt` (what the page shows is no older), whether a newer release is deployed,
+  and the connection's id.
 
 An application whose page keeps what it read in a store of its own starts the same with `connectLive` of
 `@fabrika/app/client` (`src/client/connect-live.ts`), without React:
@@ -1592,16 +1598,20 @@ An application whose page keeps what it read in a store of its own starts the sa
 ```ts
 const live = connectLive({
 	spa: '/', // the prefix of the mount
-	refresh: async (again) =>
-		await store.readAgain({ alsoUnauthenticated: again }),
+	refresh: async (again, due) =>
+		await store.readAgain({ alsoUnauthenticated: again, only: due }),
 	wipe: () => store.dropAll(),
 })
+const list = await api.tasks.list(input, live.reading('tasks')) // any name the store gives what it shows
+await api.tasks.close({ id }, live.writing())
 live.status // { state, syncedAt, newVersion, connection }: another object whenever something changed
 const unsubscribe = live.subscribe(() => render(live.status))
 live.stop()
 ```
 
-`refresh` reads what the page shows again and answers whether all of it was answered; a rejection counts as not. `wipe`
+`refresh` reads again what the page shows, of it only the keys for which `due(key)` is true, and answers whether all of it
+was answered; a rejection counts as not. A query without `reading` is read by the clock. `live.reading(key, { more: true })`
+is for the next page of a list under one key, and `drop(key)`, where the store has it, for one answer that ended. `wipe`
 drops everything the page read, because the person may read none of it any more, and asks again for what it shows; the
 store must also drop the answer to a request it sent before. What `wipe` throws is reported as an uncaught error, and the
 connection goes on. A page that has a `FabrikaProvider` too gives it `live={false}`, or it holds two connections.

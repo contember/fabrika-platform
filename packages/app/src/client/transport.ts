@@ -117,7 +117,7 @@ function refused(raw: unknown, response: Response, bounce: BounceConfig | null):
 	throw new RpcError(normalized)
 }
 
-async function envelope(response: Response): Promise<{ result?: unknown; error?: unknown }> {
+async function envelope(response: Response): Promise<{ result?: unknown; error?: unknown; live?: unknown }> {
 	try {
 		return await response.json()
 	} catch {
@@ -129,11 +129,26 @@ async function envelope(response: Response): Promise<{ result?: unknown; error?:
 /**
  * Sends one request and answers the envelope's `result`; every failure is an `RpcError`, and so is every answer that is
  * not 2xx, whatever its body holds. `init` builds the request inside the guard, so an input that does not serialize
- * rejects like a failed request instead of throwing.
+ * rejects like a failed request instead of throwing. `answered` hears the envelope before anybody acts on it, or `null`
+ * where the server did not say what became of the request.
  */
-export async function exchange(doFetch: RpcFetch, url: string, init: () => RequestInit, bounce: BounceConfig | null): Promise<unknown> {
-	const response = await send(doFetch, url, init)
-	const data = await envelope(response)
+export async function exchange(
+	doFetch: RpcFetch,
+	url: string,
+	init: () => RequestInit,
+	bounce: BounceConfig | null,
+	answered: (answer: { readonly live?: unknown } | null) => void = () => {},
+): Promise<unknown> {
+	let response: Response
+	let data: { result?: unknown; error?: unknown; live?: unknown }
+	try {
+		response = await send(doFetch, url, init)
+		data = await envelope(response)
+	} catch (error) {
+		answered(null)
+		throw error
+	}
+	answered(response.status === 429 || response.status >= 500 ? null : data)
 	if (data.error !== undefined) {
 		return await refused(data.error, response, bounce)
 	}

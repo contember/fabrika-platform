@@ -3,6 +3,7 @@
 
 import { BROWSER_CONFIG_FILE, joinPath } from '../contract/defaults'
 import { withPageConfig } from './browser-config'
+import type { CallOptions } from './contract'
 import { browserPorts, LiveClient, type LiveQueries, type LiveStatus } from './live'
 import type { RpcFetch } from './transport'
 
@@ -18,43 +19,62 @@ export interface PageConnection {
 	readonly status: LiveStatus
 	/** Calls `listener` after every change of `status`, until the answered function is called. */
 	readonly subscribe: (listener: () => void) => () => void
+	/**
+	 * What a query of the typed client takes as its options when the page shows its answer under `key`, any name the store
+	 * gives it: `api.letters.list(input, live.reading(key))`. The page is told when that changes, and `refresh` asks for the
+	 * keys that did. Taken anew for each read of the key, right before it; with `more` for one that adds to what the key
+	 * shows, as the next page of a list does.
+	 */
+	readonly reading: (key: string, options?: { readonly more?: boolean }) => CallOptions
+	/** What a mutation takes as its options, so the page does not read once more what the store reads after it anyway. */
+	readonly writing: () => CallOptions
 	/** Ends the connection and the clock for good. What the page shows stays. */
 	readonly stop: () => void
 }
 
+/** Runs the page's own code; a mistake of it must not leave the page without a connection too. */
+function guarded(run: () => void): void {
+	try {
+		run()
+	} catch (error) {
+		reportError(error)
+	}
+}
+
 /**
- * Keeps what the page shows up to date, the way the mount's browser config says: `refresh` runs every 15 s while the page
- * is visible, and `wipe` once the person's access ended. A mount without `realtime` serves no such way, and the status
- * stays `off`; so it does outside a browser.
+ * Keeps what the page shows up to date, the way the mount's browser config says: `refresh` runs when something it was read
+ * with `reading` changed, and every 15 s while the page is visible, for what nobody tells of; `wipe` once the person's
+ * access ended. A mount without `realtime` serves no such way, and the status stays `off`; so it does outside a browser.
  */
 export function connectLive(options: ConnectLiveOptions): PageConnection {
 	const client = new LiveClient({
-		async refresh(again) {
+		async refresh(again, due) {
 			try {
-				return await options.refresh(again)
+				return await options.refresh(again, due)
 			} catch {
 				// Not all of it was answered: the clock asks again.
 				return false
 			}
 		},
-		wipe() {
-			try {
-				options.wipe()
-			} catch (error) {
-				// The page's own mistake, which must not leave it without a connection too.
-				reportError(error)
-			}
-		},
+		wipe: () => guarded(() => options.wipe()),
+		drop: (key) => guarded(() => options.drop === undefined ? options.wipe() : options.drop(key)),
 	})
 	const send: RpcFetch = options.fetch ?? ((input, init) => fetch(input, init))
-	const stop = typeof window === 'undefined'
+	const ports = typeof window === 'undefined' ? null : browserPorts(window, send)
+	if (ports !== null) client.expect(ports)
+	const cancel = ports === null
 		? () => {}
-		: withPageConfig(joinPath(options.spa ?? '/', BROWSER_CONFIG_FILE), send, (config) => client.start(config, browserPorts(window, send)))
+		: withPageConfig(joinPath(options.spa ?? '/', BROWSER_CONFIG_FILE), send, (config) => client.start(config, ports))
 	return {
 		get status() {
 			return client.status
 		},
 		subscribe: (listener) => client.subscribe(listener),
-		stop,
+		reading: (key, read) => client.reading(key, read?.more),
+		writing: () => client.writing(),
+		stop() {
+			cancel()
+			client.stop()
+		},
 	}
 }

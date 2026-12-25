@@ -1,13 +1,15 @@
 // The provider's cache, without React: one entry per procedure and input (and one per paged list), each with the
 // pages it holds, a snapshot the hooks subscribe to, and a sequence number so a slower, older answer never overwrites
-// a newer one. `invalidate` refetches the entries a view shows and drops the others.
+// a newer one. `invalidate` refetches the entries a view shows and drops the others. Every read says whose key it is, so
+// that the page is told when what it shows changed (ADR-0106).
 
+import type { CallOptions } from '../client/contract'
 import type { FabrikaError } from './errors'
 
 /** A procedure as the store calls it: its id (`<mount>.<path>`) and the call of the provider's client. */
 export interface StoreTarget {
 	readonly id: string
-	readonly run: (input: unknown) => Promise<unknown>
+	readonly run: (input: unknown, options?: CallOptions) => Promise<unknown>
 }
 
 export type QueryStatus = 'loading' | 'success' | 'error'
@@ -37,6 +39,9 @@ export interface Page {
 
 type Listener = () => void
 
+/** What a read of an entry hands to its request; `more` for one that adds to what the entry shows. */
+export type Reading = (key: string, more: boolean) => CallOptions
+
 /** JSON with sorted keys, so two inputs that are the same value are the same key. */
 export function stableKey(value: unknown): string {
 	return JSON.stringify(value, (_key, field: unknown) => {
@@ -58,7 +63,13 @@ abstract class Entry<S extends { readonly status: QueryStatus; readonly error: F
 	protected sequence = 0
 	readonly #listeners = new Set<Listener>()
 
-	constructor(readonly target: StoreTarget, readonly input: unknown, private readonly initial: S) {
+	constructor(
+		readonly target: StoreTarget,
+		readonly input: unknown,
+		private readonly initial: S,
+		private readonly key: string,
+		private readonly reading: Reading,
+	) {
 		this.snapshot = initial
 	}
 
@@ -76,6 +87,11 @@ abstract class Entry<S extends { readonly status: QueryStatus; readonly error: F
 		for (const listener of [...this.#listeners]) listener()
 	}
 
+	/** A read of all it shows begins, or of `more`. */
+	protected begin(more = false): CallOptions {
+		return this.reading(this.key, more)
+	}
+
 	/** Forgets what it holds and loads it again; an answer under way is dropped. */
 	wipe(): void {
 		this.publish(this.initial)
@@ -86,21 +102,27 @@ abstract class Entry<S extends { readonly status: QueryStatus; readonly error: F
 
 	/**
 	 * Reads again behind the view: the snapshot changes only when the answer does, so a form the page seeded from it is
-	 * left alone. A refusal takes the data away; a request that got no answer leaves it. True when it was answered.
+	 * left alone. A refusal takes the data away; a request that got no answer leaves it. True when it was answered. What is
+	 * under way is left to it, or with `anew` asked for once more, since it takes too long.
 	 */
-	abstract refresh(): Promise<boolean>
+	abstract refresh(anew: boolean): Promise<boolean>
+
+	protected async anew(): Promise<boolean> {
+		await this.load()
+		return this.snapshot.error === null || decides(this.snapshot.error)
+	}
 }
 
 export class QueryEntry extends Entry<QuerySnapshot> {
-	constructor(target: StoreTarget, input: unknown, private readonly mapError: (error: unknown) => FabrikaError) {
-		super(target, input, { status: 'loading', data: undefined, error: null, fetching: false })
+	constructor(target: StoreTarget, input: unknown, private readonly mapError: (error: unknown) => FabrikaError, key: string, reading: Reading) {
+		super(target, input, { status: 'loading', data: undefined, error: null, fetching: false }, key, reading)
 	}
 
 	async load(): Promise<void> {
 		const sequence = ++this.sequence
 		this.publish({ ...this.snapshot, fetching: true })
 		try {
-			const data = await this.target.run(this.input)
+			const data = await this.target.run(this.input, this.begin())
 			if (sequence !== this.sequence) return
 			this.publish({ status: 'success', data, error: null, fetching: false })
 		} catch (error) {
@@ -109,12 +131,12 @@ export class QueryEntry extends Entry<QuerySnapshot> {
 		}
 	}
 
-	async refresh(): Promise<boolean> {
-		if (this.snapshot.fetching) return false
+	async refresh(anew: boolean): Promise<boolean> {
+		if (this.snapshot.fetching) return anew && this.anew()
 		const sequence = ++this.sequence
 		let next: QuerySnapshot
 		try {
-			next = { status: 'success', data: await this.target.run(this.input), error: null, fetching: false }
+			next = { status: 'success', data: await this.target.run(this.input, this.begin()), error: null, fetching: false }
 		} catch (refusal) {
 			const error = this.mapError(refusal)
 			if (!decides(error)) return false
@@ -140,14 +162,21 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 	/** How many pages the view has asked for; a refetch loads as many again. `Infinity` follows every cursor. */
 	#pages: number
 
-	constructor(target: StoreTarget, input: unknown, pages: number, private readonly mapError: (error: unknown) => FabrikaError) {
-		super(target, input, { status: 'loading', items: [], next: null, error: null, fetching: false, loadingMore: false })
+	constructor(
+		target: StoreTarget,
+		input: unknown,
+		pages: number,
+		private readonly mapError: (error: unknown) => FabrikaError,
+		key: string,
+		reading: Reading,
+	) {
+		super(target, input, { status: 'loading', items: [], next: null, error: null, fetching: false, loadingMore: false }, key, reading)
 		this.#pages = pages
 	}
 
-	#request(after: string | null): Promise<unknown> {
+	#request(after: string | null, options: CallOptions): Promise<unknown> {
 		const input = typeof this.input === 'object' && this.input !== null ? this.input : {}
-		return this.target.run(after === null ? input : { ...input, after })
+		return this.target.run(after === null ? input : { ...input, after }, options)
 	}
 
 	/** Loads the first `#pages` pages again, from the first cursor. */
@@ -167,11 +196,13 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 
 	/** As many pages as the view asked for, from the first cursor; `null` for an answer that is no page. */
 	async #read(sequence: number): Promise<PagesSnapshot | null> {
+		// One read, however many requests it takes.
+		const options = this.begin()
 		const items: unknown[] = []
 		let next: string | null = null
 		let loaded = 0
 		do {
-			const page = pageOf(await this.#request(next))
+			const page = pageOf(await this.#request(next, options))
 			if (page === null) return null
 			items.push(...page.items)
 			next = page.next
@@ -180,8 +211,8 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 		return { status: 'success', items, next, error: null, fetching: false, loadingMore: false }
 	}
 
-	async refresh(): Promise<boolean> {
-		if (this.snapshot.fetching) return false
+	async refresh(anew: boolean): Promise<boolean> {
+		if (this.snapshot.fetching) return anew && this.anew()
 		const sequence = ++this.sequence
 		const refused = (error: FabrikaError): PagesSnapshot => ({ status: 'error', items: [], next: null, error, fetching: false, loadingMore: false })
 		let read: PagesSnapshot
@@ -208,7 +239,7 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 		const sequence = ++this.sequence
 		this.publish({ ...this.snapshot, fetching: true, loadingMore: true })
 		try {
-			const page = pageOf(await this.#request(after))
+			const page = pageOf(await this.#request(after, this.begin(true)))
 			if (sequence !== this.sequence) return
 			if (page === null) {
 				this.#refuse(NOT_A_PAGE)
@@ -233,16 +264,17 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 
 export class QueryStore {
 	readonly #entries = new Map<string, QueryEntry | PagesEntry>()
-	/** How many times everything was dropped: a value read before the last time is not shown again. */
+	/** How many times something was dropped: a value read before the last time is not shown again. */
 	wipes = 0
+	readonly #onWipe = new Set<Listener>()
 
-	constructor(private readonly mapError: (error: unknown) => FabrikaError) {}
+	constructor(private readonly mapError: (error: unknown) => FabrikaError, private readonly reading: Reading = () => ({})) {}
 
 	query(target: StoreTarget, input: unknown): QueryEntry {
 		const key = `query\u0000${target.id}\u0000${stableKey(input)}`
 		const found = this.#entries.get(key)
 		if (found instanceof QueryEntry) return found
-		const entry = new QueryEntry(target, input, this.mapError)
+		const entry = new QueryEntry(target, input, this.mapError, key, this.reading)
 		this.#entries.set(key, entry)
 		return entry
 	}
@@ -251,31 +283,51 @@ export class QueryStore {
 		const key = `pages\u0000${target.id}\u0000${stableKey(input)}\u0000${pages}`
 		const found = this.#entries.get(key)
 		if (found instanceof PagesEntry) return found
-		const entry = new PagesEntry(target, input, pages, this.mapError)
+		const entry = new PagesEntry(target, input, pages, this.mapError, key, this.reading)
 		this.#entries.set(key, entry)
 		return entry
 	}
 
+	/** Calls `listener` whenever something was dropped. */
+	onWipe(listener: Listener): () => void {
+		this.#onWipe.add(listener)
+		return () => this.#onWipe.delete(listener)
+	}
+
+	#wiped(): void {
+		this.wipes++
+		for (const listener of [...this.#onWipe]) listener()
+	}
+
 	/**
-	 * Reads every entry a view shows again, behind the view, and forgets the rest, so their next view loads; true when all
-	 * were answered. One that waits for a sign-in is asked for only with `again`: its client may answer with a redirect.
+	 * Reads every entry again that a view shows and `due` names, behind the view, and forgets those no view shows, so their
+	 * next view loads; true when all were answered. One that waits for a sign-in is asked for only with `again`: its client
+	 * may answer with a redirect. Of a request under way only `due` knows whether it takes too long.
 	 */
-	async refresh(again: boolean): Promise<boolean> {
+	async refresh(again: boolean, due?: (key: string) => boolean): Promise<boolean> {
 		const reads: Promise<boolean>[] = []
 		for (const [key, entry] of this.#entries) {
 			if (!entry.watched) this.#entries.delete(key)
-			else if (again || entry.snapshot.error?.kind !== 'unauthenticated') reads.push(entry.refresh())
+			else if (due?.(key) !== false && (again || entry.snapshot.error?.kind !== 'unauthenticated')) reads.push(entry.refresh(due !== undefined))
 		}
 		return (await Promise.all(reads)).every((answered) => answered)
 	}
 
+	/** Drops one answer, and loads it again where a view shows it. */
+	drop(key: string): void {
+		const entry = this.#entries.get(key)
+		if (entry?.watched === true) entry.wipe()
+		else this.#entries.delete(key)
+		this.#wiped()
+	}
+
 	/** Drops every answer, and loads again what a view shows. */
 	wipe(): void {
-		this.wipes++
 		for (const [key, entry] of this.#entries) {
 			if (entry.watched) entry.wipe()
 			else this.#entries.delete(key)
 		}
+		this.#wiped()
 	}
 
 	/** Refetches every entry under one of `prefixes` that a view shows, and forgets the rest, so their next view loads. */

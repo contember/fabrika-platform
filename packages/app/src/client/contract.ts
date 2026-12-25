@@ -15,7 +15,9 @@ import { challengePath, declaredChallengeAction, joinPath, LINK_API_SEGMENT, pro
 import type { AnyContract, InputSchema, Procedure, Schema, SchemaInput, SchemaOutput, Surface } from '../contract/define'
 import { type ClientInput, type FileBrand, fileOf } from '../contract/file'
 import type { Group, GroupInput } from '../contract/group'
+import { LIVE_CONNECTION_HEADER } from '../live/protocol'
 import { zodSchemaOf } from '../schema/data-schema'
+import type { LiveCall } from './live-reads'
 import { type BounceConfig, type BounceOption, exchange, exchangeFile, resolveBounce, RpcError, type RpcFetch } from './transport'
 
 type SurfaceOf<C> = C extends { readonly surface: infer S } ? S : never
@@ -41,6 +43,8 @@ export interface CallOptions {
 	 * of its first commit instead of running again. One key per submission, the same one for each retry of it.
 	 */
 	readonly requestKey?: string
+	/** The page's live connection made it (ADR-0106): `connectLive(...).reading(key)` and `writing()`, or a hook. */
+	readonly live?: LiveCall
 }
 
 export type ClientTree<T> = {
@@ -105,6 +109,8 @@ export interface ClientNode {
 	/** The dotted path below the mount; `''` for the client itself. */
 	readonly path: string
 	readonly procedure: { readonly type: ProcedureType; readonly input: Schema | null } | null
+	/** Of a client and its groups: whether the contract declares `realtime`; a group client is made without one, so not. */
+	readonly realtime?: boolean
 }
 
 const clientNodes = new WeakMap<object, ClientNode>()
@@ -116,17 +122,20 @@ export function clientNodeOf(value: unknown): ClientNode | null {
 
 /** The request of one procedure call: its input as JSON, with the key as a bearer or the page's session. */
 /** A GET call: its input travels in the URL, its credential as a POST's does. */
-function getRequestOf(options: ClientOptions): () => RequestInit {
+function getRequestOf(options: ClientOptions, connection: string | null): () => RequestInit {
 	return () => {
 		const headers = new Headers({ Accept: 'application/json' })
 		if (options.key !== undefined) {
 			headers.set('Authorization', `Bearer ${options.key}`)
 		}
+		if (connection !== null) {
+			headers.set(LIVE_CONNECTION_HEADER, connection)
+		}
 		return { method: 'GET', credentials: options.key === undefined ? 'same-origin' : 'omit', headers, ...keyRedirect(options) }
 	}
 }
 
-function requestOf(options: ClientOptions, input: unknown, call: CallOptions | undefined): () => RequestInit {
+function requestOf(options: ClientOptions, input: unknown, call: CallOptions | undefined, connection: string | null): () => RequestInit {
 	return () => {
 		const files = fileValues(input)
 		// A multipart body's boundary is the one `fetch` writes, so its Content-Type is left to it.
@@ -138,9 +147,18 @@ function requestOf(options: ClientOptions, input: unknown, call: CallOptions | u
 		if (call?.requestKey !== undefined) {
 			headers.set('Idempotency-Key', call.requestKey)
 		}
+		if (connection !== null) {
+			headers.set(LIVE_CONNECTION_HEADER, connection)
+		}
 		const body = files === null ? JSON.stringify(input ?? {}) : multipartBody(files)
 		return { method: 'POST', credentials: options.key === undefined ? 'same-origin' : 'omit', headers, body, ...keyRedirect(options) }
 	}
+}
+
+/** Whether a call is the page's own, which its live connection belongs to: with its session, and to its own origin. */
+function isOwnPage(options: ClientOptions, url: string): boolean {
+	if (options.key !== undefined) return false
+	return /^\/(?!\/)/.test(url) || (typeof location !== 'undefined' && new URL(url, location.href).origin === location.origin)
 }
 
 /** A key never follows a redirect: a followed one would carry the bearer and the input to wherever it points. */
@@ -189,9 +207,13 @@ function withParams(url: string, input: unknown): string {
 
 function caller(target: CallTarget, at: TreeAt, options: ClientOptions, bounce: BounceConfig | null) {
 	const call = async (input?: unknown, callOptions?: CallOptions): Promise<unknown> => {
-		const result = target.method === 'GET'
-			? await exchange(options.fetch ?? fetch, withParams(target.url, input), getRequestOf(options), bounce)
-			: await exchange(options.fetch ?? fetch, target.url, requestOf(options, input, callOptions), bounce)
+		const send = options.fetch ?? fetch
+		const live = isOwnPage(options, target.url) ? callOptions?.live?.() : undefined
+		const connection = live?.connection ?? null
+		const [url, request] = target.method === 'GET'
+			? [withParams(target.url, input), getRequestOf(options, connection)]
+			: [target.url, requestOf(options, input, callOptions, connection)]
+		const result = await exchange(send, url, request, bounce, live?.answered)
 		const parsed = z.safeParse(zodSchemaOf(target.output), result)
 		if (!parsed.success) {
 			throw new RpcError({ type: 'invalid-response', message: `'${target.id}' answered a value its output schema refuses`, httpStatus: 200 })
@@ -221,6 +243,7 @@ interface TreeAt {
 	readonly origin: string
 	readonly base: string
 	readonly path: string
+	readonly realtime: boolean
 }
 
 /** Where each procedure of a client with an ALTCHA challenge fetches it, by the procedure's value. */
@@ -278,7 +301,7 @@ function clientTree(
 		client[name] = made
 	}
 	const group = Object.freeze(client)
-	clientNodes.set(group, { mount: at.mount, path: at.path, procedure: null })
+	clientNodes.set(group, { mount: at.mount, path: at.path, procedure: null, realtime: at.realtime })
 	return group
 }
 
@@ -423,8 +446,8 @@ export async function downloadFile(procedure: object, input: unknown, save = tru
 	}
 	const doFetch = request.options.fetch ?? fetch
 	const { body, disposition } = request.method === 'GET'
-		? await exchangeFile(doFetch, withParams(request.url, input), getRequestOf(request.options), request.bounce)
-		: await exchangeFile(doFetch, request.url, requestOf(request.options, input, undefined), request.bounce)
+		? await exchangeFile(doFetch, withParams(request.url, input), getRequestOf(request.options, null), request.bounce)
+		: await exchangeFile(doFetch, request.url, requestOf(request.options, input, undefined, null), request.bounce)
 	const file = new DownloadedFile([body], request.filename ?? dispositionName(disposition) ?? 'download', { type: body.type })
 	if (save && request.filename !== null) {
 		saveFile(file)
@@ -473,6 +496,7 @@ interface ClientAt {
 	readonly app: string
 	readonly mount: string
 	readonly base: string
+	readonly realtime?: boolean
 }
 
 /** The procedures of `tree` as a client: one function per procedure, built once per call. */
@@ -484,7 +508,7 @@ function mountClient(at: ClientAt, tree: ProcedureTreeDeclaration<Schema, unknow
 	if (options.key !== undefined && page !== null && origin !== '' && new URL(origin, page).origin !== page) {
 		throw new Error(`a client with a key in a browser calls only ${page}; baseUrl '${origin}' is another origin`)
 	}
-	return clientTree(tree, { mount: at.mount, origin, base: at.base, path: '' }, (target, treeAt) => {
+	return clientTree(tree, { mount: at.mount, origin, base: at.base, path: '', realtime: at.realtime === true }, (target, treeAt) => {
 		const mark = attachmentOf(target.output)
 		if (mark !== null) {
 			return attachmentProcedure(target, treeAt, mark.declaration.filename, options, bounce)
@@ -512,7 +536,11 @@ export function createClient<const C extends AnyContract, const M extends Client
 		throw new Error(`'${mount}' is a link mount; its client needs the share key`)
 	}
 	const base = node.kind === 'link' ? joinPath(node.prefix, LINK_API_SEGMENT) : node.prefix
-	const procedures = mountClient({ app: contract.vocabulary.app, mount, base }, node.procedures, options)
+	const procedures = mountClient(
+		{ app: contract.vocabulary.app, mount, base, realtime: contract.vocabulary.realtime === true },
+		node.procedures,
+		options,
+	)
 	// The tree was built from this mount's declaration; the check ties the value to the type the contract derives.
 	const covers = (value: unknown): value is ContractClient<C, M> => coversTree(value, node.procedures)
 	if (!covers(procedures)) {

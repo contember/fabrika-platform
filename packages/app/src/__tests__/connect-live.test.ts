@@ -1,20 +1,44 @@
 // `connectLive` over a real hub and a real socket: a page with a store of its own, without React and `FabrikaProvider`.
 // The browser is what `window` gives such a page and nothing else.
 
-import { connectLive, type ConnectLiveOptions, type LiveStatus } from '@fabrika/app/client'
+import { connectLive, type ConnectLiveOptions, createClient, type LiveStatus } from '@fabrika/app/client'
+import { defineContract } from '@fabrika/app/contract'
 import { LIVE_RENEW_PATH, LIVE_SOCKET_PATH } from '@fabrika/auth-core'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
+import { z } from 'zod/v4'
 import { BunLive, type LiveSocketData } from '../live/bun'
-import { after, caller, cleaned, keys, until } from './fixtures/live-pages'
+import { LIVE_CONNECTION_HEADER } from '../live/protocol'
+import { after, caller, cleaned, grantOf, keys, until } from './fixtures/live-pages'
 
 afterEach(cleaned)
+
+const Notes = z.array(z.string())
+const contract = defineContract({
+	app: 'notes',
+	dimensions: {},
+	actions: { 'notes.read': 'Read notes' },
+	roles: { reader: { grants: ['notes.read'] } },
+}, (c) => ({
+	api: c.rpc('/api', { callers: ['human'] }, {
+		notes: {
+			list: c.query({ output: Notes, access: { action: 'notes.read', app: true } }),
+			add: c.mutation({ input: z.strictObject({ note: z.string() }), output: Notes, access: { action: 'notes.read', app: true } }),
+		},
+	}),
+}))
 
 /** An application served under `/desk`: its notes are its own, and its page learns of changes the way `way` says. */
 function application(way?: 'socket' | 'poll') {
 	const live = new BunLive({ keys, release: 'v1', channel: null })
 	const asked: string[] = []
 	const state = { notes: ['first'], allowed: true }
+	/** What each call of the typed client said of the page's connection. */
+	const named: [string, string | null][] = []
+	const change = async (origin: string | null, ...notes: readonly string[]): Promise<void> => {
+		state.notes.push(...notes)
+		await live.publish({ ids: [crypto.randomUUID()], topics: keys.published(['notes@*']), at: Date.now(), origin })
+	}
 	const server = Bun.serve<LiveSocketData>({
 		hostname: '127.0.0.1',
 		port: 0,
@@ -30,6 +54,17 @@ function application(way?: 'socket' | 'poll') {
 				}
 				case LIVE_RENEW_PATH:
 					return new Response(null, { status: 404 })
+				case '/api/notes.add':
+				case '/api/notes.list': {
+					const connection = request.headers.get(LIVE_CONNECTION_HEADER)
+					named.push([pathname, connection])
+					if (pathname === '/api/notes.add') {
+						await change(connection, z.object({ note: z.string() }).parse(await request.json()).note)
+						return Response.json({ result: state.notes })
+					}
+					const grant = grantOf('ada', ['notes@*'])
+					return Response.json({ result: state.notes, ...(connection === null ? {} : { live: { grant, for: 60_000 } }) })
+				}
 				default:
 					return state.allowed ? Response.json(state.notes) : new Response(null, { status: 403 })
 			}
@@ -40,7 +75,15 @@ function application(way?: 'socket' | 'poll') {
 	after(() => server.stop(true))
 	after(() => live.stop())
 	const origin = `http://127.0.0.1:${server.port}`
-	return { live, asked, state, origin, fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(new URL(String(input), origin), init) }
+	return {
+		live,
+		asked,
+		state,
+		named,
+		change,
+		origin,
+		fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(new URL(String(input), origin), init),
+	}
 }
 
 /** What a browser gives a page, as far as a connection looks at it. */
@@ -104,6 +147,42 @@ describe('connectLive', () => {
 		await until(() => live.status.connection === null)
 		expect(store).toEqual({ notes: null, wipes: 1, again: [true] })
 		expect(live.status.state).toBe('connecting')
+	})
+
+	test('says which of its keys changed, and nothing of what its own write is read after anyway', async () => {
+		const app = application('socket')
+		browser(`${app.origin}/desk/notes`)
+		const client = createClient(contract, 'api', { fetch: app.fetch })
+		const store = new Map<string, readonly string[] | null>()
+		const read = async (key: string): Promise<void> => void store.set(key, await client.notes.list(undefined, live.reading(key)))
+		const dues: string[][] = []
+		const { live } = page(app, {
+			async refresh(_again, due) {
+				const keys = [...store.keys(), 'elsewhere'].filter(due)
+				dues.push(keys)
+				await Promise.all(keys.filter((key) => store.has(key)).map(read))
+				return true
+			},
+		})
+		// Before anything is known of the hub.
+		await read('notes')
+		expect(app.named).toEqual([['/api/notes.list', '-']])
+		await until(() => live.status.state === 'live')
+		await Bun.sleep(200)
+		await app.change(null, 'second')
+		await until(() => store.get('notes')?.length === 2)
+		expect(dues).toEqual([['notes']])
+		await Bun.sleep(1_100)
+		// Its own write, which it reads after as every store does.
+		await client.notes.add({ note: 'third' }, live.writing())
+		await read('notes')
+		await Bun.sleep(300)
+		expect([dues.length, store.get('notes')]).toEqual([1, ['first', 'second', 'third']])
+		const connection = live.status.connection
+		expect(app.named.slice(1)).toEqual([['/api/notes.list', connection], ['/api/notes.add', connection], ['/api/notes.list', connection]])
+		// Without the options, a call is what it was.
+		await client.notes.list()
+		expect(app.named.at(-1)).toEqual(['/api/notes.list', null])
 	})
 
 	test('ends its connection when it is stopped, and leaves what the page shows', async () => {

@@ -136,18 +136,20 @@ function fabrika(clients: readonly object[], spa: string, fetch: RpcFetch): Fabr
 		if (client === undefined) throw new Error(`${hook}: the FabrikaProvider holds no client of mount '${mount}'`)
 		return client
 	}
-	const store = new QueryStore(toFabrikaError)
+	const store: QueryStore = new QueryStore(toFabrikaError, (key, more) => live.reading(key, more))
 	const caller = new CallerSource(joinPath(spa, PAGE_CALLER_FILE), fetch)
+	const live = new LiveClient({
+		refresh: (again, due) => store.refresh(again, due),
+		wipe() {
+			store.wipe()
+			caller.wipe()
+		},
+		drop: (key) => store.drop(key),
+	})
 	return {
 		store,
 		caller,
-		live: new LiveClient({
-			refresh: (again) => store.refresh(again),
-			wipe() {
-				store.wipe()
-				caller.wipe()
-			},
-		}),
+		live,
 		attachment(procedure, hook, save = true) {
 			const at = attachmentAt(procedure)
 			if (at === null) throw new Error(`${hook} takes an attachment procedure of a client createClient or createGroupClient made`)
@@ -165,8 +167,8 @@ function fabrika(clients: readonly object[], spa: string, fetch: RpcFetch): Fabr
 			return {
 				id: idOf(node),
 				node,
-				run: async (input) => {
-					const answer: unknown = await Reflect.apply(call, undefined, [validated(node, input)])
+				run: async (input, options) => {
+					const answer: unknown = await Reflect.apply(call, undefined, [validated(node, input), options])
 					return answer
 				},
 			}
@@ -202,18 +204,26 @@ export function FabrikaProvider(
 	{ clients, spa = '/', fetch: fetchGiven, reportErrors = true, live = reportErrors, children }: FabrikaProviderProps,
 ): ReactNode {
 	const [send] = useState<RpcFetch>(() => fetchGiven ?? ((input, init) => fetch(input, init)))
-	const [value] = useState(() => fabrika(clients, spa, send))
+	const [value] = useState(() => {
+		const made = fabrika(clients, spa, send)
+		// The screens read before the config is here.
+		if (live && typeof window !== 'undefined' && clients.some((client) => clientNodeOf(client)?.realtime === true)) {
+			made.live.expect(browserPorts(window, send))
+		}
+		return made
+	})
 	useEffect(() => {
 		if (!(reportErrors || live) || typeof window === 'undefined') return
-		return withPageConfig(joinPath(spa, BROWSER_CONFIG_FILE), send, (config: PageConfig) => {
+		const cancel = withPageConfig(joinPath(spa, BROWSER_CONFIG_FILE), send, (config: PageConfig) => {
 			const target = reportErrors ? reportingTargetOf(config) : null
 			const uninstall = target === null ? null : installErrorReporting(window, target, send)
-			const stop = live ? value.live.start(config, browserPorts(window, send)) : null
-			return () => {
-				uninstall?.()
-				stop?.()
-			}
+			if (live) value.live.start(config, browserPorts(window, send))
+			return () => uninstall?.()
 		})
+		return () => {
+			cancel()
+			value.live.stop()
+		}
 	}, [reportErrors, live, spa, send, value])
 	return <FabrikaContext.Provider value={value}>{children}</FabrikaContext.Provider>
 }

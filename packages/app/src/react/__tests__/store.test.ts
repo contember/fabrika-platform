@@ -51,6 +51,27 @@ describe('a read behind the view', () => {
 		expect(entry.snapshot).toEqual({ status: 'success', data: { n: 2 }, error: null, fetching: false })
 	})
 
+	test('of what was asked for and never answered asks anew, and the answer that comes after all is dropped', async () => {
+		for (const kind of ['query', 'pages'] as const) {
+			const { asked, state, store, target, show } = world()
+			const [slow, next] = [later(), later()]
+			const entry = kind === 'query' ? store.query(target('api.get'), undefined) : store.pages(target('api.list'), undefined, 1)
+			show(entry)
+			state.answer = slow.ask
+			void entry.load()
+			// Whoever says that it is due knows for how long it has been under way.
+			state.answer = next.ask
+			const read = store.refresh(false, () => true)
+			next.give({ items: ['new'], next: null })
+			expect([await read, asked.splice(0).length]).toEqual([true, 2])
+			slow.give({ items: ['old'], next: null })
+			await Bun.sleep(0)
+			expect(entry.snapshot).toMatchObject({ status: 'success', fetching: false })
+			expect(JSON.stringify(entry.snapshot)).toContain('new')
+			expect(JSON.stringify(entry.snapshot)).not.toContain('old')
+		}
+	})
+
 	test('a refusal takes the data away; no answer, too many requests and a server in trouble leave it and say so', async () => {
 		const { state, store, target, show } = world()
 		const entry = store.query(target('api.get'), undefined)

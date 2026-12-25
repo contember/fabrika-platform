@@ -2,8 +2,9 @@
 // what it answers, and what it does with what it shows when the proxy or the application ends its access.
 
 import { describe, expect, test } from 'bun:test'
-import { LiveClient, type LiveSocketEvents, type LiveStatus, POLL_MS } from '../client/live'
+import { LiveClient, type LivePorts, type LiveSocketEvents, type LiveStatus, POLL_MS } from '../client/live'
 import { LIVE_CLOSE, LIVE_LIMITS, LIVE_PING, LIVE_PONG, type ServerFrame } from '../live/protocol'
+import { keys } from './fixtures/live-pages'
 
 class Clock {
 	time = 1_000_000
@@ -55,16 +56,17 @@ class Side {
 	}
 }
 
-function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: boolean; readonly random?: number } = {}) {
+function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: boolean; readonly random?: number; readonly waits?: boolean } = {}) {
 	const clock = new Clock()
 	const page = { online: true, visible: true, changed: (_restored: boolean): void => {} }
 	const sides: Side[] = []
 	const renewals: unknown[] = []
-	const seen = { reads: 0, again: 0, wipes: 0, whole: true, unanswered: false }
+	const seen = { reads: 0, again: 0, wipes: 0, whole: true, unanswered: false, due: (_due: (key: string) => boolean): unknown => null }
 	const state = { renewal: 200, blocked: options.blocked ?? false }
 	const statuses: LiveStatus[] = []
 	const client = new LiveClient({
-		async refresh(again) {
+		async refresh(again, due) {
+			seen.due(due)
 			seen.reads++
 			if (again) seen.again++
 			if (seen.unanswered) await new Promise(() => undefined)
@@ -73,7 +75,7 @@ function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: 
 		wipe: () => void seen.wipes++,
 	})
 	client.subscribe(() => statuses.push(client.status))
-	const stop = client.start({ live: options.live ?? 'socket', release: 'v1' }, {
+	const ports: LivePorts = {
 		clock,
 		random: () => options.random ?? 0.5,
 		page: {
@@ -97,7 +99,9 @@ function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: 
 			if (state.renewal === 0) throw new TypeError('no answer')
 			return new Response(null, { status: state.renewal })
 		},
-	})
+	}
+	const start = { ports, now: () => client.start({ live: options.live ?? 'socket', release: 'v1' }, ports) }
+	const stop = options.waits === true ? () => {} : start.now()
 	const last = (): Side => {
 		const side = sides.at(-1)
 		if (side === undefined) throw new Error('nothing connected')
@@ -106,6 +110,8 @@ function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: 
 	return {
 		clock,
 		client,
+		page,
+		start,
 		sides,
 		last,
 		renewals,
@@ -400,6 +406,39 @@ describe('the visible queries', () => {
 		await clock.pass(15_000)
 		expect([seen.reads, client.status.syncedAt]).toEqual([4, clock.time])
 	})
+})
+
+test('a page that asks by the clock leaves a request alone that is under way', async () => {
+	const { client, clock, seen } = world({ live: 'poll' })
+	const asked: boolean[] = []
+	seen.due = (due) => asked.push(due('list'))
+	const sent = client.reading('list').live?.()
+	expect(sent?.connection).toBe(null)
+	sent?.answered({})
+	await clock.pass(POLL_MS - 100)
+	const more = client.reading('list', true).live?.()
+	await clock.pass(200)
+	more?.answered({})
+	await clock.pass(POLL_MS)
+	expect(asked).toEqual([false, true])
+})
+
+test('what the page asks for before its config is here changes nothing of what it is then, nor does it outlive a stop', async () => {
+	const { client, clock, page, start, sides, seen } = world({ waits: true })
+	Object.assign(page, { online: false, visible: false })
+	client.expect(start.ports)
+	Object.assign(page, { online: true, visible: true })
+	start.now()
+	sides[0]?.hello()
+	await clock.pass(POLL_MS)
+	expect([client.status.state, seen.reads]).toEqual(['live', 1])
+	const other = world({ waits: true })
+	other.client.expect(other.start.ports)
+	const grant = keys.sign({ principal: 'ann', external: false, startedAt: clock.time, until: clock.time + 100, topics: keys.topics(['a']) })
+	other.client.reading('list').live?.().answered({ live: { grant, for: 100, ends: true } })
+	other.client.stop()
+	await other.clock.pass(1_000)
+	expect([other.clock.waiting, other.seen.wipes, other.client.reading('list')]).toEqual([0, 0, {}])
 })
 
 test('stopped, it leaves nothing behind: no timer, no socket, no answer to a late frame', async () => {

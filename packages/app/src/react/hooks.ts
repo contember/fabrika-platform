@@ -93,11 +93,13 @@ export function useQuery<I, O extends Schema>(
 			? { status: 'loading', data: undefined, error: null, fetching, refetch }
 			: { status: 'success', data, error: null, fetching, refetch }
 	}, [snapshot, procedure, refetch])
-	const previous = useRef<{ readonly data: SchemaOutput<O>; readonly wipes: number } | null>(null)
-	const wipes = fabrika.store.wipes
+	const wipes = useSyncExternalStore((listener) => fabrika.store.onWipe(listener), () => fabrika.store.wipes, () => fabrika.store.wipes)
+	const previous = useRef<{ readonly data: SchemaOutput<O>; readonly wipes: number; readonly entry: QueryEntry | null } | null>(null)
 	useEffect(() => {
-		if (state.status === 'success') previous.current = { data: state.data, wipes }
-	}, [state, wipes])
+		if (state.status === 'success') previous.current = { data: state.data, wipes, entry }
+		// The person was refused what they saw.
+		else if (state.status === 'error' && state.data === undefined && previous.current?.entry === entry) previous.current = null
+	}, [state, wipes, entry])
 	const kept = previous.current?.wipes === wipes ? previous.current.data : undefined
 	if (options.keepPrevious === true && state.status === 'loading' && kept !== undefined) {
 		return { status: 'success', data: kept, error: null, fetching: true, refetch }
@@ -264,10 +266,10 @@ export function useMutation<I, O extends Schema>(
 	const fabrika = useFabrika('useMutation')
 	const target = useMemo(() => fabrika.target(procedure, 'useMutation'), [fabrika, procedure])
 	const run = useCallback(async (input: InputArgument<I>): Promise<SchemaOutput<O>> => {
-		const read = readBack(procedure.output, await target.run(input ?? undefined))
+		const read = readBack(procedure.output, await target.run(input ?? undefined, fabrika.live.writing()))
 		if (!read.ok) throw new Error(`'${target.id}' answered a value its output schema refuses`)
 		return read.data
-	}, [procedure, target])
+	}, [fabrika, procedure, target])
 	const prefixes = useMemo(() => (options.invalidates === undefined ? [parentOf(target.node)] : options.invalidates.map(prefixOf)), [
 		target,
 		options.invalidates,
