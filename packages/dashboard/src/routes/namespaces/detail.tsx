@@ -5,6 +5,7 @@ import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
 import { NamespaceClaimsSection } from '../../components/NamespaceClaims'
 import { NamespaceSignature } from '../../components/NamespaceSignature'
+import { reloadable, useReloading } from '../../components/Reloadable'
 import { Table } from '../../components/Table'
 import { api, ApiError } from '../../lib/api'
 import { fmtDate } from '../../lib/format'
@@ -25,7 +26,7 @@ export default createPage()
 	.params({ id: 'string' })
 	.loader(async ({ params }) => ({ namespace: await api.namespaces.get({ namespaceId: params.id }) }))
 	.route('/namespaces/:id')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const { namespace } = data
 		const [busy, setBusy] = useState(false)
 		const [error, setError] = useState<string | null>(null)
@@ -39,12 +40,14 @@ export default createPage()
 		const retained = retainedNamespaceResources(namespace)
 		const hosts = namespace.hosts ?? []
 
+		const reloading = useReloading()
 		useEffect(() => {
+			if (reloading) return
 			return scheduleNamespacePoll(namespace.state, invalidate, (callback, delayMs) => {
 				const timer = window.setTimeout(callback, delayMs)
 				return () => window.clearTimeout(timer)
 			})
-		}, [namespace, invalidate])
+		}, [namespace, reloading, invalidate])
 
 		async function reconcile() {
 			setBusy(true)
@@ -276,4 +279,4 @@ export default createPage()
 				)}
 			</>
 		)
-	})
+	}))

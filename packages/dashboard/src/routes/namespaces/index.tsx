@@ -1,5 +1,6 @@
 import { createPage, Link } from '@buzola/router'
 import { Icon } from '../../components/Icon'
+import { reloadable } from '../../components/Reloadable'
 import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { Chip, NamespaceState } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
@@ -9,7 +10,7 @@ import { fmtAgo, fmtStamp } from '../../lib/format'
 export default createPage()
 	.loader(async () => ({ namespaces: await api.namespaces.list() }))
 	.route('/namespaces')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const { namespaces } = data
 		const operable = namespaces.operator !== null && namespaces.operator.presets.length > 0
 
@@ -85,4 +86,4 @@ export default createPage()
 				</Table>
 			</>
 		)
-	})
+	}))

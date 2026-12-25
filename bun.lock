@@ -403,7 +403,7 @@
       "name": "@fabrika/dashboard",
       "version": "0.9.0-dev.113",
       "dependencies": {
-        "@buzola/router": "^0.0.30",
+        "@buzola/router": "^0.0.32",
         "@fabrika/app": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/control-contract": "workspace:*",
@@ -419,8 +419,8 @@
       },
       "devDependencies": {
         "@axe-core/playwright": "^4.14.1",
-        "@buzola/codegen": "^0.0.30",
-        "@buzola/vite-plugin": "^0.0.30",
+        "@buzola/codegen": "^0.0.32",
+        "@buzola/vite-plugin": "^0.0.32",
         "@types/react": "^19.0.0",
         "@types/react-dom": "^19.0.0",
         "@vitejs/plugin-react": "^5.0.0",
@@ -878,11 +878,11 @@
 
     "@babel/types": ["@babel/types@8.0.6", "", { "dependencies": { "@babel/helper-string-parser": "^8.0.6", "@babel/helper-validator-identifier": "^8.0.6" } }, "sha512-c+xgSWboV2pdwXP67BUWDVRHi2BO5Q3KwxyFVs7taVTY+fsK47/L51ZXQoV9rozHJDNHvJ4v4WEsI/IlxV2l2A=="],
 
-    "@buzola/codegen": ["@buzola/codegen@0.0.30", "", { "dependencies": { "@buzola/router": "^0.0.30" }, "bin": { "buzola": "dist/cli.js" } }, "sha512-MiIZR52iLqD91lXPSTkttMai+pOlxvOEZ79d4Ku29uObD31DTYiqtWdFg21MZLiq4p2Wo5DU2I1DxHEWJ5OFOg=="],
+    "@buzola/codegen": ["@buzola/codegen@0.0.32", "", { "dependencies": { "@buzola/router": "^0.0.32" }, "bin": { "buzola": "dist/cli.js" } }, "sha512-Z2E0cV6FVsyQCoyi206/exTkbaQa/uN0U4qDAKPwehhCkst8ToEghwvFOQh6kMh12+4skZ/z+5gwCjzeDofi1Q=="],
 
-    "@buzola/router": ["@buzola/router@0.0.30", "", { "peerDependencies": { "react": "^19.0.0" } }, "sha512-eYgg0e2yVNS14EwEburlcb7GuspjYAwtwgLifT59uF/Tc7Qc97sdPGZpiEReoLAyflqHFc8ZF2u/QJ7oTROLJQ=="],
+    "@buzola/router": ["@buzola/router@0.0.32", "", { "peerDependencies": { "react": "^19.0.0" } }, "sha512-soChe28JohLpSMoPcmWE6F4f4K4Fh1MfRYVsDcDT2YAB3m3cDPZERgQQO/oP7wIPQGmePabS16aTXdjtYxEjmw=="],
 
-    "@buzola/vite-plugin": ["@buzola/vite-plugin@0.0.30", "", { "dependencies": { "@buzola/codegen": "^0.0.30", "@buzola/router": "^0.0.30" } }, "sha512-SHw9i6QNHBQLlsnWQga+I+2zhg9TeJ6WtZTMCdpNy3AjjJlnprNE87yHJGJbMmlqhCATC670PxVClI7NNFEKsg=="],
+    "@buzola/vite-plugin": ["@buzola/vite-plugin@0.0.32", "", { "dependencies": { "@buzola/codegen": "^0.0.32", "@buzola/router": "^0.0.32" } }, "sha512-sMFyLoxH5ieUzmp/IOqKQkl2xyxZg8rIlge3S2+Aqx4PnA6oFZ2lS0OQRtZXg5fVZ1dTln9LiTaFwsLOJg4h5A=="],
 
     "@cloudflare/containers": ["@cloudflare/containers@0.0.30", "", {}, "sha512-i148xBgmyn/pje82ZIyuTr/Ae0BT/YWwa1/GTJcw6DxEjUHAzZLaBCiX446U9OeuJ2rBh/L/9FIzxX5iYNt1AQ=="],
 

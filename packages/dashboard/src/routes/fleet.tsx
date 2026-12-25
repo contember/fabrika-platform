@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { Clip } from '../components/Clip'
 import { FilterGroup } from '../components/FilterGroup'
 import { Icon } from '../components/Icon'
+import { reloadable } from '../components/Reloadable'
 import { SearchField } from '../components/SearchField'
 import { Snapshot } from '../components/Snapshot'
 import { Chip, Status } from '../components/Status'
@@ -45,7 +46,7 @@ export default createPage()
 	.params({ flag: '?string', q: '?string' })
 	.loader(({ params }) => loads.load(filterOf(params)))
 	.route('/fleet')
-	.render(({ data, params, invalidate }) => {
+	.render(reloadable(({ data, params, invalidate }) => {
 		const navigate = useNavigate()
 		useEffect(() => loads.open(), [])
 		return (
@@ -64,7 +65,7 @@ export default createPage()
 				}}
 			/>
 		)
-	})
+	}))
 
 export function FleetView({ data, initialFilter, refresh, onFilter }: {
 	data: FleetData

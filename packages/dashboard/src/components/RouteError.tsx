@@ -9,7 +9,7 @@ interface RouteErrorProps {
 }
 
 /** Title + body for a route error, mapped by type, never echoing a raw server message. */
-function describe(error: Error): { title: string; body: string; icon: IconName; tone: GateTone } {
+export function describeRouteError(error: unknown): { title: string; body: string; icon: IconName; tone: GateTone } {
 	if (error instanceof ApiError) {
 		if (error.httpStatus === 403) {
 			return {
@@ -55,7 +55,7 @@ function describe(error: Error): { title: string; body: string; icon: IconName; 
 			}
 		}
 	}
-	if (isChunkLoadError(error)) {
+	if (error instanceof Error && isChunkLoadError(error)) {
 		return {
 			title: 'Network error',
 			body: "Couldn't load this page. Check your connection and try again.",
@@ -82,7 +82,7 @@ function describe(error: Error): { title: string; body: string; icon: IconName; 
  * normally never reach here.)
  */
 export function RouteError({ error }: RouteErrorProps) {
-	const { title, body, icon, tone } = describe(error)
+	const { title, body, icon, tone } = describeRouteError(error)
 	const code = error instanceof ApiError && error.httpStatus !== 0 ? error.httpStatus ?? null : null
 	const [failedAt] = useState(() => new Date().toLocaleTimeString())
 	const status = code === null ? null : `Status ${code} · at ${failedAt}`

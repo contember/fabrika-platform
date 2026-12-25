@@ -11,10 +11,17 @@ const UNUSED = filterOf({ flag: 'unused' })
 /** Loads over reads that stay unanswered until `answer`, which gives each its number as `loadedAt`. */
 function fleetLoads() {
 	const running: ((data: FleetData) => void)[] = []
-	const loads = new FleetLoads(() => new Promise((resolve) => running.push(resolve)))
+	const refused: (() => void)[] = []
+	const loads = new FleetLoads(() =>
+		new Promise((resolve, reject) => {
+			running.push(resolve)
+			refused.push(() => reject(new Error('down')))
+		})
+	)
 	return {
 		loads,
 		reads: () => running.length,
+		fail: (read: number) => refused[read - 1]?.(),
 		answer: (read: number) =>
 			running[read - 1]?.({
 				platform: { release: '1.2.0', floor: '1.0' },
@@ -59,6 +66,19 @@ describe('the loads of the Fleet page', () => {
 		expect(reads()).toBe(2)
 		answer(2)
 		expect((await filtered).fleet.loadedAt).toBe(2)
+	})
+
+	test('after a refresh that failed, a filter of the page that stayed open is answered by the data it still shows', async () => {
+		const { loads, reads, answer, fail, filter } = fleetLoads()
+		const first = loads.load(ALL)
+		answer(1)
+		await first
+		loads.open()
+		const refreshed = loads.load(ALL)
+		fail(2)
+		await expect(refreshed).rejects.toThrow('down')
+		expect((await filter(UNUSED)).fleet.loadedAt).toBe(1)
+		expect(reads()).toBe(2)
 	})
 
 	test('an address the page did not choose reads, and starts the view over from it', async () => {

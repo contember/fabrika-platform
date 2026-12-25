@@ -1,6 +1,7 @@
 import { createPage } from '@buzola/router'
 import { useState } from 'react'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
+import { reloadable } from '../../components/Reloadable'
 import { api, type GitHubAccountLinkDto } from '../../lib/api'
 import { fmtDate } from '../../lib/format'
 
@@ -11,7 +12,7 @@ import { fmtDate } from '../../lib/format'
 export default createPage()
 	.loader(async () => ({ link: await api.githubAccount.get() }))
 	.route('/account/github')
-	.render(({ data, invalidate }) => (
+	.render(reloadable(({ data, invalidate }) => (
 		<>
 			<div className="page-head">
 				<h1>GitHub account</h1>
@@ -22,7 +23,7 @@ export default createPage()
 			</div>
 			<GitHubAccount link={data.link} onChanged={invalidate} />
 		</>
-	))
+	)))
 
 export function GitHubAccount({ link, onChanged }: { link: GitHubAccountLinkDto; onChanged: () => void }) {
 	const [busy, setBusy] = useState(false)

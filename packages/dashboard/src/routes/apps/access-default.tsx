@@ -1,6 +1,7 @@
 import { createPage, useNavigate } from '@buzola/router'
 import { useEffect } from 'react'
 import { accessTabEnvironment, AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
+import { reloadable } from '../../components/Reloadable'
 import { EmptyState } from '../../components/Table'
 
 // The Access tab without an environment: it opens on the one the tab's link would choose; links to this address keep working.
@@ -9,7 +10,7 @@ export default createPage()
 	.params({ id: 'string' })
 	.loader(({ params }) => loadAppFrame(params.id))
 	.route('/apps/:id/access')
-	.render(({ data, params }) => {
+	.render(reloadable(({ data, params }) => {
 		const navigate = useNavigate()
 		const env = accessTabEnvironment(data.envs)
 		const states = useEnvironmentStates(data.envs)
@@ -22,4 +23,4 @@ export default createPage()
 				<EmptyState icon="shield" title="No environments" body="An environment's endpoints and roles appear here once it is added and deployed." />
 			</AppFrame>
 		)
-	})
+	}))
