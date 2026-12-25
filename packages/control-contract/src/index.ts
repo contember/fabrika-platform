@@ -327,7 +327,7 @@ export interface AppDto {
 	/**
 	 * The IAM principal to ask about the application; null while nobody is named, absent from a Control released before
 	 * it. It grants nothing, no check reads it, and Control does not look the id up. `apps.get` answers it to a person and
-	 * to an OAuth client acting for one, never to a key, and a builder's receipt never holds it: a released builder parses
+	 * to an OAuth client acting for one, never to a service or builder key, and a builder's receipt never holds it: a released builder parses
 	 * both strictly. Every other answer holds it for any caller who manages the application.
 	 */
 	ownerId?: string | null

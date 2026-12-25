@@ -1329,7 +1329,7 @@ other environment, before the provider prepares anything, and the write maps a r
   builder key names nobody (`firstOwner`). `apps.update` changes or, with `null`, removes it, audited as its own
   `app.owner.set` with both ids; Control neither resolves nor checks the id, and no check may read it. A new owner
   replaces only the one the update read (409 otherwise). `apps.get` answers it to a user's principal, an OAuth client
-  acting for them included, never to a key, and a builder receipt never holds it (`toBuilderAppDto`): released builders
+  acting for them included, never to a service or builder key, and a builder receipt never holds it (`toBuilderAppDto`): released builders
   parse both strictly. The other answers hold it for any caller. The `registry` gate still judges a non-person's change,
   with the rest of `apps.update`.
 - **`fleet.list` answers every environment of the installation at once** (`src/api/fleet.ts`, `src/db/fleet.ts`), so it

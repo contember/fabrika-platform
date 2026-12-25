@@ -228,12 +228,16 @@ for (const backend of backends) {
 		test('cannot be put back by a key that named the current owner when the approval was judged', async () => {
 			const w = await world()
 			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes', ownerId: 'p-ada' })
-			await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', 'prod'))
-			// The gate reads the application twice, for what the write reaches and for what it changes: nothing. A person changes
-			// the owner before the use case reads it.
-			w.afterReads(2, () => w.repositories.registry.updateApp('notes', { ownerId: 'p-bob' }))
-			expect((await w.update(key, { ownerId: 'p-ada' })).status).toBe(409)
-			expect(await w.owner()).toBe('p-bob')
+			// The gate also judges `prod` before it exists, so it is tried absent, with only an unprotected environment, and present.
+			for (const env of ['stage', 'prod']) {
+				await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', env))
+				await w.repositories.registry.updateApp('notes', { ownerId: 'p-ada' })
+				// The gate reads the application twice, for what the write reaches and for what it changes: nothing. A person changes
+				// the owner before the use case reads it.
+				w.afterReads(2, () => w.repositories.registry.updateApp('notes', { ownerId: 'p-bob' }))
+				expect({ env, status: (await w.update(key, { ownerId: 'p-ada' })).status }).toEqual({ env, status: 409 })
+				expect(await w.owner()).toBe('p-bob')
+			}
 			expect(w.audited).toEqual([])
 		})
 

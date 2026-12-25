@@ -3,7 +3,7 @@ import type { SqlDatabase } from '@fabrika/platform'
 import { DEPLOYED_RUN_SQL } from './runs'
 
 /** How many of the newest runs that deployed an environment are compared for the one that deployed last. */
-const RELEASE_CANDIDATES = 10
+const RELEASE_CANDIDATES = 3
 
 /** One environment as the fleet list reads it, with the few run and backup columns it shows. */
 export interface FleetEnvironmentRow {

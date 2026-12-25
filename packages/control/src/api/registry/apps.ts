@@ -2,6 +2,7 @@ import type { AuthContext } from '@fabrika/auth'
 import type { AppDto, AppOptionalFields, CreateAppRequest, DeleteAppResponse, ListResponse, UpdateAppRequest } from '@fabrika/control-contract'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { gatePasses, isConsolePerson, requireHumanForProtectedDelete, requirePersonToRedirect } from '../../approval/human'
+import { absentStartingProtected } from '../../approval/requests/rules'
 import {
 	AppEnvChangedError,
 	AppEnvLeaseHeldError,
@@ -218,17 +219,19 @@ export function toBuilderAppDto(row: AppRow): AppDto {
 
 /**
  * Changing what a deploy of an app with a protected environment runs, or where it comes from, takes a person, unless
- * every protected environment's `registry` mode is `off` (ADR-0083 §3). With nothing `changed` but the owner, the gate
- * let the write through as no change, so somebody changed the owner since: a retry waits as a request. Answers those
- * environments at their generations.
+ * the `registry` mode of every one is `off` (ADR-0083 §3); one that does not exist yet but starts protected counts, as the
+ * gate counts it. With nothing `changed` but the owner, the gate let the write through, so the owner or the protection
+ * changed since, and it judges a retry again. Answers the protected environments that exist, at their generations.
  */
 async function requirePersonToChangeApp(
 	c: RegistryUseCaseContext,
 	appId: string,
 	changed: readonly string[],
 ): Promise<{ readonly env: string; readonly generation: number }[]> {
-	const protectedEnvs = (await c.repositories.registry.listAppEnvs(appId)).filter((row) => row.protected === 1)
-	const guarded = protectedEnvs.find((row) => !gatePasses(row, 'registry'))
+	const appEnvs = await c.repositories.registry.listAppEnvs(appId)
+	const protectedEnvs = appEnvs.filter((row) => row.protected === 1)
+	const absent = await absentStartingProtected(c.repositories.registry, appId, appEnvs)
+	const guarded = [...protectedEnvs, ...absent].find((row) => !gatePasses(row, 'registry'))
 	if (guarded !== undefined && changed.length === 0) failAppChanged(appId)
 	requirePersonToRedirect(c.auth, c.admission, guarded?.env ?? null, `its application's ${changed.join(', ')}`)
 	return protectedEnvs.map((row) => ({ env: row.env, generation: row.generation }))
