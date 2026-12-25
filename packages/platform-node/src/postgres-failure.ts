@@ -11,7 +11,18 @@ const DATA_EXCEPTION = '22'
 const QUOTED = /"[^]*"|"[^]*$/
 
 /** The server's own words between two names it quotes: `column "email" of relation "notes"`. */
-const BETWEEN_NAMES = 'of for on relation table violates check foreign key constraint'
+const BETWEEN_NAMES: ReadonlySet<string> = new Set([
+	' of relation ',
+	' for relation ',
+	' for table ',
+	' on table ',
+	' violates check constraint ',
+	' violates foreign key constraint ',
+	' does not exist for access method ',
+])
+
+/** An identifier as the server writes it, with its schema or without. */
+const NAME = /^[\p{L}_][\p{L}\p{N}_$]*(?:\.[\p{L}_][\p{L}\p{N}_$]*)*$/u
 
 const words = (text: string): readonly string[] => text.toLowerCase().match(/[\p{L}\p{N}_$]+/gu) ?? []
 
@@ -39,14 +50,20 @@ function serverErrorText(error: unknown, migration?: string): string | undefined
 }
 
 /**
- * Whether the message quotes names only: every word of what it quotes is in the migration, or the server reports it as
- * the constraint, column or table the error is about. The SQLSTATE does not tell: `email::regclass` answers `relation
- * "<the address>" does not exist` with the state and the words of a table the migration misspells.
+ * Whether the message quotes names only: the migration says each of them, or the server reports it as the constraint,
+ * column or table the error is about, and nothing but the server's own words stands between two. The SQLSTATE does not
+ * tell: `email::regclass` answers `relation "<the address>" does not exist` with the state and the words of a table the
+ * migration misspells.
  */
 function quotesNames(error: SQL.PostgresError, migration: string): boolean {
 	const quoted = QUOTED.exec(error.message)
 	if (quoted === null) return true
 	const { schema, table, column, constraint, dataType } = error
-	const known = new Set(words([migration, schema, table, column, constraint, dataType, BETWEEN_NAMES].join(' ')))
-	return words(quoted[0]).every((word) => known.has(word))
+	const said = [migration, schema, table, column, constraint, dataType].join('\n').toLowerCase()
+	const known = new Set(words(said))
+	const isSaid = (part: string): boolean =>
+		part !== '' && words(part).every((word) => known.has(word)) && (NAME.test(part) || said.includes(part.toLowerCase()))
+	// `"a" of relation "b"` splits into an empty part, the names with the server's words between them, and an empty part.
+	const parts = quoted[0].split('"').slice(1, -1)
+	return parts.length % 2 === 1 && parts.every((part, index) => index % 2 === 0 ? isSaid(part) : BETWEEN_NAMES.has(part))
 }

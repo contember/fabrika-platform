@@ -41,6 +41,12 @@ describe('what a failed migration says', () => {
 			// A value with quotes of its own, around words the migration says and around one it does not.
 			[{ errno: '42601', message: 'syntax error in tsquery: "email "eva" person"' }, 'syntax error in tsquery: "…" (SQLSTATE 42601)'],
 			[{ errno: '42601', message: 'syntax error in tsquery: ""eva""' }, 'syntax error in tsquery: "…" (SQLSTATE 42601)'],
+			// A value of the server's own words, one of the migration's words in another order, and one without a word.
+			[{ errno: '42P01', message: 'relation "key@foreign.on" does not exist' }, 'relation "…" does not exist (SQLSTATE 42P01)'],
+			[{ errno: '42P01', message: 'relation "on" does not exist' }, 'relation "…" does not exist (SQLSTATE 42P01)'],
+			[{ errno: '42P01', message: 'relation "email@person" does not exist' }, 'relation "…" does not exist (SQLSTATE 42P01)'],
+			[{ errno: '42P01', message: 'relation "+-+" does not exist' }, 'relation "…" does not exist (SQLSTATE 42P01)'],
+			[{ errno: '42P01', message: 'relation "" does not exist' }, 'relation "…" does not exist (SQLSTATE 42P01)'],
 			// A message that opens a quote and does not close it.
 			[{ errno: '42601', message: 'unterminated quoted string at or near "eva' }, 'unterminated quoted string at or near "…" (SQLSTATE 42601)'],
 		]
@@ -57,6 +63,8 @@ describe('what a failed migration says', () => {
 				{ errno: '42704', message: 'role "reader" does not exist' },
 				{ errno: '42601', message: 'syntax error at or near "GRANT"' },
 				{ errno: '42601', message: 'syntax error at or near ";"' },
+				{ errno: '42601', message: 'syntax error at or near "TO reader"' },
+				{ errno: '42704', message: 'operator class "nick" does not exist for access method "persons"' },
 				{ errno: '2BP01', message: 'cannot drop table persons because other objects depend on it' },
 			]
 		) {
