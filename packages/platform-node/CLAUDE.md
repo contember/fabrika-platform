@@ -88,6 +88,13 @@ Read this before moving a service onto this driver.
   run also checks the whole manifest once more after the files, with nothing to apply too (`checkDatabaseCode`), so an
   object created outside a migration fails `fabrika db migrate`, the init command, before a version activates.
   `@fabrika/db`'s codegen runs the same `databaseCodeQuery` against the whole manifest.
+- **The live triggers are the one database code that no migration declares** (ADR-0106, `live-triggers.ts`).
+  `installLiveTriggers` runs after the last migration and before the runtime role's grants, brings every object under
+  `fabrika_live_` to what the contract asks for and touches only a table that differs; `databaseCodeQuery` leaves that
+  prefix to it, except code that escapes integrity. `liveTriggers` of the application's migrations carries the functions:
+  `undefined` leaves what stands (a contract that cannot be read), `functions: []` removes all. A migration's
+  transaction writes no topic (`fabrika.live_off`) and ends by dropping the triggers of a table that lost a column they
+  read (`dropBrokenLiveTriggers`), so a write of the version still serving never fails.
 - **No stored code writes an access table.** Access tables are written only by the platform: given
   `ClassifyMigrationsOptions.accessTables` (`accessTables` of `@fabrika/db/tables`, lowercased), the classifier
   refuses a function or procedure body or a rule action whose `INSERT INTO`, `MERGE INTO`, `UPDATE` or

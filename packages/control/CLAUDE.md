@@ -1104,6 +1104,8 @@ other environment, before the provider prepares anything, and the write maps a r
   none of them. Never add a parser of a minor newer than 0.6 while a pin's release is not recorded: the provider deploys
   what any parser reads, so that minor's forms would reach a namespace pinned below it, whose strict parser refuses the
   whole manifest and every later republish. A form newer than 0.6 deploys only to a namespace at `--proxy-source=current`.
+- **Who hears of a table's changes is a line only where it is not everybody who reads it** (ADR-0106, `table.live`): a table
+  nobody hears of, and one told to the person a row names. A step to more people widens.
 - **Steps off the paved road are in the reviewed snapshot, never refused by it (`diff.ts`).** Three kinds only: the
   reach a staged-kit site declares (`ContractArtifact.declared`: `sql`, `unscoped`, `connect`, `issues`), the SQL
   statements of the server modules once a site declares `sql` (`AccessSnapshot.sqlStatements`, below), and the

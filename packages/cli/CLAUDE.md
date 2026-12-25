@@ -196,7 +196,9 @@ Postgres through Hyperdrive, keep their own.
   `FABRIKA_APP_DATABASE_URL` creates and checks the role family, and the files are applied as
   the migration role `app_<id>` over ONE connection (the advisory lock is session state)
   (ADR-0017). It applies the framework's tables (`@fabrika/db/migrations`, bundle `fabrika`)
-  before `db/migrations/`. `codegen` reads the catalog with the provisioning credential. On SQLite `db migrate`
+  before `db/migrations/`, then puts the contract's live triggers in place (ADR-0106), which it works out of the source
+  with the static reader and never by loading a module; tables that do not read leave the triggers as they stand.
+  `codegen` reads the catalog with the provisioning credential. On SQLite `db migrate`
   refuses and says why: the object applies the migrations itself when it boots. On Postgres through Hyperdrive it
   takes only a loopback database (`isLoopbackHost` of `@fabrika/platform-node`): the deploy provisions each
   environment's database with roles and a schema marker of its own, and this command's `app_<id>`/`run_<id>` and

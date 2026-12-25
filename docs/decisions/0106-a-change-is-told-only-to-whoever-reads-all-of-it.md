@@ -1,0 +1,135 @@
+---
+id: 0106
+title: A change is told only to whoever reads all of it
+status: proposed
+date: 2026-12-25
+---
+
+# 0106 — A change is told only to whoever reads all of it
+
+## Context
+
+A page of an application with `realtime` holds a live connection
+([ADR-0105](0105-an-open-page-learns-of-a-change-over-a-live-connection.md)), over which the hub says that something
+changed. Two things are open: how the hub learns of a change, and who may hear of which.
+
+**A write has many authors.** A handler, a job, a webhook, a trigger of the application's own, a person in `psql`. What
+the handler reports misses the others, and what it forgets to report nobody notices until a page is stale.
+
+**That something changed is content.** A page whose list did not change, but which was told that it may have, learned that
+there is a row it does not see. A count of such messages is how busy a hidden project is, and their times are when.
+Reading again and finding nothing new is not a harmless miss: it is the leak. A table here can keep something from a
+reader in six ways (a node they hold no grant on, a row an action does not admit, a column of an action of its own, a
+relation narrower than the action, a list a view makes, a row of one person), and a change must not leak through any.
+
+## Decision
+
+**A trigger writes down each change as topics, and a read is subscribed only to the topics whose every row and column its
+reader may read.** The two are worked out of the same table policies, so an application declares nothing.
+
+### A topic
+
+A topic is a _stream_ at a _node_: `notes@project/o1/p1` says that something of `notes` in the project `p1` of `o1`
+changed.
+
+- **A node** is a value of a dimension the table lies in, with every value above it, so two projects of one id in two
+  organizations are two nodes. `@*` is the whole table. A row is told at every node on its chain, from the whole table
+  inwards, so that a project's page and an organization's page each subscribe to one topic, however many rows they show.
+- **A stream** is what one right reads. The rows of an action with a condition (`when`) are a stream of their own,
+  `notes?<hash>`, and so are the rows a relation narrows further (`relationWhen`). A column with a read action of its own
+  belongs to `notes:<hash>`. The plain `notes` carries every row and the columns everybody who reads the table sees.
+
+A row that enters a stream or leaves it is told there as well: a note that is published appears, and one that is hidden
+disappears, without a word about what it was before. A change of a column that a stream does not carry is not told in it.
+
+So nobody declares which column splits a table. What can be judged from the row itself, its policy already says. What
+cannot be is not told: the page refreshes it by the clock, every 15 s, as every page does without a connection. That is
+
+- a condition that reads another row or the time,
+- rows that a view lists (`access`), such as a conversation whose members read from the day they joined,
+- rows another row reveals (`reveals`, `readThrough`), and rows under a node that only a deeper grant reaches.
+
+### Who hears a topic
+
+A read knows the capability it ran with, and that says which rows it reads: every row (`@*`), the nodes of its scope, one
+object, or the nodes its relations reach. `liveReach` turns the capability into topics and says whether they are the
+`whole` of it. **It errs one way only: whatever no topic matches exactly adds none**, and the read is not `whole`, so its
+page also asks by the clock. Where a caller's relations reach is read from the database once for a request, by the same
+rows and conditions that the reads themselves use.
+
+**This is held by a test that knows nothing of topics.** `live-topics.test.ts` writes random rows into an application
+that has every form of the policy once, and asks each of some two thousand reads before and after. A reader whose topic
+was written while their answer stayed the same was told of something hidden; one whose answer changed while no topic of
+theirs was written has a stale page. Both fail, on both databases.
+
+Two exceptions, each declared by the application or decided here:
+
+- **`live: { ignore: ['…'] }`** names columns whose change is no news to anybody, such as the time a row was last opened.
+- **The version column** moves with every write of its row. Where the row has columns that are ignored or kept for some
+  readers, a new version alone would tell the others that one of those changed, so it is news only when none of them did.
+  A page then keeps the older version until it reads again; a write with it is refused as any write with an old version is.
+
+`live: { person: '…' }` names a column with the one person a row is for. A change of a row with a value in it is told to
+that person alone, though others could read the row. **`live: false`** says that nobody hears of the table, which is right
+for a log. The approval page of a deploy shows a line for a table nobody hears of and for one that is told to one person.
+
+### Where it is written
+
+`fabrika_live_changes` holds a topic once for each transaction, so a write of ten thousand rows into one project is a few
+rows there. The table is created in every application and stays empty in one without `realtime`: a framework migration
+cannot ask what the contract says.
+
+On Postgres one trigger function for a table judges a whole statement at once over its transition tables. On SQLite there
+are none, so three triggers judge row by row.
+
+**The triggers follow the contract, not the migrations.** They are the only database code that no migration declares, all
+of it under `fabrika_live_`, which a migration may not use. The step that puts them in place is run
+
+- on Postgres by the deploy, after the last migration and before the runtime role gets its rights, from the approved
+  contract; by `fabrika db migrate` locally, from the contract's source,
+- on SQLite by the object's boot, in the transaction of its migrations, from the contract of the release that boots.
+
+It compares the catalog with what the contract asks for and touches only a table that differs, so an ordinary deploy
+takes no lock for it. It drops anything else under the prefix. A contract without `realtime` asks for nothing, so taking
+the declaration away takes the triggers with it, and an application that never had it is not changed by a line.
+
+**A write never fails because of a trigger.** A migration may drop or rename a column that a trigger reads, and the version
+still serving would then fail on its next write. So the migration's own transaction ends by dropping the live triggers of
+such a table, and the step puts them back in their new form. What is written in between is told to nobody, and a page
+asks again when its grant ends. After a rollback the database may lack a column the older contract reads; its table gets
+no triggers, which the deploy's log says.
+
+**Inside a migration nothing is written down.** An application deployed is a new release to every page, so they load
+again anyway, and a backfill of a million rows would only slow the migration down.
+
+**The digest of a contract leaves the triggers out** (`tables.*.live`), as it is worked out of what the digest already
+covers. Control reads the contract with its own release and the application with its own, and a release that improves the
+triggers must not make the same contract look like another.
+
+## Consequences
+
+- An application turns `realtime` on, and its pages hear of whatever any writer changes. Nobody writes a topic by hand.
+- **Every write of a live table costs more.** The trigger reads the changed rows once and writes a few rows of topics.
+- A narrow right makes a stream of its own, so a table with many conditions is told under many names. The application
+  pays for that with each write, and a reader with several of those rights subscribes to several topics.
+- A relation whose rows a view lists refreshes by the clock. That is the price of a view: it can say anything.
+- **Not told:** `truncate` on Postgres, and on SQLite the row that `insert or replace` removes. Neither is a statement the
+  data layer writes.
+- The triggers of an application on Postgres come from the release of the platform that deployed it, and the topics of a
+  read from the release the application runs. The two may differ after an upgrade, so an application compares the
+  triggers it finds with its own when it starts, and pages of a table that differs refresh by the clock.
+
+## Alternatives considered
+
+- **Handlers say what they changed.** Every write needs a second statement of what it did, nothing checks it, and a job
+  or `psql` has none. The policy already knows the answer for every row.
+- **Logical decoding of the write-ahead log.** It sees every write without a trigger. It needs a replication slot, which
+  a managed database may not give, keeps the log while nobody reads it, and exists on Postgres alone.
+- **Tell every reader of the table and let the page find nothing new.** The simplest, and exactly the leak above.
+- **Let the hub ask the database whether the reader may see the row.** It would hold the topic back exactly. It is a query
+  for each change and each open page, in a process that has no database on Cloudflare, and the answer is a decision about
+  access made outside the endpoint that makes it.
+- **Split a table by a column the application names** (`visibility`, say). It covers one form of a condition, and a wrong
+  declaration leaks. The conditions are in the policy, so the split can be exactly them.
+- **Migrations that create the triggers.** Every change of a policy would need one, an older migration would create a
+  trigger of an older policy, and an application that turns `realtime` off would keep them.

@@ -1471,6 +1471,27 @@ process's connections. While a process does not hear the others it serves no liv
 `live_line_down`, or `live_line_stuck` when its client could not be closed and it therefore opens no other. Its pages
 refresh by the clock until then.
 
+### What is written down of a change
+
+With `realtime`, triggers write what changed into `fabrika_live_changes`, whoever the writer is
+([ADR-0106](../decisions/0106-a-change-is-told-only-to-whoever-reads-all-of-it.md)). They are worked out of the table
+policies (`tables.*.live` in the contract's artifact), so an application declares nothing. A row there is a transaction
+and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that project changed.
+
+- A topic carries what one right reads. The rows of an action with a condition, the rows a relation narrows and the columns
+  with a read action of their own have topics of their own names, so a change that only some readers may see is not told
+  to the others.
+- `live` of a table's policy: `{ ignore: ['<column>'] }` for columns whose change is no news,
+  `{ person: '<column>' }` for rows that concern one person, `false` for a table nobody hears of.
+- The triggers follow the contract, not the migrations: `fabrika db migrate` and the deploy of a Postgres environment on
+  Cloudflare put them in place after the last migration, and a Durable Object when it boots. The log then says
+  `live triggers brought to the contract: <tables>`, and nothing where nothing differed. The object names
+  under `fabrika_live_` are theirs; anything else found there is dropped.
+- A migration writes nothing down, and one that drops a column a trigger reads drops the table's live triggers with it.
+  They are back after the last migration. What is written in between is told to nobody.
+- After a rollback the database may lack a column the older contract reads. The table then has no triggers, and the log
+  says `no live triggers, since the database lacks the table or a column of it`.
+
 ### In the page
 
 `<prefix>/__fabrika-config.json` of such a mount carries `live`: `"socket"` where the environment runs a hub, `"poll"`

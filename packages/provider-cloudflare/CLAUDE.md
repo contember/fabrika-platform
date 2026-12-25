@@ -173,6 +173,7 @@ this one import.
   `postgres/framework/` and asks the CLI with `appBuildDatabaseArgument('postgres')`. `provision-database` (between
   `provision-resources` and `deploy-worker`) runs `provisionApplicationDatabase` from the runner's own code over the
   provisioning URL (`CloudflareDeployRun.databaseProvisioningUrl`, read by the secret's name from the run's values),
+  with the live triggers of the approved contract (ADR-0106),
   with the marker `<IAM issuer host>/<app>@<env>` and the roles named after `<prefix><env>` (`roleScope`), then POSTs
   or PUTs `<prefix><env>-<app>-database` over the runtime slot it chose (`dml_…` or `dm2_…`) with caching disabled and
   reads it back. It first reads the slot the config holds from the config's `origin.user` (`slotOfUser`, the one place
