@@ -155,6 +155,7 @@ src/
     clocks.ts         ClockWatch: says in the log that a clock is far from this one's
     log.ts            what a page that comes back missed: ChangeLog, and MemoryChangeLog
     line.ts           LiveLine: what the processes of one environment tell each other, sealed, and whether it carries
+    telling.ts        LiveTeller: what a transaction wrote down, told to the hub after its commit, and what others left untold
     bun.ts            BunLive: the hub over the Bun server's own sockets
     port.ts           LivePort: what `boot` needs of a hub
   dump-file.ts        @fabrika/app/dump — dumpSqliteFile: a SQLite file's consistent dump under the object `import`,
@@ -497,12 +498,30 @@ src/
   failure report. A grant's `from` says since when the page was told: a topic it already hears is not told again when its
   query is read anew.
 - **`ctx.live.close(person, { connection }?)` ends connections at once** (`implement/live-site.ts`), in every site that has
-  `ctx.notify`, a job's transaction included. It records; `send` tells the hub after the commit, in the background of a
-  request and beside a job, whose run ends after it and whose attempt does not count it, and never fails the site. A job in
-  a process of its own reaches the hubs over the line, which it only sends on. **The end carries the time after the
-  commit**, and the hub compares it with when the proxy decided the handshake (`isBefore`): what is not later by
+  `ctx.notify`, a job's transaction included. It records; `beforeCommit` writes a whole person down as `-#<person>`, so
+  that the teller treats it as any loss of access and it survives a hub that is away; `Invocation.commit` opens a
+  transaction for that where the site opened none. Only the end of one connection `send` tells the hub itself after the
+  commit, once. Neither fails the site, and a job's attempt does not count the time. A job in a process of its own reaches
+  the hubs over the line, which it only sends on. **The end carries the time after the commit**, and the hub compares it with when the proxy decided the handshake (`isBefore`): what is not later by
   `LIVE_LIMITS.clocksMs` ends or does not open, so neither the order nor a repetition of messages matters. Without
   `realtime` a site has no `ctx.live` at all. A test reads `kit.live.closed`.
+- **A site tells what it wrote after its commit** (ADR-0106, `live/telling.ts`): `LiveSite.written` reads
+  `fabrika_live_changes` as the last statement of the transaction, `send` tells the hub fingerprints, deletes the rows and
+  then asks the views (`Telling.after`: one round at a time in a process, never again about what failed; whoever asks waits
+  for the round of its own rows alone, and a job's run not at all, only its process). Every new kind of site that commits must do both. **Whoever lost access is ended before anything is
+  published**, and the answer waits for that alone (`Telling.ended`, 2 s at most), never for `told`. `LiveChange.at` is
+  taken after the commit and before the views are asked: the hub tells nothing of a change to a person whose access ended
+  since, so never take it later. **`#publish` looks for ends right before the change, with nothing awaited in between, tells every
+  one, and rejects while one cannot be told. It tells nothing either while the triggers in the database are not those of
+  this release's deploy** (`standing`, from `FABRIKA_LIVE_TRIGGERS` where the platform put them in place), and says so
+  (`FailureReports.silent`) once that lasted ten minutes: never tell a change past it, add no exception, and keep no list of
+  them elsewhere. The promise is that nobody hears of a change whose look began after their access ended.
+  `live-rule.test.ts` puts everything that writes, tells and fails in random order and asks for it after every step; a new
+  way for access to end or a change to be told belongs into it. What the teller remembers only spares work: an isolate may
+  be gone after each request. What was not told is told by the
+  next commit or the next renewal (`rest`), each batch by itself, or the hub could not leave out the one it knows. A trigger's topic may
+  name a person, so nothing of it reaches a log. **`LivePort.publish` on Bun reaches the process's own pages over the line
+  too**, or a page would hear of a change before an end that was told first.
 - **The proxy reads the contract's endpoint table**, `contractProxyTable(artifact)` from
   `@fabrika/proxy-core/manifest`; nothing else describes an application to the proxy, and
   the strict manifest parser refuses any other form (ADR-0022 rule 3).

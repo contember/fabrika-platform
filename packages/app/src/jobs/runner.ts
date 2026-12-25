@@ -53,7 +53,7 @@ import {
 	type SiteDeclaration,
 	undeclaredSql,
 } from '../implement/invocation'
-import { type LiveReach, liveSite } from '../implement/live-site'
+import { type LiveReach, type LiveSite, liveSite } from '../implement/live-site'
 import { jobLinkIssuing, type JobLinkMount } from '../implement/membership'
 import { notifier, type NotifyRules } from '../implement/notify'
 import { servicesContext, type ServiceTransport } from '../implement/services'
@@ -310,6 +310,8 @@ interface RunnerContext {
 	readonly live: LiveReach
 	/** What the run's transactions still tell the hub: the run ends after it, its attempts do not wait. It never rejects. */
 	readonly telling?: Promise<void>[]
+	/** What is done besides (`Telling.after`): no run waits for it, only the process or the event that ran them. */
+	readonly after?: Promise<void>[]
 }
 
 export interface JobBindingInput {
@@ -1035,11 +1037,28 @@ type Acquisition = 'wait' | 'try' | { readonly fence: LeaseFence }
  */
 type Retries = 'inline' | 'durable'
 
+/** `runs`, and what is told besides of what they committed: every lease is free by then, and only the process waits for it. */
+async function runJob(
+	job: BoundJob,
+	context: RunnerContext,
+	clock: JobClock,
+	acquisition: Acquisition,
+	control: RunControl,
+	retries: Retries,
+): Promise<JobRunResult> {
+	const after: Promise<void>[] = []
+	try {
+		return await runs(job, { ...context, after }, clock, acquisition, control, retries)
+	} finally {
+		await Promise.all(after)
+	}
+}
+
 /**
  * A run of the job, then one more while a kick arrived after the last one started and it succeeded. Once the run's
  * control aborted, no follow-up run starts: the pending flag stays for the schedule.
  */
-async function runJob(
+async function runs(
 	job: BoundJob,
 	context: RunnerContext,
 	clock: JobClock,
@@ -1610,8 +1629,24 @@ function kitJobContext(
 	// One attempt's files: what it reads, puts and writes, inside its transactions and outside them, belongs to it.
 	const work = new FileWork(frame, frame.id)
 	const binding = kinds?.binding(work)
-	const reads = jobHandles(frame, data, site, principal, 'job', async () => data.direct(), () => false, tickMs, binding, holds)
 	const job = `job '${name}'`
+	/** One transaction, fenced by the lease, and what the hub hears of it after its commit. */
+	const committing = async <R>(live: LiveSite, work: (session: Session) => Promise<R>): Promise<R> => {
+		const result = await data.transaction(async (session) => {
+			const answer = await work(session)
+			await live.beforeCommit(session)
+			return answer
+		})
+		// Not a part of the attempt: a hub that answers late must not run again what was committed.
+		const telling = live.send()
+		if (telling !== null) {
+			context.telling?.push(telling.told)
+			context.after?.push(telling.after)
+		}
+		return result
+	}
+	const claims = <R>(work: (session: Session) => Promise<R>) => committing(liveSite(context.live, job, () => {}), work)
+	const reads = jobHandles(frame, data, site, principal, 'job', async () => data.direct(), () => false, tickMs, binding, holds, claims)
 	const putAndOpen = (check: () => void) => storedFilesHandle(kinds, work, { where: job, check, writes: true })
 	return {
 		db: siteData(reads, (action) => reads.app(app(action))),
@@ -1626,7 +1661,7 @@ function kitJobContext(
 			let open = true
 			const live = liveSite(context.live, job, boundTo(frame, () => !open, 'tx.live'))
 			try {
-				const result = await data.transaction(async (session) => {
+				return await committing(live, async (session) => {
 					const writes = jobHandles(frame, data, site, principal, 'mutation', async () => session, () => !open, undefined, binding)
 					try {
 						const sql = site.sql === null ? undeclaredSql(job, 'job', 'tx.sql') : jobSql(frame, data, site.sql, session, () => !open)
@@ -1653,10 +1688,6 @@ function kitJobContext(
 						open = false
 					}
 				})
-				// Not a part of the attempt: a hub that answers late must not run again what was committed.
-				const told = live.send()
-				if (told !== null) context.telling?.push(told)
-				return result
 			} catch (error) {
 				// A transaction the work threw out of is a known rollback; a failed commit is not, and the sweep decides.
 				if (rolledBack) await kinds?.release(own)

@@ -134,7 +134,8 @@ ADR-0017 lets a function have, and only one of these.
 
 **A topic has 2,000 bytes at most**, as an entry of an index on Postgres takes 2,704, and a longer one would fail the
 write, also the deletion of a row from before the triggers. A row in a node of a longer name is told for the whole table
-only, and nobody is granted that node. The readers of a row of such a key ask by the clock.
+only, and nobody is granted that node. The readers of a row of such a key ask by the clock. A longer text where a person's
+id should be is nobody's, and is not written.
 
 **The triggers follow the contract, not the migrations.** They are the only database code that no migration declares, all
 of it under `fabrika_live_`, which a migration may not use. The step that puts them in place is run
@@ -176,12 +177,121 @@ A release whose contract does not read says nothing of its triggers. It is not m
 (`live_triggers_unread`), because its migrations might drop them, and nothing would say which to put back. An
 application that never was live migrates as before.
 
-**Inside a migration nothing is written down.** An application deployed is a new release to every page, so they load
-again anyway, and a backfill of a million rows would only slow the migration down.
+**Inside a migration no change is written down.** An application deployed is a new release to every page, so they load
+again anyway, and a backfill of a million rows would only slow the migration down. Whom it takes access away from nobody
+knows, so it ends everybody's, as below.
+
+**One row of the table says whose triggers stand**: the number of their form and a hash of what they were made of, which the
+step writes once all of them are in place. Each migration puts "none" there in its own transaction, and so does the step
+before it touches a trigger. A release that does not find its own there tells of no change. Its triggers may be gone, or
+those that stand may leave out what its own rules let people read by.
+
+**The same row decides what a page may be granted**: topics only where the table names the triggers of the release that
+grants them, looked up after the validity of the grant began, and where they have stood since before it began. A deploy ends
+everybody's access once, however many migrations it has. A page that came back between two of them, or a query that ran
+across the second one, would otherwise hold a grant that nothing takes back, though that one may have taken its reader's
+access away.
 
 **The digest of a contract leaves the triggers out** (`tables.*.live`), as it is worked out of what the digest already
 covers. Control reads the contract with its own release and the application with its own, and a release that improves the
 triggers must not make the same contract look like another.
+
+**So the application does not work out by itself which triggers are its own.** Where the platform puts them in place, the
+deploy names them to the application that it starts (`FABRIKA_LIVE_TRIGGERS`), and that is what it looks for in the table.
+Where its own release does it, in `fabrika db migrate` or at the boot of the object, it knows the name. The number of the
+form says whether it can read what they write, and either of the two may be the older one. So it moves when a release writes
+something that an older one would miss or take for something else, and also when a release relies on something that older
+triggers do not write, such as an end they do not name. A test holds it to the triggers of one contract. So a platform of
+another release changes nothing until the form moves, and then the application tells nothing instead of something wrong.
+
+**A release that tells nothing says so.** A deploy under way is the ordinary reason, so it says nothing for ten minutes.
+After that a deploy failed, an old process is left, or the two releases do not fit. Then the log and the operator get
+`live_triggers_not_ours` with the reason, once an hour from each process, not at each write. What nobody will ever tell is
+deleted after ten minutes in this state too.
+
+### How it is told
+
+Every site that writes (a request, a webhook, a step of a relay, a job and the claim of its queue) reads what the triggers
+wrote down, as the last statement of its transaction. After the commit, and beside the answer, it asks the views, tells
+the hub the fingerprints and deletes the rows. A transaction that was rolled back wrote nothing down. On Postgres the same
+message first runs what was deferred to the commit (`set constraints all immediate`): a deferred trigger may write too, and
+whom it takes access away from has to be known before the answer.
+
+- **What was not told waits in the table.** The process may die between the commit and the hub, the hub may be away, and
+  `psql` tells nobody. The next write of a process, whatever it writes, or the next page that renews its connection, finds
+  what is older than 5 s and tells it. A page renews twice a minute, so wherever somebody listens somebody tells, and no job
+  polls the database. A transaction whose last change is ten minutes old is deleted untold: whoever holds a grant by then
+  read the rows later. Only whose access it took away is kept until it was told.
+- **A change has one name, whoever tells it, and is told by itself**, so the hub hears it once, and one that the hub refuses
+  holds up no other.
+- **The views are asked after that, by one round at a time in a process**, about all that came meanwhile, for two seconds
+  each at most on Postgres. So a view that takes 300 ms holds one connection, however much is written, and its readers hear
+  a moment later than the others. Whoever wrote waits, after the answer, for the round that asks about its own rows and for
+  none after it. A job is over before that, with its lease free. What a view does not answer nobody asks again, nor what a
+  process that died had yet to ask: those readers find out by the clock.
+- **A process remembers only what spares work**: when it last looked, which rows a view is still to be asked about, that a
+  round is under way, and when it last said that it tells nothing. A Worker may forget all of it after each request. Then
+  it looks with every write, several requests ask a view at once, the readers of the rows find out by the clock, and it
+  says it more often. No promise rests on any of it.
+- **The page names its own connection** in `Fabrika-Connection`, and the hub hands it on as the change's `origin`, only to
+  that connection. A page is not told by whom something changed.
+- Where an environment runs no hub, nobody listens, and what was written down is deleted.
+
+### Access taken away
+
+A page holds what it was granted for up to five minutes. A person who lost their access would hear, for that long, that
+something goes on where they may no longer look. The application need not remember to say it: **a row that gives access
+says so when it goes.**
+
+Such a row is a source of a relation (`confers`), the row of another table that holds the person's id where the relation
+names it by a path, and the row `caller` reads where that is a table's, not a view's. `live: { access: { person, when, columns } }` declares any other: a
+membership that a view reads, or a guest's row with what it lets them see in `columns`. Its trigger names the person, not
+what they lost: `-#<person>` when the row goes, names somebody else, ends sooner, no longer meets its condition or moves
+under another node, and `+#<person>` when it gives something more. A row that ended by itself more than a day ago does
+neither, so clearing away old ones disturbs nobody. A trigger never reads another table, so a person at the end of a path is
+looked up after the commit, and a row on such a path that changes its key says itself whom it held. Of the row `caller`
+reads, every change of a column that a rule compares counts: the application compares the value it has read, and the
+database may hold it in another form (JSON) or take two spellings for one. A person it still admits connects once more.
+`ctx.live.close(person)` writes down the same, so it is told as surely. The end of a single connection is told once: that
+person keeps their access, and where the hub does not take it, the page goes on until the proxy refuses it (ADR-0105).
+
+- **What is promised: once access was taken away, a page of that person may hear only of a change whose look for ends began
+  before that was committed.** It hears that something changed. It hears of nothing later and never what it was, and the
+  server refuses to read at once.
+- **Right before a change is told, the teller looks for ends in the table and tells every one**, whoever wrote it down and
+  however lately, and takes it out. While one cannot be told, nothing is told at all: the pages read again when their
+  grants run out, and the log says `live_publish_failed`. That is the one order to keep, whichever process tells and
+  whatever failed before, also for an end of a site that wrote nothing else, one of `psql`, and one that was committed while
+  a view was asked. The person's page drops everything it shows and comes back with what it may read now.
+- **The look and the change are two steps**, since the database and the hub share no transaction. An end that is committed
+  in between comes after the change. With one hub, as on Cloudflare, that is heard only where the hub did not take the end
+  by then: one it took has closed the connection.
+- **The answer of the write waits for its own ends**, for two seconds at most. So once the one who took the access away
+  sees it done, nothing more reaches the other person. If the hub does not answer in time, the end waits in the table, and
+  the grants run out by themselves.
+- **Where several processes hold connections, all of them hear ends and changes in one order** (Bun on Postgres, ADR-0105),
+  that of `NOTIFY`. A process tells its own pages of its own changes only once it heard them there too. So the same is
+  promised, and it is wider in one thing: such a change may come although the end was taken and the answer given, for as
+  long as another process lags behind the line. Waiting until each process says that it is done would need a list of who is
+  there, which nobody has for certain.
+- **A deploy ends everybody's access once** (`-*`). A migration may delete a membership without a word, and the release
+  before it may let people in by a relation that the next contract gave up, whose rows nobody watches any more. Neither
+  says whose access ended. So the first migration, and the first trigger that the step touches, write down the end of
+  everybody, and so does an end by a relation that the release telling it does not know, as after a rollback. The hub closes
+  all connections, and takes neither a grant nor an admission from before that. Most of these people lost nothing, so their
+  pages keep what they show, connect again after 5 to 8 s, each at a moment of its own, and read.
+- **After that the release before tells of nothing**, as the row that says whose triggers stand is not its own. Its pages
+  ask by the clock until they load the next release. After a rollback the step puts the older triggers and the older row
+  back, which ends everybody's access once more, and that release tells again, also what waited.
+- **An end told late ends what was opened up to the moment it is told.** Nothing says when a transaction was committed, and
+  until then a connection was admitted by what it took away. A page that came back meanwhile connects once more.
+- **A write that was under way does not come after it either.** A change carries the time its teller knew that it was
+  committed and before it asked whom it is for. The hub tells nothing of a change to a person whose access ended after that
+  time, neither at once nor when they come back.
+- Whoever gained something hears one topic of their own, and their page reads again.
+
+Not covered at once: a relation that ends because a condition in another table's row changed, a view's list without a
+declared `access`, and a role taken away in IAM, which the proxy finds out within 70 s (ADR-0105).
 
 ## Consequences
 
@@ -197,18 +307,36 @@ triggers must not make the same contract look like another.
 - **A transaction is told by its statements.** A row that somebody could read only between two of them, inserted open and
   closed by the next, is told as one that came and went, though nobody saw it. A row for few people is written as such at
   once. Readers of a view are asked about after the commit, so they are told of what the row became.
+- Taking access away from many people at once ends all their connections, a hundred in one message, and their pages all
+  come back and read. It is meant for a list of members, and an import into one is a deploy or `psql`.
+- A deploy with a migration or with other triggers ends every connection once or twice, and once more when the Bun
+  processes are replaced. Each time costs a page one handshake and one read of what it shows.
 - **Ids are compared byte by byte**, as the proxy and IAM compare them. Where the collation of a column that names a node
   takes two spellings for one (`citext`, `NOCASE`), a row spelled otherwise than its node is told under a name nobody
-  listens to, and its readers find out when their grant ends. So do the readers whom a view on SQLite lists by a foreign
-  key of another type than the key, with a text the key's type would write differently (`'007'` for `7`).
+  listens to, and its readers find out when their grant ends. So does a person whose id a row spells otherwise than IAM, and
+  so do the readers whom a view on SQLite lists by a foreign key of another type than the key, with a text the key's type
+  would write differently (`'007'` for `7`).
 - **Not told:** `truncate` on Postgres, and on SQLite the row that `insert or replace` removes. Neither is a statement the
   data layer writes.
-- The triggers of an application on Postgres come from the release of the platform that deployed it, and the topics of a
-  read from the release the application runs. The two may differ after an upgrade, so whatever promises a page that it will
-  be told has to look at the triggers that stand, not at the contract alone.
+- The triggers of an application on Postgres on Cloudflare come from the release of the platform that deployed it, and the
+  topics of a read from the release the application runs. As long as both know the same form, they work together. Once it
+  moves, the pages of every application on the other one refresh by the clock until the two are brought together.
 
 ## Alternatives considered
 
+- **Take the triggers from the artifact that the application's build wrote.** Control and the application would have one
+  source. But the build runs the application's code, and what decides who hears of a change would come from there. Control
+  reads a contract by itself for that reason (ADR-0050), and the approval page shows what it read. Comparing the two would
+  bring back the question whether they agree.
+- **A frame that takes single grants back.** The page would keep the rest. But the hub knows no names, the page would have
+  to say which of its screens are left, and a grant that was missed leaks. Ending all is one thing that either happened or
+  did not, and access is taken away seldom.
+- **Keep an end that a release cannot read until one tells it that can.** It was built. It needed to be known when the
+  other release is gone for good, and that is a guess: ten minutes after the write was one, and a transaction open for longer
+  than five broke it. And it did not see the migration that deletes a membership at all.
+- **A number of a person's access in the database**, moved with each change and compared with each grant. It would catch
+  what no hub heard. An update of one row for each person makes two writes that take away the access of the same people
+  wait for each other, or fail, and grants end within five minutes anyway.
 - **Handlers say what they changed.** Every write needs a second statement of what it did, nothing checks it, and a job
   or `psql` has none. The policy already knows the answer for every row.
 - **Logical decoding of the write-ahead log.** It sees every write without a trigger. It needs a replication slot, which

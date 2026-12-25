@@ -544,8 +544,15 @@ const tablePolicy: z.ZodType<TablePolicyArtifact> = z.strictObject({
 			columns: names,
 			kind: z.enum(['rows', 'published', 'columns']),
 			readers: z.strictObject({ view: name, row: name, principal: name }).nullable(),
-		})).nonempty(),
-	}).optional(),
+		})),
+		access: z.array(z.strictObject({
+			person: name,
+			through: z.strictObject({ table: name, key: name, column: name }).nullable(),
+			when: condition.nullable(),
+			columns: names,
+			expires: nullableName,
+		})).nonempty().optional(),
+	}).refine((live) => live.streams.length > 0 || live.access !== undefined, 'a table that tells nobody of a change has no live').optional(),
 })
 
 /** A contract artifact whose schemas `shape` parses. */

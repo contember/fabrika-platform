@@ -159,6 +159,8 @@ export interface DataSite {
 	 * answers a file reference its holder may open when one of them reads the table, as a re-read of the row would.
 	 */
 	readonly holds?: readonly string[]
+	/** Runs the transaction of a queue claim, which is one of its own, in place of `DataAccess.transaction`. */
+	readonly fenced?: DataAccess['transaction']
 	/** The texts the verified signed tokens of a public procedure's request carry: the row ids it may update or remove. */
 	readonly carried?: ReadonlySet<string>
 	/** Throws unless the work running now is the invocation these handles were made for. */
@@ -927,7 +929,8 @@ async function claimRows(
 	const byDue = { column: queue.due, direction: 'asc' as const }
 	const order = [byDue, { column: key, direction: 'asc' as const }]
 	const runtime = parts.runtime()
-	const leased = await parts.fenced(runtime, async (session) => {
+	const fenced = site.fenced ?? ((work) => parts.fenced(runtime, work))
+	const leased = await fenced(async (session) => {
 		const now = await databaseNow(session)
 		const waiting = { due: queue.due, attempts: queue.attempts, now, maxAttempts: queue.maxAttempts }
 		const node = claimNode(rowState(table, conditions, order, limit), selected, waiting, scope, model.dates, dialect)

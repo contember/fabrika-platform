@@ -68,9 +68,9 @@ export interface HubPorts {
 	readonly release: string | null
 }
 
-/** Whose connections the application ends: every one of the person, or only the named one if it is theirs. */
+/** Whose connections the application ends: every one of the person, or only the named one if it is theirs; everybody's for `null`. */
 export interface LiveEnd {
-	readonly principal: string
+	readonly principal: string | null
 	readonly connection?: string | undefined
 }
 
@@ -79,6 +79,11 @@ export interface LiveChange {
 	readonly ids: readonly string[]
 	/** `LiveKeys.published` of what changed, never the names. */
 	readonly topics: readonly string[]
+	/**
+	 * When whoever tells it knew that it is committed and whom it is for. Whose access ended since then is told nothing of
+	 * it: whatever they may read now, they read after it.
+	 */
+	readonly at: number
 	/** The connection whose request made the change. */
 	readonly origin: string | null
 }
@@ -110,8 +115,8 @@ export class LiveHub {
 			return
 		}
 		// It may have been decided on what the application took away since, and overtaken by the end on its way.
-		if (isBefore(askedAt, this.#ports.log.endedAt(principal))) {
-			socket.close(LIVE_CLOSE.removed, 'removed')
+		if (isBefore(askedAt, this.#endedAt(principal))) {
+			this.#remove(socket, isBefore(askedAt, this.#ports.log.endedAt(principal)) ? principal : null)
 			return
 		}
 		// On its way for longer than the decision holds: it takes nobody's place.
@@ -186,9 +191,9 @@ export class LiveHub {
 		this.#clocks.compare('the process that ended live connections', at, now)
 		for (const { principal, connection } of ends) {
 			if (connection === undefined) this.#ports.log.end(principal, at, now)
-			for (const socket of this.#ports.sockets(principal)) {
+			for (const socket of this.#ports.sockets(principal ?? undefined)) {
 				const { id, openedAt } = socket.connection()
-				if (connection === undefined ? isBefore(openedAt, at) : id === connection) this.#end(socket, LIVE_CLOSE.removed, 'removed')
+				if (connection === undefined ? isBefore(openedAt, at) : id === connection) this.#remove(socket, principal)
 			}
 		}
 	}
@@ -198,12 +203,12 @@ export class LiveHub {
 		if (!change.topics.every((topic) => LIVE_TOPIC.test(topic))) throw new Error('a topic is published by its fingerprint')
 		const now = this.#ports.now()
 		const topics = new Set(change.topics)
-		const logged = this.#ports.log.append(change.ids, [...topics], now)
+		const logged = this.#ports.log.append(change.ids, [...topics], change.at, now)
 		if (logged === null) return
 		for (const socket of this.#ports.sockets()) {
 			const connection = socket.connection()
 			const heard = connection.held.filter((group) => group.until > now).flatMap((group) => group.topics.filter((topic) => topics.has(topic)))
-			if (heard.length === 0) continue
+			if (heard.length === 0 || isKnownBefore(change.at, this.#endedAt(connection.principal))) continue
 			this.#tell(socket, now, {
 				type: 'changed',
 				topics: heard,
@@ -300,7 +305,7 @@ export class LiveHub {
 		// What ended takes no room from what comes.
 		this.#expire(socket, now)
 		const { principal, external } = socket.connection()
-		const endedAt = log.endedAt(principal)
+		const endedAt = this.#endedAt(principal)
 		const reach = gap === null ? Math.max(log.reach(now), now - LIVE_LIMITS.changesMs) : Number.NEGATIVE_INFINITY
 		const taken: { readonly text: string; readonly from: number; readonly until: number; readonly topics: readonly string[] }[] = []
 		const stale: string[] = []
@@ -317,7 +322,9 @@ export class LiveHub {
 
 		const changedAt = new Map(taken.flatMap(({ topics }) => topics.map((topic): [string, number[]] => [topic, []])))
 		const history = gap ?? (taken.length === 0 ? [] : log.since(Math.min(...taken.map(({ from }) => from))))
-		for (const { at, topics } of history) for (const topic of topics) changedAt.get(topic)?.push(at)
+		for (const { at, knownAt, topics } of history) {
+			if (!isKnownBefore(knownAt, endedAt)) { for (const topic of topics) changedAt.get(topic)?.push(at) }
+		}
 
 		const missed = new Set<string>()
 		const full: string[] = []
@@ -372,6 +379,19 @@ export class LiveHub {
 		return this.#ports.keys.hide(`${now} ${at}`)
 	}
 
+	/** When the application last ended what this person holds, alone or with everybody's; `null` for never. */
+	#endedAt(principal: string): number | null {
+		const { log } = this.#ports
+		const [own, all] = [log.endedAt(principal), log.endedAt(null)]
+		return own === null || all === null ? own ?? all : Math.max(own, all)
+	}
+
+	/** The page of one whose access ended drops what it shows. Where everybody's may have, most lost nothing, and it only reads again. */
+	#remove(socket: HubSocket, principal: string | null): void {
+		if (principal === null) this.#end(socket, LIVE_CLOSE.restart, 'restart')
+		else this.#end(socket, LIVE_CLOSE.removed, 'removed')
+	}
+
 	/** Closes a connection that is past its time. Asked before every frame, because the wake-up that ends it may be late. */
 	#ended(socket: HubSocket, now: number): boolean {
 		if (now < socket.connection().endsAt) return false
@@ -389,6 +409,14 @@ export class LiveHub {
 		this.#rate.set(id, recent)
 		return recent.length <= LIVE_LIMITS.framesPerSecond
 	}
+}
+
+/**
+ * Whether a change was known at `at`, before the person's access ended at `endedAt`. Nothing is added for two clocks that
+ * differ: what they hold now was read more than that after the end, so a change left out here is one they have seen.
+ */
+function isKnownBefore(at: number, endedAt: number | null): boolean {
+	return endedAt !== null && at <= endedAt
 }
 
 /**

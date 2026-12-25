@@ -1461,15 +1461,20 @@ The connection says that something changed, never what. It ends within 70 s of t
   connection again after that.
 - After the end of a connection or of what it was granted, the page hears at most that something changed, from a message
   the hub began to handle before that end. After a `close` it hears nothing more.
-- When the hub cannot be told, the write stands, the log says `live_close_failed`, and the 70 s apply. They apply too when
-  the clock of the process that closes is too far behind the hub's. When it is far ahead, the person gets no connection
-  until then. The log says `live_clocks_apart` for a clock, also the proxy's, that is more than 30 s off.
+- The answer waits for it, for two seconds at most, and nobody hears of what the site changed before that.
+- When the hub cannot be told, the write stands, the log says `live_publish_failed`, and the 70 s apply. Nobody is told of
+  any change until the hub took the end, which every later write and renewal tries again; the pages refresh as their grants
+  run out. For a single connection the log says `live_close_failed` and nobody tries again. The 70 s apply too when the
+  clock of the process that closes is too far behind the hub's. When it is far ahead, the person gets no connection until
+  then. The log says `live_clocks_apart` for a clock, also the proxy's, that is more than 30 s off.
 - A person holds at most 20 connections in one hub. One more closes the one the proxy admitted first.
 
 On Bun with Postgres the processes of an environment tell each other over one database client each, which holds two of the
 process's connections. While a process does not hear the others it serves no live connection and says why once:
 `live_line_down`, or `live_line_stuck` when its client could not be closed and it therefore opens no other. Its pages
-refresh by the clock until then.
+refresh by the clock until then. All of them hear of ends and changes in one order, so nothing told after an end reaches
+the person. A change whose look for ends began before the end was committed may still be on its way to another process when
+the answer is given.
 
 ### What is written down of a change
 
@@ -1495,13 +1500,34 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   under `fabrika_live_` are theirs. Another trigger or trigger function found there is dropped and named in the log; a
   table, a view or anything else stops the deploy with `live_triggers_foreign`. A test kit puts them in place in the
   database `testDatabase` opened, before its first call.
-- A migration writes nothing down, and one that drops or retypes a column so that a trigger could not run drops the table's
+- What nobody told within 5 s, because the process died or the hub was away, the next write or renewal of any process
+  tells. After ten minutes it is deleted, whether or not anything can be told, but for whose access ended.
+- The views of `readers` are asked by one round at a time in a process, after the rest was told and for two seconds each at
+  most. A view that fails or takes longer is not asked again: the log says `live_readers_failed`, and its readers' pages
+  find out by the clock.
+- **A deploy that migrates, or changes a trigger, closes every live connection.** Nobody knows whose access a migration took
+  away, so everybody's grants end with it. The pages keep what they show, connect again after 5 to 8 s and read. The release
+  that still serves tells of no change from then on, and its pages refresh by the clock until they load the next one. After
+  a rollback the same happens in the other direction.
+- **An application tells of a change only while the triggers in its database are those of its own deploy.** On Cloudflare
+  with Postgres the deploy names them in `FABRIKA_LIVE_TRIGGERS`, elsewhere the application puts them in place itself. When
+  others have stood for ten minutes, the log says `live_triggers_not_ours`, and Operations gets a `LiveTriggersNotOurs`
+  issue, once an hour from each process. Writes work, and the pages refresh by the clock. The reason is in the message and
+  in the tag `why`:
+  - `none`: no deploy put any there. Deploy again with a platform that knows `realtime`.
+  - `unfinished`: the last deploy took them away and put none back. Either it failed, and its log says where: deploy again.
+    Or it went back to a version whose triggers the tables no longer fit, and its log says
+    `no live triggers, since a later release changed what they read`: that lasts until a version that fits them is deployed.
+  - `other`: they are of another deploy. An old process is left, or the last deploy ended before it started the new version.
+  - `form`: the platform and the application are of releases that write changes down differently. Update the older one.
+- A migration writes no change down, and one that drops or retypes a column so that a trigger could not run drops the table's
   live triggers with it. They are back after the last migration. What is written in between is told to nobody.
 - The triggers run with the rights of whoever writes; only for rows that a foreign key deletes or changes in its turn they
   run as the owner of the table, since Postgres 18. `permission denied for table fabrika_live_changes` on a write means a
   role made by hand that holds a right to a live table alone; it needs `GRANT SELECT, INSERT ON fabrika_live_changes` as
-  well. With it the role sees the names of the rows that others changed, may tell of a change that was none, and may keep
-  its own writes from being told (`fabrika.live_off`). The runtime role has both grants and could do all of that before.
+  well. With it the role sees the names of the rows that others changed, may tell of a change or of an end of somebody's
+  access that was none, whose page then connects once more, and may keep its own writes from being told
+  (`fabrika.live_off`). The runtime role has both grants and could do all of that before.
 - A deploy that would leave a live table without triggers fails before it changes any: with `live_triggers_missing`, which
   names what the database lacks, usually a column that a migration dropped and the policy still reads, or with
   `live_triggers_unfit`, where a condition of the policy compares a column with what its type does not take. Only after a

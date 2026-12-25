@@ -183,6 +183,9 @@ export const tables = defineTables(vocabulary, columns)({
 
 - `confers: { <relation>: { principal, node?, expires?, when?, assign? } }`. `node` defaults to the table's column of
   the relation's dimension. A row confers nothing once `expires` passed, nor while its own `when` does not admit it.
+  With `realtime`, a row that goes, ends sooner or stops to meet its `when` also ends its person's live connections, and
+  their pages read again what they may still read (`references/spa.md`). A `when` over another row takes effect with the
+  next read only.
   A source's `when` never reads its `version`. It may follow one foreign key to the row the source names, such as
   `{ 'person_id.active': { eq: true } }`, the far side of a many-to-many table: no update of that table may write the
   column it tests, and the table is no view, queue or top-level dimension table. It takes no second foreign key and no

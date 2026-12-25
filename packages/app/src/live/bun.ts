@@ -191,10 +191,13 @@ export class BunLive implements LivePort {
 		await this.#line?.send({ kind: 'remove', at, ends: [...ends] })
 	}
 
-	/** Tells this process's pages at once; rejects when the others could not be told. */
+	/**
+	 * Rejects when the line did not take it. This process hears it there too, and only then tells its own pages: every
+	 * process so hears of a change after each end that was said before it, whoever said it and however late it comes.
+	 */
 	async publish(change: LiveChange): Promise<void> {
-		this.#hub.publish(change)
-		await this.#line?.send({ kind: 'changed', change: { ids: [...change.ids], topics: [...change.topics], origin: change.origin } })
+		if (this.#line === null) this.#hub.publish(change)
+		else await this.#line.send({ kind: 'changed', change: { ids: [...change.ids], topics: [...change.topics], at: change.at, origin: change.origin } })
 	}
 
 	/** Sends every page to another process, or to this one's successor, and takes none any more. */
@@ -226,8 +229,6 @@ export class BunLive implements LivePort {
 				return
 			case 'renewed':
 				this.#renewals.get(message.call)?.()
-				return
-			case 'beat':
 				return
 		}
 	}

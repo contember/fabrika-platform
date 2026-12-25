@@ -682,6 +682,19 @@ describe.skipIf(!hasPostgres)('postgres.js through the engine reads and binds as
 		const both = await Promise.all([1, 2].map(() => runApplicationStatement(session, `select pg_sleep(0.05), (${text}) v`, [], 'read')))
 		expect(both).toMatchObject([[{ v: '{"NULL",NULL}' }], [{ v: '{"NULL",NULL}' }]])
 	})
+	test('a statement that failed after its first rows leaves the ones after it on the connection whole', async () => {
+		const one = runtimeClient(1)
+		const session = sessionOf({ database: openHyperdrive({ schema, client: () => one }) })
+		const fails = 'select 1 / (3 - n) as v from generate_series(1, 5) n'
+		const read = () => runApplicationStatement(session, `select n, array[n]::text[] as v from generate_series(1, 2) n`, [], 'read')
+		const rows = [{ n: 1, v: ['1'] }, { n: 2, v: ['2'] }]
+		expect(await refusal(runApplicationStatement(session, fails, [], 'read'))).toMatchObject({ sqlState: '22012' })
+		expect(await read()).toEqual(rows)
+		expect(await read()).toEqual(rows)
+		expect(await refusal(runApplicationStatement(session, fails, [], 'read'))).toMatchObject({ sqlState: '22012' })
+		const [first, second] = await runFixedStatement(session, 'select 1 as v; select 2 as v', [])
+		expect([first, second].map((results) => (Array.isArray(results) ? [...results] : results))).toEqual([[{ v: 1 }], [{ v: 2 }]])
+	})
 	test('a number where its type has no operator is refused on both, with the same SQLSTATE', async () => {
 		const bun = new SQL({ url: applicationRuntimeUrl(url, appId), adapter: 'postgres', max: 1, prepare: false })
 		try {

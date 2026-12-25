@@ -52,7 +52,7 @@ const CLOSE_MS = 5_000
 export interface LineOptions {
 	readonly open: OpenChannel
 	readonly keys: LiveKeys
-	/** A message of another process. */
+	/** A message of another process, or a change that this one told: both come in the one order in which all hear them. */
 	receive(message: LineMessage): void
 	/** Every message of others is received from now on. */
 	heard(): void
@@ -234,7 +234,7 @@ export class LiveLine {
 		// A kind of another release is none of ours to act on.
 		const message = envelope.success ? messageSchema.safeParse(envelope.data.message) : null
 		if (!envelope.success || message === null || !message.success) return
-		if (envelope.data.from !== this.#id) {
+		if (envelope.data.from !== this.#id || message.data.kind === 'changed') {
 			if (message.data.kind !== 'beat') this.#options.receive(message.data)
 			return
 		}

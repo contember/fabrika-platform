@@ -32,6 +32,11 @@ nothing until Control hands it a valid key; one whose declared permissions do no
 does nothing until its contract declares fewer. Its credential reports `WorkloadKeyRefused` once an hour while the key stays
 refused, as an issue of its own beside the job's `JobFailed`.
 
+An application whose contract declares `realtime` reports `LiveTriggersNotOurs` once an hour from each process while its
+open pages are told of no change because the live triggers in its database are not those of its own deploy: logger
+`fabrika.requests`, fingerprint `fabrika-live-triggers-not-ours` and the reason, tags `why` and `code`
+([What is written down of a change](application-runtime.md#what-is-written-down-of-a-change)).
+
 Control warns the same ingest, at most once per key and day (the keys of one environment due together in one event),
 when a workload key the running version holds has a week or less left: logger `fabrika.control`, `WorkloadKeyExpiring`, fingerprint `fabrika-workload-key-expiring`,
 level `warning`, and `error` once the key has expired. A key Control renews and hands over in time never warns; the

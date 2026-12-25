@@ -2,9 +2,16 @@
 // row, a handler, a job, `psql` or a trigger of the application's own, its topics land in `fabrika_live_changes` within
 // the same transaction. Postgres judges a whole statement at once over its transition tables, SQLite row by row.
 
-import type { ConditionArtifact, LiveStreamArtifact, LiveTableArtifact } from '@fabrika/auth-core'
-import { sha256Hex } from '@fabrika/auth-core'
-import { LIVE_NEW_ROWS, LIVE_OBJECT_PREFIX, LIVE_OFF_SETTING, LIVE_OLD_ROWS, type LiveTriggerFunction } from '@fabrika/platform-node/sql'
+import type { ConditionArtifact, LiveAccessArtifact, LiveStreamArtifact, LiveTableArtifact } from '@fabrika/auth-core'
+import { canonicalJson, sha256Hex } from '@fabrika/auth-core'
+import {
+	LIVE_EVERYBODY,
+	LIVE_NEW_ROWS,
+	LIVE_OBJECT_PREFIX,
+	LIVE_OFF_SETTING,
+	LIVE_OLD_ROWS,
+	type LiveTriggerFunction,
+} from '@fabrika/platform-node/sql'
 import { PolicyError } from './errors'
 import { isPlainIdentifier } from './identifier'
 import type { LiveTables } from './live-tables'
@@ -16,10 +23,27 @@ type Dialect = 'postgres' | 'sqlite'
 export interface SqliteLiveTrigger {
 	readonly name: string
 	readonly table: string
+	/** `LiveTriggerFunction.standing`: names all triggers of the contract. */
+	readonly standing: string
 	/** The columns of the table it reads: without one of them a write there would fail. */
 	readonly reads: readonly string[]
 	readonly sql: string
 }
+
+/**
+ * What the triggers write down and what it means, beside the contract: on Cloudflare the platform's release writes the
+ * triggers, and the application's own reads what they wrote, and either may be the older one. So it moves in both
+ * directions (`live-form.test.ts`): when a release makes something else of the same contract that one from before it would
+ * miss or read as something else, and when a release relies on what the triggers of one from before it do not write down,
+ * an end above all, since nobody would hear of what is missing.
+ */
+const LIVE_FORM = 1
+
+/** `LiveTriggerFunction.standing` of the triggers of `tables`: their form, and what they were made of. */
+export const liveStanding = (tables: LiveTables): string => `!${LIVE_FORM}.${sha256Hex(canonicalJson(tables))}`
+
+/** Whether the triggers that `standing` names are of the form this release reads. */
+export const readsStanding = (standing: string): boolean => standing.startsWith(`!${LIVE_FORM}.`)
 
 /**
  * How many changes the triggers mark for the readers of an access view (`live.readers`, `live-readers.ts`): none of a
@@ -49,6 +73,13 @@ const NO_NODE = '~'
 
 /** The nodes that hold a row, beside its key: a key may be unique only within them. */
 const placesOf = (live: LiveTableArtifact): LiveTableArtifact['nodes'] => live.nodes.filter(({ column }) => column !== live.key)
+
+/**
+ * What says that a person lost or gained access to something, before `#<principal>`, or before the row that names them,
+ * `<table>.<key>.<column>=<value of the key>`. No table's name begins with either sign, and so no stream's.
+ */
+export const LIVE_LOST = '-'
+export const LIVE_GAINED = '+'
 
 export const quoted = (name: string): string => {
 	if (!isPlainIdentifier(name)) throw new PolicyError(`${name} is no plain identifier, so no trigger is made of it`)
@@ -152,6 +183,37 @@ export const markedRowSql = (dialect: Dialect, live: LiveTableArtifact, row: str
 /** The key of a row that a mark names. */
 export const markedKey = (row: string): string => row.slice(row.lastIndexOf('/') + 1).replaceAll('~1', '/').replaceAll('~0', '~')
 
+/**
+ * Whom `row` gives access by one rule: their id, or the row of another table that holds it. An id that is too long is
+ * nobody's, but behind a key that is too long somebody may stand, whom the end of everybody's names too.
+ */
+const givenTo = (dialect: Dialect, sign: string, { person, through }: LiveAccessArtifact, row: string): string => {
+	const via = through === null ? '#' : `${[through.table, through.key, through.column].join('.')}${LIVE_MARK}`
+	const given = `'${sign}${via}' || cast(${row}.${quoted(person)} as ${dialect === 'postgres' ? 'pg_catalog.' : ''}text)`
+	return sign === LIVE_LOST && through !== null ? `case when ${fits(dialect, given)} is false then '${LIVE_EVERYBODY}' else ${given} end` : given
+}
+
+/**
+ * Whether `row` gives access by one rule. One that ended by itself long ago gives none. For at least a day it counts all
+ * the same, since whoever still holds what it gave was told of its end by another clock; on SQLite up to two, as a date
+ * alone compares with every form a time is stored in.
+ */
+function gives(dialect: Dialect, { when, expires }: LiveAccessArtifact, row: string): string[] {
+	const ends = `${row}.${expires === null ? '' : quoted(expires)}`
+	return [
+		...(when === null ? [] : [conditionSql(dialect, when, row)]),
+		...(expires === null ? [] : [
+			dialect === 'postgres'
+				? `(${ends} is null or ${ends} > pg_catalog.now() - interval '1 day')`
+				: `(typeof(${ends}) <> 'text' or ${ends} > date('now', '-1 day'))`,
+		]),
+	]
+}
+
+/** Whose access a row that came or went gave or took away. */
+const wholeRowAccess = (dialect: Dialect, live: LiveTableArtifact, row: string, sign: string): string[] =>
+	(live.access ?? []).map((access) => when(gives(dialect, access, row), givenTo(dialect, sign, access, row)))
+
 /** The topics of a row that came or went, each `null` where its stream does not carry the row, or its mark for the readers of a view. */
 function wholeRowTopics(dialect: Dialect, live: LiveTableArtifact, row: string): string[] {
 	const person = personSql(dialect, live, row)
@@ -176,46 +238,76 @@ function askedOf(dialect: Dialect, live: LiveTableArtifact, before: string, afte
 			? differ
 			: `(${differ} or (${differSql(dialect, [version.column], before, after)} and not ${differSql(dialect, version.unless, before, after)}))`
 	}
-	const holds = (stream: LiveStreamArtifact, row: string): string => {
-		const there = dialect === 'postgres' && live.key !== null ? `${row}.${quoted(live.key)} is not null` : ''
-		const admitted = stream.when === null ? '' : `coalesce(${conditionSql(dialect, stream.when, row)}, ${dialect === 'postgres' ? 'false' : '0'})`
-		return [there, admitted].filter((term) => term !== '').join(' and ') || yes(dialect)
+	const holds = (terms: readonly string[], row: string): string => {
+		const there = dialect === 'postgres' && live.key !== null ? [`${row}.${quoted(live.key)} is not null`] : []
+		const admitted = terms.map((term) => `coalesce(${term}, ${dialect === 'postgres' ? 'false' : '0'})`)
+		return [...there, ...admitted].join(' and ') || yes(dialect)
 	}
+	const carries = ({ when }: LiveStreamArtifact, row: string): string => holds(when === null ? [] : [conditionSql(dialect, when, row)], row)
 	const asked: string[] = []
 	const ask = (question: string): string => {
 		const known = asked.indexOf(question)
 		return `f.a${known === -1 ? asked.push(question) - 1 : known}`
 	}
 	const streams = live.streams.map((stream) => {
-		const [was, is, changed] = [ask(holds(stream, before)), ask(holds(stream, after)), ask(own(stream))]
+		const [was, is, changed] = [ask(carries(stream, before)), ask(carries(stream, after)), ask(own(stream))]
 		const stayed = `${was} and ${is} and ${changed}`
 		return stream.kind === 'columns'
 			? { stream, left: stayed, came: stayed }
 			: { stream, left: `${was} and (${changed} or not ${is})`, came: `${is} and (${changed} or not ${was})` }
 	})
-	return { answers: `(select ${asked.map((question, index) => `${question} as a${index}`).join(', ')}) f`, streams }
+	const access = (live.access ?? []).map((given) => {
+		const [was, is] = [before, after].map((row) => ask(holds(gives(dialect, given, row), row)))
+		// Whom it names, what else the access rests on, and where the row lies, which is what it gives access to. On Postgres a
+		// row that moved pairs with none, as `sameRow` says.
+		const another = ask(differSql(dialect, [...new Set([given.person, ...given.columns, ...live.nodes.map((node) => node.column)])], before, after))
+		const ends = (sooner: string, later: string): string[] => {
+			if (given.expires === null) return []
+			const [first, second] = [`${sooner}.${quoted(given.expires)}`, `${later}.${quoted(given.expires)}`]
+			return [ask(`${first} is not null and (${second} is null or ${first} < ${second})`)]
+		}
+		return {
+			given,
+			lost: `${was} and (${['not ' + is, another, ...ends(after, before)].join(' or ')})`,
+			// A row that gives access to something else takes the one away and gives the other.
+			gained: `${is} and (${['not ' + was, another, ...ends(before, after)].join(' or ')})`,
+		}
+	})
+	return { answers: `(select ${asked.map((question, index) => `${question} as a${index}`).join(', ')}) f`, streams, access }
 }
 
-/** The topics of a row that changed, by `askedOf`: where it was, if the stream carried it there, and where it is. */
+/**
+ * The topics of a row that changed, by `askedOf`: where it was, if the stream carried it there, and where it is. And whose
+ * access it took away, whom it named before, and to whom it gives any now.
+ */
 const changedRowTopics = (
 	dialect: Dialect,
 	live: LiveTableArtifact,
-	streams: ReturnType<typeof askedOf>['streams'],
+	{ streams, access }: Pick<ReturnType<typeof askedOf>, 'streams' | 'access'>,
 	before: string,
 	after: string,
-): string[] =>
-	streams.flatMap(({ stream, left, came }) =>
+): string[] => [
+	...streams.flatMap(({ stream, left, came }) =>
 		stream.readers === null
 			? [
 				...topicsSql(dialect, live.nodes, stream.name, before, personSql(dialect, live, before)).map((topic) => when([left], topic)),
 				...topicsSql(dialect, live.nodes, stream.name, after, personSql(dialect, live, after)).map((topic) => when([came], topic)),
 			]
 			: [when([came], markSql(dialect, live, stream, after))]
-	)
+	),
+	...access.flatMap(({ given, lost, gained }) => [
+		when([lost], givenTo(dialect, LIVE_LOST, given, before)),
+		when([gained], givenTo(dialect, LIVE_GAINED, given, after)),
+	]),
+]
 
-/** The table with the streams told here, and with those whose rows are marked for the readers of a view. */
+/** The table with what is told here, and with the streams whose rows are marked for the readers of a view. */
 const told = (live: LiveTableArtifact): LiveTableArtifact => ({ ...live, streams: live.streams.filter((stream) => stream.readers === null) })
-const marked = (live: LiveTableArtifact): LiveTableArtifact => ({ ...live, streams: live.streams.filter((stream) => stream.readers !== null) })
+const marked = (live: LiveTableArtifact): LiveTableArtifact => ({
+	...live,
+	streams: live.streams.filter((stream) => stream.readers !== null),
+	access: [],
+})
 
 /** Every column a trigger reads. */
 function readsOf(live: LiveTableArtifact): readonly string[] {
@@ -230,6 +322,12 @@ function readsOf(live: LiveTableArtifact): readonly string[] {
 			...(live.person === null ? [] : [live.person]),
 			...(live.version === null ? [] : [live.version.column, ...live.version.unless]),
 			...live.streams.flatMap((stream) => [...stream.columns, ...(stream.when === null ? [] : conditions(stream.when))]),
+			...(live.access ?? []).flatMap(({ person, when, columns, expires }) => [
+				person,
+				...(when === null ? [] : conditions(when)),
+				...columns,
+				...(expires === null ? [] : [expires]),
+			]),
 		]),
 	].sort()
 }
@@ -268,15 +366,17 @@ const sameRow = (live: LiveTableArtifact, key: string): string =>
 		...placesOf(live).map(({ column }) => `n.${quoted(column)} is not distinct from o.${quoted(column)}`),
 	].join(' and ')
 
-function postgresFunction(schema: string, table: string, live: LiveTableArtifact): LiveTriggerFunction {
+function postgresFunction(schema: string, table: string, live: LiveTableArtifact, standing: string): LiveTriggerFunction {
 	const changes = `${quoted(schema)}.${LIVE_CHANGES_TABLE}`
 	const transaction = 'pg_catalog.pg_current_xact_id()'
-	const write = (topics: readonly string[], from: string): string =>
-		topics.length === 0 ? '' : `insert into ${changes} (tx, topic)
-	select distinct ${transaction}, t.topic collate pg_catalog."C" from (select ${pick(topics, 'k.i')} as topic
-	from ${from}${numbers(topics.length)} k (i)) t
+	const writeAll = (selected: string): string =>
+		`insert into ${changes} (tx, topic)
+	select distinct ${transaction}, t.topic collate pg_catalog."C" from (${selected}) t
 	where ${fits('postgres', 't.topic')}
 	on conflict (tx, topic) do nothing;`
+	const write = (topics: readonly string[], from: string): string =>
+		topics.length === 0 ? '' : writeAll(`select ${pick(topics, 'k.i')} as topic
+	from ${from}${numbers(topics.length)} k (i)`)
 	/**
 	 * The marks, unless the statement has too many for one stream, or its transaction for all: a statement of its own, because
 	 * how many rows really changed is known only once they are compared. Each stream stops at its first one over.
@@ -296,7 +396,7 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 		const changed = (streams: LiveTableArtifact, into: (topics: readonly string[], from: string) => string): string => {
 			const asked = askedOf('postgres', streams, 'o', 'n')
 			return into(
-				changedRowTopics('postgres', live, asked.streams, 'o', 'n'),
+				changedRowTopics('postgres', live, asked, 'o', 'n'),
 				`${LIVE_OLD_ROWS} o full join ${LIVE_NEW_ROWS} n on ${sameRow(live, key)}
 	cross join lateral ${asked.answers} cross join `,
 			)
@@ -308,19 +408,36 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 		live.streams.flatMap((stream) =>
 			topicsSql('postgres', live.nodes, stream.name, 'n', '').map((topic) => `case when ${tableDiffers(stream)} then ${topic} end`)
 		)
+	/** The same for whose access it changed: what the rows before gave and the ones after do not, and the other way round. */
+	const regiven = (): string[] =>
+		(live.access ?? []).flatMap((given) =>
+			([[LIVE_LOST, 'o', 'n'], [LIVE_GAINED, 'n', 'o']] as const).map(([sign, more, less]) => {
+				const rows = (row: 'o' | 'n'): string => {
+					const held = [given.person, ...given.columns, ...(given.expires === null ? [] : [given.expires])]
+					const admitted = gives('postgres', given, row)
+					return `select ${givenTo('postgres', sign, given, row)} as topic, cast(row(${
+						held.map((column) => `${row}.${quoted(column)}`).join(', ')
+					}) as pg_catalog.text) as held from ${row === 'o' ? LIVE_OLD_ROWS : LIVE_NEW_ROWS} ${row}${
+						admitted.length === 0 ? '' : ` where ${admitted.join(' and ')}`
+					}`
+				}
+				return writeAll(`${rows(more)} except all ${rows(less)}`)
+			})
+		)
 	return {
 		name: objectName(table),
 		table,
+		standing,
 		reads: readsOf(live),
 		body: `begin
 	if pg_catalog.current_setting('${LIVE_OFF_SETTING}', true) = 'on' then
 		return null;
 	end if;
 	if tg_op = 'INSERT' then${mark(wholeRowTopics('postgres', marked(live), 'n'), `${LIVE_NEW_ROWS} n cross join `)}
-	${write(wholeRowTopics('postgres', told(live), 'n'), `${LIVE_NEW_ROWS} n cross join `)}
+	${write([...wholeRowTopics('postgres', told(live), 'n'), ...wholeRowAccess('postgres', live, 'n', LIVE_GAINED)], `${LIVE_NEW_ROWS} n cross join `)}
 	elsif tg_op = 'DELETE' then
-	${write(wholeRowTopics('postgres', told(live), 'o'), `${LIVE_OLD_ROWS} o cross join `)}
-	else${live.key === null ? `\n	${write(compared(), '')}` : updated(live.key)}
+	${write([...wholeRowTopics('postgres', told(live), 'o'), ...wholeRowAccess('postgres', live, 'o', LIVE_LOST)], `${LIVE_OLD_ROWS} o cross join `)}
+	else${live.key === null ? ['', write(compared(), ''), ...regiven()].join('\n	') : updated(live.key)}
 	end if;
 	return null;
 end
@@ -330,7 +447,8 @@ end
 
 /** The function of each live table by the contract, for the step after the migrations (`installLiveTriggers`). */
 export function postgresLiveTriggers(schema: string, tables: LiveTables): readonly LiveTriggerFunction[] {
-	return Object.entries(tables).map(([table, live]) => postgresFunction(schema, table, live))
+	const standing = liveStanding(tables)
+	return Object.entries(tables).map(([table, live]) => postgresFunction(schema, table, live, standing))
 }
 
 /** How many bytes a statement may have; a Durable Object takes 100 KB. */
@@ -356,36 +474,45 @@ export function sqliteLiveTriggers(tables: LiveTables): readonly SqliteLiveTrigg
 			`case when exists (select 1 ${waiting} and topic = '${LIVE_MARK}') then null
 	when (select count(*) from (select 1 ${waiting} limit ${LIVE_MARKS.topics})) < ${LIVE_MARKS.topics} then ${topic} else '${LIVE_MARK}' end`
 		)
+	const standing = liveStanding(tables)
 	return Object.entries(tables).flatMap(([table, live]) => {
 		const reads = readsOf(live)
 		const triggers = (event: string, statement: (live: LiveTableArtifact) => string): SqliteLiveTrigger[] => {
 			const made: SqliteLiveTrigger[] = []
-			const add = (streams: readonly LiveStreamArtifact[]): void => {
+			const add = (part: LiveTableArtifact): void => {
 				const name = objectName(table, `_${event}${made.length === 0 ? '' : made.length + 1}`)
-				const body = statement({ ...live, streams })
+				const body = statement(part)
 				const sql = `CREATE TRIGGER ${quoted(name)} after ${event} on ${quoted(table)}\nbegin\n${body}\nend`
-				if (streams.length > 1 && new TextEncoder().encode(sql).length > SQLITE_STATEMENT) {
-					const half = Math.ceil(streams.length / 2)
-					add(streams.slice(0, half))
-					add(streams.slice(half))
-				} else if (body !== '') made.push({ name, table, reads, sql })
+				if (part.streams.length > 1 && new TextEncoder().encode(sql).length > SQLITE_STATEMENT) {
+					const half = Math.ceil(part.streams.length / 2)
+					add({ ...part, streams: part.streams.slice(0, half) })
+					add({ ...part, streams: part.streams.slice(half), access: [] })
+				} else if (body !== '') made.push({ name, table, standing, reads, sql })
 			}
-			add(live.streams)
+			add(live)
 			return made
 		}
 		return [
-			...triggers(
-				'insert',
-				(some) => write([...wholeRowTopics('sqlite', told(some), 'new'), ...few(wholeRowTopics('sqlite', marked(some), 'new'))], ''),
-			),
-			...triggers('update', (some) => {
-				const { answers, streams } = askedOf('sqlite', some, 'old', 'new')
-				const changed = (readers: boolean): string[] =>
-					changedRowTopics('sqlite', some, streams.filter(({ stream }) => (stream.readers !== null) === readers), 'old', 'new')
-				return write([...changed(false), ...few(changed(true))], `${answers} cross join `)
+			...triggers('insert', (part) =>
+				write(
+					[
+						...wholeRowTopics('sqlite', told(part), 'new'),
+						...few(wholeRowTopics('sqlite', marked(part), 'new')),
+						...wholeRowAccess('sqlite', part, 'new', LIVE_GAINED),
+					],
+					'',
+				)),
+			...triggers('update', (part) => {
+				const asked = askedOf('sqlite', part, 'old', 'new')
+				const changed = asked.streams.flatMap((stream) => {
+					const topics = changedRowTopics('sqlite', part, { streams: [stream], access: [] }, 'old', 'new')
+					return stream.stream.readers === null ? topics : few(topics)
+				})
+				const access = changedRowTopics('sqlite', part, { streams: [], access: asked.access }, 'old', 'new')
+				return write([...changed, ...access], `${asked.answers} cross join `)
 			}),
 			// Nobody is asked who read a row that is gone.
-			...triggers('delete', (some) => write(wholeRowTopics('sqlite', told(some), 'old'), '')),
+			...triggers('delete', (part) => write([...wholeRowTopics('sqlite', told(part), 'old'), ...wholeRowAccess('sqlite', part, 'old', LIVE_LOST)], '')),
 		]
 	})
 }

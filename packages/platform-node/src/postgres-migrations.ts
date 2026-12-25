@@ -5,7 +5,15 @@ import { join } from 'node:path'
 import { acquireMigrationLock, grantRuntimeRole, normalizeDefaultPrivileges } from './application-postgres-grants'
 import { DATABASE_CODE_FAILURE, databaseCodeCheck } from './database-code'
 import { LIVE_OFF_SETTING } from './live-trigger-names'
-import { dropBrokenLiveTriggers, installLiveTriggers, type LiveTriggersStep, named, refuseForeign, refuseUnread } from './live-triggers'
+import {
+	dropBrokenLiveTriggers,
+	endLiveStanding,
+	installLiveTriggers,
+	type LiveTriggersStep,
+	named,
+	refuseForeign,
+	refuseUnread,
+} from './live-triggers'
 import { classifyMigrations, type DatabaseObject, migrationManifest } from './migration-classify'
 import { refusedStatement } from './migration-sql'
 import { PostgresMigrationError } from './postgres-migration-error'
@@ -200,7 +208,10 @@ export async function applyPostgresMigrations(
 						db.prepare(migration.sql),
 						db.prepare(guardCheck(plan.application)),
 						...databaseCodeStatements(db, plan.application, manifests.get(identity) ?? []),
-						...(plan.application === undefined ? [] : [db.prepare(dropBrokenLiveTriggers(plan.application.schema))]),
+						...(plan.application === undefined ? [] : [
+							db.prepare(dropBrokenLiveTriggers(plan.application.schema)),
+							db.prepare(endLiveStanding(plan.application.schema)),
+						]),
 						ledgerInsert(db, plan, bundle.name, migration, (options.now ?? unixNow)()),
 					])
 				} catch (error) {

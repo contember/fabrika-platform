@@ -99,7 +99,8 @@ Read this before moving a service onto this driver.
   `SET` clause it passes, so that they find every operator, function and type in `pg_catalog`. `liveTriggers` of the application's migrations carries the functions:
   `undefined` leaves what stands (a contract that cannot be read), `functions: null` refuses a
   database that has any (the same in a release), `functions: []` removes all. A migration's
-  transaction writes no topic (`fabrika.live_off`) and ends by running the live function of each table whose
+  transaction writes no topic (`fabrika.live_off`), ends everybody's access once (`endLiveStanding`: it may have taken some
+  away, and the version still serving tells nothing until `installLiveTriggers` wrote down whose triggers stand; until then the row says `LIVE_NONE_STAND`) and ends by running the live function of each table whose
   columns it wrote over an empty copy of the table and dropping the triggers of one that fails (`dropBrokenLiveTriggers`): a
   column it reads is gone, or of another type. It does not run the others, as a session keeps the plans of every trigger it
   ever ran and goes through them at each DDL. So a write of the version still serving never fails. A run that would then leave a live table without triggers fails with

@@ -21,10 +21,24 @@ export const LIVE_SEARCH_PATH = 'pg_catalog, pg_temp'
 export const LIVE_OLD_ROWS = `${LIVE_OBJECT_PREFIX}old`
 export const LIVE_NEW_ROWS = `${LIVE_OBJECT_PREFIX}new`
 
+/**
+ * Among what the triggers write down: everybody's access may have ended. A deploy writes it, as its migrations tell of
+ * nothing and may take away anything.
+ */
+export const LIVE_EVERYBODY = '-*'
+
+/** In place of `LiveTriggerFunction.standing` while no release's triggers stand: a deploy has begun and not ended. */
+export const LIVE_NONE_STAND = '!'
+
 /** The function that writes down what a statement changed in one table. Its three triggers are the same for every table. */
 export interface LiveTriggerFunction {
 	readonly name: string
 	readonly table: string
+	/**
+	 * Names all triggers of the contract. Whoever put them in place leaves it in `fabrika_live_changes`, for no transaction,
+	 * and a release that does not find its own there tells nobody anything: what is written down is not by its contract.
+	 */
+	readonly standing: string
 	/** The columns of the table the body reads: without one of them it would fail, and the write with it. */
 	readonly reads: readonly string[]
 	/** The body of a `plpgsql` trigger function. */

@@ -1,13 +1,21 @@
 // The live triggers in place (ADR-0106): put there by the step after the migrations on Postgres and by the migrating
 // boot on SQLite, never by a migration. What they tell, and whom, is `live-topics.test.ts`.
 
-import { applicationRuntimeUrl, definePostgresApplicationMigrations, dropApplicationDatabase, PostgresMigrationError } from '@fabrika/platform-node'
+import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
+import {
+	applicationRuntimeUrl,
+	definePostgresApplicationMigrations,
+	dropApplicationDatabase,
+	installLiveTriggers,
+	PostgresDatabase,
+	PostgresMigrationError,
+} from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
 import { generateSchema } from '../codegen'
 import { applicationSchema } from '../database'
-import { postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
+import { liveStanding, postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '../migrations'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '../migrations-sqlite'
 import { readTables } from '../policy'
@@ -52,6 +60,8 @@ const dropped = { name: '20260102000000_note.sql', sql: "alter table books drop 
 const bare = (topics: readonly string[]): string[] => topics.map((topic) => topic.replace(/:[0-9a-f]{12}/, ':price')).sort()
 
 const names = z.array(z.object({ topic: z.string() }))
+/** What a statement told, beside what a deploy leaves of itself. */
+const WRITTEN = "topic not like '!%' and topic <> '-*'"
 
 describe.skipIf(url === undefined)('on Postgres', () => {
 	let appId = ''
@@ -168,75 +178,77 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		expect(await told('delete from books')).toEqual(['books#ann@*', 'books#ann@shelf/a'])
 	})
 
-	test('whatever changed one by hand, the next deploy brings it back', async () => {
+	const other = (schema: string) => `create function ${schema}.fabrika_live_other() returns trigger language plpgsql as $$ begin return null; end $$`
+	test.each<[name: string, dropped: string | null, change: (schema: string) => readonly string[]]>([
+		['a trigger dropped', null, (schema) => [`drop trigger fabrika_live_update on ${schema}.books`]],
+		['a trigger disabled', null, (schema) => [`alter table ${schema}.books disable trigger fabrika_live_insert`]],
+		['a function written anew', null, (schema) => [
+			`create or replace function ${schema}.fabrika_live_books() returns trigger language plpgsql as $$ begin return null; end $$`,
+		]],
+		['a function declared otherwise', null, (schema) => [`alter function ${schema}.fabrika_live_books() immutable`]],
+		['a function dropped', null, (schema) => [`drop function ${schema}.fabrika_live_books() cascade`]],
+		['a trigger added', 'fabrika_live_other, books.fabrika_live_extra', (schema) => [
+			other(schema),
+			`create trigger fabrika_live_extra after insert on ${schema}.books execute function ${schema}.fabrika_live_other()`,
+		]],
+		['a trigger that runs another function', 'fabrika_live_other', (schema) => [
+			other(schema),
+			`drop trigger fabrika_live_insert on ${schema}.books`,
+			`create trigger fabrika_live_insert after insert on ${schema}.books execute function ${schema}.fabrika_live_other()`,
+		]],
+	])('whatever changed one by hand, the next deploy brings it back: %s', async (_, dropped, change) => {
 		const files = [initial('jsonb')]
 		await deploy(files, liveOf())
-		const other = `create function ${schema}.fabrika_live_other() returns trigger language plpgsql as $$ begin return null; end $$`
-		const cases: readonly (readonly [dropped: string | null, ...string[]])[] = [
-			[null, `drop trigger fabrika_live_update on ${schema}.books`],
-			[null, `alter table ${schema}.books disable trigger fabrika_live_insert`],
-			[null, `create or replace function ${schema}.fabrika_live_books() returns trigger language plpgsql as $$ begin return null; end $$`],
-			[null, `alter function ${schema}.fabrika_live_books() immutable`],
-			[null, `drop function ${schema}.fabrika_live_books() cascade`],
-			[
-				'fabrika_live_other, books.fabrika_live_extra',
-				other,
-				`create trigger fabrika_live_extra after insert on ${schema}.books execute function ${schema}.fabrika_live_other()`,
-			],
-			[
-				'fabrika_live_other',
-				other,
-				`drop trigger fabrika_live_insert on ${schema}.books`,
-				`create trigger fabrika_live_insert after insert on ${schema}.books execute function ${schema}.fabrika_live_other()`,
-			],
-		]
-		for (const [dropped, ...change] of cases) {
-			for (const statement of change) await owner.unsafe(statement)
-			expect(await deploy(files, liveOf()), change.join('; ')).toEqual([
-				'live triggers brought to the contract: books',
-				...(dropped === null ? [] : [`live triggers the contract does not ask for were dropped: ${dropped}`]),
-			])
-			expect(await kinds(), change.join('; ')).toEqual(EVERY)
-			expect(
-				await told(`insert into shelves values ('a', 'A') on conflict (id) do nothing`, `insert into books values ('${crypto.randomUUID()}', 'a', 'T')`),
-			)
-				.toContain('books@shelf/a')
-		}
-		await owner.unsafe(other)
+		for (const statement of change(schema)) await owner.unsafe(statement)
+		expect(await deploy(files, liveOf())).toEqual([
+			'live triggers brought to the contract: books',
+			...(dropped === null ? [] : [`live triggers the contract does not ask for were dropped: ${dropped}`]),
+		])
+		expect(await kinds()).toEqual(EVERY)
+		expect(await told(`insert into shelves values ('a', 'A')`, `insert into books (id, shelf_id, title) values ('1', 'a', 'T')`)).toContain(
+			'books@shelf/a',
+		)
+	})
+
+	test('a function that no trigger runs goes with the next deploy, and the tables are left alone', async () => {
+		const files = [initial('jsonb')]
+		await deploy(files, liveOf())
+		await owner.unsafe(other(schema))
 		expect(await deploy(files, liveOf())).toEqual(['live triggers the contract does not ask for were dropped: fabrika_live_other'])
 		expect(await kinds()).toEqual(EVERY)
 	})
 
-	test('anything else under their name stops the deploy untouched, and a rollback passes it by', async () => {
+	test.each([
+		['table fabrika_live_notes', 'table %.fabrika_live_notes (id integer)', 'table %.fabrika_live_notes'],
+		['sequence fabrika_live_seq', 'sequence %.fabrika_live_seq', 'sequence %.fabrika_live_seq'],
+		['view fabrika_live_view', 'view %.fabrika_live_view as select 1 as one', 'view %.fabrika_live_view'],
+		['index fabrika_live_ix', 'index fabrika_live_ix on %.books (title)', 'index %.fabrika_live_ix'],
+		['type fabrika_live_kind', "type %.fabrika_live_kind as enum ('a')", 'type %.fabrika_live_kind'],
+		['routine fabrika_live_books', "function %.fabrika_live_books() returns integer language sql as 'select 1'", 'function %.fabrika_live_books()'],
+	])('anything else under their name stops the deploy untouched: %s', async (found, create, drop) => {
 		const files = [initial('jsonb')]
 		await deploy(files, liveOf(BOOKS, { live: false }))
 		const before = await kinds()
 		// As a migration's code would make them; what another role owns stops the grants already.
 		await owner.unsafe(`set role ${schema}`)
-		for (
-			const [found, create, drop] of [
-				['table fabrika_live_notes', 'table %.fabrika_live_notes (id integer)', 'table %.fabrika_live_notes'],
-				['sequence fabrika_live_seq', 'sequence %.fabrika_live_seq', 'sequence %.fabrika_live_seq'],
-				['view fabrika_live_view', 'view %.fabrika_live_view as select 1 as one', 'view %.fabrika_live_view'],
-				['index fabrika_live_ix', 'index fabrika_live_ix on %.books (title)', 'index %.fabrika_live_ix'],
-				['type fabrika_live_kind', "type %.fabrika_live_kind as enum ('a')", 'type %.fabrika_live_kind'],
-				['routine fabrika_live_books', "function %.fabrika_live_books() returns integer language sql as 'select 1'", 'function %.fabrika_live_books()'],
-			]
-		) {
-			await owner.unsafe(`create ${create?.replace('%', schema)}`)
-			if (found?.startsWith('table')) await owner.unsafe(`insert into ${schema}.fabrika_live_notes values (7)`)
-			// Nor is a migration applied before that: this one would take triggers away with their column.
-			for (const live of [liveOf(), {}]) {
-				expect(await deploy([...files, dropped], live).catch((error: unknown) => error), found).toMatchObject({
-					message: expect.stringMatching(new RegExp(`^live_triggers_foreign: .* holds ${found} under it`)),
-				})
-			}
-			expect(await kinds(), found).toEqual(found?.startsWith('routine') ? [`function fabrika_live_books`, ...before].sort() : before)
-			expect(await owner.unsafe(`select note from ${schema}.books`), found).toHaveLength(0)
-			await owner.unsafe(`drop ${drop?.replace('%', schema)}`)
+		await owner.unsafe(`create ${create.replace('%', schema)}`)
+		if (found.startsWith('table')) await owner.unsafe(`insert into ${schema}.fabrika_live_notes values (7)`)
+		// Nor is a migration applied before that: this one would take triggers away with their column.
+		for (const live of [liveOf(), {}]) {
+			expect(await deploy([...files, dropped], live).catch((error: unknown) => error)).toMatchObject({
+				message: expect.stringMatching(new RegExp(`^live_triggers_foreign: .* holds ${found} under it`)),
+			})
 		}
-		// A later release of the framework may have a table of that name: its rollback leaves it, with what it holds, and a view.
+		expect(await kinds()).toEqual(found.startsWith('routine') ? [`function fabrika_live_books`, ...before].sort() : before)
+		expect(await owner.unsafe(`select note from ${schema}.books`)).toHaveLength(0)
+		await owner.unsafe(`drop ${drop.replace('%', schema)}`)
 		await deploy([...files, dropped], liveOf(SHORTER))
+	})
+
+	test('a rollback passes by what a later release of the framework has under their name', async () => {
+		const files = [initial('jsonb')]
+		await deploy([...files, dropped], liveOf(SHORTER))
+		await owner.unsafe(`set role ${schema}`)
 		await owner.unsafe(`create table ${schema}.fabrika_live_notes as select 7 as id`)
 		await owner.unsafe(`create view ${schema}.fabrika_live_view as select id from ${schema}.fabrika_live_notes`)
 		expect(await deploy(files, {})).toEqual([
@@ -299,7 +311,7 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		await told("insert into shelves values ('a', 'A')", "insert into books (id, shelf_id, title) values ('1', 'a', 'One')")
 		await told("update books set title = 'Two'")
 		await told('delete from books')
-		const writers = await owner.unsafe(`select distinct written_by from ${schema}.fabrika_live_changes`)
+		const writers = await owner.unsafe(`select distinct written_by from ${schema}.fabrika_live_changes where ${WRITTEN}`)
 		expect(writers.map((row: { readonly written_by: string }) => row.written_by)).toEqual([
 			new URL(applicationRuntimeUrl(url ?? '', appId)).username,
 		])
@@ -334,7 +346,7 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 			expect(await add('a').catch((error: unknown) => error)).toMatchObject({ message: 'permission denied for table fabrika_live_changes' })
 			await owner.unsafe(`grant select, insert on ${schema}.fabrika_live_changes to ${role}`)
 			await add('a')
-			expect(names.parse(await owner.unsafe(`select topic from ${schema}.fabrika_live_changes order by 1`)).map((row) => row.topic))
+			expect(names.parse(await owner.unsafe(`select topic from ${schema}.fabrika_live_changes where ${WRITTEN} order by 1`)).map((row) => row.topic))
 				.toEqual(['shelves@*', 'shelves@shelf/a'])
 		} finally {
 			await owner.unsafe(`drop owned by ${role}`)
@@ -424,9 +436,12 @@ create operator ${own}.${name} (function = ${own}.f${index}, leftarg = ${type}, 
 				...dropped,
 				name: '20260103000000_note.sql',
 			}], liveOf([...SHORTER, 'isbn']))
-			await app.unsafe('delete from fabrika_live_changes')
+			await app.unsafe(`delete from fabrika_live_changes where ${WRITTEN}`)
 			await app.unsafe("update books set isbn = '2'")
-			expect(bare(names.parse(await app.unsafe('select topic from fabrika_live_changes')).map((row) => row.topic))).toEqual(['books@*', 'books@shelf/a'])
+			expect(bare(names.parse(await app.unsafe(`select topic from fabrika_live_changes where ${WRITTEN}`)).map((row) => row.topic))).toEqual([
+				'books@*',
+				'books@shelf/a',
+			])
 		} finally {
 			await app.close()
 		}
@@ -442,6 +457,99 @@ create operator ${own}.${name} (function = ${own}.f${index}, leftarg = ${type}, 
 		await deploy(files, {})
 		expect(await kinds()).toEqual([])
 	})
+
+	test('a deploy says whose triggers stand, and that everybody connects anew once it migrated or changed one, but no other', async () => {
+		const files = [initial('jsonb')]
+		/** What the deploy left, each time from a table that holds what it left before. */
+		const left = async (): Promise<string[]> => {
+			const rows = names.parse(await owner.unsafe(`select topic from ${schema}.fabrika_live_changes`)).map((row) => row.topic).sort()
+			await owner.unsafe(`delete from ${schema}.fabrika_live_changes where topic = '-*'`)
+			return rows
+		}
+		await deploy(files, {})
+		expect(await left()).toEqual([])
+		await deploy(files, liveOf())
+		expect(await left()).toEqual([liveStanding(liveOf())])
+		await deploy(files, liveOf())
+		await deploy(files, null)
+		expect(await left()).toEqual([liveStanding(liveOf())])
+		// The contract alone.
+		const other = liveOf(BOOKS, { live: false })
+		await deploy(files, other)
+		expect(await left()).toEqual([liveStanding(other), '-*'])
+		// A migration alone, whatever it does, and each time.
+		await deploy([...files, { name: '20260102000000_a.sql', sql: 'delete from books;' }], other)
+		expect(await left()).toEqual([liveStanding(other), '-*'])
+		// One that failed did nothing.
+		const broken = { name: '20260103000000_b.sql', sql: 'delete from books; select 1 / 0;' }
+		expect(await deploy([...files, { name: '20260102000000_a.sql', sql: 'delete from books;' }, broken], other).catch(() => 'failed')).toBe('failed')
+		expect(await left()).toEqual([liveStanding(other)])
+		// What only a later release fits is nobody's.
+		await deploy(
+			[...files, { name: '20260102000000_a.sql', sql: 'delete from books;' }, { ...dropped, name: '20260103000000_note.sql' }],
+			liveOf(SHORTER),
+		)
+		expect(await left()).toEqual([liveStanding(liveOf(SHORTER)), '-*'])
+		await deploy(files, liveOf())
+		// None of a whole contract, after a rollback that the tables do not fit.
+		expect(await left()).toEqual(['!', '-*'])
+		await deploy(files, {})
+		expect(await left()).toEqual(['!'])
+	}, 60_000)
+
+	test('a deploy leaves the one row that names its triggers, however many stand there, and ends everybody once', async () => {
+		const migrated = { name: '20260102000000_a.sql', sql: 'delete from books;' }
+		await deploy([initial('jsonb')], liveOf())
+		const several = async () => {
+			for (const topic of ['!', `!1.${'f'.repeat(64)}`, 'something', '-#ann']) {
+				await owner.unsafe(`insert into ${schema}.fabrika_live_changes (tx, topic) values ('0', '${topic}') on conflict do nothing`)
+			}
+		}
+		const left = async (): Promise<string[]> => {
+			const rows = names.parse(await owner.unsafe(`select topic from ${schema}.fabrika_live_changes order by topic collate "C"`)).map((row) => row.topic)
+			await owner.unsafe(`delete from ${schema}.fabrika_live_changes where topic = '-*'`)
+			return rows
+		}
+		await several()
+		await deploy([initial('jsonb'), migrated], liveOf())
+		expect(await left()).toEqual([liveStanding(liveOf()), '-*'])
+		// One that changes nothing else puts it right as well.
+		await several()
+		await deploy([initial('jsonb'), migrated], liveOf())
+		expect(await left()).toEqual([liveStanding(liveOf()), '-*'])
+	}, 60_000)
+
+	test('the row says that the old triggers stand no longer than all of them do', async () => {
+		await deploy([initial('jsonb')], liveOf())
+		const db = PostgresDatabase.connect(url ?? '', { max: 1 })
+		const state = async () =>
+			z.object({ triggers: z.string(), standing: z.string().nullable() }).parse(
+				await db.prepare(`select (select string_agg(tgrelid::regclass::text || tgname, ' ' order by tgrelid, tgname) from pg_trigger
+where tgname like 'fabrika\\_live%' and tgrelid in (select oid from pg_class where relnamespace = '${schema}'::regnamespace)) as triggers,
+(select topic from ${schema}.fabrika_live_changes where tx = '0') as standing`).first(),
+			)
+		const steps = [await state()]
+		const watched: SqlDatabase = {
+			prepare: (sql) => db.prepare(sql),
+			batch: async <T>(statements: SqlStatement[]) => {
+				const results = await db.batch<T>(statements)
+				steps.push(await state())
+				return results
+			},
+		}
+		const other = liveOf(BOOKS, { live: false })
+		try {
+			await installLiveTriggers(watched, schema, postgresLiveTriggers(schema, other))
+		} finally {
+			await db.close()
+		}
+		const [before, after] = [steps[0], steps.at(-1)]
+		expect(after?.triggers).not.toBe(before?.triggers)
+		expect([before?.standing, after?.standing]).toEqual([liveStanding(liveOf()), liveStanding(other)])
+		for (const { triggers, standing } of steps) {
+			if (standing !== '!') expect(triggers).toBe(standing === before?.standing ? before.triggers : after?.triggers ?? '')
+		}
+	}, 60_000)
 
 	test('an application without `realtime` gets nothing but the empty table', async () => {
 		expect(await deploy([initial('jsonb')], {})).toEqual([])
@@ -461,49 +569,44 @@ create operator ${own}.${name} (function = ${own}.f${index}, leftarg = ${type}, 
 		expect(await told("update books set title = 'Three'")).toEqual(['books@*', 'books@shelf/a'])
 	})
 
-	test('nor where a column they compare is of another type since, or its enum lost the label', async () => {
+	test.each([
+		['its enum lost the label', "alter type kind rename value 'out' to 'shown';", 'shown'],
+		[
+			'it is of another type',
+			'alter table books alter column state drop default, alter column state type integer using length(state::text);',
+			3,
+		],
+	])('nor where a column they compare changed since: %s', async (_, sql, state) => {
 		const shown = (state: unknown) => liveOf([...BOOKS, 'state'], { live: { published: { when: { state: { eq: state } }, columns: ['title'] } } })
-		const states = {
+		const files = [initial('jsonb'), {
 			name: '20260101100000_state.sql',
 			sql: "create type kind as enum ('out', 'in');\nalter table books add column state kind not null default 'out';",
-		}
-		const changes = [
-			{ name: '20260102000000_label.sql', sql: "alter type kind rename value 'out' to 'shown';", state: 'shown' },
-			{
-				name: '20260103000000_number.sql',
-				sql: 'alter table books alter column state drop default, alter column state type integer using length(state::text);',
-				state: 5,
-			},
-		]
-		const files = [initial('jsonb'), states]
-		let live = shown('out')
+		}]
+		const live = shown('out')
 		await deploy(files, live)
 		await told("insert into shelves values ('a', 'A')", "insert into books (id, shelf_id, title) values ('1', 'a', 'One')")
-		for (const { name, sql, state } of changes) {
-			files.push({ name, sql })
-			// The release before writes on, whether the file or the step came last.
-			await deploy(files, null)
-			expect(await told("update books set title = title || '!'"), name).toEqual([])
-			expect(await told("update shelves set name = name || '!'"), name).toEqual(['shelves@*', 'shelves@shelf/a'])
-			const before = await objects()
-			expect(await deploy(files, live).catch((error: unknown) => error), name).toMatchObject({
-				message: expect.stringMatching(/^live_triggers_unfit: the live triggers of the contract cannot run on the database: books \(/),
-			})
-			expect(await objects(), name).toEqual(before)
-			// So it does once somebody goes back to it.
-			expect(await deploy(files.slice(0, -1), live), name).toEqual([
-				'live triggers the contract does not ask for were dropped: fabrika_live_books',
-				expect.stringMatching(/^no live triggers, since a later release changed what they read: books \(/),
-			])
-			expect(await told("update books set title = title || '!'"), name).toEqual([])
-			live = shown(state)
-			expect(await deploy(files, live), name).toEqual(['live triggers brought to the contract: books'])
-			expect(await told("update books set title = title || '!'"), name).toContain('books@shelf/a')
-		}
+		files.push({ name: '20260102000000_state.sql', sql })
+		// The release before writes on, whether the file or the step came last.
+		await deploy(files, null)
+		expect(await told("update books set title = title || '!'")).toEqual([])
+		expect(await told("update shelves set name = name || '!'")).toEqual(['shelves@*', 'shelves@shelf/a'])
+		const before = await objects()
+		expect(await deploy(files, live).catch((error: unknown) => error)).toMatchObject({
+			message: expect.stringMatching(/^live_triggers_unfit: the live triggers of the contract cannot run on the database: books \(/),
+		})
+		expect(await objects()).toEqual(before)
+		// So it does once somebody goes back to it.
+		expect(await deploy(files.slice(0, -1), live)).toEqual([
+			'live triggers the contract does not ask for were dropped: fabrika_live_books',
+			expect.stringMatching(/^no live triggers, since a later release changed what they read: books \(/),
+		])
+		expect(await told("update books set title = title || '!'")).toEqual([])
+		expect(await deploy(files, shown(state))).toEqual(['live triggers brought to the contract: books'])
+		expect(await told("update books set title = title || '!'")).toContain('books@shelf/a')
 		expect(await owner.unsafe(`select relname from pg_class where relnamespace = '${schema}'::regnamespace and relname like '%trial%'`)).toHaveLength(0)
 	})
 
-	test('nor where the framework changed the table they write to, while a table that a file does not touch keeps its own', async () => {
+	test('a table that a file does not touch keeps its own', async () => {
 		const [files, live] = [[initial('jsonb')], liveOf()]
 		await deploy(files, live)
 		// One that cannot run, on a table the next file has nothing to do with: only what the file wrote is tried.
@@ -511,30 +614,26 @@ create operator ${own}.${name} (function = ${own}.f${index}, leftarg = ${type}, 
 		files.push({ name: '20260102000000_place.sql', sql: 'alter table shelves add column place text;' })
 		await deploy(files, null)
 		expect(await kinds()).toEqual(EVERY)
-		await deploy(files, live)
+	})
 
-		let framework = [...FRAMEWORK_MIGRATIONS]
-		for (
-			const [name, sql, back] of [
-				[
-					'8001_column.sql',
-					'alter table fabrika_live_changes rename column topic to subject;',
-					'alter table fabrika_live_changes rename column subject to topic;',
-				],
-				[
-					'8003_key.sql',
-					'alter table fabrika_live_changes drop constraint fabrika_live_changes_pkey, add primary key (tx, topic, at);',
-					'alter table fabrika_live_changes drop constraint fabrika_live_changes_pkey, add primary key (tx, topic);',
-				],
-			] as const
-		) {
-			framework = [...framework, { name, sql }]
-			await migrationsOf(null, undefined, framework).migrate(url ?? '', files)
-			expect(await kinds(), name).toEqual(EVERY.filter((object) => object.startsWith('function')))
-			framework = [...framework, { name: name.replace('1_', '2_').replace('3_', '4_'), sql: back }]
-			await migrationsOf(live, undefined, framework).migrate(url ?? '', files)
-			expect(await kinds(), name).toEqual(EVERY)
-		}
+	test.each([
+		['a column', 'rename column topic to subject', 'rename column subject to topic'],
+		[
+			'the key',
+			'drop constraint fabrika_live_changes_pkey, add primary key (tx, topic, at)',
+			'drop constraint fabrika_live_changes_pkey, add primary key (tx, topic)',
+		],
+	])('nor where the framework changed the table they write to: %s', async (_, change, back) => {
+		const [files, live] = [[initial('jsonb')], liveOf()]
+		await deploy(files, live)
+		const changed = [...FRAMEWORK_MIGRATIONS, { name: '8001_change.sql', sql: `alter table fabrika_live_changes ${change};` }]
+		await migrationsOf(null, undefined, changed).migrate(url ?? '', files)
+		expect(await kinds()).toEqual(EVERY.filter((object) => object.startsWith('function')))
+		await migrationsOf(live, undefined, [...changed, { name: '8002_back.sql', sql: `alter table fabrika_live_changes ${back};` }]).migrate(
+			url ?? '',
+			files,
+		)
+		expect(await kinds()).toEqual(EVERY)
 	})
 
 	test('a contract older than the database gets no triggers on the table it does not fit, and the application writes on', async () => {
@@ -655,9 +754,9 @@ describe('on SQLite', () => {
 		}
 		const triggers = () => rows("select name from sqlite_schema where type = 'trigger' order by name").map((row) => String(row['name']))
 		const told = (statement: string): string[] => {
-			storage.sql.exec('delete from fabrika_live_changes')
+			storage.sql.exec(`delete from fabrika_live_changes where ${WRITTEN}`)
 			storage.sql.exec(statement)
-			return bare(rows('select topic from fabrika_live_changes').map((row) => String(row['topic'])))
+			return bare(rows(`select topic from fabrika_live_changes where ${WRITTEN}`).map((row) => String(row['topic'])))
 		}
 		return { storage, boot, triggers, told, lines }
 	}
@@ -669,6 +768,39 @@ describe('on SQLite', () => {
 		expect(triggers()).toEqual(EVERY)
 		expect(told("insert into shelves values ('a', 'A')")).toEqual(['shelves@*', 'shelves@shelf/a'])
 		expect(await boot([initial('text')], liveOf())).toBe(false)
+	})
+
+	test('a boot says whose triggers stand, and that everybody connects anew once it migrated or changed one, but no other', async () => {
+		const { storage, boot } = open()
+		const files = [initial('text')]
+		const left = (): unknown[] => {
+			const rows = storage.sql.exec('select topic from fabrika_live_changes order by topic').toArray().map((row) => row['topic'])
+			storage.sql.exec("delete from fabrika_live_changes where topic = '-*'")
+			return rows
+		}
+		await boot(files, {})
+		expect(left()).toEqual([])
+		await boot(files, liveOf())
+		await boot(files, liveOf())
+		expect(left()).toEqual([liveStanding(liveOf())])
+		const other = liveOf(BOOKS, { live: false })
+		await boot(files, other)
+		expect(left()).toEqual([liveStanding(other), '-*'])
+		await boot([...files, { name: '20260102000000_a.sql', sql: 'delete from books;' }], other)
+		expect(left()).toEqual([liveStanding(other), '-*'])
+		await boot(
+			[...files, { name: '20260102000000_a.sql', sql: 'delete from books;' }, { ...dropped, name: '20260103000000_note.sql' }],
+			liveOf(SHORTER),
+		)
+		expect(left()).toEqual([liveStanding(liveOf(SHORTER)), '-*'])
+		await boot(files, liveOf())
+		expect(left()).toEqual(['!', '-*'])
+		expect(await boot(files, liveOf())).toBe(false)
+		// Whoever took it away by hand gets it back.
+		await boot(files, other)
+		storage.sql.exec("delete from fabrika_live_changes where topic like '!%'")
+		expect(await boot(files, other)).toBe(true)
+		expect(left()).toEqual([liveStanding(other), '-*'])
 	})
 
 	test('a new contract alone changes them, also to none', async () => {
@@ -697,7 +829,7 @@ insert into books_new select id, shelf_id, title, details, price from books;
 drop table books;
 alter table books_new rename to books;`,
 		}
-		told('delete from fabrika_live_changes')
+		told('select 1')
 		await boot([initial('text'), dropped, rebuilt], liveOf(SHORTER))
 		expect(triggers()).toEqual(EVERY)
 		expect(told('update books set price = 2')).toEqual(['books:price@*', 'books:price@shelf/a'])
@@ -800,9 +932,8 @@ alter table books_new rename to books;`,
 		const { boot, triggers, told } = open()
 		await boot([{
 			name: '20260101000000_init.sql',
-			sql: `create table notes (${
-				names.map((name) => `${name} ${['level', 'cost', 'rate', 'bonus'].includes(name) ? 'integer' : 'text'}`).join(', ')
-			});`,
+			sql: `create table projects (${['id', 'org_id', ...relations].join(' text, ')} text);
+create table notes (${names.map((name) => `${name} ${['level', 'cost', 'rate', 'bonus'].includes(name) ? 'integer' : 'text'}`).join(', ')});`,
 		}], live)
 		expect(triggers()).toEqual(made.map(({ name }) => name).sort())
 		const everywhere = (streams: readonly { readonly name: string }[]): string[] =>

@@ -498,10 +498,13 @@ signed-in people (`access: { member: true }`) and tables. It is a change the app
   or to the network. A view renders again only when the answer differs. Never write a `setInterval` over `refetch`.
 - The page also holds one connection, which carries no data. When the person's access ends, because they signed out
   elsewhere or were disabled, it closes within 70 s, and the page drops everything it shows and asks again.
-- When the application itself takes access away (a row that names a member is deleted), end the person's connections in
-  the same handler: `ctx.live.close(input.person)`, the principal's id. It takes effect after the commit, in a mutation,
-  a webhook and a job's `ctx.transaction`; a query has no `ctx.live`. Their pages drop everything and ask again at once, and
-  have a connection again after about 5 s. A test reads `kit.live.closed`.
+- A person whose access a row gave loses their connections with that row, before the answer of the request that took it
+  away: a row of `confers`, the row `caller` reads, and one a table declares with `live: { access: … }`
+  (`references/table-and-migration.md`). Their pages drop everything and ask again at once, and have a connection again
+  after about 5 s.
+- For access that no such row gives, end the connections in the handler: `ctx.live.close(input.person)`, the principal's
+  id. It takes effect after the commit, in a mutation, a webhook and a job's `ctx.transaction`; a query has no `ctx.live`.
+  A test reads `kit.live.closed`.
 - `useLiveStatus()` answers `{ state, syncedAt, newVersion, connection }` for a status bar. `state` is `live`;
   `connecting`; `polling` (no connection, the page reads by the clock); `offline`; or `off` (no `realtime`, or nobody is
   signed in). `syncedAt` is when the page last read all it shows (ms), `null` before that. `newVersion` turns true when

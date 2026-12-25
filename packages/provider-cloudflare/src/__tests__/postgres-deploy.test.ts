@@ -2,6 +2,7 @@ import {
 	type ContractArtifact,
 	contractDigest,
 	FABRIKA_APPLICATION_OBJECT,
+	FABRIKA_LIVE_TRIGGERS,
 	FABRIKA_SUSPENDED,
 	parseManagedEnvironment,
 	SUSPENDED_VALUE,
@@ -19,11 +20,13 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Worker } from 'oblaka-iac'
+import { z } from 'zod'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import type { CloudflareAppConfig, CloudflareCollaborators, CommandResult, CommandSpec } from '..'
 import { createCloudflareDeployer, defineApp, generateWranglerConfigs } from '..'
 import { defaultCloudflareCollaborators } from '../collaborators'
 import { PENDING_HYPERDRIVE_ID } from '../database'
+import { LIVE_SINCE } from '../live-gate'
 import { buildPlan } from '../plan'
 import { POSTGRES_DATABASE_SINCE } from '../postgres-gate'
 import type { DatabaseProvisioner, RetireStandbyInput } from '../provision-database'
@@ -269,6 +272,19 @@ describe('a Postgres environment deploys', () => {
 			hyperdrive: [{ binding: 'FABRIKA_DATABASE', id: created?.id }],
 			placement: { mode: 'smart' },
 		})
+	})
+
+	test('the application is told which live triggers the deploy puts in place, once its contract declares `realtime`', async () => {
+		const { notes, ...tables } = notesArtifact.tables
+		if (notes === undefined) throw new Error('the fixture has notes')
+		const streams = [{ name: 'notes', when: null, columns: ['body', 'id'], kind: 'rows', readers: null }] as const
+		const live = { key: 'id', nodes: [], person: null, version: null, streams }
+		const realtime: ContractArtifact = { ...notesArtifact, realtime: true, tables: { ...tables, notes: { ...notes, live } } }
+		expect(failure(await deploy({ contract: realtime, framework: LIVE_SINCE }))).toBe('')
+		expect(failure(await deploy())).toBe('')
+		const vars = z.array(z.object({ vars: z.record(z.string(), z.unknown()) })).parse(rec.deployed)
+		const [standing] = rec.provisioned[0]?.liveTriggers?.functions ?? []
+		expect(vars.map((of) => of.vars[FABRIKA_LIVE_TRIGGERS])).toEqual([standing?.standing ?? 'none', undefined])
 	})
 
 	test("asks the application's CLI for the Postgres entry, and runs its `db migrate` on the check's throwaway cluster only", async () => {

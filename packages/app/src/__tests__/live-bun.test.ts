@@ -4,7 +4,9 @@
 
 import { serveContract } from '@fabrika/app/bun'
 import { ENDPOINT_HEADER, FABRIKA_LIVE_KEYS, LIVE_RENEW_PATH, LIVE_SOCKET_PATH, PROXY_SECRET_HEADER, PROXY_TOKEN_HEADER } from '@fabrika/auth-core'
+import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
 import { openPostgresChannel } from '@fabrika/db/postgres'
+import { applicationRuntimeUrl, definePostgresApplicationMigrations, dropApplicationDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { connect, createServer, type Socket } from 'node:net'
@@ -70,6 +72,8 @@ function processOf(channel: OpenChannel | null, held = keys, askedAt?: () => num
 interface WireEnd {
 	readonly receive: (payload: string) => void
 	readonly listening: () => void
+	/** What this end is yet to hear, while it hears nothing. */
+	held: string[] | null
 }
 
 /** A medium of one test: what is sent reaches every end that listens, in order. */
@@ -84,13 +88,25 @@ class Wire {
 	/** Nothing that is asked is answered, until the client is closed. */
 	silent = false
 
+	/** The end that began to listen as the `index`th hears nothing until the answer is called. */
+	hold(index: number): () => void {
+		const end = [...this.ends][index]
+		if (end === undefined) throw new Error('nobody listens there')
+		const held: string[] = []
+		end.held = held
+		return () => {
+			end.held = null
+			for (const payload of held) end.receive(payload)
+		}
+	}
+
 	readonly open = (): Channel => {
 		const [own, closed] = [new Set<WireEnd>(), Promise.withResolvers<never>()]
 		closed.promise.catch(() => undefined)
 		const channel: Channel = {
 			listen: async (receive, listening) => {
 				if (this.silent) await closed.promise
-				const end = { receive, listening }
+				const end: WireEnd = { receive, listening, held: null }
 				own.add(end)
 				this.ends.add(end)
 				listening()
@@ -99,7 +115,13 @@ class Wire {
 				if (this.silent) await closed.promise
 				this.sent.push(...payloads)
 				await Promise.resolve()
-				if (!this.cut) { for (const payload of payloads) for (const { receive } of this.ends) receive(payload) }
+				if (this.cut) return
+				for (const payload of payloads) {
+					for (const { held, receive } of this.ends) {
+						if (held === null) receive(payload)
+						else held.push(payload)
+					}
+				}
 			},
 			close: async () => {
 				closed.reject(new Error('the client is closed'))
@@ -191,6 +213,26 @@ describe('a process', () => {
 	})
 })
 
+describe('an end, where another process holds the page', () => {
+	test('a process that the line brings everything late tells of no change after an end, whoever told the two', async () => {
+		const wire = new Wire()
+		const holding = processOf(wire.open)
+		const { page: ada } = await listening(holding.origin, 'ada', ['a'])
+		const { page: bob } = await listening(holding.origin, 'bob', ['a'])
+		const hears = wire.hold(0)
+		const [asking, job] = [processOf(wire.open), new BunLive({ keys, release: 'v1', channel: wire.open })]
+		after(() => job.stop())
+		await connected(() => new Page(address(asking.origin, 'eva')))
+		await asking.live.remove([{ principal: 'ada' }], Date.now())
+		await job.remove([{ principal: 'ada' }], Date.now())
+		await holding.live.publish(changed('1', ['a']))
+		hears()
+		await bob.next('changed')
+		await until(() => ada.closed !== null)
+		expect([ada.closed, ada.frames]).toEqual([LIVE_CLOSE.removed, []])
+	})
+})
+
 const media: [string, () => OpenChannel][] = [['a wire', () => new Wire().open]]
 if (url !== '') {
 	media.push(['Postgres NOTIFY', () => {
@@ -234,6 +276,23 @@ for (const [name, medium] of media) {
 			await b.live.remove([{ principal: 'ada' }], Date.now())
 			await until(() => other.closed !== null)
 		}, 15_000)
+
+		test('whoever was removed hears nothing any more of what any process changes afterwards', async () => {
+			const open = medium()
+			const [a, b] = [processOf(open), processOf(open)]
+			await listening(a.origin, 'eva', ['a'])
+			for (let round = 0; round < 10; round++) {
+				const { page: ada } = await listening(b.origin, 'ada', ['a'])
+				const { page: bob } = await listening(b.origin, 'bob', ['a'])
+				await a.live.remove([{ principal: 'ada' }], Date.now())
+				await b.live.publish(changed(`after ${round}`, ['a']))
+				await bob.next('changed')
+				await until(() => ada.closed !== null)
+				expect([ada.closed, ada.frames]).toEqual([LIVE_CLOSE.removed, []])
+				// Her next page is decided after that.
+				await Bun.sleep(1)
+			}
+		}, 30_000)
 
 		test('a process that serves no page, a job, tells those that do, listens to nobody, and leaves nothing open', async () => {
 			const shared = medium()
@@ -526,7 +585,19 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 		await keepingProcessEnvironment(async () => {
 			const iam = serveStandInIam(liveApp())
 			after(() => iam.stop())
-			const held = { [FABRIKA_LIVE_KEYS]: key(10).toString('base64url') }
+			// Whom it lets go of is written down, so its database has the tables of the framework as after a deploy.
+			const appId = `live-${Bun.randomUUIDv7().replaceAll('-', '').slice(-12)}`
+			const framework = { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS }
+			await definePostgresApplicationMigrations({ appId, directory: '/unused', framework }).migrate(url, [{
+				name: '20261225120000_rooms.sql',
+				sql: 'create table rooms (id text primary key)',
+			}])
+			after(() => dropApplicationDatabase(url, appId))
+			const held = {
+				[FABRIKA_LIVE_KEYS]: key(10).toString('base64url'),
+				FABRIKA_APP_ID: appId,
+				FABRIKA_APP_RUNTIME_DATABASE_URL: applicationRuntimeUrl(url, appId),
+			}
 			const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
 			const process = () =>
 				removingApp(async () => {
@@ -734,7 +805,7 @@ describe('the line', () => {
 				const channel = wire.open()
 				return {
 					listen: async (receive, listening) => {
-						old.push({ receive, listening })
+						old.push({ receive, listening, held: null })
 						await channel.listen(receive, listening)
 					},
 					send: channel.send,

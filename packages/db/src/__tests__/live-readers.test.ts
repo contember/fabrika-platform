@@ -7,8 +7,9 @@ import { installLiveTriggers, PostgresDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
-import { type Database, sessionOf, type SqlDialect } from '../database'
-import { LIVE_READERS, type Told, toldOf } from '../live-readers'
+import { type Database, runFixedStatement, sessionOf, type SqlDialect } from '../database'
+import { liveChanges } from '../live-changes'
+import { LIVE_READERS, LIVE_READERS_MS, type Told, toldOf } from '../live-readers'
 import { type LiveTables, liveTables } from '../live-tables'
 import { LIVE_MARKS, postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
 import { FRAMEWORK_MIGRATIONS } from '../migrations'
@@ -225,6 +226,8 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 				expect(await world.commit(books(count))).toEqual({
 					topics: expect.arrayContaining(['books@*', 'books@shelf/a']),
 					marked: [],
+					lost: null,
+					gained: null,
 					// Postgres writes no mark of a large statement at all; SQLite sees one row at a time.
 					marks: dialect === 'postgres' ? 0 : count,
 				})
@@ -297,6 +300,22 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 			})
 		})
 
+		test.if(dialect === 'postgres')('a view that takes too long is given up, and its connection takes the next question', async () => {
+			const world = await worldOf()
+			await world.commit("insert into loans values ('1', 'ann')", 'alter view borrowers rename to all_borrowers')
+			await world.commit('create view borrowers as select book, who from all_borrowers where pg_sleep(20) is not null')
+			const told = await world.commit(BOOK)
+			const from = performance.now()
+			expect(await ask(world, told).catch((error: unknown) => error)).toMatchObject({ name: 'DatabaseError', sqlState: '57014' })
+			expect(performance.now() - from).toBeGreaterThan(LIVE_READERS_MS - 100)
+			expect(performance.now() - from).toBeLessThan(15_000)
+			for (let turn = 0; turn < 4; turn++) {
+				expect(await runFixedStatement(sessionOf(world), "select current_setting('statement_timeout') as most", [])).not.toEqual([{ most: '2s' }])
+			}
+			await world.commit('drop view borrowers', 'alter view all_borrowers rename to borrowers')
+			expect(await ask(world, told)).toEqual(heard('ann'))
+		})
+
 		test('a row is told of under a condition only while that still admits it, whatever marked it before', async () => {
 			const world = await worldOf()
 			await world.commit(BOOK)
@@ -353,6 +372,18 @@ test("a topic whose person or node holds the mark's sign is told as it is, and a
 	expect(marked).toHaveLength(1)
 })
 
+test('a view that is asked of two columns that name a person is two questions, each with a name of its own', () => {
+	const maps = live['maps']
+	if (maps === undefined) throw new Error('no maps')
+	const [first, second] = maps.streams.flatMap(({ name, readers }) => readers === null ? [] : [{ name, readers }])
+	if (first === undefined || second === undefined) throw new Error('maps have two lists of readers')
+	const same = { ...first.readers, principal: 'another' }
+	const streams = maps.streams.map((stream) => stream.name === second.name ? { ...stream, readers: same } : stream)
+	const { marked } = toldOf({ ...live, maps: { ...maps, streams } }, [`${first.name}=1`, `${second.name}=1`])
+	expect(marked.map(({ view }) => view)).toEqual([same.view, same.view])
+	expect(new Set(marked.map(({ name }) => name)).size).toBe(2)
+})
+
 test('on SQLite a row of an import costs the same however much the import has told', () => {
 	/** Processor time of one large statement, with the triggers of `tables`. */
 	const costOf = (tables: LiveTables): number => {
@@ -379,4 +410,33 @@ test('on SQLite what earlier transactions told, and nobody took yet, does not co
 with recursive c (n) as (select 1 union all select n + 1 from c where n < ${LIVE_MARKS.topics + 100}) select 't' || n, 0, 'earlier' from c`)
 	sql.exec(BOOK)
 	expect(sql.exec("select topic from fabrika_live_changes where batch is null and topic = 'books%borrowed=a/1'").toArray()).toHaveLength(1)
+})
+
+test('on SQLite a look for ends names what was written by hand and reads it at one moment, so no end is there that it does not see', async () => {
+	const storage = migratedStorage('text')
+	const byHand = () => storage.sql.exec("insert into fabrika_live_changes (topic, at) values ('-#ann', 0) on conflict do nothing")
+	let own = false
+	const between: string[] = []
+	const database = openSqlite({
+		...storage,
+		sql: {
+			exec: (query, ...bindings) => {
+				if (!own) between.push(query)
+				return storage.sql.exec(query, ...bindings)
+			},
+		},
+		// Somebody writes as soon as there is no transaction to wait for.
+		transaction: async (work) => {
+			own = true
+			const answer = await storage.transaction(work)
+			own = false
+			byHand()
+			return answer
+		},
+	})
+	byHand()
+	const changes = liveChanges()
+	expect(await changes.waiting(sessionOf({ database }), changes.standing(live))).toMatchObject({ end: { written: ['-#ann'] } })
+	expect(storage.sql.exec('select 1 from fabrika_live_changes where batch is null').toArray()).toHaveLength(1)
+	expect(between).toEqual([])
 })

@@ -30,6 +30,7 @@ import type { SqlMode } from '../contract/context'
 import { DECLARED_FIELDS } from '../contract/declaration'
 import { CapabilityRefusedError, isActiveRequest, type RequestFrame } from './capability'
 import { ServerFault } from './faults'
+import type { LiveSite } from './live-site'
 
 /** A site's declared off-road reach, parsed at `boot`: what its handler's `ctx` gets beyond the paved road. */
 export interface SiteDeclaration {
@@ -336,10 +337,13 @@ export class Invocation {
 	readonly #frame: RequestFrame
 	readonly #transaction: InvocationTransaction
 	readonly #data: DataAccess
+	readonly #live: LiveSite | null
 
-	constructor(frame: RequestFrame, data: DataAccess, readOnly: boolean) {
+	/** `live` hears of what the transaction changed, right before the commit; `null` for one that writes no table of the application. */
+	constructor(frame: RequestFrame, data: DataAccess, readOnly: boolean, live: LiveSite | null) {
 		this.#frame = frame
 		this.#data = data
+		this.#live = readOnly ? null : live
 		this.#transaction = data.invocation(readOnly)
 	}
 
@@ -403,12 +407,18 @@ export class Invocation {
 	 * `performance.now()` time), whose abort timer synchronous work may have kept from firing.
 	 */
 	async commit(signal: AbortSignal | null, deadlineAt?: number): Promise<void> {
-		if (signal?.aborted === true || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {
+		const inTime = async (): Promise<void> => {
+			if (signal?.aborted !== true && (deadlineAt === undefined || performance.now() < deadlineAt)) return
 			await this.#transaction.rollback()
 			throw new ServerFault(
 				'request_cancelled',
 				`request ${this.#frame.id} was cancelled or outlived its budget before its transaction committed; nothing it wrote is kept`,
 			)
+		}
+		await inTime()
+		if (this.#live !== null && !this.#transaction.ended && (this.#transaction.opened || this.#live.closes())) {
+			await this.#live.beforeCommit(await this.#transaction.session())
+			await inTime()
 		}
 		await this.#transaction.commit()
 	}
@@ -501,6 +511,7 @@ export function jobHandles(
 	tickMs?: number,
 	files?: FileBinding,
 	holds?: readonly string[],
+	fenced?: DataSite['fenced'],
 ): DataHandles {
 	return data.handles({
 		kind,
@@ -511,6 +522,7 @@ export function jobHandles(
 		...(tickMs === undefined ? {} : { tickMs }),
 		...(files === undefined ? {} : { files }),
 		...(holds === undefined ? {} : { holds }),
+		...(fenced === undefined ? {} : { fenced }),
 	})
 }
 

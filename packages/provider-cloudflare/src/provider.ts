@@ -33,6 +33,7 @@ import {
 	FABRIKA_FILE_RETENTION_DAYS,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
+	FABRIKA_LIVE_TRIGGERS,
 	FABRIKA_PROXY_SECRET,
 	isFrameworkVariableName,
 	isManagedCredential,
@@ -40,6 +41,8 @@ import {
 	OPS_REHEARSAL_OBJECT,
 	parseManagedEnvironment,
 } from '@fabrika/auth-core'
+import { liveStanding } from '@fabrika/db/live-triggers'
+import { contractLiveTables } from '@fabrika/db/tables'
 import {
 	APPLICATION_CODE_UPDATE_DELAY_S,
 	type DeployStepResult,
@@ -840,11 +843,20 @@ interface ServedContract {
 
 /**
  * A contract application starts only as the contract it was deployed with (ADR-0022 rule 5), so the platform writes its
- * digest. Control never hands one: `parseManagedEnvironment` refuses the name.
+ * digest. Control never hands one: `parseManagedEnvironment` refuses the name. On Postgres (`provisions`) it writes which
+ * live triggers `provision-database` puts in place beside it, since the application's own release may make others of the
+ * same contract (ADR-0106).
  */
-const contractEnvironment = (managed: ProviderManagedEnvironment, served: ServedContract | null): ProviderManagedEnvironment => {
+const contractEnvironment = (managed: ProviderManagedEnvironment, served: ServedContract | null, provisions: boolean): ProviderManagedEnvironment => {
 	if (served === null) return managed
-	return { ...managed, [FABRIKA_CONTRACT_DIGEST]: { value: served.digest, credential: isManagedCredential(FABRIKA_CONTRACT_DIGEST) } }
+	const written = {
+		[FABRIKA_CONTRACT_DIGEST]: served.digest,
+		...(provisions && served.contract.realtime === true ? { [FABRIKA_LIVE_TRIGGERS]: liveStanding(contractLiveTables(served.contract)) } : {}),
+	}
+	return {
+		...managed,
+		...Object.fromEntries(Object.entries(written).map(([name, value]) => [name, { value, credential: isManagedCredential(name) }])),
+	}
 }
 
 /**
@@ -1742,7 +1754,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const runtime = platformResources === 'refuse' && contract !== null && objectRuntime
 		? { ...applicationRuntime(run, contract, entry, alarms, version, services, live), database: databaseRuntime }
 		: null
-	const managed = withManagedEnvironment(loaded.config, proxied, run, contractEnvironment(run.managedEnvironment, served))
+	const managed = withManagedEnvironment(loaded.config, proxied, run, contractEnvironment(run.managedEnvironment, served, database !== null))
 	const identified = platformResources === 'refuse'
 		? withIamIdentity(managed.worker, appEnvironmentId(run.appId, run.env), run.iamService)
 		: managed.worker
@@ -1946,7 +1958,7 @@ export const composeLocalApplication = (options: LocalApplicationOptions): Worke
 	const served: ServedContract = { contract, digest: contractDigest(contract) }
 	const proxied = platformProxied(config.resources({ env, ...domain }), served, target, false)
 	assertNoFrameworkVariables(config, applicationWorker(proxied), target)
-	const managed = withManagedEnvironment(config, proxied, target, contractEnvironment(target.managedEnvironment, served))
+	const managed = withManagedEnvironment(config, proxied, target, contractEnvironment(target.managedEnvironment, served, false))
 	const application = applicationWorker(managed.worker)
 	const withSecrets = replaceApplicationWorker(
 		managed.worker,

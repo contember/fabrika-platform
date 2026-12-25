@@ -1174,6 +1174,23 @@ export interface LiveTableArtifact {
 	/** The version moves with every write: alone it is news only where none of `unless` changed. */
 	readonly version: { readonly column: string; readonly unless: readonly string[] } | null
 	readonly streams: readonly LiveStreamArtifact[]
+	/** How a row gives people access, and so whom a change of it takes something away from. Absent where it gives none. */
+	readonly access?: readonly LiveAccessArtifact[]
+}
+
+/**
+ * A row gives its person access while `when` admits it. A write after which it no longer does, or gives less, ends what the
+ * person holds open.
+ */
+export interface LiveAccessArtifact {
+	/** The column that holds the person's principal id, or, with `through`, the key of the row that does. */
+	readonly person: string
+	readonly through: { readonly table: string; readonly key: string; readonly column: string } | null
+	readonly when: ConditionArtifact | null
+	/** What the access is to: a change of one of them takes some of it away. */
+	readonly columns: readonly string[]
+	/** When it ends by itself; an earlier end takes access away. */
+	readonly expires: string | null
 }
 
 /** The changes that everybody who holds one right learns of: of the rows it reads and the columns it reads in them. */

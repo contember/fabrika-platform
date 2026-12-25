@@ -18,7 +18,7 @@ import { liveTables, liveVocabulary, removingApp } from './fixtures/live-app'
 import { pushDatabase } from './fixtures/push-app'
 
 class Hub implements LivePort {
-	readonly removed: (readonly [string, string | undefined])[] = []
+	readonly removed: (readonly [string | null, string | undefined])[] = []
 	at = 0
 	calls = 0
 	fails = false
@@ -50,7 +50,7 @@ const json = { 'Content-Type': 'application/json' }
 
 describe('what a site may close', () => {
 	const site = (hub: LivePort | null = new Hub(), check = () => {}) => {
-		const { context, send } = liveSite({ declared: true, hub }, "'api.people.remove'", check)
+		const { context, send } = liveSite({ declared: true, hub, teller: null }, "'api.people.remove'", check)
 		if (context.live === undefined) throw new Error('the site has no ctx.live')
 		return { live: context.live, send }
 	}
@@ -71,7 +71,7 @@ describe('what a site may close', () => {
 		live.close('eva', { connection: 'c1' })
 		live.close('petr')
 		expect(hub.removed).toEqual([])
-		await send()
+		await send()?.told
 		// All of them at once: each call is a message to every other process.
 		expect([hub.calls, hub.removed]).toEqual([1, [['eva', undefined], ['eva', 'c1'], ['petr', undefined]]])
 	})
@@ -94,13 +94,13 @@ describe('what a site may close', () => {
 		expect(reasonOf(() => live.close('one-more'))).toBe('refused_live')
 		// One of those asked for already is not one more, and what was refused is not sent when the site goes on.
 		live.close('p0')
-		await send()
+		await send()?.told
 		expect(hub.removed).toHaveLength(LIVE_CLOSES_PER_TRANSACTION)
 		expect(hub.removed.flat()).not.toContain('one-more')
 	})
 
 	test('nor without `realtime`, where a site has no such thing, nor after its request ended', () => {
-		expect(liveSite({ declared: false, hub: null }, "'api.people.remove'", () => {}).context).toEqual({})
+		expect(liveSite({ declared: false, hub: null, teller: null }, "'api.people.remove'", () => {}).context).toEqual({})
 		const ended = () => {
 			throw new CapabilityRefusedError('ended', 'the request ended')
 		}
@@ -114,12 +114,12 @@ describe('what a site may close', () => {
 			hub.fails = true
 			const { live, send } = site(hub)
 			live.close('eva')
-			await send()
+			await send()?.told
 			expect(log.mock.calls.flat().join()).toContain('live_close_failed')
 			// Where the environment runs no hub nobody holds a connection.
 			const none = site(null)
 			none.live.close('eva')
-			await none.send()
+			await none.send()?.told
 			expect(log).toHaveBeenCalledTimes(1)
 		} finally {
 			log.mockRestore()
@@ -299,7 +299,9 @@ describe('every site that writes', () => {
 		} finally {
 			log.mockRestore()
 		}
-		expect(hub.removed).toEqual([['eva', undefined]])
+		// Of the first transaction alone. An end is told until the table lets go of it, and on SQLite that may be a part of the
+		// second one, which failed.
+		expect(new Set(hub.removed.map(([person]) => person))).toEqual(new Set(['eva']))
 	})
 
 	test('a job whose hub answers late: its attempt is over with its commit, and the run waits', async () => {
