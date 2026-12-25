@@ -85,8 +85,8 @@ describe("defineApp's caller in the static reader", () => {
 		const [declared, plain] = [live(CALLER), live('')]
 		const given = { person: 'created_by', through: null, columns: [], expires: null }
 		const when = { anyOf: [{ name: { isNull: true } }, { name: { notEq: 'archived' } }] }
-		expect(declared.tables['orgs']?.live?.access).toEqual([{ ...given, when }])
-		expect(plain.tables['orgs']?.live?.access).toEqual([])
+		expect(declared.tables['orgs']?.live?.access).toEqual([{ ...given, when, exact: true }])
+		expect(plain.tables['orgs']?.live).not.toHaveProperty('access')
 		expect(contractDigest(declared)).toBe(contractDigest(plain))
 	})
 

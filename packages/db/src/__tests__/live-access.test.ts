@@ -39,6 +39,8 @@ const policies = tablePolicies(readTables(
 		customers: { columns: ['id', 'shop_id', 'principal_id', 'state', 'sections', 'seen_at'], foreignKeys: toShop },
 		guests: { columns: ['id', 'shop_id', 'principal_id', 'leaves_at'], foreignKeys: toShop, timestamps: ['leaves_at'] },
 		badges: { columns: ['id', 'shop_id', 'who'], foreignKeys: [], view: true },
+		accounts: { columns: ['id', 'principal_id', 'state', 'name'], foreignKeys: [] },
+		members: { columns: ['id', 'principal_id', 'state'], foreignKeys: [] },
 	},
 	{
 		shops: { scope: { dimension: 'shop' }, actions },
@@ -63,24 +65,32 @@ const policies = tablePolicies(readTables(
 			live: { access: { person: 'principal_id' } },
 		},
 		badges: { scope: { child: 'shops' }, actions },
+		// Everybody signed in reads the names, by a table that has no key of its own here.
+		accounts: { scope: { reference: 'names for everybody' }, actions },
+		members: { scope: { app: 'who has a card' }, actions, live: { access: { person: 'principal_id', when: { state: { eq: 'active' } } } } },
 	},
 	{
 		dimensions: { shop: {} },
 		actions: { 'shop.read': 'Read' },
-		relations: { works: { dimension: 'shop' }, leads: { dimension: 'shop' }, helps: { dimension: 'shop' }, watches: { dimension: 'shop' } },
+		relations: {
+			works: { dimension: 'shop' },
+			leads: { dimension: 'shop' },
+			helps: { dimension: 'shop' },
+			watches: { dimension: 'shop' },
+		},
 	},
 ))
+const stays = { person: 'principal_id', when: { anyOf: [{ state: { isNull: true } }, { state: { notEq: 'left' } }] } } as const
+// An application has one of them; here both kinds of table are one.
 const live = contractLiveTables({
-	tables: withCallerAccess(policies, {
-		table: 'people',
-		person: 'principal_id',
-		when: { anyOf: [{ state: { isNull: true } }, { state: { notEq: 'left' } }] },
-	}),
+	tables: withCallerAccess(withCallerAccess(policies, { table: 'people', ...stays }), { table: 'accounts', ...stays }),
 })
 
-const TABLES = (time: string): string =>
+const TABLES = (time: string, loose: string): string =>
 	`create table shops (id text primary key, name text);
-create table people (id text primary key, principal_id text, state text, name text);
+create table people (id text primary key, principal_id text, state text ${loose}, name text);
+create table accounts (id text primary key, principal_id text, state text, name text);
+create table members (id text primary key, principal_id text, state text ${loose});
 create table staff (id text primary key, shop_id text not null references shops (id), who text, until ${time}, role text, note text);
 create table helpers (id text primary key, shop_id text not null references shops (id), person_id text not null);
 create table watchers (id text primary key, shop_id text not null references shops (id), who text not null, customer_id text not null);
@@ -102,7 +112,7 @@ interface World {
 
 function openOnSqlite(): World {
 	const storage = bunSqliteStorage()
-	for (const sql of [frameworkSql(SQLITE_FRAMEWORK_MIGRATIONS), TABLES('text')]) storage.sql.exec(sql)
+	for (const sql of [frameworkSql(SQLITE_FRAMEWORK_MIGRATIONS), TABLES('text', 'collate nocase')]) storage.sql.exec(sql)
 	for (const trigger of sqliteLiveTriggers(live)) storage.sql.exec(trigger.sql)
 	return {
 		database: openSqlite(storage),
@@ -121,7 +131,8 @@ async function openOnPostgres(): Promise<World> {
 	const schema = `live_${Bun.randomUUIDv7().replaceAll('-', '').slice(-12)}`
 	const sql = new SQL({ url, adapter: 'postgres', max: 1, connection: { search_path: schema } })
 	await sql.unsafe(`create schema ${schema}`)
-	for (const text of [frameworkSql(FRAMEWORK_MIGRATIONS), TABLES('timestamptz')]) await sql.unsafe(text)
+	const loose = "create collation loose (provider = icu, locale = 'und-u-ks-level2', deterministic = false)"
+	for (const text of [loose, frameworkSql(FRAMEWORK_MIGRATIONS), TABLES('timestamptz', 'collate loose')]) await sql.unsafe(text)
 	const owner = PostgresDatabase.connect(url ?? '', { max: 1 })
 	await installLiveTriggers(owner, schema, postgresLiveTriggers(schema, live))
 	await owner.close()
@@ -148,7 +159,17 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 			world = await open()
 		})
 		afterAll(() => world.close())
-		beforeEach(() => world.commit('delete from staff', 'delete from helpers', 'delete from watchers', 'delete from customers', 'delete from guests'))
+		beforeEach(() =>
+			world.commit(
+				'delete from staff',
+				'delete from helpers',
+				'delete from watchers',
+				'delete from customers',
+				'delete from guests',
+				'delete from accounts',
+				'delete from members',
+			)
+		)
 
 		/** Who lost access and who gained some, as whoever delivers learns it. */
 		const after = async (...statements: readonly string[]): Promise<{ readonly lost: readonly string[]; readonly gained: readonly string[] }> => {
@@ -183,6 +204,21 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 			expect(await after(`update staff set until = ${soon}`)).toEqual(lost('ann'))
 		})
 
+		test('a relation that ended by itself long ago gives nothing and takes nothing', async () => {
+			const [past, late] = ["'2020-01-01T00:00:00.000Z'", "'2040-01-01T00:00:00.000Z'"]
+			expect(await after(`insert into staff values ('1', 'a', 'ann', ${past}, 'clerk', null), ('2', 'a', 'bob', ${late}, 'clerk', null)`)).toEqual(
+				gained('bob'),
+			)
+			expect(await after("update staff set shop_id = 'b' where id = '1'")).toEqual(nobody)
+			expect(await after(`update staff set until = ${late}`)).toEqual(gained('ann'))
+			expect(await after(`update staff set until = ${past}`)).toEqual(lost('ann', 'bob'))
+			expect(await after('delete from staff')).toEqual(nobody)
+			// One that ended a moment ago counts: the clocks of a page's grant and of the database are two.
+			const now = `'${new Date().toISOString()}'`
+			await world.commit(`insert into staff values ('1', 'a', 'ann', ${now}, 'clerk', null)`)
+			expect(await after('delete from staff')).toEqual(lost('ann'))
+		})
+
 		test('two relations of one row: the one it stops to confer is lost though it confers the other', async () => {
 			await world.commit("insert into staff values ('1', 'a', 'ann', null, 'clerk', null)")
 			expect(await after("update staff set role = 'lead'")).toEqual(gained('ann'))
@@ -214,6 +250,31 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 			expect(await after("update people set state = 'left' where id = 'p1'")).toEqual(lost('ann'))
 			expect(await after("update people set state = 'left' where id = 'p1'")).toEqual(nobody)
 			expect(await after("update people set state = null where id = 'p1'")).toEqual(gained('ann'))
+		})
+
+		test('that rule compares the value itself, a declared one as the column does', async () => {
+			expect(await after("update people set state = 'LEFT' where id = 'p1'")).toEqual(nobody)
+			expect(await after("update people set state = 'left' where id = 'p1'")).toEqual(lost('ann'))
+			expect(await after("update people set state = 'Left' where id = 'p1'")).toEqual(gained('ann'))
+			await world.commit("update people set state = null where id = 'p1'")
+			expect(await after("insert into members values ('1', 'ann', 'ACTIVE')")).toEqual(gained('ann'))
+			expect(await after("update members set state = 'Active'")).toEqual(nobody)
+			expect(await after("update members set state = 'gone'")).toEqual(lost('ann'))
+		})
+
+		test('the row that `caller` reads of a table without a key', async () => {
+			expect(await after("insert into accounts values ('1', 'ann', null, 'Ann'), ('2', 'bob', 'left', 'Bob'), ('3', null, null, 'Nobody yet')")).toEqual(
+				gained('ann'),
+			)
+			expect(await after("update accounts set name = 'X'", "update accounts set state = 'away' where id = '1'")).toEqual(nobody)
+			expect(await after("update accounts set state = 'left' where id = '1'")).toEqual(lost('ann'))
+			expect(await after("update accounts set state = null where id in ('1', '2')")).toEqual(gained('ann', 'bob'))
+			expect(await after("update accounts set principal_id = 'eva' where id = '1'")).toEqual({ lost: ['ann'], gained: ['eva'] })
+			expect(await after("delete from accounts where id = '1'")).toEqual(lost('eva'))
+			await world.commit('delete from accounts')
+			// Of two rows for one person, the one that stops to admit them is told.
+			await world.commit("insert into accounts values ('1', 'ann', null, 'Ann'), ('2', 'ann', null, 'Ann')")
+			expect(await after("update accounts set state = 'left' where id = '1'")).toEqual(lost('ann'))
 		})
 
 		test('what `live.access` declares: a state, what the access is to, and nothing else of the row', async () => {

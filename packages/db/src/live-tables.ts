@@ -156,7 +156,7 @@ export function liveTableOf(model: TableModel): LiveTableArtifact | undefined {
 		return undefined
 	}
 	return freeze({
-		key: model.scope.mode === 'reference' ? null : model.scope.key,
+		key: keyOf(model),
 		nodes: placesOf(model),
 		person,
 		version,
@@ -177,10 +177,9 @@ export function liveTables<DB, P>(tables: Tables<DB, P>): LiveTables {
 		const model = modelOf(models, name)
 		for (const { table, access } of model === undefined ? [] : accessOf(model)) {
 			const giver = modelOf(models, table)
-			if (giver === undefined || giver.view || giver.scope.mode === 'reference') continue
-			const { key } = giver.scope
+			if (giver === undefined || giver.view) continue
 			// Where nobody hears of its rows, a row that moves still takes the access from the place it left.
-			const own = ownEntry(live, table) ?? { ...silent(key), nodes: placesOf(giver) }
+			const own = ownEntry(live, table) ?? silent(keyOf(giver), placesOf(giver))
 			setOwn(live, table, withAccess(own, access))
 		}
 	}
@@ -188,7 +187,15 @@ export function liveTables<DB, P>(tables: Tables<DB, P>): LiveTables {
 }
 
 /** A table nobody hears the rows of. */
-const silent = (key: string): LiveTableArtifact => ({ key, nodes: [], person: null, version: null, streams: [] })
+const silent = (key: string | null, nodes: LiveTableArtifact['nodes']): LiveTableArtifact => ({
+	key,
+	nodes,
+	person: null,
+	version: null,
+	streams: [],
+})
+/** A reference table names no key. */
+const keyOf = ({ scope }: TableModel): string | null => scope.mode === 'reference' ? null : scope.key
 
 /** `table` with one more way its rows give access. */
 function withAccess(table: LiveTableArtifact, access: LiveAccessArtifact): LiveTableArtifact {
@@ -239,9 +246,10 @@ export function withCallerAccess(
 	{ table, person, when }: CallerAccess,
 ): Readonly<Record<string, TablePolicyArtifact>> {
 	const policy = ownEntry(tables, table)
-	if (policy === undefined || policy.view === true || policy.scope.mode === 'reference' || policy.scope.mode === 'inbox') return tables
-	const access = { person, through: null, when, columns: [], expires: null }
-	return { ...tables, [table]: { ...policy, live: withAccess(policy.live ?? silent(policy.scope.key), access) } }
+	if (policy === undefined || policy.view === true || policy.scope.mode === 'inbox') return tables
+	const access = { person, through: null, when, ...(when === null ? {} : { exact: true as const }), columns: [], expires: null }
+	const key = policy.scope.mode === 'reference' ? null : policy.scope.key
+	return { ...tables, [table]: { ...policy, live: withAccess(policy.live ?? silent(key, []), access) } }
 }
 
 /**

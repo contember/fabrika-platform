@@ -64,7 +64,6 @@ describe('the policies as data', () => {
 					},
 					{ name: 'notes:d07ba4e137f3', when: null, columns: ['title'], kind: 'columns', readers: null },
 				],
-				access: [],
 			},
 		})
 		expect(comments?.scope).toEqual({

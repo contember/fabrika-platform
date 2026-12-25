@@ -61,10 +61,14 @@ function literal(dialect: Dialect, value: unknown): string {
 	return dialect === 'postgres' && value.includes('\\') ? `E'${text.replaceAll('\\', '\\\\')}'` : `'${text}'`
 }
 
+/** The text of `column`, whatever type it has, compared byte by byte. */
+const exactSql = (dialect: Dialect, column: string): string =>
+	dialect === 'postgres' ? `cast(${column} as pg_catalog.text) collate pg_catalog."C"` : `${column} collate binary`
+
 const COMPARISONS: Readonly<Record<string, string>> = { eq: '=', notEq: '<>', lt: '<', lte: '<=', gt: '>', gte: '>=' }
 
-/** `condition` over the row `row`, as `conditionNode` builds it for a read. */
-export function conditionSql(dialect: Dialect, condition: ConditionArtifact, row: string): string {
+/** `condition` over the row `row`, as `conditionNode` builds it for a read; `exact` compares a text byte by byte. */
+export function conditionSql(dialect: Dialect, condition: ConditionArtifact, row: string, exact = false): string {
 	const all = (terms: readonly unknown[], joint: string): string => {
 		if (terms.length === 0) throw new PolicyError('a live condition states nothing')
 		return `(${terms.join(joint)})`
@@ -72,14 +76,16 @@ export function conditionSql(dialect: Dialect, condition: ConditionArtifact, row
 	const tests: string[] = []
 	for (const [name, test] of Object.entries(condition)) {
 		if (name === 'allOf' && Array.isArray(test)) {
-			tests.push(all(test.map((term) => conditionSql(dialect, term, row)), ' and '))
+			tests.push(all(test.map((term) => conditionSql(dialect, term, row, exact)), ' and '))
 		} else if (name === 'anyOf' && Array.isArray(test)) {
-			tests.push(all(test.map((term) => conditionSql(dialect, term, row)), ' or '))
+			tests.push(all(test.map((term) => conditionSql(dialect, term, row, exact)), ' or '))
 		} else if (name === 'not') {
-			tests.push(`not (${conditionSql(dialect, test, row)})`)
+			tests.push(`not (${conditionSql(dialect, test, row, exact)})`)
 		} else {
-			const column = `${row}.${quoted(name)}`
+			const stored = `${row}.${quoted(name)}`
 			for (const [operator, value] of Object.entries(test)) {
+				const isText = Array.isArray(value) ? value.some((item) => typeof item === 'string') : typeof value === 'string'
+				const column = exact && isText ? exactSql(dialect, stored) : stored
 				const comparison = Object.hasOwn(COMPARISONS, operator) ? COMPARISONS[operator] : undefined
 				if (operator === 'isNull') tests.push(`${column} is ${value === true ? '' : 'not '}null`)
 				else if ((operator === 'in' || operator === 'notIn') && Array.isArray(value)) {
@@ -155,9 +161,25 @@ const givenTo = (dialect: Dialect, sign: string, { person, through }: LiveAccess
 	return `'${sign}${via}' || cast(${row}.${quoted(person)} as ${dialect === 'postgres' ? 'pg_catalog.' : ''}text)`
 }
 
+/**
+ * Whether `row` gives access by one rule. One that ended by itself gives none, but for a day's sake: whoever still holds
+ * what it gave was told of its end by another clock.
+ */
+function gives(dialect: Dialect, { when, exact, expires }: LiveAccessArtifact, row: string): string[] {
+	const ends = `${row}.${expires === null ? '' : quoted(expires)}`
+	return [
+		...(when === null ? [] : [conditionSql(dialect, when, row, exact)]),
+		...(expires === null ? [] : [
+			dialect === 'postgres'
+				? `(${ends} is null or ${ends} > pg_catalog.now() - interval '1 day')`
+				: `(typeof(${ends}) <> 'text' or ${ends} > date('now', '-1 day'))`,
+		]),
+	]
+}
+
 /** Whose access a row that came or went gave or took away. */
 const wholeRowAccess = (dialect: Dialect, live: LiveTableArtifact, row: string, sign: string): string[] =>
-	(live.access ?? []).map((access) => when([access.when === null ? '' : conditionSql(dialect, access.when, row)], givenTo(dialect, sign, access, row)))
+	(live.access ?? []).map((access) => when(gives(dialect, access, row), givenTo(dialect, sign, access, row)))
 
 /** The topics of a row that came or went, each `null` where its stream does not carry the row, or its mark for the readers of a view. */
 function wholeRowTopics(dialect: Dialect, live: LiveTableArtifact, row: string): string[] {
@@ -183,25 +205,27 @@ function askedOf(dialect: Dialect, live: LiveTableArtifact, before: string, afte
 			? differ
 			: `(${differ} or (${differSql(dialect, [version.column], before, after)} and not ${differSql(dialect, version.unless, before, after)}))`
 	}
-	const holds = ({ when }: { readonly when: ConditionArtifact | null }, row: string): string => {
-		const there = dialect === 'postgres' && live.key !== null ? `${row}.${quoted(live.key)} is not null` : ''
-		const admitted = when === null ? '' : `coalesce(${conditionSql(dialect, when, row)}, ${dialect === 'postgres' ? 'false' : '0'})`
-		return [there, admitted].filter((term) => term !== '').join(' and ') || yes(dialect)
+	const holds = (terms: readonly string[], row: string): string => {
+		const there = dialect === 'postgres' && live.key !== null ? [`${row}.${quoted(live.key)} is not null`] : []
+		const admitted = terms.map((term) => `coalesce(${term}, ${dialect === 'postgres' ? 'false' : '0'})`)
+		return [...there, ...admitted].join(' and ') || yes(dialect)
 	}
+	const carries = ({ when }: LiveStreamArtifact, row: string): string => holds(when === null ? [] : [conditionSql(dialect, when, row)], row)
 	const asked: string[] = []
 	const ask = (question: string): string => {
 		const known = asked.indexOf(question)
 		return `f.a${known === -1 ? asked.push(question) - 1 : known}`
 	}
 	const streams = live.streams.map((stream) => {
-		const [was, is, changed] = [ask(holds(stream, before)), ask(holds(stream, after)), ask(own(stream))]
+		const [was, is, changed] = [ask(carries(stream, before)), ask(carries(stream, after)), ask(own(stream))]
 		const stayed = `${was} and ${is} and ${changed}`
 		return stream.kind === 'columns'
 			? { stream, left: stayed, came: stayed }
 			: { stream, left: `${was} and (${changed} or not ${is})`, came: `${is} and (${changed} or not ${was})` }
 	})
 	const access = (live.access ?? []).map((given) => {
-		const [was, is, another] = [ask(holds(given, before)), ask(holds(given, after)), ask(differSql(dialect, [given.person], before, after))]
+		const [was, is] = [before, after].map((row) => ask(holds(gives(dialect, given, row), row)))
+		const another = ask(differSql(dialect, [given.person], before, after))
 		// Where the row lies is what it gives access to. On Postgres a row that moved pairs with none, as `sameRow` says.
 		const to = [...new Set([...given.columns, ...live.nodes.map((node) => node.column)])]
 		const other = to.length === 0 ? [] : [ask(differSql(dialect, to, before, after))]
@@ -313,12 +337,14 @@ const sameRow = (live: LiveTableArtifact, key: string): string =>
 function postgresFunction(schema: string, table: string, live: LiveTableArtifact): LiveTriggerFunction {
 	const changes = `${quoted(schema)}.${LIVE_CHANGES_TABLE}`
 	const transaction = 'pg_catalog.pg_current_xact_id()'
-	const write = (topics: readonly string[], from: string): string =>
-		topics.length === 0 ? '' : `insert into ${changes} (tx, topic)
-	select distinct ${transaction}, t.topic from (select ${pick(topics, 'k.i')} as topic
-	from ${from}${numbers(topics.length)} k (i)) t
+	const writeAll = (selected: string): string =>
+		`insert into ${changes} (tx, topic)
+	select distinct ${transaction}, t.topic from (${selected}) t
 	where t.topic is not null
 	on conflict (tx, topic) do nothing;`
+	const write = (topics: readonly string[], from: string): string =>
+		topics.length === 0 ? '' : writeAll(`select ${pick(topics, 'k.i')} as topic
+	from ${from}${numbers(topics.length)} k (i)`)
 	/**
 	 * The marks, unless the statement has too many for one stream, or its transaction for all: a statement of its own, because
 	 * how many rows really changed is known only once they are compared. Each stream stops at its first one over.
@@ -350,6 +376,22 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 		live.streams.flatMap((stream) =>
 			topicsSql('postgres', live.nodes, stream.name, 'n', '').map((topic) => `case when ${tableDiffers(stream)} then ${topic} end`)
 		)
+	/** The same for whose access it changed: what the rows before gave and the ones after do not, and the other way round. */
+	const regiven = (): string[] =>
+		(live.access ?? []).flatMap((given) =>
+			([[LIVE_LOST, 'o', 'n'], [LIVE_GAINED, 'n', 'o']] as const).map(([sign, more, less]) => {
+				const rows = (row: 'o' | 'n'): string => {
+					const held = [given.person, ...given.columns, ...(given.expires === null ? [] : [given.expires])]
+					const admitted = gives('postgres', given, row)
+					return `select ${givenTo('postgres', sign, given, row)} as topic, cast(row(${
+						held.map((column) => `${row}.${quoted(column)}`).join(', ')
+					}) as pg_catalog.text) as held from ${row === 'o' ? LIVE_OLD_ROWS : LIVE_NEW_ROWS} ${row}${
+						admitted.length === 0 ? '' : ` where ${admitted.join(' and ')}`
+					}`
+				}
+				return writeAll(`${rows(more)} except all ${rows(less)}`)
+			})
+		)
 	return {
 		name: objectName(table),
 		table,
@@ -362,7 +404,7 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 	${write([...wholeRowTopics('postgres', told(live), 'n'), ...wholeRowAccess('postgres', live, 'n', LIVE_GAINED)], `${LIVE_NEW_ROWS} n cross join `)}
 	elsif tg_op = 'DELETE' then
 	${write([...wholeRowTopics('postgres', told(live), 'o'), ...wholeRowAccess('postgres', live, 'o', LIVE_LOST)], `${LIVE_OLD_ROWS} o cross join `)}
-	else${live.key === null ? `\n	${write(compared(), '')}` : updated(live.key)}
+	else${live.key === null ? ['', write(compared(), ''), ...regiven()].join('\n	') : updated(live.key)}
 	end if;
 	return null;
 end

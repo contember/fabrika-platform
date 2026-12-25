@@ -1187,6 +1187,8 @@ export interface LiveAccessArtifact {
 	readonly person: string
 	readonly through: { readonly table: string; readonly key: string; readonly column: string } | null
 	readonly when: ConditionArtifact | null
+	/** `when` compares a text byte by byte, as the application does with a row it read, and not by the column's collation. */
+	readonly exact?: true
 	/** What the access is to: a change of one of them takes some of it away. */
 	readonly columns: readonly string[]
 	/** When it ends by itself; an earlier end takes access away. */
