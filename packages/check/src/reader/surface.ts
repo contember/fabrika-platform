@@ -664,7 +664,7 @@ class SurfaceReader {
 			input: input === undefined || input.kind === 'null' ? null : this.#schema(input, builder, 'input'),
 			output: this.#output(options.get('output'), builder),
 			access: access(options.get('access'), builder),
-			...plainOptions(options, ['actions', 'admission', 'limits']),
+			...plainOptions(options, ['actions', 'admission', 'limits', 'mcp']),
 			...this.#http(options.get('http'), builder),
 			...(kit === 'endpoints'
 				? { declared: declared(options), unknownOptions: kitOptionKeys(options, 'procedure') }
@@ -865,7 +865,7 @@ function issuersOption(options: Entries): { readonly issuers?: unknown } {
 /** The procedure options that hold plain values, each only when written, as the kit copies them. */
 function plainOptions(
 	options: Entries,
-	keys: readonly ('actions' | 'admission' | 'limits' | 'http')[],
+	keys: readonly ('actions' | 'admission' | 'limits' | 'http' | 'mcp')[],
 ): Partial<Record<(typeof keys)[number], unknown>> {
 	const read: Partial<Record<(typeof keys)[number], unknown>> = {}
 	for (const key of keys) {

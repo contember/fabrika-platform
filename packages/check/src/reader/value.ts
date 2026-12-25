@@ -383,6 +383,8 @@ export class ValueReader {
 				return this.#tokenCall(located, links, scope)
 			case 'signedToken':
 				return this.#signedTokenCall(located, links, scope)
+			case 'untrusted':
+				return this.#untrustedCall(located, links, scope)
 			default:
 				if (this.#isConstName(located.module, rootName) && links[0]?.kind === 'member') {
 					return this.#schemaMethods(located, root, links, scope)
@@ -553,6 +555,26 @@ export class ValueReader {
 			return null
 		}
 		return { kind: 'schema', schema: signedToken(purpose.value), nodes: 1, depth: 1, steps: ['signedToken'], data: false, at: located }
+	}
+
+	/** `untrusted(<text schema>, '<source>')`: the marked schema, replayed by the mark `@fabrika/app`'s `untrusted` makes. */
+	#untrustedCall(located: Located, links: readonly Link[], scope: Scope): LiteralValue | null {
+		const [call] = links
+		const args = call?.kind === 'call' && links.length === 1 ? this.#arguments(located.module, call.node, scope, () => null) : null
+		if (args === null) {
+			return null
+		}
+		const [marked, ...source] = args
+		if (marked?.kind !== 'schema') {
+			this.#problems.add(located, 'untrusted used other than as one call with a text schema and its source', "untrusted(z.string(), 'email')")
+			return null
+		}
+		const built = buildSchema({ method: 'untrusted', receiver: marked.schema }, source)
+		if (!built.ok) {
+			this.#problems.add(located, built.message, built.allowed)
+			return null
+		}
+		return { ...marked, schema: built.schema, steps: [...marked.steps, 'untrusted'], at: located }
 	}
 
 	/** `file('<kind>')`: the schema `@fabrika/app`'s `file` builds, so the artifact reads the file field as the runtime does. */

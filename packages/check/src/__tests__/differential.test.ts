@@ -9,6 +9,8 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { z } from 'zod/v4'
+import { contract as agentToolsContract } from '../../../app/src/__tests__/fixtures/agent-tools/fabrika.contract'
+import { tables as agentToolsTables } from '../../../app/src/__tests__/fixtures/agent-tools/src/db/tables'
 import { contract as altchaContract } from '../../../app/src/__tests__/fixtures/altcha/fabrika.contract'
 import { tables as altchaTables } from '../../../app/src/__tests__/fixtures/altcha/src/db/tables'
 import { contract as catalogContract } from '../../../app/src/__tests__/fixtures/connect-catalog/fabrika.contract'
@@ -202,6 +204,11 @@ const fixtures: readonly Fixture[] = [
 		name: '@fabrika/app token-fixture (token purposes of the kit, signedToken fields, signs, read from source)',
 		root: join(APP_TESTS, 'token-fixture'),
 		evaluated: () => compileContract(tokenContract, tokenTables),
+	},
+	{
+		name: '@fabrika/app agent-tools (procedures declared as MCP tools, untrusted() texts inside lists and optionals, read from source)',
+		root: join(APP_TESTS, 'fixtures', 'agent-tools'),
+		evaluated: () => compileContract(agentToolsContract, agentToolsTables),
 	},
 	{
 		name: '@fabrika/app public-kick (a public procedure that kicks a job, read from source)',
