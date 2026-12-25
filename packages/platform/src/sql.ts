@@ -67,7 +67,7 @@ export interface SqlDatabase {
  */
 export const ID_SET = 'SELECT key FROM json_each(?)'
 
-/** The value `ID_SET` binds. */
+/** The value `ID_SET` binds. A lone surrogate, which Postgres refuses inside JSON, becomes U+FFFD, as in any bound text. */
 export function idSet(ids: Iterable<string>): string {
-	return JSON.stringify(Object.fromEntries(Array.from(ids, (id) => [id, 0])))
+	return JSON.stringify(Object.fromEntries(Array.from(ids, (id) => [id.replace(/\p{Surrogate}/gu, '\uFFFD'), 0])))
 }

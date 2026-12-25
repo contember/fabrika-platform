@@ -85,6 +85,7 @@ describe.skipIf(!hasPostgres)('PostgresDatabase — placeholders end to end', ()
 		const { results } = await statement.bind(idSet([...ids, ...ids, ...padding]), 1).all<{ id: string }>()
 		expect(results.map((row) => row.id).sort()).toEqual([...ids].sort())
 		expect((await statement.bind(idSet([]), 1).all()).results).toEqual([])
+		expect((await statement.bind(idSet(['\ud800']), 1).all()).results).toEqual([])
 	})
 
 	test('binding the wrong number of values fails loudly, before hitting the server', async () => {
