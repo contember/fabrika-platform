@@ -38,7 +38,9 @@ export const vocabulary = defineVocabulary({
   one org. A grant on a container reaches everything inside it. A top-level dimension (`org`) is the value IAM grants
   roles in; no table needs to own it.
 - An **action** is an exact name; a role lists actions and there is no `*`. Give an operation that only some roles
-  may do its own action (`tasks.assign`).
+  may do its own action (`tasks.assign`). An action is a text, or `{ label, held: 'relation' }`
+  (`references/relations.md`), or `{ label: 'Read finances', consent: 'explicit' }`: a person's agent holds that one only
+  when the person allowed it by name (`references/endpoint.md`).
 - A **membership role** (`member: { scope, assignableBy }`) is granted in one value of `scope`. `assignableBy` names
   who may give it there: a membership role of the same `scope`, held in that value, or a role with no `member`, which
   IAM grants app-wide (`staff`), held globally. Holding the role is not enough: IAM also requires `members.manage` and

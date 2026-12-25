@@ -17,6 +17,7 @@ import {
 import { decodeJwt } from 'jose'
 import { readForm, redirectHeaders, sameOrigin } from './auth/http'
 import { currentSession } from './auth/sessions'
+import { allNamed, denyButton, namedActions, namedBoxes, NOT_ALL_NAMED } from './consent-boxes'
 import { type PrincipalRow, principalStatus } from './db'
 import type { Env } from './env'
 import { escapeHtml } from './html'
@@ -192,6 +193,9 @@ async function decideConsent(request: Request, services: Services, config: OAuth
 	if (principal === null || await refusedByIdentityRoles(services, check, principal)) {
 		return clientRedirect(issuer, check.request, { error: 'access_denied' })
 	}
+	// Checked on the page, and here again: the application may have asked for the name after the page was shown.
+	const named = check.client.registration.identity === undefined ? await namedActions(services, check.resource.app, check.ceiling) : []
+	if (!await allNamed(named, (name) => fields?.[name])) return errorPage(services, NOT_ALL_NAMED, 400)
 	const code = await grantAuthorization(services, { request: check.request, resource: check.resource, scopes: check.scopes, session, requestId })
 	return clientRedirect(issuer, check.request, { code })
 }
@@ -276,6 +280,7 @@ function withAssertedClientId(fields: Record<string, string> | null, credential:
 async function consentPage(services: Services, check: Extract<AuthorizationCheck, { kind: 'valid' }>, signedInAs: string): Promise<Response> {
 	const { request, client, resource, scopes, ceiling } = check
 	const clientName = client.metadata.client_name ?? client.registration.clientId
+	const named = client.registration.identity === undefined ? await namedActions(services, resource.app, ceiling) : []
 	const permissions = ceiling.map((permission) => {
 		const scope = permission.scope == null ? 'everywhere' : `${permission.scope.type} ${permission.scope.value}`
 		return `<li><code>${escapeHtml(permission.action)}</code> — ${escapeHtml(scope)}</li>`
@@ -300,6 +305,7 @@ async function consentPage(services: Services, check: Extract<AuthorizationCheck
 		['code_challenge_method', request.code_challenge_method],
 	]
 	const hidden = fields.flatMap(([name, value]) => value === undefined ? [] : [`<input type="hidden" name="${name}" value="${escapeHtml(value)}">`])
+	const boxes = await namedBoxes(named)
 	return htmlPage({
 		locale: DEFAULT_LOCALE,
 		brand: await installationBrand(services),
@@ -312,9 +318,9 @@ async function consentPage(services: Services, check: Extract<AuthorizationCheck
 		<p>Scopes: <code>${escapeHtml(scopes.join(' '))}</code></p>
 		${grants}
 		<p>Access ends when this sign-in ends or when it is revoked.</p>
-		<form method="post" action="${AUTHORIZE_PATH}">${hidden.join('')}
+		<form method="post" action="${AUTHORIZE_PATH}">${hidden.join('')}${boxes}
 		<button name="decision" value="approve">Allow</button>
-		<button name="decision" value="deny">Deny</button></form>`,
+		${denyButton(boxes)}</form>`,
 		// Chromium applies `form-action` to the redirect a submission answers with (see CLAUDE.md).
 		formActionOrigin: normalizeOrigin(request.redirect_uri) ?? undefined,
 	})

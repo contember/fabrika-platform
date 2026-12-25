@@ -14,6 +14,7 @@ import {
 	MANAGED_VARIABLE_NAMES,
 	type OpsMode,
 	parseManagedEnvironment,
+	relationOnlyActions,
 } from '@fabrika/auth-core'
 import type { RunLogLine } from '@fabrika/control-contract'
 import { OPERATIONS_MANAGED_ENVIRONMENT_KEYS, operationsManagedEnvironment } from '@fabrika/operations-contract/ingest'
@@ -1907,20 +1908,27 @@ async function applyNarrowing(
 	const before = running === null ? undefined : approvedAccess(running)?.schema
 	if (before === undefined) return
 	const { iamSchema } = deps
+	// An IAM too old for a mark of the new version refuses this write, not the one after the publish.
+	const needsConsent = (access.schema.consentActions ?? []).length > 0
 	const write = async (schema: AppSchema, what: string): Promise<void> => {
 		try {
-			await writeIamSchema(iamSchema, { app: appEnvironmentId(run.app_id, run.env), schema, signal }, log)
+			const input = { app: appEnvironmentId(run.app_id, run.env), schema, signal }
+			await writeIamSchema(iamSchema, needsConsent ? { ...input, needsConsent } : input, log)
 		} catch (error) {
 			signal.throwIfAborted()
 			throw new Error(`IAM did not take ${what}, so the version is not published: ${failureReason(error)}`)
 		}
 	}
 	// A grant `takeDirectHolds` could not take would count again under a schema that no longer holds its action so.
-	const stillHeld = new Set((access.schema.relationActions ?? []).map(({ action }) => action))
-	if (before.relationActions?.some(({ action }) => !stillHeld.has(action)) === true) {
+	const stillHeld = new Set(relationOnlyActions(access.schema))
+	const releases = relationOnlyActions(before).some((action) => !stillHeld.has(action))
+	if (releases) {
 		await write(before, 'the grants that name an action the running version holds through a relation only')
 	}
 	const narrowing = narrowingOf(before, access.schema)
+	if (narrowing.kind !== 'narrowing' && !releases && needsConsent && (before.consentActions ?? []).length === 0) {
+		await write(before, 'a schema with actions that an agent holds only by name')
+	}
 	if (narrowing.kind === 'none') return
 	if (narrowing.kind === 'inexpressible') {
 		await log(['access: the narrowing does not form a schema on its own; IAM takes it with the whole schema once the version is live'])

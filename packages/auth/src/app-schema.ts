@@ -1,6 +1,7 @@
 import {
 	type AppSchema,
 	BUILTIN_ROLE_KEYS,
+	declaredActions,
 	dimensionValuesProblem,
 	displayNameProblem,
 	isActionAllowed,
@@ -10,6 +11,7 @@ import {
 	LOCALES,
 	mailTemplateProblems,
 	type MessageKind,
+	relationOnlyActions,
 	terminalIdentifyProblem,
 	WORKLOAD_NAME,
 } from '@fabrika/auth-core'
@@ -40,6 +42,7 @@ const scopeSchema = z.object({
 	}).strict().optional(),
 })
 const actionSchema = z.object({ action: z.string().min(1), description: z.string().min(1).optional() })
+const consentActionSchema = actionSchema.extend({ held: z.literal('relation').optional() })
 const roleSchema = z.object({
 	name: z.string().min(1),
 	description: z.string().min(1).optional(),
@@ -85,24 +88,36 @@ const workloadSchema = z.discriminatedUnion('kind', [
 
 type Issue = { path: (string | number)[]; message: string }
 
+/** The names of the declared actions, by how a person holds them. */
+function heldNames(schema: z.infer<typeof appSchemaShape>): { ordinary: string[]; relationOnly: string[] } {
+	const ordinary = declaredActions(schema).filter(({ held }) => held === undefined).map(({ action }) => action)
+	return { ordinary, relationOnly: relationOnlyActions(schema) }
+}
+
 /** The membership and link declarations IAM acts on. Every name must resolve inside the same body. */
 function membershipIssues(schema: z.infer<typeof appSchemaShape>): Issue[] {
 	const issues: Issue[] = []
-	const catalog = new Set(schema.actions.map((action) => action.action))
-	const relationOnly = new Set((schema.relationActions ?? []).map((action) => action.action))
+	const { ordinary, relationOnly } = heldNames(schema)
+	const catalog = new Set(ordinary)
 	const dimensions = new Map(schema.scopes.map((scope) => [scope.type, scope]))
 	const exactAction = (path: (string | number)[], action: string): void => {
-		if (relationOnly.has(action)) {
+		if (relationOnly.includes(action)) {
 			issues.push({ path, message: `${quote(action)} is held through a relation only, and this names it directly` })
 		} else if (!catalog.has(action)) issues.push({ path, message: `${quote(action)} is not an exact action of the catalog` })
 	}
-	const relationNamed = new Set<string>()
-	for (const [index, { action }] of (schema.relationActions ?? []).entries()) {
-		const path = ['relationActions', index, 'action']
-		if (schema.contract !== true) issues.push({ path, message: 'only a contract application declares actions held through a relation only' })
-		if (action.includes('*')) issues.push({ path, message: `an action held through a relation only is exact, not ${quote(action)}` })
-		if (catalog.has(action) || relationNamed.has(action)) issues.push({ path, message: `action ${quote(action)} is declared twice` })
-		relationNamed.add(action)
+	const named = new Set(schema.actions.map(({ action }) => action))
+	const marked = [
+		{ list: 'relationActions', actions: schema.relationActions ?? [], mark: 'held through a relation only' },
+		{ list: 'consentActions', actions: schema.consentActions ?? [], mark: 'an agent holds only by name' },
+	]
+	for (const { list, actions, mark } of marked) {
+		for (const [index, { action }] of actions.entries()) {
+			const path = [list, index, 'action']
+			if (schema.contract !== true) issues.push({ path, message: `only a contract application declares actions ${mark}` })
+			if (action.includes('*')) issues.push({ path, message: `an action ${mark} is exact, not ${quote(action)}` })
+			if (named.has(action)) issues.push({ path, message: `action ${quote(action)} is declared twice` })
+			named.add(action)
+		}
 	}
 	const membershipRoleOf = (key: string, dimension: string): boolean => {
 		const role = Object.hasOwn(schema.roles, key) ? schema.roles[key] : undefined
@@ -188,7 +203,7 @@ function membershipIssues(schema: z.infer<typeof appSchemaShape>): Issue[] {
 		workloads.add(key)
 		for (const [position, action] of workload.actions.entries()) {
 			// A job runs without a person, so it alone holds such an action by itself.
-			if (workload.kind === 'job' && relationOnly.has(action)) continue
+			if (workload.kind === 'job' && relationOnly.includes(action)) continue
 			exactAction(['workloads', index, 'actions', position], action)
 		}
 		if (workload.kind === 'job' && workload.issues !== undefined) {
@@ -251,6 +266,7 @@ const appSchemaShape = z.object({
 	delegations: z.record(keySchema, delegationSchema).optional(),
 	workloads: z.array(workloadSchema).optional(),
 	relationActions: z.array(actionSchema).optional(),
+	consentActions: z.array(consentActionSchema).optional(),
 	locale: z.enum(LOCALES).optional(),
 	displayName: z.string().superRefine((value, ctx) => {
 		const problem = displayNameProblem(value)
@@ -286,11 +302,11 @@ function mailLocales(kind: MessageKind) {
  * name an action the same body declares — IAM's own rule, checked wherever the vocabulary is read. A
  * contract application's roles list exact actions, and a membership role names a declared scope. The
  * membership and link declarations name only scopes, roles and exact actions of the same body. An action held through a
- * relation only (`relationActions`, ADR-0103) is named by a role's `via` and by a job, and nowhere else.
+ * relation only (`relationActions`, ADR-0103) is named by a role's `via` and by a job, and nowhere else. One an agent's
+ * grant must name (`consentActions`, ADR-0109) is named as its `held` says.
  */
 export const appSchemaSchema = appSchemaShape.superRefine((schema, ctx) => {
-	const catalog = schema.actions.map((action) => action.action)
-	const relationOnly = (schema.relationActions ?? []).map((action) => action.action)
+	const { ordinary: catalog, relationOnly } = heldNames(schema)
 	const scopes = schema.scopes.map((scope) => scope.type)
 	for (const [key, role] of Object.entries(schema.roles)) {
 		for (const [index, pattern] of role.permissions.entries()) {

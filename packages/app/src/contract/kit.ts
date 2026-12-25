@@ -742,6 +742,7 @@ function runtimeApp(vocabulary: AnyAppVocabulary, options: KitOptions | undefine
 					dimensions: vocabulary.dimensions,
 					actions: vocabulary.actions,
 					...(vocabulary.relationActions === undefined ? {} : { relationActions: vocabulary.relationActions }),
+					...(vocabulary.consentActions === undefined ? {} : { consentActions: vocabulary.consentActions }),
 					roles: vocabulary.roles,
 					...(vocabulary.relations === undefined ? {} : { relations: vocabulary.relations }),
 					...presentationOf(vocabulary),

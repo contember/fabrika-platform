@@ -151,6 +151,46 @@ describe('authorization code flow', () => {
 		expect(response.headers.get('location')).toBeNull()
 	})
 
+	test('a scope that covers an action by a pattern gives none that asks to be named, and one that names it does', async () => {
+		const f = await fixture()
+		const refreshed = await tokenBody(await f.exchange(await f.approve()))
+		const actions = async (scope: string, checked: Record<string, string> = {}) => {
+			const code = new URL(locationOf(await f.decide('approve', { scope, ...checked }))).searchParams.get('code') ?? ''
+			return parseAccessClaims(decodeJwt((await tokenBody(await f.exchange(code))).access_token))?.perms.map((entry) => entry.action).sort()
+		}
+		expect(await (await f.authorize({ scope: 'deploy' })).text()).not.toContain('one by one')
+		await f.services.repositories.appSchema.reconcileAppSchema({
+			app: 'control',
+			scopes: [],
+			actions: [
+				{ action: 'source.workspace.read' },
+				{ action: 'source.workspace.write', consent: 'explicit' },
+				{ action: 'deploy.run', consent: 'explicit' },
+			],
+			roles: [],
+			contract: true,
+		})
+		await f.services.repositories.grants.createGrant({ principalId: f.principal.id, app: 'control', permissions: ['deploy.run'] })
+
+		expect(await actions('authoring')).toEqual(['source.workspace.read'])
+		// The page of a scope that names one asks for it by its own unchecked box, and no code is issued without it.
+		expect(await (await f.authorize({ scope: 'authoring' })).text()).not.toContain('one by one')
+		const page = await (await f.authorize({ scope: 'deploy' })).text()
+		expect(page).toContain('<input type="checkbox" name="named:0" value="yes" required> <span><code>deploy.run</code>')
+		expect(page).toContain('value="deny" formnovalidate')
+		const named = /name="named" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? ''
+		// A box of another list, one the application changed meanwhile, says nothing of this one.
+		const answers: Record<string, string>[] = [{}, { named }, { 'named:0': 'yes' }, { named: '0'.repeat(64), 'named:0': 'yes' }]
+		for (const answer of answers) {
+			const refused = await f.decide('approve', { scope: 'deploy', ...answer })
+			expect([refused.status, refused.headers.get('location')]).toEqual([400, null])
+		}
+		expect(await actions('deploy', { named, 'named:0': 'yes' })).toEqual(['deploy.run'])
+		// A grant given before the application asked loses it at its next refresh.
+		const next = parseAccessClaims(decodeJwt((await tokenBody(await f.refresh(refreshed.refresh_token ?? ''))).access_token))
+		expect(next?.perms.map((entry) => entry.action)).toEqual(['source.workspace.read'])
+	})
+
 	test('a scope the user consented to without holding grants mints no permission from the scope alone', async () => {
 		const f = await fixture()
 		const code = new URL(locationOf(await f.decide('approve', { scope: 'deploy' }))).searchParams.get('code') ?? ''

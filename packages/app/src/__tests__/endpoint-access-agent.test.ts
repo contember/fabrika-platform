@@ -15,12 +15,22 @@ import { join } from 'node:path'
 import { z } from 'zod/v4'
 import { planSweep } from '../testing/leak-sweep'
 
-const vocabulary = defineVocabulary({
-	app: 'notes',
-	dimensions: { workspace: {}, note: { in: 'workspace' } },
-	actions: { 'notes.read': 'Read notes', 'notes.write': 'Write notes' },
-	roles: { editor: { grants: ['notes.read', 'notes.write'] } },
-})
+/** One character more than an agent's grant can name. */
+const LONG = `notes.${'x'.repeat(188)}` as const
+
+/** `asks`: a grant to an agent must name each action of the notes. */
+const vocabularyOf = (asks: boolean) =>
+	defineVocabulary({
+		app: 'notes',
+		dimensions: { workspace: {}, note: { in: 'workspace' } },
+		actions: {
+			'notes.read': asks ? { label: 'Read notes', consent: 'explicit' } : 'Read notes',
+			'notes.write': asks ? { label: 'Write notes', consent: 'explicit' } : 'Write notes',
+			[LONG]: 'Do what takes many words',
+		},
+		roles: { editor: { grants: ['notes.read', 'notes.write'] } },
+	})
+const vocabulary = vocabularyOf(false)
 
 interface DB {
 	notes: { id: string; workspace_id: string; title: string }
@@ -36,13 +46,13 @@ const tables = defineTables(vocabulary, columns)({
 	},
 })
 
-const app = defineApp(vocabulary, tables)
+const notesApp = defineApp(vocabulary, tables)
 
 const Titles = z.strictObject({ titles: z.array(z.string()) })
 const NewNote = z.strictObject({ workspaceId: z.string(), title: z.string() })
 
 /** A group of the agent alone: the workspace's notes, or, planted, every workspace's; and a write in one workspace. */
-const contractOf = (leaky: boolean) => {
+const contractOf = (leaky: boolean, app = notesApp) => {
 	const notes = app.group({ callers: ['agent'] }, (r) => ({
 		list: r.query({ output: Titles, access: { action: 'notes.read', over: 'workspace' }, unscoped: { notes: 'read' } })
 			.handle(async ({ ctx }) => {
@@ -81,6 +91,24 @@ describe('an agent-only group in the endpoint access kit and the leak sweep', ()
 		const outcome = await leaky.leaked('api.notes.list', {})
 		expect(outcome.answered).toBe(true)
 		expect(outcome.leaked.length).toBeGreaterThan(0)
+	})
+
+	test('a case of an action that asks to be named (ADR-0109) is asked by an agent whose grant names it', async () => {
+		const kit = endpointAccessKit(serve(contractOf(false, defineApp(vocabularyOf(true), tables)), { database: scoped(tables) }), tables, database)
+		expect(await kit.leaked('api.notes.list', {})).toEqual({ answered: true, leaked: [] })
+	})
+
+	test('its grant names what a grant can: an ordinary action too long for one is left out', async () => {
+		const notes = defineApp(vocabularyOf(true), tables)
+		const group = notes.group({ callers: ['agent'] }, (r) => ({
+			count: r.query({ output: z.strictObject({ total: z.number() }), access: { anyOf: ['notes.read', LONG], app: true } }).handle(() => ({ total: 1 })),
+		}))
+		const kit = endpointAccessKit(
+			serve(notes.contract((c) => ({ api: c.rpc('/api', { notes: group }) })), { database: scoped(tables) }),
+			tables,
+			database,
+		)
+		expect(await kit.global('api.notes.count', {})).toEqual({ answered: true })
 	})
 
 	test('a mutation is asked with a write grant: a value of another workspace is refused', async () => {

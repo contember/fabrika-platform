@@ -1503,6 +1503,13 @@ get: r.query({
   and 30 mutations a minute, counted in the memory of each proxy instance, so a proxy of several instances lets more
   through; over it the answer is a 429 with `Retry-After`.
 - **In a test**, `kit.fetch` of `/mcp` with the token of `kit.agentGrant` is answered by the same service.
+- **An action an agent holds only by name**: `'finance.read': { label: 'Read finances', consent: 'explicit' }` in the
+  vocabulary, beside `held: 'relation'` or without it. A person's grant to an agent, or to another OAuth client, holds it
+  only when the grant names it: `read` alone does not, and neither does a pattern of a client's scope (`finance.*`, `*`).
+  Its tools and endpoints are then outside the grant. The person holds the action as before. IAM applies the rule at every
+  exchange, to grants given before the mark too. `kit.agentGrant` and the approval follow it: asking for the name narrows
+  and no longer asking widens (`action.consent`). The build refuses the mark on an action longer than an agent's grant can
+  name (193 characters).
 - **The approval** shows a new tool as a widening with its whole description, a changed one as a line that widens nothing
   and a removed one as a narrowing.
 

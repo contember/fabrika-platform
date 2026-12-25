@@ -25,6 +25,11 @@ const EDITOR_GRANTS = `editor: { grants: ['notes.read', 'notes.write']`
 const OWNER_NARROWED = edited(OWNER_GRANTS, `owner: { grants: ['notes.read', 'notes.write']`)
 /** The editor gains `notes.delete`: a widening only. */
 const EDITOR_WIDENED = edited(EDITOR_GRANTS, `editor: { grants: ['notes.read', 'notes.write', 'notes.delete']`)
+/** A new action that an agent holds only by name, which no role gives. */
+const ASKED_BY_NAME = edited(
+	`'notes.delete': 'Delete notes' }`,
+	`'notes.delete': 'Delete notes', 'notes.audit': { label: 'Audit notes', consent: 'explicit' } }`,
+)
 /** Both: the owner loses `notes.delete` while the editor gains it. */
 const BOTH = edited(EDITOR_GRANTS, `editor: { grants: ['notes.read', 'notes.write', 'notes.delete']`, OWNER_NARROWED)
 
@@ -35,7 +40,10 @@ interface World {
 	readonly logs: Map<string, string>
 	contract: string
 	/** What IAM holds for `notes@stage`, and every write it was asked for, with how many deploys had started then. */
-	readonly iam: { held: AppSchema | null; writes: Array<{ schema: AppSchema; deploysBefore: number; republishedBefore: number }> }
+	readonly iam: {
+		held: AppSchema | null
+		writes: Array<{ schema: AppSchema; needsConsent: boolean; deploysBefore: number; republishedBefore: number }>
+	}
 	/** What IAM answers the next write; it takes it otherwise. */
 	refuse: Array<Error | null>
 }
@@ -48,7 +56,12 @@ function world(): World {
 function iam(w: World): IamSchemaPort {
 	return {
 		apply: (input) => {
-			w.iam.writes.push({ schema: input.schema, deploysBefore: w.deploys.length, republishedBefore: w.republished.length })
+			w.iam.writes.push({
+				schema: input.schema,
+				needsConsent: input.needsConsent === true,
+				deploysBefore: w.deploys.length,
+				republishedBefore: w.republished.length,
+			})
 			const refusal = w.refuse.shift() ?? null
 			if (refusal !== null) return Promise.reject(refusal)
 			w.iam.held = input.schema
@@ -193,6 +206,26 @@ describe('a deploy that narrows access', () => {
 		expect(w.iam.held).toEqual(w.deploys[0]?.environment.access?.schema ?? null)
 	})
 
+	test('an IAM that does not know actions an agent holds only by name stops the deploy before the publish', async () => {
+		const w = world()
+		const before = await running(w)
+		w.contract = ASKED_BY_NAME
+		w.refuse = [new ReconcileSchemaError('scopes: required', 400)]
+		expect((await deploy(w)).status).toBe('failed')
+		// What it was asked to take is what it holds, so nothing of the running version changed there.
+		expect(w.iam.writes).toEqual([{ schema: before, needsConsent: true, deploysBefore: 0, republishedBefore: 0 }])
+		expect(w.deploys).toEqual([])
+
+		w.iam.writes.length = 0
+		expect((await deploy(w)).status).toBe('succeeded')
+		expect(w.iam.writes.map(({ needsConsent, deploysBefore }) => [needsConsent, deploysBefore])).toEqual([[true, 0], [false, 1]])
+		expect(w.iam.held?.consentActions).toEqual([{ action: 'notes.audit', description: 'Audit notes' }])
+		// The next version has nothing new to ask.
+		w.iam.writes.length = 0
+		expect((await deploy(w)).status).toBe('succeeded')
+		expect(w.iam.writes).toHaveLength(1)
+	})
+
 	test('a deploy that narrows nothing writes the schema once, after the publish', async () => {
 		const w = world()
 		await running(w)
@@ -276,6 +309,30 @@ describe('narrowingOf', () => {
 		const dropped = narrowingOf(after, { ...without, roles: base.roles, workloads: [{ kind: 'job', name: 'digest', actions: ['notes.read'] }] })
 		if (dropped.kind !== 'narrowing') throw new Error(`expected a narrowing, got ${dropped.kind}`)
 		expect([dropped.schema.actions, dropped.schema.relationActions]).toEqual([base.actions, undefined])
+	})
+
+	test('an action an agent must name from now on is marked ahead, and one that need not be named any more keeps its mark', () => {
+		const [first, ...others] = base.actions
+		if (first === undefined) throw new Error('the base declares no action')
+		const asking: AppSchema = { ...base, actions: others, consentActions: [first] }
+
+		const narrowing = narrowingOf(base, asking)
+		if (narrowing.kind !== 'narrowing') throw new Error(`expected a narrowing, got ${narrowing.kind}`)
+		expect(narrowing.schema).toEqual(asking)
+		expect(narrowingOf(asking, base)).toEqual({ kind: 'none' })
+		expect(narrowingOf(asking, asking)).toEqual({ kind: 'none' })
+	})
+
+	test('an action both marks fall on is held as the running version holds it, and asked for by name already', () => {
+		const relation = { action: 'mail.read' }
+		const { relationActions: _none, ...plain } = base
+		const roles = { ...base.roles, colleague: { name: 'colleague', permissions: [], via: { owner: ['mail.read'] } } }
+		const before: AppSchema = { ...plain, roles, relationActions: [relation] }
+		const after: AppSchema = { ...plain, roles, consentActions: [{ ...relation, held: 'relation' }] }
+
+		const narrowing = narrowingOf(before, after)
+		if (narrowing.kind !== 'narrowing') throw new Error(`expected a narrowing, got ${narrowing.kind}`)
+		expect(narrowing.schema).toEqual(after)
 	})
 
 	test('a schema that only adds narrows nothing', () => {

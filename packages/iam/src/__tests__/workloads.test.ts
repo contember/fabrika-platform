@@ -243,6 +243,7 @@ describe('an installation upgraded to the public workload kind', () => {
 				migrationFile('0050_request_client.sql'),
 				migrationFile('0055_workload_key_sequence.sql'),
 				migrationFile('0060_relation_actions.sql'),
+				migrationFile('0066_action_consent.sql'),
 			].join('\n'),
 		)
 		const workloads: AppSchema['workloads'] = [
@@ -699,8 +700,12 @@ describe('the issuance order of a workload key', () => {
 
 describe('an installation upgraded to numbered workload keys', () => {
 	test('a key issued before the upgrade stays through the first issuance that keeps it, and goes with the next', async () => {
-		// The reconcile of this release also writes the column of 0060, later and independent.
-		const h = createHarness([migrationsBefore('0055_workload_key_sequence.sql'), migrationFile('0060_relation_actions.sql')].join('\n'))
+		// The reconcile of this release also writes the columns of 0060 and 0066, later and independent.
+		const h = createHarness(
+			[migrationsBefore('0055_workload_key_sequence.sql'), migrationFile('0060_relation_actions.sql'), migrationFile('0066_action_consent.sql')].join(
+				'\n',
+			),
+		)
 		expect((await reconcile(h, schema([{ kind: 'job', name: 'nightly', actions: ['notes.purge'] }]))).status).toBe(200)
 		const principalId = '0190a000-0000-7000-8000-0000000000aa'
 		const legacy = '0190a000-0000-7000-8000-0000000000bb'

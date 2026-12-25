@@ -219,6 +219,12 @@ bun test               # agent · app-environment · canonical-path · client-ad
   relationActions)` names the ones an entry list holds any other way, a pattern included, and
   `withoutDirectRelationActions` gives the list without them, a pattern spelled out as the actions it still covers. IAM and
   the framework both use them; `permits` itself knows no such rule, so never decide such an action with it alone.
+- **An action of `consentActions` leaves a client's entries unless the grant names it** (ADR-0109). `withoutUnnamed` does
+  it from a `ConsentRule` (the catalogue and the marked names), and spells a pattern out as the actions it still covers. IAM
+  alone applies it, at the exchange; the proxy and the application read the token it signed. `schema-actions.ts` is the one
+  reader and writer of a schema's three action lists: `actionLists` puts an action into one of them, `declaredActions`
+  reads them back. A marked action stands in `consentActions` alone, `held` beside it, so an IAM that does not know the
+  list refuses the schema.
 
 ## Notes
 

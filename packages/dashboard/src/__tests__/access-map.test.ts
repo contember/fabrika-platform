@@ -114,6 +114,12 @@ describe('the access map in the console', () => {
 		expect(section(environment('prod', MAP))).not.toContain(words)
 	})
 
+	test('an action an agent holds only by name says so, and no other action does', () => {
+		const words = 'an agent holds it only when its person allows it by name'
+		expect(section(environment('prod', { ...MAP, actions: [{ ...READ, consent: 'explicit' }, WRITE] }))).toContain(words)
+		expect(section(environment('prod', MAP))).not.toContain(words)
+	})
+
 	test('an action with more than eight endpoints folds the rest under a count', () => {
 		const html = section(environment('prod', MAP))
 		expect(html).toContain('2 more</summary>')

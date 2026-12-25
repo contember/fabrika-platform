@@ -1,8 +1,9 @@
 import { appSchemaSchema } from '@fabrika/auth'
 import {
-	type AppActionDef,
 	type AppDelegationDef,
 	type AppLinkMountDef,
+	type DeclaredAction,
+	declaredActions,
 	type DimensionValue,
 	type DimensionValueSource,
 	LOCALES,
@@ -12,6 +13,7 @@ import {
 import {
 	type AppDto,
 	type AppInput,
+	type AppSchemaActionDto,
 	type AppSchemaDto,
 	type ListRolesInput,
 	type PutAppSchemaResponse,
@@ -19,7 +21,7 @@ import {
 	type RoleDto,
 	type SetReturnOriginsRequest,
 } from '@fabrika/iam-contract'
-import type { z } from 'zod'
+import { z } from 'zod'
 import { parsePresentation } from '../app-presentation'
 import { normalizeOrigin } from '../handoff'
 import type { AppActionRow, DirectHolds, RelationOnlyRemoval } from '../repositories/app-schema'
@@ -107,11 +109,15 @@ function appSchemaError(issues: readonly z.ZodIssue[]): string {
 	if (field === 'displayName') return issue?.code === 'custom' ? issue.message : 'displayName must be a string'
 	if (field === 'terminal') return issue?.code === 'custom' ? issue.message : "terminal must be { identify: '/path' }"
 	if (field === 'relationActions') return 'relationActions must be an array of { action, description? }'
+	if (field === 'consentActions') return "consentActions must be an array of { action, description?, held?: 'relation' }"
 	if (key === undefined) return 'scopes and actions must be arrays'
 	return field === 'scopes'
 		? 'each scope needs a non-empty `type` and, when present, a non-empty `label`, `in`, `creator` and `members`'
 		: 'each action needs a non-empty `action` and, when present, a non-empty `description`'
 }
+
+/** `consent`: the marks of `consentActions` (ADR-0109). */
+const needingSchema = z.strictObject({ needs: z.array(z.enum(['consent'])), schema: z.unknown() })
 
 /**
  * Reconcile an app's declared vocabulary (idempotent): upsert its scopes/actions and
@@ -122,12 +128,16 @@ function appSchemaError(issues: readonly z.ZodIssue[]): string {
  * `?directHolds=keep` leaves stored grants and policies as they are where the schema declares an action they name held
  * through a relation only (ADR-0103): they give nothing, and a deploy that may still return to the schema before it
  * loses nothing. The same body without it takes them away.
+ *
+ * `{ needs, schema }` is the same write from a caller whose schema an older IAM would store without a part of it: that one
+ * finds no schema in the body and answers 400. An IAM that lacks one of the named needs answers 400 too.
  */
 export async function putAppSchema(c: AdminContext, app: string): Promise<Response> {
 	// No knownApps gate: an app's FIRST schema reconcile is how it REGISTERS itself (this endpoint is
 	// admin-gated). After this, `db.listKnownApps()` surfaces the app id across the schema tables.
 	const body = await readJson(c.request)
-	const parsed = appSchemaSchema.safeParse(body)
+	const needing = needingSchema.safeParse(body)
+	const parsed = appSchemaSchema.safeParse(needing.success ? needing.data.schema : body)
 	if (!parsed.success) {
 		return error(400, appSchemaError(parsed.error.issues))
 	}
@@ -195,7 +205,10 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 	}
 	// A direct hold of an action the schema holds through a relation only gives nothing any more. Unless the caller keeps
 	// them, each grant and custom policy that names one loses it in the reconcile's own transaction, with its own record.
-	const relationActions = schema.relationActions ?? []
+	const declared = declaredActions(schema)
+	const written = ({ action, description, consent }: DeclaredAction) => ({ action, description: description ?? null, consent: consent ?? null })
+	const relationActions = declared.filter((action) => action.held === 'relation')
+	const consentActions = declared.filter((action) => action.consent === 'explicit').map(({ action }) => action)
 	const removals: DirectHolds = directHolds === 'keep' ? 'keep' : {
 		holds: () => c.services.repositories.appSchema.listDirectHolds(app, relationActions.map((action) => action.action)),
 		event: (hold) => relationOnlyEvent(c, app, hold),
@@ -214,8 +227,8 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 				values: s.values ?? null,
 				valueSource: s.valueSource ?? null,
 			})),
-			actions: schema.actions.map((a) => ({ action: a.action, description: a.description ?? null })),
-			relationActions: relationActions.map((a) => ({ action: a.action, description: a.description ?? null })),
+			actions: declared.filter((action) => action.held === undefined).map(written),
+			relationActions: relationActions.map(written),
 			roles: Object.entries(schema.roles).map(([roleKey, def]) => ({
 				roleKey,
 				name: def.name,
@@ -244,8 +257,9 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 			resourceId: app,
 			metadata: {
 				scopes: schema.scopes.length,
-				actions: schema.actions.length,
+				actions: declared.length - relationActions.length,
 				...(relationActions.length === 0 ? {} : { relationActions: relationActions.map((action) => action.action) }),
+				...(consentActions.length === 0 ? {} : { consentActions }),
 				roles: Object.keys(schema.roles),
 				contract: schema.contract === true,
 				links: Object.keys(schema.links ?? {}),
@@ -338,8 +352,12 @@ async function readAppSchemaDto(c: AdminContext, app: string): Promise<AppSchema
 	}
 }
 
-function actionOf(row: AppActionRow): AppActionDef {
-	return { action: row.action, ...(row.description !== null ? { description: row.description } : {}) }
+function actionOf(row: AppActionRow): AppSchemaActionDto {
+	return {
+		action: row.action,
+		...(row.description !== null ? { description: row.description } : {}),
+		...(row.consent === null ? {} : { consent: row.consent }),
+	}
 }
 
 /**

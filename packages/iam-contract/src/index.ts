@@ -401,9 +401,10 @@ export interface RoleDto extends RoleDef {
 /**
  * The body of `PUT /admin/apps/:app/schema` — one of the two surviving REST operations, because a
  * deploy step reconciles an app's vocabulary from outside the installation. It IS the core
- * `AppSchema`; `reconcileSchema` in `@fabrika/auth` sends exactly this.
+ * `AppSchema`; `reconcileSchema` in `@fabrika/auth` sends exactly this. With `needs` it is refused by an IAM that would
+ * store the schema without what they name: `consent` for the marks of `consentActions` (ADR-0109).
  */
-export type PutAppSchemaRequest = AppSchema
+export type PutAppSchemaRequest = AppSchema | { needs: 'consent'[]; schema: AppSchema }
 
 /** What a reconcile took from one grant or custom policy: actions the schema now holds through a relation only. */
 export interface RelationOnlyRemovalDto {
@@ -423,14 +424,19 @@ export interface PutAppSchemaResponse extends AppSchemaDto {
 	relationOnlyRemovals?: RelationOnlyRemovalDto[]
 }
 
+/** One action of an app's vocabulary; `consent` when an agent's grant holds it only by its name (ADR-0109). */
+export interface AppSchemaActionDto extends AppActionDef {
+	consent?: 'explicit'
+}
+
 /** GET schema response — the app's scopes, actions, and origin='app' roles. */
 export interface AppSchemaDto {
 	app: string
 	scopes: AppScopeDef[]
 	/** The actions a grant, a policy or a key may name. */
-	actions: AppActionDef[]
+	actions: AppSchemaActionDto[]
 	/** The actions held through a relation only, which a role gives under `via`; absent when the app declares none. */
-	relationActions?: AppActionDef[]
+	relationActions?: AppSchemaActionDto[]
 	/** role_key -> def, origin='app' only (reconciled from code). */
 	roles: Record<string, RoleDef>
 	/** Share-link mounts; absent when the app declares none. */

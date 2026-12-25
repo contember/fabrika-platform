@@ -218,6 +218,8 @@ describe('approval categories', () => {
 		['a role that gains an action through a relation', line({ effect: 'widens', rule: 'role.via' }), ['role-actions']],
 		['an action no longer held through a relation only', line({ effect: 'widens', rule: 'action.held' }), ['role-actions']],
 		['an action newly held through a relation only', line({ effect: 'narrows', rule: 'action.held' }), []],
+		['an action an agent need not name any more', line({ effect: 'widens', rule: 'action.consent' }), ['role-actions']],
+		['an action an agent must name', line({ effect: 'narrows', rule: 'action.consent' }), []],
 		['a job that holds a relation-only action', line({ effect: 'widens', rule: 'job.relation-action' }), ['role-actions']],
 		['a role opened to externals', line({ effect: 'widens', rule: 'role.external' }), ['role-external']],
 		['a new role', line({ effect: 'widens', rule: 'role.added' }), ['role-added']],
