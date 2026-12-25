@@ -799,6 +799,48 @@
 			"enum_labels": []
 		},
 		{
+			"table_name": "fabrika_live_changes",
+			"view": false,
+			"column_name": "tx",
+			"type_name": "xid8",
+			"type_type": "b",
+			"type_category": "U",
+			"nullable": false,
+			"generated": "no",
+			"computed": false,
+			"formatted_type": "xid8",
+			"keyed": true,
+			"enum_labels": []
+		},
+		{
+			"table_name": "fabrika_live_changes",
+			"view": false,
+			"column_name": "topic",
+			"type_name": "text",
+			"type_type": "b",
+			"type_category": "S",
+			"nullable": false,
+			"generated": "no",
+			"computed": false,
+			"formatted_type": "text",
+			"keyed": true,
+			"enum_labels": []
+		},
+		{
+			"table_name": "fabrika_live_changes",
+			"view": false,
+			"column_name": "at",
+			"type_name": "timestamptz",
+			"type_type": "b",
+			"type_category": "D",
+			"nullable": false,
+			"generated": "default",
+			"computed": false,
+			"formatted_type": "timestamp with time zone",
+			"keyed": false,
+			"enum_labels": []
+		},
+		{
 			"table_name": "fabrika_migrations",
 			"view": false,
 			"column_name": "bundle",

@@ -57,8 +57,8 @@ object, or the nodes its relations reach. `liveReach` turns the capability into 
 page also asks by the clock. Where a caller's relations reach is read from the database once for a request, by the same
 rows and conditions that the reads themselves use.
 
-**A topic never leaves the server.** It names a table, a node and at times a person, and the names alone say what there
-is. Whoever delivers a change gives the page an identifier of the page's own read and nothing else.
+**The name of a topic never leaves the application.** It holds a table, a node and at times a person, and that alone says
+what there is. The hub and the page know a topic by its fingerprint under the environment's key (ADR-0105).
 
 **This is held by a test that knows nothing of topics.** `live-topics.test.ts` writes random rows into an application
 that has every form of the policy once, and asks each of some two thousand reads before and after. A reader whose topic
