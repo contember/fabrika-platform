@@ -226,6 +226,34 @@ describe('the provider and the live connection', () => {
 		await page.unmount()
 	})
 
+	test('a page none of whose views names the caller is emptied for another person just as well, and only then', async () => {
+		const world = application('socket')
+		const seen: string[] = []
+		function Titles(): ReactNode {
+			const notes = useQuery(names.notes.window, { workspaceId: 'w1', limit: 1, offset: 0 })
+			seen.push(notes.data?.items[0]?.title ?? notes.status)
+			return null
+		}
+		world.state.grantMs = 0
+		const page = await mount(
+			<FabrikaProvider clients={[createClient(liveContract, 'api', { fetch: world.fetch })]} fetch={world.fetch}>
+				<Titles />
+			</FabrikaProvider>,
+		)
+		await settle()
+		await Socket.opened[0]?.hello()
+		await comesBack()
+		seen.length = 0
+		world.state.title = 'Second'
+		await comesBack()
+		expect([seen.at(-1), seen.includes('loading')]).toEqual(['Second', false])
+		Object.assign(world.state, { person: 'Bob', title: 'Of Bob' })
+		seen.length = 0
+		await comesBack()
+		expect([...new Set(seen)].filter((title) => title !== 'Second')).toEqual(['loading', 'Of Bob'])
+		await page.unmount()
+	})
+
 	test('an answer that comes late brings nobody back, and an answer to another person empties the page by itself', async () => {
 		const world = application('socket')
 		const held: (() => void)[] = []

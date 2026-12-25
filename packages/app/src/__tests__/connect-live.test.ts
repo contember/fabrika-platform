@@ -7,6 +7,7 @@ import { LIVE_RENEW_PATH, LIVE_SOCKET_PATH } from '@fabrika/auth-core'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
 import { z } from 'zod/v4'
+import { PagePerson } from '../client/caller'
 import { BunLive, type LiveSocketData } from '../live/bun'
 import { LIVE_CONNECTION_HEADER } from '../live/protocol'
 import { after, caller, cleaned, grantOf, keys, until } from './fixtures/live-pages'
@@ -49,6 +50,7 @@ function application(way?: 'socket' | 'poll') {
 				case '/desk/__fabrika-config.json':
 					return Response.json({ dsn: null, release: 'v1', environment: 'test', ...(way === undefined ? {} : { live: way }) })
 				case '/desk/__fabrika-me.json':
+					if (state.person === '') return new Response(null, { status: 401 })
 					return Response.json({ label: state.person, email: `${state.person}@example.com`, actions: { app: [], scopes: [] } })
 				case LIVE_SOCKET_PATH: {
 					const response = await live.open(request, caller(state.person), searchParams.get('v'))
@@ -131,6 +133,27 @@ function page(app: ReturnType<typeof application>, more: Partial<ConnectLiveOpti
 
 const OFF: LiveStatus = { state: 'off', syncedAt: null, newVersion: false, connection: null }
 
+describe('whose a page is', () => {
+	const [ann, bob] = ['Ann', 'Bob'].map((label) => ({ label, email: `${label}@example.com`, actions: { app: [], scopes: [] } }))
+
+	test('is another person’s only where somebody else had it', () => {
+		const person = new PagePerson()
+		expect(person.asks()(ann)).toBe('another')
+		person.begins()(ann)
+		expect([person.asks()(undefined), person.asks()(ann), person.asks()(bob), person.asks()(null)]).toEqual([null, 'same', 'another', 'another'])
+		person.begins()(null)
+		expect([person.asks()(null), person.asks()(bob), person.asks()(bob)]).toEqual(['same', 'signed in', 'same'])
+	})
+
+	test('is not learned from a document asked for before the page was emptied', () => {
+		const person = new PagePerson()
+		const [begun, asked] = [person.begins(), person.asks()]
+		person.begins()(bob)
+		begun(ann)
+		expect([asked(ann), person.asks()(bob)]).toEqual([null, 'same'])
+	})
+})
+
 describe('connectLive', () => {
 	test('connects, reads again when the person comes back, and drops everything when their access ends', async () => {
 		const app = application('socket')
@@ -174,6 +197,26 @@ describe('connectLive', () => {
 		window.dispatchEvent(restored)
 		await until(() => log.length === 5)
 		expect(log.slice(3)).toEqual(['wipe', 'read'])
+	})
+
+	test('empties the page once for each person, and for nobody too', async () => {
+		const app = application('socket')
+		browser(`${app.origin}/desk/notes`)
+		const log: string[] = []
+		const { live } = page(app, {
+			refresh: async () => log.push('read') > 0,
+			wipe: () => void log.push('wipe'),
+		})
+		await until(() => live.status.state === 'live')
+		await Bun.sleep(50)
+		for (const person of ['bob', 'bob', '', '', 'carl']) {
+			app.state.person = person
+			const count = log.length
+			window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+			await until(() => log.slice(count).includes('read'))
+			await Bun.sleep(50)
+		}
+		expect(log).toEqual(['wipe', 'read', 'read', 'wipe', 'read', 'read', 'read'])
 	})
 
 	test('takes a person for another where it could not learn whose the page was', async () => {
