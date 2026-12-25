@@ -33,7 +33,7 @@ import { liveSite } from '../implement/live-site'
 import { LiveKeys } from '../live/grant'
 import type { LiveEnd } from '../live/hub'
 import type { LivePort } from '../live/port'
-import { LiveTeller } from '../live/telling'
+import { ASK_AGAIN_MS, LiveTeller } from '../live/telling'
 
 const inRoom = { columns: ['room_id'], table: 'rooms', references: ['id'] }
 const actions = { read: 'letters.read' }
@@ -150,6 +150,7 @@ class World {
 	readonly #running = new AsyncLocalStorage<Action>()
 	readonly #actions = new Set<Action>()
 	#gates: { readonly action: Action; readonly of: Process | null; readonly open: () => void }[] = []
+	readonly #waiting: (() => void)[] = []
 	/** The transaction that takes its time: on SQLite whoever writes waits for it. */
 	#holding: Action | null = null
 	readonly #endings = new Map<string, Ending>()
@@ -220,13 +221,15 @@ class World {
 		return new LiveTeller({
 			to: { hub, keys },
 			tables: TABLES[release],
+			standing: changes.standing(TABLES[release]),
 			data: this.#data,
 			unanswered: async () => {},
+			silent: async () => {},
 			changes: {
 				...changes,
-				waiting: async (session) => {
+				waiting: async (session, standing) => {
 					this.#current().looked = { commits: this.#commits, stood: this.#stood }
-					const waiting = await changes.waiting(session)
+					const waiting = await changes.waiting(session, standing)
 					if (!this.calm && this.#random() < 0.2) {
 						this.story.push('    a look for ends takes its time')
 						await this.#gate(process())
@@ -386,6 +389,7 @@ class World {
 			const telling = live.send()
 			await telling?.ended
 			await telling?.told
+			await telling?.after
 		})
 	}
 
@@ -411,7 +415,8 @@ class World {
 					`-#${name}`,
 					`-people.id.account=id-${name}`,
 				])
-				const stood = await runFixedStatement(session, "delete from fabrika_live_changes where batch = '' returning topic", [])
+				const taken = "update fabrika_live_changes set topic = '!', at = ? where batch = '' and topic <> '!' returning topic"
+				const stood = await runFixedStatement(session, taken, [Date.now()])
 				if (stood.length > 0) {
 					await runFixedStatement(session, "insert into fabrika_live_changes (topic, at) values ('-*', ?) on conflict do nothing", [Date.now()])
 				}
@@ -456,7 +461,19 @@ class World {
 		return runFixedStatement(sessionOf({ database: this.#database }), sql, [])
 	}
 
+	/** In place of `setTimeout`: whoever looks again whether a round is over does so with the next step. */
+	wait(resolve: () => void): void {
+		const action = this.#current()
+		action.waits++
+		this.#waiting.push(() => {
+			action.waits--
+			resolve()
+		})
+	}
+
 	async step(): Promise<void> {
+		for (const goOn of this.#waiting.splice(0)) goOn()
+		await this.#settled()
 		const of = this.#pick(this.#processes)
 		const chance = this.#random()
 		if (chance < 0.2) await this.#site(of, [this.#letter()], [], this.#holding === null && this.#random() < 0.2)
@@ -551,9 +568,9 @@ function suite(name: string, database: Database | null, worlds: number, schema =
 			})
 		}
 
+		const count = Number(process.env['LIVE_WORLDS'] ?? worlds)
 		test('no change after an end that its look could see, and no end lost', async () => {
 			const first = Number(process.env['FABRIKA_TEST_SEED'] ?? Math.floor(Math.random() * 1e9))
-			const count = Number(process.env['LIVE_WORLDS'] ?? worlds)
 			let told = 0
 			for (let seed = first; seed < first + count; seed++) {
 				await testLiveTriggers(database, TABLES.new)
@@ -561,12 +578,16 @@ function suite(name: string, database: Database | null, worlds: number, schema =
 				if (database.dialect === 'sqlite') await run('update world_clock set ahead = 0')
 				const world = new World(database, randomOf(seed), schema)
 				const clock = spyOn(Date, 'now').mockImplementation(() => Math.floor(world.now))
+				const real = globalThis.setTimeout
+				const later = (work: () => void, ms?: number) => ms === ASK_AGAIN_MS ? world.wait(work) : real(work, ms)
+				globalThis.setTimeout = Object.assign(later, real)
 				const logs = [spyOn(console, 'error').mockImplementation(() => {}), spyOn(console, 'warn').mockImplementation(() => {})]
 				try {
 					for (let step = 0; step < 30 && world.broken.length === 0; step++) await world.step()
 					if (world.broken.length === 0) await world.rest()
 				} finally {
 					clock.mockRestore()
+					globalThis.setTimeout = real
 					for (const log of logs) log.mockRestore()
 				}
 				if (world.broken.length > 0) {
@@ -575,7 +596,8 @@ function suite(name: string, database: Database | null, worlds: number, schema =
 				told += world.published
 			}
 			expect(told).toBeGreaterThan(count)
-		}, 60_000)
+			// A world takes a second or two on Postgres, and several times that on a machine that is busy.
+		}, 60_000 + count * 5_000)
 	})
 }
 

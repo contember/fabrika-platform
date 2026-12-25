@@ -1501,7 +1501,7 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   table, a view or anything else stops the deploy with `live_triggers_foreign`. A test kit puts them in place in the
   database `testDatabase` opened, before its first call.
 - What nobody told within 5 s, because the process died or the hub was away, the next write or renewal of any process
-  tells. After ten minutes it is deleted, but for whose access ended.
+  tells. After ten minutes it is deleted, whether or not anything can be told, but for whose access ended.
 - The views of `readers` are asked by one round at a time in a process, after the rest was told and for two seconds each at
   most. A view that fails or takes longer is not asked again: the log says `live_readers_failed`, and its readers' pages
   find out by the clock.
@@ -1509,6 +1509,15 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   away, so everybody's grants end with it. The pages keep what they show, connect again after 5 to 8 s and read. The release
   that still serves tells of no change from then on, and its pages refresh by the clock until they load the next one. After
   a rollback the same happens in the other direction.
+- **An application tells of a change only while the triggers in its database are those of its own deploy.** On Cloudflare
+  with Postgres the deploy names them in `FABRIKA_LIVE_TRIGGERS`, elsewhere the application puts them in place itself. When
+  others have stood for ten minutes, the log says `live_triggers_not_ours`, and Operations gets a `LiveTriggersNotOurs`
+  issue, once an hour from each process. Writes work, and the pages refresh by the clock. The reason is in the message and
+  in the tag `why`:
+  - `none`: no deploy put any there. Deploy again with a platform that knows `realtime`.
+  - `unfinished`: a deploy took them away and did not put them back. Its log says where it failed. Deploy again.
+  - `other`: they are of another deploy. An old process is left, or the last deploy ended before it started the new version.
+  - `form`: the platform and the application are of releases that write changes down differently. Update the older one.
 - A migration writes no change down, and one that drops or retypes a column so that a trigger could not run drops the table's
   live triggers with it. They are back after the last migration. What is written in between is told to nobody.
 - The triggers run with the rights of whoever writes. `permission denied for table fabrika_live_changes` on a write means a

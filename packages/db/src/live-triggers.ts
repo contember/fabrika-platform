@@ -31,13 +31,17 @@ export interface SqliteLiveTrigger {
 }
 
 /**
- * What the topics mean, beside the contract. It moves when a release reads what another wrote as something else, and not
- * when the triggers only write the same in a better way: the platform's release writes them, the application's reads them.
+ * What the triggers write down and what it means, beside the contract. It moves when a release makes something else of the
+ * same contract that a release from before it would miss or read as something else (`live-form.test.ts`): on Cloudflare the
+ * platform's release writes the triggers, and the application's own reads what they wrote.
  */
 const LIVE_FORM = 1
 
-/** `LiveTriggerFunction.standing` of the triggers of `tables`. */
-export const liveStanding = (tables: LiveTables): string => `!${sha256Hex(`${LIVE_FORM} ${canonicalJson(tables)}`)}`
+/** `LiveTriggerFunction.standing` of the triggers of `tables`: their form, and what they were made of. */
+export const liveStanding = (tables: LiveTables): string => `!${LIVE_FORM}.${sha256Hex(canonicalJson(tables))}`
+
+/** Whether the triggers that `standing` names are of the form this release reads. */
+export const readsStanding = (standing: string): boolean => standing.startsWith(`!${LIVE_FORM}.`)
 
 /**
  * How many changes the triggers mark for the readers of an access view (`live.readers`, `live-readers.ts`): none of a

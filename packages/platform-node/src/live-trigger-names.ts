@@ -20,6 +20,9 @@ export const LIVE_NEW_ROWS = `${LIVE_OBJECT_PREFIX}new`
  */
 export const LIVE_EVERYBODY = '-*'
 
+/** In place of `LiveTriggerFunction.standing` while no release's triggers stand: a deploy has begun and not ended. */
+export const LIVE_NONE_STAND = '!'
+
 /** The function that writes down what a statement changed in one table. Its three triggers are the same for every table. */
 export interface LiveTriggerFunction {
 	readonly name: string

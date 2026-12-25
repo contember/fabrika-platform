@@ -9,6 +9,7 @@ import {
 	FABRIKA_FILE_RETENTION_DAYS,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
+	FABRIKA_LIVE_TRIGGERS,
 	FABRIKA_OPS_KEY_DIGESTS,
 	PLATFORM_RECEIVERS,
 	platformTransportVariables,
@@ -39,6 +40,7 @@ const PUBLIC_FRAMEWORK_VARIABLES: ReadonlySet<string> = new Set([
 	// `platform` is eight characters, so a secret scrubber would redact the word wherever a message names it.
 	'FABRIKA_EMAIL_PROVIDER',
 	FABRIKA_CONTRACT_DIGEST,
+	FABRIKA_LIVE_TRIGGERS,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
 	// Digests of the ops keys, which are no credential; the object names are words (`application`) a message carries.

@@ -436,7 +436,7 @@ test('on SQLite a look for ends names what was written by hand and reads it at o
 	})
 	byHand()
 	const changes = liveChanges()
-	expect(await changes.waiting(sessionOf({ database }))).toMatchObject({ end: { written: ['-#ann'] } })
+	expect(await changes.waiting(sessionOf({ database }), changes.standing(live))).toMatchObject({ end: { written: ['-#ann'] } })
 	expect(storage.sql.exec('select 1 from fabrika_live_changes where batch is null').toArray()).toHaveLength(1)
 	expect(between).toEqual([])
 })

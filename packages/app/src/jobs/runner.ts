@@ -310,6 +310,8 @@ interface RunnerContext {
 	readonly live: LiveReach
 	/** What the run's transactions still tell the hub: the run ends after it, its attempts do not wait. It never rejects. */
 	readonly telling?: Promise<void>[]
+	/** What is done besides (`Telling.after`): no run waits for it, only the process or the event that ran them. */
+	readonly after?: Promise<void>[]
 }
 
 export interface JobBindingInput {
@@ -1035,11 +1037,28 @@ type Acquisition = 'wait' | 'try' | { readonly fence: LeaseFence }
  */
 type Retries = 'inline' | 'durable'
 
+/** `runs`, and what is told besides of what they committed: every lease is free by then, and only the process waits for it. */
+async function runJob(
+	job: BoundJob,
+	context: RunnerContext,
+	clock: JobClock,
+	acquisition: Acquisition,
+	control: RunControl,
+	retries: Retries,
+): Promise<JobRunResult> {
+	const after: Promise<void>[] = []
+	try {
+		return await runs(job, { ...context, after }, clock, acquisition, control, retries)
+	} finally {
+		await Promise.all(after)
+	}
+}
+
 /**
  * A run of the job, then one more while a kick arrived after the last one started and it succeeded. Once the run's
  * control aborted, no follow-up run starts: the pending flag stays for the schedule.
  */
-async function runJob(
+async function runs(
 	job: BoundJob,
 	context: RunnerContext,
 	clock: JobClock,
@@ -1620,7 +1639,10 @@ function kitJobContext(
 		})
 		// Not a part of the attempt: a hub that answers late must not run again what was committed.
 		const telling = live.send()
-		if (telling !== null) context.telling?.push(telling.told)
+		if (telling !== null) {
+			context.telling?.push(telling.told)
+			context.after?.push(telling.after)
+		}
 		return result
 	}
 	const claims = <R>(work: (session: Session) => Promise<R>) => committing(liveSite(context.live, job, () => {}), work)

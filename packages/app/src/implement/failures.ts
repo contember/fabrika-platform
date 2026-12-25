@@ -6,7 +6,7 @@
 // The author's own run (`fabrika app dev`, a test that passes `revealHandlerErrors`) also sees what was thrown, whole,
 // beside the log line; no deployed application sets that sink.
 
-import { CAPABILITY_ERRORS, CapabilityError, QUERY_REFUSALS, QueryRefusedError } from '@fabrika/db/framework'
+import { CAPABILITY_ERRORS, CapabilityError, type LiveSilence, QUERY_REFUSALS, QueryRefusedError } from '@fabrika/db/framework'
 import { isStructuralError } from '../errors'
 import type { OperationsReporter } from '../jobs/report'
 import { CAPABILITY_REFUSALS, CapabilityRefusedError } from './capability'
@@ -83,6 +83,15 @@ export function failureReason(error: unknown): FailureReason | null {
 		return { reason: error.reason, text: QUERY_REFUSALS[error.reason] }
 	}
 	return null
+}
+
+/** Why no open page is told of a change, and what the operator does about it (ADR-0106). */
+const LIVE_SILENCES: Readonly<Record<LiveSilence, string>> = {
+	none: 'no deploy put live triggers into its database; deploy it again with a platform that knows `realtime`',
+	unfinished: 'the last deploy took the live triggers away and did not put them back; see where it failed, and deploy again',
+	form: "the live triggers in its database are of another release of the framework than its own; bring the platform's and the application's together",
+	other:
+		'the live triggers in its database are of another deploy; deploy the version that is to serve again, or stop the process that is left of an older one',
 }
 
 export interface RequestFailure {
@@ -177,6 +186,19 @@ export class FailureReports {
 			message: `${view} did not answer who reads the changed rows of ${table}`,
 			tags: { table, view, code: 'live_readers_failed' },
 			error,
+		})
+	}
+
+	/** Open pages are told of no change and ask by the clock, as the live triggers in the database are not this version's. Never rejects. */
+	silent(why: LiveSilence): Promise<void> {
+		const what = `open pages are told of no change: ${LIVE_SILENCES[why]}`
+		console.error(`fabrika: ${what}: live_triggers_not_ours`)
+		if (this.#reporter === null || !this.#budget.admit()) return Promise.resolve()
+		return this.#reporter.report({
+			fingerprint: ['fabrika-live-triggers-not-ours', why],
+			type: 'LiveTriggersNotOurs',
+			message: what,
+			tags: { why, code: 'live_triggers_not_ours' },
 		})
 	}
 

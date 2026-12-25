@@ -5,7 +5,7 @@
 // `migrateSqlite` commits each file on its own; `planSqliteMigrations` applies every pending file of every bundle in one
 // transaction, which the migrating boot of an application's object uses (ADR-0069 §3). Runs inside a Worker: no Bun import.
 
-import { LIVE_EVERYBODY, LIVE_OBJECT_PREFIX } from '@fabrika/platform-node/sql'
+import { LIVE_EVERYBODY, LIVE_NONE_STAND, LIVE_OBJECT_PREFIX } from '@fabrika/platform-node/sql'
 import { LIVE_CHANGES_TABLE } from './migrations'
 
 /** What the runner needs of the database; a Durable Object's `storage.sql.exec` and `storage.transactionSync` fit it. */
@@ -383,8 +383,14 @@ function dropTriggers(target: SqliteMigrationTarget): void {
 	const standing = target.exec(LIVE_TRIGGERS).toArray()
 	if (standing.length === 0) return
 	for (const { name } of standing) target.exec(`DROP TRIGGER "${String(name).replaceAll('"', '""')}"`)
-	target.exec(`DELETE FROM ${LIVE_CHANGES_TABLE} WHERE batch = ''`)
+	markStanding(target, LIVE_NONE_STAND)
 	target.exec(`INSERT INTO ${LIVE_CHANGES_TABLE} (topic, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, LIVE_EVERYBODY, Date.now())
+}
+
+/** Says whose triggers stand from now on, in the one row that is of no batch. */
+function markStanding(target: SqliteMigrationTarget, standing: string): void {
+	target.exec(`DELETE FROM ${LIVE_CHANGES_TABLE} WHERE batch = ''`)
+	target.exec(`INSERT INTO ${LIVE_CHANGES_TABLE} (topic, at, batch) VALUES (?, ?, '')`, standing, Date.now())
 }
 
 /**
@@ -409,7 +415,7 @@ function replaceTriggers(
 	for (const trigger of fitting) target.exec(trigger.sql)
 	const [first] = wanted
 	if (first === undefined || fitting.length < wanted.length) return
-	target.exec(`INSERT INTO ${LIVE_CHANGES_TABLE} (topic, at, batch) VALUES (?, ?, '')`, first.standing, Date.now())
+	markStanding(target, first.standing)
 }
 
 function applyAtomically(

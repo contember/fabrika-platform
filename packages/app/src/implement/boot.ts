@@ -16,6 +16,7 @@ import {
 	endpointMembers,
 	type EndpointRow,
 	FABRIKA_LIVE_KEYS,
+	FABRIKA_LIVE_TRIGGERS,
 	FABRIKA_PUSH_KEYS,
 	type IamMembershipRpc,
 	type IamTerminalRpc,
@@ -1400,12 +1401,15 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const failures = new FailureReports(reporterFor('fabrika.requests'), { reveal: options.revealHandlerErrors ?? null })
 	const liveKeys = readLiveKeys(options.environment.framework[FABRIKA_LIVE_KEYS], problems)
 	const hub = options.live ?? null
+	const liveTables = contractLiveTables(artifact)
 	const teller = artifact.realtime !== true || framework === null || bound === null || bound.data === null ? null : new LiveTeller({
 		to: hub === null || liveKeys === null ? null : { hub, keys: liveKeys },
-		tables: contractLiveTables(artifact),
+		tables: liveTables,
+		standing: options.environment.framework[FABRIKA_LIVE_TRIGGERS]?.trim() || framework.live.standing(liveTables),
 		changes: framework.live,
 		data: bound.data,
 		unanswered: (table, view, error) => failures.unanswered(table, view, error),
+		silent: (why) => failures.silent(why),
 	})
 	const live: LiveReach = Object.freeze({ declared: artifact.realtime === true, hub, teller })
 	const jobs = bindJobs({
@@ -1601,7 +1605,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		jobs: jobs.jobs,
 		stopKicks: jobs.stopKicks,
 		runStep: (mount: string, step: string, input: unknown, context: StepRunContext) => runtime.runStep(mount, step, input, context),
-		liveTables: contractLiveTables(artifact),
+		liveTables,
 		release: () => binding.release?.(),
 	})
 }

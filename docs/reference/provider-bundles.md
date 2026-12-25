@@ -633,7 +633,8 @@ package's own entrypoint and directory, never from the checkout, and refuses a
 config Worker that binds `APP`. The proxy enforces the application's endpoint
 table from the contract Control approved (outside Control, `fabrika.contract.ts`
 in the checkout, read statically) and the deployer writes `FABRIKA_CONTRACT_DIGEST`
-into the application Worker. A checkout without a contract, and a config that
+into the application Worker, and on Postgres, for a contract with `realtime`, which live triggers it put in place
+(`FABRIKA_LIVE_TRIGGERS`, ADR-0106). A checkout without a contract, and a config that
 declares `gates`, are refused. The checkout's Worker graph is rebuilt from the runner's own `Worker`
 class, because the checkout installs its own `oblaka-iac`.
 

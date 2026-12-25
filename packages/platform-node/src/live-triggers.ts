@@ -4,7 +4,15 @@
 // lock here. It ends by reading the catalog again.
 
 import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
-import { LIVE_EVERYBODY, LIVE_NEW_ROWS, LIVE_OBJECT_PREFIX, LIVE_OFF_SETTING, LIVE_OLD_ROWS, type LiveTriggerFunction } from './live-trigger-names'
+import {
+	LIVE_EVERYBODY,
+	LIVE_NEW_ROWS,
+	LIVE_NONE_STAND,
+	LIVE_OBJECT_PREFIX,
+	LIVE_OFF_SETTING,
+	LIVE_OLD_ROWS,
+	type LiveTriggerFunction,
+} from './live-trigger-names'
 import { PostgresMigrationError } from './postgres-migration-error'
 
 /** Postgres gives a trigger with transition tables one kind of statement only. `type` is the catalog's `tgtype` of it. */
@@ -178,15 +186,17 @@ const strayOf = (standing: ReadonlyMap<string, string>): string[] =>
 
 /**
  * From here on no release's triggers stand, or only those of `standing`, and everybody's access may have ended: a migration
- * tells of nothing it does, and another contract may give access in another way. It does nothing where that is so already,
- * since no page is granted anything until some stand again, and in an application that never had any. Nor where a migration
- * made the table another one: a release that does not find it as it knows it tells nobody anything.
+ * tells of nothing it does, and another contract may give access in another way. Said once: until some stand again, what a
+ * later migration takes away needs no word, as a page is granted topics only by a release that finds its own triggers here,
+ * and only where they have stood since before the grant began (ADR-0106). It does nothing in an application that never had
+ * any, nor where a migration made the table another one: a release that does not find it as it knows it tells nobody
+ * anything.
  */
-export function endLiveStanding(schema: string, standing = ''): string {
+export function endLiveStanding(schema: string, standing: string = LIVE_NONE_STAND): string {
 	const changes = `${quoted(schema)}.${CHANGES_TABLE}`
 	return `DO ${TRIAL_TAG} BEGIN
 	IF pg_catalog.to_regclass('${changes}') IS NOT NULL THEN
-		DELETE FROM ${changes} WHERE tx = '0' AND topic <> '${standing}';
+		UPDATE ${changes} SET topic = '${LIVE_NONE_STAND}', at = pg_catalog.clock_timestamp() WHERE tx = '0' AND topic NOT IN ('${LIVE_NONE_STAND}', '${standing}');
 		IF FOUND THEN
 			INSERT INTO ${changes} (tx, topic) VALUES (pg_catalog.pg_current_xact_id(), '${LIVE_EVERYBODY}');
 		END IF;
@@ -287,6 +297,7 @@ export async function installLiveTriggers(
 	if (first !== undefined && untold.length === 0) {
 		await run([
 			endLiveStanding(schema, first.standing),
+			`DELETE FROM ${quoted(schema)}.${CHANGES_TABLE} WHERE tx = '0' AND topic <> '${first.standing}'`,
 			`INSERT INTO ${quoted(schema)}.${CHANGES_TABLE} (tx, topic) VALUES ('0', '${first.standing}') ON CONFLICT DO NOTHING`,
 		])
 	}

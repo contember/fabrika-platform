@@ -71,7 +71,8 @@ export function liveSite(reach: LiveReach, site: string, check: () => void, orig
 			if (telling !== null) return telling
 			// A site that changed nothing live looks for what waits all the same.
 			const rest = (committed ? reach.teller?.rest() : null) ?? null
-			return closed === null && rest === null ? null : { told: Promise.all([closed, rest]).then(() => undefined), ended: closed }
+			if (closed === null && rest === null) return null
+			return { told: closed ?? Promise.resolve(), ended: closed, after: rest ?? Promise.resolve() }
 		},
 	}
 }

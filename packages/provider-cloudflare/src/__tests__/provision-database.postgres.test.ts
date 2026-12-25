@@ -3,7 +3,9 @@
 // ever printed.
 
 import type { TablePolicyArtifact } from '@fabrika/auth-core'
+import { liveStanding } from '@fabrika/db/live-triggers'
 import { FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
+import { contractLiveTables } from '@fabrika/db/tables'
 import { applicationMigrationLockKey, dropApplicationDatabase, PostgresDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
@@ -260,12 +262,16 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		const runtime = PostgresDatabase.connect(originUrl(account, 0), { max: 1 })
 		try {
 			await runtime.prepare("INSERT INTO notes (id, body) VALUES ('n1', 'hello')").run()
-			const told = `SELECT count(*) FILTER (WHERE topic LIKE 'notes@%')::int AS changes, count(*) FILTER (WHERE topic LIKE '!%')::int AS standing,
+			const told = `SELECT count(*) FILTER (WHERE topic LIKE 'notes@%')::int AS changes, max(topic) FILTER (WHERE topic LIKE '!%') AS standing,
 count(*) FILTER (WHERE topic = '-*')::int AS ends FROM fabrika_live_changes`
-			expect(await runtime.prepare(told).first()).toEqual({ changes: 1, standing: 1, ends: 0 })
+			expect(await runtime.prepare(told).first()).toEqual({
+				changes: 1,
+				standing: liveStanding(contractLiveTables({ tables: { notes: NOTES_TABLE } })),
+				ends: 0,
+			})
 			await deploy({ notes: { ...NOTES_TABLE, live: undefined } })
 			await runtime.prepare("INSERT INTO notes (id, body) VALUES ('n2', 'quietly')").run()
-			expect(await runtime.prepare(told).first()).toEqual({ changes: 1, standing: 0, ends: 1 })
+			expect(await runtime.prepare(told).first()).toEqual({ changes: 1, standing: '!', ends: 1 })
 		} finally {
 			await runtime.close()
 		}

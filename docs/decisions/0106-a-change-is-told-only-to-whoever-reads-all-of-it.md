@@ -172,14 +172,32 @@ application that never was live migrates as before.
 again anyway, and a backfill of a million rows would only slow the migration down. Whom it takes access away from nobody
 knows, so it ends everybody's, as below.
 
-**One row of the table says whose triggers stand**: a hash of what they were made of, which the step writes once all of them
-are in place. Each migration takes it out in its own transaction, and so does the step before it touches a trigger. A
-release that does not find its own hash there tells of no change. Its triggers may be gone, or those that stand may leave
-out what its own rules let people read by.
+**One row of the table says whose triggers stand**: the number of their form and a hash of what they were made of, which the
+step writes once all of them are in place. Each migration puts "none" there in its own transaction, and so does the step
+before it touches a trigger. A release that does not find its own there tells of no change. Its triggers may be gone, or
+those that stand may leave out what its own rules let people read by.
+
+**The same row decides what a page may be granted**: topics only where the table names the triggers of the release that
+grants them, looked up after the validity of the grant began, and where they have stood since before it began. A deploy ends
+everybody's access once, however many migrations it has. A page that came back between two of them, or a query that ran
+across the second one, would otherwise hold a grant that nothing takes back, though that one may have taken its reader's
+access away.
 
 **The digest of a contract leaves the triggers out** (`tables.*.live`), as it is worked out of what the digest already
 covers. Control reads the contract with its own release and the application with its own, and a release that improves the
 triggers must not make the same contract look like another.
+
+**So the application does not work out by itself which triggers are its own.** Where the platform puts them in place, the
+deploy names them to the application that it starts (`FABRIKA_LIVE_TRIGGERS`), and that is what it looks for in the table.
+Where its own release does it, in `fabrika db migrate` or at the boot of the object, it knows the name. The number of the
+form says whether it can read what they write: it moves when a release writes something that an older one would miss or take
+for something else, and a test holds it to the triggers of one contract. So a platform of another release changes nothing
+until the form moves, and then the application tells nothing instead of something wrong.
+
+**A release that tells nothing says so.** A deploy under way is the ordinary reason, so it says nothing for ten minutes.
+After that a deploy failed, an old process is left, or the two releases do not fit. Then the log and the operator get
+`live_triggers_not_ours` with the reason, once an hour from each process, not at each write. What nobody will ever tell is
+deleted after ten minutes in this state too.
 
 ### How it is told
 
@@ -198,8 +216,13 @@ whom it takes access away from has to be known before the answer.
   holds up no other.
 - **The views are asked after that, by one round at a time in a process**, about all that came meanwhile, for two seconds
   each at most on Postgres. So a view that takes 300 ms holds one connection, however much is written, and its readers hear
-  a moment later than the others. What it does not answer nobody asks again, nor what a process that died had yet to ask:
-  those readers find out by the clock.
+  a moment later than the others. Whoever wrote waits, after the answer, for the round that asks about its own rows and for
+  none after it. A job is over before that, with its lease free. What a view does not answer nobody asks again, nor what a
+  process that died had yet to ask: those readers find out by the clock.
+- **A process remembers only what spares work**: when it last looked, which rows a view is still to be asked about, that a
+  round is under way, and when it last said that it tells nothing. A Worker may forget all of it after each request. Then
+  it looks with every write, several requests ask a view at once, the readers of the rows find out by the clock, and it
+  says it more often. No promise rests on any of it.
 - **The page names its own connection** in `Fabrika-Connection`, and the hub hands it on as the change's `origin`, only to
   that connection. A page is not told by whom something changed.
 - Where an environment runs no hub, nobody listens, and what was written down is deleted.
@@ -285,12 +308,16 @@ declared `access`, and a role taken away in IAM, which the proxy finds out withi
   would write differently (`'007'` for `7`).
 - **Not told:** `truncate` on Postgres, and on SQLite the row that `insert or replace` removes. Neither is a statement the
   data layer writes.
-- The triggers of an application on Postgres come from the release of the platform that deployed it, and the topics of a
-  read from the release the application runs. The two may differ after an upgrade, so whatever promises a page that it will
-  be told has to look at the triggers that stand, not at the contract alone.
+- The triggers of an application on Postgres on Cloudflare come from the release of the platform that deployed it, and the
+  topics of a read from the release the application runs. As long as both know the same form, they work together. Once it
+  moves, the pages of every application on the other one refresh by the clock until the two are brought together.
 
 ## Alternatives considered
 
+- **Take the triggers from the artifact that the application's build wrote.** Control and the application would have one
+  source. But the build runs the application's code, and what decides who hears of a change would come from there. Control
+  reads a contract by itself for that reason (ADR-0050), and the approval page shows what it read. Comparing the two would
+  bring back the question whether they agree.
 - **A frame that takes single grants back.** The page would keep the rest. But the hub knows no names, the page would have
   to say which of its screens are left, and a grant that was missed leaks. Ending all is one thing that either happened or
   did not, and access is taken away seldom.

@@ -26,6 +26,11 @@ export const FABRIKA_PUSH_KEYS = 'FABRIKA_PUSH_KEYS'
  * with. Written only for a contract that declares realtime.
  */
 export const FABRIKA_LIVE_KEYS = 'FABRIKA_LIVE_KEYS'
+/**
+ * Names the live triggers (ADR-0106) that the deploy of this version put in place, where the platform does that and not
+ * the application's own release: the two may make other triggers of one contract.
+ */
+export const FABRIKA_LIVE_TRIGGERS = 'FABRIKA_LIVE_TRIGGERS'
 /** The environment's canonical origin (`https://crm.example`), which `ctx.url` builds absolute links on. */
 export const FABRIKA_APP_ORIGIN = 'FABRIKA_APP_ORIGIN'
 /** The digests of the environment's ops keys, which the object checks Control's key against (`parseOpsKeyDigests`, ADR-0069). */
@@ -147,6 +152,7 @@ export const FRAMEWORK_VARIABLE_NAMES = [
 	FABRIKA_TOKEN_KEYS,
 	FABRIKA_PUSH_KEYS,
 	FABRIKA_LIVE_KEYS,
+	FABRIKA_LIVE_TRIGGERS,
 	FABRIKA_APP_ORIGIN,
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_EGRESS_REFUSED_HOSTS,

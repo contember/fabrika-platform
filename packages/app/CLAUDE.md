@@ -507,13 +507,15 @@ src/
   `realtime` a site has no `ctx.live` at all. A test reads `kit.live.closed`.
 - **A site tells what it wrote after its commit** (ADR-0106, `live/telling.ts`): `LiveSite.written` reads
   `fabrika_live_changes` as the last statement of the transaction, `send` tells the hub fingerprints, deletes the rows and
-  then asks the views (`#ask`, one round at a time in a process, never again about what failed). Every new kind of site that commits must do both. **Whoever lost access is ended before anything is
+  then asks the views (`Telling.after`: one round at a time in a process, never again about what failed; whoever asks waits
+  for the round of its own rows alone, and a job's run not at all, only its process). Every new kind of site that commits must do both. **Whoever lost access is ended before anything is
   published**, and the answer waits for that alone (`Telling.ended`, 2 s at most), never for `told`. `LiveChange.at` is
   taken after the commit and before the views are asked: the hub tells nothing of a change to a person whose access ended
   since, so never take it later. **`#publish` looks for ends right before the change, with nothing awaited in between, tells every
-  one, and rejects while one cannot be told. It tells nothing either while the triggers in the database are not this
-  release's** (`standing`): never tell a change past it, add no exception, and keep no list of them
-  elsewhere. The promise is that nobody hears of a change whose look began after their access ended.
+  one, and rejects while one cannot be told. It tells nothing either while the triggers in the database are not those of
+  this release's deploy** (`standing`, from `FABRIKA_LIVE_TRIGGERS` where the platform put them in place), and says so
+  (`FailureReports.silent`) once that lasted ten minutes: never tell a change past it, add no exception, and keep no list of
+  them elsewhere. The promise is that nobody hears of a change whose look began after their access ended.
   `live-rule.test.ts` puts everything that writes, tells and fails in random order and asks for it after every step; a new
   way for access to end or a change to be told belongs into it. What the teller remembers only spares work: an isolate may
   be gone after each request. What was not told is told by the

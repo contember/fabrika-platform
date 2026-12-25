@@ -300,7 +300,7 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		await told("insert into shelves values ('a', 'A')", "insert into books (id, shelf_id, title) values ('1', 'a', 'One')")
 		await told("update books set title = 'Two'")
 		await told('delete from books')
-		const writers = await owner.unsafe(`select distinct written_by from ${schema}.fabrika_live_changes`)
+		const writers = await owner.unsafe(`select distinct written_by from ${schema}.fabrika_live_changes where ${WRITTEN}`)
 		expect(writers.map((row: { readonly written_by: string }) => row.written_by)).toEqual([
 			new URL(applicationRuntimeUrl(url ?? '', appId)).username,
 		])
@@ -416,9 +416,10 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		)
 		expect(await left()).toEqual([liveStanding(liveOf(SHORTER)), '-*'])
 		await deploy(files, liveOf())
-		expect(await left()).toEqual(['-*'])
+		// None of a whole contract, after a rollback that the tables do not fit.
+		expect(await left()).toEqual(['!', '-*'])
 		await deploy(files, {})
-		expect(await left()).toEqual([])
+		expect(await left()).toEqual(['!'])
 	}, 60_000)
 
 	test('the row says that the old triggers stand no longer than all of them do', async () => {
@@ -449,7 +450,7 @@ where tgname like 'fabrika\\_live%' and tgrelid in (select oid from pg_class whe
 		expect(after?.triggers).not.toBe(before?.triggers)
 		expect([before?.standing, after?.standing]).toEqual([liveStanding(liveOf()), liveStanding(other)])
 		for (const { triggers, standing } of steps) {
-			if (standing !== null) expect(triggers).toBe(standing === before?.standing ? before.triggers : after?.triggers ?? '')
+			if (standing !== '!') expect(triggers).toBe(standing === before?.standing ? before.triggers : after?.triggers ?? '')
 		}
 	}, 60_000)
 
@@ -705,7 +706,7 @@ describe('on SQLite', () => {
 		)
 		expect(left()).toEqual([liveStanding(liveOf(SHORTER)), '-*'])
 		await boot(files, liveOf())
-		expect(left()).toEqual(['-*'])
+		expect(left()).toEqual(['!', '-*'])
 		expect(await boot(files, liveOf())).toBe(false)
 		// Whoever took it away by hand gets it back.
 		await boot(files, other)

@@ -1832,6 +1832,7 @@ export class ContractRuntime {
 		const telling = live.send()
 		if (telling === null) return
 		this.#inBackground(telling.told, exec)
+		this.#inBackground(telling.after, exec)
 		if (telling.ended === null) return
 		const { promise: late, resolve } = Promise.withResolvers<void>()
 		const timer = setTimeout(resolve, LIVE_ENDED_MS)

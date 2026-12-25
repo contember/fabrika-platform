@@ -2,12 +2,13 @@
 // the open pages: read in that transaction right before its commit, told after it, and deleted once it was told. What
 // nobody told, because the process died between the two or the hub did not answer, somebody else finds here later.
 
+import { LIVE_NONE_STAND } from '@fabrika/platform-node/sql'
 import { runFixedStatement, type Session } from './database'
 import { QueryRefusedError } from './errors'
 import type { DialectTexts } from './job-leases'
 import { type Told, toldOf } from './live-readers'
 import type { LiveTables } from './live-tables'
-import { LIVE_LOST, liveStanding } from './live-triggers'
+import { LIVE_LOST, liveStanding, readsStanding } from './live-triggers'
 import { LIVE_CHANGES_TABLE } from './migrations'
 
 /** How long a change waits for the transaction that made it to tell it, before somebody else does. */
@@ -33,6 +34,13 @@ export interface LiveBatch {
 	readonly written: readonly string[]
 }
 
+/**
+ * Why a release tells of no change: not those of its deploy stand in the database. `none`: no deploy ever put any there.
+ * `unfinished`: a deploy began and did not end, or went back to a release that the tables no longer fit. `form`: a release
+ * of the framework wrote them that this one does not read. `other`: they are of another deploy.
+ */
+export type LiveSilence = 'none' | 'unfinished' | 'form' | 'other'
+
 export interface LiveChanges {
 	/** Writes down that `people` lose access by the transaction of `session`, as the trigger of a row that gave it does. */
 	take(session: Session, people: readonly string[]): Promise<void>
@@ -42,19 +50,21 @@ export interface LiveChanges {
 	told(tables: LiveTables, batch: LiveBatch): Told
 	/** Deletes it instead, where nobody is there to be told. */
 	drop(session: Session): Promise<void>
+	/** Deletes what nobody waits for any more (`LIVE_FORGOTTEN_MS`), whether it was told or not. */
+	forgetOld(session: Session): Promise<void>
 	/**
 	 * What was committed and nobody told for `LIVE_LEFT_MS`, the oldest first: `LIVE_LEFT_AT_ONCE` transactions of it at
 	 * most, the ones after the key `after`.
 	 */
 	left(session: Session, after: string | null): Promise<readonly LiveBatch[]>
-	/** Names the triggers of `tables`: the release that has these is told of changes only while it finds that in the table. */
+	/** Names the triggers of `tables`: a release tells of changes only while it finds its own named in the table. */
 	standing(tables: LiveTables): string
-	/** What waits before any change may be told, however lately it was written. */
-	waiting(session: Session): Promise<{
+	/** What waits before any change may be told, however lately it was written; `standing` names the triggers of this release. */
+	waiting(session: Session, standing: string): Promise<{
 		/** Whose access ended by the oldest transaction that ended any and was not told; `null` where all were. */
 		readonly end: LiveBatch | null
-		/** `standing` of the triggers in the database; `null` while a deploy changes them, or where they do not fit it. */
-		readonly standing: string | null
+		/** `null` where those triggers stand. Otherwise why no change may be told, and for how long that has been so. */
+		readonly silent: { readonly why: LiveSilence; readonly ms: number } | null
 	}>
 	/** Deletes whose access `batch` ended, once that was told. An end is deleted in no other way. */
 	ended(session: Session, batch: LiveBatch): Promise<void>
@@ -96,11 +106,15 @@ const POSTGRES_LEFT = `${POSTGRES_ROWS} where tx in (select distinct tx from ${T
 where at < ${POSTGRES_AGO(LIVE_LEFT_MS)} and tx > $1::xid8 order by tx limit ${LIVE_LEFT_AT_ONCE}) order by tx`
 const SQLITE_LEFT = `select batch as key, '' as at, topic from ${T}
 where batch in (select distinct batch from ${T} where at < ?1 and batch > ?2 order by batch limit ${LIVE_LEFT_AT_ONCE}) order by batch`
-const waiting = (key: string, transaction: string, none: string): string =>
+/** Of the row that names the triggers, `at` is its age. */
+const waiting = (key: string, transaction: string, none: string, age: string): string =>
 	`select ${key} as key, '' as at, topic from ${T} where ${IS_END} and ${transaction} = (select ${transaction} from ${T}
 where ${IS_END} and ${transaction} is not null order by ${transaction} limit 1)
-union all select ${key}, '', topic from ${T} where ${transaction} = '${none}'`
-const WAITING: DialectTexts = { postgres: waiting('tx::text', 'tx', NO_TX), sqlite: waiting('batch', 'batch', NO_BATCH) }
+union all select ${key}, ${age}, topic from ${T} where ${transaction} = '${none}'`
+const WAITING: DialectTexts = {
+	postgres: waiting('tx::text', 'tx', NO_TX, '(extract(epoch from clock_timestamp() - at) * 1000)::bigint::text'),
+	sqlite: waiting('batch', 'batch', NO_BATCH, 'cast(?1 - at as text)'),
+}
 const OF_BATCH: DialectTexts = { postgres: 'tx = $1::xid8', sqlite: 'batch = ?1' }
 
 /**
@@ -139,20 +153,25 @@ export function liveChanges(): LiveChanges {
 		async drop(session: Session): Promise<void> {
 			if (!session.failed) await run(session, DROP, [])
 		},
+		async forgetOld(session: Session): Promise<void> {
+			await takingLoose(session, (own) => run(own, FORGET_OLD, [Date.now() - LIVE_FORGOTTEN_MS]))
+		},
 		async left(session: Session, after: string | null): Promise<readonly LiveBatch[]> {
-			const now = Date.now()
-			if (after === null) await takingLoose(session, (own) => run(own, FORGET_OLD, [now - LIVE_FORGOTTEN_MS]))
 			return batchesOf(
 				session.dialect === 'postgres'
 					? await runFixedStatement(session, POSTGRES_LEFT, [after ?? NO_TX])
-					: await runFixedStatement(session, SQLITE_LEFT, [now - LIVE_LEFT_MS, after ?? NO_BATCH]),
+					: await runFixedStatement(session, SQLITE_LEFT, [Date.now() - LIVE_LEFT_MS, after ?? NO_BATCH]),
 			)
 		},
 		standing: liveStanding,
-		async waiting(session: Session) {
-			const found = batchesOf(await takingLoose(session, (own) => run(own, WAITING, [])))
-			const isMark = ({ key }: LiveBatch): boolean => key === (session.dialect === 'postgres' ? NO_TX : NO_BATCH)
-			return { end: found.find((batch) => !isMark(batch)) ?? null, standing: found.find(isMark)?.written[0] ?? null }
+		async waiting(session: Session, standing: string) {
+			const rows = await takingLoose(session, (own) => run(own, WAITING, [Date.now()]))
+			const none = session.dialect === 'postgres' ? NO_TX : NO_BATCH
+			const mark = rows.find((row) => column(row, 'key') === none)
+			return {
+				end: batchesOf(rows.filter((row) => row !== mark))[0] ?? null,
+				silent: silenceOf(standing, mark === undefined ? null : { found: column(mark, 'topic'), ms: Number(column(mark, 'at')) }),
+			}
 		},
 		async ended(session: Session, { key }: LiveBatch): Promise<void> {
 			await runFixedStatement(session, `delete from ${T} where ${IS_END} and ${OF_BATCH[session.dialect]}`, [key])
@@ -161,6 +180,17 @@ export function liveChanges(): LiveChanges {
 			await runFixedStatement(session, `delete from ${T} where not (${IS_END}) and ${OF_BATCH[session.dialect]}`, [key])
 		},
 	})
+}
+
+function silenceOf(
+	own: string,
+	mark: { readonly found: string; readonly ms: number } | null,
+): { readonly why: LiveSilence; readonly ms: number } | null {
+	if (mark === null) return { why: 'none', ms: Number.POSITIVE_INFINITY }
+	const { found, ms } = mark
+	if (found === LIVE_NONE_STAND) return { why: 'unfinished', ms }
+	if (!readsStanding(own) || !readsStanding(found)) return { why: 'form', ms }
+	return found === own ? null : { why: 'other', ms }
 }
 
 function batchesOf(rows: readonly unknown[]): readonly LiveBatch[] {
