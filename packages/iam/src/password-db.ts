@@ -2,7 +2,7 @@ import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { normalizeEmailIdentity } from './email-identity'
 import type { StoredPasswordHash } from './password-crypto'
 import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange } from './repositories/audit'
-import { principalLockStatements, type PrincipalRow } from './repositories/principals'
+import { endWaitingSignIns, principalLockStatements, type PrincipalRow } from './repositories/principals'
 
 export type PasswordActionPurpose = 'enrollment' | 'reset'
 export type PasswordAccountState = 'disabled' | 'pending' | 'enabled'
@@ -199,7 +199,7 @@ export class PasswordRepository {
 					password_hash = excluded.password_hash,
 					updated_at = excluded.updated_at`)
 				.bind(principalId, password.algorithm, password.parameters, password.salt, password.passwordHash, now, now),
-			this.db.prepare(`UPDATE principals SET activated_at = COALESCE(activated_at, ?)
+			this.db.prepare(`UPDATE principals SET activated_at = COALESCE(activated_at, ?), sign_in_revision = sign_in_revision + 1
 				WHERE id = ? AND type = 'user'`).bind(now, principalId),
 			this.revokePasswordSessionsStatement(principalId, now),
 			...(audit === undefined ? [] : [auditEventStatement(this.db, audit)]),
@@ -237,7 +237,7 @@ export class PasswordRepository {
 	async disableCredential(principalId: string, audit?: AuditEventInput): Promise<void> {
 		const now = unixNow()
 		await this.db.batch([
-			...principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [principalId] }),
+			endWaitingSignIns(this.db, principalId),
 			this.db.prepare(`INSERT INTO password_accounts (principal_id, state, created_at, updated_at)
 				VALUES (?, 'disabled', ?, ?)
 				ON CONFLICT (principal_id) DO UPDATE SET state = 'disabled', updated_at = excluded.updated_at`)
@@ -384,7 +384,7 @@ export class PasswordRepository {
 					password_hash = excluded.password_hash,
 					updated_at = excluded.updated_at`)
 				.bind(input.password.algorithm, input.password.parameters, input.password.salt, input.password.passwordHash, now, now, consumptionId),
-			this.db.prepare(`UPDATE principals SET activated_at = COALESCE(activated_at, ?)
+			this.db.prepare(`UPDATE principals SET activated_at = COALESCE(activated_at, ?), sign_in_revision = sign_in_revision + 1
 				WHERE id = (SELECT principal_id FROM password_action_tokens WHERE consumption_id = ?)
 					AND type = 'user'`).bind(now, consumptionId),
 			this.db.prepare(`UPDATE sessions SET revoked_at = ?

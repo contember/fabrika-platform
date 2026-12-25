@@ -25,6 +25,8 @@ const SECOND_FACTOR_AUDIENCE = 'fabrika:iam:second-factor'
 /** The login a verified code opens: what `issueSession` was given, less the request's own id. */
 export interface PendingLogin {
 	readonly principalId: string
+	/** The principal's `sign_in_revision` its first factor saw: the login opens only while it is the same. */
+	readonly signInRevision: number
 	readonly idpSub: string | null
 	readonly email: string | null
 	readonly authenticationMethod: 'oidc' | 'password'
@@ -38,6 +40,7 @@ export interface PendingLogin {
 const handoffSchema = z.object({ app: z.string(), returnUrl: z.string(), state: z.string(), challenge: z.string() })
 const pendingSchema = z.object({
 	sub: z.string().min(1),
+	sr: z.number().int(),
 	idp: z.string().nullable(),
 	em: z.string().nullable(),
 	am: z.enum(['oidc', 'password']),
@@ -53,8 +56,18 @@ export async function readPendingLogin(env: AuthEnv, request: Request): Promise<
 	if (raw === null || raw === '') return null
 	const parsed = pendingSchema.safeParse(await verifyInternal(await getSigner(env), raw, SECOND_FACTOR_AUDIENCE))
 	if (!parsed.success) return null
-	const { sub, idp, em, am, rd, rs, ho, dv } = parsed.data
-	return { principalId: sub, idpSub: idp, email: em, authenticationMethod: am, redirect: rd, reason: rs, handoff: ho, rememberDevice: dv }
+	const { sub, sr, idp, em, am, rd, rs, ho, dv } = parsed.data
+	return {
+		principalId: sub,
+		signInRevision: sr,
+		idpSub: idp,
+		email: em,
+		authenticationMethod: am,
+		redirect: rd,
+		reason: rs,
+		handoff: ho,
+		rememberDevice: dv,
+	}
 }
 
 /**
@@ -65,6 +78,7 @@ export async function challengeSecondFactor(services: Services, env: AuthEnv, re
 	const token = await (await getSigner(env)).signInternal(
 		{
 			sub: pending.principalId,
+			sr: pending.signInRevision,
 			idp: pending.idpSub,
 			em: pending.email,
 			am: pending.authenticationMethod,

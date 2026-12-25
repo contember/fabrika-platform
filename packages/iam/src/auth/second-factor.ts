@@ -77,12 +77,14 @@ export async function handleSecondFactor(
 			() => authFailurePage(readerFailure(), { kind: 'second_factor_expired' }, 400),
 		)
 	}
-	// The held login is up to five minutes old: a principal disabled, or a method switched off, since then signs in no more.
+	// The held login is up to five minutes old: a principal disabled, a method switched off, or an account whose sign-ins,
+	// password or second factor ended since then (`endWaitingSignIns`) starts again, and spends no code. `issueSession`
+	// asks for the revision again as it writes the session.
 	const principal = await services.repositories.principals.getPrincipalById(pending.principalId)
 	const methodEnabled = pending.authenticationMethod === 'oidc'
 		? services.config.authentication.oidc.enabled
 		: services.config.authentication.password.enabled
-	if (principal === null || principal.disabled_at !== null || !methodEnabled) {
+	if (principal === null || principal.disabled_at !== null || !methodEnabled || principal.sign_in_revision !== pending.signInRevision) {
 		return refuseLogin(
 			services,
 			request,
@@ -113,6 +115,7 @@ export async function handleSecondFactor(
 	await services.repositories.passwords.clearLoginFailures(await attemptKey(pending.principalId))
 	return issueSession(request, services, env, ctx, {
 		principalId: pending.principalId,
+		signInRevision: pending.signInRevision,
 		idpSub: pending.idpSub,
 		email: pending.email,
 		authenticationMethod: pending.authenticationMethod,

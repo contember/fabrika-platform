@@ -705,6 +705,7 @@ function durableAuditSuite(backend: () => Backend): void {
 			return issueSession(new Request(`${ORIGIN}/auth/login`), services, TEST_SIGNING_ENV, { waitUntil() {} }, {
 				client: { ip: null, userAgent: null },
 				principalId,
+				signInRevision: 0,
 				email: null,
 				authenticationMethod: 'password',
 				redirect: ORIGIN,

@@ -448,7 +448,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   `password_credentials`, `password_action_tokens` and `sessions` locks the principal row first
   (`principalLockStatements`): `promoteToInternal`, `upsertCredential` (enrollment and login rehash), `disableCredential`,
   `completeAction` and action-token issuance. They wait at one row and never hold each other's; a new such writer must
-  start there too. So does every write that removes a grant: its first statement moves `principals.grant_revision`
+  start there too. `disableCredential`, `secondFactors.reset` and `revokeSessionsForPrincipal` start with
+  `endWaitingSignIns`, whose update takes the same lock. So does every write that removes a grant: its first statement moves `principals.grant_revision`
   on (`grantRemovalStatement`, `repositories/grants.ts`) — the admin `grants.revoke`, a membership revoke, a delegated
   revoke and every repository delete. The one exception, an API key's revoke, disables the principal in the same statement.
 - **A GRANT OF SEVERAL SCOPE VALUES IS ONE ROW PER VALUE** (ADR-0085, `repositories/grants.ts`). The rows share
@@ -836,6 +837,13 @@ fails if that stops being true — it is the guard, not documentation of one.
   neither counted nor blocked, so knowing the password cannot lock the person out. A success clears it, and the
   attempt that starts a block records `iam.second_factor.throttle`. A TOTP step is accepted once (`last_step`), and
   so is a recovery code (stored as a hash bound to its principal).
+- **A LOGIN THAT WAITS FOR ITS CODE ENDS WITH THE ACCOUNT STATE IT BEGAN UNDER** (`principals.sign_in_revision`, migration
+  0068). The cookie holds the revision the first factor saw, and `createWaitingSession` writes the session only while the
+  principal is enabled and still at it, behind the principal lock. Whatever ends all of a principal's sign-ins, changes
+  or disables its password, removes its second factor, disables it, moves its mailbox or promotes it moves the revision
+  on in the same transaction: with `endWaitingSignIns`, or in its own update of the principal row, because one Postgres
+  statement updates a row once. A new change of that kind must do the same. A revision, not a time: IAM's timestamps are whole seconds, and
+  a sign-out with no open session leaves no other trace.
 - **ONLY AN ADMINISTRATOR ENROLS, AND THE SECRET IS SEALED UNDER `FABRIKA_IAM_DATA_KEY`** (`src/data-key.ts`,
   `repositories/second-factors.ts`). Enrolment (`/auth/second-factor/enrol`) needs a current login whose principal
   `administersIam`. The secret is sealed with Control's vault construction (AES-256-GCM envelope), with the principal

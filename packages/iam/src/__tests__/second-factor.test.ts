@@ -14,6 +14,7 @@ import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import type { PasswordHasher, StoredPasswordHash } from '../password-crypto'
 import { sealedValueOf } from '../repositories/second-factors'
 import { rewrapSecondFactors } from '../second-factor-keys'
+import { hashToken } from '../secret'
 import type { Services } from '../services'
 import { base32, generateTotpSecret, recoveryCodeHash, totpCode, totpStep } from '../totp'
 import { createHarness, type Harness, seedGrant, seedUser, TEST_SIGNING_ENV, TEST_SIGNING_KEYS } from './helpers/harness'
@@ -58,14 +59,14 @@ interface Fixture {
 }
 
 /** `keys` configures `FABRIKA_IAM_DATA_KEY` (one fresh key by default); `h` reuses another fixture's database, as a restart would. */
-function fixture(options: { dataKey?: boolean; keys?: readonly Uint8Array<ArrayBuffer>[]; h?: Harness } = {}): Fixture {
+function fixture(options: { dataKey?: boolean; oidc?: boolean; keys?: readonly Uint8Array<ArrayBuffer>[]; h?: Harness } = {}): Fixture {
 	const h = options.h ?? createHarness()
 	const keys = options.keys ?? [randomDataKey()]
 	const keyring = new DataKeyring(keys)
 	const services = h.makeServices({
 		issuer: ISSUER,
 		environment: 'stage',
-		authentication: { oidc: false, password: true },
+		authentication: { oidc: options.oidc === true, password: true },
 		passwordHasher: new PlainHasher(),
 		dataKey: options.dataKey === false ? null : keyring,
 	})
@@ -465,6 +466,7 @@ describe('sign-in with a second factor', () => {
 			issueSession(new Request(`${ISSUER}/auth/callback`), f.services, TEST_SIGNING_ENV, exec, {
 				client: { ip: null, userAgent: null },
 				principalId,
+				signInRevision: 0,
 				authenticationMethod,
 				...(authenticationMethod === 'oidc' ? { idpSub: `idp-${principalId}` } : {}),
 				redirect: null,
@@ -478,6 +480,173 @@ describe('sign-in with a second factor', () => {
 			expect(setCookie(response, SECOND_FACTOR_COOKIE)).not.toBeNull()
 		}
 		expect((await open(other, 'oidc', 'login')).status).toBe(302)
+	})
+})
+
+describe('a sign-in that waits for its code ends when the account changes', () => {
+	const RECOVERY = 'abcd-efgh-ijkl-mnop'
+	const record = (principalId: string, action: string) => ({
+		requestId: `request-${action}`,
+		principalId,
+		principalLabel: principalId,
+		app: 'propustka',
+		action,
+		resourceType: 'principal',
+		resourceId: principalId,
+	})
+
+	/** Each leaves an enabled account that can still sign in, and answers the authenticator it holds then. All within the same second. */
+	const changes: Record<string, (f: Fixture, id: string, secret: Uint8Array<ArrayBuffer>) => Promise<Uint8Array<ArrayBuffer>>> = {
+		'every sign-in of the account was ended, and none was open': async (f, id, secret) => {
+			expect(await f.h.repositories.sessions.revokeSessionsForPrincipal(id)).toBe(0)
+			return secret
+		},
+		'every sign-in of the account was ended': async (f, id, secret) => {
+			await f.h.signSession(id, { idpSub: null, authenticationMethod: 'password' })
+			expect(await f.h.repositories.sessions.revokeSessionsForPrincipal(id)).toBe(1)
+			return secret
+		},
+		'the password was replaced': async (f, id, secret) => {
+			await f.h.repositories.passwords.upsertCredential(id, await new PlainHasher().hash('another long password'))
+			return secret
+		},
+		'the password was reset': async (f, id, secret) => {
+			await f.h.repositories.passwords.issueActionToken({
+				principalId: id,
+				purpose: 'reset',
+				tokenHash: 'reset-hash',
+				expiresAt: Math.floor(Date.now() / 1000) + 600,
+			})
+			// Asking for a reset ends nothing; completing it does.
+			const completed = await f.h.repositories.passwords.completeAction({
+				tokenHash: 'reset-hash',
+				purpose: 'reset',
+				password: await new PlainHasher().hash(PASSWORD),
+			})
+			expect(completed).toEqual({ principalId: id })
+			return secret
+		},
+		'password sign-in was switched off': async (f, id, secret) => {
+			await f.h.repositories.passwords.disableCredential(id)
+			return secret
+		},
+		'the second factor was reset and enrolled again': async (f, id) => {
+			expect(await f.h.repositories.secondFactors.reset(id, record(id, 'iam.second_factor.reset'))).toBe(true)
+			return f.enrol(id, [RECOVERY])
+		},
+		'the account was disabled and enabled again': async (f, id, secret) => {
+			expect(await f.h.repositories.principals.disablePrincipal(id)).toBe(true)
+			expect(await f.h.repositories.principals.enablePrincipal(id)).toBe(true)
+			return secret
+		},
+		'its mailbox moved': async (f, id, secret) => {
+			await f.h.repositories.audit.writer.run([f.h.repositories.principals.changeMailbox(id, 'moved@example.com').change], undefined)
+			return secret
+		},
+		'an external account became internal': async (f, id, secret) => {
+			expect(await f.h.repositories.principals.promoteToInternal(id)).toBe(true)
+			return secret
+		},
+	}
+
+	async function waiting(method: 'password' | 'oidc', external = false) {
+		const f = fixture({ oidc: true })
+		const id = await f.admin('admin@example.com')
+		if (external) f.h.sqlite.run("UPDATE principals SET affiliation = 'external' WHERE id = ?", [id])
+		const secret = await f.enrol(id, [RECOVERY])
+		return { f, id, secret, challenge: challengeOf(await open(f, id, method)) }
+	}
+
+	async function open(f: Fixture, principalId: string, method: 'password' | 'oidc'): Promise<Response> {
+		if (method === 'password') return f.login('admin@example.com')
+		const principal = await f.h.repositories.principals.getPrincipalById(principalId)
+		if (principal === null) throw new Error('no principal')
+		return issueSession(new Request(`${ISSUER}/auth/callback`), f.services, TEST_SIGNING_ENV, exec, {
+			client: { ip: null, userAgent: null },
+			principalId,
+			signInRevision: principal.sign_in_revision,
+			authenticationMethod: 'oidc',
+			idpSub: 'idp-admin',
+			redirect: null,
+			reason: 'login',
+			requestId: 'request-oidc',
+		})
+	}
+
+	for (const method of ['password', 'oidc'] as const) {
+		for (const [name, change] of Object.entries(changes)) {
+			test(`${method}: ${name}`, async () => {
+				const { f, id, secret, challenge } = await waiting(method, name.startsWith('an external'))
+				const current = await change(f, id, secret)
+				for (const code of [await currentCode(current), RECOVERY]) {
+					const late = await f.submitCode(challenge, code)
+					expect(late.status).toBe(400)
+					expect(setCookie(late, SESSION_COOKIE)).toBeNull()
+					expect(f.authLog().at(-1)).toEqual({ decision: 'deny', reason: 'second_factor_expired', principal_id: id })
+				}
+				// The refusal spent neither code: a sign-in that starts now goes on with the recovery code.
+				expect((await f.h.repositories.secondFactors.status(id)).recoveryCodesLeft).toBe(1)
+				expect((await f.submitCode(challengeOf(await open(f, id, 'oidc')), RECOVERY)).status).toBe(302)
+			})
+		}
+
+		test(`${method}: two sign-ins that wait at once both open, and neither ends the other`, async () => {
+			const { f, id, secret, challenge } = await waiting(method)
+			const second = challengeOf(await open(f, id, method))
+			// A session ended one by one, a logout and a new sign-in are not the account's.
+			await f.h.repositories.sessions.revokeSessionById(
+				await f.h.repositories.sessions.createSession({
+					tokenHash: 'elsewhere',
+					principalId: id,
+					authenticationMethod: 'password',
+					expiresAt: Math.floor(Date.now() / 1000) + 600,
+				}),
+			)
+			for (const [held, code] of [[challenge, await currentCode(secret)], [second, RECOVERY]] as const) {
+				const opened = await f.submitCode(held, code)
+				expect(opened.status).toBe(302)
+				expect(setCookie(opened, SESSION_COOKIE)).not.toBeNull()
+			}
+			expect(await f.h.repositories.sessions.countUnrevokedSessions(id)).toBe(2)
+		})
+	}
+
+	test('a change between the check of the code and the session leaves no session', async () => {
+		const { f, id, secret, challenge } = await waiting('password')
+		const accept = f.services.repositories.secondFactors.acceptStep.bind(f.services.repositories.secondFactors)
+		const accepting = spyOn(f.services.repositories.secondFactors, 'acceptStep').mockImplementation(async (principalId, step) => {
+			const accepted = await accept(principalId, step)
+			await f.h.repositories.sessions.revokeSessionsForPrincipal(id)
+			return accepted
+		})
+		try {
+			const late = await f.submitCode(challenge, await currentCode(secret))
+			expect(late.status).toBe(400)
+			expect(setCookie(late, SESSION_COOKIE)).toBeNull()
+		} finally {
+			accepting.mockRestore()
+		}
+		expect(await f.h.repositories.sessions.countUnrevokedSessions(id)).toBe(0)
+		expect(f.authLog()).toEqual([{ decision: 'deny', reason: 'second_factor_expired', principal_id: id }])
+	})
+
+	test('a completed password reset waits for the code and opens', async () => {
+		const { f, id, secret } = await waiting('password')
+		const token = 'reset-token-of-at-least-32-characters'
+		await f.h.repositories.passwords.issueActionToken({
+			principalId: id,
+			purpose: 'reset',
+			tokenHash: await hashToken(token),
+			expiresAt: Math.floor(Date.now() / 1000) + 600,
+		})
+		const reset = await f.send(
+			new Request(`${ISSUER}/auth/password/reset`, {
+				method: 'POST',
+				headers: { Origin: ISSUER, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded' },
+				body: new URLSearchParams({ token, password: 'a new and valid password' }),
+			}),
+		)
+		expect((await f.submitCode(challengeOf(reset), await currentCode(secret))).status).toBe(302)
 	})
 })
 

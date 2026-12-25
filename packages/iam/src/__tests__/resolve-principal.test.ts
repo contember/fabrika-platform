@@ -53,6 +53,7 @@ class FakeStore implements UserPrincipalStore {
 			created_at: 0,
 			affiliation: 'internal',
 			grant_revision: 0,
+			sign_in_revision: 0,
 			locale: null,
 		}
 		this.rows.push(row)
@@ -71,6 +72,7 @@ const invited = (email: string): PrincipalRow => ({
 	created_at: 0,
 	affiliation: 'internal',
 	grant_revision: 0,
+	sign_in_revision: 0,
 	locale: null,
 })
 
@@ -88,6 +90,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			created_at: 0,
 			affiliation: 'internal',
 			grant_revision: 0,
+			sign_in_revision: 0,
 			locale: null,
 		})
 		const res = await resolveUserPrincipal(db, 'sub-1', 'a@x.com', 'req-resolve', NO_CLIENT)
@@ -110,6 +113,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			created_at: 0,
 			affiliation: 'internal',
 			grant_revision: 0,
+			sign_in_revision: 0,
 			locale: null,
 		})
 		const res = await resolveUserPrincipal(db, 'sub-1', 'new@x.com', 'req-resolve', NO_CLIENT)
@@ -135,6 +139,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			created_at: 0,
 			affiliation: 'internal',
 			grant_revision: 0,
+			sign_in_revision: 0,
 			locale: null,
 		})
 		const res = await resolveUserPrincipal(db, 'sub-1', 'a@x.com', 'req-resolve', NO_CLIENT)
@@ -176,6 +181,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			created_at: 0,
 			affiliation: 'internal',
 			grant_revision: 0,
+			sign_in_revision: 0,
 			locale: null,
 		})
 		const res = await resolveUserPrincipal(db, 'sub-other', 'shared@x.com', 'req-resolve', NO_CLIENT)

@@ -3,13 +3,14 @@ import { iamAdministrationScope } from '@fabrika/iam-contract'
 import { IAM_APP } from '../admin/router'
 import { type AppPresentation, installationLanding, installationPresentation } from '../app-presentation'
 import { sessionUsable } from '../auth'
-import { type AuthenticationMethod, type PrincipalRow, principalStatus, type SessionRow } from '../db'
+import { type AuthenticationMethod, type AuthLogInput, type PrincipalRow, principalStatus, type SessionRow } from '../db'
 import { type RequestContext } from '../env'
 import { installationBrand } from '../installation-brand'
 import { logError } from '../log'
 import { randomToken, SELECT_ACCOUNT_PROMPT } from '../oidc'
 import { parseLocale, readerLocale, signInLocaleCookie } from '../person-locale'
 import type { RequestClient } from '../repositories/audit'
+import type { NewSession } from '../repositories/sessions'
 import { resolvePermissionsAt } from '../resolve'
 import { hashToken } from '../secret'
 import { type Config, type Services } from '../services'
@@ -64,6 +65,8 @@ export async function currentLogin(request: Request, services: Services): Promis
 /** A login a proven first factor opens. */
 export interface LoginInput {
 	principalId: string
+	/** `sign_in_revision` of the principal, as its first factor saw it; a login that a password action opens reads it once the action is done. */
+	signInRevision: number
 	idpSub?: string | null
 	email?: string | null
 	authenticationMethod?: AuthenticationMethod
@@ -113,6 +116,7 @@ export async function issueSession(
 		if (required) {
 			return challengeSecondFactor(services, env, request, {
 				principalId: input.principalId,
+				signInRevision: input.signInRevision,
 				idpSub: input.idpSub ?? null,
 				email: input.email ?? null,
 				authenticationMethod: method,
@@ -129,16 +133,18 @@ export async function issueSession(
 		? Math.min(SESSION_TTL_SECONDS, services.config.authentication.oidc.sessionCapSeconds)
 		: SESSION_TTL_SECONDS
 	const expiresAt = Math.floor(Date.now() / 1000) + lifetime
-	let sessionId: string
+	let sessionId: string | null
 	try {
-		sessionId = await services.repositories.sessions.createSession({
+		const { sessions } = services.repositories
+		const session: NewSession = {
 			tokenHash: await hashToken(sessionToken),
 			principalId: input.principalId,
 			idpSub: input.idpSub,
 			email: input.email,
 			authenticationMethod: input.authenticationMethod,
 			expiresAt,
-		}, {
+		}
+		const log: AuthLogInput = {
 			requestId: input.requestId,
 			client: input.client,
 			app: IAM_APP,
@@ -147,10 +153,21 @@ export async function issueSession(
 			decision: 'allow',
 			reason: input.reason,
 			privileged: await administersIam(services, input.principalId),
-		})
+		}
+		sessionId = input.secondFactor === 'verified'
+			? await sessions.createWaitingSession(input.signInRevision, session, log)
+			: await sessions.createSession(session, log)
 	} catch (err) {
 		logError(`login could not be recorded for request '${input.requestId}'`, err)
 		return authFailurePage(await installationPresentation(services, { request }), { kind: 'login_unavailable' }, 503)
+	}
+	if (sessionId === null) {
+		return refuseLogin(
+			services,
+			request,
+			{ requestId: input.requestId, client: input.client, principalId: input.principalId, reason: 'second_factor_expired' },
+			async () => authFailurePage(await installationPresentation(services, { request }), { kind: 'second_factor_expired' }, 400),
+		)
 	}
 
 	// The IAM cookie is set either way: it is what spares the NEXT handoff, to this or any other app, a
