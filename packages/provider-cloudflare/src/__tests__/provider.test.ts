@@ -3498,7 +3498,7 @@ describe('a Worker of the account this installation does not own', () => {
 		const cloudflareApi = fakeCloudflareApi({ workers: { 'stage-demo': null }, seen })
 		expect((await deploy(rec, config(), { dryRun: true, managedEnvironment: handed, cloudflareApi })).status).toBe('succeeded')
 		expect(rec.logs).toContain(
-			'  [dry-run] would check that this installation owns any existing Worker of stage-demo, stage-demo-proxy and any resource it adopts',
+			'  [dry-run] would check that this application owns any existing Worker of stage-demo, stage-demo-proxy, that a new Worker name leaves no data behind, and that this installation owns any resource it adopts',
 		)
 		expect((await deploy(rec, config(), { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
 		expect(seen).toEqual([])
@@ -3515,7 +3515,7 @@ describe('a Worker of the installation another application deployed, and a renam
 		config({ resources: () => new Worker({ dir: '.', ...PRIVATE, name, compatibility_flags: [], bindings: {}, main: ENTRY }) })
 	const touched = (): string[] => rec.commands.filter((command) => command.command === 'wrangler').map((command) => command.args.join(' '))
 	const taken = (script: string, id: string): string =>
-		`cloudflare: the Worker ${script} already exists in the account and belongs to \`${id}\` (its FABRIKA_IAM_APP_ID), not to \`demo@stage\`; the deploy does not take it over. Give the application Worker another name in \`resources\`, or delete that Worker once nothing uses it or its data`
+		`cloudflare: the Worker ${script} already exists in the account and belongs to \`${id}\` (its FABRIKA_IAM_APP_ID), not to \`demo@stage\`; the deploy does not take it over. Give the application Worker another name in \`resources\`, or delete that Worker once nothing uses it or its data. If this environment ran in it before, its data may still be there`
 
 	test('a Worker of another application is refused before any resource, migration or Worker, whether that one is registered or not', async () => {
 		const cloudflareApi = fakeCloudflareApi({ workers: { 'stage-shared': ISSUER }, workerBindings: { 'stage-shared': [applicationId('notes@stage')] } })
@@ -3537,6 +3537,44 @@ describe('a Worker of the installation another application deployed, and a renam
 		expect(stepError(refused, 'provision-resources')).toBe(taken('stage-x-api', 'demo@stage-x'))
 		expect(rec.provisions).toEqual([])
 		expect((await deploy(rec, named('x-api'), { ...run, installationApps: [self] })).status).toBe('succeeded')
+	})
+
+	test("another application's proxy is refused, under the application Worker's name through the Worker it fronts", async () => {
+		const account = (bindings: ReadonlyArray<Record<string, string>>) =>
+			fakeCloudflareApi({
+				workers: { 'stage-notes-proxy': ISSUER, 'stage-notes': ISSUER },
+				workerBindings: { 'stage-notes-proxy': [fronts('stage-notes')], 'stage-notes': bindings },
+			})
+		const run = (bindings: ReadonlyArray<Record<string, string>>) =>
+			deploy(rec, named('notes-proxy'), { managedEnvironment: handed, cloudflareApi: account(bindings) })
+		expect(stepError(await run([applicationId('notes@stage')]), 'provision-resources')).toBe(taken('stage-notes-proxy', 'notes@stage'))
+		expect(rec.provisions).toEqual([])
+		// A proxy an earlier config of this application authored itself is its own.
+		expect((await run([applicationId('demo@stage')])).status).toBe('succeeded')
+	})
+
+	test("a Worker of another application under the proxy's name is refused with the way out of a proxy", async () => {
+		const cloudflareApi = fakeCloudflareApi({
+			workers: { 'stage-demo-proxy': ISSUER },
+			workerBindings: { 'stage-demo-proxy': [applicationId('notes@stage')] },
+		})
+		expect(stepError(await deploy(rec, config(), { managedEnvironment: handed, cloudflareApi }), 'provision-resources')).toBe(
+			'cloudflare: the Worker stage-demo-proxy already exists in the account and belongs to `notes@stage` (its FABRIKA_IAM_APP_ID), not to `demo@stage`; the deploy does not take it over. The proxy is named after the application, so that Worker must take another name, or be deleted once nothing uses it or its data',
+		)
+	})
+
+	test("an installation's name prefix changes neither rule", async () => {
+		const run = (service: string) =>
+			deploy(rec, named('demo'), {
+				managedEnvironment: handed,
+				namePrefix: 'stg-',
+				cloudflareApi: fakeCloudflareApi({
+					workers: { 'stg-stage-demo-proxy': ISSUER, [service]: ISSUER },
+					workerBindings: { 'stg-stage-demo-proxy': [fronts(service)], [service]: [applicationId('demo@stage'), OBJECT] },
+				}),
+			})
+		expect((await run('stg-stage-demo')).status).toBe('succeeded')
+		expect(stepError(await run('stg-stage-old-name'), 'provision-resources')).toContain('the environment runs in the Worker stg-stage-old-name')
 	})
 
 	test('a Worker that names no application deploys and names it from then on; the next deploy finds its own', async () => {
@@ -3565,7 +3603,7 @@ describe('a Worker of the installation another application deployed, and a renam
 		for (const bindings of [[applicationId('demo@stage'), OBJECT], [OBJECT]]) {
 			const result = await renamed(bindings)
 			expect(stepError(result, 'provision-resources')).toBe(
-				"cloudflare: the environment runs in the Worker stage-old-name, whose Durable Object holds the application's data; deployed as stage-demo it would start with an empty one. Keep the Worker's old name in `resources` (without the environment before it), or delete stage-old-name first if its data is not needed",
+				"cloudflare: the environment runs in the Worker stage-old-name, whose Durable Object holds the application's data; deployed as stage-demo the application would leave that data behind. Keep the Worker's old name in `resources` (without the environment prefix), or delete stage-old-name first if its data is not needed",
 			)
 			expect(changedNothing(result.steps)).toBe(true)
 			expect(rec.provisions).toEqual([])

@@ -123,7 +123,7 @@ import { serviceContainerName, ServiceObjectBinding, type ServiceRuntime, servic
 import { assertServiceClassKept, assertServiceContainerOwned, deleteOwnServiceContainer, type ServiceContainerTarget } from './service-ownership'
 import { type AssetMount, assetMounts, SPA_ASSETS, SPA_ASSETS_DIRECTORY, stageSpaAssets } from './spa-assets'
 import { postgresServerDirectories, THROWAWAY_POSTGRES_MAJOR, type ThrowawayPostgresOptions, withThrowawayPostgres } from './throwaway-postgres'
-import { assertApplicationWorkerKept, assertWorkersOwned } from './worker-ownership'
+import { assertApplicationWorkerKept, assertWorkersOwned, type OwnScripts } from './worker-ownership'
 import { proxyScriptName } from './worker-secrets'
 
 const CANCELLED = 'deploy cancelled'
@@ -1185,7 +1185,11 @@ const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: stri
 	const { run, bounds } = env
 	const scripts = ownScripts(env)
 	if (run.dryRun) {
-		run.log(`  [dry-run] would check that this installation owns any existing Worker of ${scripts.join(', ')} and any resource it adopts`)
+		run.log(
+			`  [dry-run] would check that this application owns any existing Worker of ${
+				scripts.join(', ')
+			}, that a new Worker name leaves no data behind, and that this installation owns any resource it adopts`,
+		)
 		if (env.references.length > 0) {
 			const named = [...new Set(env.references.map((reference) => reference.remote))].join(', ')
 			run.log(`  [dry-run] would check that none of ${named}, which it binds by name, belongs to another installation`)
@@ -1196,12 +1200,13 @@ const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: stri
 	assertRunning(run.signal)
 	const api = { accountId: env.credentials.accountId, apiToken: env.credentials.apiToken, fetch: env.cf.cloudflareApi }
 	const issuer = managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? ''
+	const own: OwnScripts = { application: applicationScriptName(env), proxy: bounds.proxy }
 	const owner = { issuer, self: { app: run.appId, env: run.env }, installation: bounds.installation }
 	const state = { namespace: stateNamespace, env: runRemoteEnv(run) }
-	const marked = await assertWorkersOwned(api, owner, scripts, state, run.signal)
+	const marked = await assertWorkersOwned(api, owner, own, state, run.signal)
 	assertObjectsKept(marked, run.approved?.objectJurisdiction)
-	const proxied = bounds.proxy === null ? undefined : marked.get(bounds.proxy)
-	if (proxied !== undefined) await assertApplicationWorkerKept(api, owner, applicationScriptName(env), proxied, run.signal)
+	const proxied = own.proxy === null ? undefined : marked.get(own.proxy)
+	if (proxied !== undefined) await assertApplicationWorkerKept(api, owner, own.application, proxied, run.signal)
 	await assertNoForeignReferences(env.foreignReads, env.references, scripts, bounds)
 	// The files bucket the platform gives a contract application is named by Control's pointer, which records it, and a
 	// relocated one Control created itself. An application without a contract has none, so its own bucket of that name is checked.

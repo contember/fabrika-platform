@@ -81,8 +81,8 @@ export interface WorkerOwner {
 
 /**
  * The `<app>@<env>` a Worker of the installation carries as its plain `FABRIKA_IAM_APP_ID` when it is not `owner`'s to
- * take over, or null. A Worker without one was deployed before the variable existed, or is a proxy, which its name binds
- * to its application. An environment of the same application that is no longer registered left its Worker to the application.
+ * take over, or null. A Worker without one was deployed before the variable existed, or is a proxy (`frontsAnother`). An
+ * environment of the same application that is no longer registered left its Worker to the application.
  */
 const anotherApplication = (bindings: readonly WorkerBinding[], { self, installation }: WorkerOwner): string | null => {
 	const [id] = plainTexts(bindings, FABRIKA_IAM_APP_ID)
@@ -92,9 +92,30 @@ const anotherApplication = (bindings: readonly WorkerBinding[], { self, installa
 	return left ? null : id
 }
 
+/** `anotherApplication` of the Worker that a proxy with `bindings` fronts: a proxy carries no application id of its own. */
+async function frontsAnother(
+	options: WorkerSecretsOptions,
+	owner: WorkerOwner,
+	bindings: readonly WorkerBinding[],
+	signal: AbortSignal,
+): Promise<string | null> {
+	for (const fronted of boundApplications(bindings)) {
+		const worker = await readWorker(options, owner.issuer, fronted, signal)
+		const id = worker?.mark === 'own' ? anotherApplication(worker.bindings, owner) : null
+		if (id !== null) return id
+	}
+	return null
+}
+
+/** The Workers an application deploy uploads, by remote name; `proxy` is null when the deployer built none. */
+export interface OwnScripts {
+	readonly application: string
+	readonly proxy: string | null
+}
+
 /**
  * Refuse each of `scripts` that exists in the account and that this installation does not own, or that another application
- * environment of it deployed (`anotherApplication`). It owns one that carries
+ * environment of it deployed (`anotherApplication`, `frontsAnother`). It owns one that carries
  * its mark (`readWorker`), which every application Worker and proxy it deployed carries and no Worker of another
  * installation or outside Fabrika does; or one that carries no mark at all and that its oblaka state (`state`) records
  * under this name and id, which is how a Worker oblaka created for a deploy that failed before uploading it is known. A
@@ -104,18 +125,20 @@ const anotherApplication = (bindings: readonly WorkerBinding[], { self, installa
 export async function assertWorkersOwned(
 	options: WorkerSecretsOptions,
 	owner: WorkerOwner,
-	scripts: readonly string[],
+	scripts: OwnScripts,
 	state: OblakaStateLocation,
 	signal: AbortSignal,
 ): Promise<ReadonlyMap<string, readonly WorkerBinding[]>> {
 	let recorded: ReadonlyMap<string, string> | undefined
 	const marked = new Map<string, readonly WorkerBinding[]>()
-	for (const script of scripts) {
+	for (const script of scripts.proxy === null ? [scripts.application] : [scripts.application, scripts.proxy]) {
 		const worker = await readWorker(options, owner.issuer, script, signal)
 		if (worker === null) continue
 		if (worker.mark === 'own') {
+			// The environment's own proxy may front a Worker another application took over earlier; it stays its own.
 			const id = anotherApplication(worker.bindings, owner)
-			if (id !== null) throw takenBy(script, id, owner.self)
+				?? (script === scripts.application ? await frontsAnother(options, owner, worker.bindings, signal) : null)
+			if (id !== null) throw takenBy(script, id, owner.self, script === scripts.application ? RENAME_APPLICATION : RENAME_HOLDER)
 			marked.set(script, worker.bindings)
 			continue
 		}
@@ -149,16 +172,21 @@ export async function assertApplicationWorkerKept(
 		const binds = (type: string, name: string): boolean => worker.bindings.some((binding) => binding.type === type && binding.name === name)
 		if (!binds('durable_object_namespace', CLOUDFLARE_APPLICATION_BINDING) || binds('hyperdrive', CLOUDFLARE_DATABASE_BINDING)) continue
 		throw new Error(
-			`cloudflare: the environment runs in the Worker ${fronted}, whose Durable Object holds the application's data; deployed as ${script} it would start with an empty one. Keep the Worker's old name in \`resources\` (without the environment before it), or delete ${fronted} first if its data is not needed`,
+			`cloudflare: the environment runs in the Worker ${fronted}, whose Durable Object holds the application's data; deployed as ${script} the application would leave that data behind. Keep the Worker's old name in \`resources\` (without the environment prefix), or delete ${fronted} first if its data is not needed`,
 		)
 	}
 }
 
-const takenBy = (script: string, id: string, self: AppEnvironment): Error =>
+const RENAME_APPLICATION =
+	'Give the application Worker another name in `resources`, or delete that Worker once nothing uses it or its data. If this environment ran in it before, its data may still be there'
+const RENAME_HOLDER =
+	'The proxy is named after the application, so that Worker must take another name, or be deleted once nothing uses it or its data'
+
+const takenBy = (script: string, id: string, self: AppEnvironment, wayOut: string): Error =>
 	new Error(
 		`cloudflare: the Worker ${script} already exists in the account and belongs to \`${id}\` (its ${FABRIKA_IAM_APP_ID}), not to \`${
 			appEnvironmentId(self.app, self.env)
-		}\`; the deploy does not take it over. Give the application Worker another name in \`resources\`, or delete that Worker once nothing uses it or its data`,
+		}\`; the deploy does not take it over. ${wayOut}`,
 	)
 
 const notOwned = (script: string): Error =>
