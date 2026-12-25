@@ -26,6 +26,8 @@ export interface BunLiveOptions {
 
 /** How long a renewal waits for the process that holds the connection. */
 const RENEWED_ELSEWHERE_MS = 2_000
+/** Such a process ends the connections once it hears of it, and all of its own when it hears nobody. */
+const UNHEARD = 'fabrika: a process of this application did not say in time that it ended live connections: live_remove_unheard'
 /** What a socket may lag behind before it is closed: a page that does not read is not one to keep news for. */
 const BACKPRESSURE_BYTES = 1024 * 1024
 /** Above the page's ping interval; Bun closes a socket that was silent for longer. */
@@ -186,9 +188,10 @@ export class BunLive implements LivePort {
 		}
 	}
 
+	/** Rejects when the others could not be told, and waits until they did it: before that, one may still tell those people. */
 	async remove(ends: readonly LiveEnd[], at: number): Promise<void> {
 		this.#hub.remove(ends, at)
-		await this.#line?.send({ kind: 'remove', at, ends: [...ends] })
+		if (await this.#line?.remove(ends, at) === false) console.error(UNHEARD)
 	}
 
 	/** Tells this process's pages at once; rejects when the others could not be told. */
@@ -226,8 +229,6 @@ export class BunLive implements LivePort {
 				return
 			case 'renewed':
 				this.#renewals.get(message.call)?.()
-				return
-			case 'beat':
 				return
 		}
 	}

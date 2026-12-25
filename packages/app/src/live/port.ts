@@ -15,7 +15,8 @@ export interface LivePort {
 	renew(connection: string, caller: LiveCaller): Promise<boolean>
 	/**
 	 * Ends what the proxy admitted up to `at`, the moment after the application took the access away, of at most
-	 * `LIVE_ENDS` people or connections; said late or twice, it ends nothing else. Rejects when not everybody who may hold such a connection was told.
+	 * `LIVE_ENDS` people or connections; said late or twice, it ends nothing else. Settles once nobody holds such a
+	 * connection any more, or a process that may did not say so in time; rejects when not all of them could be told.
 	 */
 	remove(ends: readonly LiveEnd[], at: number): Promise<void>
 	publish(change: LiveChange): Promise<void>

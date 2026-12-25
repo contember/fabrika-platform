@@ -1469,7 +1469,8 @@ The connection says that something changed, never what. It ends within 70 s of t
 On Bun with Postgres the processes of an environment tell each other over one database client each, which holds two of the
 process's connections. While a process does not hear the others it serves no live connection and says why once:
 `live_line_down`, or `live_line_stuck` when its client could not be closed and it therefore opens no other. Its pages
-refresh by the clock until then.
+refresh by the clock until then. The end of a connection waits until each of the others did it, for two seconds at most:
+`live_remove_unheard` says that one did not answer, because it crashed less than 45 s ago or because it hangs.
 
 ### What is written down of a change
 

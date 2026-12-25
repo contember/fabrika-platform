@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { BunLive, type LiveSocketData } from '../live/bun'
 import { LiveKeys } from '../live/grant'
 import { type Channel, type LineMessage, type LineOptions, LiveLine, type OpenChannel } from '../live/line'
+import { LIVE_TELL_MS } from '../live/port'
 import { LIVE_CLOSE, LIVE_LIMITS } from '../live/protocol'
 import {
 	endpointHeaderFor,
@@ -70,6 +71,8 @@ function processOf(channel: OpenChannel | null, held = keys, askedAt?: () => num
 interface WireEnd {
 	readonly receive: (payload: string) => void
 	readonly listening: () => void
+	/** What this end is yet to hear, while it hears nothing. */
+	held: string[] | null
 }
 
 /** A medium of one test: what is sent reaches every end that listens, in order. */
@@ -84,13 +87,25 @@ class Wire {
 	/** Nothing that is asked is answered, until the client is closed. */
 	silent = false
 
+	/** The end that began to listen as the `index`th hears nothing until the answer is called. */
+	hold(index: number): () => void {
+		const end = [...this.ends][index]
+		if (end === undefined) throw new Error('nobody listens there')
+		const held: string[] = []
+		end.held = held
+		return () => {
+			end.held = null
+			for (const payload of held) end.receive(payload)
+		}
+	}
+
 	readonly open = (): Channel => {
 		const [own, closed] = [new Set<WireEnd>(), Promise.withResolvers<never>()]
 		closed.promise.catch(() => undefined)
 		const channel: Channel = {
 			listen: async (receive, listening) => {
 				if (this.silent) await closed.promise
-				const end = { receive, listening }
+				const end: WireEnd = { receive, listening, held: null }
 				own.add(end)
 				this.ends.add(end)
 				listening()
@@ -99,7 +114,13 @@ class Wire {
 				if (this.silent) await closed.promise
 				this.sent.push(...payloads)
 				await Promise.resolve()
-				if (!this.cut) { for (const payload of payloads) for (const { receive } of this.ends) receive(payload) }
+				if (this.cut) return
+				for (const payload of payloads) {
+					for (const { held, receive } of this.ends) {
+						if (held === null) receive(payload)
+						else held.push(payload)
+					}
+				}
 			},
 			close: async () => {
 				closed.reject(new Error('the client is closed'))
@@ -191,6 +212,52 @@ describe('a process', () => {
 	})
 })
 
+describe('a removal, where another process holds the page', () => {
+	for (const first of ['the one that asks', 'the one that holds it']) {
+		test(`is done once that one did it, whoever started first: ${first}`, async () => {
+			const wire = new Wire()
+			const early = processOf(wire.open)
+			await connected(() => new Page(address(early.origin, 'eva')))
+			const late = processOf(wire.open)
+			const [asking, holding] = first === 'the one that asks' ? [early, late] : [late, early]
+			const { page } = await listening(holding.origin, 'ada', ['a'])
+			await connected(() => new Page(address(asking.origin, 'eva')))
+			const hears = wire.hold(holding === early ? 0 : 1)
+			let done = false
+			const removed = asking.live.remove([{ principal: 'ada' }], Date.now()).then(() => {
+				done = true
+			})
+			await Bun.sleep(50)
+			// It has not heard of it, and tells her page of what it changes itself.
+			await holding.live.publish(changed('1', ['a']))
+			await page.next('changed')
+			expect(done).toBe(false)
+			hears()
+			await removed
+			await holding.live.publish(changed('2', ['a']))
+			await until(() => page.closed !== null)
+			expect([page.closed, page.frames]).toEqual([LIVE_CLOSE.removed, []])
+		})
+	}
+
+	test('waits two seconds for one that says nothing, and the log says so', async () => {
+		const log = spyOn(console, 'error').mockImplementation(() => {})
+		after(() => log.mockRestore())
+		const wire = new Wire()
+		const [a, b] = [processOf(wire.open), processOf(wire.open)]
+		const { page } = await listening(b.origin, 'ada', ['a'])
+		await connected(() => new Page(address(a.origin, 'bob')))
+		const hears = wire.hold(1)
+		const asked = performance.now()
+		await a.live.remove([{ principal: 'ada' }], Date.now())
+		expect(performance.now() - asked).toBeWithin(1_900, LIVE_TELL_MS)
+		expect(log.mock.calls.flat().join()).toContain('live_remove_unheard')
+		hears()
+		await until(() => page.closed !== null)
+		expect(page.closed).toBe(LIVE_CLOSE.removed)
+	})
+})
+
 const media: [string, () => OpenChannel][] = [['a wire', () => new Wire().open]]
 if (url !== '') {
 	media.push(['Postgres NOTIFY', () => {
@@ -234,6 +301,23 @@ for (const [name, medium] of media) {
 			await b.live.remove([{ principal: 'ada' }], Date.now())
 			await until(() => other.closed !== null)
 		}, 15_000)
+
+		test('whoever was removed hears nothing any more of what any process changes afterwards', async () => {
+			const open = medium()
+			const [a, b] = [processOf(open), processOf(open)]
+			await listening(a.origin, 'eva', ['a'])
+			for (let round = 0; round < 10; round++) {
+				const { page: ada } = await listening(b.origin, 'ada', ['a'])
+				const { page: bob } = await listening(b.origin, 'bob', ['a'])
+				await a.live.remove([{ principal: 'ada' }], Date.now())
+				await b.live.publish(changed(`after ${round}`, ['a']))
+				await bob.next('changed')
+				await until(() => ada.closed !== null)
+				expect([ada.closed, ada.frames]).toEqual([LIVE_CLOSE.removed, []])
+				// Her next page is decided after that.
+				await Bun.sleep(1)
+			}
+		}, 30_000)
 
 		test('a process that serves no page, a job, tells those that do, listens to nobody, and leaves nothing open', async () => {
 			const shared = medium()
@@ -401,13 +485,13 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 		await until(() => line.up)
 		server.down()
 		await until(() => !line.up)
-		await expect(line.send({ kind: 'remove', at: 1, ends: [] })).rejects.toThrow()
+		await expect(line.send({ kind: 'renewed', call: 'x' })).rejects.toThrow()
 		const { gains, losses } = state
 		await Bun.sleep(1_500)
 		expect([line.up, server.open.size, state]).toEqual([false, 0, { clients: 1, gains, losses }])
 		await server.up()
 		await until(() => state.gains > gains, 20_000)
-		await line.send({ kind: 'remove', at: 1, ends: [] })
+		await line.send({ kind: 'renewed', call: 'x' })
 		expect([state.clients, server.state.most <= 2]).toEqual([1, true])
 	}, 30_000)
 
@@ -419,7 +503,7 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 		server.freeze(true)
 		await until(() => !line.up)
 		expect(state.clients).toBe(1)
-		await expect(line.send({ kind: 'remove', at: 1, ends: [] })).rejects.toThrow('in time')
+		await expect(line.send({ kind: 'renewed', call: 'x' })).rejects.toThrow('in time')
 		const { gains, losses } = state
 		await until(() => state.clients >= 3)
 		expect(state).toMatchObject({ gains, losses })
@@ -603,7 +687,7 @@ describe('the line', () => {
 		made.start()
 		return { line: made, heard, gains: () => gains, losses: () => losses }
 	}
-	const remove = (principal: string): LineMessage => ({ kind: 'remove', at: 1, ends: [{ principal }] })
+	const said = (principal: string): LineMessage => ({ kind: 'renewed', call: principal })
 	const quiet = () => {
 		const log = spyOn(console, 'error').mockImplementation(() => {})
 		after(() => log.mockRestore())
@@ -672,15 +756,50 @@ describe('the line', () => {
 		await until(() => saying.up)
 		wire.silent = true
 		const opened = wire.opened
-		await expect(saying.send(remove('a'))).rejects.toThrow('in time')
+		await expect(saying.send(said('a'))).rejects.toThrow('in time')
 		expect(saying.up).toBe(false)
 		wire.silent = false
 		await until(() => saying.up)
 		expect(wire.opened).toBeGreaterThan(opened)
-		wire.silent = true
-		const unsaid = expect(saying.send(remove('b'))).rejects.toThrow('closed')
 		await saying.close()
+
+		const { line: leaving } = line(wire.open, keys, { beatMs: 60_000 })
+		await until(() => leaving.up)
+		wire.silent = true
+		const unsaid = expect(leaving.send(said('b'))).rejects.toThrow('closed')
+		await leaving.close()
 		await unsaid
+	})
+
+	test('waits with a removal for whoever is there, not for one that said goodbye or was silent for three beats', async () => {
+		const wire = new Wire()
+		const options = { beatMs: 200, removedMs: 100 }
+		const { line: here } = line(wire.open, keys, options)
+		const { line: leaves } = line(wire.open, keys, options)
+		let dead = false
+		const { line: dies, heard } = line(
+			() => {
+				const channel = wire.open()
+				return { ...channel, send: (payloads) => dead ? Promise.resolve() : channel.send(payloads) }
+			},
+			keys,
+			options,
+		)
+		await until(() => here.up && leaves.up && dies.up)
+		// Whoever was there before it had the time to say so.
+		await Bun.sleep(1_100)
+		const ended = async () => {
+			const asked = performance.now()
+			return { done: await here.remove([{ principal: 'ada' }], 1), quick: performance.now() - asked < 90 }
+		}
+		expect(await ended()).toEqual({ done: true, quick: true })
+		expect(heard).toMatchObject([{ kind: 'remove', at: 1, ends: [{ principal: 'ada' }] }])
+		await leaves.close()
+		expect(await ended()).toEqual({ done: true, quick: true })
+		dead = true
+		expect(await ended()).toEqual({ done: false, quick: false })
+		await Bun.sleep(700)
+		expect(await ended()).toEqual({ done: true, quick: true })
 	})
 
 	test('is down as soon as a beat cannot be sent, not only when the next one is due', async () => {
@@ -716,11 +835,11 @@ describe('the line', () => {
 		)
 		await until(() => here.up && there.up)
 		failures = 1
-		await here.send(remove('a'))
+		await here.send(said('a'))
 		failures = 2
-		await expect(here.send(remove('b'))).rejects.toThrow('gone')
-		await here.send(remove('c'))
-		expect(heard).toEqual([remove('a'), remove('c')])
+		await expect(here.send(said('b'))).rejects.toThrow('gone')
+		await here.send(said('c'))
+		expect(heard).toEqual([said('a'), said('c')])
 		expect(here.up).toBe(true)
 	})
 
@@ -734,7 +853,7 @@ describe('the line', () => {
 				const channel = wire.open()
 				return {
 					listen: async (receive, listening) => {
-						old.push({ receive, listening })
+						old.push({ receive, listening, held: null })
 						await channel.listen(receive, listening)
 					},
 					send: channel.send,
@@ -754,10 +873,10 @@ describe('the line', () => {
 		// Well past every limit it has.
 		await Bun.sleep(400)
 		wire.silent = false
-		await expect(here.send(remove('a'))).rejects.toThrow('no client')
+		await expect(here.send(said('a'))).rejects.toThrow('no client')
 		for (const { listening } of old) listening()
 		await until(() => there.up)
-		await there.send(remove('b'))
+		await there.send(said('b'))
 		expect([here.up, old.length, losses(), heard]).toEqual([false, 1, 1, []])
 		closed.resolve()
 		await until(() => here.up)
@@ -779,7 +898,7 @@ describe('the line', () => {
 		wire.silent = false
 		await Bun.sleep(200)
 		expect([here.up, wire.opened]).toEqual([false, 1])
-		await expect(here.send(remove('a'))).rejects.toThrow('no client')
+		await expect(here.send(said('a'))).rejects.toThrow('no client')
 		// It keeps no process from stopping either.
 		await here.close()
 	})
@@ -796,12 +915,12 @@ describe('the line', () => {
 		const [here, there] = [line(wire.open), line(wire.open)]
 		const stranger = line(wire.open, new LiveKeys([key(8)]))
 		await until(() => here.line.up && there.line.up && stranger.line.up)
-		await stranger.line.send(remove('ada'))
+		await stranger.line.send(said('ada'))
 		for (const junk of ['', 'x', 'a:0:1:', 'a:0:2:x', 'a:1:2:x', 'a:0:1:AAAA', 'a:-1:1:x', `a:0:1:${'x'.repeat(100)}`]) {
 			for (const end of wire.ends) end.receive(junk)
 		}
-		await here.line.send(remove('ada'))
-		expect(there.heard).toEqual([remove('ada')])
+		await here.line.send(said('ada'))
+		expect(there.heard).toEqual([said('ada')])
 		expect([here.heard, stranger.heard]).toEqual([[], []])
 		expect(wire.sent.join()).not.toContain(Buffer.from('ada').toString('base64url'))
 	})
@@ -811,9 +930,9 @@ describe('the line', () => {
 		const [before, during, after] = [[key(1)], [key(2), key(1)], [key(2)]].map((held) => line(wire.open, new LiveKeys(held)))
 		if (before === undefined || during === undefined || after === undefined) throw new Error('no lines')
 		await until(() => before.line.up && during.line.up && after.line.up)
-		await before.line.send(remove('1'))
-		await during.line.send(remove('2'))
-		await after.line.send(remove('3'))
-		expect([before.heard, during.heard, after.heard]).toEqual([[remove('2')], [remove('1'), remove('3')], [remove('2')]])
+		await before.line.send(said('1'))
+		await during.line.send(said('2'))
+		await after.line.send(said('3'))
+		expect([before.heard, during.heard, after.heard]).toEqual([[said('2')], [said('1'), said('3')], [said('2')]])
 	})
 })
