@@ -693,6 +693,9 @@ other environment, before the provider prepares anything, and the write maps a r
   to `open` from each. What a recovery acts on, and which resolutions `startRecovery` accepts for it, Control resolves
   over every record (`recoveryTarget`, `data.operations.recovery`): through a chain of failed recoveries, and from an open
   refused by the rewind gate to the newest bookmark migration. The console reads it there, never from its page of operations.
+  `startRecovery` resolves it again under the lease, and opens or resumes only that operation, named by its own id, by the
+  newest one that stopped on it (the id the CLI prints) or by another failed recovery of it; any other is
+  `not_recoverable`. A roll back keeps its own rule, the newest bookmark migration.
   A refusal before any `arm` records `refused` and `rewind_refusal` and takes the branch below for a record it cannot
   rewind. `rolled_back`, `record_unwritable`, a rewound migration, and a `committed` one not rewound without
   `data_loss`, go to `revert`, the rollback deploy of `getLatestDeployedRun` (a succeeded run that recorded its

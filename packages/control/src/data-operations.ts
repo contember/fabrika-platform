@@ -1010,8 +1010,8 @@ export interface StartRecoveryInput {
 /**
  * Recover an environment whose operation is stuck: under a fresh lease, read the object's published state, fence it at a
  * fresh generation, then resume the interrupted operation from its recorded step, open the object, or roll back and
- * open. Only a running operation resumes; a failed one can be opened past. A backup that runs while the environment
- * serves is not stuck (`recoveryTarget`), and a recovery would close the object. A roll back and open recovers the bookmark
+ * open. Only a running operation resumes; a failed one can be opened past. Either acts only on the operation
+ * `recoveryTarget` names under this lease, the one the console offers: a later operation settled any older one. A backup that runs while the environment serves is not stuck, and a recovery would close the object. A roll back and open recovers the bookmark
  * migration under the chain of recoveries that stopped on it, the environment's newest, once `rollbackOf` allows it.
  * A recovery that resumes a restore or a relocation is only recorded here, and the maintenance pass drives it; every
  * other one is driven in this call, and the pass carries on one this call left running.
@@ -1024,7 +1024,8 @@ export async function startRecovery(deps: DataOperationDeps, input: StartRecover
 		const recoverable = input.resolution === 'rollback'
 			? rollbackOf(interrupted) !== 'ineligible'
 				&& (await deps.repositories.dataOperations.latestBookmarkMigration(input.appId, input.env))?.id === interrupted.id
-			: (interrupted.state === 'running' && !servesMeanwhile(interrupted)) || (interrupted.state === 'failed' && input.resolution === 'open')
+			: ((interrupted.state === 'running' && !servesMeanwhile(interrupted)) || (interrupted.state === 'failed' && input.resolution === 'open'))
+				&& (await driver.recoversTheTarget(interrupted))
 		if (!recoverable) return { kind: 'refused', reason: 'not_recoverable' }
 		// Nor is a recovery of such a backup resumed again: the first one goes on by itself.
 		if (input.resolution === 'resume' && servesMeanwhile(await driver.recovered(interrupted.id))) return { kind: 'refused', reason: 'not_recoverable' }
@@ -3900,6 +3901,18 @@ class OperationDriver {
 			operation = await this.require(operation.recovers_operation_id)
 		}
 		return operation
+	}
+
+	/**
+	 * Whether recovering `operation` recovers what the environment is stuck on now (`recoveryTarget`): it is that operation,
+	 * the newest one that stopped on it, or another recovery whose chain leads to the same operation.
+	 */
+	async recoversTheTarget(operation: DataOperationRow): Promise<boolean> {
+		const target = await recoveryTarget(this.deps, this.target)
+		this.lease.assertHeld()
+		if (target === null) return false
+		if (operation.id === target.operation.id || operation.id === target.stoppedBy?.id) return true
+		return (await this.recovered(operation.id)).id === (await this.recovered(target.operation.id)).id
 	}
 
 	private async require(id: string): Promise<DataOperationRow> {
