@@ -121,6 +121,11 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 	}
 	const collected = await collect(input, cfAccount, collaborators.effects)
 	const oidcClientSecret = input.oidc === undefined ? undefined : await ensureOidcClientSecret(input.oidc.clientSecret)
+	// A run that stops below leaves what it was given to the next one, which would otherwise generate these anew.
+	for (const name of GENERATED_KEYS) {
+		const given = fromEnv(name)
+		if (given !== undefined) await persistEnv(name, given)
+	}
 
 	const { prompts, effects } = collaborators
 	const rerun = rerunCommand(input, collected.accountId)

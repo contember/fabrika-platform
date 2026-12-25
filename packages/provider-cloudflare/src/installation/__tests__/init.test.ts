@@ -625,6 +625,17 @@ describe('Cloudflare init over an Environment that holds the keys', () => {
 		expect(persisted).toMatchObject({ FABRIKA_IAM_OIDC_CLIENT_ID: 'client-2', FABRIKA_IAM_OIDC_CLIENT_SECRET: 'secret-2' })
 	})
 
+	test('a run that never reached the repository saves the keys it was given, for the next one', async () => {
+		const named = Object.fromEntries(GENERATED_SECRETS.map((name) => [name, `${name}-in-use-by-the-installation`]))
+		const { collaborators } = recorder({ scaffoldFailure: 'the push failed' })
+		const { persisted } = await withEnvFile(async () => {
+			Object.assign(process.env, named)
+			await expect(runInit(input, collaborators)).rejects.toThrow('the push failed')
+		})
+
+		expect(persisted).toMatchObject(named)
+	})
+
 	test('a run that never reached the repository saves no generated key, so the next one is still refused', async () => {
 		// A `gh` login that cannot see a private repository reads its Environment as missing, and then fails to create it.
 		const { message, persisted } = await refused({ scaffoldFailure: 'the repository name already exists' })
