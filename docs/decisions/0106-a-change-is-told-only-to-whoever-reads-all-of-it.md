@@ -119,9 +119,14 @@ On Postgres one trigger function for a table judges a whole statement at once ov
 are none, so a trigger for each event judges row by row; a policy whose rights would make it larger than the 100 KB that a
 Durable Object takes for a statement gets several.
 
-**A trigger function runs with the rights of whoever writes**, as all database code of an application does
-([ADR-0017](0017-service-owned-postgres-migrations.md)). The runtime role has every right it needs. A role made by hand that
-may write a live table needs `SELECT` and `INSERT` on `fabrika_live_changes` as well, or its writes fail.
+**A trigger function has no rights of its own** ([ADR-0017](0017-service-owned-postgres-migrations.md)): it runs with those
+of whoever writes. Where a foreign key deletes or changes rows in its turn, Postgres does it as the owner of the table, and
+since Postgres 18 the triggers of those rows run so too. The runtime role has every right a function needs. A role made by
+hand that may write a live table needs `SELECT` and `INSERT` on `fabrika_live_changes` as well, or its writes fail.
+
+**A trigger function takes its operators, functions and types from `pg_catalog` alone.** Its search path is fixed and it
+names every table with its schema, so what it does depends on nobody's session. That is the only `SET` clause the check of
+ADR-0017 lets a function have, and only one of these.
 
 **A topic has 2,000 bytes at most**, as an entry of an index on Postgres takes 2,704, and a longer one would fail the
 write, also the deletion of a row from before the triggers. A row in a node of a longer name is told for the whole table

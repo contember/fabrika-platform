@@ -4,7 +4,7 @@
 // lock here. It ends by reading the catalog again.
 
 import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
-import { LIVE_NEW_ROWS, LIVE_OBJECT_PREFIX, LIVE_OFF_SETTING, LIVE_OLD_ROWS, type LiveTriggerFunction } from './live-trigger-names'
+import { LIVE_NEW_ROWS, LIVE_OBJECT_PREFIX, LIVE_OFF_SETTING, LIVE_OLD_ROWS, LIVE_SEARCH_PATH, type LiveTriggerFunction } from './live-trigger-names'
 import { PostgresMigrationError } from './postgres-migration-error'
 
 /** Postgres gives a trigger with transition tables one kind of statement only. `type` is the catalog's `tgtype` of it. */
@@ -75,7 +75,7 @@ ORDER BY 1`).all<{ object: string }>()
 
 async function installed(db: SqlDatabase, schema: string): Promise<Installed> {
 	const functions = await db.prepare(`SELECT p.proname::pg_catalog.text AS name, p.prosrc AS body,
-	(l.lanname = 'plpgsql' AND p.provolatile = 'v' AND NOT p.prosecdef AND p.proconfig IS NULL) AS plain
+	(l.lanname = 'plpgsql' AND p.provolatile = 'v' AND NOT p.prosecdef AND p.proconfig IS NOT DISTINCT FROM ARRAY['search_path=${LIVE_SEARCH_PATH}']) AS plain
 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid = p.prolang
 WHERE p.pronamespace = '${schema}'::pg_catalog.regnamespace AND ${reserved('p.proname')} AND ${TRIGGER_FUNCTION} ORDER BY 1`)
 		.all<{ name: string; body: string; plain: boolean }>()
@@ -107,7 +107,8 @@ WHERE c.relnamespace = '${schema}'::pg_catalog.regnamespace AND c.relkind IN ('r
 const createFunction = (schema: string, made: LiveTriggerFunction): string => {
 	const tag = [TAG, TRIAL_TAG].find((tag) => made.body.includes(tag))
 	if (tag !== undefined) throw new PostgresMigrationError(`live_triggers: the function of ${made.table} holds ${tag}`)
-	return `CREATE OR REPLACE FUNCTION ${quoted(schema)}.${quoted(made.name)}() RETURNS trigger LANGUAGE plpgsql AS ${TAG}${bodyOf(made)}${TAG}`
+	return `CREATE OR REPLACE FUNCTION ${quoted(schema)}.${quoted(made.name)}() RETURNS trigger LANGUAGE plpgsql
+	SET search_path TO ${LIVE_SEARCH_PATH} AS ${TAG}${bodyOf(made)}${TAG}`
 }
 
 const createTrigger = (schema: string, table: string, run: string, trigger: Trigger): string => {
