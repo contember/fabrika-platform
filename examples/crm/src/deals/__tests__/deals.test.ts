@@ -15,6 +15,8 @@ const postgres = await testDatabase({ migrations: new URL('../../../db/migration
 if (postgres !== null) {
 	afterAll(() => postgres.close())
 	const kit = testKit(app, { database: postgres.database, files: new MemoryFileObjects() })
+	// Every write below also checks that whoever saw something else before it is told so.
+	kit.live.audit()
 	const inOrg = (role: 'manager' | 'sales' | 'viewer', org: string, label?: string) =>
 		kit.testCaller([{ role, scope: kit.scope('org', org) }], label === undefined ? {} : { label })
 	const apiOf = (caller: TestCaller) => createClient(contract, 'api', { fetch: kit.browser(caller) })

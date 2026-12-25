@@ -2,11 +2,12 @@
 // were sent and one way to the hub for each process of the application, which a test may hold up.
 
 import { expect } from 'bun:test'
+import type { LiveSocket, LiveSocketEvents } from '../../client/live'
 import { LiveKeys } from '../../live/grant'
 import { type HubSocket, type LiveCaller, type LiveChange, type LiveConnection, type LiveEnd, LiveHub } from '../../live/hub'
 import { type ChangeLog, MemoryChangeLog } from '../../live/log'
 import type { LivePort } from '../../live/port'
-import { parseServerFrame, type ServerFrame } from '../../live/protocol'
+import { LIVE_PING, parseServerFrame, type ServerFrame } from '../../live/protocol'
 
 /** `FABRIKA_LIVE_KEYS` of the environment. */
 export const KEY = Buffer.alloc(32, 5).toString('base64url')
@@ -57,6 +58,7 @@ export class Page implements HubSocket {
 export class Environment {
 	readonly wire: string[] = []
 	readonly #pages: Page[] = []
+	readonly #sockets: HubSocket[] = []
 	readonly #log: () => ChangeLog
 	#hub: LiveHub
 	ahead = 0
@@ -67,10 +69,14 @@ export class Environment {
 		this.#hub = this.#started()
 	}
 
+	#open(): HubSocket[] {
+		return [...this.#pages, ...this.#sockets].filter(({ open }) => open)
+	}
+
 	#started(): LiveHub {
 		return new LiveHub({
-			sockets: (principal) => this.#pages.filter((page) => page.open && (principal === undefined || page.connection().principal === principal)),
-			socket: (connection) => this.#pages.find((page) => page.open && page.id === connection) ?? null,
+			sockets: (principal) => this.#open().filter((one) => principal === undefined || one.connection().principal === principal),
+			socket: (connection) => this.#open().find((one) => one.connection().id === connection) ?? null,
 			log: this.#log(),
 			wake: () => {},
 			keys,
@@ -103,6 +109,48 @@ export class Environment {
 		if (grant !== undefined || topics.length > 0) this.show(opened, opened.grant)
 		expect(opened.heard()).toMatchObject([{ type: 'hello' }, ...(grant === undefined ? [] : [{ type: 'stale' }])])
 		return opened
+	}
+
+	/** The socket of a page of the client's own, as its browser opens it: the hub's words come a moment later. */
+	connect(principal: string, external: boolean, events: LiveSocketEvents): LiveSocket {
+		const soon = (run: () => void): void => void setTimeout(run, 1)
+		let open = true
+		let kept: LiveConnection | null = null
+		const socket: HubSocket = {
+			get open() {
+				return open
+			},
+			connection: () => {
+				if (kept === null) throw new Error('not accepted')
+				return kept
+			},
+			keep: (connection) => {
+				kept = connection
+			},
+			send: (text) => {
+				this.wire.push(text)
+				soon(() => events.message(text))
+			},
+			close: (code) => {
+				open = false
+				soon(() => events.close(code))
+			},
+		}
+		soon(() => {
+			const now = this.now()
+			events.open()
+			this.#hub.open({ principal, external, askedAt: now, validUntil: now + 300_000 }, '1', (connection) => {
+				kept = connection
+				this.#sockets.push(socket)
+				return socket
+			})
+		})
+		return {
+			send: (text) => void soon(() => open && kept !== null && text !== LIVE_PING && this.#hub.message(socket, text)),
+			close: () => {
+				open = false
+			},
+		}
 	}
 
 	/** `page` shows an answer that carried `grant`. */

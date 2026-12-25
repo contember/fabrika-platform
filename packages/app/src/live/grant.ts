@@ -4,6 +4,7 @@
 
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod/v4'
+import { unpackTopics } from './protocol'
 
 /** One answer's reach: whose it was, what it read, when it started reading, and until when it may be told of changes. */
 export interface LiveGrant {
@@ -19,7 +20,6 @@ export interface LiveGrant {
 /** 32 random bytes, base64url without padding. */
 const KEY = /^[A-Za-z0-9_-]{43}$/
 const TOPIC_BYTES = 8
-const TOPIC_LENGTH = 11
 const NONCE_BYTES = 12
 const TAG_BYTES = 16
 
@@ -130,13 +130,6 @@ export class LiveKeys {
 		if (current === undefined) throw new Error('no live key')
 		return current
 	}
-}
-
-/** Topics as one string: each has the same length. */
-export function unpackTopics(packed: string): string[] {
-	const topics: string[] = []
-	for (let at = 0; at + TOPIC_LENGTH <= packed.length; at += TOPIC_LENGTH) topics.push(packed.slice(at, at + TOPIC_LENGTH))
-	return topics
 }
 
 function fingerprints(key: Buffer, names: Iterable<string>): string[] {

@@ -10,7 +10,7 @@ dependencies, `tsconfig.json` (`"jsx": "react-jsx"`) and `build-web.ts`.
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `@fabrika/app/client`        | `createClient(contract, 'api')`: one function per procedure, its answer parsed by the output schema                                                                                        |
 | `@fabrika/app/client`        | `createGroupClient(groupMount<typeof contract>()('api', { app, prefix }), { tasks })`: some groups; not for the hooks                                                                      |
-| `@fabrika/app/client`        | `connectLive({ spa, refresh, wipe })`: a page's live updates over a store of its own; the hooks need no call (`realtime` below)                                                            |
+| `@fabrika/app/client`        | `connectLive({ spa, refresh, wipe, drop })`: a page's live updates over a store of its own; the hooks need no call (`realtime` below)                                                      |
 | `@fabrika/app/react`         | `FabrikaProvider`, `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload`, `useFetchFile`, `useInvalidate`, `skip`, `useCaller`, `Can`, `useLiveStatus`, `FabrikaError` |
 | `@fabrika/app/react/testing` | `installDom`, `type`, `controlByLabel`, `waitForText`: a screen test's DOM and typing                                                                                                      |
 | `@fabrika/ui`                | the components below, `createRouter`, and `@fabrika/ui/styles.css`                                                                                                                         |
@@ -494,21 +494,23 @@ A page shows what it read until something reads it again. With `realtime: true` 
 `roles`, the pages of a signed-in SPA keep up on their own; the screens do not change. The contract needs an SPA of
 signed-in people (`access: { member: true }`) and tables. It is a change the approver sees.
 
-- The queries a page shows are read again every 15 s while the person looks at it, and at once when they come back to it
-  or to the network. A view renders again only when the answer differs. Never write a `setInterval` over `refetch`.
+- What somebody else changes is on the page within about a second: it reads those queries again whose answer the change
+  concerns. What nobody can tell it of it reads every 15 s while the person looks at it, and everything where there is no
+  connection. A view renders again only when the answer differs. Never write a `setInterval` over `refetch`.
 - A query declares nothing for it, with one exception. What it reads by `ctx.sql`, a view or a service the framework does
   not see, so name the tables: `r.query({ …, sql: 'read', live: { reads: ['invoices'] } })`. It widens nothing; the
   policies still say whose changes the caller hears of. `live: false` leaves a query to the clock, right for a report that
   nobody watches. Beside `sql` one of the two is required (`live_reads_missing`).
 - Run the tests and read what the kit prints: `'api.board.list' is not live all the way, so its page asks again every
   15 s: invoices: …` names the table and the reason, and `kit.live.polls` has them all. Fix the ones on a screen people
-  watch, and leave the rest.
+  watch, and leave the rest. `kit.live.audit()` finds the table a query forgot to name (`references/tests.md`).
 - `live_scope_too_wide` fails a test whose caller reads at more than 500 places. Name those the query really read,
   `ctx.live.nodes('project', input.projects)`, or read fewer.
 - `ctx.live.until(date)` in a query says that the answer is over at that time, such as an offer that ends at noon: the page
   drops it then and asks again.
 - The page also holds one connection, which carries no data. When the person's access ends, because they signed out
-  elsewhere or were disabled, it closes within 70 s, and the page drops everything it shows and asks again.
+  elsewhere or were disabled, it closes within 70 s, and the page drops everything it shows and asks again. So it does
+  when another person signed in in the same browser: `useCaller()` is theirs then, too.
 - A person whose access a row gave loses their connections with that row, before the answer of the request that took it
   away: a row of `confers`, the row `caller` reads, and one a table declares with `live: { access: … }`
   (`references/table-and-migration.md`). Their pages drop everything and ask again at once, and have a connection again
@@ -518,15 +520,19 @@ signed-in people (`access: { member: true }`) and tables. It is a change the app
   A test reads `kit.live.closed`.
 - `useLiveStatus()` answers `{ state, syncedAt, newVersion, connection }` for a status bar. `state` is `live`;
   `connecting`; `polling` (no connection, the page reads by the clock); `offline`; or `off` (no `realtime`, or nobody is
-  signed in). `syncedAt` is when the page last read all it shows (ms), `null` before that. `newVersion` turns true when
+  signed in). `syncedAt`: what the page shows is no older than this (ms), `null` before all of it was read. `newVersion` turns true when
   the application was deployed since the page loaded: offer a reload, never force it on somebody who types.
 - A form keeps what the person typed: `useForm` starts over only when its initial values change. Do not key a form by
   something every refresh makes anew.
 - `FabrikaProvider` does it by itself. `live={false}` turns it off for a page, as for a kiosk that asks on demand.
 - A page that reads through a store of its own, not through the hooks, starts the same with
-  `connectLive({ spa, refresh, wipe })` of `@fabrika/app/client`; it answers `{ status, subscribe, stop }`. `refresh`
-  reads again what the page shows and answers whether all of it was answered. `wipe` drops everything the page read and
-  asks again; an answer to a request from before it must not come back into the store. It replaces the store's own timer.
+  `connectLive({ spa, refresh, wipe, drop })` of `@fabrika/app/client`; it answers `{ status, subscribe, reading, writing, stop }`.
+  Hand each query of the typed client the options of the key its answer is shown under, `api.tasks.list(input,
+  live.reading(key))`, and each mutation `live.writing()`. `refresh(again, due)` reads those of the keys on the page again
+  for which `due(key)` is true, also where a request for one is still under way (`due` waits a minute for it), and answers
+  whether all of it was answered. `wipe` drops everything the page read and asks
+  again; an answer to a request from before it must not come back into the store. `drop(key)` does that for one answer
+  whose end came; without it such an end wipes everything. It replaces the store's own timer.
   Beside a `FabrikaProvider`, set `live={false}` there.
 
 ## A detail screen

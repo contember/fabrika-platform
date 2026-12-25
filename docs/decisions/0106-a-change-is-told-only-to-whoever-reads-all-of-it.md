@@ -276,6 +276,23 @@ them beside its `result`: `{ result, live: { grant, for, ends?, poll? } }`. The 
   clock. The database has a clock of its own, so two spans are compared, how long they have stood and how long ago the
   query began, and no difference between two clocks counts.
 
+### What a page does with it
+
+- **Whatever a page may wrongly take for fresh ends in one more read, never in one too few.** It reads a query again when a
+  topic of its grant changed after the read began, when the change came while the request was under way, and by the clock
+  when the hub was not heard for a while.
+- **Its own change it hears too, by the name of its connection**, and reads nothing for it when the read began after its
+  last write was answered. A write whose answer never came may be committed at any time, so nothing is skipped then.
+- **It shows the hub its grants anew after a gap**, and no list of what it had heard: the hub answers what changed since
+  each was read. A person from outside is told no such thing, so their page reads what it shows.
+- **What it shows ends when the person's right to it does**, also while a new read is under way, was refused or got no answer:
+  until the page has all of the new answer, the end of the old one counts.
+- **Both ways to run a page do the same**: the hooks, and `connectLive` for one with a store of its own, which names what it
+  shows and is told which of it to read again.
+- **A test sees what a page is told.** `kit.live(person)` waits for a change or proves that none was heard, and
+  `kit.live.audit()` fails a write that changed an answer nobody was told of. It finds what a query with SQL of its own
+  forgot to name, which nothing else can know.
+
 ### Access taken away
 
 A page holds what it was granted for up to five minutes. A person who lost their access would hear, for that long, that

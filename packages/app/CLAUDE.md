@@ -191,7 +191,8 @@ src/
                       client of some groups of an RPC mount, from the group values alone; download, the call of an
                       attachment procedure; ResultOf, InputOf
     share.ts          shareKey: the key the share SPA's bootstrap kept
-    caller.ts         parsePageCaller: the caller document an SPA mount serves at <prefix>/__fabrika-me.json
+    caller.ts         parsePageCaller: the caller document an SPA mount serves at <prefix>/__fabrika-me.json; PagePerson:
+                      whether it names another person than before, who is shown nothing of theirs
     locale.ts         rememberSignInLocale: the language the next sign-in its proxy starts speaks (ADR-0077)
     rpc.ts            createRpcClient: the client of the { method, input } wire protocol (exported from the root)
     browser-config.ts   withPageConfig: <prefix>/__fabrika-config.json as the page reads it (not exported)
@@ -199,6 +200,7 @@ src/
                       (not exported; FabrikaProvider starts it)
     live.ts           LiveClient: the page's live connection and its 15 s clock (ADR-0105), over ports that a test replaces
                       (not exported; FabrikaProvider and connectLive start it)
+    live-reads.ts     LiveReads: what the page shows, the grant of each answer, and which key a change has read again (ADR-0106)
     connect-live.ts   connectLive: the same for a page with a store of its own, without React
     transport.ts      RpcError, the login bounce, reading the { result } / { error } envelope or a file
   react/              @fabrika/app/react — browser-safe; React is an optional peer dependency (ADR-0052)
@@ -505,6 +507,8 @@ src/
   the hubs over the line, which it only sends on. **The end carries the time after the commit**, and the hub compares it with when the proxy decided the handshake (`isBefore`): what is not later by
   `LIVE_LIMITS.clocksMs` ends or does not open, so neither the order nor a repetition of messages matters. Without
   `realtime` a site has no `ctx.live` at all. A test reads `kit.live.closed`.
+- **`kit.live(person)` and `kit.live.audit()`** (`testing/live.ts`) open no socket and no hub: a page there is a grant and
+  what `RecordingLive` was told since its read. `live-page.test.ts` runs the real client over the kit and the real hub.
 - **A query's answer brings its page a grant** (ADR-0106, `implement/live-query.ts`), and only a page that asks for one:
   without `Fabrika-Connection` the answer is built as before, to the byte, which a test holds. `LiveQuery` is the
   `ReadLog` of the site's handles; `LiveAnswers.ticket` runs after the transaction, on `data.direct()`, and nothing in it may
