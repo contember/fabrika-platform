@@ -243,8 +243,9 @@ declared `access`, and a role taken away in IAM, which the proxy finds out withi
   come back and read. It is meant for a list of members, and an import into one is a deploy or `psql`.
 - **Ids are compared byte by byte**, as the proxy and IAM compare them. Where the collation of a column that names a node
   takes two spellings for one (`citext`, `NOCASE`), a row spelled otherwise than its node is told under a name nobody
-  listens to, and its readers find out when their grant ends. So do the readers whom a view on SQLite lists by a foreign
-  key of another type than the key, with a text the key's type would write differently (`'007'` for `7`).
+  listens to, and its readers find out when their grant ends. So does a person whose id a row spells otherwise than IAM, and
+  so do the readers whom a view on SQLite lists by a foreign key of another type than the key, with a text the key's type
+  would write differently (`'007'` for `7`).
 - **Not told:** `truncate` on Postgres, and on SQLite the row that `insert or replace` removes. Neither is a statement the
   data layer writes.
 - The triggers of an application on Postgres come from the release of the platform that deployed it, and the topics of a
