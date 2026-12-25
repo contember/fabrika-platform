@@ -194,7 +194,7 @@ export class BunLive implements LivePort {
 	/** Tells this process's pages at once; rejects when the others could not be told. */
 	async publish(change: LiveChange): Promise<void> {
 		this.#hub.publish(change)
-		await this.#line?.send({ kind: 'changed', change: { ids: [...change.ids], topics: [...change.topics], origin: change.origin } })
+		await this.#line?.send({ kind: 'changed', change: { ids: [...change.ids], topics: [...change.topics], at: change.at, origin: change.origin } })
 	}
 
 	/** Sends every page to another process, or to this one's successor, and takes none any more. */

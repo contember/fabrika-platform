@@ -5,6 +5,8 @@
 import { runFixedStatement, type Session } from './database'
 import { QueryRefusedError } from './errors'
 import type { DialectTexts } from './job-leases'
+import { type Told, toldOf } from './live-readers'
+import type { LiveTables } from './live-tables'
 import { LIVE_CHANGES_TABLE } from './migrations'
 
 /** How long a change waits for the transaction that made it to tell it, before somebody else does. */
@@ -29,6 +31,8 @@ export interface LiveBatch {
 export interface LiveChanges {
 	/** What the transaction of `session` wrote down so far; `null` for nothing, and for a transaction that failed. */
 	written(session: Session): Promise<LiveBatch | null>
+	/** What `batch` says, and whom to ask for the rest of it. */
+	told(tables: LiveTables, batch: LiveBatch): Told
 	/** Deletes it instead, where nobody is there to be told. */
 	drop(session: Session): Promise<void>
 	/** What was committed and nobody told for `LIVE_LEFT_MS`, `LIVE_LEFT_AT_ONCE` transactions of it at most. */
@@ -64,6 +68,7 @@ export function liveChanges(): LiveChanges {
 			if (session.dialect === 'postgres') return batchesOf(await runFixedStatement(session, `${POSTGRES_ROWS} where ${OWN}`, []))[0] ?? null
 			return batchesOf(await runFixedStatement(session, `${SQLITE_TAKE} returning batch as key, '' as at, topic`, [crypto.randomUUID()]))[0] ?? null
 		},
+		told: (tables: LiveTables, batch: LiveBatch): Told => toldOf(tables, batch.written),
 		async drop(session: Session): Promise<void> {
 			if (!session.failed) await run(session, DROP, [])
 		},

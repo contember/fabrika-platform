@@ -62,6 +62,25 @@ const logs: Record<string, (at: number) => ChangeLog> = {
 	},
 }
 
+test('a log of the release before `known_at` goes on, and takes what it knew as known when it was heard', () => {
+	const db = new Database(':memory:')
+	const run = (sql: string, ...binds: (string | number)[]) => {
+		const rows: unknown[] = db.query(sql).all(...binds)
+		return rows.map((row) => ({ ...(typeof row === 'object' ? row : {}) }))
+	}
+	const log = new SqlChangeLog(run, T0)
+	log.append(['c1'], ['a'], T0, T0)
+	run('ALTER TABLE live_changes DROP COLUMN known_at')
+	const next = new SqlChangeLog(run, T0 + 1)
+	expect(next.append(['c1'], ['a'], T0, T0 + 1)).toBeNull()
+	next.append(['c2'], ['b'], T0 + 2, T0 + 3)
+	expect(new SqlChangeLog(run, T0 + 4).since(T0)).toMatchObject([{ at: T0, knownAt: T0, topics: ['a'] }, {
+		at: T0 + 3,
+		knownAt: T0 + 2,
+		topics: ['b'],
+	}])
+})
+
 describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 	function setup() {
 		let now = T0
@@ -131,8 +150,8 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			log: () => log,
 			grant: (principal: string, names: string[], given: Partial<LiveGrant> = {}) =>
 				keys.sign({ principal, external: false, startedAt: now, until: now + 5 * MINUTE, topics: keys.topics(names), ...given }),
-			change: (names: string[], ids: string[] = [crypto.randomUUID()], origin: string | null = null) =>
-				hub.publish({ ids, topics: keys.published(names), origin }),
+			change: (names: string[], ids: string[] = [crypto.randomUUID()], origin: string | null = null, at = now) =>
+				hub.publish({ ids, topics: keys.published(names), at, origin }),
 			/** What happens whenever the hub reads a grant from now on. */
 			reads(happens: () => void) {
 				onRead = happens
@@ -183,7 +202,7 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 		s.send(eva, { type: 'sub', grants: [s.grant('eva', ['tasks@project:apollo'])] })
 		s.change(['tasks@project:apollo'], ['change-1'])
 		expect(s.wire.join('')).not.toMatch(/tasks|project|apollo|change-1/)
-		expect(() => s.hub().publish({ ids: ['x'], topics: ['tasks@project:apollo'], origin: null })).toThrow('fingerprint')
+		expect(() => s.hub().publish({ ids: ['x'], topics: ['tasks@project:apollo'], at: 0, origin: null })).toThrow('fingerprint')
 	})
 
 	test('a change told twice is heard once, and its origin only by the connection that made it', () => {
@@ -301,6 +320,34 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 		s.change(['tasks@1'])
 		expect(changes(eva)).toHaveLength(1)
 		expect(petr.heard()).toEqual([])
+	})
+
+	test('a change known before the access of its reader ended reaches nothing they hold since, however late it comes', () => {
+		const s = setup()
+		s.connect('eva')
+		s.connect('petr')
+		const known = s.now()
+		s.stall(1_000)
+		s.hub().remove([{ principal: 'eva' }], s.now())
+		const ended = s.now()
+		s.pass(LIVE_LIMITS.clocksMs + 1)
+		const [eva, petr] = [s.connect('eva'), s.connect('petr')]
+		for (const [page, principal] of [[eva, 'eva'], [petr, 'petr']] as const) {
+			s.send(page, { type: 'sub', grants: [s.grant(principal, ['tasks@1', 'tasks@2', 'tasks@3'])] })
+			page.heard()
+		}
+		s.change(['tasks@1'], undefined, null, known)
+		s.change(['tasks@2'], undefined, null, ended)
+		expect([eva.heard(), changes(petr)]).toMatchObject([[], [{ topics: topicsOf(['tasks@1']) }, { topics: topicsOf(['tasks@2']) }]])
+		// Nor from what the hub remembers, by a grant older than the change's arrival or on coming back.
+		const read = s.grant('eva', ['tasks@1', 'tasks@4'])
+		s.pass(1_000)
+		s.change(['tasks@4'], undefined, null, known)
+		s.send(eva, { type: 'sub', grants: [read] })
+		expect(eva.heard()).toEqual([])
+		s.sleep()
+		s.change(['tasks@3'], undefined, null, ended + 1)
+		expect(changes(eva)).toMatchObject([{ topics: topicsOf(['tasks@3']) }])
 	})
 
 	describe('a page that comes back', () => {
@@ -442,7 +489,7 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			if (hello?.type !== 'hello') throw new Error('no hello')
 			const back = { type: 'resume', epoch: hello.epoch, cursor: hello.cursor ?? '', grants: [] }
 			const topics = Array.from({ length: LIVE_LIMITS.changedTopics / 10 }, (_, index) => String(index).padStart(11, '0'))
-			const large = () => s.hub().publish({ ids: [crypto.randomUUID()], topics, origin: null })
+			const large = () => s.hub().publish({ ids: [crypto.randomUUID()], topics, at: s.now(), origin: null })
 			for (let index = 0; index < 10; index++) large()
 			s.send(eva, back)
 			expect(eva.heard()).toMatchObject([{ type: 'cursor' }])

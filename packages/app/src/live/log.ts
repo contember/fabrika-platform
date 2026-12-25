@@ -6,7 +6,10 @@ import { LIVE_LIMITS } from './protocol'
 
 export interface LoggedChange {
 	readonly cursor: string
+	/** When the hub heard of it. */
 	readonly at: number
+	/** `LiveChange.at`: when whoever told it knew whom it is for. */
+	readonly knownAt: number
 	readonly topics: readonly string[]
 }
 
@@ -16,7 +19,7 @@ export interface ChangeLog {
 	/** The newest cursor; a new log has one before any change. */
 	head(): string
 	/** Remembers a change unless all its `ids` are known already, a change told twice; `null` then. */
-	append(ids: readonly string[], topics: readonly string[], at: number): LoggedChange | null
+	append(ids: readonly string[], topics: readonly string[], knownAt: number, at: number): LoggedChange | null
 	/** What came after `cursor`, oldest first; `null` when the log no longer reaches back to it. */
 	after(cursor: string, now: number): readonly LoggedChange[] | null
 	/** Everything later than this is remembered. */
@@ -57,9 +60,9 @@ export class MemoryChangeLog implements ChangeLog {
 		return this.#changes.at(-1)?.cursor ?? this.#before.cursor
 	}
 
-	append(ids: readonly string[], topics: readonly string[], at: number): LoggedChange | null {
+	append(ids: readonly string[], topics: readonly string[], knownAt: number, at: number): LoggedChange | null {
 		if (ids.length > 0 && ids.every((id) => this.#ids.has(id))) return null
-		const change = { cursor: randomId(), at, topics, ids }
+		const change = { cursor: randomId(), at, knownAt, topics, ids }
 		this.#changes.push(change)
 		this.#topics += topics.length
 		for (const id of ids) this.#ids.set(id, change)
@@ -123,8 +126,13 @@ export class SqlChangeLog implements ChangeLog {
 		)
 		// `total` counts the topics up to this change, so the bound on them costs no more reads than the one on the changes.
 		run(
-			`CREATE TABLE IF NOT EXISTS live_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, cursor TEXT NOT NULL UNIQUE, at INTEGER NOT NULL, topics TEXT NOT NULL, total INTEGER NOT NULL)`,
+			`CREATE TABLE IF NOT EXISTS live_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, cursor TEXT NOT NULL UNIQUE, at INTEGER NOT NULL, topics TEXT NOT NULL, total INTEGER NOT NULL, known_at INTEGER NOT NULL)`,
 		)
+		// The table of a release before that column.
+		if (run(`SELECT name FROM pragma_table_info('live_changes') WHERE name = 'known_at'`).length === 0) {
+			run('ALTER TABLE live_changes ADD COLUMN known_at INTEGER NOT NULL DEFAULT 0')
+			run('UPDATE live_changes SET known_at = at')
+		}
 		run(`CREATE TABLE IF NOT EXISTS live_change_ids (id TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID`)
 		run(`CREATE INDEX IF NOT EXISTS live_change_ids_seq ON live_change_ids (seq)`)
 		run(`CREATE TABLE IF NOT EXISTS live_ends (principal TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID`)
@@ -137,16 +145,17 @@ export class SqlChangeLog implements ChangeLog {
 		return text((newest ?? this.#log())['cursor'])
 	}
 
-	append(ids: readonly string[], topics: readonly string[], at: number): LoggedChange | null {
+	append(ids: readonly string[], topics: readonly string[], knownAt: number, at: number): LoggedChange | null {
 		// Every id is looked up: a change told again may arrive together with a new one.
 		if (ids.length > 0 && ids.every((id) => this.#run('SELECT seq FROM live_change_ids WHERE id = ?', id).length > 0)) return null
-		const change = { cursor: randomId(), at, topics }
+		const change = { cursor: randomId(), at, knownAt, topics }
 		const seq = integer(
 			this.#run(
-				`INSERT INTO live_changes (cursor, at, topics, total)
-				VALUES (?, ?, ?, ? + coalesce((SELECT total FROM live_changes ORDER BY seq DESC LIMIT 1), 0)) RETURNING seq`,
+				`INSERT INTO live_changes (cursor, at, known_at, topics, total)
+				VALUES (?, ?, ?, ?, ? + coalesce((SELECT total FROM live_changes ORDER BY seq DESC LIMIT 1), 0)) RETURNING seq`,
 				change.cursor,
 				at,
+				knownAt,
 				topics.join(' '),
 				topics.length,
 			)[0]?.['seq'],
@@ -159,9 +168,11 @@ export class SqlChangeLog implements ChangeLog {
 
 	after(cursor: string, now: number): readonly LoggedChange[] | null {
 		this.#forget(now)
-		if (cursor === this.#log()['cursor']) return this.#read('SELECT cursor, at, topics FROM live_changes ORDER BY seq')
+		if (cursor === this.#log()['cursor']) return this.#read('SELECT cursor, at, known_at, topics FROM live_changes ORDER BY seq')
 		const found = this.#run('SELECT seq FROM live_changes WHERE cursor = ?', cursor)[0]
-		return found === undefined ? null : this.#read('SELECT cursor, at, topics FROM live_changes WHERE seq > ? ORDER BY seq', integer(found['seq']))
+		return found === undefined
+			? null
+			: this.#read('SELECT cursor, at, known_at, topics FROM live_changes WHERE seq > ? ORDER BY seq', integer(found['seq']))
 	}
 
 	reach(now: number): number {
@@ -172,7 +183,10 @@ export class SqlChangeLog implements ChangeLog {
 	since(at: number): readonly LoggedChange[] {
 		// From the newest change back, so it reads what it answers and one row more, not everything that is kept.
 		const older = this.#run('SELECT seq FROM live_changes WHERE at < ? ORDER BY seq DESC LIMIT 1', at)[0]
-		return this.#read('SELECT cursor, at, topics FROM live_changes WHERE seq > ? ORDER BY seq', older === undefined ? 0 : integer(older['seq']))
+		return this.#read(
+			'SELECT cursor, at, known_at, topics FROM live_changes WHERE seq > ? ORDER BY seq',
+			older === undefined ? 0 : integer(older['seq']),
+		)
 	}
 
 	end(principal: string, at: number, now: number): void {
@@ -210,7 +224,7 @@ export class SqlChangeLog implements ChangeLog {
 	#read(sql: string, ...binds: number[]): readonly LoggedChange[] {
 		return this.#run(sql, ...binds).map((row) => {
 			const topics = text(row['topics'])
-			return { cursor: text(row['cursor']), at: integer(row['at']), topics: topics === '' ? [] : topics.split(' ') }
+			return { cursor: text(row['cursor']), at: integer(row['at']), knownAt: integer(row['known_at']), topics: topics === '' ? [] : topics.split(' ') }
 		})
 	}
 

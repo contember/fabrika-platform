@@ -225,6 +225,8 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 				expect(await world.commit(books(count))).toEqual({
 					topics: expect.arrayContaining(['books@*', 'books@shelf/a']),
 					marked: [],
+					lost: null,
+					gained: null,
 					// Postgres writes no mark of a large statement at all; SQLite sees one row at a time.
 					marks: dialect === 'postgres' ? 0 : count,
 				})

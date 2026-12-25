@@ -8,6 +8,7 @@ import {
 	type AnyMount,
 	attachmentOutput,
 	type Builder,
+	type CallerDeclaration,
 	type CapabilityDeclaration,
 	type CronJob,
 	type CspDeclaration,
@@ -24,6 +25,7 @@ import {
 	kitImportsSection,
 	kitUnknownOptions,
 	type LinkAccessDeclaration,
+	parseCallerDeclaration,
 	type ProcedureDeclaration,
 	type ProcedureType,
 	type QueryTree,
@@ -42,6 +44,7 @@ import {
 	type TokenPurposes,
 	unknownOptions,
 	type Vocabulary,
+	withCaller,
 } from '@fabrika/app/contract'
 import { DataObject } from '@fabrika/app/schema'
 import {
@@ -119,7 +122,7 @@ class SurfaceReader {
 	contract(value: LiteralValue): AnyContract | null {
 		const read = this.#attempt(() => {
 			if (value.kind === 'kit-contract') {
-				return this.#kitContract(value.app, value)
+				return { ...this.#kitContract(value.app, value), caller: this.#attempt(() => kitCaller(value.app.options)) ?? undefined }
 			}
 			if (value.kind !== 'contract') {
 				throw new Refused(value.at, `the contract is a ${describeKind(value)}`, CONTRACT_ALLOWED)
@@ -128,12 +131,13 @@ class SurfaceReader {
 			if (callback?.kind !== 'callback' || vocabularyValue === undefined) {
 				throw new Refused(value.at, 'defineContract takes the vocabulary and a builder callback', 'defineContract(vocabulary, (c) => ({ … }))')
 			}
-			return { vocabulary: this.#vocabulary(vocabularyValue, 'surface'), surface: this.#surface(callback.result, 'surface') }
+			return { vocabulary: this.#vocabulary(vocabularyValue, 'surface'), surface: this.#surface(callback.result, 'surface'), caller: undefined }
 		})
 		if (read === null || !this.#complete) {
 			return null
 		}
-		return { vocabulary: read.vocabulary, dimensions: read.vocabulary.dimensions, surface: read.surface }
+		const contract = { vocabulary: read.vocabulary, dimensions: read.vocabulary.dimensions, surface: read.surface }
+		return read.caller === undefined ? contract : withCaller(contract, read.caller)
 	}
 
 	/** `app.contract((c) => ({ … }))`: the kit's vocabulary, the surface, and the imports section the kit derives. */
@@ -920,8 +924,20 @@ interface ReadGroup {
 const sameCallers = (left: readonly string[], right: readonly string[]): boolean =>
 	left.length === right.length && left.every((caller, index) => caller === right[index])
 
-/** `defineApp`'s option fields. `caller` (`ctx.caller`) is the runtime's alone: the artifact carries nothing of it. */
+/** `defineApp`'s option fields. */
 const KIT_OPTIONS = ['imports', 'tokens', 'caller']
+
+/**
+ * The kit's `caller`: the runtime's alone (`ctx.caller`), so the artifact names it nowhere. With `realtime` the triggers of
+ * its table end the live connections of a person it no longer admits.
+ */
+function kitCaller(options: LiteralValue | undefined): CallerDeclaration | undefined {
+	const caller = options === undefined ? undefined : strictFields(options, "defineApp's options", [], KIT_OPTIONS).get('caller')
+	if (caller === undefined) return undefined
+	const declaration = parseCallerDeclaration(plain(caller))
+	if (Array.isArray(declaration)) throw new Refused(caller.at, declaration.join('; '), '{ table, principal, missing, refuse? }')
+	return declaration
+}
 
 /**
  * The kit's imports from `defineApp`'s options: each snapshot's identity, the procedures it calls, its deadline;

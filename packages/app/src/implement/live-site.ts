@@ -5,8 +5,8 @@
 
 import type { LiveBatch, Session } from '@fabrika/db/framework'
 import type { LiveEnd } from '../live/hub'
-import type { LivePort } from '../live/port'
-import type { LiveTeller } from '../live/telling'
+import { LIVE_ENDS, type LivePort } from '../live/port'
+import type { LiveTeller, Telling } from '../live/telling'
 import { CapabilityRefusedError } from './capability'
 
 /** What `ctx.live` of every site of one `boot` reaches. */
@@ -20,7 +20,7 @@ export interface LiveReach {
 }
 
 /** The ends one transaction asks for. Many more are an application that shuts everybody out, which is its `caller` rule. */
-export const LIVE_CLOSES_PER_TRANSACTION = 100
+export const LIVE_CLOSES_PER_TRANSACTION = LIVE_ENDS
 /** Above any principal id of IAM and any connection id of the hub. */
 const ID_LENGTH = 200
 
@@ -34,7 +34,7 @@ export interface LiveSite {
 	 * the changes a hub was not told of wait in the table, and a connection it was not told to close ends by the proxy's
 	 * decision.
 	 */
-	readonly send: () => Promise<void> | null
+	readonly send: () => Telling | null
 }
 
 /** `origin` is the live connection of the page whose request the site serves, which the page names itself. */
@@ -57,11 +57,10 @@ export function liveSite(reach: LiveReach, site: string, check: () => void, orig
 			written = await reach.teller?.written(session) ?? null
 		},
 		send: () => {
-			const work = [
-				...(reach.hub === null || asked.size === 0 ? [] : [endLive(reach.hub, site, [...asked.values()])]),
-				...(reach.teller === null || written === null ? [] : [reach.teller.tell(written, origin)]),
-			]
-			return work.length === 0 ? null : Promise.all(work).then(() => undefined)
+			const closed = reach.hub === null || asked.size === 0 ? null : endLive(reach.hub, site, [...asked.values()])
+			const telling = reach.teller === null || written === null ? null : reach.teller.tell(written, origin)
+			if (closed === null) return telling
+			return { told: Promise.all([closed, telling?.told]).then(() => undefined), ended: telling?.ended ?? null }
 		},
 	}
 }

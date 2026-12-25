@@ -2766,20 +2766,28 @@ function liveTableChanges(baseline: ContractArtifact, candidate: ContractArtifac
 	})
 }
 
-function liveChanges(name: string, from: TablePolicyArtifact | undefined, { live }: TablePolicyArtifact): Line[] {
+function liveChanges(name: string, from: TablePolicyArtifact | undefined, to: TablePolicyArtifact): Line[] {
+	const [was, live] = [toldOf(from), toldOf(to)]
+	const kept = (from?.live?.access ?? []).length > 0 && (to.live?.access ?? []).length === 0
+		? [widening(`Whoever loses access by a row of \`${name}\` hears of changes on an open page until what it read expires`)]
+		: []
 	const silent = `No open page hears that \`${name}\` changed`
-	if (live === undefined) return from === undefined ? [neutral(silent)] : from.live === undefined ? [] : [narrowing(silent)]
+	if (live === undefined) return [...kept, ...(from === undefined ? [neutral(silent)] : was === undefined ? [] : [narrowing(silent)])]
 	const lines = [
-		...(from !== undefined && from.live === undefined ? [widening(`An open page hears that a row of \`${name}\` it may read changed`)] : []),
-		...publishedChanges(name, publishedOf(from?.live), publishedOf(live)),
-		...readerChanges(name, from?.live, live),
+		...kept,
+		...(from !== undefined && was === undefined ? [widening(`An open page hears that a row of \`${name}\` it may read changed`)] : []),
+		...publishedChanges(name, publishedOf(was), publishedOf(live)),
+		...readerChanges(name, was, live),
 	]
-	const before = from?.live?.person ?? null
+	const before = was?.person ?? null
 	if (live.person === before) return lines
 	const filled = `A change of a row of \`${name}\` with \`${live.person ?? before}\` filled is told to`
 	if (live.person === null) return [...lines, widening(`${filled} everybody who may read the row, not to that person alone`)]
 	return [...lines, (from === undefined ? neutral : before === null ? narrowing : widening)(`${filled} that person alone`)]
 }
+
+/** What is told of the table. The triggers of one that nobody hears of may still tell who lost access by its rows. */
+const toldOf = (table: TablePolicyArtifact | undefined): LiveTableArtifact | undefined => table?.live?.streams.length === 0 ? undefined : table?.live
 
 const publishedOf = (live: TablePolicyArtifact['live']): LiveStreamArtifact | undefined => live?.streams.find((stream) => stream.kind === 'published')
 

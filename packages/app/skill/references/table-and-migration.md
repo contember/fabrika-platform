@@ -363,13 +363,17 @@ export const tables = defineTables(vocabulary, columns)({
   link holder's `candidates.verify` sets `verified_at`, HR's `candidates.review` sets `status`, and `logic.ts` derives
   the stage HR sees from both (`stageOf`).
 - `live` says what open pages hear of the table's changes, in an application with `realtime` (`references/spa.md`). Leave
-  it out: whoever may read a changed row or column is told that it changed, and nobody else is. Five cases need it.
+  it out: whoever may read a changed row or column is told that it changed, and nobody else is. Six cases need it.
   `live: { ignore: ['last_opened_at'] }` for a column that changes often and that no page shows; `live: { person:
   '<column>' }` for rows that others may read but that concern only the person named there; `live: false` for a table no
   page shows, such as a log; `live: { published: { when: { state: { eq: 'out' } }, columns: ['title'] } }` for what a
   public or guest page shows of a table its reader may not read, where `when` reads the row alone; `live: { readers:
   ['<relation>'] }` for rows a view lists (`access`), whose readers are otherwise not told: the view is then asked after
-  every transaction that wrote the table, so declare it for a conversation and not for a list that may be 15 s old. A row
+  every transaction that wrote the table, so declare it for a conversation and not for a list that may be 15 s old;
+  `live: { access: { person: 'principal_id', when: { state: { eq: 'active' } }, columns: ['sections'] } }` for a row that
+  gives its person access through a view or the application's own code: once the row goes, no longer meets `when` or
+  changes one of `columns`, that person's open pages drop what they show. A row of `confers` and the row `caller` reads do
+  it without a word. A row
   condition that reads another table is not told: its pages read again by the clock. A migration that drops a column the
   policy still reads fails the deploy (`live_triggers_missing`), and so does one that retypes a column a `when` compares
   while the policy keeps the old literal (`live_triggers_unfit`).

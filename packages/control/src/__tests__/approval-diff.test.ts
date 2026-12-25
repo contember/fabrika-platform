@@ -352,6 +352,7 @@ describe('classifyAccess', () => {
 				person,
 				version: null,
 				streams: [{ name: 'notes', when: null, columns: ['id'], kind: 'rows', readers: null }, ...more],
+				access: [],
 			},
 		},
 	})
@@ -398,6 +399,26 @@ describe('classifyAccess', () => {
 		])
 		expect(said(silent, everybody)).toEqual([{ effect: 'widens', line: 'An open page hears that a row of `notes` it may read changed' }])
 		expect([said(silent, silent), said(author, author), said(author, snapshot())]).toEqual([[], [], []])
+	})
+
+	test('a table that only says who lost access is one nobody hears of, and no longer saying it widens (ADR-0106)', () => {
+		const access = [{ person: 'who', through: null, when: null, columns: ['workspace_id'], expires: null }]
+		const { notes } = told()
+		if (notes?.live === undefined) throw new Error('notes is told')
+		const giving = (streams: readonly LiveStreamArtifact[], gives = access) =>
+			snapshot(realtime, { notes: { ...notes, live: { key: 'id', nodes: [], person: null, version: null, streams, access: gives } } })
+		const said = (from: AccessSnapshot, to: AccessSnapshot) => classifyAccess(from, to).changes.filter((change) => change.line.includes('`notes`'))
+		const [quiet, loud, silent] = [giving([]), giving(notes.live.streams), snapshot(realtime, { notes: NOTES_TABLE })]
+		const kept = {
+			effect: 'widens' as const,
+			line: 'Whoever loses access by a row of `notes` hears of changes on an open page until what it read expires',
+		}
+
+		expect(said(snapshot(), quiet)).toEqual([{ effect: 'neutral', line: 'No open page hears that `notes` changed' }])
+		expect([said(silent, quiet), said(quiet, silent)]).toEqual([[], [kept]])
+		expect(said(loud, quiet)).toEqual([{ effect: 'narrows', line: 'No open page hears that `notes` changed' }])
+		expect(said(quiet, loud)).toEqual([{ effect: 'widens', line: 'An open page hears that a row of `notes` it may read changed' }])
+		expect([said(snapshot(realtime, told()), loud), said(loud, giving(notes.live.streams, []))]).toEqual([[], [kept]])
 	})
 
 	test('what is told to people who may not read the table widens as it grows, and a view each write asks is said (ADR-0106)', () => {

@@ -1,0 +1,242 @@
+// Whose access a write gives or takes away (ADR-0106), however a row says so: a relation, by its own column or by the row
+// that holds the person, with an end or a condition, the row that `caller` reads, and what `live.access` declares.
+
+import { openTestPostgres } from '@fabrika/db/testing'
+import { installLiveTriggers, PostgresDatabase } from '@fabrika/platform-node'
+import { SQL } from 'bun'
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
+import { z } from 'zod/v4'
+import { type Database, sessionOf, type SqlDialect } from '../database'
+import { toldOf } from '../live-readers'
+import { postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
+import { FRAMEWORK_MIGRATIONS } from '../migrations'
+import { SQLITE_FRAMEWORK_MIGRATIONS } from '../migrations-sqlite'
+import { readTables } from '../policy'
+import { openSqlite } from '../sqlite'
+import { bunSqliteStorage } from '../sqlite-bun'
+import { contractLiveTables, tablePolicies, withCallerAccess } from '../tables'
+
+const url = process.env['FABRIKA_TEST_POSTGRES_URL']
+if (url === undefined) console.info('live-access.test.ts: the Postgres half is skipped; set FABRIKA_TEST_POSTGRES_URL to run it')
+
+const toShop = [{ columns: ['shop_id'], table: 'shops', references: ['id'] }]
+const actions = { read: 'shop.read' }
+const policies = tablePolicies(readTables(
+	{
+		shops: { columns: ['id', 'name'], foreignKeys: [] },
+		people: { columns: ['id', 'principal_id', 'state', 'name'], foreignKeys: [] },
+		staff: { columns: ['id', 'shop_id', 'who', 'until', 'role', 'note'], foreignKeys: toShop, timestamps: ['until'] },
+		helpers: { columns: ['id', 'shop_id', 'person_id'], foreignKeys: [...toShop, { columns: ['person_id'], table: 'people', references: ['id'] }] },
+		watchers: {
+			columns: ['id', 'shop_id', 'who', 'customer_id'],
+			notNull: ['shop_id', 'customer_id'],
+			foreignKeys: [...toShop, { columns: ['customer_id'], table: 'customers', references: ['id'] }, {
+				columns: ['customer_id', 'shop_id'],
+				table: 'customers',
+				references: ['id', 'shop_id'],
+			}],
+		},
+		customers: { columns: ['id', 'shop_id', 'principal_id', 'state', 'sections', 'seen_at'], foreignKeys: toShop },
+	},
+	{
+		shops: { scope: { dimension: 'shop' }, actions },
+		people: { scope: { app: 'who works here' }, actions, live: false },
+		staff: {
+			scope: { child: 'shops' },
+			actions,
+			confers: { works: { principal: 'who', expires: 'until' }, leads: { principal: 'who', when: { role: { eq: 'lead' } } } },
+		},
+		helpers: { scope: { child: 'shops' }, actions, confers: { helps: { principal: 'person_id.principal_id' } } },
+		watchers: { scope: { child: 'shops' }, actions, confers: { watches: { principal: 'who', when: { 'customer_id.state': { eq: 'active' } } } } },
+		customers: {
+			scope: { child: 'shops' },
+			actions,
+			live: { access: { person: 'principal_id', when: { state: { eq: 'active' } }, columns: ['sections'] } },
+		},
+	},
+	{
+		dimensions: { shop: {} },
+		actions: { 'shop.read': 'Read' },
+		relations: { works: { dimension: 'shop' }, leads: { dimension: 'shop' }, helps: { dimension: 'shop' }, watches: { dimension: 'shop' } },
+	},
+))
+const live = contractLiveTables({
+	tables: withCallerAccess(policies, {
+		table: 'people',
+		person: 'principal_id',
+		when: { anyOf: [{ state: { isNull: true } }, { state: { notEq: 'left' } }] },
+	}),
+})
+
+const TABLES = (time: string): string =>
+	`create table shops (id text primary key, name text);
+create table people (id text primary key, principal_id text, state text, name text);
+create table staff (id text primary key, shop_id text not null references shops (id), who text, until ${time}, role text, note text);
+create table helpers (id text primary key, shop_id text not null references shops (id), person_id text not null);
+create table watchers (id text primary key, shop_id text not null references shops (id), who text not null, customer_id text not null);
+create table customers (id text primary key, shop_id text not null references shops (id) on delete cascade, principal_id text, state text not null, sections text, seen_at text);
+insert into shops values ('a', 'A'), ('b', 'B');
+insert into people values ('p1', 'ann', null, 'Ann'), ('p2', 'bob', 'here', 'Bob'), ('p3', null, null, 'Nobody yet');`
+
+const topicRows = z.array(z.object({ topic: z.string() }))
+const frameworkSql = (migrations: readonly { readonly name: string; readonly sql: string }[]): string =>
+	migrations.find((migration) => migration.name.endsWith('live_changes.sql'))?.sql ?? ''
+
+interface World {
+	readonly database: Database
+	/** Runs the statements in one transaction and answers what was written down. */
+	readonly commit: (...statements: readonly string[]) => Promise<string[]>
+	readonly close: () => Promise<void>
+}
+
+function openOnSqlite(): World {
+	const storage = bunSqliteStorage()
+	for (const sql of [frameworkSql(SQLITE_FRAMEWORK_MIGRATIONS), TABLES('text')]) storage.sql.exec(sql)
+	for (const trigger of sqliteLiveTriggers(live)) storage.sql.exec(trigger.sql)
+	return {
+		database: openSqlite(storage),
+		commit: async (...statements) =>
+			storage.transactionSync(() => {
+				for (const statement of statements) storage.sql.exec(statement)
+				const written = topicRows.parse(storage.sql.exec('select topic from fabrika_live_changes').toArray())
+				storage.sql.exec('delete from fabrika_live_changes')
+				return written.map((row) => row.topic)
+			}),
+		close: async () => {},
+	}
+}
+
+async function openOnPostgres(): Promise<World> {
+	const schema = `live_${Bun.randomUUIDv7().replaceAll('-', '').slice(-12)}`
+	const sql = new SQL({ url, adapter: 'postgres', max: 1, connection: { search_path: schema } })
+	await sql.unsafe(`create schema ${schema}`)
+	for (const text of [frameworkSql(FRAMEWORK_MIGRATIONS), TABLES('timestamptz')]) await sql.unsafe(text)
+	const owner = PostgresDatabase.connect(url ?? '', { max: 1 })
+	await installLiveTriggers(owner, schema, postgresLiveTriggers(schema, live))
+	await owner.close()
+	const database = openTestPostgres({ url: url ?? '', schema, max: 1 })
+	return {
+		database,
+		commit: async (...statements) =>
+			await sql.begin(async (tx) => {
+				for (const statement of statements) await tx.unsafe(statement)
+				return topicRows.parse(await tx.unsafe('select topic from fabrika_live_changes where tx = pg_current_xact_id()')).map((row) => row.topic)
+			}),
+		close: async () => {
+			await database.close()
+			await sql.unsafe(`drop schema ${schema} cascade`)
+			await sql.close()
+		},
+	}
+}
+
+function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
+	describe.skipIf(dialect === 'postgres' && url === undefined)(`on ${dialect}`, () => {
+		let world: World
+		beforeAll(async () => {
+			world = await open()
+		})
+		afterAll(() => world.close())
+		beforeEach(() => world.commit('delete from staff', 'delete from helpers', 'delete from watchers', 'delete from customers'))
+
+		/** Who lost access and who gained some, as whoever delivers learns it. */
+		const after = async (...statements: readonly string[]): Promise<{ readonly lost: readonly string[]; readonly gained: readonly string[] }> => {
+			const written = await world.commit(...statements)
+			const { topics, lost, gained } = toldOf(live, written)
+			expect(topics.filter((topic) => /^[-+]/.test(topic))).toEqual([])
+			expect([lost !== null, gained !== null]).toEqual(['-', '+'].map((sign) => written.some((topic) => topic.startsWith(sign))))
+			const session = sessionOf(world)
+			return { lost: [...await lost?.(session) ?? []].sort(), gained: [...await gained?.(session) ?? []].sort() }
+		}
+		const nobody = { lost: [], gained: [] }
+		const lost = (...people: readonly string[]) => ({ lost: people, gained: [] })
+		const gained = (...people: readonly string[]) => ({ lost: [], gained: people })
+
+		test('a relation: its row comes, says something else, names another person or node, and goes', async () => {
+			expect(await after("insert into staff values ('1', 'a', 'ann', null, 'clerk', null), ('2', 'a', null, null, 'clerk', null)")).toEqual(
+				gained('ann'),
+			)
+			expect(await after("update staff set note = 'x'", 'update staff set who = who, shop_id = shop_id')).toEqual(nobody)
+			expect(await after("update staff set who = 'bob' where id = '1'")).toEqual({ lost: ['ann'], gained: ['bob'] })
+			expect(await after("update staff set who = 'eva' where id = '2'")).toEqual(gained('eva'))
+			expect(await after("update staff set shop_id = 'b' where id = '1'")).toEqual({ lost: ['bob'], gained: ['bob'] })
+			expect(await after('delete from staff')).toEqual(lost('bob', 'eva'))
+		})
+
+		test('a relation that ends by itself: sooner is less, later is more', async () => {
+			const [soon, late] = ["'2030-01-01T00:00:00.000Z'", "'2040-01-01T00:00:00.000Z'"]
+			await world.commit(`insert into staff values ('1', 'a', 'ann', ${late}, 'clerk', null)`)
+			expect(await after(`update staff set until = ${soon}`)).toEqual(lost('ann'))
+			expect(await after(`update staff set until = ${late}`)).toEqual(gained('ann'))
+			expect(await after('update staff set until = null')).toEqual(gained('ann'))
+			expect(await after(`update staff set until = ${soon}`)).toEqual(lost('ann'))
+		})
+
+		test('two relations of one row: the one it stops to confer is lost though it confers the other', async () => {
+			await world.commit("insert into staff values ('1', 'a', 'ann', null, 'clerk', null)")
+			expect(await after("update staff set role = 'lead'")).toEqual(gained('ann'))
+			expect(await after("update staff set role = 'chief'")).toEqual(lost('ann'))
+			expect(await after("update staff set role = 'boss'")).toEqual(nobody)
+		})
+
+		test('a relation whose person another row holds: that row is asked who it is, and its own change says so too', async () => {
+			expect(await after("insert into helpers values ('1', 'a', 'p1'), ('2', 'a', 'p2'), ('3', 'a', 'p3')")).toEqual(gained('ann', 'bob'))
+			expect(await after("delete from helpers where id <> '2'")).toEqual(lost('ann'))
+			expect(await after("update people set name = 'Robert' where id = 'p2'")).toEqual(nobody)
+			expect(await after("update people set principal_id = 'robert' where id = 'p2'")).toEqual({ lost: ['bob'], gained: ['robert'] })
+			// The person and the row that names them go together: by then nothing says who it was but the person's own row.
+			expect(await after("insert into people values ('p4', 'dan', null, null)", "insert into helpers values ('4', 'a', 'p4')")).toEqual(gained('dan'))
+			expect(await after("delete from helpers where id = '4'", "delete from people where id = 'p4'")).toEqual(lost('dan'))
+			await world.commit("update people set principal_id = 'bob' where id = 'p2'")
+		})
+
+		test('a relation whose condition reads another row counts while its own row is there', async () => {
+			await world.commit("insert into customers values ('1', 'a', null, 'active', null, null)")
+			expect(await after("insert into watchers values ('1', 'a', 'ann', '1')")).toEqual(gained('ann'))
+			// Nobody is told of this one: no grant rests on such a relation, and its readers ask by the clock.
+			expect(await after("update customers set state = 'revoked'")).toEqual(nobody)
+			expect(await after('delete from watchers')).toEqual(lost('ann'))
+		})
+
+		test('the row `caller` reads, once a rule of it refuses the person', async () => {
+			expect(await after("update people set state = 'away' where id in ('p1', 'p3')")).toEqual(nobody)
+			expect(await after("update people set state = 'left' where id = 'p1'")).toEqual(lost('ann'))
+			expect(await after("update people set state = 'left' where id = 'p1'")).toEqual(nobody)
+			expect(await after("update people set state = null where id = 'p1'")).toEqual(gained('ann'))
+		})
+
+		test('what `live.access` declares: a state, what the access is to, and nothing else of the row', async () => {
+			expect(await after("insert into customers values ('1', 'a', 'cyril', 'invited', 'all', null)")).toEqual(nobody)
+			expect(await after("update customers set state = 'revoked'", "update customers set sections = 'none'")).toEqual(nobody)
+			expect(await after("update customers set state = 'active'")).toEqual(gained('cyril'))
+			expect(await after("update customers set seen_at = 'now'")).toEqual(nobody)
+			expect(await after("update customers set sections = 'one'")).toEqual({ lost: ['cyril'], gained: ['cyril'] })
+			expect(await after("update customers set state = 'revoked'")).toEqual(lost('cyril'))
+			await world.commit("update customers set state = 'active'", "insert into shops values ('c', 'C')", "update customers set shop_id = 'c'")
+			// By a foreign key's cascade too.
+			expect(await after("delete from shops where id = 'c'")).toEqual(lost('cyril'))
+		})
+
+		test("a person's id may hold any sign, and nothing written by hand reaches another table", async () => {
+			expect(await after("insert into staff values ('1', 'a', 'a=b/#-~@*', null, null, null)", 'delete from staff')).toEqual({
+				lost: ['a=b/#-~@*'],
+				gained: ['a=b/#-~@*'],
+			})
+			const told = toldOf(live, ['-people.id.name=p1', '-shops.id.name=a', '-people.id.principal_id=p1', '-'])
+			expect(await told.lost?.(sessionOf(world))).toEqual(['ann'])
+		})
+
+		test('however many lose it at once, each is named', async () => {
+			const many = 'insert into staff (id, shop_id, who) with recursive c (n) as (select 1 union all select n + 1 from c where n < 2500)'
+			expect((await after(`${many} select 'm' || n, 'a', 'who' || n from c`)).gained).toHaveLength(2500)
+			expect((await after('delete from staff')).lost).toHaveLength(2500)
+			await world.commit(many.replace('staff (id, shop_id, who)', 'people (id, principal_id)') + " select 'm' || n, 'who' || n from c")
+			await world.commit(many.replace('staff (id, shop_id, who)', 'helpers (id, shop_id, person_id)') + " select 'm' || n, 'a', 'm' || n from c")
+			expect((await after('delete from helpers')).lost).toHaveLength(2500)
+			await world.commit("delete from people where id like 'm%'")
+		})
+	})
+}
+
+suite('sqlite', openOnSqlite)
+suite('postgres', openOnPostgres)

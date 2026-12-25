@@ -155,6 +155,7 @@ src/
     clocks.ts         ClockWatch: says in the log that a clock is far from this one's
     log.ts            what a page that comes back missed: ChangeLog, and MemoryChangeLog
     line.ts           LiveLine: what the processes of one environment tell each other, sealed, and whether it carries
+    telling.ts        LiveTeller: what a transaction wrote down, told to the hub after its commit, and what others left untold
     bun.ts            BunLive: the hub over the Bun server's own sockets
     port.ts           LivePort: what `boot` needs of a hub
   dump-file.ts        @fabrika/app/dump — dumpSqliteFile: a SQLite file's consistent dump under the object `import`,
@@ -503,6 +504,13 @@ src/
   commit**, and the hub compares it with when the proxy decided the handshake (`isBefore`): what is not later by
   `LIVE_LIMITS.clocksMs` ends or does not open, so neither the order nor a repetition of messages matters. Without
   `realtime` a site has no `ctx.live` at all. A test reads `kit.live.closed`.
+- **A site tells what it wrote after its commit** (ADR-0106, `live/telling.ts`): `LiveSite.written` reads
+  `fabrika_live_changes` as the last statement of the transaction, `send` asks the views, tells the hub fingerprints and
+  deletes the rows. Every new kind of site that commits must do both. **Whoever lost access is ended before anything is
+  published**, and the answer waits for that alone (`Telling.ended`, 2 s at most), never for `told`. `LiveChange.at` is
+  taken after the commit and before the views are asked: the hub tells nothing of a change to a person whose access ended
+  since, so never take it later. What was not told is told by the next commit or the next renewal
+  (`rest`). A trigger's topic may name a person, so nothing of it reaches a log.
 - **The proxy reads the contract's endpoint table**, `contractProxyTable(artifact)` from
   `@fabrika/proxy-core/manifest`; nothing else describes an application to the proxy, and
   the strict manifest parser refuses any other form (ADR-0022 rule 3).

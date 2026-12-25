@@ -6,7 +6,7 @@ import type { LiveStreamArtifact } from '@fabrika/auth-core'
 import { runFixedStatement, type Session } from './database'
 import { QueryRefusedError } from './errors'
 import { EVERYWHERE, type LiveTables, topicNode, topicOf } from './live-tables'
-import { conditionSql, LIVE_MARK, LIVE_MARKS, markedKey, markedRowSql, quoted } from './live-triggers'
+import { conditionSql, LIVE_GAINED, LIVE_LOST, LIVE_MARK, LIVE_MARKS, markedKey, markedRowSql, quoted } from './live-triggers'
 
 /** How many readers, counted for each row, a view may answer with: past that none is told by name, and their pages ask by the clock. */
 export const LIVE_READERS = 1000
@@ -19,10 +19,19 @@ export interface MarkedRows {
 	readonly topics: (session: Session) => Promise<readonly string[]>
 }
 
-/** What one transaction wrote into `fabrika_live_changes`: the topics to tell as they are, and the rows to ask a view about. */
+/** People whose access a transaction changed, some of them named by the row of another table that holds their id. */
+export type ChangedAccess = (session: Session) => Promise<readonly string[]>
+
+/** What one transaction wrote into `fabrika_live_changes`. */
 export interface Told {
+	/** The topics to tell as they are. */
 	readonly topics: readonly string[]
+	/** The rows to ask a view about. */
 	readonly marked: readonly MarkedRows[]
+	/** Whoever lost access to something by it; `null` where nobody did. */
+	readonly lost: ChangedAccess | null
+	/** Whoever has access to something more. */
+	readonly gained: ChangedAccess | null
 }
 
 /**
@@ -34,7 +43,12 @@ export function toldOf(tables: LiveTables, written: readonly string[]): Told {
 	const streams = new Map(Object.entries(tables).flatMap(([table, live]) => live.streams.map((stream) => [stream.name, { table, stream }] as const)))
 	const topics: string[] = []
 	const views = new Map<string, { readonly table: string; readonly readers: Readers; readonly rows: Map<string, Set<string>> }>()
+	const [lost, gained]: [string[], string[]] = [[], []]
 	for (const topic of written) {
+		if (topic.startsWith(LIVE_LOST) || topic.startsWith(LIVE_GAINED)) {
+			;(topic.startsWith(LIVE_LOST) ? lost : gained).push(topic.slice(1))
+			continue
+		}
 		const at = topic.indexOf(LIVE_MARK)
 		const name = topic.slice(0, Math.max(at, 0))
 		// The sign may stand in a person's or a node's id too, which follows the stream's name and its own sign.
@@ -59,7 +73,52 @@ export function toldOf(tables: LiveTables, written: readonly string[]): Told {
 			view: readers.view,
 			topics: (session) => askView(tables, session, table, readers, rows),
 		})),
+		lost: accessOf(tables, lost),
+		gained: accessOf(tables, gained),
 	}
+}
+
+/** The people `named` says: `#<principal>`, or `<table>.<key>.<column>=<value>` for the row that holds the id of one. */
+function accessOf(tables: LiveTables, named: readonly string[]): ChangedAccess | null {
+	if (named.length === 0) return null
+	return async (session) => {
+		const people = new Set(named.filter((name) => name.startsWith('#')).map((name) => name.slice(1)))
+		// Only a path of the contract is asked, whatever stands in the table.
+		const paths = new Map(
+			Object.values(tables).flatMap(({ access }) => access.flatMap(({ through }) => through === null ? [] : [through]))
+				.map((path) => [`${path.table}.${path.key}.${path.column}${LIVE_MARK}`, path] as const),
+		)
+		for (const [prefix, { table, key, column }] of paths) {
+			const keys = named.filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length))
+			for (let from = 0; from < keys.length; from += KEYS_AT_ONCE) {
+				const { listed, bound } = keysOf(session, keys.slice(from, from + KEYS_AT_ONCE))
+				const found = await runFixedStatement(
+					session,
+					`select distinct cast(p.${quoted(column)} as text) as person from ${quoted(table)} p where p.${quoted(key)} in (${listed})`,
+					bound,
+				)
+				for (const row of found) {
+					const person: unknown = typeof row === 'object' && row !== null ? Reflect.get(row, 'person') : undefined
+					if (typeof person === 'string') people.add(person)
+				}
+			}
+		}
+		return [...people]
+	}
+}
+
+/** How many keys one statement takes. */
+const KEYS_AT_ONCE = 1_000
+
+/**
+ * `keys`, as text, for a column of any type. Values of the statement on Postgres, which it takes down into whatever a view
+ * is made of. SQLite takes one list, as a Durable Object binds a hundred values at most, with a whole number as both: a
+ * column that a view computes has no type to compare the text by.
+ */
+function keysOf(session: Session, keys: readonly string[]): { readonly listed: string; readonly bound: readonly string[] } {
+	if (session.dialect === 'postgres') return { listed: keys.map((_, index) => `$${index + 1}`).join(', '), bound: keys }
+	const both = keys.flatMap((key) => /^(0|-?[1-9]\d{0,18})$/.test(key) ? [JSON.stringify(key), key] : [JSON.stringify(key)])
+	return { listed: 'select value from json_each(?1)', bound: [`[${both.join(',')}]`] }
 }
 
 type Readers = NonNullable<LiveStreamArtifact['readers']>
@@ -80,23 +139,19 @@ async function askView(
 	// A row for one person is news to nobody else, whomever the view lists for it.
 	const alone = live.person === null ? '' : ` and (t.${quoted(live.person)} is null or t.${quoted(live.person)} = v.${quoted(readers.principal)})`
 	const marks = [...rows.keys()]
-	const keys = [...new Set(marks.map(markedKey))]
-	// The keys are values of the statement on Postgres, which it takes down into whatever the view is made of; by the join
-	// alone it would first work out who reads every row there is. SQLite takes one list, as a Durable Object binds a hundred
-	// values at most, with a whole number as both: a column the view computes has no type to compare the text by.
-	const postgres = session.dialect === 'postgres'
-	const listed = (values: readonly string[], before: number): string => values.map((_, index) => `$${before + index + 1}`).join(', ')
-	const list = (): string =>
-		`[${keys.flatMap((key) => /^(0|-?[1-9]\d{0,18})$/.test(key) ? [JSON.stringify(key), key] : [JSON.stringify(key)]).join(',')}]`
+	// By the join alone Postgres would first work out who reads every row there is.
+	const { listed, bound } = keysOf(session, [...new Set(marks.map(markedKey))])
 	// The view lists rows by their key, which one in another node may share: only a row that was marked is told of.
 	const row = markedRowSql(session.dialect, live, 't')
+	const [marked, named] = session.dialect === 'postgres'
+		? [marks.map((_, index) => `$${bound.length + index + 1}`).join(', '), marks]
+		: ['select value from json_each(?2)', [JSON.stringify(marks)]]
 	const found = await runFixedStatement(
 		session,
 		`select ${[row, ...columns.map((column) => `cast(${column} as text)`), ...carried].map((column, index) => `${column} as c${index}`).join(', ')}
 from ${quoted(readers.view)} v join ${quoted(table)} t on t.${quoted(live.key)} = v.${quoted(readers.row)}
-where v.${quoted(readers.row)} in (${postgres ? listed(keys, 0) : 'select value from json_each(?1)'})
-	and ${row} in (${postgres ? listed(marks, keys.length) : 'select value from json_each(?2)'})${alone} limit ${LIVE_READERS + 1}`,
-		postgres ? [...keys, ...marks] : [list(), JSON.stringify(marks)],
+where v.${quoted(readers.row)} in (${listed}) and ${row} in (${marked})${alone} limit ${LIVE_READERS + 1}`,
+		[...bound, ...named],
 	)
 	if (found.length > LIVE_READERS) return []
 	const topics = new Set<string>()

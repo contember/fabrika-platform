@@ -1,8 +1,9 @@
 // `caller` of `defineApp`'s options and a procedure's `caller: false` in the static reader: both are the runtime's alone
 // (`ctx.caller`), so Control reads them from source without a refusal into the artifact the evaluated modules compile
-// to, and that artifact is the one the same contract without them compiles to.
+// to, and that artifact is the one the same contract without them compiles to. With `realtime` alone it says whom a row
+// gives access, for the triggers a deploy installs, and the digest is still the same (ADR-0106).
 
-import { canonicalArtifactJson } from '@fabrika/auth-core'
+import { canonicalArtifactJson, contractDigest } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { readContractSource } from '../contract'
 import { KIT_ROOT, readTree } from './colocated-helpers'
@@ -71,6 +72,26 @@ describe("defineApp's caller in the static reader", () => {
 		const declared = readContractSource(source(CALLER, ', caller: false'))
 		const plain = readContractSource(source('', ''))
 		expect(canonicalArtifactJson(declared)).toBe(canonicalArtifactJson(plain))
+	})
+
+	test('says with realtime whom a row of its table gives access, outside the digest', () => {
+		const live = (caller: string) => {
+			const files = source(caller, '')
+			const vocabulary = files.get('src/vocabulary.ts') ?? ''
+			files.set('src/vocabulary.ts', vocabulary.replace(/defineVocabulary\(\{/, '$&\n\trealtime: true,'))
+			const page = "web: c.spa('/', { dir: 'dist/web', access: { member: true } }),"
+			return readContractSource(files.set('fabrika.contract.ts', CONTRACT.replace('=> ({', `$&\n\t${page}`)))
+		}
+		const [declared, plain] = [live(CALLER), live('')]
+		const given = { person: 'created_by', through: null, columns: [], expires: null }
+		const when = { anyOf: [{ name: { isNull: true } }, { name: { notEq: 'archived' } }] }
+		expect(declared.tables['orgs']?.live?.access).toEqual([{ ...given, when }])
+		expect(plain.tables['orgs']?.live?.access).toEqual([])
+		expect(contractDigest(declared)).toBe(contractDigest(plain))
+	})
+
+	test('refuses a caller the kit would refuse', () => {
+		expect(() => readContractSource(source("\n\tcaller: { table: 'orgs', principal: 'created_by' },", ''))).toThrow(/caller\.missing/)
 	})
 
 	test('still refuses a caller that is not a literal', () => {

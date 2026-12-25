@@ -12,6 +12,7 @@ export {
 	attachmentOutput,
 } from './attachment'
 export { buildArtifact } from './build'
+export { type CallerDeclaration, parseCallerDeclaration } from './caller'
 export { deniedCaseRuledOutBy } from './capability-cases'
 export { compileContract, describeContract } from './compile'
 // The type compileContract answers, so an application's declaration can name it (TS2883 otherwise).
@@ -32,6 +33,7 @@ export * from './defaults'
 export * from './define'
 export { type ClientInput, file, type FileBrand, type FileMark, fileOf, type FileRef, type FileSchema, type FileStatus } from './file'
 export type * from './group'
+export { withCaller } from './handled'
 export * from './kit'
 export { schemaFromContract } from './platform'
 export { ContractError } from './problems'

@@ -4,7 +4,14 @@
 // others may see is told under a name they do not have. The triggers write these names and the grants carry them; both
 // take them from here. No Kysely and no Bun API: `@fabrika/db/tables` loads this in a browser.
 
-import { type ConditionArtifact, type LiveStreamArtifact, type LiveTableArtifact, sha256Hex } from '@fabrika/auth-core'
+import {
+	type ConditionArtifact,
+	type LiveAccessArtifact,
+	type LiveStreamArtifact,
+	type LiveTableArtifact,
+	sha256Hex,
+	type TablePolicyArtifact,
+} from '@fabrika/auth-core'
 import { freeze, hasOwn, inSet, nameSet, namesOf, ownEntry, ownKeys, setOwn } from './builtins'
 import { byRowAlone, conditionArtifact, type ConditionModel } from './conditions'
 import { type Container, includes, modelOf, type ReaderView, type TableModel, tableModels, type Tables } from './policy'
@@ -97,9 +104,10 @@ export function nodesOf(model: TableModel): readonly Container[] {
 	return [...own, ...model.chain].reverse()
 }
 
-const conditionOf = (rows: RowStream): ConditionArtifact | null => rows.when === undefined ? null : conditionArtifact(rows.when)
+const conditionOf = (rows: { readonly when: ConditionModel | undefined }): ConditionArtifact | null =>
+	rows.when === undefined ? null : conditionArtifact(rows.when)
 
-/** What the triggers of a table write; `undefined` where nobody learns of its changes: `live: false`, and a view. */
+/** What the triggers of a table write of its rows; `undefined` where nobody learns of its changes: `live: false`, and a view. */
 export function liveTableOf(model: TableModel): LiveTableArtifact | undefined {
 	if (model.view || model.live?.off === true) {
 		return undefined
@@ -152,11 +160,12 @@ export function liveTableOf(model: TableModel): LiveTableArtifact | undefined {
 		person,
 		version,
 		streams: [...names].sort().flatMap((name) => ownEntry(streams, name) ?? []),
+		access: [],
 	})
 }
 
-/** Every table whose changes open pages learn of, by name. */
-export function liveTables<DB, P>(tables: Tables<DB, P>): Readonly<Record<string, LiveTableArtifact>> {
+/** Every table whose triggers write something, by name: its rows' changes, or whom a row of it gives access. */
+export function liveTables<DB, P>(tables: Tables<DB, P>): LiveTables {
 	const models = tableModels(tables)
 	const live: Record<string, LiveTableArtifact> = {}
 	for (const name of ownKeys(models)) {
@@ -164,7 +173,68 @@ export function liveTables<DB, P>(tables: Tables<DB, P>): Readonly<Record<string
 		const table = model === undefined ? undefined : liveTableOf(model)
 		if (table !== undefined) setOwn(live, name, table)
 	}
+	for (const name of ownKeys(models)) {
+		const model = modelOf(models, name)
+		for (const { table, access } of model === undefined ? [] : accessOf(model)) {
+			const giver = modelOf(models, table)
+			if (giver !== undefined && giver.scope.mode !== 'reference') setOwn(live, table, withAccess(ownEntry(live, table), giver.scope.key, access))
+		}
+	}
 	return freeze(live)
+}
+
+/** `live`, or a table nobody hears the rows of, with one more way its rows give access. */
+function withAccess(live: LiveTableArtifact | undefined, key: string, access: LiveAccessArtifact): LiveTableArtifact {
+	const table = live ?? { key, nodes: [], person: null, version: null, streams: [], access: [] }
+	const known = table.access.some((one) => JSON.stringify(one) === JSON.stringify(access))
+	return known ? table : { ...table, access: [...table.access, access].sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)) }
+}
+
+/**
+ * Whom the rows of `model` give access, by the table whose change says so: a relation's source, the row such a source
+ * names its person through, and what `live.access` declares. A source's condition over other rows or the clock is left
+ * out here, so the row counts while it is there; no grant rests on such a relation (`live-standing.ts`).
+ */
+function accessOf(model: TableModel): readonly { readonly table: string; readonly access: LiveAccessArtifact }[] {
+	const declared = model.live?.access
+	return [
+		...(declared === undefined ? [] : [{
+			table: model.name,
+			access: { person: declared.person, through: null, when: conditionOf(declared), columns: [...declared.columns].sort(), expires: null },
+		}]),
+		...model.confers.flatMap(({ principal, principalPath: path, node, expires, when }) => [
+			{
+				table: model.name,
+				access: {
+					person: principal,
+					through: path === undefined ? null : { table: path.table, key: path.key, column: path.column },
+					when: when === undefined || !byRowAlone(when) ? null : conditionArtifact(when),
+					columns: [node],
+					expires: expires ?? null,
+				},
+			},
+			...(path === undefined ? [] : [{ table: path.table, access: { person: path.column, through: null, when: null, columns: [], expires: null } }]),
+		]),
+	]
+}
+
+/** A person's own row, which decides whether the application serves them at all (`caller` of `defineApp`). */
+export interface CallerAccess {
+	readonly table: string
+	readonly person: string
+	/** The row admits its person while this holds. */
+	readonly when: ConditionArtifact | null
+}
+
+/** `tables` with the row that `caller` reads as one that gives access. */
+export function withCallerAccess(
+	tables: Readonly<Record<string, TablePolicyArtifact>>,
+	{ table, person, when }: CallerAccess,
+): Readonly<Record<string, TablePolicyArtifact>> {
+	const policy = ownEntry(tables, table)
+	if (policy === undefined || policy.scope.mode === 'reference' || policy.scope.mode === 'inbox') return tables
+	const access = { person, through: null, when, columns: [], expires: null }
+	return { ...tables, [table]: { ...policy, live: withAccess(policy.live, policy.scope.key, access) } }
 }
 
 /**

@@ -2,11 +2,12 @@
 // `buildArtifact`. A reader of source produces the same declaration and calls `buildArtifact` itself.
 
 import type { ContractArtifact, SchemaShape, TablePolicyArtifact } from '@fabrika/auth-core'
-import { isTables, tablePolicies, type Tables } from '@fabrika/db/tables'
+import { isTables, tablePolicies, type Tables, withCallerAccess } from '@fabrika/db/tables'
 import { z } from 'zod/v4'
 import { DataSchema } from '../schema/data-schema'
 import { attachmentOf } from './attachment'
 import { buildArtifact } from './build'
+import { callerCondition } from './caller'
 import {
 	type AttachmentDeclaration,
 	type ContractDeclaration,
@@ -20,6 +21,7 @@ import {
 	type SurfaceSection,
 } from './declaration'
 import type { AnyContract, AnyMount, Schema, Surface } from './define'
+import { callerOf } from './handled'
 import { Problems } from './problems'
 import { redirectOf } from './redirect'
 import { describeSchema } from './schema-shape'
@@ -33,7 +35,12 @@ export function compileContract<DB, P>(
 	tables: Tables<DB, P> | Readonly<Record<string, TablePolicyArtifact>>,
 ): ContractArtifact {
 	const described = describeContract(contract)
-	return buildArtifact(described, isTables(tables) ? tablePolicies(tables) : tables)
+	const policies = isTables(tables) ? tablePolicies(tables) : tables
+	const caller = callerOf(contract)
+	if (caller === undefined) return buildArtifact(described, policies)
+	// The row that says whether the application serves a person at all gives them access as a relation's does.
+	const { table, principal: person } = caller
+	return buildArtifact(described, withCallerAccess(policies, { table, person, when: callerCondition(caller) }))
 }
 
 /** The contract with its schemas read as shapes; throws `ContractError` for a schema outside the subset. */

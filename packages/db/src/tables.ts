@@ -7,6 +7,7 @@ import type {
 	ConditionArtifact,
 	ConfersArtifact,
 	ContractArtifact,
+	LiveTableArtifact,
 	MemberRevealsArtifact,
 	RevealsArtifact,
 	TableActionArtifact,
@@ -17,7 +18,7 @@ import { type ApplicationRowsPlan, planApplicationRows } from './application-row
 import { freeze, namesOf, ownEntry, ownKeys, setOwn } from './builtins'
 import { conditionArtifact, type ConditionModel } from './conditions'
 import { PolicyError } from './errors'
-import { liveTableOf, type LiveTables } from './live-tables'
+import { type LiveTables, liveTables } from './live-tables'
 import {
 	type AccessModel,
 	accessTablesOf,
@@ -36,7 +37,7 @@ export { applicationRowRefusalText } from './application-rows'
 export type { ApplicationRowRefusal, ApplicationRowsPlan } from './application-rows'
 export { PolicyError } from './errors'
 export type { FileReference } from './file-references'
-export type { LiveTables } from './live-tables'
+export { type CallerAccess, type LiveTables, withCallerAccess } from './live-tables'
 export type {
 	AllOptions,
 	AllQuery,
@@ -165,18 +166,18 @@ export function contractLiveTables(contract: Pick<ContractArtifact, 'tables'>): 
 export function tablePolicies<DB, P>(tables: Tables<DB, P>): TablePolicies {
 	const models = tableModels(tables)
 	const names = ownKeys(models)
+	const live = liveTables(tables)
 	const artifacts: Record<string, TablePolicyArtifact> = {}
 	for (let index = 0; index < names.length; index++) {
 		const model = modelOf(models, names[index] ?? '')
 		if (model !== undefined) {
-			setOwn(artifacts, model.name, artifactOf(model))
+			setOwn(artifacts, model.name, artifactOf(model, ownEntry(live, model.name)))
 		}
 	}
 	return freeze(artifacts)
 }
 
-function artifactOf(model: TableModel): TablePolicyArtifact {
-	const live = liveTableOf(model)
+function artifactOf(model: TableModel, live: LiveTableArtifact | undefined): TablePolicyArtifact {
 	const columns: Record<string, ColumnPolicyArtifact> = {}
 	const declared = [...ownKeys(model.columnReads), ...ownKeys(model.columnWrites)]
 	for (let index = 0; index < declared.length; index++) {

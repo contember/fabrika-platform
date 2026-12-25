@@ -171,6 +171,13 @@ export interface LivePolicy<Col extends string> {
 	 * own: the rows `when` admits, by their own columns, and `columns` of them. They learn of a change of these alone.
 	 */
 	readonly published?: { readonly when?: ConditionPolicy<Col>; readonly columns: readonly Col[] }
+	/**
+	 * The row gives a person access that no relation and no `caller` rule declares, such as a customer's to a page of their
+	 * own: to the principal id in `person`, while `when` admits the row, by its own columns. A write that ends it, or that
+	 * changes one of `columns`, what the access is to, ends the live connections of that person, whose pages drop what they
+	 * show and ask again.
+	 */
+	readonly access?: { readonly person: Col; readonly when?: ConditionPolicy<Col>; readonly columns?: readonly Col[] }
 }
 
 /** An access view: `row` names this table's key; `principal` is compared to the caller, `member` to the nodes it holds the relation inside. */
@@ -453,6 +460,7 @@ export interface LiveModel {
 	/** The views asked who reads a changed row; each says so by its `principal` alone. */
 	readonly readers: readonly ReaderView[]
 	readonly published: { readonly when: ConditionModel | undefined; readonly columns: readonly string[] } | undefined
+	readonly access: { readonly person: string; readonly when: ConditionModel | undefined; readonly columns: readonly string[] } | undefined
 }
 
 /** An access view asked the other way round, whom a row is for: `principal` reads the row whose key is `row` through `relation`. */
@@ -740,7 +748,8 @@ const POLICY_FIELDS = nameSet([
 	'access',
 	'live',
 ])
-const LIVE_FIELDS = nameSet(['ignore', 'person', 'readers', 'published'])
+const LIVE_FIELDS = nameSet(['ignore', 'person', 'readers', 'published', 'access'])
+const LIVE_ACCESS_FIELDS = nameSet(['person', 'when', 'columns'])
 const PUBLISHED_FIELDS = nameSet(['when', 'columns'])
 const REVEALS_FIELDS = nameSet(['to', 'actions', 'when', 'assign'])
 const MEMBER_REVEALS_FIELDS = nameSet(['to', 'actions', 'when', 'assign'])
@@ -1910,7 +1919,7 @@ function parseLive(
 		throw new PolicyError(`${table.name}: a view takes no live; the tables it reads say what changed`)
 	}
 	if (input === false) {
-		return freeze({ off: true, ignore: nameSet([]), person: undefined, readers: freeze([]), published: undefined })
+		return freeze({ off: true, ignore: nameSet([]), person: undefined, readers: freeze([]), published: undefined, access: undefined })
 	}
 	const declared = plainRecord(input, `${table.name}: live`)
 	onlyFields(declared, LIVE_FIELDS, `${table.name}: live`)
@@ -1935,6 +1944,13 @@ function parseLive(
 	}
 	const ignored = columnsOf(ownEntry(declared, 'ignore'), 'ignore')
 	const readers = parseReaders(table, access, ownEntry(declared, 'readers'))
+	const conditionOf = (whenInput: unknown, what: string): ConditionModel | undefined => {
+		const when = whenInput === undefined ? undefined : parseCondition(whenInput, root, tables, `${what}.when`, hops)
+		if (when !== undefined && !byRowAlone(when)) {
+			throw new PolicyError(`${what}.when reads more than the row itself: no write of this table says when another row or the clock changes it`)
+		}
+		return when
+	}
 	const publishedInput = ownEntry(declared, 'published')
 	let published: LiveModel['published']
 	if (publishedInput !== undefined) {
@@ -1948,12 +1964,19 @@ function parseLive(
 		if (table.version !== undefined && includes(columns, table.version)) {
 			throw new PolicyError(`${what}.columns names ${table.version}, the row's version: it would say that something of the row nobody shows changed`)
 		}
-		const whenInput = ownEntry(shown, 'when')
-		const when = whenInput === undefined ? undefined : parseCondition(whenInput, root, tables, `${what}.when`, hops)
-		if (when !== undefined && !byRowAlone(when)) {
-			throw new PolicyError(`${what}.when reads more than the row itself: no write of this table says when another row or the clock changes it`)
-		}
-		published = freeze({ when, columns: freeze(columns) })
+		published = freeze({ when: conditionOf(ownEntry(shown, 'when'), what), columns: freeze(columns) })
+	}
+	const accessInput = ownEntry(declared, 'access')
+	let given: LiveModel['access']
+	if (accessInput !== undefined) {
+		const what = `${table.name}: live.access`
+		const gives = plainRecord(accessInput, what)
+		onlyFields(gives, LIVE_ACCESS_FIELDS, what)
+		given = freeze({
+			person: column(ownEntry(gives, 'person'), 'access.person'),
+			when: conditionOf(ownEntry(gives, 'when'), what),
+			columns: freeze(columnsOf(ownEntry(gives, 'columns'), 'access.columns')),
+		})
 	}
 	const placed = [scope.key]
 	if (person !== undefined) placed[placed.length] = person
@@ -1970,12 +1993,12 @@ function parseLive(
 			throw new PolicyError(`${table.name}: live.ignore names ${name}, which live.published shows; its change is news to whoever sees it`)
 		}
 	}
-	if (person === undefined && ignored.length === 0 && readers.length === 0 && published === undefined) {
+	if (person === undefined && ignored.length === 0 && readers.length === 0 && published === undefined && given === undefined) {
 		throw new PolicyError(
-			`${table.name}: live declares nothing; name columns to ignore, the person a row is for, the readers of a view or what is published, or say false`,
+			`${table.name}: live declares nothing; name columns to ignore, the person a row is for, the readers of a view, what is published or whom a row gives access, or say false`,
 		)
 	}
-	return freeze({ off: false, ignore: nameSet(ignored), person, readers, published })
+	return freeze({ off: false, ignore: nameSet(ignored), person, readers, published, access: given })
 }
 
 /** `live.readers`: relations of the table's access views, each of which names the caller and so answers who reads a row. */

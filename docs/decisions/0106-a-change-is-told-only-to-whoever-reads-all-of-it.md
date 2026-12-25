@@ -166,6 +166,48 @@ again anyway, and a backfill of a million rows would only slow the migration dow
 covers. Control reads the contract with its own release and the application with its own, and a release that improves the
 triggers must not make the same contract look like another.
 
+### How it is told
+
+Every site that writes (a request, a webhook, a step of a relay, a job and the claim of its queue) reads what the triggers
+wrote down, as the last statement of its transaction. After the commit, and beside the answer, it asks the views, tells
+the hub the fingerprints and deletes the rows. A transaction that was rolled back wrote nothing down.
+
+- **What was not told waits in the table.** The process may die between the commit and the hub, the hub may be away, and
+  `psql` tells nobody. The next transaction of a process, or the next page that renews its connection, finds what is older
+  than 5 s and tells it. A page renews twice a minute, so wherever somebody listens somebody tells, and no job polls the
+  database. After ten minutes a change is deleted untold: whoever holds a grant by then read the rows later.
+- **A change has one name, whoever tells it**, so the hub hears it once. A change whose view failed goes under another name
+  and stays for one more try, so its readers may still be named when the view answers again.
+- **The page names its own connection** in `Fabrika-Connection`, and the hub hands it on as the change's `origin`, only to
+  that connection. A page is not told by whom something changed.
+- Where an environment runs no hub, nobody listens, and what was written down is deleted.
+
+### Access taken away
+
+A page holds what it was granted for up to five minutes. A person who lost their access would hear, for that long, that
+something goes on where they may no longer look. The application need not remember to say it: **a row that gives access
+says so when it goes.**
+
+Such a row is a source of a relation (`confers`), the row of another table that holds the person's id where the relation
+names it by a path, and the row `caller` reads. `live: { access: { person, when, columns } }` declares any other: a
+membership that a view reads, or a guest's row with what it lets them see in `columns`. Its trigger names the person, not
+what they lost: `-#<person>` when the row goes, names somebody else, ends sooner, no longer meets its condition or moves
+under another node, and `+#<person>` when it gives something more. A trigger never reads another table, so a person at the
+end of a path is looked up after the commit.
+
+- **Whoever tells a change first ends the connections of those who lost something by it**, and only then tells the rest.
+  The page drops everything it shows, as after `ctx.live.close`, and comes back with what it may read now.
+- **The answer of the write waits for that**, for two seconds at most. So once the one who took the access away sees it
+  done, nothing more reaches the other person. If the hub does not answer in time, the end waits in the table as every change
+  does, and the grants run out by themselves.
+- **A write that was under way does not come after it either.** A change carries the time its teller knew that it was
+  committed and before it asked whom it is for. The hub tells nothing of a change to a person whose access ended after that
+  time, neither at once nor when they come back.
+- Whoever gained something hears one topic of their own, and their page reads again.
+
+Not covered at once: a relation that ends because a condition in another table's row changed, a view's list without a
+declared `access`, and a role taken away in IAM, which the proxy finds out within 70 s (ADR-0105).
+
 ## Consequences
 
 - An application turns `realtime` on, and its pages hear of whatever any writer changes. Nobody writes a topic by hand.
@@ -180,6 +222,8 @@ triggers must not make the same contract look like another.
 - **A transaction is told by its statements.** A row that somebody could read only between two of them, inserted open and
   closed by the next, is told as one that came and went, though nobody saw it. A row for few people is written as such at
   once. Readers of a view are asked about after the commit, so they are told of what the row became.
+- Taking access away from many people at once ends all their connections, a hundred in one message, and their pages all
+  come back and read. It is meant for a list of members, and an import into one is a deploy or `psql`.
 - **Ids are compared byte by byte**, as the proxy and IAM compare them. Where the collation of a column that names a node
   takes two spellings for one (`citext`, `NOCASE`), a row spelled otherwise than its node is told under a name nobody
   listens to, and its readers find out when their grant ends. So do the readers whom a view on SQLite lists by a foreign
@@ -192,6 +236,12 @@ triggers must not make the same contract look like another.
 
 ## Alternatives considered
 
+- **A frame that takes single grants back.** The page would keep the rest. But the hub knows no names, the page would have
+  to say which of its screens are left, and a grant that was missed leaks. Ending all is one thing that either happened or
+  did not, and access is taken away seldom.
+- **A number of a person's access in the database**, moved with each change and compared with each grant. It would catch
+  what no hub heard. An update of one row for each person makes two writes that take away the access of the same people
+  wait for each other, or fail, and grants end within five minutes anyway.
 - **Handlers say what they changed.** Every write needs a second statement of what it did, nothing checks it, and a job
   or `psql` has none. The policy already knows the answer for every row.
 - **Logical decoding of the write-ahead log.** It sees every write without a trigger. It needs a replication slot, which

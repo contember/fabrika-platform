@@ -71,7 +71,7 @@ describe('what a site may close', () => {
 		live.close('eva', { connection: 'c1' })
 		live.close('petr')
 		expect(hub.removed).toEqual([])
-		await send()
+		await send()?.told
 		// All of them at once: each call is a message to every other process.
 		expect([hub.calls, hub.removed]).toEqual([1, [['eva', undefined], ['eva', 'c1'], ['petr', undefined]]])
 	})
@@ -94,7 +94,7 @@ describe('what a site may close', () => {
 		expect(reasonOf(() => live.close('one-more'))).toBe('refused_live')
 		// One of those asked for already is not one more, and what was refused is not sent when the site goes on.
 		live.close('p0')
-		await send()
+		await send()?.told
 		expect(hub.removed).toHaveLength(LIVE_CLOSES_PER_TRANSACTION)
 		expect(hub.removed.flat()).not.toContain('one-more')
 	})
@@ -114,12 +114,12 @@ describe('what a site may close', () => {
 			hub.fails = true
 			const { live, send } = site(hub)
 			live.close('eva')
-			await send()
+			await send()?.told
 			expect(log.mock.calls.flat().join()).toContain('live_close_failed')
 			// Where the environment runs no hub nobody holds a connection.
 			const none = site(null)
 			none.live.close('eva')
-			await none.send()
+			await none.send()?.told
 			expect(log).toHaveBeenCalledTimes(1)
 		} finally {
 			log.mockRestore()

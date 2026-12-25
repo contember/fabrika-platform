@@ -683,9 +683,8 @@ alter table books_new rename to books;`,
 		const { boot, triggers, told } = open()
 		await boot([{
 			name: '20260101000000_init.sql',
-			sql: `create table notes (${
-				names.map((name) => `${name} ${['level', 'cost', 'rate', 'bonus'].includes(name) ? 'integer' : 'text'}`).join(', ')
-			});`,
+			sql: `create table projects (${['id', 'org_id', ...relations].join(' text, ')} text);
+create table notes (${names.map((name) => `${name} ${['level', 'cost', 'rate', 'bonus'].includes(name) ? 'integer' : 'text'}`).join(', ')});`,
 		}], live)
 		expect(triggers()).toEqual(made.map(({ name }) => name).sort())
 		const everywhere = (streams: readonly { readonly name: string }[]): string[] =>

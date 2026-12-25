@@ -79,8 +79,8 @@ export function bindingLive(env: Readonly<Record<string, unknown>>, tellMs = LIV
 			async remove(ends, at) {
 				await call({ kind: 'remove', at, ends: [...ends] })
 			},
-			async publish({ ids, topics, origin }) {
-				await call({ kind: 'publish', change: { ids: [...ids], topics: [...topics], origin } })
+			async publish({ ids, topics, at, origin }) {
+				await call({ kind: 'publish', change: { ids: [...ids], topics: [...topics], at, origin } })
 			},
 		},
 	}

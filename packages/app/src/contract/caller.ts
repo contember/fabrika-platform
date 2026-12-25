@@ -2,6 +2,7 @@
 // handler, and the rule that refuses a person without one (403). Declared once in `defineApp`'s options; a procedure
 // opts out with `caller: false`. Browser-safe and literal: `src/app-kit.ts` is part of the contract's source graph.
 
+import type { ConditionArtifact } from '@fabrika/auth-core'
 import type { AnyDbIndex, RowFor, Unavailable } from '@fabrika/db/tables'
 
 /** A value a refusal compares a column with: the caller's row holds it (`equals`) or does not (`not`). */
@@ -128,6 +129,17 @@ function refusalOf(rule: unknown): CallerRefusal | null {
 		return Object.freeze({ column, not, message })
 	}
 	return null
+}
+
+/** `callerRefusal` as a condition: what holds for a row that meets no refusal; `null` where none is declared. */
+export function callerCondition(declaration: CallerDeclaration): ConditionArtifact | null {
+	const holds = (declaration.refuse ?? []).map((rule): ConditionArtifact => {
+		const { column } = rule
+		if ('not' in rule) return { [column]: rule.not === null ? { isNull: true } : { eq: rule.not } }
+		return rule.equals === null ? { [column]: { isNull: false } } : { anyOf: [{ [column]: { isNull: true } }, { [column]: { notEq: rule.equals } }] }
+	})
+	const [first] = holds
+	return first === undefined ? null : holds.length === 1 ? first : { allOf: holds }
 }
 
 /** The message of the refusal the row meets, first match first, or `null` when it meets none. */

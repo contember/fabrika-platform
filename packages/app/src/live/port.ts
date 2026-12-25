@@ -14,8 +14,8 @@ export interface LivePort {
 	 */
 	renew(connection: string, caller: LiveCaller): Promise<boolean>
 	/**
-	 * Ends what the proxy admitted up to `at`, the moment after the application took the access away; said late or twice, it
-	 * ends nothing else. Rejects when not everybody who may hold such a connection was told.
+	 * Ends what the proxy admitted up to `at`, the moment after the application took the access away, of at most
+	 * `LIVE_ENDS` people or connections; said late or twice, it ends nothing else. Rejects when not everybody who may hold such a connection was told.
 	 */
 	remove(ends: readonly LiveEnd[], at: number): Promise<void>
 	publish(change: LiveChange): Promise<void>
@@ -24,10 +24,13 @@ export interface LivePort {
 /** The hub cannot be asked now. The page refreshes by the clock, and it is no failure of the application. */
 export const liveUnavailable = (message: string) => new ServerFault('live_unavailable', message, 503)
 
+/** How many ends of connections one message carries. */
+export const LIVE_ENDS = 100
+
 /** How long a hub in another place may take to hear something. */
 export const LIVE_TELL_MS = 10_000
 
 /** A caller, a change and the ends of connections as an adapter tells them to the hub's other places. */
 export const callerSchema = z.object({ principal: z.string(), external: z.boolean(), askedAt: z.number(), validUntil: z.number() })
-export const changeSchema = z.object({ ids: z.array(z.string()), topics: z.array(z.string()), origin: z.string().nullable() })
+export const changeSchema = z.object({ ids: z.array(z.string()), topics: z.array(z.string()), at: z.number(), origin: z.string().nullable() })
 export const endsSchema = z.array(z.object({ principal: z.string(), connection: z.string().optional() }))

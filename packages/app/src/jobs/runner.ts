@@ -1619,8 +1619,8 @@ function kitJobContext(
 			return answer
 		})
 		// Not a part of the attempt: a hub that answers late must not run again what was committed.
-		const told = live.send()
-		if (told !== null) context.telling?.push(told)
+		const telling = live.send()
+		if (telling !== null) context.telling?.push(telling.told)
 		return result
 	}
 	const claims = <R>(work: (session: Session) => Promise<R>) => committing(liveSite(context.live, job, () => {}), work)

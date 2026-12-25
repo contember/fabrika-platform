@@ -114,7 +114,7 @@ import {
 	undeclaredSql,
 } from './invocation'
 import { renewedConnection } from './live'
-import { endLive, type LiveReach, liveSite } from './live-site'
+import { endLive, type LiveReach, type LiveSite, liveSite } from './live-site'
 import {
 	applicationDirectory,
 	createScope,
@@ -201,6 +201,8 @@ export function admitInvocation(kind: InvocationKind): InvocationAdmission | nul
 
 /** How long a refused caller waits before it tries again, in seconds. */
 const MAINTENANCE_RETRY_AFTER_S = 30
+/** How long an answer waits at most for the hub to let go of whoever lost access by it. */
+const LIVE_ENDED_MS = 2_000
 
 /** The answer while maintenance refuses an invocation: 503 with `Retry-After`, the fixed body of every 503. */
 export function maintenanceRefusal(): Response {
@@ -734,7 +736,7 @@ export class ContractRuntime {
 				await invocation.commit(signal, budget.at)
 				return wire
 			})
-			this.#inBackground(live.send(), context.exec)
+			await this.#sent(live, context.exec)
 			return answer
 		} finally {
 			budget.clear()
@@ -896,7 +898,7 @@ export class ContractRuntime {
 				return answer
 			})
 			this.#kickAll(kicks.kicked(), exec)
-			this.#inBackground(live.send(), exec)
+			await this.#sent(live, exec)
 			return answer
 		} catch (error) {
 			// A commit refused before its COMMIT is a known rollback, so what the request staged goes now.
@@ -1822,6 +1824,21 @@ export class ContractRuntime {
 		for (const job of new Set(jobs)) this.#inBackground(this.#parts.kick(job), exec)
 	}
 
+	/**
+	 * Tells the hub of what a site committed. The answer waits for one thing: that whoever lost access by it holds nothing any
+	 * more, so that nothing reaches them after the person who took it away saw it done.
+	 */
+	async #sent(live: LiveSite, exec: RequestExecutionContext | undefined): Promise<void> {
+		const telling = live.send()
+		if (telling === null) return
+		this.#inBackground(telling.told, exec)
+		if (telling.ended === null) return
+		const { promise: late, resolve } = Promise.withResolvers<void>()
+		const timer = setTimeout(resolve, LIVE_ENDED_MS)
+		await Promise.race([telling.ended, late])
+		clearTimeout(timer)
+	}
+
 	/** Work after a commit, which the answer neither waits for nor depends on; it never rejects. */
 	#inBackground(work: Promise<void> | null, exec: RequestExecutionContext | undefined): void {
 		if (work === null) return
@@ -1946,7 +1963,7 @@ export class ContractRuntime {
 				return answer
 			})
 			this.#kickAll(kicks.kicked(), exec)
-			this.#inBackground(live.send(), exec)
+			await this.#sent(live, exec)
 			return answer
 		} catch (error) {
 			// A commit refused before its COMMIT is a known rollback, so what the request staged goes now.
@@ -2106,7 +2123,7 @@ export class ContractRuntime {
 				await invocation?.commit(signal)
 			})
 			this.#kickAll(kicks.kicked(), exec)
-			this.#inBackground(live.send(), exec)
+			await this.#sent(live, exec)
 		} catch (error) {
 			await invocation?.rollback()
 			// Only a known rollback deletes what the delivery staged; after a commit that may have happened, the sweep decides.
