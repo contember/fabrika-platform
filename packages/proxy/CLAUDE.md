@@ -23,7 +23,7 @@ bun run dev           # run src/main.ts directly
 bun run build         # generate caddy.json + compile the fabrika-proxy binary (musl, static)
 bun run build:check   # the same against fixtures/empty.manifest.json
 bun test              # the Caddy config and env; the authorization truth tables live in proxy-core — keep them exhaustive
-FABRIKA_TEST_CADDY_BIN=./caddy bun test src/__tests__/caddy.live.test.ts   # the chain in a real caddy 2.10.2
+FABRIKA_TEST_CADDY_BIN=./caddy bun test src/__tests__/caddy.live.test.ts src/__tests__/mcp.live.test.ts   # the chain in a real caddy 2.10.2
 bun run --filter @fabrika/provider-aws proxy-image:check   # build `Dockerfile` as the AWS build does (committed tree + a manifest), start it once; needs docker
 ```
 
@@ -68,6 +68,11 @@ own proxy is built. Its build context is the commit's repository root with the m
   it chose would land in IAM's `auth_log` and `audit_events`. The token and the request id are written
   back from the auth response on a 2xx; the client address is not, because it describes the request as
   the EDGE saw it and no inner hop gets a vote. A header a client can set never reaches a decision.
+- **A tool's call is the one hop this service makes itself** (`src/forward.ts`, ADR-0109). Caddy sends `/mcp` of an entry
+  with `mcp`, method and body kept, to the service's `/mcp` and returns that answer. `createForwarder` dials the
+  application with what Caddy's own hop would set: the proxy secret of the entry, `upstreamHost`, the forwarding headers.
+  `mcp.live.test.ts` compares the two in a real Caddy, header by header; a header added to `contractUpstream` is added
+  here in the same change. `main.ts` lifts the idle timeout of these requests alone.
 - **Endpoint rows are NOT compiled into Caddy routes** — every request goes to `/verify` and the
   endpoint is planned once, in TypeScript. Caddy's `path` matcher is case-insensitive, its interior `*`
   stops at `/`, and it merges `//`; `planEndpoint` reads the raw, case-sensitive path and selects the most

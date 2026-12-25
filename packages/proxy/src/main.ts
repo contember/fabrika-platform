@@ -7,9 +7,10 @@
  * Caddy is the only thing that may dial it.
  */
 
-import { consoleLogger, createVerifyService, HttpIamGateway, MemoryTokenCache } from '@fabrika/proxy-core'
+import { consoleLogger, createVerifyService, HttpIamGateway, MCP_SERVICE_PATH, MemoryTokenCache } from '@fabrika/proxy-core'
 import { parseProxyManifest } from '@fabrika/proxy-core/manifest'
 import { appsWithoutProxySecret, readProxyEnv } from './env'
+import { createForwarder, TOOL_IDLE_SECONDS } from './forward'
 
 const env = readProxyEnv(Bun.env)
 
@@ -39,12 +40,17 @@ const service = createVerifyService({
 	issuer: env.iamUrl,
 	cache: env.cacheEnabled ? new MemoryTokenCache() : null,
 	logger: consoleLogger,
+	forward: createForwarder(Bun.env),
 })
 
 Bun.serve({
 	port: env.port,
 	hostname: '127.0.0.1',
-	fetch: service,
+	fetch: (request, server) => {
+		// Every other answer is the decision's own; a tool answers when the application does.
+		if (new URL(request.url).pathname === MCP_SERVICE_PATH) server.timeout(request, TOOL_IDLE_SECONDS)
+		return service(request)
+	},
 })
 
 consoleLogger.info('proxy auth service listening', { port: env.port, apps: manifest.apps.length, cache: env.cacheEnabled })

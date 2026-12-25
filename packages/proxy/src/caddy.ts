@@ -22,6 +22,7 @@ import {
 	FABRIKA_COOKIE_PREFIX,
 	FABRIKA_HOP_HEADERS,
 	IAM_PROXY_SECRET_VARIABLE,
+	MCP_PATH,
 	PROXY_SECRET_HEADER,
 	proxySecretVariable,
 	SESSION_COOKIE,
@@ -40,11 +41,13 @@ import {
 	FORWARDED_METHOD_HEADER,
 	FORWARDED_URI_HEADER,
 	LOGIN_REDIRECT_PARAM,
+	MCP_SERVICE_PATH,
 	OAUTH_METADATA_VERIFY_PATH,
 	PAGE_CONTENT_TYPE,
 	PREFLIGHT_HEADER,
 	PROXY_TOKEN_HEADER,
 	REQUEST_ID_HEADER,
+	servesMcp,
 	UNTRUSTED_FORWARD_HEADERS,
 } from '@fabrika/proxy-core'
 import type { InstallationBrand } from '@fabrika/proxy-core/brand'
@@ -404,7 +407,8 @@ function proxySecretVariableOf(app: ProxyApp, platformProxy: boolean): string | 
  *   2. `reverse_proxy` to the auth service — the `forward_auth` expansion. Before it, one terminal route
  *      per `oauthResources` entry, and one for an application that admits `agent` (its origin's, ADR-0090), sends
  *      its RFC 9728 metadata path to the auth service's metadata endpoint and returns that answer as-is, so the app
- *      never sees it. Caddy's `path` matcher is
+ *      never sees it. An application whose tools the proxy serves has one more, `/mcp` (ADR-0109): the auth service
+ *      gets the request with its method and body and dials the application itself, once per call. Caddy's `path` matcher is
  *      case-insensitive; the auth service compares host and raw path exactly and 404s anything else.
  *   3. `reverse_proxy` to the app. Reached only when step 2 answered 2xx; it strips every
  *      `__Host-px_*` cookie on that upstream hop, except IAM's login cookie on its owning route. For a
@@ -479,6 +483,9 @@ function appRoute(app: ProxyApp, authUpstream: string, ownsIamSession: boolean, 
 					handle: [authRequest(app, authUpstream, OAUTH_METADATA_VERIFY_PATH)],
 					terminal: true,
 				})),
+				...(servesMcp(app)
+					? [{ match: [{ path: [MCP_PATH] }], handle: [toService(app, authUpstream, { uri: MCP_SERVICE_PATH })], terminal: true } satisfies CaddyRoute]
+					: []),
 				{ handle: [forwardAuth(app, authUpstream)] },
 				...(isApplicationEntry(app) ? contractUpstream(app, policy, upstream) : [{ handle: [upstream()] }]),
 			],
@@ -835,12 +842,17 @@ function mintedInPlaceOfCredential(): CaddyRoute {
 
 /** A subrequest to the auth service describing the original request; without `handle_response` its answer is the response. */
 function authRequest(app: ProxyApp, authUpstream: string, path: string): CaddyReverseProxyHandler {
+	return toService(app, authUpstream, { method: 'GET', uri: path })
+}
+
+/** The request itself to the auth service at `uri`, with its body, and with its method unless `method` replaces it. */
+function toService(app: ProxyApp, authUpstream: string, { method, uri }: { method?: string; uri: string }): CaddyReverseProxyHandler {
 	return {
 		handler: 'reverse_proxy',
 		upstreams: [{ dial: authUpstream }],
 		// The route already knows which app it fronts — pin it rather than have the auth service
 		// re-derive it from a header the client can influence.
-		rewrite: { method: 'GET', uri: `${path}?${APP_QUERY_PARAM}=${encodeURIComponent(app.id)}` },
+		rewrite: { ...(method === undefined ? {} : { method }), uri: `${uri}?${APP_QUERY_PARAM}=${encodeURIComponent(app.id)}` },
 		headers: {
 			request: {
 				set: {

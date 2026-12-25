@@ -16,6 +16,7 @@ import {
 	PROXY_SECRET_HEADER,
 	proxySecretVariable,
 	RELAY_STEP_HEADER,
+	VIA_HEADER,
 } from '@fabrika/auth-core'
 import {
 	CLIENT_ADDRESS_HEADER,
@@ -32,7 +33,16 @@ import type { BrandImage } from '@fabrika/proxy-core/brand'
 import { appFileTreatment, appHeaderPolicy, BASE_HEADER_POLICY, FILE_TREATMENT, type HeaderPolicy, NO_CSP_ORIGINS } from '@fabrika/proxy-core/headers'
 import type { ContractProxyApp, InstallationProxyApp, ProxyApp, ProxyManifest } from '@fabrika/proxy-core/manifest'
 import { describe, expect, test } from 'bun:test'
-import { anonymousRow, endpointRow, installationAppWith, installationRow, protocolRow, serviceRow } from '../../../proxy-core/src/__tests__/helpers'
+import {
+	anonymousRow,
+	contractAppWith,
+	endpointRow,
+	installationAppWith,
+	installationRow,
+	protocolRow,
+	serviceRow,
+} from '../../../proxy-core/src/__tests__/helpers'
+import { ROWS, TOOLS } from '../../../proxy-core/src/__tests__/mcp-helpers'
 import {
 	buildCaddyConfig,
 	type CaddyBuildOptions,
@@ -289,6 +299,7 @@ describe('the per-app chain is fail-closed by construction', () => {
 							DELEGATION_HEADER,
 							PROXY_SECRET_HEADER,
 							RELAY_STEP_HEADER,
+							VIA_HEADER,
 							REQUEST_ID_HEADER,
 							...UNTRUSTED_FORWARD_HEADERS,
 						],
@@ -1136,5 +1147,39 @@ describe('a suspended environment', () => {
 		expect(JSON.stringify(routes[0])).not.toContain('reverse_proxy')
 		expect(JSON.stringify(config)).not.toContain('notesprod:3000')
 		expect(upstreamOf(subrouteOf(routes[1] ?? { handle: [] }).routes.at(-1)).upstreams).toEqual([{ dial: 'notesstage:3000' }])
+	})
+})
+
+describe("an application's tools (ADR-0109)", () => {
+	const notes = contractAppWith(ROWS, [], { id: 'notes@prod', mcp: TOOLS })
+	const stepsOf = (app: ProxyApp): CaddyRoute[] => {
+		const route = buildCaddyConfig({ apps: [app] }, OPTIONS).apps.http.servers['proxy']?.routes[0]
+		if (route === undefined) throw new Error('expected an app route')
+		return subrouteOf(route).routes
+	}
+
+	const isToolsRoute = (step: CaddyRoute): boolean => step.match?.some((matcher) => 'path' in matcher && matcher.path?.[0] === '/mcp') ?? false
+
+	test('go to the auth service with the method and the body, after the strip and before forward_auth, and never on to the app', () => {
+		const steps = stepsOf(notes)
+		const at = steps.findIndex(isToolsRoute)
+		expect(at).toBeGreaterThan(1)
+		expect(steps[at]?.terminal).toBe(true)
+		const handler = proxyHandler(steps[at])
+		expect(handler.rewrite).toEqual({ uri: '/mcp?app=notes%40prod' })
+		expect(handler.handle_response).toBeUndefined()
+		expect(handler.headers?.request?.set).toEqual({
+			'X-Forwarded-Method': ['{http.request.method}'],
+			'X-Forwarded-Uri': ['{http.request.uri}'],
+		})
+		expect(proxyHandler(steps[at + 1]).rewrite?.uri).toStartWith('/verify')
+	})
+
+	test('keep the path of an environment that serves none of them, and change nothing else of the config', () => {
+		const { mcp: _mcp, ...without } = notes
+		const steps = stepsOf(notes)
+		expect(stepsOf({ ...notes, mcp: { tools: [] } })).toEqual(steps)
+		expect(steps.filter((step) => !isToolsRoute(step))).toEqual(stepsOf(without))
+		expect(steps.filter(isToolsRoute)).toHaveLength(1)
 	})
 })
