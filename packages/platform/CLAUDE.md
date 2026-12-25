@@ -24,8 +24,8 @@ The Postgres/S3/Bun implementations live in `@fabrika/platform-node`.
   and their metadata read back; an R2 adapter of `BlobStore` that ignored a new option would silently drop the
   bound, so the files port is separate: `@fabrika/platform-node`'s S3, Blob Storage and Cloud Storage stores implement
   it, `@fabrika/app`'s R2 store and `MemoryFileObjects`. Its errors are read by `name` across packages.
-- **`readRange` answers exactly the range or rejects** (`ObjectRangeError`), never fewer bytes: a caller announces the
-  length before the body. `assertObjectRange` first, then `null` for a missing or replaced object, then the range. Every
+- **`readRange` answers the range the store says it sends, exactly the one asked for, or rejects** (`ObjectRangeError`):
+  a caller announces the length before the body, and counts the body itself (`exactly` in `@fabrika/app`). `assertObjectRange` first, then `null` for a missing or replaced object, then the range. Every
   store runs the one suite of `packages/app/src/__tests__/fixtures/object-ranges.ts`; a new store joins it. The local R2
   of workerd differs from Lopata's in what a range at an object's end throws, so ask workerd about a change there.
 - **`JobQueue` is `send()` only.** The consumer side has no honest common supertype: Workers invert

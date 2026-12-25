@@ -95,8 +95,9 @@ export interface FileObjectStore {
 	readVersion(key: string, version: string, signal?: AbortSignal): Promise<StoredObject | null>
 	/**
 	 * `range` of the object, only while it is still `version` (`null`: whatever version it is); `null` when it is missing
-	 * or was replaced. `size` stays the whole object's, `body` is the range alone. Never fewer bytes than asked for: a
-	 * range that reaches past the object, and an answer that is not that range, reject with `ObjectRangeError`.
+	 * or was replaced. `size` stays the whole object's, `body` is the range alone. A range that reaches past
+	 * the object, and an answer whose headers name another range, reject with `ObjectRangeError`. A body that then breaks
+	 * its own promise is the reader's to count, as with `read`.
 	 */
 	readRange(key: string, version: string | null, range: ObjectRange, signal?: AbortSignal): Promise<StoredObject | null>
 	/** Idempotent: a missing key is not an error. */

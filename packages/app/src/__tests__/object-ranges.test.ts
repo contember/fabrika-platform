@@ -70,7 +70,7 @@ describe.each(HTTP)('%s answering a range wrong', (name) => {
 	})
 })
 
-test('a whole file of a ranges kind that stops short breaks the download too: its tag names all of its bytes', async () => {
+test('a whole file of a ranges kind that stops short breaks the download too', async () => {
 	const memory = new MemoryFileObjects()
 	const cut: FileObjectStore = {
 		write: (key, body, options) => memory.write(key, body, options),
@@ -85,10 +85,12 @@ test('a whole file of a ranges kind that stops short breaks the download too: it
 	}
 	const file = await (await rangeWorld(writingBucket(cut))).file(pattern(1200))
 	const requests: readonly Readonly<Record<string, string>>[] = [{}, { Range: 'bytes=0-9', 'If-Range': '"an older one"' }]
-	for (const headers of requests) {
-		const answer = await file.ask(headers)
-		expect([answer.status, answer.headers.get('Content-Length')]).toEqual([200, '1200'])
-		await expect(bytesOf(answer.body ?? new Blob([]).stream())).rejects.toThrow('another byte')
+	for (const method of ['GET', 'POST']) {
+		for (const headers of requests) {
+			const answer = await file.ask(headers, method)
+			expect([answer.status, answer.headers.get('Content-Length')]).toEqual([200, '1200'])
+			await expect(bytesOf(answer.body ?? new Blob([]).stream())).rejects.toThrow('another byte')
+		}
 	}
 })
 

@@ -99,6 +99,7 @@ export function describeObjectRanges(label: string, open: () => Promise<Bucket>)
 		])('a range of %s is refused, for a missing object too', async (_, range) => {
 			expect(await nameOf(read(range))).toBe('ObjectRangeError')
 			expect(await nameOf(read(range, null, 'missing'))).toBe('ObjectRangeError')
+			expect(await nameOf(read(range, 'no version of this store'))).toBe('ObjectRangeError')
 		})
 
 		test('a missing object answers null, by version and without', async () => {

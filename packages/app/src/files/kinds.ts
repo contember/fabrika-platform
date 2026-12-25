@@ -369,8 +369,11 @@ export class StoredFileKinds {
 		}
 		const file = await this.#live(work, `'${endpoint}'`, reference)
 		const answer = { size: file.size, contentType: this.#typeOf(file), name: file.name }
-		if (request.method !== 'GET' || this.#kinds.get(file.kind)?.artifact.ranges !== true) {
+		if (this.#kinds.get(file.kind)?.artifact.ranges !== true) {
 			return new FileDownload({ ...answer, body: (await this.#object(file, null)).body })
+		}
+		if (request.method !== 'GET') {
+			return new FileDownload({ ...answer, body: exactly((await this.#object(file, null)).body, file.size) })
 		}
 		const tag = entityTag(file.sha256)
 		const asked = askedBytes(request.headers, file.size, tag)

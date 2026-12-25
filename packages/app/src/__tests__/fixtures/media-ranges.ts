@@ -79,8 +79,9 @@ export function describeMediaRanges(label: string, open: () => Promise<MediaTarg
 			if (opened === null) throw new Error('the target is not open')
 			return opened
 		}
+		let target: MediaTarget | null = null
 		beforeAll(async () => {
-			const target = await open()
+			target = await open()
 			opened = {
 				target,
 				recording: await addMedia(target, { recording: { bytes: RECORDING, type: 'video/mp4', name: 'talk.mp4' } }),
@@ -91,7 +92,8 @@ export function describeMediaRanges(label: string, open: () => Promise<MediaTarg
 			}
 		}, 30_000)
 		afterAll(async () => {
-			await at().target.close()
+			// Also when an upload failed before the suite was ready.
+			await target?.close()
 		})
 
 		const get = async (path: string, headers: Readonly<Record<string, string>> = {}, perms: readonly PermissionEntry[] | null = OWNER) =>

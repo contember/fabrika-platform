@@ -190,8 +190,9 @@ export class GoogleBlobStore implements BlobStore, FileObjectStore {
 	}
 
 	async readRange(key: string, version: string | null, range: ObjectRange, signal?: AbortSignal): Promise<StoredObject | null> {
+		const asked = { range: rangeHeader(range) }
 		if (version !== null && !GENERATION.test(version)) return null
-		const headers = { range: rangeHeader(range), ...(version === null ? {} : { 'x-goog-if-generation-match': version }) }
+		const headers = { ...asked, ...(version === null ? {} : { 'x-goog-if-generation-match': version }) }
 		return await this.#read(key, headers, signal, range)
 	}
 

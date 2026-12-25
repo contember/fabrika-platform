@@ -60,7 +60,7 @@ describe('sniffing', () => {
 	})
 })
 
-/** The types of one real file of each: whole recordings a phone, a camera or a browser writes, made for these tests. */
+/** The types of one real file of each, made for these tests. */
 const SAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'clip.mp4': ['video/mp4'],
 	// A fragmented file: its major brand is iso5, and mp41 is a compatible one.
@@ -74,6 +74,7 @@ const SAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'tagged.mp3': ['audio/mpeg'],
 	'sound.wav': ['audio/wav', 'audio/x-wav'],
 	'dot.heic': ['image/heic'],
+	// The first 512 bytes of a Word 97 document, which is all that is read; Word and Excel files begin alike.
 	'legacy-office.bin': ['application/msword', 'application/vnd.ms-excel'],
 }
 
