@@ -60,8 +60,10 @@ export const integrations = app.group({ callers: ['human'] }, (r) => ({
 - It claims the delivery key (a digest of the binding, the event's id where the scheme signs one, and the body) under a
   lease before the handler runs, marks it complete in the handler's transaction, and answers a delivery it already ran in
   the last 30 days without running it again. A copy that arrives while another one runs gets 503 with `Retry-After`. A
-  handler that outlives `limits.timeoutMs` still commits; only `ctx.signal` ends. A handler that throws commits nothing, and a process that dies before the commit leaves the lease to expire,
-  so the provider's next redelivery runs it again from nothing. So make every effect idempotent, and key an external effect after
+  handler that outlives `limits.timeoutMs` still commits; only `ctx.signal` ends, so one that stops there with work left
+  calls `ctx.signal.throwIfAborted()` and never returns early. A sender that hangs up does not end it. A handler that
+  throws commits nothing, and a process that dies before the commit leaves the lease to expire, so the provider's next
+  redelivery runs it again from nothing. So make every effect idempotent, and key an external effect after
   the data work on `ctx.delivery.key`; never rely on exactly one run.
 - An idempotent write needs no `sql`: `insert(values, { onConflict: { columns: ['<unique column>'], do: 'nothing' } })`
   (or `do: 'update'`) on a unique index (`references/table-and-migration.md`).
@@ -79,7 +81,7 @@ export const integrations = app.group({ callers: ['human'] }, (r) => ({
   | `{ basic: true }`                                                                                         | a sender that sends the secret as a Basic password (an inbound mail API) |
   | `{ bearer: true }`                                                                                        | a sender that sends the secret as `Authorization: Bearer <secret>`       |
 
-  A signed timestamp must be within five minutes. Slack's URL check (`url_verification`) is answered for you. A form's
+  A signed timestamp must be within five minutes. `id` must be the event's own and the same on every attempt: a new one is a new event. Slack's URL check (`url_verification`) is answered for you. A form's
   fields are the input, as strings or the scalars the schema reads.
 - **A secret the provider issues.** Stripe, Slack and Twilio show their signing secret only after you register the
   URL. Bind first, show the URL, then take the provider's secret in a second mutation with the same `binds` and call

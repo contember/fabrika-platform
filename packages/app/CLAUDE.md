@@ -759,8 +759,8 @@ vocabulary (`packages/db/CLAUDE.md`).
   `fetchFile(api.<procedure>, input)` is the same call that saves nothing.
 - **Every handler's `ctx.signal` ends with its request** (`handlerSignal` in `bounded.ts`): the request's own signal
   (the client left, the runtime closed the connection) or `REQUEST_BUDGET_MS`, which equals `Bun.serve`'s default
-  `idleTimeout`. A procedure commits only while it is live (`request_cancelled` otherwise). A webhook delivery gets one
-  too, but commits regardless (`commit(null)`): its claim fences a second copy, and a rollback would make the provider
+  `idleTimeout`. A procedure commits only while it is live (`request_cancelled` otherwise). A webhook delivery's ends
+  with its time limit alone (`deadline`), and it commits regardless (`commit(null)`): its claim fences a second copy, and a rollback would make the provider
   send the same slow work again until it gives up. A copy that finds the claim held gets 503 with `Retry-After`; only a
   completed delivery is answered as received (`webhook-delivery.test.ts`).
 - **Output is projected, then validated:** `project` walks the output's zod schema

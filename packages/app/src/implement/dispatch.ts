@@ -1963,7 +1963,8 @@ export class ContractRuntime {
 		// The claim stays outside the delivery's transaction, and its completion commits inside it, with the work.
 		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), false)
 		const kicks = kickRecorder(`webhook '${served.webhook}'`, site?.kicks ?? [])
-		const budget = handlerSignal(request, budgetMs)
+		// Only its time ends it: a sender that hangs up sends the event again, and would stop the same work at the same point.
+		const budget = deadline(budgetMs)
 		const { signal } = budget
 		let committing = false
 		try {

@@ -786,7 +786,7 @@ loses them. It commits after the handler returned, its output passed validation 
 encoded; a throw, a refused output, a file over its limit, a cancelled request or a statement the database refused
 rolls it back, and nothing the handler wrote is kept. A request handler's `ctx.signal` aborts when the client leaves
 or the handler runs past its `limits.timeoutMs` (10 s by default, at most 60 s, counted from the last body byte); its
-transaction then cannot commit (`request_cancelled`). An endpoint calls no
+transaction then cannot commit (`request_cancelled`), except a webhook delivery's (below). An endpoint calls no
 outside service: it records an outbox row in its transaction and a job makes the call, because a call does not roll
 back. A call that is the request's whole purpose lives in a `{ member: true }` endpoint, which takes
 `ctx.signal`. No endpoint sends
@@ -849,7 +849,10 @@ work first and the external call after. `ctx.sql` (`sql: 'read' | 'write'`) runs
   that throws rolls its transaction back and gives the claim back, so the provider's redelivery runs it again from
   nothing. A claim whose lease passed without completion (a process that died before its commit) is taken over by the
   next redelivery, and one that arrives before gets 503 with `Retry-After`. A delivery commits also past its
-  `limits.timeoutMs` or after the sender left: a rollback would only make the provider send the same slow work again; a completion that a takeover fenced out commits nothing (`webhook_claim_lost`).
+  `limits.timeoutMs` or after the sender left: a rollback would only make the provider send the same slow work again. Its
+  `ctx.signal` aborts on the time limit alone, and a handler that stops on it with work left throws. Two bounds stay: the
+  idle limit of a transaction (30 s), and the claim's lease, since a completion that a takeover fenced out commits
+  nothing (`webhook_claim_lost`).
 - **A job reads outside its transaction and writes inside it.** `ctx.db` of a job attempt reads, each statement on its
   own; every write and `tx.sql` runs in `ctx.transaction((tx) => …)`, fenced by the attempt's lease. An attempt
   retries, so its writes are idempotent. There is no `ctx.jobs.enqueue`: work for later is a row a run claims

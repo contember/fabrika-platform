@@ -1,6 +1,6 @@
 // The framework's side of its own tables (`@fabrika/db/migrations`): webhook bindings and the delivery keys that
-// make a replay a no-op. A delivery key is derived from authenticated content (`@fabrika/app` hashes the binding
-// and the signed body), never from a header; the `delivery_id` column holds it, claimed under a lease and completed
+// make a replay a no-op. A delivery key is derived from authenticated content (`@fabrika/app` hashes the binding,
+// the body and the event id its scheme signs), never from an unsigned header; the `delivery_id` column holds it, claimed under a lease and completed
 // in the handler's transaction. Only `@fabrika/app`'s webhook runtime reaches them, through `frameworkTablesOf`. Every
 // statement is a guarded tree like a store's, keyed by equalities on the framework table itself.
 

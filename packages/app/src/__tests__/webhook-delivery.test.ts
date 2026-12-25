@@ -40,10 +40,23 @@ const hooked = { scheme: 'standard-webhooks', boundTo: 'app', actions: ['entries
 
 const slow = app.webhook('/hooks/slow', { ...hooked, limits: { timeoutMs: LIMIT_MS } }).handle(async ({ input, ctx }) => {
 	await ctx.db.app('entries.write').entries.insert(input)
-	const until = performance.now() + LIMIT_MS * 4
-	while (performance.now() < until) {
-		continue
-	}
+	await Bun.sleep(LIMIT_MS * 4)
+	expect(ctx.signal.aborted).toBe(true)
+})
+/** Tells the test that the handler runs, and waits until the sender has left. */
+let handlerRuns = Promise.withResolvers<void>()
+let senderLeft = Promise.withResolvers<void>()
+const left = app.webhook('/hooks/left', hooked).handle(async ({ input, ctx }) => {
+	await ctx.db.app('entries.write').entries.insert(input)
+	handlerRuns.resolve()
+	await senderLeft.promise
+	ctx.signal.throwIfAborted()
+})
+const hmacScheme = {
+	hmac: { header: 'x-signature', algorithm: 'sha256', encoding: 'hex', timestamp: 'x-timestamp', signed: 'timestamp.body', id: 'x-event-id' },
+} as const
+const hashed = app.webhook('/hooks/hashed', { ...hooked, scheme: hmacScheme }).handle(async ({ input, ctx }) => {
+	await ctx.db.app('entries.write').entries.insert(input)
 })
 const events = app.webhook('/hooks/events', hooked).handle(async ({ input, ctx }) => {
 	await ctx.db.app('entries.write').entries.insert(input)
@@ -54,6 +67,10 @@ const Account = z.strictObject({ account: z.string() })
 const entries = app.group({ callers: ['human'] }, (r) => ({
 	connectSlow: r.mutation({ input: Account, output: WebhookSecret, access, binds: 'slow' })
 		.handle(({ input, ctx }) => ctx.webhooks('slow').bind(ctx.app, input.account)),
+	connectLeft: r.mutation({ input: Account, output: WebhookSecret, access, binds: 'left' })
+		.handle(({ input, ctx }) => ctx.webhooks('left').bind(ctx.app, input.account)),
+	connectHashed: r.mutation({ input: Account, output: WebhookSecret, access, binds: 'hashed' })
+		.handle(({ input, ctx }) => ctx.webhooks('hashed').bind(ctx.app, input.account)),
 	connectEvents: r.mutation({ input: Account, output: WebhookSecret, access, binds: 'events' })
 		.handle(({ input, ctx }) => ctx.webhooks('events').bind(ctx.app, input.account)),
 	count: r.query({ input: Note, output: z.strictObject({ n: z.number() }), access: { action: 'entries.read', app: true } })
@@ -63,6 +80,8 @@ const contract = app.contract((c) => ({
 	web: c.spa('/', { dir: 'dist/web', access: { member: true } }),
 	api: c.rpc('/api', { entries }),
 	slow,
+	left,
+	hashed,
 	events,
 }))
 
@@ -99,7 +118,7 @@ describe.each(drivers)('a webhook delivery on %s', (_driver, database) => {
 	const client = createClient(contract, 'api', { fetch: kit.browser(kit.testCaller([{ role: 'clerk' }], { id: 'alice' })) })
 	const kept = async (note: string): Promise<number> => (await client.entries.count({ note })).n
 
-	const deliver = (binding: { url: string; secret: string }, id: string, note: string): Promise<Response> => {
+	const deliver = (binding: { url: string; secret: string }, id: string, note: string, signal?: AbortSignal): Promise<Response> => {
 		const body = JSON.stringify({ note })
 		const timestamp = String(Math.floor(Date.now() / 1000))
 		const key = Buffer.from(binding.secret.replace('whsec_', ''), 'base64')
@@ -108,6 +127,7 @@ describe.each(drivers)('a webhook delivery on %s', (_driver, database) => {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json', 'webhook-id': id, 'webhook-timestamp': timestamp, 'webhook-signature': `v1,${signature}` },
 			body,
+			...(signal === undefined ? {} : { signal }),
 		})
 	}
 
@@ -117,6 +137,20 @@ describe.each(drivers)('a webhook delivery on %s', (_driver, database) => {
 		expect((await deliver(binding, 'msg_1', note)).status).toBe(200)
 		expect(await kept(note)).toBe(1)
 		expect((await deliver(binding, 'msg_1', note)).status).toBe(200)
+		expect(await kept(note)).toBe(1)
+	})
+
+	test('whose sender hung up runs to its end and is kept, and its handler is not stopped', async () => {
+		const binding = await client.entries.connectLeft({ account: 'a' })
+		const note = `left ${crypto.randomUUID()}`
+		handlerRuns = Promise.withResolvers()
+		senderLeft = Promise.withResolvers()
+		const sender = new AbortController()
+		const answered = deliver(binding, 'msg_1', note, sender.signal)
+		await handlerRuns.promise
+		sender.abort()
+		senderLeft.resolve()
+		expect((await answered).status).toBe(200)
 		expect(await kept(note)).toBe(1)
 	})
 
@@ -143,6 +177,23 @@ describe.each(drivers)('a webhook delivery on %s', (_driver, database) => {
 		const binding = await client.entries.connectEvents({ account: 'a' })
 		const note = `same body ${crypto.randomUUID()}`
 		for (const id of ['msg_1', 'msg_2', 'msg_1', 'msg_2']) expect((await deliver(binding, id, note)).status).toBe(200)
+		expect(await kept(note)).toBe(2)
+	})
+
+	test("is told from another of the same body by the id its binding's HMAC signs", async () => {
+		const binding = await client.entries.connectHashed({ account: 'a' })
+		const note = `hashed ${crypto.randomUUID()}`
+		const body = JSON.stringify({ note })
+		const timestamp = String(Math.floor(Date.now() / 1000))
+		for (const id of ['event-1', 'event-2', 'event-1']) {
+			const signature = createHmac('sha256', binding.secret).update(`${id}.${timestamp}.${body}`).digest('hex')
+			const answer = await kit.fetch(binding.url, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', 'x-event-id': id, 'x-timestamp': timestamp, 'x-signature': signature },
+				body,
+			})
+			expect(answer.status).toBe(200)
+		}
 		expect(await kept(note)).toBe(2)
 	})
 })
