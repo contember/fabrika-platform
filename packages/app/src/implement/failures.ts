@@ -88,7 +88,8 @@ export function failureReason(error: unknown): FailureReason | null {
 /** Why no open page is told of a change, and what the operator does about it (ADR-0106). */
 const LIVE_SILENCES: Readonly<Record<LiveSilence, string>> = {
 	none: 'no deploy put live triggers into its database; deploy it again with a platform that knows `realtime`',
-	unfinished: 'the last deploy took the live triggers away and did not put them back; see where it failed, and deploy again',
+	unfinished:
+		'the last deploy left no live triggers in its database: it failed, or it went back to a version that the tables no longer fit, and its log says which; deploy it again, or a version that fits them',
 	form: "the live triggers in its database are of another release of the framework than its own; bring the platform's and the application's together",
 	other:
 		'the live triggers in its database are of another deploy; deploy the version that is to serve again, or stop the process that is left of an older one',

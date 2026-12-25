@@ -169,9 +169,13 @@ export class LiveTeller {
 	 */
 	async #ends(): Promise<boolean> {
 		const { changes, data, standing, tables } = this.#parts
+		let last: string | null = null
 		for (;;) {
 			const { end, silent } = await changes.waiting(data.direct(), standing)
 			if (end !== null) {
+				// Told and there still: to look again would find it for ever, and to go on would tell a change before it.
+				if (end.key === last) throw new Error('an end that was told is still in the table')
+				last = end.key
 				await this.#end(this.#read(end))
 				continue
 			}

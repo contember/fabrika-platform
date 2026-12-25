@@ -196,9 +196,9 @@ export function endLiveStanding(schema: string, standing: string = LIVE_NONE_STA
 	const changes = `${quoted(schema)}.${CHANGES_TABLE}`
 	return `DO ${TRIAL_TAG} BEGIN
 	IF pg_catalog.to_regclass('${changes}') IS NOT NULL THEN
-		UPDATE ${changes} SET topic = '${LIVE_NONE_STAND}', at = pg_catalog.clock_timestamp() WHERE tx = '0' AND topic NOT IN ('${LIVE_NONE_STAND}', '${standing}');
-		IF FOUND THEN
-			INSERT INTO ${changes} (tx, topic) VALUES (pg_catalog.pg_current_xact_id(), '${LIVE_EVERYBODY}');
+		IF EXISTS (SELECT FROM ${changes} WHERE tx = '0' AND topic NOT IN ('${LIVE_NONE_STAND}', '${standing}')) THEN
+			DELETE FROM ${changes} WHERE tx = '0';
+			INSERT INTO ${changes} (tx, topic) VALUES ('0', '${LIVE_NONE_STAND}'), (pg_catalog.pg_current_xact_id(), '${LIVE_EVERYBODY}');
 		END IF;
 	END IF;
 EXCEPTION WHEN undefined_column THEN NULL;

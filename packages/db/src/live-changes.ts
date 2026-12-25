@@ -106,10 +106,10 @@ const POSTGRES_LEFT = `${POSTGRES_ROWS} where tx in (select distinct tx from ${T
 where at < ${POSTGRES_AGO(LIVE_LEFT_MS)} and tx > $1::xid8 order by tx limit ${LIVE_LEFT_AT_ONCE}) order by tx`
 const SQLITE_LEFT = `select batch as key, '' as at, topic from ${T}
 where batch in (select distinct batch from ${T} where at < ?1 and batch > ?2 order by batch limit ${LIVE_LEFT_AT_ONCE}) order by batch`
-/** Of the row that names the triggers, `at` is its age. */
+/** Of a row that names triggers, `at` is its age. It is of no transaction, so it is no end, whatever it says. */
 const waiting = (key: string, transaction: string, none: string, age: string): string =>
 	`select ${key} as key, '' as at, topic from ${T} where ${IS_END} and ${transaction} = (select ${transaction} from ${T}
-where ${IS_END} and ${transaction} is not null order by ${transaction} limit 1)
+where ${IS_END} and ${transaction} > '${none}' order by ${transaction} limit 1)
 union all select ${key}, ${age}, topic from ${T} where ${transaction} = '${none}'`
 const WAITING: DialectTexts = {
 	postgres: waiting('tx::text', 'tx', NO_TX, '(extract(epoch from clock_timestamp() - at) * 1000)::bigint::text'),
@@ -167,9 +167,11 @@ export function liveChanges(): LiveChanges {
 		async waiting(session: Session, standing: string) {
 			const rows = await takingLoose(session, (own) => run(own, WAITING, [Date.now()]))
 			const none = session.dialect === 'postgres' ? NO_TX : NO_BATCH
-			const mark = rows.find((row) => column(row, 'key') === none)
+			// A deploy leaves one, which names its own triggers. Whatever stands beside it was written by nobody who knows of any.
+			const marks = rows.filter((row) => column(row, 'key') === none)
+			const mark = marks.find((row) => column(row, 'topic') === standing) ?? marks[0]
 			return {
-				end: batchesOf(rows.filter((row) => row !== mark))[0] ?? null,
+				end: batchesOf(rows.filter((row) => !marks.includes(row)))[0] ?? null,
 				silent: silenceOf(standing, mark === undefined ? null : { found: column(mark, 'topic'), ms: Number(column(mark, 'at')) }),
 			}
 		},

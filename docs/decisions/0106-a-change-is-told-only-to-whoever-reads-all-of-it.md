@@ -190,9 +190,10 @@ triggers must not make the same contract look like another.
 **So the application does not work out by itself which triggers are its own.** Where the platform puts them in place, the
 deploy names them to the application that it starts (`FABRIKA_LIVE_TRIGGERS`), and that is what it looks for in the table.
 Where its own release does it, in `fabrika db migrate` or at the boot of the object, it knows the name. The number of the
-form says whether it can read what they write: it moves when a release writes something that an older one would miss or take
-for something else, and a test holds it to the triggers of one contract. So a platform of another release changes nothing
-until the form moves, and then the application tells nothing instead of something wrong.
+form says whether it can read what they write, and either of the two may be the older one. So it moves when a release writes
+something that an older one would miss or take for something else, and also when a release relies on something that older
+triggers do not write, such as an end they do not name. A test holds it to the triggers of one contract. So a platform of
+another release changes nothing until the form moves, and then the application tells nothing instead of something wrong.
 
 **A release that tells nothing says so.** A deploy under way is the ordinary reason, so it says nothing for ten minutes.
 After that a deploy failed, an old process is left, or the two releases do not fit. Then the log and the operator get

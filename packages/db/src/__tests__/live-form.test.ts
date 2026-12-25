@@ -12,9 +12,12 @@ const live = liveTables(liveWorld)
 describe('the form of the live triggers', () => {
 	test('it is the one that this release writes and reads', () => {
 		const made = [postgresLiveTriggers('app_live', live).map(({ body }) => body), sqliteLiveTriggers(live).map(({ sql }) => sql)]
-		// What the triggers of one contract write down changed. Would a release from before it miss a change, or read one as
-		// something else? Then raise `LIVE_FORM` too: such a release tells of no change until it is brought up to this one,
-		// and says so. What only runs faster, or is said in other words, moves the digest alone.
+		// What the triggers of one contract write down changed. Raise `LIVE_FORM` too if either is so:
+		// - a release from before it would miss a change by the new ones, or read one as something else;
+		// - this release relies on what the old ones do not write down, such as an end of somebody's access that is new. It
+		//   may meet them, where the application is newer than the platform, and would grant what nothing takes back.
+		// Neither release then tells of a change until both are of one form, and each says so. What only runs faster, or is
+		// said in other words, moves the digest alone.
 		expect({ form: liveStanding(live).split('.')[0], triggers: made.map((of) => sha256Hex(canonicalJson(of))) }).toEqual({
 			form: '!1',
 			triggers: [

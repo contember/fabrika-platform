@@ -31,9 +31,11 @@ export interface SqliteLiveTrigger {
 }
 
 /**
- * What the triggers write down and what it means, beside the contract. It moves when a release makes something else of the
- * same contract that a release from before it would miss or read as something else (`live-form.test.ts`): on Cloudflare the
- * platform's release writes the triggers, and the application's own reads what they wrote.
+ * What the triggers write down and what it means, beside the contract: on Cloudflare the platform's release writes the
+ * triggers, and the application's own reads what they wrote, and either may be the older one. So it moves in both
+ * directions (`live-form.test.ts`): when a release makes something else of the same contract that one from before it would
+ * miss or read as something else, and when a release relies on what the triggers of one from before it do not write down,
+ * an end above all, since nobody would hear of what is missing.
  */
 const LIVE_FORM = 1
 

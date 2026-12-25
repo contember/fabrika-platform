@@ -1515,7 +1515,9 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   issue, once an hour from each process. Writes work, and the pages refresh by the clock. The reason is in the message and
   in the tag `why`:
   - `none`: no deploy put any there. Deploy again with a platform that knows `realtime`.
-  - `unfinished`: a deploy took them away and did not put them back. Its log says where it failed. Deploy again.
+  - `unfinished`: the last deploy took them away and put none back. Either it failed, and its log says where: deploy again.
+    Or it went back to a version whose triggers the tables no longer fit, and its log says
+    `no live triggers, since a later release changed what they read`: that lasts until a version that fits them is deployed.
   - `other`: they are of another deploy. An old process is left, or the last deploy ended before it started the new version.
   - `form`: the platform and the application are of releases that write changes down differently. Update the older one.
 - A migration writes no change down, and one that drops or retypes a column so that a trigger could not run drops the table's

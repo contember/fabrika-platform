@@ -424,6 +424,28 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		expect(await left()).toEqual(['!'])
 	}, 60_000)
 
+	test('a deploy leaves the one row that names its triggers, however many stand there, and ends everybody once', async () => {
+		const migrated = { name: '20260102000000_a.sql', sql: 'delete from books;' }
+		await deploy([initial('jsonb')], liveOf())
+		const several = async () => {
+			for (const topic of ['!', `!1.${'f'.repeat(64)}`, 'something', '-#ann']) {
+				await owner.unsafe(`insert into ${schema}.fabrika_live_changes (tx, topic) values ('0', '${topic}') on conflict do nothing`)
+			}
+		}
+		const left = async (): Promise<string[]> => {
+			const rows = names.parse(await owner.unsafe(`select topic from ${schema}.fabrika_live_changes order by topic collate "C"`)).map((row) => row.topic)
+			await owner.unsafe(`delete from ${schema}.fabrika_live_changes where topic = '-*'`)
+			return rows
+		}
+		await several()
+		await deploy([initial('jsonb'), migrated], liveOf())
+		expect(await left()).toEqual([liveStanding(liveOf()), '-*'])
+		// One that changes nothing else puts it right as well.
+		await several()
+		await deploy([initial('jsonb'), migrated], liveOf())
+		expect(await left()).toEqual([liveStanding(liveOf()), '-*'])
+	}, 60_000)
+
 	test('the row says that the old triggers stand no longer than all of them do', async () => {
 		await deploy([initial('jsonb')], liveOf())
 		const db = PostgresDatabase.connect(url ?? '', { max: 1 })

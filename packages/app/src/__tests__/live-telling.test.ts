@@ -6,7 +6,7 @@ import { defineApp, defineVocabulary } from '@fabrika/app/contract'
 import { serve } from '@fabrika/app/implement'
 import { FABRIKA_LIVE_KEYS, FABRIKA_LIVE_TRIGGERS, LIVE_RENEW_PATH, PROXY_TOKEN_HEADER } from '@fabrika/auth-core'
 import { type Database, scoped, type TypedColumnList } from '@fabrika/db'
-import type { LiveSilence } from '@fabrika/db/framework'
+import type { LiveBatch, LiveSilence } from '@fabrika/db/framework'
 import { contractLiveTables, defineTables } from '@fabrika/db/tables'
 import { testDatabase as postgresDatabase } from '@fabrika/db/testing'
 import { testDatabase as sqliteDatabase } from '@fabrika/db/testing-sqlite'
@@ -229,7 +229,7 @@ class Hub implements LivePort {
 	/** It hears what it is told, and whoever tells it dies before it is done. */
 	lost = false
 	/** What was committed by the time the hub was told. */
-	during: () => Promise<void> = async () => {}
+	during: (change: LiveChange) => Promise<void> = async () => {}
 	open = () => Promise.resolve(new Response(null, { status: 204 }))
 	renew = () => Promise.resolve(true)
 	async remove(ends: readonly LiveEnd[]): Promise<void> {
@@ -237,7 +237,7 @@ class Hub implements LivePort {
 		this.ended.push(...ends.map(({ principal }) => principal))
 	}
 	async publish(change: LiveChange): Promise<void> {
-		await this.during()
+		await this.during(change)
 		if (this.away) throw new Error('the hub is away')
 		this.told.push(change)
 		this.names.push(...change.ids)
@@ -655,10 +655,41 @@ function suite(name: string, database: Database | null): void {
 			expect([named.heard(), told.reports.length]).toEqual([[], 1])
 		})
 
+		test.each([`!1.${'f'.repeat(64)}`, '!', '-#ann', ' '])(
+			'a row beside the one that names its triggers (%s) holds nothing up and hides nobody',
+			async (topic) => {
+				const to = new Hub()
+				const other = start(to)
+				// The kit has put its own triggers in place by then, as a deploy does, which takes every such row away.
+				await other.renew()
+				await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
+				await ended()
+				await age(6_000)
+				// Before its own, so that what counts is not which one the database answers first.
+				await stands(null)
+				for (const row of [topic, liveStanding(live)]) {
+					await run(
+						name === 'SQLite'
+							? `insert into fabrika_live_changes (batch, topic, at) values ('', '${row}', 0)`
+							: `insert into fabrika_live_changes (tx, topic) values ('0', '${row}')`,
+					)
+				}
+				later(6_000)
+				try {
+					await other.renew()
+					expect([to.ended, to.heard().map(({ names }) => names)]).toEqual([['ann'], [LETTER]])
+				} finally {
+					await stands(liveStanding(live))
+					await run("delete from fabrika_live_changes where topic not like '!%'")
+				}
+			},
+			10_000,
+		)
+
 		test.each(
 			[
 				['none', null, 'no deploy put live triggers into its database'],
-				['unfinished', '!', 'the last deploy took the live triggers away and did not put them back'],
+				['unfinished', '!', 'the last deploy left no live triggers in its database: it failed, or it went back to a version'],
 				['other', `!1.${'0'.repeat(64)}`, 'the live triggers in its database are of another deploy'],
 			] as const,
 		)('while its triggers do not stand (%s) it tells ends alone, and says why once a deploy would long be over', async (why, topic, text) => {
@@ -713,30 +744,30 @@ function suite(name: string, database: Database | null): void {
 			const asked = Promise.withResolvers<void>()
 			const letter = async (id: string) => await run(`insert into letters (id, room_id, title, version) values ('${id}', 'a', 'Hello', 1)`)
 			const unsent = async (): Promise<number> => (await run("select id from letters where title = 'Hello'")).length
+			const to = new Hub()
 			let kicked = false
 			/** The claim and the letter it sends are two transactions; the job is kicked while it tells of the first. */
-			const told = async () => {
+			to.during = async ({ ids }) => {
+				// What a view answered has no name of its own. The view, or what is told of its answer, takes as long as it likes.
+				if (ids.length === 0) return await asked.promise
 				if (kicked) return
 				kicked = true
 				await letter('2')
 				await run("insert into fabrika_job_kicks (job, pending) values ('mail', true) on conflict (job) do update set pending = true")
 			}
-			const tell = spyOn(LiveTeller.prototype, 'tell').mockImplementation(() => ({ told: told(), ended: null, after: asked.promise }))
-			try {
-				await letter('1')
-				let over = false
-				const both = start(hub).kit.runJob('mail').finally(() => {
-					over = true
-				})
-				for (let turn = 0; turn < 400 && !(kicked && await unsent() === 0); turn++) await Bun.sleep(5)
-				expect([kicked, await unsent()]).toEqual([true, 0])
-				// The process itself does wait, or the views would not be asked where it ends with the run.
-				expect(over).toBe(false)
-				asked.resolve()
-				expect(await both).toMatchObject({ status: 'succeeded' })
-			} finally {
-				tell.mockRestore()
-			}
+			await run("insert into copies values ('1', 'ann'), ('2', 'ann')")
+			await letter('1')
+			let over = false
+			const both = start(to).kit.runJob('mail').finally(() => {
+				over = true
+			})
+			for (let turn = 0; turn < 400 && !(kicked && await unsent() === 0); turn++) await Bun.sleep(5)
+			expect([kicked, await unsent()]).toEqual([true, 0])
+			// The process itself does wait, or the views would not be asked where it ends with the run.
+			expect(over).toBe(false)
+			asked.resolve()
+			expect(await both).toMatchObject({ status: 'succeeded' })
+			expect(new Set(to.heard().flatMap(({ names }) => names))).toEqual(new Set([...LETTER, ...COPY]))
 		})
 
 		test('where no hub runs, nothing is kept', async () => {
@@ -749,7 +780,12 @@ function suite(name: string, database: Database | null): void {
 	})
 }
 /** A teller whose views are `ask`, over changes that a test makes up. */
-function telling(ask: (rows: readonly string[]) => Promise<readonly string[]>, tables = live, silent: LiveSilence | null = null) {
+function telling(
+	ask: (rows: readonly string[]) => Promise<readonly string[]>,
+	tables = live,
+	silent: LiveSilence | null = null,
+	end: LiveBatch | null = null,
+) {
 	const hub = new Hub()
 	const said: LiveSilence[] = []
 	const unanswered: string[] = []
@@ -767,12 +803,12 @@ function telling(ask: (rows: readonly string[]) => Promise<readonly string[]>, t
 			drop: async () => {},
 			forgetOld: async () => {},
 			left: async () => [],
-			waiting: async () => ({ end: null, silent: silent === null ? null : { why: silent, ms: Number.POSITIVE_INFINITY } }),
+			waiting: async () => ({ end, silent: silent === null ? null : { why: silent, ms: Number.POSITIVE_INFINITY } }),
 			ended: async () => {},
 			forget: async () => {},
 			told: (_tables, { written }) => ({
 				topics: [],
-				lost: null,
+				lost: written.includes('-#ann') ? async () => ['ann'] : null,
 				gained: null,
 				marked: written.length === 0 ? [] : [{ table: 'letters', view: 'letter_readers', name: 'v', marks: written, topics: () => ask(written) }],
 			}),
@@ -781,6 +817,19 @@ function telling(ask: (rows: readonly string[]) => Promise<readonly string[]>, t
 	const change = (row: string, origin: string | null = null) => teller.tell({ key: row, id: row, written: [row] }, origin, null).after
 	return { hub, change, unanswered, said }
 }
+
+test('an end that does not go out of the table once it was told holds up every change, and nobody looks for it for ever', async () => {
+	const stuck: LiveBatch = { key: '7', id: '7', written: ['-#ann'] }
+	const { hub, change } = telling(async () => [], live, null, stuck)
+	const log = spyOn(console, 'error').mockImplementation(() => {})
+	try {
+		expect(await Promise.race([change('1').then(() => 'over'), Bun.sleep(5_000)])).toBe('over')
+		expect(log.mock.calls.flat().join('\n')).toContain('live_publish_failed')
+	} finally {
+		log.mockRestore()
+	}
+	expect([new Set(hub.ended), hub.told]).toEqual([new Set(['ann']), []])
+}, 10_000)
 
 test('a contract that tells of no table misses no triggers', async () => {
 	const { change, said } = telling(async () => [], {}, 'none')
