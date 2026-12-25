@@ -58,7 +58,7 @@ interface Part extends Chain {
 
 /**
  * Reads where `question.principal` stands, or answers `null` past `limit` nodes: whoever has that many is told of no
- * change. A relation is left out where a view or the clock decides it.
+ * change. A relation is left out where a view or the clock decides it; one whose row says when it ends still ends then.
  */
 export async function standingOf(
 	models: TableModels,
@@ -74,11 +74,13 @@ export async function standingOf(
 	const parts: Part[] = []
 	for (const relation of new Set(question.relations)) {
 		const source = ownEntry(relations, relation)
-		if (source === undefined || source.kind === 'access' || (source.when !== undefined && !byRowAlone(source.when))) continue
+		if (source === undefined || source.kind === 'access') continue
+		const settled = source.when === undefined || byRowAlone(source.when)
+		if (!settled && source.expires === undefined) continue
 		const chain = chainOf(models, source.dimension, `s.${quoted(source.node)}`)
 		if (chain === undefined) continue
 		const found: LiveNode[] = []
-		setOwn(held, relation, found)
+		if (settled) setOwn(held, relation, found)
 		parts.push({
 			...chain,
 			expires: endOf(dialect, source),
@@ -193,7 +195,10 @@ function chainOf(models: TableModels, dimension: string, key: string): (Chain & 
 	return { ...rowsChain(owner), join: ` join ${quoted(owner.name)} d on d.${quoted(owner.scope.key)} = ${key}` }
 }
 
-/** `namesPrincipal` and `activeRow` as text: whom a source row names, that it has not ended and that its condition holds. */
+/**
+ * `namesPrincipal` and `activeRow` as text: whom a source row names, that it has not ended and that its condition holds,
+ * where the row alone decides it. A row that the clock keeps from conferring only ends the answer sooner.
+ */
 function conferring(dialect: SqlDialect, source: RelationSource, principal: string, now: Date, bind: Bind): string {
 	const path = source.principalPath
 	const who = bind(principal)
@@ -202,7 +207,8 @@ function conferring(dialect: SqlDialect, source: RelationSource, principal: stri
 		: `s.${quoted(source.principal)} in (select p.${quoted(path.key)} from ${quoted(path.table)} p where p.${quoted(path.column)} = ${who})`
 	const end = source.expires === undefined ? undefined : `s.${quoted(source.expires)}`
 	const running = end === undefined ? '' : ` and (${end} is null or ${end} > ${bind(now.toISOString())})`
-	return `${named}${running}${source.when === undefined ? '' : ` and ${conditionSql(dialect, conditionArtifact(source.when), 's')}`}`
+	const when = source.when === undefined || !byRowAlone(source.when) ? '' : ` and ${conditionSql(dialect, conditionArtifact(source.when), 's')}`
+	return `${named}${running}${when}`
 }
 
 /** When a source row stops conferring by itself. SQLite holds a time as ISO text, which `rowOf` reads. */

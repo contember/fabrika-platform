@@ -3530,6 +3530,7 @@ export function scoped<DB, P>(tables: Tables<DB, P>): ScopedDatabase<DB, P> {
 		}),
 		data: dataAccess({
 			models,
+			relations,
 			contextOf(table: string): TableContext {
 				const model = modelOf(models, table)
 				if (model === undefined) {

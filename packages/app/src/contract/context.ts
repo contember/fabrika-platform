@@ -32,6 +32,7 @@ import type { AppMail, JobContext } from '../jobs/types'
 import type { ConnectSnapshot } from './connect'
 import type { MemberAccess, RelayIssuers, RelayStep, RelaySteps, Schema, SchemaInput, SchemaOutput } from './define'
 import type { App } from './kit'
+import type { LiveAnswerContext } from './live'
 import type { TokenPurposes, TokenSigning } from './token'
 import type { WebhookBindings } from './webhook-binding'
 
@@ -615,9 +616,15 @@ export type LiveContext<K extends KitTypes> = K['realtime'] extends true
 	? { readonly live: { close(person: string, options?: { readonly connection: string }): void } }
 	: { readonly live: Unavailable<'the vocabulary declares no live connections: add realtime: true to defineVocabulary'> }
 
-/** `ctx.live` by the site's kind: a mutation's, a query's refusal. */
+/** `ctx.live` by the site's kind: a mutation's, a refusal in a query no page waits on (a share link's, an export's). */
 export type LiveOf<K extends KitTypes, Kind> = Kind extends 'query'
 	? { readonly live: Unavailable<'a query writes nothing, so it takes no access away: close connections from a mutation'> }
+	: LiveContext<K>
+
+/** `ctx.live` of a group's procedure: a query's says how long and where its answer holds, for the page that shows it. */
+export type LiveOfGroup<K extends KitTypes, Kind, Public extends boolean> = Kind extends 'query' ? Public extends true ? LiveOf<K, 'query'>
+	: K['realtime'] extends true ? { readonly live: LiveAnswerContext<K['dimension']> }
+	: LiveContext<K>
 	: LiveContext<K>
 
 /** `ctx.tokens.sign('<purpose>', claims, { days })` of a site that declares `signs`: a token of one of those purposes. */

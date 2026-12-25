@@ -90,7 +90,8 @@ import type {
 	ServicesField,
 	SignsField,
 } from './group'
-import { withCaller, withHandler, withKitOrigin, withoutCaller, withSnapshots } from './handled'
+import { withCaller, withHandler, withKitOrigin, withLive, withoutCaller, withSnapshots } from './handled'
+import { type LiveDeclaration, parseLiveDeclaration } from './live'
 import { ContractError } from './problems'
 import type { TokenPurposes } from './token'
 import type { AnyAppVocabulary, AppVocabulary } from './vocabulary'
@@ -495,24 +496,31 @@ export interface KitOptions {
 /** A site before `.handle`: its declaration as own fields, and `handle` on the prototype, so a spread copies only them. */
 class Pending<T extends object> {
 	readonly #declaration: T
-	readonly #withoutCaller: boolean
+	readonly #options: RuntimeOptions
 
-	constructor(declaration: T, withoutCallerRow: boolean) {
+	constructor(declaration: T, options: RuntimeOptions) {
 		this.#declaration = declaration
-		this.#withoutCaller = withoutCallerRow
+		this.#options = options
 	}
 
 	/** A copy of the declaration that carries `handler`; the pending site itself stays without one. */
 	handle(handler: unknown): T {
 		const handled = withHandler({ ...this.#declaration }, handler)
-		return this.#withoutCaller ? withoutCaller(handled) : handled
+		if (this.#options.withoutCaller === true) withoutCaller(handled)
+		return this.#options.live === undefined ? handled : withLive(handled, this.#options.live)
 	}
 }
 
 type PendingSite<T extends object> = Pending<T> & T
 
-const pending = <T extends object>(declaration: T, withoutCallerRow = false): PendingSite<T> =>
-	Object.assign(new Pending(declaration, withoutCallerRow), declaration)
+/** What `RUNTIME_PROCEDURE_FIELDS` said. */
+interface RuntimeOptions {
+	readonly withoutCaller?: boolean
+	readonly live?: LiveDeclaration
+}
+
+const pending = <T extends object>(declaration: T, options: RuntimeOptions = {}): PendingSite<T> =>
+	Object.assign(new Pending(declaration, options), declaration)
 
 interface EndpointOptions<Access> extends DeclaredDeclaration {
 	readonly input?: Schema | null
@@ -524,6 +532,8 @@ interface EndpointOptions<Access> extends DeclaredDeclaration {
 	readonly http?: object
 	/** `false`: the procedure runs without `ctx.caller`. */
 	readonly caller?: unknown
+	/** A query's: which tables its page waits for (`parseLiveDeclaration`). */
+	readonly live?: unknown
 }
 
 function endpoint<Access>(type: ProcedureType, def: EndpointOptions<Access>): PendingSite<ProcedureDeclaration<Schema, Access>> {
@@ -543,7 +553,12 @@ function endpoint<Access>(type: ProcedureType, def: EndpointOptions<Access>): Pe
 	if (def.caller !== undefined && def.caller !== false) {
 		throw new ContractError([`caller is ${JSON.stringify(def.caller)}; a procedure opts out of ctx.caller with caller: false`])
 	}
-	return pending(declaration, def.caller === false)
+	const live = def.live === undefined ? undefined : parseLiveDeclaration(def.live)
+	if (typeof live === 'string') throw new ContractError([live])
+	if (live !== undefined && type === 'mutation') {
+		throw new ContractError(['only a query declares live: a mutation answers no page that waits for changes'])
+	}
+	return pending(declaration, { withoutCaller: def.caller === false, ...(live === undefined ? {} : { live }) })
 }
 
 interface RuntimeEndpointKit<Access> {

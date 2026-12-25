@@ -1,10 +1,11 @@
 // What the staged kit keeps beside a declaration, out of the declaration itself: a site's handler and whether it opts
-// out of `ctx.caller`, a contract's vendored snapshots, its caller declaration and whether its kit had tables.
+// out of `ctx.caller` or declares `live`, a contract's vendored snapshots, its caller declaration and whether its kit had tables.
 // `compileContract` and the static reader see only the declaration; `serve` reads these. Browser-safe: a handler is
 // held here, never called.
 
 import type { CallerDeclaration } from './caller'
 import type { ConnectSnapshot } from './connect'
+import type { LiveDeclaration } from './live'
 
 const handlers = new WeakMap<object, unknown>()
 
@@ -75,4 +76,17 @@ export function withoutCaller<T extends object>(site: T): T {
 /** Whether a procedure of the kit opts out of `ctx.caller`. */
 export function optsOutOfCaller(site: object): boolean {
 	return optedOut.has(site)
+}
+
+const liveOptions = new WeakMap<object, LiveDeclaration>()
+
+/** `site`, a query, with its `live`. */
+export function withLive<T extends object>(site: T, declaration: LiveDeclaration): T {
+	liveOptions.set(site, declaration)
+	return site
+}
+
+/** `live` of a query of the kit; `null` for one that declares none. */
+export function liveOf(site: object): LiveDeclaration | null {
+	return liveOptions.get(site) ?? null
 }

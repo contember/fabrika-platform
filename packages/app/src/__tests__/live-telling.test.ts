@@ -205,7 +205,7 @@ afterAll(async () => {
 const none = () => {
 	throw new Error('a teller asks for no such thing')
 }
-const unused = { invocation: none, transaction: none, handles: none, sql: none }
+const unused = { invocation: none, transaction: none, handles: none, sql: none, live: none, isLiveRead: none }
 
 const KEY = Buffer.alloc(32, 5).toString('base64url')
 const [MINE, ANN] = ['m'.repeat(22), 'ann']
@@ -798,6 +798,7 @@ function telling(
 		unanswered: async (_table, view) => void unanswered.push(view),
 		changes: {
 			standing: () => 'mine',
+			stoodSince: async () => true,
 			take: async () => {},
 			written: async () => null,
 			drop: async () => {},

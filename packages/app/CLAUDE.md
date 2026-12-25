@@ -505,6 +505,14 @@ src/
   the hubs over the line, which it only sends on. **The end carries the time after the commit**, and the hub compares it with when the proxy decided the handshake (`isBefore`): what is not later by
   `LIVE_LIMITS.clocksMs` ends or does not open, so neither the order nor a repetition of messages matters. Without
   `realtime` a site has no `ctx.live` at all. A test reads `kit.live.closed`.
+- **A query's answer brings its page a grant** (ADR-0106, `implement/live-query.ts`), and only a page that asks for one:
+  without `Fabrika-Connection` the answer is built as before, to the byte, which a test holds. `LiveQuery` is the
+  `ReadLog` of the site's handles; `LiveAnswers.ticket` runs after the transaction, on `data.direct()`, and nothing in it may
+  fail the query. **It signs nothing unless the release's own triggers have stood since before the query began**
+  (`LiveChanges.stoodSince`): a deploy ends everybody's access once, and what its later migrations take away nobody says. **A reason why something is not told names a table, so it goes to `liveReport` (the test kit) and the log,
+  never into the ticket.** `live` of a query stays beside its site (`withLive`, `handled.ts`), outside the artifact, since it
+  decides nothing that Control approves. Whatever a site may newly read outside its handles counts as `outside` in
+  `liveOfSite`, or its page is told that it hears of everything.
 - **A site tells what it wrote after its commit** (ADR-0106, `live/telling.ts`): `LiveSite.written` reads
   `fabrika_live_changes` as the last statement of the transaction, `send` tells the hub fingerprints, deletes the rows and
   then asks the views (`Telling.after`: one round at a time in a process, never again about what failed; whoever asks waits

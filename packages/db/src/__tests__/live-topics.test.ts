@@ -427,7 +427,7 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 						if (heard.length > 0 && !differs) throw new Error(`told of a change they do not see\n${context}`)
 						if (heard.length > 0) told++
 						if (heard.length > 0 && read.viewed) byName++
-						const missed = was.reach.whole && heard.length === 0 && differs
+						const missed = was.reach.gaps.length === 0 && heard.length === 0 && differs
 						// A view is asked about the rows a statement wrote, as they are now: of those a reader misses none. It may
 						// also list a row nobody wrote, since it names one by its key, which another may come to share.
 						const [, target] = statement.match(/^(?:insert into|update|delete from) (\w+)/) ?? []

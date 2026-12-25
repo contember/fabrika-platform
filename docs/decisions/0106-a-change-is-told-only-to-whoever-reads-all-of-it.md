@@ -54,9 +54,9 @@ cannot be is not told: the page refreshes it by the clock, every 15 s, as every 
 ### Who hears a topic
 
 A read knows the capability it ran with, and that says which rows it reads: every row (`@*`), the nodes of its scope, one
-object, or the nodes its relations reach. `liveReach` turns the capability into topics and says whether they are the
-`whole` of it. **It errs one way only: whatever no topic matches exactly adds none**, and the read is not `whole`, so its
-page also asks by the clock. Where a caller's relations reach is read from the database once for a request, by the same
+object, or the nodes its relations reach. `liveReach` turns the capability into topics and names each gap, a change that
+could alter the answer and that none of them tells. **It errs one way only: whatever no topic matches exactly adds none**
+and leaves a gap, so the page also asks by the clock. Where a caller's relations reach is read from the database once for a request, by the same
 rows and conditions that the reads themselves use. So is the node of an id: two organizations may use one, and the
 database may take a differently spelled id for the same. A node is named as the database spells it, or not at all. Where no
 table owns the dimension there is no row to ask, and an id is taken as it stands, unless it is a uuid or a number written
@@ -81,7 +81,7 @@ Nothing has to be. Two things that change without being news:
 
 `live: { person: '…' }` names a column with the one person a row is for. A change of a row with a value in it is told to
 that person alone, though others could read the row. **`live: false`** says that nobody hears of the table, which is right
-for a log.
+for a log; a page that shows it asks by the clock.
 
 **`live: { published: { when: { state: { eq: 'out' } }, columns: ['title'] } }`** is for what the application shows to
 people who may not read the table, by a view or a query of its own: a stream `notes.published` of the rows that condition
@@ -237,6 +237,45 @@ whom it takes access away from has to be known before the answer.
   that connection. A page is not told by whom something changed.
 - Where an environment runs no hub, nobody listens, and what was written down is deleted.
 
+### What a page is granted
+
+**A query's answer carries what its page may be told of**, and nobody declares it. The data layer keeps which tables the
+query read and by which capability. Once its transaction is over, the policy turns that into topics, and the answer brings
+them beside its `result`: `{ result, live: { grant, for, ends?, poll? } }`. The page hands the `grant` to the hub as it is.
+
+- **Only a page that waits gets one**: a person's request that names the page's connection in `Fabrika-Connection`, or `-`
+  before there is one. Every other answer is what it was, to the byte, also in an application with `realtime`. So are an
+  answer that is no success, a file, and what a mutation, an agent, a share link or an export is answered.
+- **A grant says nothing to whoever holds it.** It is the person, the fingerprints of the topics, when the query started and
+  until when it holds, signed under the environment's key. Neither a table nor an id is in it. It is in the body, since a
+  person on thirty projects who reads five tables is granted 181 topics, 2.8 KB, and a proxy may take no more than 4 KB of
+  headers. A grant has 500 topics at most, and the nodes a person reaches are looked up to the same number, also for an
+  answer about one of them. Whoever is past either hears only that they gained access to something, and asks by the clock.
+- **It holds for five minutes at most**, and no longer than the person's token, the soonest end of a relation it took to ask
+  (`confers.expires`), whether anything was read by it or not, and what the query says itself (`ctx.live.until(date)`). Where one of the last two comes
+  first, the answer says `ends`: what the page shows is over then, and it drops it before it asks again.
+- **What the data layer cannot see, the query names.** Beside a statement of its own (`ctx.sql`), a view or a service, a
+  query says `live: { reads: ['notes'] }`. That is no way around a policy: which rows of `notes` it is told of is still
+  what its own capability reads. `live: false` says that its page needs no more than the clock. A query of people that
+  declares `sql` and says neither keeps the application from starting (`live_reads_missing`). A statement that
+  `ctx.sql.scope` bounds is of the rows the query names: with `notes.published` it is told of those alone. The row of
+  `ctx.caller` counts as read where it is a view's or its table says `live: false`; any other table's own row is told to
+  its person, whatever they look at. Whom IAM knows no name stands for: with `ctx.members.list()` the clock asks as well.
+- **Somebody from outside is told what they may read, or what the application shows of a table** (`notes.published`), and
+  that only at the nodes their capability or `ctx.live.nodes('project', ids)` names. Who that is, the person's token says,
+  never the address they came by.
+- **Whatever could change untold is asked for by the clock**, and the answer says `poll`, without a reason: a reason names
+  a table. The author hears it instead. The test kit prints each query that is not live all the way, with the table and
+  the reason, and keeps them in `kit.live.polls`. A query that is granted nothing because it reads at too many places fails
+  in a test (`live_scope_too_wide`) and is asked by the clock where it is deployed, or an application would lose a screen
+  the day it gets one project more.
+- **It never fails the query.** It is worked out after the query's transaction, on a connection that is free again, and
+  where the database does not answer, the page asks by the clock and the log says `live_answer_failed`.
+- **The triggers that stand decide, not the contract.** After each such query one statement looks whether they are the
+  release's own and have stood since before the query began. Where not, the page gets no grant at all and asks by the
+  clock. The database has a clock of its own, so two spans are compared, how long they have stood and how long ago the
+  query began, and no difference between two clocks counts.
+
 ### Access taken away
 
 A page holds what it was granted for up to five minutes. A person who lost their access would hear, for that long, that
@@ -295,6 +334,11 @@ declared `access`, and a role taken away in IAM, which the proxy finds out withi
 
 ## Consequences
 
+- A query that a page waits for asks the database twice more, after its transaction: since when the triggers stand, and
+  where its caller's relations reach and how the nodes it names are spelled. One whose capability is of the whole
+  application asks the first alone.
+- A grant is dropped with the end of any relation of the person that the query's capability may rest on, also one that
+  this answer did not need. The page then reads again a little sooner than it had to.
 - An application turns `realtime` on, and its pages hear of whatever any writer changes. Nobody writes a topic by hand.
 - **Every write of a live table costs more.** The trigger reads the changed rows once and writes a few rows of topics. In a
   table of 300,000 rows with `readers`, on Postgres, one insert took 0.1 to 0.2 ms longer (median), and a statement of
@@ -328,6 +372,11 @@ declared `access`, and a role taken away in IAM, which the proxy finds out withi
   source. But the build runs the application's code, and what decides who hears of a change would come from there. Control
   reads a contract by itself for that reason (ADR-0050), and the approval page shows what it read. Comparing the two would
   bring back the question whether they agree.
+- **Every query declares what it depends on.** It would be wrong the first time somebody adds a join, and wrong towards
+  telling too much where the declaration is wider than what the caller reads. A query names only what it reads past the
+  data layer, and the policy still decides.
+- **The hub asks the application what a page may hear.** The grant then needs no signature, but the hub needs the
+  application, and the question a second evaluation of an answer that is already gone.
 - **A frame that takes single grants back.** The page would keep the rest. But the hub knows no names, the page would have
   to say which of its screens are left, and a grant that was missed leaks. Ending all is one thing that either happened or
   did not, and access is taken away seldom.

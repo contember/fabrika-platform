@@ -1189,6 +1189,11 @@ export interface LiveAccessArtifact {
 	readonly when: ConditionArtifact | null
 	/** What the access is to: a change of one of them takes some of it away. */
 	readonly columns: readonly string[]
+	/**
+	 * What every answer to the person may be made of besides (`ctx.caller`): a change of one of them takes nothing away, and
+	 * the person's pages read again. Absent where there is none.
+	 */
+	readonly tells?: readonly string[]
 	/** When it ends by itself; an earlier end takes access away. */
 	readonly expires: string | null
 }

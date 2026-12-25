@@ -1,16 +1,17 @@
 // Which topics a read may be told of (ADR-0106): those whose every row the caller reads with the capability at hand. The
 // answer errs one way only. A reach that no topic matches, a relation whose rows a view lists, a row another row
-// reveals, a condition on more than the row, adds no topic and leaves the read not `whole`: its page looks again by the
-// clock, and nobody learns that something changed which they may not see.
+// reveals, a condition on more than the row, adds no topic and leaves the read a gap: its page looks again by the clock,
+// and nobody learns that something changed which they may not see.
 
 import { knownRelation, type LayerRelation, relationCondition, type RelationSources } from './authority'
 import { ownEntry } from './builtins'
-import type { CapabilityGrant, RefGrant, RelationHold } from './capability'
+import type { CapabilityGrant, ContainerGrant, RefGrant, RelationHold } from './capability'
 import {
 	columnStream,
 	EVERYWHERE,
 	liveTableOf,
 	nodesOf,
+	publishedStream,
 	readers,
 	readerStream,
 	restrictedColumns,
@@ -31,65 +32,142 @@ export interface LiveStanding {
 	readonly nodes: Readonly<Record<string, Readonly<Record<string, readonly LiveNode[]>>>>
 }
 
-/** The topics of a read, and whether they tell of every change that could change its answer. */
+/** Why a change that could change an answer may go untold; its page then also looks by the clock. */
+export type LiveGap =
+	/** A condition on the rows reads another row or the clock. */
+	| 'other_rows'
+	/** An access view lists the rows: one it stops listing is told to nobody, and of the others only `live.readers` are told. */
+	| 'listed'
+	/** The rows are reached through a reveal or a secondary path. */
+	| 'revealed'
+	/** The table is a view, whose rows are other tables': the query says which in `live.reads`. */
+	| 'view'
+	/** No capability says whose rows they are: the query says what it read in `live.reads`. */
+	| 'unscoped'
+	/** The caller may count rows they do not read, and a change of one of those is not told to them. */
+	| 'counted'
+	/** An action that only writes an application table reads the row it names there, and a change of that row is not told to its holder. */
+	| 'written'
+	/** The action at hand does not read the table. */
+	| 'unread'
+	/** A node of the grant that the database does not know, or one below the rows. */
+	| 'unplaced'
+	/** The table says `live: false`: its changes are told to nobody. */
+	| 'table_off'
+	/** What is shown of the table to people from outside, and the query has no target: it says where it read by `ctx.live.nodes`. */
+	| 'nodes'
+
+/** The topics of a read, and why they may not tell of every change that could change its answer: no gap, and they do. */
 export interface LiveReach {
 	readonly topics: readonly string[]
-	readonly whole: boolean
+	readonly gaps: readonly LiveGap[]
 }
 
-const NOT_LIVE: LiveReach = Object.freeze({ topics: Object.freeze([]), whole: false })
-/** The application said of the table that nobody learns of its changes. */
-const DECLARED_OFF: LiveReach = Object.freeze({ topics: Object.freeze([]), whole: true })
+/** What the query says of a read beside its capability. */
+export interface ReachScope {
+	/** It read what the application shows of the table (`live.published`), not the table. */
+	readonly published?: boolean
+	/** It read these nodes alone (`ctx.live.nodes`); a table is narrowed by the deepest of its dimensions among them. */
+	readonly inside?: readonly ContainerGrant[]
+	readonly external?: boolean
+}
 
+/** A node, and the dimension it is of. */
+interface Place {
+	readonly dimension: string
+	readonly node: LiveNode
+}
+
+const notLive = (gap: LiveGap): LiveReach => ({ topics: [], gaps: [gap] })
 /** The topics of a read that takes no capability: a reference table's. */
 export function referenceReach(model: TableModel): LiveReach {
-	if (model.live?.off === true) return DECLARED_OFF
-	const live = model.scope.mode === 'reference' ? liveTableOf(model) : undefined
+	if (model.live?.off === true) return notLive('table_off')
+	if (model.scope.mode !== 'reference') return notLive(model.view ? 'view' : 'unscoped')
+	const live = liveTableOf(model)
 	const visible = new Set(model.visible)
 	const topics = (live?.streams ?? []).filter((stream) =>
 		stream.kind === 'rows' || (stream.kind === 'columns' && stream.columns.every((column) => visible.has(column)))
 	)
-	return topics.length === 0 ? NOT_LIVE : { topics: topics.map((stream) => topicOf(stream.name, EVERYWHERE)), whole: true }
+	return topics.length === 0
+		? notLive(model.view ? 'view' : 'other_rows')
+		: { topics: topics.map((stream) => topicOf(stream.name, EVERYWHERE)), gaps: [] }
 }
 
-export function liveReach(relations: RelationSources, model: TableModel, grant: CapabilityGrant, standing: LiveStanding): LiveReach {
-	if (model.live?.off === true) return DECLARED_OFF
-	if (grant.kind === 'row' || liveTableOf(model) === undefined) return NOT_LIVE
+/** The topics of a read of `model` by `grant`, or by no capability at all, which reaches only what is shown at nodes the query names. */
+export function liveReach(
+	relations: RelationSources,
+	model: TableModel,
+	grant: CapabilityGrant | null,
+	standing: LiveStanding,
+	scope: ReachScope = {},
+): LiveReach {
+	if (model.live?.off === true) return notLive('table_off')
+	const published = scope.published === true ? publishedStream(model) : undefined
+	if (scope.published === true && published === undefined) return notLive('unread')
+	if (liveTableOf(model) === undefined) return notLive(model.view ? 'view' : 'other_rows')
+	if (grant?.kind === 'row' || (grant === null && published === undefined)) return notLive('unscoped')
 	const topics = new Set<string>()
-	const restricted = restrictedColumns(model)
-	/** Of the rows at `node` that `action` reads, as `relation` reaches them; false where no stream carries just those. */
-	const tell = (action: string, reach: ReadReach, node: string, relation?: string): boolean => {
-		const rows = rowStream(model, action, relation)
-		if (rows === undefined) return false
+	const restricted = published === undefined ? restrictedColumns(model) : []
+	const at = ({ dimension, node }: Place): string | undefined => {
+		const values = pathOf(model, dimension, node)
+		return values === undefined ? undefined : topicNode(dimension, values)
+	}
+	/** The nodes a value alone names, as the database placed them, and one `undefined` where it knows none. */
+	const named = (dimension: string, value: string): readonly (Place | undefined)[] => {
+		const nodes = nodesNamed(standing, dimension, value)
+		return nodes === undefined ? [undefined] : nodes.map((node) => ({ dimension, node }))
+	}
+	const narrowing = nodesOf(model).flatMap(({ dimension }) => scope.inside?.find((given) => given.dimension === dimension) ?? []).at(-1)
+	const inside = narrowing?.values.flatMap((value) => named(narrowing.dimension, value))
+	/** The names of `place`, or of every row for `null`, within what the query says it read; `undefined` where one is not known. */
+	const namesOf = (place: Place | null): readonly string[] | undefined => {
+		const parts = inside === undefined ? [place] : inside.flatMap((part) => part === undefined ? [undefined] : meet(place, part) ?? [])
+		const names = parts.map((part) => part === undefined ? undefined : part === null ? EVERYWHERE : at(part))
+		return names.every((name) => name !== undefined) ? names : undefined
+	}
+	/** Tells of the rows at `place` that `action` reads, as `relation` reaches them, and answers why it cannot. */
+	const tell = (action: string, reach: ReadReach, place: Place | null, relation?: string): readonly LiveGap[] => {
+		const rows = published ?? rowStream(model, action, relation)
+		if (rows === undefined) return ['other_rows']
+		if (published !== undefined && place === null && inside === undefined && (scope.external === true || grant === null)) return ['nodes']
+		const names = namesOf(place)
+		if (names === undefined) return ['unplaced']
 		const streams = [
 			rows.name,
 			...restricted.filter((group) => readsAsOneOf(model, group.actions, reach)).map((group) => columnStream(rows, group.actions)),
 		]
 		for (const stream of streams) {
-			topics.add(topicOf(stream, node))
-			if (model.live?.person !== undefined) topics.add(topicOf(stream, node, grant.principal))
+			for (const name of names) {
+				topics.add(topicOf(stream, name))
+				if (grant !== null && model.live?.person !== undefined) topics.add(topicOf(stream, name, grant.principal))
+			}
 		}
-		return true
+		return []
 	}
+	const answer = (gaps: readonly LiveGap[]): LiveReach => ({ topics: [...topics], gaps: [...new Set(gaps)] })
+
+	if (grant === null) return answer(tell('', soleReach(''), null))
 	/** Of the rows an access view lists for the caller: the view is asked who reads a changed one, and they are told by name. */
-	const tellReader = (action: string, reach: ReadReach, node: string, relation: string): void => {
-		const listed = rowStream(model, action, relation)
+	const tellReader = (action: string, reach: ReadReach, place: Place | null, relation: string): void => {
+		const listed = published === undefined ? rowStream(model, action, relation) : undefined
 		const rows = listed === undefined ? undefined : readerStream(model, listed, relation)
 		if (rows === undefined) return
-		topics.add(topicOf(rows.name, node, grant.principal))
-		for (const group of restricted) {
-			if (readsAsOneOf(model, group.actions, reach)) topics.add(topicOf(columnStream(rows, group.actions), node, grant.principal))
+		for (const name of namesOf(place) ?? []) {
+			topics.add(topicOf(rows.name, name, grant.principal))
+			for (const group of restricted) {
+				if (readsAsOneOf(model, group.actions, reach)) topics.add(topicOf(columnStream(rows, group.actions), name, grant.principal))
+			}
 		}
 	}
-	const answer = (whole: boolean): LiveReach => ({ topics: [...topics], whole })
 
 	if (grant.kind === 'app') {
 		// A public procedure answers whoever asks; nobody of them holds a connection.
-		if (grant.public) return NOT_LIVE
+		if (grant.public) return notLive('unscoped')
+		if (published !== undefined) return answer(tell('', soleReach(''), null))
 		const held = model.actions.readAny ? grant.actions : grant.actions.filter((action) => includes(readers(model), action))
 		const reach = { actions: held, narrowed: !model.actions.readAny }
-		const told = held.map((action) => tell(action, reach, EVERYWHERE)).every((told) => told)
-		// Whoever only counts the rows may not hear that one of them changed, and the count says nothing by itself.
+		if (held.length === 0) return notLive('unread')
+		// Whoever counts more rows than they read may not hear that one of the others changed.
 		const counts = grant.actions.some((action) => includes(model.actions.appCount, action))
 		// An action that only writes an application table still reads the row it names there, by its own `when` and with its
 		// own columns: news, unless whoever holds it reads every row anyway.
@@ -98,50 +176,43 @@ export function liveReach(relations: RelationSources, model: TableModel, grant: 
 			&& grant.actions.some((action) =>
 				!includes(held, action) && namesAction(model, action) && (!everyRow || restricted.some((group) => includes(group.actions, action)))
 			)
-		return answer(held.length > 0 && told && !counts && !more)
+		return answer([
+			...held.flatMap((action) => tell(action, reach, null)),
+			...(counts ? ['counted' as const] : []),
+			...(more ? ['written' as const] : []),
+		])
 	}
 
 	const { action } = grant
-	if (!includes(readers(model), action)) return NOT_LIVE
+	if (published === undefined && !includes(readers(model), action)) return notLive('unread')
 	const reach = soleReach(action)
 	// Every row of an application table, for whoever holds its read action anywhere (`scopedApplicationRead`).
-	if (model.scope.mode === 'app') return answer(tell(action, reach, EVERYWHERE))
-	const at = (dimension: string, node: LiveNode): string | undefined => {
-		const values = pathOf(model, dimension, node)
-		return values === undefined ? undefined : topicNode(dimension, values)
-	}
-
-	/** The nodes a grant names by a value alone, as the database placed them. */
-	const named = (dimension: string, value: string): readonly (string | undefined)[] => {
-		const nodes = nodesNamed(standing, dimension, value)
-		return nodes === undefined ? [undefined] : nodes.map((node) => at(dimension, node))
-	}
+	if (model.scope.mode === 'app') return answer(tell(action, reach, null))
 
 	/** Where the rows an access view lists for the hold may lie: a view that names the caller lists them anywhere. */
-	const listedAt = (hold: RelationHold, object: { readonly dimension: string; readonly node: LiveNode } | null): readonly (string | undefined)[] => {
-		const { inside } = hold
-		if (object === null) return inside === null ? [EVERYWHERE] : inside.values.flatMap((value) => named(inside.dimension, value))
+	const listedAt = ({ inside }: RelationHold, object: Place | null): readonly (Place | null | undefined)[] => {
+		if (object === null) return inside === null ? [null] : inside.values.flatMap((value) => named(inside.dimension, value))
 		if (inside !== null && !includes(inside.values, ownEntry(object.node, inside.dimension))) return []
-		return [at(object.dimension, object.node)]
+		return [object]
 	}
 
 	/** The rows a relation reaches: at its own nodes, and inside `object` where a Ref names one. */
-	const related = (
-		hold: RelationHold,
-		object: { readonly dimension: string; readonly node: LiveNode } | null,
-	): { readonly whole: boolean; readonly every: boolean } => {
+	const related = (hold: RelationHold, object: Place | null): { readonly gaps: readonly LiveGap[]; readonly every: boolean } => {
 		for (const place of listedAt(hold, object)) {
 			if (place !== undefined) tellReader(action, reach, place, hold.relation)
 		}
 		const source = knownRelation(relations, hold.relation)
-		const viewed = model.access.some((access) => access.relation === hold.relation)
+		if (source.kind === 'access') return { gaps: ['listed'], every: false }
 		const nodes = ownEntry(standing.relations, hold.relation)
-		if (source.kind === 'access') return { whole: false, every: false }
+		const gaps: LiveGap[] = [
+			...(model.access.some((access) => access.relation === hold.relation) ? ['listed' as const] : []),
+			...(nodes === undefined ? ['other_rows' as const] : []),
+			...(leadsFurther(source, model, action) ? ['revealed' as const] : []),
+		]
+		let every = false
 		const { inside } = hold
 		// A node the database spells otherwise than the grant holds rows that nothing below finds.
-		const placedInside = inside === null || inside.values.every((value) => nodesNamed(standing, inside.dimension, value) !== undefined)
-		let whole = !viewed && nodes !== undefined && placedInside && !leadsFurther(source, model, action)
-		let every = false
+		if (inside !== null && inside.values.some((value) => nodesNamed(standing, inside.dimension, value) === undefined)) gaps.push('unplaced')
 		const placed = nodeColumnOf(model, source.dimension) !== undefined && (inside === null || nodeColumnOf(model, inside.dimension) !== undefined)
 		for (const node of placed ? nodes ?? [] : []) {
 			const above = object === null ? undefined : ownEntry(object.node, source.dimension)
@@ -153,45 +224,53 @@ export function liveReach(relations: RelationSources, model: TableModel, grant: 
 				const value = ownEntry(reached.node, inside.dimension)
 				// The grant's node lies deeper than the relation's: which of the rows below are inside it, no topic says.
 				if (value === undefined) {
-					whole = false
+					gaps.push('unplaced')
 					continue
 				}
 				if (!includes(inside.values, value)) continue
 			}
-			const place = at(reached.dimension, reached.node)
-			if (place === undefined || !tell(action, reach, place, hold.relation)) whole = false
-			else if (reached === object && relationCondition(model, hold.relation, action) === undefined) every = true
+			const untold = tell(action, reach, reached, hold.relation)
+			gaps.push(...untold)
+			if (untold.length === 0 && reached === object && (published !== undefined || relationCondition(model, hold.relation, action) === undefined)) {
+				every = true
+			}
 		}
-		return { whole, every }
+		return { gaps, every }
 	}
 
+	const revealed: readonly LiveGap[] = grant.revealing.length === 0 && (grant.kind === 'within' || grant.paths.length === 0) ? [] : ['revealed']
 	if (grant.kind === 'ref') {
-		const object = objectOf(model, grant, standing)
-		const place = object === undefined ? undefined : at(grant.dimension, object)
-		if (object === undefined || place === undefined) return NOT_LIVE
-		if (grant.relations.length === 0 && grant.revealing.length === 0 && grant.paths.length === 0) {
-			return answer(tell(action, reach, place))
-		}
-		const found = grant.relations.map((hold) => related(hold, { dimension: grant.dimension, node: object }))
-		const every = found.some((relation) => relation.every)
-		return answer(every || (grant.revealing.length === 0 && grant.paths.length === 0 && found.every((relation) => relation.whole)))
+		const node = objectOf(model, grant, standing)
+		if (node === undefined) return notLive('unplaced')
+		const object = { dimension: grant.dimension, node }
+		if (grant.relations.length === 0 && revealed.length === 0) return answer(tell(action, reach, object))
+		const found = grant.relations.map((hold) => related(hold, object))
+		return answer(found.some(({ every }) => every) ? [] : [...revealed, ...found.flatMap(({ gaps }) => gaps)])
 	}
 
-	if (grant.values === 'all') return answer(tell(action, reach, EVERYWHERE))
+	if (grant.values === 'all') return answer(tell(action, reach, null))
 	// Reached through a secondary path alone: a container's rows are then not all read, only those whose path leads there.
-	if (nodeColumnOf(model, grant.dimension) === undefined) return NOT_LIVE
-	let whole = grant.revealing.length === 0
+	if (nodeColumnOf(model, grant.dimension) === undefined) return notLive('revealed')
+	const gaps: LiveGap[] = [...revealed]
 	for (const given of [{ dimension: grant.dimension, values: grant.values }, ...grant.containers, ...grant.contained]) {
 		// A node below the table's own rows reaches none of them.
 		if (nodeColumnOf(model, given.dimension) === undefined) continue
 		for (const place of given.values.flatMap((value) => named(given.dimension, value))) {
-			if (place === undefined || !tell(action, reach, place)) whole = false
+			gaps.push(...(place === undefined ? ['unplaced' as const] : tell(action, reach, place)))
 		}
 	}
-	for (const hold of grant.relations) {
-		if (!related(hold, null).whole) whole = false
-	}
-	return answer(whole)
+	return answer([...gaps, ...grant.relations.flatMap((hold) => related(hold, null).gaps)])
+}
+
+/** What lies both at `place`, or anywhere for `null`, and at `part`: the deeper of the two if one contains the other. */
+function meet(place: Place | null, part: Place): Place | undefined {
+	if (place === null) return part
+	const apart = Object.keys(place.node).some((dimension) => {
+		const value = ownEntry(part.node, dimension)
+		return value !== undefined && value !== ownEntry(place.node, dimension)
+	})
+	if (apart) return undefined
+	return ownEntry(place.node, part.dimension) !== undefined ? place : ownEntry(part.node, place.dimension) !== undefined ? part : undefined
 }
 
 /** The values of `node` from the outermost dimension of `model` down to `dimension`, or `undefined` where one is missing. */

@@ -66,6 +66,8 @@ export interface LiveChanges {
 		/** `null` where those triggers stand. Otherwise why no change may be told, and for how long that has been so. */
 		readonly silent: { readonly why: LiveSilence; readonly ms: number } | null
 	}>
+	/** Whether the triggers that `standing` names have stood since before `startedAt`, which is a time of this process. */
+	stoodSince(session: Session, standing: string, startedAt: number): Promise<boolean>
 	/** Deletes whose access `batch` ended, once that was told. An end is deleted in no other way. */
 	ended(session: Session, batch: LiveBatch): Promise<void>
 	/** Deletes the rest of `batch` once it was told. */
@@ -114,6 +116,11 @@ union all select ${key}, ${age}, topic from ${T} where ${transaction} = '${none}
 const WAITING: DialectTexts = {
 	postgres: waiting('tx::text', 'tx', NO_TX, '(extract(epoch from clock_timestamp() - at) * 1000)::bigint::text'),
 	sqlite: waiting('batch', 'batch', NO_BATCH, 'cast(?1 - at as text)'),
+}
+/** For how long before `startedAt` on SQLite, where one process writes both times; on Postgres before now. */
+const STOOD: DialectTexts = {
+	postgres: `select floor(extract(epoch from clock_timestamp() - at) * 1000)::text as ms from ${T} where tx = '${NO_TX}' and topic = $1`,
+	sqlite: `select cast(?2 - at as text) as ms from ${T} where batch = '${NO_BATCH}' and topic = ?1`,
 }
 const OF_BATCH: DialectTexts = { postgres: 'tx = $1::xid8', sqlite: 'batch = ?1' }
 
@@ -174,6 +181,12 @@ export function liveChanges(): LiveChanges {
 				end: batchesOf(rows.filter((row) => !marks.includes(row)))[0] ?? null,
 				silent: silenceOf(standing, mark === undefined ? null : { found: column(mark, 'topic'), ms: Number(column(mark, 'at')) }),
 			}
+		},
+		async stoodSince(session: Session, standing: string, startedAt: number): Promise<boolean> {
+			if (!readsStanding(standing)) return false
+			const [row] = await run(session, STOOD, [standing, startedAt], 1)
+			// The database has a clock of its own, so two spans are compared, and the answer's way back counts as the query's.
+			return row !== undefined && Number(column(row, 'ms')) >= (session.dialect === 'postgres' ? Date.now() - startedAt : 0)
 		},
 		async ended(session: Session, { key }: LiveBatch): Promise<void> {
 			await runFixedStatement(session, `delete from ${T} where ${IS_END} and ${OF_BATCH[session.dialect]}`, [key])

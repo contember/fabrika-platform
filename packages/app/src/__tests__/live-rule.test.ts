@@ -176,6 +176,8 @@ class World {
 			transaction: none,
 			handles: none,
 			sql: none,
+			live: none,
+			isLiveRead: none,
 		}
 		this.#processes = [this.#process('new'), this.#process('new'), this.#process('old')]
 	}
@@ -364,7 +366,7 @@ class World {
 			...(slow ? ['takes its time'] : []),
 		]
 		await this.#start(`${of.release} site: ${what.join(', ')}`, async (action) => {
-			const live = liveSite({ declared: true, hub: of.port, teller: of.teller }, "'a site'", () => {})
+			const live = liveSite({ declared: true, dimensions: new Set(), hub: of.port, teller: of.teller, answers: null }, "'a site'", () => {})
 			const invocation = new Invocation(new RequestFrame('r1'), this.#data, false, live)
 			const { session } = invocation.frameworkSite('a site')
 			await invocation.enclose(

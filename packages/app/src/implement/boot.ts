@@ -10,6 +10,7 @@ import {
 	compileEndpointTable,
 	type ContractArtifact,
 	contractDigest,
+	type CredentialedEndpoint,
 	endpointAppDirectory,
 	endpointDigest,
 	endpointDirectory,
@@ -64,6 +65,7 @@ import {
 } from '../contract/defaults'
 import type { AnyContract, Schema } from '../contract/define'
 import { callerOf, handlerOf, kitOriginOf } from '../contract/handled'
+import type { LiveDeclaration } from '../contract/live'
 import { schemaFromShape } from '../contract/schema-from-shape'
 import type { RequestExecutionContext } from '../fetch'
 import { FILE_SWEEP_JOB, FILE_SWEEP_SCHEDULE, FILE_SWEEP_TIMEOUT_MS, storedFileKinds } from '../files/kinds'
@@ -117,11 +119,13 @@ import { checkContractDigest, type FrameworkVariables, type IamKeySource, isCred
 import type { ContractDatabase, ContractImplementation, ImplementationDatabase } from './implement'
 import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration, siteHandler } from './invocation'
 import { declaredIssuersApproved, isolateJwks, issuerVerifiers, type JwksFetch, type JwksRegistry, jwksRegistry } from './issuers'
+import { LiveAnswers, type LiveEndpoint, type LiveReport } from './live-query'
 import type { LiveReach } from './live-site'
 import type { ReadDirectory } from './membership'
 import type { NotifyRules } from './notify'
 import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedureAdmission, publicShareOf } from './public'
 import { isVapidPublicKey, readPushKeys } from './push-subscription'
+import { answersJson } from './receipts'
 import type { RelayHandler, ServedRelay, ServedStep, StepOutcome } from './relay'
 import type { ServiceBinding, ServiceTransport } from './services'
 import { staticEndpoints, type StaticRuntime } from './statics'
@@ -238,6 +242,11 @@ export interface BootOptions {
 	 * with `realtime`. Without it the live rows answer 503, and the application's pages refresh by the clock.
 	 */
 	readonly live?: LivePort
+	/**
+	 * The author's own run only: what the page of each query of a person would be told of, and why not of everything. Every
+	 * such answer is then looked at, also one that no page waits for. It may throw, which fails the query.
+	 */
+	readonly liveReport?: (report: LiveReport) => void
 	/**
 	 * The author's own run only (`fabrika app dev`, a test that passes it to the kit): what a request's 5xx or a job
 	 * attempt threw, whole, beside the code and reason its log line names: a handler's own error, or a framework failure
@@ -528,6 +537,8 @@ interface BoundHandler {
 	readonly site: boolean
 	/** The caller's row read before the handler (`ctx.caller`); `null` for any other leaf. */
 	readonly caller: CallerDeclaration | null
+	/** `live` of a query; `null` for a leaf that declares none. */
+	readonly live: LiveDeclaration | null
 }
 
 /**
@@ -550,6 +561,7 @@ function boundHandler(
 			declaration: approvedDeclaration(where, site, leaf.declared, kind, artifact, problems),
 			site: true,
 			caller: leaf.caller,
+			live: leaf.live,
 		}
 	}
 	if (typeof node === 'function') {
@@ -558,6 +570,7 @@ function boundHandler(
 			declaration: artifact.declared === undefined ? null : approvedReach(site, artifact),
 			site: false,
 			caller: null,
+			live: null,
 		}
 	}
 	return null
@@ -578,6 +591,44 @@ function callerOfSite(
 		return {}
 	}
 	return { caller }
+}
+
+/**
+ * What the answers of a person's query tell a page that waits for changes (ADR-0106): a group's alone, since nobody holds a
+ * live connection by a share link or in an export, and of JSON alone, since a page does not wait for a file. A query of a
+ * file has `ctx.live` all the same.
+ */
+function liveOfSite(
+	row: CredentialedEndpoint,
+	{ live, declaration, caller }: BoundHandler,
+	query: boolean,
+	artifact: ContractArtifact,
+	data: DataAccess | null,
+	problems: string[],
+): { readonly live?: LiveEndpoint } {
+	const waits = artifact.realtime === true && query && declaration !== null && data !== null
+	if (!waits || !answersJson(row)) {
+		if (live !== null) {
+			problems.push(`procedure '${row.id}' declares live, which a query of a group that answers JSON does in a vocabulary with realtime`)
+		}
+		return waits ? { live: { id: row.id, declared: null, outside: false, caller: null } } : {}
+	}
+	if (live === null && declaration.sql !== null && row.callers.includes('human')) {
+		problems.push(
+			`live_reads_missing: procedure '${row.id}' reads by ctx.sql, so it says which tables: live: { reads: ['…'] }, or live: false for a page that asks again every 15 s`,
+		)
+	}
+	const unknown = live === null || live === false ? [] : live.reads.filter((read) => !data.isLiveRead(read))
+	if (unknown.length > 0) {
+		problems.push(
+			`procedure '${row.id}': live.reads names ${
+				unknown.join(', ')
+			}; it takes a table, or <table>.published of one whose policy declares live.published`,
+		)
+	}
+	const outside = declaration.connect.length > 0 || declaration.egress.length > 0 || declaration.services.length > 0
+	const told = caller === null || artifact.tables[caller.table]?.live?.streams.some((stream) => stream.kind === 'rows') === true
+	return { live: { id: row.id, declared: live, outside, caller: told ? null : caller.table } }
 }
 
 /** The origins a staged-kit site's handler reaches, a kit without tables included; nothing for a bare handler. */
@@ -1196,6 +1247,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const framework = bound?.framework ?? null
 	frameworkProblems(artifact, framework, problems)
 	const database = bound?.database ?? null
+	const data = bound?.data ?? null
 	const foundation = requestFoundation(artifact, variables, options.iam)
 	const { verifier, table } = foundation
 	const workloadReporter = reporterFor('fabrika.workloads')
@@ -1338,6 +1390,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 						site: servedSite(procedure.type, bound),
 						...(mount.kind === 'rpc' ? { group: true } : {}),
 						...callerOfSite(id, bound.caller, artifact, problems),
+						...liveOfSite(row, bound, mount.kind === 'rpc' && procedure.type === 'query', artifact, data, problems),
 						...egressOf(bound, certificates),
 						...bindsOf(id, bound.declaration, artifact, problems),
 						...admissionOf(id, artifact, options, problems),
@@ -1402,16 +1455,32 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const liveKeys = readLiveKeys(options.environment.framework[FABRIKA_LIVE_KEYS], problems)
 	const hub = options.live ?? null
 	const liveTables = contractLiveTables(artifact)
-	const teller = artifact.realtime !== true || framework === null || bound === null || bound.data === null ? null : new LiveTeller({
+	const standing = options.environment.framework[FABRIKA_LIVE_TRIGGERS]?.trim() || framework?.live.standing(liveTables) || ''
+	const teller = artifact.realtime !== true || framework === null || data === null ? null : new LiveTeller({
 		to: hub === null || liveKeys === null ? null : { hub, keys: liveKeys },
 		tables: liveTables,
-		standing: options.environment.framework[FABRIKA_LIVE_TRIGGERS]?.trim() || framework.live.standing(liveTables),
+		standing,
 		changes: framework.live,
-		data: bound.data,
+		data,
 		unanswered: (table, view, error) => failures.unanswered(table, view, error),
 		silent: (why) => failures.silent(why),
 	})
-	const live: LiveReach = Object.freeze({ declared: artifact.realtime === true, hub, teller })
+	const answers = framework === null || data === null || artifact.realtime !== true || hub === null || liveKeys === null
+		? null
+		: new LiveAnswers({
+			keys: liveKeys,
+			standing,
+			changes: framework.live,
+			data,
+			report: options.liveReport ?? null,
+		})
+	const live: LiveReach = Object.freeze({
+		declared: artifact.realtime === true,
+		dimensions: new Set(Object.keys(artifact.dimensions)),
+		hub,
+		teller,
+		answers,
+	})
 	const jobs = bindJobs({
 		artifact,
 		handlers,
@@ -1423,7 +1492,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		reporter: reporterFor('fabrika.jobs') ?? logReporter,
 		credentials: workloads,
 		mint: issuer.mint,
-		data: bound?.data ?? null,
+		data,
 		fileKinds,
 		frameworkJobs: fileKinds === null ? [] : [
 			...(fileKinds.scans
@@ -1532,7 +1601,6 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		problems.push('the contract declares realtime, and the environment holds no FABRIKA_LIVE_KEYS, without which its hub admits no grant')
 	}
 	undeclaredHandlers(handlers, declared, [], problems)
-	const data = bound?.data ?? null
 	if (artifact.notifications === true && data === null) {
 		problems.push(
 			"the contract declares notifications, whose subscriptions live in the framework's tables on @fabrika/db: pass serve(contract, { database: scoped(tables) })",

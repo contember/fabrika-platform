@@ -100,9 +100,10 @@ export const DECLARED_FIELDS = [
 
 /**
  * A kit procedure's fields that only the runtime reads, never the artifact: `caller: false` opts out of `ctx.caller`,
- * which reads the application's own row and decides nothing the proxy or Control sees.
+ * which reads the application's own row and decides nothing the proxy or Control sees. `live` says which tables a page
+ * waits for (ADR-0106), and the table policies alone whether its reader may hear of them.
  */
-export const RUNTIME_PROCEDURE_FIELDS = ['caller'] as const
+export const RUNTIME_PROCEDURE_FIELDS = ['caller', 'live'] as const
 
 /** The keys of a kit site's `options` that are neither `builder`'s option fields nor a declared or runtime field. */
 export function kitUnknownOptions(options: object, builder: Builder): string[] {

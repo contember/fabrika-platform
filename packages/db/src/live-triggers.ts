@@ -258,9 +258,11 @@ function askedOf(dialect: Dialect, live: LiveTableArtifact, before: string, afte
 	})
 	const access = (live.access ?? []).map((given) => {
 		const [was, is] = [before, after].map((row) => ask(holds(gives(dialect, given, row), row)))
+		const differ = (columns: readonly string[]): string => ask(differSql(dialect, columns, before, after))
 		// Whom it names, what else the access rests on, and where the row lies, which is what it gives access to. On Postgres a
 		// row that moved pairs with none, as `sameRow` says.
-		const another = ask(differSql(dialect, [...new Set([given.person, ...given.columns, ...live.nodes.map((node) => node.column)])], before, after))
+		const another = differ([...new Set([given.person, ...given.columns, ...live.nodes.map((node) => node.column)])])
+		const told = given.tells === undefined ? [] : [differ(given.tells)]
 		const ends = (sooner: string, later: string): string[] => {
 			if (given.expires === null) return []
 			const [first, second] = [`${sooner}.${quoted(given.expires)}`, `${later}.${quoted(given.expires)}`]
@@ -270,7 +272,7 @@ function askedOf(dialect: Dialect, live: LiveTableArtifact, before: string, afte
 			given,
 			lost: `${was} and (${['not ' + is, another, ...ends(after, before)].join(' or ')})`,
 			// A row that gives access to something else takes the one away and gives the other.
-			gained: `${is} and (${['not ' + was, another, ...ends(before, after)].join(' or ')})`,
+			gained: `${is} and (${['not ' + was, another, ...told, ...ends(before, after)].join(' or ')})`,
 		}
 	})
 	return { answers: `(select ${asked.map((question, index) => `${question} as a${index}`).join(', ')}) f`, streams, access }
@@ -322,10 +324,11 @@ function readsOf(live: LiveTableArtifact): readonly string[] {
 			...(live.person === null ? [] : [live.person]),
 			...(live.version === null ? [] : [live.version.column, ...live.version.unless]),
 			...live.streams.flatMap((stream) => [...stream.columns, ...(stream.when === null ? [] : conditions(stream.when))]),
-			...(live.access ?? []).flatMap(({ person, when, columns, expires }) => [
+			...(live.access ?? []).flatMap(({ person, when, columns, tells = [], expires }) => [
 				person,
 				...(when === null ? [] : conditions(when)),
 				...columns,
+				...tells,
 				...(expires === null ? [] : [expires]),
 			]),
 		]),
@@ -413,7 +416,8 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 		(live.access ?? []).flatMap((given) =>
 			([[LIVE_LOST, 'o', 'n'], [LIVE_GAINED, 'n', 'o']] as const).map(([sign, more, less]) => {
 				const rows = (row: 'o' | 'n'): string => {
-					const held = [given.person, ...given.columns, ...(given.expires === null ? [] : [given.expires])]
+					const told = sign === LIVE_GAINED ? given.tells ?? [] : []
+					const held = [given.person, ...given.columns, ...told, ...(given.expires === null ? [] : [given.expires])]
 					const admitted = gives('postgres', given, row)
 					return `select ${givenTo('postgres', sign, given, row)} as topic, cast(row(${
 						held.map((column) => `${row}.${quoted(column)}`).join(', ')

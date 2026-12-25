@@ -1536,6 +1536,40 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
 - A release whose contract is missing or does not read is not migrated over a database that has live triggers (`live_triggers_unread`):
   nothing would say which ones to leave.
 
+### What an answer says of its own freshness
+
+The answer of a query brings its page a grant to hear of changes, beside `result`: `{ result, live }`. Only a person's
+request that carries `Fabrika-Connection` gets it, with the name of its page's connection or `-` before there is one. Any
+other answer is what it is without `realtime`, to the byte, and so are an error, a file, and the answers of a mutation, an
+agent, a share link and an export.
+
+| `live`  | What it says                                                                                             |
+| ------- | -------------------------------------------------------------------------------------------------------- |
+| `grant` | Goes into a `sub` or a `resume` frame as it is. It names no table, no id and no reason                   |
+| `for`   | How long it holds, in milliseconds from now: five minutes at most, and no longer than the person's token |
+| `ends`  | What the page shows is the person's only until then: drop it, and then ask again                         |
+| `poll`  | Not every change is told: ask by the clock as well. Without a `grant` the clock is all there is          |
+
+- The tables come from what the query read through its own handles, and which of their changes may be told from the
+  capability it read by. An endpoint declares `live` only for what the handles do not see:
+  `live: { reads: ['notes', 'notes.published'] }` beside `ctx.sql`, a view or a service, and `live: false` for a page that
+  the clock is enough for. A query that people call and that declares `sql` says one of the two, or the application does not
+  start (`live_reads_missing`). `reads` widens nothing: the capability still says which rows of `notes` are told. An endpoint
+  with `ctx.caller` reads that row too: from a view, or from a table that says `live: false`, it is asked by the clock,
+  unless `live.reads` names the tables. One that asks IAM for members is asked by the clock whatever it declares.
+- `ctx.live.until(date)` ends the answer at a time the query knows. `ctx.live.nodes('project', ids)` narrows it to the
+  nodes it read, those of every call together; a person from outside, to whom a query without a target shows
+  `<table>.published`, is told of these alone, or of those their capability names.
+- An answer is granted 500 topics at most. Thirty projects over five tables are some 180. A person who reaches more than 500
+  nodes, or an answer of more topics, hears only of access gained, and the page asks by the clock. Five minutes, the
+  person's token, the end of a relation it took to ask (`confers.expires`) and `ctx.live.until` end it.
+- **A query that is not live all the way** is asked by the clock too. The test kit prints each one with the table and the
+  reason, once for a run, and keeps them in `kit.live.polls`. One that reads at too many places fails there with
+  `live_scope_too_wide`.
+- The question what may be told is asked after the query's transaction, and never fails the query: the log says
+  `live_answer_failed`, and the page asks by the clock. So it does without a grant while the triggers in the database are not
+  this release's, or were put there while the query ran.
+
 ### In the page
 
 `<prefix>/__fabrika-config.json` of such a mount carries `live`: `"socket"` where the environment runs a hub, `"poll"`
