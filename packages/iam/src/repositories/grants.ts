@@ -293,7 +293,11 @@ export class GrantRepository {
 			sql: '(SELECT grant_revision FROM principals WHERE id = ?) = ?',
 			binds: [first.principal_id, read.grantRevision + 1],
 		}
-		const recorded = queryStatement(this.db, accessChange({ grants: { sql: '(g.id = ? OR g.scope_set = ?)', binds: [id, id] } }))
+		const recorded = [
+			queryStatement(this.db, accessChange({ grants: { sql: '(g.id = ? OR g.scope_set = ?)', binds: [id, id] } })),
+			// The new rows keep the creation time, so an expired grant extended, or one moved to another application, is recorded.
+			...(input.app == null ? [] : [queryStatement(this.db, accessChange({ person: input.principalId, givenAt: input.app }))]),
+		]
 		const removal = this.db
 			.prepare(`DELETE FROM grants WHERE (id = ? OR scope_set = ?) AND ${guard.sql}`)
 			.bind(id, id, ...guard.binds)
@@ -307,7 +311,7 @@ export class GrantRepository {
 		try {
 			results = await this.db.batch<GrantRow>([
 				grantRemovalStatement(this.db, { principalId: first.principal_id }),
-				recorded,
+				...recorded,
 				removal,
 				...insert.statements,
 				rollback,
@@ -318,7 +322,7 @@ export class GrantRepository {
 			}
 			throw cause
 		}
-		if (insert.rows(results, 3).length === 0) return null
+		if (insert.rows(results, 2 + recorded.length).length === 0) return null
 		return (await this.getGrantSet(id))?.rows ?? null
 	}
 
@@ -578,6 +582,8 @@ export class GrantRepository {
 				grantRemovalStatement(this.db, { principalId: request.principal_id }),
 				claim,
 				recorded(grantId),
+				// As in `replaceGrantSet`: an expired grant extended keeps its creation time.
+				queryStatement(this.db, accessChange({ person: request.principal_id, givenAt: request.app })),
 				this.db
 					.prepare(`DELETE FROM grants WHERE (id = ? OR scope_set = ?) AND app = ? AND principal_id = ? AND ${unchanged.sql}`)
 					.bind(grantId, grantId, request.app, request.principal_id, ...unchanged.binds),

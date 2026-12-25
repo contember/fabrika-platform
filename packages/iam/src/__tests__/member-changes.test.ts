@@ -242,8 +242,85 @@ const WAYS: Record<string, { state: string; role?: string; run(f: Fixture, perso
 	'the person is deleted': { state: 'erased', run: (f, person) => f.repositories.principals.deletePrincipal(person.id) },
 }
 
+/** Its grant stopped counting two hours ago, and no write says so. */
+async function expired(f: Fixture, person: Person): Promise<void> {
+	await f.exec(`UPDATE grants SET expires_at = ${now() - 7200} WHERE principal_id = '${person.id}'`)
+}
+
+/** The id of the person's one grant, expired or not. */
+async function onlyGrant(f: Fixture, person: Person): Promise<string> {
+	const [grant, ...more] = await f.repositories.grants.listGrants(person.id)
+	if (grant === undefined || more.length > 0) throw new Error('expected one grant')
+	return grant.id
+}
+
+/** Every way access comes back to a grant that is older than its loss: what loses it, and what returns it. */
+const RETURNS: Record<string, { loses(f: Fixture, person: Person): Promise<unknown>; returns(f: Fixture, person: Person): Promise<unknown> }> = {
+	'an expired grant is extended': {
+		loses: expired,
+		returns: async (f, person) => {
+			const updated = await f.adminRpc('grants.update', { id: await onlyGrant(f, person), roleKey: 'staff', expiresAt: now() + 3600 })
+			expect(updated.status).toBe(200)
+		},
+	},
+	'an approved request extends an expired grant': {
+		loses: expired,
+		async returns(f, person) {
+			const provisioning = 'px_provisioning-key-of-this-suite'
+			const gate = { app: APP, required: true, revision: 1 }
+			expect((await bearerRpc(f, provisioning, 'grantApproval.set', gate, { FABRIKA_IAM_PROVISIONING_KEY: provisioning })).status).toBe(200)
+			const [asker, approver] = [await f.person('asker'), await f.person('approver')]
+			for (const administrator of [asker, approver]) await f.repositories.grants.createGrant({ principalId: administrator.id, roleKey: 'admin' })
+			const extended = { id: await onlyGrant(f, person), roleKey: 'staff', expiresAt: now() + 3600 }
+			const asked = await consoleRpc(f, asker.id, 'grants.update', extended)
+			const id = prop(prop(result(asked.body), 'pending'), 'id')
+			expect((await consoleRpc(f, approver.id, 'grantRequests.decide', { id, decision: 'approve' })).status).toBe(200)
+		},
+	},
+	'a grant of another application is moved here': {
+		async loses(f, person) {
+			await f.repositories.grants.createGrant({ principalId: person.id, app: OTHER, permissions: ['x.read'] })
+			await f.repositories.grants.deleteGrant(await grantOf(f, person, 'staff'))
+		},
+		async returns(f, person) {
+			const other = (await f.repositories.grants.getActiveGrants(person.id)).find((row) => row.app === OTHER)
+			const read = await f.repositories.grants.getGrantSet(other?.id ?? '')
+			if (read === null) throw new Error('no grant')
+			const createdAt = Math.min(...read.rows.map((row) => row.created_at))
+			const moved = { principalId: person.id, app: APP, roleKey: 'staff', scopeType: null, scopeValues: [], createdAt }
+			expect(await f.repositories.grants.replaceGrantSet(read, moved, event(person.id))).toHaveLength(1)
+		},
+	},
+	'a new version of the application has the role again': {
+		loses: async (f) => expect((await f.putSchema(NEXT)).status).toBe(200),
+		returns: async (f) => expect((await f.putSchema(SCHEMA)).status).toBe(200),
+	},
+	'the policy the grant names is made again': {
+		loses: (f) => f.repositories.appSchema.deleteRole(APP, 'staff'),
+		returns: (f) => f.repositories.appSchema.upsertRole({ app: APP, roleKey: 'staff', name: 'staff', permissions: ['notes.read'], origin: 'custom' }),
+	},
+}
+
 for (const backend of ['SQLite', 'Postgres']) {
 	describe.skipIf(backend === 'Postgres' && !hasPostgres)(`memberChanges on ${backend}`, () => {
+		for (const [way, { loses, returns }] of Object.entries(RETURNS)) {
+			test(`${way}: the person is active in the next window, at the time it is again, and nobody else is in it`, async () => {
+				const f = await fixture(backend)
+				const person = await holding(f, 'returner')
+				await holding(f, 'colleague', 'support')
+				await loses(f, person)
+				await anHourPasses(f)
+				const before = now()
+				expect(await f.states(before)).toEqual({})
+				expect((await f.states(null))[person.id]?.[0]).toBe('no_access')
+				await returns(f, person)
+				const window = await f.states(before)
+				expect(Object.keys(window)).toEqual([person.id])
+				expect(window[person.id]?.[0]).toBe('active')
+				expect(window[person.id]?.[1]).toBeGreaterThanOrEqual(before)
+			}, 30_000)
+		}
+
 		for (const [way, { state, role = 'staff', run }] of Object.entries(WAYS)) {
 			test(`${way}: the person is ${state} in the next window, and nobody else is in it`, async () => {
 				const f = await fixture(backend)
@@ -359,10 +436,18 @@ for (const backend of ['SQLite', 'Postgres']) {
 			await f.repositories.principals.disablePrincipal(strangers[1]?.id ?? '')
 			await f.repositories.grants.deleteGrantsForPrincipal(strangers[1]?.id ?? '')
 			if (strangers[2] !== undefined) await erase(f, strangers[2])
+			// A key's own principal holds a grant here and is nobody: neither named, nor where a page ends.
+			for (const id of ['00000000-key', 'zzzzzzzz-key']) {
+				await f.exec(`INSERT INTO principals (id, type, label, created_at) VALUES ('${id}', 'service', 'key', 1)`)
+				await f.repositories.grants.createGrant({ principalId: id, app: APP, permissions: ['notes.read'] })
+			}
 			for (const since of [null, 0, now() - 10]) {
-				const text = JSON.stringify(await f.ask(since))
-				expect(text).toContain(own.id)
-				for (const stranger of strangers) expect(text).not.toContain(stranger.id)
+				for (const limit of [1, 2, 500]) {
+					const answer = await f.ask(since, { limit })
+					expect(answer).toMatchObject({ ok: true, changes: [{ principalId: own.id }], next: null })
+					const text = JSON.stringify(answer)
+					for (const stranger of strangers) expect(text).not.toContain(stranger.id)
+				}
 			}
 			// An answer is the id, the state and the time: no address, no name, no role.
 			const answer = await f.ask(null)

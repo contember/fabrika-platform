@@ -15,34 +15,44 @@ const COUNTED_GRANT = `(g.expires_at IS NULL OR g.expires_at > ?) AND (
 
 /** What an access change is about: grants, or a person at every application that knows them. */
 export type AccessChangeTarget =
-	/** The grants about to be removed, or whose role is about to be withdrawn: a condition on the grant row `g`. */
-	| { readonly grants: SqlQuery }
+	/**
+	 * The grants about to be removed, or whose role is about to be withdrawn: a condition on the grant row `g`, and on its
+	 * role row `r`. `return`: grants that do not count and are about to, their role being declared again.
+	 */
+	| { readonly grants: SqlQuery; readonly return?: true }
 	/** The person about to be disabled, enabled or erased, while `when` holds: the condition on the principal `p` the change itself tests. */
 	| { readonly person: string; readonly when: SqlQuery }
+	/** The person about to be given a grant at `app` that keeps an older creation time, by which no reader would find it. */
+	| { readonly person: string; readonly givenAt: string }
 
 /**
- * THE ONE WRITER of `app_access_changes`: every statement that removes a grant, withdraws a role or disables, enables or
- * erases a person runs this one BEFORE it, in the same transaction, since this one reads what that one changes.
- * `access-writers.test.ts` fails for a write of `grants`, `roles` or `principals` without it.
+ * THE ONE WRITER of `app_access_changes`: every statement that removes a grant, withdraws or declares a role, gives a
+ * grant an older creation time, or disables, enables or erases a person runs this one BEFORE it, in the same transaction,
+ * since this one reads what that one changes. `access-writers.test.ts` fails for a write of `grants`, `roles` or
+ * `principals` without it.
  *
- * It records, for each application the target names a person of, the time the access changed: now, or for grants that no
- * longer counted (an expired one), the time they stopped. The recorded time only grows, so a slow clock hides no change
+ * It records, for each application the target names a person of, the time the access changed: now, or for removed grants
+ * that no longer counted (an expired one), the time they stopped. The recorded time only grows, so a slow clock hides no change
  * behind one already read.
  *
  * On Postgres every transaction takes its locks in one order, so no two of them wait for each other: the principal's row,
  * the application's schema revision, these rows by application and person, then everything else.
  */
 export function accessChange(target: AccessChangeTarget, now: number = unixNow()): SqlChange {
-	const changed = 'grants' in target
+	const changed = 'givenAt' in target
+		? { sql: `SELECT ?, p.id, ? FROM principals p WHERE p.id = ? AND p.type = 'user'`, binds: [target.givenAt, now, target.person] }
+		: 'grants' in target
 		? {
-			sql: `SELECT g.app, g.principal_id, MAX(CASE WHEN ${COUNTED_GRANT} THEN ? WHEN g.expires_at <= ? THEN g.expires_at ELSE g.created_at END)
+			sql: `SELECT g.app, g.principal_id, ${
+				target.return === true ? '?' : `MAX(CASE WHEN ${COUNTED_GRANT} THEN ? WHEN g.expires_at <= ? THEN g.expires_at ELSE g.created_at END)`
+			}
 				FROM grants g
 				JOIN principals p ON p.id = g.principal_id
 				LEFT JOIN roles r ON r.app = g.app AND r.role_key = g.role_key
 				WHERE g.app IS NOT NULL AND p.type = 'user' AND ${target.grants.sql}
 				GROUP BY g.app, g.principal_id
 				ORDER BY g.app, g.principal_id`,
-			binds: [now, now, now, ...target.grants.binds],
+			binds: [...(target.return === true ? [now] : [now, now, now]), ...target.grants.binds],
 		}
 		: {
 			sql: `SELECT known.app, p.id, ?
@@ -88,7 +98,7 @@ export class AccessChangeRepository {
 	/**
 	 * One page of the people of `app` by principal id after `after`: everyone for `since` null, else those whose access
 	 * changed, or who were given a grant or had one expire, at or after `since`. `next` is the page's last id while more
-	 * may follow.
+	 * follow. A key's principal may hold a grant and is no person: it is left out before the page is cut, so no `next` names it.
 	 */
 	async page(
 		input: { app: string; since: number | null; after: string | null; limit: number; now: number },
@@ -101,7 +111,10 @@ export class AccessChangeRepository {
 						WHERE g.principal_id = p.id AND g.app = ? AND ${COUNTED_GRANT}) AS held_since,
 					(SELECT MAX(CASE WHEN g.expires_at <= ? THEN g.expires_at ELSE g.created_at END)
 						FROM grants g WHERE g.principal_id = p.id AND g.app = ?) AS stopped_at
-				FROM (SELECT principal_id FROM (${people.sql}) person ORDER BY principal_id LIMIT ?) page
+				FROM (
+					SELECT person.principal_id FROM (${people.sql}) person LEFT JOIN principals q ON q.id = person.principal_id
+					WHERE q.id IS NULL OR q.type = 'user' ORDER BY person.principal_id LIMIT ?
+				) page
 				LEFT JOIN principals p ON p.id = page.principal_id
 				LEFT JOIN app_access_changes c ON c.app = ? AND c.principal_id = page.principal_id
 				ORDER BY page.principal_id`,
@@ -109,8 +122,7 @@ export class AccessChangeRepository {
 		}).all<AccessRow>()
 		const rows = results.slice(0, limit)
 		return {
-			// A key's principal may hold a grant, and is no person.
-			people: rows.filter((row) => row.type === null || row.type === 'user').map(accessOf),
+			people: rows.map(accessOf),
 			next: results.length > limit ? (rows.at(-1)?.principal_id ?? null) : null,
 		}
 	}

@@ -915,9 +915,11 @@ On Zerops an application has no IAM binding. It reaches IAM's membership operati
 IAM's public origin, with a **membership transport key** of its application environment as the bearer. Control
 issues that key from the approved snapshot while the contract has an endpoint with a delegation, an endpoint on, in or
 below a dimension with members (its read-only member directory, `ctx.members.get` and `list`), an `app` endpoint of
-the application's own `members.list`, or a share-link mount,
+the application's own `members.list`, a share-link mount, or a job that declares `memberChanges`
+([ADR-0111](0111-an-application-asks-iam-who-lost-access.md)),
 rotates it like a workload key, and writes it with IAM's origin as `FABRIKA_IAM_RPC_KEY` and `FABRIKA_IAM_RPC_URL`;
-a reconcile that leaves the application neither deletes it. The key pins the application id: a call for another
+the reconcile that takes the last of them away deletes it. An application that had none keeps a key issued for the
+version about to be published, whatever is written before that version. The key pins the application id: a call for another
 application or environment is refused. It adds no authority, because every operation still acts as the caller's token,
 and scope creation and membership changes spend the proxy's grant; issuing and revoking a share link needs none, as
 on Cloudflare. It is no principal kind and no `px_` credential IAM resolves, so it mints

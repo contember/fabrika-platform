@@ -1,6 +1,7 @@
 // Every write that can end a person's access records it (ADR-0111). `accessChange` is the one writer of
 // `app_access_changes`, and nothing in the schema can demand it, so this reads the source: a function that deletes from
-// `grants`, `roles` or `principals`, or updates a column of theirs that decides who has access, calls it too. What the
+// `grants`, `roles` or `principals`, updates a column of theirs that decides who has access, or declares a role, which
+// gives access back to the grants that still name it, calls it too. What the
 // record says, and that it runs before the write it describes, is `member-changes.test.ts`'s.
 
 import { Glob } from 'bun'
@@ -58,6 +59,7 @@ function assigned(list: string): string[] {
 function accessWrites(sql: string): string[] {
 	const writes: string[] = []
 	for (const [, table] of sql.matchAll(/\bDELETE\s+FROM\s+(grants|roles|principals)\b/gi)) writes.push(`DELETE FROM ${table}`)
+	if (/\bINSERT\s+INTO\s+roles\b/i.test(sql)) writes.push('INSERT INTO roles')
 	const updates = [
 		...sql.matchAll(/\bUPDATE\s+(grants|roles|principals)\s+SET\b([\s\S]*?)(?:\bWHERE\b|\bRETURNING\b|$)/gi),
 		...sql.matchAll(/\bINSERT\s+INTO\s+(grants|roles|principals)\b[\s\S]*?\bDO\s+UPDATE\s+SET\b([\s\S]*?)(?:\bWHERE\b|\bRETURNING\b|$)/gi),
@@ -167,6 +169,7 @@ describe('a write that ends or returns access records it', () => {
 			['DELETE FROM grants'],
 		],
 		['a public composer', 'class R { a() { this.b(); accessChange() } b() { return `DELETE FROM grants` } }', ['DELETE FROM grants']],
+		['a role declared', "function add() { run('INSERT INTO roles (app, role_key) VALUES (?, ?)') }", ['INSERT INTO roles']],
 		['a write outside any function', "export const SQL = 'DELETE FROM roles'", ['DELETE FROM roles']],
 	])('%s without it is found', (_name, source, expected) => {
 		expect(scan('x.ts', source).unrecorded.map((write) => write.what)).toEqual(expected)

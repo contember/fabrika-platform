@@ -297,12 +297,14 @@ export class AppSchemaRepository {
 				input.origin,
 				unixNow(),
 			)
+		const returned = { sql: 'g.app = ? AND g.role_key = ? AND r.role_key IS NULL', binds: [input.app, input.roleKey] }
 		const results = await this.db.batch<RoleRow>([
 			this.bumpRevisionStatement(input.app),
+			queryStatement(this.db, accessChange({ grants: returned, return: true })),
 			upsert,
 			...(audit === undefined ? [] : [auditEventStatement(this.db, audit)]),
 		])
-		const row = results[1]?.results[0]
+		const row = results[2]?.results[0]
 		if (row === undefined) throw new Error('expected a row from a RETURNING statement, got none')
 		return row
 	}
@@ -436,6 +438,15 @@ export class AppSchemaRepository {
 				this.db,
 				accessChange({ grants: { sql: `g.app = ? AND r.origin = 'app' AND REPLACE(?, '"' || g.role_key || '"', '') = ?`, binds: [app, kept, kept] } }),
 			),
+			// A role the schema declares again counts again in the grants that still name it.
+			queryStatement(
+				this.db,
+				accessChange({
+					grants: { sql: `g.app = ? AND r.role_key IS NULL AND REPLACE(?, '"' || g.role_key || '"', '') <> ?`, binds: [app, kept, kept] },
+					return: true,
+				}),
+			),
+			...(usesMembershipTransport(input) ? [] : [this.dropTransportKeysStatement(app)]),
 			this.db.prepare('DELETE FROM app_scopes WHERE app = ?').bind(app),
 			this.db.prepare('DELETE FROM app_actions WHERE app = ?').bind(app),
 			this.db.prepare(`DELETE FROM roles WHERE app = ? AND origin = 'app'`).bind(app),
@@ -617,19 +628,32 @@ export class AppSchemaRepository {
 						WHERE m.app = credentials.app AND m.mount = credentials.link_mount AND m.dimension = credentials.link_dimension)`)
 				.bind(unixNow(), app),
 		)
-		// An app left with no delegated endpoint, no link mount, no dimension that lists its members, no people of its own, no
-		// terminal and no job that hears of its people calls no operation of the transport, so it keeps no key for it.
-		statements.push(
-			this.db
-				.prepare(`DELETE FROM membership_transport_keys
-					WHERE app = ? AND NOT EXISTS (SELECT 1 FROM app_delegated_endpoints d WHERE d.app = ?)
-						AND NOT EXISTS (SELECT 1 FROM app_link_mounts m WHERE m.app = ?)
-						AND NOT EXISTS (SELECT 1 FROM app_scopes s WHERE s.app = ? AND s.members_list IS NOT NULL)
-						AND NOT EXISTS (SELECT 1 FROM app_members p WHERE p.app = ?)
-						AND NOT EXISTS (SELECT 1 FROM app_terminals t WHERE t.app = ?)
-						AND NOT EXISTS (SELECT 1 FROM app_workloads w WHERE w.app = ? AND w.member_changes = 1)`)
-				.bind(app, app, app, app, app, app, app),
-		)
 		return statements
 	}
+
+	/**
+	 * Deletes the app's membership transport keys when the schema IAM holds uses the transport: run before a write whose
+	 * schema does not. An app that never used it keeps a key: Control issued it for the version it is about to publish, and
+	 * writes what that version narrows first.
+	 */
+	private dropTransportKeysStatement(app: string): SqlStatement {
+		return this.db
+			.prepare(`DELETE FROM membership_transport_keys
+				WHERE app = ? AND (EXISTS (SELECT 1 FROM app_delegated_endpoints d WHERE d.app = ?)
+					OR EXISTS (SELECT 1 FROM app_link_mounts m WHERE m.app = ?)
+					OR EXISTS (SELECT 1 FROM app_scopes s WHERE s.app = ? AND s.members_list IS NOT NULL)
+					OR EXISTS (SELECT 1 FROM app_members p WHERE p.app = ?)
+					OR EXISTS (SELECT 1 FROM app_terminals t WHERE t.app = ?)
+					OR EXISTS (SELECT 1 FROM app_workloads w WHERE w.app = ? AND w.member_changes = 1))`)
+			.bind(app, app, app, app, app, app, app)
+	}
+}
+
+/**
+ * Whether a schema calls an operation of the membership transport: a delegated endpoint, a link mount, a dimension that
+ * lists its members, people of its own, a terminal, or a job that hears of its people. `dropTransportKeysStatement` reads the same.
+ */
+function usesMembershipTransport(input: AppSchemaReconcile): boolean {
+	return (input.delegations ?? []).length > 0 || (input.links ?? []).length > 0 || input.scopes.some((scope) => scope.members?.list != null)
+		|| input.members != null || input.terminal != null || (input.workloads ?? []).some((workload) => workload.memberChanges === true)
 }
