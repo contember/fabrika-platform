@@ -178,7 +178,10 @@ export default createPage()
 											<td>
 												<code>{action.action}</code>
 											</td>
-											<td>{action.description ?? <span className="muted">none</span>}</td>
+											<td>
+												{action.description ?? <span className="muted">none</span>}
+												{action.consent === 'explicit' && <ByNameNote />}
+											</td>
 										</tr>
 									))}
 									{(data.schema.relationActions ?? []).map((action) => (
@@ -191,6 +194,7 @@ export default createPage()
 												<div className="muted small">
 													Held through a relation only: no grant, policy or key names it, and an administrator does not hold it.
 												</div>
+												{action.consent === 'explicit' && <ByNameNote />}
 											</td>
 										</tr>
 									))}
@@ -229,6 +233,11 @@ export default createPage()
 			</>
 		)
 	})
+
+/** An action of the catalog an agent's grant must name (ADR-0109). */
+function ByNameNote() {
+	return <div className="muted small">An agent holds it only when its person allows it by name.</div>
+}
 
 function PolicyRow({ app, policy, actions, onDone }: { app: string; policy: PolicyDto; actions: AppSchemaDto['actions']; onDone: () => void }) {
 	const [editing, setEditing] = useState(false)

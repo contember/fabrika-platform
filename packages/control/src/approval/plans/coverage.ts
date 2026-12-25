@@ -115,7 +115,7 @@ export function subjectFragmentHash(snapshot: AccessSnapshot, subject: ChangeSub
 		case 'dimension':
 			return digestOf(contract.dimensions[name])
 		case 'action':
-			return digestOf(contract.relationActions?.includes(name) === true ? { text: contract.actions[name], held: 'relation' } : contract.actions[name])
+			return digestOf(actionFragment(contract, name))
 		case 'mount':
 			return digestOf(contract.mounts[name])
 		case 'file-collection':
@@ -139,6 +139,14 @@ export function subjectFragmentHash(snapshot: AccessSnapshot, subject: ChangeSub
 export interface FragmentSource {
 	readonly snapshot: AccessSnapshot
 	readonly contract: ContractArtifact | null
+}
+
+/** An action as its text alone, and beside its marks when it has any: every other action's fragment stays what it was. */
+function actionFragment(contract: ContractArtifact, name: string): unknown {
+	const held = contract.relationActions?.includes(name) === true ? { held: 'relation' } : {}
+	const consent = contract.consentActions?.includes(name) === true ? { consent: 'explicit' } : {}
+	const marks = { ...held, ...consent }
+	return Object.keys(marks).length === 0 ? contract.actions[name] : { text: contract.actions[name], ...marks }
 }
 
 export function fragmentSource(snapshot: AccessSnapshot): FragmentSource {

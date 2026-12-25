@@ -92,6 +92,7 @@ function ActionRow({ held, action }: { held: HeldAction; action: AccessMapAction
 				<code>{held.action}</code>
 				{action !== undefined && action.description !== '' && <div className="muted small">{action.description}</div>}
 				{action?.held === 'relation' && <div className="muted small">held through a relation only: no grant gives it, an administrator's included</div>}
+				{action?.consent === 'explicit' && <div className="muted small">an agent holds it only when its person allows it by name</div>}
 				{held.through !== null && <div className="muted small">through relation {held.through}, where its row names them</div>}
 				{held.conferredBy.map((line) => <div key={line} className="muted small">conferred by {line}</div>)}
 			</td>
