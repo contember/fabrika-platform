@@ -30,6 +30,7 @@ export {
 	configureEnvironment,
 	type EnvironmentConfig,
 	type EnvironmentEffects,
+	environmentSecretNames,
 	environmentVariables,
 	type ExistingEnvironmentProtection,
 	existingEnvironmentProtection,
