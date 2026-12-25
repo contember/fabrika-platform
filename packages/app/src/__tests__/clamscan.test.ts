@@ -91,6 +91,7 @@ describe("clamscan's answer", () => {
 			'LibClamAV Error: cli_writen: write error: No space left on device\nLibClamAV Error: pdf_decodestream_internal: failed to write decoded stream content to output file\n',
 		],
 		['an SVG on a full disk', 0, 'OK', 'LibClamAV Error: cli_writen: write error: No space left on device\n'],
+		['a script without inodes', 0, 'OK', 'LibClamAV Error: JS-Norm: cannot open output file for writing: /tmp/x/javascript\n'],
 		['an Office document on a full disk', 2, "Can't write to file ERROR", 'LibClamAV Error: cli_unzip: failed to write 8192 inflated bytes\n'],
 	])('failed temporary files leave no verdict and blame no file: %s', (_, exitCode, answer, stderr) => {
 		expect(clamscanVerdicts(paths, exitCode, `/tmp/x/${a}: ${answer}\n/tmp/x/${b}: OK\n`, stderr)).toEqual({

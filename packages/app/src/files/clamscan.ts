@@ -56,7 +56,7 @@ export function clamscanArguments(database: string | undefined, size: number = F
  * there, yet clamscan may still print `OK` for it and exit 0 (1.4.7). libclamav words them differently in each parser.
  */
 const TEMPORARY_FILES_FAILED =
-	/\b(?:can't|cannot|failed to|unable to) (?:create|generate|write)\b|\bfailed write\b|\bwrite (?:error|failed)\b|\berror writing\b|\bcli_writen error\b|\bno space left on device\b/i
+	/\b(?:can't|cannot|failed to|unable to) (?:create|generate|write)\b|\bcannot open output file\b|\bfailed write\b|\bwrite (?:error|failed)\b|\berror writing\b|\bcli_writen error\b|\bno space left on device\b/i
 
 /**
  * The verdicts of one finished run. Exit 0 (nothing found) and 1 (something found) carry per-file lines, unless stderr
