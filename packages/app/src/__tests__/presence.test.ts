@@ -40,7 +40,7 @@ const OPENED: readonly Other[] = [{ principal: 'bob', state: { typing: false }, 
 
 function world() {
 	const clock = new Clock()
-	const page = { visible: true, changed: (_restored: boolean): void => {} }
+	const page = { visible: true, online: true, changed: (_restored: boolean): void => {} }
 	const sides: { readonly events: LiveSocketEvents; readonly heard: string[] }[] = []
 	const asked: { readonly at: number; readonly body: unknown }[] = []
 	const state = { status: 200, for: 300_000, wait: null as Promise<void> | null }
@@ -50,7 +50,7 @@ function world() {
 			clock,
 			random: () => 0,
 			page: {
-				online: () => true,
+				online: () => page.online,
 				visible: () => page.visible,
 				listen(changed) {
 					page.changed = changed
@@ -198,6 +198,27 @@ describe('a page in a room', () => {
 		it.hello('c2')
 		await it.clock.pass(0)
 		expect(it.said()).toEqual([joins('g2'), sets({ typing: false, at: 'top' })])
+	})
+
+	test('says what was typed while the way in was asked for', async () => {
+		const it = world()
+		it.hello()
+		const view = joinRoom(it.connection, thread, KEY)
+		view.set({ typing: true })
+		await it.clock.pass(0)
+		expect(it.said()).toEqual([joins('g1'), sets({ typing: true })])
+	})
+
+	test('leaves also while it is offline, for a connection that outlives that', async () => {
+		const it = await inside()
+		it.page.online = false
+		it.page.changed(false)
+		it.view.leave()
+		await it.clock.pass(200)
+		it.page.online = true
+		it.page.changed(false)
+		await it.clock.pass(1_000)
+		expect(it.said()).toEqual([{ type: 'room', op: 'leave', room: ROOM }])
 	})
 
 	test('shows a new grant before the last one ends, and stays', async () => {

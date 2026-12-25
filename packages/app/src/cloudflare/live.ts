@@ -372,6 +372,7 @@ const attachmentSchema = z.object({
 	held: z.array(z.tuple([z.number(), z.number(), z.string()])),
 	visible: z.boolean().optional(),
 	rooms: z.array(seatSchema).optional(),
+	left: z.record(z.string(), z.number()).optional(),
 })
 
 /** What is kept beside `ws`; one another release wrote and this one cannot read is ended, so its page connects again. */

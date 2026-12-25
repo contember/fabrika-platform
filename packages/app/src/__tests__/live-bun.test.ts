@@ -423,8 +423,10 @@ for (const [name, medium] of media) {
 			const job = new BunLive({ keys, release: null, channel: open })
 			job.present(RULES)
 			after(() => job.stop())
-			for (const live of [a.live, job]) {
-				expect([...await live.visible(['ann', 'bob', 'cyd', 'dan'])].sort()).toEqual(['ann', 'bob'])
+			// A job's process asks as often as it likes, and listens once.
+			for (const live of [a.live, job, job]) {
+				const many = Array.from({ length: 400 }, (_, index) => `nobody with a long name ${index}`)
+				expect([...await live.visible(['ann', 'bob', 'cyd', 'dan', ...many])].sort()).toEqual(['ann', 'bob'])
 			}
 			bob.send({ type: 'page', visible: false })
 			await bob.settled()

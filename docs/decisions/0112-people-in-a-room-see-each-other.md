@@ -87,7 +87,7 @@ online: { action: 'people.list' },
   application, sees the others in its room until their grant ends, five minutes at most. `ctx.live.close(person)` shortens
   that: the connection ends at once, and the way back in is the 404 of anybody without the right.
 - Who is online stays so for 60 s after closing the last page, unless their access was taken away. The last 40 who closed
-  it are kept beside the sockets of whoever looks at the list, so an object that slept still knows them.
+  it are kept beside three sockets of colleagues, so an object that slept knows them for as long as one of those is open.
 
 ### More than one process
 

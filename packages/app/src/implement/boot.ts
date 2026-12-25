@@ -1478,7 +1478,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 			report: options.liveReport ?? null,
 		})
 	const rules = roomRules(artifact)
-	hub?.present?.(rules)
+	if (showsPeople(artifact)) hub?.present?.(rules)
 	const live: LiveReach = Object.freeze({
 		declared: artifact.realtime === true,
 		dimensions: new Set(Object.keys(artifact.dimensions)),

@@ -104,6 +104,9 @@ function EditCompany({ company, open, onClose, onTyping }: {
 }) {
 	const edit = useMutation(api.companies.edit)
 	const report = useReport()
+	// Somebody else may save while this person types: what they typed stays, and the first save says what happened. The next
+	// one is over what is there now.
+	const [started] = useState(company.version)
 	const close = () => {
 		edit.reset()
 		onClose()
@@ -113,7 +116,7 @@ function EditCompany({ company, open, onClose, onTyping }: {
 			id: company.id,
 			name: text(form, 'name'),
 			website: orNull(text(form, 'website')),
-			expectVersion: company.version,
+			expectVersion: edit.error?.kind === 'conflict' ? company.version : started,
 		})
 		if (!outcome.ok) return
 		report(outcome, 'Company saved')
@@ -122,7 +125,6 @@ function EditCompany({ company, open, onClose, onTyping }: {
 	return (
 		<Dialog open={open} title="Edit company" onClose={close}>
 			<Form
-				key={company.version}
 				onSubmit={(form) => void submit(form)}
 				error={edit.error === null ? null : describe(edit.error)}
 				aria-label="Edit company"
@@ -146,6 +148,12 @@ function CompanyScreen({ company }: { readonly company: Company }) {
 	const members = useQuery(api.orgs.members, { orgId: company.orgId })
 	const { others, set } = usePresence(companyRoom, { companyId: company.id })
 	const [editing, setEditing] = useState(false)
+	// Each time it is opened the form starts from what the company is then.
+	const [opened, setOpened] = useState(0)
+	const openEdit = () => {
+		setOpened(opened + 1)
+		setEditing(true)
+	}
 	const labels = new Map(members.status === 'success' ? members.data.items.map(({ principalId, label }) => [principalId, label]) : [])
 	const people = others.map(({ principal, state }) => ({ id: principal, name: labels.get(principal) ?? 'Somebody', active: state.typing }))
 	return (
@@ -157,7 +165,7 @@ function CompanyScreen({ company }: { readonly company: Company }) {
 					<>
 						<PresenceAvatars label="Also looking at this company" people={people} activeLabel="editing" />
 						<Can action="crm.write">
-							<Button onClick={() => setEditing(true)}>Edit</Button>
+							<Button onClick={openEdit}>Edit</Button>
 						</Can>
 					</>
 				}
@@ -166,7 +174,7 @@ function CompanyScreen({ company }: { readonly company: Company }) {
 			<Card title="Details">
 				<FieldList items={[{ label: 'Org', value: company.orgId }, { label: 'Website', value: company.website }]} />
 			</Card>
-			<EditCompany company={company} open={editing} onClose={() => setEditing(false)} onTyping={() => set({ typing: true })} />
+			<EditCompany key={opened} company={company} open={editing} onClose={() => setEditing(false)} onTyping={() => set({ typing: true })} />
 		</>
 	)
 }

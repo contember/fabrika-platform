@@ -38,6 +38,8 @@ export interface LiveConnection {
 	readonly visible?: boolean | undefined
 	/** The rooms it is in (ADR-0112). */
 	readonly rooms?: readonly Seat[] | undefined
+	/** Who closed the application a moment ago, and when, for a hub that slept meanwhile; beside a few connections of colleagues. */
+	readonly left?: Readonly<Record<string, number>> | undefined
 }
 
 /** Topics a connection's grants cover, in groups of the same times; each topic is in one group. */
@@ -550,8 +552,8 @@ const CONNECTION_BYTES = 14_000
 
 /** What a connection takes beside its socket: 11 bytes for a topic, 30 for a group of them, and its rooms. */
 const heldBytes = (topics: number, groups: number): number => topics * 11 + groups * 30
-const bytesOf = ({ held, rooms = [] }: LiveConnection): number =>
-	heldBytes(held.reduce((topics, group) => topics + group.topics.length, 0), held.length) + seatsBytes(rooms)
+const bytesOf = ({ held, rooms = [], left = {} }: LiveConnection): number =>
+	heldBytes(held.reduce((topics, group) => topics + group.topics.length, 0), held.length) + seatsBytes(rooms, left)
 
 type Times = Omit<HeldGrant, 'topics'>
 
@@ -563,8 +565,8 @@ class Holds {
 	/** What is left of the connection beside its rooms. */
 	readonly #bytes: number
 
-	constructor({ held, rooms = [] }: LiveConnection) {
-		this.#bytes = CONNECTION_BYTES - seatsBytes(rooms)
+	constructor({ held, rooms = [], left = {} }: LiveConnection) {
+		this.#bytes = CONNECTION_BYTES - seatsBytes(rooms, left)
 		for (const { from, until, topics } of held) for (const topic of topics) this.set(topic, { from, until })
 	}
 

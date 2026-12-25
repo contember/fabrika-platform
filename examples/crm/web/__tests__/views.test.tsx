@@ -205,6 +205,19 @@ if (postgres !== null) {
 			if (form === null) throw new Error('no edit form')
 			fill(form, 'name', 'Initech Ltd')
 			await until(() => JSON.stringify(pages.at(-1)?.said) === '[{"typing":true}]', 'the word of it')
+			// Somebody else saves meanwhile: what is typed here stays, and the first save says so.
+			await managerApi.companies.edit({ id: company.id, name: 'Initech', website: 'https://initech.example', expectVersion: 1 })
+			await press(button('Save'))
+			await until(() => form.querySelector('[role="alert"]')?.textContent?.includes('Someone changed it meanwhile') === true, 'the conflict')
+			await until(
+				() =>
+					document.querySelector('a[href="https://initech.example"]') !== null || document.body.textContent?.includes('https://initech.example') === true,
+				'what the other one saved',
+			)
+			const name = form.querySelector('[name="name"]')
+			expect(name instanceof HTMLInputElement ? name.value : null).toBe('Initech Ltd')
+			await press(button('Save'))
+			await until(() => document.querySelector('h1')?.textContent === 'Initech Ltd', 'the saved name')
 			pages.at(-1)?.shows([])
 			await until(() => document.querySelector('[aria-label="Also looking at this company"]') === null, 'nobody')
 		})

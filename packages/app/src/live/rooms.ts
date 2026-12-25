@@ -33,8 +33,6 @@ export const seatSchema = z.object({
 	active: activeSchema,
 	/** A hash of whom the page was last shown; empty for nobody. */
 	shown: z.string(),
-	/** Beside a list of who is online: who closed the application a moment ago, and when, for a hub that slept meanwhile. */
-	left: z.record(z.string(), z.number()).optional(),
 })
 export type Seat = z.output<typeof seatSchema>
 
@@ -55,6 +53,8 @@ export const roomRules = ({ rooms, online }: RoomRules): RoomRules => ({
 	...(online === undefined ? {} : { online }),
 })
 
+const saidSchema = z.record(z.string(), z.unknown())
+
 /** What a page may say. Another `op` is one of a later release. */
 const clientFrameSchema = z.discriminatedUnion('type', [
 	z.object({ type: z.literal('page'), visible: z.boolean() }),
@@ -64,7 +64,7 @@ const clientFrameSchema = z.discriminatedUnion('type', [
 		room: z.string().regex(ROOM_ID),
 		grant: z.string().optional(),
 		hidden: z.boolean().optional(),
-		state: z.record(z.string(), z.unknown()).optional(),
+		state: z.unknown(),
 	}),
 ])
 
@@ -101,8 +101,9 @@ interface Person {
 
 /** How much too early a change may come: the page's timer keeps to one in `changeMs`, and the network brings two closer together. */
 const EARLY_MS = ROOM_WIRE.changeMs
-/** How many who left are kept beside a socket: the last ones. */
+/** How many who left are kept beside a socket, the last ones, and beside how many, since those may be closed as well. */
 const LEFT_KEPT = 40
+const LEFT_KEEPERS = 3
 /** Between two times that a page hears who is online: a deploy brings everybody back at once. */
 const ONLINE_PACE_MS = 2_000
 /** What the names and numbers of a place take beside its text, at most. */
@@ -112,11 +113,13 @@ export const roomIdOf = (name: string, on: string, value: string): string =>
 	createHash('sha256').update(JSON.stringify([name, on, value])).digest('base64url').slice(0, 22)
 
 /** What the places of a connection take beside its socket, where a text with a letter outside Latin-1 takes two bytes for each. */
-export function seatsBytes(seats: readonly Seat[]): number {
-	return seats.reduce((bytes, seat) => {
-		const text = JSON.stringify([seat.name, seat.state, seat.active, seat.left])
-		return bytes + SEAT_BYTES + text.length * ([...text].some((letter) => letter > '\u00ff') ? 2 : 1)
-	}, 0)
+export function seatsBytes(seats: readonly Seat[], left: Readonly<Record<string, number>>): number {
+	const texts = seats.map((seat) => JSON.stringify([seat.name, seat.state, seat.active]))
+	return seats.length * SEAT_BYTES
+		+ [...texts, ...(Object.keys(left).length === 0 ? [] : [JSON.stringify(left)])].reduce(
+			(bytes, text) => bytes + text.length * ([...text].some((letter) => letter > '\u00ff') ? 2 : 1),
+			0,
+		)
 }
 
 const seatsOf = (connection: LiveConnection): readonly Seat[] => connection.rooms ?? []
@@ -125,8 +128,8 @@ const isHidden = (connection: LiveConnection): boolean => seatsOf(connection).so
 export class Rooms {
 	readonly #ports: RoomPorts
 	readonly #changed = new Set<string>()
-	/** When the next change of a page's states is due, by connection. A hub that slept had none for as long. */
-	readonly #changes = new Map<string, number>()
+	/** When the next change of a page's state is due, by connection and room. A hub that slept had none for as long. */
+	readonly #changes = new Map<string, Map<string, number>>()
 	/** When a page last said something but a ping, by connection. */
 	readonly #spoke = new Map<string, number>()
 	/** Who closed the application a moment ago, and when. `null` until it is read from beside the sockets, after a sleep. */
@@ -142,9 +145,7 @@ export class Rooms {
 
 	get #left(): Map<string, number> {
 		if (this.#leftNow === null) {
-			const kept = this.#ports.sockets(this.#ports.now()).flatMap((socket) =>
-				seatsOf(socket.connection()).flatMap(({ left }) => Object.entries(left ?? {}))
-			)
+			const kept = this.#ports.sockets(this.#ports.now()).flatMap((socket) => Object.entries(socket.connection().left ?? {}))
 			this.#leftNow = new Map(kept)
 		}
 		return this.#leftNow
@@ -176,7 +177,7 @@ export class Rooms {
 				this.#leave(socket, (seat) => seat.room === frame.room)
 				break
 			case 'set':
-				this.#set(socket, frame.room, frame.state ?? {}, now)
+				this.#set(socket, frame.room, frame.state, now)
 				break
 			case null:
 				break
@@ -237,21 +238,23 @@ export class Rooms {
 	}
 
 	/** What a person says of themselves. One that is no state of the room, or comes too often, was not said. */
-	#set(socket: HubSocket, room: string, value: Readonly<Record<string, unknown>>, now: number): void {
+	#set(socket: HubSocket, room: string, value: unknown, now: number): void {
 		const connection = socket.connection()
 		const before = seatsOf(connection).find((seat) => seat.room === room)
 		const rule = before?.name == null ? undefined : ruleOf(this.#ports.rules()?.rooms ?? {}, before.name)
-		const state = rule === undefined ? null : readState(rule, value)
-		if (before === undefined || rule === undefined || state === null || !this.#paced(connection.id, now)) return
+		const said = saidSchema.safeParse(value)
+		const state = rule === undefined || !said.success ? null : readState(rule, said.data)
+		if (before === undefined || rule === undefined || state === null || !this.#paced(connection.id, room, now)) return
 		const after = { ...before, state, saidAt: now, active: activeOf(rule, state, before.active, now) }
 		if (this.#keep(socket, seatsOf(connection).map((seat) => seat === before ? after : seat))) this.#changed.add(room)
 	}
 
 	/** One change in `changeMs` for as long as it lasts, however the network spaces them. */
-	#paced(id: string, now: number): boolean {
-		const dueAt = this.#changes.get(id) ?? now
+	#paced(id: string, room: string, now: number): boolean {
+		const rooms = this.#changes.get(id) ?? new Map<string, number>()
+		const dueAt = rooms.get(room) ?? now
 		if (dueAt - now > EARLY_MS) return false
-		this.#changes.set(id, Math.max(dueAt, now) + ROOM_WIRE.changeMs)
+		this.#changes.set(id, rooms.set(room, Math.max(dueAt, now) + ROOM_WIRE.changeMs))
 		return true
 	}
 
@@ -426,15 +429,16 @@ export class Rooms {
 
 	#refreshOnline({ online }: RoomRules, sockets: readonly HubSocket[], members: readonly Member[], now: number): void {
 		if (online === undefined) return
+		for (const [principal, at] of this.#left) if (at + ROOM_WIRE.onlineMs <= now) this.#left.delete(principal)
 		const here = sockets.map((socket) => socket.connection()).filter(({ external }) => !external)
 			.map((connection): Present => ({ ...NOTHING, principal: connection.principal, since: connection.openedAt, hidden: isHidden(connection) }))
 		// Hidden in one window is hidden, also for the time after another one was closed.
 		for (const { principal } of [...here, ...this.#present(ONLINE_ROOM)].filter(({ hidden }) => hidden)) this.#left.delete(principal)
+		this.#keepLeft(sockets)
 		const left = [...this.#left].map(([principal, since]): Present => ({ ...NOTHING, principal, since }))
 		this.#tellPlaces(ONLINE_ROOM, onePerPerson([...here, ...left]))
 		if (members.length > 0 || this.#ports.told !== undefined) { for (const [, at] of this.#left) this.#ports.wake(at + ROOM_WIRE.onlineMs) }
 		if (members.length === 0) return
-		this.#keepLeft(members)
 		for (const { seat } of members) this.#ports.wake(seat.until)
 		const due = now >= this.#onlineAt + ONLINE_PACE_MS
 		if (due) this.#onlineAt = now
@@ -444,17 +448,18 @@ export class Rooms {
 		for (const { socket, seat } of members) if (due || seat.shown === '' || seat.shown === SHOW_AGAIN) this.#show(socket, ONLINE_ROOM, people, now)
 	}
 
-	/** Beside the sockets of whoever looks, where a hub that slept finds it again. */
-	#keepLeft(members: readonly Member[]): void {
+	/** Beside the sockets that are open the longest, where a hub that slept finds it again. */
+	#keepLeft(sockets: readonly HubSocket[]): void {
 		const left = Object.fromEntries([...this.#left].sort(([, one], [, other]) => other - one).slice(0, LEFT_KEPT))
 		const text = JSON.stringify(left)
-		for (const { socket } of members) {
-			if (!socket.open) continue
-			const seats = seatsOf(socket.connection())
-			const kept = seats.find((seat) => seat.room === ONLINE_ROOM)?.left ?? {}
-			if (JSON.stringify(kept) === text) continue
+		const keepers = sockets.filter((socket) => socket.open && !socket.connection().external)
+			.sort((one, other) => one.connection().openedAt - other.connection().openedAt).slice(0, LEFT_KEEPERS)
+		for (const socket of keepers) {
+			const connection = socket.connection()
+			if (JSON.stringify(connection.left ?? {}) === text) continue
+			const kept = { ...connection, left }
 			// Where it does not fit, what is there now is too old to be kept either.
-			for (const value of [left, {}]) if (this.#keep(socket, seats.map((seat) => seat.room === ONLINE_ROOM ? { ...seat, left: value } : seat))) break
+			socket.keep(this.#ports.fits(kept) ? kept : { ...connection, left: undefined })
 		}
 	}
 

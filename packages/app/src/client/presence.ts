@@ -81,6 +81,12 @@ const ANSWER_MS = 10_000
 export const NOBODY: readonly Other[] = Object.freeze([])
 const NOTHING = (): void => {}
 
+interface Said {
+	readonly value: State
+	readonly at: number
+	readonly connection: string | null
+}
+
 class Place {
 	others: readonly Other[] = NOBODY
 	readonly #views = new Set<{ readonly hidden: boolean; readonly listener: () => void }>()
@@ -90,7 +96,8 @@ class Place {
 	#asking = false
 	#failures = 0
 	#cancelAsk = NOTHING
-	#state: State | null = null
+	/** What the person said last, when, and over which connection. */
+	#state: Said | null = null
 	/** When the page said a state last, and what will say the next. */
 	#saidAt = Number.NEGATIVE_INFINITY
 	#cancelSay: (() => void) | null = null
@@ -143,27 +150,28 @@ class Place {
 	}
 
 	set(value: State): void {
-		this.#state = value
+		this.#state = { value, at: this.presence.now(), connection: this.presence.connection }
 		if (this.#joined === null || this.#cancelSay !== null) return
 		const wait = this.#saidAt + ROOM_WIRE.changeMs - this.presence.now()
 		if (wait <= 0) this.#say()
 		else this.#cancelSay = this.presence.after(wait, () => this.#say())
 	}
 
-	#say(state = this.#state): void {
+	#say(): void {
 		this.#cancelSay = null
-		if (this.#ticket === null || state === null) return
+		if (this.#ticket === null || this.#state === null) return
 		this.#saidAt = this.presence.now()
-		this.presence.say({ type: 'room', op: 'set', room: this.#ticket.room, state })
+		this.presence.say({ type: 'room', op: 'set', room: this.#ticket.room, state: this.#current(this.#state) })
 	}
 
-	/** What is still so of what the person said before the page was in the room: nobody knows that of a field that expires. */
-	get #lasting(): State | null {
-		if (this.#state === null) return null
+	/** What the person said, without what turned off since. What they did while nobody could hear of it is over. */
+	#current({ value, at, connection }: Said): State {
+		const heard = connection !== null && connection === this.presence.connection
 		const expires = this.#ticket?.expires ?? {}
 		return Object.fromEntries(
-			Object.entries(this.#state).flatMap(([field, given]) => {
-				if (!Object.hasOwn(expires, field)) return [[field, given]]
+			Object.entries(value).flatMap(([field, given]) => {
+				const seconds = Object.hasOwn(expires, field) ? expires[field] : undefined
+				if (seconds === undefined || (heard && this.presence.now() - at < seconds * 1_000)) return [[field, given]]
 				return typeof given === 'boolean' ? [[field, false]] : []
 			}),
 		)
@@ -201,13 +209,15 @@ class Place {
 			const again = this.#joined === connection
 			this.#joined = connection
 			this.#show()
-			if (!again) this.#say(this.#lasting)
+			if (!again) this.#say()
 			this.#askLater(Math.max(ticket.for - RENEW_MS, ticket.for / 2))
 		})
 	}
 
 	#refused(): void {
-		if (this.#joined !== null && this.#ticket !== null) this.presence.say({ type: 'room', op: 'leave', room: this.#ticket.room })
+		// Also where the page is offline: its connection may outlive that, and then takes this along.
+		if (this.#ticket !== null) this.presence.say({ type: 'room', op: 'leave', room: this.#ticket.room })
+		this.#ticket = null
 		this.#out()
 	}
 

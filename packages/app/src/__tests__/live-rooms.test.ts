@@ -350,6 +350,26 @@ describe('a room', () => {
 		expect(client.rooms()).toEqual([])
 	})
 
+	test('takes a change of each room of a page at the same time', () => {
+		const hub = setup()
+		const bob = hub.page('bob')
+		const [ann, client] = [hub.join(hub.page('ann'), 'thread'), hub.join(hub.page('ann'), 'client')]
+		for (const name of ['thread', 'client']) hub.join(bob, name)
+		for (let n = 0; n < 3; n++) {
+			for (const name of ['thread', 'client']) hub.set(bob, name, { typing: n !== 1 })
+			hub.pass(SECOND)
+			for (const page of [ann, client]) expect(page.shown()?.[0]?.state['typing']).toBe(n !== 1)
+		}
+	})
+
+	test.each([[null], [[]], [42], ['typing'], [undefined]])('a state of %p is not said, and the connection stays', (state) => {
+		const hub = setup()
+		const [ann, bob] = [hub.join(hub.page('ann'), 'thread'), hub.join(hub.page('bob'), 'thread')]
+		ann.rooms()
+		hub.send(bob, { type: 'room', op: 'set', room: hub.roomOf('thread'), state })
+		expect([ann.rooms(), bob.closed]).toEqual([[], null])
+	})
+
 	test('a page is in eight rooms at most, and is told of the ninth that it is not', () => {
 		const hub = setup()
 		const ann = hub.page('ann')
@@ -625,7 +645,22 @@ describe('who is online', () => {
 		expect(ann.rooms().every((frame) => frame.op === 'state' && names(frame.others)?.includes('bob') === true)).toBe(true)
 		hub.pass(8 * SECOND)
 		expect(names(ann.shown())).toEqual(['ann'])
-		expect(ann.connection().rooms?.[0]?.left).toEqual({})
+		expect(ann.connection().left).toEqual({})
+	})
+
+	test('is known to whoever begins to look after the hub slept, and no longer than a minute', () => {
+		for (const [wait, people] of [[12, ['ann', 'bob']], [70, ['ann']]] as const) {
+			const hub = setup()
+			const ann = hub.page('ann')
+			const client = hub.page('client', true)
+			hub.leave(hub.page('bob'))
+			hub.sleep()
+			hub.pass(wait * SECOND)
+			hub.join(ann, null)
+			hub.pass(3 * SECOND)
+			expect(names(ann.shown())).toEqual([...people])
+			expect(client.connection().left).toBeUndefined()
+		}
 	})
 
 	test('is not whoever was shut out, nor for a minute', () => {

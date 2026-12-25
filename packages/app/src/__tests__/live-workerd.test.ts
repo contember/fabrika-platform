@@ -29,6 +29,7 @@ import {
 	liveKey,
 	Page,
 	type Place,
+	until,
 } from './fixtures/live-pages'
 import { join as enter, present, say, sees, shown } from './fixtures/live-rooms'
 import { bundleWorker, serveWorkerd, type WorkerdServer } from './workerd-server'
@@ -178,8 +179,8 @@ describe('asleep', () => {
 		for (let room = 1; room <= 8; room++) {
 			enter(page, 'eva', String(room))
 			say(page, { typing: true, at }, String(room))
-			// The hub takes only so many states at once.
-			await Bun.sleep(700)
+			// A person says so much a second at most, and the hub hears no more.
+			await Bun.sleep(200)
 		}
 		for (let grant = 0; grant < 12; grant++) {
 			page.send({ type: 'sub', grants: [grantOf('eva', Array.from({ length: 100 }, (_, topic) => `${grant} ${topic}`))] })
@@ -188,7 +189,11 @@ describe('asleep', () => {
 		expect((await page.next('full')).grants.length).toBeGreaterThan(0)
 		const other = await present(origin, 'dan')
 		await sees(other, ['eva'])
-		expect([page.closed, shown(other)?.[0]?.state]).toEqual([null, { typing: false, at }])
+		for (let room = 1; room <= 8; room++) {
+			enter(other, 'dan', String(room))
+			await until(() => JSON.stringify(shown(other, String(room))?.[0]?.state) === JSON.stringify({ typing: false, at }), 10_000)
+		}
+		expect(page.closed).toBeNull()
 	}
 
 	test('a room it holds open lets it sleep, and is as it was when it wakes; a page that is silent is gone', async () => {

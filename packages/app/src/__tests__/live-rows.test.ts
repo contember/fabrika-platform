@@ -324,6 +324,12 @@ describe('the way into a room (ADR-0112)', () => {
 		expect((await send(booted(new FakeHub()), LIVE_JOIN_PATH, { token: own, body: NOTE })).status).toBe(404)
 	})
 
+	test('is nothing a hub hears of where the contract has none', () => {
+		const hub = new FakeHub()
+		booted(hub)
+		expect(hub.rules).toBeNull()
+	})
+
 	test('is told to a hub in this process, and the page is told to say whether it is looked at', async () => {
 		const hub = new FakeHub()
 		roomy(hub)

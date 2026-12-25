@@ -109,6 +109,7 @@ export class LiveLine {
 
 	/** Hears the others from now on. A process that serves no page, a job's, only sends, and holds nothing in between. */
 	start(): void {
+		if (this.#listens) return
 		this.#listens = true
 		this.#listen()
 	}
