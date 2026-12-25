@@ -15,6 +15,10 @@ const CI_ONLY = [
 	'bun run release:publish --tag=v0.0.0-ci.0 --dry-run',
 	'bun run --filter @fabrika/provider-aws tofu:check',
 	'bun run --filter @fabrika/provider-gcp tofu:check',
+	'bun run test:clamscan',
+	'bun run local:up',
+	'bun run local:smoke',
+	'docker ps --all --quiet | xargs --max-args=1 docker logs --tail 80',
 ]
 
 const ciSchema = z.object({ jobs: z.record(z.object({ steps: z.array(z.object({ name: z.string().optional(), run: z.string().optional() })) })) })

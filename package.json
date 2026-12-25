@@ -17,6 +17,7 @@
 		"test:builder": "bun run --filter @fabrika/builder test",
 		"test:postgres-js": "FABRIKA_TEST_POSTGRES_DRIVER=postgres-js bun test packages/db packages/app/src/__tests__/jobs.test.ts packages/app/src/__tests__/orm-dispatch.test.ts packages/app/src/__tests__/mutation-kick.test.ts packages/app/src/__tests__/claim-rearm.test.ts packages/app/src/__tests__/queue-job.test.ts packages/app/src/__tests__/process-schedule.test.ts",
 		"test:pooler": "bun scripts/test-pooler.ts",
+		"test:clamscan": "bun scripts/test-clamscan.ts",
 		"test:examples": "bun run --cwd examples/zerops-app test && bun run --cwd examples/crm test && bun run --cwd examples/app test",
 		"test:live": "bun test packages/provider-zerops/src/__tests__/platform-facts.live.test.ts",
 		"test:timings": "bun scripts/test-timings.ts",

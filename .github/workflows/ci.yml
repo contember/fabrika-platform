@@ -8,7 +8,7 @@ on:
   pull_request:
     branches: [main, 'channel/**']
   workflow_call:
-  # Nightly, the test matrix adds every other supported PostgreSQL major.
+  # Nightly, the test matrix adds every other supported PostgreSQL major, and the scan and local stack jobs run.
   schedule:
     - cron: '23 3 * * *'
 
@@ -22,8 +22,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Nightly only: a push run of main that already passed this commit ran every job but the extra PostgreSQL majors, so
-  # the nightly run then runs only those. An unanswered query counts as not passed: the nightly run then runs everything.
+  # Nightly only: a push run of main that already passed this commit ran every job but the extra PostgreSQL majors, the
+  # ClamAV scan and the local stack's walk, so the nightly run then runs only those. An unanswered query counts as not
+  # passed: the nightly run then runs everything.
   nightly-gate:
     name: Nightly gate
     if: github.event_name == 'schedule'
@@ -353,3 +354,67 @@ jobs:
 
       - name: Check the Google Cloud installation's OpenTofu module
         run: bun run --filter @fabrika/provider-gcp tofu:check
+
+  # Nightly only: the image and its fresh signatures are a download of hundreds of megabytes, and what can break here
+  # without a change of ours is ClamAV. It runs also for a commit main's push run passed, because no push run has it.
+  clamscan:
+    name: Scan files with a real ClamAV
+    needs: nightly-gate
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+    env:
+      FABRIKA_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run the file scan's suites
+        run: bun run test:clamscan
+
+  # Nightly only: every plane as a real process in the Docker stack, from a signed push to a served application
+  # (docs/reference/local-development.md).
+  local-smoke:
+    name: Walk the local stack end to end
+    needs: nightly-gate
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Start the local stack
+        run: bun run local:up
+
+      - name: Run the smoke
+        run: bun run local:smoke
+
+      # Every credential in these logs was generated for this run.
+      - name: Show the end of each container's log
+        if: failure()
+        run: docker ps --all --quiet | xargs --max-args=1 docker logs --tail 80
