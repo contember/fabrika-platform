@@ -78,7 +78,7 @@ export class CallerSource {
 	async whose(): Promise<WhosePage> {
 		const read = this.#reads
 		const learned = this.#person.asks()
-		const state = await this.#read()
+		const state = await this.#read(AbortSignal.timeout(ANSWER_MS))
 		const whose = learned(documentOf(state))
 		if ((whose === 'same' || whose === 'signed in') && read === this.#reads) {
 			// An older read says nothing any more.
@@ -93,9 +93,10 @@ export class CallerSource {
 		for (const listener of [...this.#listeners]) listener()
 	}
 
-	async #read(): Promise<CallerState> {
+	/** The first read goes without a `signal`: the one of a test's DOM is none that the runtime's `Request` takes. */
+	async #read(signal?: AbortSignal): Promise<CallerState> {
 		try {
-			const response = await this.fetch(this.url, { credentials: 'same-origin', signal: AbortSignal.timeout(ANSWER_MS) })
+			const response = await this.fetch(this.url, { credentials: 'same-origin', ...(signal === undefined ? {} : { signal }) })
 			if (!response.ok) {
 				return {
 					status: 'error',

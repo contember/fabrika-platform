@@ -161,6 +161,18 @@ test('a caller document that comes after a later one says nothing any more', asy
 	expect([await asked[0], allowed()]).toEqual(['same', ['third']])
 })
 
+test('the first read of the caller document names no signal, and the ones after it do', async () => {
+	const signals: boolean[] = []
+	const caller = new CallerSource('/__fabrika-me.json', async (_input, init) => {
+		signals.push(init?.signal != null)
+		return Response.json({ label: 'Ann', email: 'ann@example.com', actions: { app: [], scopes: [] } })
+	})
+	caller.start()
+	await settle()
+	await caller.whose()
+	expect(signals).toEqual([false, true])
+})
+
 describe('the provider and the live connection', () => {
 	test('a mount that names it connects, and what a page shows is read again behind it when the page comes back', async () => {
 		const { state, fetch } = application('socket')
