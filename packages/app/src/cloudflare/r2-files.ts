@@ -1,7 +1,15 @@
 // The stored files of an application environment in its R2 bucket (`FABRIKA_FILES`, ADR-0065 §6): the
 // `FileObjectStore` port, as the S3 store serves it on Zerops. A version is the object's etag.
 
-import { type FileObjectStore, ObjectExistsError, type ObjectMetadata, ObjectTooLargeError, type StoredObject } from '@fabrika/platform'
+import {
+	assertObjectRange,
+	type FileObjectStore,
+	ObjectExistsError,
+	type ObjectMetadata,
+	ObjectRangeError,
+	ObjectTooLargeError,
+	type StoredObject,
+} from '@fabrika/platform'
 import { method } from './bindings.js'
 
 /**
@@ -40,6 +48,11 @@ function required(binding: unknown, name: string): (...args: unknown[]) => unkno
 		throw new Error(`the FABRIKA_FILES binding has no ${name}; it is an R2 bucket`)
 	}
 	return found
+}
+
+/** R2's error for a range that starts past the object: it carries its code in the message only. */
+function isUnsatisfiable(error: unknown): boolean {
+	return error instanceof Error && error.message.includes('(10039)')
 }
 
 function joined(chunks: readonly Uint8Array[], length: number): Uint8Array {
@@ -164,6 +177,24 @@ export function r2FileObjectStore(bucket: unknown): FileObjectStore | undefined 
 		async readVersion(key, version, signal) {
 			stopped(signal)
 			return stored(await get(key, { onlyIf: { etagMatches: version } }))
+		},
+		async readRange(key, version, range, signal) {
+			assertObjectRange(range)
+			stopped(signal)
+			const { offset, length } = range
+			let answer: unknown
+			try {
+				answer = await get(key, { range: { offset, length }, ...(version === null ? {} : { onlyIf: { etagMatches: version } }) })
+			} catch (error) {
+				throw isUnsatisfiable(error) ? new ObjectRangeError() : error
+			}
+			const object = stored(answer)
+			// R2 cuts a range at the object's end without a word.
+			if (object !== null && offset + length > object.size) {
+				await object.body.cancel()
+				throw new ObjectRangeError()
+			}
+			return object
 		},
 		async delete(key) {
 			await remove(key)

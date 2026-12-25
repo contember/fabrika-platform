@@ -9,7 +9,7 @@
 // Runtime-specific implementations live with the workers that use them, or in @fabrika/platform-node.
 
 export { SqlDeployLocks, type SqlDeployLocksOptions } from './deploy-locks-sql'
-export { ObjectExistsError, ObjectTooLargeError } from './ports'
+export { assertObjectRange, ObjectExistsError, ObjectRangeError, ObjectTooLargeError } from './ports'
 export type {
 	AssetServer,
 	BlobStore,
@@ -18,6 +18,7 @@ export type {
 	HttpService,
 	JobQueue,
 	ObjectMetadata,
+	ObjectRange,
 	ObjectWriteOptions,
 	StoredObject,
 	WaitUntil,

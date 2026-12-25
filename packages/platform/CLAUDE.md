@@ -22,8 +22,11 @@ The Postgres/S3/Bun implementations live in `@fabrika/platform-node`.
   of these ports costs a small adapter rather than nothing.
 - **`FileObjectStore` is not `BlobStore`.** Application files need a size bound enforced while the body streams
   and their metadata read back; an R2 adapter of `BlobStore` that ignored a new option would silently drop the
-  bound, so the files port is separate and only `@fabrika/platform-node`'s S3 store implements it. Its
-  `ObjectTooLargeError` is read by `name` across packages.
+  bound, so the files port is separate: `@fabrika/platform-node`'s S3, Blob Storage and Cloud Storage stores implement
+  it, `@fabrika/app`'s R2 store and `MemoryFileObjects`. Its errors are read by `name` across packages.
+- **`readRange` answers exactly the range or rejects** (`ObjectRangeError`), never fewer bytes: a caller announces the
+  length before the body. `assertObjectRange` first, then `null` for a missing or replaced object, then the range. Every
+  store runs the one suite of `packages/app/src/__tests__/fixtures/object-ranges.ts`; a new store joins it.
 - **`JobQueue` is `send()` only.** The consumer side has no honest common supertype: Workers invert
   control (the platform delivers a batch to `queue()`), a process owns its own loop. Do not add
   `poll()`/`start()`/`queue(batch)` to the port.

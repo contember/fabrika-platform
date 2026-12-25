@@ -28,12 +28,15 @@ import {
 	type FileObjectStore,
 	ObjectExistsError,
 	type ObjectMetadata,
+	type ObjectRange,
+	ObjectRangeError,
 	ObjectTooLargeError,
 	type ObjectWriteOptions,
 	type StoredObject,
 } from '@fabrika/platform'
 import { boundedText } from './bounded-text'
 import { type GoogleTokenSource, metadataTokens } from './google-identity'
+import { rangedObjectSize, rangeHeader } from './object-range'
 import { StorageConnectionError } from './storage-connection'
 import { streamBlocks } from './stream-blocks'
 
@@ -186,20 +189,39 @@ export class GoogleBlobStore implements BlobStore, FileObjectStore {
 		return GENERATION.test(version) ? this.#read(key, { 'x-goog-if-generation-match': version }, signal) : null
 	}
 
-	async #read(key: string, headers: Readonly<Record<string, string>>, signal: AbortSignal | undefined): Promise<StoredObject | null> {
+	async readRange(key: string, version: string | null, range: ObjectRange, signal?: AbortSignal): Promise<StoredObject | null> {
+		if (version !== null && !GENERATION.test(version)) return null
+		const headers = { range: rangeHeader(range), ...(version === null ? {} : { 'x-goog-if-generation-match': version }) }
+		return await this.#read(key, headers, signal, range)
+	}
+
+	async #read(
+		key: string,
+		headers: Readonly<Record<string, string>>,
+		signal: AbortSignal | undefined,
+		range?: ObjectRange,
+	): Promise<StoredObject | null> {
 		const url = this.#url(key)
 		const request: StorageRequest = {
 			operation: 'GET Object',
 			method: 'GET',
 			url,
 			headers,
-			expected: [200],
+			expected: [range === undefined ? 200 : 206],
 			...(signal === undefined ? {} : { signal }),
 		}
-		const response = await this.#sendUntilAnswered(request)
+		const response = await this.#sendUntilAnswered(request).catch((error: unknown) => {
+			// 416 is a range past the object, 200 one the service ignored: neither answers the bytes asked for.
+			throw range !== undefined && error instanceof GoogleBlobError && (error.status === 416 || error.status === 200) ? new ObjectRangeError() : error
+		})
 		if (response === null) return null
+		const ranged = range === undefined ? null : rangedObjectSize(range, response.headers.get('content-range'))
+		if (range !== undefined && ranged === null) {
+			await response.body?.cancel().catch(() => undefined)
+			throw new ObjectRangeError()
+		}
 		const version = response.headers.get('x-goog-generation') ?? ''
-		const length = response.headers.get('x-goog-stored-content-length') ?? ''
+		const length = ranged === null ? response.headers.get('x-goog-stored-content-length') ?? '' : String(ranged)
 		if (!GENERATION.test(version) || !/^\d{1,15}$/.test(length)) {
 			await response.body?.cancel().catch(() => undefined)
 			throw new GoogleBlobError('GET Object', 'invalid_answer', response.status, false)

@@ -35,6 +35,28 @@ export interface ObjectWriteOptions {
 	readonly maxBytes: number
 }
 
+/** A run of an object's bytes: `length` of them, at least one, from `offset`. */
+export interface ObjectRange {
+	readonly offset: number
+	readonly length: number
+}
+
+/** A range that is not wholly inside the object, or one the store answered with other bytes. Read by `name`. */
+export class ObjectRangeError extends Error {
+	override readonly name = 'ObjectRangeError'
+
+	constructor() {
+		super('the object store did not answer the range asked for')
+	}
+}
+
+/** Refuses a range that is not a run of whole bytes, before a store reads it in its own way: R2 takes a negative offset for a suffix. */
+export function assertObjectRange({ offset, length }: ObjectRange): void {
+	if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || !Number.isSafeInteger(offset + length)) {
+		throw new ObjectRangeError()
+	}
+}
+
 /** A write named a key that already holds an object: a file's object is written once. Read by `name`. */
 export class ObjectExistsError extends Error {
 	override readonly name = 'ObjectExistsError'
@@ -71,6 +93,12 @@ export interface FileObjectStore {
 	read(key: string, signal?: AbortSignal): Promise<StoredObject | null>
 	/** The object only while it is still `version`, in one answer; `null` when it is missing or was replaced. */
 	readVersion(key: string, version: string, signal?: AbortSignal): Promise<StoredObject | null>
+	/**
+	 * `range` of the object, only while it is still `version` (`null`: whatever version it is); `null` when it is missing
+	 * or was replaced. `size` stays the whole object's, `body` is the range alone. Never fewer bytes than asked for: a
+	 * range that reaches past the object, and an answer that is not that range, reject with `ObjectRangeError`.
+	 */
+	readRange(key: string, version: string | null, range: ObjectRange, signal?: AbortSignal): Promise<StoredObject | null>
 	/** Idempotent: a missing key is not an error. */
 	delete(key: string): Promise<void>
 }

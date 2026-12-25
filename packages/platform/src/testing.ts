@@ -1,9 +1,12 @@
 import {
+	assertObjectRange,
 	type BlobStore,
 	type FileObjectStore,
 	type JobQueue,
 	ObjectExistsError,
 	type ObjectMetadata,
+	type ObjectRange,
+	ObjectRangeError,
 	ObjectTooLargeError,
 	type ObjectWriteOptions,
 	type StoredObject,
@@ -83,6 +86,17 @@ export class MemoryFileObjects implements FileObjectStore {
 	async readVersion(key: string, version: string): Promise<StoredObject | null> {
 		const object = await this.read(key)
 		return object?.version === version ? object : null
+	}
+
+	async readRange(key: string, version: string | null, range: ObjectRange, signal?: AbortSignal): Promise<StoredObject | null> {
+		assertObjectRange(range)
+		signal?.throwIfAborted()
+		const { offset, length } = range
+		const object = this.objects.get(key)
+		if (object === undefined || (version !== null && object.version !== version)) return null
+		const size = object.bytes.byteLength
+		if (offset + length > size) throw new ObjectRangeError()
+		return { size, contentType: object.contentType, version: object.version, body: new Blob([object.bytes.slice(offset, offset + length)]).stream() }
 	}
 
 	delete(key: string): Promise<void> {

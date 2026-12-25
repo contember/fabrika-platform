@@ -61,7 +61,7 @@ unless marked, size S.
 17. **A job whose cron does not parse is dropped from the tick** (`dueJobsOf`) without an error; the boot should refuse
     it.
 18. **An R2 read ignores a signal fired after it began** (`packages/app/src/cloudflare/r2-files.ts`): the `get` and its
-    body are not cancelled, unlike the `FileObjectStore` port's promise.
+    body, of a whole object as of a range, are not cancelled, unlike the `FileObjectStore` port's promise.
 19. **`bunSqliteStorage` runs a statement outside a transaction at once**, inside another task's open transaction,
     where workerd holds it until that transaction ends; tests on it can pass or fail on an interleaving production does
     not have.

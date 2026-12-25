@@ -59,6 +59,7 @@ import {
 	token,
 	workloadTokensFor,
 } from './fixtures/implement/harness'
+import { describeObjectRanges, writingBucket } from './fixtures/object-ranges'
 
 const FIXTURE_ROOT = join(import.meta.dir, 'cloudflare-fixture')
 const WORKSPACE = { type: 'workspace', value: 'w1' }
@@ -540,6 +541,14 @@ describe('boot on SQLite', () => {
 		)
 	})
 })
+
+const rangedBucket = async () => {
+	const testEnv = await createTestEnv({ bindings: { FILES: 'r2' } })
+	const store = r2FileObjectStore(testEnv.env['FILES'])
+	if (store === undefined) throw new Error('FILES is not a bucket')
+	return { ...writingBucket(store), close: async () => testEnv.dispose() }
+}
+describeObjectRanges('R2', rangedBucket)
 
 describe("the maintenance state in the environment's bucket", () => {
 	test('reads absent as none, and writes only over the version it names', async () => {
