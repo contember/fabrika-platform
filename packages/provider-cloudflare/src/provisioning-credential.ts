@@ -36,3 +36,10 @@ export const holdsProvisioningCredential = (value: unknown, provisioningUrl: str
 		text === password || (password.length >= CREDENTIAL_SUBSTRING_LENGTH && text.includes(password))
 	)
 }
+
+/**
+ * Whether a secret may be a provisioning URL, for a job that names none: a Postgres URL with a generated password. The
+ * deploy refuses a shorter one anyway (`MIN_PROVISIONING_PASSWORD_LENGTH`), and an ordinary value could hold it by chance.
+ */
+export const mayBeProvisioningUrl = (secret: string): boolean =>
+	/^postgres(?:ql)?:\/\//i.test(secret) && passwordForms(secret).some((password) => password.length >= CREDENTIAL_SUBSTRING_LENGTH)

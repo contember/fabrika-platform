@@ -153,7 +153,10 @@ PostgreSQL 18 cluster with 25 connection slots.
   endpoint), of a role with `CREATEROLE` or a superuser. Only the runner's own code connects with it: it creates the
   environment's migration and runtime roles, applies the migrations, and derives each role's password from it. Control
   refuses a run of an environment that also has a variable of that name, and the runner refuses such a job, or one with
-  a variable that holds the URL or its password under another name, before the build: variables reach the build sandbox. A value that is no `postgres://` URL, or whose password holds a `%` that
+  a variable that holds the URL or its password under another name, before the build: variables reach the build sandbox.
+  An environment's first preview has no published config, so no secret is named yet: there the runner compares the
+  variables with every secret that is a Postgres URL with a password of 16 characters or more, and a variable that holds
+  the URL while no secret does is not found. A value that is no `postgres://` URL, or whose password holds a `%` that
   starts no escape, is refused as unreadable. Two more rules on its value, each refused before the database is reached, by
   the secret's name and never its value:
   - **TLS.** Its `sslmode` is `require`, `verify-ca` or `verify-full` (with `sslrootcert` naming the CA for the last

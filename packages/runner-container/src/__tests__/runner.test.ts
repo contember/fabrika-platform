@@ -1276,7 +1276,7 @@ describe('build sandbox', () => {
 		[
 			'that holds the provisioning URL under another name',
 			{ REPORTS_DB: 'postgres://owner:hunter2@db/notes' },
-			"the environment's variable `REPORTS_DB` holds the database's provisioning URL",
+			"the environment's variable `REPORTS_DB` holds the database credential of the secret `NOTES_DB`",
 		],
 	])('a Postgres job with a variable %s is refused before Git, and the value reaches no log', async (_, vars, refusal) => {
 		const rec: RecordedSpawn[] = []
