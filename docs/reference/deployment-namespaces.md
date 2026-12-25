@@ -134,6 +134,14 @@ a proxy source whose generated setup declares `FABRIKA_PROXY_MANIFEST_SUSPEND` r
 suspension in a namespace pinned to any other (`assertSuspendable`), naming the re-pin, and the provider refuses a
 republish that would carry one there.
 
+An environment that serves its application's MCP tools
+([ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md), `app_envs.mcp`) reaches the provider
+as `mcp: 'cli'`, and its manifest entry carries the tools of the approved contract. Where the contract declares a tool and
+the environment serves none, the entry carries an empty list, so the proxy answers 404 at `/mcp` instead of passing the
+path on. An entry of an application without a tool never changes. Only a proxy source whose generated setup declares
+`FABRIKA_PROXY_MANIFEST_MCP` reads the field: a namespace pinned to any other keeps its manifest as it was, and Control
+refuses to turn the tools on there (`assertServesTools`), naming the re-pin. Turning them off works everywhere.
+
 A namespace proxy parses its manifest strictly, and `fabrika platform upgrade` does
 not move a namespace's proxy source pin. A proxy built from a pin older than the
 release that added a row field or a row kind refuses a manifest that carries it: the rebuild would fail, the previous

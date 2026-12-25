@@ -159,6 +159,10 @@ What approval does not cover:
   ([`approval/requests/route.ts`](../../packages/control/src/approval/requests/route.ts)). Control presents an
   environment's ops key only at the domain a provider deployed it to, so a domain no deploy reached receives none
   ([`ops-key.ts`](../../packages/control/src/ops-key.ts)).
+- **What reaches a model.** Whether an environment serves its MCP tools is no access change either: a person signed in to
+  the console sets it with a global `access.approve`, and no key or agent can
+  ([`api/registry/mcp.ts`](../../packages/control/src/api/registry/mcp.ts),
+  [ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)).
 - **Which commit.** A manual deploy of a protected environment, a person's included, deploys only a commit reachable
   from the trigger branch or tag, or from the default branch when the trigger ref is a pattern or absent. Once the
   provider resolved the commit, and before anything publishes, Control asks GitHub's compare through the connection's

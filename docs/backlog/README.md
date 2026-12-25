@@ -139,7 +139,6 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [264](264-a-case-writes-into-a-stored-scope-row.md): A leak sweep case writes into a scope row a migration wrote, and nothing restores it.
 - [265](265-known-scope-values-collide-in-a-container-or-a-shared-from-field.md): The leak sweep reports a false leak when both known scope values lie in one container.
 - [266](266-fleet-wide-framework-upgrades.md): For each application below the platform's framework release, an upgrade workspace, `run_checks` in a dev sandbox and a pull request.
-- [267](267-every-application-as-an-mcp-server.md): The proxy serves `/mcp` on an application host with tools from the contract's opted-in procedures; an ADR on application data reaching external models comes first.
 - [268](268-opice-journeys-as-a-stage-gate-and-production-checks.md): opice browser journeys gate a stage run and run against production as a health check; the browser runtime per provider is undecided.
 - [269](269-masked-production-data-for-dev-and-stage.md): Columns declare a personal-data class through the approval, and Control seeds dev or stage from a masked copy of a production backup.
 - [270](270-a-self-healing-loop.md): An `agent` alert channel hands an issue or a suspect release to an external agent with a task key; a person merges its pull request.
@@ -187,3 +186,4 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [324](324-two-environments-can-name-one-files-bucket.md): A files bucket is `<env>-<app>-files`, so environments of two applications whose names join alike share one bucket.
 - [325](325-switching-histories-sweeps-files-a-kept-state-names.md): Serving another history again after `env restore --backup` sweeps stored files the kept state's rows still name, after the file retention.
 - [326](326-the-azure-provider-to-a-first-real-installation.md): What the Azure provider lacks compared with AWS, in the order an operator meets it: infrastructure, a Blob Storage store, the platform's services, the install commands, the namespace proxy, a contract's data, the suites.
+- [345](345-mcp-tools-behind-the-aws-azure-and-gcp-proxies.md): AWS, Azure and GCP cannot tell whether a pinned proxy reads MCP tools, so turning them on there is refused.

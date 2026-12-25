@@ -1,7 +1,7 @@
 ---
 id: 0109
 title: An application's declared procedures are MCP tools the proxy serves
-status: proposed
+status: accepted
 date: 2026-12-25
 ---
 
@@ -40,6 +40,8 @@ Data of an application reaches a model through a tool only when all three hold:
   should not reach a model does not belong in a tool's output.
 - The platform knows the client a grant was issued to. It does not know which model the client sends the answer to. An
   installation that cares allows only the clients it has terms with.
+- Two values are offered: `off` and `cli`, the agents people approve for the command line. A person signed in to the console
+  sets it with a global `access.approve`; a key, an agent and an approver of one application cannot, and a deploy keeps it.
 - The setting governs `/mcp`. A grant of the command line reaches the application's API with or without it, because the
   contract admits the caller `agent` (ADR-0090). An application that wants no agent admits none.
 - **An action may ask to be named**: `'finance.read': { label: 'Read finances', consent: 'explicit' }`. The consent page
@@ -147,8 +149,12 @@ These are additive changes of the protocol ([ADR-0062](0062-a-platform-release-s
 - An older framework refuses the unknown field `mcp` when it builds the contract, so an application opts in only with a
   framework that knows it.
 - An installation that upgrades serves no tools until its administrator turns them on in an environment. The setting's
-  migration writes `off`.
-- An older proxy refuses a manifest with an unknown field. Control sends the tools only to a proxy that reads them.
+  migration (`0071_app_env_mcp`) writes `off`, and a Control that does not know a stored value reads it as `off`.
+- An older proxy refuses a manifest with an unknown field, so Control sends the tools only to a proxy that reads them. On
+  Zerops the pinned proxy source says so (`FABRIKA_PROXY_MANIFEST_MCP`); an older pin serves none and refuses the setting,
+  naming the command that moves it. On Cloudflare the proxy Worker is built at each deploy, so an environment serves its
+  tools from the next one. AWS, Azure and GCP have no such mark yet and serve none
+  ([backlog 345](../backlog/345-mcp-tools-behind-the-aws-azure-and-gcp-proxies.md)).
 - An older console shows the new lines of an approval as text, as it does every line.
 - IAM keeps the mark of an action in a column that is empty after the upgrade (`0066_action_consent`), so no grant changes
   until an application marks one. A schema with a marked action is sent as `{ needs: ['consent'], schema }`, which an IAM

@@ -1442,8 +1442,7 @@ A mutation whose request carries `Idempotency-Key` is answered from a receipt wh
 
 A procedure of a group that admits `agent` may declare that it is a tool of an MCP client
 ([ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)). The contract holds and checks the
-declaration and the approval shows it. The proxy serves the tools its manifest names, and **no producer of a manifest
-sends them yet**: `/mcp` answers as it did.
+declaration, the approval shows it, and the proxy serves the tools of an environment that was told to.
 
 ```ts
 get: r.query({
@@ -1485,6 +1484,13 @@ get: r.query({
   answer that is no object stands under `result`. `idempotency_key` is offered where the application answers a repeat from
   its receipt ([Repeated requests](#repeated-requests)); not where the answer may hold a list with an element left out or a
   URL in a union.
+- **Where they are served.** An environment serves its tools once a person signed in to the console says so on the
+  application's Access page: `apps.environments.setMcp` with `access.approve` for the whole installation, `off` or `cli` (the
+  agents people approve for the command line), `app.env.mcp` in the audit log. No key, agent or approver of one application
+  sets it, and a deploy keeps it. Off is the default, and `/mcp` of an application that declares a tool then answers 404, to
+  a valid token too. Behind a namespace proxy the change republishes it; on Cloudflare the environment's next deploy
+  carries it ([deployment namespaces](deployment-namespaces.md)). The proxies of AWS, Azure and GCP serve no tools yet, and
+  turning them on there is a 409. A local run (`composeLocalApplication`, `testKit`) always serves them.
 - **A call.** `POST /mcp` of the application's host is stateless Streamable HTTP in protocol versions `2025-11-25` and
   `2026-07-28`, one JSON-RPC message in a request, with an agent's token as the bearer. The proxy answers it. A tool's
   call becomes an ordinary request for its procedure and passes the decision every request passes, so the list shows what
