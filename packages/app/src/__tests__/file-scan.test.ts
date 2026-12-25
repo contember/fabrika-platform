@@ -572,6 +572,7 @@ describe.skipIf(!hasPostgres)('a scan that does not complete with a clean verdic
 				['scanner_failed', 1],
 				['timeout', 2],
 				['scanner_killed', 2],
+				['temporary_files_failed', 2],
 			] as const
 		) {
 			scanner.next = () => Promise.resolve({ ok: false, failure })

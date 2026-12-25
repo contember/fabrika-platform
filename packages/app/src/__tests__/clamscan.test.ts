@@ -17,7 +17,7 @@ const clamscan = process.env[CLAMSCAN_VAR] ?? ''
 if (clamscan === '') {
 	console.warn(
 		`clamscan.test.ts skipped its real-ClamAV half: set ${CLAMSCAN_VAR} to a clamscan binary, or to a wrapper that runs`
-			+ ' `docker run --rm --network none -v "$dir:$dir:ro" --entrypoint clamscan clamav/clamav:1.4 "$@"` with $dir the directory of its last argument',
+			+ ' `docker run --rm --network none -v "$dir:$dir" --entrypoint clamscan clamav/clamav:1.4 "$@"` with $dir the directory of its last argument',
 	)
 }
 
@@ -176,6 +176,25 @@ describe('a clamscan run that does not complete gives no verdict', () => {
 		abort.abort()
 		expect(await scanner.scan([object(id(), CLEAN_PDF)], abort.signal)).toEqual({ ok: false, failure: 'timeout' })
 		expect(await Bun.file(marker).exists()).toBe(false)
+	})
+
+	test('clamscan works in the batch directory, and its OK counts for nothing once it could not make its temporary files', async () => {
+		// What clamscan 1.4.7 does: without a directory it can write to, it reads nothing, says so on stderr, answers OK and exits 0.
+		const body = (temporary: string): string =>
+			`temporary=${temporary}
+for argument; do case "$argument" in --tempdir=*) [ -n "$temporary" ] || temporary="\${argument#--tempdir=}";; esac; done
+for path; do case "$path" in /*)
+	if mkdir "$temporary/scantemp" 2>/dev/null; then echo "$path: Eicar-Test-Signature FOUND"; found=1; rmdir "$temporary/scantemp"
+	else echo "LibClamAV Error: Can't create temporary directory for scan: $temporary/scantemp." >&2; echo "$path: OK"; fi;;
+esac; done
+exit \${found:-0}`
+		const file = id()
+		const working = clamscanScanner({ binary: await standIn('works', body('')), directory: bin })
+		expect(verdicts(await working.scan([object(file, EICAR)], new AbortController().signal)))
+			.toEqual(new Map([[file, { kind: 'infected', signature: 'Eicar-Test-Signature' }]]))
+		const failing = clamscanScanner({ binary: await standIn('no-temporary', body(join(bin, 'absent'))), directory: bin })
+		expect(await failing.scan([object(id(), EICAR)], new AbortController().signal)).toEqual({ ok: false, failure: 'temporary_files_failed' })
+		expect(await leftovers(bin)).toEqual([])
 	})
 
 	test('a run that floods its output is stopped', async () => {

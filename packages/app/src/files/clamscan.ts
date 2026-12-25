@@ -52,12 +52,18 @@ export function clamscanArguments(database: string | undefined, size: number = F
 }
 
 /**
- * The verdicts of one finished run. Exit 0 (nothing found) and 1 (something found) carry per-file lines; any other exit
- * is a failed batch, classified from stderr. A file without exactly one `<path>: OK` or `<path>: <name> FOUND` line,
+ * libclamav's reports that it could not make or write its temporary files. It stops reading that file there, yet
+ * clamscan still prints `OK` for it and exits 0 (1.4.7).
+ */
+const TEMPORARY_FILES_FAILED = /\b(?:can't|cannot|failed to) (?:create|generate|write)\b.*\btemp/i
+
+/**
+ * The verdicts of one finished run. Exit 0 (nothing found) and 1 (something found) carry per-file lines, unless stderr
+ * reports failed temporary files; any other exit is a failed batch, classified from the output. A file without exactly one `<path>: OK` or `<path>: <name> FOUND` line,
  * a conflicting second line included, gets no clean verdict.
  */
 export function clamscanVerdicts(paths: ReadonlyMap<string, string>, exitCode: number, stdout: string, stderr: string): ScanBatchResult {
-	if (exitCode !== 0 && exitCode !== 1) {
+	if ((exitCode !== 0 && exitCode !== 1) || TEMPORARY_FILES_FAILED.test(stderr)) {
 		// `--stdout` moves clamscan's own errors to stdout; libclamav's stay on stderr.
 		return { ok: false, failure: failureOf(paths, exitCode, `${stdout}\n${stderr}`) }
 	}
@@ -91,6 +97,9 @@ const CLAMSCAN_ERROR = 2
 function failureOf(paths: ReadonlyMap<string, string>, exitCode: number, output: string): ScanFailure {
 	if (exitCode === KILLED) {
 		return 'scanner_killed'
+	}
+	if (TEMPORARY_FILES_FAILED.test(output)) {
+		return 'temporary_files_failed'
 	}
 	if (output.includes('Virus database is older than')) {
 		return 'signatures_stale'
@@ -253,7 +262,8 @@ export function clamscanScanner(options: ClamscanOptions = {}): FileScanner {
 				if (paths.size === 0) {
 					return { ok: true, verdicts: new Map() }
 				}
-				const args = [...clamscanArguments(options.database, options.maxFileBytes), ...paths.values()]
+				// The batch's own directory: this run just wrote to it, and it is removed with whatever a killed clamscan leaves.
+				const args = [...clamscanArguments(options.database, options.maxFileBytes), `--tempdir=${directory}`, ...paths.values()]
 				const finished = await run(binary, args, deadline)
 				return typeof finished === 'string'
 					? { ok: false, failure: finished }
