@@ -11,13 +11,13 @@ import { openTestPostgres } from '@fabrika/db/testing'
 import { installLiveTriggers, PostgresDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import type { CapabilityGrant } from '../capability'
-import type { Database, SqlDialect } from '../database'
+import { type Database, sessionOf, type SqlDialect } from '../database'
 import { CapabilityError, NotFoundError } from '../errors'
 import { bindScopedDatabaseProvisionally, type DataAccess, dataAccessOf, type DataSite } from '../framework'
 import { type LiveReach, liveReach, type LiveStanding, referenceReach } from '../live-reach'
-import { standingOf } from '../live-standing'
-import { liveTables } from '../live-tables'
+import { toldOf } from '../live-readers'
+import { standingOf, standingQuestion } from '../live-standing'
+import { liveTables, topicNode, topicOf } from '../live-tables'
 import { postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
 import { FRAMEWORK_MIGRATIONS, LIVE_CHANGES_TABLE } from '../migrations'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '../migrations-sqlite'
@@ -103,6 +103,8 @@ interface Read {
 	/** The table, or `undefined` for the target's own row. */
 	readonly table: string
 	readonly own: boolean
+	/** Rows an access view lists and the triggers ask it about (`live.readers`). */
+	readonly viewed: boolean
 }
 
 const authorities = new Map(PRINCIPALS.map((principal) => [principal, new TestAuthority(principal)]))
@@ -123,9 +125,11 @@ const UNDER_ORG = [
 	'notes',
 	'files',
 	'remarks',
+	'papers',
+	'paper_people',
 	'audits',
 ]
-const UNDER_PROJECT = ['project_people', 'project_contacts', 'tasks', 'task_guests', 'notes', 'files', 'remarks', 'audits']
+const UNDER_PROJECT = ['project_people', 'project_contacts', 'tasks', 'task_guests', 'notes', 'files', 'remarks', 'papers', 'paper_people', 'audits']
 const UNDER_TASK = ['task_guests', 'notes', 'files']
 
 /** Every way a caller of the application holds a right, over the rows that stand now. */
@@ -135,8 +139,21 @@ function readsOf(world: World): Read[] {
 	const idOf = (row: Row | undefined): string => String(row?.['id'] ?? 'none')
 	const add = (principal: string, name: string, via: Read['via'], capability: unknown, tables: readonly string[], own?: string): void => {
 		const authority = authorityOf(principal)
-		for (const table of tables) reads.push({ name: `${principal} ${name} ${table}`, authority, principal, capability, via, table, own: false })
-		if (own !== undefined) reads.push({ name: `${principal} ${name} itself`, authority, principal, capability, via, table: own, own: true })
+		for (const table of tables) {
+			reads.push({
+				name: `${principal} ${name} ${table}`,
+				authority,
+				principal,
+				capability,
+				via,
+				table,
+				own: false,
+				viewed: name.includes('the view lists'),
+			})
+		}
+		if (own !== undefined) {
+			reads.push({ name: `${principal} ${name} itself`, authority, principal, capability, via, table: own, own: true, viewed: false })
+		}
 	}
 	const [org, project, task] = [first('orgs', 0), first('projects', 1), first('tasks', 1)]
 	const inOrg = { dimension: 'org', values: [idOf(org)] }
@@ -180,6 +197,12 @@ function readsOf(world: World): Read[] {
 						'tasks',
 					)
 				}
+			}
+			for (const inside of [null, inOrg, inProject]) {
+				const hold = { relation: 'readsPaper', inside }
+				const listed = `${action} of the papers the view lists ${inside === null ? 'anywhere' : `inside a ${inside.dimension}`}`
+				add(principal, listed, 'within', who.within('project', action, [], [], [], [hold]), ['papers'])
+				add(principal, `${listed}, in a project`, 'target', who.ref('project', action, idOf(project), projectOf(project), [hold]), ['papers'])
 			}
 			add(principal, `${action} in a team`, 'within', who.within('team', action, [], [inOrg], [], ['inTeam']), ['teams', 'team_people', 'tasks'])
 			add(principal, `${action} in a team, by project`, 'within', who.within('project', action, [], [], [], ['inTeam']), ['tasks'])
@@ -237,20 +260,18 @@ async function answerOf(data: DataAccess, site: DataSite, read: Read): Promise<r
 	}
 }
 
-function standingQuestion(grant: CapabilityGrant | undefined) {
-	if (grant === undefined || grant.kind === 'app' || grant.kind === 'row') return { relations: [], grants: [] }
-	return {
-		relations: grant.relations.map((hold) => hold.relation),
-		grants: grant.kind === 'within' && grant.values !== 'all'
-			? [{ dimension: grant.dimension, values: grant.values }, ...grant.containers, ...grant.contained]
-			: [],
-	}
-}
-
 interface Seen {
 	readonly reach: LiveReach
 	readonly standing: LiveStanding
 	readonly rows: readonly Row[]
+}
+
+/** The topics a statement told, those of the readers of a view as whoever delivers asks for them after its commit. */
+async function deliver(backend: Backend): Promise<ReadonlySet<string>> {
+	const { topics, marked } = toldOf(live, (await backend.rows(`select topic from ${LIVE_CHANGES_TABLE}`)).map((row) => String(row['topic'])))
+	await backend.run(`delete from ${LIVE_CHANGES_TABLE}`)
+	const named = await Promise.all(marked.map((rows) => rows.topics(sessionOf({ database: backend.database }))))
+	return new Set([...topics, ...named.flat()])
 }
 
 /** What each of `reads` answers now, and the topics it would be told of. */
@@ -268,7 +289,7 @@ async function see(database: Database, reads: readonly Read[]): Promise<Readonly
 				const rows = read.principal === principal ? await answerOf(data, site, read) : undefined
 				if (rows === undefined || model === undefined) continue
 				const grant = read.via === 'reference' ? undefined : read.authority.resolve(read.capability)
-				const question = { principal, ...standingQuestion(grant) }
+				const question = grant === undefined ? { principal, relations: [], grants: [] } : standingQuestion(grant)
 				const standing = await standingOf(models, relations, await transaction.session(), question, new Date(), 500)
 				if (standing === null) throw new Error('the world outgrew the limit of a standing')
 				seen.set(read, { rows, standing, reach: grant === undefined ? referenceReach(model) : liveReach(relations, model, grant, standing) })
@@ -279,6 +300,18 @@ async function see(database: Database, reads: readonly Read[]): Promise<Readonly
 		}
 	}))
 	return seen
+}
+
+/** What the application shows of its papers beside their readers, in a project or in all of them, with the topic that tells of it. */
+function publishedPapers(world: World): ReadonlyMap<string, readonly Row[]> {
+	const shown = (world.get('papers') ?? []).filter((paper) => paper['state'] === 'out')
+		.map(({ id, title, project_id, org_id }) => ({ id, title, project_id, org_id }))
+	const places = new Map<string, readonly Row[]>([['papers.published@*', shown]])
+	for (const project of world.get('projects') ?? []) {
+		const node = topicNode('project', [String(project['org_id']), String(project['id'])])
+		places.set(topicOf('papers.published', node), shown.filter((paper) => paper.project_id === project['id'] && paper.org_id === project['org_id']))
+	}
+	return places
 }
 
 /** The rows of `table` whose ignored columns, or columns with a right of their own, one write changed. */
@@ -318,6 +351,9 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 		})
 		afterAll(async () => backend?.close())
 
+		/** What the whole run met of the two kinds of topic few writes touch. */
+		let published = 0
+		let byName = 0
 		const seeds = Number(process.env['LIVE_SEEDS'] ?? LENGTH[dialect].seeds)
 		const steps = Number(process.env['LIVE_STEPS'] ?? LENGTH[dialect].steps)
 		for (let seed = 1; seed <= seeds; seed++) {
@@ -344,8 +380,7 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 						if (error instanceof Error && /constraint/i.test(error.message)) continue
 						throw error
 					}
-					const written = new Set((await backend.rows(`select topic from ${LIVE_CHANGES_TABLE}`)).map((row) => String(row['topic'])))
-					await backend.run(`delete from ${LIVE_CHANGES_TABLE}`)
+					const written = await deliver(backend)
 					const changedWorld = await worldOf(backend)
 					const after = await see(backend.database, [...before.keys()])
 					for (const [read, was] of before) {
@@ -356,9 +391,20 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 						const differs = !same(news(read, was.rows, quietly), news(read, is?.rows ?? [], quietly))
 						if (heard.length > 0 && !differs) throw new Error(`told of a change they do not see\n${context}`)
 						if (heard.length > 0) told++
+						if (heard.length > 0 && read.viewed) byName++
 						const missed = was.reach.whole && heard.length === 0 && differs
+						// A view is asked about the rows a statement wrote, as they are now: of those a reader misses none.
+						const [, target] = statement.match(/^(?:insert into|update|delete from) (\w+)/) ?? []
+						const known = new Set(news(read, was.rows, quietly).map((row) => JSON.stringify(row)))
+						const fresh = news(read, is?.rows ?? [], quietly).some((row) => !known.has(JSON.stringify(row)))
+						if (read.viewed && target === read.table && fresh && heard.length === 0) throw new Error(`a reader of the view is not told\n${context}`)
 						if (missed && read.table !== 'audits' && same(was.standing, is?.standing)) throw new Error(`not told of a change they see\n${context}`)
 						if (differs) changed++
+					}
+					const shown = publishedPapers(changedWorld)
+					for (const [topic, papers] of publishedPapers(world)) {
+						expect(written.has(topic), `${statement}\n${topic}`).toBe(!same(papers, shown.get(topic) ?? []))
+						if (written.has(topic)) published++
 					}
 				}
 				// The run met both cases often, so its silence says something.
@@ -366,6 +412,11 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 				expect(changed).toBeGreaterThan(steps)
 			}, 600_000)
 		}
+
+		test('the run met what the application shows of a table and the readers of a view', () => {
+			expect(published).toBeGreaterThan(seeds)
+			expect(byName).toBeGreaterThan(seeds)
+		})
 	})
 }
 

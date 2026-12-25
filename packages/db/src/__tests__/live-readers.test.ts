@@ -1,0 +1,255 @@
+// Who reads a changed row, where an access view says it (`live.readers`, ADR-0106): the trigger marks the row, and the
+// view is asked after the commit. Whether the readers named are the right ones, `live-topics.test.ts` judges by random
+// writes; here is what a write never pays, what is not asked at all, and what a right taken away in the meantime does.
+
+import { openTestPostgres } from '@fabrika/db/testing'
+import { installLiveTriggers, PostgresDatabase } from '@fabrika/platform-node'
+import { SQL } from 'bun'
+import { afterEach, describe, expect, test } from 'bun:test'
+import { z } from 'zod/v4'
+import { type Database, sessionOf, type SqlDialect } from '../database'
+import { LIVE_READERS, type Told, toldOf } from '../live-readers'
+import { liveTables } from '../live-tables'
+import { LIVE_MARKS, postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
+import { FRAMEWORK_MIGRATIONS } from '../migrations'
+import { SQLITE_FRAMEWORK_MIGRATIONS } from '../migrations-sqlite'
+import { readTables } from '../policy'
+import { openSqlite } from '../sqlite'
+import { bunSqliteStorage } from '../sqlite-bun'
+
+const url = process.env['FABRIKA_TEST_POSTGRES_URL']
+if (url === undefined) console.info('live-readers.test.ts: the Postgres half is skipped; set FABRIKA_TEST_POSTGRES_URL to run it')
+
+const live = liveTables(readTables(
+	{
+		shelves: { columns: ['id'], foreignKeys: [] },
+		books: { columns: ['id', 'shelf_id', 'title', 'price', 'owner'], foreignKeys: [{ columns: ['shelf_id'], table: 'shelves', references: ['id'] }] },
+		borrowers: { columns: ['book', 'who'], foreignKeys: [], view: true },
+	},
+	{
+		shelves: { scope: { dimension: 'shelf' }, actions: { read: 'books.read' } },
+		books: {
+			scope: { child: 'shelves' },
+			actions: { read: ['books.read', 'price.read'] },
+			columns: { price: { read: 'price.read' } },
+			access: { borrowed: { view: 'borrowers', row: 'book', principal: 'who' } },
+			live: { readers: ['borrowed'], person: 'owner' },
+		},
+	},
+	{
+		dimensions: { shelf: {} },
+		actions: { 'books.read': 'Read', 'price.read': 'See the price' },
+		relations: { borrowed: { dimension: 'shelf' } },
+	},
+))
+
+const topicRows = z.array(z.object({ topic: z.string() }))
+
+interface World {
+	readonly database: Database
+	/** Runs the statements in one transaction and answers what it told, as whoever delivers takes it. */
+	readonly commit: (...statements: readonly string[]) => Promise<Told>
+	readonly close: () => Promise<void>
+}
+
+const TABLES = (key: string): string =>
+	`create table shelves (id text primary key);
+create table books (id ${key} primary key, shelf_id text not null references shelves (id), title text not null default 'T', price integer, owner text);
+create table loans (book_id ${key} not null, who text not null);
+create view borrowers as select book_id as book, who from loans where 1 = 1;
+insert into shelves values ('a'), ('b');`
+
+const frameworkSql = (migrations: readonly { readonly name: string; readonly sql: string }[]): string =>
+	migrations.find((migration) => migration.name.endsWith('live_changes.sql'))?.sql ?? ''
+
+async function openWorldOnSqlite(key: string): Promise<World> {
+	const storage = bunSqliteStorage()
+	for (const sql of [frameworkSql(SQLITE_FRAMEWORK_MIGRATIONS), TABLES(key)]) storage.sql.exec(sql)
+	for (const trigger of sqliteLiveTriggers(live)) storage.sql.exec(trigger.sql)
+	return {
+		database: openSqlite(storage),
+		commit: async (...statements) =>
+			storage.transactionSync(() => {
+				for (const statement of statements) storage.sql.exec(statement)
+				const told = topicRows.parse(storage.sql.exec('select topic from fabrika_live_changes').toArray())
+				storage.sql.exec('delete from fabrika_live_changes')
+				return toldOf(live, told.map((row) => row.topic))
+			}),
+		close: async () => {},
+	}
+}
+
+async function openWorldOnPostgres(key: string): Promise<World> {
+	const schema = `live_${Bun.randomUUIDv7().replaceAll('-', '').slice(-12)}`
+	const sql = new SQL({ url, adapter: 'postgres', max: 4, connection: { search_path: schema } })
+	await sql.unsafe(`create schema ${schema}`)
+	for (const text of [frameworkSql(FRAMEWORK_MIGRATIONS), TABLES(key)]) await sql.unsafe(text)
+	const owner = PostgresDatabase.connect(url ?? '', { max: 1 })
+	await installLiveTriggers(owner, schema, postgresLiveTriggers(schema, live))
+	await owner.close()
+	const database = openTestPostgres({ url: url ?? '', schema, max: 2 })
+	return {
+		database,
+		commit: async (...statements) =>
+			await sql.begin(async (tx) => {
+				for (const statement of statements) await tx.unsafe(statement)
+				const told = topicRows.parse(await tx.unsafe('select topic from fabrika_live_changes where tx = pg_current_xact_id()'))
+				return toldOf(live, told.map((row) => row.topic))
+			}),
+		close: async () => {
+			await database.close()
+			await sql.unsafe(`drop schema ${schema} cascade`)
+			await sql.close()
+		},
+	}
+}
+
+/** `count` rows in one statement, `row` said of the number `n` of each. */
+const numbered = (into: string, count: number, row: string): string =>
+	`insert into ${into} with recursive c (n) as (select 1 union all select n + 1 from c where n < ${count}) select ${row} from c`
+const BOOK = "insert into books (id, shelf_id) values ('1', 'a')"
+const stable = (topics: readonly string[]): string[] => topics.map((topic) => topic.replace(/:[0-9a-f]{12}/, ':price')).sort()
+/** Every topic of the readers `who` of a book on the shelf `a`. */
+const heard = (...who: readonly string[]): string[] =>
+	who.flatMap((person) => [`books%borrowed#${person}@*`, `books%borrowed#${person}@shelf/a`]).sort()
+
+function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void {
+	describe.skipIf(dialect === 'postgres' && url === undefined)(`on ${dialect}`, () => {
+		const opened: World[] = []
+		const worldOf = async (key = 'text'): Promise<World> => {
+			const world = await open(key)
+			opened.push(world)
+			return world
+		}
+		afterEach(async () => {
+			for (const world of opened.splice(0)) await world.close()
+		})
+		const ask = async (world: World, told: Told): Promise<string[]> =>
+			stable((await Promise.all(told.marked.map((rows) => rows.topics(sessionOf(world))))).flat())
+		const after = async (world: World, ...statements: readonly string[]): Promise<string[]> => await ask(world, await world.commit(...statements))
+
+		test('each reader is named, and nobody whom the view does not list', async () => {
+			const world = await worldOf()
+			await world.commit("insert into loans values ('1', 'ann'), ('1', 'b/~=@#b'), ('2', 'cyril')")
+			const both = heard('ann', 'b~1~0=@#b')
+			expect(await after(world, BOOK)).toEqual(both)
+			expect(await after(world, "update books set title = 'Two'")).toEqual(both)
+			expect(await after(world, 'update books set title = title')).toEqual([])
+			expect(await after(world, 'update books set price = 3')).toEqual(both.map((topic) => topic.replace('borrowed', 'borrowed:price')))
+			// Of a row that moved they learn where it is. Where it was, and that it is gone, the view no longer says.
+			expect(await after(world, "update books set shelf_id = 'b'")).toEqual(both.map((topic) => topic.replace('shelf/a', 'shelf/b')))
+			expect(await after(world, 'delete from books')).toEqual([])
+		})
+
+		test.each(['integer', ...(dialect === 'postgres' ? ['uuid', 'bigint'] : [])])('a row is found by a key of type %s', async (type) => {
+			const world = await worldOf(type)
+			const id = type === 'uuid' ? "'0199f1d2-0000-7000-8000-00000000000a'" : '1234567'
+			expect(await after(world, `insert into loans values (${id}, 'ann')`, `insert into books (id, shelf_id) values (${id}, 'a')`)).toEqual(heard('ann'))
+		})
+
+		test('a row is found whatever the view makes of its key', async () => {
+			const world = await worldOf('integer')
+			await world.commit(
+				'drop view borrowers',
+				"create view borrowers as select book_id + 0 as book, who from loans union select -book_id, 'nobody' from loans",
+			)
+			expect(await after(world, "insert into loans values (7, 'ann')", "insert into books (id, shelf_id) values (7, 'a')")).toEqual(heard('ann'))
+		})
+
+		test('a view is asked once for a transaction, however many rows and statements it had', async () => {
+			const world = await worldOf()
+			const told = await world.commit(
+				numbered('loans', 50, "cast(n as text), 'reader' || (n % 2)"),
+				numbered('books (id, shelf_id)', 50, "cast(n as text), 'a'"),
+				"update books set price = 1 where id = '1'",
+				"update books set title = 'Two' where id = '2'",
+			)
+			expect(told.marked).toHaveLength(1)
+			expect(await ask(world, told)).toEqual(
+				[...heard('reader0', 'reader1'), ...heard('reader1').map((topic) => topic.replace('borrowed', 'borrowed:price'))].sort(),
+			)
+		})
+
+		test('nobody is asked about an import, and nobody is named of a crowd', async () => {
+			const world = await worldOf()
+			const books = (count: number): string => numbered('books (id, shelf_id)', count, "cast(n as text), 'a'")
+			await world.commit(numbered('loans', LIVE_READERS, "'1', 'reader' || n"))
+			expect((await world.commit(books(LIVE_MARKS.rows))).marked).toHaveLength(1)
+			await world.commit('delete from books')
+			// The rows are still told to whoever reads them all, so a large write is not lost, only slower to some.
+			expect(await world.commit(books(LIVE_MARKS.rows + 1))).toEqual({ topics: expect.arrayContaining(['books@*', 'books@shelf/a']), marked: [] })
+			await world.commit('delete from books')
+
+			expect(await after(world, BOOK)).toHaveLength(2 * LIVE_READERS)
+			await world.commit("insert into loans values ('1', 'one more')")
+			expect(await after(world, "update books set title = 'Two'")).toEqual([])
+		})
+
+		test('row by row an import stops being marked too', async () => {
+			const world = await worldOf()
+			await world.commit(numbered('shelves', LIVE_MARKS.topics, "'s' || n"))
+			const told = await world.commit(numbered('books (id, shelf_id)', LIVE_MARKS.topics, "'x' || n, 's' || n"), BOOK)
+			expect(told.topics).toContain('books@shelf/a')
+			expect(told.marked).toEqual([])
+		})
+
+		test('a row for one person is told to them alone, whomever else the view lists', async () => {
+			const world = await worldOf()
+			await world.commit("insert into loans values ('1', 'ann'), ('1', 'bob')")
+			expect(await after(world, "insert into books (id, shelf_id, owner) values ('1', 'a', 'ann')")).toEqual(heard('ann'))
+			expect(await after(world, "update books set owner = 'eva'")).toEqual([])
+			expect(await after(world, 'update books set owner = null')).toEqual(heard('ann', 'bob'))
+		})
+
+		test('a view that fails takes no write with it, and whoever delivers learns of it', async () => {
+			const world = await worldOf()
+			const failing = dialect === 'postgres' ? '1 / (length(who) - 3)' : 'abs(-9223372036854775805 - length(who))'
+			await world.commit('drop view borrowers', `create view borrowers as select book_id as book, who from loans where ${failing} is not null`)
+			const told = await world.commit("insert into loans values ('1', 'ann')", BOOK)
+			expect(told.topics).toEqual(expect.arrayContaining(['books@*', 'books@shelf/a']))
+			expect(told.marked.map(({ table, view }) => [table, view])).toEqual([['books', 'borrowers']])
+			expect(await ask(world, told).catch((error: unknown) => error)).toMatchObject({ name: 'DatabaseError' })
+			await world.commit('drop view borrowers')
+			expect(await ask(world, await world.commit("update books set title = 'Two'")).catch((error: unknown) => error)).toMatchObject({
+				name: 'DatabaseError',
+			})
+		})
+
+		test('whoever lost the right by the time it is delivered is not named', async () => {
+			const world = await worldOf()
+			await world.commit("insert into loans values ('1', 'ann'), ('1', 'bob')")
+			const told = await world.commit(BOOK)
+			await world.commit("delete from loans where who = 'ann'")
+			expect(await ask(world, told)).toEqual(heard('bob'))
+		})
+	})
+}
+
+suite('sqlite', openWorldOnSqlite)
+suite('postgres', openWorldOnPostgres)
+
+test.skipIf(url === undefined)('nor is one who lost it before the write that marked the row was committed', async () => {
+	const world = await openWorldOnPostgres('text')
+	const other = new SQL({ url, adapter: 'postgres', max: 1, connection: { search_path: world.database.schema ?? '' } })
+	try {
+		await world.commit("insert into loans values ('1', 'ann'), ('1', 'bob')")
+		const topics = await other.begin(async (tx) => {
+			await tx.unsafe(BOOK)
+			// Confirmed to whoever took the right away, while the write that began before is still open.
+			await world.commit("delete from loans where who = 'ann'")
+			return topicRows.parse(await tx.unsafe('select topic from fabrika_live_changes where tx = pg_current_xact_id()')).map((row) => row.topic)
+		})
+		const named = await Promise.all(toldOf(live, topics).marked.map((rows) => rows.topics(sessionOf(world))))
+		expect(stable(named.flat())).toEqual(heard('bob'))
+	} finally {
+		await other.close()
+		await world.close()
+	}
+})
+
+test("a topic whose person or node holds the mark's sign is told as it is, and a mark of another release to nobody", () => {
+	const written = ['books#a=b@*', 'books@shelf/a=b', 'books%lent=1', 'books%borrowed=a=b', 'books=1']
+	const { topics, marked } = toldOf(live, written)
+	expect(topics).toEqual(['books#a=b@*', 'books@shelf/a=b'])
+	expect(marked).toHaveLength(1)
+})

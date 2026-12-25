@@ -38,6 +38,8 @@ import {
 	isSchemaOutput,
 	JOB_SITE_PREFIX,
 	type JobMailer,
+	type LiveStreamArtifact,
+	type LiveTableArtifact,
 	LOCALES,
 	MESSAGE_KINDS,
 	type MountArtifact,
@@ -2767,12 +2769,52 @@ function liveTableChanges(baseline: ContractArtifact, candidate: ContractArtifac
 function liveChanges(name: string, from: TablePolicyArtifact | undefined, { live }: TablePolicyArtifact): Line[] {
 	const silent = `No open page hears that \`${name}\` changed`
 	if (live === undefined) return from === undefined ? [neutral(silent)] : from.live === undefined ? [] : [narrowing(silent)]
-	const lines = from !== undefined && from.live === undefined ? [widening(`An open page hears that a row of \`${name}\` it may read changed`)] : []
+	const lines = [
+		...(from !== undefined && from.live === undefined ? [widening(`An open page hears that a row of \`${name}\` it may read changed`)] : []),
+		...publishedChanges(name, publishedOf(from?.live), publishedOf(live)),
+		...readerChanges(name, from?.live, live),
+	]
 	const before = from?.live?.person ?? null
 	if (live.person === before) return lines
 	const filled = `A change of a row of \`${name}\` with \`${live.person ?? before}\` filled is told to`
 	if (live.person === null) return [...lines, widening(`${filled} everybody who may read the row, not to that person alone`)]
 	return [...lines, (from === undefined ? neutral : before === null ? narrowing : widening)(`${filled} that person alone`)]
+}
+
+const publishedOf = (live: TablePolicyArtifact['live']): LiveStreamArtifact | undefined => live?.streams.find((stream) => stream.kind === 'published')
+
+/** `live.published`: who learns of these changes need not read the table, so more of it told is more shown. */
+function publishedChanges(name: string, was: LiveStreamArtifact | undefined, is: LiveStreamArtifact | undefined): Line[] {
+	if (is === undefined) {
+		return was === undefined
+			? []
+			: [narrowing(`An open page whose reader may not read \`${name}\` no longer hears that what the application shows of it changed`)]
+	}
+	const rows = is.when === null ? 'any row' : `a row with ${shown(canonicalJson(is.when))}`
+	const line = `An open page hears that ${
+		listOf(is.columns, 'nothing')
+	} of ${rows} of \`${name}\` changed, also where its reader may not read the table`
+	if (was === undefined) return [widening(line)]
+	const same = canonicalJson(was.when) === canonicalJson(is.when)
+	const gained = is.columns.some((column) => !was.columns.includes(column))
+	if (same && !gained) return was.columns.length === is.columns.length ? [] : [narrowing(line)]
+	return [widening(line)]
+}
+
+/** `live.readers`: whom the view lists is the relation's own line; here only that they now hear at once. */
+function readerChanges(name: string, from: TablePolicyArtifact['live'], to: LiveTableArtifact): Line[] {
+	const views = (live: TablePolicyArtifact['live']): string[] =>
+		[...new Set((live?.streams ?? []).flatMap((stream) => stream.readers?.view ?? []))].sort()
+	const [before, after] = [views(from), views(to)]
+	return [
+		...after.filter((view) => !before.includes(view))
+			.map((view) =>
+				neutral(`An open page of whoever view \`${view}\` lists hears at once that a row of \`${name}\` changed; the view is asked after each write`)
+			),
+		...before.filter((view) => !after.includes(view)).map((view) =>
+			neutral(`An open page of whoever view \`${view}\` lists asks by the clock whether a row of \`${name}\` changed`)
+		),
+	]
 }
 
 /**

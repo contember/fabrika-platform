@@ -46,7 +46,7 @@ So nobody declares which column splits a table. What can be judged from the row 
 cannot be is not told: the page refreshes it by the clock, every 15 s, as every page does without a connection. That is
 
 - a condition that reads another row or the time,
-- rows that a view lists (`access`), such as a conversation whose members read from the day they joined,
+- rows that a view lists (`access`), unless the application asks for its readers by name (below),
 - rows another row reveals (`reveals`, `readThrough`), and rows under a node that only a deeper grant reaches.
 
 ### Who hears a topic
@@ -57,12 +57,17 @@ object, or the nodes its relations reach. `liveReach` turns the capability into 
 page also asks by the clock. Where a caller's relations reach is read from the database once for a request, by the same
 rows and conditions that the reads themselves use.
 
+**A topic never leaves the server.** It names a table, a node and at times a person, and the names alone say what there
+is. Whoever delivers a change gives the page an identifier of the page's own read and nothing else.
+
 **This is held by a test that knows nothing of topics.** `live-topics.test.ts` writes random rows into an application
 that has every form of the policy once, and asks each of some two thousand reads before and after. A reader whose topic
 was written while their answer stayed the same was told of something hidden; one whose answer changed while no topic of
 theirs was written has a stale page. Both fail, on both databases.
 
-Two exceptions, each declared by the application or decided here:
+### What an application may declare
+
+Nothing has to be. Two things that change without being news:
 
 - **`live: { ignore: ['…'] }`** names columns whose change is no news to anybody, such as the time a row was last opened.
 - **The version column** moves with every write of its row. Where the row has columns that are ignored or kept for some
@@ -71,7 +76,32 @@ Two exceptions, each declared by the application or decided here:
 
 `live: { person: '…' }` names a column with the one person a row is for. A change of a row with a value in it is told to
 that person alone, though others could read the row. **`live: false`** says that nobody hears of the table, which is right
-for a log. The approval page of a deploy shows a line for a table nobody hears of and for one that is told to one person.
+for a log.
+
+**`live: { published: { when: { state: { eq: 'out' } }, columns: ['title'] } }`** is for what the application shows to
+people who may not read the table, by a view or a query of its own: a stream `notes.published` of the rows that condition
+admits, told when one of those columns changes. The condition reads the row alone, as a trigger has nothing else at hand.
+A new version of the row is not told there, or it would say that a column nobody showed them changed.
+
+**`live: { readers: ['<relation>'] }`** is for rows that a view lists, such as a conversation whose members each read from
+the day they joined. No topic fits all its members, as a message that one of them must not see would be told to them too.
+
+- **The trigger asks nobody.** It marks the row, `messages%member=<key>`, and whoever delivers the change asks the view who
+  reads the marked rows, **once for a transaction and after its commit**, then tells those people by name. The write pays
+  for one more row, and nothing waits for the view while the write holds its locks.
+- **Whoever has lost the right by then is not named**, even when the write began while they still had it. Nor is anybody
+  told that a row left the view: their page finds out by the clock, as before.
+- **A view that fails takes no write with it.** Whoever delivers logs the error with the names of the table and the view,
+  each time, and the readers' pages ask by the clock. The other choice, the view inside the trigger, was built and
+  measured. A write would then fail for a reason that is not its own, or the trigger would have to swallow the error.
+- **An import asks about nobody.** A transaction that marks more than 100 rows of the table, or tells more than 1,000
+  topics, is not asked about, and where the view answers with more than 1,000 readers, counted for each row, none of them
+  is told. All of them learn of it by the clock, within 15 s, as they do of everything without this declaration. A person
+  changes some rows at a time, so a larger write is an import or a backfill, and the limits keep what is asked after one
+  transaction to a few milliseconds and what is told of it to one message to each hub.
+
+The approval page of a deploy says which tables nobody hears of, which are told to one person, what is published, and which
+views are asked for readers. **None of these moves the digest of the contract**, so that page is where they are seen.
 
 ### Where it is written
 
@@ -96,8 +126,13 @@ the declaration away takes the triggers with it, and an application that never h
 **A write never fails because of a trigger.** A migration may drop or rename a column that a trigger reads, and the version
 still serving would then fail on its next write. So the migration's own transaction ends by dropping the live triggers of
 such a table, and the step puts them back in their new form. What is written in between is told to nobody, and a page
-asks again when its grant ends. After a rollback the database may lack a column the older contract reads; its table gets
-no triggers, which the deploy's log says.
+asks again when its grant ends.
+
+**A deploy does not end well while a live table has no triggers.** Where a migration took away a column that the contract
+still reads, the step fails with `live_triggers_missing`, and so does the deploy. A step that failed for another reason is
+made up by the next deploy, which compares the catalog again though it has no migration to run. One case is let through:
+after a rollback the database is ahead of the release, which its ledger shows, and may lack what the older contract reads.
+Refusing it would take away the way back. The log then names the tables, and their pages ask by the clock.
 
 **Inside a migration nothing is written down.** An application deployed is a new release to every page, so they load
 again anyway, and a backfill of a million rows would only slow the migration down.
@@ -109,10 +144,14 @@ triggers must not make the same contract look like another.
 ## Consequences
 
 - An application turns `realtime` on, and its pages hear of whatever any writer changes. Nobody writes a topic by hand.
-- **Every write of a live table costs more.** The trigger reads the changed rows once and writes a few rows of topics.
+- **Every write of a live table costs more.** The trigger reads the changed rows once and writes a few rows of topics. In a
+  table of 300,000 rows with `readers`, on Postgres, one insert took 0.1 to 0.2 ms longer (median), and a statement of
+  10,000 rows about half as long again. The view was asked for 2 ms after the commit. Asked in the trigger it had made the
+  same insert 1.5 to 3 ms longer, all of it inside the application's own locks.
 - A narrow right makes a stream of its own, so a table with many conditions is told under many names. The application
   pays for that with each write, and a reader with several of those rights subscribes to several topics.
-- A relation whose rows a view lists refreshes by the clock. That is the price of a view: it can say anything.
+- A relation whose rows a view lists refreshes by the clock, or costs a query after each transaction that wrote the table.
+  That is the price of a view: it can say anything.
 - **Not told:** `truncate` on Postgres, and on SQLite the row that `insert or replace` removes. Neither is a statement the
   data layer writes.
 - The triggers of an application on Postgres come from the release of the platform that deployed it, and the topics of a
@@ -131,5 +170,8 @@ triggers must not make the same contract look like another.
   access made outside the endpoint that makes it.
 - **Split a table by a column the application names** (`visibility`, say). It covers one form of a condition, and a wrong
   declaration leaks. The conditions are in the policy, so the split can be exactly them.
+- **Ask the view in the trigger, who reads the row.** Nothing would be left for later. But every write waits for it, holding
+  its locks, a view that fails takes the write with it, and SQLite, which has no trigger for a statement, would ask once
+  for each row.
 - **Migrations that create the triggers.** Every change of a policy would need one, an older migration would create a
   trigger of an older policy, and an application that turns `realtime` off would keep them.

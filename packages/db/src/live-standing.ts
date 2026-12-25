@@ -3,12 +3,12 @@
 
 import type { RelationSources } from './authority'
 import { ownEntry, setOwn } from './builtins'
-import type { ContainerGrant } from './capability'
-import { conditionArtifact } from './conditions'
+import type { CapabilityGrant, ContainerGrant } from './capability'
+import { byRowAlone, conditionArtifact } from './conditions'
 import { runFixedStatement, type Session, type SqlDialect } from './database'
 import { QueryRefusedError } from './errors'
 import type { LiveNode, LiveStanding } from './live-reach'
-import { byRowAlone, nodesOf } from './live-tables'
+import { nodesOf } from './live-tables'
 import { conditionSql, quoted } from './live-triggers'
 import { modelOf, type RelationSource, type TableModels } from './policy'
 import { ownerOf } from './store'
@@ -18,6 +18,15 @@ export interface StandingQuestion {
 	readonly principal: string
 	readonly relations: readonly string[]
 	readonly grants: readonly ContainerGrant[]
+}
+
+/** What `liveReach` has to know of where the caller stands to say what `grant` reaches; a Ref brings its own node. */
+export function standingQuestion(grant: CapabilityGrant): StandingQuestion {
+	if (grant.kind !== 'ref' && grant.kind !== 'within') return { principal: grant.principal, relations: [], grants: [] }
+	const relations = grant.relations.map((hold) => hold.relation)
+	if (grant.kind === 'ref') return { principal: grant.principal, relations, grants: [] }
+	const given = grant.values === 'all' ? [] : [{ dimension: grant.dimension, values: grant.values }, ...grant.containers, ...grant.contained]
+	return { principal: grant.principal, relations, grants: [...given, ...grant.relations.flatMap((hold) => hold.inside ?? [])] }
 }
 
 /** `endsAt`: the soonest end of a relation in it, in epoch milliseconds, or `null` where none ends by itself. */

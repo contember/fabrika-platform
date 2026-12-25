@@ -1,4 +1,11 @@
-import { canonicalArtifactDigest, canonicalArtifactJson, canonicalizeArtifact, type ContractArtifact, contractDigest } from '@fabrika/auth-core'
+import {
+	canonicalArtifactDigest,
+	canonicalArtifactJson,
+	canonicalizeArtifact,
+	type ContractArtifact,
+	contractDigest,
+	type LiveTableArtifact,
+} from '@fabrika/auth-core'
 import { tablePolicies } from '@fabrika/db/tables'
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
@@ -383,12 +390,12 @@ describe('a contract that declares live connections (ADR-0105)', () => {
 		liveTables,
 	)
 
-	const told = {
+	const told: LiveTableArtifact = {
 		key: 'id',
 		nodes: [{ dimension: 'workspace', column: 'workspace_id' }, { dimension: 'note', column: 'id' }],
 		person: null,
 		version: null,
-		streams: [{ name: 'notes', when: null, columns: ['created_by', 'id', 'title', 'version', 'workspace_id'], rows: true }],
+		streams: [{ name: 'notes', when: null, columns: ['created_by', 'id', 'title', 'version', 'workspace_id'], kind: 'rows', readers: null }],
 	}
 
 	test('gains its own field, two rows, a reserved prefix and what is told of each table, and nothing else', () => {

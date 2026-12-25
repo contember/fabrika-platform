@@ -6,8 +6,8 @@
 
 import { type ConditionArtifact, type LiveStreamArtifact, type LiveTableArtifact, sha256Hex } from '@fabrika/auth-core'
 import { freeze, hasOwn, inSet, nameSet, namesOf, ownEntry, ownKeys, setOwn } from './builtins'
-import { conditionArtifact, type ConditionModel } from './conditions'
-import { type Container, includes, modelOf, type TableModel, tableModels, type Tables } from './policy'
+import { byRowAlone, conditionArtifact, type ConditionModel } from './conditions'
+import { type Container, includes, modelOf, type ReaderView, type TableModel, tableModels, type Tables } from './policy'
 
 /** What is told of each table's changes, by table: only the tables somebody hears of. */
 export type LiveTables = Readonly<Record<string, LiveTableArtifact>>
@@ -16,26 +16,8 @@ export type LiveTables = Readonly<Record<string, LiveTableArtifact>>
 export interface RowStream {
 	readonly name: string
 	readonly when: ConditionModel | undefined
-}
-
-/** Whether a condition is settled by the row's own columns, whatever the time: only such a one can be judged in a trigger. */
-export function byRowAlone(condition: ConditionModel): boolean {
-	switch (condition.kind) {
-		case 'all':
-		case 'any':
-			for (let index = 0; index < condition.terms.length; index++) {
-				const term = condition.terms[index]
-				if (term !== undefined && !byRowAlone(term)) return false
-			}
-			return true
-		case 'not':
-			return byRowAlone(condition.term)
-		case 'some':
-			return false
-		case 'test':
-			// A literal or a list of them; the one object is the statement's clock.
-			return condition.hops.length === 0 && (typeof condition.value !== 'object' || Array.isArray(condition.value))
-	}
+	/** The view that says to whom each change is told, by name. */
+	readonly readers?: ReaderView
 }
 
 const shortHash = (text: string): string => sha256Hex(text).slice(0, 12)
@@ -58,6 +40,17 @@ export function rowStream(model: TableModel, action: string, relation?: string):
 	}
 	const when: ConditionModel = terms.length === 1 ? first : freeze({ kind: 'all', terms: freeze(terms) })
 	return byRowAlone(when) ? { name: `${model.name}?${shortHash(JSON.stringify(conditionArtifact(when)))}`, when } : undefined
+}
+
+/** The rows of `rows` as the access view of `relation` lists them, told to each reader by name; `undefined` unless declared. */
+export function readerStream(model: TableModel, rows: RowStream, relation: string): RowStream | undefined {
+	const readers = model.live?.readers.find((view) => view.relation === relation)
+	return readers === undefined ? undefined : { ...rows, name: `${rows.name}%${relation}`, readers }
+}
+
+/** The stream of what the application shows of the table beside its own readers (`live.published`). */
+export function publishedStream(model: TableModel): RowStream | undefined {
+	return model.live?.published === undefined ? undefined : { name: `${model.name}.published`, when: model.live.published.when }
 }
 
 /** The stream of the columns that `actions` alone read, in the rows of `rows`. */
@@ -97,6 +90,8 @@ export function nodesOf(model: TableModel): readonly Container[] {
 	return [...own, ...model.chain].reverse()
 }
 
+const conditionOf = (rows: RowStream): ConditionArtifact | null => rows.when === undefined ? null : conditionArtifact(rows.when)
+
 /** What the triggers of a table write; `undefined` where nobody learns of its changes: `live: false`, and a view. */
 export function liveTableOf(model: TableModel): LiveTableArtifact | undefined {
 	if (model.view || model.live?.off === true) {
@@ -112,12 +107,13 @@ export function liveTableOf(model: TableModel): LiveTableArtifact | undefined {
 	const streams: Record<string, LiveStreamArtifact> = {}
 	const add = (rows: RowStream | undefined, action: string | undefined): void => {
 		if (rows === undefined) return
-		const when: ConditionArtifact | null = rows.when === undefined ? null : conditionArtifact(rows.when)
-		if (!hasOwn(streams, rows.name)) setOwn(streams, rows.name, { name: rows.name, when, columns: open, rows: true })
+		const when = conditionOf(rows)
+		const readers = rows.readers === undefined ? null : { view: rows.readers.view, row: rows.readers.row, principal: rows.readers.principal }
+		if (!hasOwn(streams, rows.name)) setOwn(streams, rows.name, { name: rows.name, when, columns: open, kind: 'rows', readers })
 		for (const group of restricted) {
 			if (action !== undefined && !includes(group.actions, action)) continue
 			const name = columnStream(rows, group.actions)
-			if (!hasOwn(streams, name)) setOwn(streams, name, { name, when, columns: [...group.columns].sort(), rows: false })
+			if (!hasOwn(streams, name)) setOwn(streams, name, { name, when, columns: [...group.columns].sort(), kind: 'columns', readers })
 		}
 	}
 	if (model.actions.readAny) {
@@ -126,6 +122,17 @@ export function liveTableOf(model: TableModel): LiveTableArtifact | undefined {
 	for (const action of readers(model)) {
 		add(rowStream(model, action), action)
 		for (const relation of ownKeys(model.relationWhen)) add(rowStream(model, action, relation), action)
+	}
+	for (const action of model.actions.read) {
+		for (const { relation } of model.live?.readers ?? []) {
+			const rows = rowStream(model, action, relation)
+			if (rows !== undefined) add(readerStream(model, rows, relation), action)
+		}
+	}
+	const published = publishedStream(model)
+	if (published !== undefined) {
+		const columns = [...model.live?.published?.columns ?? []].sort()
+		setOwn(streams, published.name, { name: published.name, when: conditionOf(published), columns, kind: 'published', readers: null })
 	}
 	const names = ownKeys(streams)
 	// Sorted, as everything here that has no order of its own: the triggers are compared by their text.

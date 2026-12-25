@@ -49,6 +49,17 @@ create table files (
 create table remarks (
 	id text not null primary key, project_id text not null, org_id text not null, body text not null, for_principal text, ${project}
 );
+create table papers (
+	id text not null primary key, project_id text not null, org_id text not null, title text not null, state text not null, draft text, price integer,
+	version integer not null default 1, unique (id, project_id, org_id), ${project}
+);
+create table paper_people (
+	id text not null primary key, paper_id text not null, project_id text not null, org_id text not null, principal_id text not null,
+	foreign key (paper_id, project_id, org_id) references papers (id, project_id, org_id) on update cascade on delete cascade
+);
+create view paper_readers as
+	select p.paper_id, p.principal_id from paper_people p
+	union select p.id, m.principal_id from papers p join project_people m on m.project_id = p.project_id where m.role = 'other' and not m.revoked;
 create table desks (id text not null primary key, org_id text not null references orgs (id) on update cascade on delete cascade, owner text not null, unique (id, org_id));
 create table reminders (
 	id text not null primary key, desk_id text not null, org_id text not null, body text not null,
@@ -102,6 +113,18 @@ export interface DB {
 	}
 	files: { id: string; task_id: string; project_id: string; org_id: string; name: string }
 	remarks: { id: string; project_id: string; org_id: string; body: string; for_principal: string | null }
+	papers: {
+		id: string
+		project_id: string
+		org_id: string
+		title: string
+		state: string
+		draft: string | null
+		price: number | null
+		version: number
+	}
+	paper_people: { id: string; paper_id: string; project_id: string; org_id: string; principal_id: string }
+	paper_readers: { paper_id: string | null; principal_id: string | null }
 	desks: { id: string; org_id: string; owner: string }
 	reminders: { id: string; desk_id: string; org_id: string; body: string }
 	threads: { id: string; org_id: string; title: string }
@@ -120,7 +143,7 @@ const task = { columns: ['task_id', 'project_id', 'org_id'], table: 'tasks', ref
 const desk = { columns: ['desk_id', 'org_id'], table: 'desks', references: ['id', 'org_id'] } as const
 const thread = { columns: ['thread_id', 'org_id'], table: 'threads', references: ['id', 'org_id'] } as const
 
-export const liveColumns: TypedColumnList<DB, 'message_readers'> = {
+export const liveColumns: TypedColumnList<DB, 'message_readers' | 'paper_readers'> = {
 	orgs: { columns: ['id', 'name'], foreignKeys: [], notNull: ['id', 'name'] },
 	projects: { columns: ['id', 'org_id', 'name', 'budget', 'version'], foreignKeys: [org], notNull: ['id', 'org_id', 'name', 'version'] },
 	project_people: {
@@ -168,6 +191,17 @@ export const liveColumns: TypedColumnList<DB, 'message_readers'> = {
 		foreignKeys: [project],
 		notNull: ['id', 'project_id', 'org_id', 'body'],
 	},
+	papers: {
+		columns: ['id', 'project_id', 'org_id', 'title', 'state', 'draft', 'price', 'version'],
+		foreignKeys: [project],
+		notNull: ['id', 'project_id', 'org_id', 'title', 'state', 'version'],
+	},
+	paper_people: {
+		columns: ['id', 'paper_id', 'project_id', 'org_id', 'principal_id'],
+		foreignKeys: [{ columns: ['paper_id', 'project_id', 'org_id'], table: 'papers', references: ['id', 'project_id', 'org_id'] }, project],
+		notNull: ['id', 'paper_id', 'project_id', 'org_id', 'principal_id'],
+	},
+	paper_readers: { columns: ['paper_id', 'principal_id'], foreignKeys: [], view: true },
 	desks: { columns: ['id', 'org_id', 'owner'], foreignKeys: [org], notNull: ['id', 'org_id', 'owner'] },
 	reminders: { columns: ['id', 'desk_id', 'org_id', 'body'], foreignKeys: [desk], notNull: ['id', 'desk_id', 'org_id', 'body'] },
 	threads: { columns: ['id', 'org_id', 'title'], foreignKeys: [org], notNull: ['id', 'org_id', 'title'] },
@@ -208,6 +242,7 @@ export const liveVocabulary = {
 		ownDesk: { dimension: 'desk' },
 		inThread: { dimension: 'thread' },
 		readsMessage: { dimension: 'thread' },
+		readsPaper: { dimension: 'project' },
 	},
 	roles: {},
 } as const
@@ -247,6 +282,15 @@ export const liveWorld = defineTables(liveVocabulary, liveColumns)({
 	},
 	files: { scope: { child: 'tasks' }, actions: work, when: { 'work.read': { 'task_id.stage': { notEq: 'closed' } } } },
 	remarks: { scope: { child: 'projects' }, actions: work, live: { person: 'for_principal' } },
+	papers: {
+		scope: { child: 'projects' },
+		actions: work,
+		columns: { price: { read: 'money.read' } },
+		access: { readsPaper: { view: 'paper_readers', row: 'paper_id', principal: 'principal_id' } },
+		relationWhen: { readsPaper: { 'work.read': { state: { notEq: 'draft' } } } },
+		live: { ignore: ['draft'], readers: ['readsPaper'], published: { when: { state: { eq: 'out' } }, columns: ['title'] } },
+	},
+	paper_people: { scope: { child: 'projects' }, actions: work },
 	desks: { scope: { dimension: 'desk' }, actions: { read: 'desk.read' }, confers: { ownDesk: { principal: 'owner' } } },
 	reminders: { scope: { child: 'desks' }, actions: { read: 'desk.read' } },
 	threads: { scope: { dimension: 'thread' }, actions: { read: 'thread.open' } },
@@ -255,7 +299,7 @@ export const liveWorld = defineTables(liveVocabulary, liveColumns)({
 		scope: { child: 'threads' },
 		actions: { read: 'message.read' },
 		access: { readsMessage: { view: 'message_readers', row: 'message_id', principal: 'principal_id' } },
-		live: { person: 'only_for' },
+		live: { person: 'only_for', readers: ['readsMessage'] },
 	},
 	settings: {
 		scope: { app: 'one set for the application' },

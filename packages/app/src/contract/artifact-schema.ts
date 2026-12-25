@@ -538,7 +538,13 @@ const tablePolicy: z.ZodType<TablePolicyArtifact> = z.strictObject({
 		nodes: z.array(z.strictObject({ dimension: name, column: name })),
 		person: nullableName,
 		version: z.strictObject({ column: name, unless: names.nonempty() }).nullable(),
-		streams: z.array(z.strictObject({ name, when: condition.nullable(), columns: names, rows: z.boolean() })).nonempty(),
+		streams: z.array(z.strictObject({
+			name,
+			when: condition.nullable(),
+			columns: names,
+			kind: z.enum(['rows', 'published', 'columns']),
+			readers: z.strictObject({ view: name, row: name, principal: name }).nullable(),
+		})).nonempty(),
 	}).optional(),
 })
 

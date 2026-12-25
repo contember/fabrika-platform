@@ -6,7 +6,18 @@
 import { knownRelation, type LayerRelation, relationCondition, type RelationSources } from './authority'
 import { ownEntry } from './builtins'
 import type { CapabilityGrant, RefGrant, RelationHold } from './capability'
-import { columnStream, EVERYWHERE, liveTableOf, nodesOf, readers, restrictedColumns, rowStream, topicNode, topicOf } from './live-tables'
+import {
+	columnStream,
+	EVERYWHERE,
+	liveTableOf,
+	nodesOf,
+	readers,
+	readerStream,
+	restrictedColumns,
+	rowStream,
+	topicNode,
+	topicOf,
+} from './live-tables'
 import { includes, nodeColumnOf, type ReadReach, readsAsOneOf, soleReach, type TableModel } from './policy'
 
 /** A node by the values of its dimension and of every one above it. */
@@ -35,7 +46,9 @@ export function referenceReach(model: TableModel): LiveReach {
 	if (model.live?.off === true) return DECLARED_OFF
 	const live = model.scope.mode === 'reference' ? liveTableOf(model) : undefined
 	const visible = new Set(model.visible)
-	const topics = (live?.streams ?? []).filter((stream) => stream.rows || stream.columns.every((column) => visible.has(column)))
+	const topics = (live?.streams ?? []).filter((stream) =>
+		stream.kind === 'rows' || (stream.kind === 'columns' && stream.columns.every((column) => visible.has(column)))
+	)
 	return topics.length === 0 ? NOT_LIVE : { topics: topics.map((stream) => topicOf(stream.name, EVERYWHERE)), whole: true }
 }
 
@@ -58,6 +71,16 @@ export function liveReach(relations: RelationSources, model: TableModel, grant: 
 		}
 		return true
 	}
+	/** Of the rows an access view lists for the caller: the view is asked who reads a changed one, and they are told by name. */
+	const tellReader = (action: string, reach: ReadReach, node: string, relation: string): void => {
+		const listed = rowStream(model, action, relation)
+		const rows = listed === undefined ? undefined : readerStream(model, listed, relation)
+		if (rows === undefined) return
+		topics.add(topicOf(rows.name, node, grant.principal))
+		for (const group of restricted) {
+			if (readsAsOneOf(model, group.actions, reach)) topics.add(topicOf(columnStream(rows, group.actions), node, grant.principal))
+		}
+	}
 	const answer = (whole: boolean): LiveReach => ({ topics: [...topics], whole })
 
 	if (grant.kind === 'app') {
@@ -78,11 +101,29 @@ export function liveReach(relations: RelationSources, model: TableModel, grant: 
 		return values === undefined ? undefined : topicNode(dimension, values)
 	}
 
+	/** The node a grant names by its value alone, as the database placed it. */
+	const named = (dimension: string, value: string): string | undefined => {
+		const nodes = ownEntry(standing.nodes, dimension)
+		const node = nodes === undefined ? undefined : ownEntry(nodes, value)
+		return node === undefined ? undefined : at(dimension, node)
+	}
+
+	/** Where the rows an access view lists for the hold may lie: a view that names the caller lists them anywhere. */
+	const listedAt = (hold: RelationHold, object: { readonly dimension: string; readonly node: LiveNode } | null): readonly (string | undefined)[] => {
+		const { inside } = hold
+		if (object === null) return inside === null ? [EVERYWHERE] : inside.values.map((value) => named(inside.dimension, value))
+		if (inside !== null && !includes(inside.values, ownEntry(object.node, inside.dimension))) return []
+		return [at(object.dimension, object.node)]
+	}
+
 	/** The rows a relation reaches: at its own nodes, and inside `object` where a Ref names one. */
 	const related = (
 		hold: RelationHold,
 		object: { readonly dimension: string; readonly node: LiveNode } | null,
 	): { readonly whole: boolean; readonly every: boolean } => {
+		for (const place of listedAt(hold, object)) {
+			if (place !== undefined) tellReader(action, reach, place, hold.relation)
+		}
 		const source = knownRelation(relations, hold.relation)
 		const viewed = model.access.some((access) => access.relation === hold.relation)
 		const nodes = ownEntry(standing.relations, hold.relation)
@@ -143,9 +184,7 @@ export function liveReach(relations: RelationSources, model: TableModel, grant: 
 		// A node below the table's own rows reaches none of them.
 		if (nodeColumnOf(model, given.dimension) === undefined) continue
 		for (const value of given.values) {
-			const nodes = ownEntry(standing.nodes, given.dimension)
-			const node = nodes === undefined ? undefined : ownEntry(nodes, value)
-			const place = node === undefined ? undefined : at(given.dimension, node)
+			const place = named(given.dimension, value)
 			if (place === undefined || !tell(action, reach, place)) whole = false
 		}
 	}

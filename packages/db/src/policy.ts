@@ -17,6 +17,7 @@ import {
 	setOwn,
 } from './builtins'
 import {
+	byRowAlone,
 	type ConditionHop,
 	type ConditionModel,
 	type ConditionPolicy,
@@ -159,6 +160,17 @@ export interface LivePolicy<Col extends string> {
 	readonly ignore?: readonly Col[]
 	/** A column that holds a principal id: a row where it is filled is for that person alone, and only they learn of it. */
 	readonly person?: Col
+	/**
+	 * Relations served by an access view: once a write is committed, the view is asked who reads the changed row through
+	 * it, and they learn of it at once. Without this their pages ask by the clock, as they still do for a row the view
+	 * stops listing. The view is then asked after every transaction that wrote the table.
+	 */
+	readonly readers?: readonly string[]
+	/**
+	 * What the application shows of the table to people who may not read the table itself, by a view or a query of its
+	 * own: the rows `when` admits, by their own columns, and `columns` of them. They learn of a change of these alone.
+	 */
+	readonly published?: { readonly when?: ConditionPolicy<Col>; readonly columns: readonly Col[] }
 }
 
 /** An access view: `row` names this table's key; `principal` is compared to the caller, `member` to the nodes it holds the relation inside. */
@@ -438,6 +450,17 @@ export interface LiveModel {
 	readonly off: boolean
 	readonly ignore: NameSet
 	readonly person: string | undefined
+	/** The views asked who reads a changed row; each says so by its `principal` alone. */
+	readonly readers: readonly ReaderView[]
+	readonly published: { readonly when: ConditionModel | undefined; readonly columns: readonly string[] } | undefined
+}
+
+/** An access view asked the other way round, whom a row is for: `principal` reads the row whose key is `row` through `relation`. */
+export interface ReaderView {
+	readonly relation: string
+	readonly view: string
+	readonly row: string
+	readonly principal: string
 }
 
 /** A relation's access view over this table: `T.<key> in (select V.<row> from V where <bindings>)`. */
@@ -717,7 +740,8 @@ const POLICY_FIELDS = nameSet([
 	'access',
 	'live',
 ])
-const LIVE_FIELDS = nameSet(['ignore', 'person'])
+const LIVE_FIELDS = nameSet(['ignore', 'person', 'readers', 'published'])
+const PUBLISHED_FIELDS = nameSet(['when', 'columns'])
 const REVEALS_FIELDS = nameSet(['to', 'actions', 'when', 'assign'])
 const MEMBER_REVEALS_FIELDS = nameSet(['to', 'actions', 'when', 'assign'])
 const REVEAL_ASSIGN_FIELDS = nameSet(['self'])
@@ -1770,7 +1794,17 @@ function linkTables(parsed: readonly ParsedTable[], vocabulary: VocabularyModel,
 			setOwn(
 				models,
 				table.name,
-				freeze({ ...linked, confers, when, relationWhen, reveals, readThrough, memberReveals, access, live: parseLive(linked, liveInput) }),
+				freeze({
+					...linked,
+					confers,
+					when,
+					relationWhen,
+					reveals,
+					readThrough,
+					memberReveals,
+					access,
+					live: parseLive(linked, access, liveInput, root, conditionTable, hopRule),
+				}),
 			)
 		}
 	}
@@ -1858,10 +1892,17 @@ interface ViewColumns {
 }
 
 /**
- * `live`: `false`, or the columns that are no news and the column that names the one person a row is for. A change of the
- * key, of a containment column or of the person moves the row, which the ones it left have to learn, so none is ignored.
+ * `live`: `false`, or what the policy itself cannot say of who learns of a change (`LivePolicy`). A change of the key, of a
+ * containment column or of the person moves the row, which the ones it left have to learn, so none is ignored.
  */
-function parseLive(table: LinkedTable, input: unknown): LiveModel | undefined {
+function parseLive(
+	table: LinkedTable,
+	access: readonly AccessModel[],
+	input: unknown,
+	root: ConditionTable,
+	tables: (name: string) => ConditionTable | undefined,
+	hops: HopRule,
+): LiveModel | undefined {
 	if (input === undefined) {
 		return undefined
 	}
@@ -1869,7 +1910,7 @@ function parseLive(table: LinkedTable, input: unknown): LiveModel | undefined {
 		throw new PolicyError(`${table.name}: a view takes no live; the tables it reads say what changed`)
 	}
 	if (input === false) {
-		return freeze({ off: true, ignore: nameSet([]), person: undefined })
+		return freeze({ off: true, ignore: nameSet([]), person: undefined, readers: freeze([]), published: undefined })
 	}
 	const declared = plainRecord(input, `${table.name}: live`)
 	onlyFields(declared, LIVE_FIELDS, `${table.name}: live`)
@@ -1885,10 +1926,31 @@ function parseLive(table: LinkedTable, input: unknown): LiveModel | undefined {
 	}
 	const personInput = ownEntry(declared, 'person')
 	const person = personInput === undefined ? undefined : column(personInput, 'person')
-	const ignoreInput = ownEntry(declared, 'ignore')
-	const ignored = ignoreInput === undefined ? [] : parseList(ignoreInput, (name) => column(name, 'ignore'))
-	if (ignored === undefined) {
-		throw new PolicyError(`${table.name}: live.ignore takes a plain array of column names`)
+	const columnsOf = (list: unknown, field: string): readonly string[] => {
+		const named = list === undefined ? [] : parseList(list, (name) => column(name, field))
+		if (named === undefined) {
+			throw new PolicyError(`${table.name}: live.${field} takes a plain array of column names`)
+		}
+		return named
+	}
+	const ignored = columnsOf(ownEntry(declared, 'ignore'), 'ignore')
+	const readers = parseReaders(table, access, ownEntry(declared, 'readers'))
+	const publishedInput = ownEntry(declared, 'published')
+	let published: LiveModel['published']
+	if (publishedInput !== undefined) {
+		const what = `${table.name}: live.published`
+		const shown = plainRecord(publishedInput, what)
+		onlyFields(shown, PUBLISHED_FIELDS, what)
+		const columns = columnsOf(ownEntry(shown, 'columns'), 'published.columns')
+		if (columns.length === 0) {
+			throw new PolicyError(`${what}.columns names no column; list the ones the application shows`)
+		}
+		const whenInput = ownEntry(shown, 'when')
+		const when = whenInput === undefined ? undefined : parseCondition(whenInput, root, tables, `${what}.when`, hops)
+		if (when !== undefined && !byRowAlone(when)) {
+			throw new PolicyError(`${what}.when reads more than the row itself: no write of this table says when another row or the clock changes it`)
+		}
+		published = freeze({ when, columns: freeze(columns) })
 	}
 	const placed = [scope.key]
 	if (person !== undefined) placed[placed.length] = person
@@ -1901,11 +1963,43 @@ function parseLive(table: LinkedTable, input: unknown): LiveModel | undefined {
 		if (includes(placed, name)) {
 			throw new PolicyError(`${table.name}: live.ignore names ${name}, which says which row it is, where it lies or whom it is for`)
 		}
+		if (published !== undefined && includes(published.columns, name)) {
+			throw new PolicyError(`${table.name}: live.ignore names ${name}, which live.published shows; its change is news to whoever sees it`)
+		}
 	}
-	if (person === undefined && ignored.length === 0) {
-		throw new PolicyError(`${table.name}: live declares nothing; name columns to ignore, the person a row is for, or say false`)
+	if (person === undefined && ignored.length === 0 && readers.length === 0 && published === undefined) {
+		throw new PolicyError(
+			`${table.name}: live declares nothing; name columns to ignore, the person a row is for, the readers of a view or what is published, or say false`,
+		)
 	}
-	return freeze({ off: false, ignore: nameSet(ignored), person })
+	return freeze({ off: false, ignore: nameSet(ignored), person, readers, published })
+}
+
+/** `live.readers`: relations of the table's access views, each of which names the caller and so answers who reads a row. */
+function parseReaders(table: LinkedTable, access: readonly AccessModel[], input: unknown): readonly ReaderView[] {
+	if (input === undefined) {
+		return freeze([])
+	}
+	const readers = parseList(input, (relation) => {
+		const viewed: string[] = []
+		for (let index = 0; index < access.length; index++) {
+			const view = access[index]
+			if (view === undefined) continue
+			viewed[viewed.length] = view.relation
+			if (view.relation !== relation) continue
+			if (view.principal === undefined || view.member !== undefined) {
+				throw new PolicyError(`${table.name}: live.readers names ${relation}, whose view lists a row for the members of a node, not for each person`)
+			}
+			return freeze({ relation, view: view.view, row: view.row, principal: view.principal })
+		}
+		throw new PolicyError(
+			`${table.name}: live.readers names ${String(relation)}, which no access view of the table serves (${viewed.join(', ') || 'it has none'})`,
+		)
+	})
+	if (readers === undefined) {
+		throw new PolicyError(`${table.name}: live.readers takes a plain array of relations`)
+	}
+	return freeze(readers)
 }
 
 const ACCESS_FIELDS = nameSet(['view', 'row', 'principal', 'member'])

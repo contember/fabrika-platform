@@ -59,9 +59,10 @@ describe('the policies as data', () => {
 						name: 'notes',
 						when: null,
 						columns: ['body', 'created_at', 'created_by', 'id', 'organization_id', 'word_count', 'workspace_id'],
-						rows: true,
+						kind: 'rows',
+						readers: null,
 					},
-					{ name: 'notes:d07ba4e137f3', when: null, columns: ['title'], rows: false },
+					{ name: 'notes:d07ba4e137f3', when: null, columns: ['title'], kind: 'columns', readers: null },
 				],
 			},
 		})

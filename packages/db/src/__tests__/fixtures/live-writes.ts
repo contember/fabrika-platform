@@ -69,6 +69,7 @@ export class Writes {
 			case 'budget':
 			case 'estimate':
 			case 'cost':
+			case 'price':
 				return this.pick([null, 1, 2, 3])
 			case 'cursor':
 			case 'version':
@@ -86,6 +87,8 @@ export class Writes {
 				return this.pick(['open', 'closed'])
 			case 'visibility':
 				return this.pick([null, 'team', 'all', 'money', 'nobody'])
+			case 'state':
+				return this.pick(['draft', 'ready', 'out', 'out'])
 			case 'kind':
 				return this.pick(['open', 'closed'])
 			case 'principal_id':
@@ -95,6 +98,7 @@ export class Writes {
 			case 'only_for':
 				return this.pick([null, null, ...PRINCIPALS])
 			case 'secret':
+			case 'draft':
 				return this.pick([null, 'a', 'b'])
 			default:
 				return this.pick(['one', 'two', 'three'])
@@ -161,6 +165,13 @@ export const TABLES: Readonly<
 	},
 	files: { prefix: 'f', under: 'tasks', place: { task_id: 'id', project_id: 'project_id', org_id: 'org_id' }, columns: ['name'] },
 	remarks: { prefix: 'r', under: 'projects', place: { project_id: 'id', org_id: 'org_id' }, columns: ['body', 'for_principal'] },
+	papers: {
+		prefix: 'w',
+		under: 'projects',
+		place: { project_id: 'id', org_id: 'org_id' },
+		columns: ['title', 'state', 'draft', 'price', 'version'],
+	},
+	paper_people: { prefix: 'wp', under: 'papers', place: { paper_id: 'id', project_id: 'project_id', org_id: 'org_id' }, columns: ['principal_id'] },
 	desks: { prefix: 'd', under: 'orgs', place: { org_id: 'id' }, columns: ['owner'] },
 	reminders: { prefix: 'e', under: 'desks', place: { desk_id: 'id', org_id: 'org_id' }, columns: ['body'] },
 	threads: { prefix: 'c', under: 'orgs', place: { org_id: 'id' }, columns: ['title'] },
@@ -191,7 +202,7 @@ export function insertion(writes: Writes, world: World, table: string): string |
 }
 
 export function randomWrite(writes: Writes, world: World): string {
-	const table = writes.pick([...Object.keys(TABLES), 'tasks', 'notes', 'notes', 'project_people', 'messages', 'project_contacts'])
+	const table = writes.pick([...Object.keys(TABLES), 'tasks', 'notes', 'notes', 'project_people', 'messages', 'papers', 'papers', 'project_contacts'])
 	if (table === 'project_contacts') {
 		const [projects, people] = [world.get('projects') ?? [], world.get('people') ?? []]
 		if (projects.length === 0 || people.length === 0 || writes.chance(0.4)) {
@@ -208,18 +219,18 @@ export function randomWrite(writes: Writes, world: World): string {
 	if (rows.length > 1 && action === 'delete' && (table !== 'orgs' || writes.chance(0.2))) {
 		return `delete from ${table} where id = ${writes.literal(String(writes.pick(rows)['id']))}`
 	}
-	if (rows.length > 0 && action === 'move' && (table === 'projects' || table === 'tasks' || table === 'threads' || table === 'orgs')) {
+	if (rows.length > 0 && action === 'move' && ['projects', 'tasks', 'papers', 'threads', 'orgs'].includes(table)) {
 		const id = writes.literal(String(writes.pick(rows)['id']))
 		if (table === 'orgs' || table === 'threads') return `update ${table} set id = ${writes.literal(writes.id(spec.prefix))} where id = ${id}`
 		if (table === 'tasks' && writes.chance(0.4)) {
 			return `update tasks set team_id = (select min(id) from teams where teams.org_id = tasks.org_id) where id = ${id}`
 		}
-		const parent = writes.pick(world.get(table === 'tasks' ? 'projects' : 'orgs') ?? [])
+		const parent = writes.pick(world.get(table === 'projects' ? 'orgs' : 'projects') ?? [])
+		const place = `project_id = ${writes.literal(String(parent['id']))}, org_id = ${writes.literal(String(parent['org_id']))}`
+		if (table === 'papers') return `update papers set ${place} where id = ${id}`
 		// A team stays behind: its rows belong to one organization.
 		return table === 'tasks'
-			? `update tasks set team_id = null, project_id = ${writes.literal(String(parent['id']))}, org_id = ${
-				writes.literal(String(parent['org_id']))
-			} where id = ${id}`
+			? `update tasks set team_id = null, ${place} where id = ${id}`
 			: `update projects set org_id = ${
 				writes.literal(String(parent['id']))
 			} where id = ${id} and not exists (select 1 from tasks where tasks.project_id = projects.id and team_id is not null)`

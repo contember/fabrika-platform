@@ -1,6 +1,6 @@
 // The conservative access diff (ADR-0050 §3): each kind of change, its outcome and its plain-language line.
 
-import type { TablePolicyArtifact } from '@fabrika/auth-core'
+import type { LiveStreamArtifact, TablePolicyArtifact } from '@fabrika/auth-core'
 import { ContractError, readContractSource } from '@fabrika/check/contract'
 import { describe, expect, test } from 'bun:test'
 import { probePaths } from '../approval/diff'
@@ -343,10 +343,16 @@ describe('classifyAccess', () => {
 	})
 
 	const realtime = edited("app: 'notes',", "app: 'notes',\n\trealtime: true,")
-	const told = (person: string | null = null): Readonly<Record<string, TablePolicyArtifact>> => ({
+	const told = (person: string | null = null, more: readonly LiveStreamArtifact[] = []): Readonly<Record<string, TablePolicyArtifact>> => ({
 		notes: {
 			...NOTES_TABLE,
-			live: { key: 'id', nodes: [], person, version: null, streams: [{ name: 'notes', when: null, columns: ['id'], rows: true }] },
+			live: {
+				key: 'id',
+				nodes: [],
+				person,
+				version: null,
+				streams: [{ name: 'notes', when: null, columns: ['id'], kind: 'rows', readers: null }, ...more],
+			},
 		},
 	})
 
@@ -392,6 +398,37 @@ describe('classifyAccess', () => {
 		])
 		expect(said(silent, everybody)).toEqual([{ effect: 'widens', line: 'An open page hears that a row of `notes` it may read changed' }])
 		expect([said(silent, silent), said(author, author), said(author, snapshot())]).toEqual([[], [], []])
+	})
+
+	test('what is told to people who may not read the table widens as it grows, and a view each write asks is said (ADR-0106)', () => {
+		const shows = (columns: readonly string[], state = 'out') =>
+			snapshot(realtime, told(null, [{ name: 'notes.published', when: { state: { eq: state } }, columns, kind: 'published', readers: null }]))
+		const said = (from: AccessSnapshot, to: AccessSnapshot) => classifyAccess(from, to).changes.filter((change) => change.line.includes('`notes`'))
+		const line = (columns: string, state = 'out') =>
+			`An open page hears that ${columns} of a row with \`{"state":{"eq":"${state}"}}\` of \`notes\` changed, also where its reader may not read the table`
+		const none = snapshot(realtime, told())
+
+		expect(said(none, shows(['title']))).toEqual([{ effect: 'widens', line: line('`title`') }])
+		expect(said(shows(['title']), shows(['body', 'title']))).toEqual([{ effect: 'widens', line: line('`body`, `title`') }])
+		expect(said(shows(['body', 'title']), shows(['title']))).toEqual([{ effect: 'narrows', line: line('`title`') }])
+		expect(said(shows(['title']), shows(['title'], 'draft'))).toEqual([{ effect: 'widens', line: line('`title`', 'draft') }])
+		expect(said(shows(['title']), none)).toEqual([
+			{ effect: 'narrows', line: 'An open page whose reader may not read `notes` no longer hears that what the application shows of it changed' },
+		])
+		expect(said(shows(['title']), shows(['title']))).toEqual([])
+
+		const readers = { view: 'note_readers', row: 'note', principal: 'who' }
+		const asking = snapshot(realtime, told(null, [{ name: 'notes%reads', when: null, columns: ['id'], kind: 'rows', readers }]))
+		expect(said(none, asking)).toEqual([
+			{
+				effect: 'neutral',
+				line: 'An open page of whoever view `note_readers` lists hears at once that a row of `notes` changed; the view is asked after each write',
+			},
+		])
+		expect(said(asking, none)).toEqual([{
+			effect: 'neutral',
+			line: 'An open page of whoever view `note_readers` lists asks by the clock whether a row of `notes` changed',
+		}])
 	})
 
 	test('the member directory an endpoint reads is recorded: an approval before it was recorded widens, labels for closer review', () => {
