@@ -1372,6 +1372,54 @@ for (const backend of backends) {
 			}
 		})
 
+		/** A restore whose pointer deploy moved the traffic to its clone, and whose holder died before it recorded that. */
+		const pointed = async (f: Awaited<ReturnType<typeof open>>): Promise<string> => {
+			await f.deployFirst()
+			const id = await f.start()
+			f.setCrash('point')
+			await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+			f.fake.fault = (sent) => sent.op === 'state' ? 'not_served' : undefined
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'failed' })
+			return id
+		}
+
+		for (const maintenance of ['closed', 'open', 'failed'] as const) {
+			test(`a restore that moved the traffic is still recovered after a maintenance: ${maintenance}`, async () => {
+				const f = await open()
+				const id = await pointed(f)
+				if (maintenance !== 'failed') f.fake.fault = () => undefined
+				const mode = maintenance === 'failed' ? 'closed' : maintenance
+				expect(await startMaintenance(f.deps(), { ...TARGET, mode, actor: 'user:ops' })).toMatchObject({
+					result: maintenance === 'failed' ? 'failed' : 'succeeded',
+				})
+				f.fake.fault = () => undefined
+				expect(await recoveryTarget(f.b, TARGET)).toMatchObject({ operation: { id } })
+				expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({
+					result: 'succeeded',
+				})
+				expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: restoreClone(id) })
+				expect(await recoveryTarget(f.b, TARGET)).toBeNull()
+			})
+		}
+
+		test('a restore that moved the traffic is no longer recovered once a later deploy moved it back', async () => {
+			const f = await open()
+			const id = await pointed(f)
+			f.fake.fault = () => undefined
+			expect(await startMaintenance(f.deps(), { ...TARGET, mode: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+			const run = await f.run()
+			expect(await executeDeploy(f.runDeps(), { runId: run })).toEqual({ runId: run, status: 'succeeded' })
+			const before = await served(f, restoreClone(id))
+			expect(before).toMatchObject({ serving: 'application', original: 'open' })
+
+			expect(await recoveryTarget(f.b, TARGET)).toBeNull()
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toEqual({
+				kind: 'refused',
+				reason: 'not_recoverable',
+			})
+			expect(await served(f, restoreClone(id))).toEqual(before)
+		})
+
 		for (const named of ['stuck', 'earlier', 'newest'] as const) {
 			test(`an open after two failed recoveries of a stuck restore recovers it, whichever of them it names: ${named}`, async () => {
 				const f = await open()

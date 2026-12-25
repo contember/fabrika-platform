@@ -578,6 +578,28 @@ export class DataOperationRepository {
 			.first<DataOperationRow>()
 	}
 
+	/** The newest restore or relocation of the environment that named the deploy which moves its pointer; `null` without one. */
+	async latestPointerMove(appId: string, env: string): Promise<DataOperationRow | null> {
+		return await this.d1
+			.prepare(`SELECT o.* FROM app_env_data_operations o
+				LEFT JOIN app_env_restores s ON s.operation_id = o.id
+				LEFT JOIN app_env_relocations l ON l.operation_id = o.id
+				WHERE o.app_id = ? AND o.env = ? AND (s.point_run_id IS NOT NULL OR l.point_run_id IS NOT NULL)
+				ORDER BY o.id DESC LIMIT 1`)
+			.bind(appId, env)
+			.first<DataOperationRow>()
+	}
+
+	/** The environment's finished recoveries newer than `id`, oldest first, so each follows the one it recovers. */
+	async finishedRecoveriesSince(appId: string, env: string, id: string): Promise<DataOperationRow[]> {
+		const { results } = await this.d1
+			.prepare(`SELECT * FROM app_env_data_operations WHERE app_id = ? AND env = ? AND id > ? AND kind = 'recovery' AND state <> 'running'
+				ORDER BY id`)
+			.bind(appId, env, id)
+			.all<DataOperationRow>()
+		return results
+	}
+
 	/** The provider deployed a running bookmark migration's run. `false` once it finished, or off the lease. */
 	async recordDeployed(id: string, fence: LeaseFence): Promise<boolean> {
 		return await this.mutate(

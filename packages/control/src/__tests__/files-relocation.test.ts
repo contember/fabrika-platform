@@ -30,6 +30,7 @@ import {
 	POINT_FAILED_CODE,
 	recordedFilesLocation,
 	recordedMaintenance,
+	recoveryTarget,
 	RELOCATION_LOCATION_MISMATCH_CODE,
 	REPLACED_VERSION_DEADLINE_S,
 	SEAL_REFUSED_CODE,
@@ -939,6 +940,20 @@ for (const backend of backends) {
 			// Only the open's check, which finds the old bucket the pointer names.
 			expect(f.files.called('bound')).toEqual(['bound'])
 			expect(await recordedFilesLocation(f.b, TARGET)).toBeNull()
+		})
+
+		test('a relocation that failed closed is still recovered after a maintenance closed', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			f.files.refusing = (call) => call === 'bound' ? { status: 403, code: null } : null
+			expect(await f.drive()).toMatchObject({ result: 'failed' })
+			f.files.refusing = () => null
+			expect(await startMaintenance(f.deps(), { ...TARGET, mode: 'closed', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+			expect(await recoveryTarget(f.b, TARGET)).toMatchObject({ operation: { id }, resolutions: ['open'], stoppedBy: null })
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+			expect(await recordedFilesLocation(f.b, TARGET)).toBe(HINT)
+			expect(await recoveryTarget(f.b, TARGET)).toBeNull()
 		})
 
 		test('a recovery that finds neither bucket bound fails, the environment closed', async () => {

@@ -695,7 +695,10 @@ other environment, before the provider prepares anything, and the write maps a r
   refused by the rewind gate to the newest bookmark migration. The console reads it there, never from its page of operations.
   `startRecovery` resolves it again under the lease, and opens or resumes only that operation, named by its own id, by the
   newest one that stopped on it (the id the CLI prints) or by another failed recovery of it; any other is
-  `not_recoverable`. A roll back keeps its own rule, the newest bookmark migration.
+  `not_recoverable`. A roll back keeps its own rule, the newest bookmark migration. A maintenance or a backup settles
+  neither the serving object nor the files location, so under one the target is the newest restore or relocation that
+  named its pointer deploy, until its own end, a recovery that opened past it, or any later deploy settles it
+  (`unsettledPointerMove`).
   A refusal before any `arm` records `refused` and `rewind_refusal` and takes the branch below for a record it cannot
   rewind. `rolled_back`, `record_unwritable`, a rewound migration, and a `committed` one not rewound without
   `data_loss`, go to `revert`, the rollback deploy of `getLatestDeployedRun` (a succeeded run that recorded its

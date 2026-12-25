@@ -1011,8 +1011,8 @@ export interface StartRecoveryInput {
  * Recover an environment whose operation is stuck: under a fresh lease, read the object's published state, fence it at a
  * fresh generation, then resume the interrupted operation from its recorded step, open the object, or roll back and
  * open. Only a running operation resumes; a failed one can be opened past. Either acts only on the operation
- * `recoveryTarget` names under this lease, the one the console offers: a later operation settled any older one. A backup that runs while the environment serves is not stuck, and a recovery would close the object. A roll back and open recovers the bookmark
- * migration under the chain of recoveries that stopped on it, the environment's newest, once `rollbackOf` allows it.
+ * `recoveryTarget` names under this lease, the one the console offers. A backup that runs while the environment serves is
+ * not stuck, and a recovery would close the object. A roll back and open recovers the bookmark migration under the chain of recoveries that stopped on it, the environment's newest, once `rollbackOf` allows it.
  * A recovery that resumes a restore or a relocation is only recorded here, and the maintenance pass drives it; every
  * other one is driven in this call, and the pass carries on one this call left running.
  */
@@ -1215,16 +1215,21 @@ export interface RecoveryTarget {
 /**
  * What a recovery of the environment acts on, over every record: the newest operation while it runs or once it failed;
  * under a failed recovery, the operation its chain recovers, through every recovery that stopped on it; under an open
- * refused because of a rewound migration, the environment's newest bookmark migration. A running one resumes or opens;
+ * refused because of a rewound migration, the environment's newest bookmark migration; under a finished maintenance,
+ * backup or the like, a restore or a relocation that is not settled (`unsettledPointerMove`). A running one resumes or opens;
  * a failed one opens, and rolls back and opens first when `startRecovery` would accept that. `null` while nothing is stuck.
  */
 export async function recoveryTarget(
-	deps: { repositories: Pick<ControlRepositories, 'dataOperations'> },
+	deps: { repositories: RecoveryRecords },
 	target: OpsTarget,
 ): Promise<RecoveryTarget | null> {
 	const records = deps.repositories.dataOperations
 	const newest = await latestOperation(deps, target)
-	if (newest === null || newest.state === 'succeeded' || servesMeanwhile(newest)) return null
+	if (newest === null) return null
+	if (newest.state === 'succeeded' || servesMeanwhile(newest)) {
+		const move = await unsettledPointerMove(deps, target)
+		return move === null ? null : { operation: move, resolutions: move.state === 'running' ? ['resume', 'open'] : ['open'], stoppedBy: null }
+	}
 	let operation = newest
 	// A refusal by the rewind gate anywhere in the chain names the migration under it, whatever the chain recovers.
 	let gated = gateRefused(operation)
@@ -1238,6 +1243,9 @@ export async function recoveryTarget(
 	}
 	const migration = await records.latestBookmarkMigration(target.appId, target.env)
 	if (gated && operation.kind !== 'migrate' && migration !== null) operation = migration
+	if (operation.state !== 'running' && (operation.kind === 'maintenance' || operation.kind === 'backup')) {
+		operation = (await unsettledPointerMove(deps, target)) ?? operation
+	}
 	const stoppedBy = operation.id === newest.id ? null : newest
 	if (operation.state === 'running') return { operation, resolutions: ['resume', 'open'], stoppedBy }
 	if (operation.state === 'failed') {
@@ -1246,6 +1254,34 @@ export async function recoveryTarget(
 	}
 	// A failed recovery of an operation that ended since: the recovery itself is what an open recovers.
 	return { operation: newest, resolutions: ['open'], stoppedBy: null }
+}
+
+type RecoveryRecords = Pick<ControlRepositories, 'dataOperations' | 'restores' | 'relocations' | 'runs'>
+
+/**
+ * The environment's newest restore or relocation whose deploy may have moved the pointer (the serving object, the files
+ * bucket) while Control's record of it does not say where; `null` once that is settled. A maintenance or a backup settles
+ * nothing. The operation's own end does, a recovery that opened past it does, and so does any later deploy, which puts the
+ * recorded pointer into effect: recovering the operation after that would move the environment back.
+ */
+async function unsettledPointerMove(deps: { repositories: RecoveryRecords }, target: OpsTarget): Promise<DataOperationRow | null> {
+	const { dataOperations, restores, relocations, runs } = deps.repositories
+	const move = await dataOperations.latestPointerMove(target.appId, target.env)
+	if (move === null || move.state === 'succeeded' || (move.state === 'failed' && failedOpen(move))) return null
+	const chain = new Set([move.id])
+	for (const recovery of await dataOperations.finishedRecoveriesSince(target.appId, target.env, move.id)) {
+		if (recovery.recovers_operation_id === null || !chain.has(recovery.recovers_operation_id)) continue
+		chain.add(recovery.id)
+		const opened = recovery.state === 'succeeded' || recovery.error_code === SEAL_REFUSED_CODE
+		if (opened && recoveryResolution(recovery) === 'open') return null
+	}
+	const deployed = await runs.getLatestDeployedRun(target)
+	if (deployed === null) return move
+	const restore = await restores.get(move.id)
+	const relocation = await relocations.get(move.id)
+	const own = [restore?.list_run_id, restore?.point_run_id, restore?.revert_run_id, relocation?.point_run_id].includes(deployed.id)
+	const later = deployed.id > move.id || (deployed.finished_at ?? 0) > move.created_at
+	return later && !own ? null : move
 }
 
 /** An operation other than a migration that the rewind gate refused, which records no link to the migration under it. */
@@ -3905,7 +3941,8 @@ class OperationDriver {
 
 	/**
 	 * Whether recovering `operation` recovers what the environment is stuck on now (`recoveryTarget`): it is that operation,
-	 * the newest one that stopped on it, or another recovery whose chain leads to the same operation.
+	 * the newest one that stopped on it, or one whose chain leads to the same operation: another recovery of it, or the
+	 * operation itself under a recovery that still runs.
 	 */
 	async recoversTheTarget(operation: DataOperationRow): Promise<boolean> {
 		const target = await recoveryTarget(this.deps, this.target)
