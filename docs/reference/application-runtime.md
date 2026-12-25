@@ -1442,7 +1442,8 @@ A mutation whose request carries `Idempotency-Key` is answered from a receipt wh
 
 A procedure of a group that admits `agent` may declare that it is a tool of an MCP client
 ([ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)). The contract holds and checks the
-declaration and the approval shows it. **No proxy serves it yet**: `/mcp` answers as it did.
+declaration and the approval shows it. The proxy serves the tools its manifest names, and **no producer of a manifest
+sends them yet**: `/mcp` answers as it did.
 
 ```ts
 get: r.query({
@@ -1465,9 +1466,10 @@ get: r.query({
   query only reads follows from its kind.
 - **What is no tool.** The build refuses `mcp`, naming the procedure, on a group without `agent`, a public procedure, a
   link, an export and `defineContract`; on a procedure that takes or answers a file, answers an attachment or a redirect,
-  takes a urlencoded body or reads `http.query`; on one whose input is no object or has a field `idempotency_key`; and on a
+  takes a urlencoded body or reads `http.query`; on one whose input is no object or has a field `idempotency_key`; on a
+  `GET` with a field that takes a value its URL gives back as another one, `null` of `z.string().nullable()` for one; and on a
   mutation whose output holds an `untrusted()` text or a `.default()`. It refuses a second tool of a name, a 65th tool, more than 256 KiB of
-  definitions, and an endpoint of the application that serves `/mcp`. The page of the root SPA does not count: it answers
+  definitions, and an endpoint of the application that serves `/mcp` in any letter case. The page of the root SPA does not count: it answers
   what nothing else claims.
 - **`untrusted(schema, source)`**, from `@fabrika/app/schema`, marks a text somebody outside wrote: `'email'`, `'call'`, `'chat'`, `'form'`, `'file'` or
   `'web'`. It takes a `z.string()` or a string format of either `z`, and goes around each text, inside a list, an optional
@@ -1483,6 +1485,24 @@ get: r.query({
   answer that is no object stands under `result`. `idempotency_key` is offered where the application answers a repeat from
   its receipt ([Repeated requests](#repeated-requests)); not where the answer may hold a list with an element left out or a
   URL in a union.
+- **A call.** `POST /mcp` of the application's host is stateless Streamable HTTP in protocol versions `2025-11-25` and
+  `2026-07-28`, one JSON-RPC message in a request, with an agent's token as the bearer. The proxy answers it. A tool's
+  call becomes an ordinary request for its procedure and passes the decision every request passes, so the list shows what
+  the grant could call and the application checks the input. The application receives what the same request sent directly
+  would carry, plus `X-Fabrika-Via: mcp`, which a group that lists `agent` reads as `ctx.via` (`'mcp'` or `'http'`).
+- **The key of a repeat.** The proxy takes `idempotency_key` out of the input and sends `Idempotency-Key: mcp-<digest>` of
+  the grant, the tool and the key. A request that comes no other way than before keeps the key it sent.
+- **What a call answers.** The answer as `structuredContent` and the same JSON as text. A tool that does not exist and one
+  outside the grant are both `-32602`, `unknown tool`. A 4xx of the application is a result with `isError`: its error's
+  type and message, or the fields its input schema refused and what is wrong with each by the schema's code, never its
+  message: one the application wrote may repeat the refused value. A 5xx, a redirect or no answer is `unavailable`, and a
+  mutation's says that the change may have been made. A procedure that answered nothing (an optional output) is a result
+  without a `result`. A refused credential is an HTTP 401 with the challenge, as on every other path.
+- **Limits.** The input of a call holds at most 256 KiB, its result 1 MiB with the labels counted, and a call waits 120 s; past
+  either size the tool's error says to ask for less. A message over 1 MiB is a 413. A grant sends at most 120 requests
+  and 30 mutations a minute, counted in the memory of each proxy instance, so a proxy of several instances lets more
+  through; over it the answer is a 429 with `Retry-After`.
+- **In a test**, `kit.fetch` of `/mcp` with the token of `kit.agentGrant` is answered by the same service.
 - **The approval** shows a new tool as a widening with its whole description, a changed one as a line that widens nothing
   and a removed one as a narrowing.
 
