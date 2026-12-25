@@ -232,6 +232,36 @@ describe('the membership transport', () => {
 		expect(admin.status).toBe(401)
 	})
 
+	test("a job hears of its application's people over that application's key alone (ADR-0111)", async () => {
+		const t = await transport()
+		const workloads: AppSchema['workloads'] = [{ kind: 'job', name: 'personAccess', actions: [], memberChanges: true }]
+		expect((await t.f.putSchema({ ...NOTES_SCHEMA, workloads })).status).toBe(200)
+		const member = await t.f.person('member')
+		await t.f.repositories.grants.createRoleGrantUnlessHeld({ principalId: member.id, app: APP, roleKey: 'staff' })
+		const job = await t.f.workload('job', 'personAccess')
+		const request = { app: APP, credential: await job.token(), requestId: 'job-1', since: null }
+		const { key } = await t.issue()
+		const answered = await t.client(key).memberChanges(request)
+		expect(answered).toMatchObject({ ok: true, changes: [{ principalId: member.id, state: 'active', changedAt: null }], next: null })
+		// The same job's token over another application's key: that key pins the other application.
+		const other = await t.issue('billing@prod')
+		expect(await t.client(other.key).memberChanges(request)).toEqual({ ok: false, reason: 'not_allowed' })
+		expect(await t.client(other.key).memberChanges({ ...request, app: 'billing@prod' })).toEqual({ ok: false, reason: 'invalid_token' })
+	})
+
+	test('an application whose only use of the transport is that job keeps its key', async () => {
+		const t = await transport()
+		const { key } = await t.issue()
+		const { links: _links, delegations: _delegations, ...rest } = NOTES_SCHEMA
+		const only = withoutMembers(rest)
+		const workloads: AppSchema['workloads'] = [{ kind: 'job', name: 'personAccess', actions: [], memberChanges: true }]
+		expect((await t.f.putSchema({ ...only, workloads })).status).toBe(200)
+		const request = { app: APP, credential: await (await t.f.workload('job', 'personAccess')).token(), requestId: 'job-2', since: null }
+		expect(await t.client(key).memberChanges(request)).toMatchObject({ ok: true })
+		expect((await t.f.putSchema({ ...only, workloads: [{ kind: 'job', name: 'personAccess', actions: [] }] })).status).toBe(200)
+		await expect(t.client(key).memberChanges(request)).rejects.toBeInstanceOf(IamTransportError)
+	})
+
 	test('is not mounted unless the composition mounts it', async () => {
 		const t = await transport({ mounted: false })
 		const { key } = await t.issue()

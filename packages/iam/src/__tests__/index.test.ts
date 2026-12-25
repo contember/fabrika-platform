@@ -1,4 +1,4 @@
-import { MAX_ACCESS_TOKEN_BYTES, MAX_KEY_LIFETIME_SECONDS, type PermissionEntry } from '@fabrika/auth-core'
+import { type AppSchema, MAX_ACCESS_TOKEN_BYTES, MAX_KEY_LIFETIME_SECONDS, type PermissionEntry } from '@fabrika/auth-core'
 import { emailSenderFromEnv } from '@fabrika/email'
 import { CLOUDFLARE_BINDING_EMAIL_PROVIDER, type SendEmailBuilder } from '@fabrika/email/cloudflare-binding'
 import { installationMailKey, PLATFORM_MAIL_SEND_PATH } from '@fabrika/email/platform'
@@ -16,7 +16,7 @@ import { handleRpcHttp } from '../rpc-http'
 import { buildServices } from '../services'
 import { signAccessToken } from '../tokens'
 import { seedUser, TEST_SIGNING_ENV } from './helpers/harness'
-import { APP, CREATE_ENDPOINT, membershipFixture, ORIGIN } from './helpers/membership'
+import { APP, CREATE_ENDPOINT, membershipFixture, NOTES_SCHEMA, ORIGIN } from './helpers/membership'
 import { allMigrations } from './helpers/migrations'
 
 // TEST-4: the RPC entrypoint (`Propustka` in src/index.ts) wires several spec-mandated
@@ -753,6 +753,7 @@ describe('the entrypoint an application binds', () => {
 		'listAppMembers',
 		'listMembers',
 		'listPrincipals',
+		'memberChanges',
 		'mintFromGrant',
 		'mintFromKey',
 		'mintToken',
@@ -846,6 +847,25 @@ describe('the entrypoint an application binds', () => {
 		for (const props of [{ app: 'b@stage', worker: 'application' }, { app: 'b@stage' }]) {
 			expect(await bound(props).inspectIdentification(asB)).toEqual({ ok: false, reason: 'not_found' })
 		}
+	})
+
+	// ADR-0111: a job's token says which application it is of, never which deployment presents it.
+	test("memberChanges is pinned to the binding's application", async () => {
+		const db = freshDb()
+		const f = await membershipFixture(createIamRepositories(new SqliteD1(db)))
+		const env: Env = { ...makeEnv(db), ...TEST_SIGNING_ENV, ISSUER: ORIGIN }
+		const workloads: AppSchema['workloads'] = [{ kind: 'job', name: 'personAccess', actions: [], memberChanges: true }]
+		expect((await f.putSchema({ ...NOTES_SCHEMA, workloads })).status).toBe(200)
+		const bound = (props: unknown): InstanceType<typeof PropustkaApplication> => {
+			const worker: unknown = Reflect.construct(PropustkaApplication, [{ ...makeCtx(), props }, env])
+			if (!(worker instanceof PropustkaApplication)) throw new Error('failed to construct the mocked Worker entrypoint')
+			return worker
+		}
+		const request = { app: APP, credential: await (await f.workload('job', 'personAccess')).token(), requestId: 'r', since: null }
+		for (const props of [{ app: 'other@prod' }, undefined, {}]) {
+			expect(await bound(props).memberChanges(request)).toEqual({ ok: false, reason: 'not_allowed' })
+		}
+		expect(await bound({ app: APP, worker: 'application' }).memberChanges(request)).toMatchObject({ ok: true, changes: [], next: null })
 	})
 
 	// ADR-0022 rule 6: only the proxy obtains a grant. The deployer marks the application Worker's binding, never its proxy's.

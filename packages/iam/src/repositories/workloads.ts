@@ -15,7 +15,7 @@ export interface WorkloadPrincipalRow {
 
 /**
  * One workload a schema reconcile declared (the `app_workloads` table). `actions` is a JSON array of exact actions;
- * `issues` the link mount a job may issue links of, or null.
+ * `issues` the link mount a job may issue links of, or null; `member_changes` 1 for the job that hears of the app's people.
  */
 export interface AppWorkloadRow {
 	app: string
@@ -23,12 +23,14 @@ export interface AppWorkloadRow {
 	name: string
 	actions: string
 	issues: string | null
+	member_changes: number
 }
 
 /** What the app's schema declares for one workload now. */
 export interface WorkloadDeclaration {
 	actions: string[]
 	issues: string | null
+	memberChanges: boolean
 }
 
 /** A workload's principal is a `service` row under this external id, which the (type, external_id) index keeps unique. */
@@ -157,7 +159,7 @@ export class WorkloadRepository {
 
 /** What `WorkloadRepository.declaration` answers from the workload's `app_workloads` row. */
 export function declarationOf(row: AppWorkloadRow | null): WorkloadDeclaration | null {
-	return row === null ? null : { actions: parseJsonStringArray(row.actions), issues: row.issues }
+	return row === null ? null : { actions: parseJsonStringArray(row.actions), issues: row.issues, memberChanges: row.member_changes === 1 }
 }
 
 /**

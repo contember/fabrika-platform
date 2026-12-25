@@ -1,10 +1,11 @@
 import type { PrincipalAffiliation, Scope } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlQueryResult, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import type { StoredPasswordHash } from '../password-crypto'
+import { accessChange } from './access-changes'
 import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange, type SqlDialect } from './audit'
 import { eligibleGrantBinds, eligibleGrantSql, grantRemovalStatement, type GrantRow } from './grants'
 import type { PrincipalRow } from './principals'
-import { unixNow } from './sql'
+import { queryStatement, unixNow } from './sql'
 
 /** A single-use delegation grant (`delegation_grants`). Only its hash is stored. */
 export interface DelegationGrantRow {
@@ -357,8 +358,9 @@ export class MembershipRepository {
 
 	/** Remove one role grant of a principal in `scope`, after its grant revision (`grantRemovalStatement`). Returns whether a row went. */
 	async deleteRoleGrant(app: string, principalId: string, roleKey: string, scope: Scope): Promise<boolean> {
-		const [, deleted] = await this.db.batch<{ id: string }>([
+		const [, , deleted] = await this.db.batch<{ id: string }>([
 			grantRemovalStatement(this.db, { principalId }),
+			this.#accessChange(app, principalId),
 			this.db
 				.prepare('DELETE FROM grants WHERE app = ? AND principal_id = ? AND role_key = ? AND scope_type = ? AND scope_value = ? RETURNING id')
 				.bind(app, principalId, roleKey, scope.type, scope.value),
@@ -376,8 +378,9 @@ export class MembershipRepository {
 	 */
 	async deleteCreatorGrantUnlessLast(app: string, principalId: string, roleKey: string, scope: Scope): Promise<boolean> {
 		const remove = this.deleteCreatorChange(app, principalId, roleKey, scope, unixNow())
-		const [, , , deleted] = await this.db.batch<{ role_key: string }>([
+		const [, , , , deleted] = await this.db.batch<{ role_key: string }>([
 			grantRemovalStatement(this.db, { principalId }),
+			this.#accessChange(app, principalId),
 			...this.scopeLockStatements(app, scope),
 			this.db.prepare(remove.sql).bind(...remove.binds),
 		])
@@ -419,7 +422,7 @@ export class MembershipRepository {
 				return this.writer.changed([remove], audit(roleKey))
 			}),
 		]
-		const lock = [grantRemovalStatement(this.db, { principalId }), ...this.scopeLockStatements(app, scope)]
+		const lock = [grantRemovalStatement(this.db, { principalId }), this.#accessChange(app, principalId), ...this.scopeLockStatements(app, scope)]
 		const results = await this.db.batch<{ role_key: string }>([...lock, ...groups.flatMap((group) => group.statements)])
 		let offset = lock.length
 		const removed: string[] = []
@@ -428,6 +431,11 @@ export class MembershipRepository {
 			offset += group.statements.length
 		}
 		return removed
+	}
+
+	/** The record of a removal of one of a principal's grants at `app` (`accessChange`), which runs before it. */
+	#accessChange(app: string, principalId: string): SqlStatement {
+		return queryStatement(this.db, accessChange({ grants: { sql: 'g.app = ? AND g.principal_id = ?', binds: [app, principalId] } }))
 	}
 
 	/** Create the value's `membership_scopes` row on demand and lock it; see `deleteCreatorGrantUnlessLast`. */

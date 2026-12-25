@@ -1,8 +1,8 @@
-import type { AppMemberItem, IamMembershipRpc, MemberItem } from '@fabrika/auth-core'
+import type { AppMemberItem, IamMembershipTransport, MemberItem } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { buildAuthContext } from '../client'
 import { createIamMembership, IamMembership } from '../membership'
-import { HttpIamRpc, IamTransportError } from '../rpc-http'
+import { DecodedIamMembership, HttpIamRpc, IamTransportError } from '../rpc-http'
 
 // The SDK half of the membership operations requests and decides nothing: it forwards the caller's own
 // token and the app id it was built with, and hands back IAM's answer. Over HTTP a decided refusal is a
@@ -54,7 +54,7 @@ describe('IamMembership', () => {
 	})
 
 	test('a binding passes straight through', async () => {
-		const answered: IamMembershipRpc = {
+		const answered: IamMembershipTransport = {
 			requestDelegation: (input) => Promise.resolve({ ok: true, grant: `g-${input.endpoint}`, expiresAt: 1 }),
 			createScope: () => Promise.resolve({ ok: true, scope, role: 'owner' }),
 			assignMember: () => Promise.resolve({ ok: false, reason: 'not_allowed' }),
@@ -65,6 +65,7 @@ describe('IamMembership', () => {
 				Promise.resolve({ ok: true, member: { principalId: input.principalId, label: null, disabled: false, affiliation: 'internal' } }),
 			issueLink: () => Promise.resolve({ ok: true, key: 'px_k', id: 'c1', expiresAt: 2 }),
 			revokeLink: () => Promise.resolve({ ok: true }),
+			memberChanges: (input) => Promise.resolve({ ok: true, now: 5, changes: [], next: input.after ?? null }),
 		}
 		const membership = new IamMembership(answered, 'notes@prod')
 		expect(await membership.requestDelegation(caller, 'api.invite')).toEqual({ ok: true, grant: 'g-api.invite', expiresAt: 1 })
@@ -76,6 +77,9 @@ describe('IamMembership', () => {
 			ok: true,
 			member: { principalId: 'p2', label: null, disabled: false, affiliation: 'internal' },
 		})
+		expect(await membership.memberChanges(caller, null, 'p9')).toEqual({ ok: true, now: 5, changes: [], next: 'p9' })
+		const { memberChanges: _, ...older } = answered
+		await expect(new IamMembership(older, 'notes@prod').memberChanges(caller, null)).rejects.toThrow('has no memberChanges')
 	})
 })
 
@@ -171,6 +175,22 @@ describe('HttpIamRpc — the membership methods', () => {
 		}
 		expect(await http({ ok: true, members: [person], next: 'p' }).rpc.listAppMembers(base)).toEqual({ ok: true, members: [person], next: 'p' })
 		await expect(http({ ok: true, members: [person] }).rpc.listAppMembers(base)).rejects.toBeInstanceOf(IamTransportError)
+		const change = { principalId: 'p', state: 'no_access', changedAt: 7 }
+		const changes = (body: unknown) => new DecodedIamMembership(async () => body).memberChanges({ ...base, since: null })
+		expect(await changes({ ok: true, now: 9, changes: [{ ...change, email: 'a@b.test' }], next: null })).toEqual({
+			ok: true,
+			now: 9,
+			changes: [{ principalId: 'p', state: 'no_access', changedAt: 7 }],
+			next: null,
+		})
+		for (
+			const broken of [
+				{ now: 9, changes: [{ ...change, state: 'gone' }], next: null },
+				{ now: 9, changes: [{ ...change, changedAt: '7' }], next: null },
+				{ changes: [change], next: null },
+				{ now: 9, changes: [change] },
+			]
+		) await expect(changes({ ok: true, ...broken })).rejects.toBeInstanceOf(IamTransportError)
 		await expect(http({ ok: true, scope: 'w1' }).rpc.createScope({ ...base, delegation: 'g', dimension: 'w' })).rejects.toBeInstanceOf(
 			IamTransportError,
 		)

@@ -73,6 +73,7 @@ const workloadSchema = z.discriminatedUnion('kind', [
 		name: z.string().regex(WORKLOAD_NAME),
 		actions: z.array(z.string().min(1)),
 		issues: z.string().min(1).optional(),
+		memberChanges: z.literal(true).optional(),
 	}),
 	z.object({ kind: z.literal('webhook'), name: z.string().regex(WORKLOAD_NAME), actions: z.array(z.string().min(1)) }),
 	z.object({
@@ -168,6 +169,7 @@ function membershipIssues(schema: z.infer<typeof appSchemaShape>): Issue[] {
 		exactAction(['links', mount, 'issuedBy'], link.issuedBy)
 	}
 	const workloads = new Set<string>()
+	let hearing: string | null = null
 	for (const [index, workload] of (schema.workloads ?? []).entries()) {
 		if (schema.contract !== true) {
 			issues.push({ path: ['workloads', index, 'kind'], message: 'only a contract application declares workloads' })
@@ -176,6 +178,15 @@ function membershipIssues(schema: z.infer<typeof appSchemaShape>): Issue[] {
 		if (workloads.has(key)) issues.push({ path: ['workloads', index, 'name'], message: `workload ${quote(key)} is declared twice` })
 		workloads.add(key)
 		for (const [position, action] of workload.actions.entries()) exactAction(['workloads', index, 'actions', position], action)
+		if (workload.kind === 'job' && workload.memberChanges === true) {
+			if (hearing !== null) {
+				issues.push({
+					path: ['workloads', index, 'memberChanges'],
+					message: `one job hears of access changes: ${quote(hearing)} and ${quote(workload.name)} both declare memberChanges`,
+				})
+			}
+			hearing ??= workload.name
+		}
 		if (workload.kind === 'job' && workload.issues !== undefined) {
 			const link = Object.hasOwn(schema.links ?? {}, workload.issues) ? schema.links?.[workload.issues] : undefined
 			if (link === undefined) {

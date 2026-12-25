@@ -1,6 +1,7 @@
 import { type DimensionValue, type DimensionValueSource, parseJsonStringArray, terminalIdentifyProblem, type WorkloadKind } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement } from '@fabrika/platform'
 
+import { accessChange } from './access-changes'
 import { type AuditEventInput, auditEventStatement, AuditWriter } from './audit'
 import { queryStatement, type SqlQuery, unixNow } from './sql'
 
@@ -130,7 +131,7 @@ export interface AppSchemaReconcile {
 	contract?: boolean
 	links?: { mount: string; dimension: string; grants: string[]; issuedBy: string; maxDays: number }[]
 	delegations?: { endpoint: string; action: string; dimension: string; purpose: 'members' | 'creates' }[]
-	workloads?: { kind: WorkloadKind; name: string; actions: string[]; issues?: string }[]
+	workloads?: { kind: WorkloadKind; name: string; actions: string[]; issues?: string; memberChanges?: true }[]
 	/** How IAM names the app; a field left out is "not declared", and both left out remove the row. */
 	presentation?: { locale: string | null; displayName: string | null }
 	/** The app's e-mail templates; every row of the app is replaced, and none left out removes them all. */
@@ -309,8 +310,11 @@ export class AppSchemaRepository {
 	/** Delete a role. `audit` is written exactly when this call deleted it. */
 	async deleteRole(app: string, roleKey: string, audit?: AuditEventInput): Promise<boolean> {
 		const remove = this.writer.changed([{ sql: 'DELETE FROM roles WHERE app = ? AND role_key = ? RETURNING role_key', binds: [app, roleKey] }], audit)
-		const results = await this.db.batch([this.bumpRevisionStatement(app), ...remove.statements])
-		return remove.rows(results, 1).length > 0
+		const leading = [
+			this.bumpRevisionStatement(app),
+			queryStatement(this.db, accessChange({ grants: { sql: 'g.app = ? AND g.role_key = ?', binds: [app, roleKey] } })),
+		]
+		return remove.rows(await this.db.batch([...leading, ...remove.statements]), leading.length).length > 0
 	}
 
 	/**
@@ -423,8 +427,15 @@ export class AppSchemaRepository {
 	/** The statements of `reconcileAppSchema` without its record, for a change that writes the vocabulary in its own batch. */
 	reconcileStatements(input: AppSchemaReconcile): SqlStatement[] {
 		const { app } = input
+		// The names in one parameter, whatever their number (D1 admits 100): a role is dropped when taking its quoted name out
+		// of the list leaves the list as it was.
+		const kept = JSON.stringify(input.roles.map((role) => role.roleKey))
 		const statements: SqlStatement[] = [
 			this.bumpRevisionStatement(app),
+			queryStatement(
+				this.db,
+				accessChange({ grants: { sql: `g.app = ? AND r.origin = 'app' AND REPLACE(?, '"' || g.role_key || '"', '') = ?`, binds: [app, kept, kept] } }),
+			),
 			this.db.prepare('DELETE FROM app_scopes WHERE app = ?').bind(app),
 			this.db.prepare('DELETE FROM app_actions WHERE app = ?').bind(app),
 			this.db.prepare(`DELETE FROM roles WHERE app = ? AND origin = 'app'`).bind(app),
@@ -583,8 +594,8 @@ export class AppSchemaRepository {
 		for (const workload of input.workloads ?? []) {
 			statements.push(
 				this.db
-					.prepare('INSERT INTO app_workloads (app, kind, name, actions, issues) VALUES (?, ?, ?, ?, ?)')
-					.bind(app, workload.kind, workload.name, JSON.stringify(workload.actions), workload.issues ?? null),
+					.prepare('INSERT INTO app_workloads (app, kind, name, actions, issues, member_changes) VALUES (?, ?, ?, ?, ?, ?)')
+					.bind(app, workload.kind, workload.name, JSON.stringify(workload.actions), workload.issues ?? null, workload.memberChanges === true ? 1 : 0),
 			)
 		}
 		// A workload no longer declared keeps no key: its keys are revoked in the same transaction.
@@ -606,8 +617,8 @@ export class AppSchemaRepository {
 						WHERE m.app = credentials.app AND m.mount = credentials.link_mount AND m.dimension = credentials.link_dimension)`)
 				.bind(unixNow(), app),
 		)
-		// An app left with no delegated endpoint, no link mount, no dimension that lists its members, no people of its own and
-		// no terminal calls no membership or identification operation, so it keeps no transport key.
+		// An app left with no delegated endpoint, no link mount, no dimension that lists its members, no people of its own, no
+		// terminal and no job that hears of its people calls no operation of the transport, so it keeps no key for it.
 		statements.push(
 			this.db
 				.prepare(`DELETE FROM membership_transport_keys
@@ -615,8 +626,9 @@ export class AppSchemaRepository {
 						AND NOT EXISTS (SELECT 1 FROM app_link_mounts m WHERE m.app = ?)
 						AND NOT EXISTS (SELECT 1 FROM app_scopes s WHERE s.app = ? AND s.members_list IS NOT NULL)
 						AND NOT EXISTS (SELECT 1 FROM app_members p WHERE p.app = ?)
-						AND NOT EXISTS (SELECT 1 FROM app_terminals t WHERE t.app = ?)`)
-				.bind(app, app, app, app, app, app),
+						AND NOT EXISTS (SELECT 1 FROM app_terminals t WHERE t.app = ?)
+						AND NOT EXISTS (SELECT 1 FROM app_workloads w WHERE w.app = ? AND w.member_changes = 1)`)
+				.bind(app, app, app, app, app, app, app),
 		)
 		return statements
 	}

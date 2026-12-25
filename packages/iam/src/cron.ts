@@ -10,6 +10,7 @@
 
 import type { Env, RequestContext } from './env'
 import { recordMovedPasskeys } from './passkeys'
+import { ERASED_ACCESS_RETENTION_SECONDS } from './repositories/access-changes'
 import { rewrapSecondFactors } from './second-factor-keys'
 import { buildServices } from './services'
 
@@ -25,7 +26,7 @@ export const INVITATION_RETENTION_SECONDS = 7 * 24 * 60 * 60 // 7 days past expi
 
 /**
  * Prune old auth-log rows, audit rows past an operator's retention, password action tokens, login throttles, spent handoff codes and delegation
- * grants, old invitations, dead sessions, ended terminal identifications and unanswered passkey challenges, clear the copies of requested keys whose secret no longer authenticates, record the passkeys
+ * grants, old invitations, dead sessions, the access records of people erased a month ago, ended terminal identifications and unanswered passkey challenges, clear the copies of requested keys whose secret no longer authenticates, record the passkeys
  * migration 0047 removed, and re-wrap TOTP secrets under the first `FABRIKA_IAM_DATA_KEY`. Registered through `waitUntil`
  * because a Worker scheduled handler that returns before its writes settle is cut off; in a process the supervised promise
  * means a failure is logged rather than fatal.
@@ -49,6 +50,8 @@ export function runIamMaintenance(env: Env, ctx: RequestContext, now: number = D
 			// Sessions at expiry, and a revoked one a token lifetime after its revocation, which the proxy's revocation
 			// feed reads until then. `pruneSessions` was once never called, so `sessions` grew for good (SEC-13).
 			services.repositories.sessions.pruneSessions(nowSeconds),
+			// What is left of an erased person in the record applications ask about; a living person's rows stay.
+			services.repositories.accessChanges.pruneErased(nowSeconds - ERASED_ACCESS_RETENTION_SECONDS),
 			// Identifications live two minutes and are single-use, like handoff codes.
 			services.repositories.terminals.pruneIdentifications(nowSeconds),
 			// Passkey challenges live five minutes and are single-use; this sweeps the ones nobody answered.

@@ -379,6 +379,42 @@ export interface RevokeLinkInput extends MembershipCaller {
 
 export type RevokeLinkResult = { ok: true } | MembershipFailure
 
+/** Where a person's access to an application stands: `no_access` holds no role there, `erased` is a person IAM no longer knows. */
+export const MEMBER_ACCESS_STATES = ['active', 'no_access', 'disabled', 'erased'] as const
+
+export type MemberAccessState = (typeof MEMBER_ACCESS_STATES)[number]
+
+/** One person of an application: its principal id and where its access stands, and nothing else about it. */
+export interface MemberAccess {
+	principalId: string
+	state: MemberAccessState
+	/** When the access ended or came back (unix seconds); null when IAM knows of no change. */
+	changedAt: number | null
+}
+
+/** The most people one page of `memberChanges` answers. */
+export const MAX_MEMBER_CHANGES_PAGE = 500
+
+/** How far before `since` IAM reads, so a change committed after a read that already covered its second is not missed. */
+export const MEMBER_CHANGES_OVERLAP_SECONDS = 120
+
+/**
+ * One page of the application's people and where their access stands (ADR-0111): everyone for `since` null, else those
+ * whose access may have changed since then. Only for the job whose declaration names `memberChanges`, over the
+ * application's own transport. A person of the application is one that holds or held a grant naming it, or signed in to
+ * it; IAM names nobody else. Pages run by principal id: `after` is the previous page's `next`.
+ */
+export interface MemberChangesInput extends MembershipCaller {
+	/** `now` of the first page of the last reading that ended, or null for everyone. */
+	since: number | null
+	after?: string
+	/** 1 to `MAX_MEMBER_CHANGES_PAGE`; absent, the most. */
+	limit?: number
+}
+
+/** `now` is IAM's clock before the page was read; `next` is the `after` of the following page, null on the last one. */
+export type MemberChangesResult = { ok: true; now: number; changes: MemberAccess[]; next: string | null } | MembershipFailure
+
 export interface IamMembershipRpc {
 	requestDelegation(input: RequestDelegationInput): Promise<RequestDelegationResult>
 	createScope(input: CreateScopeInput): Promise<CreateScopeResult>
@@ -390,3 +426,11 @@ export interface IamMembershipRpc {
 	issueLink(input: IssueLinkInput): Promise<IssueLinkResult>
 	revokeLink(input: RevokeLinkInput): Promise<RevokeLinkResult>
 }
+
+/** What the job that declares `memberChanges` asks. Apart from `IamMembershipRpc`, of which applications write test doubles. */
+export interface IamMemberChangesRpc {
+	memberChanges(input: MemberChangesInput): Promise<MemberChangesResult>
+}
+
+/** An application's membership transport: IAM's answers `memberChanges`, a test double of an application's own may not. */
+export type IamMembershipTransport = IamMembershipRpc & Partial<IamMemberChangesRpc>

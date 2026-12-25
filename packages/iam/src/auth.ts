@@ -106,7 +106,7 @@ const INVALID_TOKEN: CallerRefusal = { ok: false, reason: 'invalid_token' }
 
 /**
  * The caller of a management or membership operation. A workload key or token calls none: it only mints for its own
- * application (a job's link operations resolve through `resolveLinkCaller`).
+ * application (a job's link operations resolve through `resolveLinkCaller`, its `memberChanges` through `resolveJobCaller`).
  */
 export async function resolveCaller(services: Services, env: CallerEnv, input: CallerInput): Promise<CallerResolution> {
 	const resolution = await resolveAnyCaller(services, env, input)
@@ -134,6 +134,18 @@ export async function resolveLinkCaller(services: Services, env: CallerEnv, inpu
 		return INVALID_TOKEN
 	}
 	return { ok: true, caller: { ...caller, ...(type === undefined ? {} : { type }) }, verifiedApp: resolution.verifiedApp }
+}
+
+/**
+ * The caller of `memberChanges`: a job and nobody else. What the job's current declaration allows is `declaredJob`'s.
+ */
+export async function resolveJobCaller(services: Services, env: CallerEnv, input: CallerInput): Promise<CallerResolution<'job'>> {
+	const resolution = await resolveAnyCaller(services, env, input)
+	if (!resolution.ok) {
+		return resolution
+	}
+	const { type, ...caller } = resolution.caller
+	return type === 'job' ? { ok: true, caller: { ...caller, type }, verifiedApp: resolution.verifiedApp } : INVALID_TOKEN
 }
 
 async function resolveAnyCaller(services: Services, env: CallerEnv, input: CallerInput): Promise<CallerResolution<TokenPrincipalType>> {

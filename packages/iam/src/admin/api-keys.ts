@@ -364,8 +364,8 @@ export async function revokeApiKeyUseCase(c: AdminContext, input: { principalId:
 	// One transaction, recorded only when it deleted a grant, disabled the principal or revoked a key.
 	await audit.writer.run(
 		[
-			grants.deleteGrantsForPrincipalChange(principalId),
-			principals.disablePrincipalChange(principalId),
+			...grants.deleteGrantsForPrincipalChanges(principalId),
+			...principals.disablePrincipalChanges(principalId),
 			credentials.revokeCredentialsForPrincipalChange(principalId),
 		],
 		adminEvent(c, { action: 'iam.apikey.revoke', resourceType: 'principal', resourceId: principalId, metadata: { label: principal.label } }),

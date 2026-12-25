@@ -227,7 +227,8 @@ describe('an installation upgraded to the public workload kind', () => {
 	test('keeps every job, webhook and connector workload, and each key still mints what it minted', async () => {
 		// The reconcile of this release also writes `app_terminals`, `app_agents` (whose file also alters the device
 		// attempts of 0034) and a dimension's `value_list` and `value_source`, reads `external_apps`, records where each
-		// request came from (0050), and numbers workload keys (0055): later and independent.
+		// request came from (0050), numbers workload keys (0055) and records whose access ended (0067): later and
+		// independent.
 		const h = createHarness(
 			[
 				migrationsBefore('0020_public_workloads.sql'),
@@ -241,6 +242,7 @@ describe('an installation upgraded to the public workload kind', () => {
 				migrationFile('0042_agent_grants.sql'),
 				migrationFile('0050_request_client.sql'),
 				migrationFile('0055_workload_key_sequence.sql'),
+				migrationFile('0067_app_access_changes.sql'),
 			].join('\n'),
 		)
 		const workloads: AppSchema['workloads'] = [
@@ -252,9 +254,10 @@ describe('an installation upgraded to the public workload kind', () => {
 		const keys = await Promise.all(workloads.map((workload) => issued(h, { kind: workload.kind, name: workload.name })))
 		const before = await Promise.all(keys.map(async (key) => actionsOf(await minted(h, key.key))))
 		h.sqlite.exec(migrationFile('0020_public_workloads.sql'))
-		// This early schema has 0055 before 0020, whose rebuild of `workload_principals` drops the counter 0055 adds; an
-		// installation applies them in order, so the counter is added back as 0055 states it.
+		// This early schema has 0055 and 0067 before 0020, whose rebuild of `workload_principals` and `app_workloads` drops
+		// the columns they add; an installation applies them in order, so both are added back as those files state them.
 		h.sqlite.exec('ALTER TABLE workload_principals ADD COLUMN key_seq INTEGER NOT NULL DEFAULT 0')
+		h.sqlite.exec("ALTER TABLE app_workloads ADD COLUMN member_changes INTEGER NOT NULL DEFAULT 0 CHECK (member_changes = 0 OR kind = 'job')")
 		expect(await Promise.all(keys.map(async (key) => actionsOf(await minted(h, key.key))))).toEqual(before)
 		expect(before).toEqual([['notes.purge@global'], ['notes.read@global'], ['notes.read@global']])
 		const job = await minted(h, keys[0]?.key ?? '')
@@ -697,7 +700,8 @@ describe('the issuance order of a workload key', () => {
 
 describe('an installation upgraded to numbered workload keys', () => {
 	test('a key issued before the upgrade stays through the first issuance that keeps it, and goes with the next', async () => {
-		const h = createHarness(migrationsBefore('0055_workload_key_sequence.sql'))
+		// The reconcile of this release also records whose access ended (0067): later and independent.
+		const h = createHarness([migrationsBefore('0055_workload_key_sequence.sql'), migrationFile('0067_app_access_changes.sql')].join('\n'))
 		expect((await reconcile(h, schema([{ kind: 'job', name: 'nightly', actions: ['notes.purge'] }]))).status).toBe(200)
 		const principalId = '0190a000-0000-7000-8000-0000000000aa'
 		const legacy = '0190a000-0000-7000-8000-0000000000bb'

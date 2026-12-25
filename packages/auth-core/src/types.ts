@@ -266,6 +266,8 @@ export interface AppWorkloadDef {
 	 * mount's `issuedBy` and every grant, app-wide, so the job issues for any object of the mount's dimension.
 	 */
 	issues?: string
+	/** One job at most: it hears of people whose access to the application ended or came back (`memberChanges`). */
+	memberChanges?: true
 }
 
 /**
