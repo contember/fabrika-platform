@@ -20,6 +20,7 @@ import {
 	JOB_SCHEDULE_TABLE,
 	JOB_WAKES_TABLE,
 	LIST_CURSOR_KEY_TABLE,
+	LIVE_CHANGES_TABLE,
 	NOTIFICATIONS_TABLE,
 	PUSH_SUBSCRIPTIONS_TABLE,
 	REQUEST_RECEIPTS_TABLE,
@@ -251,6 +252,19 @@ CREATE TABLE ${NOTIFICATIONS_TABLE} (
 ) STRICT;
 CREATE INDEX ${NOTIFICATIONS_TABLE}_principal ON ${NOTIFICATIONS_TABLE} (principal, id);
 CREATE INDEX ${NOTIFICATIONS_TABLE}_created_at ON ${NOTIFICATIONS_TABLE} (created_at);
+`,
+	}),
+	Object.freeze({
+		name: '0012_live_changes.sql',
+		sql: `-- What changed, for the open pages (see the Postgres bundle's 0018). A commit takes every topic that waits, since only one
+-- transaction writes at a time, and names them its batch; a later change of the same topic waits anew.
+CREATE TABLE ${LIVE_CHANGES_TABLE} (
+	topic TEXT NOT NULL,
+	at INTEGER NOT NULL,
+	batch TEXT
+) STRICT;
+CREATE UNIQUE INDEX ${LIVE_CHANGES_TABLE}_waiting ON ${LIVE_CHANGES_TABLE} (topic) WHERE batch IS NULL;
+CREATE INDEX ${LIVE_CHANGES_TABLE}_batch ON ${LIVE_CHANGES_TABLE} (batch) WHERE batch IS NOT NULL;
 `,
 	}),
 ])

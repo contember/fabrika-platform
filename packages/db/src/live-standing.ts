@@ -1,0 +1,188 @@
+// Where a caller stands (ADR-0106): the nodes their relations reach now, with every node above them, and the same of the
+// nodes their grants name. `liveReach` turns that into topics. One reading for a request, however many tables it read.
+
+import type { RelationSources } from './authority'
+import { ownEntry, setOwn } from './builtins'
+import type { ContainerGrant } from './capability'
+import { conditionArtifact } from './conditions'
+import { runFixedStatement, type Session, type SqlDialect } from './database'
+import { QueryRefusedError } from './errors'
+import type { LiveNode, LiveStanding } from './live-reach'
+import { byRowAlone, nodesOf } from './live-tables'
+import { conditionSql, quoted } from './live-triggers'
+import { modelOf, type RelationSource, type TableModels } from './policy'
+import { ownerOf } from './store'
+
+/** What the reads of a request rested on. */
+export interface StandingQuestion {
+	readonly principal: string
+	readonly relations: readonly string[]
+	readonly grants: readonly ContainerGrant[]
+}
+
+/** `endsAt`: the soonest end of a relation in it, in epoch milliseconds, or `null` where none ends by itself. */
+export interface StandingAnswer extends LiveStanding {
+	readonly endsAt: number | null
+}
+
+/** Makes a value a parameter of the statement and answers how it is written there. */
+type Bind = (value: string) => string
+
+/** A node and every one above it, as a statement reads them. */
+interface Chain {
+	readonly dimensions: readonly string[]
+	readonly values: readonly string[]
+}
+
+/** One select: the nodes it answers, when each stops being one, and where they go. */
+interface Part extends Chain {
+	readonly expires: string
+	readonly from: (bind: Bind) => string
+	readonly add: (node: LiveNode) => void
+}
+
+/**
+ * Reads where `question.principal` stands, or answers `null` past `limit` nodes: whoever has that many is told of no
+ * change. A relation is left out where a view or the clock decides it.
+ */
+export async function standingOf(
+	models: TableModels,
+	relations: RelationSources,
+	session: Session,
+	question: StandingQuestion,
+	now: Date,
+	limit: number,
+): Promise<StandingAnswer | null> {
+	const { dialect } = session
+	const held: Record<string, LiveNode[]> = {}
+	const nodes: Record<string, Record<string, LiveNode>> = {}
+	const parts: Part[] = []
+	for (const relation of new Set(question.relations)) {
+		const source = ownEntry(relations, relation)
+		if (source === undefined || source.kind === 'access' || (source.when !== undefined && !byRowAlone(source.when))) continue
+		const chain = chainOf(models, source.dimension, `s.${quoted(source.node)}`)
+		if (chain === undefined) continue
+		const found: LiveNode[] = []
+		setOwn(held, relation, found)
+		parts.push({
+			...chain,
+			expires: endOf(dialect, source),
+			from: (bind) => `${quoted(source.table)} s${chain.join} where ${conferring(dialect, source, question.principal, now, bind)}`,
+			add: (node) => found.push(node),
+		})
+	}
+	for (const { dimension, values } of question.grants) {
+		const known = ownEntry(nodes, dimension) ?? {}
+		setOwn(nodes, dimension, known)
+		const owner = ownerOf(models, dimension)
+		if (isOutermost(models, dimension)) {
+			for (const value of values) setOwn(known, value, { [dimension]: value })
+		} else if (owner?.scope.mode === 'dimension' && values.length > 0) {
+			const { key } = owner.scope
+			parts.push({
+				...rowsChain(owner),
+				expires: NO_END[dialect],
+				from: (bind) => `${quoted(owner.name)} d where d.${quoted(key)} in ${listed(dialect, bind(JSON.stringify(values)))}`,
+				add: (node) => {
+					const value = ownEntry(node, dimension)
+					if (value !== undefined) setOwn(known, value, node)
+				},
+			})
+		}
+	}
+	let endsAt: number | null = null
+	let left = limit
+	for (const group of dialect === 'postgres' && parts.length > 0 ? [parts] : parts.map((part) => [part])) {
+		const { text, bound } = statement(dialect, group, left)
+		const rows = await runFixedStatement(session, text, bound)
+		if (rows.length > left) return null
+		left -= rows.length
+		for (const row of rows) {
+			const read = rowOf(row)
+			const part = group[read.part]
+			if (part === undefined) continue
+			part.add(Object.fromEntries(part.dimensions.flatMap((dimension, index) => {
+				const value = read.values[index]
+				return typeof value === 'string' ? [[dimension, value]] : []
+			})))
+			if (read.end !== null) endsAt = endsAt === null ? read.end : Math.min(endsAt, read.end)
+		}
+	}
+	return { relations: held, nodes, endsAt }
+}
+
+const NO_END = { postgres: 'null::double precision', sqlite: 'null' }
+
+/**
+ * Every part at once on Postgres, for one round trip; SQLite is asked part by part, being in the same process, and a
+ * Durable Object takes five selects in a statement at most.
+ */
+function statement(dialect: SqlDialect, parts: readonly Part[], limit: number): { readonly text: string; readonly bound: readonly string[] } {
+	const bound: string[] = []
+	const bind: Bind = (value) => {
+		const known = bound.indexOf(value)
+		return `${dialect === 'postgres' ? '$' : '?'}${known === -1 ? bound.push(value) : known + 1}`
+	}
+	const width = Math.max(...parts.map((part) => part.values.length))
+	const selects = parts.map((part, index) => {
+		const values = Array.from({ length: width }, (_, position) => `cast(${part.values[position] ?? 'null'} as text)`)
+		return `select ${[String(index), ...values, part.expires].map((value, position) => `${value} as c${position}`).join(', ')} from ${part.from(bind)}`
+	})
+	return { text: `select * from (${selects.join('\nunion all ')}) q limit ${limit + 1}`, bound }
+}
+
+/** One parameter however many values: a Durable Object binds a hundred at most. */
+const listed = (dialect: SqlDialect, list: string): string =>
+	dialect === 'postgres' ? `(select jsonb_array_elements_text(cast(${list} as jsonb)))` : `(select value from json_each(${list}))`
+
+function rowOf(row: unknown): { readonly part: number; readonly values: readonly unknown[]; readonly end: number | null } {
+	if (typeof row !== 'object' || row === null) throw new QueryRefusedError('unexpected_row', 'where a caller stands came back as no row')
+	const columns: unknown[] = Object.values(row)
+	const end = columns.at(-1)
+	const time = typeof end === 'string' ? Date.parse(end) : typeof end === 'number' ? end : null
+	if (time !== null && !Number.isFinite(time)) throw new QueryRefusedError('unexpected_row', 'a relation ends at no time')
+	return { part: Number(columns[0]), values: columns.slice(1, -1), end: time }
+}
+
+/** Nothing lies above it, so a value of it is a whole node by itself. */
+function isOutermost(models: TableModels, dimension: string): boolean {
+	return Object.keys(models).some((name) => {
+		const model = modelOf(models, name)
+		return model !== undefined && nodesOf(model)[0]?.dimension === dimension
+	})
+}
+
+type DimensionTable = NonNullable<ReturnType<typeof ownerOf>>
+
+/** The nodes a row of the table that owns a dimension lies at, read from the row itself. */
+function rowsChain(owner: DimensionTable): Chain {
+	const links = nodesOf(owner)
+	return { dimensions: links.map((link) => link.dimension), values: links.map((link) => `d.${quoted(link.column)}`) }
+}
+
+/** The chain of the node whose value `key` holds, by the row that owns it: that says where it lies now, whoever names it. */
+function chainOf(models: TableModels, dimension: string, key: string): (Chain & { readonly join: string }) | undefined {
+	if (isOutermost(models, dimension)) return { dimensions: [dimension], values: [key], join: '' }
+	const owner = ownerOf(models, dimension)
+	if (owner?.scope.mode !== 'dimension') return undefined
+	return { ...rowsChain(owner), join: ` join ${quoted(owner.name)} d on d.${quoted(owner.scope.key)} = ${key}` }
+}
+
+/** `namesPrincipal` and `activeRow` as text: whom a source row names, that it has not ended and that its condition holds. */
+function conferring(dialect: SqlDialect, source: RelationSource, principal: string, now: Date, bind: Bind): string {
+	const path = source.principalPath
+	const who = bind(principal)
+	const named = path === undefined
+		? `s.${quoted(source.principal)} = ${who}`
+		: `s.${quoted(source.principal)} in (select p.${quoted(path.key)} from ${quoted(path.table)} p where p.${quoted(path.column)} = ${who})`
+	const end = source.expires === undefined ? undefined : `s.${quoted(source.expires)}`
+	const running = end === undefined ? '' : ` and (${end} is null or ${end} > ${bind(now.toISOString())})`
+	return `${named}${running}${source.when === undefined ? '' : ` and ${conditionSql(dialect, conditionArtifact(source.when), 's')}`}`
+}
+
+/** When a source row stops conferring by itself. SQLite holds a time as ISO text, which `rowOf` reads. */
+function endOf(dialect: SqlDialect, source: RelationSource): string {
+	if (source.expires === undefined) return NO_END[dialect]
+	const column = `s.${quoted(source.expires)}`
+	return dialect === 'postgres' ? `cast(extract(epoch from ${column}) * 1000 as double precision)` : column
+}

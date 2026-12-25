@@ -10,8 +10,11 @@ export interface BunSqliteStorage extends SqliteStorage {
 	transactionSync<T>(fn: () => T): T
 }
 
-/** workerd's authorizer refuses these in `sql.exec`: a transaction runs through `transaction` or `transactionSync`. */
-const TRANSACTION_CONTROL = /(?:^|;)(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*(?:begin|commit|end|rollback|savepoint|release)\b/i
+/**
+ * workerd's authorizer refuses these in `sql.exec`: a transaction runs through `transaction` or `transactionSync`. Asked of
+ * one statement at a time, since a trigger's own text holds a `begin` and an `end`.
+ */
+const TRANSACTION_CONTROL = /^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*(?:begin|commit|end|rollback|savepoint|release)\b/i
 
 /** workerd's `SQLITE_LIMIT_COLUMN` and `SQLITE_LIMIT_VARIABLE_NUMBER`, both 100. */
 const WORKERD_MAX_COLUMNS = 100
@@ -24,9 +27,14 @@ const NO_STATEMENT = /^(?:\s|;|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*$/
  * bun:sqlite's `prepare` compiles only the first statement of a text, and its column count cannot tell a migration from a
  * read (`ALTER TABLE … ADD COLUMN … CHECK (…)` reports one column), so the text is split at the end of each compiled
  * statement. `bindings` belong to a text of one statement. Refuses what workerd's SQLite refuses: more than 100 result
- * columns or parameters in one statement.
+ * columns or parameters in one statement. `check` sees each statement before it runs.
  */
-export function execStatements(database: Database, query: string, bindings: readonly SQLQueryBindings[] = []): Record<string, unknown>[] {
+export function execStatements(
+	database: Database,
+	query: string,
+	bindings: readonly SQLQueryBindings[] = [],
+	check: (statement: string) => void = () => {},
+): Record<string, unknown>[] {
 	let text = query
 	for (;;) {
 		const statement = database.prepare<Record<string, unknown>, SQLQueryBindings[]>(text)
@@ -39,6 +47,7 @@ export function execStatements(database: Database, query: string, bindings: read
 			}
 			// The compiled statement's own text, with no parameter to expand: the rest of `text` follows it verbatim.
 			const compiled = statement.toString()
+			check(compiled)
 			const rest = bindings.length === 0 && text.startsWith(compiled) ? text.slice(compiled.length) : ''
 			const rows = statement.all(...bindings)
 			if (NO_STATEMENT.test(rest)) {
@@ -48,6 +57,12 @@ export function execStatements(database: Database, query: string, bindings: read
 		} finally {
 			statement.finalize()
 		}
+	}
+}
+
+function refuseTransactionControl(statement: string): void {
+	if (TRANSACTION_CONTROL.test(statement)) {
+		throw new Error('sql.exec runs no transaction statement: use storage.transaction() or storage.transactionSync()')
 	}
 }
 
@@ -89,11 +104,8 @@ export function bunSqliteStorage(database: Database = new Database(':memory:')):
 	const open = new AsyncLocalStorage<OpenTransaction>()
 
 	function exec(query: string, ...bindings: SqliteValue[]): SqliteCursor {
-		if (TRANSACTION_CONTROL.test(query)) {
-			throw new Error('sql.exec runs no transaction statement: use storage.transaction() or storage.transactionSync()')
-		}
 		const before = totalChanges()
-		const rows = execStatements(database, query, bindings.map(bunBinding)).map(storageRow)
+		const rows = execStatements(database, query, bindings.map(bunBinding), refuseTransactionControl).map(storageRow)
 		const rowsWritten = totalChanges() - before
 		return { toArray: () => rows, rowsWritten }
 	}

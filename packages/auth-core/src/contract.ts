@@ -1155,6 +1155,32 @@ export interface TablePolicyArtifact {
 	readonly access?: Readonly<Record<string, AccessArtifact>>
 }
 
+/**
+ * What an open page is told of a change of a table (ADR-0106), and all its triggers are made of. A topic is a stream at a
+ * node: that a row there changed, as the stream carries it. Present only with `realtime`.
+ */
+export interface LiveTableArtifact {
+	/** The column that names a row; `null` for a reference table, whose update tells of every row at once. */
+	readonly key: string | null
+	/** The nodes a row lies at, outermost first. A topic names a node by its own value and those of all above it. */
+	readonly nodes: readonly { readonly dimension: string; readonly column: string }[]
+	/** The column that holds a principal id: a row where it is filled is told to that person alone. */
+	readonly person: string | null
+	/** The version moves with every write: alone it is news only where none of `unless` changed. */
+	readonly version: { readonly column: string; readonly unless: readonly string[] } | null
+	readonly streams: readonly LiveStreamArtifact[]
+}
+
+/** The changes that everybody who holds one right learns of: of the rows it reads and the columns it reads in them. */
+export interface LiveStreamArtifact {
+	readonly name: string
+	/** The rows it carries, by their own columns; `null`: every row. */
+	readonly when: ConditionArtifact | null
+	readonly columns: readonly string[]
+	/** Whether it also carries that a row came, went or moved; a stream of columns leaves that to the one of its rows. */
+	readonly rows: boolean
+}
+
 /** An access view: its `row` column names the table's key; `principal` is compared to the caller, `member` to its nodes. */
 export interface AccessArtifact {
 	readonly view: string

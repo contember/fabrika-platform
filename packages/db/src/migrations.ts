@@ -21,6 +21,7 @@ export const REQUEST_RECEIPTS_TABLE = 'fabrika_request_receipts'
 export const LIST_CURSOR_KEY_TABLE = 'fabrika_list_cursor_key'
 export const PUSH_SUBSCRIPTIONS_TABLE = 'fabrika_push_subscriptions'
 export const NOTIFICATIONS_TABLE = 'fabrika_notifications'
+export const LIVE_CHANGES_TABLE = 'fabrika_live_changes'
 /** The function an application's last adoption migration calls with the name of a file collection it adopted. */
 export const FILES_RELEASE_FUNCTION = 'fabrika_files_release'
 /**
@@ -378,6 +379,18 @@ CREATE TABLE ${NOTIFICATIONS_TABLE} (
 );
 CREATE INDEX ${NOTIFICATIONS_TABLE}_principal ON ${NOTIFICATIONS_TABLE} (principal, id);
 CREATE INDEX ${NOTIFICATIONS_TABLE}_created_at ON ${NOTIFICATIONS_TABLE} (created_at);
+`,
+	}),
+	Object.freeze({
+		name: '0018_live_changes.sql',
+		sql: `-- What a transaction changed, for the open pages (ADR-0106): each topic once, written by the triggers of a contract with
+-- realtime and deleted once the pages were told. Empty in any other application.
+CREATE TABLE ${LIVE_CHANGES_TABLE} (
+	tx XID8 NOT NULL DEFAULT pg_current_xact_id(),
+	topic TEXT NOT NULL,
+	at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+	PRIMARY KEY (tx, topic)
+);
 `,
 	}),
 ])
