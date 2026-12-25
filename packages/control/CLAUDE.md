@@ -1095,8 +1095,10 @@ other environment, before the provider prepares anything, and the write maps a r
   (`underDeployLease`): never decide on the row from before it, since another `suspend`, `resume` or deploy may have
   finished in between, and never write the record there without the lease's fence (`writeUnderLease`): a repeated
   suspend keeps `suspended_at`, so the comparison alone would let a resume that lost its lease clear the record of a
-  suspension that took it over. Without a record `resume` reads the switch and clears one that is set, which a rolled-back Control
-  leaves. The suspension changes no `generation`. Both verbs are retries: a repeated suspend republishes (or closes)
+  suspension that took it over. The switch itself has no fence at the provider: a holder aborts its requests a renew
+  period before its lease can be taken over, and after a write that lands later still, a repeated suspend or the next
+  deploy sets the switch again from the record. Without a record `resume` reads the switch and clears one that is set,
+  which a rolled-back Control leaves. The suspension changes no `generation`. Both verbs are retries: a repeated suspend republishes (or closes)
   again. A suspended environment cannot change namespace (`apps.environments.put`), whose pin may not read the flag.
   A protected environment is resumed only by a person in the console (`requirePersonToResume`, `src/approval/human.ts`),
   whatever its `data` mode; an approved resume request executes as its approver, who is one. While it is suspended,
