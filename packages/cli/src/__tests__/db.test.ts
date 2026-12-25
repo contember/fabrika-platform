@@ -13,7 +13,7 @@ import {
 } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod/v4'
@@ -182,7 +182,7 @@ describe.skipIf(!hasPostgres)('fabrika db against real Postgres', () => {
 		const { root, source } = application()
 		writeMigration(root, '20261008120000_init.sql', 'CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT NOT NULL)')
 		expect(await run(root, 'migrate', [], { source })).toBe(
-			'migrations applied: fabrika/0001_webhooks.sql, fabrika/0002_job_leases.sql, fabrika/0003_form_admissions.sql, fabrika/0004_job_kicks.sql, fabrika/0005_form_files.sql, fabrika/0006_form_bytes.sql, fabrika/0007_webhook_delivery_claims.sql, fabrika/0008_files.sql, fabrika/0009_job_wakes.sql, fabrika/0010_job_wakes_owned.sql, fabrika/0011_request_receipts.sql, fabrika/0012_list_cursor_key.sql, fabrika/0013_job_schedule.sql, fabrika/0014_job_schedule_declared.sql, fabrika/0015_push_subscriptions.sql, fabrika/0016_notifications.sql, app/20261008120000_init.sql\n',
+			'migrations applied: fabrika/0001_webhooks.sql, fabrika/0002_job_leases.sql, fabrika/0003_form_admissions.sql, fabrika/0004_job_kicks.sql, fabrika/0005_form_files.sql, fabrika/0006_form_bytes.sql, fabrika/0007_webhook_delivery_claims.sql, fabrika/0008_files.sql, fabrika/0009_job_wakes.sql, fabrika/0010_job_wakes_owned.sql, fabrika/0011_request_receipts.sql, fabrika/0012_list_cursor_key.sql, fabrika/0013_job_schedule.sql, fabrika/0014_job_schedule_declared.sql, fabrika/0015_push_subscriptions.sql, fabrika/0016_notifications.sql, fabrika/0018_live_changes.sql, app/20261008120000_init.sql\n',
 		)
 		expect(await run(root, 'migrate', [], { source })).toBe('migrations: already up to date\n')
 
@@ -262,6 +262,49 @@ describe.skipIf(!hasPostgres)('fabrika db against real Postgres', () => {
 			{ violation: 'function fabrika_files_copy_legacy (no migration declares it)' },
 			{ violation: 'function fabrika_files_release (no migration declares it)' },
 		])
+	})
+
+	test('migrate keeps the live triggers of the contract, and leaves them where the contract does not read (ADR-0106)', async () => {
+		const { root, source, schema } = application()
+		cpSync(join(import.meta.dir, 'fixtures', 'dev-app'), root, { recursive: true })
+		const edit = (path: string, from: string, to: string): void => {
+			const text = readFileSync(join(root, path), 'utf8')
+			expect(text).toContain(from)
+			writeFileSync(join(root, path), text.replace(from, to))
+		}
+		const triggers = async () => {
+			const sql = new SQL({ url, adapter: 'postgres', max: 1 })
+			try {
+				const query = `select tgname as name from pg_trigger where tgrelid = '${schema}.cards'::regclass and tgname like 'fabrika\\_live\\_%'`
+				return z.array(z.object({ name: z.string() })).parse(await sql.unsafe(query)).map(({ name }) => name).sort()
+			} finally {
+				await sql.close()
+			}
+		}
+		const kept = ['fabrika_live_delete', 'fabrika_live_insert', 'fabrika_live_update']
+
+		await run(root, 'migrate', [], { source })
+		expect(await triggers()).toEqual([])
+
+		edit('src/vocabulary.ts', "\tapp: 'cards',\n", "\tapp: 'cards',\n\trealtime: true,\n")
+		expect(await run(root, 'migrate', [], { source })).toMatch(
+			/^live triggers brought to the contract: .*\bcards\b.*\nmigrations: already up to date\n$/,
+		)
+		expect(await triggers()).toEqual(kept)
+		expect(await run(root, 'migrate', [], { source })).toBe('migrations: already up to date\n')
+		// The other half of a start: no migration declares them, and the schema module is the one without them.
+		expect(await run(root, 'codegen', ['--verify'], { source })).toBe('src/db/schema.generated.ts is current\n')
+
+		edit('src/db/tables.ts', "insert: ['title'", "insert: ['subtitle', 'title'")
+		expect(await run(root, 'migrate', [], { source })).toBe(
+			'db migrate: the table policies do not read, so the live triggers stay as they are; run fabrika-check\nmigrations: already up to date\n',
+		)
+		expect(await triggers()).toEqual(kept)
+
+		edit('src/db/tables.ts', "insert: ['subtitle', 'title'", "insert: ['title'")
+		edit('src/vocabulary.ts', '\trealtime: true,\n', '')
+		expect(await run(root, 'migrate', [], { source })).toContain('live triggers brought to the contract')
+		expect(await triggers()).toEqual([])
 	})
 
 	test('codegen writes the schema module and --verify fails once it is stale', async () => {

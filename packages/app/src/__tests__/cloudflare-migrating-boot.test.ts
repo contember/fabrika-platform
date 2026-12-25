@@ -236,6 +236,22 @@ describe('the migrating boot', () => {
 		expect(tables(db)).toEqual([])
 	})
 
+	test('live triggers of another contract are put in place without a record, and a restricted cold start leaves that to the migrate', async () => {
+		const db = open()
+		const store = memoryRecords()
+		await migratingBoot(input(db, store))
+		const written = store.written.length
+		const sql = 'CREATE TRIGGER fabrika_live_notes_insert after insert on notes begin select 1; end'
+		const triggers = [{ name: 'fabrika_live_notes_insert', table: 'notes', reads: ['id'], sql }]
+		const standing = () => db.query<{ sql: string }, []>(`SELECT sql FROM sqlite_schema WHERE type = 'trigger'`).all().map((row) => row.sql)
+		expect(await migratingBoot(input(db, store, { triggers, apply: false }))).toEqual({ kind: 'pending' })
+		expect(standing()).toEqual([])
+		expect((await migratingBoot(input(db, store, { triggers }))).kind).toBe('ready')
+		expect(standing()).toEqual([sql])
+		expect((await migratingBoot(input(db, store, { triggers, apply: false }))).kind).toBe('ready')
+		expect(store.written).toHaveLength(written)
+	})
+
 	test('without version metadata the record names no version', async () => {
 		const db = open()
 		const store = memoryRecords()

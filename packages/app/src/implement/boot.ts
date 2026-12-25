@@ -34,7 +34,7 @@ import {
 	isScopedDatabase,
 	type Session,
 } from '@fabrika/db/framework'
-import type { DataKind } from '@fabrika/db/tables'
+import { contractLiveTables, type DataKind, type LiveTables } from '@fabrika/db/tables'
 import type { EmailProviderRegistry } from '@fabrika/email'
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import { TokenVerifier } from '@fabrika/jwks'
@@ -312,6 +312,8 @@ export interface ContractApp {
 	 * Cloudflare object calls it for its Worker's step call; on Bun `ctx.run` calls it in process.
 	 */
 	runStep(mount: string, step: string, input: unknown, context: StepRunContext): Promise<StepOutcome>
+	/** What the contract tells of each table's changes (ADR-0106); the Cloudflare object keeps its triggers by it. */
+	readonly liveTables: LiveTables
 	/**
 	 * Disconnects the `scoped(tables)` layer this boot bound, so a later boot of the application binds it again: the test
 	 * kit's next file of one process. This runtime must serve nothing afterwards. No runtime adapter calls it.
@@ -1589,6 +1591,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		jobs: jobs.jobs,
 		stopKicks: jobs.stopKicks,
 		runStep: (mount: string, step: string, input: unknown, context: StepRunContext) => runtime.runStep(mount, step, input, context),
+		liveTables: contractLiveTables(artifact),
 		release: () => binding.release?.(),
 	})
 }

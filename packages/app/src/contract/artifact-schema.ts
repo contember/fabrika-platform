@@ -533,6 +533,13 @@ const tablePolicy: z.ZodType<TablePolicyArtifact> = z.strictObject({
 			'an access view binds the principal, a member node or both (ADR-0076)',
 		),
 	).optional(),
+	live: z.strictObject({
+		key: nullableName,
+		nodes: z.array(z.strictObject({ dimension: name, column: name })),
+		person: nullableName,
+		version: z.strictObject({ column: name, unless: names.nonempty() }).nullable(),
+		streams: z.array(z.strictObject({ name, when: condition.nullable(), columns: names, rows: z.boolean() })).nonempty(),
+	}).optional(),
 })
 
 /** A contract artifact whose schemas `shape` parses. */
@@ -805,6 +812,12 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 				path: ['realtime'],
 				message: "declared realtime has exactly the live connection's rows, as the framework writes them",
 			})
+		}
+		if (artifact.realtime !== true) {
+			for (const [table, policy] of Object.entries(artifact.tables)) {
+				if (policy.live === undefined) continue
+				context.addIssue({ code: 'custom', path: ['tables', table, 'live'], message: 'only a contract with realtime tells of a change' })
+			}
 		}
 		if (artifact.realtime === true && !artifact.reservedPrefixes.includes(LIVE_PREFIX)) {
 			context.addIssue({ code: 'custom', path: ['reservedPrefixes'], message: `realtime reserves ${LIVE_PREFIX}` })

@@ -20,6 +20,7 @@ import {
 	RELAY_STEP_HEADER,
 } from '@fabrika/auth-core'
 import { isScopedDatabase, type LeaseFence, type Session } from '@fabrika/db/framework'
+import { type SqliteLiveTrigger, sqliteLiveTriggers } from '@fabrika/db/live-triggers'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
 import { openSqlite, type SqliteCursor, type SqliteStorage } from '@fabrika/db/sqlite'
 import type { SqliteMigrationBundle, SqliteMigrationTarget } from '@fabrika/db/sqlite-migrate'
@@ -186,6 +187,8 @@ interface Booted {
 	readonly app: ContractApp
 	/** Whether the application has a data layer, which every object instance migrates in its own storage. */
 	readonly migrates: boolean
+	/** The live triggers of the contract (ADR-0106), which the migrating boot keeps; none without `realtime`. */
+	readonly triggers: readonly SqliteLiveTrigger[]
 }
 
 interface ApplicationSetup {
@@ -356,6 +359,7 @@ export function globalRejectionEvents(): CrashEvents {
 async function migrate(
 	storage: ApplicationStorage,
 	migrations: readonly ApplicationMigration[],
+	triggers: readonly SqliteLiveTrigger[],
 	policy: MigrationPolicy,
 	instance: InstanceMigration,
 ): Promise<OpsMigrationRecord | null> {
@@ -363,6 +367,7 @@ async function migrate(
 		target: migrationTarget(storage),
 		store: instance.records,
 		bundles: migrationBundles(migrations),
+		triggers,
 		version: instance.version,
 		bookmark: instance.bookmark,
 		apply: policy === 'apply',
@@ -428,7 +433,7 @@ async function bootApplication(
 		...(setup.options.approvedContract === undefined ? {} : { approvedContract: setup.options.approvedContract }),
 		...(setup.options.operationsFetch === undefined ? {} : { operationsFetch: setup.options.operationsFetch }),
 	})
-	const booted: Booted = { app, migrates }
+	const booted: Booted = { app, migrates, triggers: sqliteLiveTriggers(app.liveTables) }
 	if (crashes !== null && !setup.watchingRejections) {
 		setup.watchingRejections = true
 		reportSurvivedCrashes(setup.options.rejections ?? globalRejectionEvents(), crashes)
@@ -472,7 +477,7 @@ async function attach(
 	const crashes = environmentCrashReporter(environment, setup.options.operationsFetch)
 	try {
 		const booted = await attachOnce(setup, state, env, environment, crashes)
-		const record = booted.migrates ? await migrate(state.storage, setup.options.migrations ?? [], policy, instance) : null
+		const record = booted.migrates ? await migrate(state.storage, setup.options.migrations ?? [], booted.triggers, policy, instance) : null
 		setup.failureReported = false
 		return { booted, record }
 	} catch (error) {

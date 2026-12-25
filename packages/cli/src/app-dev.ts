@@ -7,7 +7,7 @@
 
 import { CONTRACT_FILE, IMPLEMENTATION_FILE } from '@fabrika/app/build'
 import { implementationAt } from '@fabrika/app/bun'
-import type { AnyContract } from '@fabrika/app/contract'
+import { type AnyContract, compileContract } from '@fabrika/app/contract'
 import { BootError, type ContractImplementation } from '@fabrika/app/implement'
 import {
 	DEV_OUTBOX_ORIGIN,
@@ -21,6 +21,7 @@ import {
 import { sameOriginTarget } from '@fabrika/auth-core'
 import { type ApplicationDialect, CONFIG_FILE } from '@fabrika/check'
 import { SqliteMigrationError } from '@fabrika/db/sqlite-migrate'
+import { contractLiveTables } from '@fabrika/db/tables'
 import { TEST_POSTGRES_URL, type TestDatabase, testDatabase } from '@fabrika/db/testing'
 import { PostgresMigrationError } from '@fabrika/platform-node'
 import { MemoryFileObjects } from '@fabrika/platform/testing'
@@ -221,15 +222,17 @@ async function dialectAt(root: string): Promise<ApplicationDialect> {
 export async function startAppDev(app: ContractImplementation<AnyContract>, options: AppDevOptions): Promise<AppDevServer> {
 	if (!LOOPBACK.has(options.host)) throw new AppDevError(`app dev serves this machine only, not ${options.host}`)
 	let testDb: TestDatabase | null = null
+	// The triggers a deploy would put in place, so an open page here hears what it would hear there (ADR-0106).
+	const live = app.contract.vocabulary.realtime === true ? { live: contractLiveTables(compileContract(app.contract, app.database?.tables ?? {})) } : {}
 	if (app.database !== null && (await dialectAt(options.root)) === 'sqlite') {
 		// The SQLite twin of the kit opens an in-memory database: no URL, and nothing left behind to drop.
 		const sqlite = await import('@fabrika/db/testing-sqlite')
-		testDb = await sqlite.testDatabase({ migrations: join(options.root, 'db', 'migrations'), label: 'fabrika app dev' })
+		testDb = await sqlite.testDatabase({ migrations: join(options.root, 'db', 'migrations'), label: 'fabrika app dev', ...live })
 	} else if (app.database !== null) {
 		if ((options.env[TEST_POSTGRES_URL] ?? '') === '') {
 			throw new AppDevError(`app dev needs ${TEST_POSTGRES_URL}, the database the tests use: it migrates a throwaway schema there`)
 		}
-		testDb = await testDatabase({ migrations: join(options.root, 'db', 'migrations'), label: 'fabrika app dev' })
+		testDb = await testDatabase({ migrations: join(options.root, 'db', 'migrations'), label: 'fabrika app dev', ...live })
 	}
 	try {
 		return await serveThroughKit(app, options, testDb)

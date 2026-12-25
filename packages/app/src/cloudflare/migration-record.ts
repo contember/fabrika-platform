@@ -15,6 +15,7 @@ import {
 	type SqliteLedger,
 	type SqliteMigrationBundle,
 	type SqliteMigrationTarget,
+	type SqliteTrigger,
 } from '@fabrika/db/sqlite-migrate'
 import { uuidv7 } from '@fabrika/platform'
 import { method } from './bindings.js'
@@ -109,6 +110,8 @@ export interface MigratingBootInput {
 	readonly target: SqliteMigrationTarget
 	readonly store: MigrationRecordStore
 	readonly bundles: readonly SqliteMigrationBundle[]
+	/** The live triggers the database is to hold afterwards (`planSqliteMigrations`). */
+	readonly triggers?: readonly SqliteTrigger[]
 	/** The Worker version that runs; `null` without the version metadata binding, which no rewind accepts. */
 	readonly version: string | null
 	/** `getCurrentBookmark()`; `null` where the storage has no point-in-time recovery. */
@@ -131,7 +134,7 @@ export async function migratingBoot(input: MigratingBootInput): Promise<Migratin
 	if (held !== null && held.record.outcome === null) {
 		held = await reconcile(input.store, input.target, input.bookmark, held)
 	}
-	const plan = await planSqliteMigrations(input.target, input.bundles)
+	const plan = await planSqliteMigrations(input.target, input.bundles, input.triggers)
 	if (!plan.writes) {
 		return { kind: 'ready', held }
 	}
@@ -139,7 +142,7 @@ export async function migratingBoot(input: MigratingBootInput): Promise<Migratin
 		return { kind: 'pending' }
 	}
 	if (plan.pending.length === 0) {
-		// Only a bundle digest is out of date: no schema changes, so no record.
+		// Only a bundle digest or a live trigger is out of date: no table changes, so no record.
 		plan.apply()
 		return { kind: 'ready', held }
 	}

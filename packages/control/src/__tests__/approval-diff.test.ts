@@ -342,8 +342,16 @@ describe('classifyAccess', () => {
 		expect(classifyAccess(terminal, kiosk).outcome).toBe('no-widening')
 	})
 
+	const realtime = edited("app: 'notes',", "app: 'notes',\n\trealtime: true,")
+	const told = (person: string | null = null): Readonly<Record<string, TablePolicyArtifact>> => ({
+		notes: {
+			...NOTES_TABLE,
+			live: { key: 'id', nodes: [], person, version: null, streams: [{ name: 'notes', when: null, columns: ['id'], rows: true }] },
+		},
+	})
+
 	test('a live connection widens with its own line beside its two rows, and dropping it narrows (ADR-0105)', () => {
-		const live = snapshot(edited("app: 'notes',", "app: 'notes',\n\trealtime: true,"))
+		const live = snapshot(realtime, told())
 		expect(live.contract?.realtime).toBe(true)
 		expect(classifyAccess(snapshot(), live)).toEqual({
 			outcome: 'widening',
@@ -361,6 +369,29 @@ describe('classifyAccess', () => {
 			effect: 'narrows',
 			line: "People's open pages no longer hold a live connection",
 		})
+	})
+
+	test('who hears of a table is said where it is not everybody who reads it, and a step to more people widens (ADR-0106)', () => {
+		const said = (from: AccessSnapshot, to: AccessSnapshot) => classifyAccess(from, to).changes.filter((change) => change.line.includes('`notes`'))
+		const [silent, everybody, author, editor] = [{ notes: NOTES_TABLE }, told(), told('author'), told('editor')].map((tables) =>
+			snapshot(realtime, tables)
+		)
+		if (silent === undefined || everybody === undefined || author === undefined || editor === undefined) throw new Error('four snapshots')
+		const alone = (column: string) => `A change of a row of \`notes\` with \`${column}\` filled is told to that person alone`
+
+		expect(said(snapshot(), silent)).toEqual([{ effect: 'neutral', line: 'No open page hears that `notes` changed' }])
+		expect(said(snapshot(), author)).toEqual([{ effect: 'neutral', line: alone('author') }])
+		expect(said(everybody, silent)).toEqual([{ effect: 'narrows', line: 'No open page hears that `notes` changed' }])
+		expect(said(everybody, author)).toEqual([{ effect: 'narrows', line: alone('author') }])
+		expect(said(author, editor)).toEqual([{ effect: 'widens', line: alone('editor') }])
+		expect(said(author, everybody)).toEqual([
+			{
+				effect: 'widens',
+				line: 'A change of a row of `notes` with `author` filled is told to everybody who may read the row, not to that person alone',
+			},
+		])
+		expect(said(silent, everybody)).toEqual([{ effect: 'widens', line: 'An open page hears that a row of `notes` it may read changed' }])
+		expect([said(silent, silent), said(author, author), said(author, snapshot())]).toEqual([[], [], []])
 	})
 
 	test('the member directory an endpoint reads is recorded: an approval before it was recorded widens, labels for closer review', () => {

@@ -1,4 +1,5 @@
 export { type ApplicationTree, checkApplication, type CheckInput, readApplicationTree } from './check'
+export { readContractFiles } from './contract-files'
 export { type ApplicationDialect, applicationDialect, type ApplicationTarget, applicationTarget, READABLE_DATABASE_SHAPE } from './dialect'
 export { type Finding, formatFinding, RULE_IDS, type RuleId } from './finding'
 export { CONFIG_FILE, CONTRACT_FILE, GENERATED_ENTRY_FILE, MIGRATIONS_DIR, TABLES_FILE } from './layout'

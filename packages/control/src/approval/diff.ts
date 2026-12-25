@@ -283,6 +283,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	changes.add(application, ...terminalChanges(baseline, candidate))
 	changes.add(application, ...notificationsChanges(baseline, candidate))
 	changes.add(application, ...realtimeChanges(baseline, candidate))
+	for (const [name, lines] of liveTableChanges(baseline, candidate)) changes.add(subjectOf('table', name), ...lines)
 	changes.add(application, ...databaseChanges(baseline, candidate))
 	const mountsShown = compareEndpoints(changes, baseline, candidate)
 	changes.add(
@@ -2747,6 +2748,31 @@ function realtimeChanges(baseline: ContractArtifact, candidate: ContractArtifact
 			)
 			: narrowing("People's open pages no longer hold a live connection"),
 	])
+}
+
+/**
+ * Who hears of a table's changes (ADR-0106). Whoever may read a row there does, so only an exception has a line: a table
+ * nobody hears of, and one whose rows for one person are told to that person alone. Between two contracts with `realtime`,
+ * a step to more people widens.
+ */
+function liveTableChanges(baseline: ContractArtifact, candidate: ContractArtifact): readonly (readonly [string, RuledLine[]])[] {
+	if (candidate.realtime !== true) return []
+	return Object.entries(candidate.tables).flatMap(([name, table]) => {
+		if (table.view === true) return []
+		const known = baseline.realtime === true && Object.hasOwn(baseline.tables, name)
+		return [[name, ruled('table.live', liveChanges(name, known ? baseline.tables[name] : undefined, table))]]
+	})
+}
+
+function liveChanges(name: string, from: TablePolicyArtifact | undefined, { live }: TablePolicyArtifact): Line[] {
+	const silent = `No open page hears that \`${name}\` changed`
+	if (live === undefined) return from === undefined ? [neutral(silent)] : from.live === undefined ? [] : [narrowing(silent)]
+	const lines = from !== undefined && from.live === undefined ? [widening(`An open page hears that a row of \`${name}\` it may read changed`)] : []
+	const before = from?.live?.person ?? null
+	if (live.person === before) return lines
+	const filled = `A change of a row of \`${name}\` with \`${live.person ?? before}\` filled is told to`
+	if (live.person === null) return [...lines, widening(`${filled} everybody who may read the row, not to that person alone`)]
+	return [...lines, (from === undefined ? neutral : before === null ? narrowing : widening)(`${filled} that person alone`)]
 }
 
 /**
