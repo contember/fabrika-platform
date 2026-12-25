@@ -361,8 +361,7 @@ export class LiveAudit {
 			const after = await this.#ask(asked)
 			if (after.text === text || await this.#restless(asked, after.text)) continue
 			// Whoever may read one row alone hears nothing of an import, and reads when the grant ends (`LIVE_MANY`).
-			const many = new Set([...beside, ...after.beside])
-			if (news.some((one) => 'topics' in one && [...one.topics].some((topic) => many.has(topic)))) continue
+			if (news.some((one) => 'topics' in one && beside.some((topic) => one.topics.has(topic)))) continue
 			// Another write began meanwhile, which may have changed it, and looks itself.
 			if (count !== this.#writes) return null
 			const what = after.status === 200 ? 'something else than' : 'a refusal, and no longer what it said'
