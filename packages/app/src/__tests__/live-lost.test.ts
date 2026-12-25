@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod/v4'
 import { runFixedStatement, sessionOf } from '../../../db/src/database'
-import { liveChanges } from '../../../db/src/live-changes'
+import { LIVE_LEFT_AT_ONCE, liveChanges } from '../../../db/src/live-changes'
 import { compileContract } from '../contract/compile'
 import { LiveKeys } from '../live/grant'
 import { type HubSocket, type LiveCaller, type LiveChange, type LiveConnection, type LiveEnd, LiveHub } from '../live/hub'
@@ -595,6 +595,27 @@ function suite(name: string, database: Database | null): void {
 			} finally {
 				log.mockRestore()
 			}
+		})
+
+		test('many ends of another release hold up no end that this one can tell', async () => {
+			const { environment, one } = setup()
+			const ann = environment.page('ann', ROOM)
+			const byHand = name === 'SQLite' ? '(batch, topic, at) values' : '(tx, topic, at) select pg_current_xact_id(), * from (values'
+			for (let index = 0; index < 2 * LIVE_LEFT_AT_ONCE + 1; index++) {
+				const row = name === 'SQLite' ? `('${1_000 + index}', '-guests.id.account=1', ${Date.now()})` : `('-guests.id.account=1', now())) t`
+				await run(`insert into fabrika_live_changes ${byHand} ${row}`)
+			}
+			await run('delete from members')
+			// Another transaction's: the next writer would take what has no batch for its own.
+			if (name === 'SQLite') await run("update fabrika_live_changes set batch = '2000' where batch is null")
+			const log = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				await one.call('write', 'x')
+				await one.kit.drain()
+			} finally {
+				log.mockRestore()
+			}
+			expect([ann.closed, ann.heard()]).toEqual([LIVE_CLOSE.removed, []])
 		})
 
 		test('nor does anybody hear of it before a single connection is gone that the handler let go of', async () => {

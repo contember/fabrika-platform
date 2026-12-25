@@ -8,6 +8,7 @@ import { SQL } from 'bun'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
 import { type Database, sessionOf, type SqlDialect } from '../database'
+import { liveChanges } from '../live-changes'
 import { LIVE_READERS, type Told, toldOf } from '../live-readers'
 import { liveTables } from '../live-tables'
 import { LIVE_MARKS, postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
@@ -374,4 +375,33 @@ test('on SQLite what earlier transactions told, and nobody took yet, does not co
 with recursive c (n) as (select 1 union all select n + 1 from c where n < ${LIVE_MARKS.topics + 100}) select 't' || n, 0, 'earlier' from c`)
 	sql.exec(BOOK)
 	expect(sql.exec("select topic from fabrika_live_changes where batch is null and topic = 'books%borrowed=a/1'").toArray()).toHaveLength(1)
+})
+
+test('on SQLite a look for ends names what was written by hand and reads it at one moment, so no end is there that it does not see', async () => {
+	const storage = migratedStorage('text')
+	const byHand = () => storage.sql.exec("insert into fabrika_live_changes (topic, at) values ('-#ann', 0) on conflict do nothing")
+	let own = false
+	const between: string[] = []
+	const database = openSqlite({
+		...storage,
+		sql: {
+			exec: (query, ...bindings) => {
+				if (!own) between.push(query)
+				return storage.sql.exec(query, ...bindings)
+			},
+		},
+		// Somebody writes as soon as there is no transaction to wait for.
+		transaction: async (work) => {
+			own = true
+			const answer = await storage.transaction(work)
+			own = false
+			byHand()
+			return answer
+		},
+	})
+	byHand()
+	const changes = liveChanges()
+	expect(await changes.ends(sessionOf({ database }), null)).toMatchObject([{ written: ['-#ann'] }])
+	expect(await changes.ends(sessionOf({ database }), null)).toHaveLength(2)
+	expect(between).toEqual([])
 })

@@ -1,10 +1,12 @@
-// The rule that telling keeps (ADR-0106), however things come together: the hub is sent no change while there is an end it
-// has not taken, whoever committed that and however, and no end is lost before it was told or its time is over. Random
-// worlds of two processes and one of an older release, which does not know every way to a person, over one database: writes,
-// rows that gave access and go, statements by hand, `ctx.live.close` of a site that writes nothing, transactions that take
-// their time, views that are slow or fail, a hub that is slow, refuses, loses its answer or never gives one, and processes
-// that die in between. One thing is started or let go at a time, and the rule is asked after each. LIVE_WORLDS sets how many
-// worlds, FABRIKA_TEST_SEED which is the first. On SQLite always, on Postgres when FABRIKA_TEST_POSTGRES_URL is set.
+// What telling promises (ADR-0106), however things come together: whoever lost access hears of no change whose look for
+// ends began after that was committed, and no end is lost before it was told or its time is over. Held here where a change
+// is sent, which is stricter: the look is the last thing before it, and the hub took every end from before that look,
+// whoever committed it and however. Random worlds of two processes and one of an older release, which does not know every
+// way to a person, over one database: writes, rows that gave access and go, statements by hand, `ctx.live.close` of a site
+// that writes nothing, transactions that take their time, looks and views that are slow, views that fail, a hub that is
+// slow, refuses, loses its answer or never gives one, and processes that die in between. One thing is started or let go at a
+// time, and the promise is asked after each. LIVE_WORLDS sets how many worlds, FABRIKA_TEST_SEED which is the first. On
+// SQLite always, on Postgres when FABRIKA_TEST_POSTGRES_URL is set.
 
 import { contractLiveTables, type LiveTables } from '@fabrika/db/tables'
 import { testDatabase as postgresDatabase } from '@fabrika/db/testing'
@@ -104,6 +106,8 @@ afterAll(async () => {
 interface Action {
 	waits: number
 	over: boolean
+	/** How many commits there were when its last look for ends began; `null` once it did anything else since. */
+	looked: number | null
 }
 
 /** An access that ends: by a row of its own, by the row of a person, or because a handler says so. */
@@ -145,9 +149,6 @@ class World {
 	#holding: Action | null = null
 	readonly #endings = new Map<string, Ending>()
 	#commits = 0
-	/** How many commits there were when the step began, and when each change was read, right before its own. */
-	#began = 0
-	readonly #read = new Map<string, number>()
 	readonly #left = { member: [...names('member')], helper: [...names('helper')], close: [...names('closed')] }
 	readonly #data: DataAccess
 	#letters = 0
@@ -183,11 +184,16 @@ class World {
 		const port: LivePort = {
 			open: () => Promise.resolve(new Response(null)),
 			renew: () => Promise.resolve(true),
-			remove: (ends) => this.#asked(process, `remove ${ends.map(({ principal }) => principal).join()}`, () => this.#took(ends)),
-			publish: async ({ ids }) => {
-				// What was committed before the change, and what the sender had every chance to see before it sent that.
-				const waiting = this.#untold(Math.max(this.#began, ...ids.map((id) => this.#read.get(id.split('%')[0] ?? '') ?? 0)))
-				if (waiting.length > 0) this.broken.push(`a change was sent before the end of ${waiting.join()}`)
+			remove: (ends) => {
+				this.#current().looked = null
+				return this.#asked(process, `remove ${ends.map(({ principal }) => principal).join()}`, () => this.#took(ends))
+			},
+			publish: async () => {
+				const { looked } = this.#current()
+				this.#current().looked = null
+				if (looked === null) this.broken.push('a change was sent with no look for ends right before it')
+				const waiting = this.#untold(looked ?? 0)
+				if (waiting.length > 0) this.broken.push(`a change was sent, though the end of ${waiting.join()} was there before its look and is not told`)
 				await this.#asked(process, 'publish', () => {
 					this.published++
 				})
@@ -206,10 +212,15 @@ class World {
 			unanswered: async () => {},
 			changes: {
 				...changes,
-				written: async (...of) => {
-					const batch = await changes.written(...of)
-					if (batch !== null) this.#read.set(batch.id, this.#commits)
-					return batch
+				ends: async (session, after) => {
+					const action = this.#current()
+					if (after === null) action.looked = this.#commits
+					const ends = await changes.ends(session, after)
+					if (!this.calm && this.#random() < 0.2) {
+						this.story.push('    a look for ends takes its time')
+						await this.#gate(process())
+					}
+					return ends
 				},
 				told: (tables, batch) => {
 					const told = changes.told(tables, batch)
@@ -227,7 +238,10 @@ class World {
 		}
 	}
 
-	/** Whose access ended by one of the first `commits`, and the hub does not know. Of one that only another release can name, nothing any more once no grant can be left. */
+	/**
+	 * Whose access ended by one of the first `commits`, and the hub does not know. One that only another release can name
+	 * waits for ten minutes from when it was written down, and no longer: that is the promise too.
+	 */
 	#untold(commits: number): readonly string[] {
 		return [...this.#endings]
 			.filter(([, { by, at, committed, taken }]) =>
@@ -260,6 +274,7 @@ class World {
 	}
 
 	async #viewed(of: Process, ask: () => Promise<readonly string[]>): Promise<readonly string[]> {
+		this.#current().looked = null
 		const chance = this.calm ? 0 : this.#random()
 		if (chance > 0.85) throw new Error('the view failed')
 		const answer = await ask()
@@ -298,8 +313,7 @@ class World {
 
 	async #start(name: string, work: (action: Action) => Promise<void>): Promise<void> {
 		this.story.push(name)
-		this.#began = this.#commits
-		const action: Action = { waits: 0, over: false }
+		const action: Action = { waits: 0, over: false, looked: null }
 		this.#actions.add(action)
 		void this.#running.run(action, () => work(action)).catch((error: unknown) => this.broken.push(`${name}: ${String(error)}`)).finally(() => {
 			action.over = true
@@ -431,7 +445,6 @@ class World {
 		const gate = this.#pick(this.#gates)
 		this.#gates = this.#gates.filter((one) => one !== gate)
 		this.story.push('one that waited goes on')
-		this.#began = this.#commits
 		gate.open()
 		await this.#settled()
 	}
@@ -460,6 +473,9 @@ class World {
 		this.story.push(`only the ${release} release is left, not the ${spare} one`)
 		const [last] = this.#processes
 		if (last === undefined) throw new Error('nobody is left')
+		// Whom nobody who is left can name.
+		const leaver = release === 'old' ? this.#leaves('helper') : null
+		if (leaver !== null) await this.#byHand(leaver.statement, leaver.name, leaver.ending)
 		for (const ms of release === 'new' ? [LIVE_LEFT_MS + 1_000] : [LIVE_LEFT_MS + 1_000, LIVE_FORGOTTEN_MS, LIVE_LEFT_MS + 1_000]) {
 			await this.#pass(ms)
 			await this.#look(last)
@@ -489,7 +505,7 @@ function suite(name: string, database: Database | null, worlds: number): void {
 			})
 		}
 
-		test('no change before an end, and no end lost', async () => {
+		test('no change after an end that its look could see, and no end lost', async () => {
 			const first = Number(process.env['FABRIKA_TEST_SEED'] ?? Math.floor(Math.random() * 1e9))
 			const count = Number(process.env['LIVE_WORLDS'] ?? worlds)
 			let told = 0

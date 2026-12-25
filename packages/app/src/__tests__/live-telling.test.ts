@@ -597,6 +597,16 @@ function suite(name: string, database: Database | null): void {
 			}
 		})
 
+		test('a view that fails is in the log also where the hub is away at the same time', async () => {
+			await run("insert into copies values ('l', 'broken')")
+			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
+			await age(6_000)
+			const other = new Hub()
+			other.away = true
+			const log = await logged(start(other).renew)
+			for (const code of ['live_readers_failed', 'live_publish_failed']) expect(log).toContain(code)
+		})
+
 		test('what a view did not answer about at first is tried once more too where nobody told it in time', async () => {
 			await run(`insert into copies values ('l', '${ANN}'), ('l', 'broken')`)
 			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")

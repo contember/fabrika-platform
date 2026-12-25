@@ -510,10 +510,12 @@ src/
   deletes the rows. Every new kind of site that commits must do both. **Whoever lost access is ended before anything is
   published**, and the answer waits for that alone (`Telling.ended`, 2 s at most), never for `told`. `LiveChange.at` is
   taken after the commit and before the views are asked: the hub tells nothing of a change to a person whose access ended
-  since, so never take it later. **`#publish` tells every end the table holds right before the change, with nothing awaited
-  in between, and rejects while one cannot be told**: never tell a change past it, add no exception, and keep no list of
-  them elsewhere. `live-rule.test.ts` puts everything that writes, tells and fails in random order and asks for this rule
-  after every step; a new way for access to end or a change to be told belongs into it. What was not told is told by the
+  since, so never take it later. **`#publish` looks for ends right before the change, with nothing awaited in between, tells every
+  one, and rejects while one cannot be told**: never tell a change past it, add no exception, and keep no list of them
+  elsewhere. The promise is that nobody hears of a change whose look began after their access ended.
+  `live-rule.test.ts` puts everything that writes, tells and fails in random order and asks for it after every step; a new
+  way for access to end or a change to be told belongs into it. What the teller remembers only spares work: an isolate may
+  be gone after each request. What was not told is told by the
   next commit or the next renewal (`rest`), each batch by itself, or the hub could not leave out the one it knows. A trigger's topic may
   name a person, so nothing of it reaches a log. **`LivePort.publish` on Bun reaches the process's own pages over the line
   too**, or a page would hear of a change before an end that was told first.

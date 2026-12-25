@@ -204,24 +204,32 @@ database may hold it in another form (JSON) or take two spellings for one. A per
 `ctx.live.close(person)` writes down the same, so it is told as surely. The end of a single connection is told once: that
 person keeps their access, and where the hub does not take it, the page goes on until the proxy refuses it (ADR-0105).
 
-- **Right before a change is told, every end that waits in the table is told, whoever wrote it down and however lately**,
-  and taken out of it. While one cannot be told, nothing is told at all: the pages read again when their grants run out,
-  and the log says `live_publish_failed`. So there is one order to keep, whichever process tells and whatever failed before,
-  and no exception to it: also for an end of a site that wrote nothing else, one of `psql`, and one that was committed while
+- **What is promised: once access was taken away, a page of that person may hear only of a change whose look for ends began
+  before that was committed.** It hears that something changed. It hears of nothing later and never what it was, and the
+  server refuses to read at once.
+- **Right before a change is told, the teller looks for ends in the table and tells every one**, whoever wrote it down and
+  however lately, and takes it out. While one cannot be told, nothing is told at all: the pages read again when their
+  grants run out, and the log says `live_publish_failed`. That is the one order to keep, whichever process tells and
+  whatever failed before, also for an end of a site that wrote nothing else, one of `psql`, and one that was committed while
   a view was asked. The person's page drops everything it shows and comes back with what it may read now.
+- **The look and the change are two steps**, since the database and the hub share no transaction. An end that is committed
+  in between comes after the change. With one hub, as on Cloudflare, that is heard only where the hub did not take the end
+  by then: one it took has closed the connection.
 - **The answer of the write waits for its own ends**, for two seconds at most. So once the one who took the access away
   sees it done, nothing more reaches the other person. If the hub does not answer in time, the end waits in the table, and
   the grants run out by themselves.
 - **Where several processes hold connections, all of them hear ends and changes in one order** (Bun on Postgres, ADR-0105),
-  that of `NOTIFY`. A process tells its own pages of its own changes only once it heard them there too. So whatever is told
-  after an end reaches nobody it ended, in any process. A change told right before it may still be on its way to another
-  process while the answer is given, and a page there can hear that one: that something changed, before the access ended.
-  Waiting until each process says that it is done would need a list of who is there, which nobody has for certain. With one
-  hub, as on Cloudflare, nothing is on its way.
+  that of `NOTIFY`. A process tells its own pages of its own changes only once it heard them there too. So the same is
+  promised, and it is wider in one thing: such a change may come although the end was taken and the answer given, for as
+  long as another process lags behind the line. Waiting until each process says that it is done would need a list of who is
+  there, which nobody has for certain.
 - **An end that a release cannot read waits for one that can.** While a deploy replaces a release, or after a rollback, a
-  trigger may name a path to a person that the running release does not know. It tells of no change then, and says so once
-  in the log (`live_end_unknown`), until the other release told whose access that was. Where none is left, it goes on after
-  ten minutes, when no grant from before can be left.
+  trigger may name a path to a person that the running release does not know. It tells the ends it can and of no change,
+  and says so once in the log (`live_end_unknown`), until the other release told whose access that was. Where none is left,
+  it goes on ten minutes after the end was written down, twice as long as a grant lasts. That is counted from the write,
+  since nothing says when a transaction was committed, and a process that counted from when it saw the end first may be gone
+  after each request. So the promise does not hold for an end of that kind in a transaction that stayed open for more than
+  five minutes.
 - **An end told late ends what was opened up to the moment it is told.** Nothing says when a transaction was committed, and
   until then a connection was admitted by what it took away. A page that came back meanwhile connects once more.
 - **A write that was under way does not come after it either.** A change carries the time its teller knew that it was

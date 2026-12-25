@@ -41,10 +41,12 @@ interface ReadBatch extends LiveBatch, Told {}
 
 export class LiveTeller {
 	readonly #parts: LiveTellerParts
+	// What it remembers only spares work and words: a Worker's isolate may be gone after each request.
+	/** When it last looked for what others left. Forgotten each time, every write and renewal looks. */
 	#looked = Number.NEGATIVE_INFINITY
-	/** The transactions a view did not answer about once. */
+	/** The transactions a view did not answer about once. Forgotten each time, every look asks it again for ten minutes. */
 	readonly #unanswered = new Set<string>()
-	/** Whether the log says already that an end waits for another release. */
+	/** Whether the log says already that an end waits for another release. Forgotten each time, every look says so. */
 	#silent = false
 
 	constructor(parts: LiveTellerParts) {
@@ -132,21 +134,20 @@ export class LiveTeller {
 	/** Tells every end that waits, of this process or another, however old, and rejects where one waits still. */
 	async #ends(): Promise<void> {
 		const { changes, data } = this.#parts
+		/** The last that waits for another release. It keeps nobody waiting whom this one can name. */
+		let waits: string | null = null
 		for (;;) {
-			const ends = await changes.ends(data.direct())
+			const ends = await changes.ends(data.direct(), waits)
 			if (ends.length === 0) break
-			let waits = false
-			for (const batch of ends) if (!(await this.#end(this.#read(batch)))) waits = true
-			if (!waits) continue
-			if (!this.#silent) {
-				console.error(
-					'fabrika: live_end_unknown: access ended by a relation this release does not know; until a release that does says whose it was, or ten minutes have passed, open pages are told of no change',
-				)
-			}
-			this.#silent = true
-			throw new EndWaits()
+			for (const batch of ends) if (!(await this.#end(this.#read(batch)))) waits = batch.key
 		}
-		this.#silent = false
+		if (waits !== null && !this.#silent) {
+			console.error(
+				'fabrika: live_end_unknown: access ended by a relation this release does not know; until a release that does says whose it was, or ten minutes have passed, open pages are told of no change',
+			)
+		}
+		this.#silent = waits !== null
+		if (waits !== null) throw new EndWaits()
 	}
 
 	/**
@@ -166,24 +167,27 @@ export class LiveTeller {
 		// itself or with the rest again because the process died in between, it is news still.
 		const ids = topics.size === 0 ? [] : [batch.id]
 		const kept: string[] = []
-		const failures: { readonly table: string; readonly view: string; readonly error: unknown }[] = []
+		const reports: Promise<void>[] = []
 		for (const { table, view, name, marks, topics: ask } of batch.marked) {
 			try {
 				for (const topic of await ask(session)) topics.add(topic)
 				ids.push(`${batch.id}%${to.keys.topics([name]).join()}`)
 			} catch (error) {
 				kept.push(...marks)
-				failures.push({ table, view, error })
+				reports.push(this.#parts.unanswered(table, view, error))
 			}
 		}
-		if (topics.size > 0) {
-			// Right before it, with nothing to wait for in between: access may have ended while the views were asked.
-			await this.#ends()
-			await to.hub.publish({ ids, topics: to.keys.published(topics), at, origin })
+		try {
+			if (topics.size > 0) {
+				// The last thing before it, after the views: whose access ended before this began is told of it, or the change waits.
+				await this.#ends()
+				await to.hub.publish({ ids, topics: to.keys.published(topics), at, origin })
+			}
+			const again = kept.length > 0 && this.#firstTry(batch.key)
+			await changes.forget(session, batch, again ? kept : [])
+		} finally {
+			await Promise.all(reports)
 		}
-		const again = kept.length > 0 && this.#firstTry(batch.key)
-		await changes.forget(session, batch, again ? kept : [])
-		for (const { table, view, error } of failures) await this.#parts.unanswered(table, view, error)
 	}
 
 	/** Whether this process asked about `key` for the first time. Another one may have the second try, so the oldest go. */

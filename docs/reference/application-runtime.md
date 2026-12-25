@@ -1473,7 +1473,8 @@ On Bun with Postgres the processes of an environment tell each other over one da
 process's connections. While a process does not hear the others it serves no live connection and says why once:
 `live_line_down`, or `live_line_stuck` when its client could not be closed and it therefore opens no other. Its pages
 refresh by the clock until then. All of them hear of ends and changes in one order, so nothing told after an end reaches
-the person. A change told right before it may still be on its way to another process when the answer is given.
+the person. A change whose look for ends began before the end was committed may still be on its way to another process when
+the answer is given.
 
 ### What is written down of a change
 

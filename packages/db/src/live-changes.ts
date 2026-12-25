@@ -48,11 +48,14 @@ export interface LiveChanges {
 	 * most, the ones after the key `after`.
 	 */
 	left(session: Session, after: string | null): Promise<readonly LiveBatch[]>
-	/** Whose access ended and nobody told, however lately: of `LIVE_LEFT_AT_ONCE` transactions at most, and nothing else of them. */
-	ends(session: Session): Promise<readonly LiveBatch[]>
+	/**
+	 * Whose access ended and nobody told, however lately: of `LIVE_LEFT_AT_ONCE` transactions at most, those after the one
+	 * whose `key` is `after`, and nothing else of them.
+	 */
+	ends(session: Session, after: string | null): Promise<readonly LiveBatch[]>
 	/**
 	 * Deletes whose access `batch` ended, once that was told, but for `unknown`, which another release has to tell; that goes
-	 * once no grant from before it can be left. Answers whether nothing of it stays. An end is deleted in no other way.
+	 * `LIVE_FORGOTTEN_MS` after it was written. Answers whether nothing of it stays. An end is deleted in no other way.
 	 */
 	ended(session: Session, batch: LiveBatch, unknown: readonly string[]): Promise<boolean>
 	/** Deletes the rest of `batch` once it was told, but for the topics in `kept`, which are to be told yet. */
@@ -88,10 +91,10 @@ const POSTGRES_LEFT = `${POSTGRES_ROWS} where tx in (select distinct tx from ${T
 where at < ${POSTGRES_AGO(LIVE_LEFT_MS)} and tx > $1::xid8 order by tx limit ${LIVE_LEFT_AT_ONCE}) order by tx`
 const SQLITE_LEFT = `select batch as key, '' as at, topic from ${T}
 where batch in (select distinct batch from ${T} where at < ?1 and batch > ?2 order by batch limit ${LIVE_LEFT_AT_ONCE}) order by batch`
-const waitingEnds = (key: string, transaction: string): string =>
+const waitingEnds = (key: string, transaction: string, after: string): string =>
 	`select ${key} as key, '' as at, topic from ${T} where ${IS_END} and ${transaction} in (select distinct ${transaction} from ${T}
-where ${IS_END} order by ${transaction} limit ${LIVE_LEFT_AT_ONCE}) order by ${transaction}`
-const ENDS: DialectTexts = { postgres: waitingEnds('tx::text', 'tx'), sqlite: waitingEnds('batch', 'batch') }
+where ${IS_END} and ${transaction} > ${after} order by ${transaction} limit ${LIVE_LEFT_AT_ONCE}) order by ${transaction}`
+const ENDS: DialectTexts = { postgres: waitingEnds('tx::text', 'tx', '$1::xid8'), sqlite: waitingEnds('batch', 'batch', '?1') }
 const OF_BATCH: DialectTexts = { postgres: 'tx = $1::xid8', sqlite: 'batch = ?1' }
 /** As in `keysOf` of live-readers.ts: a Durable Object binds a hundred values at most. */
 const bindTopics = (dialect: SqlDialect, topics: readonly string[]): { readonly listed: string; readonly bound: readonly string[] } =>
@@ -100,11 +103,16 @@ const bindTopics = (dialect: SqlDialect, topics: readonly string[]): { readonly 
 		: { listed: 'select value from json_each(?2)', bound: [JSON.stringify(topics)] }
 
 /**
- * What was written outside every transaction that names a batch: by hand, or by a runtime that has no hub to tell. In a
- * transaction, which waits for one that is running: what that wrote is its own, and not committed yet.
+ * What was written outside every transaction that names a batch is of one from here on: by hand, or by a runtime that has
+ * no hub to tell. `read` runs in the same transaction, so that nothing is written in between; and that waits for one that
+ * is running, since what that wrote is its own and not committed yet.
  */
-async function takeLoose(session: Session): Promise<void> {
-	if (session.dialect === 'sqlite') await session.transaction((own) => runFixedStatement(own, SQLITE_TAKE, [sqliteBatch()]))
+function takingLoose<T>(session: Session, read: (own: Session) => Promise<T>): Promise<T> {
+	if (session.dialect === 'postgres') return read(session)
+	return session.transaction(async (own) => {
+		await runFixedStatement(own, SQLITE_TAKE, [sqliteBatch()])
+		return await read(own)
+	})
 }
 
 export function liveChanges(): LiveChanges {
@@ -132,20 +140,15 @@ export function liveChanges(): LiveChanges {
 		},
 		async left(session: Session, after: string | null): Promise<readonly LiveBatch[]> {
 			const now = Date.now()
-			if (after === null) {
-				await takeLoose(session)
-				await run(session, FORGET_OLD, [now - LIVE_FORGOTTEN_MS])
-			}
+			if (after === null) await takingLoose(session, (own) => run(own, FORGET_OLD, [now - LIVE_FORGOTTEN_MS]))
 			return batchesOf(
 				session.dialect === 'postgres'
 					? await runFixedStatement(session, POSTGRES_LEFT, [after ?? '0'])
 					: await runFixedStatement(session, SQLITE_LEFT, [now - LIVE_LEFT_MS, after ?? '']),
 			)
 		},
-		async ends(session: Session): Promise<readonly LiveBatch[]> {
-			await takeLoose(session)
-			return batchesOf(await run(session, ENDS, []))
-		},
+		ends: async (session: Session, after: string | null): Promise<readonly LiveBatch[]> =>
+			batchesOf(await takingLoose(session, (own) => run(own, ENDS, [after ?? (own.dialect === 'postgres' ? '0' : '')], 1))),
 		async ended(session: Session, { key }: LiveBatch, unknown: readonly string[]): Promise<boolean> {
 			const its = `${IS_END} and ${OF_BATCH[session.dialect]}`
 			if (unknown.length === 0) {
