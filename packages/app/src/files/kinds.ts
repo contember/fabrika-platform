@@ -278,8 +278,8 @@ export class StoredFileKinds {
 
 	/**
 	 * The file a reference names, as a byte consumer reads it: only through a reference the work holds and may read,
-	 * and only a live one. A pending or quarantined file is 409 `file_not_ready`, a rejected one 409 `file_rejected`, and
-	 * one the sweep deleted since the read 404.
+	 * and only a live one. A pending or quarantined file is 409 `file_not_ready`, like a file of a scanning kind that no
+	 * scan has read, a rejected one 409 `file_rejected`, and one the sweep deleted since the read 404.
 	 */
 	async #live(work: FileWork, where: string, reference: unknown): Promise<ServedFile> {
 		const holding = fileHoldingOf(reference)
@@ -299,17 +299,28 @@ export class StoredFileKinds {
 		if (file.status === 'rejected') {
 			throw new HttpError(409, 'file_rejected', 'The file was refused by the malware scan')
 		}
+		if (this.#scans(file) && file.objectVersion === null) {
+			throw await this.#unscanned(file)
+		}
 		return file
+	}
+
+	#scans(file: ServedFile): boolean {
+		return this.#kinds.get(file.kind)?.artifact.scan === true
+	}
+
+	/** No byte is served of an object no scan has read: the scan decides about the bytes stored now. */
+	async #unscanned(file: ServedFile): Promise<HttpError> {
+		await this.#files.requarantine(file.id, file.objectVersion)
+		return new HttpError(409, 'file_not_ready', 'The file is not ready yet; try again in a few minutes')
 	}
 
 	/** A live file's object, whole or `range` of it: by its scanned version when its kind scans, and of the size its row records. */
 	async #object(file: ServedFile, range: ObjectRange | null): Promise<StoredObject> {
-		const scans = this.#kinds.get(file.kind)?.artifact.scan === true
-		const object = scans && file.objectVersion === null ? null : await this.#read(file, scans ? file.objectVersion : null, range)
+		const scans = this.#scans(file)
+		const object = await this.#read(file, scans ? file.objectVersion : null, range)
 		if (object === null && scans) {
-			// No byte of a replaced object is served: the scan decides about the bytes stored now.
-			await this.#files.requarantine(file.id, file.objectVersion)
-			throw new HttpError(409, 'file_not_ready', 'The file is not ready yet; try again in a few minutes')
+			throw await this.#unscanned(file)
 		}
 		if (object === null) {
 			throw new ServerFault('file_object_missing', `the object of a file of kind '${file.kind}' is missing from storage`)

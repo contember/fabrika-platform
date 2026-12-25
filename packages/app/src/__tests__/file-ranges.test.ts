@@ -5,7 +5,7 @@
 
 import type { FileObjectStore } from '@fabrika/platform'
 import { bootApp, ORIGIN, token } from './fixtures/implement/harness'
-import { behindCaddy, behindWorkerProxy, CADDY } from './fixtures/media-proxies'
+import { behindCaddy, behindWorkerProxy, CADDY, withdraw } from './fixtures/media-proxies'
 import { describeMediaRanges, type MediaTarget } from './fixtures/media-ranges'
 import { servedFiles } from './fixtures/object-server'
 import { REAL_STORES } from './fixtures/real-stores'
@@ -32,7 +32,7 @@ async function alone(files: Files): Promise<MediaTarget> {
 }
 
 async function behindWorker(files: Files): Promise<MediaTarget> {
-	return { close: () => files.close(), proxied: true, fetch: await behindWorkerProxy((await application(files)).fetch) }
+	return { close: () => files.close(), proxied: true, withdraw, fetch: await behindWorkerProxy((await application(files)).fetch) }
 }
 
 async function behindRealCaddy(files: Files): Promise<MediaTarget> {
@@ -40,6 +40,7 @@ async function behindRealCaddy(files: Files): Promise<MediaTarget> {
 	const caddy = await behindCaddy((request) => app.fetch(request))
 	return {
 		proxied: true,
+		withdraw,
 		fetch: caddy.send,
 		close: async () => {
 			await caddy.close()

@@ -19,11 +19,27 @@ import type { MediaRequest } from './media-ranges'
 export const CADDY = process.env['FABRIKA_TEST_CADDY_BIN'] ?? ''
 const HOST = new URL(ORIGIN).host
 
-/** IAM as a proxy asks it. A session's cookie is what its person may do, so each request mints exactly that. */
+const withdrawn = new Set<string>()
+const sessionOf = (perms: readonly PermissionEntry[]): string => Buffer.from(JSON.stringify(perms)).toString('base64url')
+
+/** From now on the session that `perms` stand for may do nothing, in every proxy of this file. */
+export function withdraw(perms: readonly PermissionEntry[]): void {
+	withdrawn.add(sessionOf(perms))
+}
+
+/**
+ * IAM as a proxy asks it. A session's cookie is what its person may do, so each request mints exactly that. Its
+ * revocation feed answers nothing, so a proxy keeps no token and what `withdraw` says counts at once; how long a cached
+ * one may live is `proxy-core`'s to test.
+ */
 class SessionIam extends FakeIam {
+	override async revocations(): Promise<never> {
+		throw new Error('no revocation feed')
+	}
+
 	override async mintToken({ session }: { app: string; session: string | null }) {
 		if (session === null) return { ok: false as const, reason: 'no_session' as const }
-		const perms: PermissionEntry[] = JSON.parse(Buffer.from(session, 'base64url').toString())
+		const perms: PermissionEntry[] = withdrawn.has(session) ? [] : JSON.parse(Buffer.from(session, 'base64url').toString())
 		return { ok: true as const, token: await token('user', perms), expiresAt: Math.floor(Date.now() / 1000) + 300 }
 	}
 }
@@ -37,7 +53,7 @@ function manifest(upstream: string): ProxyManifest {
 function browserHeaders({ perms, headers }: MediaRequest): Headers {
 	const sent = new Headers(headers)
 	sent.set('Sec-Fetch-Site', 'same-origin')
-	if (perms !== null) sent.set('Cookie', `__Host-px_session=${Buffer.from(JSON.stringify(perms)).toString('base64url')}`)
+	if (perms !== null) sent.set('Cookie', `__Host-px_session=${sessionOf(perms)}`)
 	return sent
 }
 

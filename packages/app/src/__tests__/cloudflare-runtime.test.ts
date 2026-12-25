@@ -59,7 +59,7 @@ import {
 	token,
 	workloadTokensFor,
 } from './fixtures/implement/harness'
-import { behindWorkerProxy } from './fixtures/media-proxies'
+import { behindWorkerProxy, withdraw } from './fixtures/media-proxies'
 import { describeMediaRanges } from './fixtures/media-ranges'
 import { describeObjectRanges, writingBucket } from './fixtures/object-ranges'
 import { describeRangeAnswers } from './fixtures/range-answers'
@@ -575,6 +575,7 @@ describeMediaRanges('behind the proxy Worker, in the Durable Object, from R2', a
 	const send = await behindWorkerProxy((request) => testEnv.fetch(request))
 	return {
 		proxied: true,
+		withdraw,
 		fetch: (path, request) => keepingProcessEnvironment(() => send(path, request)),
 		close: async () => testEnv.dispose(),
 	}

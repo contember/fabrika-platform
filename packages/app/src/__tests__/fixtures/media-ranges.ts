@@ -23,6 +23,8 @@ export interface MediaTarget {
 	fetch(path: string, request: MediaRequest): Promise<Response>
 	/** Set where a proxy stands before the application: it answers what no endpoint serves. */
 	readonly proxied?: boolean
+	/** Takes everything from the session of a request with these `perms`, where the target has sessions. */
+	readonly withdraw?: (perms: readonly PermissionEntry[]) => void
 	close(): Promise<void>
 }
 
@@ -170,6 +172,14 @@ export function describeMediaRanges(label: string, open: () => Promise<MediaTarg
 		test('each range is decided on its own: once the access or the reference is gone, the next one is refused', async () => {
 			expect((await told(await get(recording(), { Range: 'bytes=0-9' }))).status).toBe(206)
 			expect((await told(await get(recording(), { Range: 'bytes=10-19' }, STRANGER))).status).toBe(404)
+			const { withdraw } = at().target
+			if (withdraw !== undefined) {
+				const session = [...OWNER, grant('media.read', { type: 'workspace', value: crypto.randomUUID() })]
+				const next = async (range: string) => (await told(await get(recording(), { Range: range }, session))).status
+				expect([await next('bytes=0-9'), await next('bytes=10-19')]).toEqual([206, 206])
+				withdraw(session)
+				expect([await next('bytes=20-29'), await next(`bytes=${SIZE}-`)]).toEqual([403, 403])
+			}
 			const id = await addMedia(at().target, { recording: { bytes: RECORDING, type: 'video/mp4', name: 'gone.mp4' } })
 			const path = `/api/media.recording?id=${id}`
 			const first = await get(path, { Range: 'bytes=0-9' })

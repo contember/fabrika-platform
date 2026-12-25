@@ -30,6 +30,8 @@ interface FileOptions {
 	readonly size?: number
 	readonly digest?: boolean
 	readonly status?: StoredFileStatus
+	/** `false`: no scan has read the object, as for a file stored before its kind began to scan. */
+	readonly scanned?: boolean
 }
 
 export interface RangeWorld {
@@ -54,7 +56,7 @@ export async function rangeWorld(bucket: Bucket): Promise<RangeWorld> {
 	const files = storedFiles(() => ({ database: openSqlite(storage), capabilities: authority }))
 	const kinds = new StoredFileKinds(KINDS, bucket.store, files, [], 0)
 	return {
-		file: async (bytes, { kind = 'recordings', size = bytes.byteLength, digest = true, status = 'live' } = {}) => {
+		file: async (bytes, { kind = 'recordings', size = bytes.byteLength, digest = true, status = 'live', scanned = true } = {}) => {
 			const id = Bun.randomUUIDv7()
 			const key = `${kind}/${id}`
 			await files.stage({ id, kind, objectKey: key, contentType: 'video/mp4', name: 'a clip.mp4', request: 'request-1' })
@@ -67,7 +69,7 @@ export async function rangeWorld(bucket: Bucket): Promise<RangeWorld> {
 				status,
 				size,
 				digest ? sha256 : null,
-				kind === 'scanned' ? (object?.version ?? null) : null,
+				kind === 'scanned' && scanned ? (object?.version ?? null) : null,
 				id,
 			).toArray()
 			return {
@@ -199,9 +201,15 @@ export function describeRangeAnswers(label: string, open: () => Promise<Bucket>)
 		})
 
 		test('a file that is not live answers its state to every range, and nothing of its size', async () => {
-			for (const [status, type] of [['quarantined', 'file_not_ready'], ['pending', 'file_not_ready'], ['rejected', 'file_rejected']] as const) {
-				const file = await at().world.file(BYTES, { kind: 'scanned', status })
-				for (const range of ['bytes=0-0', 'bytes=1200-']) {
+			const states = [
+				[{ status: 'quarantined' }, 'file_not_ready'],
+				[{ status: 'pending' }, 'file_not_ready'],
+				[{ status: 'rejected' }, 'file_rejected'],
+				[{ scanned: false }, 'file_not_ready'],
+			] as const
+			for (const [state, type] of states) {
+				const file = await at().world.file(BYTES, { kind: 'scanned', ...state })
+				for (const range of ['bytes=1200-', 'bytes=0-0']) {
 					const refused: unknown = await file.ask({ Range: range }).then(() => null, (error: unknown) => error)
 					expect(refused).toMatchObject({ httpStatus: 409, type })
 					expect(String(refused)).not.toContain(String(SIZE))
