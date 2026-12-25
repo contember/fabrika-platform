@@ -550,7 +550,14 @@ const rangedBucket = async () => {
 	const testEnv = await createTestEnv({ bindings: { FILES: 'r2' } })
 	const store = r2FileObjectStore(testEnv.env['FILES'])
 	if (store === undefined) throw new Error('FILES is not a bucket')
-	return { ...writingBucket(store), close: async () => testEnv.dispose() }
+	const bucket = writingBucket(store)
+	return {
+		...bucket,
+		close: async () => {
+			await bucket.close()
+			await testEnv.dispose()
+		},
+	}
 }
 describeObjectRanges('R2', rangedBucket)
 describeRangeAnswers('R2', rangedBucket)

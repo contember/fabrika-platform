@@ -696,7 +696,7 @@ export function surfaceKit<A extends string, D extends string, CD extends string
 		}),
 		files: (kind) => ({
 			kind: 'file-kind',
-			types: kind.types ?? [],
+			types: kind.types,
 			maxBytes: kind.maxBytes,
 			scan: kind.scan,
 			inline: kind.inline,

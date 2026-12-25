@@ -141,8 +141,8 @@ none. A reference from another top-level scope is then refused.
   documents.
 - A `GET` that answers a file of a kind declared `ranges: true` answers **one byte range** (`Range`, RFC 9110 §14): 206 with
   those bytes, 416 past the end. A browser plays and seeks video and audio this way, and Safari does not play an
-  MP4 without it. More than one range, or a header that is not one, gets the whole file. The `ETag` is the file's SHA-256, and an
-  `If-Range` that is another tag gets the whole file. Every range is a request of its own, decided in full like the
+  MP4 without it. More than one range, or a header that is not one, gets the whole file. The `ETag` is the file's SHA-256 recorded when
+  its object was written, which happens once per key, and an `If-Range` that is another tag gets the whole file. Every range is a request of its own, decided in full like the
   first: the framework reads `Range` only after the request was authorized, the handler returned the file and its state
   let it be read, so a caller who may not read a file is told what a missing one answers, and never its size. The bytes
   come from one ranged read of the object store, by the scanned version on a scanning kind. A store that answers another

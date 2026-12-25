@@ -26,7 +26,8 @@ The Postgres/S3/Bun implementations live in `@fabrika/platform-node`.
   it, `@fabrika/app`'s R2 store and `MemoryFileObjects`. Its errors are read by `name` across packages.
 - **`readRange` answers exactly the range or rejects** (`ObjectRangeError`), never fewer bytes: a caller announces the
   length before the body. `assertObjectRange` first, then `null` for a missing or replaced object, then the range. Every
-  store runs the one suite of `packages/app/src/__tests__/fixtures/object-ranges.ts`; a new store joins it.
+  store runs the one suite of `packages/app/src/__tests__/fixtures/object-ranges.ts`; a new store joins it. The local R2
+  of workerd differs from Lopata's in what a range at an object's end throws, so ask workerd about a change there.
 - **`JobQueue` is `send()` only.** The consumer side has no honest common supertype: Workers invert
   control (the platform delivers a batch to `queue()`), a process owns its own loop. Do not add
   `poll()`/`start()`/`queue(batch)` to the port.

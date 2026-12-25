@@ -40,6 +40,7 @@ describe('an opaque kind in the contract', () => {
 
 	test('names no types, is never inline, and is the only way to admit any bytes', () => {
 		expect(() => kindOf({ opaque: true, types: ['video/mp4'] })).toThrow("files 'media': is opaque and names types")
+		expect(() => kindOf({ opaque: true, types: [] })).toThrow("files 'media': is opaque and names types")
 		expect(() => kindOf({ opaque: true, inline: true })).toThrow("files 'media': is opaque and names inline")
 		expect(() => kindOf({ opaque: true, inline: false })).toThrow("files 'media': is opaque and names inline")
 		expect(() => kindOf({ types: ['application/octet-stream'] })).toThrow("files 'media': admits 'application/octet-stream'")

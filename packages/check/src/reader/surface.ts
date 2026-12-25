@@ -688,8 +688,8 @@ class SurfaceReader {
 		const types = options.get('types')
 		return {
 			kind: 'file-kind',
-			// An opaque kind names no types; any other kind without them is refused in the kit's own words.
-			types: types === undefined && opaque !== undefined ? [] : texts(types, at, 'types'),
+			// An opaque kind names no types, and `buildArtifact` refuses any other kind without them.
+			types: types === undefined ? undefined : texts(types, at, 'types'),
 			maxBytes: numeric(options.get('maxBytes'), at, 'maxBytes'),
 			scan: scan === undefined ? undefined : boolean(scan, 'scan'),
 			inline: inline === undefined ? undefined : boolean(inline, 'inline'),

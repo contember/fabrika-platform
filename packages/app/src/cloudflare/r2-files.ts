@@ -6,6 +6,7 @@ import {
 	type FileObjectStore,
 	ObjectExistsError,
 	type ObjectMetadata,
+	type ObjectRange,
 	ObjectRangeError,
 	ObjectTooLargeError,
 	type StoredObject,
@@ -50,9 +51,10 @@ function required(binding: unknown, name: string): (...args: unknown[]) => unkno
 	return found
 }
 
-/** R2's error for a range that starts past the object: it carries its code in the message only. */
-function isUnsatisfiable(error: unknown): boolean {
-	return error instanceof Error && error.message.includes('(10039)')
+/** Whether R2 says it answered another range than the one asked for: it cuts one that ends past the object without an error. */
+function isOtherRange(answer: unknown, { offset, length }: ObjectRange): boolean {
+	const range: unknown = typeof answer === 'object' && answer !== null ? Reflect.get(answer, 'range') : undefined
+	return typeof range === 'object' && range !== null && (Reflect.get(range, 'offset') !== offset || Reflect.get(range, 'length') !== length)
 }
 
 function joined(chunks: readonly Uint8Array[], length: number): Uint8Array {
@@ -186,11 +188,16 @@ export function r2FileObjectStore(bucket: unknown): FileObjectStore | undefined 
 			try {
 				answer = await get(key, { range: { offset, length }, ...(version === null ? {} : { onlyIf: { etagMatches: version } }) })
 			} catch (error) {
-				throw isUnsatisfiable(error) ? new ObjectRangeError() : error
+				// A range that starts at the object's end or past it is an error R2 tells from any other in its message only, so
+				// the object itself says whether that is what happened.
+				const held = infoOf(await head(key))
+				if (held === null || (version !== null && held.etag !== version)) {
+					return null
+				}
+				throw offset + length > held.size ? new ObjectRangeError() : error
 			}
 			const object = stored(answer)
-			// R2 cuts a range at the object's end without a word.
-			if (object !== null && offset + length > object.size) {
+			if (object !== null && (offset + length > object.size || isOtherRange(answer, range))) {
 				await object.body.cancel()
 				throw new ObjectRangeError()
 			}

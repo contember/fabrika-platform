@@ -6,6 +6,7 @@
 import { AzureBlobStore, S3BlobStore, STORAGE_TOKEN_RESOURCE } from '@fabrika/platform-node'
 import { MemoryFileObjects } from '@fabrika/platform/testing'
 import { describe, expect, test } from 'bun:test'
+import { r2FileObjectStore } from '../cloudflare/r2-files'
 import { type Bucket, bytesOf, describeObjectRanges, pattern, writingBucket } from './fixtures/object-ranges'
 import { httpBucket, type HttpStore } from './fixtures/object-server'
 import { describeRangeAnswers, rangeWorld } from './fixtures/range-answers'
@@ -100,5 +101,36 @@ describe.each(HTTP)('%s answering a range wrong', (name) => {
 			for (let waited = 0; bucket.server.left() === 0 && waited < 200; waited++) await Bun.sleep(10)
 			expect(bucket.server.left()).toBe(1)
 		})
+	})
+})
+
+describe('R2 answering a range wrong', () => {
+	const held = { size: 26, etag: 'e1', httpMetadata: { contentType: 'video/mp4' } }
+	/** A bucket holding 26 bytes under every key; `get` answers what the test says. */
+	function store(get: () => unknown, head: unknown = held) {
+		const files = r2FileObjectStore({ head: async () => head, get: async () => get(), put: async () => null, delete: async () => undefined })
+		if (files === undefined) throw new Error('the binding is not a bucket')
+		return files
+	}
+
+	test('as many bytes from another place are refused, and their read ends', async () => {
+		let cancelled = 0
+		const body = () => new ReadableStream<Uint8Array>({ cancel: () => void cancelled++ })
+		const other = store(() => ({ ...held, range: { offset: 1, length: 3 }, body: body() }))
+		await expect(other.readRange('a', null, { offset: 2, length: 3 })).rejects.toMatchObject({ name: 'ObjectRangeError' })
+		expect(cancelled).toBe(1)
+		const asked = store(() => ({ ...held, range: { offset: 2, length: 3 }, body: body() }))
+		expect(await asked.readRange('a', null, { offset: 2, length: 3 })).toMatchObject({ size: 26, version: 'e1' })
+	})
+
+	test('an error is a range past the end only when the object is that short', async () => {
+		const fails = (head: unknown = held) =>
+			store(() => {
+				throw new Error('get: Unspecified error (0)')
+			}, head)
+		await expect(fails().readRange('a', 'e1', { offset: 26, length: 1 })).rejects.toMatchObject({ name: 'ObjectRangeError' })
+		await expect(fails().readRange('a', null, { offset: 25, length: 1 })).rejects.toThrow('Unspecified error')
+		expect(await fails().readRange('a', 'e0', { offset: 26, length: 1 })).toBeNull()
+		expect(await fails(null).readRange('a', null, { offset: 26, length: 1 })).toBeNull()
 	})
 })

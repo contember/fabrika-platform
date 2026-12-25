@@ -361,8 +361,8 @@ export interface RelayStepDeclaration<S> extends OptionsRecord {
  */
 export interface FileKindDeclaration extends OptionsRecord {
 	readonly kind: 'file-kind'
-	/** Empty on an opaque kind. */
-	readonly types: readonly string[]
+	/** Absent on an opaque kind. */
+	readonly types: readonly string[] | undefined
 	readonly maxBytes: number
 	/** Every file waits `quarantined` until the scan gives it a clean verdict; a byte consumer answers 409 until then. */
 	readonly scan?: boolean
