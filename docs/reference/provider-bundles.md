@@ -797,6 +797,13 @@ another, because oblaka adopts resources by name and a renamed resource starts e
 the IAM of its own installation whatever the scheme
 ([ADR-0024](../decisions/0024-canonical-environment-names.md); moving an existing installation is backlog 291).
 
+Before anything else, a Cloudflare `init` lists the names of the secrets the installation's GitHub Environment holds. It
+stops, with nothing written, when the Environment holds a key `init` would generate (the vault key, IAM's signing, data
+and provisioning keys, the Operations catalog key, the runner key) and neither the installer env file nor the run's own
+environment names it: run it where that file is, or name the key in the run's environment. A list that cannot be read
+stops it too. A missing repository or Environment is a new installation. The generated keys are saved to the env file
+once the repository is scaffolded, before the Environment is written.
+
 A second installation shares a Cloudflare account with another by a resource-name prefix,
 `FABRIKA_CLOUDFLARE_NAME_PREFIX`, another variable of the GitHub Environment that `init --name-prefix=<prefix>` records
 for a new installation: a lowercase letter, at most seven lowercase letters or digits, and `-` (`stg-`). Every remote

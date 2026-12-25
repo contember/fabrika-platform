@@ -7,8 +7,8 @@
  * It prompts for nothing: every input is a flag or an environment variable (`init-options.ts`). What stays
  * is one confirmation before each step that cannot be taken back, answered by `--yes` when nobody watches.
  *
- * Order: CF token → account + zones → IAM and email config → vault key → provisioning key → runner key →
- * scaffold the base repo → write the GitHub Environment → trigger. Secret VALUES flow only into the env
+ * Order: no key in use would be replaced → CF token → account + zones → IAM and email config → scaffold the base repo →
+ * generate or resume the keys → write the GitHub Environment → trigger. Secret VALUES flow only into the env
  * file, `gh` over stdin, and child env — never through `log.ts`. GitHub source connections are made later
  * from the console (ADR-0029); init creates no GitHub App.
  */
@@ -21,6 +21,7 @@ import {
 	confirmations,
 	detail,
 	type EnvironmentConfig,
+	environmentSecretNames,
 	environmentVariables,
 	generateSigningKeys,
 	generateVaultKey,
@@ -85,6 +86,8 @@ export interface InitEffects {
 	repositoryExists(repo: string): Promise<boolean>
 	/** The variables the installation's GitHub Environment holds, or null when it does not exist yet. */
 	environmentVariables(repo: string, environment: string): Promise<Readonly<Record<string, string>> | null>
+	/** The names of the secrets that Environment holds; it throws when they cannot be read. */
+	environmentSecretNames(repo: string, environment: string): Promise<readonly string[]>
 	listAccounts(token: string): Promise<CfAccount[]>
 	/** Best effort: `false` means "could not confirm", never "invalid". */
 	verifyToken(token: string, accountId: string): Promise<boolean>
@@ -111,18 +114,12 @@ export async function initCommand(argv: readonly string[]): Promise<void> {
 
 /** Run the full bring-up. The installer env file must already be open (`openEnvFile`). */
 export async function runInit(input: InitInput, collaborators: InitCollaborators): Promise<void> {
+	await refuseToReplaceKeys(input, collaborators.effects)
 	const cfAccount = await verifiedAccount(input, collaborators)
 	if (cfAccount === undefined) {
 		return
 	}
 	const collected = await collect(input, cfAccount, collaborators.effects)
-	const vaultKey = await ensureVaultKey()
-	const provisioning = await ensureProvisioningKey()
-	const operationsSyncKey = await ensureOperationsSyncKey()
-	const signingKeys = await ensureSigningKeys()
-	const oidcClientSecret = input.oidc === undefined ? undefined : await ensureOidcClientSecret(input.oidc.clientSecret)
-	const runnerKey = await ensureRunnerKey()
-	const dataKey = await ensureDataKey()
 
 	const { prompts, effects } = collaborators
 	const rerun = rerunCommand(input, collected.accountId)
@@ -140,6 +137,16 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 		account: collected.account,
 		dir: input.checkout,
 	})
+
+	// After the scaffold: a `gh` login that cannot see the repository reads its Environment as missing and fails above. A
+	// key saved before that would count as the installation's own on the next run.
+	const vaultKey = await ensureVaultKey()
+	const provisioning = await ensureProvisioningKey()
+	const operationsSyncKey = await ensureOperationsSyncKey()
+	const signingKeys = await ensureSigningKeys()
+	const oidcClientSecret = input.oidc === undefined ? undefined : await ensureOidcClientSecret(input.oidc.clientSecret)
+	const runnerKey = await ensureRunnerKey()
+	const dataKey = await ensureDataKey()
 
 	let environmentPolicy: ProtectionOutcome | undefined
 	const environment: EnvironmentConfig = {
@@ -183,6 +190,35 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 	})
 }
 
+/** Every key `init` generates when nothing names it. */
+const GENERATED_KEYS = [
+	'FABRIKA_CONTROL_VAULT_KEY',
+	'FABRIKA_IAM_PROVISIONING_KEY',
+	'OPERATIONS_SYNC_KEY',
+	'FABRIKA_IAM_SIGNING_KEYS',
+	'FABRIKA_RUNNER_KEY',
+	'FABRIKA_IAM_DATA_KEY',
+] as const
+
+/**
+ * Stop when the installation's Environment holds a key this run would generate anew: neither the env file nor the run's
+ * environment names it. The old value cannot be read back from GitHub, and what it encrypted would be lost.
+ */
+async function refuseToReplaceKeys(input: Pick<InitInput, 'account' | 'repo'>, effects: Pick<InitEffects, 'environmentSecretNames'>): Promise<void> {
+	step('Keys in use')
+	const held = new Set(await effects.environmentSecretNames(input.repo, input.account))
+	const replaced = GENERATED_KEYS.filter((name) => held.has(name) && fromEnv(name) === undefined)
+	if (replaced.length > 0) {
+		throw new Error(
+			`The ${input.account} Environment on ${input.repo} already holds ${replaced.join(', ')}, and neither the installer env file `
+				+ `(${envPath()}) nor this run's environment names ${replaced.length === 1 ? 'it' : 'them'}. A new value would replace the one in use, `
+				+ 'and what the old one encrypted or signed could not be read again. Restore that file from the machine that installed, or set '
+				+ 'each named variable to the value in use, then run init again (a lost key: docs/reference/key-rotation.md). Nothing was written.',
+		)
+	}
+	ok('No key in use would be replaced.')
+}
+
 /** The real collaborators: a TTY (or `--yes`), the Cloudflare API, `gh` and git. */
 export function consoleInitCollaborators(input: InitInput): InitCollaborators {
 	return {
@@ -196,6 +232,7 @@ export function consoleInitCollaborators(input: InitInput): InitCollaborators {
 		effects: {
 			repositoryExists: (repo) => ghRepoExists(repo),
 			environmentVariables: (repo, environment) => environmentVariables(repo, environment),
+			environmentSecretNames: (repo, environment) => environmentSecretNames(repo, environment),
 			listAccounts: (token) => listAccounts(token),
 			verifyToken: (token, accountId) => verifyToken(token, accountId),
 			findZone: (token, hostname) => findZone(token, hostname),

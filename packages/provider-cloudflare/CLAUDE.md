@@ -629,8 +629,8 @@ the two forms are mutually exclusive. Each component deploys through `deployClou
   alone, so its closing notes name this command before the hatch closes (Control's and IAM's lists).
 - `init-options.ts` — `parseInitArgs`: every init input is a flag or the variable beside it (flag first; the
   variables are the Environment's own names), credentials from the environment only, `--yes` for unattended.
-- `init.ts` — the orchestrator: CF token → account/zones → IAM and email config → vault key → provisioning
-  key → runner key → scaffold repo → GitHub Environment → trigger. It creates no GitHub App: the operator
+- `init.ts` — the orchestrator: keys in use → CF token → account/zones → IAM and email config → scaffold repo →
+  generated keys → GitHub Environment → trigger. It creates no GitHub App: the operator
   connects GitHub from the console at **Settings → Source** after install (ADR-0029), as on Zerops.
 - `scaffold.ts` — which files `<org>/fabrika-platform` carries (`templates/`: `platform.yml`, `fabrika.ref`,
   `README.md`, `gitignore`) and the legacy two-ref migration that must stop a refresh.
@@ -659,6 +659,10 @@ Invariants:
   names them again (the rerun command init prints on a declined step carries them).
 - **Idempotent + resumable.** Every captured value persists to that file; a re-run reuses generated
   values (vault key, provisioning, runner and signing keys) instead of rolling them.
+- **`init` never replaces a key in use.** `refuseToReplaceKeys` runs first, before any write, the env file included: a key
+  of `GENERATED_KEYS` that the Environment holds and the run does not name stops it, and so does a secret list it cannot
+  read. A new generated key joins that list. The keys are saved only after the scaffold, because a `gh` login that cannot
+  see the repository reads its Environment as missing.
 - **No GitHub credential in the Environment.** Every GitHub App key lives in Control's vault; the
   Environment and the Worker secrets carry none.
 - **The provisioning key is a SEEDED `px_` key:** the CLI generates one opaque `px_` bearer
