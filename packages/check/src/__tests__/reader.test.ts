@@ -135,6 +135,16 @@ export const contract = defineServiceContract('vozka', (s) => ({ mcp: s.oauth('/
 		expect(refusal(declared("{ label: 'Read own notes', held: 'relation', admin: true }"))).toHaveLength(1)
 	})
 
+	test("an action an agent holds only by name is read as { label, consent: 'explicit' }, beside held or alone", () => {
+		const declared = (written: string) => application(edited("'notes.write': 'Write notes'", `'notes.write': ${written}`))
+		const artifact = readContractSource(declared("{ label: 'Write notes', consent: 'explicit' }"))
+		expect(artifact.consentActions).toEqual(['notes.write'])
+		expect(artifact.relationActions).toBeUndefined()
+		expect(artifact.actions['notes.write']).toBe('Write notes')
+		expect(refusal(declared("{ label: 'Write notes', consent: 'implicit' }"))).toEqual(["fabrika.contract.ts:8:89 contract consent is 'implicit'"])
+		expect(refusal(declared("{ label: 'Write notes', consent: true }"))).toHaveLength(1)
+	})
+
 	test('notifications: true is read with the service worker and subscription rows (ADR-0088); false is refused at its value', () => {
 		const artifact = readContractSource(application(edited("app: 'notes',", "app: 'notes',\n\tnotifications: true,")))
 		expect(artifact.notifications).toBe(true)

@@ -147,7 +147,7 @@ export interface RelationDef<D extends string> {
 }
 
 export interface Vocabulary<A extends string, D extends string, R extends string>
-	extends Presentation, AppPeople<A>, AppTerminal, AppNotifications, AppDatabase, AppRelationActions
+	extends Presentation, AppPeople<A>, AppTerminal, AppNotifications, AppDatabase, AppMarkedActions
 {
 	readonly app: string
 	readonly dimensions: { readonly [K in D]: DimensionDef<A, D, R> }
@@ -164,37 +164,72 @@ export interface RelationOnlyAction {
 	/** What IAM and the approval show for the action, as the plain text of any other action is. */
 	readonly label: string
 	readonly held: 'relation'
+	readonly consent?: 'explicit'
 }
 
-/** An action as the vocabulary writes it: its description, or `{ label, held: 'relation' }`. */
-export type ActionDef = string | RelationOnlyAction
+/**
+ * An action a person has to allow by name before an agent acting for them holds it (ADR-0109). The device page shows it
+ * unchecked, and a grant that names no action does not hold it. The person's own use of the application is not affected.
+ */
+export interface ConsentAction {
+	readonly label: string
+	readonly consent: 'explicit'
+	readonly held?: 'relation'
+}
+
+/** An action as the vocabulary writes it: its description, or `{ label }` with `held: 'relation'`, `consent: 'explicit'` or both. */
+export type ActionDef = string | RelationOnlyAction | ConsentAction
 
 /** The names of the actions declared `held: 'relation'`, as `defineVocabulary` keeps them beside every action's text. */
 export interface AppRelationActions {
 	readonly relationActions?: readonly string[]
 }
 
-/** The actions an application writes, as the vocabulary keeps them: each one's text, and the names held through a relation only. */
+/** The names of the marked actions, those declared `consent: 'explicit'` with them. */
+export interface AppMarkedActions extends AppRelationActions {
+	readonly consentActions?: readonly string[]
+}
+
+/** The actions an application writes, as the vocabulary keeps them: each one's text, and the names of the marked ones. */
 export function actionsOf<A extends string>(
-	vocabulary: AppRelationActions & { readonly actions: { readonly [K in A]: ActionDef } },
-): AppRelationActions & { readonly actions: { readonly [K in A]: string } } {
+	vocabulary: AppMarkedActions & { readonly actions: { readonly [K in A]: ActionDef } },
+): AppMarkedActions & { readonly actions: { readonly [K in A]: string } } {
 	const texts: { [K in A]: ActionDef } = { ...vocabulary.actions }
 	const relationActions = [...(vocabulary.relationActions ?? [])]
+	const consentActions = [...(vocabulary.consentActions ?? [])]
 	for (const action in texts) {
 		const declared = texts[action]
 		if (typeof declared === 'string') continue
-		if (Object.keys(declared).sort().join() !== 'held,label' || typeof declared.label !== 'string' || declared.held !== 'relation') {
+		if (!isMarked(declared)) {
 			throw new ContractError([
-				`action '${action}': ${JSON.stringify(declared)} is no action (allowed: '<description>', or { label: '<description>', held: 'relation' })`,
+				`action '${action}': ${
+					JSON.stringify(declared)
+				} is no action (allowed: '<description>', or { label: '<description>' } with held: 'relation', consent: 'explicit' or both)`,
 			])
 		}
 		texts[action] = declared.label
-		relationActions.push(action)
+		if (declared.held !== undefined) relationActions.push(action)
+		if (declared.consent !== undefined) consentActions.push(action)
 	}
 	if (!areTexts(texts)) {
-		throw new ContractError(['actions: an action is its description, or { label, held }'])
+		throw new ContractError(['actions: an action is its description, or { label, held, consent }'])
 	}
-	return { actions: texts, ...(relationActions.length === 0 ? {} : { relationActions: relationActions.sort() }) }
+	return {
+		actions: texts,
+		...(relationActions.length === 0 ? {} : { relationActions: relationActions.sort() }),
+		...(consentActions.length === 0 ? {} : { consentActions: consentActions.sort() }),
+	}
+}
+
+/** Whether an object an application wrote is a marked action: only the fields there are, and at least one mark. */
+function isMarked(declared: RelationOnlyAction | ConsentAction): boolean {
+	const allowed: Readonly<Record<string, (value: unknown) => boolean>> = {
+		label: (value) => typeof value === 'string',
+		held: (value) => value === 'relation',
+		consent: (value) => value === 'explicit',
+	}
+	const fields = Object.entries(declared)
+	return Object.hasOwn(declared, 'label') && fields.length > 1 && fields.every(([field, value]) => allowed[field]?.(value) === true)
 }
 
 function areTexts<A extends string>(actions: { readonly [K in A]: ActionDef }): actions is { readonly [K in A]: string } {
@@ -757,7 +792,7 @@ export function defineContract<
 	const Dims extends { readonly [K in D]: DimensionDef<NoInfer<A>, NoInfer<D>, NoInfer<R>> },
 	const S extends Surface,
 >(
-	vocabulary: Presentation & AppPeople<NoInfer<A>> & AppTerminal & AppNotifications & AppDatabase & AppRelationActions & {
+	vocabulary: Presentation & AppPeople<NoInfer<A>> & AppTerminal & AppNotifications & AppDatabase & AppMarkedActions & {
 		readonly app: string
 		readonly dimensions: Dims & { readonly [K in D]: DimensionDef<NoInfer<A>, NoInfer<D>, NoInfer<R>> }
 		readonly actions: { readonly [K in A]: K extends `${string}*${string}` ? WildcardMessage : ActionDef }

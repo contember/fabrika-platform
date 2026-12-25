@@ -226,6 +226,7 @@ src/
     define.ts         defineContract, the c.* kit and every type an agent meets
     attachment.ts     attachment(): an output that answers a file of rows (the rows' array schema, marked)
     untrusted-marks.ts  the marks of an output schema as a tree beside the tool, never in its shape
+    consent-actions.ts consentActionProblems: what `consent: 'explicit'` needs for a grant to name it
     mcp-tools.ts      mcpToolProblems: what a tool may be; the build and the artifact parser ask it alike
     url-scalar.ts     how a URL's or a form's parameter is read by its schema; the runtime and mcp-tools ask it alike
     token.ts          token(Claims, { maxDays }) of defineApp's options, signedToken('<purpose>'), the claims types

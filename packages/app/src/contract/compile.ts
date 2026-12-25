@@ -71,6 +71,7 @@ export function describeContract(contract: AnyContract): ContractDeclaration<Sch
 		dimensions: vocabulary.dimensions,
 		actions: vocabulary.actions,
 		...(vocabulary.relationActions === undefined ? {} : { relationActions: vocabulary.relationActions }),
+		...(vocabulary.consentActions === undefined ? {} : { consentActions: vocabulary.consentActions }),
 		roles: vocabulary.roles,
 		...(vocabulary.relations === undefined ? {} : { relations: vocabulary.relations }),
 		mounts,

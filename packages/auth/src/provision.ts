@@ -20,7 +20,7 @@
 // absent from the body; origin='custom' policies are never touched. Re-running is safe, and so is
 // re-sending the same return-origin set.
 
-import type { AppSchema } from '@fabrika/auth-core'
+import { type AppSchema, relationOnlyActions } from '@fabrika/auth-core'
 import { z } from 'zod'
 
 /** Actions IAM took from one stored grant or custom policy, because the schema now holds them through a relation only. */
@@ -143,7 +143,7 @@ export async function reconcileSchema(options: ReconcileSchemaOptions): Promise<
 	}
 
 	// Only a schema with such an action takes anything, so the answer to any other says nothing worth failing to read.
-	const takes = keepDirectHolds !== true && (schema.relationActions ?? []).length > 0
+	const takes = keepDirectHolds !== true && relationOnlyActions(schema).length > 0
 	const answer = takes ? reconciledSchema.safeParse(await response.json().catch(() => null)) : null
 	await onReconciled?.({ relationOnlyRemovals: answer === null ? [] : answer.success ? answer.data.relationOnlyRemovals : null })
 

@@ -31,6 +31,11 @@ export interface ContractArtifact extends EndpointTable {
 	 * digest stays.
 	 */
 	readonly relationActions?: readonly string[]
+	/**
+	 * The actions an agent's grant holds only when it names them (`actions: { 'finance.read': { label, consent: 'explicit' } }`),
+	 * sorted. Each is an action of `actions`. Absent unless declared, so the digest stays.
+	 */
+	readonly consentActions?: readonly string[]
 	readonly roles: Readonly<Record<string, RoleArtifact>>
 	/**
 	 * The relations a table's rows confer (`relations: { owner: { dimension: 'project' } }`): a role's `via` holds its
