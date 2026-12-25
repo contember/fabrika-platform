@@ -1010,9 +1010,10 @@ export interface StartRecoveryInput {
 /**
  * Recover an environment whose operation is stuck: under a fresh lease, read the object's published state, fence it at a
  * fresh generation, then resume the interrupted operation from its recorded step, open the object, or roll back and
- * open. Only a running operation resumes; a failed one can be opened past. A backup that runs while the environment
- * serves is not stuck (`recoveryTarget`), and a recovery would close the object. A roll back and open recovers the bookmark
- * migration under the chain of recoveries that stopped on it, the environment's newest, once `rollbackOf` allows it.
+ * open. Only a running operation resumes; a failed one can be opened past. Either acts only on the operation
+ * `recoveryTarget` names under this lease, the one the console offers. A backup that runs while the environment serves is
+ * not stuck, and a recovery would close the object. A roll back and open recovers the bookmark migration under the chain
+ * of recoveries that stopped on it, the environment's newest, once `rollbackOf` allows it.
  * A recovery that resumes a restore or a relocation is only recorded here, and the maintenance pass drives it; every
  * other one is driven in this call, and the pass carries on one this call left running.
  */
@@ -1020,7 +1021,10 @@ export async function startRecovery(deps: DataOperationDeps, input: StartRecover
 	return await underLease(deps, input, async (driver) => {
 		const stuck = await driver.read(input.operationId)
 		if (stuck === null || stuck.app_id !== input.appId || stuck.env !== input.env) return { kind: 'refused', reason: 'not_recoverable' }
-		const interrupted = input.resolution === 'rollback' ? await driver.recovered(stuck.id) : stuck
+		const interrupted = input.resolution === 'rollback'
+			? await driver.recovered(stuck.id)
+			: await driver.stuckOn(stuck, input.resolution)
+		if (interrupted === null) return { kind: 'refused', reason: 'not_recoverable' }
 		const recoverable = input.resolution === 'rollback'
 			? rollbackOf(interrupted) !== 'ineligible'
 				&& (await deps.repositories.dataOperations.latestBookmarkMigration(input.appId, input.env))?.id === interrupted.id
@@ -1214,16 +1218,23 @@ export interface RecoveryTarget {
 /**
  * What a recovery of the environment acts on, over every record: the newest operation while it runs or once it failed;
  * under a failed recovery, the operation its chain recovers, through every recovery that stopped on it; under an open
- * refused because of a rewound migration, the environment's newest bookmark migration. A running one resumes or opens;
- * a failed one opens, and rolls back and opens first when `startRecovery` would accept that. `null` while nothing is stuck.
+ * refused because of a rewound migration, the environment's newest bookmark migration; under a finished maintenance,
+ * backup or the like, a restore or a relocation that is not settled (`unsettledPointerMove`), which only opens. Any other
+ * running one resumes or opens, a restore or a relocation only while no maintenance opened the environment after it, since
+ * a resume brings the data it copied before; a failed one opens, and rolls back and opens first when `startRecovery` would
+ * accept that. `null` while nothing is stuck.
  */
 export async function recoveryTarget(
-	deps: { repositories: Pick<ControlRepositories, 'dataOperations'> },
+	deps: { repositories: RecoveryRecords },
 	target: OpsTarget,
 ): Promise<RecoveryTarget | null> {
 	const records = deps.repositories.dataOperations
 	const newest = await latestOperation(deps, target)
-	if (newest === null || newest.state === 'succeeded' || servesMeanwhile(newest)) return null
+	if (newest === null) return null
+	if (newest.state === 'succeeded' || servesMeanwhile(newest)) {
+		const move = await unsettledPointerMove(deps, target)
+		return move === null ? null : { operation: move, resolutions: ['open'], stoppedBy: null }
+	}
 	let operation = newest
 	// A refusal by the rewind gate anywhere in the chain names the migration under it, whatever the chain recovers.
 	let gated = gateRefused(operation)
@@ -1237,14 +1248,66 @@ export async function recoveryTarget(
 	}
 	const migration = await records.latestBookmarkMigration(target.appId, target.env)
 	if (gated && operation.kind !== 'migrate' && migration !== null) operation = migration
+	if (operation.state !== 'running' && (operation.kind === 'maintenance' || operation.kind === 'backup')) {
+		const move = await unsettledPointerMove(deps, target)
+		if (move !== null) return { operation: move, resolutions: ['open'], stoppedBy: newest }
+	}
 	const stoppedBy = operation.id === newest.id ? null : newest
-	if (operation.state === 'running') return { operation, resolutions: ['resume', 'open'], stoppedBy }
+	if (operation.state === 'running') {
+		const root = await chainRoot(records, operation)
+		const reopened = PASS_OWNED.has(root.kind)
+			&& (await records.finishedSince(target.appId, target.env, root.id, 'maintenance'))
+				.some((maintenance) => maintenance.state === 'succeeded' && maintenance.target_mode === 'open')
+		return { operation, resolutions: reopened ? ['open'] : ['resume', 'open'], stoppedBy }
+	}
 	if (operation.state === 'failed') {
 		const rollback = rollbackOf(operation) !== 'ineligible' && migration?.id === operation.id
 		return { operation, resolutions: rollback ? ['rollback', 'open'] : ['open'], stoppedBy }
 	}
 	// A failed recovery of an operation that ended since: the recovery itself is what an open recovers.
 	return { operation: newest, resolutions: ['open'], stoppedBy: null }
+}
+
+/** The operation a chain of recoveries starting at `operation` recovers. */
+async function chainRoot(records: ControlRepositories['dataOperations'], operation: DataOperationRow): Promise<DataOperationRow> {
+	const seen = new Set<string>()
+	let root = operation
+	while (root.kind === 'recovery' && root.recovers_operation_id !== null && !seen.has(root.id)) {
+		seen.add(root.id)
+		const recovered = await records.get(root.recovers_operation_id)
+		if (recovered === null) break
+		root = recovered
+	}
+	return root
+}
+
+type RecoveryRecords = Pick<ControlRepositories, 'dataOperations' | 'restores' | 'relocations' | 'runs'>
+
+/**
+ * The environment's newest restore or relocation whose accepted deploy may have moved the pointer (the serving object, the
+ * files bucket) while Control's record does not say where; `null` once that is settled. A maintenance or a backup settles
+ * nothing. The operation's own end does, a recovery that opened past it does, and so does any later deploy, which puts the
+ * recorded pointer into effect: recovering the operation after that would move the environment back.
+ */
+async function unsettledPointerMove(deps: { repositories: RecoveryRecords }, target: OpsTarget): Promise<DataOperationRow | null> {
+	const { dataOperations, restores, relocations, runs } = deps.repositories
+	const move = await dataOperations.latestPointerMove(target.appId, target.env)
+	if (move === null || move.state === 'succeeded' || (move.state === 'failed' && failedOpen(move))) return null
+	const chain = new Set([move.id])
+	// Oldest first, so each recovery follows the one it recovers.
+	for (const recovery of await dataOperations.finishedSince(target.appId, target.env, move.id, 'recovery')) {
+		if (recovery.recovers_operation_id === null || !chain.has(recovery.recovers_operation_id)) continue
+		chain.add(recovery.id)
+		const opened = recovery.state === 'succeeded' || recovery.error_code === SEAL_REFUSED_CODE
+		if (opened && recoveryResolution(recovery) === 'open') return null
+	}
+	const deployed = await runs.getLatestDeployedRun(target)
+	if (deployed === null) return move
+	const restore = await restores.get(move.id)
+	const relocation = await relocations.get(move.id)
+	const own = [restore?.list_run_id, restore?.point_run_id, restore?.revert_run_id, relocation?.point_run_id].includes(deployed.id)
+	const later = deployed.id > move.id || (deployed.finished_at ?? 0) > move.created_at
+	return later && !own ? null : move
 }
 
 /** An operation other than a migration that the rewind gate refused, which records no link to the migration under it. */
@@ -3900,6 +3963,22 @@ class OperationDriver {
 			operation = await this.require(operation.recovers_operation_id)
 		}
 		return operation
+	}
+
+	/**
+	 * What a recovery that names `operation` acts on, `null` when that is not what the environment is stuck on now
+	 * (`recoveryTarget`) or the target does not take `resolution`. The target may be named by its own id, by the newest
+	 * operation that stopped on it, or by one whose chain leads to the same operation: another recovery of it, or the
+	 * operation itself under a recovery that still runs. A maintenance, a backup or a recovery of one above an unsettled
+	 * restore or relocation records no link to it, so the target itself is recovered.
+	 */
+	async stuckOn(operation: DataOperationRow, resolution: DataOperationResolution): Promise<DataOperationRow | null> {
+		const target = await recoveryTarget(this.deps, this.target)
+		this.lease.assertHeld()
+		if (target === null || !target.resolutions.includes(resolution)) return null
+		if ((await this.recovered(operation.id)).id === (await this.recovered(target.operation.id)).id) return operation
+		if (operation.id !== target.stoppedBy?.id) return null
+		return PASS_OWNED.has(target.operation.kind) ? target.operation : operation
 	}
 
 	private async require(id: string): Promise<DataOperationRow> {
