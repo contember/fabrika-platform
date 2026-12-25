@@ -119,12 +119,21 @@ On Postgres one trigger function for a table judges a whole statement at once ov
 are none, so a trigger for each event judges row by row; a policy whose rights would make it larger than the 100 KB that a
 Durable Object takes for a statement gets several.
 
+**A trigger function runs as its owner**, with a search path of its own. A role that somebody gave a right to one table, for
+an import say, has none to `fabrika_live_changes`, and its writes would fail once the application turned `realtime` on. The
+check that refuses `SECURITY DEFINER` in the schema ([ADR-0017](0017-service-owned-postgres-migrations.md)) passes over
+these functions alone: no migration may make or name one, and the step below holds everything about them to the contract.
+
+**A topic has 2,000 bytes at most**, as an entry of an index on Postgres takes 2,704, and a longer one would fail the
+write, also the deletion of a row from before the triggers. A row in a node of a longer name is told for the whole table
+only, and nobody is granted that node. The readers of a row of such a key ask by the clock.
+
 **The triggers follow the contract, not the migrations.** They are the only database code that no migration declares, all
 of it under `fabrika_live_`, which a migration may not use. The step that puts them in place is run
 
 - on Postgres by the deploy, after the last migration and after the runtime role got its rights, from the approved
   contract; by `fabrika db migrate` locally, from the contract's source. The version still serving writes through the first
-  trigger the moment it stands, so it has to hold the right to `fabrika_live_changes` by then,
+  trigger the moment it stands,
 - on SQLite by the object's boot, in the transaction of its migrations, from the contract of the release that boots.
 
 It compares the catalog with what the contract asks for and touches only a table that differs, so an ordinary deploy

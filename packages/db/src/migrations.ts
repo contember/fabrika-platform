@@ -391,6 +391,8 @@ CREATE TABLE ${LIVE_CHANGES_TABLE} (
 	at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
 	PRIMARY KEY (tx, topic)
 );
+-- Whose access ended is looked for before every change that is told.
+CREATE INDEX ${LIVE_CHANGES_TABLE}_ends ON ${LIVE_CHANGES_TABLE} (tx) WHERE substr(topic, 1, 1) = '-';
 `,
 	}),
 ])

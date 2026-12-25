@@ -34,6 +34,16 @@ export const LIVE_MARKS = { rows: 100, topics: 1000 } as const
  */
 export const LIVE_MARK = '='
 
+/**
+ * How many bytes a topic has at most. An entry of an index on Postgres takes 2,704, and a longer topic would fail the write
+ * of its row, or the deletion of one from before the triggers. A longer one is not written: a row in a node of such a name
+ * is told for the whole table only, so nobody is granted that node, and the readers of a row of such a key ask by the clock.
+ */
+export const LIVE_TOPIC_BYTES = 2_000
+/** Whether `topic` is one, and no longer. */
+const fits = (dialect: Dialect, topic: string): string =>
+	`${dialect === 'postgres' ? `pg_catalog.octet_length(${topic})` : `length(cast(${topic} as blob))`} <= ${LIVE_TOPIC_BYTES}`
+
 /** What stands for a node that a marked row does not name; no part of a topic is this alone. */
 const NO_NODE = '~'
 
@@ -265,7 +275,7 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 		topics.length === 0 ? '' : `insert into ${changes} (tx, topic)
 	select distinct ${transaction}, t.topic from (select ${pick(topics, 'k.i')} as topic
 	from ${from}${numbers(topics.length)} k (i)) t
-	where t.topic is not null
+	where ${fits('postgres', 't.topic')}
 	on conflict (tx, topic) do nothing;`
 	/**
 	 * The marks, unless the statement has too many for one stream, or its transaction for all: a statement of its own, because
@@ -277,7 +287,7 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 	insert into ${changes} (tx, topic)
 	select ${transaction}, m.topic from ${numbers(marks.length)} k (i) cross join lateral (select t.topic, pg_catalog.count(*) over () as marks
 	from (select r.topic from (select ${pick(marks, 'k.i')} as topic
-	from ${from}(values (0)) one) r where r.topic is not null limit ${LIVE_MARKS.rows + 1}) t) m
+	from ${from}(values (0)) one) r where ${fits('postgres', 'r.topic')} limit ${LIVE_MARKS.rows + 1}) t) m
 	where m.marks <= ${LIVE_MARKS.rows}
 	on conflict (tx, topic) do nothing;
 	end if;`
@@ -336,12 +346,15 @@ export function sqliteLiveTriggers(tables: LiveTables): readonly SqliteLiveTrigg
 		topics.length === 0 ? '' : `	insert into ${LIVE_CHANGES_TABLE} (topic, at)
 	select t.topic, ${now} from (select ${pick(topics, 'k.column1')} as topic
 	from ${from}${numbers(topics.length)} k) t
-	where t.topic is not null
+	where ${fits('sqlite', 't.topic')}
 	on conflict do nothing;`
-	// A trigger sees one row here and never the statement, so what the transaction has told so far stands for its size.
+	// A trigger sees one row here and never the statement, so what the transaction has told so far stands for its size. Once
+	// that is too much, the sign of a mark alone says so, and no later row counts again.
+	const waiting = `from ${LIVE_CHANGES_TABLE} where batch is null`
 	const few = (topics: readonly string[]): string[] =>
 		topics.map((topic) =>
-			`case when (select count(*) from (select 1 from ${LIVE_CHANGES_TABLE} where batch is null limit ${LIVE_MARKS.topics})) < ${LIVE_MARKS.topics} then ${topic} end`
+			`case when exists (select 1 ${waiting} and topic = '${LIVE_MARK}') then null
+	when (select count(*) from (select 1 ${waiting} limit ${LIVE_MARKS.topics})) < ${LIVE_MARKS.topics} then ${topic} else '${LIVE_MARK}' end`
 		)
 	return Object.entries(tables).flatMap(([table, live]) => {
 		const reads = readsOf(live)

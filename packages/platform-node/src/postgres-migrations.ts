@@ -249,10 +249,9 @@ export async function applyPostgresMigrations(
 }
 
 /**
- * The last step, under the same lock and limits as a file. After the runtime role's grants: the triggers write a table with
- * the rights of whoever writes the row, and the release that still serves is one. A live table left without its
- * triggers fails the run, so no deploy ends well with pages that are told nothing. Only a database ahead of the release,
- * as after a rollback, may have what they do not fit: the release then runs with those pages asking by the clock.
+ * The last step, under the same lock and limits as a file. A live table left without its triggers fails the run, so no
+ * deploy ends well with pages that are told nothing. Only a database ahead of the release, as after a rollback, may have
+ * what they do not fit: the release then runs with those pages asking by the clock.
  */
 async function installLive(db: SqlDatabase, application: PostgresApplicationMigrationSettings | undefined, ahead: boolean): Promise<void> {
 	if (application?.liveTriggers === undefined) return
