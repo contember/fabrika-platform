@@ -1,0 +1,450 @@
+// From the commit to the hub (ADR-0106): whatever part of the application wrote, the hub hears of it once, after the
+// commit and by fingerprints only, and nothing is lost when the hub, a view or the process does not make it. On SQLite
+// always, and on Postgres when FABRIKA_TEST_POSTGRES_URL is set.
+
+import { defineApp, defineVocabulary } from '@fabrika/app/contract'
+import { serve } from '@fabrika/app/implement'
+import { LIVE_RENEW_PATH } from '@fabrika/auth-core'
+import { type Database, scoped, type TypedColumnList } from '@fabrika/db'
+import { contractLiveTables, defineTables } from '@fabrika/db/tables'
+import { testDatabase as postgresDatabase } from '@fabrika/db/testing'
+import { testDatabase as sqliteDatabase } from '@fabrika/db/testing-sqlite'
+import { afterAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import type { ColumnType, Generated } from 'kysely'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { z } from 'zod/v4'
+import { runFixedStatement, sessionOf } from '../../../db/src/database'
+import { EVERYWHERE, topicNode, topicOf } from '../../../db/src/live-tables'
+import { compileContract } from '../contract/compile'
+import { LiveKeys } from '../live/grant'
+import type { LiveChange } from '../live/hub'
+import type { LivePort } from '../live/port'
+import { LIVE_CONNECTION_HEADER } from '../live/protocol'
+import { bootTestKit } from '../testing/kit'
+import { bootApp, grant, send, token } from './fixtures/implement/harness'
+
+interface LettersTable {
+	id: string
+	room_id: string
+	title: string
+	attempts: Generated<number>
+	due: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>
+	version: number
+}
+
+interface DB {
+	rooms: { id: string; name: string }
+	letters: LettersTable
+	letter_readers: { letter: string; who: string }
+	visits: { id: string; by: string }
+}
+
+const columns: TypedColumnList<DB, 'letter_readers'> = {
+	rooms: { columns: ['id', 'name'], foreignKeys: [] },
+	letters: {
+		columns: ['id', 'room_id', 'title', 'attempts', 'due', 'version'],
+		foreignKeys: [{ columns: ['room_id'], table: 'rooms', references: ['id'] }],
+		timestamps: ['due'],
+	},
+	letter_readers: { columns: ['letter', 'who'], foreignKeys: [], view: true },
+	visits: { columns: ['id', 'by'], foreignKeys: [] },
+}
+
+const vocabulary = defineVocabulary({
+	app: 'notes',
+	dimensions: { room: {} },
+	actions: { 'letters.read': 'Read letters', 'letters.write': 'Write letters', 'letters.send': 'Send letters' },
+	relations: { copied: { dimension: 'room' } },
+	roles: { clerk: { grants: ['letters.read', 'letters.write'] } },
+	realtime: true,
+})
+
+const tables = defineTables(vocabulary, columns)({
+	rooms: { scope: { dimension: 'room' }, actions: { read: 'letters.read' } },
+	letters: {
+		scope: { child: 'rooms' },
+		actions: { read: 'letters.read', insert: 'letters.write', update: ['letters.write', 'letters.send'] },
+		insert: ['title'],
+		update: ['title'],
+		queue: { attempts: 'attempts', due: 'due' },
+		version: 'version',
+		access: { copied: { view: 'letter_readers', row: 'letter', principal: 'who' } },
+		live: { readers: ['copied'] },
+	},
+	visits: { scope: { app: 'who came by' }, actions: { read: 'letters.read', insert: 'letters.write' }, insert: ['by'] },
+})
+
+const app = defineApp(vocabulary, tables)
+const Room = z.strictObject({ room: z.string(), title: z.string() })
+const Nothing = z.strictObject({})
+const inRoom = { action: 'letters.write', in: 'room', from: 'room' } as const
+
+const letters = app.group({ callers: ['human'] }, (r) => ({
+	add: r.mutation({ input: Room, output: Nothing, access: inRoom }).handle(async ({ input, ctx }) => {
+		await ctx.db.target.letters.insert({ title: input.title })
+		return {}
+	}),
+	thrown: r.mutation({ input: Room, output: Nothing, access: inRoom }).handle(async ({ input, ctx }) => {
+		await ctx.db.target.letters.insert({ title: input.title })
+		throw new Error('after the write')
+	}),
+	swallowed: r.mutation({ input: Room, output: Nothing, access: inRoom, sql: 'write' }).handle(async ({ input, ctx }) => {
+		await ctx.db.target.letters.insert({ title: input.title })
+		await ctx.sql(Nothing)`update letters set title = null`.catch(() => {})
+		return {}
+	}),
+	idle: r.mutation({ input: Room, output: Nothing, access: inRoom }).handle(() => ({})),
+	renamed: r.mutation({ input: Nothing, output: Nothing, access: { action: 'letters.write', app: true }, sql: 'write' })
+		.handle(async ({ ctx }) => {
+			await ctx.sql(Nothing)`update letters set title = 'again'`
+			return {}
+		}),
+	bind: r.mutation({
+		input: Nothing,
+		output: z.strictObject({ url: z.string(), secret: z.string() }),
+		access: { action: 'letters.write', app: true },
+		binds: 'post',
+	}).handle(async ({ ctx }) => {
+		const { url, secret } = await ctx.webhooks('post').bind(ctx.app, 'the post')
+		return { url, secret }
+	}),
+}))
+
+const visitors = app.group({}, (r) => ({
+	leave: r.mutation({ input: Nothing, output: Nothing, access: { public: true }, actions: ['letters.write'] }).handle(async ({ ctx }) => {
+		await ctx.db.app('letters.write').visits.insert({ by: 'a visitor' })
+		return {}
+	}),
+}))
+
+const post = app.webhook('/hooks/post', {
+	boundTo: 'app',
+	actions: ['letters.write'],
+	scheme: { bearer: true },
+	input: Nothing,
+	sql: 'write',
+}).handle(async ({ ctx }) => {
+	await ctx.sql(Nothing)`update letters set title = 'by post'`
+})
+
+const touch = app.step({ input: Nothing, output: Nothing }).handle(async ({ ctx }) => {
+	await ctx.db.app('letters.write').visits.insert({ by: 'a wire' })
+	return {}
+})
+
+const wire = app.relay('/wire', { methods: ['POST'], actions: ['letters.write'], steps: { touch } }).handle(async ({ ctx }) => {
+	await ctx.run.touch({})
+	return Response.json({})
+})
+
+const mail = app.cron('*/5 * * * *', { actions: ['letters.send'] }).handle(async ({ ctx }) => {
+	for (const row of await ctx.db.over(ctx.within('letters.send', 'room')).letters.claim({ limit: 5 })) {
+		await ctx.transaction((tx) => tx.db.on(row.ref).update({ title: 'sent' }, { expectVersion: row.version, done: true }))
+	}
+})
+
+const contract = app.contract((c) => ({
+	web: c.spa('/', { dir: 'dist/web', access: { member: true } }),
+	api: c.rpc('/api', { letters, visitors }),
+	post,
+	wire,
+	jobs: { mail },
+}))
+
+const [SQLITE, POSTGRES] = [
+	{ due: "TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", strict: ' STRICT', fails: 'abs(-9223372036854775807 - 1)' },
+	{ due: 'timestamptz DEFAULT now()', strict: '', fails: '1 / (length(who) - 6)' },
+]
+/** The view fails while it lists somebody called `broken`. */
+const migration = ({ due, strict, fails }: typeof SQLITE) => `
+CREATE TABLE rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL)${strict};
+CREATE TABLE letters (
+	id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), title TEXT NOT NULL,
+	attempts INTEGER NOT NULL DEFAULT 0, due ${due}, version INTEGER NOT NULL
+)${strict};
+CREATE TABLE copies (letter TEXT NOT NULL, who TEXT NOT NULL)${strict};
+CREATE VIEW letter_readers AS SELECT letter, who FROM copies WHERE CASE WHEN who = 'broken' THEN ${fails} ELSE 1 END = 1;
+CREATE TABLE visits (id TEXT PRIMARY KEY, by TEXT NOT NULL)${strict};
+`
+
+const directory = mkdtempSync(join(tmpdir(), 'fabrika-live-telling-'))
+for (const [name, dialect] of [['sqlite', SQLITE], ['postgres', POSTGRES]] as const) {
+	mkdirSync(join(directory, name))
+	writeFileSync(join(directory, name, '20261225120000_desk.sql'), migration(dialect))
+}
+const live = contractLiveTables(compileContract(contract, tables))
+const label = 'live-telling.test.ts'
+const sqlite = await sqliteDatabase({ migrations: join(directory, 'sqlite'), label, live })
+const postgres = await postgresDatabase({ migrations: join(directory, 'postgres'), label, live })
+afterAll(async () => {
+	await sqlite.close()
+	await postgres?.close()
+	rmSync(directory, { recursive: true })
+})
+
+const KEY = Buffer.alloc(32, 5).toString('base64url')
+const [MINE, ANN] = ['m'.repeat(22), 'ann']
+/** Each name a test may hear, by its fingerprint. */
+const names = new Map(
+	Object.values(live).flatMap(({ streams }) => streams.map(({ name }) => name))
+		.flatMap((stream) => [EVERYWHERE, topicNode('room', ['a'])].flatMap((node) => [topicOf(stream, node), topicOf(stream, node, ANN)]))
+		.map((name) => [new LiveKeys([Buffer.from(KEY, 'base64url')]).topics([name])[0] ?? '', name] as const),
+)
+
+/** A hub that keeps what it is told, and can be away. */
+class Hub implements LivePort {
+	readonly told: LiveChange[] = []
+	away = false
+	/** What was committed by the time the hub was told. */
+	during: () => Promise<void> = async () => {}
+	open = () => Promise.resolve(new Response(null, { status: 204 }))
+	renew = () => Promise.resolve(true)
+	remove = () => Promise.resolve()
+	async publish(change: LiveChange): Promise<void> {
+		await this.during()
+		if (this.away) throw new Error('the hub is away')
+		this.told.push(change)
+	}
+
+	/** The names of each change, and who made it, the oldest first. */
+	heard(): { readonly names: readonly string[]; readonly origin: string | null }[] {
+		return this.told.splice(0).map(({ topics, origin }) => ({ names: topics.map((topic) => names.get(topic) ?? `unknown ${topic}`).sort(), origin }))
+	}
+}
+
+const LETTER = ['letters@*', 'letters@room/a']
+const COPY = [`letters%copied#${ANN}@*`, `letters%copied#${ANN}@room/a`]
+const VISIT = ['visits@*']
+
+function suite(name: string, database: Database | null): void {
+	describe.skipIf(database === null)(`on ${name}`, () => {
+		if (database === null) return
+		/** One more process of the application over the same database, which has not looked for what was left yet. */
+		const start = (hub: Hub) => {
+			const { kit } = bootTestKit(serve(contract, { database: scoped(tables) }), { database }, { live: hub, liveKeys: KEY })
+			const clerk = kit.browser(kit.testCaller([{ action: 'letters.read' }, { action: 'letters.write' }]))
+			const renew = async () => {
+				const headers = { 'Content-Type': 'application/json' }
+				expect((await clerk(LIVE_RENEW_PATH, { method: 'POST', body: JSON.stringify({ connection: MINE }), headers })).status).toBe(200)
+				await kit.drain()
+			}
+			return { kit, clerk, renew }
+		}
+		const hub = new Hub()
+		const { kit, clerk } = start(hub)
+		const run = async (sql: string) => await runFixedStatement(sessionOf({ database }), sql, [])
+		const left = async (): Promise<number> => (await run('select topic from fabrika_live_changes')).length
+		const call = async (path: string, body: unknown = {}, headers: Record<string, string> = {}): Promise<number> => {
+			const answer = await clerk(`/api/${path}`, {
+				method: 'POST',
+				body: JSON.stringify(body),
+				headers: { 'Content-Type': 'application/json', ...headers },
+			})
+			await answer.body?.cancel()
+			return answer.status
+		}
+		const add = (headers: Record<string, string> = {}) => call('letters.add', { room: 'a', title: 'Hello' }, headers)
+
+		beforeEach(async () => {
+			await kit.drain()
+			Object.assign(hub, { away: false, during: async () => {} })
+			for (
+				const sql of ['delete from letters', 'delete from copies', 'delete from visits', 'delete from rooms', "insert into rooms values ('a', 'A')"]
+			) await run(sql)
+			await run('delete from fabrika_live_changes')
+			hub.told.length = 0
+		})
+
+		test('a request that wrote tells it once, with the connection of its page, and the table is empty again', async () => {
+			expect(await add({ [LIVE_CONNECTION_HEADER]: MINE })).toBe(200)
+			await kit.drain()
+			expect(hub.heard()).toEqual([{ names: LETTER, origin: MINE }])
+			expect(await left()).toBe(0)
+			expect(await add({ [LIVE_CONNECTION_HEADER]: 'not a connection' })).toBe(200)
+			await kit.drain()
+			expect(hub.heard()).toEqual([{ names: LETTER, origin: null }])
+		})
+
+		test('it is told only once the change can be read, and the answer does not wait for the hub', async () => {
+			const reached = Promise.withResolvers<void>()
+			const release = Promise.withResolvers<void>()
+			let seen = 0
+			hub.during = async () => {
+				seen = (await run('select id from letters')).length
+				reached.resolve()
+				await release.promise
+			}
+			expect(await add()).toBe(200)
+			await reached.promise
+			expect(seen).toBe(1)
+			release.resolve()
+			await kit.drain()
+			expect(hub.heard()).toHaveLength(1)
+		})
+
+		test('what was rolled back, and a request that changed nothing, tell nothing', async () => {
+			const log = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				expect(await call('letters.thrown', { room: 'a', title: 'Hello' })).toBe(500)
+				expect(await call('letters.swallowed', { room: 'a', title: 'Hello' })).toBe(500)
+				expect(log.mock.calls.flat().join()).toContain('statement_failed')
+			} finally {
+				log.mockRestore()
+			}
+			expect(await call('letters.idle', { room: 'a', title: 'Hello' })).toBe(200)
+			expect(await call('letters.renamed')).toBe(200)
+			await kit.drain()
+			expect(hub.heard()).toEqual([])
+			expect(await left()).toBe(0)
+		})
+
+		test('every other site tells what it wrote: a statement of its own, a visitor, a webhook, a relay and a job with its claim', async () => {
+			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
+			await run('delete from fabrika_live_changes')
+			const heard = async () => {
+				await kit.drain()
+				return hub.heard()
+			}
+			expect(await call('letters.renamed')).toBe(200)
+			expect(await heard()).toEqual([{ names: LETTER, origin: null }])
+			expect(await call('visitors.leave')).toBe(200)
+			expect(await heard()).toEqual([{ names: VISIT, origin: null }])
+			const bound = await clerk('/api/letters.bind', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } })
+			const { result } = z.object({ result: z.object({ url: z.string(), secret: z.string() }) }).parse(await bound.json())
+			const authorization = `Bearer ${result.secret}`
+			const delivered = { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json', authorization } }
+			expect((await kit.fetch(result.url, delivered)).status).toBe(200)
+			expect(await heard()).toEqual([{ names: LETTER, origin: null }])
+			expect((await kit.fetch('/wire/x', { method: 'POST' })).status).toBe(200)
+			expect(await heard()).toEqual([{ names: VISIT, origin: null }])
+			// The claim is a transaction of its own, before the one that sends the letter.
+			expect(await kit.runJob('mail')).toMatchObject({ status: 'succeeded' })
+			expect(await heard()).toEqual([{ names: LETTER, origin: null }, { names: LETTER, origin: null }])
+			expect(await left()).toBe(0)
+		})
+
+		test('whoever the view lists hears of it by name', async () => {
+			await run(`insert into copies select 'l', '${ANN}'`)
+			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
+			await run('delete from fabrika_live_changes')
+			expect(await call('letters.renamed')).toBe(200)
+			await kit.drain()
+			expect(hub.heard()).toEqual([{ names: [...COPY, ...LETTER], origin: null }])
+		})
+
+		/** What waits was written `ms` earlier. */
+		const age = async (ms: number) => await run(`update fabrika_live_changes set at = at - ${name === 'SQLite' ? ms : `interval '${ms} milliseconds'`}`)
+		const logged = async (work: () => Promise<void>): Promise<string> => {
+			const log = spyOn(console, 'error').mockImplementation(() => {})
+			try {
+				await work()
+				return log.mock.calls.flat().join('\n')
+			} finally {
+				log.mockRestore()
+			}
+		}
+
+		test('a hub that is away hears of it once it is back, from whoever renews next', async () => {
+			hub.away = true
+			const log = await logged(async () => {
+				expect(await add({ [LIVE_CONNECTION_HEADER]: MINE })).toBe(200)
+				await kit.drain()
+			})
+			expect(log).toMatch(/live_publish_failed/)
+			// The topics, and the mark of the row that a view is asked about.
+			expect(await left()).toBe(LETTER.length + 1)
+			const other = new Hub()
+			await start(other).renew()
+			// It may still be on its way.
+			expect(other.heard()).toEqual([])
+			await age(6_000)
+			await start(other).renew()
+			expect(other.heard()).toEqual([{ names: LETTER, origin: null }])
+			expect(await left()).toBe(0)
+		})
+
+		test('what a process did not live to tell, the next one that commits tells beside its own', async () => {
+			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
+			await age(6_000)
+			const other = new Hub()
+			const next = start(other)
+			expect((await next.clerk('/api/visitors.leave', { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } })).status).toBe(200)
+			await next.kit.drain()
+			expect(other.heard()).toEqual(
+				// SQLite does not tell apart who wrote what waits, and it is no less told.
+				name === 'SQLite' ? [{ names: [...LETTER, ...VISIT], origin: null }] : [{ names: VISIT, origin: null }, { names: LETTER, origin: null }],
+			)
+			expect(await left()).toBe(0)
+		})
+
+		test('two who tell the same change name it alike, so the hub counts one', async () => {
+			const release = Promise.withResolvers<void>()
+			const reached = Promise.withResolvers<void>()
+			hub.during = async () => {
+				reached.resolve()
+				await release.promise
+			}
+			expect(await add()).toBe(200)
+			await reached.promise
+			await age(6_000)
+			const other = new Hub()
+			await start(other).renew()
+			release.resolve()
+			await kit.drain()
+			expect(other.told.map(({ ids }) => ids)).toEqual(name === 'SQLite' ? hub.told.map(({ ids }) => ids) : [[expect.any(String)]])
+			expect(hub.told).toHaveLength(1)
+			expect(await left()).toBe(0)
+		})
+
+		test('nobody hears of what is ten minutes old, since whoever listens read the rows later', async () => {
+			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
+			await age(11 * 60_000)
+			const other = new Hub()
+			await start(other).renew()
+			expect(other.heard()).toEqual([])
+			expect(await left()).toBe(0)
+		})
+
+		test('a view that fails is in the log and keeps nobody else waiting; its readers are named by one more try', async () => {
+			await run(`insert into copies values ('l', '${ANN}'), ('l', 'broken')`)
+			const write = async (): Promise<void> => {
+				await run('delete from letters')
+				await run('delete from fabrika_live_changes')
+				await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
+				await run('delete from fabrika_live_changes')
+				const log = await logged(async () => {
+					expect(await call('letters.renamed')).toBe(200)
+					await kit.drain()
+				})
+				expect(log).toContain('letter_readers did not answer who reads the changed rows of letters: live_readers_failed')
+				expect(log).not.toContain('broken')
+				expect(hub.heard()).toEqual([{ names: LETTER, origin: null }])
+				await age(6_000)
+			}
+			const other = new Hub()
+			await write()
+			await run("delete from copies where who = 'broken'")
+			await start(other).renew()
+			expect(other.heard()).toEqual([{ names: [...COPY, ...LETTER], origin: null }])
+			expect(await left()).toBe(0)
+			// One that goes on failing is not asked for ever.
+			await run("insert into copies values ('l', 'broken')")
+			await write()
+			expect(await logged(() => start(other).renew())).toContain('live_readers_failed')
+			expect(other.heard()).toEqual([{ names: LETTER, origin: null }])
+			expect(await left()).toBe(0)
+		})
+
+		test('where no hub runs, nothing is kept', async () => {
+			const runtime = bootApp(serve(contract, { database: scoped(tables) }), { database })
+			const write = grant('letters.write', { type: 'room', value: 'a' })
+			expect((await send(runtime, '/api/letters.add', { token: await token('user', [write]), body: { room: 'a', title: 'Hello' } })).status).toBe(200)
+			expect((await run('select id from letters')).length).toBe(1)
+			expect(await left()).toBe(0)
+		})
+	})
+}
+suite('SQLite', sqlite.database)
+suite('Postgres', postgres?.database ?? null)

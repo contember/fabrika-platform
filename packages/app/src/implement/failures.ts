@@ -167,6 +167,19 @@ export class FailureReports {
 		})
 	}
 
+	/** A view of `live.readers` (ADR-0106) that did not answer: the write it was asked about stands. Never rejects. */
+	unanswered(table: string, view: string, error: unknown): Promise<void> {
+		console.error(`fabrika: ${view} did not answer who reads the changed rows of ${table}: live_readers_failed; their pages ask by the clock`)
+		if (this.#reporter === null || !this.#budget.admit()) return Promise.resolve()
+		return this.#reporter.report({
+			fingerprint: ['fabrika-live-readers-failed', table, view],
+			type: 'LiveReadersFailed',
+			message: `${view} did not answer who reads the changed rows of ${table}`,
+			tags: { table, view, code: 'live_readers_failed' },
+			error,
+		})
+	}
+
 	/**
 	 * A writing invocation that held its object's transaction past `@fabrika/db`'s report threshold, which already
 	 * logged it. Never rejects; the delivery may outlive the response like a failure's.

@@ -80,6 +80,7 @@ import { bindJobs, type ContractJobs, type ProcessSchedule } from '../jobs/runne
 import { environmentScrubber } from '../jobs/scrub'
 import { readLiveKeys } from '../live/grant'
 import type { LivePort } from '../live/port'
+import { LiveTeller } from '../live/telling'
 import { hasShape } from './approved'
 import { type BrowserConfig, browserConfigs } from './browser-config'
 import { createCapabilityIssuer, requestIsReadOnly } from './capability'
@@ -1396,7 +1397,17 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		locate: (dimension: string, key: string, using: Session) =>
 			database === null || !owned.has(dimension) ? null : database.locate(dimension, key, using),
 	})
-	const live: LiveReach = Object.freeze({ declared: artifact.realtime === true, hub: options.live ?? null })
+	const failures = new FailureReports(reporterFor('fabrika.requests'), { reveal: options.revealHandlerErrors ?? null })
+	const liveKeys = readLiveKeys(options.environment.framework[FABRIKA_LIVE_KEYS], problems)
+	const hub = options.live ?? null
+	const teller = artifact.realtime !== true || framework === null || bound === null || bound.data === null ? null : new LiveTeller({
+		to: hub === null || liveKeys === null ? null : { hub, keys: liveKeys },
+		tables: contractLiveTables(artifact),
+		changes: framework.live,
+		data: bound.data,
+		unanswered: (table, view, error) => failures.unanswered(table, view, error),
+	})
+	const live: LiveReach = Object.freeze({ declared: artifact.realtime === true, hub, teller })
 	const jobs = bindJobs({
 		artifact,
 		handlers,
@@ -1513,7 +1524,6 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 			problems.push(`the contract declares realtime, and its artifact has no row '${id}'`)
 		}
 	}
-	const liveKeys = readLiveKeys(options.environment.framework[FABRIKA_LIVE_KEYS], problems)
 	if (live.declared && live.hub !== null && liveKeys === null) {
 		problems.push('the contract declares realtime, and the environment holds no FABRIKA_LIVE_KEYS, without which its hub admits no grant')
 	}
@@ -1572,7 +1582,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		capabilities: issuer.authority,
 		data,
 		fileKinds,
-		failures: new FailureReports(reporterFor('fabrika.requests'), { reveal: options.revealHandlerErrors ?? null }),
+		failures,
 		// Under `scheduler` a request's kick is its durable wake alone, which the runtime's projection hands to its scheduler.
 		kick: options.kickRuns === 'scheduler' ? scheduledKick : jobs.kick,
 		publicShare: new InFlightShare(publicShareOf(options.connections ?? DEFAULT_CONNECTIONS)),

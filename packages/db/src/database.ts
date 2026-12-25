@@ -193,6 +193,8 @@ interface SessionHooks {
 	readonly failed?: () => void
 	/** Whether the transaction is still the work's: a session kept past it runs nothing on a connection given back. */
 	readonly open?: () => boolean
+	/** Whether a statement of the transaction failed, so nothing it wrote commits. */
+	readonly hasFailed?: () => boolean
 }
 
 /** `work`, or the abort of `signal`, whichever comes first; a `work` left behind still has its rejection handled. */
@@ -249,6 +251,11 @@ export class Session {
 		this.#hooks.failed?.()
 	}
 
+	/** Whether a statement of this session's transaction failed: it commits nothing, and Postgres refuses every further one. */
+	get failed(): boolean {
+		return this.#hooks.hasFailed?.() ?? false
+	}
+
 	async #execute<O>(compiled: CompiledQuery<O>, executor: Executor = this.#executor): Promise<{ readonly rows: O[] }> {
 		if (this.#hooks.open?.() === false) {
 			throw new QueryRefusedError('ended', 'the transaction of this session has ended; it runs nothing more')
@@ -300,6 +307,7 @@ export class Session {
 						failed: () => {
 							failed = true
 						},
+						hasFailed: () => failed,
 					}
 					const result = await untilAborted(work(new Session(executor, this.#engine, true, this.#readOnly, hooks)), signal)
 					// A failure the work caught: Postgres would answer the COMMIT of an aborted transaction with a silent ROLLBACK.
@@ -447,6 +455,7 @@ export class InvocationTransaction {
 						this.#failed = true
 					},
 					open: () => !this.#ended,
+					hasFailed: () => this.#failed,
 				})
 				this.#opened = Promise.resolve(session)
 				result = { value: await work() }
@@ -495,6 +504,7 @@ export class InvocationTransaction {
 					this.#failed = true
 				},
 				open: () => !this.#ended,
+				hasFailed: () => this.#failed,
 			})
 			ready.resolve(session)
 			if ((await this.#decision.promise) === 'rollback') {

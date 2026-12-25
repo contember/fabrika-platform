@@ -62,6 +62,12 @@ export const LIVE_TOPIC = /^[A-Za-z0-9_-]{11}$/
 /** A connection's id, as `randomId` makes them. */
 export const LIVE_CONNECTION = /^[A-Za-z0-9_-]{22}$/
 
+/**
+ * Names the page's own connection with each of its requests, so the page knows the changes it made itself. The page says
+ * it, so it is not among the `X-Fabrika-` headers, which every proxy deletes from what a client sends.
+ */
+export const LIVE_CONNECTION_HEADER = 'Fabrika-Connection'
+
 const topics = z.array(z.string().regex(LIVE_TOPIC))
 const grants = z.array(z.string())
 /** Grants as a page sends them: a frame has no more than a connection holds, and each is short enough to be named back in one. */

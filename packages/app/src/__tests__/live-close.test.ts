@@ -50,7 +50,7 @@ const json = { 'Content-Type': 'application/json' }
 
 describe('what a site may close', () => {
 	const site = (hub: LivePort | null = new Hub(), check = () => {}) => {
-		const { context, send } = liveSite({ declared: true, hub }, "'api.people.remove'", check)
+		const { context, send } = liveSite({ declared: true, hub, teller: null }, "'api.people.remove'", check)
 		if (context.live === undefined) throw new Error('the site has no ctx.live')
 		return { live: context.live, send }
 	}
@@ -100,7 +100,7 @@ describe('what a site may close', () => {
 	})
 
 	test('nor without `realtime`, where a site has no such thing, nor after its request ended', () => {
-		expect(liveSite({ declared: false, hub: null }, "'api.people.remove'", () => {}).context).toEqual({})
+		expect(liveSite({ declared: false, hub: null, teller: null }, "'api.people.remove'", () => {}).context).toEqual({})
 		const ended = () => {
 			throw new CapabilityRefusedError('ended', 'the request ended')
 		}

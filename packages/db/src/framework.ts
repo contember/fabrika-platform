@@ -23,6 +23,8 @@ export { type FileHolding, fileHoldingOf, type FileReference, fileReference, hol
 export type { DeliveryClaim, NewWebhookBinding, WebhookBinding, WebhookTables } from './framework-tables'
 export type { JobLeases, JobLeaseState, JobOutcome, LeaseChange, LeaseProjection, OverdueClaim } from './job-leases'
 export type { FinishWakes, JobWakes, NewWake, ScheduledFire, Wake, WakeReason } from './job-wakes'
+export type { LiveBatch, LiveChanges } from './live-changes'
+export { type MarkedRows, type Told, toldOf } from './live-readers'
 export type { NewNotification, NotificationAbout, Notifications, StoredNotification } from './notifications'
 export type { DataAccess, DataHandles, DataSite } from './orm'
 export type { PushBinding, PushInboxSubscription, PushRecordOutcome, PushSubscriptionKeys, PushSubscriptions } from './push-subscriptions'
