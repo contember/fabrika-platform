@@ -155,8 +155,12 @@ describe('an entry that a view holds and does not show yet', () => {
 			void late.load()
 			if (wiped === 'let go before') await store.refresh(false)
 			store.wipe()
-			show(entry)
-			show(late)
+			expect([entry.snapshot.data, late.snapshot.fetching]).toEqual([undefined, false])
+			// A view loads what is empty.
+			for (const each of [entry, late]) {
+				show(each)
+				void each.load()
+			}
 			expect([entry.snapshot.data, late.snapshot.data]).toEqual([undefined, undefined])
 			answers.give({ n: 'before' })
 			await Bun.sleep(0)
@@ -165,6 +169,15 @@ describe('an entry that a view holds and does not show yet', () => {
 			await Bun.sleep(0)
 			expect([entry.snapshot.data, late.snapshot.data]).toEqual([{ n: 'after' }, { n: 'after' }])
 		}
+	})
+
+	test('loses the one answer that ended, and nothing else', async () => {
+		const { store, target } = world()
+		const [ended, other] = [store.query(target('api.get'), 1), store.query(target('api.get'), 2)]
+		await Promise.all([ended.load(), other.load()])
+		await store.refresh(false)
+		store.drop(ended.key)
+		expect([ended.snapshot.data, other.snapshot.data]).toEqual([undefined, { n: 1 }])
 	})
 
 	test('is kept beside the entry another view asked for meanwhile', async () => {

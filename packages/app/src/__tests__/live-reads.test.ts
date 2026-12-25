@@ -667,6 +667,10 @@ function alone(drops: (keys: readonly string[]) => void = () => {}) {
 		asks: () => true,
 		send: (frame) => frames.push(frame),
 		read: (keys) => read.push(...keys),
+		another() {
+			reads.clear()
+			dropped.push('all')
+		},
 		drop(keys) {
 			dropped.push(...keys)
 			drops(keys)
@@ -683,9 +687,9 @@ function alone(drops: (keys: readonly string[]) => void = () => {}) {
 		read,
 		dropped,
 		topics: { a, b, c },
-		answer: (topics: readonly string[], says: LiveTicket = {}): { readonly live: LiveTicket } => ({
+		answer: (topics: readonly string[], says: LiveTicket = {}, principal = 'ann'): { readonly live: LiveTicket } => ({
 			live: {
-				grant: keys.sign({ principal: 'ann', external: false, startedAt: clock.time, until: clock.time + LIVE_LIMITS.grantMs, topics: [...topics] }),
+				grant: keys.sign({ principal, external: false, startedAt: clock.time, until: clock.time + LIVE_LIMITS.grantMs, topics: [...topics] }),
 				for: LIVE_LIMITS.grantMs,
 				...says,
 			},
@@ -926,6 +930,21 @@ describe('a request', () => {
 		reads.changed([b])
 		await clock.pass(2_000)
 		expect([read, dropped, reads.state('letters')]).toEqual([[], [], 'told'])
+	})
+
+	test('that is answered to another person than the ones before drops everything, before the store shows it', async () => {
+		const { reads, answer, topics: { a, b }, dropped } = alone()
+		reads.reading('letters', false)().answered(answer([a]))
+		const late = reads.reading('list', false)()
+		// One that says nothing of a person changes nothing.
+		reads.reading('other', false)().answered({ live: { poll: true } })
+		expect(dropped).toEqual([])
+		reads.reading('other', false)().answered(answer([b], {}, 'bob'))
+		expect([dropped, reads.state('letters'), reads.state('other')]).toEqual([['all'], 'due', 'due'])
+		reads.reading('other', false)().answered(answer([b], {}, 'bob'))
+		// Sent by the person before, and shown by nobody.
+		late.answered(answer([a]))
+		expect([dropped, reads.state('other'), reads.state('list')]).toEqual([['all'], 'told', 'due'])
 	})
 
 	test('from before everything was dropped brings nothing back', async () => {

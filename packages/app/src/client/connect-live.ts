@@ -3,12 +3,12 @@
 
 import { BROWSER_CONFIG_FILE, joinPath, PAGE_CALLER_FILE } from '../contract/defaults'
 import { withPageConfig } from './browser-config'
-import { type PageCaller, PagePerson, parsePageCaller } from './caller'
+import { type PageCaller, PagePerson, parsePageCaller, type WhosePage } from './caller'
 import type { CallOptions } from './contract'
 import { browserPorts, LiveClient, type LiveQueries, type LiveStatus } from './live'
 import type { RpcFetch } from './transport'
 
-export interface ConnectLiveOptions extends Omit<LiveQueries, 'another'> {
+export interface ConnectLiveOptions extends Omit<LiveQueries, 'whose'> {
 	/** The prefix of the SPA mount the page is served from: the browser config is `<spa>/__fabrika-config.json`. */
 	readonly spa?: string
 	/** What the browser config and the renewals are fetched with; the global `fetch` by default. */
@@ -69,13 +69,16 @@ export function connectLive(options: ConnectLiveOptions): PageConnection {
 	const send: RpcFetch = options.fetch ?? ((input, init) => fetch(input, init))
 	const person = new PagePerson()
 	const callerUrl = joinPath(options.spa ?? '/', PAGE_CALLER_FILE)
-	const another = async (): Promise<boolean | null> => {
-		const learned = person.reading()
-		return learned(await callerAt(callerUrl, send))
+	const begins = async (): Promise<void> => {
+		const learned = person.begins()
+		learned(await callerAt(callerUrl, send))
 	}
 	const { drop } = options
 	const client = new LiveClient({
-		another,
+		async whose(): Promise<WhosePage> {
+			const learned = person.asks()
+			return learned(await callerAt(callerUrl, send))
+		},
 		async refresh(again, due) {
 			try {
 				return await options.refresh(again, due)
@@ -85,7 +88,7 @@ export function connectLive(options: ConnectLiveOptions): PageConnection {
 			}
 		},
 		wipe() {
-			person.wiped()
+			void begins()
 			guarded(() => options.wipe())
 		},
 		...(drop === undefined ? {} : { drop: (key: string) => guarded(() => drop.call(options, key)) }),
@@ -95,8 +98,7 @@ export function connectLive(options: ConnectLiveOptions): PageConnection {
 	const cancel = ports === null
 		? () => {}
 		: withPageConfig(joinPath(options.spa ?? '/', BROWSER_CONFIG_FILE), send, (config) => {
-			// Whose page it is to begin with.
-			if (config.live !== undefined) void another()
+			if (config.live !== undefined) void begins()
 			return client.start(config, ports)
 		})
 	return {

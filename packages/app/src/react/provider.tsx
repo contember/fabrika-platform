@@ -6,7 +6,7 @@
 import { createContext, type ReactNode, useContext, useEffect, useState } from 'react'
 import { z } from 'zod/v4'
 import { type PageConfig, withPageConfig } from '../client/browser-config'
-import { type PageCaller, PagePerson, parsePageCaller } from '../client/caller'
+import { type PageCaller, PagePerson, parsePageCaller, type WhosePage } from '../client/caller'
 import { attachmentAt, type ClientNode, clientNodeOf, type DownloadedFile, downloadFile } from '../client/contract'
 import { installErrorReporting, reportingTargetOf } from '../client/error-reporting'
 import { browserPorts, LiveClient } from '../client/live'
@@ -58,7 +58,6 @@ export class CallerSource {
 
 	/** Forgets the caller, and reads them again when a view asked for them before. */
 	wipe(): void {
-		this.#person.wiped()
 		if (!this.#started) return
 		this.#publish({ status: 'loading' })
 		void this.#load()
@@ -66,23 +65,27 @@ export class CallerSource {
 
 	async #load(): Promise<void> {
 		const read = ++this.#reads
-		const learned = this.#person.reading()
+		const learned = this.#person.begins()
 		const state = await this.#read()
 		learned(documentOf(state))
 		if (read === this.#reads) this.#publish(state)
 	}
 
 	/**
-	 * Reads the caller again behind the view and answers whether they are another person (`LiveQueries.another`), who is
-	 * shown only once what the page holds of the one before is gone.
+	 * Reads the caller again behind the view and answers whose the page is (`LiveQueries.whose`). Another person is shown
+	 * only once what the page holds of the one before is gone.
 	 */
-	async another(): Promise<boolean | null> {
+	async whose(): Promise<WhosePage> {
 		const read = this.#reads
-		const learned = this.#person.reading()
+		const learned = this.#person.asks()
 		const state = await this.#read()
-		const another = learned(documentOf(state))
-		if (another === false && read === this.#reads && JSON.stringify(state) !== JSON.stringify(this.state)) this.#publish(state)
-		return another
+		const whose = learned(documentOf(state))
+		if ((whose === 'same' || whose === 'signed in') && read === this.#reads) {
+			// An older read says nothing any more.
+			this.#reads++
+			if (JSON.stringify(state) !== JSON.stringify(this.state)) this.#publish(state)
+		}
+		return whose
 	}
 
 	#publish(state: CallerState): void {
@@ -178,7 +181,7 @@ function fabrika(clients: readonly object[], spa: string, fetch: RpcFetch): Fabr
 			caller.wipe()
 		},
 		drop: (key) => store.drop(key),
-		another: () => caller.another(),
+		whose: () => caller.whose(),
 	})
 	return {
 		store,

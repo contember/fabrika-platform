@@ -289,30 +289,42 @@ export class QueryStore {
 	/** How many times something was dropped: a value read before the last time is not shown again. */
 	wipes = 0
 	readonly #onWipe = new Set<Listener>()
-	/** What `wipes` was when an entry was let go of that no view showed: one may still hold it, and show it later. */
-	readonly #gone = new WeakMap<QueryEntry | PagesEntry, number>()
+	/** The entries let go of that no view showed: one may still hold it, and show it later. */
+	readonly #gone = new WeakMap<QueryEntry | PagesEntry, WeakRef<QueryEntry | PagesEntry>>()
+	readonly #goneAll = new Set<WeakRef<QueryEntry | PagesEntry>>()
 	#apart = 0
 
 	constructor(private readonly mapError: (error: unknown) => FabrikaError, private readonly reading: Reading = () => ({})) {}
 
 	#letGo(key: string, entry: QueryEntry | PagesEntry): void {
 		this.#entries.delete(key)
-		this.#gone.set(entry, this.wipes)
+		const gone = new WeakRef(entry)
+		this.#gone.set(entry, gone)
+		this.#goneAll.add(gone)
+	}
+
+	/** Forgets what the entries hold that were let go of, all of them or the one of `key`. */
+	#forgetGone(key?: string): void {
+		for (const gone of this.#goneAll) {
+			const entry = gone.deref()
+			if (entry === undefined) this.#goneAll.delete(gone)
+			else if (key === undefined || entry.key === key) entry.forget()
+		}
 	}
 
 	/**
 	 * A view may hold an entry for a while before it shows it, or show it again: one that React rendered and put off, or hid.
-	 * An entry let go of meanwhile is taken back, without what was dropped since, and read again, as nobody told of it.
+	 * An entry let go of meanwhile is taken back and read again, as nobody told of it. An empty one its view loads.
 	 */
 	#shown(entry: QueryEntry | PagesEntry): void {
-		const wipes = this.#gone.get(entry)
-		if (wipes === undefined) return
+		const gone = this.#gone.get(entry)
+		if (gone === undefined) return
 		this.#gone.delete(entry)
+		this.#goneAll.delete(gone)
 		// Another view asked for the same meanwhile and has an entry of its own.
 		if (this.#entries.has(entry.key)) entry.key = `${entry.key}\u0000${++this.#apart}`
 		this.#entries.set(entry.key, entry)
-		if (wipes !== this.wipes) entry.wipe()
-		else if (entry.snapshot.status !== 'loading' || entry.snapshot.fetching) void entry.refresh(true)
+		if (entry.snapshot.status !== 'loading' || entry.snapshot.fetching) void entry.refresh(true)
 	}
 
 	query(target: StoreTarget, input: unknown): QueryEntry {
@@ -350,6 +362,7 @@ export class QueryStore {
 	 * may answer with a redirect. Of a request under way only `due` knows whether it takes too long.
 	 */
 	async refresh(again: boolean, due?: (key: string) => boolean): Promise<boolean> {
+		for (const gone of this.#goneAll) if (gone.deref() === undefined) this.#goneAll.delete(gone)
 		const reads: Promise<boolean>[] = []
 		for (const [key, entry] of this.#entries) {
 			if (!entry.watched) this.#letGo(key, entry)
@@ -362,10 +375,8 @@ export class QueryStore {
 	drop(key: string): void {
 		const entry = this.#entries.get(key)
 		if (entry?.watched === true) entry.wipe()
-		else if (entry !== undefined) {
-			entry.forget()
-			this.#letGo(key, entry)
-		}
+		else if (entry !== undefined) this.#letGo(key, entry)
+		this.#forgetGone(key)
 		this.#wiped()
 	}
 
@@ -373,11 +384,9 @@ export class QueryStore {
 	wipe(): void {
 		for (const [key, entry] of this.#entries) {
 			if (entry.watched) entry.wipe()
-			else {
-				entry.forget()
-				this.#letGo(key, entry)
-			}
+			else this.#letGo(key, entry)
 		}
+		this.#forgetGone()
 		this.#wiped()
 	}
 

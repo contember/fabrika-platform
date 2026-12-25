@@ -168,6 +168,29 @@ describe('connectLive', () => {
 		window.dispatchEvent(restored)
 		await until(() => log.length === 3)
 		expect(log).toEqual(['read', 'wipe', 'read'])
+		// And the one after them, which takes to know whose it was since the wipe.
+		await Bun.sleep(50)
+		app.state.person = 'carl'
+		window.dispatchEvent(restored)
+		await until(() => log.length === 5)
+		expect(log.slice(3)).toEqual(['wipe', 'read'])
+	})
+
+	test('takes a person for another where it could not learn whose the page was', async () => {
+		const app = application('socket')
+		browser(`${app.origin}/desk/notes`)
+		const log: string[] = []
+		let down = true
+		const { live } = page(app, {
+			fetch: (input, init) => down && String(input).endsWith('me.json') ? Promise.reject(new TypeError('no answer')) : app.fetch(input, init),
+			refresh: async () => log.push('read') > 0,
+			wipe: () => void log.push('wipe'),
+		})
+		await until(() => live.status.state === 'live')
+		down = false
+		window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+		await until(() => log.length === 2)
+		expect(log).toEqual(['wipe', 'read'])
 	})
 
 	test('drops everything once where the store has no `drop`, however many answers end together', async () => {

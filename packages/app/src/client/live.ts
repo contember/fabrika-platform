@@ -6,6 +6,7 @@
 import { LIVE_RENEW_PATH, LIVE_SOCKET_PATH } from '@fabrika/auth-core'
 import { LIVE_CLOSE, LIVE_LIMITS, LIVE_PING, LIVE_PONG, LIVE_PROTOCOL, LIVE_PROTOCOL_PARAM, parseServerFrame } from '../live/protocol'
 import type { PageConfig } from './browser-config'
+import type { WhosePage } from './caller'
 import { type LiveCall, LiveReads } from './live-reads'
 import type { RpcFetch } from './transport'
 
@@ -41,6 +42,8 @@ const FAILURES_TO_POLL = 3
 const STEADY_MS = 30_000
 /** How long the hub may take to say hello. */
 const HELLO_MS = 10_000
+/** How long the proxy may take to say whose the page is. */
+const WHOSE_MS = 10_000
 /** How long it may take to answer a ping when the page comes back to a connection that may be dead. */
 const ANSWER_MS = 5_000
 /** The hub speaks at least once in this time, to ask for a renewal; a connection that says nothing is gone. */
@@ -96,10 +99,10 @@ export interface LiveQueries {
 	 */
 	wipe(): void
 	/**
-	 * Whether the page's person is another one than what it shows was read for, as after a sign-in in the same browser;
-	 * `null` where nobody answered. Asked for when a connection comes back, and before each round of a page without one.
+	 * Whose the page is by now: another person may have signed in in the same browser. Asked for when a connection or the
+	 * person comes back, and before each round of a page without a connection.
 	 */
-	another?(): Promise<boolean | null>
+	whose?(): Promise<WhosePage>
 }
 
 export interface LivePorts {
@@ -203,9 +206,12 @@ class Run {
 	#syncedAt: number | null = null
 	/** The round of reads under way that began last, and whether its store asked for the keys one by one. */
 	#round: { readonly at: number; asks: boolean } | null = null
-	/** The page was without a connection, so it may be another person's by now. */
+	/** The page was without a connection or was not looked at, so it may be another person's by now. */
 	#doubt = false
 	#asking: Promise<void> | null = null
+	/** Somebody signed in where nobody was, and what was refused is to be read again. */
+	#signedIn = false
+	#cancelAsk = NOTHING
 	#online: boolean
 	#visible: boolean
 	#cancelRetry = NOTHING
@@ -233,6 +239,7 @@ class Run {
 				if (this.#doubt || this.#asking !== null) void this.#read(false)
 				else void queries.refresh(false, (key) => keys.has(key))
 			},
+			another: () => this.#wipe(),
 			drop: (keys) => {
 				if (queries.drop === undefined) this.#wipe()
 				else for (const key of keys) queries.drop(key)
@@ -266,6 +273,7 @@ class Run {
 		this.#cancelTick()
 		this.#cancelAnew?.()
 		this.#cancelRetry()
+		this.#cancelAsk()
 		const link = this.#link
 		this.#link = null
 		link?.heard()
@@ -326,10 +334,12 @@ class Run {
 				return
 			}
 		}
+		const signedIn = this.#signedIn
+		this.#signedIn = false
 		const heardAt = this.#link?.heardAt ?? at
 		const asked = new Set<string>()
 		const [told, underWay] = [new Set<string>(), new Set<string>()]
-		const whole = await this.queries.refresh(again, (key) => {
+		const whole = await this.queries.refresh(again || signedIn, (key) => {
 			round.asks = true
 			asked.add(key)
 			const state = this.#reads.state(key)
@@ -339,6 +349,8 @@ class Run {
 		})
 		if (this.#stopped) return
 		if (this.#round === round) this.#round = null
+		// What was under way may still end in the refusal of before.
+		if (signedIn && underWay.size > 0) this.#signedIn = true
 		// A store that does not ask reads everything each time, and nobody knows what it shows no more.
 		if (asked.size > 0) this.#reads.only(asked, at)
 		if (whole && underWay.size === 0 && (told.size === 0 || this.#reads.complete)) {
@@ -351,25 +363,40 @@ class Run {
 
 	/**
 	 * Nothing more is put on a page that may be another person's before that is known, and then nothing of the one before
-	 * stays. An open connection answers for its person: the hub has the proxy asked again, and a renewal finds it gone.
+	 * stays. An open connection answers for its person: the hub has the proxy asked again, and a renewal finds it gone. Where
+	 * nobody answers the page goes on; the next answer with a grant says whose it is too (`live-reads.ts`).
 	 */
 	#whose(): Promise<void> | null {
-		const { another } = this.queries
-		if (another === undefined || (!this.#doubt && this.#link !== null && this.#link.id !== null)) return this.#asking
+		const { whose } = this.queries
+		if (whose === undefined || (!this.#doubt && this.#link !== null && this.#link.id !== null)) return this.#asking
 		const ask = async (): Promise<void> => {
 			do {
 				this.#doubt = false
-				const answer = await another.call(this.queries)
+				const answer = await this.#inTime(whose.call(this.queries))
 				if (this.#stopped) return
 				if (answer === null) {
 					this.#doubt = true
 					return
 				}
-				if (answer) this.#wipe()
+				if (answer === 'another') this.#wipe()
+				if (answer === 'signed in') this.#signedIn = true
 			} while (this.#doubt)
 		}
 		return this.#asking ??= ask().finally(() => {
 			this.#asking = null
+		})
+	}
+
+	/** `null` where `answer` does not come in time, whatever became of the request. */
+	#inTime(answer: Promise<WhosePage>): Promise<WhosePage> {
+		return new Promise((resolve) => {
+			const cancel = this.ports.clock.after(WHOSE_MS, () => resolve(null))
+			this.#cancelAsk = cancel
+			const settle = (whose: WhosePage): void => {
+				cancel()
+				resolve(whose)
+			}
+			answer.then(settle, () => settle(null))
 		})
 	}
 
@@ -408,7 +435,8 @@ class Run {
 		if (visible) this.#reads.over()
 		if (back && online) {
 			const link = this.#link
-			if (restored || (link !== null && this.#silent(link))) this.#doubt = true
+			// Another person may have signed in meanwhile, and the hub has the proxy asked only once a minute.
+			this.#doubt = true
 			void this.#read(true)
 			// A connection may have died while the page slept, and the browser does not always know.
 			if (link === null) this.#connect()
@@ -488,7 +516,7 @@ class Run {
 				// since each read, once it is shown the grants; what has none is read now.
 				if (gap && frame.cursor === undefined) this.#reads.unknown()
 				this.#reads.connected(frame.connection)
-				if (signedIn || gap || (this.#failures > 0 && this.queries.another !== undefined)) {
+				if (signedIn || gap || (this.#failures > 0 && this.queries.whose !== undefined)) {
 					this.#doubt = true
 					void this.#read(signedIn, true)
 				}

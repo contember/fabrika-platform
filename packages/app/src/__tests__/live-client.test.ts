@@ -2,6 +2,7 @@
 // what it answers, and what it does with what it shows when the proxy or the application ends its access.
 
 import { describe, expect, test } from 'bun:test'
+import type { WhosePage } from '../client/caller'
 import { LiveClient, type LivePorts, type LiveQueries, type LiveSocketEvents, type LiveStatus, POLL_MS, steadyClock } from '../client/live'
 import { LIVE_CLOSE, LIVE_LIMITS, LIVE_PING, LIVE_PONG, type ServerFrame } from '../live/protocol'
 import { keys } from './fixtures/live-pages'
@@ -421,16 +422,16 @@ describe('whose page it is', () => {
 	/** A page whose person a test changes; `log` is what happened, in its order. */
 	const someone = (live: 'socket' | 'poll' = 'socket') => {
 		const log: string[] = []
-		const state: { another: boolean | null; answers: Promise<void> } = { another: false, answers: Promise.resolve() }
+		const state: { whose: WhosePage; answers: Promise<void> } = { whose: 'same', answers: Promise.resolve() }
 		const made = world({
 			live,
 			queries: {
-				async another() {
+				async whose() {
 					log.push('who')
-					const { another } = state
+					const { whose } = state
 					await state.answers
-					if (another === true) state.another = false
-					return another
+					if (whose !== null) state.whose = 'same'
+					return whose
 				},
 				async refresh(again, due) {
 					log.push(again ? 'read again' : 'read')
@@ -457,7 +458,7 @@ describe('whose page it is', () => {
 		await restart(page)
 		log.length = 0
 		const { promise, resolve } = Promise.withResolvers<void>()
-		Object.assign(person, { another: true, answers: promise })
+		Object.assign(person, { whose: 'another', answers: promise })
 		last().hello()
 		await clock.pass(1_000)
 		expect(log).toEqual(['who'])
@@ -480,7 +481,7 @@ describe('whose page it is', () => {
 		await clock.pass(60_000)
 		log.length = 0
 		const { promise, resolve } = Promise.withResolvers<void>()
-		Object.assign(person, { another: true, answers: promise })
+		Object.assign(person, { whose: 'another', answers: promise })
 		client.reading('list').live?.().answered({
 			live: { grant: keys.sign({ principal: 'ann', external: false, startedAt: 0, until: 9_000_000, topics: keys.topics(['a']) }), for: 300_000 },
 		})
@@ -496,7 +497,7 @@ describe('whose page it is', () => {
 	test('is asked in every round of a page without a connection, and in none of one that has it', async () => {
 		const polls = someone('poll')
 		await polls.clock.pass(POLL_MS)
-		polls.person.another = true
+		polls.person.whose = 'another'
 		await polls.clock.pass(POLL_MS)
 		expect(polls.log).toEqual(['who', 'read', 'who', 'wipe', 'read'])
 		const live = someone()
@@ -505,14 +506,63 @@ describe('whose page it is', () => {
 		expect(live.log).toEqual(['read', 'read'])
 	})
 
+	test('is asked by whoever comes back to the page, though its connection is open', async () => {
+		const { last, log, person, clock, turn } = someone()
+		last().hello()
+		turn({ visible: false })
+		person.whose = 'another'
+		turn({ visible: true })
+		await clock.pass(0)
+		expect(log).toEqual(['who', 'wipe', 'read again'])
+	})
+
+	test('is waited for no longer than ten seconds, and then asked again with the next round', async () => {
+		const { clock, log, person, stop } = someone('poll')
+		const first = Promise.withResolvers<void>()
+		person.answers = first.promise
+		await clock.pass(POLL_MS + 5_000)
+		person.answers = new Promise(() => {})
+		await clock.pass(4_999)
+		expect(log).toEqual(['who'])
+		await clock.pass(1)
+		expect(log.splice(0)).toEqual(['who', 'read'])
+		// The answer that comes after all leaves the next question its own time.
+		first.resolve()
+		await clock.pass(14_999)
+		expect(log.splice(0)).toEqual(['who'])
+		await clock.pass(1)
+		expect(log.splice(0)).toEqual(['read'])
+		await clock.pass(5_000)
+		stop()
+		expect(clock.waiting).toBe(0)
+	})
+
+	test('and whose it is after a sign-in where nobody was: what was refused is read too, once', async () => {
+		const { clock, log, person } = someone('poll')
+		person.whose = 'signed in'
+		await clock.pass(2 * POLL_MS)
+		expect(log).toEqual(['who', 'read again', 'who', 'read'])
+	})
+
+	test('so is what was still under way then, with the round that finds it answered', async () => {
+		const { client, clock, log, person } = someone('poll')
+		person.whose = 'signed in'
+		await clock.pass(POLL_MS - 1_000)
+		const slow = client.reading('list').live?.()
+		await clock.pass(2_000)
+		slow?.answered({})
+		await clock.pass(2 * POLL_MS)
+		expect(log.filter((entry) => entry !== 'who')).toEqual(['read again', 'read again', 'read'])
+	})
+
 	test('is asked again in the next round where nobody answered, and a page that the browser brought back asks', async () => {
 		const page = someone()
 		const { last, log, person, clock, turn } = page
 		last().hello()
-		person.another = null
+		person.whose = null
 		turn({}, true)
 		await clock.pass(0)
-		person.another = true
+		person.whose = 'another'
 		last().events.message(LIVE_PONG)
 		await clock.pass(POLL_MS)
 		expect(log).toEqual(['who', 'read again', 'who', 'wipe', 'read'])

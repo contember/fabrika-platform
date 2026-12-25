@@ -84,7 +84,7 @@ function application(live?: string) {
 		}
 		if (path === '/api/notes.create') return Response.json({ result: { id: 'n2', title: 'New', version: 1 } })
 		const [startedAt, until] = [Date.now(), Date.now() + state.grantMs]
-		const grant = keys.sign({ principal: 'ann', external: false, startedAt, until, topics: keys.topics(['notes@workspace/w1']) })
+		const grant = keys.sign({ principal: state.person, external: false, startedAt, until, topics: keys.topics(['notes@workspace/w1']) })
 		const ticket = { grant, for: state.grantMs, ...(state.ends ? { ends: true } : {}) }
 		return Response.json({
 			result: { items: [{ id: 'n1', title: state.title, version: 1 }], total: 1 },
@@ -223,6 +223,32 @@ describe('the provider and the live connection', () => {
 		watch.disconnect()
 		expect(page.notes()?.textContent).toBe('success: Of Bob for Bob')
 		expect(seen.filter((text) => text?.includes('Of Bob for Ann') === true || text?.includes('First for Bob') === true)).toEqual([])
+		await page.unmount()
+	})
+
+	test('an answer that comes late brings nobody back, and an answer to another person empties the page by itself', async () => {
+		const world = application('socket')
+		const held: (() => void)[] = []
+		let hold = false
+		const fetch: RpcFetch = async (input, init) => {
+			const answer = await world.fetch(input, init)
+			if (hold && String(input).endsWith('me.json')) await new Promise<void>((resolve) => held.push(resolve))
+			return answer
+		}
+		const page = await open(fetch)
+		await Socket.opened[0]?.hello()
+		expect(page.notes()?.textContent).toBe('success: First for Ann')
+		hold = true
+		Object.assign(world.state, { person: 'Bob', title: 'Of Bob' })
+		// Nobody says whose the page is, but a query that the page sends by itself is answered to Bob.
+		await comesBack()
+		await press(page.notes())
+		expect(page.notes()?.textContent).toBe('success: Of Bob for nobody')
+		hold = false
+		await comesBack()
+		for (const answer of held.splice(0)) await act(async () => answer())
+		await settle()
+		expect(page.notes()?.textContent).toBe('success: Of Bob for Bob')
 		await page.unmount()
 	})
 
