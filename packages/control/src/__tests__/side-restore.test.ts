@@ -1389,18 +1389,38 @@ for (const backend of backends) {
 				const id = await pointed(f)
 				if (maintenance !== 'failed') f.fake.fault = () => undefined
 				const mode = maintenance === 'failed' ? 'closed' : maintenance
-				expect(await startMaintenance(f.deps(), { ...TARGET, mode, actor: 'user:ops' })).toMatchObject({
-					result: maintenance === 'failed' ? 'failed' : 'succeeded',
-				})
+				const set = await startMaintenance(f.deps(), { ...TARGET, mode, actor: 'user:ops' })
+				expect(set).toMatchObject({ result: maintenance === 'failed' ? 'failed' : 'succeeded' })
 				f.fake.fault = () => undefined
-				expect(await recoveryTarget(f.b, TARGET)).toMatchObject({ operation: { id } })
-				expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({
-					result: 'succeeded',
+				expect(await recoveryTarget(f.b, TARGET)).toMatchObject({ operation: { id }, resolutions: ['open'] })
+				expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'resume', actor: 'user:ops' })).toEqual({
+					kind: 'refused',
+					reason: 'not_recoverable',
 				})
+				// The CLI prints the id of the operation that failed, here the maintenance.
+				const operationId = maintenance === 'failed' && set.kind === 'driven' ? set.operation.id : id
+				expect(await startRecovery(f.deps(), { ...TARGET, operationId, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
 				expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: restoreClone(id) })
 				expect(await recoveryTarget(f.b, TARGET)).toBeNull()
 			})
 		}
+
+		test('a restore is opened, never resumed, once a maintenance opened the environment after it, also after another recovery failed', async () => {
+			const f = await open()
+			const id = await pointed(f)
+			f.fake.fault = () => undefined
+			expect(await startMaintenance(f.deps(), { ...TARGET, mode: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+			f.fake.fault = (sent) => sent.op === 'state' ? 'not_served' : undefined
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'failed' })
+			f.fake.fault = () => undefined
+			expect(await recoveryTarget(f.b, TARGET)).toMatchObject({ operation: { id }, resolutions: ['open'] })
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'resume', actor: 'user:ops' })).toEqual({
+				kind: 'refused',
+				reason: 'not_recoverable',
+			})
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+			expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: restoreClone(id) })
+		})
 
 		test('a restore that moved the traffic is no longer recovered once a later deploy moved it back', async () => {
 			const f = await open()

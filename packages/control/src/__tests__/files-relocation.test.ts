@@ -956,6 +956,30 @@ for (const backend of backends) {
 			expect(await recoveryTarget(f.b, TARGET)).toBeNull()
 		})
 
+		test('a relocation whose deploy never ran is not recovered once a maintenance opened the environment: it keeps the files stored since', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			const deploys = operationDeploys(f.runDeps())
+			await expect(f.drive({ deploys: { ...deploys, run: () => Promise.reject(new Error('the process ended')) } })).rejects.toThrow('the process ended')
+			expect(await f.relocation()).toMatchObject({ point_run_id: expect.any(String) })
+			f.fake.fault = (sent) => sent.op === 'state' ? 'not_served' : undefined
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'failed' })
+			f.fake.fault = () => undefined
+			expect(await startMaintenance(f.deps(), { ...TARGET, mode: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+
+			expect(await recoveryTarget(f.b, TARGET)).toBeNull()
+			for (const resolution of ['resume', 'open'] as const) {
+				expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution, actor: 'user:ops' })).toEqual({
+					kind: 'refused',
+					reason: 'not_recoverable',
+				})
+			}
+			expect(f.files.boundBucket).toBe(SOURCE)
+			expect(await recordedFilesLocation(f.b, TARGET)).toBeNull()
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+		})
+
 		test('a recovery that finds neither bucket bound fails, the environment closed', async () => {
 			const f = await open()
 			await f.deployFirst()
