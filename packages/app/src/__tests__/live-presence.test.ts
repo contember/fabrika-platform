@@ -248,14 +248,15 @@ function suite(name: string, database: Database | null): void {
 		test('a job goes on as if nobody looked when the hub does not say so in time, or not at all', async () => {
 			const environment = new Environment(undefined, compiled)
 			const never = new Promise<readonly string[]>(() => {})
-			for (const visible of [() => never, () => Promise.reject(new Error('the hub is away'))]) {
+			const late = () => Bun.sleep(1_050).then(() => ['ann'])
+			for (const visible of [() => never, late, () => Promise.reject(new Error('the hub is away'))]) {
 				looked = ['before']
 				const live = Object.assign(environment.port(), { visible })
 				const { kit } = bootTestKit(serve(contract, { database: scoped(tables) }), { database }, { live, liveKeys: KEY })
 				const at = performance.now()
 				expect(await kit.runJob('remind')).toMatchObject({ status: 'succeeded' })
 				expect(looked).toEqual([])
-				expect(performance.now() - at).toBeLessThan(4_000)
+				expect(performance.now() - at).toBeLessThan(2_000)
 			}
 		}, 15_000)
 

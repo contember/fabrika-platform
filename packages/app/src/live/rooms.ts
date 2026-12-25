@@ -33,6 +33,8 @@ export const seatSchema = z.object({
 	active: activeSchema,
 	/** A hash of whom the page was last shown; empty for nobody. */
 	shown: z.string(),
+	/** Beside a list of who is online: who closed the application a moment ago, and when, for a hub that slept meanwhile. */
+	left: z.record(z.string(), z.number()).optional(),
 })
 export type Seat = z.output<typeof seatSchema>
 
@@ -67,6 +69,7 @@ const clientFrameSchema = z.discriminatedUnion('type', [
 ])
 
 export interface RoomPorts {
+	now(): number
 	rules(): RoomRules | null
 	/** Every open socket whose connection has not ended. */
 	sockets(now: number): readonly HubSocket[]
@@ -96,9 +99,10 @@ interface Person {
 	readonly on: readonly (readonly [field: string, since: number])[]
 }
 
-/** How many changes of a page's states count within `SPELL_MS`: more than an honest one makes, whose timer and network jitter. */
-const CHANGES = 8
-const SPELL_MS = 5_000
+/** How much too early a change may come: the page's timer keeps to one in `changeMs`, and the network brings two closer together. */
+const EARLY_MS = ROOM_WIRE.changeMs
+/** How many who left are kept beside a socket: the last ones. */
+const LEFT_KEPT = 40
 /** Between two times that a page hears who is online: a deploy brings everybody back at once. */
 const ONLINE_PACE_MS = 2_000
 /** What the names and numbers of a place take beside its text, at most. */
@@ -110,7 +114,7 @@ export const roomIdOf = (name: string, on: string, value: string): string =>
 /** What the places of a connection take beside its socket, where a text with a letter outside Latin-1 takes two bytes for each. */
 export function seatsBytes(seats: readonly Seat[]): number {
 	return seats.reduce((bytes, seat) => {
-		const text = JSON.stringify([seat.name, seat.state, seat.active])
+		const text = JSON.stringify([seat.name, seat.state, seat.active, seat.left])
 		return bytes + SEAT_BYTES + text.length * ([...text].some((letter) => letter > '\u00ff') ? 2 : 1)
 	}, 0)
 }
@@ -121,12 +125,12 @@ const isHidden = (connection: LiveConnection): boolean => seatsOf(connection).so
 export class Rooms {
 	readonly #ports: RoomPorts
 	readonly #changed = new Set<string>()
-	/** When a page last changed a state, by connection. A hub that slept had none. */
-	readonly #changes = new Map<string, readonly number[]>()
+	/** When the next change of a page's states is due, by connection. A hub that slept had none for as long. */
+	readonly #changes = new Map<string, number>()
 	/** When a page last said something but a ping, by connection. */
 	readonly #spoke = new Map<string, number>()
-	/** Who closed the application a moment ago, and when, while somebody looks at who is online. */
-	readonly #left = new Map<string, number>()
+	/** Who closed the application a moment ago, and when. `null` until it is read from beside the sockets, after a sleep. */
+	#leftNow: Map<string, number> | null = null
 	/** What was last told of each room to the other places, and what they told. */
 	readonly #told = new Map<string, string>()
 	readonly #elsewhere = new Map<string, { readonly heardAt: number; readonly rooms: Map<string, readonly Present[]> }>()
@@ -134,6 +138,16 @@ export class Rooms {
 
 	constructor(ports: RoomPorts) {
 		this.#ports = ports
+	}
+
+	get #left(): Map<string, number> {
+		if (this.#leftNow === null) {
+			const kept = this.#ports.sockets(this.#ports.now()).flatMap((socket) =>
+				seatsOf(socket.connection()).flatMap(({ left }) => Object.entries(left ?? {}))
+			)
+			this.#leftNow = new Map(kept)
+		}
+		return this.#leftNow
 	}
 
 	/** A frame that is none of the change feed's: `false` for one that breaks the protocol. */
@@ -192,13 +206,14 @@ export class Rooms {
 			state: rule === undefined ? {} : blankState(rule),
 			saidAt: 0,
 			active: {},
-			shown: '',
 			since: now,
 			...before,
 			room,
 			name: grant.name,
 			until: grant.until,
 			hidden,
+			// A page that lost its network for a moment shows nobody, and asks by joining again.
+			shown: before === undefined || before.shown === '' ? '' : SHOW_AGAIN,
 		}
 		if (others.length >= ROOM_WIRE.roomsPerConnection || !this.#keep(socket, [...others, seat])) {
 			this.#leave(socket, (one) => one.room === room)
@@ -232,10 +247,11 @@ export class Rooms {
 		if (this.#keep(socket, seatsOf(connection).map((seat) => seat === before ? after : seat))) this.#changed.add(room)
 	}
 
+	/** One change in `changeMs` for as long as it lasts, however the network spaces them. */
 	#paced(id: string, now: number): boolean {
-		const recent = (this.#changes.get(id) ?? []).filter((at) => at > now - SPELL_MS)
-		if (recent.length >= CHANGES) return false
-		this.#changes.set(id, [...recent, now])
+		const dueAt = this.#changes.get(id) ?? now
+		if (dueAt - now > EARLY_MS) return false
+		this.#changes.set(id, Math.max(dueAt, now) + ROOM_WIRE.changeMs)
 		return true
 	}
 
@@ -266,6 +282,7 @@ export class Rooms {
 	removed(principal: string | null): void {
 		if (principal === null) this.#left.clear()
 		else this.#left.delete(principal)
+		this.#changed.add(ONLINE_ROOM)
 	}
 
 	/** Out of every room, as after a person became one from outside, or stopped to be. */
@@ -278,8 +295,13 @@ export class Rooms {
 
 	/** Who of `principals` has a window open that they look at. */
 	visible(principals: ReadonlySet<string>, now: number): string[] {
-		return [...new Set(this.#ports.sockets(now).map((socket) => socket.connection()).filter((one) => one.visible === true).map((one) => one.principal))]
-			.filter((principal) => principals.has(principal))
+		const looking = this.#ports.sockets(now).filter((socket) => {
+			const connection = socket.connection()
+			// Only a page in a room pings often enough to be missed.
+			return connection.visible === true && principals.has(connection.principal)
+				&& (seatsOf(connection).length === 0 || this.#heardAt(socket, now) + ROOM_WIRE.silentMs > now)
+		})
+		return [...new Set(looking.map((socket) => socket.connection().principal))]
 	}
 
 	// The hub's other places.
@@ -386,15 +408,20 @@ export class Rooms {
 	 * again. Its connection goes on for as long as it would with nobody else there, so nobody learns from it that somebody is.
 	 */
 	#isSilent(socket: HubSocket, now: number): boolean {
-		const { id, visible } = socket.connection()
 		// A browser slows the timers of a page nobody looks at. Its connection ends with the renewal it does not make.
-		if (visible !== true) return false
+		if (socket.connection().visible !== true) return false
+		const silentAt = this.#heardAt(socket, now) + ROOM_WIRE.silentMs
+		this.#ports.wake(silentAt > now ? silentAt : now + ROOM_WIRE.pingMs)
+		return silentAt <= now
+	}
+
+	/** When the page last pinged or said something; from now on for one of which a hub that slept knows neither. */
+	#heardAt(socket: HubSocket, now: number): number {
+		const { id } = socket.connection()
 		const spokeAt = this.#spoke.get(id)
 		const heardAt = Math.max(socket.heardAt() ?? spokeAt ?? now, spokeAt ?? 0)
 		if (spokeAt === undefined) this.#spoke.set(id, heardAt)
-		const silentAt = heardAt + ROOM_WIRE.silentMs
-		this.#ports.wake(silentAt > now ? silentAt : now + ROOM_WIRE.pingMs)
-		return silentAt <= now
+		return heardAt
 	}
 
 	#refreshOnline({ online }: RoomRules, sockets: readonly HubSocket[], members: readonly Member[], now: number): void {
@@ -407,13 +434,28 @@ export class Rooms {
 		this.#tellPlaces(ONLINE_ROOM, onePerPerson([...here, ...left]))
 		if (members.length > 0 || this.#ports.told !== undefined) { for (const [, at] of this.#left) this.#ports.wake(at + ROOM_WIRE.onlineMs) }
 		if (members.length === 0) return
+		this.#keepLeft(members)
 		for (const { seat } of members) this.#ports.wake(seat.until)
 		const due = now >= this.#onlineAt + ONLINE_PACE_MS
 		if (due) this.#onlineAt = now
 		else this.#ports.wake(this.#onlineAt + ONLINE_PACE_MS)
 		const people = onePerPerson([...here, ...left, ...this.#present(ONLINE_ROOM)]).filter(({ hidden }) => !hidden)
 			.map(({ principal, since }): Other => ({ principal, state: {}, since })).sort(byTime)
-		for (const { socket, seat } of members) if (due || seat.shown === '') this.#show(socket, ONLINE_ROOM, people, now)
+		for (const { socket, seat } of members) if (due || seat.shown === '' || seat.shown === SHOW_AGAIN) this.#show(socket, ONLINE_ROOM, people, now)
+	}
+
+	/** Beside the sockets of whoever looks, where a hub that slept finds it again. */
+	#keepLeft(members: readonly Member[]): void {
+		const left = Object.fromEntries([...this.#left].sort(([, one], [, other]) => other - one).slice(0, LEFT_KEPT))
+		const text = JSON.stringify(left)
+		for (const { socket } of members) {
+			if (!socket.open) continue
+			const seats = seatsOf(socket.connection())
+			const kept = seats.find((seat) => seat.room === ONLINE_ROOM)?.left ?? {}
+			if (JSON.stringify(kept) === text) continue
+			// Where it does not fit, what is there now is too old to be kept either.
+			for (const value of [left, {}]) if (this.#keep(socket, seats.map((seat) => seat.room === ONLINE_ROOM ? { ...seat, left: value } : seat))) break
+		}
 	}
 
 	/** One frame where it says something else than the last one. What that was is kept with the socket, also while the hub sleeps. */
@@ -444,6 +486,9 @@ export class Rooms {
 
 /** Above two beats of the live line: a place that fell silent for longer serves nobody any more. */
 export const PLACE_SILENT_MS = 35_000
+
+/** Is no hash, so whatever the page may see is another. */
+const SHOW_AGAIN = 'again'
 
 const NOTHING = { hidden: false, state: {}, saidAt: 0, active: {} } as const
 

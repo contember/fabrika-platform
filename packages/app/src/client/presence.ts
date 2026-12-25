@@ -51,7 +51,8 @@ export interface RoomView<S> {
 	readonly subscribe: (listener: () => void) => () => void
 	/**
 	 * Says of this person what the state is now, whole. It is sent once a second at most, the last one always; a field that
-	 * expires lasts from the last time it was said, so a page says it again while it is so.
+	 * expires lasts from the last time it was said, so a page says it again while it is so. What is said while the page is
+	 * not connected is sent once it is, but for the fields that expire.
 	 */
 	readonly set: (state: S) => void
 	/** Leaves, unless another view of the page is in the room. */
@@ -89,7 +90,7 @@ class Place {
 	#asking = false
 	#failures = 0
 	#cancelAsk = NOTHING
-	#state: { readonly value: State; readonly at: number } | null = null
+	#state: State | null = null
 	/** When the page said a state last, and what will say the next. */
 	#saidAt = Number.NEGATIVE_INFINITY
 	#cancelSay: (() => void) | null = null
@@ -142,30 +143,27 @@ class Place {
 	}
 
 	set(value: State): void {
-		this.#state = { value, at: this.presence.now() }
+		this.#state = value
 		if (this.#joined === null || this.#cancelSay !== null) return
 		const wait = this.#saidAt + ROOM_WIRE.changeMs - this.presence.now()
 		if (wait <= 0) this.#say()
 		else this.#cancelSay = this.presence.after(wait, () => this.#say())
 	}
 
-	#say(): void {
+	#say(state = this.#state): void {
 		this.#cancelSay = null
-		const state = this.#current()
 		if (this.#ticket === null || state === null) return
 		this.#saidAt = this.presence.now()
 		this.presence.say({ type: 'room', op: 'set', room: this.#ticket.room, state })
 	}
 
-	/** What the person said, without what turned off since. */
-	#current(): State | null {
+	/** What is still so of what the person said before the page was in the room: nobody knows that of a field that expires. */
+	get #lasting(): State | null {
 		if (this.#state === null) return null
-		const { value, at } = this.#state
-		const age = this.presence.now() - at
-		const over = Object.entries(this.#ticket?.expires ?? {}).filter(([, seconds]) => age >= seconds * 1_000).map(([field]) => field)
+		const expires = this.#ticket?.expires ?? {}
 		return Object.fromEntries(
-			Object.entries(value).flatMap(([field, given]) => {
-				if (!over.includes(field)) return [[field, given]]
+			Object.entries(this.#state).flatMap(([field, given]) => {
+				if (!Object.hasOwn(expires, field)) return [[field, given]]
 				return typeof given === 'boolean' ? [[field, false]] : []
 			}),
 		)
@@ -203,7 +201,7 @@ class Place {
 			const again = this.#joined === connection
 			this.#joined = connection
 			this.#show()
-			if (!again) this.#say()
+			if (!again) this.#say(this.#lasting)
 			this.#askLater(Math.max(ticket.for - RENEW_MS, ticket.for / 2))
 		})
 	}

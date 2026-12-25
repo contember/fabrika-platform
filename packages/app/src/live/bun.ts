@@ -74,6 +74,11 @@ class BunSocket implements HubSocket {
 	}
 }
 
+/** Between two tries to tell the others who is in a room. */
+const SAY_AGAIN_MS = 1_000
+/** Whoever asked waits for `LIVE_LOOK_MS` in all, so the others have a little less. */
+const LOOK_ELSEWHERE_MS = LIVE_LOOK_MS - 100
+
 export class BunLive implements LivePort {
 	readonly #hub: LiveHub
 	readonly #line: LiveLine | null
@@ -240,7 +245,7 @@ export class BunLive implements LivePort {
 
 	/**
 	 * Who looks at the application, here and in the other processes. Each answers with how many of them it knows, so this
-	 * is over once that many did, or once everybody was found; else after `LIVE_LOOK_MS` with those who were.
+	 * is over once that many did, or once everybody was found; else after `LOOK_ELSEWHERE_MS` with those who were.
 	 */
 	async visible(principals: readonly string[]): Promise<readonly string[]> {
 		const found = new Set(this.#hub.visible(principals))
@@ -248,7 +253,7 @@ export class BunLive implements LivePort {
 		if (line === null || found.size === principals.length) return [...found]
 		const call = randomId()
 		const { promise: over, resolve } = Promise.withResolvers<void>()
-		const timer = setTimeout(resolve, LIVE_LOOK_MS)
+		const timer = setTimeout(resolve, LOOK_ELSEWHERE_MS)
 		const answered = new Set<string>()
 		let expected = this.#known().length
 		this.#looks.set(call, (place, theirs, places) => {
@@ -292,8 +297,15 @@ export class BunLive implements LivePort {
 		for (let next = this.#unsaid.entries().next(); !next.done; next = this.#unsaid.entries().next()) {
 			const [key, message] = next.value
 			this.#unsaid.delete(key)
-			// A line that does not carry ends every connection here, and what it did not take is told anew when it does.
-			await this.#line?.send(message).catch(() => undefined)
+			try {
+				await this.#line?.send(message)
+			} catch {
+				// A line that does not carry ends every connection here, and tells the others of everybody anew when it does.
+				if (this.#stopped || this.#line?.up !== true) continue
+				// One that does goes on to say that this process is there, so what the others know of it has to be right.
+				if (!this.#unsaid.has(key)) this.#unsaid.set(key, message)
+				await Bun.sleep(SAY_AGAIN_MS)
+			}
 		}
 	}
 

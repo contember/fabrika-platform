@@ -108,7 +108,7 @@ export async function visiblePeople(reach: LiveReach, site: string, people: unkn
 	const ids = [...new Set(people.map((person) => idOf(site, 'a person', person, 'visible')))]
 	if (reach.hub === null || ids.length === 0) return []
 	const { promise: late, resolve } = Promise.withResolvers<readonly string[]>()
-	const timer = setTimeout(() => resolve([]), LIVE_LOOK_MS + 100)
+	const timer = setTimeout(() => resolve([]), LIVE_LOOK_MS)
 	try {
 		return await Promise.race([reach.hub.visible(ids), late])
 	} catch {

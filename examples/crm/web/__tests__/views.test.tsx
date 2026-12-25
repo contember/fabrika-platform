@@ -159,6 +159,7 @@ if (postgres !== null) {
 				static readonly OPEN = 1
 				readonly readyState = 1
 				room = ''
+				readonly said: unknown[] = []
 
 				constructor() {
 					super()
@@ -173,16 +174,17 @@ if (postgres !== null) {
 					this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }))
 				}
 
-				shows(...people: readonly string[]): void {
-					this.says({ type: 'room', op: 'state', room: this.room, others: people.map((principal) => ({ principal, state: {}, since: 1 })) })
+				shows(people: readonly string[], typing = false): void {
+					this.says({ type: 'room', op: 'state', room: this.room, others: people.map((principal) => ({ principal, state: { typing }, since: 1 })) })
 				}
 
 				send(text: string): void {
 					if (!text.startsWith('{')) return
 					const frame = JSON.parse(text)
+					if (frame.op === 'set') this.said.push(frame.state)
 					if (frame.op !== 'join') return
 					this.room = frame.room
-					this.shows(viewer.id)
+					this.shows([viewer.id])
 				}
 
 				close(): void {}
@@ -194,7 +196,16 @@ if (postgres !== null) {
 				'the viewer',
 			)
 			expect(document.querySelector('h1')?.textContent).toBe('Initech')
-			pages.at(-1)?.shows()
+			pages.at(-1)?.shows([viewer.id], true)
+			await until(() => document.body.textContent?.includes('Vic Viewer is typing') === true, 'who types')
+			// The others hear that this person types too.
+			await until(() => button('Edit') !== undefined, 'the edit button')
+			await press(button('Edit'))
+			const form = document.querySelector('form[aria-label="Edit company"]')
+			if (form === null) throw new Error('no edit form')
+			fill(form, 'name', 'Initech Ltd')
+			await until(() => JSON.stringify(pages.at(-1)?.said) === '[{"typing":true}]', 'the word of it')
+			pages.at(-1)?.shows([])
 			await until(() => document.querySelector('[aria-label="Also looking at this company"]') === null, 'nobody')
 		})
 	})

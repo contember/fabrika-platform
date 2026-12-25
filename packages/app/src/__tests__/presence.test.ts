@@ -185,22 +185,19 @@ describe('a page in a room', () => {
 		expect(said()).toEqual([])
 	})
 
-	test('says again on a new connection what still holds, without what turned off meanwhile', async () => {
+	test('says again on a new connection what lasts, and nothing of a field that expires', async () => {
 		const it = await inside()
 		it.view.set({ typing: true, at: 'end' })
 		it.shows(OPENED)
 		it.said()
 		it.side().events.close(1006)
 		expect(it.view.others).toEqual([])
+		// Nor what was typed while nobody heard it.
+		it.view.set({ typing: true, at: 'top' })
 		await it.clock.pass(4_000)
 		it.hello('c2')
 		await it.clock.pass(0)
-		expect(it.said()).toEqual([joins('g2'), sets({ typing: true, at: 'end' })])
-		it.side().events.close(1006)
-		await it.clock.pass(12_000)
-		it.hello('c3')
-		await it.clock.pass(0)
-		expect(it.said()).toEqual([joins('g3'), sets({ typing: false, at: 'end' })])
+		expect(it.said()).toEqual([joins('g2'), sets({ typing: false, at: 'top' })])
 	})
 
 	test('shows a new grant before the last one ends, and stays', async () => {

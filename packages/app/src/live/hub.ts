@@ -117,6 +117,7 @@ export class LiveHub {
 		this.#ports = ports
 		const { told } = ports
 		this.#rooms = new Rooms({
+			now: () => ports.now(),
 			rules: () => ports.rules(),
 			sockets: (now) => ports.sockets().filter((socket) => socket.open && !this.#ended(socket, now)),
 			keys: ports.keys,

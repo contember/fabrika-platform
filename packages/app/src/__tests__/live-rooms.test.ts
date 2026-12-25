@@ -322,8 +322,30 @@ describe('a room', () => {
 		expect(ann.rooms()).toHaveLength(12)
 		hub.pass(6 * SECOND)
 		for (let n = 0; n < 15; n++) hub.set(bob, 'thread', { typing: false, at: `fast ${n}` })
-		expect(ann.rooms()).toHaveLength(8)
+		// The second one may have been late on its way before, so that this one only seems early.
+		expect(ann.rooms()).toHaveLength(2)
+		hub.pass(SECOND)
+		for (let n = 0; n < 15; n++) hub.set(bob, 'thread', { typing: false, at: `faster ${n}` })
+		expect(ann.rooms()).toHaveLength(1)
 		expect(bob.closed).toBeNull()
+	})
+
+	test('a page that joins again is shown the others again, or that there are none any more', () => {
+		const hub = setup()
+		const [ann, bob] = [hub.join(hub.page('ann'), 'thread'), hub.join(hub.page('bob'), 'thread')]
+		expect(names(ann.shown())).toEqual(['bob'])
+		hub.join(ann, 'thread')
+		expect(names(ann.shown())).toEqual(['bob'])
+		hub.pass(3 * SECOND)
+		hub.leave(bob)
+		ann.rooms()
+		hub.join(ann, 'thread')
+		// Nor does one that shows nobody hear so again.
+		expect(ann.rooms()).toEqual([])
+		const client = hub.join(hub.page('client', true), 'client')
+		hub.join(hub.page('ann'), 'client')
+		hub.join(client, 'client')
+		expect(client.rooms()).toEqual([])
 	})
 
 	test('a page is in eight rooms at most, and is told of the ninth that it is not', () => {
@@ -584,6 +606,26 @@ describe('who is online', () => {
 		expect(names(ann.shown())).toEqual(['ann'])
 	})
 
+	test('is whoever closed the last page also after the hub slept, but not whoever was shut out since', () => {
+		const hub = setup()
+		const ann = hub.join(hub.page('ann'), null)
+		const [bob, cyd] = [hub.page('bob'), hub.page('cyd')]
+		hub.pass(3 * SECOND)
+		hub.leave(bob)
+		hub.leave(cyd)
+		hub.pass(3 * SECOND)
+		hub.sleep()
+		hub.hub.remove([{ principal: 'cyd' }], hub.now())
+		hub.pass(3 * SECOND)
+		expect(names(ann.shown())).toEqual(['ann', 'bob'])
+		hub.sleep()
+		hub.pass(48 * SECOND)
+		expect(ann.rooms().every((frame) => frame.op === 'state' && names(frame.others)?.includes('bob') === true)).toBe(true)
+		hub.pass(8 * SECOND)
+		expect(names(ann.shown())).toEqual(['ann'])
+		expect(ann.connection().rooms?.[0]?.left).toEqual({})
+	})
+
 	test('is not whoever was shut out, nor for a minute', () => {
 		const hub = setup()
 		const ann = hub.join(hub.page('ann'), null)
@@ -643,6 +685,17 @@ test('a hub that slept knows the same people, and tells nobody again what they s
 	expect(ann.shown()).toEqual([{ principal: 'bob', state: { typing: false, at: 'x' }, since: T0 }])
 	const cyd = hub.join(hub.page('cyd'), 'thread')
 	expect(names(cyd.shown())).toEqual(['ann', 'bob'])
+})
+
+test('who looks at the application is nobody whose page in a room lost its network', () => {
+	const hub = setup()
+	const [ann, bob] = [hub.join(hub.page('ann'), 'thread'), hub.join(hub.page('bob'), 'thread')]
+	hub.page('cyd')
+	hub.pass(SECOND)
+	bob.alive = false
+	hub.pass(16 * SECOND)
+	expect(hub.hub.visible(['ann', 'bob', 'cyd'])).toEqual(['ann', 'cyd'])
+	expect([ann.closed, bob.closed]).toEqual([null, null])
 })
 
 test('who looks at the application is whoever has a page that says so', () => {

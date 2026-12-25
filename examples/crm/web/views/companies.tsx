@@ -16,10 +16,11 @@ import {
 	PageHeader,
 	PresenceAvatars,
 	Select,
+	TypingLine,
 } from '@fabrika/ui'
 import { type ReactNode, useState } from 'react'
 import { api, type Company, companyRoom } from '../api'
-import { orOmitted, text } from '../format'
+import { orNull, orOmitted, text } from '../format'
 import { href, Link } from '../routes'
 import { describe, Loaded, tableState, useReport } from './common'
 
@@ -95,31 +96,82 @@ export function Companies(): ReactNode {
 	)
 }
 
-/** Who else has the company open, by the names the org knows them by. */
-function AlsoHere({ company }: { readonly company: Company }) {
-	const members = useQuery(api.orgs.members, { orgId: company.orgId })
-	const { others } = usePresence(companyRoom, { companyId: company.id })
-	const labels = new Map(members.status === 'success' ? members.data.items.map(({ principalId, label }) => [principalId, label]) : [])
+function EditCompany({ company, open, onClose, onTyping }: {
+	readonly company: Company
+	readonly open: boolean
+	readonly onClose: () => void
+	readonly onTyping: () => void
+}) {
+	const edit = useMutation(api.companies.edit)
+	const report = useReport()
+	const close = () => {
+		edit.reset()
+		onClose()
+	}
+	const submit = async (form: FormData) => {
+		const outcome = await edit.mutate({
+			id: company.id,
+			name: text(form, 'name'),
+			website: orNull(text(form, 'website')),
+			expectVersion: company.version,
+		})
+		if (!outcome.ok) return
+		report(outcome, 'Company saved')
+		close()
+	}
 	return (
-		<PresenceAvatars
-			label="Also looking at this company"
-			people={others.map(({ principal }) => ({ id: principal, name: labels.get(principal) ?? 'Somebody' }))}
-		/>
+		<Dialog open={open} title="Edit company" onClose={close}>
+			<Form
+				key={company.version}
+				onSubmit={(form) => void submit(form)}
+				error={edit.error === null ? null : describe(edit.error)}
+				aria-label="Edit company"
+			>
+				<Field label="Name" name="name" required>
+					<Input name="name" defaultValue={company.name} onChange={onTyping} />
+				</Field>
+				<Field label="Website" name="website">
+					<Input name="website" type="url" defaultValue={company.website ?? ''} onChange={onTyping} />
+				</Field>
+				<FormActions>
+					<Button variant="ghost" onClick={close}>Cancel</Button>
+					<Button type="submit" variant="primary" loading={edit.pending}>Save</Button>
+				</FormActions>
+			</Form>
+		</Dialog>
+	)
+}
+
+function CompanyScreen({ company }: { readonly company: Company }) {
+	const members = useQuery(api.orgs.members, { orgId: company.orgId })
+	const { others, set } = usePresence(companyRoom, { companyId: company.id })
+	const [editing, setEditing] = useState(false)
+	const labels = new Map(members.status === 'success' ? members.data.items.map(({ principalId, label }) => [principalId, label]) : [])
+	const people = others.map(({ principal, state }) => ({ id: principal, name: labels.get(principal) ?? 'Somebody', active: state.typing }))
+	return (
+		<>
+			<PageHeader
+				title={company.name}
+				back={{ href: href('companies'), label: 'Companies' }}
+				actions={
+					<>
+						<PresenceAvatars label="Also looking at this company" people={people} activeLabel="editing" />
+						<Can action="crm.write">
+							<Button onClick={() => setEditing(true)}>Edit</Button>
+						</Can>
+					</>
+				}
+			/>
+			<TypingLine names={people.filter(({ active }) => active).map(({ name }) => name)} />
+			<Card title="Details">
+				<FieldList items={[{ label: 'Org', value: company.orgId }, { label: 'Website', value: company.website }]} />
+			</Card>
+			<EditCompany company={company} open={editing} onClose={() => setEditing(false)} onTyping={() => set({ typing: true })} />
+		</>
 	)
 }
 
 export function CompanyView({ id }: { readonly id: string }): ReactNode {
-	const found = useQuery(api.companies.get, { id })
-	return (
-		<Loaded query={found}>
-			{(company) => (
-				<>
-					<PageHeader title={company.name} back={{ href: href('companies'), label: 'Companies' }} actions={<AlsoHere company={company} />} />
-					<Card title="Details">
-						<FieldList items={[{ label: 'Org', value: company.orgId }, { label: 'Website', value: company.website }]} />
-					</Card>
-				</>
-			)}
-		</Loaded>
-	)
+	const company = useQuery(api.companies.get, { id })
+	return <Loaded query={company}>{(found) => <CompanyScreen company={found} />}</Loaded>
 }

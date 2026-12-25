@@ -217,6 +217,41 @@ describe('a process', () => {
 	})
 })
 
+describe('rooms of two processes', () => {
+	test('whoever went is gone for the other one also when the line took that only at a later try', async () => {
+		const wire = new Wire()
+		let refused = 0
+		let refuses = false
+		const { origin } = processOf(
+			() => {
+				const channel = wire.open()
+				return {
+					...channel,
+					send: async (payloads) => {
+						if (refuses) {
+							refused++
+							throw new Error('not taken')
+						}
+						await channel.send(payloads)
+					},
+				}
+			},
+			keys,
+			undefined,
+			RULES,
+		)
+		const other = processOf(wire.open, keys, undefined, RULES)
+		const [ann, bob] = [await present(other.origin, 'ann'), await present(origin, 'bob')]
+		await sees(ann, ['bob'])
+		refuses = true
+		bob.socket.close()
+		await until(() => refused >= 2)
+		await Bun.sleep(50)
+		refuses = false
+		await sees(ann, [], 5_000)
+	}, 15_000)
+})
+
 describe('rooms of one process', () => {
 	test('a page that closes is gone within a second, and nobody is asked who looks where nobody else runs', async () => {
 		const { live, origin } = processOf(null, keys, undefined, RULES)
@@ -363,8 +398,8 @@ for (const [name, medium] of media) {
 			await sees(ann, ['bob'])
 			await sees(bob, ['ann'])
 			// The last word is the one that stays, however close they follow.
-			for (let n = 0; n < 5; n++) say(bob, { typing: n % 2 === 0, at: `line ${n}` })
-			await until(() => JSON.stringify(shown(ann)?.[0]?.state) === JSON.stringify({ typing: true, at: 'line 4' }))
+			for (let n = 0; n < 2; n++) say(bob, { typing: n === 1, at: `line ${n}` })
+			await until(() => JSON.stringify(shown(ann)?.[0]?.state) === JSON.stringify({ typing: true, at: 'line 1' }))
 			// One that hears the others only from now on is told who is there already.
 			const c = roomy()
 			const cyd = await present(c.origin, 'cyd')

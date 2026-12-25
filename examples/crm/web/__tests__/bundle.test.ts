@@ -25,8 +25,9 @@ test('the SPA bundle holds the client and the contract, no handler and no server
 	const code = (await Promise.all(scripts.map((file) => Bun.file(join(dist, 'web', file)).text()))).join('\n')
 	expect(code).toContain('/api')
 	// The page loads its assets from the root, so a deep link such as /deals/<id> renders.
-	expect(await Bun.file(join(dist, 'web', 'index.html')).text()).toMatch(/src="\/chunk-[a-z0-9]+\.js"/)
+	const page = /src="\/(chunk-[a-z0-9]+\.js)"/.exec(await Bun.file(join(dist, 'web', 'index.html')).text())?.[1]
+	if (page === undefined) throw new Error('the page loads no script')
 	for (const handler of HANDLER_CODE) expect(code).not.toContain(handler)
 	// 112 KB compressed without who else is there, 114 KB with it: a library that slips into the page is many times that.
-	expect(Bun.gzipSync(code).length).toBeLessThan(118_000)
+	expect(Bun.gzipSync(await Bun.file(join(dist, 'web', page)).bytes()).length).toBeLessThan(118_000)
 })

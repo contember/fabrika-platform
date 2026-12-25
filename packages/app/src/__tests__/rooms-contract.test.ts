@@ -2,6 +2,7 @@
 // the artifact, what is refused, and that a contract without them is the one it was.
 
 import { compileContract, defineApp, type SurfaceSections } from '@fabrika/app/contract'
+import type { HandlersOf } from '@fabrika/app/implement'
 import { contractDigest } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
@@ -113,5 +114,18 @@ describe('rooms in a contract', () => {
 		)
 		expect(Object.keys(artifact.mounts)).toEqual(['rooms', 'online'])
 		expect([artifact.rooms, artifact.online]).toEqual([undefined, undefined])
+	})
+
+	test('an RPC mount that was called so before keeps its handlers', () => {
+		const app = defineApp(liveVocabulary, liveTables)
+		const list = app.group({ callers: ['human'] }, (r) => ({
+			all: r.query({ output: z.strictObject({}), access: { member: true } }).handle(() => ({})),
+		}))
+		const contract = app.contract((c) => ({ web: c.spa('/', { dir: 'dist/web', access: { member: true } }), rooms: c.rpc('/api', { list }) }))
+		const mounts: readonly (keyof HandlersOf<typeof contract>)[] = ['rooms']
+		// @ts-expect-error a section has none
+		const sections: readonly (keyof HandlersOf<{ readonly surface: { readonly rooms: { readonly note: typeof note } } }>)[] = ['rooms']
+		expect(mounts).toEqual(sections)
+		expect(compileContract(contract, liveTables).endpoints.map(({ id }) => id)).toContain('rooms.list.all')
 	})
 })

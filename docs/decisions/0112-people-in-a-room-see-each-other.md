@@ -83,7 +83,8 @@ online: { action: 'people.list' },
   in the room. After 15 s without one the person is not shown. Their connection is not closed for it: that it was would
   tell an external person that somebody else is in the room.
 - The end of somebody's access ends their connections (ADR-0106), and with them their places.
-- Who is online stays so for 60 s after closing the last page, unless their access was taken away.
+- Who is online stays so for 60 s after closing the last page, unless their access was taken away. The last 40 who closed
+  it are kept beside the sockets of whoever looks at the list, so an object that slept still knows them.
 
 ### More than one process
 
