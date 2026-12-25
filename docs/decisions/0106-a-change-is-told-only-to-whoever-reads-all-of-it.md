@@ -370,6 +370,10 @@ declared `access`, and a role taken away in IAM, which the proxy finds out withi
   table of 300,000 rows with `readers`, on Postgres, one insert took 0.1 to 0.2 ms longer (median), and a statement of
   10,000 rows about half as long again. The view was asked for 2 ms after the commit. Asked in the trigger it had made the
   same insert 1.5 to 3 ms longer, all of it inside the application's own locks.
+  An import pays for each row: over 50,000 rows about 6 µs of the server's processor time where one statement inserts them,
+  8 µs where one inserts 500, and 18 µs where one updates them all, on top of the 20 µs that the write takes itself. Such an
+  update is about twice the work, and that is known: every row is compared with what it was. To read the topics back and
+  make them fewer takes 2 µs more. Measured on macOS, on a busy machine.
 - A narrow right makes a stream of its own, so a table with many conditions is told under many names. The application
   pays for that with each write, and a reader with several of those rights subscribes to several topics.
 - A relation whose rows a view lists refreshes by the clock, or costs a query after each transaction that wrote the table.

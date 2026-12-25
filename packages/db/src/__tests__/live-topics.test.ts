@@ -348,6 +348,26 @@ function besideOnly(seen: ReadonlyMap<string, Seen>): number {
 	return found
 }
 
+/** Has Alice read all of the project of the task that `readsOf` looks at, and answers a write of the notes of two of its tasks. */
+async function manyAtOnce(backend: Backend, writes: Writes): Promise<string> {
+	const task = (await worldOf(backend)).get('tasks')?.[1]
+	if (task === undefined) throw new Error('the world begins with fewer than two tasks')
+	const place = `${writes.literal(String(task['project_id']))}, ${writes.literal(String(task['org_id']))}`
+	await backend.run(
+		`insert into project_people (id, project_id, org_id, principal_id, role, revoked) values ('many', ${place}, '${ALICE}', 'member', ${
+			writes.literal(false)
+		})`,
+	)
+	// Its name comes after those of all others, so the second task stays the second.
+	await backend.run(`insert into tasks (id, project_id, org_id, title) values ('zz', ${place}, 'beside')`)
+	for (const [id, of] of [['many1', String(task['id'])], ['many2', 'zz']] as const) {
+		await backend.run(
+			`insert into notes (id, task_id, project_id, org_id, body, visibility) values ('${id}', ${writes.literal(of)}, ${place}, 'one', 'all')`,
+		)
+	}
+	return "update notes set body = 'many' where id in ('many1', 'many2')"
+}
+
 /** What the application shows of its papers beside their readers, in a project or in all of them, with the topic that tells of it. */
 function publishedPapers(world: World): ReadonlyMap<string, readonly Row[]> {
 	const shown = (world.get('papers') ?? []).filter((paper) => paper['state'] === 'out')
@@ -419,16 +439,18 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 				await backend.run(
 					'update tasks set team_id = (select min(id) from teams where teams.org_id = tasks.org_id) where id <> (select min(id) from tasks)',
 				)
-				await backend.run(`delete from ${LIVE_CHANGES_TABLE}`)
-				// Every other run tells of two tasks of a project as an import does of hundreds.
+				// Every other run tells of two tasks of a project as an import does of hundreds. It starts with such a write, to
+				// somebody who reads the whole project: a short run of random ones may meet none.
 				const many = seed % 2 === 0 ? 1 : LIVE_MANY
+				const first = many === LIVE_MANY ? undefined : await manyAtOnce(backend, writes)
+				await backend.run(`delete from ${LIVE_CHANGES_TABLE}`)
 				let told = 0
 				let changed = 0
 				let world = await worldOf(backend)
 				// Everybody is asked after every write; what they answer is also what the next write starts from.
 				let before = await see(backend.database, readsOf(world))
 				for (let step = 0; step < steps; step++) {
-					const statement = randomWrite(writes, world)
+					const statement = step === 0 && first !== undefined ? first : randomWrite(writes, world)
 					try {
 						await backend.run(statement)
 					} catch (error) {
