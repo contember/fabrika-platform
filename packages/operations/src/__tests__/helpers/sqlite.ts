@@ -1,4 +1,5 @@
 import type { SqlDatabase, SqlQueryResult, SqlRunResult, SqlStatement } from '@fabrika/platform'
+import { refuseOverD1Limit } from '@fabrika/platform/testing'
 import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -27,6 +28,7 @@ class Statement implements SqlStatement {
 	constructor(private readonly sqlite: Database, private readonly sql: string) {}
 
 	bind(...values: unknown[]): SqlStatement {
+		refuseOverD1Limit(values)
 		const statement = new Statement(this.sqlite, this.sql)
 		statement.values = values.map(binding)
 		return statement

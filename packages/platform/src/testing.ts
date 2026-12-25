@@ -10,6 +10,16 @@ import {
 } from './ports'
 import type { SqlDatabase } from './sql'
 
+/** The most values D1 binds to one statement. */
+export const D1_MAX_BOUND_VALUES = 100
+
+/** Refuses what D1 refuses. Every test stand-in for D1 calls it from `bind()`: SQLite itself takes 32,766 values. */
+export function refuseOverD1Limit(values: readonly unknown[]): void {
+	if (values.length > D1_MAX_BOUND_VALUES) {
+		throw new Error(`D1_ERROR: too many SQL variables: ${values.length} bound, at most ${D1_MAX_BOUND_VALUES}`)
+	}
+}
+
 /** A blob store that keeps string values in memory. */
 export class MemoryBlobs implements BlobStore {
 	readonly values = new Map<string, string>()

@@ -2,6 +2,7 @@
 // The API is a fake `fetch` that runs each query on an in-memory SQLite with Control's shipped migrations, a batch in
 // one transaction; Control's concurrent writes go to the same database between the run's read and its re-wrap.
 
+import { refuseOverD1Limit } from '@fabrika/platform/testing'
 import type { Database, SQLQueryBindings } from 'bun:sqlite'
 import { describe, expect, test } from 'bun:test'
 import { D1HttpDatabase, D1HttpError } from '../bun/d1-http'
@@ -46,6 +47,7 @@ const envelope = (result: unknown, status = 200): Response =>
 	Response.json({ success: status === 200, errors: status === 200 ? [] : [{ code: 7500, message: 'bad query' }], messages: [], result }, { status })
 
 function execute(sqlite: Database, statement: Statement): { results: unknown[]; success: true; meta: { changes: number } } {
+	refuseOverD1Limit(statement.params)
 	const params: SQLQueryBindings[] = []
 	for (const param of statement.params) {
 		// The API takes every parameter as a string.

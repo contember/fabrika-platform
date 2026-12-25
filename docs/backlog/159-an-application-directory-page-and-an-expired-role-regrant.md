@@ -17,7 +17,7 @@ success but grants nothing. Severity: P2 each. Effort: S.
   page. A page of 99 or 100 people (`MAX_APP_MEMBERS_PAGE` is 100, and the console always asks for 100) binds 101 or
   102 parameters, more than [D1's limit of 100](https://developers.cloudflare.com/d1/platform/limits/). The
   application's `ctx.members.list()` and the console's people page then fail on Cloudflare once an application has
-  that many people. The SQLite and Postgres tests do not enforce the limit, so nothing caught it.
+  that many people. The tests' stand-in for D1 now refuses the 101st value, but no test reads a page that long.
 - **An expired global role cannot be granted again.** `GrantRepository.createDelegatedRoleGrant`
   (`packages/iam/src/repositories/grants.ts:254`) inserts with `ON CONFLICT … DO NOTHING`, and the unique index
   (`idx_grants_uq_global`) includes expired grants. When a person's `staff` grant has expired, `appPeople.grant` of
@@ -27,9 +27,8 @@ success but grants nothing. Severity: P2 each. Effort: S.
 
 ## Approach / acceptance
 
-- **Directory page.** Read the page's grants in chunks of at most 98 ids, or select them through a paged subquery
-  over `grants` that binds no id per person. Witness: a 100-person application read page by page with a database
-  stand-in that refuses a statement of more than 100 bound parameters, and the same pages as today.
+- **Directory page.** Bind the page's ids as one value, `ID_SET` with `idSet(ids)` (`@fabrika/platform`), as the other
+  page reads of IAM do. Witness: a full page of 100 people, and the same pages as today.
 - **Expired regrant.** Renew an expired grant atomically, as `RENEW_EXPIRED_MEMBERSHIP` does for a membership role
   (`ON CONFLICT … DO UPDATE … WHERE grants.expires_at <= now`), under the same `DelegatedAuthority` guard, and write the
   `iam.grant.create` record exactly when the row changed. An active grant stays a no-op. Witness: an expired `staff`

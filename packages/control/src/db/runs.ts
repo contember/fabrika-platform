@@ -1,5 +1,5 @@
 import { sha256Hex, WORKLOAD_KINDS, type WorkloadKind } from '@fabrika/auth-core'
-import type { BlobStore, SqlDatabase, SqlStatement } from '@fabrika/platform'
+import { type BlobStore, ID_SET, idSet, type SqlDatabase, type SqlStatement } from '@fabrika/platform'
 import { type JsonValue, MAX_PROVIDER_STATE_BYTES } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import type { LeaseFence } from '../lease'
@@ -709,7 +709,7 @@ export class RunRepository {
 		planEntries: readonly string[] = [],
 	): Promise<boolean> {
 		const now = this.now()
-		const entryIds = planEntries.map(() => '?').join(', ')
+		const entryIds = idSet(planEntries)
 		const results = await this.d1.batch<{ app_id: string }>([
 			this.d1.prepare(`UPDATE deploy_locks SET holder = holder
 				WHERE lock_key = (SELECT app_id || ':' || env FROM runs WHERE id = ?)
@@ -717,7 +717,7 @@ export class RunRepository {
 			...runCoordinateLockStatements(this.d1, id),
 			// Locked before they are counted, so a revocation waits for this batch and then finds them consumed.
 			...(planEntries.length === 0 ? [] : [
-				this.d1.prepare(`UPDATE approval_plan_entries SET state = state WHERE id IN (${entryIds})`).bind(...planEntries),
+				this.d1.prepare(`UPDATE approval_plan_entries SET state = state WHERE id IN (${ID_SET})`).bind(entryIds),
 			]),
 			this.d1.prepare(`UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ?, published_framework = ?,
 					published_storage = ?, published_framework_run_id = ?, generation = generation + 1
@@ -729,7 +729,7 @@ export class RunRepository {
 						WHERE lock_key = app_envs.app_id || ':' || app_envs.env AND holder = ? AND expires_at > ?)
 					${
 				planEntries.length === 0 ? '' : `AND (SELECT COUNT(*) FROM approval_plan_entries
-						WHERE id IN (${entryIds}) AND app_id = app_envs.app_id AND env = app_envs.env AND state = 'active' AND expires_at > ?) = ?`
+						WHERE id IN (${ID_SET}) AND app_id = app_envs.app_id AND env = app_envs.env AND state = 'active' AND expires_at > ?) = ?`
 			}
 				RETURNING app_id`).bind(
 				id,
@@ -742,14 +742,14 @@ export class RunRepository {
 				id,
 				fence.holder,
 				fence.nowMs,
-				...(planEntries.length === 0 ? [] : [...planEntries, now, planEntries.length]),
+				...(planEntries.length === 0 ? [] : [entryIds, now, planEntries.length]),
 			),
 			...(planEntries.length === 0 ? [] : [
 				this.d1.prepare(`UPDATE approval_plan_entries SET state = 'consumed', consumed_by_run = ?, consumed_at = ?
-					WHERE id IN (${entryIds}) AND state = 'active'
+					WHERE id IN (${ID_SET}) AND state = 'active'
 						AND EXISTS (SELECT 1 FROM app_envs
 							WHERE app_envs.app_id = approval_plan_entries.app_id AND app_envs.env = approval_plan_entries.env
-								AND app_envs.published_run_id = ?)`).bind(id, now, ...planEntries, id),
+								AND app_envs.published_run_id = ?)`).bind(id, now, entryIds, id),
 			]),
 		])
 		const published = results[planEntries.length === 0 ? results.length - 1 : results.length - 2]
