@@ -352,7 +352,6 @@ describe('classifyAccess', () => {
 				person,
 				version: null,
 				streams: [{ name: 'notes', when: null, columns: ['id'], kind: 'rows', readers: null }, ...more],
-				access: [],
 			},
 		},
 	})
@@ -406,7 +405,9 @@ describe('classifyAccess', () => {
 		const { notes } = told()
 		if (notes?.live === undefined) throw new Error('notes is told')
 		const giving = (streams: readonly LiveStreamArtifact[], gives = access) =>
-			snapshot(realtime, { notes: { ...notes, live: { key: 'id', nodes: [], person: null, version: null, streams, access: gives } } })
+			snapshot(realtime, {
+				notes: { ...notes, live: { key: 'id', nodes: [], person: null, version: null, streams, ...(gives.length === 0 ? {} : { access: gives }) } },
+			})
 		const said = (from: AccessSnapshot, to: AccessSnapshot) => classifyAccess(from, to).changes.filter((change) => change.line.includes('`notes`'))
 		const [quiet, loud, silent] = [giving([]), giving(notes.live.streams), snapshot(realtime, { notes: NOTES_TABLE })]
 		const kept = {
@@ -436,7 +437,7 @@ describe('classifyAccess', () => {
 				notes: {
 					...notes,
 					...(confers === undefined ? {} : { confers }),
-					live: {
+					live: rules.length === 0 ? live : {
 						...live,
 						access: rules.map(({ columns = [], state, person = 'who' }) => ({
 							person,

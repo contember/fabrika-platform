@@ -396,7 +396,6 @@ describe('a contract that declares live connections (ADR-0105)', () => {
 		person: null,
 		version: null,
 		streams: [{ name: 'notes', when: null, columns: ['created_by', 'id', 'title', 'version', 'workspace_id'], kind: 'rows', readers: null }],
-		access: [],
 	}
 
 	test('gains its own field, two rows, a reserved prefix and what is told of each table, and nothing else', () => {

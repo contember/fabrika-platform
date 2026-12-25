@@ -1174,8 +1174,8 @@ export interface LiveTableArtifact {
 	/** The version moves with every write: alone it is news only where none of `unless` changed. */
 	readonly version: { readonly column: string; readonly unless: readonly string[] } | null
 	readonly streams: readonly LiveStreamArtifact[]
-	/** How a row gives people access, and so whom a change of it takes something away from. */
-	readonly access: readonly LiveAccessArtifact[]
+	/** How a row gives people access, and so whom a change of it takes something away from. Absent where it gives none. */
+	readonly access?: readonly LiveAccessArtifact[]
 }
 
 /**

@@ -156,6 +156,8 @@ if (postgres !== null) {
   label, email and actions in the kit as in production (`kit.browser(caller)('/__fabrika-me.json')`).
 - `kit.browser(caller)` and `kit.fetch` serve one origin, `https://<app>.test` (`kit.origin`). Call a route by its
   path (`kit.browser(owner)('/api/tasks.get', { method: 'POST', … })`), never with another host.
+- With `realtime`, `kit.live.closed` lists whose connections the application ended with `ctx.live.close`, after
+  `await kit.drain()`. The kit serves no live connection.
 - An SPA mount is served from its built `dir` (`dist/web`) when the build exists, as the deploy serves it:
   `kit.browser(owner)('/')` answers the built `index.html`, a file by its path, and every other path of the mount the
   `index.html` again. Without a build it is an empty page. The directory is relative to the working directory, the

@@ -157,7 +157,7 @@ const givenTo = (dialect: Dialect, sign: string, { person, through }: LiveAccess
 
 /** Whose access a row that came or went gave or took away. */
 const wholeRowAccess = (dialect: Dialect, live: LiveTableArtifact, row: string, sign: string): string[] =>
-	live.access.map((access) => when([access.when === null ? '' : conditionSql(dialect, access.when, row)], givenTo(dialect, sign, access, row)))
+	(live.access ?? []).map((access) => when([access.when === null ? '' : conditionSql(dialect, access.when, row)], givenTo(dialect, sign, access, row)))
 
 /** The topics of a row that came or went, each `null` where its stream does not carry the row, or its mark for the readers of a view. */
 function wholeRowTopics(dialect: Dialect, live: LiveTableArtifact, row: string): string[] {
@@ -200,7 +200,7 @@ function askedOf(dialect: Dialect, live: LiveTableArtifact, before: string, afte
 			? { stream, left: stayed, came: stayed }
 			: { stream, left: `${was} and (${changed} or not ${is})`, came: `${is} and (${changed} or not ${was})` }
 	})
-	const access = live.access.map((given) => {
+	const access = (live.access ?? []).map((given) => {
 		const [was, is, another] = [ask(holds(given, before)), ask(holds(given, after)), ask(differSql(dialect, [given.person], before, after))]
 		// Where the row lies is what it gives access to. On Postgres a row that moved pairs with none, as `sameRow` says.
 		const to = [...new Set([...given.columns, ...live.nodes.map((node) => node.column)])]
@@ -266,7 +266,7 @@ function readsOf(live: LiveTableArtifact): readonly string[] {
 			...(live.person === null ? [] : [live.person]),
 			...(live.version === null ? [] : [live.version.column, ...live.version.unless]),
 			...live.streams.flatMap((stream) => [...stream.columns, ...(stream.when === null ? [] : conditions(stream.when))]),
-			...live.access.flatMap(({ person, when, columns, expires }) => [
+			...(live.access ?? []).flatMap(({ person, when, columns, expires }) => [
 				person,
 				...(when === null ? [] : conditions(when)),
 				...columns,

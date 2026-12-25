@@ -551,8 +551,8 @@ const tablePolicy: z.ZodType<TablePolicyArtifact> = z.strictObject({
 			when: condition.nullable(),
 			columns: names,
 			expires: nullableName,
-		})),
-	}).refine((live) => live.streams.length + live.access.length > 0, 'a table that tells nobody of a change has no live').optional(),
+		})).nonempty().optional(),
+	}).refine((live) => live.streams.length > 0 || live.access !== undefined, 'a table that tells nobody of a change has no live').optional(),
 })
 
 /** A contract artifact whose schemas `shape` parses. */

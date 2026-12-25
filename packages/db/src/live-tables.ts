@@ -104,6 +104,8 @@ export function nodesOf(model: TableModel): readonly Container[] {
 	return [...own, ...model.chain].reverse()
 }
 
+const placesOf = (model: TableModel): LiveTableArtifact['nodes'] => nodesOf(model).map(({ dimension, column }) => ({ dimension, column }))
+
 const conditionOf = (rows: { readonly when: ConditionModel | undefined }): ConditionArtifact | null =>
 	rows.when === undefined ? null : conditionArtifact(rows.when)
 
@@ -112,7 +114,6 @@ export function liveTableOf(model: TableModel): LiveTableArtifact | undefined {
 	if (model.view || model.live?.off === true) {
 		return undefined
 	}
-	const nodes = nodesOf(model)
 	const person = model.live?.person ?? null
 	const restricted = restrictedColumns(model)
 	const quiet = [...namesOf(model.live?.ignore ?? freeze({})), ...restricted.flatMap((group) => group.columns)].sort()
@@ -156,11 +157,10 @@ export function liveTableOf(model: TableModel): LiveTableArtifact | undefined {
 	}
 	return freeze({
 		key: model.scope.mode === 'reference' ? null : model.scope.key,
-		nodes: nodes.map((node) => ({ dimension: node.dimension, column: node.column })),
+		nodes: placesOf(model),
 		person,
 		version,
 		streams: [...names].sort().flatMap((name) => ownEntry(streams, name) ?? []),
-		access: [],
 	})
 }
 
@@ -177,17 +177,24 @@ export function liveTables<DB, P>(tables: Tables<DB, P>): LiveTables {
 		const model = modelOf(models, name)
 		for (const { table, access } of model === undefined ? [] : accessOf(model)) {
 			const giver = modelOf(models, table)
-			if (giver !== undefined && giver.scope.mode !== 'reference') setOwn(live, table, withAccess(ownEntry(live, table), giver.scope.key, access))
+			if (giver === undefined || giver.view || giver.scope.mode === 'reference') continue
+			const { key } = giver.scope
+			// Where nobody hears of its rows, a row that moves still takes the access from the place it left.
+			const own = ownEntry(live, table) ?? { ...silent(key), nodes: placesOf(giver) }
+			setOwn(live, table, withAccess(own, access))
 		}
 	}
 	return freeze(live)
 }
 
-/** `live`, or a table nobody hears the rows of, with one more way its rows give access. */
-function withAccess(live: LiveTableArtifact | undefined, key: string, access: LiveAccessArtifact): LiveTableArtifact {
-	const table = live ?? { key, nodes: [], person: null, version: null, streams: [], access: [] }
-	const known = table.access.some((one) => JSON.stringify(one) === JSON.stringify(access))
-	return known ? table : { ...table, access: [...table.access, access].sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)) }
+/** A table nobody hears the rows of. */
+const silent = (key: string): LiveTableArtifact => ({ key, nodes: [], person: null, version: null, streams: [] })
+
+/** `table` with one more way its rows give access. */
+function withAccess(table: LiveTableArtifact, access: LiveAccessArtifact): LiveTableArtifact {
+	const others = table.access ?? []
+	const known = others.some((one) => JSON.stringify(one) === JSON.stringify(access))
+	return known ? table : { ...table, access: [...others, access].sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)) }
 }
 
 /**
@@ -226,15 +233,15 @@ export interface CallerAccess {
 	readonly when: ConditionArtifact | null
 }
 
-/** `tables` with the row that `caller` reads as one that gives access. */
+/** `tables` with the row that `caller` reads as one that gives access. A view has no triggers, so nothing says when a row of one goes. */
 export function withCallerAccess(
 	tables: Readonly<Record<string, TablePolicyArtifact>>,
 	{ table, person, when }: CallerAccess,
 ): Readonly<Record<string, TablePolicyArtifact>> {
 	const policy = ownEntry(tables, table)
-	if (policy === undefined || policy.scope.mode === 'reference' || policy.scope.mode === 'inbox') return tables
+	if (policy === undefined || policy.view === true || policy.scope.mode === 'reference' || policy.scope.mode === 'inbox') return tables
 	const access = { person, through: null, when, columns: [], expires: null }
-	return { ...tables, [table]: { ...policy, live: withAccess(policy.live, policy.scope.key, access) } }
+	return { ...tables, [table]: { ...policy, live: withAccess(policy.live ?? silent(policy.scope.key), access) } }
 }
 
 /**

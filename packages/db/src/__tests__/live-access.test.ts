@@ -37,6 +37,8 @@ const policies = tablePolicies(readTables(
 			}],
 		},
 		customers: { columns: ['id', 'shop_id', 'principal_id', 'state', 'sections', 'seen_at'], foreignKeys: toShop },
+		guests: { columns: ['id', 'shop_id', 'principal_id', 'leaves_at'], foreignKeys: toShop, timestamps: ['leaves_at'] },
+		badges: { columns: ['id', 'shop_id', 'who'], foreignKeys: [], view: true },
 	},
 	{
 		shops: { scope: { dimension: 'shop' }, actions },
@@ -53,6 +55,14 @@ const policies = tablePolicies(readTables(
 			actions,
 			live: { access: { person: 'principal_id', when: { state: { eq: 'active' } }, columns: ['sections'] } },
 		},
+		// Which rows are read says the clock, so nobody hears of them, and they give access all the same.
+		guests: {
+			scope: { child: 'shops' },
+			actions,
+			when: { 'shop.read': { leaves_at: { gt: { now: true } } } },
+			live: { access: { person: 'principal_id' } },
+		},
+		badges: { scope: { child: 'shops' }, actions },
 	},
 	{
 		dimensions: { shop: {} },
@@ -75,6 +85,7 @@ create table staff (id text primary key, shop_id text not null references shops 
 create table helpers (id text primary key, shop_id text not null references shops (id), person_id text not null);
 create table watchers (id text primary key, shop_id text not null references shops (id), who text not null, customer_id text not null);
 create table customers (id text primary key, shop_id text not null references shops (id) on delete cascade, principal_id text, state text not null, sections text, seen_at text);
+create table guests (id text primary key, shop_id text not null references shops (id), principal_id text, leaves_at ${time});
 insert into shops values ('a', 'A'), ('b', 'B');
 insert into people values ('p1', 'ann', null, 'Ann'), ('p2', 'bob', 'here', 'Bob'), ('p3', null, null, 'Nobody yet');`
 
@@ -137,7 +148,7 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 			world = await open()
 		})
 		afterAll(() => world.close())
-		beforeEach(() => world.commit('delete from staff', 'delete from helpers', 'delete from watchers', 'delete from customers'))
+		beforeEach(() => world.commit('delete from staff', 'delete from helpers', 'delete from watchers', 'delete from customers', 'delete from guests'))
 
 		/** Who lost access and who gained some, as whoever delivers learns it. */
 		const after = async (...statements: readonly string[]): Promise<{ readonly lost: readonly string[]; readonly gained: readonly string[] }> => {
@@ -222,6 +233,14 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 			expect(await after("delete from shops where id = 'c'")).toEqual(lost('cyril'))
 		})
 
+		test('a table whose rows nobody hears of still says whose access its rows give, and where', async () => {
+			expect(live['guests']?.streams).toEqual([])
+			expect(await after("insert into guests values ('1', 'a', 'dora', null)")).toEqual(gained('dora'))
+			expect(await after("update guests set shop_id = 'b'")).toEqual({ lost: ['dora'], gained: ['dora'] })
+			expect(await after('update guests set id = id')).toEqual(nobody)
+			expect(await after('delete from guests')).toEqual(lost('dora'))
+		})
+
 		test("a person's id may hold any sign, and nothing written by hand reaches another table", async () => {
 			expect(await after("insert into staff values ('1', 'a', 'a=b/#-~@*', null, null, null)", 'delete from staff')).toEqual({
 				lost: ['a=b/#-~@*'],
@@ -242,6 +261,10 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 		})
 	})
 }
+
+test('a view that `caller` reads gets no trigger, which no database would take', () => {
+	expect(withCallerAccess(policies, { table: 'badges', person: 'who', when: null })).toBe(policies)
+})
 
 suite('sqlite', openOnSqlite)
 suite('postgres', openOnPostgres)
