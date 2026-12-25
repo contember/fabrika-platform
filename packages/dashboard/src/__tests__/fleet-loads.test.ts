@@ -81,6 +81,20 @@ describe('the loads of the Fleet page', () => {
 		expect(reads()).toBe(2)
 	})
 
+	test('a filter chosen while a refresh runs that then fails is answered by the data the page shows', async () => {
+		const { loads, answer, fail, filter } = fleetLoads()
+		const first = loads.load(ALL)
+		answer(1)
+		await first
+		loads.open()
+		const refreshed = loads.load(ALL)
+		const filtered = filter(UNUSED)
+		fail(2)
+		await expect(refreshed).rejects.toThrow('down')
+		expect((await filtered).fleet.loadedAt).toBe(1)
+		expect((await filter(ALL)).fleet.loadedAt).toBe(1)
+	})
+
 	test('an address the page did not choose reads, and starts the view over from it', async () => {
 		const { loads, reads, answer, filter } = fleetLoads()
 		const first = loads.load(ALL)

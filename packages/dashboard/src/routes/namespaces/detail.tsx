@@ -5,7 +5,7 @@ import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
 import { NamespaceClaimsSection } from '../../components/NamespaceClaims'
 import { NamespaceSignature } from '../../components/NamespaceSignature'
-import { reloadable, useReloading } from '../../components/Reloadable'
+import { reloadable, useReload } from '../../components/Reloadable'
 import { Table } from '../../components/Table'
 import { api, ApiError } from '../../lib/api'
 import { fmtDate } from '../../lib/format'
@@ -40,14 +40,14 @@ export default createPage()
 		const retained = retainedNamespaceResources(namespace)
 		const hosts = namespace.hosts ?? []
 
-		const reloading = useReloading()
+		const reload = useReload()
 		useEffect(() => {
-			if (reloading) return
+			if (reload !== 'settled') return
 			return scheduleNamespacePoll(namespace.state, invalidate, (callback, delayMs) => {
 				const timer = window.setTimeout(callback, delayMs)
 				return () => window.clearTimeout(timer)
 			})
-		}, [namespace, reloading, invalidate])
+		}, [namespace, reload, invalidate])
 
 		async function reconcile() {
 			setBusy(true)

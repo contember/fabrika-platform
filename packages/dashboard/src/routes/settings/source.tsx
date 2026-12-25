@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { CopyField } from '../../access/components/CopyField'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
-import { reloadable, useReloading } from '../../components/Reloadable'
+import { reloadable, useReload } from '../../components/Reloadable'
 import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { type Lamp, Status } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
@@ -55,14 +55,14 @@ export default createPage()
 			if (data.page.workflow !== null && data.page.workflow.state !== 'anonymous') setAdding(false)
 		}, [data.page])
 
-		const reloading = useReloading()
+		const reload = useReload()
 		useEffect(() => {
-			if (reloading) return
+			if (reload !== 'settled') return
 			return scheduleSourceConnectionPoll(data.page.workflow, invalidate, (callback, delayMs) => {
 				const timer = window.setTimeout(callback, delayMs)
 				return () => window.clearTimeout(timer)
 			})
-		}, [data.page.workflow, reloading, invalidate])
+		}, [data.page.workflow, reload, invalidate])
 
 		async function loadMore() {
 			if (collection.nextCursor === null) return

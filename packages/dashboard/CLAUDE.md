@@ -169,7 +169,8 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   (`dom/retry-buttons.test.tsx`).
 - **A failed reload keeps the page** (the router's `reloadError`), with the unsaved input in it. Every page with a loader
   renders through `reloadable` (`components/Reloadable.tsx`), which says so and offers another try; a test holds each page
-  to it. A failed reload leaves the same data, so an effect that polls on the data also depends on `useReloading()`
+  to it. A failed reload leaves the same data, so an effect that polls on the data also depends on `useReload()`, and stops once
+  the reload was refused (403, 404)
   (`dom/failed-reload.test.tsx`).
 - **The Access rail is five items and stays five: Overview · Users · Credentials · Permissions · Audit.** Each answers
   a different question: what is the state of access, who are the people, what gets in without a person, what does a

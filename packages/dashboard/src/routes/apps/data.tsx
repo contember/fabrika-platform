@@ -12,7 +12,7 @@ import {
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
 import { Modal } from '../../components/Modal'
-import { reloadable, useReloading } from '../../components/Reloadable'
+import { reloadable, useReload } from '../../components/Reloadable'
 import { Chip, type Lamp, Status, StatusLamp } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import {
@@ -463,17 +463,17 @@ export function DataView(
 	},
 ) {
 	const access = useConsoleAccess()
-	const reloading = useReloading()
+	const reload = useReload()
 	// A list that was not answered says nothing of the operation it is asked about, so the last answered one decides.
 	const [answered, setAnswered] = useState(operations)
 	if (operations.kind !== 'unavailable' && operations !== answered) setAnswered(operations)
 	useEffect(() => {
-		if (reloading) return
+		if (reload !== 'settled') return
 		return scheduleOperationPoll(answered, onChanged, (callback, delayMs) => {
 			const timer = window.setTimeout(callback, delayMs)
 			return () => window.clearTimeout(timer)
 		})
-	}, [answered, reloading, onChanged])
+	}, [answered, reload, onChanged])
 	return (
 		<DataSections
 			appId={appId}

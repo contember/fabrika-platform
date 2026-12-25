@@ -15,16 +15,16 @@ import source from '../../routes/settings/source'
 
 const down = () => Response.json({ error: { type: 'unavailable', message: 'secret host 10.0.0.1 is down' } }, { status: 503 })
 
-/** What Control answers by procedure; absent, or while `failing`, it does not answer. */
-let answers: Record<string, object> = {}
-let failing = false
+/** What does not answer: `all`, one procedure, or `refused`, where each answers that nothing is there. */
+let failing: string | null = null
 const calls: string[] = []
 const fetching = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
 	if (typeof init?.body !== 'string') return down()
 	const { method }: { method: string } = JSON.parse(init.body)
 	calls.push(method)
 	const answer = answers[method]
-	return failing || answer === undefined ? down() : Response.json({ result: answer })
+	if (failing === 'refused') return Response.json({ error: { type: 'not_found', message: 'gone' } }, { status: 404 })
+	return failing === 'all' || failing === method || answer === undefined ? down() : Response.json({ result: answer })
 })
 
 /** The timers of a poll, run by the test and not by the clock. */
@@ -40,7 +40,7 @@ let mounted: Mounted | undefined
 afterEach(async () => {
 	await mounted?.unmount()
 	mounted = undefined
-	failing = false
+	failing = null
 	polls = []
 	calls.length = 0
 })
@@ -111,32 +111,47 @@ const running = {
 	resolution: null,
 }
 
+/** What Control answers by procedure. */
+const answers: Record<string, object> = {
+	'namespaces.get': settling,
+	'sourceConnection.list': {
+		items: [],
+		nextCursor: null,
+		workflow: { provider: 'harbor', kind: 'github-app', state: 'setup-pending', connectionId: 'c', phase: 'persisting' },
+	},
+	'data.operations.list': { items: [running], nextCursor: null },
+	'apps.get': { id: 'notes', repoUrl: 'github.com/acme/notes', defaultBranch: 'main', createdAt: 1 },
+	'apps.environments.list': { items: [] },
+}
+
 test.each([
 	['a settling namespace', 'namespaces.get', () => open(namespace.component, '/namespaces/:id', '/namespaces/apps-prod')],
 	['a pending GitHub setup', 'sourceConnection.list', () => open(source.component, '/settings/source', '/settings/source')],
 	['a running data operation', 'data.operations.list', () => open(data.component, '/apps/:id/data/:env', '/apps/notes/data/prod')],
-])('the poll of %s goes on after a failed read', async (_name, method, openPage) => {
-	answers = {
-		'namespaces.get': settling,
-		'sourceConnection.list': {
-			items: [],
-			nextCursor: null,
-			workflow: { provider: 'harbor', kind: 'github-app', state: 'setup-pending', connectionId: 'c', phase: 'persisting' },
-		},
-		'data.operations.list': { items: [running], nextCursor: null },
-		'apps.get': { id: 'notes', repoUrl: 'github.com/acme/notes', defaultBranch: 'main', createdAt: 1 },
-		'apps.environments.list': { items: [] },
-	}
+])('the poll of %s goes on after a failed read, and stops when it is refused', async (_name, method, openPage) => {
 	const reads = () => calls.filter((call) => call === method).length
 	await openPage()
 	expect(reads()).toBe(1)
-	failing = true
+	failing = 'all'
 	await poll()
 	await poll()
 	expect(reads()).toBe(3)
-	failing = false
+	failing = null
 	await poll()
 	expect(reads()).toBe(4)
+	expect(polls).toHaveLength(1)
+
+	// Gone, or no longer the caller's: asking again changes nothing, only the person does.
+	failing = 'refused'
+	await poll()
+	expect(polls).toHaveLength(0)
+})
+
+test('the poll of a data operation goes on when only its list was not answered', async () => {
+	await open(data.component, '/apps/:id/data/:env', '/apps/notes/data/prod')
+	failing = 'data.operations.list'
+	await poll()
+	await poll()
 	expect(polls).toHaveLength(1)
 })
 
