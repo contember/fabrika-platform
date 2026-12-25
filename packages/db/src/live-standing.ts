@@ -20,12 +20,15 @@ export interface StandingQuestion {
 	readonly grants: readonly ContainerGrant[]
 }
 
-/** What `liveReach` has to know of where the caller stands to say what `grant` reaches; a Ref brings its own node. */
+/** What `liveReach` has to know of where the caller stands to say what `grant` reaches. */
 export function standingQuestion(grant: CapabilityGrant): StandingQuestion {
 	if (grant.kind !== 'ref' && grant.kind !== 'within') return { principal: grant.principal, relations: [], grants: [] }
 	const relations = grant.relations.map((hold) => hold.relation)
-	if (grant.kind === 'ref') return { principal: grant.principal, relations, grants: [] }
-	const given = grant.values === 'all' ? [] : [{ dimension: grant.dimension, values: grant.values }, ...grant.containers, ...grant.contained]
+	const given = grant.kind === 'ref'
+		? [{ dimension: grant.dimension, values: [grant.id] }]
+		: grant.values === 'all'
+		? []
+		: [{ dimension: grant.dimension, values: grant.values }, ...grant.containers, ...grant.contained]
 	return { principal: grant.principal, relations, grants: [...given, ...grant.relations.flatMap((hold) => hold.inside ?? [])] }
 }
 
@@ -83,11 +86,16 @@ export async function standingOf(
 			add: (node) => found.push(node),
 		})
 	}
-	for (const { dimension, values } of question.grants) {
-		const known = ownEntry(nodes, dimension) ?? {}
+	const named = new Map<string, Set<string>>()
+	for (const { dimension, values } of question.grants) named.set(dimension, new Set([...named.get(dimension) ?? [], ...values]))
+	for (const [dimension, asked] of named) {
+		const values = [...asked]
+		const known: Record<string, LiveNode[]> = {}
 		setOwn(nodes, dimension, known)
 		const owner = ownerOf(models, dimension)
-		if (isOutermost(models, dimension)) {
+		// By the row wherever there is one: a value the database takes for the same one may be spelled otherwise there, and so
+		// in the topics. Such a value is then of no known node, and its reader asks by the clock.
+		if (owner === undefined && isOutermost(models, dimension)) {
 			for (const value of values) setOwn(known, value, [{ [dimension]: value }])
 		} else if (owner?.scope.mode === 'dimension' && values.length > 0) {
 			const { key } = owner.scope
@@ -171,9 +179,8 @@ function rowsChain(owner: DimensionTable): Chain {
 
 /** The chain of the node whose value `key` holds, by the row that owns it: that says where it lies now, whoever names it. */
 function chainOf(models: TableModels, dimension: string, key: string): (Chain & { readonly join: string }) | undefined {
-	if (isOutermost(models, dimension)) return { dimensions: [dimension], values: [key], join: '' }
 	const owner = ownerOf(models, dimension)
-	if (owner?.scope.mode !== 'dimension') return undefined
+	if (owner?.scope.mode !== 'dimension') return isOutermost(models, dimension) ? { dimensions: [dimension], values: [key], join: '' } : undefined
 	return { ...rowsChain(owner), join: ` join ${quoted(owner.name)} d on d.${quoted(owner.scope.key)} = ${key}` }
 }
 

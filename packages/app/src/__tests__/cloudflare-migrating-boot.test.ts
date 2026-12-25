@@ -252,6 +252,16 @@ describe('the migrating boot', () => {
 		expect(store.written).toHaveLength(written)
 	})
 
+	test('a boot that would leave a live table without its triggers fails and says what the database lacks', async () => {
+		const db = open()
+		const triggers = [{ name: 'fabrika_live_notes_insert', table: 'notes', reads: ['id', 'isbn'], sql: '' }]
+		expect(await rejection(migratingBoot(input(db, memoryRecords(), { triggers })))).toMatchObject({
+			message:
+				'the migrating boot failed: rolled_back: live_triggers_missing: the database lacks what the live triggers of the contract read: notes (notes.isbn)',
+		})
+		expect(tables(db)).not.toContain('notes')
+	})
+
 	test('without version metadata the record names no version', async () => {
 		const db = open()
 		const store = memoryRecords()

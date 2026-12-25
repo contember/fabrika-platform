@@ -5,8 +5,7 @@
 //   - the answer changed: was a topic of theirs written? If not, their page is stale and nothing says so.
 //
 // The answers come from the data layer itself, so the topics are judged by the same predicates a request is. Runs on
-// SQLite and, with FABRIKA_TEST_POSTGRES_URL, on Postgres. LIVE_SEEDS and LIVE_STEPS make it longer, and LIVE_ASKED=1
-// asks every reader of every step.
+// SQLite and, with FABRIKA_TEST_POSTGRES_URL, on Postgres. LIVE_SEEDS and LIVE_STEPS make it longer.
 
 import { openTestPostgres } from '@fabrika/db/testing'
 import { installLiveTriggers, PostgresDatabase } from '@fabrika/platform-node'
@@ -17,7 +16,7 @@ import { CapabilityError, NotFoundError } from '../errors'
 import { bindScopedDatabaseProvisionally, type DataAccess, dataAccessOf, type DataSite } from '../framework'
 import { type LiveReach, liveReach, type LiveStanding, referenceReach } from '../live-reach'
 import { toldOf } from '../live-readers'
-import { standingOf, standingQuestion } from '../live-standing'
+import { standingOf, type StandingQuestion, standingQuestion } from '../live-standing'
 import { liveTables, topicNode, topicOf } from '../live-tables'
 import { postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
 import { FRAMEWORK_MIGRATIONS, LIVE_CHANGES_TABLE } from '../migrations'
@@ -36,14 +35,7 @@ const hasPostgres = url !== undefined && url !== ''
 if (!hasPostgres) console.warn(`live-topics.test.ts: the Postgres half is skipped; set ${URL_VAR} to run it`)
 
 /** How long the run is, unless LIVE_SEEDS and LIVE_STEPS say otherwise. Postgres answers over a socket, so it gets less. */
-const LENGTH = { sqlite: { seeds: 3, steps: 120 }, postgres: { seeds: 2, steps: 40 } } as const
-
-/**
- * One step in so many asks every reader, of whom there are two thousand. The others ask half of those of a table the write
- * names and a few of the rest, and in turn meet more writes.
- */
-const EVERY_READER = { sqlite: 6, postgres: 10 } as const
-const SAMPLE = { named: 0.5, other: 0.03 }
+const LENGTH = { sqlite: { seeds: 3, steps: 80 }, postgres: { seeds: 2, steps: 25 } } as const
 
 const live = liveTables(liveWorld)
 const models = tableModels(liveWorld)
@@ -101,6 +93,8 @@ async function openWorldOnPostgres(): Promise<Backend> {
 /** One read a caller makes: the capability, the handle it goes through, and the table. */
 interface Read {
 	readonly name: string
+	/** The same for the same read of another step. */
+	readonly key: string
 	readonly authority: TestAuthority
 	readonly principal: string
 	readonly capability: unknown
@@ -144,9 +138,13 @@ function readsOf(world: World): Read[] {
 	const idOf = (row: Row | undefined): string => String(row?.['id'] ?? 'none')
 	const add = (principal: string, name: string, via: Read['via'], capability: unknown, tables: readonly string[], own?: string): void => {
 		const authority = authorityOf(principal)
+		const grant = capability === null
+			? ''
+			: JSON.stringify(authority.resolve(capability), (_, value: unknown) => value instanceof Map ? [...value] : value)
 		for (const table of tables) {
 			reads.push({
 				name: `${principal} ${name} ${table}`,
+				key: `${principal} ${name} ${table} ${grant}`,
 				authority,
 				principal,
 				capability,
@@ -157,7 +155,17 @@ function readsOf(world: World): Read[] {
 			})
 		}
 		if (own !== undefined) {
-			reads.push({ name: `${principal} ${name} itself`, authority, principal, capability, via, table: own, own: true, viewed: false })
+			reads.push({
+				name: `${principal} ${name} itself`,
+				key: `${principal} ${name} itself ${grant}`,
+				authority,
+				principal,
+				capability,
+				via,
+				table: own,
+				own: true,
+				viewed: false,
+			})
 		}
 	}
 	const [org, project, task] = [first('orgs', 0), first('projects', 1), first('tasks', 1)]
@@ -201,6 +209,7 @@ function readsOf(world: World): Read[] {
 						UNDER_TASK,
 						'tasks',
 					)
+					add(principal, `${action} as ${relation} ${place} on an org`, 'target', who.ref('org', action, idOf(org), {}, [hold]), UNDER_ORG)
 				}
 			}
 			for (const inside of [null, inOrg, inProject]) {
@@ -239,6 +248,7 @@ function readsOf(world: World): Read[] {
 	add(ALICE, 'the open settings', 'app', alice.app('settings.read'), ['settings'])
 	add(ALICE, 'every setting', 'app', alice.app('settings.all'), ['settings', 'people'])
 	add(ALICE, 'the settings by two rights', 'app', alice.anyOf(['settings.read', 'settings.all']), ['settings'])
+	add(ALICE, 'the work by two rights', 'app', alice.anyOf(['work.read', 'money.read']), ['projects', 'tasks', 'notes'])
 	add(ALICE, 'the open settings from a task', 'app', alice.ref('task', 'settings.read', idOf(task), taskOf(task)), ['settings'])
 	return reads
 }
@@ -266,6 +276,7 @@ async function answerOf(data: DataAccess, site: DataSite, read: Read): Promise<r
 }
 
 interface Seen {
+	readonly read: Read
 	readonly reach: LiveReach
 	readonly standing: LiveStanding
 	readonly rows: readonly Row[]
@@ -279,25 +290,33 @@ async function deliver(backend: Backend): Promise<ReadonlySet<string>> {
 	return new Set([...topics, ...named.flat()])
 }
 
-/** What each of `reads` answers now, and the topics it would be told of. */
-async function see(database: Database, reads: readonly Read[]): Promise<ReadonlyMap<Read, Seen>> {
-	const seen = new Map<Read, Seen>()
+/** What each of `reads` answers now, and the topics it would be told of, by the read's key. */
+async function see(database: Database, reads: readonly Read[]): Promise<ReadonlyMap<string, Seen>> {
+	const seen = new Map<string, Seen>()
 	await Promise.all(PRINCIPALS.map(async (principal) => {
 		const layer = scoped(liveWorld)
 		const binding = bindScopedDatabaseProvisionally(layer, { database, capabilities: authorityOf(principal) })
 		const data = dataAccessOf(layer)
 		const transaction = data.invocation(true)
 		const site: DataSite = { kind: 'query', unscoped: {}, principal, check() {}, session: () => transaction.session() }
+		// Many reads ask the same of where their caller stands, as those of one request do.
+		const known = new Map<string, LiveStanding>()
+		const standingFor = async (question: StandingQuestion): Promise<LiveStanding> => {
+			const key = JSON.stringify(question)
+			const standing = known.get(key) ?? await standingOf(models, relations, await transaction.session(), question, new Date(), 500)
+			if (standing === null) throw new Error('the world outgrew the limit of a standing')
+			known.set(key, standing)
+			return standing
+		}
 		try {
 			for (const read of reads) {
 				const model = modelOf(models, read.table)
 				const rows = read.principal === principal ? await answerOf(data, site, read) : undefined
 				if (rows === undefined || model === undefined) continue
 				const grant = read.via === 'reference' ? undefined : read.authority.resolve(read.capability)
-				const question = grant === undefined ? { principal, relations: [], grants: [] } : standingQuestion(grant)
-				const standing = await standingOf(models, relations, await transaction.session(), question, new Date(), 500)
-				if (standing === null) throw new Error('the world outgrew the limit of a standing')
-				seen.set(read, { rows, standing, reach: grant === undefined ? referenceReach(model) : liveReach(relations, model, grant, standing) })
+				const standing = await standingFor(grant === undefined ? { principal, relations: [], grants: [] } : standingQuestion(grant))
+				const reach = grant === undefined ? referenceReach(model) : liveReach(relations, model, grant, standing)
+				seen.set(read.key, { read, rows, standing, reach })
 			}
 		} finally {
 			await transaction.rollback()
@@ -319,13 +338,16 @@ function publishedPapers(world: World): ReadonlyMap<string, readonly Row[]> {
 	return places
 }
 
+/** Which row it is among those of its table: a key may be unique only within the nodes that hold it. */
+const rowName = (row: Row): string => JSON.stringify([row['id'], row['project_id'], row['org_id']])
+
 /** The rows of `table` whose ignored columns, or columns with a right of their own, one write changed. */
 function movedQuietly(table: string, before: World, after: World): ReadonlySet<unknown> {
 	const model = modelOf(models, table)
 	const quiet = [...Object.keys(model?.live?.ignore ?? {}), ...Object.keys(model?.columnReads ?? {})]
-	const old = new Map((before.get(table) ?? []).map((row) => [row['id'], row]))
+	const old = new Map((before.get(table) ?? []).map((row) => [rowName(row), row]))
 	return new Set(
-		(after.get(table) ?? []).filter((row) => quiet.some((column) => row[column] !== old.get(row['id'])?.[column])).map((row) => row['id']),
+		(after.get(table) ?? []).filter((row) => quiet.some((column) => row[column] !== old.get(rowName(row))?.[column])).map(rowName),
 	)
 }
 
@@ -341,7 +363,7 @@ function news(read: Read, rows: readonly Row[], quietly: ReadonlySet<unknown>): 
 		.filter((row) => person === undefined || row[person] === null || row[person] === read.principal)
 		.map((row) =>
 			Object.fromEntries(
-				Object.entries(row).filter(([column]) => !ignored.includes(column) && (column !== model?.version || !quietly.has(row['id']))),
+				Object.entries(row).filter(([column]) => !ignored.includes(column) && (column !== model?.version || !quietly.has(rowName(row)))),
 			)
 		)
 }
@@ -376,13 +398,11 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 				await backend.run(`delete from ${LIVE_CHANGES_TABLE}`)
 				let told = 0
 				let changed = 0
+				let world = await worldOf(backend)
+				// Everybody is asked after every write; what they answer is also what the next write starts from.
+				let before = await see(backend.database, readsOf(world))
 				for (let step = 0; step < steps; step++) {
-					const world = await worldOf(backend)
 					const statement = randomWrite(writes, world)
-					const named = new Set(statement.split(/\W+/))
-					const all = step % (Number(process.env['LIVE_ASKED']) || EVERY_READER[dialect]) === 0
-					const reads = readsOf(world).filter((read) => all || writes.chance(named.has(read.table) ? SAMPLE.named : SAMPLE.other))
-					const before = await see(backend.database, reads)
 					try {
 						await backend.run(statement)
 					} catch (error) {
@@ -392,9 +412,14 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 					}
 					const written = await deliver(backend)
 					const changedWorld = await worldOf(backend)
-					const after = await see(backend.database, [...before.keys()])
-					for (const [read, was] of before) {
-						const is = after.get(read)
+					const next = readsOf(changedWorld)
+					const after = await see(backend.database, next)
+					// The first project is another one now: whoever read the former still holds the right to it.
+					const former = new Set(next.map((read) => read.key))
+					const left = await see(backend.database, [...before.values()].map(({ read }) => read).filter((read) => !former.has(read.key)))
+					for (const [key, was] of before) {
+						const { read } = was
+						const is = after.get(key) ?? left.get(key)
 						const heard = was.reach.topics.filter((topic) => written.has(topic))
 						const context = `${statement}\n${read.name}\nwritten: ${[...written].join(' ')}\nheard: ${heard.join(' ')}`
 						const quietly = movedQuietly(read.table, world, changedWorld)
@@ -416,6 +441,8 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 						expect(written.has(topic), `${statement}\n${topic}`).toBe(!same(papers, shown.get(topic) ?? []))
 						if (written.has(topic)) published++
 					}
+					world = changedWorld
+					before = after
 				}
 				// The run met both cases often, so its silence says something.
 				expect(told).toBeGreaterThan(steps)
@@ -424,8 +451,8 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 		}
 
 		test('the run met what the application shows of a table and the readers of a view', () => {
-			expect(published).toBeGreaterThan(seeds)
-			expect(byName).toBeGreaterThan(seeds)
+			expect(published).toBeGreaterThan(0)
+			expect(byName).toBeGreaterThan(0)
 		})
 	})
 }

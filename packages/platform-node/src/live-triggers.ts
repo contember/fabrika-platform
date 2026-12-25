@@ -129,7 +129,8 @@ const strayOf = (standing: ReadonlyMap<string, string>): string[] =>
 
 /** The live triggers a deploy puts in place, and where it says what it changed. */
 export interface LiveTriggersStep {
-	readonly functions: readonly LiveTriggerFunction[]
+	/** `null` for a release whose contract does not read: it migrates only a database without live triggers (`refuseUnread`). */
+	readonly functions: readonly LiveTriggerFunction[] | null
 	/** A line for the deploy's log; none is written where nothing changed. */
 	readonly log?: (line: string) => void
 }
@@ -233,6 +234,20 @@ function assertInstalled(wanted: readonly LiveTriggerFunction[], now: Installed)
 			}); something else changed it while the application deployed`,
 		)
 	}
+}
+
+/**
+ * Refuses, before anything is changed, a release whose contract does not read over a database that has live triggers: its
+ * files may take them away with a column, and nothing would say which to put back.
+ */
+export async function refuseUnread(db: SqlDatabase, schema: string): Promise<void> {
+	const standing = await db.prepare(`SELECT c.relname::pg_catalog.text AS on_table
+FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = '${schema}' AND NOT t.tgisinternal AND ${reserved('t.tgname')} LIMIT 1`).all<{ on_table: string }>()
+	if (standing.results.length === 0) return
+	throw new PostgresMigrationError(
+		'live_triggers_unread: the contract of this release does not read, so nothing says which live triggers its migrations are to leave; run fabrika-check',
+	)
 }
 
 /**

@@ -6,7 +6,7 @@ import * as postgres from '@fabrika/db/testing'
 import * as sqlite from '@fabrika/db/testing-sqlite'
 import { expect, test } from 'bun:test'
 import { runFixedStatement, sessionOf } from '../../../db/src/database'
-import { liveApp } from './fixtures/live-app'
+import { liveApp, quietApp } from './fixtures/live-app'
 
 const url = process.env['FABRIKA_TEST_POSTGRES_URL']
 if (url === undefined) console.info('test-kit-live.test.ts: the Postgres half is skipped; set FABRIKA_TEST_POSTGRES_URL to run it')
@@ -32,6 +32,10 @@ test.each(['sqlite', 'postgres'] as const)('the first call of a kit finds the tr
 		const kit = testKit(liveApp(), { database })
 		expect((await kit.fetch('/healthz')).status).toBe(200)
 		expect(await triggers()).toEqual([{ n: 3 }])
+		// The next kit over the same database is of an application without `realtime`, whose deploy leaves none.
+		const plain = testKit(quietApp(), { database })
+		expect((await plain.fetch('/healthz')).status).toBe(200)
+		expect(await triggers()).toEqual([{ n: 0 }])
 	} finally {
 		await opened.close()
 	}

@@ -95,7 +95,8 @@ Read this before moving a service onto this driver.
   never drops**: it fails with `live_triggers_foreign` before it changes anything, and in a database ahead of the release
   leaves it and logs it. `databaseCodeQuery` leaves that
   prefix to it, except code that escapes integrity. `liveTriggers` of the application's migrations carries the functions:
-  `undefined` leaves what stands (a contract that cannot be read), `functions: []` removes all. A migration's
+  `undefined` leaves what stands (a contract that cannot be read), `functions: null` refuses a
+  database that has any (the same in a release), `functions: []` removes all. A migration's
   transaction writes no topic (`fabrika.live_off`) and ends by dropping the triggers of a table that lost a column they
   read (`dropBrokenLiveTriggers`), so a write of the version still serving never fails. A run that would then leave a live
   table without triggers fails with `live_triggers_missing`; only where the ledger holds a file this release lacks, after

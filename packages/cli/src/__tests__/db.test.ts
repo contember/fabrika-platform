@@ -304,13 +304,21 @@ describe.skipIf(!hasPostgres)('fabrika db against real Postgres', () => {
 		expect(await failure(run(root, 'migrate', [], { source: { ...source, FABRIKA_RELEASE: 'r1' } }))).toBe(
 			'db migrate: the table policies of this release do not read, so its live triggers are not known; run fabrika-check',
 		)
+		// Nor where the contract does not read at all, so that nothing says whether it is live.
+		edit('src/db/tables.ts', "insert: ['subtitle', 'title'", "insert: ['title'")
+		edit('fabrika.contract.ts', 'app.contract(', 'app.nothing(')
+		const release = { source: { ...source, FABRIKA_RELEASE: 'r1' } }
+		expect(await failure(run(root, 'migrate', [], release))).toContain('live_triggers_unread: the contract of this release does not read')
 		rmSync(join(root, 'db/migrations/20990101000000_front.sql'))
 		expect(await triggers()).toEqual(kept)
+		edit('fabrika.contract.ts', 'app.nothing(', 'app.contract(')
 
-		edit('src/db/tables.ts', "insert: ['subtitle', 'title'", "insert: ['title'")
 		edit('src/vocabulary.ts', '\trealtime: true,\n', '')
 		expect(await run(root, 'migrate', [], { source })).toContain('live triggers brought to the contract')
 		expect(await triggers()).toEqual([])
+		// An application that never was live migrates whatever its contract reads like, as it always did.
+		edit('fabrika.contract.ts', 'app.contract(', 'app.nothing(')
+		expect(await run(root, 'migrate', [], release)).toBe('migrations: already up to date\n')
 	})
 
 	test('codegen writes the schema module and --verify fails once it is stale', async () => {

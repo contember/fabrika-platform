@@ -1945,6 +1945,9 @@ function parseLive(
 		if (columns.length === 0) {
 			throw new PolicyError(`${what}.columns names no column; list the ones the application shows`)
 		}
+		if (table.version !== undefined && includes(columns, table.version)) {
+			throw new PolicyError(`${what}.columns names ${table.version}, the row's version: it would say that something of the row nobody shows changed`)
+		}
 		const whenInput = ownEntry(shown, 'when')
 		const when = whenInput === undefined ? undefined : parseCondition(whenInput, root, tables, `${what}.when`, hops)
 		if (when !== undefined && !byRowAlone(when)) {

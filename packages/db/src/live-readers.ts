@@ -6,7 +6,7 @@ import type { LiveStreamArtifact } from '@fabrika/auth-core'
 import { runFixedStatement, type Session } from './database'
 import { QueryRefusedError } from './errors'
 import { EVERYWHERE, type LiveTables, topicNode, topicOf } from './live-tables'
-import { conditionSql, LIVE_MARK, LIVE_MARKS, quoted } from './live-triggers'
+import { conditionSql, LIVE_MARK, LIVE_MARKS, markedKey, markedRow, quoted } from './live-triggers'
 
 /** How many readers, counted for each row, a view may answer with: past that none is told by name, and their pages ask by the clock. */
 export const LIVE_READERS = 1000
@@ -80,7 +80,7 @@ async function askView(
 	const carried = streams.map(({ when }) => when === null ? "'yes'" : `case when ${conditionSql(session.dialect, when, 't')} then 'yes' end`)
 	// A row for one person is news to nobody else, whomever the view lists for it.
 	const alone = live.person === null ? '' : ` and (t.${quoted(live.person)} is null or t.${quoted(live.person)} = v.${quoted(readers.principal)})`
-	const keys = [...rows.keys()]
+	const keys = [...new Set([...rows.keys()].map(markedKey))]
 	// The keys are values of the statement on Postgres, which it takes down into whatever the view is made of; by the join
 	// alone it would first work out who reads every row there is. SQLite takes one list, as a Durable Object binds a hundred
 	// values at most, with a whole number as both: a column the view computes has no type to compare the text by.
@@ -101,12 +101,19 @@ where v.${quoted(readers.row)} in (${listed})${alone} limit ${LIVE_READERS + 1}`
 		if (typeof row !== 'object' || row === null) throw new QueryRefusedError('unexpected_row', `the readers ${readers.view} lists came back as no row`)
 		const [key, person, ...values]: unknown[] = Object.values(row)
 		if (typeof person !== 'string' || typeof key !== 'string') continue
+		// The view lists rows by their key, which one in another node may share: only the row that was marked is told of.
+		const held = new Map([...live.nodes.map((node, index) => [node.column, values[index]] as const), [live.key, key]])
+		const marks = rows.get(markedRow(live, (column) => {
+			const value = held.get(column)
+			return typeof value === 'string' ? value : undefined
+		}))
+		if (marks === undefined) continue
 		const nodes = live.nodes.flatMap((node, index) => {
 			const above = values.slice(0, index + 1).filter((value) => typeof value === 'string')
 			return above.length === index + 1 ? [topicNode(node.dimension, above)] : []
 		})
 		for (const [index, { name }] of streams.entries()) {
-			if (rows.get(key)?.has(name) !== true || values[live.nodes.length + index] !== 'yes') continue
+			if (!marks.has(name) || values[live.nodes.length + index] !== 'yes') continue
 			for (const node of [EVERYWHERE, ...nodes]) topics.add(topicOf(name, node, person))
 		}
 	}

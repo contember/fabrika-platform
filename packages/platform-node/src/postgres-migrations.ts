@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { acquireMigrationLock, grantRuntimeRole, normalizeDefaultPrivileges } from './application-postgres-grants'
 import { DATABASE_CODE_FAILURE, databaseCodeCheck } from './database-code'
 import { LIVE_OFF_SETTING } from './live-trigger-names'
-import { dropBrokenLiveTriggers, installLiveTriggers, type LiveTriggersStep } from './live-triggers'
+import { dropBrokenLiveTriggers, installLiveTriggers, type LiveTriggersStep, refuseUnread } from './live-triggers'
 import { classifyMigrations, type DatabaseObject, migrationManifest } from './migration-classify'
 import { refusedStatement } from './migration-sql'
 import { PostgresMigrationError } from './postgres-migration-error'
@@ -181,6 +181,7 @@ export async function applyPostgresMigrations(
 			verifyChecksums(plan.bundles, applied)
 			manifests = classifyApplicationPlan(plan.bundles, applied, plan.application)
 		}
+		if (plan.application?.liveTriggers?.functions === null) await refuseUnread(db, plan.application.schema)
 		await ensureLedger(db, plan)
 		if (plan.application?.runtimeRole !== undefined) await normalizeDefaultPrivileges(db, plan.application.schema)
 		for (const bundle of plan.bundles) {
@@ -253,6 +254,7 @@ async function installLive(db: SqlDatabase, plan: PostgresMigrationPlan, applied
 	const { application } = plan
 	if (application?.liveTriggers === undefined) return
 	const { functions, log } = application.liveTriggers
+	if (functions === null) return
 	try {
 		const files = new Set(
 			plan.bundles.flatMap((bundle) => bundle.migrations.map((migration) => postgresMigrationIdentity(bundle.name, migration.name))),

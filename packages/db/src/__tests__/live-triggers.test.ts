@@ -446,10 +446,11 @@ describe('on SQLite', () => {
 		const storage = bunSqliteStorage()
 		const target = { exec: storage.sql.exec, transactionSync: <T>(fn: () => T): T => storage.transactionSync(fn) }
 		const rows = (query: string) => storage.sql.exec(query).toArray()
+		const lines: string[] = []
 		/** Boots as an object does: plans, and applies what is to be written. Answers whether anything was. */
 		const boot = async (app: readonly { readonly name: string; readonly sql: string }[], live: ReturnType<typeof liveOf>): Promise<boolean> => {
 			const bundles = [{ bundle: 'fabrika', migrations: SQLITE_FRAMEWORK_MIGRATIONS }, { bundle: 'app', migrations: app }]
-			const plan = await planSqliteMigrations(target, bundles, sqliteLiveTriggers(live))
+			const plan = await planSqliteMigrations(target, bundles, sqliteLiveTriggers(live), (line) => lines.push(line))
 			plan.apply()
 			return plan.writes
 		}
@@ -459,7 +460,7 @@ describe('on SQLite', () => {
 			storage.sql.exec(statement)
 			return bare(rows('select topic from fabrika_live_changes').map((row) => String(row['topic'])))
 		}
-		return { storage, boot, triggers, told }
+		return { storage, boot, triggers, told, lines }
 	}
 	const EVERY = ['books', 'shelves'].flatMap((table) => ['delete', 'insert', 'update'].map((event) => `fabrika_live_${table}_${event}`))
 
@@ -513,9 +514,11 @@ alter table books_new rename to books;`,
 	})
 
 	test('a contract older than the database gets none on the table it does not fit, writes on, and settles', async () => {
-		const { boot, triggers, told } = open()
+		const { boot, triggers, told, lines } = open()
 		await boot([initial('text'), dropped], liveOf(SHORTER))
+		expect(lines).toEqual([])
 		expect(await boot([initial('text')], liveOf())).toBe(true)
+		expect(lines).toEqual(['no live triggers, since a later release took away what they read: books (books.note)'])
 		expect(triggers()).toEqual(EVERY.filter((name) => name.includes('shelves')))
 		told("insert into shelves values ('a', 'A')")
 		expect(told("insert into books (id, shelf_id, title) values ('1', 'a', 'One')")).toEqual([])

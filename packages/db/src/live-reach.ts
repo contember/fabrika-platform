@@ -18,7 +18,7 @@ import {
 	topicNode,
 	topicOf,
 } from './live-tables'
-import { includes, nodeColumnOf, type ReadReach, readsAsOneOf, soleReach, type TableModel } from './policy'
+import { includes, namesAction, nodeColumnOf, type ReadReach, readsAsOneOf, soleReach, type TableModel } from './policy'
 
 /** A node by the values of its dimension and of every one above it. */
 export type LiveNode = Readonly<Record<string, string>>
@@ -91,7 +91,14 @@ export function liveReach(relations: RelationSources, model: TableModel, grant: 
 		const told = held.map((action) => tell(action, reach, EVERYWHERE)).every((told) => told)
 		// Whoever only counts the rows may not hear that one of them changed, and the count says nothing by itself.
 		const counts = grant.actions.some((action) => includes(model.actions.appCount, action))
-		return answer(held.length > 0 && told && !counts)
+		// An action that only writes an application table still reads the row it names there, by its own `when` and with its
+		// own columns: news, unless whoever holds it reads every row anyway.
+		const everyRow = !reach.narrowed || held.some((action) => ownEntry(model.when, action) === undefined)
+		const more = model.scope.mode === 'app'
+			&& grant.actions.some((action) =>
+				!includes(held, action) && namesAction(model, action) && (!everyRow || restricted.some((group) => includes(group.actions, action)))
+			)
+		return answer(held.length > 0 && told && !counts && !more)
 	}
 
 	const { action } = grant
@@ -106,8 +113,7 @@ export function liveReach(relations: RelationSources, model: TableModel, grant: 
 
 	/** The nodes a grant names by a value alone, as the database placed them. */
 	const named = (dimension: string, value: string): readonly (string | undefined)[] => {
-		const known = ownEntry(standing.nodes, dimension)
-		const nodes = known === undefined ? undefined : ownEntry(known, value)
+		const nodes = nodesNamed(standing, dimension, value)
 		return nodes === undefined ? [undefined] : nodes.map((node) => at(dimension, node))
 	}
 
@@ -131,14 +137,20 @@ export function liveReach(relations: RelationSources, model: TableModel, grant: 
 		const viewed = model.access.some((access) => access.relation === hold.relation)
 		const nodes = ownEntry(standing.relations, hold.relation)
 		if (source.kind === 'access') return { whole: false, every: false }
-		let whole = !viewed && nodes !== undefined && !leadsFurther(source, model, action)
-		let every = false
 		const { inside } = hold
+		// A node the database spells otherwise than the grant holds rows that nothing below finds.
+		const placedInside = inside === null || inside.values.every((value) => nodesNamed(standing, inside.dimension, value) !== undefined)
+		let whole = !viewed && nodes !== undefined && placedInside && !leadsFurther(source, model, action)
+		let every = false
 		const placed = nodeColumnOf(model, source.dimension) !== undefined && (inside === null || nodeColumnOf(model, inside.dimension) !== undefined)
 		for (const node of placed ? nodes ?? [] : []) {
-			const known: LiveNode = object === null ? node : { ...node, ...object.node }
+			const above = object === null ? undefined : ownEntry(object.node, source.dimension)
+			// The relation reaches the whole object from its node, or from a node below it the rows there. An id may stand in
+			// two nodes, so one below lies in the object only with everything above it the same.
+			if (object !== null && (above === undefined ? !liesIn(node, object.node) : above !== ownEntry(node, source.dimension))) continue
+			const reached = object === null || above === undefined ? { dimension: source.dimension, node } : object
 			if (inside !== null) {
-				const value = ownEntry(known, inside.dimension)
+				const value = ownEntry(reached.node, inside.dimension)
 				// The grant's node lies deeper than the relation's: which of the rows below are inside it, no topic says.
 				if (value === undefined) {
 					whole = false
@@ -146,29 +158,15 @@ export function liveReach(relations: RelationSources, model: TableModel, grant: 
 				}
 				if (!includes(inside.values, value)) continue
 			}
-			const own = ownEntry(node, source.dimension)
-			if (object === null) {
-				const place = at(source.dimension, node)
-				if (place === undefined || !tell(action, reach, place, hold.relation)) whole = false
-				continue
-			}
-			const above = ownEntry(object.node, source.dimension)
-			if (above === undefined) {
-				// The relation's node lies below the object, so it reaches the rows there and no other.
-				if (ownEntry(node, object.dimension) !== ownEntry(object.node, object.dimension)) continue
-				const place = at(source.dimension, node)
-				if (place === undefined || !tell(action, reach, place, hold.relation)) whole = false
-			} else if (above === own) {
-				const place = at(object.dimension, object.node)
-				if (place === undefined || !tell(action, reach, place, hold.relation)) whole = false
-				else if (relationCondition(model, hold.relation, action) === undefined) every = true
-			}
+			const place = at(reached.dimension, reached.node)
+			if (place === undefined || !tell(action, reach, place, hold.relation)) whole = false
+			else if (reached === object && relationCondition(model, hold.relation, action) === undefined) every = true
 		}
 		return { whole, every }
 	}
 
 	if (grant.kind === 'ref') {
-		const object = objectOf(model, grant)
+		const object = objectOf(model, grant, standing)
 		const place = object === undefined ? undefined : at(grant.dimension, object)
 		if (object === undefined || place === undefined) return NOT_LIVE
 		if (grant.relations.length === 0 && grant.revealing.length === 0 && grant.paths.length === 0) {
@@ -205,10 +203,23 @@ function pathOf(model: TableModel, dimension: string, node: LiveNode): readonly 
 	return values.length === own + 1 ? values : undefined
 }
 
-/** The object of a Ref with its chain, or `undefined` where `model` reads it through no column of its own chain. */
-function objectOf(model: TableModel, grant: RefGrant): LiveNode | undefined {
-	return nodeColumnOf(model, grant.dimension) === undefined ? undefined : { ...Object.fromEntries(grant.chain), [grant.dimension]: grant.id }
+/**
+ * The object of a Ref as the database placed it, inside the chain the Ref carries. `undefined` where `model` reads it
+ * through no column of its own chain, and where the database spells its id otherwise than the Ref.
+ */
+function objectOf(model: TableModel, grant: RefGrant, standing: LiveStanding): LiveNode | undefined {
+	if (nodeColumnOf(model, grant.dimension) === undefined) return undefined
+	return nodesNamed(standing, grant.dimension, grant.id)?.find((node) => liesIn(node, Object.fromEntries(grant.chain)))
 }
+
+/** The nodes a value alone names, or `undefined` where the database knows none so spelled. */
+function nodesNamed(standing: LiveStanding, dimension: string, value: string): readonly LiveNode[] | undefined {
+	const known = ownEntry(standing.nodes, dimension)
+	return known === undefined ? undefined : ownEntry(known, value)
+}
+
+/** Whether `node` lies in `outer`, or is it: every node above `outer` is one above `node` too. */
+const liesIn = (node: LiveNode, outer: LiveNode): boolean => Object.entries(outer).every(([dimension, value]) => ownEntry(node, dimension) === value)
 
 /** Whether the relation reaches rows of `model` besides those at its own nodes: through a reveal or a secondary path. */
 function leadsFurther(source: LayerRelation, model: TableModel, action: string): boolean {

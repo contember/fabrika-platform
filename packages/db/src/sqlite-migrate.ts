@@ -301,19 +301,21 @@ export interface SqliteMigrationPlan {
 
 /**
  * Plans the bundles against the ledger without writing; refuses what `migrateSqlite` refuses, before anything runs.
- * `triggers` are the contract's live triggers: the plan brings the database to exactly these, and to none for `[]`.
+ * `triggers` are the contract's live triggers: the plan brings the database to exactly these, and to none for `[]`. `log`
+ * takes a line where it leaves some out, since a later release took away what they read.
  */
 export async function planSqliteMigrations(
 	target: SqliteMigrationTarget,
 	bundles: readonly SqliteMigrationBundle[],
 	triggers: readonly SqliteTrigger[] = [],
+	log: (line: string) => void = () => {},
 ): Promise<SqliteMigrationPlan> {
 	const planned = await plan(bundles)
 	const digests = readDigests(target, planned)
 	const stale = planned.filter((bundle) => digests.get(bundle.bundle) !== bundle.digest)
 	if (stale.length === 0) {
 		if (holdsTriggers(target, planned, triggers)) return { ledger: null, pending: [], writes: false, apply: () => [] }
-		return { ledger: null, pending: [], writes: true, apply: () => target.transactionSync(() => (replaceTriggers(target, planned, triggers), [])) }
+		return { ledger: null, pending: [], writes: true, apply: () => target.transactionSync(() => (replaceTriggers(target, planned, triggers, log), [])) }
 	}
 	const ledger = await readSqliteLedger(target)
 	const recorded = new Map(ledger.entries.map((entry) => [`${entry.bundle}/${entry.name}`, entry.checksum]))
@@ -323,7 +325,7 @@ export async function planSqliteMigrations(
 		ledger,
 		pending: pending.map(({ bundle, name, checksum }) => ({ bundle, name, checksum })),
 		writes: true,
-		apply: () => applyAtomically(target, planned, stale, pending, triggers),
+		apply: () => applyAtomically(target, planned, stale, pending, triggers, log),
 	}
 }
 
@@ -375,12 +377,20 @@ function dropTriggers(target: SqliteMigrationTarget): void {
  * Refuses to leave a live table without its triggers, unless a later release took away what they read: the database is
  * then ahead of `planned`, as after a rollback, and the pages of that table ask by the clock.
  */
-function replaceTriggers(target: SqliteMigrationTarget, planned: readonly PlannedBundle[], wanted: readonly SqliteTrigger[]): void {
+function replaceTriggers(
+	target: SqliteMigrationTarget,
+	planned: readonly PlannedBundle[],
+	wanted: readonly SqliteTrigger[],
+	log: (line: string) => void,
+): void {
 	dropTriggers(target)
 	const fitting = installable(target, wanted)
-	if (fitting.length < wanted.length && !isAhead(target, planned)) {
-		const without = [...lackedBy(target, wanted)].map(([table, lacks]) => `${table} (${lacks.join(', ')})`)
-		throw new SqliteMigrationError(`live_triggers_missing: the database lacks what the live triggers of the contract read: ${without.join(', ')}`)
+	if (fitting.length < wanted.length) {
+		const without = [...lackedBy(target, wanted)].map(([table, lacks]) => `${table} (${lacks.join(', ')})`).join(', ')
+		if (!isAhead(target, planned)) {
+			throw new SqliteMigrationError(`live_triggers_missing: the database lacks what the live triggers of the contract read: ${without}`)
+		}
+		log(`no live triggers, since a later release took away what they read: ${without}`)
 	}
 	for (const trigger of fitting) target.exec(trigger.sql)
 }
@@ -391,6 +401,7 @@ function applyAtomically(
 	stale: readonly PlannedBundle[],
 	pending: readonly PlannedMigration[],
 	triggers: readonly SqliteTrigger[],
+	log: (line: string) => void,
 ): readonly string[] {
 	const appliedAt = new Date().toISOString()
 	try {
@@ -408,7 +419,7 @@ function applyAtomically(
 				)
 			}
 			for (const bundle of stale) recordDigest(target, bundle)
-			replaceTriggers(target, planned, triggers)
+			replaceTriggers(target, planned, triggers, log)
 			if (target.exec('PRAGMA foreign_key_check').toArray().length > 0) {
 				throw new ForeignKeyViolation('a row violates a foreign key')
 			}

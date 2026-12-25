@@ -151,24 +151,25 @@ const applicationMigrations = (appId: string, cwd: string, liveTriggers?: LiveTr
  * The live triggers of the application's contract (ADR-0106), read from its source as the platform reads it. `undefined`
  * where it cannot be read, which puts none in place: before `db codegen` the table policies may name a column the
  * schema types do not have yet, and `fabrika-check` is what reports a contract. A release was checked when it was built, so
- * there it is a fault, and nothing is migrated: the migrations may take the triggers of the release that serves with them.
+ * there it is a fault, and a database with live triggers is not migrated: the migrations may take those of the release that
+ * serves with them.
  */
 const contractLiveTriggers = (appId: string, deps: DbCommandDependencies): LiveTriggersStep | undefined => {
+	const log = (line: string): void => deps.write(`${line}\n`)
+	const release = (deps.source[FABRIKA_RELEASE] ?? '') !== ''
 	let live = false
 	try {
 		const files = readContractFiles(deps.cwd)
 		if (files === null) return undefined
 		live = readContract(files).vocabulary.realtime === true
 		const functions = live ? postgresLiveTriggers(applicationSchema(appId), contractLiveTables(readContractSource(files))) : []
-		return { functions, log: (line) => deps.write(`${line}\n`) }
+		return { functions, log }
 	} catch {
-		if (!live) return undefined
-		if ((deps.source[FABRIKA_RELEASE] ?? '') !== '') {
+		if (!live) return release ? { functions: null, log } : undefined
+		if (release) {
 			throw new Error('db migrate: the table policies of this release do not read, so its live triggers are not known; run fabrika-check')
 		}
-		deps.write(
-			'db migrate: the table policies do not read, so the live triggers are not brought to the contract; run it again once fabrika-check passes\n',
-		)
+		log('db migrate: the table policies do not read, so the live triggers are not brought to the contract; run it again once fabrika-check passes')
 		return undefined
 	}
 }

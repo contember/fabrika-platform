@@ -63,15 +63,22 @@ export function readers(model: TableModel): readonly string[] {
 	return [...model.actions.read, ...model.actions.appRead]
 }
 
-/** The lists of actions that columns are kept for, each with its columns; a column every reader sees is in none. */
+/**
+ * The lists of actions that columns are kept for, each with its columns; a column every reader sees is in none. One that
+ * every read action names is still kept from whoever holds two of them that a `when` narrows (`readsAsAction`).
+ */
 export function restrictedColumns(model: TableModel): readonly { readonly actions: readonly string[]; readonly columns: readonly string[] }[] {
 	const every = readers(model)
+	let conditioned = 0
+	for (let index = 0; index < every.length; index++) {
+		if (hasOwn(model.when, every[index] ?? '')) conditioned++
+	}
 	const groups: Record<string, { readonly actions: readonly string[]; readonly columns: string[] }> = {}
 	const names = ownKeys(model.columnReads)
 	for (let index = 0; index < names.length; index++) {
 		const name = names[index] ?? ''
 		const actions = ownEntry(model.columnReads, name) ?? []
-		let open = every.length > 0
+		let open = every.length > 0 && conditioned < 2
 		for (let position = 0; position < every.length; position++) {
 			if (!includes(actions, every[position])) open = false
 		}

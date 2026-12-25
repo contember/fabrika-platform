@@ -1,6 +1,7 @@
 // A small application for what an open page may be told (ADR-0106). Every way a table can keep something from a reader is
 // in it once: rows an action does not admit, a column of its own action, rows a relation alone narrows, rows a view
-// lists, rows of one person, a person's own node, rows that hang on their parent's column or on a second path.
+// lists, rows of one person, a person's own node, rows that hang on their parent's column or on a second path. The key of a
+// project and of a paper is unique only within what holds it.
 
 import type { TypedColumnList } from '@fabrika/db'
 import type { SqlDialect } from '../../database'
@@ -16,7 +17,7 @@ export const liveMigration = (dialect: SqlDialect): string => {
 	return `
 create table orgs (id text not null primary key, name text not null);
 create table projects (
-	id text not null primary key, org_id text not null references orgs (id) on update cascade on delete cascade, name text not null, budget integer,
+	id text not null, org_id text not null references orgs (id) on update cascade on delete cascade, name text not null, budget integer,
 	version integer not null default 1, unique (id, org_id)
 );
 create table project_people (
@@ -41,7 +42,7 @@ create table task_guests (
 );
 create table notes (
 	id text not null primary key, task_id text not null, project_id text not null, org_id text not null, body text not null,
-	visibility text, shared boolean not null default ${no}, cost integer, ${task}
+	visibility text, shared boolean not null default ${no}, cost integer, rate integer, ${task}
 );
 create table files (
 	id text not null primary key, task_id text not null, project_id text not null, org_id text not null, name text not null, ${task}
@@ -50,7 +51,7 @@ create table remarks (
 	id text not null primary key, project_id text not null, org_id text not null, body text not null, for_principal text, ${project}
 );
 create table papers (
-	id text not null primary key, project_id text not null, org_id text not null, title text not null, state text not null, draft text, price integer,
+	id text not null, project_id text not null, org_id text not null, title text not null, state text not null, draft text, price integer,
 	version integer not null default 1, unique (id, project_id, org_id), ${project}
 );
 create table paper_people (
@@ -110,6 +111,7 @@ export interface DB {
 		visibility: string | null
 		shared: boolean
 		cost: number | null
+		rate: number | null
 	}
 	files: { id: string; task_id: string; project_id: string; org_id: string; name: string }
 	remarks: { id: string; project_id: string; org_id: string; body: string; for_principal: string | null }
@@ -176,7 +178,7 @@ export const liveColumns: TypedColumnList<DB, 'message_readers' | 'paper_readers
 		notNull: ['id', 'task_id', 'project_id', 'org_id', 'principal_id'],
 	},
 	notes: {
-		columns: ['id', 'task_id', 'project_id', 'org_id', 'body', 'visibility', 'shared', 'cost'],
+		columns: ['id', 'task_id', 'project_id', 'org_id', 'body', 'visibility', 'shared', 'cost', 'rate'],
 		foreignKeys: [task],
 		booleans: ['shared'],
 		notNull: ['id', 'task_id', 'project_id', 'org_id', 'body', 'shared'],
@@ -276,7 +278,8 @@ export const liveWorld = defineTables(liveVocabulary, liveColumns)({
 	notes: {
 		scope: { child: 'tasks' },
 		actions: work,
-		columns: { cost: { read: 'money.read' } },
+		// Both rights read the rate, but whoever holds the two reads rows by either, and then sees neither's column.
+		columns: { cost: { read: 'money.read' }, rate: { read: ['work.read', 'money.read'] } },
 		when: { 'work.read': { visibility: { in: ['team', 'all'] } }, 'money.read': { visibility: { notEq: 'nobody' } } },
 		relationWhen: { guest: { 'work.read': { shared: { eq: true } } } },
 	},

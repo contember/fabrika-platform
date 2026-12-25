@@ -37,7 +37,9 @@ changed.
   inwards, so that a project's page and an organization's page each subscribe to one topic, however many rows they show.
 - **A stream** is what one right reads. The rows of an action with a condition (`when`) are a stream of their own,
   `notes?<hash>`, and so are the rows a relation narrows further (`relationWhen`). A column with a read action of its own
-  belongs to `notes:<hash>`. The plain `notes` carries every row and the columns everybody who reads the table sees.
+  belongs to `notes:<hash>`. The plain `notes` carries every row and the columns everybody who reads the table sees. Whoever
+  holds two actions with a condition each sees no column that names its readers, even one that names both, as no one
+  action reads all their rows. Such a column belongs to a stream of its own too.
 
 A row that enters a stream or leaves it is told there as well: a note that is published appears, and one that is hidden
 disappears, without a word about what it was before. A change of a column that a stream does not carry is not told in it.
@@ -55,15 +57,16 @@ A read knows the capability it ran with, and that says which rows it reads: ever
 object, or the nodes its relations reach. `liveReach` turns the capability into topics and says whether they are the
 `whole` of it. **It errs one way only: whatever no topic matches exactly adds none**, and the read is not `whole`, so its
 page also asks by the clock. Where a caller's relations reach is read from the database once for a request, by the same
-rows and conditions that the reads themselves use.
+rows and conditions that the reads themselves use. So is the node of an id: two organizations may use one, and the
+database may take a differently spelled id for the same. A node is named as the database spells it, or not at all.
 
 **The name of a topic never leaves the application.** It holds a table, a node and at times a person, and that alone says
 what there is. The hub and the page know a topic by its fingerprint under the environment's key (ADR-0105).
 
 **This is held by a test that knows nothing of topics.** `live-topics.test.ts` writes random rows into an application
-that has every form of the policy once, and asks some two thousand reads before and after, all of them every few writes and
-a part of them in between. A reader whose topic was written while their answer stayed the same was told of something hidden; one whose answer changed while no topic of
-theirs was written has a stale page. Both fail, on both databases.
+that has every form of the policy once, and asks some two thousand reads what they answer after every one of them. A
+reader whose topic was written while their answer stayed the same was told of something hidden; one whose answer changed
+while no topic of theirs was written has a stale page. Both fail, on both databases.
 
 ### What an application may declare
 
@@ -81,14 +84,15 @@ for a log.
 **`live: { published: { when: { state: { eq: 'out' } }, columns: ['title'] } }`** is for what the application shows to
 people who may not read the table, by a view or a query of its own: a stream `notes.published` of the rows that condition
 admits, told when one of those columns changes. The condition reads the row alone, as a trigger has nothing else at hand.
-A new version of the row is not told there, or it would say that a column nobody showed them changed.
+The version column cannot be among them, or it would say that a column nobody showed them changed.
 
 **`live: { readers: ['<relation>'] }`** is for rows that a view lists, such as a conversation whose members each read from
 the day they joined. No topic fits all its members, as a message that one of them must not see would be told to them too.
 
-- **The trigger asks nobody.** It marks the row, `messages%member=<key>`, and whoever delivers the change asks the view who
-  reads the marked rows, **once for a transaction and after its commit**, then tells those people by name. The write pays
-  for one more row, and nothing waits for the view while the write holds its locks.
+- **The trigger asks nobody.** It marks the row, `messages%member=<nodes>/<key>`, and whoever delivers the change asks the
+  view who reads the marked rows, **once for a transaction and after its commit**, then tells those people by name. The
+  write pays for one more row, and nothing waits for the view while the write holds its locks. A view lists a row by its
+  key alone, so where another node has a row of the same key, only the marked one is told of.
 - **Whoever has lost the right by then is not named**, even when the write began while they still had it. Nor is anybody
   told that a row left the view: their page finds out by the clock, as before.
 - **A view that fails takes no write with it.** Whoever delivers logs the error with the names of the table and the view,
@@ -101,7 +105,7 @@ the day they joined. No topic fits all its members, as a message that one of the
   transaction to a few milliseconds and what is told of it to one message to each hub.
 
 The approval page of a deploy says which tables nobody hears of, which are told to one person, what is published, and which
-views are asked for readers. **None of these moves the digest of the contract**, so that page is where they are seen.
+views are asked for readers, which widens who learns that something happened. **None of these moves the digest of the contract**, so that page is where they are seen.
 
 ### Where it is written
 
@@ -141,6 +145,10 @@ the release that serves keeps the triggers it has. A step that failed for anothe
 made up by the next deploy, which compares the catalog again though it has no migration to run. One case is let through:
 after a rollback the database is ahead of the release, which its ledger shows, and may lack what the older contract reads.
 Refusing it would take away the way back. The log then names the tables, and their pages ask by the clock.
+
+A release whose contract does not read says nothing of its triggers. It is not migrated where the database has any
+(`live_triggers_unread`), because its migrations might drop them, and nothing would say which to put back. An
+application that never was live migrates as before.
 
 **Inside a migration nothing is written down.** An application deployed is a new release to every page, so they load
 again anyway, and a backfill of a million rows would only slow the migration down.

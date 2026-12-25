@@ -1485,7 +1485,7 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   `{ person: '<column>' }` for rows that concern one person, `false` for a table nobody hears of,
   `{ published: { when: { … }, columns: ['<column>'] } }` for what the application shows of the table to people who may
   not read it, and `{ readers: ['<relation>'] }` for rows that an access view lists.
-- For `readers` the trigger marks the row, `notes%member=<key>`, and the view is asked who reads it once the transaction is
+- For `readers` the trigger marks the row, `notes%member=<nodes>/<key>`, and the view is asked who reads it once the transaction is
   committed, so a slow or failing view holds up no write. Where a transaction marked more than 100 rows of the table or
   wrote 1,000 topics, or the view answers with more than 1,000 readers, counted for each row, none of them is told and
   their pages ask by the clock.
@@ -1501,6 +1501,8 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   names what the database lacks, usually a column that a migration dropped and the policy still reads. Only after a rollback, when the database is
   ahead of the release, is the table left without them, and the log says
   `no live triggers, since a later release took away what they read`.
+- A release whose contract does not read is not migrated over a database that has live triggers (`live_triggers_unread`):
+  nothing would say which ones to leave.
 
 ### In the page
 

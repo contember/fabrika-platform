@@ -63,7 +63,7 @@ const toldBy = (written: z.infer<typeof topicRows>) => {
 
 const TABLES = (key: string): string =>
 	`create table shelves (id text primary key);
-create table books (id ${key} primary key, shelf_id text not null references shelves (id), title text not null default 'T', price integer, owner text, state text not null default 'closed');
+create table books (id ${key} not null, shelf_id text not null references shelves (id), title text not null default 'T', price integer, owner text, state text not null default 'closed', unique (id, shelf_id));
 create table loans (book_id ${key} not null, who text not null);
 create view borrowers as select book_id as book, who from loans where 1 = 1;
 insert into shelves values ('a'), ('b');`
@@ -184,6 +184,23 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 			)
 		})
 
+		test('of two rows that share a key, only the one that changed is told of, at its own node', async () => {
+			const world = await worldOf()
+			await world.commit("insert into loans values ('1', 'ann')", BOOK, "insert into books (id, shelf_id) values ('1', 'b')")
+			const there = heard('ann').map((topic) => topic.replace('shelf/a', 'shelf/b'))
+			expect(await after(world, "update books set title = 'Two' where shelf_id = 'b'")).toEqual(there)
+			expect(await after(world, "update books set title = 'Three' where shelf_id = 'a'")).toEqual(heard('ann'))
+			// One that changed twice, and changed its place between, is told of where it is now.
+			await world.commit("delete from books where shelf_id = 'b'")
+			expect(await after(world, "update books set title = 'Four'", "update books set shelf_id = 'b'")).toEqual(there)
+		})
+
+		test('the readers of the one row that a large statement changed hear of it', async () => {
+			const world = await worldOf()
+			await world.commit("insert into loans values ('1', 'ann')", numbered('books (id, shelf_id)', LIVE_MARKS.rows * 5, "cast(n as text), 'a'"))
+			expect(await after(world, "update books set title = case id when '1' then 'Two' else title end")).toEqual(heard('ann'))
+		})
+
 		test('nobody is asked about an import, and nobody is named of a crowd', async () => {
 			const world = await worldOf()
 			const books = (count: number): string => numbered('books (id, shelf_id)', count, "cast(n as text), 'a'")
@@ -191,13 +208,16 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 			expect((await world.commit(books(LIVE_MARKS.rows))).marked).toHaveLength(1)
 			await world.commit('delete from books')
 			// The rows are still told to whoever reads them all, so a large write is not lost, only slower to some.
-			expect(await world.commit(books(LIVE_MARKS.rows + 1))).toEqual({
-				topics: expect.arrayContaining(['books@*', 'books@shelf/a']),
-				marked: [],
-				// SQLite learns only at the end how many rows a statement had.
-				marks: dialect === 'postgres' ? 0 : LIVE_MARKS.rows + 1,
-			})
-			await world.commit('delete from books')
+			const large = LIVE_MARKS.rows * 5
+			for (const count of [LIVE_MARKS.rows + 1, large]) {
+				expect(await world.commit(books(count))).toEqual({
+					topics: expect.arrayContaining(['books@*', 'books@shelf/a']),
+					marked: [],
+					// Postgres writes no mark of a large statement at all; SQLite sees one row at a time.
+					marks: dialect === 'postgres' && count === large ? 0 : count,
+				})
+				await world.commit('delete from books')
+			}
 
 			expect(await after(world, BOOK)).toHaveLength(2 * LIVE_READERS)
 			await world.commit("insert into loans values ('1', 'one more')")
@@ -304,5 +324,5 @@ test('on SQLite what earlier transactions told, and nobody took yet, does not co
 	sql.exec(`insert into fabrika_live_changes (topic, at, batch)
 with recursive c (n) as (select 1 union all select n + 1 from c where n < ${LIVE_MARKS.topics + 100}) select 't' || n, 0, 'earlier' from c`)
 	sql.exec(BOOK)
-	expect(sql.exec("select topic from fabrika_live_changes where batch is null and topic = 'books%borrowed=1'").toArray()).toHaveLength(1)
+	expect(sql.exec("select topic from fabrika_live_changes where batch is null and topic = 'books%borrowed=a/1'").toArray()).toHaveLength(1)
 })

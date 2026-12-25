@@ -69,6 +69,7 @@ export class Writes {
 			case 'budget':
 			case 'estimate':
 			case 'cost':
+			case 'rate':
 			case 'price':
 				return this.pick([null, 1, 2, 3])
 			case 'cursor':
@@ -105,9 +106,9 @@ export class Writes {
 		}
 	}
 
-	/** A row of `table` with the columns of `parent` that place it. */
-	insert(table: string, prefix: string, placed: Readonly<Record<string, Value>>, columns: readonly string[]): string {
-		return this.#insert(table, { id: this.id(prefix), ...placed, ...Object.fromEntries(columns.map((column) => [column, this.value(column)])) })
+	/** A row of `table` with its key and the columns that place it. */
+	insert(table: string, id: string, placed: Readonly<Record<string, Value>>, columns: readonly string[]): string {
+		return this.#insert(table, { id, ...placed, ...Object.fromEntries(columns.map((column) => [column, this.value(column)])) })
 	}
 
 	update(table: string, columns: readonly string[], where: string): string {
@@ -161,7 +162,7 @@ export const TABLES: Readonly<
 		prefix: 'n',
 		under: 'tasks',
 		place: { task_id: 'id', project_id: 'project_id', org_id: 'org_id' },
-		columns: ['body', 'visibility', 'shared', 'cost'],
+		columns: ['body', 'visibility', 'shared', 'cost', 'rate'],
 	},
 	files: { prefix: 'f', under: 'tasks', place: { task_id: 'id', project_id: 'project_id', org_id: 'org_id' }, columns: ['name'] },
 	remarks: { prefix: 'r', under: 'projects', place: { project_id: 'id', org_id: 'org_id' }, columns: ['body', 'for_principal'] },
@@ -182,11 +183,19 @@ export const TABLES: Readonly<
 	audits: { prefix: 'a', under: 'projects', place: { project_id: 'id', org_id: 'org_id' }, columns: ['line'] },
 }
 
+/** The tables whose rows may share a key, each unique within what holds it. */
+const TWINS = ['projects', 'papers']
+
 export type World = ReadonlyMap<string, readonly Row[]>
 
 export async function worldOf(backend: { rows(text: string): Promise<readonly Row[]> }): Promise<World> {
 	const world = new Map<string, readonly Row[]>()
-	for (const table of Object.keys(TABLES)) world.set(table, await backend.rows(`select * from ${table} order by id`))
+	for (const table of Object.keys(TABLES)) {
+		world.set(
+			table,
+			await backend.rows(`select * from ${table} order by id${TWINS.includes(table) ? ', org_id' : ''}${table === 'papers' ? ', project_id' : ''}`),
+		)
+	}
 	return world
 }
 
@@ -198,7 +207,12 @@ export function insertion(writes: Writes, world: World, table: string): string |
 	if (spec.under !== null && parents.length === 0) return undefined
 	const parent = spec.under === null ? {} : writes.pick(parents)
 	const placed = Object.fromEntries(Object.entries(spec.place).map(([column, from]) => [column, String(Reflect.get(parent, from))]))
-	return writes.insert(table, spec.prefix, placed, spec.columns)
+	// Now and then a key that another node has already and this one has not.
+	const taken = TWINS.includes(table) && writes.chance(0.4) ? world.get(table) ?? [] : []
+	const twin = taken.map((row) => String(row['id'])).find((id) =>
+		!taken.some((row) => row['id'] === id && Object.entries(placed).every(([column, value]) => row[column] === value))
+	)
+	return writes.insert(table, twin ?? writes.id(spec.prefix), placed, spec.columns)
 }
 
 export function randomWrite(writes: Writes, world: World): string {

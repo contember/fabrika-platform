@@ -54,6 +54,7 @@ describe('live refuses', () => {
 		['to publish no column', { published: { columns: [] } }, 'live.published.columns names no column'],
 		['to publish and say no column', { published: { when: { state: { eq: 'out' } } } }, 'live.published.columns names no column'],
 		['to publish a column the table lacks', { published: { columns: ['pages'] } }, 'live.published.columns names pages, which is not a column'],
+		["to publish the row's version", { published: { columns: ['title', 'version'] } }, "live.published.columns names version, the row's version"],
 		['to publish what it ignores', { ignore: ['opened'], published: { columns: ['opened'] } }, 'live.ignore names opened, which live.published shows'],
 		['to publish by another row', { published: { when: { 'shelf_id.name': { eq: 'A' } }, columns: ['title'] } }, 'reads more than the row itself'],
 		['a field of published it does not know', { published: { columns: ['title'], to: 'all' } }, 'to'],
@@ -85,6 +86,18 @@ describe('live says', () => {
 				['books.published', 'published', ['state', 'title']],
 				['books:price', 'columns', ['price']],
 			])
+	})
+
+	test('a column every action reads is kept apart where two of them read by a condition of their own', () => {
+		const everybody = { columns: { price: { read: ['price.read', 'books.read'] } } }
+		const out = { state: { eq: 'out' } }
+		expect(kinds(told(undefined, { ...everybody, when: { 'books.read': out } }))).not.toContainEqual([expect.any(String), 'columns', ['price']])
+		const apart = kinds(told(undefined, { ...everybody, when: { 'books.read': out, 'price.read': { state: { eq: 'new' } } } }))
+		expect(apart?.filter(([, kind]) => kind === 'columns')).toHaveLength(2)
+		expect(apart?.filter(([, kind]) => kind === 'rows').map(([, , columns]) => columns)).toEqual([
+			[...open, 'opened'].sort(),
+			[...open, 'opened'].sort(),
+		])
 	})
 
 	test('the view of a stream and the rows that are published, and nothing of either where neither is declared', () => {

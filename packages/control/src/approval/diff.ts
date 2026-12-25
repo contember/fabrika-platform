@@ -2801,7 +2801,7 @@ function publishedChanges(name: string, was: LiveStreamArtifact | undefined, is:
 	return [widening(line)]
 }
 
-/** `live.readers`: whom the view lists is the relation's own line; here only that they now hear at once. */
+/** `live.readers`: whom the view lists is the relation's own line; here that they now hear of a write, and when it was. */
 function readerChanges(name: string, from: TablePolicyArtifact['live'], to: LiveTableArtifact): Line[] {
 	const views = (live: TablePolicyArtifact['live']): string[] =>
 		[...new Set((live?.streams ?? []).flatMap((stream) => stream.readers?.view ?? []))].sort()
@@ -2809,10 +2809,10 @@ function readerChanges(name: string, from: TablePolicyArtifact['live'], to: Live
 	return [
 		...after.filter((view) => !before.includes(view))
 			.map((view) =>
-				neutral(`An open page of whoever view \`${view}\` lists hears at once that a row of \`${name}\` changed; the view is asked after each write`)
+				widening(`An open page of whoever view \`${view}\` lists hears at once that a row of \`${name}\` changed; the view is asked after each write`)
 			),
 		...before.filter((view) => !after.includes(view)).map((view) =>
-			neutral(`An open page of whoever view \`${view}\` lists asks by the clock whether a row of \`${name}\` changed`)
+			narrowing(`An open page of whoever view \`${view}\` lists asks by the clock whether a row of \`${name}\` changed`)
 		),
 	]
 }

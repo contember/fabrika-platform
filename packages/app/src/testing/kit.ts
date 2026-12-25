@@ -997,9 +997,10 @@ export function bootTestKit<C extends AnyContract>(
 	}
 
 	// What a deploy puts in place for `realtime`, before the kit's first call: without it, no page would hear of a change.
-	const triggers = artifact.realtime !== true || options.database === undefined
+	// Without `realtime` the database gets none, also where an earlier kit of a live application had it.
+	const triggers = options.database === undefined
 		? null
-		: testLiveTriggers(options.database, contractLiveTables(artifact))
+		: testLiveTriggers(options.database, artifact.realtime === true ? contractLiveTables(artifact) : {})
 	triggers?.catch(() => {})
 	// The requests, job runs and due-job runs still running: a takeover waits for them, since they read the binding it moves.
 	const running = new Set<Promise<void>>()

@@ -368,6 +368,7 @@ async function migrate(
 		store: instance.records,
 		bundles: migrationBundles(migrations),
 		triggers,
+		log: (line) => console.warn(`fabrika: ${line}`),
 		version: instance.version,
 		bookmark: instance.bookmark,
 		apply: policy === 'apply',

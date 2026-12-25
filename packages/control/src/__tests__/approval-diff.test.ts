@@ -421,12 +421,12 @@ describe('classifyAccess', () => {
 		const asking = snapshot(realtime, told(null, [{ name: 'notes%reads', when: null, columns: ['id'], kind: 'rows', readers }]))
 		expect(said(none, asking)).toEqual([
 			{
-				effect: 'neutral',
+				effect: 'widens',
 				line: 'An open page of whoever view `note_readers` lists hears at once that a row of `notes` changed; the view is asked after each write',
 			},
 		])
 		expect(said(asking, none)).toEqual([{
-			effect: 'neutral',
+			effect: 'narrows',
 			line: 'An open page of whoever view `note_readers` lists asks by the clock whether a row of `notes` changed',
 		}])
 	})
