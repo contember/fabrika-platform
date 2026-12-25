@@ -6,10 +6,12 @@ import type { LiveAccessArtifact, LiveStreamArtifact } from '@fabrika/auth-core'
 import { runFixedStatement, type Session } from './database'
 import { QueryRefusedError } from './errors'
 import { EVERYWHERE, type LiveTables, topicNode, topicOf } from './live-tables'
-import { conditionSql, LIVE_GAINED, LIVE_LOST, LIVE_MARK, LIVE_MARKS, markedKey, markedRowSql, quoted } from './live-triggers'
+import { conditionSql, LIVE_GAINED, LIVE_LOST, LIVE_MARK, LIVE_MARKS, LIVE_TOPIC_BYTES, markedKey, markedRowSql, quoted } from './live-triggers'
 
 /** How many readers, counted for each row, a view may answer with: past that none is told by name, and their pages ask by the clock. */
 export const LIVE_READERS = 1000
+/** How long one view may take to answer on Postgres: it holds a connection that a write may be waiting for. */
+export const LIVE_READERS_MS = 2_000
 
 /** The marks of one view in one transaction. */
 export interface MarkedRows {
@@ -24,7 +26,7 @@ export interface MarkedRows {
 }
 
 /** People whose access a transaction changed, some of them named by the row of another table that holds their id. */
-export type ChangedAccess = (session: Session) => Promise<readonly string[]>
+export type ChangedAccess<Everybody = never> = (session: Session) => Promise<readonly string[] | Everybody>
 
 /** What one transaction wrote into `fabrika_live_changes`. */
 export interface Told {
@@ -32,10 +34,8 @@ export interface Told {
 	readonly topics: readonly string[]
 	/** The rows to ask a view about. */
 	readonly marked: readonly MarkedRows[]
-	/** Whoever lost access to something by it; `null` where nobody did. */
-	readonly lost: ChangedAccess | null
-	/** What stands for those of them whom no path of `tables` leads to: only another release knows who they are. */
-	readonly unknown: readonly string[]
+	/** Whoever lost access to something by it, which may be anybody: that answers `null`. And `null` itself where nobody did. */
+	readonly lost: ChangedAccess<null> | null
 	/** Whoever has access to something more. */
 	readonly gained: ChangedAccess | null
 }
@@ -88,12 +88,16 @@ export function toldOf(tables: LiveTables, written: readonly string[]): Told {
 			view: readers.view,
 			name,
 			marks,
-			topics: (session) => askView(tables, session, table, readers, rows),
+			topics: (session) =>
+				session.dialect === 'sqlite' ? askView(tables, session, table, readers, rows) : session.transaction(async (own) => {
+					await runFixedStatement(own, `set local statement_timeout = ${LIVE_READERS_MS}`, [])
+					return await askView(tables, own, table, readers, rows)
+				}),
 		})),
-		lost: accessOf(paths, lost),
-		unknown: lost.filter((name) => !name.startsWith('#') && ![...paths.keys()].some((path) => name.startsWith(path))).map((name) =>
-			`${LIVE_LOST}${name}`
-		),
+		// `LIVE_EVERYBODY` leads to nobody, and neither does what another release wrote by a relation that this one lacks.
+		lost: lost.every((name) => name.startsWith('#') || [...paths.keys()].some((path) => name.startsWith(path)))
+			? accessOf(paths, lost)
+			: async () => null,
 		gained: accessOf(paths, gained),
 	}
 }
@@ -114,11 +118,13 @@ function accessOf(paths: ReadonlyMap<string, NonNullable<LiveAccessArtifact['thr
 				)
 				for (const row of found) {
 					const person: unknown = typeof row === 'object' && row !== null ? Reflect.get(row, 'person') : undefined
-					if (typeof person === 'string') people.add(person)
+					// Whoever it names is told to a hub, and no text of any length is a person's.
+					if (typeof person === 'string' && person.length <= LIVE_TOPIC_BYTES) people.add(person)
 				}
 			}
 		}
-		return [...people]
+		// The empty id is nobody's.
+		return [...people].filter((person) => person !== '')
 	}
 }
 

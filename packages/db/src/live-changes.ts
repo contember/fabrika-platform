@@ -2,12 +2,12 @@
 // the open pages: read in that transaction right before its commit, told after it, and deleted once it was told. What
 // nobody told, because the process died between the two or the hub did not answer, somebody else finds here later.
 
-import { runFixedStatement, type Session, type SqlDialect } from './database'
+import { runFixedStatement, type Session } from './database'
 import { QueryRefusedError } from './errors'
 import type { DialectTexts } from './job-leases'
 import { type Told, toldOf } from './live-readers'
 import type { LiveTables } from './live-tables'
-import { LIVE_LOST } from './live-triggers'
+import { LIVE_LOST, liveStanding } from './live-triggers'
 import { LIVE_CHANGES_TABLE } from './migrations'
 
 /** How long a change waits for the transaction that made it to tell it, before somebody else does. */
@@ -15,8 +15,7 @@ export const LIVE_LEFT_MS = 5_000
 /**
  * Nobody waits for an older change: whoever holds a grant now read the rows since, as no grant lasts longer than half of
  * this. It also bounds what a hub that never answers leaves in the table. A transaction may take as long before it commits,
- * so its newest row says how old it is, and whose access ended is kept until it was told. What a release cannot read of that
- * it keeps this long for another one.
+ * so its newest row says how old it is, and whose access ended is kept until it was told.
  */
 export const LIVE_FORGOTTEN_MS = 10 * 60_000
 /** How many transactions one look finds: each has a thousand topics and a statement's more at most. */
@@ -48,25 +47,30 @@ export interface LiveChanges {
 	 * most, the ones after the key `after`.
 	 */
 	left(session: Session, after: string | null): Promise<readonly LiveBatch[]>
-	/**
-	 * Whose access ended and nobody told, however lately: of `LIVE_LEFT_AT_ONCE` transactions at most, those after the one
-	 * whose `key` is `after`, and nothing else of them.
-	 */
-	ends(session: Session, after: string | null): Promise<readonly LiveBatch[]>
-	/**
-	 * Deletes whose access `batch` ended, once that was told, but for `unknown`, which another release has to tell; that goes
-	 * `LIVE_FORGOTTEN_MS` after it was written. Answers whether nothing of it stays. An end is deleted in no other way.
-	 */
-	ended(session: Session, batch: LiveBatch, unknown: readonly string[]): Promise<boolean>
-	/** Deletes the rest of `batch` once it was told, but for the topics in `kept`, which are to be told yet. */
-	forget(session: Session, batch: LiveBatch, kept?: readonly string[]): Promise<void>
+	/** Names the triggers of `tables`: the release that has these is told of changes only while it finds that in the table. */
+	standing(tables: LiveTables): string
+	/** What waits before any change may be told, however lately it was written. */
+	waiting(session: Session): Promise<{
+		/** Whose access ended by the oldest transaction that ended any and was not told; `null` where all were. */
+		readonly end: LiveBatch | null
+		/** `standing` of the triggers in the database; `null` while a deploy changes them, or where they do not fit it. */
+		readonly standing: string | null
+	}>
+	/** Deletes whose access `batch` ended, once that was told. An end is deleted in no other way. */
+	ended(session: Session, batch: LiveBatch): Promise<void>
+	/** Deletes the rest of `batch` once it was told. */
+	forget(session: Session, batch: LiveBatch): Promise<void>
 }
 
 const T = LIVE_CHANGES_TABLE
-const IS_END = `(topic like '${LIVE_LOST}%')`
+/** As the index on them says it. */
+const IS_END = `substr(topic, 1, 1) = '${LIVE_LOST}'`
+/** The transaction of the one row that is of none: `standing`. It comes before every other. */
+const NO_TX = '0'
+const NO_BATCH = ''
 const OWN = 'tx = pg_current_xact_id_if_assigned()'
 const POSTGRES_ROWS =
-	`select tx::text as key, coalesce((extract(epoch from min(at) filter (where not ${IS_END}) over (partition by tx)) * 1000000)::bigint::text, '') as at, topic from ${T}`
+	`select tx::text as key, coalesce((extract(epoch from min(at) filter (where not (${IS_END})) over (partition by tx)) * 1000000)::bigint::text, '') as at, topic from ${T}`
 const POSTGRES_AGO = (ms: number): string => `clock_timestamp() - interval '${ms} milliseconds'`
 
 /** One transaction writes at a time, so what waits is its own, or an earlier one's that nobody took. */
@@ -84,23 +88,20 @@ const TAKE: DialectTexts = {
 	sqlite: `insert into ${T} (topic, at) select value, ?2 from json_each(?1) where true on conflict do nothing`,
 }
 const DROP: DialectTexts = { postgres: `${SETTLED}; delete from ${T} where ${OWN}`, sqlite: `delete from ${T} where batch is null` }
-const forgotten = (transaction: string, ago: string): string =>
-	`delete from ${T} where not ${IS_END} and ${transaction} in (select ${transaction} from ${T} group by ${transaction} having max(at) < ${ago})`
-const FORGET_OLD: DialectTexts = { postgres: forgotten('tx', POSTGRES_AGO(LIVE_FORGOTTEN_MS)), sqlite: forgotten('batch', '?1') }
+const forgotten = (transaction: string, none: string, ago: string): string =>
+	`delete from ${T} where not (${IS_END}) and ${transaction} in (select ${transaction} from ${T}
+where ${transaction} > '${none}' group by ${transaction} having max(at) < ${ago})`
+const FORGET_OLD: DialectTexts = { postgres: forgotten('tx', NO_TX, POSTGRES_AGO(LIVE_FORGOTTEN_MS)), sqlite: forgotten('batch', NO_BATCH, '?1') }
 const POSTGRES_LEFT = `${POSTGRES_ROWS} where tx in (select distinct tx from ${T}
 where at < ${POSTGRES_AGO(LIVE_LEFT_MS)} and tx > $1::xid8 order by tx limit ${LIVE_LEFT_AT_ONCE}) order by tx`
 const SQLITE_LEFT = `select batch as key, '' as at, topic from ${T}
 where batch in (select distinct batch from ${T} where at < ?1 and batch > ?2 order by batch limit ${LIVE_LEFT_AT_ONCE}) order by batch`
-const waitingEnds = (key: string, transaction: string, after: string): string =>
-	`select ${key} as key, '' as at, topic from ${T} where ${IS_END} and ${transaction} in (select distinct ${transaction} from ${T}
-where ${IS_END} and ${transaction} > ${after} order by ${transaction} limit ${LIVE_LEFT_AT_ONCE}) order by ${transaction}`
-const ENDS: DialectTexts = { postgres: waitingEnds('tx::text', 'tx', '$1::xid8'), sqlite: waitingEnds('batch', 'batch', '?1') }
+const waiting = (key: string, transaction: string, none: string): string =>
+	`select ${key} as key, '' as at, topic from ${T} where ${IS_END} and ${transaction} = (select ${transaction} from ${T}
+where ${IS_END} and ${transaction} is not null order by ${transaction} limit 1)
+union all select ${key}, '', topic from ${T} where ${transaction} = '${none}'`
+const WAITING: DialectTexts = { postgres: waiting('tx::text', 'tx', NO_TX), sqlite: waiting('batch', 'batch', NO_BATCH) }
 const OF_BATCH: DialectTexts = { postgres: 'tx = $1::xid8', sqlite: 'batch = ?1' }
-/** As in `keysOf` of live-readers.ts: a Durable Object binds a hundred values at most. */
-const bindTopics = (dialect: SqlDialect, topics: readonly string[]): { readonly listed: string; readonly bound: readonly string[] } =>
-	dialect === 'postgres'
-		? { listed: topics.map((_, index) => `$${index + 2}`).join(', '), bound: topics }
-		: { listed: 'select value from json_each(?2)', bound: [JSON.stringify(topics)] }
 
 /**
  * What was written outside every transaction that names a batch is of one from here on: by hand, or by a runtime that has
@@ -143,31 +144,21 @@ export function liveChanges(): LiveChanges {
 			if (after === null) await takingLoose(session, (own) => run(own, FORGET_OLD, [now - LIVE_FORGOTTEN_MS]))
 			return batchesOf(
 				session.dialect === 'postgres'
-					? await runFixedStatement(session, POSTGRES_LEFT, [after ?? '0'])
-					: await runFixedStatement(session, SQLITE_LEFT, [now - LIVE_LEFT_MS, after ?? '']),
+					? await runFixedStatement(session, POSTGRES_LEFT, [after ?? NO_TX])
+					: await runFixedStatement(session, SQLITE_LEFT, [now - LIVE_LEFT_MS, after ?? NO_BATCH]),
 			)
 		},
-		ends: async (session: Session, after: string | null): Promise<readonly LiveBatch[]> =>
-			batchesOf(await takingLoose(session, (own) => run(own, ENDS, [after ?? (own.dialect === 'postgres' ? '0' : '')], 1))),
-		async ended(session: Session, { key }: LiveBatch, unknown: readonly string[]): Promise<boolean> {
-			const its = `${IS_END} and ${OF_BATCH[session.dialect]}`
-			if (unknown.length === 0) {
-				await runFixedStatement(session, `delete from ${T} where ${its}`, [key])
-				return true
-			}
-			const { listed, bound } = bindTopics(session.dialect, unknown)
-			const ago = session.dialect === 'postgres' ? POSTGRES_AGO(LIVE_FORGOTTEN_MS) : String(Date.now() - LIVE_FORGOTTEN_MS)
-			await runFixedStatement(session, `delete from ${T} where ${its} and (topic not in (${listed}) or at < ${ago})`, [key, ...bound])
-			return (await runFixedStatement(session, `select 1 as one from ${T} where ${its} limit 1`, [key])).length === 0
+		standing: liveStanding,
+		async waiting(session: Session) {
+			const found = batchesOf(await takingLoose(session, (own) => run(own, WAITING, [])))
+			const isMark = ({ key }: LiveBatch): boolean => key === (session.dialect === 'postgres' ? NO_TX : NO_BATCH)
+			return { end: found.find((batch) => !isMark(batch)) ?? null, standing: found.find(isMark)?.written[0] ?? null }
 		},
-		async forget(session: Session, { key }: LiveBatch, kept: readonly string[] = []): Promise<void> {
-			const its = `not ${IS_END} and ${OF_BATCH[session.dialect]}`
-			const { listed, bound } = bindTopics(session.dialect, kept)
-			await runFixedStatement(
-				session,
-				`delete from ${T} where ${its}${kept.length === 0 ? '' : ` and topic not in (${listed})`}`,
-				kept.length === 0 ? [key] : [key, ...bound],
-			)
+		async ended(session: Session, { key }: LiveBatch): Promise<void> {
+			await runFixedStatement(session, `delete from ${T} where ${IS_END} and ${OF_BATCH[session.dialect]}`, [key])
+		},
+		async forget(session: Session, { key }: LiveBatch): Promise<void> {
+			await runFixedStatement(session, `delete from ${T} where not (${IS_END}) and ${OF_BATCH[session.dialect]}`, [key])
 		},
 	})
 }

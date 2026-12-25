@@ -1502,10 +1502,14 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   database `testDatabase` opened, before its first call.
 - What nobody told within 5 s, because the process died or the hub was away, the next write or renewal of any process
   tells. After ten minutes it is deleted, but for whose access ended.
-- While two releases run, or after a rollback, access may end by a relation the running release does not know. It then
-  tells of no change, and its pages refresh by the clock, until the release that knows the relation told whose access it
-  was, or for ten minutes. The log of each process says `live_end_unknown` once.
-- A migration writes nothing down, and one that drops or retypes a column so that a trigger could not run drops the table's
+- The views of `readers` are asked by one round at a time in a process, after the rest was told and for two seconds each at
+  most. A view that fails or takes longer is not asked again: the log says `live_readers_failed`, and its readers' pages
+  find out by the clock.
+- **A deploy that migrates, or changes a trigger, closes every live connection.** Nobody knows whose access a migration took
+  away, so everybody's grants end with it. The pages keep what they show, connect again after 5 to 8 s and read. The release
+  that still serves tells of no change from then on, and its pages refresh by the clock until they load the next one. After
+  a rollback the same happens in the other direction.
+- A migration writes no change down, and one that drops or retypes a column so that a trigger could not run drops the table's
   live triggers with it. They are back after the last migration. What is written in between is told to nobody.
 - A deploy that would leave a live table without triggers fails before it changes any: with `live_triggers_missing`, which
   names what the database lacks, usually a column that a migration dropped and the policy still reads, or with

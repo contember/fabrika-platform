@@ -30,7 +30,7 @@ const [MINE, THEIRS] = ['m'.repeat(22), 't'.repeat(22)]
 class FakeHub implements LivePort {
 	readonly opened: { readonly caller: LiveCaller; readonly protocol: string | null }[] = []
 	readonly renewed: { readonly connection: string; readonly caller: LiveCaller }[] = []
-	readonly removed: string[] = []
+	readonly removed: (string | null)[] = []
 	away = false
 
 	open(_request: Request, caller: LiveCaller, protocol: string | null): Promise<Response> {

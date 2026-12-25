@@ -4,7 +4,7 @@
 // lock here. It ends by reading the catalog again.
 
 import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
-import { LIVE_NEW_ROWS, LIVE_OBJECT_PREFIX, LIVE_OFF_SETTING, LIVE_OLD_ROWS, type LiveTriggerFunction } from './live-trigger-names'
+import { LIVE_EVERYBODY, LIVE_NEW_ROWS, LIVE_OBJECT_PREFIX, LIVE_OFF_SETTING, LIVE_OLD_ROWS, type LiveTriggerFunction } from './live-trigger-names'
 import { PostgresMigrationError } from './postgres-migration-error'
 
 /** Postgres gives a trigger with transition tables one kind of statement only. `type` is the catalog's `tgtype` of it. */
@@ -183,6 +183,24 @@ function changesOf(schema: string, made: LiveTriggerFunction, now: Installed): s
 const strayOf = (standing: ReadonlyMap<string, string>): string[] =>
 	[...standing.keys()].filter((name) => !TRIGGERS.some((trigger) => trigger.name === name))
 
+/**
+ * From here on no release's triggers stand, or only those of `standing`, and everybody's access may have ended: a migration
+ * tells of nothing it does, and another contract may give access in another way. It does nothing where that is so already,
+ * since no page is granted anything until some stand again, and in an application that never had any. A release that does not find the table as it knows it tells nobody anything.
+ */
+export function endLiveStanding(schema: string, standing = ''): string {
+	const changes = `${quoted(schema)}.${CHANGES_TABLE}`
+	return `DO ${TRIAL_TAG} BEGIN
+	IF pg_catalog.to_regclass('${changes}') IS NOT NULL THEN
+		DELETE FROM ${changes} WHERE tx = '0' AND topic <> '${standing}';
+		IF FOUND THEN
+			INSERT INTO ${changes} (tx, topic) VALUES (pg_catalog.pg_current_xact_id(), '${LIVE_EVERYBODY}');
+		END IF;
+	END IF;
+EXCEPTION WHEN undefined_column THEN NULL;
+END ${TRIAL_TAG}`
+}
+
 /** The live triggers a deploy puts in place, and where it says what it changed. */
 export interface LiveTriggersStep {
 	/** `null` for a release whose contract does not read: it migrates only a database without live triggers (`refuseUnread`). */
@@ -218,7 +236,8 @@ export interface LiveTriggersOptions {
  * keeps the triggers it has. Fails with `live_triggers_mismatch` where the catalog then holds anything else.
  *
  * Only a database ahead of the contract, as after a rollback, may have a table the triggers do not fit. That table gets
- * none, so the application writes on, and its open pages ask by the clock.
+ * none, so the application writes on, and its open pages ask by the clock, as those of any release that does not find its
+ * triggers standing.
  */
 export async function installLiveTriggers(
 	db: SqlDatabase,
@@ -227,6 +246,13 @@ export async function installLiveTriggers(
 	{ settings = () => [], ahead = false }: LiveTriggersOptions = {},
 ): Promise<LiveTriggersResult> {
 	const run = (statements: readonly string[]) => db.batch([...settings(), ...statements.map((statement) => db.prepare(statement))])
+	/** The release that serves tells nobody anything from before the first trigger is another one. */
+	let ended = false
+	const change = async (statements: readonly string[]): Promise<void> => {
+		if (!ended) await run([endLiveStanding(schema)])
+		ended = true
+		await run(statements)
+	}
 	const now = await installed(db, schema)
 	if (!ahead) assertNoneForeign(now.foreign)
 	const lacks = ({ table, reads }: LiveTriggerFunction): string[] => {
@@ -257,19 +283,26 @@ export async function installLiveTriggers(
 	const changed: string[] = []
 	for (const [table, triggers] of now.triggers) {
 		if (live.has(table)) continue
-		await run([...triggers.keys()].map((name) => dropTrigger(schema, table, name)))
+		await change([...triggers.keys()].map((name) => dropTrigger(schema, table, name)))
 		changed.push(table)
 	}
 	for (const made of live.values()) {
 		const changes = changesOf(schema, made, now)
 		if (changes.length === 0) continue
-		await run(changes)
+		await change(changes)
 		changed.push(made.table)
 	}
 	const kept = new Set([...live.values()].map((made) => made.name))
 	const dropped = [...now.functions.keys()].filter((name) => !kept.has(name))
-	if (dropped.length > 0) await run(dropped.map((name) => `DROP FUNCTION ${quoted(schema)}.${escaped(name)}()`))
-	if (changed.length > 0 || dropped.length > 0) assertInstalled([...live.values()], await installed(db, schema))
+	if (dropped.length > 0) await change(dropped.map((name) => `DROP FUNCTION ${quoted(schema)}.${escaped(name)}()`))
+	if (ended) assertInstalled([...live.values()], await installed(db, schema))
+	const [first] = wanted
+	if (first !== undefined && untold.length === 0) {
+		await run([
+			endLiveStanding(schema, first.standing),
+			`INSERT INTO ${quoted(schema)}.${CHANGES_TABLE} (tx, topic) VALUES ('0', '${first.standing}') ON CONFLICT DO NOTHING`,
+		])
+	}
 	const stray = [...now.triggers].flatMap(([table, standing]) => strayOf(standing).map((name) => `${table}.${name}`))
 	return {
 		changed,

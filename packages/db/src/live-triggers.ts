@@ -3,8 +3,15 @@
 // the same transaction. Postgres judges a whole statement at once over its transition tables, SQLite row by row.
 
 import type { ConditionArtifact, LiveAccessArtifact, LiveStreamArtifact, LiveTableArtifact } from '@fabrika/auth-core'
-import { sha256Hex } from '@fabrika/auth-core'
-import { LIVE_NEW_ROWS, LIVE_OBJECT_PREFIX, LIVE_OFF_SETTING, LIVE_OLD_ROWS, type LiveTriggerFunction } from '@fabrika/platform-node/sql'
+import { canonicalJson, sha256Hex } from '@fabrika/auth-core'
+import {
+	LIVE_EVERYBODY,
+	LIVE_NEW_ROWS,
+	LIVE_OBJECT_PREFIX,
+	LIVE_OFF_SETTING,
+	LIVE_OLD_ROWS,
+	type LiveTriggerFunction,
+} from '@fabrika/platform-node/sql'
 import { PolicyError } from './errors'
 import { isPlainIdentifier } from './identifier'
 import type { LiveTables } from './live-tables'
@@ -16,10 +23,21 @@ type Dialect = 'postgres' | 'sqlite'
 export interface SqliteLiveTrigger {
 	readonly name: string
 	readonly table: string
+	/** `LiveTriggerFunction.standing`: names all triggers of the contract. */
+	readonly standing: string
 	/** The columns of the table it reads: without one of them a write there would fail. */
 	readonly reads: readonly string[]
 	readonly sql: string
 }
+
+/**
+ * What the topics mean, beside the contract. It moves when a release reads what another wrote as something else, and not
+ * when the triggers only write the same in a better way: the platform's release writes them, the application's reads them.
+ */
+const LIVE_FORM = 1
+
+/** `LiveTriggerFunction.standing` of the triggers of `tables`. */
+export const liveStanding = (tables: LiveTables): string => `!${sha256Hex(`${LIVE_FORM} ${canonicalJson(tables)}`)}`
 
 /**
  * How many changes the triggers mark for the readers of an access view (`live.readers`, `live-readers.ts`): none of a
@@ -159,10 +177,14 @@ export const markedRowSql = (dialect: Dialect, live: LiveTableArtifact, row: str
 /** The key of a row that a mark names. */
 export const markedKey = (row: string): string => row.slice(row.lastIndexOf('/') + 1).replaceAll('~1', '/').replaceAll('~0', '~')
 
-/** Whom `row` gives access by one rule: their id, or the row of another table that holds it. */
+/**
+ * Whom `row` gives access by one rule: their id, or the row of another table that holds it. An id that is too long is
+ * nobody's, but behind a key that is too long somebody may stand, whom the end of everybody's names too.
+ */
 const givenTo = (dialect: Dialect, sign: string, { person, through }: LiveAccessArtifact, row: string): string => {
 	const via = through === null ? '#' : `${[through.table, through.key, through.column].join('.')}${LIVE_MARK}`
-	return `'${sign}${via}' || cast(${row}.${quoted(person)} as ${dialect === 'postgres' ? 'pg_catalog.' : ''}text)`
+	const given = `'${sign}${via}' || cast(${row}.${quoted(person)} as ${dialect === 'postgres' ? 'pg_catalog.' : ''}text)`
+	return sign === LIVE_LOST && through !== null ? `case when ${fits(dialect, given)} is false then '${LIVE_EVERYBODY}' else ${given} end` : given
 }
 
 /**
@@ -338,7 +360,7 @@ const sameRow = (live: LiveTableArtifact, key: string): string =>
 		...placesOf(live).map(({ column }) => `n.${quoted(column)} is not distinct from o.${quoted(column)}`),
 	].join(' and ')
 
-function postgresFunction(schema: string, table: string, live: LiveTableArtifact): LiveTriggerFunction {
+function postgresFunction(schema: string, table: string, live: LiveTableArtifact, standing: string): LiveTriggerFunction {
 	const changes = `${quoted(schema)}.${LIVE_CHANGES_TABLE}`
 	const transaction = 'pg_catalog.pg_current_xact_id()'
 	const writeAll = (selected: string): string =>
@@ -399,6 +421,7 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 	return {
 		name: objectName(table),
 		table,
+		standing,
 		reads: readsOf(live),
 		body: `begin
 	if pg_catalog.current_setting('${LIVE_OFF_SETTING}', true) = 'on' then
@@ -418,7 +441,8 @@ end
 
 /** The function of each live table by the contract, for the step after the migrations (`installLiveTriggers`). */
 export function postgresLiveTriggers(schema: string, tables: LiveTables): readonly LiveTriggerFunction[] {
-	return Object.entries(tables).map(([table, live]) => postgresFunction(schema, table, live))
+	const standing = liveStanding(tables)
+	return Object.entries(tables).map(([table, live]) => postgresFunction(schema, table, live, standing))
 }
 
 /** How many bytes a statement may have; a Durable Object takes 100 KB. */
@@ -444,6 +468,7 @@ export function sqliteLiveTriggers(tables: LiveTables): readonly SqliteLiveTrigg
 			`case when exists (select 1 ${waiting} and topic = '${LIVE_MARK}') then null
 	when (select count(*) from (select 1 ${waiting} limit ${LIVE_MARKS.topics})) < ${LIVE_MARKS.topics} then ${topic} else '${LIVE_MARK}' end`
 		)
+	const standing = liveStanding(tables)
 	return Object.entries(tables).flatMap(([table, live]) => {
 		const reads = readsOf(live)
 		const triggers = (event: string, statement: (live: LiveTableArtifact) => string): SqliteLiveTrigger[] => {
@@ -456,7 +481,7 @@ export function sqliteLiveTriggers(tables: LiveTables): readonly SqliteLiveTrigg
 					const half = Math.ceil(part.streams.length / 2)
 					add({ ...part, streams: part.streams.slice(0, half) })
 					add({ ...part, streams: part.streams.slice(half), access: [] })
-				} else if (body !== '') made.push({ name, table, reads, sql })
+				} else if (body !== '') made.push({ name, table, standing, reads, sql })
 			}
 			add(live)
 			return made

@@ -44,7 +44,7 @@ export interface LiveSite {
 export function liveSite(reach: LiveReach, site: string, check: () => void, origin: string | null = null): LiveSite {
 	let written: LiveBatch | null = null
 	let committed = false
-	const asked = new Map<string, LiveEnd>()
+	const asked = new Map<string, LiveEnd & { readonly principal: string }>()
 	const close = (person: unknown, options?: unknown): void => {
 		check()
 		const principal = idOf(site, 'the person', person)

@@ -126,7 +126,8 @@ these functions alone: no migration may make or name one, and the step below hol
 
 **A topic has 2,000 bytes at most**, as an entry of an index on Postgres takes 2,704, and a longer one would fail the
 write, also the deletion of a row from before the triggers. A row in a node of a longer name is told for the whole table
-only, and nobody is granted that node. The readers of a row of such a key ask by the clock.
+only, and nobody is granted that node. The readers of a row of such a key ask by the clock. A longer text where a person's
+id should be is nobody's, and is not written.
 
 **The triggers follow the contract, not the migrations.** They are the only database code that no migration declares, all
 of it under `fabrika_live_`, which a migration may not use. The step that puts them in place is run
@@ -168,8 +169,14 @@ A release whose contract does not read says nothing of its triggers. It is not m
 (`live_triggers_unread`), because its migrations might drop them, and nothing would say which to put back. An
 application that never was live migrates as before.
 
-**Inside a migration nothing is written down.** An application deployed is a new release to every page, so they load
-again anyway, and a backfill of a million rows would only slow the migration down.
+**Inside a migration no change is written down.** An application deployed is a new release to every page, so they load
+again anyway, and a backfill of a million rows would only slow the migration down. Whom it takes access away from nobody
+knows, so it ends everybody's, as below.
+
+**One row of the table says whose triggers stand**: a hash of what they were made of, which the step writes once all of them
+are in place. The first migration of a deploy and the first trigger it touches take it out, in the same transaction. A
+release that does not find its own hash there tells of no change. Its triggers may be gone, or those that stand may leave
+out what its own rules let people read by.
 
 **The digest of a contract leaves the triggers out** (`tables.*.live`), as it is worked out of what the digest already
 covers. Control reads the contract with its own release and the application with its own, and a release that improves the
@@ -188,9 +195,12 @@ whom it takes access away from has to be known before the answer.
   what is older than 5 s and tells it. A page renews twice a minute, so wherever somebody listens somebody tells, and no job
   polls the database. A transaction whose last change is ten minutes old is deleted untold: whoever holds a grant by then
   read the rows later. Only whose access it took away is kept until it was told.
-- **A change has one name, whoever tells it, and is told by itself**, so the hub hears it once. Where a view failed, the
-  rest is told and only the marks of its rows stay, for one more try. What a view answers has a name of its own, so its
-  readers are still named when it answers again, and nobody hears twice of what was told before.
+- **A change has one name, whoever tells it, and is told by itself**, so the hub hears it once, and one that the hub refuses
+  holds up no other.
+- **The views are asked after that, by one round at a time in a process**, about all that came meanwhile, for two seconds
+  each at most on Postgres. So a view that takes 300 ms holds one connection, however much is written, and its readers hear
+  a moment later than the others. What it does not answer nobody asks again, nor what a process that died had yet to ask:
+  those readers find out by the clock.
 - **The page names its own connection** in `Fabrika-Connection`, and the hub hands it on as the change's `origin`, only to
   that connection. A page is not told by whom something changed.
 - Where an environment runs no hub, nobody listens, and what was written down is deleted.
@@ -232,13 +242,15 @@ person keeps their access, and where the hub does not take it, the page goes on 
   promised, and it is wider in one thing: such a change may come although the end was taken and the answer given, for as
   long as another process lags behind the line. Waiting until each process says that it is done would need a list of who is
   there, which nobody has for certain.
-- **An end that a release cannot read waits for one that can.** While a deploy replaces a release, or after a rollback, a
-  trigger may name a path to a person that the running release does not know. It tells the ends it can and of no change,
-  and says so once in the log (`live_end_unknown`), until the other release told whose access that was. Where none is left,
-  it goes on ten minutes after the end was written down, twice as long as a grant lasts. That is counted from the write,
-  since nothing says when a transaction was committed, and a process that counted from when it saw the end first may be gone
-  after each request. So the promise does not hold for an end of that kind in a transaction that stayed open for more than
-  five minutes.
+- **A deploy ends everybody's access once** (`-*`). A migration may delete a membership without a word, and the release
+  before it may let people in by a relation that the next contract gave up, whose rows nobody watches any more. Neither
+  says whose access ended. So the first migration, and the first trigger that the step touches, write down the end of
+  everybody, and so does an end by a relation that the release telling it does not know, as after a rollback. The hub closes
+  all connections, and takes neither a grant nor an admission from before that. Most of these people lost nothing, so their
+  pages keep what they show, connect again after 5 to 8 s, each at a moment of its own, and read.
+- **After that the release before tells of nothing**, as the row that says whose triggers stand is not its own. Its pages
+  ask by the clock until they load the next release. After a rollback the step puts the older triggers and the older row
+  back, which ends everybody's access once more, and that release tells again, also what waited.
 - **An end told late ends what was opened up to the moment it is told.** Nothing says when a transaction was committed, and
   until then a connection was admitted by what it took away. A page that came back meanwhile connects once more.
 - **A write that was under way does not come after it either.** A change carries the time its teller knew that it was
@@ -265,6 +277,8 @@ declared `access`, and a role taken away in IAM, which the proxy finds out withi
   once. Readers of a view are asked about after the commit, so they are told of what the row became.
 - Taking access away from many people at once ends all their connections, a hundred in one message, and their pages all
   come back and read. It is meant for a list of members, and an import into one is a deploy or `psql`.
+- A deploy with a migration or with other triggers ends every connection once or twice, and once more when the Bun
+  processes are replaced. Each time costs a page one handshake and one read of what it shows.
 - **Ids are compared byte by byte**, as the proxy and IAM compare them. Where the collation of a column that names a node
   takes two spellings for one (`citext`, `NOCASE`), a row spelled otherwise than its node is told under a name nobody
   listens to, and its readers find out when their grant ends. So does a person whose id a row spells otherwise than IAM, and
@@ -281,6 +295,9 @@ declared `access`, and a role taken away in IAM, which the proxy finds out withi
 - **A frame that takes single grants back.** The page would keep the rest. But the hub knows no names, the page would have
   to say which of its screens are left, and a grant that was missed leaks. Ending all is one thing that either happened or
   did not, and access is taken away seldom.
+- **Keep an end that a release cannot read until one tells it that can.** It was built. It needed to be known when the
+  other release is gone for good, and that is a guess: ten minutes after the write was one, and a transaction open for longer
+  than five broke it. And it did not see the migration that deletes a membership at all.
 - **A number of a person's access in the database**, moved with each change and compared with each grant. It would catch
   what no hub heard. An update of one row for each person makes two writes that take away the access of the same people
   wait for each other, or fail, and grants end within five minutes anyway.

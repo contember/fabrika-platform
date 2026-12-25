@@ -55,7 +55,7 @@ class Side {
 	}
 }
 
-function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: boolean } = {}) {
+function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: boolean; readonly random?: number } = {}) {
 	const clock = new Clock()
 	const page = { online: true, visible: true, changed: (_restored: boolean): void => {} }
 	const sides: Side[] = []
@@ -75,7 +75,7 @@ function world(options: { readonly live?: 'socket' | 'poll'; readonly blocked?: 
 	client.subscribe(() => statuses.push(client.status))
 	const stop = client.start({ live: options.live ?? 'socket', release: 'v1' }, {
 		clock,
-		random: () => 0.5,
+		random: () => options.random ?? 0.5,
 		page: {
 			online: () => page.online,
 			visible: () => page.visible,
@@ -330,6 +330,23 @@ describe('an access that ends', () => {
 		await clock.pass(0)
 		expect([seen.reads, seen.again, seen.wipes]).toEqual([reads + 1, again, 0])
 		expect(client.status).toMatchObject({ state: 'live', syncedAt: clock.time })
+	})
+
+	test('pages that a deploy ended all at once come back one after another, none before the hub may take it, and read then', async () => {
+		const pages = Array.from({ length: 60 }, (_, index) => world({ random: index / 60 }))
+		const back: number[] = []
+		for (const { last, sides, clock, seen } of pages) {
+			last().hello()
+			await clock.pass(35_000)
+			const at = clock.time
+			last().events.close(LIVE_CLOSE.restart)
+			expect(seen.wipes).toBe(0)
+			while (sides.length === 1) await clock.pass(10)
+			back.push(last().at - at)
+		}
+		expect(Math.min(...back)).toBe(LIVE_LIMITS.clocksMs)
+		const perSecond = [5, 6, 7].map((second) => back.filter((ms) => ms >= second * 1_000 && ms < (second + 1) * 1_000).length)
+		expect(perSecond).toEqual([20, 20, 20])
 	})
 
 	test('a connection that is no longer this person’s goes with what the page shows', async () => {

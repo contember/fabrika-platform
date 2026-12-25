@@ -14,7 +14,7 @@ export const LIVE_PONG = 'pong'
 export const LIVE_CLOSE = Object.freeze({
 	/** The page broke the protocol or its limits. */
 	protocol: 1008,
-	/** The hub lost track of the changes; the page connects again and catches up. */
+	/** The hub lost track of the changes, or of who may hear of them, as when a deploy migrated; the page connects again and catches up. */
 	restart: 1012,
 	/** The application ended it, as for a person it no longer admits: drop what is shown, then ask again. */
 	removed: 4403,

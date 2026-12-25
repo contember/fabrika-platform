@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:tes
 import { z } from 'zod/v4'
 import { generateSchema } from '../codegen'
 import { applicationSchema } from '../database'
-import { postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
+import { liveStanding, postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '../migrations'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '../migrations-sqlite'
 import { readTables } from '../policy'
@@ -52,6 +52,8 @@ const dropped = { name: '20260102000000_note.sql', sql: "alter table books drop 
 const bare = (topics: readonly string[]): string[] => topics.map((topic) => topic.replace(/:[0-9a-f]{12}/, ':price')).sort()
 
 const names = z.array(z.object({ topic: z.string() }))
+/** What a statement told, beside what a deploy leaves of itself. */
+const WRITTEN = "topic not like '!%' and topic <> '-*'"
 
 describe.skipIf(url === undefined)('on Postgres', () => {
 	let appId = ''
@@ -304,7 +306,7 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 				await tx.unsafe(`update ${schema}.books set title = 'Two'`)
 				await tx.unsafe(`delete from ${schema}.books`)
 			})
-			expect(bare(names.parse(await owner.unsafe(`select topic from ${schema}.fabrika_live_changes`)).map((row) => row.topic)))
+			expect(bare(names.parse(await owner.unsafe(`select topic from ${schema}.fabrika_live_changes where ${WRITTEN}`)).map((row) => row.topic)))
 				.toEqual(['books@*', 'books@shelf/a', 'shelves@*', 'shelves@shelf/a'])
 		} finally {
 			await owner.unsafe(`drop owned by ${role}`)
@@ -340,9 +342,12 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 				...dropped,
 				name: '20260103000000_note.sql',
 			}], liveOf([...SHORTER, 'isbn']))
-			await app.unsafe('delete from fabrika_live_changes')
+			await app.unsafe(`delete from fabrika_live_changes where ${WRITTEN}`)
 			await app.unsafe("update books set isbn = '2'")
-			expect(bare(names.parse(await app.unsafe('select topic from fabrika_live_changes')).map((row) => row.topic))).toEqual(['books@*', 'books@shelf/a'])
+			expect(bare(names.parse(await app.unsafe(`select topic from fabrika_live_changes where ${WRITTEN}`)).map((row) => row.topic))).toEqual([
+				'books@*',
+				'books@shelf/a',
+			])
 		} finally {
 			await app.close()
 		}
@@ -358,6 +363,44 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		await deploy(files, {})
 		expect(await kinds()).toEqual([])
 	})
+
+	test('a deploy says whose triggers stand, and that everybody connects anew once it migrated or changed one, but no other', async () => {
+		const files = [initial('jsonb')]
+		/** What the deploy left, each time from a table that holds what it left before. */
+		const left = async (): Promise<string[]> => {
+			const rows = names.parse(await owner.unsafe(`select topic from ${schema}.fabrika_live_changes`)).map((row) => row.topic).sort()
+			await owner.unsafe(`delete from ${schema}.fabrika_live_changes where topic = '-*'`)
+			return rows
+		}
+		await deploy(files, {})
+		expect(await left()).toEqual([])
+		await deploy(files, liveOf())
+		expect(await left()).toEqual([liveStanding(liveOf())])
+		await deploy(files, liveOf())
+		await deploy(files, null)
+		expect(await left()).toEqual([liveStanding(liveOf())])
+		// The contract alone.
+		const other = liveOf(BOOKS, { live: false })
+		await deploy(files, other)
+		expect(await left()).toEqual([liveStanding(other), '-*'])
+		// A migration alone, whatever it does, and each time.
+		await deploy([...files, { name: '20260102000000_a.sql', sql: 'delete from books;' }], other)
+		expect(await left()).toEqual([liveStanding(other), '-*'])
+		// One that failed did nothing.
+		const broken = { name: '20260103000000_b.sql', sql: 'delete from books; select 1 / 0;' }
+		expect(await deploy([...files, { name: '20260102000000_a.sql', sql: 'delete from books;' }, broken], other).catch(() => 'failed')).toBe('failed')
+		expect(await left()).toEqual([liveStanding(other)])
+		// What only a later release fits is nobody's.
+		await deploy(
+			[...files, { name: '20260102000000_a.sql', sql: 'delete from books;' }, { ...dropped, name: '20260103000000_note.sql' }],
+			liveOf(SHORTER),
+		)
+		expect(await left()).toEqual([liveStanding(liveOf(SHORTER)), '-*'])
+		await deploy(files, liveOf())
+		expect(await left()).toEqual(['-*'])
+		await deploy(files, {})
+		expect(await left()).toEqual([])
+	}, 60_000)
 
 	test('an application without `realtime` gets nothing but the empty table', async () => {
 		expect(await deploy([initial('jsonb')], {})).toEqual([])
@@ -571,9 +614,9 @@ describe('on SQLite', () => {
 		}
 		const triggers = () => rows("select name from sqlite_schema where type = 'trigger' order by name").map((row) => String(row['name']))
 		const told = (statement: string): string[] => {
-			storage.sql.exec('delete from fabrika_live_changes')
+			storage.sql.exec(`delete from fabrika_live_changes where ${WRITTEN}`)
 			storage.sql.exec(statement)
-			return bare(rows('select topic from fabrika_live_changes').map((row) => String(row['topic'])))
+			return bare(rows(`select topic from fabrika_live_changes where ${WRITTEN}`).map((row) => String(row['topic'])))
 		}
 		return { storage, boot, triggers, told, lines }
 	}
@@ -585,6 +628,39 @@ describe('on SQLite', () => {
 		expect(triggers()).toEqual(EVERY)
 		expect(told("insert into shelves values ('a', 'A')")).toEqual(['shelves@*', 'shelves@shelf/a'])
 		expect(await boot([initial('text')], liveOf())).toBe(false)
+	})
+
+	test('a boot says whose triggers stand, and that everybody connects anew once it migrated or changed one, but no other', async () => {
+		const { storage, boot } = open()
+		const files = [initial('text')]
+		const left = (): unknown[] => {
+			const rows = storage.sql.exec('select topic from fabrika_live_changes order by topic').toArray().map((row) => row['topic'])
+			storage.sql.exec("delete from fabrika_live_changes where topic = '-*'")
+			return rows
+		}
+		await boot(files, {})
+		expect(left()).toEqual([])
+		await boot(files, liveOf())
+		await boot(files, liveOf())
+		expect(left()).toEqual([liveStanding(liveOf())])
+		const other = liveOf(BOOKS, { live: false })
+		await boot(files, other)
+		expect(left()).toEqual([liveStanding(other), '-*'])
+		await boot([...files, { name: '20260102000000_a.sql', sql: 'delete from books;' }], other)
+		expect(left()).toEqual([liveStanding(other), '-*'])
+		await boot(
+			[...files, { name: '20260102000000_a.sql', sql: 'delete from books;' }, { ...dropped, name: '20260103000000_note.sql' }],
+			liveOf(SHORTER),
+		)
+		expect(left()).toEqual([liveStanding(liveOf(SHORTER)), '-*'])
+		await boot(files, liveOf())
+		expect(left()).toEqual(['-*'])
+		expect(await boot(files, liveOf())).toBe(false)
+		// Whoever took it away by hand gets it back.
+		await boot(files, other)
+		storage.sql.exec("delete from fabrika_live_changes where topic like '!%'")
+		expect(await boot(files, other)).toBe(true)
+		expect(left()).toEqual([liveStanding(other)])
 	})
 
 	test('a new contract alone changes them, also to none', async () => {
@@ -613,7 +689,7 @@ insert into books_new select id, shelf_id, title, details, price from books;
 drop table books;
 alter table books_new rename to books;`,
 		}
-		told('delete from fabrika_live_changes')
+		told('select 1')
 		await boot([initial('text'), dropped, rebuilt], liveOf(SHORTER))
 		expect(triggers()).toEqual(EVERY)
 		expect(told('update books set price = 2')).toEqual(['books:price@*', 'books:price@shelf/a'])

@@ -5,7 +5,8 @@
 // `migrateSqlite` commits each file on its own; `planSqliteMigrations` applies every pending file of every bundle in one
 // transaction, which the migrating boot of an application's object uses (ADR-0069 §3). Runs inside a Worker: no Bun import.
 
-import { LIVE_OBJECT_PREFIX } from '@fabrika/platform-node/sql'
+import { LIVE_EVERYBODY, LIVE_OBJECT_PREFIX } from '@fabrika/platform-node/sql'
+import { LIVE_CHANGES_TABLE } from './migrations'
 
 /** What the runner needs of the database; a Durable Object's `storage.sql.exec` and `storage.transactionSync` fit it. */
 export interface SqliteMigrationTarget {
@@ -24,6 +25,8 @@ export interface SqliteMigrationBundle {
 export interface SqliteTrigger {
 	readonly name: string
 	readonly table: string
+	/** `LiveTriggerFunction.standing`: names all triggers of the contract. */
+	readonly standing: string
 	/** The columns it reads. Where the table lacks one, the trigger is left out: a write there would fail. */
 	readonly reads: readonly string[]
 	/** Its `CREATE TRIGGER`, spelled as `sqlite_schema` keeps it. */
@@ -360,7 +363,26 @@ function holdsTriggers(target: SqliteMigrationTarget, planned: readonly PlannedB
 	const standing = new Map(target.exec(LIVE_TRIGGERS).toArray().map((row) => [row['name'], row['sql']]))
 	const holds = (triggers: readonly SqliteTrigger[]): boolean =>
 		standing.size === triggers.length && triggers.every((trigger) => standing.get(trigger.name) === trigger.sql)
-	return holds(wanted) || (wanted.length > 0 && holds(installable(target, wanted)) && isAhead(target, planned))
+	const [first] = wanted
+	if (holds(wanted)) return first === undefined || standingOf(target) === first.standing
+	return first !== undefined && holds(installable(target, wanted)) && isAhead(target, planned)
+}
+
+const hasTable = (target: SqliteMigrationTarget, name: string): boolean =>
+	target.exec(`SELECT 1 AS present FROM sqlite_schema WHERE type = 'table' AND name = ?`, name).toArray().length > 0
+
+/** What names all the triggers in the database, where whoever put them in place left it. */
+const standingOf = (target: SqliteMigrationTarget): unknown =>
+	hasTable(target, LIVE_CHANGES_TABLE) ? target.exec(`SELECT topic FROM ${LIVE_CHANGES_TABLE} WHERE batch = ''`).toArray()[0]?.['topic'] : undefined
+
+/**
+ * No release's triggers stand from here on, and everybody's access may have ended, by the migrations or by a contract that
+ * gives it in another way (ADR-0106). It writes nothing in an application that never had any.
+ */
+function endStanding(target: SqliteMigrationTarget): void {
+	if (standingOf(target) === undefined) return
+	target.exec(`DELETE FROM ${LIVE_CHANGES_TABLE} WHERE batch = ''`)
+	target.exec(`INSERT INTO ${LIVE_CHANGES_TABLE} (topic, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, LIVE_EVERYBODY, Date.now())
 }
 
 /** Whether the database holds a migration of a later release, as after a rollback. */
@@ -375,7 +397,7 @@ function dropTriggers(target: SqliteMigrationTarget): void {
 
 /**
  * Refuses to leave a live table without its triggers, unless a later release took away what they read: the database is
- * then ahead of `planned`, as after a rollback, and the pages of that table ask by the clock.
+ * then ahead of `planned`, as after a rollback, and the pages ask by the clock.
  */
 function replaceTriggers(
 	target: SqliteMigrationTarget,
@@ -384,6 +406,7 @@ function replaceTriggers(
 	log: (line: string) => void,
 ): void {
 	dropTriggers(target)
+	endStanding(target)
 	const fitting = installable(target, wanted)
 	if (fitting.length < wanted.length) {
 		const without = [...lackedBy(target, wanted)].map(([table, lacks]) => `${table} (${lacks.join(', ')})`).join(', ')
@@ -393,6 +416,9 @@ function replaceTriggers(
 		log(`no live triggers, since a later release changed what they read: ${without}`)
 	}
 	for (const trigger of fitting) target.exec(trigger.sql)
+	const [first] = wanted
+	if (first === undefined || fitting.length < wanted.length) return
+	target.exec(`INSERT INTO ${LIVE_CHANGES_TABLE} (topic, at, batch) VALUES (?, ?, '')`, first.standing, Date.now())
 }
 
 function applyAtomically(

@@ -18,7 +18,7 @@ import { liveTables, liveVocabulary, removingApp } from './fixtures/live-app'
 import { pushDatabase } from './fixtures/push-app'
 
 class Hub implements LivePort {
-	readonly removed: (readonly [string, string | undefined])[] = []
+	readonly removed: (readonly [string | null, string | undefined])[] = []
 	at = 0
 	calls = 0
 	fails = false
@@ -299,7 +299,9 @@ describe('every site that writes', () => {
 		} finally {
 			log.mockRestore()
 		}
-		expect(hub.removed).toEqual([['eva', undefined]])
+		// Of the first transaction alone. An end is told until the table lets go of it, and on SQLite that may be a part of the
+		// second one, which failed.
+		expect(new Set(hub.removed.map(([person]) => person))).toEqual(new Set(['eva']))
 	})
 
 	test('a job whose hub answers late: its attempt is over with its commit, and the run waits', async () => {

@@ -260,11 +260,12 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 		const runtime = PostgresDatabase.connect(originUrl(account, 0), { max: 1 })
 		try {
 			await runtime.prepare("INSERT INTO notes (id, body) VALUES ('n1', 'hello')").run()
-			const told = 'SELECT count(*)::int AS count FROM fabrika_live_changes'
-			expect(await runtime.prepare(told).first()).toEqual({ count: 1 })
+			const told = `SELECT count(*) FILTER (WHERE topic LIKE 'notes@%')::int AS changes, count(*) FILTER (WHERE topic LIKE '!%')::int AS standing,
+count(*) FILTER (WHERE topic = '-*')::int AS ends FROM fabrika_live_changes`
+			expect(await runtime.prepare(told).first()).toEqual({ changes: 1, standing: 1, ends: 0 })
 			await deploy({ notes: { ...NOTES_TABLE, live: undefined } })
 			await runtime.prepare("INSERT INTO notes (id, body) VALUES ('n2', 'quietly')").run()
-			expect(await runtime.prepare(told).first()).toEqual({ count: 1 })
+			expect(await runtime.prepare(told).first()).toEqual({ changes: 1, standing: 0, ends: 1 })
 		} finally {
 			await runtime.close()
 		}

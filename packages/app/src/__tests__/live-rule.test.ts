@@ -1,12 +1,13 @@
 // What telling promises (ADR-0106), however things come together: whoever lost access hears of no change whose look for
 // ends began after that was committed, and no end is lost before it was told or its time is over. Held here where a change
 // is sent, which is stricter: the look is the last thing before it, and the hub took every end from before that look,
-// whoever committed it and however. Random worlds of two processes and one of an older release, which does not know every
-// way to a person, over one database: writes, rows that gave access and go, statements by hand, `ctx.live.close` of a site
-// that writes nothing, transactions that take their time, looks and views that are slow, views that fail, a hub that is
-// slow, refuses, loses its answer or never gives one, and processes that die in between. One thing is started or let go at a
-// time, and the promise is asked after each. LIVE_WORLDS sets how many worlds, FABRIKA_TEST_SEED which is the first. On
-// SQLite always, on Postgres when FABRIKA_TEST_POSTGRES_URL is set.
+// whoever committed it and however. And a release sends none that its own triggers did not write down. Random worlds of two
+// processes and one of an older release, which does not know every way to a person, over one database: writes, rows that
+// gave access and go, statements by hand, `ctx.live.close` of a site that writes nothing, migrations that take access away
+// and deploys that put the triggers of either release in place, transactions that take their time, looks and views that are
+// slow, views that fail, a hub that is slow, refuses, loses its answer or never gives one, and processes that die in
+// between. One thing is started or let go at a time, and the promise is asked after each. LIVE_WORLDS sets how many worlds,
+// FABRIKA_TEST_SEED which is the first. On SQLite always, on Postgres when FABRIKA_TEST_POSTGRES_URL is set.
 
 import { contractLiveTables, type LiveTables } from '@fabrika/db/tables'
 import { testDatabase as postgresDatabase } from '@fabrika/db/testing'
@@ -20,9 +21,12 @@ import { z } from 'zod/v4'
 import { randomOf } from '../../../db/src/__tests__/fixtures/live-writes'
 import { type Database, InvocationTransaction, runFixedStatement, type Session, sessionOf } from '../../../db/src/database'
 import { LIVE_FORGOTTEN_MS, LIVE_LEFT_MS, liveChanges } from '../../../db/src/live-changes'
+import { liveStanding } from '../../../db/src/live-triggers'
 import type { DataAccess } from '../../../db/src/orm'
 import { readTables } from '../../../db/src/policy'
 import { tablePolicies } from '../../../db/src/tables'
+import { testLiveTriggers } from '../../../db/src/testing-live'
+import { endLiveStanding } from '../../../platform-node/src/live-triggers'
 import { RequestFrame } from '../implement/capability'
 import { Invocation } from '../implement/invocation'
 import { liveSite } from '../implement/live-site'
@@ -34,7 +38,7 @@ import { LiveTeller } from '../live/telling'
 const inRoom = { columns: ['room_id'], table: 'rooms', references: ['id'] }
 const actions = { read: 'letters.read' }
 /** What a release knows of the tables: an older one does not know yet that a helper is somebody by the row of a person. */
-const tablesOf = (release: 'old' | 'new'): LiveTables =>
+const tablesOf = (release: Release): LiveTables =>
 	contractLiveTables({
 		tables: tablePolicies(readTables(
 			{
@@ -64,17 +68,20 @@ const tablesOf = (release: 'old' | 'new'): LiveTables =>
 			},
 		)),
 	})
+type Release = 'old' | 'new'
 const TABLES = { old: tablesOf('old'), new: tablesOf('new') }
 
 /** How many people of each kind a world has to take access from. */
 const PEOPLE = 6
 const names = (kind: string): readonly string[] => Array.from({ length: PEOPLE }, (_, index) => `${kind}${index}`)
-const DATA = ['letters', 'members', 'helpers', 'people', 'fabrika_live_changes'].map((table) => `delete from ${table}`)
+/** All that waits, but for what says whose triggers stand. */
+const CLEAR = "delete from fabrika_live_changes where topic not like '!%'"
+const DATA = [...['letters', 'members', 'helpers', 'people'].map((table) => `delete from ${table}`), CLEAR]
 const PLACED = [
 	`insert into members (id, room_id, who) values ${names('member').map((name) => `('${name}', 'a', '${name}')`).join(', ')}`,
 	`insert into people (id, account) values ${names('helper').map((name) => `('id-${name}', '${name}')`).join(', ')}`,
 	`insert into helpers (id, room_id, person_id) values ${names('helper').map((name) => `('${name}', 'a', 'id-${name}')`).join(', ')}`,
-	'delete from fabrika_live_changes',
+	CLEAR,
 ]
 
 const directory = mkdtempSync(join(tmpdir(), 'fabrika-live-rule-'))
@@ -106,15 +113,13 @@ afterAll(async () => {
 interface Action {
 	waits: number
 	over: boolean
-	/** How many commits there were when its last look for ends began; `null` once it did anything else since. */
-	looked: number | null
+	/** How many commits there were when its last look for ends began, and whose triggers stood; `null` once it did anything else since. */
+	looked: { readonly commits: number; readonly stood: Release | null } | null
 }
 
 /** An access that ends: by a row of its own, by the row of a person, or because a handler says so. */
 interface Ending {
 	readonly by: 'member' | 'helper' | 'close'
-	/** Since when it is written down, and whether that is committed. */
-	readonly at: number
 	/** Which of the commits it was; `null` before that. */
 	committed: number | null
 	/** Its transaction has not decided yet: whoever is told now knows nothing, as the access is there still. */
@@ -123,7 +128,7 @@ interface Ending {
 }
 
 interface Process {
-	readonly release: 'old' | 'new'
+	readonly release: Release
 	readonly port: LivePort
 	teller: LiveTeller
 }
@@ -153,8 +158,12 @@ class World {
 	readonly #data: DataAccess
 	#letters = 0
 	#processes: readonly Process[]
+	/** Whose triggers stand; `null` since a migration, until the deploy is over. */
+	#stood: Release | null = 'new'
+	/** Whose are there, standing or not. */
+	#there: Release = 'new'
 
-	constructor(database: Database, random: () => number) {
+	constructor(database: Database, random: () => number, private readonly schema: string) {
 		this.#database = database
 		this.#random = random
 		const none = () => {
@@ -180,19 +189,22 @@ class World {
 		return one
 	}
 
-	#process(release: 'old' | 'new'): Process {
+	#process(release: Release): Process {
 		const port: LivePort = {
 			open: () => Promise.resolve(new Response(null)),
 			renew: () => Promise.resolve(true),
 			remove: (ends) => {
 				this.#current().looked = null
-				return this.#asked(process, `remove ${ends.map(({ principal }) => principal).join()}`, () => this.#took(ends))
+				return this.#asked(process, `remove ${ends.map(({ principal }) => principal ?? 'everybody').join()}`, () => this.#took(ends))
 			},
 			publish: async () => {
 				const { looked } = this.#current()
 				this.#current().looked = null
 				if (looked === null) this.broken.push('a change was sent with no look for ends right before it')
-				const waiting = this.#untold(looked ?? 0)
+				if (looked !== null && looked.stood !== release) {
+					this.broken.push(`the ${release} release told of a change while the triggers of ${looked.stood ?? 'none'} stood`)
+				}
+				const waiting = this.#untold(looked?.commits ?? 0)
 				if (waiting.length > 0) this.broken.push(`a change was sent, though the end of ${waiting.join()} was there before its look and is not told`)
 				await this.#asked(process, 'publish', () => {
 					this.published++
@@ -203,7 +215,7 @@ class World {
 		return process
 	}
 
-	#teller(release: 'old' | 'new', hub: LivePort, process: () => Process): LiveTeller {
+	#teller(release: Release, hub: LivePort, process: () => Process): LiveTeller {
 		const changes = liveChanges()
 		return new LiveTeller({
 			to: { hub, keys },
@@ -212,15 +224,14 @@ class World {
 			unanswered: async () => {},
 			changes: {
 				...changes,
-				ends: async (session, after) => {
-					const action = this.#current()
-					if (after === null) action.looked = this.#commits
-					const ends = await changes.ends(session, after)
+				waiting: async (session) => {
+					this.#current().looked = { commits: this.#commits, stood: this.#stood }
+					const waiting = await changes.waiting(session)
 					if (!this.calm && this.#random() < 0.2) {
 						this.story.push('    a look for ends takes its time')
 						await this.#gate(process())
 					}
-					return ends
+					return waiting
 				},
 				told: (tables, batch) => {
 					const told = changes.told(tables, batch)
@@ -233,21 +244,13 @@ class World {
 
 	#took(ends: readonly LiveEnd[]): void {
 		for (const { principal } of ends) {
-			const ending = this.#endings.get(principal)
-			if (ending !== undefined && !ending.open) ending.taken = true
+			for (const [name, ending] of this.#endings) if ((principal === null || principal === name) && !ending.open) ending.taken = true
 		}
 	}
 
-	/**
-	 * Whose access ended by one of the first `commits`, and the hub does not know. One that only another release can name
-	 * waits for ten minutes from when it was written down, and no longer: that is the promise too.
-	 */
+	/** Whose access ended by one of the first `commits`, and the hub does not know. */
 	#untold(commits: number): readonly string[] {
-		return [...this.#endings]
-			.filter(([, { by, at, committed, taken }]) =>
-				committed !== null && committed <= commits && !taken && (by !== 'helper' || this.now - at < LIVE_FORGOTTEN_MS)
-			)
-			.map(([name]) => name)
+		return [...this.#endings].filter(([, { committed, taken }]) => committed !== null && committed <= commits && !taken).map(([name]) => name)
 	}
 
 	/** What the hub makes of a call. */
@@ -336,7 +339,7 @@ class World {
 	#leaves(by: Ending['by']): { readonly name: string; readonly statement: string; readonly ending: Ending } | null {
 		const name = this.#left[by].pop()
 		if (name === undefined) return null
-		const ending = { by, at: this.now, committed: null, open: false, taken: false }
+		const ending = { by, committed: null, open: false, taken: false }
 		return { name, ending, statement: `delete from ${by}s where id = '${name}'` }
 	}
 
@@ -394,6 +397,43 @@ class World {
 		})
 	}
 
+	/** A migration, which tells of nothing it does, and takes an access away. The version before it serves on. */
+	async #migrated(name: string, statement: string, ending: Ending): Promise<void> {
+		await this.#start(`a migration: ${name}`, async () => {
+			await sessionOf({ database: this.#database }).transaction(async (session) => {
+				if (session.dialect === 'postgres') {
+					for (const sql of ['set local fabrika.live_off = on', statement, endLiveStanding(this.schema)]) await runFixedStatement(session, sql, [])
+					return
+				}
+				// An object runs its migrations before it serves, and what they do is here done by hand.
+				await runFixedStatement(session, statement, [])
+				await runFixedStatement(session, 'delete from fabrika_live_changes where batch is null and topic in (?, ?)', [
+					`-#${name}`,
+					`-people.id.account=id-${name}`,
+				])
+				const stood = await runFixedStatement(session, "delete from fabrika_live_changes where batch = '' returning topic", [])
+				if (stood.length > 0) {
+					await runFixedStatement(session, "insert into fabrika_live_changes (topic, at) values ('-*', ?) on conflict do nothing", [Date.now()])
+				}
+			})
+			const stood = this.#stood
+			this.#stood = null
+			this.#commits++
+			// Nobody has a grant from while none stood, and the end of everybody's from before is told or waits.
+			if (stood === null) return
+			this.#endings.set(name, ending)
+			ending.committed = this.#commits
+		})
+	}
+
+	/** The last step of a deploy, or of a rollback. */
+	async #deployed(release: Release): Promise<void> {
+		await this.#start(`the triggers of the ${release} release are put in place`, async () => {
+			await testLiveTriggers(this.#database, TABLES[release])
+			this.#stood = this.#there = release
+		})
+	}
+
 	/** What a page's renewal and every write do besides: look for what others left. */
 	async #look(of: Process): Promise<void> {
 		await this.#start(`${of.release} look`, async () => {
@@ -421,23 +461,33 @@ class World {
 		const chance = this.#random()
 		if (chance < 0.2) await this.#site(of, [this.#letter()], [], this.#holding === null && this.#random() < 0.2)
 		else if (chance < 0.36) {
-			const leaver = this.#leaves(this.#pick(['member', 'helper'] as const))
+			const leaver = this.#leaves(this.#someone())
 			if (leaver !== null) {
 				const slow = this.#holding === null && this.#random() < 0.15
 				await this.#site(of, [...(this.#random() < 0.5 ? [this.#letter()] : []), leaver.statement], [leaver], slow)
 			}
 		} else if (chance < 0.44) {
-			const leaver = this.#leaves(this.#pick(['member', 'helper'] as const))
+			const leaver = this.#leaves(this.#someone())
 			if (leaver !== null) await this.#byHand(leaver.statement, leaver.name, leaver.ending)
 		} else if (chance < 0.52) {
 			const leaver = this.#leaves('close')
 			if (leaver !== null) await this.#site(of, this.#random() < 0.3 ? [this.#letter()] : [], [leaver])
-		} else if (chance < 0.64) await this.#look(of)
-		else if (chance < 0.86) await this.#letGo()
+		} else if (chance < 0.62) await this.#look(of)
+		else if (chance < 0.65) {
+			const leaver = this.#holding === null ? this.#leaves(this.#someone()) : null
+			if (leaver !== null) await this.#migrated(leaver.name, leaver.statement, leaver.ending)
+		} else if (chance < 0.69) {
+			if (this.#holding === null) await this.#deployed(this.#stood === null || this.#random() < 0.5 ? this.#pick(['old', 'new'] as const) : this.#stood)
+		} else if (chance < 0.86) await this.#letGo()
 		else if (chance < 0.95) await this.#pass(LIVE_LEFT_MS + 1_000)
 		else if (chance < 0.97) await this.#pass(LIVE_FORGOTTEN_MS + 1_000)
 		else this.#restarted(of)
 		await this.check()
+	}
+
+	/** By the contract of the older release no helper has access to anything, so there is none to end. */
+	#someone(): 'member' | 'helper' {
+		return this.#there === 'old' ? 'member' : this.#pick(['member', 'helper'] as const)
 	}
 
 	async #letGo(): Promise<void> {
@@ -456,11 +506,11 @@ class World {
 		of.teller = this.#teller(of.release, of.port, () => of)
 	}
 
-	/** Every end is told, is in the table, or is of an access that no grant can rest on any more. */
+	/** Every end is told or is in the table. */
 	async check(): Promise<void> {
 		const rows = topicRows.parse(await this.#run("select topic from fabrika_live_changes where topic like '-%'")).map(({ topic }) => topic)
 		for (const name of this.#untold(this.#commits)) {
-			if (!rows.some((topic) => topic === `-#${name}` || topic === `-people.id.account=id-${name}`)) this.broken.push(`the end of ${name} is lost`)
+			if (!rows.some((topic) => ['-*', `-#${name}`, `-people.id.account=id-${name}`].includes(topic))) this.broken.push(`the end of ${name} is lost`)
 		}
 	}
 
@@ -473,23 +523,19 @@ class World {
 		this.story.push(`only the ${release} release is left, not the ${spare} one`)
 		const [last] = this.#processes
 		if (last === undefined) throw new Error('nobody is left')
-		// Whom nobody who is left can name.
-		const leaver = release === 'old' ? this.#leaves('helper') : null
-		if (leaver !== null) await this.#byHand(leaver.statement, leaver.name, leaver.ending)
-		for (const ms of release === 'new' ? [LIVE_LEFT_MS + 1_000] : [LIVE_LEFT_MS + 1_000, LIVE_FORGOTTEN_MS, LIVE_LEFT_MS + 1_000]) {
-			await this.#pass(ms)
-			await this.#look(last)
-			await this.check()
-		}
+		if (this.#stood !== release) await this.#deployed(release)
+		await this.#pass(LIVE_LEFT_MS + 1_000)
+		await this.#look(last)
+		await this.check()
 		const before = this.published
 		await this.#site(last, [this.#letter()], [])
 		if (this.published === before) this.broken.push('a change is told to nobody, and nothing waits')
-		const rows = await this.#run('select topic from fabrika_live_changes')
-		if (rows.length > 0) this.broken.push(`${JSON.stringify(rows)} is left`)
+		const left = topicRows.parse(await this.#run('select topic from fabrika_live_changes')).map(({ topic }) => topic)
+		if (left.join() !== liveStanding(TABLES[release])) this.broken.push(`${left.join()} is left`)
 	}
 }
 
-function suite(name: string, database: Database | null, worlds: number): void {
+function suite(name: string, database: Database | null, worlds: number, schema = ''): void {
 	describe.skipIf(database === null)(`on ${name}`, () => {
 		if (database === null) return
 		const run = (sql: string) => runFixedStatement(sessionOf({ database }), sql, [])
@@ -510,9 +556,10 @@ function suite(name: string, database: Database | null, worlds: number): void {
 			const count = Number(process.env['LIVE_WORLDS'] ?? worlds)
 			let told = 0
 			for (let seed = first; seed < first + count; seed++) {
+				await testLiveTriggers(database, TABLES.new)
 				for (const sql of [...DATA, ...PLACED]) await run(sql)
 				if (database.dialect === 'sqlite') await run('update world_clock set ahead = 0')
-				const world = new World(database, randomOf(seed))
+				const world = new World(database, randomOf(seed), schema)
 				const clock = spyOn(Date, 'now').mockImplementation(() => Math.floor(world.now))
 				const logs = [spyOn(console, 'error').mockImplementation(() => {}), spyOn(console, 'warn').mockImplementation(() => {})]
 				try {
@@ -533,4 +580,4 @@ function suite(name: string, database: Database | null, worlds: number): void {
 }
 
 suite('SQLite', sqlite.database, 150)
-suite('Postgres', postgres?.database ?? null, 12)
+suite('Postgres', postgres?.database ?? null, 12, postgres?.schema)

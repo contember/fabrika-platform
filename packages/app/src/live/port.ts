@@ -34,4 +34,4 @@ export const LIVE_TELL_MS = 10_000
 /** A caller, a change and the ends of connections as an adapter tells them to the hub's other places. */
 export const callerSchema = z.object({ principal: z.string(), external: z.boolean(), askedAt: z.number(), validUntil: z.number() })
 export const changeSchema = z.object({ ids: z.array(z.string()), topics: z.array(z.string()), at: z.number(), origin: z.string().nullable() })
-export const endsSchema = z.array(z.object({ principal: z.string(), connection: z.string().optional() }))
+export const endsSchema = z.array(z.object({ principal: z.string().nullable(), connection: z.string().optional() }))

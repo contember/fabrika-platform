@@ -1126,6 +1126,36 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			expect(petr.heard()).toEqual([])
 		})
 
+		test('ends with everybody’s, comes back with nothing that was read before, and is told of nothing that was known by then', () => {
+			const s = setup()
+			const held = s.grant('eva', ['a'], { until: s.now() + 60 * MINUTE })
+			const decided = { askedAt: s.now() }
+			const [eva, petr, guest] = [s.connect('eva'), s.connect('petr'), s.connect('gita', true)]
+			s.stall(1_000)
+			const known = s.now()
+			s.hub().remove([{ principal: null }], known)
+			// Most of them lost nothing, so their pages only read again.
+			expect([eva.closed, petr.closed, guest.closed]).toEqual([LIVE_CLOSE.restart, LIVE_CLOSE.restart, LIVE_CLOSE.restart])
+			s.sleep()
+			expect(s.connect('eva', false, '1', decided).closed).toBe(LIVE_CLOSE.restart)
+			// Whose own access ended too drops what they show, whichever came last.
+			s.hub().remove([{ principal: 'petr' }], known - 500)
+			expect(s.connect('petr', false, '1', decided).closed).toBe(LIVE_CLOSE.removed)
+			s.stall(LIVE_LIMITS.clocksMs + 1)
+			const again = s.connect('eva')
+			again.heard()
+			const read = s.grant('eva', ['b'])
+			s.send(again, { type: 'sub', grants: [held, read] })
+			expect(again.heard()).toEqual([{ type: 'stale', grants: [held] }])
+			s.change(['b'], undefined, null, known)
+			expect(again.heard()).toEqual([])
+			s.change(['b'], undefined, null, known + 1)
+			expect(changes(again)).toHaveLength(1)
+			// Told twice, it is the same end.
+			s.hub().remove([{ principal: null }], known)
+			expect(again.closed).toBeNull()
+		})
+
 		test('named alone is the only one that ends, and only for its own person', () => {
 			const s = setup()
 			const [one, two] = [s.connect('eva'), s.connect('eva')]

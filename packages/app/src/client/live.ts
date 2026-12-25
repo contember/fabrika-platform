@@ -29,6 +29,8 @@ export interface LiveStatus {
 export const POLL_MS = 15_000
 /** The first try after a connection is at a random moment within this, so the pages a deploy dropped do not all come at once. */
 const SOON_MS = 3_000
+/** A hub that ended a connection, or that has just started, takes nobody back until the difference of two clocks is over. */
+const TAKEN_BACK_MS = LIVE_LIMITS.clocksMs
 /** The wait after the first, second and third failure in a row, and after every later one. */
 const WAITS_MS: readonly number[] = [5_000, 15_000, 30_000]
 const LATER_MS = 60_000
@@ -293,9 +295,9 @@ class Run {
 		})
 	}
 
-	#retryByFailures(): void {
+	#retryByFailures(leastMs = 0): void {
 		const wait = this.#failures === 0 ? null : WAITS_MS[this.#failures - 1] ?? LATER_MS
-		this.#retry(wait === null ? this.ports.random() * SOON_MS : wait * (0.75 + this.ports.random() / 2))
+		this.#retry(leastMs + (wait === null ? this.ports.random() * SOON_MS : wait * (0.75 + this.ports.random() / 2)))
 		this.#told()
 	}
 
@@ -391,10 +393,9 @@ class Run {
 			return
 		}
 		if (code === LIVE_CLOSE.removed) {
-			// Also before a hello: what the page shows may be from before the application took the access away. The hub takes
-			// nobody back until the difference of two clocks is over.
+			// Also before a hello: what the page shows may be from before the application took the access away.
 			this.queries.wipe()
-			this.#retry(LIVE_LIMITS.clocksMs + this.ports.random() * SOON_MS)
+			this.#retry(TAKEN_BACK_MS + this.ports.random() * SOON_MS)
 			this.#told()
 			return
 		}
@@ -403,7 +404,7 @@ class Run {
 			return
 		}
 		this.#failures = this.ports.clock.now() - link.openedAt >= STEADY_MS ? 0 : this.#failures + 1
-		this.#retryByFailures()
+		this.#retryByFailures(code === LIVE_CLOSE.restart ? TAKEN_BACK_MS : 0)
 	}
 
 	/** No hello came. A browser does not say why a handshake failed, so the page asks the proxy with a request. */

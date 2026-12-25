@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { z } from 'zod/v4'
 import { type Database, runFixedStatement, type Session, sessionOf, type SqlDialect } from '../database'
 import { toldOf } from '../live-readers'
-import { postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
+import { LIVE_TOPIC_BYTES, postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
 import { FRAMEWORK_MIGRATIONS } from '../migrations'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '../migrations-sqlite'
 import { readTables } from '../policy'
@@ -432,8 +432,30 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 				lost: ['a=b/#-~@*'],
 				gained: ['a=b/#-~@*'],
 			})
-			const told = toldOf(live, ['-people.id.name=p1', '-shops.id.name=a', '-people.id.principal_id=p1', '-'])
-			expect(await told.lost?.(sessionOf(world))).toEqual(['ann'])
+			const told = toldOf(live, ['-people.id.principal_id=p1', '-#eva', '-#'])
+			expect(new Set(await told.lost?.(sessionOf(world)))).toEqual(new Set(['ann', 'eva']))
+			const { gained: more } = toldOf(live, ['+people.id.name=p1', '+shops.id.name=a', '+people.id.principal_id=p1', '+'])
+			expect(await more?.(sessionOf(world))).toEqual(['ann'])
+		})
+
+		test('an end by a way that this release does not know is the end of everybody, and so is what a deploy writes', async () => {
+			for (const name of ['-people.id.name=p1', '-shops.id.name=a', '-', '-*']) {
+				expect(await toldOf(live, ['-#ann', name]).lost?.(sessionOf(world))).toBeNull()
+			}
+		})
+
+		test('what is too long to be told is nobody where it is an id, and everybody where it leads to one', async () => {
+			// Not one letter many times over, which an index would compress.
+			const long = Buffer.from(crypto.getRandomValues(new Uint8Array(LIVE_TOPIC_BYTES))).toString('base64url')
+			const changed = async (...statements: readonly string[]) => (await world.commit(...statements)).filter((topic) => /^[-+]/.test(topic)).sort()
+			expect(await changed(`insert into staff values ('1', 'a', '${long}', null, null, null)`, 'delete from staff')).toEqual([])
+			expect(await changed(`insert into helpers values ('1', 'a', '${long}')`)).toEqual([])
+			expect(await changed("update helpers set person_id = 'p1'")).toEqual(['+people.id.principal_id=p1', '-*'])
+			expect(await changed(`update helpers set person_id = '${long}'`, 'delete from helpers')).toEqual(['-*', '-people.id.principal_id=p1'])
+			// A person's row that holds such an id gives nothing to anybody.
+			await world.commit(`insert into people values ('p9', '${long}', null, 'Nobody')`)
+			expect(await toldOf(live, ['-people.id.principal_id=p9', '-people.id.principal_id=p2']).lost?.(sessionOf(world))).toEqual(['bob'])
+			await world.commit("delete from people where id = 'p9'")
 		})
 
 		test('whatever is written, whoever has less by it is named, and nobody whose rows stayed as they were', async () => {

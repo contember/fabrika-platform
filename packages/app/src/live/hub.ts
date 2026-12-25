@@ -68,9 +68,9 @@ export interface HubPorts {
 	readonly release: string | null
 }
 
-/** Whose connections the application ends: every one of the person, or only the named one if it is theirs. */
+/** Whose connections the application ends: every one of the person, or only the named one if it is theirs; everybody's for `null`. */
 export interface LiveEnd {
-	readonly principal: string
+	readonly principal: string | null
 	readonly connection?: string | undefined
 }
 
@@ -115,8 +115,8 @@ export class LiveHub {
 			return
 		}
 		// It may have been decided on what the application took away since, and overtaken by the end on its way.
-		if (isBefore(askedAt, this.#ports.log.endedAt(principal))) {
-			socket.close(LIVE_CLOSE.removed, 'removed')
+		if (isBefore(askedAt, this.#endedAt(principal))) {
+			this.#remove(socket, isBefore(askedAt, this.#ports.log.endedAt(principal)) ? principal : null)
 			return
 		}
 		// On its way for longer than the decision holds: it takes nobody's place.
@@ -191,9 +191,9 @@ export class LiveHub {
 		this.#clocks.compare('the process that ended live connections', at, now)
 		for (const { principal, connection } of ends) {
 			if (connection === undefined) this.#ports.log.end(principal, at, now)
-			for (const socket of this.#ports.sockets(principal)) {
+			for (const socket of this.#ports.sockets(principal ?? undefined)) {
 				const { id, openedAt } = socket.connection()
-				if (connection === undefined ? isBefore(openedAt, at) : id === connection) this.#end(socket, LIVE_CLOSE.removed, 'removed')
+				if (connection === undefined ? isBefore(openedAt, at) : id === connection) this.#remove(socket, principal)
 			}
 		}
 	}
@@ -208,7 +208,7 @@ export class LiveHub {
 		for (const socket of this.#ports.sockets()) {
 			const connection = socket.connection()
 			const heard = connection.held.filter((group) => group.until > now).flatMap((group) => group.topics.filter((topic) => topics.has(topic)))
-			if (heard.length === 0 || isKnownBefore(change.at, this.#ports.log.endedAt(connection.principal))) continue
+			if (heard.length === 0 || isKnownBefore(change.at, this.#endedAt(connection.principal))) continue
 			this.#tell(socket, now, {
 				type: 'changed',
 				topics: heard,
@@ -305,7 +305,7 @@ export class LiveHub {
 		// What ended takes no room from what comes.
 		this.#expire(socket, now)
 		const { principal, external } = socket.connection()
-		const endedAt = log.endedAt(principal)
+		const endedAt = this.#endedAt(principal)
 		const reach = gap === null ? Math.max(log.reach(now), now - LIVE_LIMITS.changesMs) : Number.NEGATIVE_INFINITY
 		const taken: { readonly text: string; readonly from: number; readonly until: number; readonly topics: readonly string[] }[] = []
 		const stale: string[] = []
@@ -377,6 +377,19 @@ export class LiveHub {
 	/** Where the log is, for a page to come back with. Hidden: one that stays the same says that nobody did anything. */
 	#place(now: number, at: string = this.#ports.log.head()): string {
 		return this.#ports.keys.hide(`${now} ${at}`)
+	}
+
+	/** When the application last ended what this person holds, alone or with everybody's; `null` for never. */
+	#endedAt(principal: string): number | null {
+		const { log } = this.#ports
+		const [own, all] = [log.endedAt(principal), log.endedAt(null)]
+		return own === null || all === null ? own ?? all : Math.max(own, all)
+	}
+
+	/** The page of one whose access ended drops what it shows. Where everybody's may have, most lost nothing, and it only reads again. */
+	#remove(socket: HubSocket, principal: string | null): void {
+		if (principal === null) this.#end(socket, LIVE_CLOSE.restart, 'restart')
+		else this.#end(socket, LIVE_CLOSE.removed, 'removed')
 	}
 
 	/** Closes a connection that is past its time. Asked before every frame, because the wake-up that ends it may be late. */

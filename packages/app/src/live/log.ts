@@ -27,12 +27,12 @@ export interface ChangeLog {
 	/** What came at or after `at`, oldest first; later than `reach`, that is all of it. */
 	since(at: number): readonly LoggedChange[]
 	/**
-	 * Remembers that the application ended all connections of `principal` at `at`, for as long as what was decided or read
-	 * before may still be presented.
+	 * Remembers that the application ended all connections of `principal`, or everybody's for `null`, at `at`, for as long as
+	 * what was decided or read before may still be presented.
 	 */
-	end(principal: string, at: number, now: number): void
-	/** When that was last; `null` for never, or too long ago to matter. */
-	endedAt(principal: string): number | null
+	end(principal: string | null, at: number, now: number): void
+	/** When that was last, of just these; `null` for never, or too long ago to matter. */
+	endedAt(principal: string | null): number | null
 }
 
 /** 16 random bytes, base64url: a cursor, a connection's id, an epoch. */
@@ -46,7 +46,7 @@ export class MemoryChangeLog implements ChangeLog {
 	readonly #changes: (LoggedChange & { readonly ids: readonly string[] })[] = []
 	/** The last change told by each id: forgotten with it, and no sooner. */
 	readonly #ids = new Map<string, LoggedChange>()
-	readonly #ends = new Map<string, number>()
+	readonly #ends = new Map<string | null, number>()
 	/** How many topics the changes hold together. */
 	#topics = 0
 	/** The change before the oldest one kept: a page that saw it missed nothing. */
@@ -87,12 +87,12 @@ export class MemoryChangeLog implements ChangeLog {
 		return first === -1 ? [] : this.#changes.slice(first)
 	}
 
-	end(principal: string, at: number, now: number): void {
+	end(principal: string | null, at: number, now: number): void {
 		for (const [person, ended] of this.#ends) if (ended < now - LIVE_LIMITS.changesMs) this.#ends.delete(person)
 		this.#ends.set(principal, Math.max(at, this.#ends.get(principal) ?? at))
 	}
 
-	endedAt(principal: string): number | null {
+	endedAt(principal: string | null): number | null {
 		return this.#ends.get(principal) ?? null
 	}
 
@@ -113,6 +113,9 @@ export class MemoryChangeLog implements ChangeLog {
 
 /** One statement of a Durable Object's `ctx.storage.sql`, or of any SQLite that answers rows by column name. */
 export type RunSql = (sql: string, ...binds: (string | number)[]) => readonly Readonly<Record<string, unknown>>[]
+
+/** Nobody's id, for the end of everybody's connections. */
+const EVERYBODY = ''
 
 /** The log of a hub that sleeps between two changes: a Durable Object's own SQLite, which outlives its code and memory. */
 export class SqlChangeLog implements ChangeLog {
@@ -189,13 +192,17 @@ export class SqlChangeLog implements ChangeLog {
 		)
 	}
 
-	end(principal: string, at: number, now: number): void {
+	end(principal: string | null, at: number, now: number): void {
 		this.#run('DELETE FROM live_ends WHERE at < ?', now - LIVE_LIMITS.changesMs)
-		this.#run('INSERT INTO live_ends (principal, at) VALUES (?, ?) ON CONFLICT (principal) DO UPDATE SET at = max(at, excluded.at)', principal, at)
+		this.#run(
+			'INSERT INTO live_ends (principal, at) VALUES (?, ?) ON CONFLICT (principal) DO UPDATE SET at = max(at, excluded.at)',
+			principal ?? EVERYBODY,
+			at,
+		)
 	}
 
-	endedAt(principal: string): number | null {
-		const ended = this.#run('SELECT at FROM live_ends WHERE principal = ?', principal)[0]
+	endedAt(principal: string | null): number | null {
+		const ended = this.#run('SELECT at FROM live_ends WHERE principal = ?', principal ?? EVERYBODY)[0]
 		return ended === undefined ? null : integer(ended['at'])
 	}
 

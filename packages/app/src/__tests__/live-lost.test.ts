@@ -1,25 +1,33 @@
 // Access taken away, from the statement that takes it to the frames of the person's page (ADR-0106): once whoever took it
 // away sees it done, nothing reaches them any more, not even of a write that was under way. Two processes of an
-// application over one database and the real hub. On SQLite always, on Postgres when FABRIKA_TEST_POSTGRES_URL is set.
+// application over one database and the real hub. And a deploy, which may take access away without a word, while the
+// release before it serves on. On SQLite always, on Postgres when FABRIKA_TEST_POSTGRES_URL is set.
 
 import { defineApp, defineVocabulary } from '@fabrika/app/contract'
 import { serve } from '@fabrika/app/implement'
 import { LIVE_RENEW_PATH } from '@fabrika/auth-core'
 import { type Database, scoped, type TypedColumnList } from '@fabrika/db'
-import { contractLiveTables, defineTables } from '@fabrika/db/tables'
+import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
+import { contractLiveTables, defineTables, type LiveTables } from '@fabrika/db/tables'
 import { testDatabase as postgresDatabase } from '@fabrika/db/testing'
 import { testDatabase as sqliteDatabase } from '@fabrika/db/testing-sqlite'
-import { afterAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { Database as BunDatabase } from 'bun:sqlite'
+import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod/v4'
 import { runFixedStatement, sessionOf } from '../../../db/src/database'
-import { LIVE_LEFT_AT_ONCE, liveChanges } from '../../../db/src/live-changes'
+import { liveChanges } from '../../../db/src/live-changes'
+import { sqliteLiveTriggers } from '../../../db/src/live-triggers'
+import { openSqlite } from '../../../db/src/sqlite'
+import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
+import { planSqliteMigrations } from '../../../db/src/sqlite-migrate'
+import { takesLiveTriggers, testLiveTriggers } from '../../../db/src/testing-live'
 import { compileContract } from '../contract/compile'
 import { LiveKeys } from '../live/grant'
 import { type HubSocket, type LiveCaller, type LiveChange, type LiveConnection, type LiveEnd, LiveHub } from '../live/hub'
-import { MemoryChangeLog } from '../live/log'
+import { type ChangeLog, MemoryChangeLog, SqlChangeLog } from '../live/log'
 import { LIVE_ENDS, LIVE_TELL_MS, type LivePort } from '../live/port'
 import { LIVE_CLOSE, LIVE_LIMITS, parseServerFrame, type ServerFrame } from '../live/protocol'
 import { gainTopic } from '../live/telling'
@@ -135,6 +143,9 @@ class Page implements HubSocket {
 
 	constructor(private kept: LiveConnection, private readonly wire: string[]) {}
 
+	/** What it was granted, which it may show again once it came back. */
+	grant = ''
+
 	get id(): string {
 		return this.kept.id
 	}
@@ -171,23 +182,39 @@ class Page implements HubSocket {
 class Environment {
 	readonly wire: string[] = []
 	readonly #pages: Page[] = []
+	readonly #log: () => ChangeLog
+	#hub: LiveHub
 	ahead = 0
-	readonly #hub = new LiveHub({
-		sockets: (principal) => this.#pages.filter((page) => page.open && (principal === undefined || page.connection().principal === principal)),
-		socket: (connection) => this.#pages.find((page) => page.open && page.id === connection) ?? null,
-		log: new MemoryChangeLog(Date.now() - 60_000),
-		wake: () => {},
-		keys,
-		now: () => this.now(),
-		release: null,
-	})
+
+	/** `log` opens the hub's memory, as it does whenever it starts. */
+	constructor(log: () => ChangeLog = () => new MemoryChangeLog(Date.now() - 60_000)) {
+		this.#log = log
+		this.#hub = this.#started()
+	}
+
+	#started(): LiveHub {
+		return new LiveHub({
+			sockets: (principal) => this.#pages.filter((page) => page.open && (principal === undefined || page.connection().principal === principal)),
+			socket: (connection) => this.#pages.find((page) => page.open && page.id === connection) ?? null,
+			log: this.#log(),
+			wake: () => {},
+			keys,
+			now: () => this.now(),
+			release: null,
+		})
+	}
+
+	/** It slept, and knows of its pages by what is kept beside each. */
+	restart(): void {
+		this.#hub = this.#started()
+	}
 
 	now(): number {
 		return Date.now() + this.ahead
 	}
 
-	/** A page of `principal` that shows what `topics` are of. */
-	page(principal: string, topics: readonly string[]): Page {
+	/** A page of `principal` that shows what `topics` are of, or shows `grant` once more. */
+	page(principal: string, topics: readonly string[], grant?: string): Page {
 		const now = this.now()
 		let page: Page | null = null
 		this.#hub.open({ principal, external: false, askedAt: now, validUntil: now + 300_000 }, '1', (connection) => {
@@ -197,15 +224,15 @@ class Environment {
 		})
 		const opened = this.#pages.at(-1)
 		if (page === null || opened === undefined) throw new Error('not accepted')
-		const grant = keys.sign({ principal, external: false, startedAt: now, until: now + 300_000, topics: keys.topics(topics) })
-		this.#hub.message(opened, JSON.stringify({ type: 'sub', grants: [grant] }))
-		expect(opened.heard()).toMatchObject([{ type: 'hello' }])
+		opened.grant = grant ?? keys.sign({ principal, external: false, startedAt: now, until: now + 300_000, topics: keys.topics(topics) })
+		this.#hub.message(opened, JSON.stringify({ type: 'sub', grants: [opened.grant] }))
+		expect(opened.heard()).toMatchObject([{ type: 'hello' }, ...(grant === undefined ? [] : [{ type: 'stale' }])])
 		return opened
 	}
 
 	/** What one process of the application tells the hub through. */
 	port(): Line {
-		return new Line(this.#hub)
+		return new Line(() => this.#hub)
 	}
 }
 
@@ -215,48 +242,54 @@ class Line implements LivePort {
 	/** Settles when a call may reach the hub. */
 	before: (call: 'remove' | 'publish') => Promise<void> = async () => {}
 
-	constructor(private readonly hub: LiveHub) {}
+	constructor(private readonly hub: () => LiveHub) {}
 
 	open = () => Promise.resolve(new Response(null, { status: 204 }))
-	renew = (connection: string, caller: LiveCaller) => Promise.resolve(this.hub.renew(connection, caller))
+	renew = (connection: string, caller: LiveCaller) => Promise.resolve(this.hub().renew(connection, caller))
 
 	async remove(ends: readonly LiveEnd[], at: number): Promise<void> {
 		this.calls.push(`remove ${ends.length}`)
 		await this.before('remove')
-		this.hub.remove(ends, at)
+		this.hub().remove(ends, at)
 	}
 
 	async publish(change: LiveChange): Promise<void> {
 		this.calls.push('publish')
 		await this.before('publish')
-		this.hub.publish(change)
+		this.hub().publish(change)
 	}
 }
 
 const ROOM = ['letters@room/a', 'members@room/a']
+/** What waits to be told, beside what says whose triggers stand. */
+const WAITING = "select topic from fabrika_live_changes where topic not like '!%'"
+const CLEAR = "delete from fabrika_live_changes where topic not like '!%'"
+
+/** One process of the application over `database`, which reaches the hub by `hub`. */
+function processOf(database: Database, hub: LivePort) {
+	const { kit } = bootTestKit(serve(contract, { database: scoped(tables) }), { database }, { live: hub, liveKeys: KEY })
+	const clerk = kit.browser(kit.testCaller([{ action: 'letters.read' }, { action: 'letters.write' }]))
+	const call = async (path: string, text = ''): Promise<void> => {
+		const body = JSON.stringify(path === 'leave' ? {} : { room: 'a', text })
+		const answer = await clerk(`/api/rooms.${path}`, { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })
+		expect([answer.status, await answer.text()]).toMatchObject([200, expect.any(String)])
+	}
+	/** What `page` asks for twice a minute: to stay connected. */
+	const renew = async (page: Page): Promise<number> => {
+		const person = kit.browser(kit.testCaller([{ action: 'letters.read' }], { id: page.connection().principal }))
+		const body = JSON.stringify({ connection: page.id })
+		const { status } = await person(LIVE_RENEW_PATH, { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })
+		await kit.drain()
+		return status
+	}
+	return { kit, call, renew }
+}
 
 function suite(name: string, database: Database | null): void {
 	describe.skipIf(database === null)(`on ${name}`, () => {
 		if (database === null) return
 		const run = async (sql: string) => await runFixedStatement(sessionOf({ database }), sql, [])
-		const start = (hub: LivePort) => {
-			const { kit } = bootTestKit(serve(contract, { database: scoped(tables) }), { database }, { live: hub, liveKeys: KEY })
-			const clerk = kit.browser(kit.testCaller([{ action: 'letters.read' }, { action: 'letters.write' }]))
-			const call = async (path: string, text = ''): Promise<void> => {
-				const body = JSON.stringify(path === 'leave' ? {} : { room: 'a', text })
-				const answer = await clerk(`/api/rooms.${path}`, { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })
-				expect([answer.status, await answer.text()]).toMatchObject([200, expect.any(String)])
-			}
-			/** What `page` asks for twice a minute: to stay connected. */
-			const renew = async (page: Page): Promise<number> => {
-				const person = kit.browser(kit.testCaller([{ action: 'letters.read' }], { id: page.connection().principal }))
-				const body = JSON.stringify({ connection: page.id })
-				const { status } = await person(LIVE_RENEW_PATH, { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })
-				await kit.drain()
-				return status
-			}
-			return { kit, call, renew }
-		}
+		const start = (hub: LivePort) => processOf(database, hub)
 		/** Two processes and the hub they share. */
 		const setup = () => {
 			const environment = new Environment()
@@ -274,7 +307,7 @@ function suite(name: string, database: Database | null): void {
 					"insert into rooms values ('a', 'A')",
 					"insert into people values ('1', 'ann', null)",
 					"insert into members values ('1', 'a', 'ann')",
-					'delete from fabrika_live_changes',
+					CLEAR,
 				]
 			) await run(sql)
 		})
@@ -314,13 +347,13 @@ function suite(name: string, database: Database | null): void {
 			await one.call('empty', 'x')
 			await one.kit.drain()
 			expect(near.calls).toEqual(['remove 1', 'publish'])
-			await run('delete from fabrika_live_changes')
+			await run(CLEAR)
 			near.calls.length = 0
 			await one.call('write', 'x')
 			await one.kit.drain()
 			expect(near.calls).toEqual(['publish'])
 			await run(`insert into members (id, room_id, who) ${numbered(LIVE_ENDS + 2)}`)
-			await run('delete from fabrika_live_changes')
+			await run(CLEAR)
 			near.calls.length = 0
 			await one.call('empty', 'x')
 			await one.kit.drain()
@@ -374,7 +407,7 @@ function suite(name: string, database: Database | null): void {
 			// answer, the connection ends for want of one.
 			expect([200, 404]).toContain(await start(environment.port()).renew(ann))
 			expect(ann.closed).toBe(LIVE_CLOSE.removed)
-			expect(await run('select topic from fabrika_live_changes')).toEqual([])
+			expect(await run(WAITING)).toEqual([])
 		})
 
 		test('a hub that is away holds up nobody, and hears of it from whoever tells next', async () => {
@@ -482,7 +515,7 @@ function suite(name: string, database: Database | null): void {
 			await other.call('write', 'y')
 			await other.kit.drain()
 			expect([far.calls, again.closed]).toEqual([['publish', 'publish'], null])
-			expect(await run('select topic from fabrika_live_changes')).toEqual([])
+			expect(await run(WAITING)).toEqual([])
 		})
 
 		test('an end by a statement somebody runs by hand while older changes are told goes before the rest of them', async () => {
@@ -506,11 +539,11 @@ function suite(name: string, database: Database | null): void {
 		test('what can be nobody is no end, so it holds up no change', async () => {
 			const { environment, near, one } = setup()
 			const ann = environment.page('ann', ROOM)
-			await run(`update members set who = '${'x'.repeat(1_001)}'`)
-			await run('delete from fabrika_live_changes')
+			await run(`update members set who = '${Buffer.from(crypto.getRandomValues(new Uint8Array(2_000))).toString('base64url')}'`)
+			await run(CLEAR)
 			await one.call('empty', 'x')
 			await one.kit.drain()
-			expect([near.calls, ann.closed, await run('select topic from fabrika_live_changes')]).toEqual([['publish'], null, []])
+			expect([near.calls, ann.closed, await run(WAITING)]).toEqual([['publish'], null, []])
 		})
 
 		test('a change whose end was told keeps its name, by which the hub knows it whoever tells it again', async () => {
@@ -525,7 +558,7 @@ function suite(name: string, database: Database | null): void {
 				return await changes.written(session)
 			})
 			if (written === null) throw new Error('nothing was written')
-			expect(await changes.ended(sessionOf({ database }), written, [])).toBe(true)
+			await changes.ended(sessionOf({ database }), written)
 			expect(await changes.left(sessionOf({ database }), null)).toEqual([{ ...written, written: ['letters@room/a'] }])
 		})
 
@@ -554,68 +587,24 @@ function suite(name: string, database: Database | null): void {
 				await one.call('close', 'ann')
 				await one.kit.drain()
 			})
-			expect([ann.closed, await run('select topic from fabrika_live_changes')]).toEqual([null, [{ topic: '-#ann' }]])
+			expect([ann.closed, await run(WAITING)]).toEqual([null, [{ topic: '-#ann' }]])
 			await other.call('write', 'y')
 			await other.kit.drain()
 			expect([ann.closed, ann.heard()]).toEqual([LIVE_CLOSE.removed, []])
 		})
 
-		test('an end by a relation of another release waits for that one, or for ten minutes, and the log says so once', async () => {
-			const { environment, near, one, other } = setup()
+		test('an end by a relation of another release is the end of everybody, who all connect anew', async () => {
+			const { environment, near, one } = setup()
 			const [ann, bob] = [environment.page('ann', ROOM), environment.page('bob', ROOM)]
-			const unknown = { topic: '-guests.id.account=1' }
-			const byHand = name === 'SQLite' ? '(topic, at) values' : '(tx, topic, at) select pg_current_xact_id(), * from (values'
-			const leave = () =>
-				run(
-					`insert into fabrika_live_changes ${byHand} ('${unknown.topic}', ${name === 'SQLite' ? Date.now() : 'now()'})${name === 'SQLite' ? '' : ') t'}`,
-				)
-			const work = async () => {
-				for (const text of ['x', 'y', 'z']) await one.call('write', text)
-				await one.kit.drain()
-			}
-			const log = spyOn(console, 'error').mockImplementation(() => {})
-			try {
-				await leave()
-				await run('delete from members')
-				await work()
-				// It keeps nobody waiting whom this one knows.
-				expect([near.calls, ann.closed, bob.heard()]).toEqual([['remove 1'], LIVE_CLOSE.removed, []])
-				expect(await run("select topic from fabrika_live_changes where topic like '-%'")).toEqual([unknown])
-				expect(log.mock.calls).toEqual([[expect.stringMatching(/^fabrika: live_end_unknown: /)]])
-				// A release that was rolled back to: nobody is left who knows whose it was.
-				await run(`update fabrika_live_changes set at = at - ${name === 'SQLite' ? 601_000 : "interval '601 seconds'"}`)
-				await work()
-				expect(bob.heard().filter(({ type }) => type === 'changed').length).toBeGreaterThanOrEqual(3)
-				// What waited as long is news to nobody.
-				await other.renew(bob)
-				expect([log.mock.calls.length, await run('select topic from fabrika_live_changes')]).toEqual([1, []])
-				await leave()
-				await work()
-				expect(log.mock.calls).toHaveLength(2)
-			} finally {
-				log.mockRestore()
-			}
-		})
-
-		test('many ends of another release hold up no end that this one can tell', async () => {
-			const { environment, one } = setup()
-			const ann = environment.page('ann', ROOM)
-			const byHand = name === 'SQLite' ? '(batch, topic, at) values' : '(tx, topic, at) select pg_current_xact_id(), * from (values'
-			for (let index = 0; index < 2 * LIVE_LEFT_AT_ONCE + 1; index++) {
-				const row = name === 'SQLite' ? `('${1_000 + index}', '-guests.id.account=1', ${Date.now()})` : `('-guests.id.account=1', now())) t`
-				await run(`insert into fabrika_live_changes ${byHand} ${row}`)
-			}
-			await run('delete from members')
-			// Another transaction's: the next writer would take what has no batch for its own.
-			if (name === 'SQLite') await run("update fabrika_live_changes set batch = '2000' where batch is null")
-			const log = spyOn(console, 'error').mockImplementation(() => {})
-			try {
-				await one.call('write', 'x')
-				await one.kit.drain()
-			} finally {
-				log.mockRestore()
-			}
-			expect([ann.closed, ann.heard()]).toEqual([LIVE_CLOSE.removed, []])
+			await run(
+				name === 'SQLite'
+					? `insert into fabrika_live_changes (topic, at) values ('-guests.id.account=1', ${Date.now()})`
+					: "insert into fabrika_live_changes (tx, topic) values (pg_current_xact_id(), '-guests.id.account=1')",
+			)
+			await one.call('write', 'x')
+			await one.kit.drain()
+			expect([near.calls, ann.closed, bob.closed]).toEqual([['remove 1', 'publish'], LIVE_CLOSE.restart, LIVE_CLOSE.restart])
+			expect([ann.heard(), bob.heard(), await run(WAITING)]).toEqual([[], [], []])
 		})
 
 		test('nor does anybody hear of it before a single connection is gone that the handler let go of', async () => {
@@ -659,5 +648,135 @@ function suite(name: string, database: Database | null): void {
 const numbered = (count: number): string =>
 	`with recursive c (n) as (select 2 union all select n + 1 from c where n < ${count}) select 'm' || n, 'a', 'who' || n from c`
 
+/** A database whose schema and triggers a test changes, as a deploy does. */
+interface Deployed {
+	readonly database: Database
+	/** Applies `sql` as a migration, and then puts the triggers of `tables` in place. */
+	readonly deploy: (tables: LiveTables, sql?: string) => Promise<void>
+	readonly close: () => Promise<void>
+}
+
+async function deployedOnSqlite(): Promise<Deployed> {
+	const storage = bunSqliteStorage()
+	const files = [{ name: '20261225120000_rooms.sql', sql: migration(' STRICT') }]
+	const target = { exec: storage.sql.exec, transactionSync: <T>(work: () => T): T => storage.transactionSync(work) }
+	const database = openSqlite(storage)
+	takesLiveTriggers(database, async (tables) => {
+		const bundles = [{ bundle: 'fabrika', migrations: SQLITE_FRAMEWORK_MIGRATIONS }, { bundle: 'application', migrations: [...files] }]
+		const plan = await planSqliteMigrations(target, bundles, sqliteLiveTriggers(tables))
+		plan.apply()
+	})
+	await testLiveTriggers(database, live)
+	return {
+		database,
+		deploy: async (tables, sql) => {
+			if (sql !== undefined) files.push({ name: `2026122613000${files.length}_later.sql`, sql })
+			await testLiveTriggers(database, tables)
+		},
+		close: () => database.close(),
+	}
+}
+
+async function deployedOnPostgres(): Promise<Deployed> {
+	const files = mkdtempSync(join(directory, 'deployed-'))
+	writeFileSync(join(files, '20261225120000_rooms.sql'), migration(''))
+	const database = await postgresDatabase({ migrations: files, label, live })
+	if (database === null) throw new Error('no Postgres')
+	let later = 0
+	return {
+		...database,
+		deploy: async (tables, sql) => {
+			if (sql !== undefined) writeFileSync(join(files, `2026122613000${later++}_later.sql`), sql)
+			await testLiveTriggers(database.database, tables)
+		},
+	}
+}
+
+/** What the next release says of who gives access: no row of `members` does. */
+const { members: gives, ...others } = live
+if (gives === undefined) throw new Error('members give access')
+const WITHOUT: LiveTables = { ...others, members: { ...gives, access: [] } }
+
+function deploys(name: string, open: () => Promise<Deployed>): void {
+	describe(`a deploy on ${name}, while the release before it serves on`, () => {
+		const setup = async (log?: () => ChangeLog) => {
+			const { database, deploy, close } = await open()
+			const run = async (sql: string) => await runFixedStatement(sessionOf({ database }), sql, [])
+			const people = "('1', 'a', 'ann'), ('2', 'a', 'bob')"
+			for (const sql of ["insert into rooms values ('a', 'A')", `insert into members values ${people}`, CLEAR]) await run(sql)
+			const environment = new Environment(log)
+			const near = environment.port()
+			const old = processOf(database, near)
+			const write = async () => {
+				await old.call('write', 'x')
+				await old.kit.drain()
+			}
+			const [ann, bob] = [environment.page('ann', ROOM), environment.page('bob', ROOM)]
+			await write()
+			expect([ann.heard(), bob.heard(), near.calls.splice(0)]).toMatchObject([[{ type: 'changed' }], [{ type: 'changed' }], ['publish']])
+			return { close, run, deploy, environment, near, database, write, ann, bob }
+		}
+		afterEach(() => void setSystemTime())
+		/** The hub's memory where it sleeps between two changes. */
+		const kept = (): () => ChangeLog => {
+			const memory = new BunDatabase(':memory:')
+			return () =>
+				new SqlChangeLog((sql, ...binds) => z.array(z.record(z.string(), z.unknown())).parse(memory.query(sql).all(...binds)), Date.now() - 60_000)
+		}
+
+		test.each([['', undefined], [', with a hub that starts anew', kept()]] as const)(
+			'a migration takes her access away: nothing reaches her page any more, nor one that shows what she was granted before%s',
+			async (_title, log) => {
+				const { close, deploy, environment, near, write, ann, bob } = await setup(log)
+				await deploy(live, "delete from members where who = 'ann'")
+				if (log !== undefined) environment.restart()
+				await write()
+				// The migration does not say whose it was, so everybody asks anew, and the end comes before the change.
+				expect([near.calls, ann.closed, bob.closed]).toEqual([['remove 1', 'publish'], LIVE_CLOSE.restart, LIVE_CLOSE.restart])
+				if (log !== undefined) environment.restart()
+				setSystemTime(Date.now() + LIVE_LIMITS.clocksMs + 1_000)
+				const again = environment.page('ann', ROOM, ann.grant)
+				const back = environment.page('bob', ROOM)
+				await write()
+				expect([ann.heard(), again.heard(), back.heard()]).toMatchObject([[], [], [{ type: 'changed' }]])
+				expect([again.closed, near.calls.slice(2)]).toEqual([null, ['publish']])
+				await close()
+			},
+			30_000,
+		)
+
+		test.each([['', undefined], [', with a hub that starts anew', kept()]] as const)(
+			'the next contract gives access by no such row: the release before it tells of nothing, which waits for the next%s',
+			async (_title, log) => {
+				const { close, run, deploy, environment, near, database, write, ann, bob } = await setup(log)
+				await deploy(WITHOUT)
+				await run("delete from members where who = 'ann'")
+				if (log !== undefined) environment.restart()
+				await write()
+				expect([near.calls, ann.closed, bob.closed]).toEqual([['remove 1'], LIVE_CLOSE.restart, LIVE_CLOSE.restart])
+				setSystemTime(Date.now() + LIVE_LIMITS.clocksMs + 1_000)
+				// It goes on letting her in by the row that nobody watches.
+				const again = environment.page('ann', ROOM)
+				await write()
+				expect([near.calls, ann.heard(), again.heard()]).toEqual([['remove 1'], [], []])
+				const waits = (await run(WAITING)).length
+				expect(waits).toBeGreaterThan(0)
+				// Back at that release, whose rule holds again: everybody asks anew, and it tells what waited.
+				await run(`update fabrika_live_changes set at = at - ${name === 'SQLite' ? 6_000 : "interval '6 seconds'"}`)
+				const next = processOf(database, environment.port())
+				await next.call('write', 'y')
+				await next.kit.drain()
+				expect([again.closed, again.heard(), await run(WAITING)]).toEqual([LIVE_CLOSE.restart, [], []])
+				await write()
+				expect(near.calls.at(-1)).toBe('publish')
+				await close()
+			},
+			30_000,
+		)
+	})
+}
+
 suite('SQLite', sqlite.database)
 suite('Postgres', postgres?.database ?? null)
+deploys('SQLite', deployedOnSqlite)
+if (postgres !== null) deploys('Postgres', deployedOnPostgres)

@@ -7,9 +7,9 @@ import { installLiveTriggers, PostgresDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
-import { type Database, sessionOf, type SqlDialect } from '../database'
+import { type Database, runFixedStatement, sessionOf, type SqlDialect } from '../database'
 import { liveChanges } from '../live-changes'
-import { LIVE_READERS, type Told, toldOf } from '../live-readers'
+import { LIVE_READERS, LIVE_READERS_MS, type Told, toldOf } from '../live-readers'
 import { type LiveTables, liveTables } from '../live-tables'
 import { LIVE_MARKS, postgresLiveTriggers, sqliteLiveTriggers } from '../live-triggers'
 import { FRAMEWORK_MIGRATIONS } from '../migrations'
@@ -227,7 +227,6 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 					topics: expect.arrayContaining(['books@*', 'books@shelf/a']),
 					marked: [],
 					lost: null,
-					unknown: [],
 					gained: null,
 					// Postgres writes no mark of a large statement at all; SQLite sees one row at a time.
 					marks: dialect === 'postgres' ? 0 : count,
@@ -299,6 +298,22 @@ function suite(dialect: SqlDialect, open: (key: string) => Promise<World>): void
 			expect(await ask(world, await world.commit("update books set title = 'Two'")).catch((error: unknown) => error)).toMatchObject({
 				name: 'DatabaseError',
 			})
+		})
+
+		test.if(dialect === 'postgres')('a view that takes too long is given up, and its connection takes the next question', async () => {
+			const world = await worldOf()
+			await world.commit("insert into loans values ('1', 'ann')", 'alter view borrowers rename to all_borrowers')
+			await world.commit('create view borrowers as select book, who from all_borrowers where pg_sleep(20) is not null')
+			const told = await world.commit(BOOK)
+			const from = performance.now()
+			expect(await ask(world, told).catch((error: unknown) => error)).toMatchObject({ name: 'DatabaseError', sqlState: '57014' })
+			expect(performance.now() - from).toBeGreaterThan(LIVE_READERS_MS - 100)
+			expect(performance.now() - from).toBeLessThan(15_000)
+			for (let turn = 0; turn < 4; turn++) {
+				expect(await runFixedStatement(sessionOf(world), "select current_setting('statement_timeout') as most", [])).not.toEqual([{ most: '2s' }])
+			}
+			await world.commit('drop view borrowers', 'alter view all_borrowers rename to borrowers')
+			expect(await ask(world, told)).toEqual(heard('ann'))
 		})
 
 		test('a row is told of under a condition only while that still admits it, whatever marked it before', async () => {
@@ -421,7 +436,7 @@ test('on SQLite a look for ends names what was written by hand and reads it at o
 	})
 	byHand()
 	const changes = liveChanges()
-	expect(await changes.ends(sessionOf({ database }), null)).toMatchObject([{ written: ['-#ann'] }])
-	expect(await changes.ends(sessionOf({ database }), null)).toHaveLength(2)
+	expect(await changes.waiting(sessionOf({ database }))).toMatchObject({ end: { written: ['-#ann'] } })
+	expect(storage.sql.exec('select 1 from fabrika_live_changes where batch is null').toArray()).toHaveLength(1)
 	expect(between).toEqual([])
 })

@@ -200,6 +200,11 @@ afterAll(async () => {
 	rmSync(directory, { recursive: true })
 })
 
+const none = () => {
+	throw new Error('a teller asks for no such thing')
+}
+const unused = { invocation: none, transaction: none, handles: none, sql: none }
+
 const KEY = Buffer.alloc(32, 5).toString('base64url')
 const [MINE, ANN] = ['m'.repeat(22), 'ann']
 /** Each name a test may hear, by its fingerprint. */
@@ -215,7 +220,7 @@ class Hub implements LivePort {
 	/** What it was ever told, by the names of the changes. */
 	readonly names: string[] = []
 	/** Whose connections ended, in the order it heard so. */
-	readonly ended: string[] = []
+	readonly ended: (string | null)[] = []
 	away = false
 	/** It hears what it is told, and whoever tells it dies before it is done. */
 	lost = false
@@ -240,6 +245,8 @@ class Hub implements LivePort {
 	}
 }
 
+/** All that waits, but for what says whose triggers stand. */
+const CLEAR = "delete from fabrika_live_changes where topic not like '!%'"
 const LETTER = ['letters@*', 'letters@room/a']
 const COPY = [`letters%copied#${ANN}@*`, `letters%copied#${ANN}@room/a`]
 const VISIT = ['visits@*']
@@ -261,7 +268,7 @@ function suite(name: string, database: Database | null): void {
 		const hub = new Hub()
 		const { kit, clerk } = start(hub)
 		const run = async (sql: string) => await runFixedStatement(sessionOf({ database }), sql, [])
-		const left = async (): Promise<number> => (await run('select topic from fabrika_live_changes')).length
+		const left = async (): Promise<number> => (await run("select topic from fabrika_live_changes where topic not like '!%'")).length
 		const call = async (path: string, body: unknown = {}, headers: Record<string, string> = {}): Promise<number> => {
 			const answer = await clerk(`/api/${path}`, {
 				method: 'POST',
@@ -281,8 +288,8 @@ function suite(name: string, database: Database | null): void {
 		const ended = async () =>
 			await run(
 				name === 'SQLite'
-					? "insert into fabrika_live_changes (topic, at) select '-#ann', max(at) from fabrika_live_changes"
-					: "insert into fabrika_live_changes (tx, topic, at) select tx, '-#ann', max(at) from fabrika_live_changes group by tx",
+					? "insert into fabrika_live_changes (topic, at) select '-#ann', max(at) from fabrika_live_changes where topic not like '!%'"
+					: "insert into fabrika_live_changes (tx, topic, at) select tx, '-#ann', max(at) from fabrika_live_changes where topic not like '!%' group by tx",
 			)
 		const logged = async (work: () => Promise<void>): Promise<string> => {
 			const log = spyOn(console, 'error').mockImplementation(() => {})
@@ -301,7 +308,7 @@ function suite(name: string, database: Database | null): void {
 			for (
 				const sql of ['delete from letters', 'delete from copies', 'delete from visits', 'delete from rooms', "insert into rooms values ('a', 'A')"]
 			) await run(sql)
-			await run('delete from fabrika_live_changes')
+			await run(CLEAR)
 			hub.told.length = 0
 		})
 
@@ -369,7 +376,7 @@ function suite(name: string, database: Database | null): void {
 
 		test('every other site tells what it wrote: a statement of its own, a visitor, a webhook, a relay and a job with its claim', async () => {
 			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
-			await run('delete from fabrika_live_changes')
+			await run(CLEAR)
 			const heard = async () => {
 				await kit.drain()
 				return hub.heard()
@@ -395,10 +402,16 @@ function suite(name: string, database: Database | null): void {
 		test('whoever the view lists hears of it by name', async () => {
 			await run(`insert into copies select 'l', '${ANN}'`)
 			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
-			await run('delete from fabrika_live_changes')
+			await run(CLEAR)
 			expect(await call('letters.renamed')).toBe(200)
 			await kit.drain()
-			expect(hub.heard()).toEqual([{ names: [...COPY, ...LETTER], origin: null }])
+			// By themselves, once the others know: they wait for no view.
+			expect(hub.heard()).toEqual([{ names: LETTER, origin: null }, { names: COPY, origin: null }])
+			await run("update letters set title = 'Hello'")
+			await run(CLEAR)
+			await call('letters.renamed', {}, { [LIVE_CONNECTION_HEADER]: MINE })
+			await kit.drain()
+			expect(hub.heard()).toEqual([{ names: LETTER, origin: MINE }, { names: COPY, origin: MINE }])
 		})
 
 		test('a hub that is away hears of it once it is back, from whoever renews next', async () => {
@@ -524,28 +537,28 @@ function suite(name: string, database: Database | null): void {
 			expect([other.ended, other.heard(), await left()]).toEqual([['ann'], [], 0])
 		})
 
-		test('many changes that a view does not answer about hold up nobody whose access ended, in whatever process', async () => {
-			await run("insert into copies values ('l', 'broken')")
-			for (let index = 0; index < 25; index++) {
-				await run('delete from letters')
-				await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
-				await run("delete from fabrika_live_changes where topic not like '%=%'")
-				if (name === 'SQLite') await run(`update fabrika_live_changes set batch = '${1_000 + index}' where batch is null`)
+		test('one change that the hub does not take holds up no other, and is told with the next look', async () => {
+			for (const id of ['1', '2', '3']) {
+				await run(`insert into visits values ('${id}', 'x')`)
+				// On SQLite whoever reads next names what waits.
+				if (name === 'SQLite') await run(`update fabrika_live_changes set batch = 'batch ${id}' where batch is null`)
 			}
-			await run(
-				name === 'SQLite'
-					? "insert into fabrika_live_changes (topic, at, batch) select '-#ann', max(at), '2000' from fabrika_live_changes"
-					: "insert into fabrika_live_changes (tx, topic) values (pg_current_xact_id(), '-#ann')",
-			)
-			expect(await left()).toBe(26)
 			await age(6_000)
 			const other = new Hub()
-			expect(await logged(start(other).renew)).toContain('live_readers_failed')
-			expect([other.ended, other.heard(), await left()]).toEqual([['ann'], [], 25])
+			const next = start(other)
+			let refused = 0
+			other.during = async () => {
+				if (++refused === 1) throw new Error('too large')
+			}
+			expect(await logged(next.renew)).toMatch(/^fabrika: .*live_publish_failed.*$/)
+			expect([other.heard().length, await left()]).toEqual([2, 1])
+			later(6_000)
+			await next.renew()
+			expect([other.heard().length, await left()]).toEqual([1, 0])
 		})
 
 		test('whoever a view names hears of it too where the process died right after it told the others alone', async () => {
-			await run(`insert into copies values ('l', '${ANN}'), ('l', 'broken')`)
+			await run(`insert into copies values ('l', '${ANN}')`)
 			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
 			await age(6_000)
 			const other = new Hub()
@@ -553,72 +566,27 @@ function suite(name: string, database: Database | null): void {
 			await logged(start(other).renew)
 			other.lost = false
 			const [first] = other.told.splice(0)
-			await run("delete from copies where who = 'broken'")
 			await start(other).renew()
-			// The hub passes over what it knows by all its names.
-			expect(other.told.flatMap(({ ids }) => ids).filter((id) => !first?.ids.includes(id))).toHaveLength(1)
-			expect([other.heard(), await left()]).toEqual([[{ names: [...COPY, ...LETTER], origin: null }], 0])
+			// The hub passes over what it knows by all its names, and what a view answered has none.
+			expect(other.told.map(({ ids }) => ids)).toEqual([first?.ids ?? [], []])
+			expect([other.heard(), await left()]).toEqual([[{ names: LETTER, origin: null }, { names: COPY, origin: null }], 0])
 		})
 
-		test('a view that fails is in the log and keeps nobody else waiting; its readers are named by one more try', async () => {
-			await run(`insert into copies values ('l', '${ANN}'), ('l', 'broken')`)
-			const write = async (): Promise<void> => {
-				await run('delete from letters')
-				await run('delete from fabrika_live_changes')
-				await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
-				await run('delete from fabrika_live_changes')
-				const log = await logged(async () => {
-					expect(await call('letters.renamed')).toBe(200)
-					await kit.drain()
-				})
-				expect(log).toContain('letter_readers did not answer who reads the changed rows of letters: live_readers_failed')
-				expect(log).not.toContain('broken')
-				expect(hub.heard()).toEqual([{ names: LETTER, origin: null }])
-				// Only what is not told yet: whoever heard of the rest does not hear of it again.
-				expect(await run('select topic from fabrika_live_changes')).toEqual([{ topic: 'letters%copied=a/l' }])
-				await age(6_000)
-			}
-			const other = new Hub()
-			await write()
-			await run("delete from copies where who = 'broken'")
-			await start(other).renew()
-			expect(other.heard()).toEqual([{ names: COPY, origin: null }])
-			// The hub knows the name of what it was told before.
-			expect(other.names.every((id) => !hub.names.includes(id))).toBe(true)
-			expect(await left()).toBe(0)
-			// One that goes on failing is not asked for ever.
-			await run("insert into copies values ('l', 'broken')")
-			await write()
-			const next = start(other)
-			for (const waits of [1, 0]) {
-				expect(await logged(next.renew)).toContain('live_readers_failed')
-				expect([other.heard(), await left()]).toEqual([[], waits])
-				later(6_000)
-			}
-		})
-
-		test('a view that fails is in the log also where the hub is away at the same time', async () => {
-			await run("insert into copies values ('l', 'broken')")
-			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
-			await age(6_000)
-			const other = new Hub()
-			other.away = true
-			const log = await logged(start(other).renew)
-			for (const code of ['live_readers_failed', 'live_publish_failed']) expect(log).toContain(code)
-		})
-
-		test('what a view did not answer about at first is tried once more too where nobody told it in time', async () => {
+		test('a view that fails is in the log and keeps nobody else waiting, and nobody asks it again about the same change', async () => {
 			await run(`insert into copies values ('l', '${ANN}'), ('l', 'broken')`)
 			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
-			await age(6_000)
-			const other = new Hub()
-			const next = start(other)
-			expect(await logged(next.renew)).toContain('live_readers_failed')
-			expect([other.heard(), await left()]).toEqual([[{ names: LETTER, origin: null }], 1])
+			await run(CLEAR)
+			const log = await logged(async () => {
+				expect(await call('letters.renamed')).toBe(200)
+				await kit.drain()
+			})
+			expect(log).toMatch(/^fabrika: letter_readers did not answer who reads the changed rows of letters: live_readers_failed.*$/)
+			expect(log).not.toContain('broken')
+			expect([hub.heard(), await left()]).toEqual([[{ names: LETTER, origin: null }], 0])
 			await run("delete from copies where who = 'broken'")
 			later(6_000)
-			await next.renew()
-			expect([other.heard(), await left()]).toEqual([[{ names: COPY, origin: null }], 0])
+			await start(hub).renew()
+			expect(hub.heard()).toEqual([])
 		})
 
 		test('where no hub runs, nothing is kept', async () => {
@@ -630,5 +598,90 @@ function suite(name: string, database: Database | null): void {
 		})
 	})
 }
+/** A teller whose views are `ask`, over changes that a test makes up. */
+function telling(ask: (rows: readonly string[]) => Promise<readonly string[]>) {
+	const hub = new Hub()
+	const unanswered: string[] = []
+	const teller = new LiveTeller({
+		to: { hub, keys: new LiveKeys([Buffer.from(KEY, 'base64url')]) },
+		tables: live,
+		data: { ...unused, direct: () => sessionOf(sqlite) },
+		unanswered: async (_table, view) => void unanswered.push(view),
+		changes: {
+			standing: () => 'mine',
+			take: async () => {},
+			written: async () => null,
+			drop: async () => {},
+			left: async () => [],
+			waiting: async () => ({ end: null, standing: 'mine' }),
+			ended: async () => {},
+			forget: async () => {},
+			told: (_tables, { written }) => ({
+				topics: [],
+				lost: null,
+				gained: null,
+				marked: written.length === 0 ? [] : [{ table: 'letters', view: 'letter_readers', name: 'v', marks: written, topics: () => ask(written) }],
+			}),
+		},
+	})
+	const change = (row: string, origin: string | null = null) => teller.tell({ key: row, id: row, written: [row] }, origin, null).told
+	return { hub, change, unanswered }
+}
+
+test('one round of questions at a time, however many write and however slow the view is, and nobody is left out', async () => {
+	const rounds: (readonly string[])[] = []
+	let [running, most] = [0, 0]
+	const { hub, change } = telling(async (rows) => {
+		most = Math.max(most, ++running)
+		rounds.push(rows)
+		await Bun.sleep(20)
+		running--
+		return rows.map((row) => `letters%copied#${row}@*`)
+	})
+	await Promise.all(Array.from({ length: 250 }, (_, index) => change(`${index}`)))
+	expect(most).toBe(1)
+	// Whoever came while others were asked about is asked about together, a hundred at a time.
+	expect([rounds.length <= 4, Math.max(...rounds.map((rows) => rows.length))]).toEqual([true, 100])
+	expect(new Set(rounds.flat()).size).toBe(250)
+	expect(hub.told.flatMap(({ topics }) => topics)).toHaveLength(250)
+})
+
+test('a row that two pages changed is news to both, and one that one page changed says so', async () => {
+	const [asked, first] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+	const { hub, change } = telling(async (rows) => {
+		asked.resolve()
+		await first.promise
+		return rows.map((row) => `letters%copied#${row}@*`)
+	})
+	const work = [change('a', MINE)]
+	await asked.promise
+	work.push(change('b', MINE), change('b', 'x'.repeat(22)), change('b', 'x'.repeat(22)))
+	await Bun.sleep(5)
+	const answered = Date.now()
+	first.resolve()
+	await Promise.all(work)
+	await change('c', MINE)
+	expect(hub.told.map(({ origin }) => origin)).toEqual([MINE, null, MINE])
+	// Known since before the view was asked: whoever lost access while it answered hears nothing of it.
+	expect(hub.told[0]?.at).toBeLessThan(answered)
+})
+
+test('a round that never ends is taken for dead, and the next one is asked', async () => {
+	const { hub, change } = telling((rows) =>
+		rows.includes('dead') ? new Promise(() => {}) : Promise.resolve(rows.map((row) => `letters%copied#${row}@*`))
+	)
+	void change('dead')
+	await Bun.sleep(1)
+	await change('early')
+	expect(hub.told).toEqual([])
+	setSystemTime(Date.now() + 31_000)
+	try {
+		await change('late')
+	} finally {
+		setSystemTime()
+	}
+	expect(hub.told.map(({ topics }) => topics.length)).toEqual([2])
+})
+
 suite('SQLite', sqlite.database)
 suite('Postgres', postgres?.database ?? null)
