@@ -1496,6 +1496,8 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   under `fabrika_live_` are theirs. Another trigger or trigger function found there is dropped and named in the log; a
   table, a view or anything else stops the deploy with `live_triggers_foreign`. A test kit puts them in place in the
   database `testDatabase` opened, before its first call.
+- What nobody told within 5 s, because the process died or the hub was away, the next write or renewal of any process
+  tells. After ten minutes it is deleted, but for whose access ended.
 - A migration writes nothing down, and one that drops or retypes a column so that a trigger could not run drops the table's
   live triggers with it. They are back after the last migration. What is written in between is told to nobody.
 - A deploy that would leave a live table without triggers fails before it changes any: with `live_triggers_missing`, which

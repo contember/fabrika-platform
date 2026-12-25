@@ -19,7 +19,7 @@ import { runFixedStatement, sessionOf } from '../../../db/src/database'
 import { EVERYWHERE, topicNode, topicOf } from '../../../db/src/live-tables'
 import { compileContract } from '../contract/compile'
 import { LiveKeys } from '../live/grant'
-import type { LiveChange } from '../live/hub'
+import type { LiveChange, LiveEnd } from '../live/hub'
 import type { LivePort } from '../live/port'
 import { LIVE_CONNECTION_HEADER } from '../live/protocol'
 import { LiveTeller } from '../live/telling'
@@ -214,17 +214,24 @@ class Hub implements LivePort {
 	readonly told: LiveChange[] = []
 	/** What it was ever told, by the names of the changes. */
 	readonly names: string[] = []
+	/** Whose connections ended, in the order it heard so. */
+	readonly ended: string[] = []
 	away = false
+	/** It hears what it is told, and whoever tells it dies before it is done. */
+	lost = false
 	/** What was committed by the time the hub was told. */
 	during: () => Promise<void> = async () => {}
 	open = () => Promise.resolve(new Response(null, { status: 204 }))
 	renew = () => Promise.resolve(true)
-	remove = () => Promise.resolve()
+	async remove(ends: readonly LiveEnd[]): Promise<void> {
+		this.ended.push(...ends.map(({ principal }) => principal))
+	}
 	async publish(change: LiveChange): Promise<void> {
 		await this.during()
 		if (this.away) throw new Error('the hub is away')
 		this.told.push(change)
 		this.names.push(...change.ids)
+		if (this.lost) throw new Error('nobody is there any more')
 	}
 
 	/** The names of each change, and who made it, the oldest first. */
@@ -270,6 +277,13 @@ function suite(name: string, database: Database | null): void {
 		const later = (ms: number) => void setSystemTime(Date.now() + ms)
 		/** What waits was written `ms` earlier. */
 		const age = async (ms: number) => await run(`update fabrika_live_changes set at = at - ${name === 'SQLite' ? ms : `interval '${ms} milliseconds'`}`)
+		/** The transaction that wrote what waits also took away the access of Ann. */
+		const ended = async () =>
+			await run(
+				name === 'SQLite'
+					? "insert into fabrika_live_changes (topic, at) select '-#ann', max(at) from fabrika_live_changes"
+					: "insert into fabrika_live_changes (tx, topic, at) select tx, '-#ann', max(at) from fabrika_live_changes group by tx",
+			)
 		const logged = async (work: () => Promise<void>): Promise<string> => {
 			const log = spyOn(console, 'error').mockImplementation(() => {})
 			try {
@@ -406,7 +420,7 @@ function suite(name: string, database: Database | null): void {
 			expect(await left()).toBe(0)
 		})
 
-		test('what a process did not live to tell, the next one that commits tells beside its own', async () => {
+		test('what a process did not live to tell, the next one that commits tells before its own', async () => {
 			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
 			await age(6_000)
 			const other = new Hub()
@@ -415,7 +429,7 @@ function suite(name: string, database: Database | null): void {
 			await next.kit.drain()
 			expect(other.heard()).toEqual(
 				// SQLite does not tell apart who wrote what waits, and it is no less told.
-				name === 'SQLite' ? [{ names: [...LETTER, ...VISIT], origin: null }] : [{ names: VISIT, origin: null }, { names: LETTER, origin: null }],
+				name === 'SQLite' ? [{ names: [...LETTER, ...VISIT], origin: null }] : [{ names: LETTER, origin: null }, { names: VISIT, origin: null }],
 			)
 			expect(await left()).toBe(0)
 		})
@@ -489,13 +503,61 @@ function suite(name: string, database: Database | null): void {
 			expect(await left()).toBe(0)
 		})
 
-		test('nobody hears of what is ten minutes old, since whoever listens read the rows later', async () => {
+		test('nobody hears of what is ten minutes old, since whoever listens read the rows later; but of whose access ended', async () => {
 			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
 			await age(11 * 60_000)
 			const other = new Hub()
 			await start(other).renew()
 			expect(other.heard()).toEqual([])
 			expect(await left()).toBe(0)
+			// A transaction takes as long before it commits: as old as its last row is what it changed, not as its first.
+			await run("insert into letters (id, room_id, title, version) values ('m', 'a', 'Hello', 1)")
+			await ended()
+			await age(6_000)
+			await run(`update fabrika_live_changes set at = at - ${name === 'SQLite' ? 3_600_000 : "interval '1 hour'"} where topic like 'letters@%'`)
+			await start(other).renew()
+			expect([other.ended.splice(0), other.heard()]).toEqual([['ann'], [{ names: LETTER, origin: null }]])
+			await run("insert into letters (id, room_id, title, version) values ('n', 'a', 'Hello', 1)")
+			await ended()
+			await age(11 * 60_000)
+			await start(other).renew()
+			expect([other.ended, other.heard(), await left()]).toEqual([['ann'], [], 0])
+		})
+
+		test('many changes that a view does not answer about hold up nobody whose access ended, in whatever process', async () => {
+			await run("insert into copies values ('l', 'broken')")
+			for (let index = 0; index < 25; index++) {
+				await run('delete from letters')
+				await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
+				await run("delete from fabrika_live_changes where topic not like '%=%'")
+				if (name === 'SQLite') await run(`update fabrika_live_changes set batch = '${1_000 + index}' where batch is null`)
+			}
+			await run(
+				name === 'SQLite'
+					? "insert into fabrika_live_changes (topic, at, batch) select '-#ann', max(at), '2000' from fabrika_live_changes"
+					: "insert into fabrika_live_changes (tx, topic) values (pg_current_xact_id(), '-#ann')",
+			)
+			expect(await left()).toBe(26)
+			await age(6_000)
+			const other = new Hub()
+			expect(await logged(start(other).renew)).toContain('live_readers_failed')
+			expect([other.ended, other.heard(), await left()]).toEqual([['ann'], [], 25])
+		})
+
+		test('whoever a view names hears of it too where the process died right after it told the others alone', async () => {
+			await run(`insert into copies values ('l', '${ANN}'), ('l', 'broken')`)
+			await run("insert into letters (id, room_id, title, version) values ('l', 'a', 'Hello', 1)")
+			await age(6_000)
+			const other = new Hub()
+			other.lost = true
+			await logged(start(other).renew)
+			other.lost = false
+			const [first] = other.told.splice(0)
+			await run("delete from copies where who = 'broken'")
+			await start(other).renew()
+			// The hub passes over what it knows by all its names.
+			expect(other.told.flatMap(({ ids }) => ids).filter((id) => !first?.ids.includes(id))).toHaveLength(1)
+			expect([other.heard(), await left()]).toEqual([[{ names: [...COPY, ...LETTER], origin: null }], 0])
 		})
 
 		test('a view that fails is in the log and keeps nobody else waiting; its readers are named by one more try', async () => {

@@ -381,7 +381,8 @@ function suite(name: string, database: Database | null): void {
 			const next = start(environment.port())
 			await next.call('write', 'y')
 			await next.kit.drain()
-			expect(ann.closed).toBe(LIVE_CLOSE.removed)
+			// First of all, whatever was written since: she hears nothing of it.
+			expect([ann.closed, ann.heard()]).toEqual([LIVE_CLOSE.removed, []])
 			expect(bob.heard().length).toBeGreaterThan(0)
 		})
 

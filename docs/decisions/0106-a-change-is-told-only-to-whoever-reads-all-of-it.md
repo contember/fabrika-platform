@@ -176,11 +176,12 @@ whom it takes access away from has to be known before the answer.
 
 - **What was not told waits in the table.** The process may die between the commit and the hub, the hub may be away, and
   `psql` tells nobody. The next write of a process, whatever it writes, or the next page that renews its connection, finds what is older
-  than 5 s and tells it. A page renews twice a minute, so wherever somebody listens somebody tells, and no job polls the
-  database. After ten minutes a change is deleted untold: whoever holds a grant by then read the rows later.
+  than 5 s and tells it before anything of its own. A page renews twice a minute, so wherever somebody listens somebody
+  tells, and no job polls the database. A transaction whose last change is ten minutes old is deleted untold: whoever holds
+  a grant by then read the rows later. Only whose access it took away is kept until it was told.
 - **A change has one name, whoever tells it, and is told by itself**, so the hub hears it once. Where a view failed, the
-  rest is told and only the marks of its rows stay, for one more try. Then they are told under a name of their own, so its
-  readers are still named when the view answers again, and nobody hears twice of what was told before.
+  rest is told and only the marks of its rows stay, for one more try. What a view answers has a name of its own, so its
+  readers are still named when it answers again, and nobody hears twice of what was told before.
 - **The page names its own connection** in `Fabrika-Connection`, and the hub hands it on as the change's `origin`, only to
   that connection. A page is not told by whom something changed.
 - Where an environment runs no hub, nobody listens, and what was written down is deleted.
@@ -195,8 +196,9 @@ Such a row is a source of a relation (`confers`), the row of another table that 
 names it by a path, and the row `caller` reads where that is a table's, not a view's. `live: { access: { person, when, columns } }` declares any other: a
 membership that a view reads, or a guest's row with what it lets them see in `columns`. Its trigger names the person, not
 what they lost: `-#<person>` when the row goes, names somebody else, ends sooner, no longer meets its condition or moves
-under another node, and `+#<person>` when it gives something more. A trigger never reads another table, so a person at the
-end of a path is looked up after the commit.
+under another node, and `+#<person>` when it gives something more. A row that ended by itself more than a day ago does
+neither, so clearing away old ones disturbs nobody. A trigger never reads another table, so a person at the end of a path is
+looked up after the commit.
 
 - **Whoever tells a change first ends the connections of those who lost something by it**, and only then tells the rest.
   The page drops everything it shows, as after `ctx.live.close`, and comes back with what it may read now.
@@ -209,7 +211,12 @@ end of a path is looked up after the commit.
   still be on its way, so each process says that it did it, and the one that asks waits for everybody it heard of before its
   own message came back. One that crashed is waited for until it was silent for 45 s, two seconds each time, and the log
   says `live_remove_unheard`. A process learns within a second after its start who else is there, and a removal in that
-  second waits for its end.
+  second waits for its end. Nobody waits for a process that took longer than that second to answer, nor where a job's own
+  process took the access away, which hears nobody and answers nobody. A page there can hear one change more, told before
+  the end and not yet arrived.
+- **An end that nobody told in time ends what was opened up to the moment it is told.** Nothing says when a transaction
+  was committed, and until then a connection was admitted by what it took away. A page that came back meanwhile connects
+  once more.
 - **A write that was under way does not come after it either.** A change carries the time its teller knew that it was
   committed and before it asked whom it is for. The hub tells nothing of a change to a person whose access ended after that
   time, neither at once nor when they come back.
