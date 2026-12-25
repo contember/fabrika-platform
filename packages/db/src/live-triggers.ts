@@ -202,7 +202,9 @@ function askedOf(dialect: Dialect, live: LiveTableArtifact, before: string, afte
 	})
 	const access = live.access.map((given) => {
 		const [was, is, another] = [ask(holds(given, before)), ask(holds(given, after)), ask(differSql(dialect, [given.person], before, after))]
-		const other = given.columns.length === 0 ? [] : [ask(differSql(dialect, given.columns, before, after))]
+		// Where the row lies is what it gives access to. On Postgres a row that moved pairs with none, as `sameRow` says.
+		const to = [...new Set([...given.columns, ...live.nodes.map((node) => node.column)])]
+		const other = to.length === 0 ? [] : [ask(differSql(dialect, to, before, after))]
 		const ends = (sooner: string, later: string): string[] => {
 			if (given.expires === null) return []
 			const [first, second] = [`${sooner}.${quoted(given.expires)}`, `${later}.${quoted(given.expires)}`]

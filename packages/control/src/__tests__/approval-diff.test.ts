@@ -421,6 +421,55 @@ describe('classifyAccess', () => {
 		expect([said(snapshot(realtime, told()), loud), said(loud, giving(notes.live.streams, []))]).toEqual([[], [kept]])
 	})
 
+	test('a loss of access that a row still tells in part widens by the part it no longer tells (ADR-0106)', () => {
+		const { notes } = told()
+		if (notes?.live === undefined) throw new Error('notes is told')
+		const { live } = notes
+		interface Rule {
+			readonly columns?: readonly string[]
+			readonly state?: string
+			readonly person?: string
+		}
+		const related = edited("app: 'notes',", "app: 'notes',\n\trealtime: true,\n\trelations: { works: { dimension: 'workspace' } },")
+		const giving = (rules: readonly Rule[], confers?: TablePolicyArtifact['confers']) =>
+			snapshot(confers === undefined ? realtime : related, {
+				notes: {
+					...notes,
+					...(confers === undefined ? {} : { confers }),
+					live: {
+						...live,
+						access: rules.map(({ columns = [], state, person = 'who' }) => ({
+							person,
+							through: null,
+							when: state === undefined ? null : { state: { eq: state } },
+							columns,
+							expires: null,
+						})),
+					},
+				},
+			})
+		const lost = (from: AccessSnapshot, to: AccessSnapshot) =>
+			classifyAccess(from, to).changes.filter(({ line }) => line.startsWith('Whoever loses')).map(({ effect, line }) => [effect, line])
+		const line = (by: string) => ['widens', `Whoever loses access by ${by} hears of changes on an open page until what it read expires`]
+		const both = giving([{ columns: ['role', 'scope'], state: 'active' }])
+
+		expect(lost(both, giving([{ columns: ['role'], state: 'active' }]))).toEqual([line('a change of `scope` in a row of `notes`')])
+		expect(lost(both, giving([{ columns: ['role', 'scope'], state: 'here' }]))).toEqual([
+			line('a row of `notes` that stops to have `{"state":{"eq":"active"}}`'),
+		])
+		expect(lost(both, giving([{ columns: ['role', 'scope'], state: 'active', person: 'other' }]))).toHaveLength(1)
+		expect(lost(giving([{}, { person: 'other' }]), giving([{ person: 'other' }]))).toEqual([line('a row of `notes`')])
+		// More of it is no loss, however many rules say it.
+		expect(lost(both, giving([{ columns: ['role', 'scope', 'until'], state: 'active' }]))).toEqual([])
+		expect(lost(both, giving([{ columns: ['role'], state: 'active' }, { columns: ['scope'], state: 'active' }]))).toEqual([])
+		// What a relation says of its row changes with the relation, which has its own line.
+		const works = { works: { principal: 'who', node: 'workspace_id', expires: null, assign: null } }
+		expect(lost(giving([{ columns: ['workspace_id'] }], works), giving([]))).toEqual([])
+		expect(lost(giving([{ columns: ['workspace_id'] }, { columns: ['role'] }], works), giving([{ columns: ['workspace_id'] }], works))).toEqual([
+			line('a change of `role` in a row of `notes`'),
+		])
+	})
+
 	test('what is told to people who may not read the table widens as it grows, and a view each write asks is said (ADR-0106)', () => {
 		const shows = (columns: readonly string[], state = 'out') =>
 			snapshot(realtime, told(null, [{ name: 'notes.published', when: { state: { eq: state } }, columns, kind: 'published', readers: null }]))

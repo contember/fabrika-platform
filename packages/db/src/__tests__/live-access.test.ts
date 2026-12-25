@@ -211,6 +211,11 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 			expect(await after("update customers set state = 'active'")).toEqual(gained('cyril'))
 			expect(await after("update customers set seen_at = 'now'")).toEqual(nobody)
 			expect(await after("update customers set sections = 'one'")).toEqual({ lost: ['cyril'], gained: ['cyril'] })
+			// Nobody has to declare where the row lies: that is what its person reaches by it.
+			expect(await after("update customers set shop_id = 'b'")).toEqual({ lost: ['cyril'], gained: ['cyril'] })
+			expect(await after("update customers set shop_id = 'a', state = 'revoked'")).toEqual(lost('cyril'))
+			expect(await after("update customers set shop_id = 'b'")).toEqual(nobody)
+			expect(await after("update customers set shop_id = 'a', state = 'active'")).toEqual(gained('cyril'))
 			expect(await after("update customers set state = 'revoked'")).toEqual(lost('cyril'))
 			await world.commit("update customers set state = 'active'", "insert into shops values ('c', 'C')", "update customers set shop_id = 'c'")
 			// By a foreign key's cascade too.

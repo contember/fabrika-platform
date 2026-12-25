@@ -2768,9 +2768,7 @@ function liveTableChanges(baseline: ContractArtifact, candidate: ContractArtifac
 
 function liveChanges(name: string, from: TablePolicyArtifact | undefined, to: TablePolicyArtifact): Line[] {
 	const [was, live] = [toldOf(from), toldOf(to)]
-	const kept = (from?.live?.access ?? []).length > 0 && (to.live?.access ?? []).length === 0
-		? [widening(`Whoever loses access by a row of \`${name}\` hears of changes on an open page until what it read expires`)]
-		: []
+	const kept = keptAccess(name, from, to)
 	const silent = `No open page hears that \`${name}\` changed`
 	if (live === undefined) return [...kept, ...(from === undefined ? [neutral(silent)] : was === undefined ? [] : [narrowing(silent)])]
 	const lines = [
@@ -2784,6 +2782,28 @@ function liveChanges(name: string, from: TablePolicyArtifact | undefined, to: Ta
 	const filled = `A change of a row of \`${name}\` with \`${live.person ?? before}\` filled is told to`
 	if (live.person === null) return [...lines, widening(`${filled} everybody who may read the row, not to that person alone`)]
 	return [...lines, (from === undefined ? neutral : before === null ? narrowing : widening)(`${filled} that person alone`)]
+}
+
+/**
+ * A loss of access that a row said before, and that nothing says any more: the person's open pages hear of changes until
+ * their grants end. A relation's own line says that its row confers something else, so that is none of these.
+ */
+function keptAccess(name: string, from: TablePolicyArtifact | undefined, to: TablePolicyArtifact): Line[] {
+	const now = to.live?.access ?? []
+	const conferred = Object.values(from?.confers ?? {})
+	const same = (one: unknown, other: unknown) => canonicalJson(one) === canonicalJson(other)
+	const lost = (from?.live?.access ?? []).flatMap((rule) => {
+		const { person, through, when, columns, expires } = rule
+		const relation = conferred.some(({ principal, node, expires: until }) =>
+			principal.split('.')[0] === person && same(columns, [node]) && until === expires
+		)
+		const alike = now.filter((other) => other.person === person && same(other.through, through) && other.expires === expires && same(other.when, when))
+		const unsaid = columns.filter((column) => !alike.some((other) => other.columns.includes(column)))
+		if (relation || (alike.length > 0 && unsaid.length === 0)) return []
+		if (alike.length > 0) return [`a change of ${listOf(unsaid, '')} in a row of \`${name}\``]
+		return [`a row of \`${name}\`${now.length === 0 || when === null ? '' : ` that stops to have ${shown(canonicalJson(when))}`}`]
+	})
+	return [...new Set(lost)].map((by) => widening(`Whoever loses access by ${by} hears of changes on an open page until what it read expires`))
 }
 
 /** What is told of the table. The triggers of one that nobody hears of may still tell who lost access by its rows. */
