@@ -403,8 +403,8 @@ other environment, before the provider prepares anything, and the write maps a r
   deploy's `verify-exposure` refuses the exposure.
 - **The membership transport key comes from the APPROVED contract too (`src/membership-transport.ts`, ADR-0022
   rule 6).** Behind a namespace proxy an application has no IAM binding, so while `needsMembershipTransport` holds for
-  the approved contract (an endpoint with a delegation, one on, in or below a dimension with members, or a share-link
-  mount) `executeDeploy` reconciles one key per
+  the approved contract (an endpoint with a delegation, one on, in or below a dimension with members, a share-link
+  mount, a terminal or a job that declares `memberChanges`) `executeDeploy` reconciles one key per
   environment the same way: read back while more than half its 30 days are left, otherwise IAM's
   `membershipKeys.issue` with `keep`, sealed under `membershipKeyPurpose(app, env)` and recorded in
   `app_env_membership_keys` in place of the key it replaces, fenced on the `<app>:<env>` lease (a write that finds

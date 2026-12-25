@@ -64,6 +64,8 @@ bun test               # agent · app-environment · canonical-path · client-ad
   `HttpIamRpc` carry the same methods over HTTP. Consumers type their binding as `IamRpc` and never
   import IAM. Changing a method's shape here is a simultaneous change to the Worker, the HTTP
   transport, and every caller — make it in one commit or the two transports diverge silently.
+- **`IamMemberChangesRpc` is apart from `IamMembershipRpc`** (ADR-0111): applications write test doubles of the latter,
+  so an operation added to it breaks their types. `IamMembershipTransport`, what `boot` and the test kit take, has it as optional.
 - **The membership RPC is a SEPARATE interface too.** `IamMembershipRpc` is what an application's IAM
   entrypoint serves on top of the SDK's `IamRpc` subset; a platform component implementing `IamRpc`
   does not implement it. Its requests carry the caller's own credential and never an actor.

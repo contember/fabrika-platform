@@ -301,6 +301,7 @@ src/
                       durable wakes (JobScheduler)
     types.ts          JobContext, JobHandler, JobHandlersOf: handlers.jobs.<name>
     runner.ts         bindJobs, the run: lease, attempts, timeout, retries, reports, a site's kick; the framework's own jobs
+    member-changes.ts who lost access (ADR-0111): the framework's job that asks IAM, and ctx/tx.memberChanges
     schedule.ts       five-field cron in UTC: the due minutes and the period
     report.ts         the Operations reporter: job runs, request failures and crashes as error events to its ingest
     exception.ts      a thrown value as Sentry exception values: type, message, parsed frames, cause chain, bounded
@@ -1201,6 +1202,18 @@ vocabulary (`packages/db/CLAUDE.md`).
   `--fail-if-cvd-older-than=3`; one deadline covers opening and writing the objects, the run and the cleanup, and no
   scanner is spawned once it passed. `clamscanVerdicts` reads only an exact `<path>: OK` as clean. `boot` without a
   scanner still serves: the scan job reports `scanner_missing` and leaves every file quarantined.
+
+## Who lost access
+
+- **`MEMBER_CHANGES_JOB` is a framework job that exists only for a contract whose job declares `memberChanges`** (ADR-0111,
+  `jobs/member-changes.ts`). It asks IAM with that job's credential over the membership transport. A page is recorded, and
+  the job's kick written as a durable wake, in one transaction fenced by the reading's own lease; the cursor moves only
+  after the last page, to IAM's clock from before the first. Keep that order: each step may be the last one a process
+  makes (`member-changes.test.ts` crashes between every two, and runs random orders of changes, outages and crashes).
+- **A change is marked in the transaction that handled it** (`tx.memberChanges.done`), and only while it is the person's
+  newest. Nothing else marks one, and the reading never deletes one that waits.
+- An IAM that does not answer fails no run: the cursor stays, and Operations hears after 15 minutes. IAM's error is
+  logged as a fixed code, since its text may quote an address.
 
 ## The typed client and the test kit
 

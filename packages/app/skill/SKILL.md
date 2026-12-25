@@ -230,6 +230,7 @@ the access check. `references/spa.md` shows the stack.
 | another application's export   | `connect: ['<import>']`                                 | `ctx.connect.<import>`                             |
 | a share link                   | `issues: '<link mount>'`                                | `ctx.links.issue`                                  |
 | e-mail (a cron job only)       | `mailer: 'installation'`                                | `ctx.mail.send`                                    |
+| who lost access (one job)      | `memberChanges: true`                                   | `ctx.memberChanges.pending`, `tx.memberChanges`    |
 | a file from a public procedure | `file('<kind>')` input, `admission` with `bytesPerHour` | a reference the handler writes into a file column  |
 | an outside HTTPS API           | `egress: ['https://api.example.com']`                   | `fetch` to those (`https://*.<domain>`: one label) |
 | any public website (a job)     | `egress: 'public'`                                      | `fetch` to public hosts, never the installation    |
@@ -260,6 +261,9 @@ Which promise the types, the checker, boot, the runtime or the approver keeps, a
 - An endpoint never sends e-mail; it has no `ctx.mail`. It records an outbox row, declares `kicks: ['<job>']` and calls `ctx.kick('<job>')`, which
   starts that job once its transaction committed. The job declares `mailer` and sends with `ctx.mail`, under a key
   derived from the row, and sends again only where `ctx.mail.mayRetry(error)` allows it (`references/jobs.md`).
+- An application that keeps anything for a person outside its own rows (a connected account, a provider's token), or
+  assigns work to people, asks the human what happens to it when the person leaves. IAM shuts the person out by itself;
+  the cleanup is one job that declares `memberChanges: true` (`references/jobs.md`).
 - No `as` (except `as const`), `any`, `@ts-ignore`, `@ts-expect-error`, `process.env` or `Bun.env`. A developer's tool
   under `tools/` (a command line that calls a deployed environment with a service key) may read the environment and
   spawn a process; it still has no `as`, `any` or key literal, the application never imports it, and `tools/` holds
@@ -393,7 +397,7 @@ their errors, the caller, the components, routing, theming, screen tests), `tabl
 `ctx.sql`, audited CSV downloads, `admission` and `limits`, the HTTP shape and `redirect()`, signed tokens, `egress`,
 `ctx.url`, a mount's `compatibility`, another origin, members and labels), `tests.md` (`testKit`, a reused scope, a caller's label, confirming a file ran),
 `errors.md` (checker findings, type errors, runtime answers), `dev.md` (the seed and the preview), `jobs.md` (which dimension `ctx.within` names, the UTC
-day, queue tables and `claim`, e-mail through `ctx.mail` with attachments and unsubscribe, the outbox and `kicks`),
+day, queue tables and `claim`, e-mail through `ctx.mail` with attachments and unsubscribe, who lost access, the outbox and `kicks`),
 `files.md` and `webhooks-links-connectors.md` (also private services, and relays in front of another HTTP API), all
 under `references/`. Three are applications of their own:
 `start.md`, a new application before its first table (its first test, adding the first table, installing and updating
