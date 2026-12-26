@@ -6,12 +6,14 @@
 import { FABRIKA_LIVE_KEYS, FABRIKA_PROXY_SECRET, LIVE_SOCKET_PATH, PROXY_SECRET_HEADER } from '@fabrika/auth-core'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod/v4'
+import { parseEncodedArtifact } from '../contract/artifact-schema.js'
 import { proxySecretDigest } from '../implement/hop.js'
 import { type LiveKeys, readLiveKeys } from '../live/grant.js'
 import { type HubSocket, type LiveCaller, type LiveConnection, LiveHub } from '../live/hub.js'
 import { type RunSql, SqlChangeLog } from '../live/log.js'
-import { callerSchema, changeSchema, endsSchema, LIVE_TELL_MS, type LivePort, liveUnavailable } from '../live/port.js'
+import { callerSchema, changeSchema, endsSchema, LIVE_LOOK_MS, LIVE_TELL_MS, type LivePort, liveUnavailable } from '../live/port.js'
 import { LIVE_CLOSE, LIVE_PING, LIVE_PONG, unpackTopics } from '../live/protocol.js'
+import { type RoomRules, roomRules, seatSchema } from '../live/rooms.js'
 import { boundObject, proxySecretOf } from './bindings.js'
 import { CLOUDFLARE_LIVE_BINDING } from './names.js'
 
@@ -31,6 +33,8 @@ export interface LiveObjectState {
 		setAlarm(at: number): Promise<void>
 		getAlarm(): Promise<number | null>
 	}
+	/** When the page's last ping was answered without the object. */
+	getWebSocketAutoResponseTimestamp(socket: LiveObjectSocket): Date | null
 	acceptWebSocket(socket: LiveObjectSocket, tags: string[]): void
 	getWebSockets(tag?: string): LiveObjectSocket[]
 	setWebSocketAutoResponse(pair: unknown): void
@@ -50,10 +54,12 @@ const callSchema = z.discriminatedUnion('kind', [
 	z.object({ kind: z.literal('renew'), connection: z.string(), caller: callerSchema }),
 	z.object({ kind: z.literal('remove'), at: z.number(), ends: endsSchema }),
 	z.object({ kind: z.literal('publish'), change: changeSchema }),
+	z.object({ kind: z.literal('visible'), principals: z.array(z.string()) }),
 ])
 type LiveCall = z.output<typeof callSchema>
 
 const answerSchema = z.object({ ok: z.boolean() })
+const lookSchema = z.object({ visible: z.array(z.string()) })
 
 // ─── The application's side ──────────────────────────────────────────
 
@@ -64,11 +70,12 @@ const answerSchema = z.object({ ok: z.boolean() })
  */
 export function bindingLive(env: Readonly<Record<string, unknown>>, tellMs = LIVE_TELL_MS): { readonly live?: LivePort } {
 	if (env[CLOUDFLARE_LIVE_BINDING] === undefined || env[FABRIKA_LIVE_KEYS] === undefined) return {}
-	const call = async (message: LiveCall): Promise<boolean> => {
-		const response = await askHub(env, { method: 'POST', body: JSON.stringify(message) }, tellMs)
+	const ask = async (message: LiveCall, ms: number): Promise<unknown> => {
+		const response = await askHub(env, { method: 'POST', body: JSON.stringify(message) }, ms)
 		if (!response.ok) throw liveUnavailable(`the hub of the live connections answered ${response.status}`)
-		return answerSchema.parse(await response.json()).ok
+		return await response.json()
 	}
+	const call = async (message: LiveCall): Promise<boolean> => answerSchema.parse(await ask(message, tellMs)).ok
 	return {
 		live: {
 			async open(request, caller, protocol) {
@@ -81,6 +88,9 @@ export function bindingLive(env: Readonly<Record<string, unknown>>, tellMs = LIV
 			},
 			async publish({ ids, topics, at, origin }) {
 				await call({ kind: 'publish', change: { ids: [...ids], topics: [...topics], at, origin } })
+			},
+			async visible(principals) {
+				return lookSchema.parse(await ask({ kind: 'visible', principals: [...principals] }, LIVE_LOOK_MS)).visible
 			},
 		},
 	}
@@ -139,13 +149,15 @@ interface Served {
  */
 export class FabrikaLiveObject {
 	readonly #state: LiveObjectState
+	readonly #rules: RoomRules | null
 	readonly #served: Served | null
 	/** The alarm that is set, and the earliest one asked for since. */
 	#alarm: number | null = null
 	#wanted: number | null = null
 
-	constructor(state: LiveObjectState, env: Readonly<Record<string, unknown>>) {
+	constructor(state: LiveObjectState, env: Readonly<Record<string, unknown>>, rules: RoomRules | null = null) {
 		this.#state = state
+		this.#rules = rules
 		const secret = env[FABRIKA_PROXY_SECRET]
 		const text = env[FABRIKA_LIVE_KEYS]
 		const keys = readLiveKeys(typeof text === 'string' ? text : undefined, [])
@@ -175,6 +187,7 @@ export class FabrikaLiveObject {
 			return this.#open(served.hub, caller, protocol)
 		}
 		const call = callSchema.parse(await request.json())
+		if (call.kind === 'visible') return Response.json({ visible: served.hub.visible(call.principals) })
 		return Response.json({ ok: this.#settled(() => answer(served.hub, call)) })
 	}
 
@@ -190,9 +203,9 @@ export class FabrikaLiveObject {
 	}
 
 	webSocketClose(ws: LiveObjectSocket): void {
-		const id = connectionOf(ws)?.id
-		if (id !== undefined) this.#served?.hub.closed(id)
+		const connection = connectionOf(ws)
 		ws.serializeAttachment(null)
+		if (connection !== null) this.#settled(() => this.#served?.hub.closed(connection))
 		try {
 			// Before the compatibility date 2026-04-07 the page's close is only over once it is answered.
 			ws.close(1000)
@@ -215,7 +228,7 @@ export class FabrikaLiveObject {
 		this.#settled(() =>
 			hub.open(caller, protocol, (connection) => {
 				this.#state.acceptWebSocket(server, [personTag(connection.principal), connectionTag(connection.id)])
-				const socket = new ObjectSocket(server, connection)
+				const socket = new ObjectSocket(server, connection, this.#state)
 				socket.keep(connection)
 				return socket
 			})
@@ -239,6 +252,7 @@ export class FabrikaLiveObject {
 			keys,
 			now: () => Date.now(),
 			release,
+			rules: () => this.#rules,
 		})
 	}
 
@@ -250,7 +264,7 @@ export class FabrikaLiveObject {
 	#socket(ws: LiveObjectSocket): ObjectSocket | null {
 		if (ws.readyState !== OPEN) return null
 		const connection = connectionOf(ws)
-		return connection === null ? null : new ObjectSocket(ws, connection)
+		return connection === null ? null : new ObjectSocket(ws, connection, this.#state)
 	}
 
 	/** `work`, and then the alarm it asked for: one write for all its connections, and none while an earlier one is set. */
@@ -267,7 +281,18 @@ export class FabrikaLiveObject {
 	}
 }
 
-function answer(hub: LiveHub, call: LiveCall): boolean {
+/** The hub's object of a contract that says who sees whom, which the generated entrypoint of such an application exports. */
+export function liveObjectOf(encoded: string): new(state: LiveObjectState, env: Readonly<Record<string, unknown>>) => FabrikaLiveObject {
+	let rules: RoomRules | undefined
+	return class extends FabrikaLiveObject {
+		constructor(state: LiveObjectState, env: Readonly<Record<string, unknown>>) {
+			// Read once per isolate, and in none that runs no hub.
+			super(state, env, rules ??= roomRules(parseEncodedArtifact(JSON.parse(encoded))))
+		}
+	}
+}
+
+function answer(hub: LiveHub, call: Exclude<LiveCall, { kind: 'visible' }>): boolean {
 	switch (call.kind) {
 		case 'renew':
 			return hub.renew(call.connection, call.caller)
@@ -283,9 +308,11 @@ function answer(hub: LiveHub, call: LiveCall): boolean {
 /** A socket and what is kept beside it, for the length of one event. */
 class ObjectSocket implements HubSocket {
 	readonly #ws: LiveObjectSocket
+	readonly #state: LiveObjectState
 	#connection: LiveConnection
 
-	constructor(ws: LiveObjectSocket, connection: LiveConnection) {
+	constructor(ws: LiveObjectSocket, connection: LiveConnection, state: LiveObjectState) {
+		this.#state = state
 		this.#ws = ws
 		this.#connection = connection
 	}
@@ -300,9 +327,15 @@ class ObjectSocket implements HubSocket {
 
 	keep(connection: LiveConnection): void {
 		this.#connection = connection
-		const { held, ...rest } = connection
-		const kept: z.input<typeof attachmentSchema> = { ...rest, held: held.map(({ from, until, topics }) => [from, until, topics.join('')]) }
+		const { held, visible, rooms, ...rest } = connection
+		// Kept only where there are any: a connection of an application without rooms is what it was.
+		const present = { ...(visible === undefined ? {} : { visible }), ...(rooms === undefined ? {} : { rooms: rooms.map((seat) => ({ ...seat })) }) }
+		const kept: z.input<typeof attachmentSchema> = { ...rest, ...present, held: held.map(({ from, until, topics }) => [from, until, topics.join('')]) }
 		this.#ws.serializeAttachment(kept)
+	}
+
+	heardAt(): number | null {
+		return this.#state.getWebSocketAutoResponseTimestamp(this.#ws)?.getTime() ?? null
 	}
 
 	send(text: string): void {
@@ -326,7 +359,7 @@ class ObjectSocket implements HubSocket {
 
 /**
  * A connection beside its socket. workerd keeps 16 384 bytes there, so topics travel as one string: the most a
- * connection may hold takes 11 000 of them, and its grants 3 000.
+ * connection may hold takes 11 000 of them, and its grants 3 000. The rooms it is in take from the same 14 000.
  */
 const attachmentSchema = z.object({
 	principal: z.string(),
@@ -337,6 +370,9 @@ const attachmentSchema = z.object({
 	renewAt: z.number(),
 	endsAt: z.number(),
 	held: z.array(z.tuple([z.number(), z.number(), z.string()])),
+	visible: z.boolean().optional(),
+	rooms: z.array(seatSchema).optional(),
+	left: z.record(z.string(), z.number()).optional(),
 })
 
 /** What is kept beside `ws`; one another release wrote and this one cannot read is ended, so its page connects again. */

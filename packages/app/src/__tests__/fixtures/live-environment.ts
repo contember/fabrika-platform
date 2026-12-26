@@ -8,6 +8,7 @@ import { type HubSocket, type LiveCaller, type LiveChange, type LiveConnection, 
 import { type ChangeLog, MemoryChangeLog } from '../../live/log'
 import type { LivePort } from '../../live/port'
 import { LIVE_PING, parseServerFrame, type ServerFrame } from '../../live/protocol'
+import type { RoomRules } from '../../live/rooms'
 
 /** `FABRIKA_LIVE_KEYS` of the environment. */
 export const KEY = Buffer.alloc(32, 5).toString('base64url')
@@ -32,6 +33,10 @@ export class Page implements HubSocket {
 
 	connection(): LiveConnection {
 		return this.kept
+	}
+
+	heardAt(): number | null {
+		return null
 	}
 
 	keep(connection: LiveConnection): void {
@@ -64,7 +69,7 @@ export class Environment {
 	ahead = 0
 
 	/** `log` opens the hub's memory, as it does whenever it starts. */
-	constructor(log: () => ChangeLog = () => new MemoryChangeLog(Date.now() - 60_000)) {
+	constructor(log: () => ChangeLog = () => new MemoryChangeLog(Date.now() - 60_000), private readonly rules: RoomRules | null = null) {
 		this.#log = log
 		this.#hub = this.#started()
 	}
@@ -78,10 +83,14 @@ export class Environment {
 			sockets: (principal) => this.#open().filter((one) => principal === undefined || one.connection().principal === principal),
 			socket: (connection) => this.#open().find((one) => one.connection().id === connection) ?? null,
 			log: this.#log(),
-			wake: () => {},
+			// A page's change is told at once; only what a room waits for comes by itself.
+			wake: (at) => {
+				if (this.rules !== null) setTimeout(() => this.#hub.tick(), Math.max(0, at - Date.now())).unref()
+			},
 			keys,
 			now: () => this.now(),
 			release: null,
+			rules: () => this.rules,
 		})
 	}
 
@@ -127,6 +136,7 @@ export class Environment {
 			keep: (connection) => {
 				kept = connection
 			},
+			heardAt: () => null,
 			send: (text) => {
 				this.wire.push(text)
 				soon(() => events.message(text))
@@ -180,6 +190,8 @@ export class Line implements LivePort {
 		await this.before('remove')
 		this.hub().remove(ends, at)
 	}
+
+	visible = async (principals: readonly string[]) => this.hub().visible(principals)
 
 	async publish(change: LiveChange): Promise<void> {
 		this.calls.push('publish')

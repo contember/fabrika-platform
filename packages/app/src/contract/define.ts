@@ -28,6 +28,7 @@ import {
 	type ProcedureType,
 	type RelayMountDeclaration,
 	type RelayStepDeclaration,
+	type RoomDeclaration,
 	type RpcMountDeclaration,
 	type SpaAccessDeclaration,
 	type SpaMountDeclaration,
@@ -466,6 +467,10 @@ export interface SurfaceSections {
 	readonly tokens?: TokenPurposes
 	/** The private services the application runs, by name (ADR-0097); a kit site that calls one names it in `services`. */
 	readonly services?: { readonly [name: string]: ServiceOptions }
+	/** The rooms of the live connection, by name (ADR-0112); a contract with `realtime` only. A mount of this name stays one. */
+	readonly rooms?: { readonly [name: string]: RoomDeclaration<Schema> } | AnyMount
+	/** Who sees who has the application open: whoever holds `action` in the whole application (ADR-0112). */
+	readonly online?: { readonly action: string } | AnyMount
 }
 
 /**

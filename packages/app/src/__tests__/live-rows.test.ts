@@ -6,8 +6,10 @@ import { serve } from '@fabrika/app/implement'
 import {
 	type AccessTokenClaims,
 	buildAccessClaims,
+	type ContractArtifact,
 	DECIDED_AT_HEADER,
 	FABRIKA_LIVE_KEYS,
+	LIVE_JOIN_PATH,
 	LIVE_RENEW_PATH,
 	LIVE_SOCKET_PATH,
 	type PermissionEntry,
@@ -20,10 +22,16 @@ import { afterAll, describe, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { z } from 'zod/v4'
+import { compileContract } from '../contract/compile'
+import { browserConfigs } from '../implement/browser-config'
+import { LiveKeys } from '../live/grant'
 import type { LiveCaller, LiveEnd } from '../live/hub'
 import type { LivePort } from '../live/port'
+import { roomTicketSchema } from '../live/room-protocol'
+import { roomIdOf, type RoomRules } from '../live/rooms'
 import { APP_ID, bootApp, environment, errorType, frameworkEnvFor, grant, ISSUER, linkToken, send, sign, token } from './fixtures/implement/harness'
-import { liveApp } from './fixtures/live-app'
+import { liveApp, liveContract, liveTables, liveVocabulary } from './fixtures/live-app'
 import { pushDatabase } from './fixtures/push-app'
 
 const [MINE, THEIRS] = ['m'.repeat(22), 't'.repeat(22)]
@@ -33,6 +41,11 @@ class FakeHub implements LivePort {
 	readonly renewed: { readonly connection: string; readonly caller: LiveCaller }[] = []
 	readonly removed: (string | null)[] = []
 	away = false
+	rules: RoomRules | null = null
+
+	present(rules: RoomRules): void {
+		this.rules = rules
+	}
 
 	open(_request: Request, caller: LiveCaller, protocol: string | null): Promise<Response> {
 		this.opened.push({ caller, protocol })
@@ -47,6 +60,10 @@ class FakeHub implements LivePort {
 	remove(ends: readonly LiveEnd[]): Promise<void> {
 		this.removed.push(...ends.map((end) => end.principal))
 		return this.away ? Promise.reject(new Error('the hub is away')) : Promise.resolve()
+	}
+
+	visible(): Promise<readonly string[]> {
+		return Promise.resolve([])
 	}
 
 	publish(): Promise<void> {
@@ -196,6 +213,131 @@ describe('the live rows', () => {
 	test('a hub without the keys its grants are signed with does not boot, nor with a value that is no key', () => {
 		expect(() => booted(new FakeHub(), null)).toThrow('FABRIKA_LIVE_KEYS')
 		expect(() => booted(new FakeHub(), 'short')).toThrow('FABRIKA_LIVE_KEYS')
+	})
+})
+
+describe('the way into a room (ADR-0112)', () => {
+	const contract = defineApp(liveVocabulary, liveTables).contract((c) => ({
+		web: c.spa('/', { dir: 'dist/web', access: { member: true } }),
+		rooms: { note: { on: 'workspace', action: 'notes.read', state: z.strictObject({ typing: z.boolean() }), expires: { typing: 5 } } },
+		online: { action: 'notes.write' },
+	}))
+	const roomy = (hub: FakeHub | null) => {
+		const app = serve(contract, { database: scoped(liveTables) })
+		const env = environment({ ...frameworkEnvFor(app), ...(hub === null ? {} : { [FABRIKA_LIVE_KEYS]: KEYS }) })
+		return bootApp(app, { database: notes.database, environment: env, ...(hub === null ? {} : { live: hub }) })
+	}
+	const held = new LiveKeys([Buffer.from(KEYS, 'base64url')])
+	const NOTE = { room: 'note', key: { workspaceId: 'w1' } }
+	const ticketIn = (body: unknown) => roomTicketSchema.parse(body)
+
+	test('is a grant of that room and person, for five minutes and no longer than their token', async () => {
+		const hub = new FakeHub()
+		const app = roomy(hub)
+		for (const [aff, external] of [['internal', false], ['external', true], [undefined, true]] as const) {
+			const { token, validUntil } = await person(read, aff === undefined ? {} : { aff })
+			const before = Date.now()
+			const answer = await send(app, LIVE_JOIN_PATH, { token, body: NOTE })
+			expect(answer.status).toBe(200)
+			const ticket = ticketIn(answer.body)
+			expect(ticket).toMatchObject({ room: roomIdOf('note', 'workspace', 'w1'), expires: { typing: 5 } })
+			const grant = held.admitted(ticket.grant)
+			expect(grant).toMatchObject({ principal: 'user-1', external, room: ticket.room, name: 'note', until: validUntil })
+			expect(grant?.startedAt).toBeGreaterThanOrEqual(before)
+			// It names nothing, and is no grant of what changes either.
+			expect(ticket.grant).not.toContain('user-1')
+			expect(held.read(ticket.grant)).toBeNull()
+		}
+	})
+
+	test('is the same 404 for an object the person may not see, one there is not, and a room there is not', async () => {
+		const app = roomy(new FakeHub())
+		const { token } = await person(read, { aff: 'internal' })
+		const missing = [
+			{ room: 'note', key: { workspaceId: 'w2' } },
+			{ room: 'none', key: { workspaceId: 'w1' } },
+			{ room: 'constructor', key: { workspaceId: 'w1' } },
+			{ online: true },
+		]
+		const answers = await Promise.all(missing.map((body) => send(app, LIVE_JOIN_PATH, { token, body })))
+		for (const answer of answers) expect([answer.status, answer.body]).toEqual([404, answers[0]?.body])
+		for (
+			const body of [
+				{},
+				{ room: 'note' },
+				{ room: 'note', key: { noteId: 'w1' } },
+				{ room: 'note', key: { workspaceId: 'w1', noteId: 'n1' } },
+				{ room: 'note', key: { workspaceId: '' } },
+				{ ...NOTE, principal: 'user-2' },
+				{ online: false },
+				null,
+			]
+		) {
+			const answer = await send(app, LIVE_JOIN_PATH, { token, body })
+			expect([answer.status, errorType(answer)]).toEqual([400, 'live_join'])
+		}
+		expect((await send(app, LIVE_JOIN_PATH, { token, body: { ...NOTE, more: 'x'.repeat(2_000) } })).status).toBe(413)
+	})
+
+	test('to who is online takes the action in the whole application, and is for nobody from outside', async () => {
+		const app = roomy(new FakeHub())
+		const ask = async (perms: PermissionEntry[], aff?: 'internal' | 'external') => {
+			const { token } = await person(perms, aff === undefined ? {} : { aff })
+			return await send(app, LIVE_JOIN_PATH, { token, body: { online: true } })
+		}
+		const everywhere = [grant('notes.write')]
+		const answer = await ask(everywhere, 'internal')
+		expect(held.admitted(ticketIn(answer.body).grant)).toMatchObject({ room: 'online', name: null, external: false })
+		expect((await ask([grant('notes.write', { type: 'workspace', value: 'w1' })], 'internal')).status).toBe(404)
+		expect((await ask([grant('notes.read')], 'internal')).status).toBe(404)
+		expect((await ask(everywhere, 'external')).status).toBe(404)
+		expect((await ask(everywhere)).status).toBe(404)
+	})
+
+	test('is a 503 while the triggers in the database are not those of this release, as nothing would end the grant then', async () => {
+		const bare = await pushDatabase('live-rows.test.ts, no triggers')
+		const log = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			const app = serve(contract, { database: scoped(liveTables) })
+			const env = environment({ ...frameworkEnvFor(app), [FABRIKA_LIVE_KEYS]: KEYS })
+			const served = bootApp(app, { database: bare.database, environment: env, live: new FakeHub() })
+			const { token } = await person(read, { aff: 'internal' })
+			expect((await send(served, LIVE_JOIN_PATH, { token, body: NOTE })).status).toBe(503)
+		} finally {
+			log.mockRestore()
+			await bare.close()
+		}
+	})
+
+	test('is nobody else than a person, and 503 where there is no hub', async () => {
+		const app = roomy(new FakeHub())
+		expect((await send(app, LIVE_JOIN_PATH, { body: NOTE })).status).toBe(401)
+		expect((await send(app, LIVE_JOIN_PATH, { token: await token('service', read), body: NOTE })).status).toBe(403)
+		const { token: own } = await person(read)
+		const log = spyOn(console, 'error').mockImplementation(() => {})
+		try {
+			expect((await send(roomy(null), LIVE_JOIN_PATH, { token: own, body: NOTE })).status).toBe(503)
+		} finally {
+			log.mockRestore()
+		}
+		// An application without rooms has no such address.
+		expect((await send(booted(new FakeHub()), LIVE_JOIN_PATH, { token: own, body: NOTE })).status).toBe(404)
+	})
+
+	test('is nothing a hub hears of where the contract has none', () => {
+		const hub = new FakeHub()
+		booted(hub)
+		expect(hub.rules).toBeNull()
+	})
+
+	test('is told to a hub in this process, and the page is told to say whether it is looked at', async () => {
+		const hub = new FakeHub()
+		roomy(hub)
+		expect(hub.rules).toMatchObject({ rooms: { note: { on: 'workspace' } }, online: { action: 'notes.write' } })
+		const env = environment({ [FABRIKA_LIVE_KEYS]: KEYS })
+		const configOf = (artifact: ContractArtifact) => browserConfigs(artifact, env, { dsn: null, release: null }, []).get('web')
+		expect(configOf(compileContract(contract, liveTables))).toMatchObject({ live: 'socket', looks: true })
+		expect(configOf(compileContract(liveContract, liveTables))).toEqual({ dsn: null, release: null, environment: null, live: 'socket' })
 	})
 })
 

@@ -134,7 +134,10 @@ export class LiveClient {
 	status: LiveStatus = OFF
 	readonly #listeners = new Set<() => void>()
 	/** One `start`, until it is stopped: an answer that comes to an older one is dropped. */
-	#run: Run | null = null
+	run: Run | null = null
+
+	/** Hears every frame that is about nothing the page read; `presence.ts` sets it, on a page that shows who else is there. */
+	others: ((text: string) => void) | null = null
 
 	constructor(private readonly queries: LiveQueries) {}
 
@@ -145,12 +148,12 @@ export class LiveClient {
 
 	/** What a read of what `key` shows hands to its request; `more` for one that adds to it. */
 	reading(key: string, more = false): { readonly live?: LiveCall } {
-		return this.#run?.reading(key, more) ?? {}
+		return this.run?.reading(key, more) ?? {}
 	}
 
 	/** What a write of the page hands to its request. */
 	writing(): { readonly live?: LiveCall } {
-		return this.#run?.writing() ?? {}
+		return this.run?.writing() ?? {}
 	}
 
 	/**
@@ -158,34 +161,34 @@ export class LiveClient {
 	 * or it would be read a second time for one.
 	 */
 	expect(ports: LivePorts): void {
-		this.#run ??= this.#made(ports)
+		this.run ??= this.#made(ports)
 	}
 
 	/** Learns of nothing more, also where the config did not say yet how. */
 	stop(): void {
-		this.#run?.stop()
-		this.#run = null
+		this.run?.stop()
+		this.run = null
 	}
 
 	#made(ports: LivePorts): Run {
 		return new Run(ports, this.queries, (status) => {
 			this.status = status
 			for (const listener of [...this.#listeners]) listener()
-		})
+		}, (text) => this.others?.(text))
 	}
 
 	/** Learns of changes the way `config` says, until the answered function is called. */
-	start(config: Pick<PageConfig, 'live' | 'release'>, ports: LivePorts): () => void {
-		const waiting = this.#run?.mode === null ? this.#run : null
-		if (waiting === null || config.live === undefined) this.#run?.stop()
-		this.#run = null
+	start(config: Pick<PageConfig, 'live' | 'looks' | 'release'>, ports: LivePorts): () => void {
+		const waiting = this.run?.mode === null ? this.run : null
+		if (waiting === null || config.live === undefined) this.run?.stop()
+		this.run = null
 		if (config.live === undefined) return NOTHING
 		const run = waiting ?? this.#made(ports)
-		this.#run = run
-		run.begin(config.live, config.release)
+		this.run = run
+		run.begin(config.live, config.release, config.looks)
 		return () => {
-			if (this.#run !== run) return
-			this.#run = null
+			if (this.run !== run) return
+			this.run = null
 			run.stop()
 		}
 	}
@@ -203,6 +206,8 @@ class Run {
 	/** The hub said hello before, so the next hello is after a gap. */
 	#greeted = false
 	#newVersion = false
+	/** The hub wants to know whether the person looks at the page. */
+	#looks = false
 	/** By the page's clock. */
 	#syncedAt: number | null = null
 	/** The round of reads under way that began last, and whether its store asked for the keys one by one. */
@@ -222,9 +227,10 @@ class Run {
 	readonly #reads: LiveReads
 
 	constructor(
-		private readonly ports: LivePorts,
+		readonly ports: LivePorts,
 		private readonly queries: LiveQueries,
 		private readonly publish: (status: LiveStatus) => void,
+		private readonly others: (text: string) => void,
 	) {
 		this.#online = ports.page.online()
 		this.#visible = ports.page.visible()
@@ -233,7 +239,7 @@ class Run {
 			random: ports.random,
 			hears: () => this.#link !== null && this.#link.id !== null && !this.#silent(this.#link),
 			asks: () => this.#state() !== 'polling',
-			send: (frame) => this.#link?.socket.send(JSON.stringify(frame)),
+			send: (frame) => this.say(JSON.stringify(frame)),
 			read: (keys) => {
 				// What a page nobody looks at missed is read when they come back.
 				if (!this.#visible || !this.#online) return
@@ -256,7 +262,8 @@ class Run {
 		return { live: this.#reads.writing() }
 	}
 
-	begin(mode: 'socket' | 'poll', release: string | null): void {
+	begin(mode: 'socket' | 'poll', release: string | null, looks = false): void {
+		this.#looks = looks
 		this.mode = mode
 		this.#release = release
 		this.#online = this.ports.page.online()
@@ -280,6 +287,15 @@ class Run {
 		link?.heard()
 		link?.socket.close()
 		if (this.mode !== null) this.publish(OFF)
+	}
+
+	say(text: string): void {
+		this.#link?.socket.send(text)
+	}
+
+	/** When the hub was last heard, by the page's clock. */
+	get heardAt(): number | undefined {
+		return this.#link?.heardAt
 	}
 
 	#told(): void {
@@ -432,6 +448,7 @@ class Run {
 		const back = restored || (online && !this.#online) || (visible && !this.#visible)
 		this.#online = online
 		this.#visible = visible
+		if (this.#looks) this.say(JSON.stringify({ type: 'page', visible }))
 		// Its timers may have stood still.
 		if (visible) this.#reads.over()
 		if (back && online) {
@@ -502,7 +519,10 @@ class Run {
 		if (link.id !== null) link.heard()
 		if (text === LIVE_PONG) return
 		const parsed = parseServerFrame(text)
-		if (parsed.kind !== 'frame') return
+		if (parsed.kind !== 'frame') {
+			this.others(text)
+			return
+		}
 		const frame = parsed.frame
 		switch (frame.type) {
 			case 'hello': {
@@ -512,6 +532,7 @@ class Run {
 				const gap = this.#greeted
 				this.#parked = null
 				this.#greeted = true
+				if (this.#looks) this.say(JSON.stringify({ type: 'page', visible: this.#visible }))
 				if (frame.version !== null && this.#release !== null && frame.version !== this.#release) this.#newVersion = true
 				// An external person is not told that something changed while they were away. The hub tells anybody else what did
 				// since each read, once it is shown the grants; what has none is read now.

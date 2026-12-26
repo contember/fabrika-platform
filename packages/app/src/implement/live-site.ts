@@ -6,7 +6,8 @@
 
 import type { LiveBatch, Session } from '@fabrika/db/framework'
 import type { LiveEnd } from '../live/hub'
-import { LIVE_ENDS, type LivePort } from '../live/port'
+import { LIVE_ENDS, LIVE_LOOK_MS, type LivePort } from '../live/port'
+import type { RoomRules } from '../live/rooms'
 import type { LiveTeller, Telling } from '../live/telling'
 import { CapabilityRefusedError } from './capability'
 import type { LiveAnswers } from './live-query'
@@ -17,6 +18,8 @@ export interface LiveReach {
 	readonly declared: boolean
 	/** The contract's. */
 	readonly dimensions: ReadonlySet<string>
+	/** What it says of who sees whom (ADR-0112); empty where nobody does. */
+	readonly rules: RoomRules
 	/** `null` where the environment runs no hub: nobody holds a connection there. */
 	readonly hub: LivePort | null
 	/** `null` where the contract has no `realtime`. */
@@ -93,6 +96,28 @@ export async function endLive(hub: LivePort, site: string, ends: readonly LiveEn
 	}
 }
 
+/**
+ * `ctx.live.visible` of a job: who of `people` has a window of the application open that they look at now. A hub that
+ * does not answer in time saw nobody, so the job goes on as if nobody looked.
+ */
+export async function visiblePeople(reach: LiveReach, site: string, people: unknown): Promise<readonly string[]> {
+	if (reach.rules.rooms === undefined && reach.rules.online === undefined) {
+		throw refused(site, 'a page says that it is looked at only where the contract declares rooms or online', 'visible')
+	}
+	if (!Array.isArray(people)) throw refused(site, 'it takes the ids of people', 'visible')
+	const ids = [...new Set(people.map((person) => idOf(site, 'a person', person, 'visible')))]
+	if (reach.hub === null || ids.length === 0) return []
+	const { promise: late, resolve } = Promise.withResolvers<readonly string[]>()
+	const timer = setTimeout(() => resolve([]), LIVE_LOOK_MS)
+	try {
+		return await Promise.race([reach.hub.visible(ids), late])
+	} catch {
+		return []
+	} finally {
+		clearTimeout(timer)
+	}
+}
+
 function connectionOf(site: string, options: unknown): string | undefined {
 	if (options === undefined) return undefined
 	if (typeof options !== 'object' || options === null || Object.keys(options).join() !== 'connection' || !('connection' in options)) {
@@ -101,11 +126,11 @@ function connectionOf(site: string, options: unknown): string | undefined {
 	return idOf(site, 'the connection', options.connection)
 }
 
-function idOf(site: string, what: string, value: unknown): string {
-	if (typeof value !== 'string' || value === '' || value.length > ID_LENGTH) throw refused(site, `${what} is no id`)
+function idOf(site: string, what: string, value: unknown, of = 'close'): string {
+	if (typeof value !== 'string' || value === '' || value.length > ID_LENGTH) throw refused(site, `${what} is no id`, of)
 	return value
 }
 
-function refused(site: string, message: string): CapabilityRefusedError {
-	return new CapabilityRefusedError('refused_live', `${site}: ctx.live.close: ${message}`)
+function refused(site: string, message: string, of = 'close'): CapabilityRefusedError {
+	return new CapabilityRefusedError('refused_live', `${site}: ctx.live.${of}: ${message}`)
 }

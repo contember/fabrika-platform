@@ -21,6 +21,7 @@ import {
 	type ImportDeclaration,
 	type InputSchema,
 	isPath,
+	isSurfaceSection,
 	type KitImportDeclaration,
 	kitImportsSection,
 	kitUnknownOptions,
@@ -34,11 +35,11 @@ import {
 	type RelayStep,
 	type RelaySteps,
 	type RoleDef,
+	type RoomDeclaration,
 	type Schema,
 	type ServiceOptions,
 	type SpaAccessDeclaration,
 	type Surface,
-	SURFACE_SECTIONS,
 	type TerminalDeclaration,
 	type TokenPurpose,
 	type TokenPurposes,
@@ -349,7 +350,7 @@ class SurfaceReader {
 		}
 		const mounts: Record<string, AnyMount> = {}
 		for (const [name, entry] of value.entries) {
-			if (isSection(name)) {
+			if (isSection(name, entry)) {
 				continue
 			}
 			const mount = this.#attempt(() => (form === 'kit' ? this.#kitMount(entry) : this.#mount(entry)))
@@ -359,7 +360,7 @@ class SurfaceReader {
 		}
 		const section = (name: string): Entries | undefined => {
 			const entry = value.entries.get(name)
-			return entry === undefined ? undefined : (this.#attempt(() => entries(entry, entry, name)) ?? undefined)
+			return entry === undefined || !isSection(name, entry) ? undefined : (this.#attempt(() => entries(entry, entry, name)) ?? undefined)
 		}
 		const files = section('files')
 		const jobs = section('jobs')
@@ -373,6 +374,9 @@ class SurfaceReader {
 		const imports = form === 'kit' ? undefined : section('imports')
 		const csp = value.entries.get('csp')
 		const services = section('services')
+		const rooms = section('rooms')
+		const online = value.entries.get('online')
+		const seers = online === undefined || !isSection('online', online) ? undefined : this.#attempt(() => strictFields(online, 'online', ['action'], []))
 		return {
 			...mounts,
 			files: files === undefined ? undefined : this.#each(files, (_, entry) => this.#files(entry, form)),
@@ -381,6 +385,28 @@ class SurfaceReader {
 			imports: imports === undefined ? undefined : this.#each(imports, (name, entry) => importDeclaration(name, entry)),
 			csp: csp === undefined ? undefined : (this.#attempt(() => cspDeclaration(csp)) ?? undefined),
 			services: services === undefined ? undefined : this.#each(services, (name, entry) => serviceOptions(name, entry)),
+			...(rooms === undefined ? {} : { rooms: this.#each(rooms, (name, entry) => this.#room(name, entry)) }),
+			...(seers == null ? {} : { online: { action: text(seers.get('action'), value, 'action') } }),
+		}
+	}
+
+	/** A room as written (ADR-0112); `buildArtifact` checks its values. */
+	#room(name: string, value: LiteralValue): RoomDeclaration<Schema> {
+		const fields = strictFields(value, `room '${name}'`, ['on', 'action', 'state'], ['expires', 'showToExternal'])
+		const expires = fields.get('expires')
+		const shown = fields.get('showToExternal')
+		const showToExternal = shown === undefined ? undefined : text(shown, value, 'showToExternal')
+		if (showToExternal !== undefined && showToExternal !== 'never' && showToExternal !== 'active') {
+			throw new Refused(shown?.at ?? value.at, `showToExternal is '${showToExternal}'`, "showToExternal: 'never' | 'active'")
+		}
+		return {
+			on: text(fields.get('on'), value, 'on'),
+			action: text(fields.get('action'), value, 'action'),
+			state: this.#schema(fields.get('state'), value, 'state'),
+			...(expires === undefined
+				? {}
+				: { expires: Object.fromEntries([...entries(expires, value, 'expires')].map(([field, seconds]) => [field, numeric(seconds, seconds, field)])) }),
+			...(showToExternal === undefined ? {} : { showToExternal }),
 		}
 	}
 
@@ -988,11 +1014,8 @@ function kitTokens(options: LiteralValue | undefined): TokenPurposes | undefined
 	}))
 }
 
-const SECTIONS: ReadonlySet<string> = new Set(SURFACE_SECTIONS)
-
-function isSection(name: string): boolean {
-	return SECTIONS.has(name)
-}
+/** A mount is built by a builder; `rooms` and `online` are sections as plain objects only. */
+const isSection = (name: string, entry: LiteralValue): boolean => isSurfaceSection(name, entry.kind === 'builder' ? { kind: entry.name } : undefined)
 
 // ── Plain fields ────────────────────────────────────────────────────────────────────────────────
 

@@ -53,7 +53,7 @@ import {
 	type SiteDeclaration,
 	undeclaredSql,
 } from '../implement/invocation'
-import { type LiveReach, type LiveSite, liveSite } from '../implement/live-site'
+import { type LiveReach, type LiveSite, liveSite, visiblePeople } from '../implement/live-site'
 import { jobLinkIssuing, type JobLinkMount } from '../implement/membership'
 import { notifier, type NotifyRules } from '../implement/notify'
 import { servicesContext, type ServiceTransport } from '../implement/services'
@@ -1652,6 +1652,7 @@ function kitJobContext(
 		db: siteData(reads, (action) => reads.app(app(action))),
 		sql: site.sql === null ? undeclaredSql(job, 'job') : jobSqlOutsideTransaction(job),
 		files: putAndOpen(boundTo(frame, () => false, 'ctx.files')),
+		...(context.live.declared ? { live: Object.freeze({ visible: (people: unknown) => visiblePeople(context.live, job, people) }) } : {}),
 		transaction: async <R>(body: (tx: object) => Promise<R>): Promise<R> => {
 			// Outside its attempt there is no lease to fence the transaction with, so it never opens.
 			boundTo(frame, () => false)()

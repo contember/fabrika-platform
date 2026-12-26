@@ -97,6 +97,8 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 		...(artifact.terminal === undefined ? {} : { terminal: { identify: artifact.terminal.identify } }),
 		...(artifact.notifications === undefined ? {} : { notifications: artifact.notifications }),
 		...(artifact.realtime === undefined ? {} : { realtime: artifact.realtime }),
+		...(artifact.rooms === undefined ? {} : { rooms: mapValues(artifact.rooms, (room) => ({ ...room, state: canonicalShape(room.state) })) }),
+		...(artifact.online === undefined ? {} : { online: artifact.online }),
 		...(artifact.database === undefined ? {} : { database: artifact.database }),
 		...(artifact.procedures === undefined
 			? {}

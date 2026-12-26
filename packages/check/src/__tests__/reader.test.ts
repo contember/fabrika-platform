@@ -166,6 +166,43 @@ export const contract = defineServiceContract('vozka', (s) => ({ mcp: s.oauth('/
 		expect(() => readContractSource(application(edited("app: 'notes',", "app: 'notes',\n\trealtime: true,")), tables)).toThrow('realtime_needs_spa')
 	})
 
+	test('rooms and online are read as the compiled contract has them (ADR-0112)', () => {
+		const sections = (more = '') =>
+			"health: c.health('/healthz'),\n\tapp: c.spa('/', { dir: 'dist/app', access: { member: true } }),\n"
+			+ "\trooms: { note: { on: 'note', action: 'notes.read', state: z.strictObject({ typing: z.boolean() }), expires: { typing: 5 }"
+			+ `${more} } },\n\tonline: { action: 'notes.read' },`
+		const read = (more?: string) =>
+			readContractSource(
+				application(edited("app: 'notes',", "app: 'notes',\n\trealtime: true,", edited("health: c.health('/healthz'),", sections(more)))),
+				{
+					notes: {
+						scope: { mode: 'dimension', dimension: 'note', key: 'id', container: { dimension: 'workspace', column: 'workspace_id' } },
+						actions: { read: 'notes.read', insert: null, update: null, delete: null },
+						insert: [],
+						update: [],
+						version: null,
+						createdBy: null,
+						columns: {},
+					},
+				},
+			)
+		const room = {
+			on: 'note',
+			action: 'notes.read',
+			state: { type: 'object', fields: { typing: { type: 'boolean' } } },
+			expires: { typing: 5 },
+		}
+		expect(read()).toMatchObject({ rooms: { note: room }, online: { action: 'notes.read' } })
+		expect(read(", showToExternal: 'active'").rooms).toEqual(JSON.parse(JSON.stringify({ note: { ...room, showToExternal: 'active' } })))
+		expect(() => read(", showToExternal: 'always'")).toThrow("showToExternal is 'always'")
+		expect(() => read(', shows: true')).toThrow("'shows' is not a field of room 'note'")
+		expect(() => readContractSource(application(edited("health: c.health('/healthz'),", "online: { action: 'notes.read', all: true },"))))
+			.toThrow("'all' is not a field of online")
+		// A mount of that name was one before there were rooms.
+		const mounted = readContractSource(application(edited("health: c.health('/healthz'),", "rooms: c.health('/healthz'),")))
+		expect([Object.keys(mounted.mounts).includes('rooms'), mounted.rooms]).toEqual([true, undefined])
+	})
+
 	test('an e-mail template is refused at the string it is wrong in, and read when it is right', () => {
 		const mail = (text: string) =>
 			edited("app: 'notes',", `app: 'notes',\n\tmail: { reset: { cs: {\n\t\tsubject: 'Heslo pro {{displayName}}',\n\t\ttext: '${text}',\n\t} } },`)

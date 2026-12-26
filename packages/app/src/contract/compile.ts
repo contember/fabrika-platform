@@ -13,17 +13,18 @@ import {
 	type ContractDeclaration,
 	type ExportDeclaration,
 	isProcedure,
+	isSurfaceSection,
 	type MountDeclaration,
 	type ProcedureDeclaration,
 	type ProcedureTreeDeclaration,
 	type RedirectDeclaration,
-	SURFACE_SECTIONS,
-	type SurfaceSection,
+	type RoomDeclaration,
 } from './declaration'
 import type { AnyContract, AnyMount, Schema, Surface } from './define'
 import { callerOf } from './handled'
 import { Problems } from './problems'
 import { redirectOf } from './redirect'
+import { ROOM_ALLOWED } from './rooms'
 import { describeSchema } from './schema-shape'
 
 /**
@@ -50,7 +51,7 @@ export function describeContract(contract: AnyContract): ContractDeclaration<Sch
 	const { surface, vocabulary } = contract
 	const mounts: Record<string, MountDeclaration<SchemaShape>> = {}
 	for (const [name, entry] of Object.entries(surface)) {
-		if (isSection(name)) {
+		if (isSurfaceSection(name, entry)) {
 			continue
 		}
 		if (isMount(entry)) {
@@ -71,6 +72,11 @@ export function describeContract(contract: AnyContract): ContractDeclaration<Sch
 				maxDays: declared.maxDays,
 			}]),
 		)
+	const rooms: Record<string, RoomDeclaration<SchemaShape>> = {}
+	for (const [name, room] of Object.entries(isRooms(surface.rooms) ? surface.rooms : {})) {
+		if (typeof room !== 'object' || room === null || !isSchema(room.state)) problems.add(`room '${name}'`, `is not a room (allowed: ${ROOM_ALLOWED})`)
+		else rooms[name] = { ...room, state: reader.schema(`room '${name}' state`, room.state) }
+	}
 	problems.throwIfAny()
 	return {
 		app: vocabulary.app,
@@ -94,15 +100,15 @@ export function describeContract(contract: AnyContract): ContractDeclaration<Sch
 		...(vocabulary.terminal === undefined ? {} : { terminal: { identify: vocabulary.terminal.identify } }),
 		...(vocabulary.notifications === undefined ? {} : { notifications: vocabulary.notifications }),
 		...(vocabulary.realtime === undefined ? {} : { realtime: vocabulary.realtime }),
+		...(isRooms(surface.rooms) ? { rooms } : {}),
+		...(surface.online === undefined || !isSurfaceSection('online', surface.online) ? {} : { online: surface.online }),
 		...(vocabulary.database === undefined ? {} : { database: vocabulary.database }),
 	}
 }
 
-const SECTIONS: ReadonlySet<string> = new Set(SURFACE_SECTIONS)
-
-function isSection(name: string): name is SurfaceSection {
-	return SECTIONS.has(name)
-}
+/** The rooms of a surface, unless a mount has their name. */
+export const isRooms = (section: Surface['rooms']): section is Readonly<Record<string, RoomDeclaration<Schema>>> =>
+	section !== undefined && isSurfaceSection('rooms', section)
 
 const MOUNT_KINDS: ReadonlySet<string> = new Set(['rpc', 'link', 'spa', 'health', 'webhook', 'relay'])
 

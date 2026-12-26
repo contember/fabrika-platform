@@ -10,6 +10,7 @@ const PageConfigSchema = z.object({
 	environment: z.string().nullable(),
 	// A way this page does not know counts as none.
 	live: z.enum(['socket', 'poll']).optional().catch(undefined),
+	looks: z.boolean().optional().catch(undefined),
 })
 export type PageConfig = z.output<typeof PageConfigSchema>
 

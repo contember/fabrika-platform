@@ -221,7 +221,11 @@ type SurfaceOf<C> = C extends { readonly surface: infer S } ? S : never
  */
 export type HandlersOf<C, Snap = unknown> =
 	& {
-		readonly [M in keyof SurfaceOf<C> as M extends SurfaceSection ? never : ServedMount<SurfaceOf<C>[M]> extends true ? M : never]: MountHandlers<
+		readonly [
+			M in keyof SurfaceOf<C> as M extends Exclude<SurfaceSection, 'rooms' | 'online'> ? never
+				: ServedMount<SurfaceOf<C>[M]> extends true ? M
+				: never
+		]: MountHandlers<
 			C,
 			SurfaceOf<C>[M],
 			M & string,

@@ -4,7 +4,15 @@
  * as any other request of that session is.
  */
 
-import { LIVE_PREFIX, LIVE_RENEW_PATH, LIVE_SOCKET_PATH, type MintTokenResult, type PermissionEntry, requirementDigest } from '@fabrika/auth-core'
+import {
+	LIVE_JOIN_PATH,
+	LIVE_PREFIX,
+	LIVE_RENEW_PATH,
+	LIVE_SOCKET_PATH,
+	type MintTokenResult,
+	type PermissionEntry,
+	requirementDigest,
+} from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { MemoryTokenCache } from '../cache'
 import { DECIDED_AT_HEADER, PROXY_TOKEN_HEADER } from '../constants'
@@ -47,6 +55,15 @@ const RENEW = endpointRow({
 	requirement: { kind: 'member' },
 	admission: { contentTypes: ['application/json'], maxBytes: 4096 },
 })
+const JOIN = endpointRow({
+	id: '__fabrika.live.join',
+	kind: 'mutation',
+	method: 'POST',
+	path: LIVE_JOIN_PATH,
+	callers: ['human'],
+	requirement: { kind: 'member' },
+	admission: { contentTypes: ['application/json'], maxBytes: 1024 },
+})
 const LIST = endpointRow({
 	id: 'api.list',
 	kind: 'query',
@@ -58,7 +75,7 @@ const LIST = endpointRow({
 })
 const SPA = endpointRow({ id: 'web', kind: 'spa', method: 'GET', path: '/*', callers: ['human'], requirement: { kind: 'member' }, admission: null })
 const HEALTH = anonymousRow({ id: 'health', kind: 'health', method: 'GET', path: '/healthz', admission: null })
-const TABLE = [SOCKET, RENEW, LIST, SPA, HEALTH]
+const TABLE = [SOCKET, RENEW, JOIN, LIST, SPA, HEALTH]
 
 const ORIGIN = `https://${HOST}`
 const SESSION = '__Host-px_session=s'
@@ -247,6 +264,8 @@ describe('who may open and renew a connection', () => {
 		headers: { 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'cors' },
 	}
 
+	const join: VerifyRequestOptions = { ...renew, path: LIVE_JOIN_PATH }
+
 	test('is decided as for any other request: from the cached token while the revocation feed vouches for it, by IAM otherwise', async () => {
 		let mint: MintTokenResult = await person()
 		let revoked: { subject: string; at: number }[] = []
@@ -254,20 +273,20 @@ describe('who may open and renew a connection', () => {
 		let clock = now
 		const iam = new FakeIam({ mintToken: () => mint, revocations: () => ({ ok: true, now: clock, complete: true, subjects: revoked }) })
 		const { ask: handle } = run(iam, 'https', () => clock)
-		for (const options of [list, socket, renew, renew]) expect((await handle(options)).status).toBe(ALLOWED)
+		for (const options of [list, socket, renew, renew, join]) expect((await handle(options)).status).toBe(ALLOWED)
 		expect(iam.mintTokenCalls).toBe(1)
 
 		// The session ends. Every request of it, a renewal included, is refused once the proxy reads the feed again.
 		mint = { ok: false, reason: 'invalid_session' }
 		revoked = [{ subject: 'user-1', at: clock }]
 		clock += REVOCATION_FEED_INTERVAL_SECONDS - 1
-		for (const options of [list, renew]) expect((await handle(options)).status).toBe(ALLOWED)
+		for (const options of [list, renew, join]) expect((await handle(options)).status).toBe(ALLOWED)
 		clock += 1
-		for (const options of [renew, socket, list]) expect((await handle(options)).status).toBe(401)
+		for (const options of [renew, join, socket, list]) expect((await handle(options)).status).toBe(401)
 	})
 
 	test('and nobody is sent to sign in from there, whatever the request says it is', async () => {
-		for (const { path, method, headers } of [socket, renew]) {
+		for (const { path, method, headers } of [socket, renew, join]) {
 			for (const mode of ['navigate', '', undefined]) {
 				const { response } = await ask({
 					path,
@@ -283,7 +302,7 @@ describe('who may open and renew a connection', () => {
 
 	test('and a key opens and renews nothing, because a connection ends with a session', async () => {
 		const bearer = `px_${'k'.repeat(43)}`
-		for (const options of [{ ...socket, bearer }, { ...renew, bearer }, { path: LIVE_SOCKET_PATH, bearer, headers: HANDSHAKE }]) {
+		for (const options of [{ ...socket, bearer }, { ...renew, bearer }, { ...join, bearer }, { path: LIVE_SOCKET_PATH, bearer, headers: HANDSHAKE }]) {
 			for (const type of ['user', 'service'] as const) {
 				const { response, reason, iam } = await ask(options, {
 					mintToken: await person(),
@@ -305,8 +324,10 @@ describe('who may open and renew a connection', () => {
 				[{ 'Content-Type': 'text/plain', 'Sec-Fetch-Site': 'same-origin' }, [400, 'content_type']],
 			] as const
 		) {
-			const { response, reason } = await ask({ ...renew, headers }, { mintToken: await person() })
-			expect([response.status, reason]).toEqual([...refusal])
+			for (const row of [renew, join]) {
+				const { response, reason } = await ask({ ...row, headers }, { mintToken: await person() })
+				expect([response.status, reason]).toEqual([...refusal])
+			}
 		}
 	})
 })

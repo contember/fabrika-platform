@@ -4,6 +4,7 @@
 import { z } from 'zod/v4'
 import { ServerFault } from '../implement/faults'
 import type { LiveCaller, LiveChange, LiveEnd } from './hub'
+import type { RoomRules } from './rooms'
 
 export interface LivePort {
 	/** Makes an admitted handshake a connection of `caller`; `protocol` is what the page says it speaks. */
@@ -20,6 +21,10 @@ export interface LivePort {
 	 */
 	remove(ends: readonly LiveEnd[], at: number): Promise<void>
 	publish(change: LiveChange): Promise<void>
+	/** Who of `principals` has a page open that they look at now, as far as a hub said so within `LIVE_LOOK_MS`. */
+	visible(principals: readonly string[]): Promise<readonly string[]>
+	/** Tells a hub in this process what the contract says of rooms. One in another place reads it from the contract itself. */
+	present?(rules: RoomRules): void
 }
 
 /** The hub cannot be asked now. The page refreshes by the clock, and it is no failure of the application. */
@@ -30,6 +35,9 @@ export const LIVE_ENDS = 100
 
 /** How long a hub in another place may take to hear something. */
 export const LIVE_TELL_MS = 10_000
+
+/** How long a site waits to learn who looks at the application: it then does without. */
+export const LIVE_LOOK_MS = 1_000
 
 /** A caller, a change and the ends of connections as an adapter tells them to the hub's other places. */
 export const callerSchema = z.object({ principal: z.string(), external: z.boolean(), askedAt: z.number(), validUntil: z.number() })

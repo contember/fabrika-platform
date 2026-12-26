@@ -36,17 +36,42 @@ export interface ContractDeclaration<S> {
 	readonly notifications?: unknown
 	/** `true`: an open page learns of a change over a live connection (ADR-0105); `buildArtifact` refuses another value. */
 	readonly realtime?: unknown
+	/** The rooms and who sees who is online (ADR-0112), as written; `buildArtifact` checks both. Absent without any. */
+	readonly rooms?: Readonly<Record<string, RoomDeclaration<S>>>
+	readonly online?: unknown
 	/** `'owned'`: the application owns its database (ADR-0098); `buildArtifact` refuses another value. */
 	readonly database?: unknown
+}
+
+/** A room of the live connection (ADR-0112): who has one object of dimension `on` open, each with a small state. */
+export interface RoomDeclaration<S> {
+	readonly on: string
+	/** What a person needs on the object to join: anybody else gets the 404 of a missing one. */
+	readonly action: string
+	/** `z.strictObject` of what a person says of themselves. Every field is optional, or a boolean, which starts as `false`. */
+	readonly state: S
+	/** Fields that turn off by themselves this many seconds after they were last set: `{ typing: 5 }`. */
+	readonly expires?: Readonly<Record<string, number>>
+	/**
+	 * Whom an external person is shown: nobody (`never`, the default), or whoever has a field of `expires` on right now
+	 * (`active`), with those fields alone.
+	 */
+	readonly showToExternal?: 'never' | 'active'
 }
 
 /**
  * The keys of the object `defineContract`'s callback returns that are sections, not mounts. Every other key is a
  * mount. A reader of source splits the object the same way.
  */
-export const SURFACE_SECTIONS = ['files', 'jobs', 'exports', 'imports', 'csp', 'tokens', 'services'] as const
+export const SURFACE_SECTIONS = ['files', 'jobs', 'exports', 'imports', 'csp', 'tokens', 'services', 'rooms', 'online'] as const
 
 export type SurfaceSection = (typeof SURFACE_SECTIONS)[number]
+
+/** Whether `name` is a section. `rooms` and `online` came late, so a contract may have a mount of that name, and it stays one. */
+export function isSurfaceSection(name: string, entry: unknown): boolean {
+	if (!SURFACE_SECTIONS.some((section) => section === name)) return false
+	return (name !== 'rooms' && name !== 'online') || typeof entry !== 'object' || entry === null || typeof Reflect.get(entry, 'kind') !== 'string'
+}
 
 /**
  * The option fields each builder takes, and the fields it sets itself. A builder copies only its option fields and

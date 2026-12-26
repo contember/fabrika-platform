@@ -4,7 +4,7 @@
 import type { EmailSender } from '@fabrika/email'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { CallerDeclaration } from '../contract/caller'
-import { isProcedure, type ProcedureTreeDeclaration, SURFACE_SECTIONS } from '../contract/declaration'
+import { isProcedure, isSurfaceSection, type ProcedureTreeDeclaration } from '../contract/declaration'
 import type { AnyContract, Schema } from '../contract/define'
 import { callerOf, handlerOf, kitOriginOf, liveOf, optsOutOfCaller, snapshotsOf } from '../contract/handled'
 import { ContractError } from '../contract/problems'
@@ -137,7 +137,7 @@ function handlerTree(contract: AnyContract, withDeps: WithDeps): Record<string, 
 		)
 	const tree: Record<string, unknown> = {}
 	for (const [name, entry] of Object.entries(contract.surface)) {
-		if (SURFACE_SECTIONS.some((section) => section === name) || typeof entry !== 'object' || !('kind' in entry)) {
+		if (isSurfaceSection(name, entry) || typeof entry !== 'object' || !('kind' in entry)) {
 			continue
 		}
 		if (entry.kind === 'rpc') {

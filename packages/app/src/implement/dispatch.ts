@@ -40,7 +40,14 @@ import {
 	type WebhookScheme,
 } from '@fabrika/auth-core'
 import { DatabaseError } from '@fabrika/db'
-import { type CapabilityAuthority, type ContainerGrant, MAX_WITHIN_VALUES, type RelationHold, type WithinGrant } from '@fabrika/db/capability'
+import {
+	type CapabilityAuthority,
+	type CapabilityGrant,
+	type ContainerGrant,
+	MAX_WITHIN_VALUES,
+	type RelationHold,
+	type WithinGrant,
+} from '@fabrika/db/capability'
 import type { DataAccess, DataHandles, FileBinding, FrameworkTables, NotificationAbout, ReadLog } from '@fabrika/db/framework'
 import type { DataKind } from '@fabrika/db/tables'
 import type { TokenVerifier } from '@fabrika/jwks'
@@ -77,6 +84,8 @@ import { ClockWatch } from '../live/clocks'
 import type { LiveCaller } from '../live/hub'
 import type { LivePort } from '../live/port'
 import { LIVE_CONNECTION, LIVE_CONNECTION_HEADER, LIVE_NO_CONNECTION, LIVE_PROTOCOL_PARAM } from '../live/protocol'
+import { ONLINE_ROOM } from '../live/room-protocol'
+import { roomIdOf } from '../live/rooms'
 import { zodSchemaOf } from '../schema/data-schema'
 import { abortedBody, readBodyInTime } from './anonymous'
 import { approvedInput, approvedOutput, approvedStepSchema } from './approved'
@@ -113,7 +122,7 @@ import {
 	type SiteDeclaration,
 	undeclaredSql,
 } from './invocation'
-import { renewedConnection } from './live'
+import { askedRoom, renewedConnection } from './live'
 import { type LiveEndpoint, LiveQuery } from './live-query'
 import { endLive, type LiveReach, type LiveSite, liveSite } from './live-site'
 import {
@@ -316,7 +325,7 @@ export type ServedEndpoint =
 	 * The live connection's rows (ADR-0105): its handshake, and its renewal. `caller` is the application's own rule for its
 	 * people, which holds for a connection as for a procedure.
 	 */
-	| { readonly kind: 'live-socket' | 'live-renew'; readonly row: CredentialedEndpoint; readonly caller?: CallerDeclaration }
+	| { readonly kind: 'live-socket' | 'live-renew' | 'live-join'; readonly row: CredentialedEndpoint; readonly caller?: CallerDeclaration }
 	| { readonly kind: 'health'; readonly row: EndpointRow }
 	| {
 		/** A procedure anyone calls: its handler runs as the endpoint's own workload, holding `actions` only. */
@@ -592,6 +601,8 @@ export class ContractRuntime {
 				if (!LIVE_CONNECTION.test(connection) || !(await live.renew(connection, caller))) throw new NotFoundError('No such connection of yours')
 				return jsonResponse({ ok: true }, 200)
 			}
+			case 'live-join':
+				return await this.#join(served, request, exec)
 			case 'procedure':
 				return await this.#procedure(served, request, exec)
 			case 'public':
@@ -1702,10 +1713,10 @@ export class ContractRuntime {
 	 * people (`ctx.caller`) admits. Somebody that rule refuses loses every connection they hold, not only this request.
 	 */
 	async #liveCaller(
-		served: Extract<ServedEndpoint, { kind: 'live-socket' | 'live-renew' }>,
+		served: Extract<ServedEndpoint, { kind: 'live-socket' | 'live-renew' | 'live-join' }>,
 		request: Request,
 		exec: RequestExecutionContext | undefined,
-	): Promise<{ readonly live: LivePort; readonly caller: LiveCaller }> {
+	): Promise<{ readonly live: LivePort; readonly caller: LiveCaller; readonly person: Caller }> {
 		// Before the application's rule is read: an end it asks for from here on is about this request too.
 		const askedAt = this.#decidedAt(request)
 		const { hub: live } = this.#parts.live
@@ -1724,7 +1735,67 @@ export class ContractRuntime {
 				throw error
 			}
 		}
-		return { live, caller: { principal: caller.subject, external: isExternalPerson(caller.claims), askedAt, validUntil: caller.claims.exp * 1000 } }
+		return {
+			live,
+			person: caller,
+			caller: { principal: caller.subject, external: isExternalPerson(caller.claims), askedAt, validUntil: caller.claims.exp * 1000 },
+		}
+	}
+
+	/**
+	 * Lets a page into a room (ADR-0112): the check that an endpoint of the room's action makes on the object, so one the
+	 * caller may not see is indistinguishable from a missing one. Who is online takes its action in the whole application,
+	 * and is nobody's from outside.
+	 */
+	async #join(
+		served: Extract<ServedEndpoint, { kind: 'live-socket' | 'live-renew' | 'live-join' }>,
+		request: Request,
+		exec: RequestExecutionContext | undefined,
+	): Promise<Response> {
+		const { caller: { askedAt, external, validUntil }, person } = await this.#liveCaller(served, request, exec)
+		const asked = askedRoom(await readBodyInTime(request, maxBytesOf(served.row)))
+		const { answers, rules: { rooms = {}, online } } = this.#parts.live
+		const reader = {
+			principal: person.subject,
+			external,
+			holds: (action: string, dimension: string, value: string) => permits(person.perms, action, { type: dimension, value }),
+			validUntil,
+		}
+		let held: CapabilityGrant | null = null
+		let expires: Readonly<Record<string, number>> | undefined
+		let place: { readonly room: string; readonly name: string | null } = { room: ONLINE_ROOM, name: null }
+		if ('online' in asked) {
+			if (online === undefined || external || !permits(person.perms, online.action)) throw new NotFoundError('Not found')
+		} else {
+			const rule = Object.hasOwn(rooms, asked.room) ? rooms[asked.room] : undefined
+			const [[name, value] = ['', ''], ...more] = Object.entries(asked.key)
+			if (rule === undefined) throw new NotFoundError('Not found')
+			if (name !== `${rule.on}Id` || more.length > 0) throw new HttpError(400, 'live_join', `The key of this room is { ${rule.on}Id }`)
+			held = await this.#heldOn(served.row, person, rule.action, rule.on, value, request, exec)
+			expires = rule.expires
+			place = { room: roomIdOf(asked.room, rule.on, value), name: asked.room }
+		}
+		const ticket = await answers?.admission(held, askedAt, reader, place) ?? null
+		if (ticket === null) throw new ServerFault('live_unavailable', 'nobody could say when this access ends, so nobody is let in now', 503)
+		return jsonResponse({ ...ticket, ...(expires === undefined ? {} : { expires }) }, 200)
+	}
+
+	/** What the caller holds `action` on the object by, decided in a transaction of its own (404 without it). */
+	async #heldOn(
+		row: CredentialedEndpoint,
+		caller: Caller,
+		action: string,
+		dimension: string,
+		value: string,
+		request: Request,
+		exec: RequestExecutionContext | undefined,
+	): Promise<CapabilityGrant> {
+		return await this.#reading(
+			row,
+			request,
+			exec,
+			(frame) => runInRequest(frame, async () => this.#parts.capabilities.resolve(await this.#onRef(caller, action, dimension, value, frame))),
+		)
 	}
 
 	/** When the proxy decided a request to a live row, and never later than now; now, for one that does not say. */
@@ -1744,15 +1815,28 @@ export class ContractRuntime {
 		request: Request,
 		exec: RequestExecutionContext | undefined,
 	): Promise<void> {
+		await this.#reading(row, request, exec, async (frame, invocation) => {
+			const handles = this.#callerHandles(row, invocation, caller.subject, undefined)
+			await runInRequest(frame, () => resolveCaller(declaration, handles, caller.principal))
+		})
+	}
+
+	/** `work` of one of the framework's own rows, in a transaction that only reads. */
+	async #reading<T>(
+		row: CredentialedEndpoint,
+		request: Request,
+		exec: RequestExecutionContext | undefined,
+		work: (frame: RequestFrame, invocation: Invocation) => Promise<T>,
+	): Promise<T> {
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: true, endpoint: row.id })
 		const invocation = new Invocation(frame, this.#data(), true, null)
 		const budget = handlerSignal(request, PROCEDURE_LIMITS.timeoutMs)
 		try {
-			await enclosed(invocation, this.#hold(row.id, exec), async () => {
-				const handles = this.#callerHandles(row, invocation, caller.subject, undefined)
-				await runInRequest(frame, () => resolveCaller(declaration, handles, caller.principal))
+			return await enclosed(invocation, this.#hold(row.id, exec), async () => {
+				const result = await work(frame, invocation)
 				frame.end()
 				await invocation.commit(budget.signal, budget.at)
+				return result
 			})
 		} finally {
 			frame.end()

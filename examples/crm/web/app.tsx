@@ -7,7 +7,7 @@ import type { ReactNode } from 'react'
 import { api } from './api'
 import { CompanyIcon, ContactIcon, DealIcon, NotFoundIcon, PipelineIcon, TaskIcon } from './icons'
 import { href, router, useRoute } from './routes'
-import { Companies } from './views/companies'
+import { Companies, CompanyView } from './views/companies'
 import { Contacts, ContactView } from './views/contacts'
 import { DealView } from './views/deal'
 import { Deals } from './views/deals'
@@ -29,6 +29,8 @@ function Screen(): ReactNode {
 			return <ContactView key={route.params.id} id={route.params.id} />
 		case 'companies':
 			return <Companies />
+		case 'company':
+			return <CompanyView key={route.params.id} id={route.params.id} />
 		case 'tasks':
 			return <Tasks />
 		case undefined:
@@ -51,7 +53,7 @@ function Shell(): ReactNode {
 			label: 'Sales',
 			items: [
 				{ label: 'Deals', href: href('deals'), active: route?.name === 'deals' || route?.name === 'deal', count: openDeals, icon: <DealIcon /> },
-				{ label: 'Companies', href: href('companies'), active: route?.name === 'companies', icon: <CompanyIcon /> },
+				{ label: 'Companies', href: href('companies'), active: route?.name === 'companies' || route?.name === 'company', icon: <CompanyIcon /> },
 				{ label: 'Contacts', href: href('contacts'), active: route?.name === 'contacts' || route?.name === 'contact', icon: <ContactIcon /> },
 			],
 		},

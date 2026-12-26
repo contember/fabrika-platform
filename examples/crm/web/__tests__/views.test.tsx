@@ -5,7 +5,7 @@
 
 import './dom'
 
-import { createClient } from '@fabrika/app/client'
+import { createClient, type RpcFetch } from '@fabrika/app/client'
 import { type TestCaller, testKit } from '@fabrika/app/testing'
 import { testDatabase } from '@fabrika/db/testing'
 import { MemoryFileObjects } from '@fabrika/platform/testing'
@@ -69,11 +69,15 @@ if (postgres !== null) {
 	})
 
 	/** The CRM at `path`, as `caller` sees it, until the test ends. */
-	function open(caller: TestCaller, path: string): void {
+	function open(caller: TestCaller, path: string, config?: object): void {
 		history.replaceState(null, '', path)
 		const container = document.createElement('div')
 		document.body.replaceChildren(container)
-		const fetch = kit.browser(caller)
+		const browser = kit.browser(caller)
+		const fetch: RpcFetch = (input, init) =>
+			config !== undefined && String(input).endsWith('/__fabrika-config.json')
+				? Promise.resolve(Response.json(config))
+				: browser(input, init)
 		shown = createRoot(container)
 		shown.render(<Crm clients={[createClient(contract, 'api', { fetch })]} fetch={fetch} />)
 	}
@@ -141,6 +145,83 @@ if (postgres !== null) {
 			open(manager, '/nowhere')
 			await until(() => document.body.textContent?.includes('This address names no screen of the CRM.') === true, 'the not-found screen')
 			expect(document.querySelector('[aria-current="page"]')).toBeNull()
+		})
+	})
+
+	describe('the company screen', () => {
+		const real = globalThis.WebSocket
+		afterEach(() => void Object.assign(globalThis, { WebSocket: real }))
+
+		test('names whoever else has the company open, by the label the org knows them by', async () => {
+			// The hub, which the test kit has none of: it lets the page in and shows it one other person, then nobody.
+			const pages: Hub[] = []
+			class Hub extends EventTarget {
+				static readonly OPEN = 1
+				readonly readyState = 1
+				room = ''
+				readonly said: unknown[] = []
+
+				constructor() {
+					super()
+					pages.push(this)
+					setTimeout(() => {
+						this.dispatchEvent(new Event('open'))
+						this.says({ type: 'hello', v: 1, epoch: 'e', connection: 'c'.repeat(22), version: null, cursor: 'x' })
+					})
+				}
+
+				says(frame: object): void {
+					this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }))
+				}
+
+				shows(people: readonly string[], typing = false): void {
+					this.says({ type: 'room', op: 'state', room: this.room, others: people.map((principal) => ({ principal, state: { typing }, since: 1 })) })
+				}
+
+				send(text: string): void {
+					if (!text.startsWith('{')) return
+					const frame = JSON.parse(text)
+					if (frame.op === 'set') this.said.push(frame.state)
+					if (frame.op !== 'join') return
+					this.room = frame.room
+					this.shows([viewer.id])
+				}
+
+				close(): void {}
+			}
+			Object.assign(globalThis, { WebSocket: Hub })
+			open(manager, `/companies/${company.id}`, { dsn: null, release: null, environment: null, live: 'socket', looks: true })
+			await until(
+				() => document.querySelector('[aria-label="Also looking at this company"]')?.textContent?.includes('Vic Viewer') === true,
+				'the viewer',
+			)
+			expect(document.querySelector('h1')?.textContent).toBe('Initech')
+			pages.at(-1)?.shows([viewer.id], true)
+			await until(() => document.body.textContent?.includes('Vic Viewer is typing') === true, 'who types')
+			// The others hear that this person types too.
+			await until(() => button('Edit') !== undefined, 'the edit button')
+			await press(button('Edit'))
+			const form = document.querySelector('form[aria-label="Edit company"]')
+			if (form === null) throw new Error('no edit form')
+			fill(form, 'name', 'Initech Ltd')
+			await until(() => JSON.stringify(pages.at(-1)?.said) === '[{"typing":true}]', 'the word of it')
+			// Somebody else saves meanwhile: what is typed here stays, and the first save says so.
+			await managerApi.companies.edit({ id: company.id, name: 'Initech', website: 'https://initech.example', expectVersion: 1 })
+			await press(button('Save'))
+			await until(() => form.querySelector('[role="alert"]')?.textContent?.includes('Someone changed it meanwhile') === true, 'the conflict')
+			await until(
+				() =>
+					document.querySelector('a[href="https://initech.example"]') !== null || document.body.textContent?.includes('https://initech.example') === true,
+				'what the other one saved',
+			)
+			const name = form.querySelector('[name="name"]')
+			expect(name instanceof HTMLInputElement ? name.value : null).toBe('Initech Ltd')
+			await press(button('Save'))
+			await until(() => document.querySelector('h1')?.textContent === 'Initech Ltd', 'the saved name')
+			// The website this person never touched is still what the other one saved.
+			expect((await managerApi.companies.get({ id: company.id })).website).toBe('https://initech.example')
+			pages.at(-1)?.shows([])
+			await until(() => document.querySelector('[aria-label="Also looking at this company"]') === null, 'nobody')
 		})
 	})
 

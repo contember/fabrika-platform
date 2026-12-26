@@ -1628,6 +1628,39 @@ drops everything the page read, because the person may read none of it any more,
 store must also drop the answer to a request it sent before. What `wipe` throws is reported as an uncaught error, and the
 connection goes on. A page that has a `FabrikaProvider` too gives it `live={false}`, or it holds two connections.
 
+### Who else is there
+
+`rooms` and `online` in a contract with `realtime` let people see each other
+([ADR-0112](../decisions/0112-people-in-a-room-see-each-other.md)). Either adds the row `POST /__fabrika/live/join`. A
+contract without them compiles to the artifact and the digest it had.
+
+```ts
+rooms: {
+	thread: { on: 'thread', action: 'talk.read', state: z.strictObject({ typing: z.boolean() }), expires: { typing: 5 }, showToExternal: 'active' },
+},
+online: { action: 'people.list' },
+```
+
+- `on` and `action` say who may be in the room of one object, as `access: { action, on }` of an endpoint does. Whoever may
+  not, and a room or an object that does not exist, is a 404. The grant lasts five minutes, and no longer than the access
+  it rests on; the page renews it. Whoever loses the right to the object but not to the application sees the others in the
+  room until the grant ends, five minutes at most, where no row the policies know of was what gave it, such as with a
+  role in IAM. `ctx.live.close(person)` ends it at once, and the person does not get in again.
+- `state` is an object whose fields are a boolean, an enum, a literal, a number without a step, or a string with `min` and
+  `max` alone, each `.optional()` unless it is a boolean, which starts as `false`. A state is 512 bytes at most. The hub
+  drops one that does not fit, and one that comes more often than once a second for long; the connection stays.
+- `expires` turns a field off so many seconds (1 to 60) after it was last said.
+- `showToExternal: 'active'` shows external people whoever has a field of `expires` on, while it is. Without it they are
+  shown nobody and hear nothing of the room. A connection whose token does not say `aff` is external.
+- A page is in eight rooms at most. A person with several windows is one entry with the state they said last.
+- A closed page is gone within a second, one that lost its network within 15 s, and one in the background within about 40 s.
+- `online` shows whoever holds its action as a global grant who has the application open, or had it in the last 60 s. The
+  list changes every two seconds at most. External people are neither shown it nor in it.
+- `ctx.live.visible(principals)` in a job answers those of them who look at the application now, on any device. It answers
+  nobody when the hub does not answer within a second. In a contract without `rooms` and `online` it throws.
+- None of it is written to the database, the log or the audit.
+- A mount named `rooms` or `online` stays a mount.
+
 ## Repeated requests
 
 A mutation whose request carries `Idempotency-Key` is answered from a receipt when it is repeated

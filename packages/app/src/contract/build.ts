@@ -80,6 +80,7 @@ import {
 	relaySite,
 	type RelayStepArtifact,
 	type RoleArtifact,
+	type RoomArtifact,
 	type SchemaShape,
 	type ScopeBinding,
 	type ServiceArtifact,
@@ -145,7 +146,7 @@ import {
 	joinPath,
 	JSON_ADMISSION,
 	LINK_API_SEGMENT,
-	LIVE_ROWS,
+	liveRows,
 	PROCEDURE_LIMITS,
 	procedurePath,
 	PUBLIC_MUTATION_RATE,
@@ -161,12 +162,14 @@ import {
 	RELAY_ISSUER_LIMITS,
 	RELAY_LIMITS,
 	RELAY_STEP_NAME,
+	showsPeople,
 	spaMountFiles,
 	spaPrefixRowId,
 	WEBHOOK_BINDING_PARAMETER,
 	WEBHOOK_LIMITS,
 } from './defaults'
 import { ContractError, Problems } from './problems'
+import { ONLINE_ALLOWED, ROOM_ALLOWED, roomProblems } from './rooms'
 import { TOKEN_MAX_DAYS } from './token'
 import { hmacSchemeSchema, WEBHOOK_SCHEME_ALLOWED, webhookSchemeSchema } from './webhook-scheme'
 
@@ -304,7 +307,8 @@ class ArtifactBuilder {
 		const people = this.#people()
 		const terminal = this.#terminal()
 		const notifications = this.#notifications()
-		const realtime = this.#realtime(tables)
+		const present = this.#rooms()
+		const realtime = this.#realtime(tables, present)
 		const owned = this.#database()
 		const artifact: ContractArtifact = {
 			format: CONTRACT_FORMAT,
@@ -333,6 +337,7 @@ class ArtifactBuilder {
 			...(terminal === null ? {} : { terminal }),
 			...(notifications ? { notifications: true } : {}),
 			...(realtime ? { realtime: true } : {}),
+			...present,
 			...(owned ? { database: 'owned' } : {}),
 			...(Object.keys(this.#procedureRules).length === 0 ? {} : { procedures: this.#procedureRules }),
 			...(Object.keys(tokens).length === 0 ? {} : { tokens }),
@@ -487,9 +492,12 @@ class ArtifactBuilder {
 	 * `realtime: true` (ADR-0105) gives the contract the rows of the live connection under the reserved prefix. A page of a
 	 * signed-in person opens it, about changes of the application's tables, so a contract without either declares nothing.
 	 */
-	#realtime(tables: ContractArtifact['tables']): boolean {
+	#realtime(tables: ContractArtifact['tables'], present: Pick<ContractArtifact, 'rooms' | 'online'>): boolean {
 		const declared = this.#contract.realtime
-		if (declared === undefined) return false
+		if (declared === undefined) {
+			if (showsPeople(present)) this.#problem('rooms', 'rooms and online live on the live connection (allowed: with realtime: true in the vocabulary)')
+			return false
+		}
 		if (declared !== true) {
 			this.#problem('realtime', `${JSON.stringify(declared) ?? 'a value'} is not true (allowed: realtime: true)`)
 			return false
@@ -501,9 +509,42 @@ class ArtifactBuilder {
 			)
 			return false
 		}
-		for (const row of LIVE_ROWS) this.#row(row)
+		for (const row of liveRows(present)) this.#row(row)
 		this.#reserve(LIVE_PREFIX)
 		return true
+	}
+
+	/** `rooms` and `online` (ADR-0112), with what says nothing left out, so writing a default does not change the digest. */
+	#rooms(): Pick<ContractArtifact, 'rooms' | 'online'> {
+		const rooms: Record<string, RoomArtifact> = {}
+		for (const [name, declared] of Object.entries(this.#contract.rooms ?? {})) {
+			const where = `room '${name}'`
+			if (!this.#name(where, name)) continue
+			const { on, action, state, expires = {}, showToExternal = 'never', ...unknown } = declared
+			const written = [on, action].every((text) => typeof text === 'string') && isRecord(expires)
+				&& (showToExternal === 'never' || showToExternal === 'active')
+			if (!written || Object.keys(unknown).length > 0) {
+				this.#problem(where, `is not a room (allowed: ${ROOM_ALLOWED})`)
+				continue
+			}
+			rooms[name] = {
+				on,
+				action,
+				state,
+				...(Object.keys(expires).length === 0 ? {} : { expires: { ...expires } }),
+				...(showToExternal === 'active' ? { showToExternal } : {}),
+			}
+		}
+		const online = this.#contract.online
+		const action = isRecord(online) && hasExactKeys(online, ['action']) ? online['action'] : undefined
+		if (online !== undefined && typeof action !== 'string') this.#problem('online', `is not who sees who is there (allowed: ${ONLINE_ALLOWED})`)
+		const present = {
+			...(Object.keys(rooms).length === 0 ? {} : { rooms }),
+			...(typeof action === 'string' ? { online: { action } } : {}),
+		}
+		const { actions, dimensions } = this.#contract
+		for (const [where, problem] of roomProblems({ ...present, actions, dimensions })) this.#problem(where, problem)
+		return present
 	}
 
 	/** The terminal's identification page, when its path is one. */

@@ -48,19 +48,21 @@ import { exportDescription } from '../contract/connect'
 import { containersOf } from '../contract/containers'
 import {
 	isProcedure,
+	isSurfaceSection,
 	type ProcedureDeclaration,
 	type ProcedureTreeDeclaration,
 	type RelayMountDeclaration,
-	SURFACE_SECTIONS,
 } from '../contract/declaration'
 import {
 	challengeRowId,
 	exportBase,
+	LIVE_JOIN_ROW_ID,
 	LIVE_RENEW_ROW_ID,
 	LIVE_SOCKET_ROW_ID,
 	PUSH_INBOX_ROW_ID,
 	PUSH_SUBSCRIPTION_ROW_ID,
 	PUSH_WORKER_ROW_ID,
+	showsPeople,
 	spaPrefixRowId,
 } from '../contract/defaults'
 import type { AnyContract, Schema } from '../contract/define'
@@ -83,6 +85,7 @@ import { bindJobs, type ContractJobs, type ProcessSchedule } from '../jobs/runne
 import { environmentScrubber } from '../jobs/scrub'
 import { readLiveKeys } from '../live/grant'
 import type { LivePort } from '../live/port'
+import { roomRules } from '../live/rooms'
 import { LiveTeller } from '../live/telling'
 import { hasShape } from './approved'
 import { type BrowserConfig, browserConfigs } from './browser-config'
@@ -1159,7 +1162,7 @@ export function bindWorkerRelays(app: ContractImplementation, selection: WorkerS
 	installEgressGuard()
 	const { artifact, environment } = selection
 	const relays = Object.entries(app.contract.surface).flatMap(([name, mount]) =>
-		SURFACE_SECTIONS.some((section) => section === name) || typeof mount !== 'object' || !('kind' in mount) || mount.kind !== 'relay'
+		isSurfaceSection(name, mount) || typeof mount !== 'object' || !('kind' in mount) || mount.kind !== 'relay'
 			? []
 			: [{ name, mount }]
 	)
@@ -1317,7 +1320,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const handlers = app.handlers(options.environment.application, { capabilities: issuer.authority })
 	const declared = new Set<string>()
 	for (const [name, mount] of Object.entries(app.contract.surface)) {
-		if (SURFACE_SECTIONS.some((section) => section === name) || typeof mount !== 'object' || !('kind' in mount)) {
+		if (isSurfaceSection(name, mount) || typeof mount !== 'object' || !('kind' in mount)) {
 			continue
 		}
 		if (mount.kind === 'health') {
@@ -1474,9 +1477,12 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 			data,
 			report: options.liveReport ?? null,
 		})
+	const rules = roomRules(artifact)
+	if (showsPeople(artifact)) hub?.present?.(rules)
 	const live: LiveReach = Object.freeze({
 		declared: artifact.realtime === true,
 		dimensions: new Set(Object.keys(artifact.dimensions)),
+		rules,
 		hub,
 		teller,
 		answers,
@@ -1589,11 +1595,11 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	}
 	const rule = callerOf(app.contract)
 	const liveCaller = rule === undefined ? {} : callerOfSite(LIVE_SOCKET_ROW_ID, rule, artifact, problems)
-	for (const [id, kind] of [[LIVE_SOCKET_ROW_ID, 'live-socket'], [LIVE_RENEW_ROW_ID, 'live-renew']] as const) {
+	for (const [id, kind] of [[LIVE_SOCKET_ROW_ID, 'live-socket'], [LIVE_RENEW_ROW_ID, 'live-renew'], [LIVE_JOIN_ROW_ID, 'live-join']] as const) {
 		const row = rows.get(id)
 		if (isCredentialed(row) && row.source.kind === 'live') {
 			endpoints.set(id, { kind, row, ...liveCaller })
-		} else if (artifact.realtime === true) {
+		} else if (kind === 'live-join' ? showsPeople(artifact) : artifact.realtime === true) {
 			problems.push(`the contract declares realtime, and its artifact has no row '${id}'`)
 		}
 	}

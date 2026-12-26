@@ -726,13 +726,26 @@ type JobMailContext<M extends JobMailer> = [M] extends [never]
 /** A send is external I/O that never rolls back, so only a job sends, from the outbox row an endpoint wrote. */
 type NoMail = { readonly mail: Unavailable<"an endpoint sends no mail: write an outbox row and kick a job that declares mailer (kicks: ['<job>'])"> }
 
+/**
+ * `ctx.live` of a job. `visible` answers who of `people` looks at the application now, so somebody who sees a change
+ * anyway gets no message about it; a hub that does not answer within a second saw nobody. It takes a contract that
+ * declares rooms or `online`.
+ */
+type JobLiveContext<K extends KitTypes> = K['realtime'] extends true ? {
+		readonly live: {
+			visible(people: readonly string[]): Promise<readonly string[]>
+			readonly close: Unavailable<'a job closes live connections inside ctx.transaction((tx) => …), as tx.live.close'>
+		}
+	}
+	: { readonly live: Unavailable<'a job closes live connections inside ctx.transaction((tx) => …), as tx.live.close'> }
+
 /** What a cron job's handler receives. Its reads run outside the transaction; every write runs in `ctx.transaction`. */
 export type JobKitContext<K extends KitTypes, A extends string, D extends Declared<SqlMode, unknown, never, string, JobMailer>> =
 	& JobContext<A, K['dimension']>
 	& { readonly db: SiteData<K['index'], 'job', A, Of<D, 'unscoped'>> & WorkloadAppData<K['index'], 'job', A> }
 	& { readonly sql: Unavailable<'a job runs ctx.sql inside ctx.transaction((tx) => …), as tx.sql'> }
 	& { readonly notify: Unavailable<'a job notifies inside ctx.transaction((tx) => …), as tx.notify'> }
-	& { readonly live: Unavailable<'a job closes live connections inside ctx.transaction((tx) => …), as tx.live.close'> }
+	& JobLiveContext<K>
 	& FilesContext<K['index'], 'job'>
 	& JobLinksContext<K['dimension'], A, Of<D, 'issues'>>
 	& JobMailContext<Of<D, 'mailer'>>

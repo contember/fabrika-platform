@@ -7,6 +7,8 @@ import { ClockWatch } from './clocks'
 import type { LiveKeys } from './grant'
 import { type ChangeLog, type LoggedChange, randomId } from './log'
 import { LIVE_CLOSE, LIVE_LIMITS, LIVE_PROTOCOL, LIVE_TOPIC, parseClientFrame, type ServerFrame } from './protocol'
+import type { RoomFrame } from './room-protocol'
+import { type Present, type RoomRules, Rooms, type Seat, seatsBytes } from './rooms'
 
 /** Whom the proxy admitted, as the token of the handshake or of a renewal says. */
 export interface LiveCaller {
@@ -32,6 +34,12 @@ export interface LiveConnection {
 	/** From when on it is told nothing: unless it is renewed, and never past the token it was admitted with. */
 	readonly endsAt: number
 	readonly held: readonly HeldGrant[]
+	/** Whether the person looks at the page, as it said last; absent for a page that shows nobody who else is there. */
+	readonly visible?: boolean | undefined
+	/** The rooms it is in (ADR-0112). */
+	readonly rooms?: readonly Seat[] | undefined
+	/** Who closed the application a moment ago, and when, for a hub that slept meanwhile; beside a few connections of colleagues. */
+	readonly left?: Readonly<Record<string, number>> | undefined
 }
 
 /** Topics a connection's grants cover, in groups of the same times; each topic is in one group. */
@@ -48,6 +56,8 @@ export interface HubSocket {
 	readonly open: boolean
 	connection(): LiveConnection
 	keep(connection: LiveConnection): void
+	/** When the page's last ping was answered, in epoch milliseconds; `null` where the adapter does not know of any. */
+	heardAt(): number | null
 	/** Neither throws on a socket that is going away. */
 	send(text: string): void
 	close(code: number, reason: string): void
@@ -62,10 +72,14 @@ export interface HubPorts {
 	/** Calls `tick` at `at` or earlier; an earlier wake-up asked for before stays. */
 	wake(at: number): void
 	/** The environment's: they read a grant, and hide from a page what its cursor says. */
-	readonly keys: Pick<LiveKeys, 'read' | 'hide' | 'reveal'>
+	readonly keys: Pick<LiveKeys, 'read' | 'hide' | 'reveal' | 'admitted'>
 	now(): number
 	/** The deployed release, which a page compares with its own. */
 	readonly release: string | null
+	/** The rooms of the contract; `null` for one where nobody sees who else is there. */
+	rules(): RoomRules | null
+	/** Tells the hub's other places who of a room is here; absent where there are none. */
+	readonly told?: (room: string, present: readonly Present[]) => void
 }
 
 /** Whose connections the application ends: every one of the person, or only the named one if it is theirs; everybody's for `null`. */
@@ -97,14 +111,47 @@ export class LiveHub {
 	/** When the frames of the last second came, by connection. A hub that slept had none. */
 	readonly #rate = new Map<string, readonly number[]>()
 	readonly #clocks = new ClockWatch()
+	readonly #rooms: Rooms
+	/** Something is being handled, and who sees whom is worked out once it is done. */
+	#busy = false
 
 	constructor(ports: HubPorts) {
 		this.#ports = ports
+		const { told } = ports
+		this.#rooms = new Rooms({
+			now: () => ports.now(),
+			rules: () => ports.rules(),
+			sockets: (now) => ports.sockets().filter((socket) => socket.open && !this.#ended(socket, now)),
+			keys: ports.keys,
+			// A hub knows of no end from before it began, so what was decided then may be about what the person lost.
+			stands: (principal, at) => at - LIVE_LIMITS.clocksMs > ports.log.startedAt && !isBefore(at, this.#endedAt(principal)),
+			fits: (connection) => bytesOf(connection) <= CONNECTION_BYTES,
+			tell: (socket, now, frame) => this.#tell(socket, now, frame),
+			wake: (at) => ports.wake(at),
+			...(told === undefined ? {} : { told: (room, present) => told(room, present) }),
+		})
+	}
+
+	/** Does `work` at one time, and then shows the people in a room who of it came or went. */
+	#at<T>(work: (now: number) => T): T {
+		const now = this.#ports.now()
+		if (this.#busy) return work(now)
+		this.#busy = true
+		try {
+			const result = work(now)
+			this.#rooms.refresh(now)
+			return result
+		} finally {
+			this.#busy = false
+		}
 	}
 
 	/** A person the proxy admitted. `accept` takes the socket, with the connection it carries from now on. */
 	open(caller: LiveCaller, protocol: string | null, accept: (connection: LiveConnection) => HubSocket): void {
-		const now = this.#ports.now()
+		this.#at((now) => this.#open(caller, protocol, accept, now))
+	}
+
+	#open(caller: LiveCaller, protocol: string | null, accept: (connection: LiveConnection) => HubSocket, now: number): void {
 		const others = this.#ports.sockets(caller.principal).filter((socket) => !this.#ended(socket, now))
 			.sort((a, b) => a.connection().openedAt - b.connection().openedAt)
 		const { principal, external, askedAt } = caller
@@ -132,11 +179,15 @@ export class LiveHub {
 			version: this.#ports.release,
 			...this.#cursor(connection, now),
 		})
+		this.#rooms.came(connection)
 		this.#ports.wake(deadline(connection))
 	}
 
 	message(socket: HubSocket, data: unknown): void {
-		const now = this.#ports.now()
+		this.#at((now) => this.#message(socket, data, now))
+	}
+
+	#message(socket: HubSocket, data: unknown, now: number): void {
 		if (typeof data !== 'string' || Buffer.byteLength(data) > LIVE_LIMITS.frameBytes || !this.#admits(socket.connection().id, now)) {
 			this.#end(socket, LIVE_CLOSE.protocol, 'protocol')
 			return
@@ -146,7 +197,11 @@ export class LiveHub {
 			this.#end(socket, LIVE_CLOSE.protocol, 'protocol')
 			return
 		}
-		if (parsed.kind === 'unknown' || this.#ended(socket, now)) return
+		if (this.#ended(socket, now)) return
+		if (parsed.kind === 'unknown') {
+			if (!this.#rooms.message(socket, data, now)) this.#end(socket, LIVE_CLOSE.protocol, 'protocol')
+			return
+		}
 		const { frame } = parsed
 		switch (frame.type) {
 			case 'sub':
@@ -163,7 +218,10 @@ export class LiveHub {
 
 	/** The proxy decided this person again; `false` when the connection is not theirs, or not here. */
 	renew(id: string, caller: LiveCaller): boolean {
-		const now = this.#ports.now()
+		return this.#at((now) => this.#renew(id, caller, now))
+	}
+
+	#renew(id: string, caller: LiveCaller, now: number): boolean {
 		const socket = this.#ports.socket(id)
 		if (socket === null || socket.connection().principal !== caller.principal || this.#ended(socket, now)) return false
 		const before = socket.connection()
@@ -173,8 +231,10 @@ export class LiveHub {
 		const after: LiveConnection = { ...before, external, ...admission(caller, now), held: before.external === external ? before.held : [] }
 		socket.keep(after)
 		if (this.#ended(socket, now)) return false
-		if (before.external !== after.external) this.#tell(socket, now, { type: 'access' })
-		// What the page need not be told again if it has to come back.
+		if (before.external !== after.external) {
+			this.#rooms.leaveAll(socket, now)
+			this.#tell(socket, now, { type: 'access' })
+		} // What the page need not be told again if it has to come back.
 		else if (!after.external) this.#tell(socket, now, { type: 'cursor', cursor: this.#place(now) })
 		this.#ports.wake(deadline(after))
 		return true
@@ -187,10 +247,16 @@ export class LiveHub {
 	 * when it arrives, the same end told twice would be two.
 	 */
 	remove(ends: readonly LiveEnd[], at: number): void {
-		const now = this.#ports.now()
+		this.#at((now) => this.#removeAll(ends, at, now))
+	}
+
+	#removeAll(ends: readonly LiveEnd[], at: number, now: number): void {
 		this.#clocks.compare('the process that ended live connections', at, now)
 		for (const { principal, connection } of ends) {
-			if (connection === undefined) this.#ports.log.end(principal, at, now)
+			if (connection === undefined) {
+				this.#ports.log.end(principal, at, now)
+				this.#rooms.removed(principal)
+			}
 			for (const socket of this.#ports.sockets(principal ?? undefined)) {
 				const { id, openedAt } = socket.connection()
 				if (connection === undefined ? isBefore(openedAt, at) : id === connection) this.#remove(socket, principal)
@@ -220,27 +286,63 @@ export class LiveHub {
 
 	/** Changes may have been missed: every page connects again, and finds out from the new log's epoch. */
 	restart(): void {
-		for (const socket of this.#ports.sockets()) this.#end(socket, LIVE_CLOSE.restart, 'restart')
+		this.#at(() => {
+			for (const socket of this.#ports.sockets()) this.#end(socket, LIVE_CLOSE.restart, 'restart')
+		})
 	}
 
-	/** The socket is gone. */
-	closed(id: string): void {
-		this.#rate.delete(id)
+	/** The page closed the socket, or its network did; not told of one that the hub ended. */
+	closed(connection: LiveConnection): void {
+		this.#at((now) => {
+			this.#rate.delete(connection.id)
+			this.#rooms.went(connection, now, true)
+		})
+	}
+
+	/** Who of `principals` has a page open here that they look at now. */
+	visible(principals: readonly string[]): string[] {
+		return this.#rooms.visible(new Set(principals), this.#ports.now())
+	}
+
+	/** Another place of the hub said who of `room` is there. */
+	elsewhere(from: string, room: string, present: readonly Present[]): void {
+		this.#at((now) => this.#rooms.elsewhere(from, room, present, now))
+	}
+
+	/** Another place of the hub is still there. */
+	beat(from: string): void {
+		this.#rooms.heard(from, this.#ports.now())
+	}
+
+	/** Another place hears the others only from now on, or this one does for `null`: what was said before is told again. */
+	began(from: string | null): void {
+		this.#at(() => {
+			if (from === null) this.#rooms.forgetAll()
+			// What it said before was of people whose connections it ended.
+			else this.#rooms.forget(from)
+			this.#rooms.tellAll()
+		})
 	}
 
 	/** What is due: connections and grants that end, and connections that are to renew. */
 	tick(): void {
-		const now = this.#ports.now()
+		this.#at((now) => this.#tick(now))
+	}
+
+	#tick(now: number): void {
+		const exact = this.#ports.rules() !== null
 		for (const socket of this.#ports.sockets()) {
 			if (this.#ended(socket, now)) continue
 			this.#expire(socket, now)
-			// What is due within a second is due now, so a hub of many connections wakes once a second at most.
-			if (socket.connection().renewAt <= now + 1_000) {
+			// What is due within a second is due now, so a hub of many connections wakes once a second at most. Not for a person
+			// from outside where there are rooms: their page would learn from a word that comes early that somebody else is there.
+			if (socket.connection().renewAt <= now + (exact && socket.connection().external ? 0 : 1_000)) {
 				socket.keep({ ...socket.connection(), renewAt: now + LIVE_LIMITS.renewAgainMs })
 				this.#tell(socket, now, { type: 'renew' })
 			}
 			this.#ports.wake(deadline(socket.connection()))
 		}
+		this.#rooms.tick(now)
 	}
 
 	/** Lets go of what the grants that ended by `now` covered. */
@@ -331,7 +433,7 @@ export class LiveHub {
 
 		const missed = new Set<string>()
 		const full: string[] = []
-		const holds = new Holds(socket.connection().held)
+		const holds = new Holds(socket.connection())
 		for (const { text, from, until, topics } of taken) {
 			const before = topics.map((topic) => [topic, holds.get(topic)] as const)
 			for (const [topic, held] of before) holds.set(topic, { from: Math.min(from, held?.from ?? from), until: Math.max(until, held?.until ?? until) })
@@ -369,7 +471,7 @@ export class LiveHub {
 	}
 
 	/** The one way a frame leaves: a connection that is closed or past its end is told nothing. */
-	#tell(socket: HubSocket, now: number, frame: ServerFrame): void {
+	#tell(socket: HubSocket, now: number, frame: ServerFrame | RoomFrame): void {
 		if (socket.open && !this.#ended(socket, now)) socket.send(JSON.stringify(frame))
 	}
 
@@ -403,8 +505,11 @@ export class LiveHub {
 	}
 
 	#end(socket: HubSocket, code: number, reason: string): void {
-		this.#rate.delete(socket.connection().id)
+		if (!socket.open) return
+		const connection = socket.connection()
+		this.#rate.delete(connection.id)
 		socket.close(code, reason)
+		this.#rooms.went(connection, this.#ports.now(), false)
 	}
 
 	#admits(id: string, now: number): boolean {
@@ -443,6 +548,14 @@ function admission({ askedAt, validUntil }: LiveCaller, now: number): Pick<LiveC
 	return { askedAt, renewAt: Math.max(now + LIVE_LIMITS.renewAgainMs, endsAt - least - Math.random() * (most - least)), endsAt }
 }
 
+/** What its topics, its grants and its rooms take together, of what an adapter keeps beside a socket: the most of the first two. */
+const CONNECTION_BYTES = 14_000
+
+/** What a connection takes beside its socket: 11 bytes for a topic, 30 for a group of them, and its rooms. */
+const heldBytes = (topics: number, groups: number): number => topics * 11 + groups * 30
+const bytesOf = ({ held, rooms = [], left = {} }: LiveConnection): number =>
+	heldBytes(held.reduce((topics, group) => topics + group.topics.length, 0), held.length) + seatsBytes(rooms, left)
+
 type Times = Omit<HeldGrant, 'topics'>
 
 /** The topics of a connection while grants are added to it, and in how many groups of the same times they are. */
@@ -450,7 +563,11 @@ class Holds {
 	readonly #topics = new Map<string, Times>()
 	readonly #groups = new Map<string, number>()
 
-	constructor(held: readonly HeldGrant[]) {
+	/** What is left of the connection beside its rooms. */
+	readonly #bytes: number
+
+	constructor({ held, rooms = [], left = {} }: LiveConnection) {
+		this.#bytes = CONNECTION_BYTES - seatsBytes(rooms, left)
 		for (const { from, until, topics } of held) for (const topic of topics) this.set(topic, { from, until })
 	}
 
@@ -471,6 +588,7 @@ class Holds {
 
 	get fits(): boolean {
 		return this.#topics.size <= LIVE_LIMITS.topicsPerConnection && this.#groups.size <= LIVE_LIMITS.grantsPerConnection
+			&& heldBytes(this.#topics.size, this.#groups.size) <= this.#bytes
 	}
 
 	groups(): readonly HeldGrant[] {

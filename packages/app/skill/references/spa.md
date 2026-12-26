@@ -6,15 +6,16 @@ write a DOM element builder, a router, a cache or a component set of your own: w
 from the kit's components and the theme's tokens in the application's own stylesheet. `app-setup.md` shows the
 dependencies, `tsconfig.json` (`"jsx": "react-jsx"`) and `build-web.ts`.
 
-| Module                       | Holds                                                                                                                                                                                      |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `@fabrika/app/client`        | `createClient(contract, 'api')`: one function per procedure, its answer parsed by the output schema                                                                                        |
-| `@fabrika/app/client`        | `createGroupClient(groupMount<typeof contract>()('api', { app, prefix }), { tasks })`: some groups; not for the hooks                                                                      |
-| `@fabrika/app/client`        | `connectLive({ spa, refresh, wipe, drop })`: a page's live updates over a store of its own; the hooks need no call (`realtime` below)                                                      |
-| `@fabrika/app/react`         | `FabrikaProvider`, `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload`, `useFetchFile`, `useInvalidate`, `skip`, `useCaller`, `Can`, `useLiveStatus`, `FabrikaError` |
-| `@fabrika/app/react/testing` | `installDom`, `type`, `controlByLabel`, `waitForText`: a screen test's DOM and typing                                                                                                      |
-| `@fabrika/ui`                | the components below, `createRouter`, and `@fabrika/ui/styles.css`                                                                                                                         |
-| `@fabrika/ui/challenge`      | `Challenge`: the ALTCHA widget of a public procedure's challenge, at `challengeUrl(api.<procedure>)`; needs the `altcha` package (`public-intake.md`)                                      |
+| Module                       | Holds                                                                                                                                                                                                                  |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@fabrika/app/client`        | `createClient(contract, 'api')`: one function per procedure, its answer parsed by the output schema                                                                                                                    |
+| `@fabrika/app/client`        | `createGroupClient(groupMount<typeof contract>()('api', { app, prefix }), { tasks })`: some groups; not for the hooks                                                                                                  |
+| `@fabrika/app/client`        | `connectLive({ spa, refresh, wipe, drop })`: a page's live updates over a store of its own; the hooks need no call (`realtime` below)                                                                                  |
+| `@fabrika/app/client`        | `roomOf<typeof contract>()('task')`: a room for `usePresence`; `joinRoom`, `watchOnline` without React (`rooms` below)                                                                                                 |
+| `@fabrika/app/react`         | `FabrikaProvider`, `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload`, `useFetchFile`, `useInvalidate`, `skip`, `useCaller`, `Can`, `useLiveStatus`, `usePresence`, `useOnline`, `FabrikaError` |
+| `@fabrika/app/react/testing` | `installDom`, `type`, `controlByLabel`, `waitForText`: a screen test's DOM and typing                                                                                                                                  |
+| `@fabrika/ui`                | the components below, `createRouter`, and `@fabrika/ui/styles.css`                                                                                                                                                     |
+| `@fabrika/ui/challenge`      | `Challenge`: the ALTCHA widget of a public procedure's challenge, at `challengeUrl(api.<procedure>)`; needs the `altcha` package (`public-intake.md`)                                                                  |
 
 ## The provider and the routes
 
@@ -535,6 +536,93 @@ signed-in people (`access: { member: true }`) and tables. It is a change the app
   whose end came; without it such an end wipes everything. It replaces the store's own timer.
   Beside a `FabrikaProvider`, set `live={false}` there.
 
+## Who else is there: `rooms`
+
+With `realtime`, a contract may declare rooms: people who have the same object open see each other, and who is typing.
+
+```ts fabrika.contract.ts
+import { z } from 'zod/v4'
+import { app } from './src/app-kit'
+import { comments } from './src/comments/endpoints'
+import { members } from './src/members/endpoints'
+import { priorities } from './src/priorities/endpoints'
+import { projects } from './src/projects/endpoints'
+import { reports } from './src/reports/endpoints'
+import { tasks } from './src/tasks/endpoints'
+
+export const contract = app.contract((c) => ({
+	api: c.rpc('/api', {
+		projects,
+		tasks,
+		comments,
+		reports,
+		members,
+		priorities,
+	}),
+	site: c.spa('/', { dir: 'dist/web', access: { member: true } }),
+	rooms: {
+		task: {
+			on: 'task',
+			action: 'tasks.read',
+			state: z.strictObject({ typing: z.boolean() }),
+			expires: { typing: 5 },
+		},
+	},
+	health: c.health('/healthz'),
+}))
+```
+
+```tsx web/also-here.tsx
+import { roomOf } from '@fabrika/app/client'
+import { usePresence } from '@fabrika/app/react'
+import { PresenceAvatars, TypingLine } from '@fabrika/ui'
+import type { contract } from '../fabrika.contract'
+
+const taskRoom = roomOf<typeof contract>()('task')
+
+export function AlsoHere(
+	{ taskId, nameOf }: {
+		readonly taskId: string
+		readonly nameOf: (principal: string) => string
+	},
+) {
+	const { others, set } = usePresence(taskRoom, { taskId })
+	return (
+		<>
+			<PresenceAvatars
+				people={others.map(({ principal, state }) => ({
+					id: principal,
+					name: nameOf(principal),
+					active: state.typing,
+				}))}
+			/>
+			<textarea onChange={() => set({ typing: true })} />
+			<TypingLine
+				names={others.filter(({ state }) => state.typing).map(({ principal }) =>
+					nameOf(principal)
+				)}
+			/>
+		</>
+	)
+}
+```
+
+- The key is `<dimension>Id`. `null` for it is in no room yet. The person is there while the component is mounted.
+- `others` never holds the person themself, and is empty while there is no live connection, so a screen works without it.
+- `others` names principals. Take the names from a query of the application, such as one over `ctx.members.list()`.
+- `set` says the whole state. Call it at every key: it sends once a second at most, and a field of `expires` turns off by
+  itself. Keep what somebody writes out of the state: everybody in the room receives it.
+- Whoever loses a role for one object, but may still open the application, stays in its room for five minutes at most.
+  Where that is too long, call `ctx.live.close(input.person)` in the handler that takes it away.
+- External people see nobody. `showToExternal: 'active'` shows them who is typing, while they are. Ask before you add it.
+- `usePresence(room, key, { hidden: true })` watches without being shown, for a support view.
+- `online: { action: 'people.list' }` in the contract and `useOnline()` list who has the application open. The action has to
+  be granted everywhere, not in one scope.
+- A reminder job skips whoever looks at the application now: `const here = await ctx.live.visible(principals)`.
+- Without React: `joinRoom(connection, taskRoom, { taskId })` and `watchOnline(connection)` of `@fabrika/app/client`, over
+  what `connectLive` answered.
+- The test kit opens no connection: `others` is empty there.
+
 ## A detail screen
 
 ```tsx web/task.tsx
@@ -762,6 +850,8 @@ themselves ("Load more", "Clear selection", "Close", "Retry") is a prop with an 
 | `Dialog({ open, title, onClose })`, `ConfirmDialog`                                                                   | modal: focus moves in and is trapped, Escape closes, focus returns                                                                                                                                                                                                                                                                                                                                                     |
 | `ToastProvider`, `useToast().show({ tone, message })`                                                                 | short notices that leave by themselves                                                                                                                                                                                                                                                                                                                                                                                 |
 | `Timeline({ items, empty })`                                                                                          | history and notes: `{ id, at, title, body }`                                                                                                                                                                                                                                                                                                                                                                           |
+| `PresenceAvatars({ people, label, max, activeLabel })`                                                                | whoever has the same open: `{ id, name, active }`, by initials; nothing without anybody                                                                                                                                                                                                                                                                                                                                |
+| `TypingLine({ names, text })`                                                                                         | who is typing; keeps its height while nobody is                                                                                                                                                                                                                                                                                                                                                                        |
 | `EmptyState({ title, text, action, icon })`, `ErrorState({ text, onRetry })`, `LoadingState`, `Spinner`, `CountBadge` | the states of a region; an empty state's `icon` is a decorative illustration above its title                                                                                                                                                                                                                                                                                                                           |
 | `Stack({ gap })`, `Inline({ gap, align, justify, wrap })`                                                             | layout with the spacing scale                                                                                                                                                                                                                                                                                                                                                                                          |
 | `Form({ onSubmit, error })`, `FormActions`                                                                            | a form that shows a hook's error: the summary and each field's message                                                                                                                                                                                                                                                                                                                                                 |

@@ -1,3 +1,4 @@
+import { z } from 'zod/v4'
 import { activities } from './src/activities/endpoints'
 import { app } from './src/app-kit'
 import { attachments } from './src/attachments/endpoints'
@@ -15,5 +16,7 @@ export const contract = app.contract((c) => ({
 		attachments: c.files({ maxBytes: MAX_ATTACHMENT_BYTES, types: ['image/png', 'image/jpeg', 'application/pdf', 'text/plain', 'text/csv'] }),
 	},
 	jobs: { overdue },
+	// Who has the same company open and who is editing it, for whoever may read it.
+	rooms: { company: { on: 'company', action: 'crm.read', state: z.strictObject({ typing: z.boolean() }), expires: { typing: 5 } } },
 	health: c.health('/healthz'),
 }))
