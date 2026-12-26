@@ -68,6 +68,9 @@ Issue triage uses an optimistic `revision` plus `last_mutation_id`; the guarded
 issue update and its activity insert must stay in one `SqlDatabase.batch`.
 Occurrence transitions are staged on the unapplied occurrence so duplicate
 queue delivery cannot repeat a regression or unsnooze activity.
+That statement (`record` in `repositories/ingest.ts`) is the only place that
+decides a reopening. It orders releases by `releases.created_at`, the first time
+Operations saw the commit, as the release list does; a redeploy keeps it.
 Ingest resolves one `merged_into` hop before choosing the blob key or counting
 the occurrence; merge targets must therefore remain canonical. Worker batches
 group at most 50 events by source and effective fingerprint and perform one

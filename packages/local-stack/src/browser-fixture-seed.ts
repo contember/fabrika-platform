@@ -85,11 +85,10 @@ async function seed(): Promise<void> {
 		sources,
 	})
 	const ingest = parseCatalogIngest(catalog)
-	const [visibleRelease, visibleNextRelease, hiddenRelease] = await Promise.all([
-		projectRelease(visible),
-		projectRelease(visible, NEXT_COMMIT_SHA),
-		projectRelease(hidden),
-	])
+	// One after the other: Operations orders a source's releases by when it first saw them.
+	const visibleRelease = await projectRelease(visible)
+	const visibleNextRelease = await projectRelease(visible, NEXT_COMMIT_SHA)
+	const hiddenRelease = await projectRelease(hidden)
 	await uploadSourceMap(visible, visibleRelease)
 
 	mkdirSync(OUTPUT_DIR, { recursive: true, mode: 0o700 })

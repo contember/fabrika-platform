@@ -260,6 +260,39 @@ describe.skipIf(!hasPostgres)('Operations repositories on real Postgres', () => 
 		])
 	})
 
+	test('an issue resolved in a release reopens only from a release first seen after it', async () => {
+		let now = 0
+		const clocked = createPostgresOperationsRepositories(db, { now: () => now })
+		await clocked.sources.upsert({ id: 'resolve-source', appId: 'resolve-app', environment: 'production', displayName: 'Resolve', enabled: true })
+		for (const name of ['v1', 'v2', 'v3']) {
+			now += 1_000
+			await clocked.artifacts.upsertRelease({
+				id: `resolve-${name}`,
+				sourceId: 'resolve-source',
+				runId: `resolve-run-${name}`,
+				commitSha: name,
+				releaseName: name,
+				state: 'succeeded',
+				artifactState: 'complete',
+				observedAt: now,
+			})
+		}
+		const statusAfter = async (eventId: string, release: string): Promise<string> =>
+			(await clocked.ingest.record({ ...occurrence(eventId, now), sourceId: 'resolve-source', release })).issue.status
+		expect(await statusAfter('resolve-first', 'v1')).toBe('open')
+		await clocked.issues.mutate({
+			sourceId: 'resolve-source',
+			fingerprint: 'fp-a',
+			mutation: { kind: 'resolve_in_release', release: 'v2' },
+			actorId: null,
+			actorLabel: null,
+		})
+		expect(await statusAfter('resolve-old', 'v1')).toBe('resolved')
+		expect(await statusAfter('resolve-same', 'v2')).toBe('resolved')
+		expect(await statusAfter('resolve-unknown', 'v9')).toBe('resolved')
+		expect(await statusAfter('resolve-newer', 'v3')).toBe('open')
+	})
+
 	test('claims health alerts before older issue alerts', async () => {
 		let now = 10_000
 		const clocked = createPostgresOperationsRepositories(db, { now: () => now })

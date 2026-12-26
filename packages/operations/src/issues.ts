@@ -1,37 +1,4 @@
-import type { IssueMutation, IssueMutationDecision, Occurrence, OccurrenceTransition, PriorIssueState } from '@fabrika/operations-contract'
-
-function noTransition(): OccurrenceTransition {
-	return { reopen: false, regression: false, at: null, release: null, activity: null }
-}
-
-export function decideOccurrenceTransition(
-	prior: PriorIssueState | null,
-	occurrences: Occurrence[],
-	totalCount: number,
-): OccurrenceTransition {
-	if (!prior || occurrences.length === 0 || prior.status === 'open') return noTransition()
-	const ordered = [...occurrences].sort((left, right) => left.receivedAt - right.receivedAt)
-	if (prior.status === 'resolved') {
-		const trigger = prior.resolvedInRelease === null
-			? ordered[0]
-			: ordered.find((occurrence) => Boolean(occurrence.release) && occurrence.release !== prior.resolvedInRelease)
-		if (!trigger) return noTransition()
-		return {
-			reopen: true,
-			regression: true,
-			at: trigger.receivedAt,
-			release: trigger.release ?? null,
-			activity: 'regressed',
-		}
-	}
-	const latest = ordered.at(-1)
-	if (!latest) return noTransition()
-	const timeReached = prior.snoozeUntil !== null && latest.receivedAt >= prior.snoozeUntil
-	const countReached = prior.snoozeUntilCount !== null && totalCount >= prior.snoozeUntilCount
-	return timeReached || countReached
-		? { reopen: true, regression: false, at: latest.receivedAt, release: null, activity: 'unsnoozed' }
-		: noTransition()
-}
+import type { IssueMutation, IssueMutationDecision, PriorIssueState } from '@fabrika/operations-contract'
 
 export function applyIssueMutation(prior: PriorIssueState, mutation: IssueMutation): IssueMutationDecision {
 	if (mutation.kind === 'status') {

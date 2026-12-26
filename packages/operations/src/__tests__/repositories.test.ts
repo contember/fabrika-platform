@@ -5,7 +5,7 @@ import { archiveDeadEvent, persistIngest } from '../pipeline.js'
 import { createSqliteOperationsRepositories } from '../repositories.js'
 import { createHarness } from './helpers/sqlite.js'
 
-function message(input: { sourceId: string; eventId: string; fingerprint?: string; receivedAt?: number }): IngestMessage {
+function message(input: { sourceId: string; eventId: string; fingerprint?: string; receivedAt?: number; release?: string }): IngestMessage {
 	return {
 		projectId: input.sourceId,
 		eventId: input.eventId,
@@ -13,7 +13,7 @@ function message(input: { sourceId: string; eventId: string; fingerprint?: strin
 		title: 'TypeError: broken',
 		culprit: 'handler',
 		level: 'error',
-		release: 'release-1',
+		release: input.release ?? 'release-1',
 		receivedAt: input.receivedAt ?? 1_000,
 		payload: { event_id: input.eventId, message: 'private payload' },
 	}
@@ -176,6 +176,74 @@ describe('Operations portable repositories', () => {
 			{ kind: 'regressed', at: 2_000 },
 			{ kind: 'unsnoozed', at: 4_000 },
 		])
+	})
+
+	test('an issue resolved in a release reopens only from a release first seen after it', async () => {
+		let now = 0
+		const harness = createHarness(() => now)
+		const env = {
+			repositories: harness.repositories,
+			payloads: new MemoryBlobs(),
+			ingestQueue: new MemoryQueue<IngestMessage>(),
+		}
+		await source(harness, 'source-a')
+		const deploy = async (name: string, at: number): Promise<void> => {
+			now = at
+			await harness.repositories.artifacts.upsertRelease({
+				id: `id-${name}`,
+				sourceId: 'source-a',
+				runId: `run-${name}-${at}`,
+				commitSha: name,
+				releaseName: name,
+				state: 'succeeded',
+				artifactState: 'complete',
+				observedAt: at,
+			})
+		}
+		const statusAfter = async (eventId: string, release?: string): Promise<string> =>
+			(await persistIngest(env, message({ sourceId: 'source-a', eventId, receivedAt: now, ...(release === undefined ? {} : { release }) }))).issue.status
+
+		await deploy('v1', 1_000)
+		expect(await statusAfter('first', 'v1')).toBe('open')
+		await deploy('v2', 2_000)
+		await harness.repositories.issues.mutate({
+			sourceId: 'source-a',
+			fingerprint: 'fp-shared',
+			mutation: { kind: 'resolve_in_release', release: 'v2' },
+			actorId: null,
+			actorLabel: null,
+		})
+
+		// The older version still runs beside the new one, and is even deployed again.
+		expect(await statusAfter('old-still-running', 'v1')).toBe('resolved')
+		await deploy('v1', 3_000)
+		expect(await statusAfter('old-deployed-again', 'v1')).toBe('resolved')
+		expect(await statusAfter('same-release', 'v2')).toBe('resolved')
+		expect(await statusAfter('unknown-release', 'v9')).toBe('resolved')
+
+		await deploy('v3', 4_000)
+		expect(await statusAfter('old-after-newer-deploy', 'v1')).toBe('resolved')
+		expect(await statusAfter('newer', 'v3')).toBe('open')
+		expect((await harness.repositories.ingest.counts({ sourceId: 'source-a' }))[0]?.count).toBe(7)
+		expect((await harness.repositories.issues.activity('source-a', 'fp-shared')).map((item) => item.kind)).toEqual(['snoozed', 'regressed'])
+	})
+
+	test('a plain ignore stays muted, and a time snooze reopens at its time without a regression', async () => {
+		const harness = createHarness(() => 10_000)
+		const env = {
+			repositories: harness.repositories,
+			payloads: new MemoryBlobs(),
+			ingestQueue: new MemoryQueue<IngestMessage>(),
+		}
+		await source(harness, 'source-a')
+		await persistIngest(env, message({ sourceId: 'source-a', eventId: 'before', receivedAt: 1_000 }))
+		const issue = { sourceId: 'source-a', fingerprint: 'fp-shared', actorId: null, actorLabel: null }
+		await harness.repositories.issues.mutate({ ...issue, mutation: { kind: 'status', status: 'ignored' } })
+		expect((await persistIngest(env, message({ sourceId: 'source-a', eventId: 'muted', receivedAt: 2_000 }))).issue.status).toBe('ignored')
+		await harness.repositories.issues.mutate({ ...issue, mutation: { kind: 'snooze_until', until: 5_000 } })
+		expect((await persistIngest(env, message({ sourceId: 'source-a', eventId: 'early', receivedAt: 4_999 }))).issue.status).toBe('ignored')
+		const { issue: reopened } = await persistIngest(env, message({ sourceId: 'source-a', eventId: 'due', receivedAt: 5_000 }))
+		expect(reopened).toMatchObject({ status: 'open', regressed_at: null })
 	})
 
 	test('persists triage activity and keeps merge targets inside a source', async () => {
