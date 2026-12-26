@@ -274,4 +274,5 @@ keys on, and records, the header its own ingress writes: `CF-Connecting-IP` on C
 - `src/generate-config.ts` runs at BUILD time: `proxy.manifest.json` → `caddy.json`, baked into the
   artifact, so an endpoint table change ships with the app's next deploy rather than being pushed to Caddy's
   admin API.
-- Deny reasons are coarse on purpose — they are logged, never returned to clients.
+- Deny reasons are coarse on purpose — they are logged, never returned to clients. The one exception is
+  `session_required` (ADR-0104): its JSON envelope names the reason, which says nothing about data or grants.

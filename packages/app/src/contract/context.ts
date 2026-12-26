@@ -26,7 +26,7 @@ import type { AppCapability, Ref, Within } from '../implement/capability'
 import type { ApplicationDirectory, LinkIssuing, MemberDirectory, MemberLookup, MemberManagement } from '../implement/membership'
 import type { AppPrincipal, PrincipalOf, PublicPrincipal, ServicePrincipal } from '../implement/principal'
 import type { TerminalIdentification } from '../implement/terminals'
-import type { AgentContext, CapabilityOf, ConnectCall, RequestContext } from '../implement/types'
+import type { AgentContext, CapabilityOf, ConnectCall, LiveSession, RequestContext } from '../implement/types'
 import type { WebhookDelivery, WebhookPrincipal } from '../implement/webhook'
 import type { AppMail, JobContext } from '../jobs/types'
 import type { ConnectSnapshot } from './connect'
@@ -633,6 +633,11 @@ export type TokensContext<K extends KitTypes, Sg> = [Sg] extends [never]
 export type WebhooksContext<Bs> = [Bs] extends [never]
 	? { readonly webhooks: Unavailable<"declare binds: '<webhook>' on this mutation to create and remove its bindings"> }
 	: { webhooks(name: Bs): WebhookBindings }
+
+/** `ctx.session` of a procedure that declares `session: 'live'`: the browser session the person made this request with. */
+export type SessionContext<Se> = [Se] extends [never]
+	? { readonly session: Unavailable<"declare session: 'live' on this procedure to read the caller's session"> }
+	: { readonly session: LiveSession }
 
 /** A link procedure acts on the one object its key is bound to. */
 export type LinkContext<

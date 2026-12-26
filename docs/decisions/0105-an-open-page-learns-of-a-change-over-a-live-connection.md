@@ -100,8 +100,9 @@ the same path and the same code as they reach a click.
 
 **An application ends them at once with `ctx.live.close(person)`**, for access it took away itself: from a mutation, a
 webhook or a job's transaction, with `{ connection }` for one of them only. The hub is told after the commit, so a
-rollback ends nothing. The page drops what it shows and asks the proxy again. A token does not say which session it
-belongs to, so a connection's id, which its page knows, is the finest thing an application can name.
+rollback ends nothing. The page drops what it shows and asks the proxy again. The hub does not know a connection's
+session, although a person's token may name it ([ADR-0104](0104-an-endpoint-may-need-a-live-browser-session.md)). So a
+connection's id, which its page knows, is the finest thing an application can name.
 
 The hub never sends content, so the most that leaks in those 70 s is that something changed.
 
