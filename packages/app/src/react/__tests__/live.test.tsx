@@ -95,6 +95,7 @@ function application(live?: string) {
 	return { requests, state, fetch, named, reads: () => named.filter(([path]) => path === 'notes.window').length }
 }
 
+const NOTHING: readonly [] = []
 let renders = 0
 function Notes(): ReactNode {
 	const [limit, setLimit] = useState(1)
@@ -420,6 +421,50 @@ describe('the provider and the live connection', () => {
 		await Socket.opened[0]?.says({ type: 'renew' })
 		expect([page.bar(), page.notes()?.textContent]).toEqual(['off -', 'unauthenticated'])
 		expect(Socket.opened[0]?.readyState).toBe(3)
+		await page.unmount()
+	})
+
+	test('what the person before did goes with them, and what comes of it later says nothing', async () => {
+		const world = application('socket')
+		let held: Promise<void> | null = null
+		const send: RpcFetch = async (input, init) => {
+			if (String(input).endsWith('/api/notes.create')) await held
+			return await world.fetch(input, init)
+		}
+		const heard: string[] = []
+		const results: boolean[] = []
+		const done = (note: { readonly title: string }) => void heard.push(note.title)
+		function Create(): ReactNode {
+			const create = useMutation(names.notes.create, { invalidates: NOTHING, onSuccess: done })
+			const run = async () => void results.push((await create.mutate({ workspaceId: 'w1', title: 'New' })).ok)
+			return <button type="button" onClick={() => void run()}>{`${create.status} ${create.data?.title ?? '-'}`}</button>
+		}
+		const page = await mount(
+			<FabrikaProvider clients={[createClient(liveContract, 'api', { fetch: send })]} fetch={send}>
+				<Create />
+			</FabrikaProvider>,
+		)
+		await settle()
+		await Socket.opened[0]?.hello()
+		const button = () => page.container.querySelector('button')
+		await press(button())
+		expect([button()?.textContent, heard, results]).toEqual(['success New', ['New'], [true]])
+		const { promise, resolve } = Promise.withResolvers<void>()
+		held = promise
+		await press(button())
+		expect(button()?.textContent).toBe('pending -')
+		world.state.person = 'Bob'
+		await comesBack()
+		expect(button()?.textContent).toBe('idle -')
+		await act(async () => resolve())
+		await settle()
+		expect([button()?.textContent, heard, results]).toEqual(['idle -', ['New'], [true, false]])
+		// The next one is of the person the page is of now.
+		await press(button())
+		expect([button()?.textContent, heard]).toEqual(['success New', ['New', 'New']])
+		world.state.person = 'Eve'
+		await comesBack()
+		expect(button()?.textContent).toBe('idle -')
 		await page.unmount()
 	})
 

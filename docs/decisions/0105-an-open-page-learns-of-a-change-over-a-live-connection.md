@@ -168,6 +168,12 @@ that is subscribed reads the changes since it was read, about 30 rows for ten of
 them once for all its grants. The most it can read is the whole log, 20 000 rows for 100 grants over 10 000 changes, in
 15 ms on local workerd. The plan includes 50 million rows written a month and 25 billion read.
 
+**It is meant for some hundred open pages that show the same thing.** Every page that shows what changed reads it again
+within 100 ms, and once a second while the changes go on: a hundred pages are a hundred requests in that time, a thousand
+are a thousand a second for as long as somebody writes. A read that got no answer is left to the clock of 15 s, so a server
+that has too much to do gets no more of it from the changes. For more pages than that the reads would have to be spread
+over a longer time, which nothing does yet.
+
 IAM writes nothing for a connection, and answers one mint per session every 4.5 minutes, as for any page that is
 being used. An application with a rule for its people reads their row with each renewal.
 

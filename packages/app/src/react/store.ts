@@ -288,6 +288,8 @@ export class QueryStore {
 	readonly #entries = new Map<string, QueryEntry | PagesEntry>()
 	/** How many times something was dropped: a value read before the last time is not shown again. */
 	wipes = 0
+	/** How many times all of it was: what the page did before the last time is not its person's to see any more. */
+	emptied = 0
 	readonly #onWipe = new Set<Listener>()
 	/** The entries let go of that no view showed: one may still hold it, and show it later. */
 	readonly #gone = new WeakMap<QueryEntry | PagesEntry, WeakRef<QueryEntry | PagesEntry>>()
@@ -387,6 +389,7 @@ export class QueryStore {
 			else this.#letGo(key, entry)
 		}
 		this.#forgetGone()
+		this.emptied++
 		this.#wiped()
 	}
 
