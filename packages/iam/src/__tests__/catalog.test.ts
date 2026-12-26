@@ -43,7 +43,7 @@ function rendered(catalog: Catalog): Map<string, string> {
 			for (const [key, child] of Object.entries(value)) walk(`${path}.${key}`, child)
 		}
 	}
-	const { pages, messages, applicationMail, otherSignIn } = catalog
+	const { pages, messages, applicationMail, otherSignIn, sentSignIn } = catalog
 	walk('pages', pages)
 	for (const appName of [null, 'Portal']) {
 		out.set(`pages.signIn.title(${appName})`, pages.signIn.title(appName))
@@ -58,6 +58,7 @@ function rendered(catalog: Catalog): Map<string, string> {
 			`messages.signIn(${appName})`,
 			messages.signIn({ appName, actionUrl: 'https://iam.test/x', code: '01234567' }),
 		)
+		walk(`sentSignIn(${appName})`, sentSignIn({ appName, actionUrl: 'https://iam.test/x' }))
 		for (const singleSignOn of [true, false]) {
 			for (const password of [true, false]) {
 				walk(`otherSignIn(${appName}, ${singleSignOn}, ${password})`, otherSignIn({ appName, singleSignOn, password }))
