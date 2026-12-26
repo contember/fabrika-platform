@@ -168,9 +168,18 @@ data. And the list lags behind the writes, so the check would find an object no 
   is.
 - **An older platform** sends nothing, and the framework reads that as no jurisdiction. It cannot refuse to start,
   because that would stop an application which upgraded before its platform, on an installation that never heard of the
-  setting. Rolling the platform back under an environment in `eu` is still safe: every such environment binds its files
-  bucket, an older platform binds it without the jurisdiction, and Cloudflare finds no bucket of that name there, so the
-  deploy fails before a new version runs. The proof on a test installation checks this.
+  setting. So **the platform of an installation in `eu` never goes back below 0.9.0-dev.114**, the first release that
+  knows the setting. Nothing stops an operator who does it, because the older release cannot be changed:
+  - Its workflow passes. It ignores the file, binds the platform's buckets without the jurisdiction, and `wrangler deploy`
+    creates each missing one: new, empty and outside. From then on it writes run logs, copies of mail and Operations
+    payloads there, and the runner's container loses its constraint.
+  - The trial's application deploy failed before a new version ran, because Control looked for the previous run's access
+    document in the new bucket. That is luck, not a guard. A deploy that got past it would bind a new, empty files bucket
+    outside, and the framework, told of no jurisdiction, would open a new, empty object. This follows from the code and
+    was not tried.
+  - The way forward is refused at the first bucket the older release created, since one outside may hold data. The operator
+    decides about its content and deletes it. An exception would bind the one outside and hide the one in `eu`. This
+    follows from the code too.
 - **An older runner** drops job fields it does not know. The jurisdiction therefore travels in the approved access,
   which is parsed strictly, so an older runner refuses the job. `isolatedBuild` travels there for the same reason.
 - **Local development** has no jurisdictions: workerd answers "Jurisdiction restrictions are not implemented" (tried
@@ -259,7 +268,6 @@ providers, which refuse the file until they have one. Everything old therefore s
   means EU member states only. The page calls it EU data residency and lists only the regions.
 - R2's `CopyObject` cannot cross jurisdictions. Inferred from the S3 host's rule.
 - A D1 export's temporary file: where it is kept is not documented.
-- Whether two buckets of one name may exist in two jurisdictions. The move uses a new name, so it does not matter.
 - D1's jurisdiction together with the Customer Metadata Boundary: the
   [compatibility page](https://developers.cloudflare.com/data-localization/compatibility/) calls it unsupported, and
   D1's own page does not mention a limit.
@@ -277,6 +285,18 @@ Throwaway Workers, databases and queues, 2026-12-26, since deleted:
   database of one name whatever its jurisdiction.
 - The export endpoint finds an object in `eu` by its name and jurisdiction. An export without a bookmark, taken within
   about a minute of the first write, was an empty database and not an error.
+
+A throwaway installation of 0.9.0-dev.114 with `eu`, and two applications on it, the same day, since deleted:
+
+- All of the platform's D1 databases, buckets and queues, an application's object with its files bucket and backups, and
+  the object a restore created lay in `eu`, as Cloudflare itself reported. Workers logs and traces were off.
+- Refused: a platform deploy without the file, an ended exception, an application on an older framework without an
+  exception or with one for its object only, and an older framework over an object in `eu`.
+- After `"jurisdiction": null` an application's next deploy kept its object and bucket in `eu`, and stating `eu` again
+  needed no exception for the platform's own stores.
+- Two buckets of one name can exist, one in `eu` and one in no jurisdiction: the older platform release above made them.
+- Not tried: an application's own D1 database, queue, workflow or container, Postgres, sending mail, and a backup of the
+  platform's own databases.
 
 ## Alternatives considered
 

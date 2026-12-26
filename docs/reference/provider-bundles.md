@@ -1043,6 +1043,14 @@ is re-run. Turning the setting on moves nothing, so the first stage that binds a
 that needs an exception. Push a change of the jurisdiction while no application deploy or database export runs: the runner looks
 for a run in the jurisdiction it holds now, so Control would record one in flight as failed although it may still finish.
 
+**Never take the platform of such an installation back below 0.9.0-dev.114**, the first release that knows the setting. An
+older one ignores the file and its workflow still passes: it creates new, empty buckets outside for the run logs, the
+copies of mail and the Operations payloads, writes there from then on, and drops the runner container's constraint. Deploy
+no application on it: a deploy may fail, or open a new, empty database and files bucket outside. If it happened, set
+`fabrika.ref` to 0.9.0-dev.114 or later again. The run refuses each bucket the older release created, one stage at a time.
+Do not write an exception for it: that would bind the one outside and hide the one inside, which has the same name. Copy
+out what you need, delete the bucket outside and run the workflow again.
+
 **Where the data lies** is shown in the console under **Settings → Data jurisdiction** and by
 `fabrika platform jurisdiction`: the setting, each exception with its reason, author and last day, and every D1 database,
 R2 bucket, queue and KV namespace under the installation's names, with what each application's Worker binds besides and
