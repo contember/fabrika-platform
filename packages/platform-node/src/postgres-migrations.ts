@@ -203,7 +203,7 @@ export async function applyPostgresMigrations(
 							}`,
 						)
 					}
-					throw new PostgresMigrationError(`Postgres migration ${identity} failed`, { cause: error })
+					throw new PostgresMigrationError(`Postgres migration ${identity} failed`, { cause: error, sql: migration.sql })
 				}
 				applied.set(identity, undefined)
 				fresh.push(identity)

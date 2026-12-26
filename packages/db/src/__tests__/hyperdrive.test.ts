@@ -529,6 +529,28 @@ describe('a connection of the Hyperdrive engine, without a server', () => {
 		expect(await promptly(refusal(later))).toMatchObject({ sqlState: '28P01' })
 	})
 
+	test('a connection that comes to a waiting reservation as the client is lost is given back, and the reservation is refused', async () => {
+		const options: ConnectionHooks = {}
+		const connections = connectionsOf(options)
+		const holder = await connections.reserve({ reserve: async () => ({ release: () => undefined }) })
+		const statement: PromiseLike<never> = {
+			then: (resolve, reject) => {
+				if (typeof options.debug === 'function') options.debug(1, 'select 1', [], [])
+				return new Promise<never>(() => undefined).then(resolve, reject)
+			},
+		}
+		const running = refusal(holder.run(statement))
+		let released = 0
+		let serve: (connection: { release(): void }) => void = () => undefined
+		const waiting = refusal(connections.reserve({ reserve: () => new Promise<{ release(): void }>((resolve) => void (serve = resolve)) }))
+		// The held connection closes, and another one of the client comes free before the waiting ones are told.
+		options.onclose?.(1)
+		serve({ release: () => void released++ })
+		expect(await promptly(waiting)).toMatchObject({ sqlState: '08006' })
+		expect(await promptly(running)).toMatchObject({ sqlState: '08006' })
+		expect(released).toBe(1)
+	})
+
 	test("the socket's own error, before its close, is the lost connection, which is not given back", async () => {
 		let released = 0
 		const options: ConnectionHooks = {}

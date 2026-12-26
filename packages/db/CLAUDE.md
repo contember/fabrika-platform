@@ -251,8 +251,8 @@ by type.
   reads both and nothing else of the error.
 - **A client that lost a connection in use is lost** (`hyperdrive-connections.ts`). postgres.js throws outside every
   promise when a statement, `ROLLBACK` included, follows a close, so the engine hears of each close through the client's
-  `debug` and `onclose` options, rejects what ran on the connection, what waited and every later reservation of that
-  client with a `DatabaseError` (`08006`), and never sends on, or releases, a closed connection. A transaction on another
+  `debug` and `onclose` options, rejects what ran on the connection, what waited (a connection that comes to it
+  after the close is given back) and every later reservation of that client with a `DatabaseError` (`08006`), and never sends on, or releases, a closed connection. A transaction on another
   connection of the client runs on, and the close of an idle connection loses nothing. postgres.js drops the server's
   own code for an ended session (`57P01`, `25P03`), which Bun.SQL reports. The next event opens its own client.
 - **Behind a pooler in transaction mode** (`bun run test:pooler`: PgBouncer in front of the test Postgres, the engine's

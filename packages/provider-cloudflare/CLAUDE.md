@@ -160,7 +160,9 @@ this one import.
   environment has no ops channel, and its backups are its operator's.
 - **The deploy of a Postgres environment** (`src/provider.ts`, `src/database.ts`, `src/provision-database.ts`,
   `src/postgres-bundle.ts`). `deploymentDatabase` reads the loaded config's `database` with `configDatabase` and refuses
-  one that disagrees with the approved `storage` in either direction, or below `servesPostgresDatabase`. The build copies
+  one that disagrees with the approved `storage` in either direction, or below `servesPostgresDatabase`. An authored
+  application Worker named outside `<app>` or `<app>-…` is refused (`assertSwitchableName`): Control finds the Worker it
+  switches off through the proxy and writes only to that name (`applicationScript`). The build copies
   `db/migrations/*.sql` to `postgres/app/` and the framework's migrations at the application's release to
   `postgres/framework/` and asks the CLI with `appBuildDatabaseArgument('postgres')`. `provision-database` (between
   `provision-resources` and `deploy-worker`) runs `provisionApplicationDatabase` from the runner's own code over the
@@ -175,7 +177,8 @@ this one import.
   run (a warning, retried by the next deploy). A password changed in the database, a disabled login or an unfinished or overtaken
   rotation is refused before any migration or write (`slotRefusal`). The secret's name is the one Control approved
   (`RunnerApprovedAccess.provisioningSecret`; `deploySource` refuses another): the runner refuses a job with a variable of
-  that name (`provisioningSecretRefusal`) and `buildValuesOf` never hands one to the build. `withApplicationRuntime` binds `FABRIKA_DATABASE` (`CLOUDFLARE_DATABASE_BINDING` of `@fabrika/app/build`) at
+  that name or one that holds the URL or its password (`provisioningSecretRefusal`; a first preview names no secret, so
+  it compares every one that may be such a URL) and `buildValuesOf` never hands one to the build. `withApplicationRuntime` binds `FABRIKA_DATABASE` (`CLOUDFLARE_DATABASE_BINDING` of `@fabrika/app/build`) at
   `PENDING_HYPERDRIVE_ID` and Smart Placement; the step writes the real id, and `deploy-worker` refuses a config still
   pending. `assertProvisioningCredentialKept` refuses the URL or its password by value under another name; a private
   service beside Postgres is refused (ADR-0065 §10). `assertNoAccountToken` refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or

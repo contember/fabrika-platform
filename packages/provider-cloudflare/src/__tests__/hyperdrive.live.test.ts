@@ -77,7 +77,7 @@ import {
 	writeHyperdriveConfig,
 } from '../database'
 import { removeEnvironment } from '../environment-removal'
-import { MIN_PROVISIONING_PASSWORD_LENGTH } from '../provision-database'
+import { MIN_PROVISIONING_PASSWORD_LENGTH } from '../provisioning-credential'
 import { setWorkerSuspension } from '../suspension'
 import { CF_API, cloudflareResult, type WorkerSecretsOptions } from '../worker-secrets'
 import type { LiveWorkload } from './helpers/hyperdrive-live-iam'
