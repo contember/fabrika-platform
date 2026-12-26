@@ -1,10 +1,9 @@
 import { uuidv7 } from '@fabrika/platform'
-import type { ClaimedHealthCheck, EnqueueHealthAlertsResult, HealthRepository } from './health-repository.js'
+import type { ClaimedHealthCheck, EnqueuedHealthAlerts, HealthRepository } from './health-repository.js'
 import {
 	decideHttpHealth,
 	decideTelemetryTransition,
 	evaluateTelemetryHealth,
-	type HealthTransition,
 	MAX_HEALTH_TIMEOUT_MS,
 	runHttpHealthCheck,
 	type TelemetryHealthAdapter,
@@ -19,7 +18,6 @@ type HealthStore = Pick<
 	HealthRepository,
 	| 'claimDueChecks'
 	| 'completeLease'
-	| 'enqueueTransitionAlerts'
 	| 'getCurrent'
 	| 'getTelemetryState'
 	| 'listEnabledSourceIds'
@@ -151,7 +149,7 @@ export class OperationsHealthExecution {
 				failureThreshold: check.failureThreshold,
 				recoveryThreshold: check.recoveryThreshold,
 			})
-			await this.store.recordHttpObservation({
+			const alerts = await this.store.recordHttpObservation({
 				sourceId: check.sourceId,
 				checkId: check.id,
 				observationId: this.id(attempt.observedAt),
@@ -160,10 +158,8 @@ export class OperationsHealthExecution {
 				...(this.options.historyLimit === undefined ? {} : { historyLimit: this.options.historyLimit }),
 			})
 			summary.recordedChecks++
-			if (decision.transition !== null) {
-				summary.transitions++
-				await this.enqueueAlerts({ ...decision.transition, sourceId: check.sourceId, checkId: check.id }, summary)
-			}
+			if (decision.transition !== null) summary.transitions++
+			countAlerts(summary, alerts)
 			nextDueAt = attempt.observedAt + check.intervalMs
 		} catch {
 			summary.errors++
@@ -202,7 +198,7 @@ export class OperationsHealthExecution {
 				const evaluated = evaluateTelemetryHealth(observation)
 				const prior = await this.store.getTelemetryState(sourceId)
 				const transition = decideTelemetryTransition(sourceId, prior, evaluated, this.id(observation.observedAt))
-				await this.store.recordTelemetryObservation({
+				const alerts = await this.store.recordTelemetryObservation({
 					id: this.id(observation.observedAt),
 					sourceId,
 					evaluated,
@@ -210,33 +206,19 @@ export class OperationsHealthExecution {
 					...(this.options.historyLimit === undefined ? {} : { historyLimit: this.options.historyLimit }),
 				})
 				summary.recordedTelemetry++
-				if (transition !== null) {
-					summary.transitions++
-					await this.enqueueAlerts(transition, summary)
-				}
+				if (transition !== null) summary.transitions++
+				countAlerts(summary, alerts)
 			} catch {
 				summary.errors++
 				this.logger.warn('telemetry health execution failed', { sourceId })
 			}
 		}
 	}
+}
 
-	private async enqueueAlerts(
-		transition: HealthTransition,
-		summary: OperationsHealthExecutionSummary,
-	): Promise<void> {
-		try {
-			const result: EnqueueHealthAlertsResult = await this.store.enqueueTransitionAlerts(transition)
-			summary.enqueuedAlerts += result.enqueued
-			summary.deferredEmail += result.deferredEmail
-		} catch {
-			summary.errors++
-			this.logger.warn('health transition alert enqueue failed', {
-				sourceId: transition.sourceId,
-				...(transition.checkId === null ? {} : { checkId: transition.checkId }),
-			})
-		}
-	}
+function countAlerts(summary: OperationsHealthExecutionSummary, alerts: EnqueuedHealthAlerts): void {
+	summary.enqueuedAlerts += alerts.enqueued
+	summary.deferredEmail += alerts.deferredEmail
 }
 
 function positiveInteger(value: number, label: string): number {

@@ -715,6 +715,12 @@ describe('Runner pipeline', () => {
 			baseJob({ vars: { FABRIKA_RUNNER_FILES_LOCATION: 'wnam' }, managedEnvironment: { FABRIKA_RUNNER_FILES_LOCATION: 'wnam' } }),
 		)
 		expect(absent).not.toHaveProperty('FABRIKA_RUNNER_FILES_LOCATION')
+		expect(absent).not.toHaveProperty('FABRIKA_RUNNER_VERIFIES_DUMP')
+
+		const verifies = await executorEnv(baseJob({ verifiesDump: true, secrets: { FABRIKA_RUNNER_VERIFIES_DUMP: 'no' } }))
+		expect(verifies?.['FABRIKA_RUNNER_VERIFIES_DUMP']).toBe('true')
+		const planted = await executorEnv(baseJob({ vars: { FABRIKA_RUNNER_VERIFIES_DUMP: 'true' } }))
+		expect(planted).not.toHaveProperty('FABRIKA_RUNNER_VERIFIES_DUMP')
 	})
 
 	test("the environment's Operations origin reaches the executor, and no job-supplied name replaces or plants it", async () => {

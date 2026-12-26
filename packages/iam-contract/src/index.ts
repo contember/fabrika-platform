@@ -27,6 +27,7 @@ import type {
 	WorkloadKind,
 } from '@fabrika/auth-core'
 import type { InstallationBrand } from '@fabrika/proxy-core/brand'
+import type { EmailSignInPolicyDto, EmailSignInState, EnabledExternalsResponse, EnableExternalsRequest, SignInLinkDelivery } from './email-sign-in'
 import type {
 	ExternalAppDto,
 	ExternalAppInput,
@@ -122,6 +123,11 @@ export interface PrincipalDetail extends PrincipalListItem {
 			delivery: 'email' | 'manual'
 			latestAction: { purpose: 'enrollment' | 'reset'; createdAt: number; expiresAt: number; closedAt: number | null } | null
 		}
+		/**
+		 * An e-mailed link or code (ADR-0102): globally opt-in, then a permission of each person. `permitted` says they hold
+		 * it, also while the installation's setting keeps it from working.
+		 */
+		email: { state: EmailSignInState; permitted: boolean }
 	}
 }
 
@@ -141,8 +147,10 @@ export interface PrincipalAppAccess {
 
 export interface InviteRequest {
 	email: string
-	/** Omitted: `internal`. An `external` user signs in by password only, and OIDC never claims it. */
+	/** Omitted: `internal`. An `external` user signs in by password or by e-mail, and OIDC never claims it. */
 	affiliation?: PrincipalAffiliation
+	/** Let the person sign in with an e-mailed link or code from the start (ADR-0102). A 409 where the method does not serve them. */
+	emailSignIn?: boolean
 }
 
 export interface UpdatePrincipalRequest {
@@ -159,10 +167,10 @@ export interface SessionDto {
 	id: string
 	principalId: string
 	/**
-	 * How the human proved who they were; `local_dev` is IAM's `LOCAL_DEV_LOGIN` bypass, `terminal_assertion` an
+	 * How the human proved who they were; `email` is a link or a code from their mailbox, `local_dev` is IAM's `LOCAL_DEV_LOGIN` bypass, `terminal_assertion` an
 	 * application's word about who stands at an enrolled terminal.
 	 */
-	authenticationMethod: 'oidc' | 'password' | 'local_dev' | 'terminal_assertion'
+	authenticationMethod: 'oidc' | 'password' | 'email' | 'local_dev' | 'terminal_assertion'
 	/** The app this session is bound to (an ADR-0022 child); null = the IAM session itself. */
 	app: string | null
 	/** The IAM session this was derived from; null on an IAM session. Revoking that one revokes this. */
@@ -441,8 +449,8 @@ export interface AppSchemaDto {
 	locale?: Locale
 	/** The name IAM shows for the app; absent when the app declares none. */
 	displayName?: string
-	/** The actions that manage and list the app's own people; absent when the app declares none. */
-	members?: { manage: string; list: string }
+	/** The actions that manage, list and sign out (ADR-0104 §6) the app's own people; absent when the app declares none. */
+	members?: { manage: string; list: string; signOut?: string }
 	/** `labels` when the app's directory shows labels to `members.list` holders. */
 	directory?: 'labels'
 	/** The app's identification page at a terminal (ADR-0067); absent when the app declares none. */
@@ -633,11 +641,21 @@ export interface AuthLogDto {
 
 // ── Me ────────────────────────────────────────────────────────────────────────
 
+/**
+ * What an IAM does that an older release does not, where a contract may rest on it (ADR-0062). Control asks for the ones a
+ * version needs before it publishes the version. `session-id`: a session's token names the session (ADR-0104).
+ * `sign-outs`: an application signs one of its people out (ADR-0104 §6).
+ */
+export const IAM_FEATURES = ['session-id', 'sign-outs'] as const
+export type IamFeature = (typeof IAM_FEATURES)[number]
+
 export interface MeDto {
 	id: string
 	type: PrincipalType
 	label: string
 	permissions: PermissionEntry[]
+	/** The `IAM_FEATURES` of the IAM that answers; an IAM before the first of them answers without the field. */
+	features?: readonly string[]
 }
 
 // ── Typed admin RPC ──────────────────────────────────────────────────────────
@@ -1070,6 +1088,19 @@ export interface IamAdminRpcContract {
 		disable: RpcProcedure<PrincipalIdInput, OkResponse>
 	}
 	/**
+	 * Who may sign in with an e-mailed link or code (ADR-0102). `enable` gives a person the permission, `disable` takes it
+	 * and ends the sign-ins it opened, `send` mails the person a link to sign in with, to their own address and never to the
+	 * administrator. `enableExternals`, which gives it to every external person at once, is an installation administrator's. They write `iam.email_sign_in.enable`, `.disable`, `.send` and `.enable_externals`.
+	 */
+	emailSignIn: {
+		get: RpcProcedure<void, EmailSignInPolicyDto>
+		enable: RpcProcedure<PrincipalIdInput, OkResponse>
+		disable: RpcProcedure<PrincipalIdInput, OkResponse>
+		enableExternals: RpcProcedure<EnableExternalsRequest, EnabledExternalsResponse>
+		/** `app` as for a password link: the application whose words the mail takes and which the sign-in opens. */
+		send: RpcProcedure<IssuePasswordActionInput, SignInLinkDelivery>
+	}
+	/**
 	 * At an application whose grants wait for approval (ADR-0083), each change runs its checks and answers `pending`
 	 * with a grant request instead of changing anything.
 	 */
@@ -1297,6 +1328,7 @@ export type {
 	RoleDef,
 }
 export * from './access'
+export * from './email-sign-in'
 export * from './oauth'
 export * from './oauth-registry'
 export * from './passkeys'

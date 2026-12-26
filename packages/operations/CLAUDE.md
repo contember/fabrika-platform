@@ -68,6 +68,10 @@ Issue triage uses an optimistic `revision` plus `last_mutation_id`; the guarded
 issue update and its activity insert must stay in one `SqlDatabase.batch`.
 Occurrence transitions are staged on the unapplied occurrence so duplicate
 queue delivery cannot repeat a regression or unsnooze activity.
+That statement (`record` in `repositories/ingest.ts`) is the only place that
+decides a reopening. It orders releases by `releases.created_at`, the time
+Control observed the commit's first reported deploy, as the release list does; a
+redeploy keeps it, and a report delivered late does not move it.
 Ingest resolves one `merged_into` hop before choosing the blob key or counting
 the occurrence; merge targets must therefore remain canonical. Worker batches
 group at most 50 events by source and effective fingerprint and perform one
@@ -75,7 +79,8 @@ issue write for an open/new group.
 
 Notification delivery is an outbox with leased claims and six attempts.
 External senders receive the stable outbox dedup key as their idempotency key.
-New-issue and regression producers run after durable ingest persistence. The
+New-issue and regression producers run after durable ingest persistence. A health
+transition and its alerts are stored in one batch, so a failed write leaves both to the next pass. The
 scheduled maintenance pass evaluates the preceding one-minute occurrence window
 for spikes and claims each source/fingerprint for fifteen minutes before enqueue.
 New-issue alerts take one of ten source/channel claims (`alert_claims`, ten minutes each); none free means no alert.

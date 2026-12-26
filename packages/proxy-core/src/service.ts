@@ -35,6 +35,8 @@ import {
 	isLivePath,
 	planEndpoint,
 	SESSION_COOKIE,
+	SESSION_REQUIRED,
+	SESSION_REQUIRED_MESSAGE,
 	splitRequestTarget,
 } from '@fabrika/auth-core'
 import { uuidv7 } from '@fabrika/platform'
@@ -353,7 +355,8 @@ function isDownload(resolved: ResolvedApp, forwarded: ForwardedRequest): boolean
  * potentially trustworthy.
  */
 function handoffResponse(decision: Extract<Decision, { outcome: 'handoff' }>): Response {
-	const maxAge = Math.max(0, decision.expiresAt - Math.floor(Date.now() / 1000))
+	// A sign-in on somebody else's computer: no `Max-Age`, so the browser drops the session when it closes.
+	const maxAge = decision.ephemeral ? null : Math.max(0, decision.expiresAt - Math.floor(Date.now() / 1000))
 	const headers = new Headers({ location: decision.location, 'cache-control': 'no-store' })
 	headers.append('set-cookie', secureCookie(SESSION_COOKIE, decision.session, maxAge))
 	headers.append('set-cookie', clearHandoffCookie(decision.handoffState))
@@ -364,9 +367,10 @@ function handoffResponse(decision: Extract<Decision, { outcome: 'handoff' }>): R
 }
 
 /**
- * Emit the log line for a refusal and render its response. The reason is logged, never returned. `asPage` is a
- * navigation that is not a download (`./pages`), which reads the status's page in place of its text; a signed-in
- * person's refusal of a `GET` reads the page that offers another account, returning to `returnPath`.
+ * Emit the log line for a refusal and render its response. The reason is logged, never returned, but for
+ * `session_required` (`sessionRequired`). `asPage` is a navigation that is not a download (`./pages`), which reads the
+ * status's page in place of its text; a signed-in person's refusal of a `GET` reads the page that offers another account,
+ * returning to `returnPath`.
  */
 function denied(
 	logger: ProxyLogger,
@@ -391,6 +395,8 @@ function denied(
 		? callbackFailure(decision.status, brand)
 		: asPage && decision.signedIn !== undefined && returnPath !== null
 		? pageResponse(decision.status, accountRefusalPage(returnPath, decision.signedIn, brand))
+		: reason === SESSION_REQUIRED && !asPage
+		? sessionRequired(decision.status)
 		: errorAnswer(decision.status, DENY_TEXT[decision.status], asPage, brand)
 	if (decision.clearHandoffState !== undefined) {
 		response.headers.append('set-cookie', clearHandoffCookie(decision.clearHandoffState))
@@ -449,6 +455,18 @@ function loginRequired(loginUrl: string, handoff: HandoffAttempt): Response {
 	})
 }
 
+/**
+ * The one refusal that names its reason (ADR-0104), in the envelope and the words the application's own check answers:
+ * the caller is the right person with the wrong credential, and signing in again with the same one would not help, so the
+ * page or the script has to say what the operation needs. It tells nothing the contract's published client does not.
+ */
+function sessionRequired(status: number): Response {
+	return new Response(JSON.stringify({ error: { type: SESSION_REQUIRED, message: SESSION_REQUIRED_MESSAGE } }), {
+		status,
+		headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+	})
+}
+
 function handoffCookie(handoff: HandoffAttempt): string {
 	const name = handoffCookieName(handoff.state)
 	if (name === null) throw new Error('generated invalid handoff state')
@@ -461,8 +479,8 @@ function clearHandoffCookie(state: string): string {
 	return secureCookie(name, '', 0)
 }
 
-function secureCookie(name: string, value: string, maxAge: number): string {
-	return [`${name}=${value}`, 'Path=/', `Max-Age=${maxAge}`, 'HttpOnly', 'SameSite=Lax', 'Secure'].join('; ')
+function secureCookie(name: string, value: string, maxAge: number | null): string {
+	return [`${name}=${value}`, 'Path=/', ...(maxAge === null ? [] : [`Max-Age=${maxAge}`]), 'HttpOnly', 'SameSite=Lax', 'Secure'].join('; ')
 }
 
 const DENY_TEXT: Record<Extract<Decision, { outcome: 'deny' }>['status'], string> = {

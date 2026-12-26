@@ -28,6 +28,7 @@
  */
 
 import { clientAddressKey, clientIpAddress } from '@fabrika/auth-core'
+import { prop } from './json'
 import type { RequestClient } from './repositories/audit'
 
 /** The longest `User-Agent` a row stores; a browser's is about 150 characters. */
@@ -42,6 +43,16 @@ export function readClientAddress(request: Request, header: string | undefined):
 		return null
 	}
 	return clientAddressKey(request.headers.get(header))
+}
+
+/**
+ * The country the request came from (ISO 3166-1 alpha-2) as Cloudflare's edge names it on the request, or null: other
+ * platforms name none, and a value that is no country (`T1` for Tor, `XX` for unknown) is none. Not a header, so no caller
+ * writes it.
+ */
+export function readClientCountry(request: Request): string | null {
+	const country = prop(Reflect.get(request, 'cf'), 'country')
+	return typeof country === 'string' && /^[A-Z]{2}$/.test(country) && country !== 'XX' ? country : null
 }
 
 /**

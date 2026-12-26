@@ -41,7 +41,13 @@ const delegationResultSchema = z.discriminatedUnion('ok', [
 	denialSchema,
 ])
 const exchangeResultSchema = z.discriminatedUnion('ok', [
-	z.object({ ok: z.literal(true), session: z.string().min(1), returnUrl: z.string().min(1), expiresAt: z.number().finite() }),
+	z.object({
+		ok: z.literal(true),
+		session: z.string().min(1),
+		returnUrl: z.string().min(1),
+		expiresAt: z.number().finite(),
+		ephemeral: z.literal(true).optional(),
+	}),
 	denialSchema,
 ])
 

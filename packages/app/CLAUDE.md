@@ -58,7 +58,7 @@ bun test src/__tests__/job-mail.test.ts         # ctx.mail: the kit's stand-in, 
 bun test src/__tests__/jobs.test.ts             # the job runner: leases, fenced writes, retries (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/error-reports.test.ts    # what a report carries: scrubbing, frames, causes, caps; crash reports of both adapters
 bun test src/__tests__/intake.test.ts           # the intake recipe's job: each stop, bad records, batches, locks, keys (needs FABRIKA_TEST_POSTGRES_URL)
-bun test src/__tests__/request-connection.test.ts # deciding access with a caller's row holds one connection at a time; grants and people that end while a request waits (SQLite; FABRIKA_TEST_POSTGRES_URL adds the connections)
+bun test src/__tests__/request-connection.test.ts # deciding access with a caller's row, and reading a stored file, hold one connection at a time; grants and people that end while a request waits (SQLite; FABRIKA_TEST_POSTGRES_URL adds the connections)
 bun test src/__tests__/request-signal.test.ts   # ctx.signal of a request handler: a cancelled request, the budget
 bun test src/__tests__/public-egress.test.ts    # a cron job's egress: 'public': the URL rules, the installation's hosts, redirects, bounds, the resolver, pinning (the job run needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/public-egress-pinning.test.ts  # what a pinned hop relies on in Bun: Host, the certificate checked against the TLS serverName, no pooled connection (TLS half needs openssl)
@@ -286,6 +286,7 @@ src/
     statics.ts        the SPA and link mounts' answers, shared by dispatch and the Worker (answerStatic, ADR-0065 §9)
     capability.ts     Ref, Within, createCapabilityIssuer (a mint and its CapabilityAuthority)
     membership.ts     creates, ctx.members and ctx.links: requests to IAM through IamMembership
+    sign-outs.ts      ctx.signOuts: a mutation's request to end a person's sessions, and the job that finishes it
     terminals.ts      ctx.terminals: the identifications at a terminal (ADR-0067), asked of IAM with the request's credential
     anonymous.ts      the bounded body read, the share bootstrap
     client-address.ts a public procedure's client bucket (`X-Fabrika-Client-Ip` only)
@@ -476,10 +477,10 @@ src/
   principal (409 `push_subscription_taken`) and a replacement of one that was not the caller's (409
   `push_replacement_refused`) roll back. The inbox row, `POST /__fabrika/push/inbox` (`PUSH_INBOX_ROW_ID`, the same
   form, `PUSH_INBOX_LIMITS`), takes `{ endpoint }` and answers the worker's `PushInboxAnswer`: for the caller's own
-  subscription, the caller's rows of `@fabrika/db`'s `fabrika_notifications` after its cursor (at most
+  subscription, the caller's rows of `@fabrika/db`'s `fabrika_notifications` it has not read (at most
   `PUSH_INBOX_LIMITS.rows`), of which only those the caller may read now (`#mayRead`: a row about an object takes
-  `#onRef`, the `on` check; an application-wide one the action as a global grant; an undeclared action nothing); the
-  cursor moves past every row read, and `more` counts the rest, unchecked. Another principal's subscription is
+  `#onRef`, the `on` check; an application-wide one the action as a global grant; an undeclared action nothing);
+  every row read is recorded as read (`fabrika_notification_reads`), shown or not, and `more` counts the rest, unchecked. Another principal's subscription is
   deleted and answered `mine: false`, as is one the table does not hold. A notifying contract does not boot without a
   `scoped(tables)` layer. The artifact parser admits exactly those three rows field for field, and only beside
   `notifications: true` and the reserved prefix. No authored path may lie under `/__fabrika`.
@@ -717,6 +718,12 @@ vocabulary (`packages/db/CLAUDE.md`).
   an application table among them, since a scoped endpoint reads every row of one with its own action. `testKit` keeps the
   rule; the generated isolation cases boot `directlyHeld` of the contract (`testing/direct-holds.ts`), because each of
   their callers holds one action in one scope.
+- **`session: 'live'` is checked in `request-checks.ts` too** (ADR-0104), after the caller kind, over the token's claims
+  (`liveSession`): 403 `session_required`. The proxy's check is the first one; this one holds where the proxy is older or
+  missing. `ctx.session` exists only in a handler of such a row, in the types (`SessionContext`) and at run time
+  (`dispatch.ts`), so a value of it is never missing by surprise. Every builder carries the field to `buildArtifact`, the
+  `defineContract` one as well, because a guard a builder drops looks declared and is not. `testKit` signs a session of
+  its own into the token of every person who is not `via: 'key'`; `leakSweep` asks each such procedure with a key.
 - **A capability's facts are frozen at mint, and every resolution is a fresh copy.**
   The chain is stored as frozen pairs, copied into a new `Map` through built-ins
   captured at load, and `resolve` returns a new frozen grant each time. Whoever
@@ -887,6 +894,12 @@ vocabulary (`packages/db/CLAUDE.md`).
   same, so change them together. A `Ref` passed to IAM must be this request's, for the
   endpoint's own dimension and action. A webhook gets neither; a job gets `ctx.links` only as Jobs says. A directory
   does not need the transport to boot: without one only its `list()` and `get()` calls answer 503.
+- **`ctx.signOuts` ends sessions once per request** (ADR-0104 §6, `implement/sign-outs.ts`). `start` writes the framework's row
+  (`@fabrika/db`'s `sign-out-requests.ts`) in the invocation's transaction and asks IAM with the caller's token for two
+  seconds; anything but an answer is `pending`. `finish` reads whom the request names from that row, never from the job's
+  code, asks with the job's token and settles the row under the job's fence. The rules over `signsOut` are one module,
+  `contract/sign-outs.ts`, asked by `build.ts` and `artifact-schema.ts` alike: `session: 'live'`, the action of
+  `members.signOut`, a job that finishes, and no such job where nothing starts. `packages/check`'s reader and `boot.ts` (no membership transport) follow it.
 - **A link procedure re-reads the object's chain on every request** and answers 404 when
   it differs from the chain the key was issued for, so a link stops working once its
   object moves. It admits only a key of its own mount.
@@ -1210,6 +1223,11 @@ vocabulary (`packages/db/CLAUDE.md`).
   object whose row is gone (`writtenKey`). A commit refused past the request's time or by the maintenance fence (`MaintenanceFenceError`) is a known
   rollback. An incoming file is staged before the enclosure opens, so its pending row commits on its own; such a put's
   object has no durable intent until its commit, and an eviction before it leaks the bytes.
+- **A file's state is read in the transaction the work holds** (`StoredFileSite.read`: the invocation's, or `tx.files` of
+  a job; a job's `ctx.files` is outside its transaction like its `ctx.db`), or on a connection of its own before one is open; the handler may open it meanwhile, so `Invocation.read` orders the two. Never read a file's state
+  on a second connection beside an open transaction: as many such requests at once as the pool has connections wait for
+  each other for ever (`request-connection.test.ts`). The mark of a replaced object is still written there, because the
+  409 it comes with rolls the transaction back (backlog 339).
 - **Every answer of a file output carries the file treatment**, denials and errors included: `ContractRuntime.fetch`
   chooses it by the planned endpoint's row, and a file is a `FileDownload`, never a `Response`, so no handler or store
   can set its headers. Keep the treatment equal to ADR-0022's. Only a kind declared `inline: true` shows a non-image

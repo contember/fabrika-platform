@@ -20,6 +20,7 @@ import { tables as intakeTables } from '../../../app/src/__tests__/fixtures/inta
 import { contract as jobsContract } from '../../../app/src/__tests__/fixtures/jobs-notes/fabrika.contract'
 import { contract as kitFilesContract } from '../../../app/src/__tests__/fixtures/kit-files/fabrika.contract'
 import { tables as kitFilesTables } from '../../../app/src/__tests__/fixtures/kit-files/src/db/tables'
+import { contract as liveSessionContract } from '../../../app/src/__tests__/fixtures/live-session/fabrika.contract'
 import { contract as multiTenantContract } from '../../../app/src/__tests__/fixtures/multi-tenant/fabrika.contract'
 import { tables as multiTenantTables } from '../../../app/src/__tests__/fixtures/multi-tenant/src/db/tables'
 import { contract as mutationKickContract } from '../../../app/src/__tests__/fixtures/mutation-kick/fabrika.contract'
@@ -34,6 +35,8 @@ import { contract as scopedContract } from '../../../app/src/__tests__/fixtures/
 import { tables as scopedTables } from '../../../app/src/__tests__/fixtures/scoped-notes/src/db/tables'
 import { contract as organizationsContract } from '../../../app/src/__tests__/fixtures/scoped-organizations/fabrika.contract'
 import { tables as organizationsTables } from '../../../app/src/__tests__/fixtures/scoped-organizations/src/db/tables'
+import { contract as signOutsContract } from '../../../app/src/__tests__/fixtures/sign-outs/fabrika.contract'
+import { tables as signOutsTables } from '../../../app/src/__tests__/fixtures/sign-outs/src/db/tables'
 import { contract as visitorIntakeContract } from '../../../app/src/__tests__/fixtures/visitor-intake/fabrika.contract'
 import { tables as visitorIntakeTables } from '../../../app/src/__tests__/fixtures/visitor-intake/src/db/tables'
 import { contract as kitContract } from '../../../app/src/__tests__/kit-fixture/fabrika.contract'
@@ -145,6 +148,16 @@ const fixtures: readonly Fixture[] = [
 		name: '@fabrika/app relation-only (actions held through a relation only, read from source)',
 		root: join(APP_TESTS, 'fixtures', 'relation-only'),
 		evaluated: () => compileContract(relationOnlyContract, relationOnlyTables),
+	},
+	{
+		name: '@fabrika/app live-session (procedures only a live session reaches, read from source)',
+		root: join(APP_TESTS, 'fixtures', 'live-session'),
+		evaluated: () => compileContract(liveSessionContract, {}),
+	},
+	{
+		name: "@fabrika/app sign-outs (procedures that end a person's sessions and the job that finishes them, read from source)",
+		root: join(APP_TESTS, 'fixtures', 'sign-outs'),
+		evaluated: () => compileContract(signOutsContract, signOutsTables),
 	},
 	{
 		name: '@fabrika/app scoped-notes (src/db/tables.ts read from source)',

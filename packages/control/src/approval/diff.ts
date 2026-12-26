@@ -28,6 +28,7 @@ import {
 	endpointMembers,
 	type EndpointRequirement,
 	type EndpointRow,
+	type EndpointSession,
 	type FileCollectionArtifact,
 	type FileKindArtifact,
 	type FileShape,
@@ -39,6 +40,7 @@ import {
 	JOB_SITE_PREFIX,
 	type JobMailer,
 	LOCALES,
+	MAX_SIGN_OUTS_PER_HOUR,
 	MESSAGE_KINDS,
 	type MountArtifact,
 	type MountCompatibility,
@@ -58,6 +60,7 @@ import {
 	type RoleArtifact,
 	type SchemaShape,
 	type ServiceArtifact,
+	type SignOutReach,
 	type StringShape,
 	type TableActionArtifact,
 	tableActions,
@@ -816,6 +819,7 @@ function compareDeclared(
 				...workloadActionChanges(name, sites[site]?.actions ?? [], after[site]?.actions ?? []),
 				...bindsChange(name, sites[site]?.binds, after[site]?.binds),
 				...signsChanges(name, sites[site]?.signs ?? [], after[site]?.signs ?? []),
+				...signsOutChange(name, sites[site]?.signsOut, after[site]?.signsOut),
 				...egressChanges(name, sites[site]?.egress ?? [], after[site]?.egress ?? []),
 				...clientCertificateChanges(name, sites[site]?.clientCertificates ?? {}, after[site]?.clientCertificates ?? {}),
 			]),
@@ -903,6 +907,33 @@ function signsChanges(name: string, from: readonly string[], to: readonly string
 			return []
 		}),
 	)
+}
+
+/**
+ * Whose sessions a site ends (`signsOut`, ADR-0104 §6). It reaches past the application: the person is signed out of
+ * every application of the installation, so another person's is closer review. So is the job that finishes such requests:
+ * the framework hands it only what a person asked for, and IAM has nothing but the application's word for that.
+ */
+function signsOutChange(name: string, before: SignOutReach | undefined, after: SignOutReach | undefined): RuledLine[] {
+	if (before === after) return []
+	const gained = after === undefined ? [] : [
+		after === 'members'
+			? closer('people', `${name} signs another person of the application out of every application of the installation`)
+			: after === 'self'
+			? widening(`${name} signs its caller out of every application of the installation`)
+			: closer(
+				'people',
+				`${name} finishes sign-outs IAM did not answer: on the application's word that a person asked, it signs one of the application's people out of every application of the installation, at most ${MAX_SIGN_OUTS_PER_HOUR} times an hour each`,
+			),
+	]
+	const lost = before === undefined ? [] : [
+		before === 'members'
+			? narrowing(`${name} no longer signs another person out`)
+			: before === 'self'
+			? narrowing(`${name} no longer signs its caller out of the installation`)
+			: narrowing(`${name} no longer finishes sign-outs IAM did not answer`),
+	]
+	return ruled('reach.signs-out', [...gained, ...lost])
 }
 
 /**
@@ -1621,6 +1652,8 @@ const ADMITS_NO_MORE: { readonly [Field in keyof EndpointRow]-?: (after: Endpoin
 	cache: (after, before) => canonicalJson(after.cache ?? null) === canonicalJson(before.cache ?? null),
 	// A forwarded `Authorization` reaches application code: a row that forwards where the removed one did not is shown.
 	authorization: (after, before) => after.authorization === undefined || after.authorization === before.authorization,
+	// A row that asks for a browser session turns a person's own key and a terminal away.
+	session: (after, before) => before.requirement === null || before.session === undefined || after.session === before.session,
 	// The rows that answer the removed row's paths now were selected by its method; the paths are the removed row's.
 	method: (after, before) => after.method === before.method,
 	path: () => true,
@@ -1690,6 +1723,8 @@ function endpointChanges(id: string, from: EndpointRow, to: EndpointRow): RuledL
 		...ruled('endpoint.route', valueChange(`${name} route`, `${from.method} ${from.path}`, `${to.method} ${to.path}`)),
 		...ruled('endpoint.callers', setChanges(name, from.callers, to.callers, 'gains caller', 'loses caller')),
 		...ruled('endpoint.requirement', requirementChanges(name, from.requirement, to.requirement)),
+		// Where people no longer call, or anyone does, the line of the callers says it: the session went with the person.
+		...ruled('endpoint.session', to.requirement === null || !to.callers.includes('human') ? [] : sessionChange(name, from.session, to.session)),
 		...admissionChanges(name, from, to),
 		...ruled('endpoint.cross-origin', crossOriginChanges(name, from.crossOrigin, to.crossOrigin)),
 		...ruled('endpoint.cache', cacheChange(name, from.cache, to.cache)),
@@ -1719,6 +1754,14 @@ function requirementChanges(name: string, from: EndpointRequirement | null, to: 
 function globalActions(requirement: EndpointRequirement | null): readonly string[] | null {
 	if (requirement?.kind === 'anyOf') return requirement.actions
 	return requirement?.kind === 'action' && requirement.access.form === 'app' ? [requirement.action] : null
+}
+
+/** `session: 'live'` (ADR-0104): without it a person's own `px_` key, and so a script that holds it, calls the endpoint too. */
+function sessionChange(name: string, from: EndpointSession | undefined, to: EndpointSession | undefined): Line[] {
+	if (from === to) return []
+	return to === undefined
+		? [widening(`${name} no longer needs a signed-in browser session: a person's own key calls it too`)]
+		: [narrowing(`${name} needs a signed-in browser session: a person's own key no longer calls it`)]
 }
 
 /**
@@ -2189,7 +2232,7 @@ function segmentsOf(path: string): string[] {
 function audience(row: EndpointRow): string {
 	if (row.kind === 'public-spa' || row.kind === 'public') return 'for anyone, without signing in'
 	if (row.requirement === null) return `for anonymous ${row.kind} requests`
-	return `for ${row.callers.join(', ')} callers ${requirementPhrase(row.requirement)}`
+	return `for ${row.callers.join(', ')} callers ${requirementPhrase(row.requirement)}${row.session === undefined ? '' : ', signed in to a browser'}`
 }
 
 /** What a credentialed caller must hold: `who are members`, or `` with `notes.read` (on `note`) ``. */
@@ -2853,13 +2896,13 @@ function presentationChanges(baseline: ContractArtifact, candidate: ContractArti
 
 /**
  * The application's own people: who administers its global roles in IAM's console, who lists everyone holding one of
- * its roles, and whether that list shows labels, which spell users' addresses.
+ * its roles, whether that list shows labels, which spell users' addresses, and who signs one of them out.
  */
 function peopleChanges(baseline: ContractArtifact, candidate: ContractArtifact): RuledLine[] {
 	const changes: RuledLine[] = []
 	const before = baseline.members
 	const after = candidate.members
-	if (canonicalJson(before ?? null) !== canonicalJson(after ?? null)) {
+	if (before?.manage !== after?.manage || before?.list !== after?.list) {
 		changes.push(
 			...ruled('application.people', [
 				after === undefined
@@ -2867,6 +2910,18 @@ function peopleChanges(baseline: ContractArtifact, candidate: ContractArtifact):
 					: closer(
 						'people',
 						`Holders of \`${after.manage}\` grant and revoke the application's global roles in IAM's console, and holders of \`${after.list}\` list everyone holding one of its roles`,
+					),
+			]),
+		)
+	}
+	if (before?.signOut !== after?.signOut) {
+		changes.push(
+			...ruled('application.sign-out', [
+				after?.signOut === undefined
+					? narrowing('The application no longer signs its people out of the installation for anybody else')
+					: closer(
+						'people',
+						`Holders of \`${after.signOut}\` in the whole application sign any person holding one of its roles out of every application of the installation`,
 					),
 			]),
 		)
