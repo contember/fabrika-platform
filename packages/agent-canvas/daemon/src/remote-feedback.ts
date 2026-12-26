@@ -20,6 +20,8 @@ import { decryptFeedbackEntry, fetchShareFeedback, importShareKey, ShareGoneErro
 
 const POLL_INTERVAL_MS = 5_000
 const MAX_BACKOFF_MS = 60_000
+/** How long an entry may stay out of the worker's list after it was submitted: Workers KV lists a new key within minutes, in any order. */
+const LIST_DELAY_MS = 5 * 60_000
 
 export function startRemoteFeedbackPoller(
 	sessionManager: SessionManager,
@@ -49,6 +51,15 @@ export function startRemoteFeedbackPoller(
 		return Math.min(MAX_BACKOFF_MS, POLL_INTERVAL_MS * Math.pow(2, errors - 1))
 	}
 
+	// Entries already reported as unusable, which the worker answers again until the cursor passes them.
+	const reported = new Set<string>()
+	function reportOnce(shareId: string, entryId: string, problem: string): void {
+		const key = `${shareId}:${entryId}`
+		if (reported.has(key)) return
+		reported.add(key)
+		console.warn(`[remote-feedback] ${shareId}: ${problem}`)
+	}
+
 	async function pollShare(
 		sessionId: string,
 		share: { shareId: string; lastFeedbackAt?: string; encryptionKey?: string },
@@ -57,14 +68,19 @@ export function startRemoteFeedbackPoller(
 		try {
 			const data = await fetchShareFeedback(endpoint, share.shareId, share.lastFeedbackAt ?? '')
 			errorCounts.delete(share.shareId)
-			for (const id of data.malformed) console.warn(`[remote-feedback] ${share.shareId}: skipping malformed entry ${id}`)
+			for (const id of data.malformed) reportOnce(share.shareId, id, `skipping malformed entry ${id}`)
 
 			// Decrypt any entries that came in encrypted. Plaintext entries
 			// (legacy submissions from non-encrypted shares) pass through.
 			const decrypted: RemoteFeedbackEntry[] = []
+			const stored = new Set<string>()
+			for (const rev of new Set(data.entries.map((e) => e.revision))) {
+				for (const e of sessionManager.getRemoteFeedback(sessionId, rev)) stored.add(e.id)
+			}
 			for (const e of data.entries) {
+				if (stored.has(e.id)) continue
 				if (e.encryption && !share.encryptionKey) {
-					console.warn(`[remote-feedback] ${share.shareId}: received encrypted feedback but no local key — skipping entry ${e.id}`)
+					reportOnce(share.shareId, e.id, `received encrypted feedback but no local key — skipping entry ${e.id}`)
 					continue
 				}
 				try {
@@ -75,7 +91,7 @@ export function startRemoteFeedbackPoller(
 					}
 					decrypted.push(entry)
 				} catch (err) {
-					console.warn(`[remote-feedback] ${share.shareId}: failed to decrypt entry ${e.id}: ${errorMessage(err)}`)
+					reportOnce(share.shareId, e.id, `failed to decrypt entry ${e.id}: ${errorMessage(err)}`)
 				}
 			}
 
@@ -90,10 +106,12 @@ export function startRemoteFeedbackPoller(
 				broadcastRemoteFeedback(sessionId, rev, entries)
 			}
 
-			// The cursor also moves past entries that were skipped: with a fixed key, a refetch fails the same way.
-			const latest = data.latestAt
-				?? data.entries.reduce((acc, e) => (e.submittedAt > acc ? e.submittedAt : acc), share.lastFeedbackAt ?? '')
-			if (latest && latest !== share.lastFeedbackAt) {
+			// The cursor also moves past entries that were skipped: with a fixed key, a refetch fails the same way. It stays
+			// behind the last few minutes, whose entries may still be missing from the list.
+			const settled = new Date(Date.now() - LIST_DELAY_MS).toISOString()
+			const cursor = share.lastFeedbackAt ?? ''
+			const latest = [data.latestAt ?? '', ...data.entries.map((e) => e.submittedAt)].reduce((acc, at) => (at > acc && at <= settled ? at : acc), cursor)
+			if (latest !== cursor) {
 				sessionManager.updateShareLastFeedback(sessionId, share.shareId, latest)
 			}
 		} catch (e) {
