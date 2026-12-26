@@ -189,7 +189,7 @@ const WORKSPACE_INSTALL = "bun install --frozen-lockfile --filter './packages/*'
  * enabled: `platform install --email-provider` writes `FABRIKA_EMAIL_PROVIDER`, `FABRIKA_EMAIL_FROM`,
  * `FABRIKA_EMAIL_FROM_NAME` and the provider's variables on `iam` and `control`, the provider's secret ones
  * sensitive. OIDC-enabled installations also set `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_SCOPES`,
- * `OIDC_REQUIRE_VERIFIED_EMAIL`.
+ * `OIDC_REQUIRE_VERIFIED_EMAIL`, and `OIDC_REQUIRED_CLAIMS` where only one organization's accounts may sign in.
  *
  * Secrets (`envSecrets`): `FABRIKA_IAM_SIGNING_KEYS` (ES256 private JWKs — an empty value is refused at
  * boot rather than silently issuing ephemeral tokens), `OIDC_CLIENT_SECRET` when OIDC is enabled,

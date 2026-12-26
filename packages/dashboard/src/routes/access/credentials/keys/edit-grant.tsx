@@ -1,6 +1,7 @@
 import { createPage } from '@buzola/router'
 import { KeyGrantForm } from '../../../../access/components/KeyGrantForm'
 import { api } from '../../../../access/lib/api'
+import { reloadable } from '../../../../components/Reloadable'
 
 /** Change one grant of an API key in place: its actions or role, scope and expiry. Its app stays. */
 export default createPage()
@@ -15,4 +16,4 @@ export default createPage()
 		return { apiKey, apps: apps.items, grant }
 	})
 	.route('/access/credentials/keys/:id/grants/:grantId/edit')
-	.render(({ data }) => <KeyGrantForm key={data.grant.id} apiKey={data.apiKey} apps={data.apps} grant={data.grant} />)
+	.render(reloadable(({ data }) => <KeyGrantForm key={data.grant.id} apiKey={data.apiKey} apps={data.apps} grant={data.grant} />))

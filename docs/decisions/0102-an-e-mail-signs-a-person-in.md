@@ -1,0 +1,181 @@
+---
+id: 0102
+title: An e-mail signs a person in, with a link or a code, when an installation allows it
+status: accepted
+date: 2026-12-24
+---
+
+# 0102 — An e-mail signs a person in, with a link or a code, when an installation allows it
+
+## Context
+
+A person from outside the organization ([ADR-0051](0051-external-principals.md)) signs in with a password only, and
+an application's invitation creates their account only where passwords are enabled. For a client who opens an
+application twice a month that is the wrong credential: they reset it each time, through a link in their mailbox. The
+mailbox already decides who gets in; the password adds a step and a secret to lose.
+
+What a mailbox sign-in has to survive makes it a decision rather than a form:
+
+- **Mail scanners open links**, some of them run the page's scripts, and some click. A link that signs in on `GET` is
+  spent before the person sees it, or signs in the scanner.
+- **The browser that asked is often not the one that opens the mail.** The request is made on a computer and the mail
+  read on a phone; an installed web app on iOS has its own cookies, so a link opened from the mail application never
+  reaches it.
+- **The request form is public.** Its answer, or the time it takes, must not say who has an account.
+- **A person who comes every month should stay signed in**, and one who stopped coming should not.
+- `sessions.authentication_method` lists the methods in a `CHECK`. SQLite cannot change one, so every new method
+  rebuilds the table that every session, handoff code and OAuth grant hangs on.
+
+## Decision
+
+**IAM gets a third independent sign-in method, `email`, off by default. A person who asks for it gets one message
+with a link and a six-digit code. The link signs in the browser where the person confirms it; the code signs in only
+the browser that asked. Both spend the same attempt, once.**
+
+### Who may use it
+
+- **The installation switches it on** (`EMAIL_SIGN_IN_ENABLED`), beside OIDC and password
+  ([ADR-0020](0020-compose-human-authentication-methods.md)), and says for whom: `EMAIL_SIGN_IN_FOR` is `external`
+  (the default) or `everyone`. Without a mail transport IAM refuses to boot, because a method that can only fail
+  should not be offered.
+- **Each person needs their own permission**, `principals.email_sign_in_at`. Switching the method on sets it for nobody.
+  Accepting an invitation sets it, and an administrator may, for one person or for every external one.
+- Both are read when the link or the code is used, not only when the mail was asked for: a person disabled, or a
+  method switched off, in between signs nobody in.
+- A confirmed second factor is asked for after the link and after the code, because every login opens its session
+  through `issueSession`. The mailbox is one factor.
+
+### The link
+
+- 32 random bytes; IAM stores their SHA-256. It carries them after the `#`, so no request, proxy log or `Referer` holds
+  them.
+- **Opening it changes nothing.** `GET` serves a page. The page reads the token and asks IAM what it is, which spends
+  nothing either, and shows a button. Only the button's `POST`, from IAM's own page, spends it.
+- It works in any browser, because the person's mailbox is the proof. In another browser than the one that asked, the
+  page says where and when the request was made and also shows the code, for the person to type into the browser or
+  installed application they came from.
+
+### The code
+
+- Six digits, `HMAC(key, attempt id)` under a key derived from IAM's signing key for this purpose alone. **It is stored
+  nowhere**: a hash of six digits is a hash of a million candidates. Rotating the signing key ends the codes already
+  sent, and no link.
+- **It works only with the attempt's cookie**, which the requesting browser holds. Whoever reads a code over someone's
+  shoulder, or out of a mail, has no browser to type it into.
+- Every try is counted before it is compared, in one statement whose answer decides: 5 on an attempt, 20 in 24 hours on
+  an address. Out of tries, the code is refused even when right, and the link still works: otherwise anybody who knows an
+  address could lock its owner out.
+
+### One attempt, spent once
+
+The link and the code are two proofs of one row (`email_sign_in_attempts`). It is spent by one guarded `UPDATE` that a
+single request can win. It lives 15 minutes. A new request ends the earlier attempts of its own browser, and never
+another browser's, or typing someone's address would cancel their sign-in. A refused request ends nothing, so the
+message already sent keeps working. Disabling a person, signing them out everywhere and taking the method away end
+their open attempts in the same transaction.
+
+### The answer says nothing
+
+- The answer to a request is the same page, status, headers and cookies for a known address, an unknown one, a disabled
+  person, a person who signs in another way and a refused request.
+- **It does not depend on time either.** Before the answer IAM checks the origin, the shape and the limits, and writes an
+  attempt that names nobody, whatever the address. Finding the person, naming them on the attempt and sending the
+  mail happen after the answer. A code for an attempt that names nobody is computed, compared and refused like a wrong one.
+- The message says what the page does not: a person who may use the method gets the link and the code; an invited one
+  their invitation again; a known one who signs in another way is told which way, with no link; an unknown address and a
+  disabled person get nothing.
+
+### The limits
+
+An address gets 5 messages in 15 minutes and 20 in 24 hours, a client address makes 30 requests in 15 minutes, and an
+installation sends 1000 messages in 15 minutes. They are charged for an address nobody has too, or the limit would be the
+oracle; the installation's limit counts only messages that go out, so made-up addresses cannot spend it. A browser
+that already signed the person in (the known-device cookie) spends limits of its own, so strangers who exhaust an
+address' limits do not lock its owner out of the browser they use.
+
+### How long it lasts
+
+- A session of this method ends 90 days after the person last used an application (`EMAIL_SESSION_DAYS`, 1 to 365), and
+  365 days after the sign-in whatever happens. It moves at most once a day, when an application renews its token,
+  because that is the one moment IAM regularly sees a person working. The cookie outlives it up to the 365 days: the row
+  decides, not the cookie.
+- "This is not my computer" makes a session of 8 hours that does not move, in a cookie that ends with the browser, and
+  the browser is not remembered.
+- The other methods keep their lengths.
+
+### The list of methods leaves the database
+
+`sessions.authentication_method` keeps no list. The type `AuthenticationMethod` holds it, and `sessionUsable` answers
+for each value and refuses one it does not know. What the database still checks is the shape: which methods carry an
+identity provider's subject, and that only a terminal's session names a terminal. The next method needs no rebuild.
+
+**Invariant:** a session is usable only while `sessionUsable` knows its method and the installation still allows it. A
+method this release does not know opens nothing.
+
+## Consequences
+
+- An external person needs no password, and an installation may run with OIDC for its staff and e-mail for everybody
+  else. An invitation can create an account with the password method off.
+- **The mailbox is the account.** Whoever reads it signs in, as with a password reset today. A person with more to
+  protect confirms a second factor.
+- **What stays possible.** Someone who knows an address can guess its code 20 times a day, 1 in 50 000; the refusals
+  count towards the sign-in signals, so a rise is visible. They can use up the address' messages for the day, which
+  keeps the owner out of browsers that do not know them yet, and not out of the ones that do. A person talked into
+  reading their code to someone who asked for it signs that someone in; the message says who asked and from where.
+- Without JavaScript the link's page cannot read what follows the `#`, so the person types the code.
+- Mail becomes a condition of signing in: an outage of the transport keeps new sign-ins of this method out, and running
+  sessions in.
+
+**Existing installations.** The method is off, and the sign-in page and session lengths stay as they are. The release
+brings two migrations, which run before its code does. `0058` only adds. `0059` changes `sessions`:
+
+- On Postgres it replaces two constraints and adds four columns.
+- On D1 it rebuilds the table. Dropping it would delete, by cascade, the rows of the five tables that hang on it
+  (`auth_codes`, `oauth_grants`, `oauth_codes`, `oauth_refresh_tokens`, `oauth_device_authorizations`), so the file
+  keeps them aside and restores them. A test derives that list from the schema and compares every row. A sign-in
+  opened while the file runs may be lost, and the person signs in again. An operator rehearses it on a copy first
+  ([the procedure](../reference/cloudflare-platform.md#rehearse-a-table-rebuild-on-a-copy-of-iams-d1)).
+- **Going back to the release before** needs no migration back. It inserts sessions with its own list of columns, which
+  the new ones do not disturb, and refuses a session of a method it does not know: those people sign in again once the
+  newer release is back, and password and OIDC keep working.
+
+Switching the method on takes the new variables, which an installation's workflow passes after `platform init` runs
+again on Cloudflare, or which are set on the `iam` service elsewhere.
+
+## Alternatives considered
+
+### A link alone
+
+Rejected. It cannot sign in an installed web app, or the computer beside the phone that holds the mail.
+
+### A code alone
+
+Rejected. It is typed on every sign-in, and a person can be talked into reading it to someone. With the link beside it,
+most people never use it.
+
+### A link that signs in as it opens
+
+Rejected. A scanner spends it, and a page that posts by itself is no better: some scanners run scripts.
+
+### A link that works only in the browser that asked
+
+Rejected. It fails for everybody who reads mail on another device, and in-app browsers of mail applications make it fail
+on the same one. It would stop the person who was sent somebody else's request; the page names the request instead.
+
+### Tell the person that an address is not known
+
+Rejected. It is the friendlier page and a list of an application's clients for whoever asks.
+
+### A salted hash of the code in the database
+
+Rejected. The salt sits beside it, and a million hashes take a second.
+
+### Slide the session on IAM's sign-in page
+
+Rejected. The page is passed only when an application's own session ends, so a person who works every day would not be
+seen for a month at a time.
+
+### Keep the list of methods in a CHECK
+
+Rejected. It catches a typo the type already catches, and each new method costs a rebuild of the most referenced table
+in IAM.

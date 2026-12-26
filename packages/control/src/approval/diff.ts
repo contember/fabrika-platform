@@ -147,6 +147,7 @@ export function classifyAccess(baseline: AccessSnapshot, candidate: AccessSnapsh
 	compareFileAdoptions(changes, baseline, candidate)
 	compareDataLoss(changes, baseline, candidate)
 	compareSqlStatements(changes, baseline, candidate)
+	compareStorage(changes, baseline, candidate)
 	// The candidate's row of an endpoint, or the baseline's for a removed one.
 	const rows = new Map([...baseline.contract?.endpoints ?? [], ...candidate.contract?.endpoints ?? []].map((row) => [row.id, row]))
 	const list = changes.list.map((change) => withAudience(change, changes.reaching.get(subjectKey(change.subject)), rows))
@@ -282,6 +283,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	changes.add(application, ...peopleChanges(baseline, candidate))
 	changes.add(application, ...terminalChanges(baseline, candidate))
 	changes.add(application, ...notificationsChanges(baseline, candidate))
+	changes.add(application, ...realtimeChanges(baseline, candidate))
 	changes.add(application, ...databaseChanges(baseline, candidate))
 	const mountsShown = compareEndpoints(changes, baseline, candidate)
 	changes.add(
@@ -1205,17 +1207,38 @@ function compareFileAdoptions(changes: Changes, baseline: AccessSnapshot, candid
 /**
  * The statements of a new or changed migration file that delete or overwrite stored data, or that are not known to keep
  * every stored value, each its own line: access is unchanged, but no later deploy brings the data back, so a person approves it on a
- * protected environment and the platform backs the data up before it runs. A file the baseline holds unchanged has run
- * already.
+ * protected environment, and the platform backs an environment that holds data up, or records a restore point, before it
+ * runs. A file the baseline holds unchanged has run already.
  */
 function compareDataLoss(changes: Changes, baseline: AccessSnapshot, candidate: AccessSnapshot): void {
+	// On Postgres through Hyperdrive no platform backup runs first (ADR-0065 §10): the line says whose backups there are.
+	const backups = candidate.storage === 'postgres' ? `; ${OPERATOR_BACKUPS}` : ''
 	for (const loss of dataLossBeyond(baseline.migrations, candidate)) {
 		const { does, what } = dataLossWords(loss)
 		changes.add(
 			subjectOf('migration', loss.file),
-			...ruled('migration.deletes-data', [closer('deletes-data', `${migrationName(loss.file)} ${does}: ${what}`, 'neutral')]),
+			...ruled('migration.deletes-data', [closer('deletes-data', `${migrationName(loss.file)} ${does}: ${what}${backups}`, 'neutral')]),
 		)
 	}
+}
+
+/** What a data change on Postgres through Hyperdrive runs behind: its cluster operator's backups, never the platform's. */
+const OPERATOR_BACKUPS = "the platform takes no backup before it, because the environment's Postgres is its operator's, who keeps its backups"
+
+/**
+ * The storage the application chose in `fabrika.config.ts` (Postgres through Hyperdrive on Cloudflare, ADR-0065). It
+ * admits no one, so the line is neutral, but whoever approves should know where the environment's data lives and who
+ * backs it up. A storage never changes once a run deployed: the deploy, the pull request check and a plan then refuse a
+ * candidate whose storage differs from the publication before they classify (`storageChangeRefusal` in `publish.ts`), so
+ * the line stands on a first publication, or on one after publications whose deploys all failed, and no data ever moves
+ * between two stores.
+ */
+function compareStorage(changes: Changes, baseline: AccessSnapshot, candidate: AccessSnapshot): void {
+	if (candidate.storage !== 'postgres' || baseline.storage === 'postgres') return
+	const application = subjectOf('application', candidate.contract?.app ?? baseline.contract?.app ?? '')
+	const line =
+		`The application keeps its data in Postgres through Hyperdrive, not in its Durable Object's SQLite: ${OPERATOR_BACKUPS}, and Control serves no data operation of it`
+	changes.add(application, ...ruled('application.database', [neutral(line)]))
 }
 
 /**
@@ -2756,6 +2779,23 @@ function notificationsChanges(baseline: ContractArtifact, candidate: ContractArt
 				"The application notifies people through Web Push: it gains the push rows under `/__fabrika/push`, and announces notifications through the browsers' push services",
 			)
 			: narrowing('The application no longer notifies people through Web Push'),
+	])
+}
+
+/**
+ * A live connection (ADR-0105): the declaration gives the application the framework's rows under `/__fabrika/live`. Its
+ * open pages hear that something they show changed, and read it again under the same access.
+ */
+function realtimeChanges(baseline: ContractArtifact, candidate: ContractArtifact): RuledLine[] {
+	const before = baseline.realtime === true
+	const after = candidate.realtime === true
+	if (before === after) return []
+	return ruled('application.realtime', [
+		after
+			? widening(
+				"A signed-in person's open page holds a live connection (`/__fabrika/live`) and hears when something it shows changed, never what",
+			)
+			: narrowing("People's open pages no longer hold a live connection"),
 	])
 }
 

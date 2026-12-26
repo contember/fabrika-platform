@@ -19,6 +19,7 @@ import {
 	isAnyOfList,
 	isDigest,
 	isRelayPath,
+	LIVE_SOCKET_PATH,
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
 	mayRequireLiveSession,
@@ -333,6 +334,17 @@ export const proxyEndpointRowSchema = z.union([
 		response: z.enum(['file', 'inline-file']).optional(),
 		cache: z.union([z.literal('immutable'), z.object({ maxAgeSeconds: z.number().int().min(1).max(MAX_CACHE_AGE_SECONDS) }).strict()]).optional(),
 		authorization: z.literal('forward').optional(),
+	}).strict(),
+	// The live connection's row (ADR-0105): one fixed path, a person who holds the application, no body and no other origin.
+	z.object({
+		...endpointRuleFields,
+		kind: z.literal('live'),
+		method: z.literal('GET'),
+		path: z.literal(LIVE_SOCKET_PATH),
+		admission: z.null(),
+		callers: z.tuple([z.literal('human')]),
+		requirement: z.object({ kind: z.literal('member') }).strict(),
+		delegation: z.null(),
 	}).strict(),
 	// A relay row (ADR-0100): any media type up to its bound, below a terminal wildcard, the caller's own Authorization
 	// forwarded; the only row of the methods PUT, PATCH and DELETE.

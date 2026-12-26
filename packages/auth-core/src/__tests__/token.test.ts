@@ -6,6 +6,7 @@ import {
 	type AccessTokenPayload,
 	accessTokenPayload,
 	buildAccessClaims,
+	isExternalPerson,
 	MAX_SESSION_ID_LENGTH,
 	parseAccessClaims,
 	principalKind,
@@ -350,6 +351,45 @@ describe('the session id of a person signed in', () => {
 	})
 })
 
+describe('the affiliation of a user token (ADR-0105)', () => {
+	const params = { iss: ISS, app: 'notes@prod', subject: 'user-1', type: 'user' as const, label: 'Ann', permissions: perms, issuedAt: 1, expiresAt: 2 }
+	const parsed = (claims: unknown) => parseAccessClaims(JSON.parse(JSON.stringify(claims)))
+
+	test('it round-trips, and only an internal person is not external', () => {
+		for (const [affiliation, external] of [['internal', false], ['external', true]] as const) {
+			const claims = parsed(buildAccessClaims({ ...params, affiliation }))
+			expect(claims?.aff).toBe(affiliation)
+			expect(claims !== null && isExternalPerson(claims)).toBe(external)
+		}
+	})
+
+	test('a token without the claim is accepted and counts as external', () => {
+		const claims = parsed(buildAccessClaims(params))
+		expect(claims?.ptype).toBe('user')
+		expect(claims !== null && 'aff' in claims).toBe(false)
+		expect(claims !== null && isExternalPerson(claims)).toBe(true)
+	})
+
+	test('an unknown value, or the claim on a token of anyone but a person, rejects the whole token', () => {
+		for (const aff of ['Internal', 'partner', '', 7, null, true, ['internal']]) {
+			expect(parseAccessClaims({ ...buildAccessClaims(params), aff })).toBeNull()
+		}
+		for (
+			const claims of [
+				buildAccessClaims({ ...params, type: 'service' }),
+				buildAccessClaims({ ...params, type: undefined }),
+				buildAccessClaims({ ...params, type: 'job', workload: 'digest' }),
+			]
+		) {
+			expect(parseAccessClaims(claims)).not.toBeNull()
+			expect(parseAccessClaims({ ...claims, aff: 'internal' })).toBeNull()
+			expect(isExternalPerson(claims)).toBe(false)
+		}
+		expect(() => buildAccessClaims({ ...params, type: 'service', affiliation: 'internal' })).toThrow('Only a user token')
+		expect(() => buildAccessClaims({ ...params, type: undefined, affiliation: 'external' })).toThrow('Only a user token')
+	})
+})
+
 describe('the session mark of a principal token', () => {
 	const sessionParams = {
 		iss: ISS,
@@ -481,6 +521,46 @@ describe('the compact layout of global grants', () => {
 		const entriesBytes = (await sign(accessTokenPayload(claims, 'entries'))).length
 		expect(JSON.parse(await signAccessClaims(claims, entriesBytes, sign))).not.toHaveProperty('gperms')
 		expect(JSON.parse(await signAccessClaims(claims, entriesBytes - 1, sign))).toHaveProperty('gperms', ['order.read', 'order.write'])
+	})
+
+	test('the affiliation gives way before a token changes its layout or is refused, so one that fitted without it is signed as it was', async () => {
+		const sign = (payload: AccessTokenPayload) => Promise.resolve(JSON.stringify(payload))
+		const affiliated = { ...claims, aff: 'internal' as const }
+		const bytes = async (layout: 'entries' | 'compact', of = claims) => (await sign(accessTokenPayload(of, layout))).length
+		const signed = async (bound: number) => await signAccessClaims(affiliated, bound, sign)
+		expect(await signed(await bytes('entries', affiliated))).toBe(await sign(accessTokenPayload(affiliated, 'entries')))
+		for (const bound of [await bytes('entries', affiliated) - 1, await bytes('entries')]) {
+			expect(await signed(bound)).toBe(await sign(accessTokenPayload(claims, 'entries')))
+		}
+		// Only the compact layout fits: with the claim while there is room for it, without it below that.
+		expect(await signed(await bytes('compact', affiliated))).toBe(await sign(accessTokenPayload(affiliated, 'compact')))
+		expect(await signed(await bytes('compact'))).toBe(await sign(accessTokenPayload(claims, 'compact')))
+	})
+
+	test('the session id gives way first, then the affiliation, and then the layout', async () => {
+		const sign = (payload: AccessTokenPayload) => Promise.resolve(JSON.stringify(payload))
+		const affiliated = { ...claims, session: true as const, aff: 'internal' as const }
+		const plain = { ...claims, session: true as const }
+		const named = { ...affiliated, sid: '0190a0a0-0000-7000-8000-0000000000e1' }
+		const forms: AccessTokenPayload[] = []
+		for (const layout of ['entries', 'compact'] as const) {
+			for (const  of of[named, affiliated, plain]) forms.push(accessTokenPayload(of, layout))
+		}
+		const texts = await Promise.all(forms.map(sign))
+		const fitting = (bound: number) => texts.find((text) => text.length <= bound) ?? texts.at(-1)
+		const longest = Math.max(...texts.map((text) => text.length))
+		const signedAs = new Set<string>()
+		for (let bound = longest + 1; bound > 0; bound--) {
+			const token = await signAccessClaims(named, bound, sign)
+			expect(token).toBe(fitting(bound) ?? '')
+			signedAs.add(token)
+			// Whatever fitted before the session id existed fits still, and is the same token.
+			const before = await signAccessClaims(affiliated, bound, sign)
+			if (before.length <= bound) expect(token.length).toBeLessThanOrEqual(bound)
+			if (JSON.parse(token).sid === undefined) expect(token).toBe(before)
+		}
+		// Every form is reached but the compact ones a shorter entries form already covers.
+		expect([...signedAs]).toEqual(texts.filter((text, index) => texts.slice(0, index).every((earlier) => earlier.length > text.length)))
 	})
 
 	test('a claims set without a global grant is signed once, in the entries layout, whatever the bound', async () => {

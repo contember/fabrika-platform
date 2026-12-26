@@ -25,6 +25,7 @@ import { iamFeatures, type IamFeaturesPort } from './iam-features'
 import { iamProvisioningClient } from './iam-provisioning'
 import { iamAdminSchema, type IamSchemaPort } from './iam-schema'
 import { iamBrandSource, type InstallationBrandSource } from './installation-brand'
+import { type LiveKeysPort, VaultLiveKeys } from './live-keys'
 import type { MailRelay } from './mail-relay/queue'
 import { iamMembershipKeyIssuer, type MembershipTransportPort, VaultMembershipTransport } from './membership-transport'
 import {
@@ -128,6 +129,7 @@ export async function buildRunDeps(env: Env, provider: ControlProvider): Promise
 		...platformTransportDeps(env),
 		...tokenKeyDeps(env),
 		...pushKeyDeps(env),
+		...liveKeyDeps(env),
 		...opsKeyDeps(env),
 		// A deploy that brings a migration asks the object first (ADR-0069 §3); without the channel it never deploys.
 		...(opsTransport === undefined ? {} : { ops: opsTransport }),
@@ -157,6 +159,11 @@ export function tokenKeyDeps(env: Env): { tokenKeys?: TokenKeysPort } {
 /** The push keys live in the vault too, so a contract that notifies does not deploy on an installation without one. */
 export function pushKeyDeps(env: Env): { pushKeys?: PushKeysPort } {
 	return env.FABRIKA_CONTROL_VAULT_KEY === undefined ? {} : { pushKeys: new VaultPushKeys(repositories(env).pushKeys, () => vault(env)) }
+}
+
+/** The keys of live connections live in the vault too, so a contract that has them does not deploy on an installation without one. */
+export function liveKeyDeps(env: Env): { liveKeys?: LiveKeysPort } {
+	return env.FABRIKA_CONTROL_VAULT_KEY === undefined ? {} : { liveKeys: new VaultLiveKeys(repositories(env).liveKeys, () => vault(env)) }
 }
 
 /** The ops keys live in the vault, so an installation without one keeps none, and a deploy at a gated release fails. */

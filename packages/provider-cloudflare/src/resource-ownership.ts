@@ -23,6 +23,7 @@ const d1Schema = z.array(z.object({ uuid: z.string(), name: z.string() }).passth
 const bucketSchema = z.object({ name: z.string() }).passthrough()
 const queuesSchema = z.array(
 	z.object({
+		queue_id: z.string().optional(),
 		queue_name: z.string(),
 		consumers: z.array(
 			z.object({ script: z.string().optional(), script_name: z.string().optional(), dead_letter_queue: z.string().optional() }).passthrough(),
@@ -133,7 +134,12 @@ function accountLookup(options: WorkerSecretsOptions, signal: AbortSignal): (res
 			}
 			case 'r2_bucket': {
 				const url = `${accountUrl(options)}/r2/buckets/${encodeURIComponent(remote)}`
-				const result = await cloudflareResult(options, what, url, { method: 'GET', nullOn: 404, signal })
+				const result = await cloudflareResult(options, what, url, {
+					method: 'GET',
+					nullOn: 404,
+					bucketJurisdiction: resource.jurisdiction,
+					signal,
+				})
 				if (result === null) return null
 				if (!bucketSchema.safeParse(result).success) throw new Error(`cloudflare: ${what}: unexpected response`)
 				return { boundBy: (bindings) => bindsAny(r2BindingSchema, bindings, (b) => b.bucket_name === remote) }

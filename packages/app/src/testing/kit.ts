@@ -20,6 +20,7 @@ import {
 	FABRIKA_CONTRACT_DIGEST,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
+	FABRIKA_LIVE_KEYS,
 	FABRIKA_TOKEN_KEYS,
 	type IamGrantRpc,
 	type IamMembershipRpc,
@@ -93,6 +94,7 @@ import {
 	type TestTerminal,
 } from './caller'
 import { solveChallengeAt } from './challenge'
+import { RecordingLive, type TestLiveEnd } from './live'
 import {
 	credentialCallers,
 	type JobCredential,
@@ -297,6 +299,11 @@ export interface TestKit<C extends AnyContract> {
 	 * `transportMailKey(kit.mailKeyScope, key)`. Under `mail: 'none'` nothing reaches it.
 	 */
 	readonly mail: MemoryEmailSender
+	/**
+	 * What the application ended through `ctx.live.close`, each after its site committed, the oldest first. The hub is told
+	 * in the background, so `await kit.drain()` comes before the look.
+	 */
+	readonly live: { readonly closed: readonly TestLiveEnd[] }
 	/** Whose keys this kit's prefix separates: `mailKeyPrefix(kit.mailKeyScope)` is what a job's key gets in front. */
 	readonly mailKeyScope: MailKeyScope
 	/**
@@ -456,21 +463,37 @@ export function standInIamKit<C extends AnyContract>(
 	return { kit, standIn }
 }
 
+/** The runs a `ctx.kick` started. One a job kicked counts as part of that job's run, which waits for it. */
+export interface KickedRuns {
+	/** Whether one a request kicked still runs. */
+	running(): boolean
+	/** Resolves once none a request kicked runs any more. */
+	ended(): Promise<void>
+	/** Cancels every one, as the process's own stop does; no kick starts a run after it. */
+	stop(): void
+}
+
 /** A booted kit, and its stand-in IAM unless it was given a membership transport. */
 export interface BootedTestKit<C extends AnyContract> {
 	readonly kit: TestKit<C>
 	readonly standIn: KitMembership | null
 	/** The caller `value` is when `testCaller` or `acceptInvitation` of this kit made it; `undefined` for any other value. */
 	callerOf(value: unknown): TestCaller | undefined
+	/** One run of any job by its name, which waits for no kicked run, unlike `kit.runJob`: only its lease keeps two apart. */
+	runScheduledJob(name: string, options?: JobRunOptions): Promise<JobRunResult>
+	readonly kicked: KickedRuns
 }
 
 /** What only `fabrika app dev`'s kit boots with, never a test's. */
-export type DevBootOptions = Pick<BootOptions, 'repeatableChallengeToken'>
+export interface DevBootOptions extends Pick<BootOptions, 'repeatableChallengeToken' | 'live'> {
+	/** `FABRIKA_LIVE_KEYS` of the hub in `live`, as a deploy hands them where a hub runs. */
+	readonly liveKeys?: string
+}
 
 export function bootTestKit<C extends AnyContract>(
 	app: ContractImplementation<C>,
 	options: TestKitOptions,
-	dev: DevBootOptions = {},
+	{ liveKeys = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'), ...dev }: DevBootOptions = {},
 ): BootedTestKit<C> {
 	refuseInProduction('@fabrika/app/testing')
 	const name = app.contract.vocabulary.app
@@ -585,6 +608,7 @@ export function bootTestKit<C extends AnyContract>(
 	if (layer !== null) {
 		heldLayers.get(layer)?.retire()
 	}
+	const recordedLive = new RecordingLive()
 	const application: ContractApp = boot(app, {
 		compiledContract,
 		environment: {
@@ -598,6 +622,7 @@ export function bootTestKit<C extends AnyContract>(
 				...connectVariablesOf,
 				...workloadVariables,
 				...tokenVariables,
+				...(artifact.realtime === true ? { [FABRIKA_LIVE_KEYS]: liveKeys } : {}),
 			},
 			application: options.env ?? {},
 		},
@@ -612,6 +637,7 @@ export function bootTestKit<C extends AnyContract>(
 		// The kit runs on Bun, whose fetch presents a declared client certificate; `env` holds its variables.
 		presentsClientCertificates: true,
 		...(options.pushKey === null ? {} : { pushKey: options.pushKey ?? TEST_PUSH_KEY }),
+		...(artifact.realtime === true ? { live: recordedLive } : {}),
 		...dev,
 		...(options.revealHandlerErrors === undefined ? {} : { revealHandlerErrors: options.revealHandlerErrors }),
 		membership,
@@ -800,6 +826,7 @@ export function bootTestKit<C extends AnyContract>(
 			...(caller.email === null ? {} : { email: caller.email }),
 			// As `mintToken` signs a session's token; a person's key and an agent's grant carry no session.
 			...(agent !== undefined || typeof caller.session !== 'string' ? {} : { session: true, sessionId: caller.session }),
+			...(caller.kind === 'human' ? { affiliation: caller.affiliation } : {}),
 			...(terminal === null ? {} : { terminal: { id: terminal.id, label: terminal.label } }),
 			permissions,
 			issuedAt: now,
@@ -1166,11 +1193,14 @@ export function bootTestKit<C extends AnyContract>(
 			openIdentification,
 			identification: (id: string) => identifications?.stateOf(id),
 			mail,
+			live: Object.freeze({ closed: recordedLive.closed }),
 			mailKeyScope,
 			signToken,
 			solveChallenge: (procedure: object) => solveChallengeAt(kitFetch, new URL(challengeUrl(procedure), origin).href),
 		}),
 		standIn,
 		callerOf: (value) => [...memberships.keys()].find((caller) => caller === value),
+		runScheduledJob: (name, runOptions) => call(async () => await application.jobs.run(name, runOptions)),
+		kicked: { running: () => background.size > 0, ended: drainBackground, stop: () => application.stopKicks() },
 	}
 }

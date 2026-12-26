@@ -29,3 +29,15 @@ function migrationsWhere(included: (file: string) => boolean): string {
 		.map((f) => readFileSync(join(MIGRATIONS_DIR, f), 'utf8'))
 		.join('\n')
 }
+
+/**
+ * A migration's statements, comments dropped, to apply one at a time as `wrangler d1 migrations apply` does: Bun's
+ * `Database.exec()` swallows a step error and runs on.
+ */
+export function migrationStatements(file: string): string[] {
+	return migrationFile(file)
+		.replace(/--[^\n]*/g, '')
+		.split(';')
+		.map((statement) => statement.trim())
+		.filter((statement) => statement !== '')
+}

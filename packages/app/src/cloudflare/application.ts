@@ -47,6 +47,7 @@ import {
 	instanceKeySource,
 } from './bindings.js'
 import { importInProgress } from './import.js'
+import { assertObjectJurisdiction } from './jurisdiction.js'
 import { type BarrierEvent, MaintenanceBarrier, r2MaintenanceStore } from './maintenance.js'
 import {
 	markBooted,
@@ -337,7 +338,7 @@ export function registerApplication(load: ImplementationLoader, options: Contrac
 }
 
 /** The isolate's `unhandledrejection` event. Listening leaves the runtime's own handling, its log line, in place. */
-function globalRejectionEvents(): CrashEvents {
+export function globalRejectionEvents(): CrashEvents {
 	return {
 		listen(listener) {
 			const rejection = (event: Event) => listener('unhandled_rejection', Reflect.get(event, 'reason'))
@@ -513,7 +514,7 @@ async function attachOnce(
  * The first failed boot of a streak on the log, which a local run shows where it keeps no trace: a `BootError` lists the
  * framework's own problems; anything else, which application code may have thrown, is only its code.
  */
-function logBootFailure(error: unknown, scrubber: Scrubber): void {
+export function logBootFailure(error: unknown, scrubber: Scrubber): void {
 	console.error(error instanceof BootError ? scrubber.scrub(`fabrika: ${error.message}`) : 'fabrika: the application did not boot: boot_failed')
 }
 
@@ -543,8 +544,8 @@ type Outcome =
 	| { readonly pending: true; readonly held: boolean; readonly migration: OpsMigrationFailure | null }
 
 /** The wait after an instance's first failed boot before an event boots again; it doubles with each failure, to the cap. */
-const BOOT_RETRY_MS = 1_000
-const BOOT_RETRY_CAP_MS = 60_000
+export const BOOT_RETRY_MS = 1_000
+export const BOOT_RETRY_CAP_MS = 60_000
 
 /** The alarm armed at `next`, or deleted when nothing is pending; inside a transaction it commits with it. */
 async function armAlarm(storage: ApplicationStorage, next: Date | null): Promise<void> {
@@ -573,7 +574,7 @@ async function projectWakes(setup: ApplicationSetup, transaction: Session): Prom
 }
 
 /** A run the alarm took the lease for, handed to `waitUntil`; the runner logs and reports its own failures. */
-async function runScheduled(scheduler: JobScheduler, job: string, fence: LeaseFence, clock: JobClock): Promise<void> {
+export async function runScheduled(scheduler: JobScheduler, job: string, fence: LeaseFence, clock: JobClock): Promise<void> {
 	try {
 		await scheduler.run(job, fence, { clock })
 	} catch {
@@ -615,6 +616,7 @@ export class FabrikaApplication {
 	readonly #clock: JobClock
 
 	constructor(state: ApplicationState, env: Readonly<Record<string, unknown>>) {
+		assertObjectJurisdiction(env, state)
 		this.#state = trackedState(state)
 		this.#env = env
 		this.#setup = registered

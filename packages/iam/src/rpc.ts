@@ -51,7 +51,7 @@ import type {
 import { IAM_APP } from './admin/router'
 import { mintFromGrant } from './agent-grant'
 import { resolveCaller, verifiedTokenAuthor } from './auth'
-import { auditLabelOf } from './db'
+import { agentActor, auditLabelOf } from './db'
 import { approveDeviceAuthorization, denyDeviceAuthorization, inspectDeviceAuthorization, listOwnDeviceAuthorizations } from './device'
 import type { Env, RequestContext } from './env'
 import { exchangeAuthCode } from './handoff'
@@ -367,8 +367,7 @@ export function createIamRpc(
 							resourceId: event.resourceId ?? null,
 							diff: event.diff,
 							metadata: event.metadata,
-							actorId: author.act === undefined ? null : `oauth:${author.act.grant}`,
-							actorLabel: author.act?.label ?? null,
+							...agentActor(author.act ?? null),
 						})
 					})
 					.catch((err: unknown) => {

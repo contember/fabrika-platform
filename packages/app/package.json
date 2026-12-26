@@ -1,6 +1,6 @@
 {
 	"name": "@fabrika/app",
-	"version": "0.9.0-dev.112",
+	"version": "0.9.0-dev.113",
 	"type": "module",
 	"sideEffects": [
 		"./src/testing/index.ts",
@@ -36,6 +36,11 @@
 			"bun": "./src/cloudflare.ts",
 			"types": "./src/cloudflare.ts",
 			"default": "./src/cloudflare.ts"
+		},
+		"./cloudflare-postgres": {
+			"bun": "./src/cloudflare-postgres.ts",
+			"types": "./src/cloudflare-postgres.ts",
+			"default": "./src/cloudflare-postgres.ts"
 		},
 		"./contract": {
 			"bun": "./src/contract/index.ts",
@@ -137,7 +142,8 @@
 		"@fabrika/platform-node": "workspace:*",
 		"@fabrika/proxy-core": "workspace:*",
 		"altcha-lib": "2.6.0",
-		"jose": "^5.9.0"
+		"jose": "^5.9.0",
+		"postgres": "3.4.11"
 	},
 	"peerDependencies": {
 		"@happy-dom/global-registrator": "^20.11.2",

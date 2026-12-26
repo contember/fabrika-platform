@@ -5,7 +5,7 @@
 //   docker run --rm -d --network host --tmpfs /var/lib/postgresql/data -e PGPORT=55433 -e POSTGRES_PASSWORD=postgres -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 postgres:17 -c listen_addresses=127.0.0.1
 //   FABRIKA_TEST_POSTGRES_URL=postgres://postgres:postgres@127.0.0.1:55433/postgres bun test packages/db/src/__tests__/data-ergonomics.test.ts
 
-import { openPostgres } from '@fabrika/db/postgres'
+import { openTestPostgres } from '@fabrika/db/testing'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
@@ -49,7 +49,7 @@ beforeAll(async () => {
 		await sql.unsafe(`set search_path to ${schema}; ${FRAMEWORK_MIGRATIONS.map((file) => file.sql).join('\n')} ${migration}`)
 		await sql.unsafe(`insert into ${schema}.projects (id, org_id, title) values ('p1', 'o1', 'One'), ('p2', 'o1', 'Two'), ('p3', 'o2', 'Three')`)
 	})
-	database = openPostgres({ url: url ?? '', schema, max: 4 })
+	database = openTestPostgres({ url: url ?? '', schema, max: 4 })
 	const layer = scoped(tables)
 	bindScopedDatabase(layer, { database, capabilities: alice })
 	data = dataAccessOf(layer)

@@ -4,6 +4,7 @@ import { AppName } from '../../../access/lib/app-names'
 import { trimmedQueryValue } from '../../../access/lib/format'
 import { Icon } from '../../../components/Icon'
 import { QuerySearch } from '../../../components/QuerySearch'
+import { reloadable } from '../../../components/Reloadable'
 import { Status } from '../../../components/Status'
 import { EmptyState, Table } from '../../../components/Table'
 import { fmtStamp } from '../../../lib/format'
@@ -31,7 +32,7 @@ export default createPage()
 		return { page }
 	})
 	.route('/access/audit/auth-log')
-	.render(({ params, data }) => {
+	.render(reloadable(({ params, data }) => {
 		const navigate = useNavigate()
 		const rows = data.page.items
 		const current: AuthFilterParams = { principalId: params.principalId, requestId: params.requestId, decision: params.decision }
@@ -142,7 +143,7 @@ export default createPage()
 				</div>
 			</>
 		)
-	})
+	}))
 
 /** Where the request came from: the address the ingress saw, then the user agent, cut to one line. */
 function ClientAddress({ ip, userAgent }: { ip: string | null; userAgent: string | null }) {

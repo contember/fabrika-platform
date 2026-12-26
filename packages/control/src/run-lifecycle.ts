@@ -6,14 +6,17 @@ import {
 	FABRIKA_EGRESS_REFUSED_HOSTS,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
+	FABRIKA_LIVE_KEYS,
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_PROXY_SECRET,
 	FABRIKA_PUSH_KEYS,
+	FABRIKA_SUSPENDED,
 	FABRIKA_TOKEN_KEYS,
 	isFrameworkVariableName,
 	MANAGED_VARIABLE_NAMES,
 	type OpsMode,
 	parseManagedEnvironment,
+	SUSPENDED_VALUE,
 } from '@fabrika/auth-core'
 import type { RunLogLine } from '@fabrika/control-contract'
 import { OPERATIONS_MANAGED_ENVIRONMENT_KEYS, operationsManagedEnvironment } from '@fabrika/operations-contract/ingest'
@@ -78,6 +81,7 @@ import {
 	pendingMigrations,
 	recordedFilesLocation,
 	recordedMaintenance,
+	recordedObjectJurisdiction,
 	recordedObjects,
 	runningBackup,
 	startMigration,
@@ -119,6 +123,7 @@ import { narrowingOf } from './iam-narrowing'
 import { holdsRelationActions, type IamSchemaPort, isIamUnavailable, writeIamSchema } from './iam-schema'
 import type { InstallationBrandSource } from './installation-brand'
 import { acquireLease, type Lease, LEASE_TTL_MS, type LeaseClock, type LeaseFence, namespaceLeaseKey, runLeaseKey } from './lease'
+import { declaresRealtime, type LiveKeysPort } from './live-keys'
 import {
 	type InstallationMail,
 	installationMailEnvironment,
@@ -219,6 +224,11 @@ export interface RunDeps {
 	 * declares notifications does not deploy.
 	 */
 	pushKeys?: PushKeysPort
+	/**
+	 * The keys of each environment's live connections, sealed in the vault (ADR-0105); absent without a vault, and then a
+	 * contract that declares them does not deploy to a provider that runs a hub.
+	 */
+	liveKeys?: LiveKeysPort
 	/** Each environment's ops key, sealed in the vault (ADR-0069); absent without a vault, and then a gated deploy fails. */
 	opsKeys?: OpsKeysPort
 	/**
@@ -598,6 +608,42 @@ const assertDeclaredSecretsSet = async (
 			missing.map((name) => `\`${name}\``).join(', ')
 		} (\`pipeline.secrets\`); set them in the console, then deploy again`,
 	)
+}
+
+/**
+ * An environment on Postgres keeps its provisioning URL in the application secret the approved config names
+ * (`ProviderApprovedAccess.provisioningSecret`). A variable of that name is refused before any provider step: variables
+ * reach the build and are no secrets, so the URL would leave the deploy. Control checks the candidate's access before it
+ * publishes, and the approved access again before the provider. The runner refuses such a job too. A missing secret is the provider's to refuse. Names only, never a value.
+ */
+const assertProvisioningSecretKept = (access: ProviderApprovedAccess | undefined, env: string, vars: Readonly<Record<string, string>>): void => {
+	const name = access?.provisioningSecret
+	if (name === undefined) return
+	if (Object.hasOwn(vars, name)) {
+		throw new Error(
+			`environment \`${env}\` has a variable \`${name}\`, the name its database's provisioning URL is read from (\`database.provisioningSecret\`): the URL is a credential, and variables reach the build; delete the variable and set \`${name}\` as a secret`,
+		)
+	}
+}
+
+/**
+ * The jurisdiction a deploy keeps the environment's objects in (ADR-0113): the recorded one, else the provider's answer,
+ * recorded before the deploy that may create them, so a deploy that fails halfway leaves the next one the same objects.
+ */
+async function placeObjects(
+	deps: RunDeps,
+	environment: ProviderEnvironment,
+	dryRun: boolean,
+	invocation: RunInvocation,
+): Promise<string | null> {
+	const { appId, env } = environment
+	const recorded = await recordedObjectJurisdiction(deps, { appId, env })
+	if (recorded !== null) return recorded
+	const placed = await deps.provider.objectJurisdiction?.({ environment, signal: invocation.work.signal }) ?? null
+	if (placed !== null && !dryRun) {
+		await invocation.write((fence) => deps.repositories.applicationObjects.recordJurisdiction(appId, env, placed, fence))
+	}
+	return placed
 }
 
 /** The row reached a terminal state before this invocation's write: nothing is left for it to do. */
@@ -1122,6 +1168,9 @@ async function deployUnder(
 				...(sourceBinding === undefined ? {} : { sourceBinding }),
 				...(sandbox === null ? {} : { workspaceBaseline: sandbox.baseline }),
 				validateAccess: async (access, row) => {
+					// Before the candidate publishes: a published snapshot is what the proxy and IAM serve, so a run refused after
+					// publication would already have changed the environment's access.
+					assertProvisioningSecretKept(access, row.env, await resolveVars(deps.repositories.registry, app.id, row.env))
 					// A published snapshot is what the next proxy table serves, so an IAM that cannot is refused before it.
 					await assertIamServes(deps.iamFeatures, access.contract, invocation.work.signal)
 					// Publishing is what routes a member, so it is refused like a registry write that would take a sibling's host.
@@ -1187,6 +1236,9 @@ async function deployUnder(
 		// Resolved here rather than at the provider call, so a reserved secret name fails before any effect.
 		const secrets = await resolveSecrets(deps, app.id, appEnv)
 		assertUnmanagedNames('secret', app.id, Object.keys(secrets))
+		// Checked again here: a deploy that publishes nothing (a dry run, a redeploy of the published snapshot) reached no
+		// publication, and a variable may have been set since.
+		assertProvisioningSecretKept(registration.environment.access, appEnv.env, vars)
 		const managedEnvironment: Record<string, string | null> = {
 			[FABRIKA_RELEASE]: null,
 			[FABRIKA_IAM_ISSUER]: null,
@@ -1294,6 +1346,15 @@ async function deployUnder(
 		// Only an environment with a domain, at a release the provider serves the ops channel at, gets the digests (ADR-0069);
 		// `null` removes them after a downgrade.
 		const approvedAccess = registration.environment.access
+		// `null` where no hub runs, and the application then tells its pages to refresh by the clock (ADR-0105).
+		const liveHub = !dryRun && approvedAccess !== undefined && deps.provider.liveHub?.(approvedAccess) === true
+		const liveKeys = liveHub ? await reconcileLiveKeys(deps.liveKeys, app.id, appEnv.env, approvedContract) : null
+		managedEnvironment[FABRIKA_LIVE_KEYS] = liveKeys
+		// A suspension the provider's switch keeps (`ProviderSuspension`) survives the deploy: it writes the switch again, read
+		// under this run's lease, which the suspension takes too. An executor older than the name refuses the job instead of
+		// deploying the environment back online. `null` removes it from every other environment.
+		const switched = approvedAccess !== undefined && deps.provider.suspension?.covers(approvedAccess) === true
+		managedEnvironment[FABRIKA_SUSPENDED] = switched && approvedRow.suspended_at !== null ? SUSPENDED_VALUE : null
 		const hasDomain = appEnv.domain !== null && appEnv.domain !== ''
 		const opsChannel = !dryRun && hasDomain && approvedAccess !== undefined && deps.provider.opsChannel?.(approvedAccess) === true
 		// Once a provider accepts this deploy, the keys it hands are bound to its domain, and Control presents them nowhere else.
@@ -1324,7 +1385,13 @@ async function deployUnder(
 					+ `Let the ${operation} finish, then deploy the change on its own`,
 			)
 		}
-		if (deletingFiles.length > 0 && deps.provider.dataOperations !== undefined && !barrierInstalled) {
+		// Postgres through Hyperdrive (ADR-0065 §10): the cluster is its operator's, who backs it up. Control takes no backup of it,
+		// through the migration phase or the provider, and the approval of the data change is the guard on a protected one.
+		const operatorBackups = approvedAccess?.storage === 'postgres'
+		if (deletingFiles.length > 0 && operatorBackups) {
+			runLogs.log(`${named} may change stored data; the environment's Postgres is its operator's, who keeps its backups: Control takes none before it`)
+		}
+		if (deletingFiles.length > 0 && !operatorBackups && deps.provider.dataOperations !== undefined && !barrierInstalled) {
 			// Under the run's lease, after any earlier run of the environment settled: no other deploy of it creates data now.
 			const occupied = await environmentOccupied(deps, registration.environment, invocation.work.signal)
 			if (occupied !== null) {
@@ -1346,7 +1413,9 @@ async function deployUnder(
 				`${named} may change stored data and runs without a restore point: no deploy of this environment succeeded before, and the provider confirms that it holds no Worker and no storage of it`,
 			)
 		}
-		const backupBeforeMigrations = deletingFiles.length === 0 || deps.provider.dataOperations !== undefined ? null : { migrations: deletingFiles }
+		const backupBeforeMigrations = deletingFiles.length === 0 || operatorBackups || deps.provider.dataOperations !== undefined
+			? null
+			: { migrations: deletingFiles }
 		const sandboxKey = sandbox === null || dryRun ? null : await sandboxHostKey(deps, sandbox.namespaceId)
 		// Parsed once, before any provider effect: a provider writes what it is handed and checks none of it again.
 		const handed = parseManagedEnvironment(managedEnvironment)
@@ -1358,6 +1427,7 @@ async function deployUnder(
 			managedEnvironment[FABRIKA_PROXY_SECRET] ?? '',
 			// The VAPID private keys (ADR-0088 §9): each pair whole, and each private scalar on its own.
 			...(pushKeys ?? '').split(',').flatMap((pair) => [pair, pair.split(':')[1] ?? '']),
+			...(liveKeys ?? '').split(','),
 			...Object.values(workloadKeys.variables),
 			membershipKey ?? '',
 			platformMailKey ?? '',
@@ -1374,6 +1444,7 @@ async function deployUnder(
 		const filesLocation = pointer.filesLocation !== undefined
 			? pointer.filesLocation
 			: await recordedFilesLocation(deps, { appId: app.id, env: appEnv.env })
+		const objectJurisdiction = sandbox === null ? await placeObjects(deps, registration.environment, dryRun, invocation) : null
 		const deployRun = async (): Promise<DeployStatus> => {
 			let outcome: ProviderDeployOutcome
 			try {
@@ -1414,6 +1485,7 @@ async function deployUnder(
 					managedEnvironment: handed,
 					applicationObjects: objects,
 					...(filesLocation === null ? {} : { filesLocation }),
+					...(objectJurisdiction === null ? {} : { objectJurisdiction }),
 					...(backupBeforeMigrations === null ? {} : { backupBeforeMigrations }),
 					// The replaced version of a relocation's deploy must stop binding the old bucket at once.
 					...(reverting === null && !relocationDeploy ? {} : { rollback: true }),
@@ -1968,6 +2040,22 @@ async function reconcilePushKeys(
 	}
 	if (declaresNotifications(contract)) {
 		throw new Error('the contract declares notifications, and this installation cannot keep their keys (it needs FABRIKA_CONTROL_VAULT_KEY)')
+	}
+	return null
+}
+
+/** The keys of the environment's live connections (ADR-0105); `null` for a contract without them. */
+async function reconcileLiveKeys(
+	keys: LiveKeysPort | undefined,
+	appId: string,
+	env: string,
+	contract: ContractArtifact | null,
+): Promise<string | null> {
+	if (keys !== undefined) {
+		return keys.reconcile(appId, env, contract)
+	}
+	if (declaresRealtime(contract)) {
+		throw new Error('the contract declares realtime, and this installation cannot keep its keys (it needs FABRIKA_CONTROL_VAULT_KEY)')
 	}
 	return null
 }

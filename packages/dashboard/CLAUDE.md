@@ -46,7 +46,7 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   `iamAdministrationScope` of its permissions says whether of the installation or of some applications' people,
   ADR-0058) and `appPeople.apps`. `mayOpen` gives each rail page the rule its LOADER needs, so a page in the rail loads: the
   overview and Fleet need `app.manage`, `namespace.manage` and `deploy.read` globally (what Control asks for `fleet.list`), Applications `app.manage` globally,
-  Deploy runs `deploy.read` in any scope, Operations `operations.read` in any scope, Access's Users any IAM administration, every other Access page (External applications included) and
+  Deploy runs `deploy.read` in any scope, Data `data.read` in any scope, Operations `operations.read` in any scope, Access's Users any IAM administration, every other Access page (External applications included) and
   Settings → Branding, Passwords and Provisioning the installation's, Settings → Provider backups `namespace.manage` globally, and Settings itself any one of its tiles. The root layout drops the rest,
   answers a hidden page reached by URL with "not available", and shows the no-access page when nothing is left. A
   part no service answered is `null` and reads as usable, so an outage still shows its own page. Controls use
@@ -107,9 +107,14 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
 - **An application's page is one tab per task** (`components/app/AppFrame.tsx`, `routes/apps/*`): Overview, Deploys,
   Data, Secrets and variables, Access, Approvals, Settings. The frame reads the application and its environments
   (`app.manage` at the app, so `workspaceGate` opens `/apps/:id/*` to a manager of that one application), and each
-  environment's state on its own after the page (`lib/environment-state.ts`): a lamp never blocks a row. The Data tab is
+  environment's state on its own after the page (`lib/environment-state.ts`): a lamp never blocks a row. An environment
+  whose `storage` is `postgres` keeps its data in its operator's Postgres: its state is not asked of a view (`source:
+  'operator'`), and the Data tab reads Control's `operator_database` refusal (`OPERATOR_DATABASE_REFUSAL`) as its own
+  state, which says where the data is and what the platform does not do there, never the no-channel advice. The Data tab is
   `/apps/:id/data/:env`; a data reader without `app.manage` gets it without the frame, and the old
-  `/apps/:id/environments/:env/data` redirects to it. The Access tab is `/apps/:id/access/:env`, and `/apps/:id/access`
+  `/apps/:id/environments/:env/data` redirects to it. Such a reader finds it through Data (`/data`, `routes/data.tsx`),
+  the names Control's `data.environments` answers; the rail shows Data only to a caller who cannot open the overview
+  (`visibleNav`): whoever can reaches data through it and the applications. The Access tab is `/apps/:id/access/:env`, and `/apps/:id/access`
   opens prod, else the first environment. Its roles show how many hold each one (`lib/role-holders.ts`) to an IAM
   administration that manages the environment or a caller who administers its people: one `appPeople.holders` read per environment
   opened, which IAM records.
@@ -125,7 +130,8 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   open, so its filter shows a lower bound or "not readable" and never claims 0. IAM audits every read, so the page has no
   timed refresh, only the Overview's button (`components/Snapshot.tsx`), and a filter, which only changes the address, is
   answered by the last read, also one still running (`lib/fleet-loads.ts`). The active flag says under the filters what it
-  means. `backup` null says only that Control backs nothing up there, so the cell links to Provider backups. The State column
+  means. `backup` null says only that Control backs nothing up there, so the cell links to Provider backups, unless the
+  environment's `storage` is `postgres` (its operator's Postgres through Hyperdrive), which reads "Operator's backups". The State column
   has Control's facts only and so no green lamp. Seven columns are what fits 1440px: a new fact joins a cell.
 - **A pull request's access check opens at `/access-checks/:id/:env/:sha`** (`routes/access-checks/detail.tsx`), outside
   `/apps/:id`, so a caller with only `deploy.read` there reaches it. It renders the stored classification with the
@@ -162,8 +168,12 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   (`tests/browser/operations-outage-isolation.test.ts`). A failed code chunk is no outage: both screens reload the
   page once for it (`useChunkRetry`, `lib/chunk-retry.ts`).
 - **An error screen's Retry button is `location.reload()`**, which the router leaves to the browser since 0.0.17
-  (`dom/retry-buttons.test.tsx`). `@buzola/router` stays at 0.0.30 until the pages handle `reloadError`: from 0.0.31 a
-  failed `invalidate` keeps the old data without a word, so a page that polls on its data would stop polling.
+  (`dom/retry-buttons.test.tsx`).
+- **A failed reload keeps the page** (the router's `reloadError`), with the unsaved input in it. Every page with a loader
+  renders through `reloadable` (`components/Reloadable.tsx`), which says so and offers another try; a test holds each page
+  to it. A failed reload leaves the same data, so an effect that polls on the data also depends on `useReload()`, and stops once
+  the reload was refused (403, 404)
+  (`dom/failed-reload.test.tsx`).
 - **The Access rail is five items and stays five: Overview · Users · Credentials · Permissions · Audit.** Each answers
   a different question: what is the state of access, who are the people, what gets in without a person, what does a
   grant mean, what happened. External applications, set once, is a Settings tile. It was seven pages that cut the same

@@ -6,10 +6,13 @@ import {
 	isManagedCredential,
 	parseApplicationObjects,
 	parseFileRetentionDays,
+	PROVISIONING_SECRET_NAME,
 } from '@fabrika/auth-core'
 import { FRAMEWORK_RELEASE_PATTERN } from '@fabrika/provider-contract'
 import { z } from 'zod'
+import { DATA_JURISDICTIONS, type DataJurisdiction, type DataJurisdictionInForce, dataJurisdictionInForceSchema } from './data-jurisdiction'
 import { isNamePrefix } from './platform-names'
+import { holdsProvisioningCredential, mayBeProvisioningUrl } from './provisioning-credential'
 
 /** How the runner, and the check step after the tests, install a checkout: the dependencies its `bun.lock` pins. */
 export const CHECKOUT_INSTALL_ARGS: readonly string[] = ['install', '--frozen-lockfile']
@@ -181,14 +184,22 @@ export interface RunnerApprovedAccess {
 	/**
 	 * `postgres` when the approved snapshot keeps the application's data in Postgres through Hyperdrive instead of its
 	 * Durable Object's SQLite (`ProviderApprovedAccess.storage`). Absent for SQLite. A runner older than the field refuses
-	 * such a job, since this object is strict, rather than deploy a Postgres application onto SQLite. Nothing acts on it yet.
+	 * such a job, since this object is strict, rather than deploy a Postgres application onto SQLite.
 	 */
 	readonly storage?: 'postgres'
 	/**
 	 * With `postgres`: the application secret that holds the provisioning URL (`ProviderApprovedAccess.provisioningSecret`).
-	 * Accepted ahead of the release that acts on it, like `storage`. Nothing acts on it yet.
+	 * The runner refuses a job with a variable of that name and never hands one to the build; the deploy reads the URL
+	 * from the job's secrets alone.
 	 */
 	readonly provisioningSecret?: string
+	/**
+	 * The installation's data jurisdiction (ADR-0113), with the exceptions that may name this deployment. Absent without one.
+	 * A runner older than the field refuses the job, since this object is strict, rather than create storage outside.
+	 */
+	readonly dataJurisdiction?: DataJurisdictionInForce
+	/** The jurisdiction the environment's objects were created in, as Control records it; absent for none. */
+	readonly objectJurisdiction?: DataJurisdiction
 }
 
 export const runnerApprovedAccessSchema = z.object({
@@ -200,7 +211,9 @@ export const runnerApprovedAccessSchema = z.object({
 	isolatedBuild: z.literal(true).optional(),
 	namePrefix: z.string().min(1).refine(isNamePrefix).optional(),
 	storage: z.literal('postgres').optional(),
-	provisioningSecret: z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/).optional(),
+	provisioningSecret: z.string().regex(PROVISIONING_SECRET_NAME).optional(),
+	dataJurisdiction: dataJurisdictionInForceSchema.optional(),
+	objectJurisdiction: z.enum(DATA_JURISDICTIONS).optional(),
 })
 	.strict()
 	.transform((access, context): RunnerApprovedAccess => {
@@ -219,6 +232,8 @@ export const runnerApprovedAccessSchema = z.object({
 			...(access.namePrefix === undefined ? {} : { namePrefix: access.namePrefix }),
 			...(access.storage === undefined ? {} : { storage: access.storage }),
 			...(access.provisioningSecret === undefined ? {} : { provisioningSecret: access.provisioningSecret }),
+			...(access.dataJurisdiction === undefined ? {} : { dataJurisdiction: access.dataJurisdiction }),
+			...(access.objectJurisdiction === undefined ? {} : { objectJurisdiction: access.objectJurisdiction }),
 		}
 	})
 
@@ -230,16 +245,6 @@ export const runnerJobRefusal = (error: z.ZodError): string =>
 	error.issues.some((issue) => issue.code === z.ZodIssueCode.unrecognized_keys)
 		? "the job carries a field this runner does not know: Control runs a newer release than the runner; deploy the runner of Control's release"
 		: 'invalid job'
-
-/**
- * Why this runner refuses the job's approved storage, or null. It knows `storage: 'postgres'` without serving it: its
- * executor builds the Durable Object's SQLite entry, so it would move a Postgres environment onto an empty SQLite. The
- * release after it serves Postgres.
- */
-export const unservedJobStorage = (job: { readonly approvedAccess?: Pick<RunnerApprovedAccess, 'storage'> }): string | null =>
-	job.approvedAccess?.storage === 'postgres'
-		? 'this runner does not serve applications on Postgres (the approved access names `storage: postgres`); upgrade the platform'
-		: null
 
 /** Where the runner leaves the job's `RunnerApprovedAccess` as JSON for the executor — beside the checkout, never inside it. */
 export const APPROVED_ACCESS_FILE_ENV = 'FABRIKA_APPROVED_ACCESS_FILE'
@@ -265,13 +270,57 @@ export interface BuildValues {
 const publicEntries = (values: Readonly<Record<string, string>> | undefined, keep: (name: string) => boolean): Record<string, string> =>
 	Object.fromEntries(new Map(Object.entries(values ?? {}).filter(([name]) => keep(name))))
 
-/** The build values of a job: its vars, and the managed values that are not credentials (`isManagedCredential`, fail closed). */
+/**
+ * The build values of a job: its vars, and the managed values that are not credentials (`isManagedCredential`, fail
+ * closed). A var named like the provisioning secret of a Postgres job is never one of them (the runner refuses such a
+ * job before the build; this keeps the sandbox from it whatever the caller checked).
+ */
 export const buildValuesOf = (
-	job: { readonly vars?: Readonly<Record<string, string>>; readonly managedEnvironment?: Readonly<Record<string, string>> },
+	job: {
+		readonly vars?: Readonly<Record<string, string>>
+		readonly managedEnvironment?: Readonly<Record<string, string>>
+		readonly approvedAccess?: Pick<RunnerApprovedAccess, 'provisioningSecret'>
+	},
 ): BuildValues => ({
-	vars: publicEntries(job.vars, () => true),
+	vars: publicEntries(job.vars, (name) => name !== job.approvedAccess?.provisioningSecret),
 	managed: publicEntries(job.managedEnvironment, (name) => !isManagedCredential(name)),
 })
+
+/**
+ * Why a job cannot run for the database it names, or null: a Postgres job names the secret of its provisioning URL, and
+ * no variable of the job carries that name, or the URL or its password under another one, since variables reach the build
+ * sandbox and the URL is a credential. The first preview of an environment has no approved access and so names no secret:
+ * its variables are compared with every secret that may be such a URL. The refusal names the variable, never a value.
+ */
+export const provisioningSecretRefusal = (
+	job: {
+		readonly vars?: Readonly<Record<string, string>>
+		readonly secrets?: Readonly<Record<string, string>>
+		readonly approvedAccess?: Pick<RunnerApprovedAccess, 'storage' | 'provisioningSecret'>
+	},
+): string | null => {
+	const access = job.approvedAccess
+	const name = access?.provisioningSecret
+	if (access !== undefined && access.storage !== 'postgres') {
+		return name === undefined ? null : 'the job names a provisioning secret without a Postgres database'
+	}
+	if (access !== undefined && name === undefined) {
+		return 'the job runs on Postgres and names no provisioning secret: Control runs a newer release than the runner, or an older one'
+	}
+	if (name !== undefined && Object.hasOwn(job.vars ?? {}, name)) {
+		return `the environment has a variable \`${name}\`, the name of its database's provisioning secret: the provisioning URL is a secret, and variables reach the build; delete the variable and keep the URL as a secret`
+	}
+	for (const [secret, url] of Object.entries(job.secrets ?? {})) {
+		if (name === undefined ? !mayBeProvisioningUrl(url) : secret !== name || url === '') continue
+		const copy = Object.entries(job.vars ?? {}).find(([, value]) => holdsProvisioningCredential(value, url))
+		if (copy !== undefined) {
+			return `the environment's variable \`${
+				copy[0]
+			}\` holds the database credential of the secret \`${secret}\`, its URL or its password, and variables reach the build; delete the variable`
+		}
+	}
+	return null
+}
 
 /** The terminal and in-progress status polled from the container, and persisted by the runner Worker once terminal. */
 export const runnerStatusSchema = z.object({

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { CopyField } from '../../access/components/CopyField'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
+import { reloadable, useReload } from '../../components/Reloadable'
 import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { type Lamp, Status } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
@@ -42,7 +43,7 @@ import {
 export default createPage()
 	.loader(async () => ({ page: await api.sourceConnection.list({ limit: GITHUB_SOURCE_CONNECTION_DEFAULT_PAGE_SIZE }) }))
 	.route('/settings/source')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const [collection, setCollection] = useState(() => initialSourceConnectionCollection(data.page))
 		const [adding, setAdding] = useState(false)
 		const [loadingMore, setLoadingMore] = useState(false)
@@ -54,12 +55,14 @@ export default createPage()
 			if (data.page.workflow !== null && data.page.workflow.state !== 'anonymous') setAdding(false)
 		}, [data.page])
 
+		const reload = useReload()
 		useEffect(() => {
+			if (reload !== 'settled') return
 			return scheduleSourceConnectionPoll(data.page.workflow, invalidate, (callback, delayMs) => {
 				const timer = window.setTimeout(callback, delayMs)
 				return () => window.clearTimeout(timer)
 			})
-		}, [data.page.workflow, invalidate])
+		}, [data.page.workflow, reload, invalidate])
 
 		async function loadMore() {
 			if (collection.nextCursor === null) return
@@ -103,7 +106,7 @@ export default createPage()
 				/>
 			</>
 		)
-	})
+	}))
 
 export function ConnectedConnections(
 	{ connections, invalidate }: { connections: readonly GitHubSourceConnectionListItemDto[]; invalidate: () => void },

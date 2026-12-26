@@ -308,6 +308,7 @@ for (const engine of engines) {
 			// An agent is no session of its person (ADR-0104), although the grant was approved in one.
 			expect(claims).not.toHaveProperty('session')
 			expect(claims).not.toHaveProperty('sid')
+			expect(claims?.aff).toBe('internal')
 			expect(claims?.act).toEqual({
 				sub: AGENT_CLIENT_ID,
 				grant: grantId,

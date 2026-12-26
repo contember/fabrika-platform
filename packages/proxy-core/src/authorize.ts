@@ -16,6 +16,9 @@
  * client verbatim, so both reach the caller and neither reaches the app. A request with no session
  * cookie needs no IAM call.
  *
+ * The live connection's row (ADR-0105) is the one place a request becomes a connection: it alone takes a WebSocket
+ * upgrade, and only from the application's own origin.
+ *
  * NOTHING here returns an allow on an unexpected condition. Every `catch` maps to a deny.
  */
 
@@ -37,6 +40,7 @@ import {
 	formatEndpointHeader,
 	type IamGrantRpc,
 	type IamRevocationRpc,
+	isLivePath,
 	isLocale,
 	liveSession,
 	type Locale,
@@ -107,12 +111,16 @@ export type DenyReason =
 	| 'session_required'
 	/** The token does not satisfy the endpoint's requirement. */
 	| 'insufficient_permission'
-	/** A session request that is not a `GET`, or a sign-out, did not come from the app's own origin. */
+	/** A session request that is not a `GET`, a WebSocket upgrade, or a sign-out, did not come from the app's own origin. */
 	| 'cross_site'
 	/** A sign-out's return is absent or not a path on the app's own origin. */
 	| 'bad_redirect'
 	/** The request's `Content-Type` is not one the endpoint admits. */
 	| 'content_type'
+	/** A WebSocket upgrade at an endpoint that is not the live connection's (ADR-0105). */
+	| 'upgrade_not_allowed'
+	/** The live connection's endpoint without a WebSocket upgrade. */
+	| 'upgrade_required'
 	/**
 	 * A preflight for an endpoint the contract does not open to another origin, or from an origin it does not admit; or a
 	 * multipart form's request from such an origin, which a browser sends without a preflight.
@@ -154,7 +162,7 @@ export type Decision =
 	}
 	| {
 		outcome: 'deny'
-		status: 400 | 401 | 403 | 503
+		status: 400 | 401 | 403 | 426 | 503
 		reason: DenyReason
 		clearHandoffState?: string
 		/** Set on an `oauth` row's 401/403: rendered as the RFC 6750 `WWW-Authenticate` challenge. */
@@ -243,7 +251,7 @@ export interface AuthorizerOptions {
 /** Fetch metadata the browser writes and page script cannot: `same-origin` only for a request from this origin. */
 const FETCH_SITE_HEADER = 'Sec-Fetch-Site'
 
-/** The origin a browser names on every CORS request; page script cannot set it. */
+/** The origin a browser names on every CORS request and every WebSocket upgrade; page script cannot set it. */
 const ORIGIN_HEADER = 'Origin'
 
 /** What makes an `OPTIONS` request a preflight: the method the page wants to send. */
@@ -339,6 +347,10 @@ export class Authorizer {
 			return { outcome: 'deny', status: 403, reason: 'no_endpoint' }
 		}
 		const row = plan.endpoint
+		const refused = admitUpgrade(app, row, request)
+		if (refused !== null) {
+			return refused
+		}
 		const origin = request.headers.get(ORIGIN_HEADER)
 		const crossOrigin = origin === null ? null : admittedOrigin(app, row, origin)
 		const decision = await this.decideRow(app, row, request, crossOrigin)
@@ -362,6 +374,9 @@ export class Authorizer {
 		}
 		if (plan.outcome === 'no-endpoint') {
 			return { outcome: 'deny', status: 403, reason: 'no_endpoint' }
+		}
+		if (asksUpgrade(request)) {
+			return { outcome: 'deny', status: 400, reason: 'upgrade_not_allowed' }
 		}
 		const allowOrigin = admittedOrigin(app, plan.endpoint, origin)
 		return allowOrigin === null
@@ -392,8 +407,8 @@ export class Authorizer {
 			return { outcome: 'deny', status: 403, reason: 'internal_error' }
 		}
 		// A listed origin's request is never session-authenticated: a session does not cross origins.
-		const live = 'session' in row && row.session === 'live'
-		const caller = await this.endpointCaller(app, binding, callers, request, crossOrigin !== null, live)
+		const needsLiveSession = 'session' in row && row.session === 'live'
+		const caller = await this.endpointCaller(app, row, binding, callers, request, crossOrigin !== null, needsLiveSession)
 		if (!caller.ok) {
 			return caller.decision
 		}
@@ -406,7 +421,7 @@ export class Authorizer {
 		}
 		// The caller kind cannot tell a person's sign-in from the person's own key, so the row that needs one asks for it. A
 		// key decides even beside a valid cookie: `endpointCaller` never falls back from one to the other.
-		if (live && (!caller.session || liveSession(caller.claims) === null)) {
+		if (needsLiveSession && (!caller.session || liveSession(caller.claims) === null)) {
 			return { outcome: 'deny', status: 403, reason: SESSION_REQUIRED }
 		}
 		if (!satisfies(row.requirement, caller.claims.perms)) {
@@ -443,14 +458,18 @@ export class Authorizer {
 	 */
 	private async endpointCaller(
 		app: ProxyApp,
+		row: ManifestEndpointRow,
 		binding: BearerBinding | null,
 		callers: readonly TokenCaller[],
 		request: ForwardedRequest,
 		crossOrigin: boolean,
-		live: boolean,
+		needsLiveSession: boolean,
 	): Promise<EndpointCaller> {
+		const liveConnection = isLivePath(row.path)
 		const authorization = request.headers.get('Authorization')
 		if (authorization !== null && authorization.trim() !== '') {
+			// A connection follows a browser session and ends with it (ADR-0105); a key has none, so it is no way in.
+			if (liveConnection) return { ok: false, decision: { outcome: 'deny', status: 401, reason: 'no_credential' } }
 			const bearer = readBearer(authorization)
 			if (binding !== null && (bearer === null || !bearer.startsWith(API_KEY_PREFIX))) {
 				const verified = binding.kind === 'oauth'
@@ -469,7 +488,7 @@ export class Authorizer {
 			const denial: Denial = { outcome: 'deny', status: 401, reason: 'no_credential' }
 			return { ok: false, decision: binding === null ? denial : { ...denial, challenge: { resource_metadata: binding.resource.resourceMetadata } } }
 		}
-		const session = await this.authorizeSession(app, request, live)
+		const session = await this.authorizeSession(app, request, needsLiveSession)
 		if (session.ok) {
 			return { ok: true, token: session.token, claims: session.claims, session: true }
 		}
@@ -478,6 +497,10 @@ export class Authorizer {
 		}
 		if (session.status === 'refused') {
 			return { ok: false, decision: { outcome: 'deny', status: 403, reason: session.reason } }
+		}
+		if (liveConnection) {
+			// The page's script asks here, never a navigation: a redirect to sign in would answer nobody.
+			return { ok: false, decision: { outcome: 'deny', status: 401, reason: session.reason } }
 		}
 		return { ok: false, decision: await this.loginDecision(app, request, session.reason) }
 	}
@@ -948,6 +971,29 @@ function scopeDenial(kind: string, binding: BearerBinding | null, within: Scope 
 	}
 }
 
+/**
+ * A WebSocket upgrade reaches the live connection's row and no other, from the application's own origin (ADR-0105). The
+ * handshake is a `GET` a browser sends from any page with this host's cookies, and neither CORS nor `SameSite` of a
+ * sibling host stops it, so `Origin` must be present and exact. Any other `Upgrade` is refused too: a backend that took
+ * one up (`h2c`) would answer the rest of the connection past the proxy.
+ */
+function admitUpgrade(app: ProxyApp, row: ManifestEndpointRow, request: ForwardedRequest): Denial | null {
+	if (row.kind !== 'live') {
+		return asksUpgrade(request) ? { outcome: 'deny', status: 400, reason: 'upgrade_not_allowed' } : null
+	}
+	if (request.headers.get('Upgrade')?.trim().toLowerCase() !== 'websocket') {
+		return { outcome: 'deny', status: 426, reason: 'upgrade_required' }
+	}
+	return isOwnOrigin(app, request) ? null : { outcome: 'deny', status: 403, reason: 'cross_site' }
+}
+
+/** Whether the request asks to change the connection's protocol; at a path the proxy answers itself, nobody may. */
+export const asksUpgrade = (request: ForwardedRequest): boolean => (request.headers.get('Upgrade') ?? '').trim() !== ''
+
+function isOwnOrigin(app: ProxyApp, request: ForwardedRequest): boolean {
+	return request.headers.get(ORIGIN_HEADER) === `${app.scheme}://${request.url.host}`
+}
+
 /** The media types a browser sends from any page without a CORS preflight, which therefore carry no origin check of their own. */
 const PREFLIGHTLESS_TYPES: readonly string[] = [FORM_MULTIPART_TYPE, FORM_URLENCODED_TYPE]
 
@@ -963,7 +1009,7 @@ function admitFormOrigin(app: ProxyApp, row: ManifestEndpointRow, request: Forwa
 	if (origin === null || crossOrigin !== null || !preflightless(row, request.headers)) {
 		return null
 	}
-	return origin === `${app.scheme}://${request.url.host}` ? null : { outcome: 'deny', status: 403, reason: 'cross_origin' }
+	return isOwnOrigin(app, request) ? null : { outcome: 'deny', status: 403, reason: 'cross_origin' }
 }
 
 /**
