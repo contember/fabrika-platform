@@ -631,6 +631,10 @@ this one import.
   `CloudflareRunnerJob.filesLocation`, `FABRIKA_RUNNER_FILES_LOCATION`, then `withApplicationRuntime` binds
   `<env>-<app>-files-<location>` (`src/files-bucket.ts`) and the bounds refuse any other `FABRIKA_FILES` bucket. Absent,
   the bucket the environment was created with; a job-supplied secret or var never plants it.
+- **Only a restore's deploy raises the Worker's CPU limit** (ADR-0070 §6): `ProviderDeployInput.verifiesDump`,
+  `CloudflareRunnerJob.verifiesDump`, `FABRIKA_RUNNER_VERIFIES_DUMP`, then `limits.cpu_ms` for a release without
+  `sizesVerifySteps`. `assertLimits` (`src/bounds.ts`) refuses any other `limits`, an application's own included, so the
+  next deploy, which writes none, returns the Worker to Cloudflare's default.
 - **Never log credentials or secret values** — including an error object from a failed `wrangler`
   invocation, whose output can quote a clone URL with an embedded token.
 
