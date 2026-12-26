@@ -5,7 +5,9 @@
  *
  * Two callers ask. A procedure passes the token of the person on the browser session that clicked; a job passes its own
  * and finishes a request IAM did not answer then. IAM knows the first person from their credential. For a job it has the
- * application's word that `requestedBy` asked, so it checks what that person may do now, and the audit row names the job.
+ * application's word that `requestedBy` asked and when. So it checks what that person may do now, bounds how often one
+ * application signs a person out that way, ends nothing where the person was signed out since, and the audit row names
+ * the job.
  */
 
 import {
@@ -71,6 +73,7 @@ export async function signOut(services: Services, env: CallerEnv, input: SignOut
 		requested_by: principal.id,
 		requested_at: Math.min(input.requestedAt, now),
 		confirmed_at: now,
+		by_job: job ? 1 : 0,
 	}
 	const confirmedAt = await signOuts.confirm(request, {
 		requestId: input.requestId,
@@ -90,9 +93,14 @@ export async function signOut(services: Services, env: CallerEnv, input: SignOut
 		},
 	})
 	if (confirmedAt !== null) return { ok: true, state: 'confirmed', confirmedAt }
-	// The same request ran at the same moment, or others signed this person out too often within the hour.
+	// The same request ran at the same moment.
 	const other = await signOuts.get(app, input.id)
-	return other === null ? PENDING : repeated(other, input)
+	if (other !== null) return repeated(other, input)
+	// Or a job asks late, and what it asks for was done since: another request would only end the sessions opened after it.
+	// Only a job's: IAM sees a click itself, so the click is later than whatever ended a session before it.
+	const ended = job ? await signOuts.endedSince(input.principalId, request.requested_at) : null
+	// Or the application signed this person out too often within the hour.
+	return ended === null ? PENDING : { ok: true, state: 'confirmed', confirmedAt: ended }
 }
 
 function requestProblem(input: SignOutInput): string | null {

@@ -398,13 +398,17 @@ export const SIGN_OUT_REQUEST_TTL_SECONDS = 7 * 24 * 60 * 60
 /** How long both sides keep a settled request: longer than one lives, so a late repeat never ends a session again. */
 export const SIGN_OUT_RECORD_SECONDS = 30 * 24 * 60 * 60
 
-/** How often within an hour the people of one application may sign the same other person out: a bound on a faulty loop. */
-export const MAX_SIGN_OUTS_BY_OTHERS_PER_HOUR = 10
+/**
+ * How often within an hour one application may sign the same person out other than on that person's own click: for another
+ * person, or by a job, which has only the application's word for who asked. A bound on a faulty loop.
+ */
+export const MAX_SIGN_OUTS_PER_HOUR = 10
 
 /**
  * End every session and agent grant a person holds in the installation, on the request of an application. The caller is
  * the person who asks, on a live browser session, or the application's job that finishes the request later; then IAM
- * checks `requestedBy` as it stands now. Repeating an `id` answers what the first call did and ends nothing again.
+ * checks `requestedBy` as it stands now. Repeating an `id` answers what the first call did and ends nothing again, and a
+ * job's request answers with the earliest sign-out at or after `requestedAt`, whichever application asked for it.
  */
 export interface SignOutInput extends MembershipCaller {
 	/** The application's own id of the request. */

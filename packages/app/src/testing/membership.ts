@@ -41,7 +41,7 @@ import {
 	MAX_APP_MEMBERS_PAGE,
 	MAX_LINK_CHAIN_LENGTH,
 	MAX_MEMBERSHIP_SCOPE_PART_LENGTH,
-	MAX_SIGN_OUTS_BY_OTHERS_PER_HOUR,
+	MAX_SIGN_OUTS_PER_HOUR,
 	type MemberItem,
 	type MembershipCaller,
 	type MembershipFailure,
@@ -918,7 +918,10 @@ export function kitMembership(
 		return { ok: true }
 	}
 
-	const signedOut = new Map<string, { readonly principalId: string; readonly requestedBy: string; readonly confirmedAt: number }>()
+	const signedOut = new Map<
+		string,
+		{ readonly principalId: string; readonly requestedBy: string; readonly confirmedAt: number; readonly byJob: boolean }
+	>()
 	const members = artifact.members
 
 	/** The people the kit signed in under `id`: two callers of one id are one person on two devices. */
@@ -971,11 +974,16 @@ export function kitMembership(
 		) {
 			return refused('not_a_member')
 		}
-		const recent = [...signedOut.values()].filter((earlier) =>
-			earlier.principalId === input.principalId && earlier.requestedBy !== earlier.principalId && earlier.confirmedAt > confirmedAt - 60 * 60
+		const byJob = requester.via === 'job'
+		const earlier = [...signedOut.values()].filter(({ principalId }) => principalId === input.principalId)
+		const since = Math.min(input.requestedAt, confirmedAt)
+		const ended = byJob ? earlier.find((settled) => settled.confirmedAt >= since) : undefined
+		if (ended !== undefined) return { ok: true, state: 'confirmed', confirmedAt: ended.confirmedAt }
+		const recent = earlier.filter((settled) =>
+			(settled.byJob || settled.requestedBy !== settled.principalId) && settled.confirmedAt > confirmedAt - 60 * 60
 		)
-		if (byOther && recent.length >= MAX_SIGN_OUTS_BY_OTHERS_PER_HOUR) return { ok: true, state: 'pending' }
-		signedOut.set(input.id, { principalId: input.principalId, requestedBy: input.requestedBy, confirmedAt })
+		if ((byOther || byJob) && recent.length >= MAX_SIGN_OUTS_PER_HOUR) return { ok: true, state: 'pending' }
+		signedOut.set(input.id, { principalId: input.principalId, requestedBy: input.requestedBy, confirmedAt, byJob })
 		sessions.end(input.principalId)
 		asked.push({ operation: 'signOut', principalId: input.requestedBy, member: input.principalId, id: input.id, via: requester.via })
 		return { ok: true, state: 'confirmed', confirmedAt }

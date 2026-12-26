@@ -346,7 +346,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   outlived its session is refused), for themselves or, holding `app_members.sign_out` globally, for a holder of any role of
   the application. A job asks only while `app_workloads.finishes_sign_outs` is set, and only for a request its application
   says a person made: IAM checks that person's authority as it is now. `SignOutRepository.confirm` records the request, its
-  audit row and the end of every session in one batch, and a repeat of the id answers the first time. Every way a person
+  audit row and the end of every session in one batch, and a repeat of the id answers the first time. A job's request asked
+  at or before an earlier sign-out of the person answers that one's time (`endedSince`), and what is not the person's own
+  click counts towards `MAX_SIGN_OUTS_PER_HOUR`; both are judged in the batch, behind the person's row lock. Every way a person
   is signed in must resolve through a `sessions` row: a new one that does not has to end in that batch.
 - **AN APPLICATION WITHOUT A BINDING CALLS `/membership/<method>`, AND ITS KEY ONLY PINS THE APPLICATION** (ADR-0022
   rule 6, `src/membership-http.ts`, mounted by the Bun composition only). The bearer is the environment's membership

@@ -7,7 +7,7 @@ import {
 	type AccessTokenClaims,
 	accessTokenPayload,
 	type AppSchema,
-	MAX_SIGN_OUTS_BY_OTHERS_PER_HOUR,
+	MAX_SIGN_OUTS_PER_HOUR,
 	parseAccessClaims,
 	SIGN_OUT_RECORD_SECONDS,
 	SIGN_OUT_REQUEST_TTL_SECONDS,
@@ -116,8 +116,11 @@ function signOutSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect }): 
 			signOut(f.services, CALLER_ENV, { app: APP, credential, requestId: uuidv7(), id: uuidv7(), requestedAt: now(), ...request })
 		const revokeAll = async (principalId: string) =>
 			(await repositories.audit.listAuditEvents({ action: 'iam.session.revoke_all', limit: 200 })).filter((event) => event.resource_id === principalId)
+		/** The sign-outs of `principalId` so far happened `seconds` earlier. */
+		const age = (principalId: string, seconds: number) =>
+			db.prepare('UPDATE app_sign_outs SET confirmed_at = confirmed_at - ? WHERE principal_id = ?').bind(seconds, principalId).run()
 		const finisher = await (await f.workload('job', 'finisher')).token()
-		return { f, db, repositories, person, device, mint, page, ask, revokeAll, finisher }
+		return { f, db, repositories, person, device, mint, page, ask, revokeAll, age, finisher }
 	}
 
 	test('ends every sign-in of the person in every application, and leaves their own key alone', async () => {
@@ -287,27 +290,116 @@ function signOutSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect }): 
 			expect(await w.revokeAll(person)).toEqual([])
 		})
 
-		test('end at most ten times an hour, while the person themselves is never held up', async () => {
+		test('end at most ten times an hour, while the person who clicks is never held up', async () => {
 			const w = await world()
 			const manager = await w.person('administrator')
 			const person = await w.person()
-			const ids: string[] = []
-			for (let count = 0; count < MAX_SIGN_OUTS_BY_OTHERS_PER_HOUR; count += 1) {
-				const id = uuidv7()
-				ids.push(id)
-				expect(await w.ask(w.finisher, { id, principalId: person, requestedBy: manager })).toMatchObject({ state: 'confirmed' })
+			for (let count = 0; count < MAX_SIGN_OUTS_PER_HOUR; count += 1) {
+				expect(await w.ask(w.finisher, { principalId: person, requestedBy: manager })).toMatchObject({ state: 'confirmed' })
+				await w.age(person, 60)
 			}
 			const eleventh = { id: uuidv7(), principalId: person, requestedBy: manager }
 			expect(await w.ask(w.finisher, eleventh)).toEqual(PENDING)
-			expect(await w.revokeAll(person)).toHaveLength(MAX_SIGN_OUTS_BY_OTHERS_PER_HOUR)
+			expect(await w.revokeAll(person)).toHaveLength(MAX_SIGN_OUTS_PER_HOUR)
 			// Another person of the application, and the person's own request, are not counted.
 			expect(await w.ask(w.finisher, { principalId: await w.person(), requestedBy: manager })).toMatchObject({ state: 'confirmed' })
 			const { cookies } = await w.device(person)
 			expect(await w.ask(await w.page(person), { principalId: person, requestedBy: person })).toMatchObject({ state: 'confirmed' })
 			expect(await w.mint(cookies[0] ?? '')).toBeNull()
 			// The hour over, the same request goes through.
-			for (const id of ids) await w.db.prepare('UPDATE app_sign_outs SET confirmed_at = confirmed_at - ? WHERE request_id = ?').bind(HOUR + 1, id).run()
+			await w.age(person, HOUR + 1)
 			expect(await w.ask(w.finisher, eleventh)).toMatchObject({ state: 'confirmed' })
+		})
+	})
+
+	test("a job is held to the hour also where it says that the person asked for themselves: that is the application's word", async () => {
+		const w = await world()
+		const manager = await w.person('administrator')
+		const person = await w.person()
+		for (let count = 0; count < MAX_SIGN_OUTS_PER_HOUR; count += 1) {
+			expect(await w.ask(w.finisher, { principalId: person, requestedBy: person })).toMatchObject({ state: 'confirmed' })
+			await w.age(person, 60)
+		}
+		const { cookies } = await w.device(person)
+		const eleventh = { id: uuidv7(), principalId: person, requestedBy: person }
+		expect(await w.ask(w.finisher, eleventh)).toEqual(PENDING)
+		expect(await w.ask(w.finisher, { principalId: person, requestedBy: manager })).toEqual(PENDING)
+		expect(await w.mint(cookies[0] ?? '')).not.toBeNull()
+		expect(await w.revokeAll(person)).toHaveLength(MAX_SIGN_OUTS_PER_HOUR)
+		// Neither another application's hour nor the person's own click is used up by it.
+		await w.repositories.grants.createGrant({ principalId: person, roleKey: 'reader', app: OTHER_APP })
+		const elsewhere = await (await w.f.workload('job', 'finisher', OTHER_APP)).token()
+		expect(await w.ask(elsewhere, { app: OTHER_APP, principalId: person, requestedBy: person })).toMatchObject({ state: 'confirmed' })
+		await w.age(person, 60)
+		expect(await w.ask(await w.page(person), { principalId: person, requestedBy: person })).toMatchObject({ state: 'confirmed' })
+		// A click counts towards nothing, so once the hour is over the job is served although the click was a moment ago.
+		await w.age(person, HOUR + 1)
+		expect(await w.ask(await w.page(person), { principalId: person, requestedBy: person })).toMatchObject({ state: 'confirmed' })
+		await w.age(person, 60)
+		expect(await w.ask(w.finisher, eleventh)).toMatchObject({ state: 'confirmed' })
+	})
+
+	describe('a request a job brings late', () => {
+		test('answers the first sign-out at or after the time it was asked, and leaves what was opened since', async () => {
+			const w = await world()
+			const person = await w.person()
+			const manager = await w.person('administrator')
+			const asked = now()
+			const first = await w.ask(await w.page(manager), { principalId: person, requestedBy: manager })
+			const second = await w.ask(await w.page(manager), { principalId: person, requestedBy: manager })
+			if (!first.ok || first.state !== 'confirmed') throw new Error('not signed out')
+			expect(second).toMatchObject({ state: 'confirmed' })
+			const { cookies } = await w.device(person)
+			for (const requestedBy of [person, manager]) {
+				for (const requestedAt of [asked - HOUR, first.confirmedAt]) {
+					const id = uuidv7()
+					for (let time = 0; time < 2; time += 1) {
+						expect(await w.ask(w.finisher, { id, principalId: person, requestedBy, requestedAt })).toEqual({
+							ok: true,
+							state: 'confirmed',
+							confirmedAt: first.confirmedAt,
+						})
+					}
+					expect(await w.repositories.signOuts.get(APP, id)).toBeNull()
+				}
+			}
+			expect(await w.mint(cookies[0] ?? '')).not.toBeNull()
+			expect(await w.revokeAll(person)).toHaveLength(2)
+		})
+
+		test('counts a sign-out another application asked for, which ended every session too', async () => {
+			const w = await world()
+			const person = await w.person()
+			await w.repositories.grants.createGrant({ principalId: person, roleKey: 'reader', app: OTHER_APP })
+			const requestedAt = now() - 60
+			const elsewhere = await w.ask(await w.page(person, OTHER_APP), { app: OTHER_APP, principalId: person, requestedBy: person })
+			const { cookies } = await w.device(person)
+			expect(await w.ask(w.finisher, { principalId: person, requestedBy: person, requestedAt })).toEqual(elsewhere)
+			expect(await w.mint(cookies[0] ?? '')).not.toBeNull()
+		})
+
+		test('ends the sessions where the person was signed out only before it, and never answers for whoever may not ask', async () => {
+			const w = await world()
+			const person = await w.person()
+			const reader = await w.person()
+			await w.ask(await w.page(person), { principalId: person, requestedBy: person })
+			expect(await w.ask(w.finisher, { principalId: person, requestedBy: reader, requestedAt: now() - 60 })).toEqual(refused('not_allowed'))
+			await w.age(person, 60)
+			const { cookies } = await w.device(person)
+			expect(await w.ask(w.finisher, { principalId: person, requestedBy: person, requestedAt: now() - 30 })).toMatchObject({ state: 'confirmed' })
+			expect(await w.mint(cookies[0] ?? '')).toBeNull()
+		})
+
+		test("is not how a click is judged: a clock of the application's that runs behind keeps no session alive", async () => {
+			const w = await world()
+			const person = await w.person()
+			await w.ask(await w.page(person), { principalId: person, requestedBy: person })
+			const { cookies } = await w.device(person)
+			expect(await w.ask(await w.page(person), { principalId: person, requestedBy: person, requestedAt: now() - HOUR })).toMatchObject({
+				state: 'confirmed',
+			})
+			expect(await w.mint(cookies[0] ?? '')).toBeNull()
+			expect(await w.revokeAll(person)).toHaveLength(2)
 		})
 	})
 
@@ -402,6 +494,7 @@ function signOutSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect }): 
 			expect(await asked(now() - 8 * DAY)).toEqual(refused('expired'))
 			expect(await w.revokeAll(person)).toEqual([])
 			expect(await asked(now() - SIGN_OUT_REQUEST_TTL_SECONDS + 60)).toMatchObject({ state: 'confirmed' })
+			await w.age(person, 60)
 			const ahead = uuidv7()
 			expect(await asked(now() + 30 * DAY, ahead)).toMatchObject({ state: 'confirmed' })
 			const stored = await w.repositories.signOuts.get(APP, ahead)
@@ -413,7 +506,10 @@ function signOutSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect }): 
 			const w = await world()
 			const person = await w.person()
 			const [old, recent] = [uuidv7(), uuidv7()]
-			for (const id of [old, recent]) await w.ask(w.finisher, { id, principalId: person, requestedBy: person })
+			for (const id of [old, recent]) {
+				await w.ask(w.finisher, { id, principalId: person, requestedBy: person })
+				await w.age(person, 60)
+			}
 			await w.db.prepare('UPDATE app_sign_outs SET confirmed_at = confirmed_at - ? WHERE request_id = ?').bind(SIGN_OUT_RECORD_SECONDS + 60, old).run()
 			await w.repositories.signOuts.prune(now() - SIGN_OUT_RECORD_SECONDS)
 			expect(await w.repositories.signOuts.get(APP, old)).toBeNull()
@@ -500,7 +596,15 @@ describe.skipIf(!hasPostgres)('signing a person out everywhere — Postgres', ()
 		const manager = (await repositories.principals.createUser(uuidv7(), `${uuidv7()}@example.test`)).id
 		const confirm = (principalId = person) => {
 			const at = now()
-			const request = { app: APP, request_id: uuidv7(), principal_id: principalId, requested_by: manager, requested_at: at, confirmed_at: at }
+			const request = {
+				app: APP,
+				request_id: uuidv7(),
+				principal_id: principalId,
+				requested_by: manager,
+				requested_at: at,
+				confirmed_at: at,
+				by_job: 0,
+			}
 			return repositories.signOuts.confirm(request, {
 				requestId: 'test',
 				principalId: manager,
@@ -511,7 +615,7 @@ describe.skipIf(!hasPostgres)('signing a person out everywhere — Postgres', ()
 				resourceId: principalId,
 			})
 		}
-		for (let count = 1; count < MAX_SIGN_OUTS_BY_OTHERS_PER_HOUR; count += 1) expect(await confirm()).toBeNumber()
+		for (let count = 1; count < MAX_SIGN_OUTS_PER_HOUR; count += 1) expect(await confirm()).toBeNumber()
 		const pause = await pauseAt(fixture, { table: 'app_sign_outs', when: `NEW.principal_id = '${person}'` }, 104_065)
 		try {
 			const first = confirm()
@@ -540,5 +644,48 @@ describe.skipIf(!hasPostgres)('signing a person out everywhere — Postgres', ()
 		}
 		expect(await confirm()).toBeNull()
 		expect(await confirm(manager)).toBeNumber()
+	})
+
+	test("of two late requests at one moment the second waits, answers the first one's time and ends no session", async () => {
+		if (postgres === null) throw new Error('postgres backend not ready')
+		const fixture = postgres
+		const repositories = createIamRepositories(fixture.db, {}, 'postgres')
+		const f = await membershipFixture(repositories, { services: { authentication: { oidc: true, password: true } } })
+		const apps = [APP, OTHER_APP] as const
+		for (const app of apps) await f.putSchema(SCHEMA, app)
+		const person = (await repositories.principals.createUser(uuidv7(), `${uuidv7()}@example.test`)).id
+		for (const app of apps) await repositories.grants.createGrant({ principalId: person, roleKey: 'reader', app })
+		const tokens = await Promise.all(apps.map(async (app) => (await f.workload('job', 'finisher', app)).token()))
+		const requestedAt = now() - 60
+		// Two applications, whose requests share neither an id nor an hourly count: only the person's row makes them wait.
+		const ask = (index: 0 | 1) =>
+			signOut(f.services, CALLER_ENV, {
+				app: apps[index],
+				credential: tokens[index] ?? null,
+				requestId: uuidv7(),
+				id: uuidv7(),
+				principalId: person,
+				requestedBy: person,
+				requestedAt,
+			})
+		const pause = await pauseAt(fixture, { table: 'app_sign_outs', when: `NEW.principal_id = '${person}'` }, 104_066)
+		try {
+			const first = ask(0)
+			await pause.reached()
+			const second = ask(1)
+			await pause.blocked()
+			await Bun.sleep(1_100)
+			await pause.release()
+			const ended = await first
+			expect(ended).toMatchObject({ ok: true, state: 'confirmed' })
+			// The time the sessions ended, which the first request learnt only at its end.
+			expect(await second).toEqual(ended)
+		} finally {
+			await pause.release()
+			await fixture.db.prepare('DROP TRIGGER race_pause ON app_sign_outs').run()
+		}
+		const recorded = (await repositories.audit.listAuditEvents({ action: 'iam.session.revoke_all', limit: 200 }))
+			.filter((event) => event.resource_id === person)
+		expect(recorded).toHaveLength(1)
 	})
 })

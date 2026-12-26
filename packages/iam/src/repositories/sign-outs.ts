@@ -1,6 +1,6 @@
-import { MAX_SIGN_OUTS_BY_OTHERS_PER_HOUR } from '@fabrika/auth-core'
+import { MAX_SIGN_OUTS_PER_HOUR } from '@fabrika/auth-core'
 import type { SqlDatabase } from '@fabrika/platform'
-import type { AuditEventInput, AuditWriter } from './audit'
+import type { AuditEventInput, AuditWriter, SqlChange } from './audit'
 import { principalLockStatements } from './principals'
 
 const HOUR_SECONDS = 60 * 60
@@ -21,6 +21,8 @@ export interface AppSignOutRow {
 	requested_by: string
 	requested_at: number
 	confirmed_at: number
+	/** 1 when a job finished it, so `requested_by` is the application's word; 0 on the browser session of `requested_by`. */
+	by_job: number
 }
 
 /** The sign-outs applications asked for (ADR-0104 §6): each ends a person's sessions once. */
@@ -36,29 +38,53 @@ export class SignOutRepository {
 	}
 
 	/**
+	 * When the person was first signed out at or after `since`, by a request of any application, for each ends every session
+	 * of theirs. Null when none did. The earliest, so the answer stays the same whatever ends their sessions later.
+	 */
+	async endedSince(principalId: string, since: number): Promise<number | null> {
+		const row = await this.db
+			.prepare('SELECT MIN(confirmed_at) AS confirmed_at FROM app_sign_outs WHERE principal_id = ? AND confirmed_at >= ?')
+			.bind(principalId, since)
+			.first<{ confirmed_at: number | null }>()
+		return row?.confirmed_at ?? null
+	}
+
+	/**
 	 * Record `request` and end everything its person is signed in with, in one batch with its audit row. Answers when the
 	 * sessions ended, which is never before it: `confirmed_at` is the time of the call and moves on when the batch waited.
-	 * Answers null and changes nothing when the request is recorded already, or when others of the application signed the
-	 * person out `MAX_SIGN_OUTS_BY_OTHERS_PER_HOUR` times within the hour.
+	 * Answers null and changes nothing when the request is recorded already, when a job's request finds the person signed
+	 * out at or after it was asked (`endedSince`), or when the application signed them out `MAX_SIGN_OUTS_PER_HOUR` times
+	 * within the hour other than on their own click.
 	 *
-	 * Every sign-in is a session row: an application's session, an agent's grant, a device authorization and a handoff
-	 * code each resolve through the session they came from, so none outlives it.
+	 * Every sign-in is a session row: an application's session, an agent's grant, an agent's approved device sign-in and a
+	 * handoff code each resolve through the session they came from, so none outlives it. The one approval that does is of a
+	 * command line's device authorization (`device_authorizations`): it is for a key, and keys stay.
 	 */
 	async confirm(request: AppSignOutRow, audit: AuditEventInput): Promise<number | null> {
-		const { app, request_id, principal_id, requested_by, requested_at, confirmed_at } = request
-		const bounded = requested_by === principal_id ? { sql: '1 = 1', binds: [] } : {
-			sql:
-				'(SELECT COUNT(*) FROM app_sign_outs s WHERE s.app = ? AND s.principal_id = ? AND s.requested_by <> s.principal_id AND s.confirmed_at > ?) < ?',
-			binds: [app, principal_id, confirmed_at - HOUR_SECONDS, MAX_SIGN_OUTS_BY_OTHERS_PER_HOUR],
+		const { app, request_id, principal_id, requested_by, requested_at, confirmed_at, by_job } = request
+		const conditions: SqlChange[] = []
+		if (by_job === 1 || requested_by !== principal_id) {
+			conditions.push({
+				sql: `(SELECT COUNT(*) FROM app_sign_outs s WHERE s.principal_id = ? AND s.confirmed_at > ? AND s.app = ?
+					AND (s.by_job = 1 OR s.requested_by <> s.principal_id)) < ?`,
+				binds: [principal_id, confirmed_at - HOUR_SECONDS, app, MAX_SIGN_OUTS_PER_HOUR],
+			})
 		}
+		if (by_job === 1) {
+			conditions.push({
+				sql: 'NOT EXISTS (SELECT 1 FROM app_sign_outs e WHERE e.principal_id = ? AND e.confirmed_at >= ?)',
+				binds: [principal_id, requested_at],
+			})
+		}
+		const guard = conditions.length === 0 ? '1 = 1' : conditions.map(({ sql }) => sql).join(' AND ')
 		const recorded = this.writer.changed([{
-			sql: `INSERT INTO app_sign_outs (app, request_id, principal_id, requested_by, requested_at, confirmed_at)
-				SELECT ?, ?, ?, ?, ?, ? WHERE ${bounded.sql}
+			sql: `INSERT INTO app_sign_outs (app, request_id, principal_id, requested_by, requested_at, confirmed_at, by_job)
+				SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${guard}
 				ON CONFLICT (app, request_id) DO NOTHING RETURNING request_id`,
-			binds: [app, request_id, principal_id, requested_by, requested_at, confirmed_at, ...bounded.binds],
+			binds: [app, request_id, principal_id, requested_by, requested_at, confirmed_at, by_job, ...conditions.flatMap(({ binds }) => binds)],
 		}], audit)
 		const later = (time: string) => `${this.writer.dialect === 'postgres' ? 'GREATEST' : 'MAX'}(${time}, ${DATABASE_NOW[this.writer.dialect]})`
-		// Two requests for one person wait for each other here, so the second counts the first.
+		// Two requests for one person wait for each other here, so the second counts the first and sees its time.
 		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [principal_id] })
 		const results = await this.db.batch<{ request_id: string; confirmed_at: number }>([
 			...lock,
