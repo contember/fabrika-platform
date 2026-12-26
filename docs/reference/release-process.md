@@ -193,10 +193,11 @@ deploy refuse there only. A local deploy, which runs the release the application
 
 From the release after `v0.9.0-dev.113`, the proxy answers 400 `upgrade_not_allowed` to a request with an `Upgrade`
 header anywhere but at an application's live connection
-([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)). It holds for every application
-and installation service as soon as the platform is upgraded, whatever release an application pins; before, the header had
-no effect. A browser sends one only to open a WebSocket, so pages are not affected. An HTTP client that offers `h2c` over
-plain HTTP is: switch the offer off.
+([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)). Whatever release an application
+pins, it starts when the proxy in front of it is replaced. The installation services get it with the platform upgrade, an
+application on Zerops when its namespace is re-pinned, and one on Cloudflare at the next deploy of its environment
+([Deployment namespaces](deployment-namespaces.md)). A browser sends the header only to open a WebSocket, so pages are
+not affected. An HTTP client that offers `h2c` over plain HTTP is: switch the offer off.
 
 ## Cutting a hotfix
 
@@ -365,7 +366,7 @@ A Zerops installation rolls forward with one command: `fabrika platform upgrade 
 
 A Cloudflare installation has no `platform upgrade`: the operator bumps `fabrika.ref` in the per-account repository and pushes it. That push does not rewrite the sidecar workflow. Re-running `fabrika platform init --provider=cloudflare <account>` with the same flags does: it rewrites the CLI-owned `platform.yml`, `README.md` and `.gitignore` to the ones the running CLI generates, keeps `fabrika.ref`, and dispatches the workflow. Run it with the CLI of the release the pin names, and mind two things, because it writes every secret and variable it takes to the GitHub Environment again:
 
-- **Run it where the installer env file is** (`init` prints its path when it starts). Without the file, and with no key named in the run's own environment, `init` stops with nothing written: a new key would replace the one in use, and what the old one encrypted could not be read again ([Static provider bundles](provider-bundles.md#installation-commands), [Rotating keys](key-rotation.md)).
+- **Run it where the installer env file is** (`init` prints its path when it starts). `init` stops with nothing written when the Environment holds a key that neither this file nor the run's own environment names: a new key would replace the one in use, and what the old one encrypted could not be read again ([Static provider bundles](provider-bundles.md#installation-commands), [Rotating keys](key-rotation.md)).
 - **Pass each value as it is now, not as it was at the install.** `--admins` in particular writes both lists of bootstrap administrators, also when they were emptied since.
 
 The command-line client's device grant ([`cli-device-grant.md`](cli-device-grant.md)) reaches an existing Cloudflare
