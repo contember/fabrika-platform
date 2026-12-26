@@ -169,6 +169,8 @@ async function agentFixture(repositories: IamRepositories, options: { sessionSec
 			agent_label: options.label === undefined ? 'release bot' : options.label,
 			passkey_confirmed_at: options.passkey?.at ?? null,
 			passkey_credential_id: options.passkey?.credentialId ?? null,
+			named_actions: null,
+			withheld_actions: null,
 		}
 		await repositories.oauth.createGrant(grant, {
 			token_hash: uuidv7(),
@@ -253,6 +255,12 @@ function scopeOfAnOlderIam(stored: string | undefined): AgentScope | null {
 	const tokens: unknown = JSON.parse(stored ?? 'null')
 	const [token] = Array.isArray(tokens) ? tokens : []
 	return Array.isArray(tokens) && tokens.length === 1 && typeof token === 'string' ? parseAgentScope(token) : null
+}
+
+/** The page of an attempt, and the answer its form carries for the list of actions it showed. */
+async function shown(response: Promise<Response>): Promise<{ html: string; asked: string }> {
+	const html = await (await response).text()
+	return { html, asked: /name="asked" value="([0-9a-f]*)"/.exec(html)?.[1] ?? 'no field' }
 }
 
 async function json(response: Response): Promise<unknown> {
@@ -601,13 +609,14 @@ for (const engine of engines) {
 			const authenticator = await TestAuthenticator.create()
 			await registerTestPasskey(a.repositories, ISSUER, a.f.principal.id, authenticator)
 			await a.gate('passkey')
+			await reconcile(a.repositories, a.app, { agentCallers: true, consent: ['task.archive'] })
 			const { deviceCode, userCode } = await a.started({ scope: 'write:project=a' })
-			const consent = await (await a.page({ user_code: userCode })).text()
+			const { html: consent, asked } = await shown(a.page({ user_code: userCode }))
 			expect(consent).toContain('name="scope" value="write:project=a"')
 			expect(consent).toContain('Allow asks you to confirm with one of your passkeys')
 			expect(consent).not.toContain('role="alert"')
 
-			const decision = { user_code: userCode, decision: 'approve', lifetime: '3600', scope: 'write:project=a' }
+			const decision = { user_code: userCode, decision: 'approve', lifetime: '3600', scope: 'write:project=a', asked }
 			const ask = async () => {
 				const page = await ceremonyOf(await a.page(decision))
 				expect(page.fields).toEqual({
@@ -710,6 +719,8 @@ for (const engine of engines) {
 				scopes: '["write"]',
 				passkey_confirmed_at: now - 60,
 				passkey_credential_id: `${passkey.credential_id}-other`,
+				named_actions: null,
+				withheld_actions: null,
 			}
 			await a.repositories.oauth.createGrant(foreign, {
 				token_hash: uuidv7(),
@@ -874,14 +885,14 @@ for (const engine of engines) {
 			await reconcile(a.repositories, a.app, { agentCallers: true, consent: ['task.read', 'task.archive'] })
 
 			const listed = await a.started({ scope: 'write action:task.write action:task.read' })
-			const html = await (await a.page({ user_code: listed.userCode })).text()
+			const { html, asked } = await shown(a.page({ user_code: listed.userCode }))
 			expect(html).toContain('<input type="checkbox" name="action" value="task.write" checked>')
 			expect(html).toContain(
 				'<input type="checkbox" name="action" value="task.read"> <span><code>task.read</code> Read a task <small>(project a, project b)',
 			)
 			expect(html).toContain('The application asks you to allow these one by one')
 			// The form as the page offers it posts the checked one alone, and that is what the grant holds.
-			const decision = { decision: 'approve', lifetime: '3600', scope: 'write' }
+			const decision = { decision: 'approve', lifetime: '3600', scope: 'write', asked }
 			expect((await a.page({ ...decision, user_code: listed.userCode }, ['task.write'])).status).toBe(200)
 			expect(field(await json(await a.poll(listed.deviceCode)), 'scope')).toBe('write action:task.write')
 
@@ -905,6 +916,55 @@ for (const engine of engines) {
 			const nothing = await (await a.page({ user_code: (await a.started({ scope: 'write' })).userCode })).text()
 			expect(nothing).toMatch(/<p>None\.<\/p>\s*<p>It does not get these\./)
 			expect(nothing).not.toContain('you hold none of these permissions yourself')
+		})
+
+		test('a mark that comes, or goes, while the page is open is no answer the person gave', async () => {
+			const a = await agentFixture(engine.repositories())
+			await a.gate('open')
+			const decision = { decision: 'approve', lifetime: '3600', scope: 'write' }
+			// Checked in advance when the page was shown, as any action.
+			const listed = await a.started({ scope: 'write action:task.read action:task.write' })
+			const before = await shown(a.page({ user_code: listed.userCode }))
+			expect(before.html).toContain('value="task.read" checked>')
+			await reconcile(a.repositories, a.app, { agentCallers: true, consent: ['task.read'] })
+			const stale = await a.page({ ...decision, user_code: listed.userCode, asked: before.asked }, ['task.read', 'task.write'])
+			expect([stale.status, await stale.text()]).toEqual([409, expect.stringContaining('while this page was open')])
+			expect(field(await json(await a.poll(listed.deviceCode)), 'error')).toBe('authorization_pending')
+			const again = await shown(a.page({ user_code: listed.userCode }))
+			expect((await a.page({ ...decision, user_code: listed.userCode, asked: again.asked }, ['task.read', 'task.write'])).status).toBe(200)
+
+			// The page said the agent does not get it; the application takes the mark away before the answer.
+			const open = await a.started({ scope: 'write' })
+			const withheld = await shown(a.page({ user_code: open.userCode }))
+			expect(withheld.html).toContain('It does not get these.')
+			await reconcile(a.repositories, a.app, { agentCallers: true })
+			expect((await a.page({ ...decision, user_code: open.userCode, asked: withheld.asked })).status).toBe(409)
+		})
+
+		test('a grant given without an action that asks to be named does not get it when the application stops asking', async () => {
+			const a = await agentFixture(engine.repositories())
+			await a.gate('open')
+			await reconcile(a.repositories, a.app, { agentCallers: true, consent: ['task.read', 'task.archive'] })
+			const open = await a.started({ scope: 'write' })
+			const { asked } = await shown(a.page({ user_code: open.userCode }))
+			expect((await a.page({ user_code: open.userCode, decision: 'approve', lifetime: '3600', scope: 'write', asked })).status).toBe(200)
+			const token = String(field(await json(await a.poll(open.deviceCode)), 'access_token'))
+			const held = async () => {
+				const exchanged = await a.exchange(token)
+				if (!exchanged.ok) throw new Error(`refused: ${exchanged.reason}`)
+				return (parseAccessClaims(decodeJwt(exchanged.token))?.perms ?? []).map(({ action }) => action).sort()
+			}
+			expect(await held()).toEqual(['task.list', 'task.write'])
+			await reconcile(a.repositories, a.app, { agentCallers: true })
+			// The person holds it, and the page told them that the agent does not get it.
+			expect(await held()).toEqual(['task.list', 'task.write'])
+			// What they come to hold later is left out too.
+			await a.repositories.grants.createGrant({ principalId: a.f.principal.id, app: a.app, permissions: ['*'] })
+			const everything = await held()
+			expect(everything).toContain('task.write')
+			expect(everything).not.toContain('task.read')
+			expect(everything).not.toContain('task.archive')
+			expect(everything).not.toContain('*')
 		})
 
 		test('the page of an application that asks for no name stays as it was', async () => {

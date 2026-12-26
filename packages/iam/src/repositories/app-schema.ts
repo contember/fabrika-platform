@@ -478,7 +478,8 @@ export class AppSchemaRepository {
 
 	/**
 	 * What the app's contract says of consent (ADR-0109): its actions, and those a grant to a client holds only when it
-	 * names them. One statement, so a reconcile never pairs one revision's marks with another's catalog.
+	 * names them. One statement, so a reconcile never pairs one revision's marks with another's catalog. A mint asks
+	 * `grantConsentRule`, which adds what the grant's person answered.
 	 */
 	async getConsentRule(app: string): Promise<ConsentRule> {
 		return consentRuleOf(await this.listAppActions(app))

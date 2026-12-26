@@ -220,6 +220,8 @@ describe.skipIf(!hasPostgres)('a passkey-confirmed device approval against the p
 			agent_label: null,
 			passkey_confirmed_at: now,
 			passkey_credential_id: r.passkey.credentialId,
+			named_actions: null,
+			withheld_actions: null,
 		}
 		const pause = await pauseAt(r.fixture, audited('race.redeem'), 1057205)
 		open.push(() => pause.release())

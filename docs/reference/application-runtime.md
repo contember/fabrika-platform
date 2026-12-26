@@ -1590,7 +1590,7 @@ get: r.query({
   vocabulary, beside `held: 'relation'` or without it. A person's grant to an agent, or to another OAuth client, holds it
   only when the grant names it: `read` alone does not, and neither does a pattern of a client's scope (`finance.*`, `*`).
   Its tools and endpoints are then outside the grant. The person holds the action as before. IAM applies the rule at every
-  exchange, to grants given before the mark too. `kit.agentGrant` and the approval follow it: asking for the name narrows
+  exchange, to grants given before the mark too. A grant given without the action does not get it when the mark goes. `kit.agentGrant` and the approval follow it: asking for the name narrows
   and no longer asking widens (`action.consent`). The build refuses the mark on an action longer than an agent's grant can
   name (193 characters).
 - **The approval** shows a new tool as a widening with its whole description, the names and texts of its input and the

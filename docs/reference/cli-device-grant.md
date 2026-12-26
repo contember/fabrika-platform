@@ -146,7 +146,9 @@ request with `invalid_scope`.
 not hold it, and the page lists what the grant leaves out. A request that names it shows it in a list of its own,
 unchecked, and the grant holds it only when the person checks it. IAM applies this at every exchange, so when an
 application starts to ask, a grant given before that does not name the action loses it, and needs a new login with
-`action:<action>`; one that names it keeps it.
+`action:<action>`; one that names it keeps it. A grant given while the application asked keeps the names it was given
+without: when the application stops asking, that grant still does not hold them, and a new login does. A mark that comes or
+goes while the page is open makes the page ask to be opened again.
 
 The device page shows the scope, and the actions the agent would get. The person picks the grant's lifetime: an
 hour, a day, a week or thirty days, for `read` and `write` alike. The grant ends earlier when the approving login ends,

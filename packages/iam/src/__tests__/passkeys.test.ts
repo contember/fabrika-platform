@@ -188,6 +188,8 @@ async function confirmedAgentGrant(i: Installation, principalId: string, credent
 		agent_label: null,
 		passkey_confirmed_at: now,
 		passkey_credential_id: credentialId,
+		named_actions: null,
+		withheld_actions: null,
 	}, { token_hash: await hashToken(randomToken(32)), redirect_uri: 'urn:device', challenge: '', expires_at: now + 60 })
 	return id
 }

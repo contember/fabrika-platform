@@ -244,12 +244,12 @@ describe('narrowToClientGrant', () => {
 	const held = (explicit: readonly string[], ...ceiling: string[]) =>
 		narrowToClientGrant(live, ceiling.map((action) => ({ action })), { catalog, explicit }).map(({ action }) => action)
 
-	test('holds an action that asks to be named only under a limit that names it', () => {
+	test('leaves out an action that must be named, whatever limit covers or names it', () => {
 		expect(held(['finance.read'], '*')).toEqual(['finance.export', 'work.*'])
 		expect(held(['finance.read'], 'finance.*')).toEqual(['finance.export'])
-		expect(held(['finance.read'], 'finance.*', 'finance.read')).toEqual(['finance.export', 'finance.read'])
+		expect(held(['finance.read'], 'finance.*', 'finance.read')).toEqual(['finance.export'])
 		expect(held(['work.write'], 'work.*')).toEqual(['work.read'])
-		expect(held(['work.write'], 'work.write')).toEqual(['work.write'])
+		expect(held(['work.write'], 'work.write')).toEqual([])
 	})
 
 	test('is `narrowPermissions` where no action asks to be named', () => {
