@@ -497,14 +497,16 @@ signed-in people (`access: { member: true }`) and tables. It is a change the app
 - The queries a page shows are read again every 15 s while the person looks at it, and at once when they come back to it
   or to the network. A view renders again only when the answer differs. Never write a `setInterval` over `refetch`.
 - A query declares nothing for it, with one exception. What it reads by `ctx.sql`, a view or a service the framework does
-  not see, so name the tables: `r.query({ …, sql: 'read', live: { reads: ['invoices'] } })`. It widens nothing; the
+  not see, so name the tables: `r.query({ …, sql: 'read', live: { reads: ['invoices'] } })`, every one of them: a table
+  you leave out, a file that waits for its scan and another application are left to the clock. It widens nothing; the
   policies still say whose changes the caller hears of. `live: false` leaves a query to the clock, right for a report that
   nobody watches. Beside `sql` one of the two is required (`live_reads_missing`).
 - Run the tests and read what the kit prints: `'api.board.list' is not live all the way, so its page asks again every
   15 s: invoices: …` names the table and the reason, and `kit.live.polls` has them all. Fix the ones on a screen people
   watch, and leave the rest.
-- `live_scope_too_wide` fails a test whose caller reads at more than 500 places. Name those the query really read,
-  `ctx.live.nodes('project', input.projects)`, or read fewer.
+- `live_scope_too_wide` fails a test whose caller reads at more than 500 places. Name those the query really read, from its
+  rows and not from its input, `ctx.live.nodes('project', items.map((item) => item.project_id))`, or read fewer. One the
+  caller may not read leaves the page to the clock.
 - `ctx.live.until(date)` in a query says that the answer is over at that time, such as an offer that ends at noon: the page
   drops it then and asks again.
 - The page also holds one connection, which carries no data. When the person's access ends, because they signed out

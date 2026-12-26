@@ -24,6 +24,8 @@ export interface LiveGapReport {
 		| 'no_answer'
 		/** Another application, a service, an address outside or IAM answered a part of it. */
 		| 'outside'
+		/** It answered a file that waits for its scan, whose verdict changes no row of the table. */
+		| 'scanned'
 		/** More topics than one answer may have. */
 		| 'too_many_topics'
 		/** The triggers in the database are not this release's, or were put there while the query ran: its page is told of nothing. */
@@ -42,8 +44,10 @@ export interface LiveEndpoint {
 	readonly id: string
 	/** `live`; `null` for a query that does not declare it. */
 	readonly declared: LiveDeclaration | null
-	/** Whether it declares anything it may read outside the database. */
+	/** Whether it declares another application or an address outside, where no table says that something changed. */
 	readonly outside: boolean
+	/** Whether it declares a service, which may follow from tables that `live.reads` names. */
+	readonly service: boolean
 	/** What `ctx.caller` is read from, where nobody is told of a change: a view, or a table that says `live: false`. */
 	readonly caller: string | null
 }
@@ -63,6 +67,7 @@ export class LiveQuery implements ReadLog {
 	readonly #held: CapabilityGrant[] = []
 	readonly #reads = new Map<string, SiteRead>()
 	readonly #inside = new Map<string, Set<string>>()
+	readonly #scanned = new Set<string>()
 	#until: number | null = null
 
 	constructor(site: string, dimensions: ReadonlySet<string>, check: () => void) {
@@ -95,10 +100,15 @@ export class LiveQuery implements ReadLog {
 		if (!this.#reads.has(key)) this.#reads.set(key, { table, grant, statement })
 	}
 
+	/** It answered a file of `table` that waits for its scan. */
+	awaitsScan(table: string): void {
+		this.#scanned.add(table)
+	}
+
 	/** What the query said and read. */
 	get seen() {
 		const inside = [...this.#inside].map(([dimension, values]): ContainerGrant => ({ dimension, values: [...values] }))
-		return { held: this.#held, reads: [...this.#reads.values()], inside, until: this.#until }
+		return { held: this.#held, reads: [...this.#reads.values()], inside, scanned: [...this.#scanned], until: this.#until }
 	}
 }
 
@@ -113,10 +123,15 @@ export interface LiveAnswersParts {
 }
 
 const POLL: LiveTicket = Object.freeze({ poll: true })
+/** How long the question what a page may be told of may take, when its answer is there already. */
+const ASKED_MS = 2_000
+/** For how long nobody asks after one took longer: each that waits for a lock holds a connection. */
+const AFTER_LATE_MS = 5_000
 
 /** The answers of one `boot`. */
 export class LiveAnswers {
 	readonly #parts: LiveAnswersParts
+	#quietUntil = 0
 
 	constructor(parts: LiveAnswersParts) {
 		this.#parts = parts
@@ -131,7 +146,7 @@ export class LiveAnswers {
 	async ticket(endpoint: LiveEndpoint, query: LiveQuery, readOutside: boolean, reader: LiveReader): Promise<LiveTicket> {
 		let answer: { readonly topics: readonly string[]; readonly gaps: readonly LiveGapReport[]; readonly endsAt: number | null } | null
 		try {
-			answer = await this.#answer(endpoint, query, readOutside, reader)
+			answer = await this.#inTime(() => this.#answer(endpoint, query, readOutside, reader))
 		} catch {
 			// The driver's message may name a row.
 			console.error(`fabrika: '${endpoint.id}': what its page may be told of is not known, so it asks by the clock: live_answer_failed`)
@@ -159,13 +174,25 @@ export class LiveAnswers {
 		return { grant: signed, for: left, ...(until === ends ? { ends: true } : {}), ...(gaps.length > 0 ? { poll: true } : {}) }
 	}
 
+	/** What `ask` answers, or a rejection when it takes too long, or another one just did. */
+	async #inTime<T>(ask: () => Promise<T>): Promise<T> {
+		if (Date.now() < this.#quietUntil) throw new Error('live_answer_late')
+		const { promise, resolve, reject } = Promise.withResolvers<T>()
+		const timer = setTimeout(() => {
+			this.#quietUntil = Date.now() + AFTER_LATE_MS
+			reject(new Error('live_answer_late'))
+		}, ASKED_MS)
+		ask().then(resolve, reject)
+		return await promise.finally(() => clearTimeout(timer))
+	}
+
 	/** `null` where the page may be granted nothing at all. */
-	async #answer({ declared, outside, caller }: LiveEndpoint, query: LiveQuery, readOutside: boolean, { principal, external }: LiveReader) {
+	async #answer({ declared, outside, service, caller }: LiveEndpoint, query: LiveQuery, readOutside: boolean, { principal, external }: LiveReader) {
 		const { data, changes, standing } = this.#parts
 		// A deploy ends everybody's access once, with the first thing it changes. A query that began after that and before the
 		// triggers stood again may have read what a later migration took away, and nothing would take its grant back.
 		if (!await changes.stoodSince(data.direct(), standing, query.startedAt)) return null
-		const { held, inside, reads } = query.seen
+		const { held, inside, reads, scanned } = query.seen
 		// With `live: false` the clock looks for changes, and the right to ask still ends when it does.
 		const off = declared === false
 		const named = off || declared === null ? null : declared.reads
@@ -186,8 +213,9 @@ export class LiveAnswers {
 			topics,
 			gaps: [
 				...gaps.map(({ table, gap }) => ({ read: table, gap })),
-				// A service follows from tables that the query can name; whom IAM knows does not.
-				...((named === null && outside) || readOutside ? [{ read: 'outside the database', gap: 'outside' } as const] : []),
+				...scanned.map((table) => ({ read: table, gap: 'scanned' as const })),
+				// A service follows from tables that the query can name; another application and whom IAM knows do not.
+				...(outside || readOutside || (service && named === null) ? [{ read: 'outside the database', gap: 'outside' } as const] : []),
 			],
 			endsAt,
 		}

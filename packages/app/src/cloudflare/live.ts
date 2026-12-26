@@ -3,7 +3,7 @@
 // happens the object is in no memory and costs nothing, and what a connection is stays with its socket. The
 // application decides who may connect, wherever it runs; its Worker then opens the socket here.
 
-import { FABRIKA_LIVE_KEYS, FABRIKA_PROXY_SECRET, LIVE_SOCKET_PATH, PROXY_SECRET_HEADER } from '@fabrika/auth-core'
+import { FABRIKA_CONTRACT_DIGEST, FABRIKA_LIVE_KEYS, FABRIKA_PROXY_SECRET, LIVE_SOCKET_PATH, PROXY_SECRET_HEADER } from '@fabrika/auth-core'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod/v4'
 import { proxySecretDigest } from '../implement/hop.js'
@@ -148,7 +148,8 @@ export class FabrikaLiveObject {
 		this.#state = state
 		const secret = env[FABRIKA_PROXY_SECRET]
 		const text = env[FABRIKA_LIVE_KEYS]
-		const keys = readLiveKeys(typeof text === 'string' ? text : undefined, [])
+		const contract = env[FABRIKA_CONTRACT_DIGEST]
+		const keys = readLiveKeys(typeof text === 'string' ? text : undefined, typeof contract === 'string' ? contract : undefined, [])
 		if (typeof secret !== 'string' || secret === '' || keys === null) {
 			this.#served = null
 			return

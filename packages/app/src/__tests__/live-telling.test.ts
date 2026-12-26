@@ -213,7 +213,7 @@ const [MINE, ANN] = ['m'.repeat(22), 'ann']
 const names = new Map(
 	Object.values(live).flatMap(({ streams }) => streams.map(({ name }) => name))
 		.flatMap((stream) => [EVERYWHERE, topicNode('room', ['a'])].flatMap((node) => [topicOf(stream, node), topicOf(stream, node, ANN)]))
-		.map((name) => [new LiveKeys([Buffer.from(KEY, 'base64url')]).topics([name])[0] ?? '', name] as const),
+		.map((name) => [new LiveKeys([Buffer.from(KEY, 'base64url')], '').topics([name])[0] ?? '', name] as const),
 )
 
 /** A hub that keeps what it is told, and can be away. */
@@ -790,7 +790,7 @@ function telling(
 	const said: LiveSilence[] = []
 	const unanswered: string[] = []
 	const teller = new LiveTeller({
-		to: { hub, keys: new LiveKeys([Buffer.from(KEY, 'base64url')]) },
+		to: { hub, keys: new LiveKeys([Buffer.from(KEY, 'base64url')], '') },
 		tables,
 		standing: 'mine',
 		data: { ...unused, direct: () => sessionOf(sqlite) },

@@ -10,7 +10,9 @@ import { parseServerFrame, type ServerFrame } from '../../live/protocol'
 
 /** `FABRIKA_LIVE_KEYS` of the environment. */
 export const KEY = Buffer.alloc(32, 5).toString('base64url')
-export const keys = new LiveKeys([Buffer.from(KEY, 'base64url')])
+/** They of the application whose contract has this digest: a grant is good only under the one it was decided by. */
+export const keysUnder = (contract: string): LiveKeys => new LiveKeys([Buffer.from(KEY, 'base64url')], contract)
+export const keys = keysUnder('')
 
 export class Page implements HubSocket {
 	closed: number | null = null
@@ -61,8 +63,8 @@ export class Environment {
 	#hub: LiveHub
 	ahead = 0
 
-	/** `log` opens the hub's memory, as it does whenever it starts. */
-	constructor(log: () => ChangeLog = () => new MemoryChangeLog(Date.now() - 60_000)) {
+	/** `log` opens the hub's memory, as it does whenever it starts. `own` are the keys of the deployed release. */
+	constructor(log: () => ChangeLog = () => new MemoryChangeLog(Date.now() - 60_000), private own = keys) {
 		this.#log = log
 		this.#hub = this.#started()
 	}
@@ -73,14 +75,15 @@ export class Environment {
 			socket: (connection) => this.#pages.find((page) => page.open && page.id === connection) ?? null,
 			log: this.#log(),
 			wake: () => {},
-			keys,
+			keys: this.own,
 			now: () => this.now(),
 			release: null,
 		})
 	}
 
-	/** It slept, and knows of its pages by what is kept beside each. */
-	restart(): void {
+	/** It slept, and knows of its pages by what is kept beside each. A deploy starts it anew over the memory it had, with keys of its own. */
+	restart(own = this.own): void {
+		this.own = own
 		this.#hub = this.#started()
 	}
 
@@ -99,7 +102,7 @@ export class Environment {
 		})
 		const opened = this.#pages.at(-1)
 		if (page === null || opened === undefined) throw new Error('not accepted')
-		opened.grant = grant ?? keys.sign({ principal, external: false, startedAt: now, until: now + 300_000, topics: keys.topics(topics) })
+		opened.grant = grant ?? this.own.sign({ principal, external: false, startedAt: now, until: now + 300_000, topics: this.own.topics(topics) })
 		if (grant !== undefined || topics.length > 0) this.show(opened, opened.grant)
 		expect(opened.heard()).toMatchObject([{ type: 'hello' }, ...(grant === undefined ? [] : [{ type: 'stale' }])])
 		return opened

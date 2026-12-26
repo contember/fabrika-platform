@@ -422,7 +422,7 @@ interface KitContract {
 const compiled = new WeakMap<object, { readonly tables: object; readonly kit: KitContract }>()
 
 /** `app`'s contract compiled and hashed once per process, and its endpoint table built once, however many test files boot it. */
-function compiledOnce(app: ContractImplementation): KitContract {
+export function compiledOnce(app: ContractImplementation): KitContract {
 	const tables = app.database?.tables ?? NO_TABLES
 	const cached = compiled.get(app.contract)
 	if (cached !== undefined && cached.tables === tables) return cached.kit

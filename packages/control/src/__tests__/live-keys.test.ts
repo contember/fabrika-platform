@@ -41,7 +41,7 @@ describe('VaultLiveKeys', () => {
 		expect(first).toMatch(/^[A-Za-z0-9_-]{43}$/)
 		expect(await keys.reconcile('notes', 'prod', realtime)).toBe(first)
 		const problems: string[] = []
-		expect(readLiveKeys(first ?? '', problems)).not.toBeNull()
+		expect(readLiveKeys(first ?? '', 'sha256:c', problems)).not.toBeNull()
 		expect(problems).toEqual([])
 		const rows = queryRows(harness.sqlite, 'SELECT key_id, retired_at FROM app_env_live_keys')
 		expect(rows).toEqual([{ key_id: expect.any(String), retired_at: null }])

@@ -256,7 +256,9 @@ them beside its `result`: `{ result, live: { grant, for, ends?, poll? } }`. The 
   first, the answer says `ends`: what the page shows is over then, and it drops it before it asks again.
 - **What the data layer cannot see, the query names.** Beside a statement of its own (`ctx.sql`), a view or a service, a
   query says `live: { reads: ['notes'] }`. That is no way around a policy: which rows of `notes` it is told of is still
-  what its own capability reads. `live: false` says that its page needs no more than the clock. A query of people that
+  what its own capability reads. It speaks of the tables it names, of views and of services: another table that is read by no
+  capability is asked for by the clock, as are another application, an address outside and a file whose scan has no verdict
+  yet, which changes no row of its table. `live: false` says that its page needs no more than the clock. A query of people that
   declares `sql` and says neither keeps the application from starting (`live_reads_missing`). A statement that
   `ctx.sql.scope` bounds is of the rows the query names: with `notes.published` it is told of those alone. The row of
   `ctx.caller` counts as read where it is a view's or its table says `live: false`; any other table's own row is told to
@@ -319,6 +321,10 @@ person keeps their access, and where the hub does not take it, the page goes on 
   everybody, and so does an end by a relation that the release telling it does not know, as after a rollback. The hub closes
   all connections, and takes neither a grant nor an admission from before that. Most of these people lost nothing, so their
   pages keep what they show, connect again after 5 to 8 s, each at a moment of its own, and read.
+- **A grant is good only under the contract it was decided by.** A deploy that changes nothing but which action or role
+  reads a table migrates nothing, and the triggers stand as they stood, so nobody's access ends by it. The digest of the
+  contract is therefore signed into every grant, and the hub of the next release answers `stale` to one of the release
+  before. Its page reads again, and whoever may read no more is refused.
 - **After that the release before tells of nothing**, as the row that says whose triggers stand is not its own. Its pages
   ask by the clock until they load the next release. After a rollback the step puts the older triggers and the older row
   back, which ends everybody's access once more, and that release tells again, also what waited.

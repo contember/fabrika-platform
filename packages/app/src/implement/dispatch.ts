@@ -827,7 +827,7 @@ export class ContractRuntime {
 				try {
 					ran = await runInRequest(frame, async () => {
 						const membership = this.#membershipRequest(served.row, caller, request, frame)
-						const binding = this.#parts.fileKinds?.binding(work)
+						const binding = this.#parts.fileKinds?.binding(work, watched === null ? undefined : (table) => watched.awaitsScan(table))
 						// Before the access form, which may ask IAM to create a scope: a person without a row, or one it refuses, is a 403 here.
 						const callerRow = served.caller === undefined ? {} : {
 							caller: await resolveCaller(served.caller, this.#callerHandles(served.row, invocation, caller.subject, binding), caller.principal),

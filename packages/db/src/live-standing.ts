@@ -90,6 +90,8 @@ export async function standingOf(
 	}
 	const named = new Map<string, Set<string>>()
 	for (const { dimension, values } of question.grants) named.set(dimension, new Set([...named.get(dimension) ?? [], ...values]))
+	// Counted before they are looked up: how many of them there are is not the caller's to know.
+	if ([...named.values()].some((asked) => asked.size > limit)) return null
 	for (const [dimension, asked] of named) {
 		const values = [...asked]
 		const known: Record<string, LiveNode[]> = {}

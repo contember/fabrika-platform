@@ -133,7 +133,7 @@ interface Process {
 	teller: LiveTeller
 }
 
-const keys = new LiveKeys([Buffer.alloc(32, 5)])
+const keys = new LiveKeys([Buffer.alloc(32, 5)], '')
 const topicRows = z.array(z.object({ topic: z.string() }))
 
 class World {

@@ -1554,11 +1554,14 @@ agent, a share link and an export.
   capability it read by. An endpoint declares `live` only for what the handles do not see:
   `live: { reads: ['notes', 'notes.published'] }` beside `ctx.sql`, a view or a service, and `live: false` for a page that
   the clock is enough for. A query that people call and that declares `sql` says one of the two, or the application does not
-  start (`live_reads_missing`). `reads` widens nothing: the capability still says which rows of `notes` are told. An endpoint
+  start (`live_reads_missing`). `reads` widens nothing: the capability still says which rows of `notes` are told. It settles
+  the tables it names, a view and a service: an unscoped read of another table is asked by the clock, and so are another
+  application (`connect`), an address outside (`egress`) and a file that waits for its scan. An endpoint
   with `ctx.caller` reads that row too: from a view, or from a table that says `live: false`, it is asked by the clock,
   unless `live.reads` names the tables. One that asks IAM for members is asked by the clock whatever it declares.
 - `ctx.live.until(date)` ends the answer at a time the query knows. `ctx.live.nodes('project', ids)` narrows it to the
-  nodes it read, those of every call together; a person from outside, to whom a query without a target shows
+  nodes it read, those of every call together; one the caller reads nothing at has the page ask by the clock, whether there
+  is such a node or not. A person from outside, to whom a query without a target shows
   `<table>.published`, is told of these alone, or of those their capability names.
 - An answer is granted 500 topics at most. Thirty projects over five tables are some 180. A person who reaches more than 500
   nodes, or an answer of more topics, hears only of access gained, and the page asks by the clock. Five minutes, the
@@ -1567,7 +1570,8 @@ agent, a share link and an export.
   reason, once for a run, and keeps them in `kit.live.polls`. One that reads at too many places fails there with
   `live_scope_too_wide`.
 - The question what may be told is asked after the query's transaction, and never fails the query: the log says
-  `live_answer_failed`, and the page asks by the clock. So it does without a grant while the triggers in the database are not
+  `live_answer_failed`, and the page asks by the clock. It may take two seconds, and after one that took longer nobody asks
+  for five. So the page does without a grant while the triggers in the database are not
   this release's, or were put there while the query ran.
 
 ### In the page

@@ -16,6 +16,7 @@ import {
 	endpointDirectory,
 	endpointMembers,
 	type EndpointRow,
+	FABRIKA_CONTRACT_DIGEST,
 	FABRIKA_LIVE_KEYS,
 	FABRIKA_LIVE_TRIGGERS,
 	FABRIKA_PUSH_KEYS,
@@ -611,7 +612,7 @@ function liveOfSite(
 		if (live !== null) {
 			problems.push(`procedure '${row.id}' declares live, which a query of a group that answers JSON does in a vocabulary with realtime`)
 		}
-		return waits ? { live: { id: row.id, declared: null, outside: false, caller: null } } : {}
+		return waits ? { live: { id: row.id, declared: null, outside: false, service: false, caller: null } } : {}
 	}
 	if (live === null && declaration.sql !== null && row.callers.includes('human')) {
 		problems.push(
@@ -626,9 +627,10 @@ function liveOfSite(
 			}; it takes a table, or <table>.published of one whose policy declares live.published`,
 		)
 	}
-	const outside = declaration.connect.length > 0 || declaration.egress.length > 0 || declaration.services.length > 0
+	const outside = declaration.connect.length > 0 || declaration.egress.length > 0
+	const service = declaration.services.length > 0
 	const told = caller === null || artifact.tables[caller.table]?.live?.streams.some((stream) => stream.kind === 'rows') === true
-	return { live: { id: row.id, declared: live, outside, caller: told ? null : caller.table } }
+	return { live: { id: row.id, declared: live, outside, service, caller: told ? null : caller.table } }
 }
 
 /** The origins a staged-kit site's handler reaches, a kit without tables included; nothing for a bare handler. */
@@ -1452,7 +1454,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 			database === null || !owned.has(dimension) ? null : database.locate(dimension, key, using),
 	})
 	const failures = new FailureReports(reporterFor('fabrika.requests'), { reveal: options.revealHandlerErrors ?? null })
-	const liveKeys = readLiveKeys(options.environment.framework[FABRIKA_LIVE_KEYS], problems)
+	const liveKeys = readLiveKeys(options.environment.framework[FABRIKA_LIVE_KEYS], options.environment.framework[FABRIKA_CONTRACT_DIGEST], problems)
 	const hub = options.live ?? null
 	const liveTables = contractLiveTables(artifact)
 	const standing = options.environment.framework[FABRIKA_LIVE_TRIGGERS]?.trim() || framework?.live.standing(liveTables) || ''
