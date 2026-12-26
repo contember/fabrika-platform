@@ -34,7 +34,7 @@ import {
 	type SelectState,
 	type TableShape,
 } from './description'
-import { CapabilityError, NotFoundError, type QueryRefusal, QueryRefusedError } from './errors'
+import { CapabilityError, DatabaseError, NotFoundError, type QueryRefusal, QueryRefusedError } from './errors'
 import { answerFiles, type FileBinding } from './file-columns'
 import { databaseNow } from './job-leases'
 import { rearmClaim } from './job-wakes'
@@ -286,8 +286,9 @@ function reading<A extends unknown[], R>(
 			note()
 			return answer
 		} catch (error) {
-			// A row that is not there is an answer too, which its coming changes. Any other refusal read nothing.
-			if (error instanceof NotFoundError) note()
+			// A row that is not there is an answer too, which its coming changes, and so is what a handler makes of a database
+			// that did not answer. What the layer refused read nothing.
+			if (error instanceof NotFoundError || error instanceof DatabaseError) note()
 			throw error
 		}
 	})
