@@ -25,6 +25,7 @@ const ENV_NAMES = [
 	'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS',
 	'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 	'FABRIKA_IAM_OIDC_SESSION_HOURS',
+	'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS',
 	'FABRIKA_IAM_OIDC_REQUIRE_VERIFIED_EMAIL',
 	'FABRIKA_EMAIL_FROM',
 	'FABRIKA_EMAIL_FROM_NAME',
@@ -70,6 +71,7 @@ describe('IAM resource graph', () => {
 			'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS',
 			'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 			'FABRIKA_IAM_OIDC_SESSION_HOURS',
+			'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS',
 			'FABRIKA_IAM_OIDC_ENABLED',
 			'FABRIKA_IAM_PASSWORD_ENABLED',
 			'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED',
@@ -220,6 +222,17 @@ describe('IAM resource graph', () => {
 		expect(named.options.vars?.['OIDC_SESSION_HOURS']).toBe('8')
 	})
 
+	test("hands IAM's Worker the required claims as given, only where set, and refuses a value IAM would not start with", () => {
+		const vars = (raw: string | undefined) =>
+			buildIamWorker({ env: 'stage', domain: REMOTE_DOMAIN }, { ...REMOTE_SOURCE, FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: raw }).options.vars ?? {}
+		expect(vars('{"hd":"example.com"}')['OIDC_REQUIRED_CLAIMS']).toBe('{"hd":"example.com"}')
+		// The workflow passes an unset Environment variable as an empty string.
+		for (const unset of [undefined, '']) expect(Object.keys(vars(unset))).not.toContain('OIDC_REQUIRED_CLAIMS')
+		for (const raw of ['{hd: example.com}', '{}', '{"email":"a@example.com"}']) {
+			expect(() => vars(raw)).toThrow('FABRIKA_IAM_OIDC_REQUIRED_CLAIMS')
+		}
+	})
+
 	test('supports password-only authentication without OIDC configuration', () => {
 		const source = {
 			FABRIKA_IAM_OIDC_ENABLED: 'false',
@@ -237,6 +250,7 @@ describe('IAM resource graph', () => {
 			'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS',
 			'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 			'FABRIKA_IAM_OIDC_SESSION_HOURS',
+			'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS',
 			'FABRIKA_IAM_OIDC_ENABLED',
 			'FABRIKA_IAM_PASSWORD_ENABLED',
 			'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED',

@@ -1,8 +1,8 @@
 import type { PrincipalAffiliation } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
-import { normalizeEmailIdentity } from '../email-identity'
+import { emailAddressHash, normalizeEmailIdentity } from '../email-identity'
 import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange, type SqlDialect } from './audit'
-import { endAttemptsChange } from './email-sign-in'
+import { endAttemptsChange, endPersonAttemptsChange } from './email-sign-in'
 import { firstRow, unixNow } from './sql'
 
 export interface PrincipalRow {
@@ -57,12 +57,12 @@ export function principalStatus(row: PrincipalRow): PrincipalStatus {
  * On Postgres, the first statement of every transaction that writes more than one of a principal's rows among
  * `principals`, `password_accounts`, `password_credentials`, `password_action_tokens` and `sessions`: it takes the
  * principal row `FOR NO KEY UPDATE`, so every such writer waits at the same row before it locks anything else, and two
- * of them never hold each other's rows. The writers: `promoteToInternal`, `refreshUserLabel`, `disableEmailSignIn`,
- * `SessionRepository`'s `createMailSession`, `revokeSessionsForPrincipal` and `revokeOtherSessions`, and
- * `PasswordRepository`'s `upsertCredential`, `disableCredential`, `completeAction` and action-token issuance. A new
- * one must start here too. `FOR NO KEY UPDATE` leaves a foreign-key check (an inserted session, token or grant)
- * unblocked. `principalId` is SQL that yields the id, with its binds. SQLite and D1 run one writer at a time and
- * need none.
+ * of them never hold each other's rows. The writers: `promoteToInternal`, `refreshUserLabel`, `disableEmailSignIn`, an
+ * administrator's disabling (`updatePrincipalUseCase`), `SessionRepository`'s `createMailSession`,
+ * `revokeSessionsForPrincipal` and `revokeOtherSessions`, and `PasswordRepository`'s `upsertCredential`,
+ * `disableCredential`, `completeAction` and action-token issuance. A new one must start here too. `FOR NO KEY UPDATE`
+ * leaves a foreign-key check (an inserted session, token or grant) unblocked. `principalId` is SQL that yields the id,
+ * with its binds. SQLite and D1 run one writer at a time and need none.
  */
 export function principalLockStatements(db: SqlDatabase, dialect: SqlDialect, principalId: SqlChange): SqlStatement[] {
 	if (dialect !== 'postgres') return []
@@ -142,6 +142,24 @@ export class PrincipalRepository {
 			change,
 		], audit)
 		await this.db.batch([...this.lockStatements(id), ...refresh.statements, claim])
+	}
+
+	/**
+	 * Take away a person's permission to sign in by mail and end what it opened, in one transaction (ADR-0102): their sessions
+	 * of the method, application ones included, and the mails still open. `audit` is written when any of it changed
+	 * something. On Postgres the principal row is locked first (`principalLockStatements`).
+	 */
+	async disableEmailSignIn(person: Pick<PrincipalRow, 'id' | 'email'>, audit?: AuditEventInput): Promise<void> {
+		const { id, email } = person
+		const change = this.writer.changed([
+			endPersonAttemptsChange(id, email === null ? null : await emailAddressHash(email)),
+			{
+				sql: `UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND authentication_method = 'email' AND revoked_at IS NULL RETURNING id`,
+				binds: [unixNow(), id],
+			},
+			{ sql: 'UPDATE principals SET email_sign_in_at = NULL WHERE id = ? AND email_sign_in_at IS NOT NULL RETURNING id', binds: [id] },
+		], audit)
+		await this.db.batch([...this.lockStatements(id), ...change.statements])
 	}
 
 	/**
@@ -338,23 +356,6 @@ export class PrincipalRepository {
 				RETURNING id`,
 			binds: [unixNow(), id, mailbox],
 		}, audit)
-	}
-
-	/**
-	 * Take that permission away and end what it opened, in one transaction: the person's sessions of the method, application
-	 * ones included, and `openMails`, the end of the mails still open. `audit` is written when any of it changed something.
-	 * On Postgres the principal row is locked first (`principalLockStatements`).
-	 */
-	async disableEmailSignIn(id: string, openMails: SqlChange, audit?: AuditEventInput): Promise<void> {
-		const change = this.writer.changed([
-			openMails,
-			{
-				sql: `UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND authentication_method = 'email' AND revoked_at IS NULL RETURNING id`,
-				binds: [unixNow(), id],
-			},
-			{ sql: 'UPDATE principals SET email_sign_in_at = NULL WHERE id = ? AND email_sign_in_at IS NOT NULL RETURNING id', binds: [id] },
-		], audit)
-		await this.db.batch([...this.lockStatements(id), ...change.statements])
 	}
 
 	/** How many enabled people hold the permission, in all and among external ones, and how many external ones do not. */

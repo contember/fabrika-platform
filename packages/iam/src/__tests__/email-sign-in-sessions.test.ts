@@ -14,7 +14,7 @@ import type { Env } from '../env'
 import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import type { AuditEventInput, SqlChange } from '../repositories/audit'
 import { resolveUserPrincipal } from '../resolve'
-import { stateOf } from '../scim/resource'
+import { ScimError, stateOf } from '../scim/resource'
 import { saveUser } from '../scim/users'
 import { hashToken } from '../secret'
 import { generateRecoveryCodes, recoveryCodeHash, totpCode, totpStep } from '../totp'
@@ -448,8 +448,8 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			expect(await world.logins(person.id)).toBe(0)
 		})
 
-		test('disabling a person and signing them out everywhere end the open mails, named or not', async () => {
-			const world = await mailWorld(engine)
+		/** `/admin/rpc` as an installation administrator calls it. */
+		const administration = async (world: MailWorld) => {
 			const admin = await world.person('internal')
 			await world.repositories.grants.createGrant({ principalId: admin.id, roleKey: 'admin' })
 			const bearer = await adminTokenFor(world.repositories, admin.id, { issuer: ISSUER })
@@ -470,7 +470,7 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 				OIDC_SCOPES: '',
 				OIDC_REQUIRE_VERIFIED_EMAIL: 'true',
 			}
-			const call = async (method: string, input: unknown) => {
+			return async (method: string, input: unknown) => {
 				const response = await createIamApp().fetch(
 					new Request(`${ISSUER}/admin/rpc`, {
 						method: 'POST',
@@ -483,6 +483,11 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 				expect({ method, status: response.status }).toEqual({ method, status: 200 })
 				expect(await response.json()).toHaveProperty('result')
 			}
+		}
+
+		test('disabling a person and signing them out everywhere end the open mails, named or not', async () => {
+			const world = await mailWorld(engine)
+			const call = await administration(world)
 			const calls: Record<string, (id: string) => Promise<void>> = {
 				'sign out everywhere': (id) => call('sessions.revokeAll', { principalId: id }),
 				disable: (id) => call('principals.update', { principalId: id, disabled: true }),
@@ -516,6 +521,44 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 				expect(await world.logins(person.id)).toBe(0)
 			}
 		})
+
+		// SQLite and D1 run one writer at a time, so only Postgres has this moment.
+		if (engine.name === 'Postgres') {
+			test('a mail opened while the disabling of its person waits for their row leaves no session', async () => {
+				const world = await mailWorld(engine)
+				const call = await administration(world)
+				const person = await world.person()
+				// Another writer holds the person until the mail is spent.
+				const holding = world.db.batch([
+					world.db.prepare('SELECT id FROM principals WHERE id = ? FOR NO KEY UPDATE').bind(person.id),
+					world.db.prepare(`DO $$ BEGIN
+						FOR i IN 1..500 LOOP
+							EXIT WHEN EXISTS (SELECT 1 FROM email_sign_in_attempts WHERE principal_id = '${person.id}' AND consumed_at IS NOT NULL);
+							PERFORM pg_sleep(0.02);
+						END LOOP;
+					END $$`),
+				])
+				const until = async (sql: string) => {
+					for (let tries = 0; tries < 200; tries += 1) {
+						if ((await world.rows(sql, `%'${person.id}'%`)).length > 0) return
+						await new Promise((resolve) => setTimeout(resolve, 20))
+					}
+					throw new Error('the other writer never came')
+				}
+				const holder = "SELECT h.pid FROM pg_stat_activity h WHERE h.pid <> pg_backend_pid() AND h.state = 'active' AND h.query LIKE ?"
+				await until(holder)
+				const disabling = call('principals.update', { principalId: person.id, disabled: true })
+				await until(`${holder} AND EXISTS (SELECT 1 FROM pg_stat_activity w WHERE h.pid = ANY(pg_blocking_pids(w.pid)))`)
+
+				const browser = world.browser()
+				await browser.ask(person.email)
+				const opened = await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
+				await Promise.all([holding, disabling])
+				expect(await world.value('SELECT disabled_at FROM principals WHERE id = ?', person.id)).not.toBeNull()
+				expect(setCookie(opened, SESSION_COOKIE)).toBeNull()
+				expect(await world.logins(person.id)).toBe(0)
+			})
+		}
 
 		/** Sign a person out everywhere, as an administrator does. */
 		/** End every sign-in of `person`, or every one but `keptId`. */
@@ -662,6 +705,103 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			expect(setCookie(await other.open(waiting.token), SESSION_COOKIE)).toBeNull()
 			expect(await world.value('SELECT revoked_at FROM sessions WHERE id = ?', byProvider)).toBeNull()
 			expect(await world.rows("SELECT action FROM audit_events WHERE resource_id = ? AND action = 'iam.principal.refresh'", person.id)).toHaveLength(3)
+		})
+
+		test('a mailbox the identity provider names and another principal holds ends what the present one opened, once, or fails', async () => {
+			const world = await mailWorld(engine, { mail: { audience: 'everyone' }, bootstrapAdmins: new Set(['root@example.test']) })
+			const { principals, scim, sessions } = world.repositories
+			const quiet = spyOn(console, 'warn').mockImplementation(() => {})
+			const permit = (id: string) => world.db.prepare('UPDATE principals SET email_sign_in_at = 1 WHERE id = ?').bind(id).run()
+			const write = async (id: string, change: { email: string; userName?: string }) => {
+				const record = await scim.getRecord(id)
+				if (record === null) throw new Error('no record')
+				await saveUser(world.services, { tokenId: 'token', requestId: 'request' }, record, { ...stateOf(record), ...change })
+			}
+			const refused = async (work: Promise<void>): Promise<string> => {
+				try {
+					await work
+				} catch (cause) {
+					if (cause instanceof ScimError) return `${cause.status} ${cause.scimType}`
+					throw cause
+				}
+				return 'written'
+			}
+			const holder = await world.person('internal')
+			await write(holder.id, { email: holder.email, userName: holder.email })
+			const names: Record<string, (id: string) => Promise<string>> = {
+				'at a sign-in': async (id) => {
+					const resolved = await resolveUserPrincipal(principals, `sub-${id}`, holder.email, 'request', { ip: null, userAgent: null })
+					return resolved.ok && resolved.principal.id === id ? 'signed in' : 'refused'
+				},
+				'over SCIM': (id) => refused(write(id, { email: holder.email })),
+				'over SCIM, as the userName too': (id) => refused(write(id, { email: holder.email, userName: holder.email })),
+				'over SCIM, the bootstrap mailbox': (id) => refused(write(id, { email: 'root@example.test' })),
+				// The holder took it after the write looked.
+				'over SCIM, in a race': async (id) => {
+					const looking = spyOn(scim, 'getByMailbox').mockResolvedValueOnce(null)
+					try {
+						return await refused(write(id, { email: holder.email }))
+					} finally {
+						looking.mockRestore()
+					}
+				},
+			}
+			try {
+				for (const [way, name] of Object.entries(names)) {
+					const person = await world.person('internal')
+					await world.db.prepare('UPDATE principals SET external_id = ? WHERE id = ?').bind(`sub-${person.id}`, person.id).run()
+					await permit(person.id)
+					const byProvider = await sessions.createSession({
+						tokenHash: `oidc-${person.id}`,
+						principalId: person.id,
+						idpSub: `sub-${person.id}`,
+						email: person.email,
+						authenticationMethod: 'oidc',
+						expiresAt: Math.floor(Date.now() / 1000) + DAY,
+					})
+					const browser = world.browser()
+					await browser.ask(person.email)
+					await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
+					const { session } = await browser.enter()
+					const other = world.browser()
+					await other.ask(person.email)
+					const waiting = readMail(world.outbox.to(person.email).at(-1))
+					const records = () => world.rows("SELECT metadata FROM audit_events WHERE resource_id = ? AND action = 'iam.email_sign_in.disable'", person.id)
+					const permitted = () => world.value('SELECT email_sign_in_at FROM principals WHERE id = ?', person.id)
+
+					// The end that cannot be written fails the sign-in or the request, and leaves nothing half done.
+					const batch = world.recording.batch.bind(world.recording)
+					const failure = new Error('the write failed')
+					const failing = spyOn(world.recording, 'batch').mockImplementation((statements) =>
+						statements.some((statement) => 'sql' in statement && String(statement.sql).includes('SET email_sign_in_at = NULL'))
+							? Promise.reject(failure)
+							: batch(statements)
+					)
+					try {
+						expect([way, await name(person.id).catch((cause: unknown) => cause)]).toEqual([way, failure])
+					} finally {
+						failing.mockRestore()
+					}
+					expect([way, await permitted(), await visit(world.services, session)]).toEqual([way, 1, true])
+
+					const answer = way === 'at a sign-in' ? 'signed in' : '409 uniqueness'
+					expect([way, await name(person.id)]).toEqual([way, answer])
+					expect([way, await permitted(), await world.value('SELECT email FROM principals WHERE id = ?', person.id)]).toEqual([way, null, person.email])
+					expect([way, (await records()).map((row) => String(row['metadata']).includes('mailbox_move_refused'))]).toEqual([way, [true]])
+					// The same again changes nothing and records nothing.
+					expect([way, await name(person.id)]).toEqual([way, answer])
+					expect([way, (await records()).length]).toEqual([way, 1])
+
+					// Permitted again, none of it comes back to life, and the provider's own sign-in was never touched.
+					await permit(person.id)
+					expect([way, await visit(world.services, session)]).toEqual([way, false])
+					expect([way, setCookie(await other.enterCode(person.email, waiting.code), SESSION_COOKIE)]).toEqual([way, null])
+					expect([way, setCookie(await other.open(waiting.token), SESSION_COOKIE)]).toEqual([way, null])
+					expect([way, await world.value('SELECT revoked_at FROM sessions WHERE id = ?', byProvider)]).toEqual([way, null])
+				}
+			} finally {
+				quiet.mockRestore()
+			}
 		})
 
 		test('a mailbox moved over SCIM and a promotion to internal end the permission, the session, the open mails and a sign-in under way', async () => {

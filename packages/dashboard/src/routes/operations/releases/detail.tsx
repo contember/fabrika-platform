@@ -1,4 +1,5 @@
 import { createPage, Link } from '@buzola/router'
+import { reloadable } from '../../../components/Reloadable'
 import { fmtDate } from '../../../lib/format'
 import { operationsClient } from '../../../operations/client'
 
@@ -6,7 +7,7 @@ export default createPage()
 	.params({ releaseId: 'string' })
 	.loader(async ({ params }) => ({ detail: await operationsClient.release({ releaseId: params.releaseId }) }))
 	.route('/operations/releases/:releaseId')
-	.render(({ data }) => (
+	.render(reloadable(({ data }) => (
 		<>
 			<Link to="operations/releases" className="back-link">← All releases</Link>
 			<div className="page-head">
@@ -68,7 +69,7 @@ export default createPage()
 				</div>
 			</section>
 		</>
-	))
+	)))
 
 function Fact({ label, value }: { label: string; value: string }) {
 	return (

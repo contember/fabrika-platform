@@ -27,6 +27,7 @@ import {
 	narrowPermissions,
 	type PermissionEntry,
 	permits,
+	type PrincipalAffiliation,
 	type Scope,
 	signAccessClaims,
 	type TokenPrincipalType,
@@ -139,6 +140,7 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 			type: principal.type,
 			label: principal.label,
 			...mailboxClaim(principal),
+			...affiliationClaim(principal),
 			session: true,
 			...(onTerminal === null ? {} : { terminal: { id: onTerminal.id, label: onTerminal.label } }),
 			permissions,
@@ -302,6 +304,7 @@ export async function mintFromKey(
 			...(effective.workload === undefined ? {} : { workload: effective.workload }),
 			label: effective.label,
 			...(effective.email === undefined ? {} : { email: effective.email }),
+			...(effective.affiliation === undefined ? {} : { affiliation: effective.affiliation }),
 			permissions: effective.permissions,
 			...(effective.link === undefined ? {} : { link: effective.link }),
 			issuedAt: now,
@@ -371,6 +374,8 @@ export type ResolvedCredential =
 		label: string | null
 		/** A user principal's mailbox. */
 		email?: string
+		/** A user principal's affiliation. */
+		affiliation?: PrincipalAffiliation
 		permissions: PermissionEntry[]
 		/** When the earliest carried permission loses its last supporting grant; `null` when none expires. */
 		expiresAt: number | null
@@ -476,6 +481,7 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
 			type: principal.type,
 			label: principal.label,
 			...mailboxClaim(principal),
+			...affiliationClaim(principal),
 			permissions: held,
 			expiresAt: heldUntil,
 		}
@@ -490,6 +496,7 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
 		type: principal.type,
 		label: principal.label,
 		...mailboxClaim(principal),
+		...affiliationClaim(principal),
 		permissions: issued.permissions,
 		expiresAt,
 	}
@@ -501,6 +508,11 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
  */
 export function mailboxClaim(principal: PrincipalRow): { email?: string } {
 	return principal.type === 'user' && principal.email !== null ? { email: principal.email } : {}
+}
+
+/** A user's affiliation for its token (`aff`, ADR-0105): whether an application treats the person as external. */
+export function affiliationClaim(principal: PrincipalRow): { affiliation?: PrincipalAffiliation } {
+	return principal.type === 'user' ? { affiliation: principal.affiliation } : {}
 }
 
 /**

@@ -23,8 +23,8 @@ on:
         default: ''
   push:
     branches: [main]
-    # Only a version bump (or a workflow edit) redeploys — not a README tweak.
-    paths: ['fabrika.ref', '.github/workflows/platform.yml']
+    # Only a version bump, a change of the data jurisdiction or a workflow edit redeploys — not a README tweak.
+    paths: ['fabrika.ref', 'data-jurisdiction.json', '.github/workflows/platform.yml']
 
 concurrency:
   group: platform-deploy
@@ -176,6 +176,8 @@ jobs:
           FABRIKA_IAM_OIDC_CLIENT_ID: ${{ vars.FABRIKA_IAM_OIDC_CLIENT_ID }}
           FABRIKA_IAM_OIDC_SCOPES: ${{ vars.FABRIKA_IAM_OIDC_SCOPES }}
           FABRIKA_IAM_OIDC_REQUIRE_VERIFIED_EMAIL: ${{ vars.FABRIKA_IAM_OIDC_REQUIRE_VERIFIED_EMAIL }}
+          # The claims every OIDC sign-in's token must carry, such as {"hd":"example.com"}; unset checks none.
+          FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: ${{ vars.FABRIKA_IAM_OIDC_REQUIRED_CLAIMS }}
           FABRIKA_EMAIL_PROVIDER: ${{ vars.FABRIKA_EMAIL_PROVIDER }}
           FABRIKA_EMAIL_FROM: ${{ vars.FABRIKA_EMAIL_FROM }}
           FABRIKA_EMAIL_FROM_NAME: ${{ vars.FABRIKA_EMAIL_FROM_NAME }}

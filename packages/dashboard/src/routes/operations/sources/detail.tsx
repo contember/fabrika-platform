@@ -3,6 +3,7 @@ import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
 import type { OperationsHealthCheckUpsertRequestDto } from '@fabrika/operations-contract/operator-api'
 import { useState } from 'react'
 import { Clip } from '../../../components/Clip'
+import { reloadable } from '../../../components/Reloadable'
 import { Status } from '../../../components/Status'
 import { mayDo } from '../../../lib/console-access'
 import { fmtDate } from '../../../lib/format'
@@ -33,7 +34,7 @@ export default createPage()
 		return { source: source.source, health, manages, loadedAt: Date.now() }
 	})
 	.route('/operations/sources/:sourceId')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const [path, setPath] = useState(DEFAULT_CHECK.path)
 		const [busy, setBusy] = useState(false)
 		const [error, setError] = useState<string | null>(null)
@@ -188,7 +189,7 @@ export default createPage()
 				)}
 			</>
 		)
-	})
+	}))
 
 function Fact({ label, value }: { label: string; value: string }) {
 	return (

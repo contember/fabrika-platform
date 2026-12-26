@@ -12,9 +12,11 @@ export type NavPage =
 	| 'runs'
 	| 'approvals'
 	| 'mail'
+	| 'data'
 	| 'settings'
 	| 'settings/source'
 	| 'settings/backups'
+	| 'settings/jurisdiction'
 	| 'settings/branding'
 	| 'settings/passwords'
 	| 'settings/email-sign-in'
@@ -102,6 +104,7 @@ export function mayOpen(caller: ConsoleCaller, page: NavPage): boolean {
 		case 'namespaces':
 		// The backup view reads every namespace's databases, under the namespace list's rule.
 		case 'settings/backups':
+		case 'settings/jurisdiction':
 			return control(caller, (access) => holdsGlobally(access, NAMESPACE_MANAGE))
 		case 'runs':
 			return control(caller, (access) => holdsAnywhere(access, DEPLOY_READ))
@@ -111,6 +114,8 @@ export function mayOpen(caller: ConsoleCaller, page: NavPage): boolean {
 				|| caller.administersPeople === true
 		case 'mail':
 			return control(caller, (access) => holdsAnywhere(access, MAIL_READ))
+		case 'data':
+			return opensDataView(caller.access)
 		// Settings holds no data of its own: it opens when one of its tiles does.
 		case 'settings':
 			return SETTINGS_PAGES.some((setting) => mayOpen(caller, setting.to))

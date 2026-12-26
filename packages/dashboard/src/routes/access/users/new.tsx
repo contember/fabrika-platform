@@ -7,6 +7,7 @@ import { api } from '../../../access/lib/api'
 import { parseDateTimeLocal } from '../../../access/lib/format'
 import { Icon } from '../../../components/Icon'
 import { PendingGrantNotice, pendingOf } from '../../../components/PendingGrant'
+import { reloadable } from '../../../components/Reloadable'
 import { ApiError } from '../../../lib/api'
 
 /**
@@ -20,7 +21,7 @@ export default createPage()
 		return { apps: apps.items, emailSignIn }
 	})
 	.route('/access/users/new')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const navigate = useNavigate()
 		const [email, setEmail] = useState('')
 		const [external, setExternal] = useState(false)
@@ -141,4 +142,4 @@ export default createPage()
 				</form>
 			</>
 		)
-	})
+	}))

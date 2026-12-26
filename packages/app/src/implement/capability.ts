@@ -35,6 +35,7 @@ export const CAPABILITY_REFUSALS = {
 	undeclared_binding: 'the site named a webhook it does not declare in binds',
 	undeclared_signs: 'the site signed a token of a purpose it does not declare in signs, or for longer than the purpose allows',
 	undeclared_egress: 'the site called an origin it does not declare in egress',
+	refused_live: 'ctx.live.close was handed no person, something beside a connection of theirs, or too many people',
 	undeclared_notify: 'the site notified a person, and the contract declares no notifications',
 	refused_notification: 'ctx.notify was handed a person, a title, a body, a path or what the notification is about that the inbox does not store',
 	refused_egress:
@@ -122,6 +123,11 @@ export function runInRequest<T>(frame: RequestFrame, work: () => Promise<T>): Pr
 /** Whether `frame` is the request running now. */
 export function isActiveRequest(frame: RequestFrame): boolean {
 	return currentRequest.getStore() === frame
+}
+
+/** Whether a job attempt runs now: the frame holds a lease (`fence`). The Cloudflare job object routes its statements by it. */
+export function runsJobAttempt(): boolean {
+	return (currentRequest.getStore()?.fence ?? null) !== null
 }
 
 /** Whether the request running now may only read; `@fabrika/db` asks it before every statement. */

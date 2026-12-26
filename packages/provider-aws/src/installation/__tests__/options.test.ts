@@ -91,6 +91,7 @@ describe("the AWS installation's options", () => {
 				FABRIKA_PLATFORM_COMMIT: COMMIT,
 				FABRIKA_IAM_OIDC_ISSUER: 'https://login.example.com',
 				FABRIKA_IAM_OIDC_CLIENT_SECRET: 'never-quoted',
+				FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: '{"hd":"example.com"}',
 				FABRIKA_AWS_PLATFORM_VPC_CIDR: '10.90.0.0/16',
 			},
 		)
@@ -99,7 +100,7 @@ describe("the AWS installation's options", () => {
 		expect(options.unattended).toBe(true)
 		expect(options.bringUp.authentication).toEqual({
 			passwordEnabled: false,
-			oidc: { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'never-quoted' },
+			oidc: { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'never-quoted', requiredClaims: '{"hd":"example.com"}' },
 		})
 		expect(() => parseAwsInstallArgs([...ARGV, '--auth-methods=oidc', '--oidc-issuer=https://login.example.com', '--oidc-client-id=x'], {})).toThrow(
 			'FABRIKA_IAM_OIDC_CLIENT_SECRET is required in the environment (it has no flag)',

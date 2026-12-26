@@ -1,10 +1,12 @@
 import { createPage, Link } from '@buzola/router'
 import { useEffect, useState } from 'react'
 import { api as iam } from '../../access/lib/api'
+import { reloadable } from '../../components/Reloadable'
 import { type Lamp, Status } from '../../components/Status'
 import { api } from '../../lib/api'
 import { visibleSettings } from '../../lib/console-access'
 import { fmtDate } from '../../lib/format'
+import { jurisdictionSummary } from '../../lib/jurisdiction'
 import { backupSummary } from '../../lib/provider-backups'
 import { consoleSession } from '../../lib/session'
 import type { SettingsPage } from '../../lib/settings'
@@ -30,6 +32,7 @@ const TILE_STATES: Partial<Record<SettingsPage['to'], () => Promise<TileState>>>
 		return { lamp: ready === items.length ? 'ok' : 'run', text: `${ready} of ${items.length} ready` }
 	},
 	'settings/backups': async () => backupSummary(await api.providerBackups()),
+	'settings/jurisdiction': async () => jurisdictionSummary(await api.dataJurisdiction.setting()),
 	'settings/source': async () => {
 		const { items, nextCursor, workflow } = await api.sourceConnection.list({ limit: 1 })
 		// Control has no vault to keep an App's credentials in, so nothing can be connected.
@@ -73,7 +76,7 @@ export default createPage()
 		return { groups: visibleSettings(await consoleSession()) }
 	})
 	.route('/settings')
-	.render(({ data }) => (
+	.render(reloadable(({ data }) => (
 		<>
 			<div className="page-head">
 				<h1>Settings</h1>
@@ -90,7 +93,7 @@ export default createPage()
 				</section>
 			))}
 		</>
-	))
+	)))
 
 function SettingsTile({ page }: { page: SettingsPage }) {
 	const state = useTileState(page.to)

@@ -12,7 +12,7 @@ import type {
 	PrincipalIdInput,
 	SignInLinkDelivery,
 } from '@fabrika/iam-contract'
-import { maySignInByEmail, openMailSignIns } from '../auth'
+import { maySignInByEmail } from '../auth'
 import type { PrincipalRow } from '../db'
 import { sendSignInLink } from '../email-sign-in-link'
 import type { Services } from '../services'
@@ -48,8 +48,7 @@ export async function enableEmailSignInUseCase(c: AdminContext, input: Principal
 export async function disableEmailSignInUseCase(c: AdminContext, input: PrincipalIdInput): Promise<OkResponse> {
 	const person = await actablePerson(c, input.principalId)
 	await c.services.repositories.principals.disableEmailSignIn(
-		person.id,
-		await openMailSignIns(c.services, person),
+		person,
 		adminEvent(c, { action: 'iam.email_sign_in.disable', resourceType: 'principal', resourceId: person.id }),
 	)
 	return { ok: true }

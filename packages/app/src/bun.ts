@@ -6,9 +6,10 @@
 // entrypoint.
 
 import { HttpIamMembership, HttpIamTerminals } from '@fabrika/auth'
+import { FABRIKA_LIVE_KEYS } from '@fabrika/auth-core'
 import type { Database } from '@fabrika/db'
 import { isScopedDatabase, type Session } from '@fabrika/db/framework'
-import type { PostgresOptions } from '@fabrika/db/postgres'
+import type { PostgresChannel, PostgresChannelOptions, PostgresOptions } from '@fabrika/db/postgres'
 import type { EmailProviderRegistry } from '@fabrika/email'
 import { directoryEmailProvider } from '@fabrika/email/directory'
 import type { FileObjectStore } from '@fabrika/platform'
@@ -26,6 +27,8 @@ import { type ContractImplementation, isContractImplementation } from './impleme
 import { originServices } from './implement/service-origins.js'
 import { issuerWorkloadTokens, type WorkloadTokenSource } from './implement/workload.js'
 import { type ContractJobs, JOB_CHECK_INTERVAL_MS, type JobRunOptions, type JobRunResult, type ProcessSchedule } from './jobs/runner.js'
+import { BunLive } from './live/bun.js'
+import { readLiveKeys } from './live/grant.js'
 import { makeProcessUndumpable } from './undumpable.js'
 
 export { diskAssets } from './disk-assets.js'
@@ -109,13 +112,14 @@ export interface ContractServer {
  */
 interface DataLayerOpeners {
 	readonly postgres: (options: PostgresOptions) => Database
+	readonly channel: (options: PostgresChannelOptions) => PostgresChannel
 	readonly applicationSchema: (appId: string) => string
 }
 
 /** Loads `@fabrika/db` before the application: it captures its built-ins and freezes the Kysely compiler at load. */
 async function loadDataLayer(): Promise<DataLayerOpeners> {
-	const [{ applicationSchema }, { openPostgres }] = await Promise.all([import('@fabrika/db'), import('@fabrika/db/postgres')])
-	return { postgres: openPostgres, applicationSchema }
+	const [{ applicationSchema }, { openPostgres, openPostgresChannel }] = await Promise.all([import('@fabrika/db'), import('@fabrika/db/postgres')])
+	return { postgres: openPostgres, channel: openPostgresChannel, applicationSchema }
 }
 
 /** The largest request body the server reads at all: Bun's default. */
@@ -298,10 +302,10 @@ function databaseConnections(value: string | undefined): number | null {
 
 /**
  * The application's connection: its runtime role `run_<FABRIKA_APP_ID>`, whose URL the launcher derived from the
- * provisioning credential, on the schema `app_<FABRIKA_APP_ID>` its migrations created, with at most
- * `FABRIKA_APP_DATABASE_CONNECTIONS` connections. A URL is a credential, so no message quotes it.
+ * provisioning credential, on the schema `app_<FABRIKA_APP_ID>` its migrations created, with at most `max`
+ * connections (`ProcessShare`). A URL is a credential, so no message quotes it.
  */
-function openApplicationDatabase(data: DataLayerOpeners, framework: Readonly<Record<string, string>>): Database {
+function openApplicationDatabase(data: DataLayerOpeners, framework: Readonly<Record<string, string>>, max: number | null): Database {
 	const url = framework[RUNTIME_DATABASE_URL] ?? ''
 	const appId = framework['FABRIKA_APP_ID'] ?? ''
 	const connections = framework[DATABASE_CONNECTIONS]
@@ -315,7 +319,6 @@ function openApplicationDatabase(data: DataLayerOpeners, framework: Readonly<Rec
 	} catch {
 		problems.push(`FABRIKA_APP_ID '${appId}' is not an application id (allowed: lowercase letters, digits and -, at most 59)`)
 	}
-	const max = databaseConnections(connections)
 	if (max === null) {
 		problems.push(`${DATABASE_CONNECTIONS} '${connections ?? ''}' is not a number of connections (allowed: 1 to ${MAX_DATABASE_CONNECTIONS})`)
 	}
@@ -323,6 +326,52 @@ function openApplicationDatabase(data: DataLayerOpeners, framework: Readonly<Rec
 		throw new BootError(problems)
 	}
 	return data.postgres({ url, schema, max })
+}
+
+/** The channel of the live lines of every application on the database: whose message it is, its key says. */
+const LIVE_CHANNEL = 'fabrika_live'
+/** What the live line holds of the process's connections: one listens, and one sends. The Zerops provider sizes for it. */
+const LIVE_LINE_CONNECTIONS = 2
+/** What the application's pool keeps before the line gets any: a job's fenced write and its cancellation (ADR-0043). */
+const MIN_POOL_CONNECTIONS = 2
+
+/** What one process of the application has. */
+interface ProcessShare {
+	readonly environment: CapturedEnvironment
+	/** The hub of the live connections (ADR-0105), or, in a job's process, the way to it. */
+	readonly live: BunLive | undefined
+	/** The size of the application's pool; `null` when the platform's value is no count in range, which refuses the boot. */
+	readonly connections: number | null
+}
+
+/**
+ * Divides the process's database connections between the application's pool and the live line. There is a hub where the
+ * contract declares `realtime` and the platform wrote the environment's keys, which it does where it starts this runtime
+ * for good. An application on Postgres may run in several processes, which hear each other over its database, and so does
+ * a job that runs in a process of its own; one on SQLite has one, and no line. A database too small for a line has no hub
+ * in any process of the environment, so its keys go too: they are what tells a page to expect one.
+ */
+function processShare(app: ContractImplementation, data: DataLayerOpeners, environment: CapturedEnvironment): ProcessShare {
+	const { framework } = environment
+	const connections = databaseConnections(framework[DATABASE_CONNECTIONS])
+	// `boot` reads the same value and reports what is wrong with it.
+	const keys = app.contract.vocabulary.realtime === true ? readLiveKeys(framework[FABRIKA_LIVE_KEYS], []) : null
+	if (keys === null || connections === null) return { environment, live: undefined, connections }
+	const release = framework['FABRIKA_RELEASE']?.trim() || null
+	const url = isScopedDatabase(app.database) ? framework[RUNTIME_DATABASE_URL] : undefined
+	if (url === undefined) return { environment, live: new BunLive({ keys, release, channel: null }), connections }
+	if (connections < MIN_POOL_CONNECTIONS + LIVE_LINE_CONNECTIONS) {
+		return { environment: { ...environment, framework: { ...framework, [FABRIKA_LIVE_KEYS]: '' } }, live: undefined, connections }
+	}
+	return {
+		environment,
+		live: new BunLive({
+			keys,
+			release,
+			channel: () => data.channel({ url, channel: LIVE_CHANNEL }),
+		}),
+		connections: connections - LIVE_LINE_CONNECTIONS,
+	}
 }
 
 /**
@@ -552,17 +601,25 @@ export async function serveContract(
 
 async function startContractServer(
 	load: ImplementationLoader,
-	environment: CapturedEnvironment,
+	captured: CapturedEnvironment,
 	operationsFetch: ContractServerOptions['operationsFetch'],
 ): Promise<ContractServer> {
-	const port = Number.parseInt(environment.application['PORT'] === undefined ? '3000' : String(environment.application['PORT']), 10)
+	const port = Number.parseInt(captured.application['PORT'] === undefined ? '3000' : String(captured.application['PORT']), 10)
 	if (!Number.isInteger(port) || port < 0 || port > 65535) {
 		throw new Error('PORT must be an integer between 0 and 65535')
 	}
 	const data = await loadDataLayer()
 	const { default: app } = await load()
+	const { environment, live, connections } = processShare(app, data, captured)
 	const iam = issuerJwks(environment.framework['FABRIKA_IAM_ISSUER'])
-	const database = isScopedDatabase(app.database) ? openApplicationDatabase(data, environment.framework) : undefined
+	if (environment !== captured) {
+		console.error(
+			`fabrika: ${connections} database connections a process are too few for live connections, so pages refresh by the clock (${DATABASE_CONNECTIONS} must be at least ${
+				MIN_POOL_CONNECTIONS + LIVE_LINE_CONNECTIONS
+			}): live_line_unaffordable`,
+		)
+	}
+	const database = isScopedDatabase(app.database) ? openApplicationDatabase(data, environment.framework, connections) : undefined
 	const membership = httpMembership(environment.framework)
 	const terminals = httpTerminals(environment.framework)
 	// Zerops is where a Bun application runs, and a namespace there is one private network (ADR-0022 rule 5).
@@ -588,7 +645,8 @@ async function startContractServer(
 		requireProxySecret: true,
 		servesRelays: true,
 		localEmailProviders: LOCAL_EMAIL_PROVIDERS,
-		connections: databaseConnections(environment.framework[DATABASE_CONNECTIONS]) ?? DEFAULT_DATABASE_CONNECTIONS,
+		connections: connections ?? DEFAULT_DATABASE_CONNECTIONS,
+		...(live === undefined ? {} : { live }),
 		projectWakes: wakes.project,
 		...originServices(environment.framework),
 		...scheduledJobs(jobSchedule),
@@ -610,11 +668,16 @@ async function startContractServer(
 		hostname: '0.0.0.0',
 		// Bun's default, pinned: it admits the largest relay body (RELAY_MAX_BYTES, 100 MiB), which each relay row bounds itself.
 		maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
-		fetch: (request, server) => {
+		fetch: async (request, server) => {
 			idleTimeouts.set(request, (seconds) => server.timeout(request, seconds))
-			return handler.fetch(request)
+			const response = await handler.fetch(request)
+			// A handshake that became a socket has no answer left to give.
+			return live?.upgraded(request) === true ? undefined : response
 		},
+		// Without a hub nothing upgrades, so no socket ever opens.
+		websocket: live?.websocket ?? { message: () => undefined },
 	})
+	live?.serve(server)
 	// The crontab may never fire; the serving process notices a job that stopped succeeding without being invoked, and a
 	// wake another container wrote.
 	const check = () => {
@@ -632,8 +695,12 @@ async function startContractServer(
 		// Before the kicks stop and the drain takes the timer's kicks: a refresh under way may still start one.
 		await drainWithin(wakes.stop(), SHUTDOWN_DRAIN_MS)
 		served.stopKicks()
+		// Pages go to another container, or to this one's successor, and catch up there.
+		live?.release()
 		await server.stop(false)
 		await drainWithin(Promise.all([handler.drain(), ...timerKicks]).then(() => undefined), SHUTDOWN_DRAIN_MS)
+		// Only now: what the last requests committed is still told to the other containers.
+		await live?.stop()
 		await database?.close()
 	}
 	process.once('SIGTERM', () => void stop().then(() => process.exit(0)))
@@ -679,11 +746,13 @@ export async function runContractJob(
 	if (holdsProvisioningCredential(env)) {
 		return relaunchAsRuntime(env)
 	}
-	const environment = captureEnvironment(env)
+	const captured = captureEnvironment(env)
 	const data = await loadDataLayer()
 	const { default: app } = await load()
+	// This process serves no page, and tells the ones that do.
+	const { environment, live, connections } = processShare(app, data, captured)
 	const iam = issuerJwks(environment.framework['FABRIKA_IAM_ISSUER'])
-	const database = isScopedDatabase(app.database) ? openApplicationDatabase(data, environment.framework) : undefined
+	const database = isScopedDatabase(app.database) ? openApplicationDatabase(data, environment.framework, connections) : undefined
 	try {
 		const workloadTokens = workloadTokensOf(environment.framework)
 		const membership = httpMembership(environment.framework)
@@ -692,6 +761,7 @@ export async function runContractJob(
 		return await boot(app, {
 			environment,
 			iam,
+			...(live === undefined ? {} : { live }),
 			assets: diskAssets(process.cwd()),
 			database,
 			files,
@@ -708,6 +778,8 @@ export async function runContractJob(
 		})
 			.jobs.run(name, options)
 	} finally {
+		// What the run told is sent by now: it waits for that.
+		await live?.stop()
 		await database?.close()
 	}
 }

@@ -98,9 +98,10 @@ export async function runGcpPlatform(run: GcpPlatformRun): Promise<boolean> {
 			)
 			log(`gcp: hosts ${hosts.iam}, ${hosts.control}, ${hosts.operations}; environment ${environment}; MCP authoring ${mcp ? 'on' : 'off'}`)
 			// Shown by name, so a flag left out by mistake is seen before it turns single sign-on or the mail off.
+			const { oidc } = authentication
 			const methods = [
 				...(authentication.passwordEnabled ? ['password'] : []),
-				...(authentication.oidc === undefined ? [] : ['oidc']),
+				...(oidc === undefined ? [] : [`oidc with ${oidc.requiredClaims ?? 'no required claims'}`]),
 				...(authentication.emailSignIn === undefined ? [] : ['email']),
 			]
 			const mail = email.kind === 'none' ? 'none' : email.variables.get('FABRIKA_EMAIL_PROVIDER') ?? 'a provider'

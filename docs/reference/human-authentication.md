@@ -46,6 +46,93 @@ fail-closed. Password login never self-provisions, so it does not consult the li
 Enabling an email sender does not enable password login, and enabling password
 login does not provision a credential for any user.
 
+## Admitting one organization's accounts
+
+The allowlist above reads the address only, and only for a person IAM does not know yet. An address does not say which
+organization an account belongs to: a Google account can be opened on a company's address outside its Workspace, and
+closing the Workspace account does not close that one. Providers that host many organizations therefore name it in a
+claim of its own and ask for that one to be checked: Google
+[`hd`](https://developers.google.com/identity/openid-connect/openid-connect#id_token-hd), Microsoft Entra ID `tid`.
+
+`OIDC_REQUIRED_CLAIMS` names the claims a sign-in must carry, as a JSON object from a top-level claim to its allowed
+value, or to a list of 1 to 20:
+
+| Value                                            | Who signs in                                      |
+| ------------------------------------------------ | ------------------------------------------------- |
+| `{"hd":"example.com"}`                           | accounts of the Google organization `example.com` |
+| `{"hd":["example.com","example.org"]}`           | accounts of either organization                   |
+| `{"tid":"11111111-2222-3333-4444-555555555555"}` | accounts of one Entra ID tenant                   |
+
+- IAM compares the claims of the id_token it verified, never the address or a parameter of the URL. The claim must be a
+  string equal to an allowed value, case included. Every claim named must match.
+- It holds for **every** OIDC sign-in: a new person, one IAM knows, an invited one and a bootstrap administrator. The
+  allowlist still decides who may self-provision.
+- An account without the claim, or with another value, gets a 403 that offers the same sign-in with another account.
+  `auth_log` records the reason `oidc_claim_mismatch`, without the claim's value, and the proxy's access log redacts the
+  `hd` parameter of the URLs on the way to the provider and back.
+- With `hd` required to be one value, IAM also sends it to the provider, which then offers that organization's accounts
+  first. That is a convenience, not the check. With several values it sends none.
+- Unset or empty, nothing is checked. Anything IAM cannot read stops its start (on Cloudflare the deploy): text that is
+  no JSON, an empty object, a value of another shape, and `sub`, `iss`, `aud`, `exp` or `email`, which IAM checks itself.
+
+Password sign-in is not affected; turn it off, or give nobody a password, where only the organization's accounts may
+sign in.
+
+**Sessions already open are not checked again.** They end at the cap below at the latest. To end one sooner, sign the
+person out in the console. A sign-in that waits for its second factor is no session yet: when the required
+claims changed since it proved its first factor, it is refused as expired and the person starts again.
+
+**A person who signed in with another account before the claims were required is locked out, with the right account
+too.** IAM links a person to the provider's subject at the first sign-in, not to the address. When Alice signed in with a
+private account opened on `alice@example.com`, that account now gets the 403 of a missing claim. Her account in the
+organization has the same address and another subject, so IAM refuses it as well: a 403, and `oidc_unknown_principal` in
+`auth_log`. IAM does this on purpose, since a new subject on a known address may be another person, and no operation of
+the console moves a person to another subject
+([backlog 342](../backlog/342-an-administrator-cannot-link-a-person-to-another-account-of-the-provider.md)). What an
+installation administrator can do today:
+
+1. Look for `oidc_unknown_principal` in `auth_log`, and make sure that the person really holds the organization's account.
+2. Note the person's grants, disable the account in the console and erase it, which IAM allows six minutes later.
+3. Invite the same address again and give the grants back. The next sign-in links the organization's account.
+
+The person is then a new principal with a new id: sessions, keys and second factors are gone, keys they issued for
+others are revoked, invitations they sent are deleted, and what applications recorded under the old id stays under it. An address in `IAM_BOOTSTRAP_ADMINS`
+cannot be erased while it is listed there, and nobody erases their own account, so keep a second administrator who can
+sign in. Where password sign-in is on, the person can also go on with a password. To avoid all of this, require the claims
+before anybody signs in.
+
+Where it is set:
+
+- **Cloudflare:** `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` in the environment of `platform init`, which writes it as a variable
+  of the account's GitHub Environment; the workflow passes it to IAM's deploy. An installation from before it needs two
+  steps, in this order: raise `fabrika.ref` to a release that reads the variable, because an older one ignores it, then
+  re-run `platform init` with that release's CLI and the variable set, because the older workflow does not pass it. Read
+  [what a re-run writes](release-process.md#deployment-boundary) first: it needs the installer env file. A later `init`
+  without the variable keeps what the Environment holds, and stops where an earlier run saved another value on the
+  operator's machine: name the claims for that run. To require none again, delete the variable from the Environment and
+  its line from the installer env file, and re-run the workflow.
+- **Zerops:** `platform install` takes the same variable. Later, set `OIDC_REQUIRED_CLAIMS` on the `iam` service and
+  restart it, as for the other `OIDC_*` names.
+- **AWS, Google Cloud, Azure:** `platform install` takes the same variable; the provider's guide says how to change how
+  people sign in later.
+
+**No run takes the claims away by leaving the variable out.** On Google Cloud, where `install` runs again to change the
+installation's choices, and on Azure, where it goes on with an install that stopped before its services, a run that names
+none is refused, `--yes` or not, until `--remove-oidc-required-claims` says that they go. On AWS an install that stopped
+keeps the claims its first run wrote, also when a later run names others; change or delete the parameter by hand and run
+`platform upgrade`. On Zerops `install` runs once, and no later command writes or removes the variable. Cloudflare's
+`init` keeps what the Environment holds, as above.
+
+On a Bun runtime the name is `OIDC_REQUIRED_CLAIMS`, without the prefix: IAM refuses to start with the prefixed one,
+because a check that is silently off would look like one that is on. A release from before this check ignores the
+variable, so after a rollback nothing checks the claims; where the provider can restrict its client to the organization
+as well (Google's "Internal" user type), keep that on.
+
+**To verify it**, sign in once with an account of the organization and once with a private account whose address the
+allowlist admits. The second must get the 403, and `auth_log` the reason `oidc_claim_mismatch`. A provider that refuses
+the private account itself, as Google does for an "Internal" client, never sends IAM its token, so that refusal says
+nothing about this check: verify it before the client is restricted, or on an installation whose client is not.
+
 ## How long an OIDC login lasts
 
 An organization blocks a person at its identity provider, so IAM asks the provider
@@ -94,9 +181,10 @@ reads them at boot, and a value it does not know fails the boot.
 Turning the method on lets nobody in by itself. Each person needs a permission of their own
 (`principals.email_sign_in_at`), as with a password. A person an [invitation](#an-invitation-that-creates-its-principal)
 creates while the method is on has it. Turning the method off, or narrowing it to external people, ends the sessions it
-opened at their next use; the permissions stay for when it is on again. A person loses the permission, with their
-sign-ins by mail and the messages still open, when the identity provider moves them to another mailbox and when they are
-promoted from external to internal.
+opened at their next use; the permissions stay for when it is on again. A person whom "Enter" created has no password,
+and "forgot password" sends them nothing: while the method is off, only an administrator can let them in, with a password
+setup link. A person loses the permission, with their sign-ins by mail and the messages still open, when the identity
+provider names another mailbox for them and when they are promoted from external to internal.
 
 ### What an administrator does
 
@@ -149,8 +237,8 @@ limits like a sign-in mail.
 The page never says which it was, and neither does the time it takes. Who the address belongs to is looked up after
 the answer. An administrator sees a message that could not be sent as `email_send_failed` in the sign-in log.
 
-An application words the message as `signIn` in its `mail` ([below](#language-and-the-application)); the text must place
-`{{actionUrl}}` and `{{code}}`, and the subject may not name the code, because a locked phone shows subjects.
+An application words the subject and an introduction as `signIn` in its `mail` ([below](#language-and-the-application)).
+The link, the code, how long they last and the advice to read the code to nobody are IAM's words, in every message.
 
 ### Limits
 
@@ -169,7 +257,8 @@ limits of its own, and so does asking for a message from an invitation's link, o
 the last day. Used-up codes never close the link, and their page looks like the one after a wrong code. Refused codes
 count towards the unusual sign-in activity an administrator sees.
 
-Which clients IAM sees is the installation's `CLIENT_ADDRESS_HEADER`. Without it no limit of one client address applies.
+Which clients IAM sees is the installation's `CLIENT_ADDRESS_HEADER`. Without it no limit of one client address applies,
+so one client can use up the day's messages and codes of an address.
 
 ### How long it lasts
 
@@ -180,7 +269,9 @@ sessions that exist too, at their next use. A confirmed second factor is asked f
 
 "Sign out everywhere", disabling the person and moving their mailbox also end the messages already sent, and a sign-in
 that still waits for its second factor. An identity provider moves the mailbox over SCIM, or at a sign-in that names
-another address; the permission then goes with the old one.
+another address; the permission then goes with the old one. It goes too, with the sign-ins by mail, when another account
+holds the new address: the person keeps the old one, SCIM is answered 409, and the audit log says `iam.email_sign_in.disable`
+with the cause `mailbox_move_refused`.
 
 ## Where a person is signed in
 
@@ -196,8 +287,8 @@ method, the one the page is open in first:
 
 The person signs out one, all the others, or all of them. Each ends its application sessions and the command-line and agent
 connections approved under it. "All the others" and "everywhere" also end the sign-in mails already sent. The page names
-nobody else's sign-ins, and a post with another person's id answers 404. The page shows at most 50; "all the others" ends
-the ones it does not show too.
+nobody else's sign-ins, and a post with an id that is none of the person's live ones, another person's included, answers
+that the sign-in had already ended. The page shows at most 50; "all the others" ends the ones it does not show too.
 
 An application links the page with its own id (`/auth/account?app=<app>`): the page then speaks the person's language, else
 the application's, and offers a way back to it.
@@ -663,11 +754,14 @@ application's or the browser's language.
 An application may also word IAM's e-mails itself with `mail` in its vocabulary:
 per message (`invitation`, `enrollment`, `reset`, `signIn`) and language, a one-line
 subject and a plain text with `{{name}}` placeholders from a closed set per
-message. The text must place `{{actionUrl}}`, the link IAM builds, and a `signIn`
-text `{{code}}` too. IAM fills the
+message. The text must place `{{actionUrl}}`, the link IAM builds. IAM fills the
 placeholders, sends the text as filled, and builds the HTML part itself: the
 escaped text as paragraphs and its own button to the link. The checker refuses
 an unknown placeholder or a text without the link, and so does the reconcile.
+A `signIn` template differs: its text is an introduction of at most 1000
+characters before IAM's own link and code, it fills `{{displayName}}` alone, and
+it has no `html`. IAM leaves the introduction out where the application's name
+makes an address in it.
 IAM picks the template of the e-mail's language, the person's where it knows
 one, so an application that serves people of several languages words each of
 them. A message or a language without a template gets IAM's catalog wording.

@@ -139,6 +139,8 @@ Options (a flag beats the environment variable beside it):
 	FABRIKA_ZEROPS_API_URL            optional   region API base, when not the default
 	FABRIKA_IAM_OIDC_CLIENT_SECRET    with oidc  the OIDC client secret, environment only and no flag; written
 	                                             sensitive on \`iam\` and not into the secrets file
+	FABRIKA_IAM_OIDC_REQUIRED_CLAIMS  optional   with oidc, JSON of the claims every sign-in's token must carry, such
+	                                             as {"hd":"example.com"} for one Google organization
 	FABRIKA_EMAIL_<PROVIDER>_*        the selected provider's variables, environment only and no flag:
 ${EMAIL_PROVIDER_VARIABLES}
 

@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { Clip } from '../components/Clip'
 import { FilterGroup } from '../components/FilterGroup'
 import { Icon } from '../components/Icon'
+import { reloadable } from '../components/Reloadable'
 import { SearchField } from '../components/SearchField'
 import { Snapshot } from '../components/Snapshot'
 import { Chip, Status } from '../components/Status'
@@ -31,7 +32,7 @@ const FLAG_LABELS: Record<FleetFlag, string> = {
 const FLAG_HINTS: Record<FleetFlag, string> = {
 	'no-owner': 'The application names no owner, or the account of the one it names is disabled or gone.',
 	unused: `Older than ${UNUSED_AFTER_DAYS} days, and in the last ${UNUSED_AFTER_DAYS} nobody signed in and nothing was released. `
-		+ 'Public, API-key and job traffic does not count.',
+		+ 'Public, API-key and job traffic does not count, nor does a sign-in from before Fabrika 0.4, the first release that records them.',
 	'framework-refused': "The platform no longer deploys this framework release: raise the application's pin first.",
 	'framework-floor': 'The oldest framework release the platform deploys: a later platform release drops it.',
 	'framework-behind': 'An older framework release that the platform still deploys.',
@@ -45,7 +46,7 @@ export default createPage()
 	.params({ flag: '?string', q: '?string' })
 	.loader(({ params }) => loads.load(filterOf(params)))
 	.route('/fleet')
-	.render(({ data, params, invalidate }) => {
+	.render(reloadable(({ data, params, invalidate }) => {
 		const navigate = useNavigate()
 		useEffect(() => loads.open(), [])
 		return (
@@ -64,7 +65,7 @@ export default createPage()
 				}}
 			/>
 		)
-	})
+	}))
 
 export function FleetView({ data, initialFilter, refresh, onFilter }: {
 	data: FleetData
@@ -251,7 +252,7 @@ function EnvironmentRow({ row, data }: { row: FleetRow; data: FleetData }) {
 				</Read>
 			</Fact>
 			<Fact label="Last backup">
-				<Backup backup={env.backup} now={now} />
+				<Backup backup={env.backup} storage={env.storage} now={now} />
 			</Fact>
 		</tr>
 	)
@@ -312,8 +313,12 @@ function Owner({ owner, id }: { owner: OwnerRead | null; id: string | null }) {
 	}
 }
 
-function Backup({ backup, now }: { backup: FleetRow['env']['backup']; now: number }) {
+function Backup({ backup, storage, now }: { backup: FleetRow['env']['backup']; storage: FleetRow['env']['storage']; now: number }) {
 	if (backup === undefined) return <Unread problem="forbidden" />
+	// The operator's Postgres: its operator backs it up, neither the platform nor the provider's backups page.
+	if (backup === null && storage === 'postgres') {
+		return <span className="muted" title="The data is in a Postgres database its operator runs and backs up">Operator's backups</span>
+	}
 	// Control backs nothing up here and does not know whether the provider does: that is that page's live read.
 	if (backup === null) return <Link to="settings/backups">Provider backups</Link>
 	return (

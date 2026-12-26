@@ -59,9 +59,11 @@ they change anything; --yes answers yes for a run nobody watches.
                              FABRIKA_PLATFORM_IAM_HOST, _CONTROL_HOST, _OPERATIONS_HOST
   --mcp-authoring            FABRIKA_PLATFORM_MCP_AUTHORING          an install's off unless named; an upgrade keeps it
 An install alone also takes --auth-methods=<${AUTH_METHODS_SYNTAX}> (password unless named), --oidc-issuer and
---oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET in the environment, --email-provider, --email-from and
+--oidc-client-id with FABRIKA_IAM_OIDC_CLIENT_SECRET (and FABRIKA_IAM_OIDC_REQUIRED_CLAIMS, optional) in the environment, --email-provider, --email-from and
 --email-from-name with the provider's own variables, and the password the foundation was deployed with in
 FABRIKA_AZURE_DATABASE_ADMIN_PASSWORD. An upgrade keeps all of these, the hosts and the environment's name.
+An install run over an earlier one that required claims is refused when it names none, --yes or not;
+--remove-oidc-required-claims says that they go.
 ${EMAIL_SIGN_IN_HELP}
 
 \`admin\` registers the console and IAM's own vocabulary with the installation's IAM, as \`install\` and \`upgrade\` do too,

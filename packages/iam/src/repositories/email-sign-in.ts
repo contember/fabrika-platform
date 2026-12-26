@@ -69,6 +69,14 @@ export function endAttemptsChange(whose: SqlChange): SqlChange {
 	}
 }
 
+/**
+ * The end of every attempt of a person. `emailHash` is their address', so a request that has not named its person yet ends
+ * too, and its mail is never sent; null for a person without one.
+ */
+export function endPersonAttemptsChange(principalId: string, emailHash: string | null): SqlChange {
+	return endAttemptsChange({ sql: '(principal_id = ? OR (principal_id IS NULL AND email_hash = ?))', binds: [principalId, emailHash] })
+}
+
 /** Finds a row while nothing has ended the attempt `id`, spent or not, for the statements that open its login. */
 export function standingAttempt(id: string): SqlGuard {
 	return { sql: 'SELECT 1 FROM email_sign_in_attempts WHERE id = ? AND expires_at > created_at', binds: [id] }
@@ -179,13 +187,12 @@ export class EmailSignInRepository {
 
 	/**
 	 * The end of every attempt of a person, as a change that whatever takes their sign-ins away groups with its own: a mail
-	 * sent a minute before must not sign them back in, nor a link just used whose second factor is still asked for.
-	 * `emailHash` is their address', so a request that has not named its person yet ends too, and its mail is never sent;
-	 * null for a person without one. The transaction starts with the principal's lock (`principalLockStatements`), as the one
+	 * sent a minute before must not sign them back in, nor a link just used whose second factor is still asked for
+	 * (`endPersonAttemptsChange`). The transaction starts with the principal's lock (`principalLockStatements`), as the one
 	 * that opens a login does (`createMailSession`).
 	 */
 	endForPrincipalChange(principalId: string, emailHash: string | null): SqlChange {
-		return endAttemptsChange({ sql: '(principal_id = ? OR (principal_id IS NULL AND email_hash = ?))', binds: [principalId, emailHash] })
+		return endPersonAttemptsChange(principalId, emailHash)
 	}
 
 	/** Prune attempts that ended before `olderThan` (cron). Returns the number removed. */

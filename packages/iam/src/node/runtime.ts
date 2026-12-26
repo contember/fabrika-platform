@@ -15,6 +15,7 @@ import {
 	IAM_CLIENT_ADDRESS_HEADER_VARIABLE,
 	IAM_PROXY_SECRET_VARIABLE,
 	LOCAL_ENVIRONMENT,
+	parseOidcRequiredClaims,
 	readEnvironmentName,
 } from '@fabrika/auth-core'
 import { type EmailProviderRegistry, type EmailSender, emailSenderFromEnv, pickEmailEnvironment, readEmailTransportConfig } from '@fabrika/email'
@@ -134,6 +135,12 @@ export async function createRuntime(source: Record<string, string | undefined> =
 	)
 	const oidcSessionHours = source['FABRIKA_IAM_OIDC_SESSION_HOURS']
 	parseOidcSessionSeconds(oidcSessionHours, 'FABRIKA_IAM_OIDC_SESSION_HOURS')
+	const oidcRequiredClaims = source['OIDC_REQUIRED_CLAIMS']
+	parseOidcRequiredClaims(oidcRequiredClaims)
+	// The `OIDC_*` names carry no prefix here. A claim check under the deploy variable's name would be silently off.
+	if ((source['FABRIKA_IAM_OIDC_REQUIRED_CLAIMS'] ?? '') !== '') {
+		throw new Error('FABRIKA_IAM_OIDC_REQUIRED_CLAIMS has no effect on this runtime: name it OIDC_REQUIRED_CLAIMS')
+	}
 	parseDataKeys(source['FABRIKA_IAM_DATA_KEY'])
 
 	const proxySecret = sharedSecret(source, IAM_PROXY_SECRET_VARIABLE)
@@ -181,6 +188,7 @@ export async function createRuntime(source: Record<string, string | undefined> =
 		OIDC_CLIENT_SECRET: oidcClientSecret,
 		OIDC_SCOPES: source['OIDC_SCOPES'] ?? '',
 		OIDC_REQUIRE_VERIFIED_EMAIL: source['OIDC_REQUIRE_VERIFIED_EMAIL'] ?? 'true',
+		OIDC_REQUIRED_CLAIMS: oidcRequiredClaims,
 		EMAIL_CONFIG: emailConfig,
 		EMAIL_PROVIDERS: emailProviders,
 		PASSWORD_HASHING: BUN_PASSWORD_HASHING,

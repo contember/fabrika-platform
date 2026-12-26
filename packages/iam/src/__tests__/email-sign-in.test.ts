@@ -764,34 +764,16 @@ for (const engine of mailEngines('email-sign-in.test.ts')) {
 					actions: [],
 					roles: [],
 					presentation: { locale: 'cs', displayName: 'Portál' },
-					mail: [{ kind: 'signIn', locale: 'cs', subject: 'Vstup do {{displayName}}', text: 'Odkaz: {{actionUrl}}\nKód: {{code}}\nPlatí do {{expiry}}.' }],
+					mail: [{ kind: 'signIn', locale: 'cs', subject: 'Vstup do {{displayName}}', text: 'Vítejte v aplikaci {{displayName}}.' }],
 				})
 				const czech = await world.person()
 				await world.browser().ask(czech.email, { app })
 				const [message] = world.outbox.to(czech.email)
 				expect(message?.subject).toBe('Vstup do Portál')
-				expect(message?.text).toContain('Odkaz: https://iam.example.test/auth/email/open?app=')
+				expect(message?.text).toStartWith('Vítejte v aplikaci Portál.\n\nTímto odkazem se přihlásíte na tomto zařízení:\n\nhttps://iam.example.test/')
+				expect(message?.text).toContain('Kód nikomu neříkejte.')
 				expect(message?.html).toContain('Přihlásit se')
 				expect(readMail(message).code).toHaveLength(8)
-
-				// The time it names is the attempt's, however long the work after the answer took.
-				const asked = Math.ceil(Date.now() / MINUTE) * MINUTE
-				const expiries: (string | undefined)[] = []
-				for (const delay of [0, 3 * MINUTE]) {
-					const slow = await world.person()
-					const browser = world.browser()
-					try {
-						setSystemTime(new Date(asked))
-						await browser.answer('/auth/email/start', { app, email: slow.email })
-						setSystemTime(new Date(asked + delay))
-						await browser.work.settle()
-					} finally {
-						setSystemTime()
-					}
-					expiries.push(/Platí do (.+)\./.exec(world.outbox.to(slow.email)[0]?.text ?? '')?.[1])
-				}
-				expect(expiries[0]).toBeDefined()
-				expect(expiries[1]).toBe(expiries[0])
 
 				// A person with a language of their own reads it in the mail and on the page the link opens.
 				const ukrainian = await world.person()

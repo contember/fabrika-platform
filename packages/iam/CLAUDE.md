@@ -621,7 +621,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   method, and `auth/invitations.ts` is untouched otherwise). The same `acceptAsNewPrincipal` batch runs with `password: null`:
   it sets `email_sign_in_at` and writes no password account. `POST /auth/invitations/inspect` only reads. For a mailbox with
   an account, and for a used or ended link, the page offers a sign-in mail, whose attempt carries `invitation_id`; it travels
-  through the second-factor cookie (`iv`) to `openLogin`, which accepts it (`acceptAfterSignIn`) AFTER the session is
+  through the second-factor cookie (`iv`) to `issueSession`, which accepts it (`acceptAfterSignIn`) AFTER the session is
   written, under the checks of any acceptance. A refusal or a fault there never takes the sign-in away. An accepted
   invitation never sets `email_sign_in_at` on a principal that existed. A mailbox nobody holds that asks to sign in gets its
   open, creating invitation again (`reofferInvitation`): a new hash, the same expiry, charged to the installation's bucket
@@ -631,7 +631,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   `auth/account-sign-ins.ts`). The list holds logins (`app IS NULL`) that `sessionUsable` and `sessionAllowed` would let in
   now, and never an address or a raw `User-Agent`: `sessions.client_label` and `client_country` are what IAM read at
   sign-in, the country only from `request.cf`, never from a header (`readClientCountry`). Another person's id, an app
-  session's and an unknown one are one 404 (`isOwnSignIn`). Ending all the others or all ends the open sign-in mails too.
+  session's, an unknown one and an ended one get one answer, already ended (`isOwnSignIn`). Ending all the others or all ends the open sign-in mails too.
 - **A SHARE LINK IS BOUND TO ITS MOUNT AND ITS CHAIN** (`credentials.link_mount`, `link_dimension`,
   `link_chain`). `issueLink` checks the chain against the schema's containment, requires an expiry of
   at most the mount's `maxDays`, stores the earlier of that and the issuer's authority deadline over every delegated
@@ -656,7 +656,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   and `createUser` refuses a bootstrap mailbox before any lookup (its principal may not exist yet). The mailbox stays in
   `principals.email`, the provider's other attributes in `scim_users`, never `principals.external_id`. A mailbox move
   revokes the sessions, spends the password actions and switches password login off in its own group
-  (`mailboxMoveChanges`): a reset mailed to the new address must not open the account. `active=false` and DELETE
+  (`mailboxMoveChanges`): a reset mailed to the new address must not open the account. A refused move leaves all of that
+  and ends signing in by mail alone (`saveUser`, `disableEmailSignIn`), as a sign-in does whose mailbox somebody else
+  holds (`resolveUserPrincipal`): the provider no longer vouches for the present address (ADR-0102). `active=false` and DELETE
   (`deprovisionChanges`) disable the principal and revoke its sessions, own `px_` keys and OAuth grants and spend its
   password actions in one audited group, after the principal lock. `active` is written only when it differs from what
   the write read (`activityStatements`); an enabling revokes the same set again and meets the `credentials` mode as a
@@ -1010,6 +1012,10 @@ fails if that stops being true — it is the guard, not documentation of one.
   principal's lock. It ends an attempt just spent too, because its login may wait for a second factor or be on its way:
   `createMailSession` takes the same lock and opens a session only while the attempt stands. The row holds hashes only;
   the code is derived (`Signer.emailCode`), not stored. Maintenance deletes a row a day after it ended.
+- **AN APPLICATION'S `signIn` WORDING IS AN INTRODUCTION; THE LINK, THE CODE AND THEIR ADVICE ARE IAM'S** (ADR-0102,
+  `mailTemplateProblems` and `iamMessageTemplate` in `@fabrika/auth-core`). It fills `{{displayName}}` alone and holds
+  no address, and IAM asks again once the name is in it (`filledWordsNameAddress`): with one, the message is IAM's alone. A new
+  placeholder there must not be able to bring an address.
 - **THE ANSWER TO A SIGN-IN MAIL REQUEST KNOWS NOTHING OF THE ADDRESS** (`auth/email-sign-in.ts`). `handleStart` answers
   the same page, headers and cookies whatever happened, and issues the same statements before it for every address; the
   lookup, `bindPrincipal` and the mail run in `deliver`, a turn of the event loop after the answer. Never read the
@@ -1039,6 +1045,15 @@ fails if that stops being true — it is the guard, not documentation of one.
   `OIDC_ISSUER`/`OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET` whenever the method is enabled. The Bun path
   always did; the Worker substituted empty strings and served a method that could only fail at the
   redirect. Refusing to boot beats booting misconfigured — so a local `wrangler dev` is password-only.
+- **`OIDC_REQUIRED_CLAIMS` IS CHECKED ON THE VERIFIED id_token, BEFORE ANYTHING ASKS WHO IT IS.** `verifyIdToken` answers
+  `claim_mismatch` for a missing, other or non-string claim, and the callback refuses it (`oidc_claim_mismatch`, 403,
+  `wrongAccountPage`) before the principal lookup, so no known person, invitation, bootstrap admin or allowlisted address
+  goes around it. Never compare the address, and never log a claim's value. `hd` on the authorization URL is a hint for
+  one required value and checks nothing. `parseOidcRequiredClaims` lives in `@fabrika/auth-core`, so the installers
+  refuse what IAM would refuse; it is parsed with OIDC off too. The second-factor cookie holds a digest
+  of the rule the token met (`claimRule`), and a changed rule ends the held sign-in as expired, so the five minutes of the
+  code form do not go around a rule set meanwhile. The deploy var is `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` on
+  Cloudflare; the Bun runtime reads the unprefixed name and refuses to start with the prefixed one.
 - **IAM IS THE OAUTH 2.1 AUTHORIZATION SERVER FOR MCP CLIENTS, AND ONLY FOR REGISTERED ONES (ADR-0049).**
   `OAUTH_CONFIG` (on Bun the deploy var `FABRIKA_IAM_OAUTH_CONFIG`; on Cloudflare computed by `fabrika.config.ts` from
   the console's origin and hosts, with the console's `/mcp` while `FABRIKA_PLATFORM_MCP_AUTHORING` is on, checked with `parseOAuthConfig` at deploy; unset = every OAuth path 404s, malformed
@@ -1134,8 +1149,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   `requestDelegation` and every membership, scope and link write (`memberCallerOf` with `writes`); reads stay open. An
   agent's `revokeLink` of its person's own link requires the token's entries to hold the mount's `issuedBy` on some value
   of the link's chain (`issuesOnChain`), as `issueLink` checks. No admin path accepts it (`resolveAdmin` requires a
-  session token). `IamRpc.audit` reads `act` from the verified token, never from the event, and writes
-  `audit_events.actor_id` (`oauth:<grant id>`) and `actor_label`.
+  session token). `IamRpc.audit` and every record of a member, scope or link change (`memberEvent`) read
+  `act` from the verified token, never from the event, and write `audit_events.actor_id` (`oauth:<grant id>`) and
+  `actor_label` (`agentActor`, which `adminActor` uses for the command-line client's grant too).
 - **A DEVICE GRANT IS EACH BUILT-IN CLIENT'S ONLY WAY TO A GRANT, AND IT IS BOUND TO THE SESSION THAT APPROVED IT** (RFC 8628,
   `oauth-device.ts`, `oauth-device-page.ts`, `oauth_device_authorizations`). `POST /oauth/device_authorization` takes
   `agent-cli` (above) or `fabrika-cli`, the latter with at least one scope and one to eight resources of one app (`resource` is the one parameter that may

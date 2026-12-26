@@ -82,7 +82,7 @@ export interface GcpPlatformCredentials {
 }
 
 const TEXT = z.string().min(1)
-const oidcSchema = z.strictObject({ issuer: TEXT, clientId: TEXT, clientSecret: TEXT })
+const oidcSchema = z.strictObject({ issuer: TEXT, clientId: TEXT, clientSecret: TEXT, requiredClaims: TEXT.optional() })
 const emailSignIn = z.strictObject({ audience: z.enum(['external', 'everyone']).optional(), sessionDays: z.number().int().optional() }).optional()
 const authenticationSchema = z.union([
 	z.strictObject({ passwordEnabled: z.literal(false), oidc: oidcSchema, emailSignIn }),
@@ -179,6 +179,8 @@ export interface GcpCredentialsInput {
 	readonly secret: string
 	/** What the document is to say: an install's own, or for an upgrade what `readGcpCredentials` answered. */
 	readonly choices: GcpInstallationChoices
+	/** An install may take away the claims a sign-in must carry (`checkRequiredClaimsKept`). */
+	readonly removesRequiredClaims?: boolean
 	readonly log: (line: string) => void
 	readonly signal?: AbortSignal
 	/** What a fresh installation is given; a test's own. */
@@ -200,6 +202,12 @@ async function heldVersions(
 	}
 }
 
+/** The choices of the installation's document, or `null` before an install has written one. */
+export async function heldGcpChoices(input: Pick<GcpCredentialsInput, 'secrets' | 'secret' | 'signal'>): Promise<GcpInstallationChoices | null> {
+	const versions = await heldVersions(input)
+	return versions === null ? null : parseCredentials(input.secret, versions.newest.text).choices
+}
+
 /** The credentials the installation has, from its document. Nothing is written; without a document it throws. */
 export async function readGcpCredentials(input: Pick<GcpCredentialsInput, 'secrets' | 'secret' | 'signal'>): Promise<GcpPlatformCredentials> {
 	const versions = await heldVersions(input)
@@ -219,6 +227,11 @@ export async function settleGcpCredentials(input: GcpCredentialsInput): Promise<
 	const { secrets, secret, choices, signal } = input
 	const versions = await heldVersions(input)
 	const held = versions === null ? null : parseCredentials(secret, versions.newest.text)
+	const required = held?.choices.authentication.oidc?.requiredClaims
+	if (required !== undefined && choices.authentication.oidc?.requiredClaims === undefined && input.removesRequiredClaims !== true) {
+		// The run looked before it asked (`plannedChoices`), so another one named them since.
+		throw new Error('gcp: another run named the claims a sign-in must carry meanwhile, and this one would take them away: run it again')
+	}
 	const generated = versions === null ? (input.generate ?? generateGcpCredentials)() : parseCredentials(secret, versions.first.text).generated
 	const settled: GcpPlatformCredentials = { choices, generated }
 	const written = encodeGcpCredentials(settled)

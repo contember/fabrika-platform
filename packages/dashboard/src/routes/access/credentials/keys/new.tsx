@@ -7,6 +7,7 @@ import { SecretModal } from '../../../../access/components/SecretModal'
 import { api } from '../../../../access/lib/api'
 import { parseDateTimeLocal, toDateTimeLocal } from '../../../../access/lib/format'
 import { Icon } from '../../../../components/Icon'
+import { reloadable } from '../../../../components/Reloadable'
 import { ApiError } from '../../../../lib/api'
 
 /**
@@ -23,7 +24,7 @@ export default createPage()
 		return { apps: apps.items }
 	})
 	.route('/access/credentials/keys/new')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const navigate = useNavigate()
 		const [label, setLabel] = useState('')
 		const composer = useGrantComposerState()
@@ -102,4 +103,4 @@ export default createPage()
 				)}
 			</>
 		)
-	})
+	}))

@@ -178,11 +178,16 @@ holds no write: a triage, alert or health-check procedure is never reachable fro
 no provider. The runner is `@fabrika/platform-node`'s application wrapper and the
 renderer is `@fabrika/db/codegen`; this file only parses arguments and reports.
 
-The dialect is `@fabrika/check`'s `applicationDialect`, read statically from `fabrika.config.ts` (`dialectAt`): an
+The dialect is `@fabrika/check`'s `applicationDialect`, read statically from `fabrika.config.ts` (`targetAt`): an
 application whose config default-exports `@fabrika/provider-cloudflare`'s `defineApp` is on SQLite, in its Durable
 Object ([ADR-0065](../../docs/decisions/0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md)),
-and every other one, a missing config included, on Postgres. On SQLite no command needs a database URL or
-`FABRIKA_APP_ID`: `migrate` refuses and `codegen` runs the migrations in memory. `db-cloudflare.test.ts` holds those paths and that a Zerops application keeps its own.
+and every other one, a missing config included, on Postgres. A Cloudflare config whose `database` chooses Postgres
+through Hyperdrive (`database: { kind: 'postgres', provisioningSecret }`) is on Postgres as well. `src/config-database.ts`
+(`settleTarget`) is that read: `@fabrika/check`'s `applicationTarget`, as Control and the checker read it, refused when it
+names a `database` it cannot read, and checked against the loaded config where the read cannot follow it (`unsettled`, or
+always in `app build`). On SQLite no command needs a database URL or `FABRIKA_APP_ID`: `migrate` refuses and `codegen`
+runs the migrations in memory. `db-cloudflare.test.ts` holds those paths and that a Zerops application, and one on
+Postgres through Hyperdrive, keep their own.
 
 - `db new <slug>` writes `db/migrations/<UTC YYYYMMDDHHMMSS>_<slug>.sql`, the name the
   checker's `migration-name` rule accepts, and never overwrites.
@@ -192,7 +197,11 @@ and every other one, a missing config included, on Postgres. On SQLite no comman
   the migration role `app_<id>` over ONE connection (the advisory lock is session state)
   (ADR-0017). It applies the framework's tables (`@fabrika/db/migrations`, bundle `fabrika`)
   before `db/migrations/`. `codegen` reads the catalog with the provisioning credential. On SQLite `db migrate`
-  refuses and says why: the object applies the migrations itself when it boots.
+  refuses and says why: the object applies the migrations itself when it boots. On Postgres through Hyperdrive it
+  takes only a loopback database (`isLoopbackHost` of `@fabrika/platform-node`): the deploy provisions each
+  environment's database with roles and a schema marker of its own, and this command's `app_<id>`/`run_<id>` and
+  unmarked schema would make that environment's first deploy refuse it. The refusal names the recovery (drop them) and
+  never the URL.
 - `db codegen [--verify]` writes `src/db/schema.generated.ts` from the migrated schema; `--verify` writes nothing and
   fails when the file differs. Both first print a `<table>.<column> (<type>, generated) is left out` line for each
   generated column the module leaves out. On SQLite the schema is the bundles the object applies,
@@ -208,8 +217,9 @@ and every other one, a missing config included, on Postgres. On SQLite no comman
   what codegen writes for its migrations.
 - `FABRIKA_APP_ID` and `FABRIKA_APP_DATABASE_URL` (Postgres) come from the ENVIRONMENT ONLY.
   An error reaches the output only as the runner's own message (a `PostgresMigrationError`, which every refusal of
-  the bundle is: it names files, never a URL) or a server-reported Postgres error; any other driver error is replaced,
-  because it may quote the URL.
+  the bundle is: it names files, never a URL) or a server-reported Postgres error, less what it quotes that may be a
+  row's value (`postgresFailureText`, `@fabrika/platform-node`); any other driver error is replaced, because it may
+  quote the URL.
 
 ## The `job` area
 
@@ -257,11 +267,15 @@ arguments and reports.
   the provider's build; on Cloudflare the Worker entrypoint, which exports `FabrikaApplication`, and
   `fabrika/migrations.generated.ts` (the `.sql` files of `db/migrations`, which the object applies when it boots), and
   `fabrika/contract.generated.ts` (the compiled contract, which the object reads instead of compiling), and
-  nothing else. An application without a contract builds as before.
+  nothing else. An application without a contract builds as before. A Cloudflare application on Postgres through
+  Hyperdrive gets the `cloudflare-postgres` entry, and only with `--database=postgres`
+  (`@fabrika/provider-contract/app-cli`'s `appBuildDatabaseArgument`, which the deployer passes when it composed the
+  database): without it the build refuses and names the release to upgrade the platform to, and with it a config on
+  SQLite is refused (`entryRuntimeAt`, `index.test.ts`).
 - `app dev` (`src/app-dev.ts`) resolves no provider: it loads `src/app.ts` with `@fabrika/app/bun`'s
   `implementationAt` and serves it through `@fabrika/app/testing`'s `devKit` (the test kit and its stand-in IAM), on
   a throwaway schema of `FABRIKA_TEST_POSTGRES_URL` (`@fabrika/db/testing`), or for an application on Cloudflare (the
-  same `dialectAt` read) on an in-memory SQLite database of `@fabrika/db/testing-sqlite`, migrated from
+  same `settleTarget` read; on Postgres through Hyperdrive it takes the Postgres path) on an in-memory SQLite database of `@fabrika/db/testing-sqlite`, migrated from
   `db/migrations` and gone on exit (`app-dev-cloudflare.test.ts`). It is the kit and nothing else: never add
   a proxy rule, an IAM or a second enforcement decision here.
   - The seed (`src/app-dev-seed.ts`): `--seed=<module>`, or `dev/seed.ts` when it exists, default-exports a `DevSeed`
@@ -271,6 +285,12 @@ arguments and reports.
     failure such as a refused `ctx.sql`), after the log line that names its code and reason (`revealHandlerErrors`); a
     wrong answer names the entry's position, never what the seed wrote. Nothing else of the application's errors is
     printed.
+  - The cron schedules (`src/app-dev-cron.ts`, `app-dev-cron.test.ts`): `startCron` wakes at the start of each UTC minute
+    and runs the due jobs of `devKit`'s `cronJobs()` through the kit; it decides only when, never how a job runs. Its
+    `AppDevClock` is a test's to move (`AppDevOptions.clock`), so no test waits for a minute. A test that serves an
+    application passes `--no-cron` unless the schedules are what it tests: a job due meanwhile changes what it reads.
+    With schedules on, the process ends at most `STOP_LIMIT_MS` after its stop signal; a schema it could not drop by
+    then is dropped by the next test database's reclaim. Without them nothing cuts what still runs short.
   - The outside (`src/app-dev-outside.ts`): `dev/dev.env` (`NAME=value`, no `FABRIKA_*`) sets the application's
     variables over the environment's; the dev outbox replaces the process's `fetch` for `DEV_OUTBOX_ORIGIN`
     (`https://outbox.invalid`) only, keeps each request's method, path, content type and body (never a header), and
@@ -290,6 +310,9 @@ arguments and reports.
     same-origin script tag; the kit's CSP already admits it, so `app dev` changes no header the kit answers.
   - The UI (`src/app-dev-ui.ts`) is self-contained HTML, CSS and a shadow-DOM script, colored by `--fd-*` custom
     properties, light and dark. The picker answers its own strict CSP and runs no script.
+  - A contract with `realtime` gets its hub from `devKit` (`DevLive`), over this server's own sockets: `answer` keeps the
+    server's request at hand, since the kit answers a copy of it, and only the original becomes a socket
+    (`app-dev-live.test.ts`).
   - It refuses any host but loopback, answers 421 to a request whose `Host` is not its loopback name and port, and
     prints its address and the seed's counts only: no credential, link key or mailbox.
 

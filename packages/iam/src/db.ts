@@ -35,6 +35,7 @@ export {
 	type RoleRow,
 } from './repositories/app-schema'
 export {
+	agentActor,
 	type AuditedChange,
 	type AuditEventInput,
 	type AuditEventRow,

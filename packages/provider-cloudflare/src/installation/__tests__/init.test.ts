@@ -105,6 +105,10 @@ describe('Cloudflare init arguments', () => {
 		expect(refused).not.toContain(API_TOKEN)
 	})
 
+	test('a named Operations key that is too short is refused here, before anything is written', () => {
+		expect(() => parse(REQUIRED, { ...CREDENTIALS, OPERATIONS_SYNC_KEY: 'short' })).toThrow('OPERATIONS_SYNC_KEY must be at least 32 characters.')
+	})
+
 	test('unknown, valueless and repeated flags and a second account are refused', () => {
 		expect(() => parse([...REQUIRED, '--domain=x'])).toThrow('unexpected argument `--domain` (its value is not shown)')
 		expect(() => parse([...REQUIRED, '--repo'])).toThrow('unexpected argument `--repo`')
@@ -155,6 +159,17 @@ describe('Cloudflare init arguments', () => {
 		expect(parse([...oidc, '--oidc-client-id=real'], { ...CREDENTIALS, FABRIKA_IAM_OIDC_CLIENT_SECRET: 'real-secret' }).oidc?.clientSecret)
 			.toBe('real-secret')
 		expect(() => parse([...REQUIRED, '--oidc-client-id=real'])).toThrow('OIDC is not among the IAM authentication methods')
+	})
+
+	test('the claims a sign-in must carry come from the environment, and a value IAM would refuse stops init', () => {
+		const oidc = required('--auth-methods=oidc')
+		const claims = '{"hd":"example.com"}'
+		// With password alone too: the Environment may hold a value IAM refuses, and this is how `init` replaces it.
+		for (const argv of [oidc, required('--auth-methods=password')]) {
+			expect(parse(argv)).not.toHaveProperty('requiredClaims')
+			expect(parse(argv, { ...CREDENTIALS, FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: claims }).requiredClaims).toBe(claims)
+			expect(() => parse(argv, { ...CREDENTIALS, FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: '{}' })).toThrow('FABRIKA_IAM_OIDC_REQUIRED_CLAIMS')
+		}
 	})
 
 	test('Resend needs a sender and its key; none refuses a sender', () => {
@@ -249,7 +264,15 @@ interface Recorded {
 	readonly environments: EnvironmentConfig[]
 }
 
-const recorder = (options: { readonly confirms?: Record<string, boolean>; readonly verified?: boolean }) => {
+interface RecorderOptions {
+	readonly confirms?: Record<string, boolean>
+	readonly verified?: boolean
+	/** The names of the secrets the Environment holds; a function for a list that cannot be read. */
+	readonly held?: readonly string[] | (() => Promise<readonly string[]>)
+	readonly scaffoldFailure?: string
+}
+
+const recorder = (options: RecorderOptions) => {
 	const recorded: Recorded = { asked: [], effects: [], scaffolds: [], environments: [] }
 	const collaborators: InitCollaborators = {
 		prompts: {
@@ -267,6 +290,10 @@ const recorder = (options: { readonly confirms?: Record<string, boolean>; readon
 				recorded.effects.push(`environmentVariables ${repo} ${environment}`)
 				return Promise.resolve(null)
 			},
+			environmentSecretNames: (repo, environment) => {
+				recorded.effects.push(`environmentSecretNames ${repo} ${environment}`)
+				return typeof options.held === 'function' ? options.held() : Promise.resolve(options.held ?? [])
+			},
 			listAccounts: () => {
 				recorded.effects.push('listAccounts')
 				return Promise.resolve([{ id: 'cf-account', name: 'Acme' }])
@@ -282,6 +309,7 @@ const recorder = (options: { readonly confirms?: Record<string, boolean>; readon
 			scaffold: (input) => {
 				recorded.effects.push('scaffold')
 				recorded.scaffolds.push(input)
+				if (options.scaffoldFailure !== undefined) return Promise.reject(new Error(options.scaffoldFailure))
 				return Promise.resolve({ dir: input.dir, created: true })
 			},
 			configureEnvironment: (config) => {
@@ -335,6 +363,7 @@ describe('Cloudflare init flow', () => {
 
 		expect(recorded.asked).toEqual([...WRITE_QUESTIONS])
 		expect(recorded.effects).toEqual([
+			'environmentSecretNames acme/fabrika-platform acme',
 			'listAccounts',
 			'verifyToken',
 			'findZone fabrika.example.com',
@@ -375,7 +404,7 @@ describe('Cloudflare init flow', () => {
 		const { output, persisted } = await withEnvFile(() => runInit(input, collaborators))
 
 		expect(recorded.asked).toEqual(['Proceed anyway?'])
-		expect(recorded.effects).toEqual(['listAccounts', 'verifyToken'])
+		expect(recorded.effects).toEqual(['environmentSecretNames acme/fabrika-platform acme', 'listAccounts', 'verifyToken'])
 		expect(persisted).toEqual({})
 		expect(output).toContain(rerunCommand(input, 'cf-account'))
 		expect(output).not.toContain(API_TOKEN)
@@ -528,5 +557,119 @@ describe('Cloudflare init flow', () => {
 		})
 
 		expect(second.recorded.environments[0]?.secrets).toEqual(first.recorded.environments[0]?.secrets ?? {})
+	})
+})
+
+/** Every secret `init` writes to the Environment of a password installation without a mail provider. */
+const GIVEN_SECRETS = ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN']
+const GENERATED_SECRETS = [
+	'FABRIKA_CONTROL_VAULT_KEY',
+	'FABRIKA_IAM_DATA_KEY',
+	'FABRIKA_IAM_PROVISIONING_KEY',
+	'FABRIKA_IAM_SIGNING_KEYS',
+	'FABRIKA_RUNNER_KEY',
+	'OPERATIONS_SYNC_KEY',
+]
+
+describe('Cloudflare init over an Environment that holds the keys', () => {
+	const input = parse([...REQUIRED, '--yes'])
+
+	/** Run `init` with no key in its environment, and report the refusal and what the run left in the env file. */
+	const refused = async (options: RecorderOptions) => {
+		const { recorded, collaborators } = recorder(options)
+		let message = ''
+		const { persisted } = await withEnvFile(async () => {
+			message = await runInit(input, collaborators).then(() => 'not refused', (error: unknown) => String(error))
+		})
+		return { recorded, message, persisted }
+	}
+
+	test('the generated keys are exactly the secrets the run was not given', async () => {
+		const { recorded, collaborators } = recorder({ held: [] })
+		await withEnvFile(() => runInit(input, collaborators))
+		expect(Object.keys(recorded.environments[0]?.secrets ?? {}).sort()).toEqual([...GIVEN_SECRETS, ...GENERATED_SECRETS].sort())
+	})
+
+	for (const name of GENERATED_SECRETS) {
+		test(`a run that does not name ${name} stops before it writes anything`, async () => {
+			const { recorded, message, persisted } = await refused({ held: [name] })
+
+			expect(message).toContain(`The acme Environment on acme/fabrika-platform already holds ${name},`)
+			expect(message).toContain('fabrika/cloudflare/acme/.env')
+			expect(recorded.asked).toEqual([])
+			expect(recorded.effects).toEqual(['environmentSecretNames acme/fabrika-platform acme'])
+			expect(persisted).toEqual({})
+		})
+	}
+
+	test('a list that cannot be read stops the run: it does not count as an empty one', async () => {
+		const { recorded, message, persisted } = await refused({ held: () => Promise.reject(new Error('HTTP 403')) })
+
+		expect(message).toContain('HTTP 403')
+		expect(recorded.asked).toEqual([])
+		expect(recorded.effects).toEqual(['environmentSecretNames acme/fabrika-platform acme'])
+		expect(persisted).toEqual({})
+	})
+
+	test('a run with the env file writes the keys it holds, and generates only one the Environment does not hold', async () => {
+		const first = recorder({})
+		const second = recorder({ held: GENERATED_SECRETS.filter((name) => name !== 'FABRIKA_IAM_DATA_KEY') })
+		await withEnvFile(async () => {
+			await runInit(input, first.collaborators)
+			delete process.env['FABRIKA_IAM_DATA_KEY']
+			await runInit(input, second.collaborators)
+		})
+
+		const { FABRIKA_IAM_DATA_KEY: firstDataKey, ...kept } = first.recorded.environments[0]?.secrets ?? {}
+		const { FABRIKA_IAM_DATA_KEY: secondDataKey, ...rewritten } = second.recorded.environments[0]?.secrets ?? {}
+		expect(rewritten).toEqual(kept)
+		expect(Buffer.from(secondDataKey ?? '', 'base64')).toHaveLength(32)
+		expect(secondDataKey).not.toBe(firstDataKey)
+	})
+
+	test('a run whose own environment names the keys writes those', async () => {
+		const named = Object.fromEntries(GENERATED_SECRETS.map((name) => [name, `${name}-in-use-by-the-installation`]))
+		const { recorded, collaborators } = recorder({ held: GENERATED_SECRETS })
+		const { persisted } = await withEnvFile(async () => {
+			Object.assign(process.env, named)
+			await runInit(input, collaborators)
+		})
+
+		// Saved as well, so the next run on this machine names them too.
+		expect(persisted).toMatchObject(named)
+		expect(recorded.environments[0]?.secrets).toMatchObject(named)
+		expect(recorded.effects).toContain('triggerWorkflow acme/fabrika-platform')
+	})
+
+	test('a run that never reached the repository saves the OIDC client and its secret together, for the next one', async () => {
+		const oidc = parse([...required('--auth-methods=oidc'), '--oidc-client-id=client-2', '--yes'], {
+			...CREDENTIALS,
+			FABRIKA_IAM_OIDC_CLIENT_SECRET: 'secret-2',
+		})
+		const { collaborators } = recorder({ scaffoldFailure: 'the push failed' })
+		const { persisted } = await withEnvFile(async () => {
+			await expect(runInit(oidc, collaborators)).rejects.toThrow('the push failed')
+		})
+
+		expect(persisted).toMatchObject({ FABRIKA_IAM_OIDC_CLIENT_ID: 'client-2', FABRIKA_IAM_OIDC_CLIENT_SECRET: 'secret-2' })
+	})
+
+	test('a run that never reached the repository saves the keys it was given, for the next one', async () => {
+		const named = Object.fromEntries(GENERATED_SECRETS.map((name) => [name, `${name}-in-use-by-the-installation`]))
+		const { collaborators } = recorder({ scaffoldFailure: 'the push failed' })
+		const { persisted } = await withEnvFile(async () => {
+			Object.assign(process.env, named)
+			await expect(runInit(input, collaborators)).rejects.toThrow('the push failed')
+		})
+
+		expect(persisted).toMatchObject(named)
+	})
+
+	test('a run that never reached the repository saves no generated key, so the next one is still refused', async () => {
+		// A `gh` login that cannot see a private repository reads its Environment as missing, and then fails to create it.
+		const { message, persisted } = await refused({ scaffoldFailure: 'the repository name already exists' })
+
+		expect(message).toContain('the repository name already exists')
+		expect(Object.keys(persisted).filter((name) => GENERATED_SECRETS.includes(name))).toEqual([])
 	})
 })

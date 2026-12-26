@@ -56,7 +56,7 @@ function rendered(catalog: Catalog): Map<string, string> {
 		}
 		walk(
 			`messages.signIn(${appName})`,
-			messages.signIn({ appName, recipient: 'person@example.test', actionUrl: 'https://iam.test/x', code: '01234567', expiresAt: EXPIRES_AT }),
+			messages.signIn({ appName, actionUrl: 'https://iam.test/x', code: '01234567' }),
 		)
 		walk(`sentSignIn(${appName})`, sentSignIn({ appName, actionUrl: 'https://iam.test/x' }))
 		for (const singleSignOn of [true, false]) {
@@ -150,9 +150,7 @@ describe('the catalog', () => {
 			const signIn = messages.signIn({
 				appName: 'Portal',
 				actionUrl: 'https://iam.test/r#token=t',
-				recipient: 'p@example.test',
 				code: '01234567',
-				expiresAt: EXPIRES_AT,
 			})
 			expect(signIn.text).toContain('https://iam.test/r#token=t')
 			expect(signIn.html).toContain('href="https://iam.test/r#token=t"')

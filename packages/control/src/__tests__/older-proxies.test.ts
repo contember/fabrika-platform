@@ -50,6 +50,20 @@ const relayRow = (method: RelayMethod): EndpointRow => ({
 	authorization: 'forward',
 })
 
+/** One of the rows a contract with `realtime` gets. */
+const LIVE_SOCKET: EndpointRow = {
+	id: '__fabrika.live.socket',
+	source: { kind: 'live', name: 'socket' },
+	kind: 'live',
+	method: 'GET',
+	path: '/__fabrika/live/socket',
+	callers: ['human'],
+	requirement: { kind: 'member' },
+	admission: null,
+	input: null,
+	output: null,
+}
+
 describe('the rows 0.7 added, for a namespace proxy pinned to an older source', () => {
 	test.each<[string, EndpointRow]>([
 		['a public procedure', {
@@ -158,6 +172,7 @@ describe('the rows 0.7 added, for a namespace proxy pinned to an older source', 
 			output: null,
 			authorization: 'forward',
 		}],
+		['the handshake of a live connection (ADR-0105)', LIVE_SOCKET],
 		['a relay row (ADR-0100)', relayRow('GET')],
 		['a relay row of a method only a relay serves (ADR-0100)', relayRow('PUT')],
 	])('refuses %s, which a namespace pinned to 0.4, 0.5 or 0.6 cannot parse', (_name, row) => {

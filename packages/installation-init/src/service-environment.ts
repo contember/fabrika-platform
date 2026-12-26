@@ -29,6 +29,8 @@ export const OPERATIONS_OAUTH_RESOURCE_VARIABLE = 'FABRIKA_OPERATIONS_OAUTH_RESO
 
 /** IAM's OIDC client secret, as IAM's Bun runtime reads it. The operator's credential: written sensitive, never generated. */
 export const IAM_OIDC_CLIENT_SECRET_VARIABLE = 'OIDC_CLIENT_SECRET'
+/** The claims every OIDC sign-in must carry, as IAM's Bun runtime reads them. Written only when the operator names them. */
+export const IAM_OIDC_REQUIRED_CLAIMS_VARIABLE = 'OIDC_REQUIRED_CLAIMS'
 
 /**
  * How people sign in to IAM; `oidc` absent means OIDC is off, and `emailSignIn` absent means signing in by e-mail is.
@@ -93,7 +95,13 @@ const iamAuthentication = ({ passwordEnabled, oidc, emailSignIn }: InstallationA
 		...Object.entries(emailSignInVariables(emailSignIn)),
 	]
 	if (oidc === undefined) return switches
-	return [...switches, ['OIDC_ISSUER', oidc.issuer], ['OIDC_CLIENT_ID', oidc.clientId], [IAM_OIDC_CLIENT_SECRET_VARIABLE, oidc.clientSecret]]
+	const client: Array<[string, string]> = [
+		['OIDC_ISSUER', oidc.issuer],
+		['OIDC_CLIENT_ID', oidc.clientId],
+		[IAM_OIDC_CLIENT_SECRET_VARIABLE, oidc.clientSecret],
+	]
+	if (oidc.requiredClaims !== undefined) client.push([IAM_OIDC_REQUIRED_CLAIMS_VARIABLE, oidc.requiredClaims])
+	return [...switches, ...client]
 }
 
 /**
