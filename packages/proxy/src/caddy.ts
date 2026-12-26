@@ -903,7 +903,9 @@ function logFieldFilters(): Record<string, CaddyLogFilter> {
  *     so nothing else in this file would ever contribute it;
  *   - `?state=…`, an OAuth capability that must never reach request or redirect logs;
  *   - `?redirect=…`, the login bounce's return URL. It is not itself a credential, it is a carrier:
- *     the whole original URL is percent-encoded into it, so a `px_` token in it is still caught.
+ *     the whole original URL is percent-encoded into it, so a `px_` token in it is still caught;
+ *   - `?hd=…`, no credential: Google's name of the organization a person signs in from, which IAM sends to the provider
+ *     and the provider sends back. IAM logs no claim of a person's token, so the proxy in front of it does not either.
  *
  * Every entry reads a key only as a bearer, never from the URL, so the pattern depends on no manifest.
  */
@@ -913,6 +915,7 @@ export function uriRedactionPattern(): string {
 		`[?&]${escapeRe2(AUTH_CODE_PARAM)}=[^&]*`,
 		`[?&]state=[^&]*`,
 		`[?&]${escapeRe2(LOGIN_REDIRECT_PARAM)}=[^&]*`,
+		`[?&]hd=[^&]*`,
 	].join('|')
 }
 

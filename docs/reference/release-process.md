@@ -354,7 +354,10 @@ require separate operator-owned acceptance evidence.
 
 A Zerops installation rolls forward with one command: `fabrika platform upgrade --provider=zerops --to=<tag>` verifies the tag exists on this repository, writes `fabrika.ref` in the sidecar checkout, rewrites the sidecar workflow when it differs from the one the running CLI generates, commits and pushes both, prints the workflow run URL and watches the run to its end. The sidecar builds `iam` and `operations` concurrently, then `proxy`, then `control`.
 
-A Cloudflare installation has no `platform upgrade`: the operator bumps `fabrika.ref` in the per-account repository and pushes it. That push does not rewrite the sidecar workflow. Re-running `fabrika platform init --provider=cloudflare <account>` with the same flags does: it rewrites the CLI-owned `platform.yml`, `README.md` and `.gitignore` to the ones the running CLI generates, keeps `fabrika.ref`, and dispatches the workflow. Run it with the CLI of the release the pin names.
+A Cloudflare installation has no `platform upgrade`: the operator bumps `fabrika.ref` in the per-account repository and pushes it. That push does not rewrite the sidecar workflow. Re-running `fabrika platform init --provider=cloudflare <account>` with the same flags does: it rewrites the CLI-owned `platform.yml`, `README.md` and `.gitignore` to the ones the running CLI generates, keeps `fabrika.ref`, and dispatches the workflow. Run it with the CLI of the release the pin names, and mind two things, because it writes every secret and variable it takes to the GitHub Environment again:
+
+- **Run it where the installer env file is** (`init` prints its path when it starts). Without the file it generates new keys, and Control cannot read what the old vault key encrypted ([Rotating keys](key-rotation.md)).
+- **Pass each value as it is now, not as it was at the install.** `--admins` in particular writes both lists of bootstrap administrators, also when they were emptied since.
 
 The command-line client's device grant ([`cli-device-grant.md`](cli-device-grant.md)) reaches an existing Cloudflare
 installation in two steps:

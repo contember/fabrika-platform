@@ -208,15 +208,18 @@ export const app = defineApp(vocabulary, tables, {
 })
 ```
 
-Every procedure of a group that names callers then reads the person's row before the access form, so a refused person
-never makes IAM create a scope, and so before the handler. It reads in the request's transaction, as an unscoped read
-of `table` where `principal` is the token's principal id, with the columns of the table's read action. No row is a 403
-with `missing`; a row that meets a `refuse` rule (`equals` or `not` a value; the first that matches) is a 403 with its
-message; two rows are a 500. The handler reads the row as `ctx.caller`; a file column of it is a reference the request
-may serve and open, as one read through `ctx.db` is. A `machine` caller of a group that admits one gets `ctx.caller === null`. A procedure that must run
-without a row, such as the one that binds an account to its row, declares `caller: false`; a public, link or export
-procedure, a job and a webhook read none. Nothing of it reaches the contract artifact or the proxy: it is the
-application's own authorization, like `.require()`.
+Every procedure of a group that names callers then reads the person's row before the handler. It reads in the request's
+transaction, as an unscoped read of `table` where `principal` is the token's principal id, with the columns of the
+table's read action. The access form is decided before that, while no transaction is open, so deciding access never holds
+one connection while it waits for another. The row's refusal answers first all the same: a refused person gets its 403
+whether the object exists or not. Only a `creates` form waits for the row, so a refused person never makes IAM create a
+scope. No row is a 403 with `missing`; a row that meets a `refuse` rule (`equals` or `not` a value; the first that
+matches) is a 403 with its message; two rows are a 500. A person archived after the read is still served that request,
+and refused at the next. The handler reads the row as `ctx.caller`; a file column of it is a reference the request may
+serve and open, as one read through `ctx.db` is. A `machine` caller of a group that admits one gets
+`ctx.caller === null`. A procedure that must run without a row, such as the one that binds an account to its row,
+declares `caller: false`; a public, link or export procedure, a job and a webhook read none. Nothing of it reaches the
+contract artifact or the proxy: it is the application's own authorization, like `.require()`.
 
 The token a contract application receives is at most `MAX_APPLICATION_TOKEN_BYTES` (24 KiB). On a bearer request it
 arrives twice, in `X-Fabrika-Token` and in `Authorization`. On Zerops the platform's start script runs the application's
@@ -417,8 +420,8 @@ Per request, in this order:
    charged whatever follows (429);
 9. read the body within `limits.maxBytes` (413) and its deadline (408), parse it strictly (400), verify each
    signed token in it as it is parsed ([Signed tokens](#signed-tokens)), stage its file parts
-   ([Stored files](#stored-files)), read the caller's row (403 when it refuses the person;
-   [The caller's row](#the-callers-row)), run the access form, remove the `from` field, call the handler, project the output
+   ([Stored files](#stored-files)), run the access form, read the caller's row (403 when it refuses the person, before
+   any refusal of the access form; with `creates` the row comes first; [The caller's row](#the-callers-row)), remove the `from` field, call the handler, project the output
    through its schema (a union through its first branch that accepts the value), answer `{ result }`. The handler's
    `ctx.signal` aborts when the client leaves or `limits.timeoutMs` passed, counted from the last body byte. A
    `file('<kind>')` output answers the stored file the handler returned, and a `redirect()` output answers its target
@@ -467,8 +470,8 @@ row alone. A file column with its own read action follows the column rule above.
 layer's `wrong_action` refusal answers 403 when the caller holds only some of the listed actions, because a holder of
 more might have been allowed; a caller holding every listed action gets a 500, since no caller could be allowed and the
 fault is the handler's code, and so is it outside `anyOf`. An insert under several
-held actions with a `when` that follows a foreign key is refused (`unenforceable`), `ctx.sql.scope` is refused when a
-held action has a `when`, and a claim or a join needs a capability of one action. The types allow an operation one
+held actions with a `when` that follows a foreign key is refused (`unenforceable`), `ctx.sql.scope` is refused on a
+`sql: 'write'` site when a held action has a `when`, and a claim or a join needs a capability of one action. The types allow an operation one
 listed action allows, and show a column with its own read actions only when every listed action is one of them and
 none has a `when` (every set of them a caller may hold then reads it at run time); otherwise they hide it; `ctx.app.action` is unavailable (read
 `ctx.app.actions` or `ctx.holds`), and at runtime it throws on a capability of several actions. An
@@ -799,7 +802,13 @@ work first and the external call after. `ctx.sql` (`sql: 'read' | 'write'`) runs
   `ctx.sql` has no scope predicate of its own: `${ctx.sql.scope(capability, table, { alias, use })}` interpolates the
   capability's whole predicate on that table, as the handles apply it — a `Ref`'s object and every link of its chain,
   a `Within`'s values, its container grants on their own columns, every row for `all`, none when empty, an `app`
-  capability's every row — with each value a bound parameter. `use` states what the statement does with the table:
+  capability's every row — with each value a bound parameter. A read held through more than the table's own columns (a
+  relation, an access view, a member reveal, a secondary path, a view's parent row) or under an action's `when` renders
+  the predicate `ctx.db` lists by: subqueries that name their tables with the schema, so no alias or CTE of the statement
+  stands in for one. All fragments of one statement judge an expiry by one clock. Only a `sql: 'read'` site renders such
+  a read; a `'write'` site is refused it (`unenforceable`), because its statement never names a table that hands out
+  access. A `Within` whose node a `memberReveals` row also reveals is not refused there and leaves the revealed rows
+  out. `use` states what the statement does with the table:
   `'read'` (the default), `'update'` or `'delete'`. `scope` checks it against the capability's action when the
   fragment is built, before anything is sent: a write use needs a `'write'` site and the operation's own action from
   the table's policy (for `'update'` a column's own write action too, as a handle's `update` takes one), and an `app`
@@ -2228,6 +2237,18 @@ const shared = createClient(contract, 'shared', { key }) // POST /s/api/<procedu
 - Only declared procedures exist, the input is typed by the input schema, and the
   answer is parsed with the output schema; an answer it refuses is an `RpcError` of
   type `invalid-response`, never a value.
+- **A page older than the server.** A page left open across a deploy parses the new release's answers with the output
+  schemas it was built with. A field they do not declare is left out, at any depth: in a nested object, an array item,
+  a record's value, the branch a discriminator names, under `optional` and `nullable`. It is in no value and in no
+  error. A missing field, another type, an unknown enum value, an unknown discriminator and an unknown key of a record
+  keyed by an enum are still `invalid-response`. The server stays strict: it answers only what its contract declares and
+  refuses an input field it does not know, and the contract and its digest are the same.
+- **A plain `z.union` in such an answer.** Nothing is left out in it, at any depth below it, so an answer with an
+  undeclared field there is refused. The wire does not tell a field added to one branch from a new branch, or from a new
+  enum value of another one: `{ id, status: '<new value>' }` would read as a branch `{ id }`. Write a union of objects
+  as `z.discriminatedUnion`; the same branches have the same digest either way. Where the page's schema has one object
+  and no union, a branch the server's contract put beside it reads as that object with undeclared fields. Add a field or
+  a procedure instead, or declare the union in one release and answer its new branch in the second.
 - `key` sends a `px_` key as `Authorization: Bearer` and no cookie. A link mount's
   client needs it: the share key is the caller. In a browser, a client with a key
   refuses a `baseUrl` of another origin. Without a key the request is same-origin and
@@ -2402,7 +2423,7 @@ an endpoint that declares `unscoped`. `options.inputs` lays fields over an endpo
 the addressed row's state.
 
 An application's Postgres-backed test opens a test database with `@fabrika/db/testing`'s `testDatabase`: a fresh
-schema `app_test_<hex>` that the real migration runner fills with the framework's tables and then `db/migrations/`, as
+schema `app_test_<database>_<hex>` that the real migration runner fills with the framework's tables and then `db/migrations/`, as
 `fabrika db migrate` does. Without `FABRIKA_TEST_POSTGRES_URL` it prints the standard skip message and the file
 registers no test; `FABRIKA_TEST_POSTGRES_REQUIRED=1` turns that into a failure. The Zerops build runs the tests
 before any database: it counts those skip lines and reports `fabrika-tests: N Postgres-backed test files did not run`,
@@ -2411,7 +2432,10 @@ and no later step runs them.
 - **Throwaway schemas.** A schema is held by a session-level advisory lock derived from its
   name, taken before it exists and kept for its whole life. Every test database first drops
   the `app_test_*` schemas whose lock it can take (a run that crashed or was killed) and
-  never one whose lock is held (a live run, in any process). A schema is dropped again when
+  never one whose lock is held (a live run, in any process). The lock is one database's and
+  roles are the whole server's, so the name carries the database's OID: a run leaves the
+  roles of another database alone, unless that database is gone. Several working copies may
+  test on one server, each in a database of its own. A schema is dropped again when
   its migrations fail, and `close` runs every cleanup step. Every application plan refuses a
   migration that names `public`, an `app_…` or a `fabrika…` schema, quoted or not, so neither
   the test run nor `fabrika db migrate` can reach a live schema; names resolve through the

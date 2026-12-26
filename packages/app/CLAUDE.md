@@ -57,6 +57,7 @@ bun test src/__tests__/job-mail.test.ts         # ctx.mail: the kit's stand-in, 
 bun test src/__tests__/jobs.test.ts             # the job runner: leases, fenced writes, retries (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/error-reports.test.ts    # what a report carries: scrubbing, frames, causes, caps; crash reports of both adapters
 bun test src/__tests__/intake.test.ts           # the intake recipe's job: each stop, bad records, batches, locks, keys (needs FABRIKA_TEST_POSTGRES_URL)
+bun test src/__tests__/request-connection.test.ts # deciding access with a caller's row holds one connection at a time; grants and people that end while a request waits (SQLite; FABRIKA_TEST_POSTGRES_URL adds the connections)
 bun test src/__tests__/request-signal.test.ts   # ctx.signal of a request handler: a cancelled request, the budget
 bun test src/__tests__/public-egress.test.ts    # a cron job's egress: 'public': the URL rules, the installation's hosts, redirects, bounds, the resolver, pinning (the job run needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/public-egress-pinning.test.ts  # what a pinned hop relies on in Bun: Host, the certificate checked against the TLS serverName, no pooled connection (TLS half needs openssl)
@@ -176,6 +177,7 @@ src/
     contract.ts       createClient: the typed client of a contract mount; createGroupClient over groupMount: the same
                       client of some groups of an RPC mount, from the group values alone; download, the call of an
                       attachment procedure; ResultOf, InputOf
+    answer.ts         readAnswer: an answer parsed with the page's own output schema, the fields it does not declare left out
     share.ts          shareKey: the key the share SPA's bootstrap kept
     caller.ts         parsePageCaller: the caller document an SPA mount serves at <prefix>/__fabrika-me.json
     locale.ts         rememberSignInLocale: the language the next sign-in its proxy starts speaks (ADR-0077)
@@ -595,8 +597,8 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **Per request, in this order** (ADR-0012 §5): proxy secret → canonical path → `planEndpoint` →
   the proxy's endpoint (`X-Fabrika-Endpoint`) → token verification with `@fabrika/jwks`'s shared verifier → caller kind →
   requirement (`satisfies`) → admission → strict input (a string or key holding U+0000, which Postgres `text` cannot
-  store, is a 400 like any other refused value; so is a path parameter holding one) → the caller's row (`ctx.caller`,
-  ADR-0079) → access form → remove the `from` field → a keyed mutation's receipt (ADR-0078) → handler → output projection → the header policy. Caller kind,
+  store, is a 400 like any other refused value; so is a path parameter holding one) → access form → the caller's row (`ctx.caller`,
+  ADR-0079; its refusal answers first, and a `creates` form comes after it) → remove the `from` field → a keyed mutation's receipt (ADR-0078) → handler → output projection → the header policy. Caller kind,
   requirement and access form are authorization; same-origin and content type are
   admission. Neither is the proxy's enforcement decision; never reorder them so that admission or input
   parsing answers a caller the requirement refused.
@@ -606,10 +608,15 @@ vocabulary (`packages/db/CLAUDE.md`).
   (`withoutCaller`); `kitUnknownOptions` lets `caller` through (`RUNTIME_PROCEDURE_FIELDS`) and the static reader
   accepts both, so the artifact is the one the same contract without them compiles to. `serve` gives every RPC group
   procedure that is not public and does not opt out the declaration (`SiteHandler.caller`), and refuses `caller:
-  false` anywhere else. `dispatch` reads the row before the access form, which may ask IAM to create a scope, through
-  `@fabrika/db`'s `rowsNaming` in the invocation's transaction with the request's file binding (`implement/caller.ts`):
-  a `user` principal without a row, or with one a `refuse` rule meets, is a 403 and neither IAM nor the handler runs; two rows are `caller_ambiguous`, a rule naming a column the row lacks
-  `caller_column`; any other principal gets `null`. It decides no access and the proxy sees none of it.
+  false` anywhere else. `dispatch` decides the access form first and then
+  reads the row (`admitted`), through `@fabrika/db`'s `rowsNaming` in the invocation's transaction with the request's
+  file binding (`implement/caller.ts`). Never the other way round: each read of the access form takes a connection of its
+  own, and a request that kept one and waited for a second would wait for ever once as many of them as the pool has
+  connections ran at once (`request-connection.test.ts`). The row's refusal still answers before the access form's. Only
+  a `creates` form comes after the row, because it asks IAM to create a scope and reads no row. A `user` principal without
+  a row, or with one a `refuse` rule meets, is a 403 and neither IAM's scope nor the handler runs; two rows are
+  `caller_ambiguous`, a rule naming a column the row lacks `caller_column`; any other principal gets `null`. It decides
+  no access and the proxy sees none of it.
 - **An endpoint validates with its schema once its shape is the approved one** (`approved.ts`). Boot reads the
   bundled artifact and checks its digest, not the evaluated schemas. So the first time an endpoint takes an input or
   answers JSON, `approvedInput`/`approvedOutput` describe the schema the application evaluated and compare its
@@ -1225,6 +1232,12 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **An answer is parsed with the procedure's output schema** before the caller sees
   it. The tree's type is tied to the value by one structural check (`coversTree`),
   not a cast.
+- **A page built before the release that answers it reads the answer without the fields it does not know**
+  (`client/answer.ts`, `client-newer-server.test.ts`): it deletes them from its own decoded value, then the strict schema
+  judges the rest, so it is never loosened. In a plain `z.union` it deletes nothing: no rule that picks a branch there
+  (the first that accepts the reduced value, as the server's `project` does, or the one whose literals match) keeps a new
+  branch or a new enum value refused. One pass, no strict parse before it, which costs more than the whole reading; no
+  value of an answer reaches a zod error map.
 - **A key client sends no cookie** (`credentials: 'omit'`): a request presents one
   credential. A link mount's client requires its key. In a browser (`location` set) a
   client with a key refuses a `baseUrl` of another origin; a script names its target.

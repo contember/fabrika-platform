@@ -47,7 +47,9 @@ init prompts for nothing. Every value is a flag or the environment variable besi
 Credentials come from the environment only: CLOUDFLARE_API_TOKEN, FABRIKA_IAM_OIDC_CLIENT_SECRET (a real
 OIDC client). So does every variable of the mail provider, under its own name:
 ${EMAIL_PROVIDER_VARIABLES}. The account's installer env file resumes all of them.
-The env file resumes the account id, the auth methods, the OIDC issuer and client id, every mail
+FABRIKA_IAM_OIDC_REQUIRED_CLAIMS, from the environment only too, names the claims every OIDC sign-in's token must
+carry, such as {"hd":"example.com"} for one Google organization.
+The env file resumes the account id, the auth methods, the OIDC issuer, client id and required claims, every mail
 setting, and every credential; the hosts, repository, checkout and admins are not saved. An empty flag
 (such as --oidc-client-id=) counts as absent and falls back to that saved value; to return to the
 placeholder client, remove FABRIKA_IAM_OIDC_CLIENT_ID and FABRIKA_IAM_OIDC_CLIENT_SECRET from the env file.
