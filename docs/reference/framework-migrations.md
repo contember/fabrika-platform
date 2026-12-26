@@ -102,7 +102,7 @@ reads none of that. A fragment it refused for its place (under an `OR`, in paren
 the approver's to review: keep each fragment a top-level conjunct of its WHERE or JOIN … ON. A write of a reference
 table is no longer refused by the tag; write none. `ctx.sql` now runs on Cloudflare too (step 3 below).
 
-From the release after `0.9.0-dev.112`, `ctx.sql.scope` on a `sql: 'read'` site answers the rows `ctx.db` lists for the
+From the release after `0.9.0-dev.113`, `ctx.sql.scope` on a `sql: 'read'` site answers the rows `ctx.db` lists for the
 same capability also where it was refused before: a capability held through a relation, a reveal or `readThrough`, a
 view, and an action with a `when`. A call that failed for some callers succeeds for them. A `Within` whose node a
 `memberReveals` row also reveals used to answer fewer rows than `ctx.db`, without an error; it now answers them all.
