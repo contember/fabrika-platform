@@ -63,7 +63,7 @@ what.**
 ### 1. The contract declares it
 
 A contract that notifies declares so in a literal the static reader reads (ADR-0005), and the approval diff shows it as
-a widening: the application gains three generated rows, two framework tables and a sending job, and sends to the push
+a widening: the application gains three generated rows, three framework tables and a sending job, and sends to the push
 services. Without the declaration none of the following exists. A platform release whose reader does not know the
 declaration refuses the contract (ADR-0062).
 
@@ -77,8 +77,8 @@ and writes nothing, as an SPA's files do:
 
 - `GET /__fabrika/push/worker.js`: the service worker, a fixed script of the framework release.
 - `POST /__fabrika/push/subscription`: the page records, replaces or removes the caller's subscription of this browser.
-- `POST /__fabrika/push/inbox`: the worker names its subscription and gets the caller's unseen notifications for it.
-  It is a `POST` because it moves the subscription's cursor; a session `POST` needs `Sec-Fetch-Site: same-origin`
+- `POST /__fabrika/push/inbox`: the worker names its subscription and gets the caller's unread notifications for it.
+  It is a `POST` because it records what was read; a session `POST` needs `Sec-Fetch-Site: same-origin`
   (ADR-0022 rule 3), which a worker's own request carries.
 
 The build and the contract checker refuse an authored path under the prefix.
@@ -257,14 +257,14 @@ because the sender kept signing it with its retired key (section 9). The page po
   vault. IAM's sessions and memberships decide the inbox through the proxy, as they decide every request.
 - **Provider-neutral.** The rows, the worker, the tables and the job are the framework's, on Postgres and on a Durable
   Object's SQLite alike; Control's key reaches every provider as a framework variable.
-- **The data has a lifecycle like any application data.** Backups and exports carry both tables: subscription
-  endpoints and keys, and notification text. A restore brings back subscriptions that may be stale, which the next send
+- **The data has a lifecycle like any application data.** Backups and exports carry the three tables: subscription
+  endpoints and keys, notification text, and which subscription read which notification. A restore brings back subscriptions that may be stale, which the next send
   (404, 410) or the next inbox read (another principal) removes; it never sends a person anything they may not read,
-  because the inbox checks the claims. Deleting a person's data deletes their rows in both tables, which are keyed by
-  principal id, and the erasure path must name them.
+  because the inbox checks the claims. Deleting a person's data deletes their rows in the first two, which are keyed by
+  principal id, and their reads with them; the erasure path must name both.
 - **`fabrika app dev` shows pushes instead of sending them.** The dev kit records each push in its outbox view with the
   inbox answer it would read, as it shows mail; it holds no VAPID key and calls no push service.
-- **The contract format gains a declaration, a row source and two framework tables.** Older proxies parse the rows
+- **The contract format gains a declaration, a row source and three framework tables.** Older proxies parse the rows
   (their kinds are `query` and `mutation`); an older platform's reader refuses the declaration
   ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)).
 - **The rollout path of an existing installation:** nothing to converge until an application declares it; Control's

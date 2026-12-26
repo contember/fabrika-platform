@@ -18,7 +18,7 @@
 import { runFixedStatement, type Session } from './database'
 import { QueryRefusedError } from './errors'
 import type { DialectTexts } from './job-leases'
-import { NOTIFICATION_READS_TABLE, PUSH_SUBSCRIPTIONS_TABLE } from './migrations'
+import { NOTIFICATION_READS_TABLE, NOTIFICATIONS_TABLE, PUSH_SUBSCRIPTIONS_TABLE } from './migrations'
 import type { NotificationReader } from './notifications'
 
 export const PUSH_SUBSCRIPTION_LIMITS = Object.freeze({
@@ -78,6 +78,7 @@ export interface PushSubscriptions {
 }
 
 const T = PUSH_SUBSCRIPTIONS_TABLE
+const N = NOTIFICATIONS_TABLE
 const R = NOTIFICATION_READS_TABLE
 
 /** Tombstones one write prunes at most; every record prunes, so expired ones never outgrow the live ones. */
@@ -101,9 +102,12 @@ const SQL_REPLACED: DialectTexts = {
 }
 
 // Before the old row goes, which takes its reads with it. The new endpoint's row may be one the caller had already.
+// Locked as `markRead` locks: a notification a prune holds is past its retention, and its read is not needed.
 const SQL_KEEP_READS: DialectTexts = {
 	postgres: `insert into ${R} (subscription_id, notification_id)
-select $2::uuid, notification_id from ${R} where subscription_id = $1::uuid on conflict do nothing`,
+select $2::uuid, n.id from ${R} r join ${N} n on n.id = r.notification_id where r.subscription_id = $1::uuid
+for key share of n skip locked
+on conflict do nothing`,
 	sqlite: `insert into ${R} (subscription_id, notification_id)
 select ?2, notification_id from ${R} where subscription_id = ?1 on conflict do nothing`,
 }
@@ -114,34 +118,38 @@ const SQL_DROP_REPLACED: DialectTexts = {
 	sqlite: `delete from ${T} where endpoint = ?1 and principal = ?2`,
 }
 
-// One statement decides between two principals: a row of another principal is overwritten only when it is a tombstone
-// past the retention. A row of the caller keeps its id and its cursor, and is live again with the new keys.
+// The prune takes a batch only, so the endpoint's own expired tombstone may be left: it goes with what it read.
+const SQL_DROP_EXPIRED: DialectTexts = {
+	postgres: `delete from ${T} where endpoint = $1 and principal <> $2 and gone_at < $3::bigint`,
+	sqlite: `delete from ${T} where endpoint = ?1 and principal <> ?2 and gone_at < ?3`,
+}
+
+// One statement decides between two principals: a row of another principal is never overwritten. A row of the caller
+// keeps its id and its cursor, and is live again with the new keys.
 const SQL_UPSERT: DialectTexts = {
 	postgres: `insert into ${T} (id, principal, endpoint, p256dh, auth, vapid_key, cursor, recorded_at)
 values ($1, $2, $3, $4, $5, $6, $7, $8::bigint)
 on conflict (endpoint) do update set
-	principal = excluded.principal,
 	p256dh = excluded.p256dh,
 	auth = excluded.auth,
 	vapid_key = excluded.vapid_key,
-	cursor = case when ${T}.principal = excluded.principal then coalesce(${T}.cursor, excluded.cursor) else excluded.cursor end,
+	cursor = coalesce(${T}.cursor, excluded.cursor),
 	next_attempt_at = null,
 	recorded_at = excluded.recorded_at,
 	gone_at = null
-where ${T}.principal = excluded.principal or ${T}.gone_at < $9::bigint
+where ${T}.principal = excluded.principal
 returning id::text as id`,
 	sqlite: `insert into ${T} (id, principal, endpoint, p256dh, auth, vapid_key, cursor, recorded_at)
 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
 on conflict (endpoint) do update set
-	principal = excluded.principal,
 	p256dh = excluded.p256dh,
 	auth = excluded.auth,
 	vapid_key = excluded.vapid_key,
-	cursor = case when ${T}.principal = excluded.principal then coalesce(${T}.cursor, excluded.cursor) else excluded.cursor end,
+	cursor = coalesce(${T}.cursor, excluded.cursor),
 	next_attempt_at = null,
 	recorded_at = excluded.recorded_at,
 	gone_at = null
-where ${T}.principal = excluded.principal or ${T}.gone_at < ?9
+where ${T}.principal = excluded.principal
 returning id`,
 }
 
@@ -241,16 +249,16 @@ export function pushSubscriptions(): PushSubscriptions {
 					await runFixedStatement(transaction, SQL_LOCK, [principal])
 				}
 				await runFixedStatement(transaction, SQL_PRUNE[dialect], [cutoff])
-				// Nothing but the prune is written before both checks pass, so no outcome but `recorded` changes a row.
-				let old: NotificationReader | null = null
-				const replacing = replace !== null && replace !== subscription.endpoint ? replace : null
-				if (replacing !== null) {
-					const [replaced] = await runFixedStatement(transaction, SQL_REPLACED[dialect], [replacing, principal, cutoff])
+				// Nothing but expired tombstones is deleted before both checks pass, so no outcome but `recorded` changes a row.
+				let old: { readonly endpoint: string; readonly reader: NotificationReader } | null = null
+				if (replace !== null && replace !== subscription.endpoint) {
+					const [replaced] = await runFixedStatement(transaction, SQL_REPLACED[dialect], [replace, principal, cutoff])
 					if (replaced === undefined) {
 						return 'not_replaceable'
 					}
-					old = readerOf(replaced)
+					old = { endpoint: replace, reader: readerOf(replaced) }
 				}
+				await runFixedStatement(transaction, SQL_DROP_EXPIRED[dialect], [subscription.endpoint, principal, cutoff])
 				const written = await runFixedStatement(transaction, SQL_UPSERT[dialect], [
 					id,
 					principal,
@@ -260,18 +268,15 @@ export function pushSubscriptions(): PushSubscriptions {
 					subscription.vapidKey,
 					// A new subscription reads only what is written after it: its id is a UUIDv7 made now. A replacement
 					// carries the old cursor and reads, so a key rotation or a changed subscription neither replays nor skips.
-					old?.since ?? id,
+					old?.reader.since ?? id,
 					now,
-					cutoff,
 				])
 				if (written.length === 0) {
 					return 'taken'
 				}
-				if (replacing !== null) {
-					if (old !== null) {
-						await runFixedStatement(transaction, SQL_KEEP_READS[dialect], [old.id, text(written[0], 'id')])
-					}
-					await runFixedStatement(transaction, SQL_DROP_REPLACED[dialect], [replacing, principal])
+				if (old !== null) {
+					await runFixedStatement(transaction, SQL_KEEP_READS[dialect], [old.reader.id, text(written[0], 'id')])
+					await runFixedStatement(transaction, SQL_DROP_REPLACED[dialect], [old.endpoint, principal])
 				}
 				await runFixedStatement(transaction, SQL_TRIM[dialect], [principal])
 				return 'recorded'

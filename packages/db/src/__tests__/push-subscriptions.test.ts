@@ -42,8 +42,12 @@ const note = (n: number, createdAt = NOW) => ({
 	createdAt,
 })
 
-/** One read of the inbox for ALICE's endpoint `name`: the ids it answered. */
-async function read(session: Session, name: string, limit = 10): Promise<readonly string[]> {
+/** One read of the inbox for ALICE's endpoint `name`, in one transaction as the framework runs it: the ids it answered. */
+function read(session: Session, name: string, limit = 10): Promise<readonly string[]> {
+	return session.transaction((transaction) => readIn(transaction, name, limit))
+}
+
+async function readIn(session: Session, name: string, limit: number): Promise<readonly string[]> {
 	const reader = await push.inbox(session, ALICE, endpoint(name))
 	if (reader === null) throw new Error(`${name} is not Alice's`)
 	const ids = (await table.unread(session, ALICE, reader, NOW, limit)).map((row) => row.id)
@@ -194,6 +198,21 @@ function suite(name: string, backend: () => Backend, skip: boolean): void {
 			expect(await backend().reads()).toBe(0)
 		})
 
+		test("another principal's expired tombstone leaves no read to the principal that records its endpoint", async () => {
+			const session = backend().session()
+			const gone = NOW - PUSH_SUBSCRIPTION_LIMITS.tombstoneRetentionMs - 1
+			await push.record(session, ALICE, id(1), keys('e1'), null, NOW)
+			await table.record(session, note(10))
+			expect(await read(session, 'e1')).toEqual([id(10)])
+			// More expired tombstones than one record prunes, this one last.
+			for (let n = 0; n < 40; n++) await push.record(session, `user:${n}`, id(100 + n), keys(`old-${n}`), null, NOW)
+			for (let n = 0; n < 40; n++) await push.retire(session, endpoint(`old-${n}`), gone - 1)
+			await push.retire(session, endpoint('e1'), gone)
+			expect(await push.record(session, BOB, id(2), keys('e1'), null, NOW)).toBe('recorded')
+			expect(await backend().rows(`endpoint = '${endpoint('e1')}'`)).toMatchObject([{ id: id(2), principal: BOB, cursor: id(2) }])
+			expect(await backend().reads()).toBe(0)
+		})
+
 		test('a notification past the retention goes with its reads', async () => {
 			const session = backend().session()
 			await push.record(session, ALICE, id(1), keys('e1'), null, NOW)
@@ -332,6 +351,48 @@ describe('Postgres', () => {
 		release.resolve()
 		await pruning
 		expect((await admin((sql) => sql.unsafe(`select 1 from ${schema}.${NOTIFICATION_READS_TABLE}`))).length).toBe(0)
+	})
+
+	test.skipIf(!hasPostgres)('a replacement while a notification it read is being pruned keeps the other reads, and nothing fails', async () => {
+		const session = sessionOf({ database: postgres })
+		await push.record(session, ALICE, id(1), keys('e1'), null, NOW)
+		await table.record(session, note(10))
+		await table.record(session, note(11, NOW + 2))
+		expect(await read(session, 'e1')).toEqual([id(10), id(11)])
+		const pruned = Promise.withResolvers<void>()
+		const release = Promise.withResolvers<void>()
+		const pruning = session.transaction(async (transaction) => {
+			await table.record(transaction, note(12, NOW + NOTIFICATION_LIMITS.retentionMs + 1))
+			pruned.resolve()
+			await release.promise
+		})
+		await pruned.promise
+		const replacing = push.record(session, ALICE, id(2), keys('e2'), endpoint('e1'), NOW)
+		// Long enough for a replacement that waits for the prune to be waiting.
+		await Promise.race([replacing, Bun.sleep(200)])
+		release.resolve()
+		await pruning
+		expect(await replacing).toBe('recorded')
+		const reads = await admin((sql) => sql.unsafe(`select notification_id::text as id from ${schema}.${NOTIFICATION_READS_TABLE}`))
+		expect(reads.map((row: { id: string }) => row.id)).toEqual([id(11)])
+	})
+
+	test.skipIf(!hasPostgres)('two reads of one subscription at once answer each notification to one of them', async () => {
+		const session = sessionOf({ database: postgres })
+		await push.record(session, ALICE, id(1), keys('e1'), null, NOW)
+		for (const n of [10, 11, 12]) await table.record(session, note(n))
+		const first = Promise.withResolvers<readonly string[]>()
+		const release = Promise.withResolvers<void>()
+		const holding = session.transaction(async (transaction) => {
+			first.resolve(await readIn(transaction, 'e1', 2))
+			await release.promise
+		})
+		expect(await first.promise).toEqual([id(10), id(11)])
+		const second = read(session, 'e1', 2)
+		await Promise.race([second, Bun.sleep(200)])
+		release.resolve()
+		await holding
+		expect(await second).toEqual([id(12)])
 	})
 
 	test.skipIf(!hasPostgres)('of two principals recording one endpoint at once, exactly one is bound to it', async () => {
