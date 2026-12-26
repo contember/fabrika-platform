@@ -1092,8 +1092,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   `requestDelegation` and every membership, scope and link write (`memberCallerOf` with `writes`); reads stay open. An
   agent's `revokeLink` of its person's own link requires the token's entries to hold the mount's `issuedBy` on some value
   of the link's chain (`issuesOnChain`), as `issueLink` checks. No admin path accepts it (`resolveAdmin` requires a
-  session token). `IamRpc.audit` reads `act` from the verified token, never from the event, and writes
-  `audit_events.actor_id` (`oauth:<grant id>`) and `actor_label`.
+  session token). `IamRpc.audit` and every record of a member, scope or link change (`memberEvent`) read
+  `act` from the verified token, never from the event, and write `audit_events.actor_id` (`oauth:<grant id>`) and
+  `actor_label` (`agentActor`, which `adminActor` uses for the command-line client's grant too).
 - **A DEVICE GRANT IS EACH BUILT-IN CLIENT'S ONLY WAY TO A GRANT, AND IT IS BOUND TO THE SESSION THAT APPROVED IT** (RFC 8628,
   `oauth-device.ts`, `oauth-device-page.ts`, `oauth_device_authorizations`). `POST /oauth/device_authorization` takes
   `agent-cli` (above) or `fabrika-cli`, the latter with at least one scope and one to eight resources of one app (`resource` is the one parameter that may

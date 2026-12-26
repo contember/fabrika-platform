@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { JsonView } from '../../../access/components/JsonView'
 import { api } from '../../../access/lib/api'
 import { AppName, useAppNames } from '../../../access/lib/app-names'
-import { actorIdsToResolve, type AuditActor, auditActor, credentialLabel, resolveActors } from '../../../access/lib/audit-actors'
+import { actorIdsToResolve, type AuditActor, auditActor, auditAgent, credentialLabel, resolveActors } from '../../../access/lib/audit-actors'
 import { auditActionLabel, auditSubject, grantHolderIds, protectionChanges } from '../../../access/lib/audit-labels'
 import { trimmedQueryValue } from '../../../access/lib/format'
 import { Icon } from '../../../components/Icon'
@@ -197,6 +197,7 @@ function AuditRow({ event, people, current }: { event: AuditEventDto; people: Re
 	const subject = auditSubject(event, people, useAppNames())
 	const rules = protectionChanges(event)
 	const label = auditActionLabel(event.action, event.metadata)
+	const agent = auditAgent(event)
 	return (
 		<>
 			<tr>
@@ -204,7 +205,10 @@ function AuditRow({ event, people, current }: { event: AuditEventDto; people: Re
 					<When at={event.createdAt} />
 				</td>
 				<td>
-					<ActorCell actor={auditActor(event, people)} current={current} />
+					<div className="cell-stack">
+						<ActorCell actor={auditActor(event, people)} current={current} />
+						{agent !== null && <span className="muted small">via {agent}</span>}
+					</div>
 				</td>
 				<td>
 					<div className="cell-stack">
@@ -271,6 +275,16 @@ function AuditRow({ event, people, current }: { event: AuditEventDto; people: Re
 									<code className="small">{event.requestId}</code>
 								</Link>
 							</div>
+							{agent !== null && (
+								<div>
+									<h4>Acted through</h4>
+									<div className="cell-stack">
+										<span>{agent}</span>
+										<code className="small">{event.actorId}</code>
+										<span className="muted small">An agent chooses its own name. Nothing checks it.</span>
+									</div>
+								</div>
+							)}
 							<div>
 								<h4>Client</h4>
 								<div className="cell-stack">
