@@ -339,7 +339,8 @@ sessions remain active.
 When the identity provider names another address for a person, at an OIDC sign-in
 or over SCIM, IAM ends their other sessions and their open enrollment and reset
 links, and switches a `pending` or `enabled` password state to `disabled`, except
-for [an administrator named by both addresses](#first-administrator). Grants
+at a sign-in of [an administrator named by both addresses](#first-administrator),
+whom SCIM does not manage. Grants
 stay, and so does the sign-in that brought the address. Another spelling of the
 same address changes only the label. An address another person holds moves
 nothing: a sign-in goes on under the old one, and a SCIM write is refused. An
