@@ -112,6 +112,11 @@ site an action that updates or deletes the table still passes the types, for a f
 for one without a `use`. Declare the endpoint under the table's read action. Nothing else in the application needs to
 change.
 
+From the release after `0.9.0-dev.113`, `fabrika app dev` runs the contract's cron jobs on their schedules while it
+serves ([Application runtime](application-runtime.md#testing-a-contract-application)). They run with the variables of your shell, under those of
+`dev/dev.env`, so a job that calls a real service now does so from your machine. Put stand-in values in `dev/dev.env` first, or start with `--no-cron`; a
+script that starts `app dev` for its own tests passes `--no-cron` too.
+
 A dimension, child or application table with a `version` column is versioned, and one with a `created_by` column has
 its writer stamped there, without `version: 'version'` or `createdBy: 'created_by'` in its policy. Those lines may go:
 the contract and its digest do not change. A table that has such a column without stating it changes at the pin raise:

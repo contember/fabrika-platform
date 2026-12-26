@@ -138,6 +138,7 @@ src/
                       data step in its turn (`step`)
     export.ts         the ops operation `export` (ADR-0070 §2–§4): begin, keyset parts as fixed-size gzip members,
                       complete with the manifest; reads sqlite_schema and the PRAGMAs, never boots the application
+    dump-page.ts      one keyset page of a table for both of them, bounded by rows and by the size of their lines
     import.ts         the ops operation `import` (ADR-0070 §6): a consistent backup loaded into a fresh object step by
                       step; the import marker in KV commits with each step's rows; `begin` with `seeded` answers the
                       count, hash and stable hash of the rows the clone's migrations wrote before it changes any; a step that names

@@ -212,6 +212,16 @@ describe("a form's admission in the approval diff", () => {
 			},
 		])
 	})
+
+	test('a long declaration is cut around its first difference, not before it', () => {
+		const long = ", honeypot: 'website', challenge: { provider: 'turnstile', secret: 'TURNSTILE_SECRET' }"
+		const rate = (perClient: number) => snapshot05(FORM(`${long}, rate: { perClient: ${perClient} }`), tables)
+		const { changes } = classifyAccess(rate(60), rate(90))
+		expect(changes).toEqual([{
+			effect: 'widens',
+			line: expect.stringMatching(/^Mount `apply` changes from `….*"perClient":60\}\}` to `….*"perClient":90\}\}`$/),
+		}])
+	})
 })
 
 describe("a form's files in the approval diff", () => {
