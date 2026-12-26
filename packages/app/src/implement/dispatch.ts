@@ -71,7 +71,7 @@ import {
 	UnauthorizedError,
 } from '../errors'
 import type { RequestExecutionContext } from '../fetch'
-import { FileWork, type StoredFileKinds, storedFilesHandle } from '../files/kinds'
+import { type FileStateRead, FileWork, type StoredFileKinds, storedFilesHandle } from '../files/kinds'
 import { FileDownload, fileResponse, withFileTreatment } from '../files/treatment'
 import { ClockWatch } from '../live/clocks'
 import type { LiveCaller } from '../live/hub'
@@ -912,7 +912,7 @@ export class ContractRuntime {
 				const answer = watched !== null
 					? new WatchedAnswer(validatedOutput(served.row, approvedOutput(served.row, served.output), ran.result))
 					: keyed === null || ran.identity === null || invocation === null
-					? await this.#answerOf(served, ran.result, request, work, carried)
+					? await this.#answerOf(served, ran.result, request, work, carried, (run) => invocation === null ? run(undefined) : invocation.read(run))
 					: await recorded(
 						keyed,
 						await invocation.frameworkSite('a request receipt').session(),
@@ -1021,10 +1021,11 @@ export class ContractRuntime {
 		request: Request,
 		work: FileWork,
 		carried: ReadonlySet<string>,
+		read: FileStateRead,
 	): Promise<Response | FileDownload> {
 		const output = served.row.output
 		if (output !== null && isFileShape(output)) {
-			return await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result)
+			return await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result, read)
 		}
 		const file = output !== null && isAttachmentShape(output) ? output : null
 		if (file !== null) {
@@ -1076,7 +1077,12 @@ export class ContractRuntime {
 
 	/** `ctx.files` of a staged-kit site: `put` and `open` of the stored files, bound to the invocation and the request's work. */
 	#files(endpoint: string, invocation: Invocation, kind: DataKind, work: FileWork): object {
-		return storedFilesHandle(this.#parts.fileKinds, work, { where: `'${endpoint}'`, check: invocation.fileCheck(), writes: kind !== 'query' })
+		return storedFilesHandle(this.#parts.fileKinds, work, {
+			where: `'${endpoint}'`,
+			check: invocation.fileCheck(),
+			writes: kind !== 'query',
+			read: (run) => invocation.read(run),
+		})
 	}
 
 	/** The handles the caller's row is read through: the invocation's, declaring nothing an application handle reaches. */
@@ -2011,6 +2017,7 @@ export class ContractRuntime {
 								where,
 								check: boundTo(frame, () => false, 'ctx.files'),
 								writes: served.site.kind !== 'query',
+								read: (run) => invocation.read(run),
 							}),
 							...this.#terminals(authority.token, request.headers.get(REQUEST_ID_HEADER) ?? frame.id),
 							kick: kicks.kick,
@@ -2029,7 +2036,7 @@ export class ContractRuntime {
 				await this.#recordKicks(invocation, kicks)
 				const output = served.row.output
 				const answer = output !== null && isFileShape(output)
-					? await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result)
+					? await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result, (run) => invocation.read(run))
 					: outputResponse(served.row, approvedOutput(served.row, served.output), result, request, carried)
 				outcome = 'committing'
 				await commitAnswer(invocation, handlerTime, answer)
@@ -2174,6 +2181,7 @@ export class ContractRuntime {
 									where: `webhook '${served.webhook}'`,
 									check: boundTo(frame, () => false, 'ctx.files'),
 									writes: true,
+									read: (run) => invocation === null ? run(undefined) : invocation.read(run),
 								}),
 								...this.#signing(`webhook '${served.webhook}'`, site?.signs ?? []),
 								kick: kicks.kick,

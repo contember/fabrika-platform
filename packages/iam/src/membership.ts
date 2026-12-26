@@ -461,7 +461,7 @@ export async function assignMember(services: Services, env: CallerEnv, ctx: Requ
 
 	if ('principalId' in input.member) {
 		if (input.invitation !== undefined) {
-			return invalid('a label, a message, a locale and a resend go with an invitation by address')
+			return invalid('a name, a label, a message, a locale and a resend go with an invitation by address')
 		}
 		const target = await services.repositories.principals.getPrincipalById(input.member.principalId)
 		if (target === null || target.type !== 'user') {
@@ -519,6 +519,7 @@ async function invite(
 	if (role.external === 1 && organizationMailbox(email, services.config)) {
 		return { ok: false, reason: 'internal_mailbox' }
 	}
+	const recipientName = nonEmpty(options.recipientName)
 	const companyLabel = nonEmpty(options.label)
 	const message = nonEmpty(options.message)
 	const locale = options.locale ?? null
@@ -540,6 +541,7 @@ async function invite(
 		email,
 		invitedBy: caller.principal.id,
 		expiresAt,
+		recipientName,
 		companyLabel,
 		message,
 		locale,
@@ -550,7 +552,7 @@ async function invite(
 			return invitedResult(invitation)
 		}
 		const rotated = await services.repositories.membership.rotateInvitation(
-			{ id: invitation.id, tokenHash, expiresAt, companyLabel, message, locale },
+			{ id: invitation.id, tokenHash, expiresAt, recipientName, companyLabel, message, locale },
 			event('iam.member.reinvite', invitation.id),
 		)
 		if (rotated === null) {
@@ -562,7 +564,7 @@ async function invite(
 	const withdrawCreated = async (): Promise<void> => {
 		if (!opened.created) return
 		await services.repositories.membership.deleteInvitation(
-			invitation.id,
+			invitation,
 			memberEvent(caller, input.requestId, {
 				action: 'iam.member.uninvite',
 				resourceType: 'scope',
@@ -575,7 +577,7 @@ async function invite(
 	const idempotencyKey = opened.created ? `iam-invitation-${invitation.id}` : `iam-invitation-${invitation.id}-${uuidv7()}`
 	let invitationMessage: EmailMessage
 	try {
-		invitationMessage = await invitationEmail(services, caller, invitation, role, token, idempotencyKey)
+		invitationMessage = await invitationEmail(services, caller.principal.label, invitation, role, token, idempotencyKey)
 	} catch (err) {
 		await withdrawCreated()
 		throw err
@@ -584,9 +586,7 @@ async function invite(
 		await services.email.send(invitationMessage, AbortSignal.timeout(EMAIL_SEND_DEADLINE_MS))
 	} catch (err) {
 		logError(`invitation email failed for request '${input.requestId}'`, err)
-		// The link may have arrived, so the invitation it names stays open.
-		const mayHaveArrived = err instanceof EmailDeliveryError && err.outcome === 'unknown'
-		if (!mayHaveArrived) await withdrawCreated()
+		if (!mayHaveArrived(err)) await withdrawCreated()
 		// A resent invitation stays open under a link that may not have arrived; resending again sends a new one.
 		return { ok: false, reason: 'delivery_failed' }
 	}
@@ -607,7 +607,7 @@ function nonEmpty(value: string | undefined): string | null {
  */
 async function invitationEmail(
 	services: Services,
-	caller: MemberCaller,
+	inviterLabel: string,
 	invitation: InvitationRow,
 	role: RoleRow,
 	token: string,
@@ -629,7 +629,7 @@ async function invitationEmail(
 			role: role.name,
 			scope: invitation.scope_type,
 			recipient: invitation.email,
-			inviterLabel: caller.principal.label,
+			inviterLabel,
 			companyLabel: invitation.company_label ?? '',
 			message: invitation.message ?? '',
 			actionUrl: url.toString(),
@@ -638,6 +638,69 @@ async function invitationEmail(
 		},
 		idempotencyKey,
 	})
+}
+
+/** How many of a mailbox's open invitations a request for a sign-in mail looks at: each asks whether its inviter may still invite. */
+const REOFFERED_INVITATIONS = 10
+
+/** An invitation a mailbox nobody here holds may be sent again, with who sent it and its role. */
+export interface ReofferableInvitation {
+	readonly invitation: InvitationRow
+	readonly inviter: PrincipalRow
+	readonly role: RoleRow
+}
+
+/**
+ * The invitation to send again to a mailbox nobody here holds, which asked to sign in at `app` (ADR-0102): an open one that
+ * would create its person, who then signs in by mail, and whose inviter could still give the role, the application's own
+ * first. Null when the mailbox has none, and then nothing is sent.
+ */
+export async function reofferableInvitation(services: Services, email: string, app: string | null): Promise<ReofferableInvitation | null> {
+	const { membership, principals, appSchema } = services.repositories
+	for (const invitation of await membership.listOpenExternalInvitations(email, app, REOFFERED_INVITATIONS)) {
+		if (await createsPrincipal(services, invitation) !== 'email' || (await inviterAssigners(services, invitation)) === null) continue
+		const inviter = await principals.getPrincipalById(invitation.invited_by)
+		const role = await appSchema.getRole(invitation.app, invitation.role_key)
+		if (inviter !== null && role !== null) return { invitation, inviter, role }
+	}
+	return null
+}
+
+/**
+ * Send the invitation again with a new link, because only the old one's hash is kept. Its expiry stays: asking must not
+ * keep an invitation open for ever. Sends nothing when it was accepted, cancelled or sent again meanwhile. A message that
+ * did not go out gives the old link back, which may be the only one the person has, and throws.
+ */
+export async function reofferInvitation(services: Services, offer: ReofferableInvitation, requestId: string): Promise<void> {
+	const { invitation, inviter, role } = offer
+	const { membership } = services.repositories
+	const event = (reason: 'sign_in_requested' | 'delivery_failed'): AuditEventInput => ({
+		requestId,
+		// Nobody is signed in: the mailbox asked, whoever typed it.
+		principalId: null,
+		principalLabel: 'invited mailbox',
+		app: invitation.app,
+		action: 'iam.member.reinvite',
+		resourceType: 'scope',
+		resourceId: scopeId({ type: invitation.scope_type, value: invitation.scope_value }),
+		metadata: { invitationId: invitation.id, role: invitation.role_key, reason },
+	})
+	const token = randomToken(32)
+	const replaced = await membership.replaceInvitationLink(invitation, await hashToken(token), event('sign_in_requested'))
+	if (replaced === null) return
+	try {
+		if (services.email === null) throw new Error('no transport')
+		const message = await invitationEmail(services, inviter.label, replaced, role, token, `iam-invitation-${invitation.id}-${uuidv7()}`)
+		await services.email.send(message, AbortSignal.timeout(EMAIL_SEND_DEADLINE_MS))
+	} catch (err) {
+		if (!mayHaveArrived(err)) await membership.replaceInvitationLink(replaced, invitation.token_hash, event('delivery_failed'))
+		throw err
+	}
+}
+
+/** Whether a message that was not confirmed may be in the mailbox all the same, so the link in it must keep working. */
+function mayHaveArrived(err: unknown): boolean {
+	return err instanceof EmailDeliveryError && err.outcome === 'unknown'
 }
 
 /**
@@ -913,7 +976,30 @@ export async function acceptInvitation(
 	token: string,
 	requestId: string,
 ): Promise<AcceptInvitationOutcome> {
-	const invitation = await openInvitationOf(services, token)
+	return acceptOpenInvitation(services, principal, await openInvitationOf(services, token), requestId)
+}
+
+/**
+ * Accept the invitation a sign-in by mail was asked for from (`email_sign_in_attempts.invitation_id`), once the person is
+ * signed in. The mail proved the mailbox, so no token is needed: everything else is checked as for the emailed link, the
+ * inviter's authority now included.
+ */
+export async function acceptInvitationById(
+	services: Services,
+	principal: PrincipalRow,
+	invitationId: string,
+	requestId: string,
+): Promise<AcceptInvitationOutcome> {
+	const invitation = await services.repositories.membership.getInvitationById(invitationId)
+	return acceptOpenInvitation(services, principal, invitation !== null && isOpenInvitation(invitation) ? invitation : null, requestId)
+}
+
+async function acceptOpenInvitation(
+	services: Services,
+	principal: PrincipalRow,
+	invitation: InvitationRow | null,
+	requestId: string,
+): Promise<AcceptInvitationOutcome> {
 	if (invitation === null) {
 		return { ok: false, reason: 'invalid' }
 	}
@@ -952,13 +1038,20 @@ export async function acceptInvitation(
 	return { ok: true, invitation }
 }
 
+/** The invitation of a link's one-time token, open or not; null for an unknown token and for one a newer link replaced. */
+export async function invitationOfLink(services: Services, token: string): Promise<InvitationRow | null> {
+	return services.repositories.membership.getInvitationByHash(await hashToken(token))
+}
+
 /** The open invitation of a link's one-time token, or null for an unknown, used, cancelled, rotated or expired one. */
 async function openInvitationOf(services: Services, token: string): Promise<InvitationRow | null> {
-	const invitation = await services.repositories.membership.getInvitationByHash(await hashToken(token))
-	if (invitation === null || invitation.accepted_at !== null || invitation.revoked_at !== null || invitation.expires_at <= unixNow()) {
-		return null
-	}
-	return invitation
+	const invitation = await invitationOfLink(services, token)
+	return invitation !== null && isOpenInvitation(invitation) ? invitation : null
+}
+
+/** Whether an invitation may still be accepted. The statement that accepts it asks again. */
+export function isOpenInvitation(invitation: InvitationRow): boolean {
+	return invitation.accepted_at === null && invitation.revoked_at === null && invitation.expires_at > unixNow()
 }
 
 /**
@@ -1005,32 +1098,32 @@ function acceptanceEvent(invitation: InvitationRow, principalId: string, request
 
 /**
  * What an invitation link offers the browser that submits it. `create`: the role is declared external, the
- * installation enables password authentication and e-mail, no principal holds the invited mailbox, the organization
- * does not name it (`organizationMailbox`), and the inviter could still give the role — so accepting creates the
- * external principal with a password the person chooses (ADR-0020). `no_account`: no principal holds the mailbox and
- * nothing here would create one, so its owner cannot accept until someone gives it an account. `sign_in`: every other
- * open invitation, accepted by the mailbox's principal signed in here. Reading the offer changes nothing.
+ * installation signs external people in by mail or by password and can send e-mail, no principal holds the invited mailbox,
+ * the organization does not name it (`organizationMailbox`), and the inviter could still give the role — so accepting
+ * creates the external principal, who then signs in by `method`: by mail (ADR-0102), or with a password the person chooses
+ * now (ADR-0020). `no_account`: no principal holds the mailbox and nothing here would create one, so its owner cannot
+ * accept until someone gives it an account. `sign_in`: every other open invitation, accepted by the mailbox's principal
+ * signed in here. Reading the offer changes nothing.
  */
 export type InvitationOffer =
 	| { readonly kind: 'invalid' }
 	| { readonly kind: 'not_allowed' }
 	| { readonly kind: 'sign_in'; readonly invitation: InvitationRow }
 	| { readonly kind: 'no_account'; readonly invitation: InvitationRow }
-	| { readonly kind: 'create'; readonly invitation: InvitationRow }
+	| { readonly kind: 'create'; readonly method: NewPersonMethod; readonly invitation: InvitationRow }
 
 export async function invitationOffer(services: Services, token: string): Promise<InvitationOffer> {
 	const invitation = await openInvitationOf(services, token)
-	if (invitation === null) {
-		return { kind: 'invalid' }
+	return invitation === null ? { kind: 'invalid' } : openInvitationOffer(services, invitation)
+}
+
+/** The offer of an invitation read as open. */
+export async function openInvitationOffer(services: Services, invitation: InvitationRow): Promise<Exclude<InvitationOffer, { kind: 'invalid' }>> {
+	const method = await createsPrincipal(services, invitation)
+	if (method === null) {
+		return { kind: await ownerSignsIn(services, invitation) ? 'sign_in' : 'no_account', invitation }
 	}
-	const acceptance = await invitationAcceptance(services, invitation)
-	if (acceptance === 'sign_in') {
-		return { kind: 'sign_in', invitation }
-	}
-	if (acceptance === 'no_account') {
-		return { kind: 'no_account', invitation }
-	}
-	return (await inviterAssigners(services, invitation)) === null ? { kind: 'not_allowed' } : { kind: 'create', invitation }
+	return (await inviterAssigners(services, invitation)) === null ? { kind: 'not_allowed' } : { kind: 'create', method, invitation }
 }
 
 /**
@@ -1039,21 +1132,35 @@ export async function invitationOffer(services: Services, token: string): Promis
  * holds that single sign-on admits (`admitted`) may still get its principal there, so it is `sign_in`.
  */
 export async function invitationAcceptance(services: Services, invitation: InvitationRow): Promise<InvitationAcceptance> {
-	if (await createsPrincipal(services, invitation)) {
-		return 'create'
+	const method = await createsPrincipal(services, invitation)
+	if (method !== null) {
+		return method === 'email' ? 'enter' : 'create'
 	}
-	if ((await services.repositories.principals.getUserByEmail(invitation.email)) !== null) {
-		return 'sign_in'
-	}
-	return services.config.authentication.oidc.enabled && admitted(invitation.email, services.config) ? 'sign_in' : 'no_account'
+	return await ownerSignsIn(services, invitation) ? 'sign_in' : 'no_account'
 }
 
-async function createsPrincipal(services: Services, invitation: InvitationRow): Promise<boolean> {
-	if (!services.config.authentication.password.enabled || services.email === null || organizationMailbox(invitation.email, services.config)) {
-		return false
+/** Whether the owner of a mailbox no acceptance creates a principal for can sign in: one holds it, or single sign-on would give it one. */
+async function ownerSignsIn(services: Services, invitation: InvitationRow): Promise<boolean> {
+	return (await services.repositories.principals.getUserByEmail(invitation.email)) !== null
+		|| (services.config.authentication.oidc.enabled && admitted(invitation.email, services.config))
+}
+
+/** How the person an invitation creates signs in from then on. */
+export type NewPersonMethod = 'email' | 'password'
+
+/**
+ * Whether accepting creates the mailbox's principal, and how that person signs in: by mail wherever the installation has
+ * the method on, which reaches every external person it is on for, else with a password. Null when it creates none.
+ */
+async function createsPrincipal(services: Services, invitation: InvitationRow): Promise<NewPersonMethod | null> {
+	const { email, password } = services.config.authentication
+	const method = email.enabled ? 'email' : password.enabled ? 'password' : null
+	if (method === null || services.email === null || organizationMailbox(invitation.email, services.config)) {
+		return null
 	}
 	const role = await services.repositories.appSchema.getRole(invitation.app, invitation.role_key)
-	return role?.external === 1 && (await services.repositories.principals.getUserByEmail(invitation.email)) === null
+	const creates = role?.external === 1 && (await services.repositories.principals.getUserByEmail(invitation.email)) === null
+	return creates ? method : null
 }
 
 export type AcceptCreatingOutcome =
@@ -1067,16 +1174,17 @@ export type AcceptCreatingOutcome =
 
 /**
  * Accept an `InvitationOffer` of kind `create` with the password the person chose (already checked by the password
- * policy and hashed): the external principal, its password, the grant, the consumed invitation and their records in
+ * policy and hashed), or with null for a person who signs in by mail: the external principal, its password or its
+ * permission to sign in by mail, the grant, the consumed invitation and their records in
  * one transaction (`MembershipRepository.acceptAsNewPrincipal`). Everything the offer checked is checked again.
  */
 export async function acceptCreatingPrincipal(
 	services: Services,
 	invitation: InvitationRow,
-	password: StoredPasswordHash,
+	password: StoredPasswordHash | null,
 	requestId: string,
 ): Promise<AcceptCreatingOutcome> {
-	if (!(await createsPrincipal(services, invitation))) {
+	if (await createsPrincipal(services, invitation) !== (password === null ? 'email' : 'password')) {
 		return { ok: false, reason: 'sign_in' }
 	}
 	const inviter = await inviterAssigners(services, invitation)
@@ -1092,7 +1200,7 @@ export async function acceptCreatingPrincipal(
 			action: 'iam.principal.create',
 			resourceType: 'principal',
 			resourceId: principalId,
-			metadata: { affiliation: 'external', invitationId: invitation.id },
+			metadata: { affiliation: 'external', invitationId: invitation.id, ...(password === null ? { emailSignIn: true } : {}) },
 		},
 		acceptance: acceptanceEvent(invitation, principalId, requestId),
 		password: {

@@ -31,6 +31,7 @@ import {
 	MCP_CLIENTS_VARIABLE,
 	refuseMcpClientsVariable,
 } from '@fabrika/provider-cloudflare/installation'
+import { emailSignInConfig, type EmailSignInVariables } from './src/email-sign-in-config'
 import { parseOAuthConfig } from './src/oauth-config'
 import { parseAdminAudiences } from './src/services'
 
@@ -278,12 +279,29 @@ const buildVars = (config: RemoteConfig | 'local', source: EnvironmentSource): R
 		ISSUER: `https://${config.domain}`,
 		OIDC_ENABLED: String(config.oidcEnabled),
 		PASSWORD_ENABLED: String(config.passwordEnabled),
+		...emailSignInVars(source, config.email),
 		OIDC_ISSUER: config.oidcIssuer,
 		OIDC_CLIENT_ID: config.oidcClientId,
 		OIDC_SCOPES: source['FABRIKA_IAM_OIDC_SCOPES'] ?? '',
 		OIDC_REQUIRE_VERIFIED_EMAIL: source['FABRIKA_IAM_OIDC_REQUIRE_VERIFIED_EMAIL'] ?? 'true',
 		...emailVars(config.email, source),
 		...(config.controlUrl === undefined ? {} : { FABRIKA_CONTROL_URL: config.controlUrl }),
+	}
+}
+
+/** Signing in by mail, only where switched on: an installation without it deploys the variables it had (ADR-0102). */
+const emailSignInVars = (source: EnvironmentSource, email: EmailTransportConfig): Record<string, string> => {
+	const variables: EmailSignInVariables = {
+		enabled: source['FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED'],
+		audience: source['FABRIKA_IAM_EMAIL_SIGN_IN_FOR'],
+		sessionDays: source['FABRIKA_IAM_EMAIL_SESSION_DAYS'],
+	}
+	const config = emailSignInConfig(variables, { otherMethod: true, transport: email.kind === 'provider' }, 'FABRIKA_IAM_')
+	if (!config.enabled) return {}
+	return {
+		EMAIL_SIGN_IN_ENABLED: 'true',
+		EMAIL_SIGN_IN_FOR: config.audience,
+		...(variables.sessionDays ? { EMAIL_SESSION_DAYS: variables.sessionDays } : {}),
 	}
 }
 
@@ -315,6 +333,9 @@ export const iamPipelineVars = (source: EnvironmentSource): string[] => {
 		'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS',
 		'FABRIKA_IAM_OIDC_ENABLED',
 		'FABRIKA_IAM_PASSWORD_ENABLED',
+		'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED',
+		'FABRIKA_IAM_EMAIL_SIGN_IN_FOR',
+		'FABRIKA_IAM_EMAIL_SESSION_DAYS',
 		'FABRIKA_EMAIL_PROVIDER',
 		'FABRIKA_CONTROL_URL',
 		...(authentication.oidcEnabled
