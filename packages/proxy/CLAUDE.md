@@ -79,7 +79,7 @@ own proxy is built. Its build context is the commit's repository root with the m
   and an absent credential falls through to no other endpoint; a presented key is terminal (ADR-0022
   rule 3; the steps are in `../proxy-core/CLAUDE.md`).
 - **The endpoint and the delegation grant are proxy-asserted like the token.** Step 1 deletes a
-  client's `X-Fabrika-Endpoint` and `X-Fabrika-Delegation`; the 2xx branch copies them back from the
+  client's `X-Fabrika-Endpoint`, `X-Fabrika-Delegation` and `X-Fabrika-Decided-At`; the 2xx branch copies them back from the
   auth response. For a contract app, the caller's `px_` key never reaches the app, unless the auth response carries
   `X-Fabrika-Forward-Authorization: 1` (a `basic` or `bearer` webhook), which keeps `Authorization` unchanged. An allow
   without a token (an anonymous endpoint) deletes `Authorization`; one `vars` matcher ORs its keys, so the marker is a
@@ -129,7 +129,9 @@ own proxy is built. Its build context is the commit's repository root with the m
   Caddy's header matcher accepts a field when ANY value matches, so `image/png` + `text/html` would be
   inline. Both routes delete `REMOVED_RESPONSE_HEADERS` (report-only CSP and the reporting headers), and
   a deferred `status_code: [1]` handler clears every header of a 1xx, which `reverse_proxy` forwards
-  before its own operations (`Got1xxResponse`). A deferred handler earlier in the chain runs LATER, so
+  before its own operations (`Got1xxResponse`). A `101` is a 1xx too, so the row of kind `live` gets a route of its own
+  (`liveRoute`, ADR-0105) that clears 100, 102 and 103 only and puts the policy on the handshake; without such a row
+  the config has no such route. A deferred handler earlier in the chain runs LATER, so
   their order is code; `caddy.live.test.ts` proves each against a raw upstream.
   The `Connection` refusal and the unmatched-host 404 carry the policy as `static_response` headers; the
   auth service's denials carry the one `@fabrika/proxy-core` set. Caddy's own failures (a dial to the app or the

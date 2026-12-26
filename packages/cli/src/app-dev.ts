@@ -645,22 +645,28 @@ async function serveDevKit(
 		}
 	}
 
-	const server = listen({
-		hostname: options.host,
-		port: options.port,
-		async fetch(request) {
-			if (!addressedHere(request, port)) return plain(421, 'app dev answers only requests addressed to its loopback address')
-			const url = new URL(request.url)
-			const own = devRoute(request, url)
-			if (own !== null) return own
-			const choice = choiceOf(request)
-			const caller = choice === null ? null : callerOf(choice)
-			const fetch = caller === null ? kit.browser() : kit.browser(caller)
-			return await withDevToolbar(request, await fromKit(await fetch(await toKit(request, url)), url), url)
-		},
-		// The kit answers the application's own failures; anything thrown here is answered without its detail.
-		error: () => plain(500, 'app dev could not serve the request'),
-	})
+	const answer = async (request: Request): Promise<Response> => {
+		if (!addressedHere(request, port)) return plain(421, 'app dev answers only requests addressed to its loopback address')
+		const url = new URL(request.url)
+		const own = devRoute(request, url)
+		if (own !== null) return own
+		const choice = choiceOf(request)
+		const caller = choice === null ? null : callerOf(choice)
+		const fetch = caller === null ? kit.browser() : kit.browser(caller)
+		return await withDevToolbar(request, await fromKit(await fetch(await toKit(request, url)), url), url)
+	}
+	const { live } = dev
+	const server = listen(options, () =>
+		Bun.serve({
+			hostname: options.host,
+			port: options.port,
+			fetch: (request) => (live === null ? answer(request) : live.answer(request, () => answer(request))),
+			// Without a hub nothing upgrades, so no socket ever opens.
+			websocket: live?.websocket ?? { message: () => undefined },
+			// The kit answers the application's own failures; anything thrown here is answered without its detail.
+			error: () => plain(500, 'app dev could not serve the request'),
+		}))
+	live?.serve(server)
 	port = server.port ?? options.port
 	// After the seed, and once the port is this server's: a start that fails leaves no job running.
 	const cron = startCron({
@@ -676,6 +682,7 @@ async function serveDevKit(
 		async stop() {
 			const jobsEnded = cron.stop()
 			try {
+				await live?.stop()
 				await server.stop(true)
 			} finally {
 				await jobsEnded
@@ -687,13 +694,13 @@ async function serveDevKit(
 }
 
 /** `Bun.serve`, with a port another process holds named as such. */
-function listen(serving: Parameters<typeof Bun.serve>[0]): ReturnType<typeof Bun.serve> {
+function listen<S>({ host, port }: Pick<AppDevOptions, 'host' | 'port'>, serve: () => S): S {
 	try {
-		return Bun.serve(serving)
+		return serve()
 	} catch (error) {
 		if (error instanceof Error && 'code' in error && error.code === 'EADDRINUSE') {
 			throw new AppDevError(
-				`app dev: port ${String(serving.port)} on ${String(serving.hostname)} is in use; pass --port=<n>, or --port=0 for a free one`,
+				`app dev: port ${port} on ${host} is in use; pass --port=<n>, or --port=0 for a free one`,
 			)
 		}
 		throw error

@@ -96,6 +96,9 @@ bun test               # agent · app-environment · canonical-path · client-ad
   within that value (`liesWithinValue`), so a reader refuses a token that carries more. `callerOf` maps it to `agent`.
   A parser older than `act` ignores the claim and reads a `human` token, so the proxy exchanges a grant only on a row
   that lists `agent`, which only a framework that knows it can declare.
+- **A person's token carries `aff: 'internal' | 'external'`** (ADR-0105), the affiliation IAM holds for the principal,
+  never on another kind; an unknown value refuses the token. Read it through `isExternalPerson` only: a token without the
+  claim, of an older IAM, counts as external.
 - **A share-link token has no `ptype` and carries `link: { mount, chain }`.** `principalKind` reads the
   kind ADR-0022 rule 3 checks (`user`, `service`, `link`); a plain anonymous token has none, so no
   contract mount admits it. `parseAccessClaims` rejects a link claim next to a `ptype` or OAuth claims.

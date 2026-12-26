@@ -70,6 +70,8 @@ const EXPECTED: Readonly<Record<string, string>> = {
 	'70-relay-verify-without-issuers.ts': "declare the token's issuer on the relay: issuers: { <name>: { issuer: 'https://…', jwks: 'https://…' } }",
 	'71-relay-verify-of-an-undeclared-issuer.ts': "Property 'edge' does not exist on type",
 	'72-relay-verify-without-audience.ts': "Property 'audience' is missing in type '{}' but required in type 'RelayVerifyOptions'",
+	'73-close-connections-without-realtime.ts': 'the vocabulary declares no live connections: add realtime: true to defineVocabulary',
+	'74-close-connections-in-a-query.ts': 'a query writes nothing, so it takes no access away: close connections from a mutation',
 }
 
 /**

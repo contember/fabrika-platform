@@ -240,7 +240,9 @@ bun test
   container count (10 when it reads none) and one process per crontab job (`zeropsJobProcesses`, the same list the
   crontab is rendered from), at most 10 each. Below 2 the step raises the application's OWN database through the same
   read-modify-write as `raise-start-memory` (`raiseMinRam`); measured live, `max_connections` follows in ~15 s through
-  one restart of a single-node database. A namespace's shared `postgres` is never raised. The count is the literal
+  one restart of a single-node database. A namespace's shared `postgres` is never raised. A contract with `realtime` needs
+  4 each, because the live line of a process holds 2 beside its pool (ADR-0105); on a shared database that cannot give
+  them the line is left out, and pages refresh by the clock. The count is the literal
   `FABRIKA_APP_DATABASE_CONNECTIONS` of the generated run section (`sizedExecution`); a build of an application with a
   database is never sent without it. Change the budget's constants only with a measurement.
 - **A deploy handed `backupBeforeMigrations` backs up the application's database before anything else changes

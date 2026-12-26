@@ -310,6 +310,9 @@ arguments and reports.
     same-origin script tag; the kit's CSP already admits it, so `app dev` changes no header the kit answers.
   - The UI (`src/app-dev-ui.ts`) is self-contained HTML, CSS and a shadow-DOM script, colored by `--fd-*` custom
     properties, light and dark. The picker answers its own strict CSP and runs no script.
+  - A contract with `realtime` gets its hub from `devKit` (`DevLive`), over this server's own sockets: `answer` keeps the
+    server's request at hand, since the kit answers a copy of it, and only the original becomes a socket
+    (`app-dev-live.test.ts`).
   - It refuses any host but loopback, answers 421 to a request whose `Host` is not its loopback name and port, and
     prints its address and the seed's counts only: no credential, link key or mailbox.
 
