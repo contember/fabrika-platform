@@ -98,6 +98,17 @@ describe('the sign-in methods', () => {
 		const env = installationServiceEnvironment(input())
 		expect([env.iam.get('FABRIKA_IAM_OIDC_ENABLED'), env.iam.get('FABRIKA_IAM_PASSWORD_ENABLED')]).toEqual(['false', 'true'])
 		expect([...env.iam.keys()].filter((key) => key.startsWith('OIDC_'))).toEqual([])
+		expect([...env.iam.keys()].filter((key) => key.includes('EMAIL'))).toEqual([])
+	})
+
+	test('signing in by e-mail writes its switch, and the settings the operator named, on iam alone', () => {
+		const env = installationServiceEnvironment(input({ authentication: { passwordEnabled: true, emailSignIn: { sessionDays: 30 } } }))
+		expect(env.iam.get('FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED')).toBe('true')
+		expect(env.iam.get('FABRIKA_IAM_EMAIL_SESSION_DAYS')).toBe('30')
+		expect(env.iam.has('FABRIKA_IAM_EMAIL_SIGN_IN_FOR')).toBe(false)
+		for (const service of ['operations', 'control', 'proxy'] as const) {
+			expect([...env[service].keys()].filter((key) => key.includes('EMAIL_S'))).toEqual([])
+		}
 	})
 
 	test('OIDC writes the client under the names IAM reads on Bun, on iam alone', () => {
@@ -134,7 +145,7 @@ describe('the sign-in methods', () => {
 			oauthConfig: { resources: [], hosts: [] },
 		})
 		for (const service of SERVICES) {
-			expect([...env[service].keys()].filter((key) => key.includes('OIDC') || key.includes('PASSWORD'))).toEqual([])
+			expect([...env[service].keys()].filter((key) => key.includes('OIDC') || key.includes('PASSWORD') || key.includes('EMAIL'))).toEqual([])
 		}
 	})
 })

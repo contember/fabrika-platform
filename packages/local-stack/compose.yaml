@@ -112,6 +112,8 @@ services:
       LOCAL_DEV_LOGIN: "true"
       FABRIKA_IAM_OIDC_ENABLED: "false"
       FABRIKA_IAM_PASSWORD_ENABLED: "true"
+      # Signing in with a link or a code from the captured mail: FABRIKA_LOCAL_EMAIL_SIGN_IN=true before `local:up`.
+      FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: "${FABRIKA_LOCAL_EMAIL_SIGN_IN:-false}"
       # With a provider configured, IAM sends through Control's mail relay, as on Zerops.
       FABRIKA_CONTROL_URL: http://control:3000
       HUMAN_EMAIL_DOMAINS: "[]"

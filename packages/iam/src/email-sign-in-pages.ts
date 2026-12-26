@@ -76,12 +76,13 @@ export function emailConfirmPage(input: {
 	readonly destination: EmailSignInDestination
 	readonly token: string
 	readonly address: string
-	/** Null in the browser that asked. */
-	readonly elsewhere: { readonly from: string | null; readonly minutesAgo: number; readonly code: string } | null
+	/** Who asked for the mail: this browser, another one, whose code the page shows, or nobody, for a link an administrator sent. */
+	readonly asked: 'here' | 'nobody' | { readonly from: string | null; readonly minutesAgo: number; readonly code: string }
 	/** The login this browser holds, which the new one ends; null when it holds none. */
 	readonly ends: { readonly samePerson: boolean; readonly label: string } | null
 }): Response {
-	const { presentation, elsewhere, ends } = input
+	const { presentation, ends } = input
+	const elsewhere = typeof input.asked === 'string' ? null : input.asked
 	const pages = catalogFor(presentation.locale).pages
 	const text = pages.emailSignIn
 	const title = pages.signIn.title(presentation.displayName)
@@ -97,7 +98,7 @@ export function emailConfirmPage(input: {
 		content: `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(text.confirmAs)} <strong>${escapeHtml(input.address)}</strong>.</p>${ending}${asked}
 		<form method="post" action="${escapeHtml(`${EMAIL_OPEN_PATH}${appQuery(presentation)}`)}">
 			<input type="hidden" name="token" value="${escapeHtml(input.token)}">
-			${elsewhere === null ? '' : notMyComputerBox(text)}
+			${input.asked === 'here' ? '' : notMyComputerBox(text)}
 			<button type="submit">${escapeHtml(text.confirmSubmit)}</button>
 		</form>${other}`,
 		formActionOrigin: input.destination.origin ?? undefined,

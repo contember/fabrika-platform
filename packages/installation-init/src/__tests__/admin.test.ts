@@ -82,7 +82,11 @@ const fakeIam = (options: FakeOptions = {}): FakeIam => {
 		management: { account: true, passwordLinks: true, audit: true },
 		activatedAt: null,
 		disabledAt: null,
-		authentication: { oidc: { state: options.oidc ?? 'unavailable' }, password: { state: found.password, delivery: 'manual', latestAction: null } },
+		authentication: {
+			oidc: { state: options.oidc ?? 'unavailable' },
+			password: { state: found.password, delivery: 'manual', latestAction: null },
+			email: { state: 'unavailable', permitted: false },
+		},
 	})
 
 	/** The one refusal the flow is expected to absorb rather than report. */

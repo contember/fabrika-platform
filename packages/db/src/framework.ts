@@ -28,6 +28,7 @@ export type { DataAccess, DataHandles, DataSite } from './orm'
 export type { PushBinding, PushInboxSubscription, PushRecordOutcome, PushSubscriptionKeys, PushSubscriptions } from './push-subscriptions'
 export type { FrameworkTables, Locator, MemberRevealCheck, PathCheck, ProvisionalBinding, RelationCheck, RevealCheck } from './registry'
 export type { RequestReceipt, RequestReceipts } from './request-receipts'
+export type { SignOutOutcome, SignOutRequest, SignOutRequests, StoredSignOut } from './sign-out-requests'
 export type { SqlMode, SqlSite, SqlTag, SqlValue } from './sql'
 export type {
 	FileColumnRef,

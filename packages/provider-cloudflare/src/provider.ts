@@ -93,6 +93,7 @@ import {
 	servesPostgresDatabase,
 	servesRawSql,
 	servesServices,
+	sizesVerifySteps,
 } from './contract-support'
 import { assertCustomDomainsOwned } from './custom-domains'
 import type { DataJurisdictionSetting } from './data-jurisdiction'
@@ -690,6 +691,12 @@ const versionSecrets = (
  */
 const DEFAULT_OBJECTS: ApplicationObjects = { object: DEFAULT_APPLICATION_OBJECT, objects: [DEFAULT_APPLICATION_OBJECT, OPS_REHEARSAL_OBJECT] }
 
+/**
+ * The CPU time a request gets while a restore verifies a dump on a release whose step is bounded by rows alone: as long
+ * as Control waits for the answer. Any other deploy writes no limit, and Cloudflare's default of 30 seconds holds.
+ */
+const VERIFY_CPU_MS = 120_000
+
 /** The object variables written from the pointer Control records, so a deploy keeps one a side restore moved (ADR-0070 §9). */
 const objectVariables = (objects: ApplicationObjects): Readonly<Record<string, string>> => ({
 	[FABRIKA_APPLICATION_OBJECT]: objects.object,
@@ -724,6 +731,10 @@ const withApplicationRuntime = (
 			)
 		}
 	}
+	// The bounds refuse it on any other deploy; here the platform's own value would hide it from them.
+	if (runtime.cpuMs !== undefined && application.options.limits !== undefined) {
+		throw new Error(`cloudflare: application Worker \`${application.options.name}\` sets \`limits\`, which an app may not configure`)
+	}
 	// Where the files bucket lies, so a new object is created beside the bucket it reads at every cold start.
 	const objectLocation = run.filesLocation ?? run.locationHint
 	const objectJurisdiction = run.approved?.objectJurisdiction
@@ -740,6 +751,7 @@ const withApplicationRuntime = (
 		...application.options,
 		...(Object.keys(vars).length === 0 ? {} : { vars: { ...application.options.vars, ...vars } }),
 		...(assets ? { assets: { ...SPA_ASSETS } } : {}),
+		...(runtime.cpuMs === undefined ? {} : { limits: { cpu_ms: runtime.cpuMs } }),
 		...(database === null
 			? {}
 			: { hyperdrive: [{ binding: CLOUDFLARE_DATABASE_BINDING, id: PENDING_HYPERDRIVE_ID }], placement: { mode: SMART_PLACEMENT.mode } }),
@@ -1649,6 +1661,8 @@ export interface CloudflareDeployRun {
 	readonly fileRetentionDays?: number
 	/** The serving object and the listed objects Control records (ADR-0070 §9); absent, `application` and `rehearsal`. */
 	readonly applicationObjects?: ApplicationObjects
+	/** A restore's deploy, whose version verifies a dump: a release without `sizesVerifySteps` gets `VERIFY_CPU_MS`. */
+	readonly verifiesDump?: true
 	/**
 	 * A Postgres environment's provisioning URL, read from the application secret its config names
 	 * (`database.provisioningSecret`) through the run's values, never declared for the Worker. A credential: only
@@ -1832,11 +1846,16 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const alarms = release !== undefined && servesAlarms(release)
 	const version = release !== undefined && recordsMigrationBookmark(release)
 	const services = release !== undefined && servesServices(release)
+	const longVerify = run.verifiesDump === true && opsRelease && !sizesVerifySteps(release)
 	const databaseRuntime: DatabaseRuntime | null = database === null
 		? null
 		: { name: hyperdriveConfigName(namePrefixOf(run), { app: run.appId, env: run.env }), hyperdrive: { id: null } }
 	const runtime = platformResources === 'refuse' && contract !== null && objectRuntime
-		? { ...applicationRuntime(run, contract, entry, alarms, version, services, guard), database: databaseRuntime }
+		? {
+			...applicationRuntime(run, contract, entry, alarms, version, services, guard),
+			database: databaseRuntime,
+			...(longVerify ? { cpuMs: VERIFY_CPU_MS } : {}),
+		}
 		: null
 	const managed = withManagedEnvironment(loaded.config, proxied, run, contractEnvironment(run.managedEnvironment, served))
 	const identified = platformResources === 'refuse'
