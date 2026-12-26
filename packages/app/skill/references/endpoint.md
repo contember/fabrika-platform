@@ -738,6 +738,9 @@ Declare it on a mutation, `r.mutation({ session: 'live', signsOut: 'self', outpu
 - **Return, do not throw, after `start`.** A handler that fails later rolls its rows back, not the sign-out.
 - After a `'self'` sign-out the page's next call is 401: show a goodbye, not an error.
 - To take access away, revoke the role too (`ctx.members`, or IAM's console). A person who is only signed out signs in again.
+  Sign out first, and remove their last role of the application only once the request is `confirmed`, after `start` or in the
+  job: IAM signs out only somebody who holds a role when it decides, so a request still `pending` then ends as
+  `not_a_member` and the person stays signed in elsewhere.
 
 ## The HTTP shape: `http`
 

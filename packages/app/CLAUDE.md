@@ -887,7 +887,7 @@ vocabulary (`packages/db/CLAUDE.md`).
   seconds; anything but an answer is `pending`. `finish` reads whom the request names from that row, never from the job's
   code, asks with the job's token and settles the row under the job's fence. The rules over `signsOut` are one module,
   `contract/sign-outs.ts`, asked by `build.ts` and `artifact-schema.ts` alike: `session: 'live'`, the action of
-  `members.signOut`, and a job that finishes. `packages/check`'s reader and `boot.ts` (no membership transport) follow it.
+  `members.signOut`, a job that finishes, and no such job where nothing starts. `packages/check`'s reader and `boot.ts` (no membership transport) follow it.
 - **A link procedure re-reads the object's chain on every request** and answers 404 when
   it differs from the chain the key was issued for, so a link stops working once its
   object moves. It admits only a key of its own mount.

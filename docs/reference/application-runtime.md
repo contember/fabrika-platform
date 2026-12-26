@@ -1157,8 +1157,9 @@ request the schema cannot express); an IAM that cannot be asked is 503.
   `{ requestId, state: 'confirmed', confirmedAt }` or `{ requestId, state: 'pending' }`; a refusal is thrown. A cron job
   that declares `signsOut: 'finish'`, which such a contract must have, gets `ctx.signOuts.finish(requestId)`: the
   same two answers or `{ state: 'refused', reason }` (`not_allowed`, `not_a_member`, `expired` after seven days,
-  `unknown_request`). A decided request answers what was decided and ends nothing again. `confirmedAt` is unix
-  seconds by IAM's clock; the proxy may serve a token it holds for up to 30 seconds longer. After a timeout the job
+  `unknown_request`). A decided request answers what was decided and ends nothing again, and one asked before a later
+  sign-out of the same person answers that one's time. The contract refuses such a job where no mutation starts a
+  sign-out. `confirmedAt` is unix seconds by IAM's clock; the proxy may serve a token it holds for up to 30 seconds longer. After a timeout the job
   finds out what IAM did: the request may have been carried out and only its answer lost. On Cloudflare the two seconds
   are spent inside the object's transaction, so the environment waits with the person who clicked.
 - **A terminal** ([ADR-0067](../decisions/0067-a-terminal-signs-a-person-in-on-an-application-s-word.md)). A

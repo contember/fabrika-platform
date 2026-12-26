@@ -40,6 +40,7 @@ import {
 	JOB_SITE_PREFIX,
 	type JobMailer,
 	LOCALES,
+	MAX_SIGN_OUTS_PER_HOUR,
 	MESSAGE_KINDS,
 	type MountArtifact,
 	type MountCompatibility,
@@ -909,8 +910,8 @@ function signsChanges(name: string, from: readonly string[], to: readonly string
 
 /**
  * Whose sessions a site ends (`signsOut`, ADR-0104 §6). It reaches past the application: the person is signed out of
- * every application of the installation, so another person's is closer review. A job that finishes such requests gives
- * nobody a new one: IAM checks again whether whoever asked may.
+ * every application of the installation, so another person's is closer review. So is the job that finishes such requests:
+ * the framework hands it only what a person asked for, and IAM has nothing but the application's word for that.
  */
 function signsOutChange(name: string, before: SignOutReach | undefined, after: SignOutReach | undefined): RuledLine[] {
 	if (before === after) return []
@@ -919,14 +920,17 @@ function signsOutChange(name: string, before: SignOutReach | undefined, after: S
 			? closer('people', `${name} signs another person of the application out of every application of the installation`)
 			: after === 'self'
 			? widening(`${name} signs its caller out of every application of the installation`)
-			: neutral(`${name} asks IAM again for sign-outs it did not answer`),
+			: closer(
+				'people',
+				`${name} finishes sign-outs IAM did not answer: on the application's word that a person asked, it signs one of the application's people out of every application of the installation, at most ${MAX_SIGN_OUTS_PER_HOUR} times an hour each`,
+			),
 	]
 	const lost = before === undefined ? [] : [
 		before === 'members'
 			? narrowing(`${name} no longer signs another person out`)
 			: before === 'self'
 			? narrowing(`${name} no longer signs its caller out of the installation`)
-			: neutral(`${name} no longer asks IAM again for sign-outs it did not answer`),
+			: narrowing(`${name} no longer finishes sign-outs IAM did not answer`),
 	]
 	return ruled('reach.signs-out', [...gained, ...lost])
 }

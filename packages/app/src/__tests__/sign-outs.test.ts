@@ -181,6 +181,13 @@ describe('the contract refuses', () => {
 		])
 	})
 
+	test('a job that finishes what nothing in the contract starts', () => {
+		const account = kit.group({ callers: ['human'] }, (r) => ({ look: r.query({ output, access: own }).handle(handler) }))
+		expect(problemsOf(() => kit.contract((c) => ({ api: c.rpc('/api', { account }), jobs })))).toEqual([
+			"job 'finish': declares signsOut: 'finish', and nothing in the contract starts a sign-out (allowed: beside a mutation with signsOut: 'self' or 'members')",
+		])
+	})
+
 	test('it on a defineContract procedure, whose handler has no such context', () => {
 		const evaluated = () =>
 			defineContract(vocabulary, (c) => ({
@@ -365,6 +372,20 @@ for (const driver of drivers) {
 			expect(second).toEqual(answer)
 			expect(answer).toMatchObject({ requestId, state: 'confirmed' })
 			expect(answer?.state === 'confirmed' ? answer.confirmedAt - before : -1).toBeWithin(0, 5)
+			expect(await reaches(again)).toBe(true)
+		})
+
+		test('a request the job brings after a later sign-out answers that one and leaves the new sign-in alone', async () => {
+			const { kit, api, answers, reaches } = world()
+			const manager = kit.testCaller([{ role: 'manager' }], EVA)
+			kit.testCaller([{ role: 'member' }], KLARA)
+			kit.signOuts.unreachable()
+			const late = await api(manager).people.signOut({ personId: KLARA.id })
+			kit.signOuts.heal()
+			const { confirmedAt } = await api(manager).people.signOut({ personId: KLARA.id })
+			if (confirmedAt === null) throw new Error('IAM was up and did not confirm')
+			const again = kit.testCaller([{ role: 'member' }], KLARA)
+			expect(await answers()).toEqual([{ requestId: late.requestId, state: 'confirmed', confirmedAt }])
 			expect(await reaches(again)).toBe(true)
 		})
 

@@ -145,7 +145,8 @@ export const contract = app.contract((c) => ({
   not answer: `app.cron('* * * * *', { actions: […], signsOut: 'finish' })`. For each stored request still `pending` it
   calls `await ctx.signOuts.finish(requestId)` and writes the answer: `confirmed` with `confirmedAt` (unix seconds),
   `refused` with a `reason` (tell whoever asked), or `pending` again, which it leaves for the next run. It names requests,
-  never people, and a repeat ends nothing twice, so running it late or twice is safe.
+  never people, and a repeat ends nothing twice, so running it late or twice is safe. The contract refuses the job where no
+  mutation starts a sign-out, and the approver sees it for closer review: IAM takes the application's word for who asked.
 - A job reads a file column through a capability it minted and opens a file with `ctx.files.open(ref)`, to hand it to
   another service; it removes files by deleting the rows that hold them, inside its transaction (`references/files.md`).
   The framework's own `fabrika-file-sweep` then deletes a file no column references; never write a sweep.

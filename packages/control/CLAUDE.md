@@ -1099,7 +1099,7 @@ other environment, before the provider prepares anything, and the write maps a r
   action that stops being relation-only widens and one that becomes it narrows (`action.held`). An endpoint that loses
   `session: 'live'` widens, because the person's own key calls it then, and one that gains it narrows
   (`endpoint.session`). A site that signs another person out of the installation and the action in `members.signOut` widen
-  with closer review, one that signs its own caller out widens, the job that finishes them is neutral (`reach.signs-out`,
+  with closer review, so does the job that finishes them, and one that signs its own caller out widens (`reach.signs-out`,
   `application.sign-out`). An added or changed access view widens with closer review, and a removed one narrows (ADR-0076); the
   database-code line of a view that some table names under `access` says which relations its SQL decides, and an entry
   that newly names an already-deployed view shows its SQL again. `access` counts at `RELATION_WHEN_SINCE`: an older

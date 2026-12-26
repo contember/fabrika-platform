@@ -14,7 +14,7 @@ export const SIGNS_OUT_ALLOWED = "(allowed: signsOut: 'self' or 'members' on a m
 export function signOutProblems(artifact: ContractArtifact): SignOutProblem[] {
 	const problems: SignOutProblem[] = []
 	const starting: string[] = []
-	let finishes = false
+	const finishing: string[] = []
 	for (const [site, reach] of Object.entries(artifact.declared ?? {})) {
 		if (reach.signsOut === undefined) continue
 		const job = site.startsWith(JOB_SITE_PREFIX)
@@ -27,7 +27,7 @@ export function signOutProblems(artifact: ContractArtifact): SignOutProblem[] {
 			continue
 		}
 		if (reach.signsOut === 'finish') {
-			if (Object.hasOwn(artifact.jobs, site.slice(JOB_SITE_PREFIX.length))) finishes = true
+			if (Object.hasOwn(artifact.jobs, site.slice(JOB_SITE_PREFIX.length))) finishing.push(where)
 			else refuse("declares signsOut: 'finish' and is no job of the contract")
 			continue
 		}
@@ -53,7 +53,15 @@ export function signOutProblems(artifact: ContractArtifact): SignOutProblem[] {
 			refuse(`declares signsOut: 'members' under another access than members.signOut (allowed: access: { action: '${action}', app: true })`)
 		}
 	}
-	if (!finishes) {
+	if (starting.length === 0) {
+		// IAM takes such a job's word for who asked, so an application in which nobody can ask has none.
+		problems.push(...finishing.map((where) => ({
+			where,
+			problem:
+				"declares signsOut: 'finish', and nothing in the contract starts a sign-out (allowed: beside a mutation with signsOut: 'self' or 'members')",
+		})))
+	}
+	if (finishing.length === 0) {
 		// Without one, a request IAM did not answer would stay pending for good, and the person signed in.
 		const needs = "needs a cron job that finishes what IAM did not answer (allowed: app.cron('* * * * *', { signsOut: 'finish', … }))"
 		problems.push(...starting.map((where) => ({ where, problem: `declares signsOut, which ${needs}` })))
