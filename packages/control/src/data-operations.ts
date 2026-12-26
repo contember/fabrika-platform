@@ -3836,6 +3836,8 @@ class OperationDriver {
 		let adopted = false
 		let attempts = 0
 		while (attempts < ATTEMPTS) {
+			// An object that does not answer takes no more of the pass than one request past its end.
+			if (attempts > 0 && this.deps.passSpent?.() === true) return { kind: 'interrupted' }
 			const acknowledged = this.acknowledged.get(object)
 			if (acknowledged?.generation === row.generation && acknowledged.mode === mode) return { kind: 'acked', row }
 			this.lease.assertHeld()
