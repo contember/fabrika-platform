@@ -667,7 +667,8 @@ export function kitMembership(artifact: ContractArtifact, callers: DirectoryCall
 		const held = [...changes.rolesOf(caller.id, scope), ...appWide.map((grant) => grant.role)]
 		if (!declared.member.assignableBy.some((assigner) => held.includes(assigner))) return NOT_ALLOWED
 		const perms = [...authority]
-		const delegated = [...declared.grants, ...Object.values(declared.via ?? {}).flat()]
+		// An action held through a relation only is nothing the assigner could hold, and the role gives it to nobody without a row.
+		const delegated = [...declared.grants, ...Object.values(declared.via ?? {}).flat()].filter((action) => !artifact.relationActions?.includes(action))
 		return delegated.every((action) => permits(perms, action, scope)) ? null : NOT_ALLOWED
 	}
 

@@ -2,6 +2,9 @@ import type { AppEnvKind } from '@fabrika/control-contract'
 import type { SqlDatabase } from '@fabrika/platform'
 import { DEPLOYED_RUN_SQL } from './runs'
 
+/** How many of the newest runs that deployed an environment are compared for the one that deployed last. */
+const RELEASE_CANDIDATES = 3
+
 /** One environment as the fleet list reads it, with the few run and backup columns it shows. */
 export interface FleetEnvironmentRow {
 	app_id: string
@@ -63,10 +66,13 @@ export class FleetRepository {
 	constructor(private readonly d1: SqlDatabase) {}
 
 	/**
-	 * Every environment, by application, then environment. `released_*` is the newest run that deployed it. Runs outlive
-	 * their environment, so those from before it was created are a deleted one's of the same name; one of the same second
-	 * is its own, since the deleted one's ended before the environment could be created again. The newest run and the
-	 * newest backup are each found walking one environment's part of an index from its end.
+	 * Every environment, by application, then environment. `released_*` is the run that deployed it last, in the order of
+	 * `listRunningVersionHistory`: an older queued run may deploy after a newer one. Runs outlive their environment, so
+	 * those from before it was created are a deleted one's of the same name; one of the same second is its own, since the
+	 * deleted one's ended before the environment could be created again. The runs and the newest backup are each found
+	 * walking one environment's part of an index from its end. The run that deployed last is looked for among the
+	 * `RELEASE_CANDIDATES` newest that deployed, never in the whole history: reading `deployed_at` passes over the snapshot
+	 * stored before it.
 	 */
 	async listEnvironments(): Promise<FleetEnvironmentRow[]> {
 		const { results } = await this.d1
@@ -85,9 +91,11 @@ export class FleetRepository {
 				FROM app_envs e
 				JOIN apps a ON a.id = e.app_id
 				LEFT JOIN runs published ON published.id = e.published_run_id
-				LEFT JOIN runs released ON released.id = (SELECT r.id FROM runs r
-					WHERE r.app_id = e.app_id AND r.env = e.env AND r.created_at >= e.created_at AND ${DEPLOYED_RUN_SQL}
-					ORDER BY r.id DESC LIMIT 1)
+				LEFT JOIN runs released ON released.id = (SELECT d.id FROM (
+						SELECT r.id, COALESCE(NULLIF(r.deployed_at, 0), r.finished_at) AS live_at FROM runs r
+						WHERE r.app_id = e.app_id AND r.env = e.env AND r.created_at >= e.created_at AND ${DEPLOYED_RUN_SQL}
+						ORDER BY r.id DESC LIMIT ${RELEASE_CANDIDATES}) d
+					ORDER BY d.live_at DESC, d.id DESC LIMIT 1)
 				LEFT JOIN app_env_backup_schedules s ON s.app_id = e.app_id AND s.env = e.env
 				ORDER BY e.app_id, e.env`)
 			.all<FleetEnvironmentRow>()

@@ -151,7 +151,7 @@ import { serveStatic, type SpaAssets, type StaticEndpoint, type StaticParts } fr
 import { type TerminalIdentification, terminalIdentification } from './terminals'
 import type { SignedTokens } from './tokens'
 import type { AppUrl } from './urls'
-import { githubAccounts, verifyDelivery } from './verifiers'
+import { githubAccounts, signedDeliveryId, verifyDelivery } from './verifiers'
 import {
 	APP_BINDING_SCOPE,
 	type BindableWebhook,
@@ -202,11 +202,16 @@ export function admitInvocation(kind: InvocationKind): InvocationAdmission | nul
 /** How long a refused caller waits before it tries again, in seconds. */
 const MAINTENANCE_RETRY_AFTER_S = 30
 
-/** The answer while maintenance refuses an invocation: 503 with `Retry-After`, the fixed body of every 503. */
-export function maintenanceRefusal(): Response {
+/** 503 with `Retry-After`, the fixed body of every 503. */
+function comeBackIn(seconds: number): Response {
 	const response = serverError(503)
-	response.headers.set('Retry-After', String(MAINTENANCE_RETRY_AFTER_S))
+	response.headers.set('Retry-After', String(seconds))
 	return response
+}
+
+/** The answer while maintenance refuses an invocation. */
+export function maintenanceRefusal(): Response {
+	return comeBackIn(MAINTENANCE_RETRY_AFTER_S)
 }
 
 /**
@@ -433,6 +438,8 @@ export interface RuntimeParts {
 	readonly kick: (job: string) => Promise<void>
 	/** The contract's actions, sorted: what a caller document lists a pattern grant as. */
 	readonly actions: readonly string[]
+	/** Those held through a relation only, sorted: a token that carries one as a grant is refused by their endpoints. */
+	readonly relationActions: readonly string[]
 	/** The connections all public procedures of this instance hold at once, at most. */
 	readonly publicShare: InFlightShare
 	/** Whether the proxy's `X-Fabrika-Client-Ip` is the visitor's, so `ctx.client.ip` reads it. */
@@ -739,9 +746,9 @@ export class ContractRuntime {
 		}
 	}
 
-	/** What a static endpoint is served with: the same token check, files and actions as every other endpoint. */
+	/** What a static endpoint is served with: the same token check and files as every other endpoint. */
 	#staticParts(): StaticParts {
-		return { verification: this.#parts, assets: this.#parts.assets, actions: this.#parts.actions }
+		return { verification: this.#parts, assets: this.#parts.assets }
 	}
 
 	/** Token, caller kind, requirement, then admission. */
@@ -812,11 +819,16 @@ export class ContractRuntime {
 					ran = await runInRequest(frame, async () => {
 						const membership = this.#membershipRequest(served.row, caller, request, frame)
 						const binding = this.#parts.fileKinds?.binding(work)
-						// Before the access form, which may ask IAM to create a scope: a person without a row, or one it refuses, is a 403 here.
-						const callerRow = served.caller === undefined ? {} : {
-							caller: await resolveCaller(served.caller, this.#callerHandles(served.row, invocation, caller.subject, binding), caller.principal),
-						}
-						const access = await this.#access(served.row, caller, input, frame, membership)
+						const readCaller = async () =>
+							served.caller === undefined ? {} : {
+								caller: await resolveCaller(served.caller, this.#callerHandles(served.row, invocation, caller.subject, binding), caller.principal),
+							}
+						const { access, callerRow } = await admitted(
+							served.row,
+							() => this.#access(served.row, caller, input, frame, membership),
+							readCaller,
+							(error, answered) => this.#overruled(served.row.id, request, exec, error, answered),
+						)
 						// After every check that refuses the caller, before the handler: a refused caller never reads a receipt.
 						const identity = keyed === null ? null : await requestIdentity(input, query, work, `'${served.row.id}'`)
 						if (keyed !== null && identity !== null && invocation !== null) {
@@ -1026,6 +1038,17 @@ export class ContractRuntime {
 			throw new ServerFault('facility_unbound', 'a site reaches data through ctx.db, and boot bound no @fabrika/db layer')
 		}
 		return data
+	}
+
+	/**
+	 * The access form failed with `error`, and reading the caller's row ended the request with `answered` instead. A
+	 * failure is still logged and reported, or a broken access view would go unseen; a refusal is dropped.
+	 */
+	#overruled(endpoint: string, request: Request, exec: RequestExecutionContext | undefined, error: unknown, answered: unknown): void {
+		if (error instanceof MaintenanceFenceError || errorResponse(error, endpoint).status < 500) return
+		const requestId = request.headers.get(REQUEST_ID_HEADER)
+		const delivery = this.#parts.failures.record({ endpoint, selected: true, requestId, status: errorResponse(answered, endpoint).status, error })
+		exec?.waitUntil(delivery)
 	}
 
 	/** Where an invocation of `site` reports a long hold of its transaction: `FailureReports`, its delivery kept alive like a failure's. */
@@ -1772,6 +1795,10 @@ export class ContractRuntime {
 	 * and dimension, and locates a key of a dimension a table owns in the writer's transaction, so a value Postgres cannot
 	 * cast fails the writer, not here. A row lives seven days, though, and a later deploy within them that gives a
 	 * dimension an owning table (a bare scope value now keyed by a `uuid`) can still make an older row fail here.
+	 *
+	 * It reads outside the inbox's transaction, on a second connection, on purpose. That transaction may have waited for
+	 * the lock on the subscription, and Postgres answers `now()` in it with the time before the wait: an access view that
+	 * compares a grant's end with `now()` would still admit one that ended meanwhile.
 	 */
 	async #mayRead(caller: Caller, about: NotificationAbout, frame: RequestFrame): Promise<boolean> {
 		if (!this.#parts.actions.includes(about.action)) {
@@ -1958,8 +1985,8 @@ export class ContractRuntime {
 
 	/**
 	 * A webhook delivery, in order: the binding the path names, the signature over the raw body with that binding's
-	 * secret, the account a GitHub payload names, the input, then the delivery key — the hash of the binding and the
-	 * signed body, so a replay is ignored whatever its unsigned headers say. The handler gets a `Ref` of the bound
+	 * secret, the account a GitHub payload names, the input, then the delivery key — the hash of the binding, the signed
+	 * id and the signed body, so a replay is ignored whatever its unsigned headers say. The handler gets a `Ref` of the bound
 	 * value for each declared action, or mints application-wide ones when the webhook is bound to `'app'`, and the
 	 * key; it runs at least once: a failed run is forgotten and redelivered.
 	 */
@@ -2022,11 +2049,16 @@ export class ContractRuntime {
 		if (unheld !== undefined) {
 			throw new ServerFault('workload_unauthorized', `the token IAM signed for the key of webhook '${served.webhook}' does not carry '${unheld}'`, 503)
 		}
-		const key = await deliveryKey(binding.id, body)
+		const key = await deliveryKey(binding.id, body, signedDeliveryId(served.scheme, request.headers))
 		const budgetMs = served.timeoutMs
 		const now = Date.now()
-		const claim = await tables.claimDelivery(binding.id, key, now, budgetMs + WEBHOOK_CLAIM_GRACE_MS, now - WEBHOOK_REPLAY_RETENTION_MS)
+		const leaseMs = budgetMs + WEBHOOK_CLAIM_GRACE_MS
+		const claim = await tables.claimDelivery(binding.id, key, now, leaseMs, now - WEBHOOK_REPLAY_RETENTION_MS)
 		if (claim === null) {
+			// A copy still holds the claim, and may never commit: answered as received, its event would be lost with it.
+			if (!(await tables.deliveryCompleted(binding.id, key))) {
+				return comeBackIn(Math.ceil(leaseMs / 1000))
+			}
 			return jsonResponse({ result: { received: true } }, 200)
 		}
 		const frame = new RequestFrame(crypto.randomUUID())
@@ -2036,7 +2068,8 @@ export class ContractRuntime {
 		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), false)
 		const kicks = kickRecorder(`webhook '${served.webhook}'`, site?.kicks ?? [])
 		const live = liveSite(this.#parts.live, `webhook '${served.webhook}'`, boundTo(frame, () => false, 'ctx.live'))
-		const budget = handlerSignal(request, budgetMs)
+		// Only its time ends it: a sender that hangs up sends the event again, and would stop the same work at the same point.
+		const budget = deadline(budgetMs)
 		const { signal } = budget
 		let committing = false
 		try {
@@ -2096,7 +2129,8 @@ export class ContractRuntime {
 				}
 				await this.#recordKicks(invocation, kicks)
 				committing = true
-				await invocation?.commit(signal)
+				// Late or abandoned, it still commits: the claim fences a second copy, and a rollback would only repeat the work.
+				await invocation?.commit(null)
 			})
 			this.#kickAll(kicks.kicked(), exec)
 			this.#inBackground(live.send(), exec)
@@ -2529,6 +2563,38 @@ async function openMultipart(
 interface Hold {
 	readonly site: string
 	readonly held: (heldMs: number) => void
+}
+
+/**
+ * What the access form hands out (`decide`) and the caller's row (`readCaller`, ADR-0079), whose refusal answers before
+ * any of the access form.
+ *
+ * The access form is decided first, while no transaction is open: each of its reads takes a connection of its own, and a
+ * request that kept one and waited for a second would wait for ever once as many of them as the pool has connections ran
+ * at once. Its refusal waits until the row was read; where that throws too, `overruled` gets both. The row is read in the
+ * invocation's transaction, so the handler reads by the same `now()`. A `creates` form reads no row and asks IAM to create
+ * a scope, so there the row comes first.
+ */
+async function admitted<A, R>(
+	row: CredentialedEndpoint,
+	decide: () => Promise<A>,
+	readCaller: () => Promise<R>,
+	overruled: (error: unknown, answered: unknown) => void,
+): Promise<{ readonly access: A; readonly callerRow: R }> {
+	if (row.requirement.kind === 'action' && row.requirement.access.form === 'creates') {
+		const callerRow = await readCaller()
+		return { access: await decide(), callerRow }
+	}
+	const [decided] = await Promise.allSettled([decide()])
+	let callerRow: R
+	try {
+		callerRow = await readCaller()
+	} catch (error) {
+		if (decided.status === 'rejected') overruled(decided.reason, error)
+		throw error
+	}
+	if (decided.status === 'rejected') throw decided.reason
+	return { access: decided.value, callerRow }
 }
 
 /** Runs `work` in the invocation's transaction (`Invocation.enclose`), or as is without one. */

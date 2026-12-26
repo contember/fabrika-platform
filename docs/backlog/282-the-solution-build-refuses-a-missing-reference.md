@@ -26,6 +26,6 @@ importer and the file.
 
 ## Touch points
 
-`scripts/`, `.github/workflows/ci.yml`, `scripts/check-ci.ts`.
+`scripts/`, `.github/workflows/ci.yml`, `scripts/check-local.ts`.
 
 <!-- Origin: review round 1 of the TypeScript 7 solution build. -->

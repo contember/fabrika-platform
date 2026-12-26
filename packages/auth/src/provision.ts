@@ -23,6 +23,35 @@
 import type { AppSchema } from '@fabrika/auth-core'
 import { z } from 'zod'
 
+/** Actions IAM took from one stored grant or custom policy, because the schema now holds them through a relation only. */
+export interface RelationOnlyRemoval {
+	/** A grant, by its id, or a custom policy, by its key. */
+	readonly kind: 'grant' | 'policy'
+	readonly id: string
+	/** The actions taken away, and what the grant or policy still names; a grant left naming nothing is deleted. */
+	readonly actions: readonly string[]
+	readonly left: readonly string[]
+}
+
+/** What a reconcile changed beyond the vocabulary itself. */
+export interface ReconciledSchema {
+	/**
+	 * Null when IAM stored the schema and its answer cannot be read: what it took is then in its audit log only, under
+	 * `iam.grant.revoke` with the reason `action_relation_only`, because repeating the write finds nothing left to take.
+	 */
+	readonly relationOnlyRemovals: readonly RelationOnlyRemoval[] | null
+}
+
+/** The part of IAM's answer read here; IAM leaves the field out when it took nothing. */
+const reconciledSchema = z.object({
+	relationOnlyRemovals: z.array(z.object({
+		kind: z.enum(['grant', 'policy']),
+		id: z.string(),
+		actions: z.array(z.string()),
+		left: z.array(z.string()),
+	})).default([]),
+})
+
 const adminErrorSchema = z.object({
 	error: z.union([z.string(), z.object({ message: z.string() }).transform(value => value.message)]),
 })
@@ -45,10 +74,21 @@ export interface ReconcileSchemaOptions {
 	 */
 	returnOrigins?: readonly string[]
 	/**
+	 * Leave stored grants and policies that name an action the schema holds through a relation only: they give nothing
+	 * meanwhile, and count again once a schema declares the action ordinary. For a version whose deploy may still return
+	 * to the one before it; a later write without this takes them away.
+	 */
+	keepDirectHolds?: boolean
+	/**
 	 * An IAM-issued `px_` ADMIN key, sent as `Authorization: Bearer`. Effectively required: IAM's
 	 * `/admin/*` accepts only a bearer and refuses a credential-less call in every environment.
 	 */
 	adminKey?: string
+	/**
+	 * Told what IAM took from stored grants once it holds the schema, before the origins are registered: a registration
+	 * that fails is repeated with the schema, and IAM then has nothing left to take.
+	 */
+	onReconciled?: (reconciled: ReconciledSchema) => void | Promise<void>
 	/** Cancels the in-flight request when schema reconciliation belongs to a deploy lifecycle. */
 	signal?: AbortSignal
 }
@@ -76,7 +116,7 @@ function errorMessage(value: unknown): string | null {
  * `ReconcileSchemaError` on a non-2xx response, or `Error` on a half-set service token.
  */
 export async function reconcileSchema(options: ReconcileSchemaOptions): Promise<void> {
-	const { url, app, schema, returnOrigins, adminKey, signal } = options
+	const { url, app, schema, returnOrigins, keepDirectHolds, adminKey, onReconciled, signal } = options
 
 	if (returnOrigins !== undefined && returnOrigins.length === 0) {
 		throw new Error('reconcileSchema: returnOrigins must not be empty — omit it to leave the registry untouched')
@@ -90,7 +130,7 @@ export async function reconcileSchema(options: ReconcileSchemaOptions): Promise<
 	// Trim a trailing slash so `${base}${path}` never doubles up.
 	const base = url.replace(/\/+$/, '')
 	const schemaPath = `/admin/apps/${encodeURIComponent(app)}/schema`
-	const response = await fetch(`${base}${schemaPath}`, {
+	const response = await fetch(`${base}${schemaPath}${keepDirectHolds === true ? '?directHolds=keep' : ''}`, {
 		method: 'PUT',
 		headers,
 		body: JSON.stringify(schema),
@@ -101,6 +141,11 @@ export async function reconcileSchema(options: ReconcileSchemaOptions): Promise<
 	if (!response.ok) {
 		throw new ReconcileSchemaError(`PUT /admin/apps/${app}/schema failed (${response.status}): ${await detail(response)}`, response.status)
 	}
+
+	// Only a schema with such an action takes anything, so the answer to any other says nothing worth failing to read.
+	const takes = keepDirectHolds !== true && (schema.relationActions ?? []).length > 0
+	const answer = takes ? reconciledSchema.safeParse(await response.json().catch(() => null)) : null
+	await onReconciled?.({ relationOnlyRemovals: answer === null ? [] : answer.success ? answer.data.relationOnlyRemovals : null })
 
 	if (returnOrigins === undefined) {
 		return

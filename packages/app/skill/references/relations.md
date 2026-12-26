@@ -10,8 +10,8 @@ Ask the human before you add a relation, a role's `via`, a table's `confers` or 
 more, and the approver sees each as a widening. A `when` only narrows; removing or changing one widens. They need
 `@fabrika/app` `0.9.0-dev.13` or later, and a `relationWhen` `0.9.0-dev.14` or later: Control refuses to publish them for
 an application pinned to an earlier release. A relation held inside the node of a scoped grant needs `0.9.0-dev.14`;
-an earlier release holds nothing through it. A table's `access` needs `0.9.0-dev.14` or later, which Control
-checks the same way.
+an earlier release holds nothing through it. A table's `access` needs `0.9.0-dev.14` or later, and an action held through
+a relation only `0.9.0-dev.114` or later, which Control checks the same way.
 
 ## The vocabulary: a relation and a role's `via`
 
@@ -67,11 +67,32 @@ export const vocabulary = defineVocabulary({
   other. A person from outside the organization (`external: true`) holds no relation, and an external role takes no
   `via`.
 - Whoever gives a membership role with `via` holds every action of the role, its `via` actions included, at that value
-  through a grant; an action they hold only through a relation does not count.
+  through a grant; an action they hold only through a relation does not count. The exception is an action held through a
+  relation only (below): nobody holds it through a grant, so nobody needs it to give the role.
 - The token says only that the role holds those actions through `assisting`. The data layer reads the source rows on
   every statement, so an inserted row grants at the next request and a deleted one stops access at the next request.
   Nothing caches it.
 - A principal a row names reaches nothing unless IAM grants it a role whose `via` names the relation.
+
+### An action only a relation gives
+
+A relation adds a way to hold an action. It takes none away: an administrator of the application holds every ordinary
+action, and an operator may grant any of them by hand. Where the data belongs to the person the row names (a mailbox, a
+private note, a direct message), declare the action so that a relation is the only way to it: in `actions`, write
+`'mail.read': { label: 'Read the own mailbox', held: 'relation' }` in place of the text alone.
+
+- A role names it under `via` only. IAM refuses it in a grant, a policy and a key, and an administrator does not hold it.
+- Its endpoints use `over`, `in`, `on` or `capabilities`. The build refuses it for `app: true`, `anyOf` and `creates`, and
+  in a share link, a webhook, a public procedure, an export, `members` and an application table (`scope: { app }`), whose
+  rows lie in no node a row could name.
+- A cron job may hold it (`actions: ['mail.read']`), to synchronize or delete across every person's rows. The approval
+  shows that on a line of its own. Ask the human before you give it to a job.
+- `ctx.holds('mail.read')` is always `false`: it answers for the whole application.
+- In a test, `kit.testCaller([{ action: 'mail.read' }])` throws. Give the caller a role that holds it under `via` and seed
+  the row that names them. Write a test in which another holder of the same role gets 404 and a person who holds every
+  ordinary action gets 403.
+- Marking an action that is already deployed takes it from everybody a grant gave it to. Removing the mark gives it to
+  every administrator: ask the human first.
 
 ## The migration
 
@@ -351,7 +372,7 @@ one is refused and names the column: add a migration that sets it `NOT NULL`, th
   it. Whoever inserts a row naming a team must hold every listed action at that team (a grant there or above it, a
   relation row there, or a member-revealing row), or the insert answers 409; so must the container's writer for the actions its rows' paths list.
   A job or a webhook holds nothing there. A `Ref` held through the path never moves a row, the table is never written
-  `unscoped` or by `ctx.sql`, and `ctx.sql.scope` refuses such a `Ref`.
+  `unscoped` or by `ctx.sql`.
 - `reveals: { <relation>: { to, actions, when? } }` on a table the relation reaches: such a row also gives the
   relation `actions` (those its roles name in `via`) at its ancestor node in `to` while `when` admits the row: an
   assignee of an open task reads its project. A reveal matched through `readThrough` on a table with an insert needs
@@ -360,7 +381,6 @@ one is refused and names the column: add a migration that sets it `NOT NULL`, th
   ancestor in `to` too, while `when` admits the row: an `over` list reads through it, and an `on` or `in` endpoint of a
   listed action gets a `Ref` of the ancestor, writes included. A member of an open task renames its project; once the
   task closes, the next statement answers 404. Such a row is never written unscoped or by `ctx.sql`, and never moves.
-  `ctx.sql.scope` refuses a `Ref` held this way: read it through `ctx.db`.
 - `memberReveals` may also be keyed by a dimension the table reads through: `memberReveals: { team: { to: 'project',
   actions: ['projects.read'], assign: {} } }` on tasks that name a team in `readThrough.team`: a grant at that team
   reads the project of each open task naming it. A link row (a child of the task naming a team) reveals its task the

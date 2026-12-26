@@ -21,6 +21,8 @@ OIDC and password will be independent, explicitly enabled human-authentication c
 
 OIDC configuration and secrets are required only when OIDC is enabled. Password configuration never enables itself because an email sender exists.
 
+An installation may name claims the provider's id_token must carry, with their exact values (`OIDC_REQUIRED_CLAIMS`). IAM checks them on every OIDC sign-in before it asks who the person is, so a known person and a bootstrap administrator are refused too: the claim says which organization vouches for the account, which neither the address nor an existing link does. The names are free, because each provider has its own (`hd`, `tid`), and a value that cannot be read stops the start. Sessions already open are left to their cap. A sign-in that waits for its second factor when the rule changes starts again.
+
 Each user has an explicit password state: disabled, pending enrollment, or enabled. Administrators may permit enrollment, issue a replacement enrollment, issue a reset, or disable password login. They never set or read the password. The user chooses it through the same short-lived, single-use action flow in every installation:
 
 - with email, IAM sends the action URL;
@@ -119,6 +121,8 @@ principal that holds none and has never signed in, checked when the password is 
 - Password enrollment and reset share one security path, which reduces special cases but makes action-token correctness and throttling load-bearing.
 - Manual delivery remains operationally weaker than email delivery because the administrator must choose another secure channel, but it does not weaken token or password storage.
 - Adding another human method extends the capability set rather than multiplying combined modes.
+- A release that does not know `OIDC_REQUIRED_CLAIMS` ignores it, so the check is on only once IAM runs one that does. On
+  Cloudflare that takes a raised `fabrika.ref` and then `platform init`, which refreshes the workflow that passes it.
 - A password login costs one Argon2id derivation, and its first login after the upgrade a second one for the rehash:
   about 45 ms of CPU each in workerd on a current laptop. A Worker on the Free plan (10 ms of CPU per request) cannot
   sign anyone in with a password; the platform already needs the Paid plan, whose default limit is 30 s
