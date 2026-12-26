@@ -274,6 +274,11 @@ export class BunLive implements LivePort {
 		return [...found]
 	}
 
+	/** How many processes there are with this one. One that began a moment ago cannot tell, and so nobody is to stop at its word. */
+	#count(): number {
+		return Date.now() < this.#knowsSince + PLACE_SILENT_MS ? Number.MAX_SAFE_INTEGER : this.#known().length + 1
+	}
+
 	#known(): string[] {
 		for (const [place, at] of this.#places) if (at + PLACE_SILENT_MS <= Date.now()) this.#places.delete(place)
 		return [...this.#places.keys()]
@@ -350,7 +355,7 @@ export class BunLive implements LivePort {
 				return
 			case 'look':
 				// Unheard, whoever asked does without.
-				this.#line?.send({ kind: 'looking', call: message.call, principals: this.#hub.visible(message.principals), places: this.#known().length + 1 })
+				this.#line?.send({ kind: 'looking', call: message.call, principals: this.#hub.visible(message.principals), places: this.#count() })
 					.catch(() => undefined)
 				return
 			case 'looking':

@@ -540,11 +540,36 @@ signed-in people (`access: { member: true }`) and tables. It is a change the app
 
 With `realtime`, a contract may declare rooms: people who have the same object open see each other, and who is typing.
 
-```ts
-// in the contract, beside `api`
-rooms: {
-	task: { on: 'task', action: 'tasks.read', state: z.strictObject({ typing: z.boolean() }), expires: { typing: 5 } },
-},
+```ts fabrika.contract.ts
+import { z } from 'zod/v4'
+import { app } from './src/app-kit'
+import { comments } from './src/comments/endpoints'
+import { members } from './src/members/endpoints'
+import { priorities } from './src/priorities/endpoints'
+import { projects } from './src/projects/endpoints'
+import { reports } from './src/reports/endpoints'
+import { tasks } from './src/tasks/endpoints'
+
+export const contract = app.contract((c) => ({
+	api: c.rpc('/api', {
+		projects,
+		tasks,
+		comments,
+		reports,
+		members,
+		priorities,
+	}),
+	site: c.spa('/', { dir: 'dist/web', access: { member: true } }),
+	rooms: {
+		task: {
+			on: 'task',
+			action: 'tasks.read',
+			state: z.strictObject({ typing: z.boolean() }),
+			expires: { typing: 5 },
+		},
+	},
+	health: c.health('/healthz'),
+}))
 ```
 
 ```tsx web/also-here.tsx

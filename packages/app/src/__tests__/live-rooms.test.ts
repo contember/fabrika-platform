@@ -564,6 +564,18 @@ describe('a person from outside', () => {
 		expect(askedAt(true)).toEqual(askedAt(false))
 	})
 
+	test('is asked to renew with the others where the application has no rooms', () => {
+		const askedAt = (rules: RoomRules | null) => {
+			const hub = setup(rules)
+			const client = hub.page('client', true, null)
+			client.alive = false
+			hub.pass(client.connection().renewAt - T0 - 0.6 * SECOND)
+			hub.hub.tick()
+			return client.wire.filter(({ text }) => text.includes('renew')).length
+		}
+		expect([askedAt(null), askedAt(RULES)]).toEqual([1, 0])
+	})
+
 	test('sees a colleague while they type, since they do, and nothing else that they said', () => {
 		const hub = setup()
 		const client = hub.join(hub.page('client', true), 'client')
@@ -722,6 +734,18 @@ test('a hub that slept knows the same people, and tells nobody again what they s
 	expect(ann.shown()).toEqual([{ principal: 'bob', state: { typing: false, at: 'x' }, since: T0 }])
 	const cyd = hub.join(hub.page('cyd'), 'thread')
 	expect(names(cyd.shown())).toEqual(['ann', 'bob'])
+})
+
+test('a hub that slept does not take a page for heard of late that never pinged', () => {
+	const hub = setup()
+	const [ann, bob] = [hub.join(hub.page('ann'), 'thread'), hub.join(hub.page('bob'), 'thread')]
+	bob.alive = false
+	hub.pass(10 * SECOND)
+	ann.rooms()
+	hub.sleep()
+	hub.send(ann, { type: 'page', visible: true })
+	hub.pass(6 * SECOND)
+	expect(ann.shown()).toEqual([])
 })
 
 test('who looks at the application is nobody whose page in a room lost its network', () => {

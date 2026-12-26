@@ -43,7 +43,7 @@ function world() {
 	const page = { visible: true, online: true, changed: (_restored: boolean): void => {} }
 	const sides: { readonly events: LiveSocketEvents; readonly heard: string[] }[] = []
 	const asked: { readonly at: number; readonly body: unknown }[] = []
-	const state = { status: 200, for: 300_000, wait: null as Promise<void> | null }
+	const state = { status: 200, for: 300_000, wait: null as Promise<void> | null, silent: false }
 	const line = new LiveClient({ refresh: async () => true, wipe: () => {} })
 	const start = (looks = true) =>
 		line.start({ live: 'socket', looks, release: null }, {
@@ -63,7 +63,7 @@ function world() {
 				return {
 					send(text) {
 						heard.push(text)
-						if (text === LIVE_PING) queueMicrotask(() => events.message(LIVE_PONG))
+						if (text === LIVE_PING && !state.silent) queueMicrotask(() => events.message(LIVE_PONG))
 					},
 					close: () => {},
 				}
@@ -88,7 +88,7 @@ function world() {
 	/** The hub is heard of now and then, as it is while it renews the connection. */
 	const lives = (): void =>
 		void clock.after(30_000, () => {
-			say({ type: 'renew' })
+			if (!state.silent) say({ type: 'renew' })
 			lives()
 		})
 	lives()
@@ -307,6 +307,29 @@ describe('a page in a room', () => {
 		it.page.changed(false)
 		expect(it.side().heard).toContain(JSON.stringify({ type: 'page', visible: false }))
 		expect(await pings()).toBe(0)
+	})
+
+	test('shows nobody while the hub answers no ping, and asks who is there once it does', async () => {
+		const it = await inside()
+		it.shows(OPENED)
+		await it.clock.pass(10_000)
+		it.state.silent = true
+		await it.clock.pass(15_000)
+		expect(it.view.others).toHaveLength(1)
+		await it.clock.pass(10_000)
+		expect(it.view.others).toEqual([])
+		it.said()
+		it.state.silent = false
+		await it.clock.pass(10_000)
+		expect(it.said()).toEqual([joins('g1')])
+		it.shows(OPENED)
+		expect(it.view.others).toHaveLength(1)
+		// One that nobody looked at for a while sent no ping that could have been answered.
+		it.page.visible = false
+		await it.clock.pass(60_000)
+		it.page.visible = true
+		await it.clock.pass(10_000)
+		expect(it.view.others).toHaveLength(1)
 	})
 
 	test('ignores what is no frame of a room', async () => {

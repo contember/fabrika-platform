@@ -218,6 +218,8 @@ if (postgres !== null) {
 			expect(name instanceof HTMLInputElement ? name.value : null).toBe('Initech Ltd')
 			await press(button('Save'))
 			await until(() => document.querySelector('h1')?.textContent === 'Initech Ltd', 'the saved name')
+			// The website this person never touched is still what the other one saved.
+			expect((await managerApi.companies.get({ id: company.id })).website).toBe('https://initech.example')
 			pages.at(-1)?.shows([])
 			await until(() => document.querySelector('[aria-label="Also looking at this company"]') === null, 'nobody')
 		})

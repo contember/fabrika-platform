@@ -252,6 +252,22 @@ describe('rooms of two processes', () => {
 	}, 15_000)
 })
 
+test('a process that began a moment ago does not end the search for who looks at the application', async () => {
+	const wire = new Wire()
+	const holding = processOf(wire.open, keys, undefined, RULES)
+	await present(holding.origin, 'ann')
+	const asking = new BunLive({ keys, release: null, channel: wire.open })
+	after(() => asking.stop())
+	// The one that knows of nobody answers first, and the one that holds the page later.
+	const late = wire.hold(0)
+	const fresh = processOf(wire.open, keys, undefined, RULES)
+	await connected(() => new Page(address(fresh.origin, 'eva')))
+	const looking = asking.visible(['ann'])
+	await Bun.sleep(200)
+	late()
+	expect(await looking).toEqual(['ann'])
+})
+
 describe('rooms of one process', () => {
 	test('a page that closes is gone within a second, and nobody is asked who looks where nobody else runs', async () => {
 		const { live, origin } = processOf(null, keys, undefined, RULES)

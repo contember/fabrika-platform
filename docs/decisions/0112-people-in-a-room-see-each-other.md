@@ -82,6 +82,7 @@ online: { action: 'people.list' },
   which the platform answers without waking an object, and the hub reads the time of the last one only while somebody else is
   in the room. After 15 s without one the person is not shown. Their connection is not closed for it: that it was would
   tell an external person that somebody else is in the room.
+- A page whose pings nobody answers for 15 s shows nobody either, and joins again once the hub answers.
 - The end of somebody's access ends their connections (ADR-0106), and with them their places. Somebody who loses the right
   to one object by what no row of the application says, such as a role taken away in IAM, and may still open the
   application, sees the others in its room until their grant ends, five minutes at most. `ctx.live.close(person)` shortens
@@ -100,11 +101,12 @@ hub that does not answer within a second has nobody: a message too many is bette
 ## Consequences
 
 - An application without `rooms` and `online` keeps its artifact, digest, rows and generated entrypoint. Its page grows by
-  245 bytes minified, the place in the live client where presence attaches.
+  less than 300 bytes minified, the place in the live client where presence attaches.
 - On Cloudflare the object takes the rooms of the contract from the generated entrypoint, so a deploy that changes them
   changes the object's code.
 - The bytes beside a socket are shared by what a page hears of and its rooms: a page in eight rooms with full states hears
-  of fewer topics.
+  of fewer topics, and one that hears of so many that no byte is left is not let into a room, or keeps the
+  state it had.
 - Whoever may read an object can find out who else has it open, as often as they like. A room is therefore declared, not
   implied by a table, and the approval shows its action and whom it shows to external people.
 - A page in the background is not pinged for and leaves with its connection, within about 40 s of losing the network.

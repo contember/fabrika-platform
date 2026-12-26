@@ -105,18 +105,20 @@ function EditCompany({ company, open, onClose, onTyping }: {
 	const edit = useMutation(api.companies.edit)
 	const report = useReport()
 	// Somebody else may save while this person types: what they typed stays, and the first save says what happened. The next
-	// one is over what is there now.
-	const [started] = useState(company.version)
+	// one is over what is there now, and leaves alone what this person did not touch.
+	const [started] = useState(company)
 	const close = () => {
 		edit.reset()
 		onClose()
 	}
 	const submit = async (form: FormData) => {
+		const over = edit.error?.kind === 'conflict' ? company : started
+		const [name, website] = [text(form, 'name'), orNull(text(form, 'website'))]
 		const outcome = await edit.mutate({
 			id: company.id,
-			name: text(form, 'name'),
-			website: orNull(text(form, 'website')),
-			expectVersion: edit.error?.kind === 'conflict' ? company.version : started,
+			name: name === started.name ? over.name : name,
+			website: website === started.website ? over.website : website,
+			expectVersion: over.version,
 		})
 		if (!outcome.ok) return
 		report(outcome, 'Company saved')

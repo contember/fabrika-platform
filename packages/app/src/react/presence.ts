@@ -43,7 +43,7 @@ export function useOnline({ hidden = false }: PresenceOptions = {}): readonly On
 
 function usePlace(hook: string, asked: Asked | null, hidden: boolean) {
 	const { live } = useFabrika(hook)
-	const [others, setOthers] = useState<readonly Other[]>(NOBODY)
+	const [shown, setShown] = useState<{ readonly of: string; readonly others: readonly Other[] }>({ of: '', others: NOBODY })
 	const place = useRef<ReturnType<typeof placeOf> | null>(null)
 	const text = JSON.stringify(asked)
 	// The object is another one in each render, and `text` says whether it means another place.
@@ -52,15 +52,17 @@ function usePlace(hook: string, asked: Asked | null, hidden: boolean) {
 	useEffect(() => {
 		if (latest.current === null) return
 		const own = placeOf(live, latest.current)
-		const leave = own.enter(hidden, () => setOthers(own.others))
+		const show = () => setShown({ of: text, others: own.others })
+		const leave = own.enter(hidden, show)
 		place.current = own
-		setOthers(own.others)
+		show()
 		return () => {
 			place.current = null
-			setOthers(NOBODY)
+			setShown({ of: '', others: NOBODY })
 			leave()
 		}
 	}, [live, text, hidden])
 	const set = useCallback((state: Readonly<Record<string, unknown>>) => place.current?.set(state), [])
-	return { others, set }
+	// The first render for another place comes before its effect, and those of the last one are not in it.
+	return { others: shown.of === text ? shown.others : NOBODY, set }
 }

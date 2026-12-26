@@ -177,6 +177,11 @@ class Place {
 		)
 	}
 
+	/** The hub is heard again: it says who is there to whoever joins. */
+	again(): void {
+		if (this.#joined !== null) this.#show()
+	}
+
 	#show(): void {
 		if (this.#ticket === null) return
 		const { room, grant } = this.#ticket
@@ -241,6 +246,10 @@ class Presence {
 	readonly #places = new Map<string, Place>()
 	#connection: string | null = null
 	#cancelPing = NOTHING
+	/** The first ping that the hub has not answered. */
+	#unansweredAt: number | null = null
+	/** It answered none for so long that nobody knows who is there; the connection itself may outlast that. */
+	#silent = false
 
 	constructor(live: LiveClient) {
 		this.#live = live
@@ -308,6 +317,8 @@ class Presence {
 		if (next === this.#connection) return
 		this.#connection = next
 		this.#cancelPing()
+		this.#unansweredAt = null
+		this.#silent = false
 		if (next !== null) this.#ping()
 		for (const place of [...this.#places.values()]) place.connected()
 	}
@@ -316,9 +327,27 @@ class Presence {
 	#ping(): void {
 		this.#cancelPing = this.after(ROOM_WIRE.pingMs, () => {
 			if (this.#connection === null) return
-			if (this.#ports?.page.visible() === true && [...this.#places.values()].some((place) => place.room !== null)) this.#live.run?.say(LIVE_PING)
+			this.#listen()
+			if (this.#ports?.page.visible() === true && [...this.#places.values()].some((place) => place.room !== null)) {
+				this.#unansweredAt ??= this.now()
+				this.#live.run?.say(LIVE_PING)
+			} else this.#unansweredAt = null
 			this.#ping()
 		})
+	}
+
+	/** Shows nobody while the hub answers no ping, as the hub does with a page that sends none, and asks again once it does. */
+	#listen(): void {
+		if (this.#unansweredAt === null) return
+		const answered = (this.#live.run?.heardAt ?? 0) >= this.#unansweredAt
+		if (answered) this.#unansweredAt = null
+		const silent = this.#unansweredAt !== null && this.now() - this.#unansweredAt >= ROOM_WIRE.silentMs
+		if (silent === this.#silent) return
+		this.#silent = silent
+		for (const place of [...this.#places.values()]) {
+			if (silent) place.heard(NOBODY)
+			else place.again()
+		}
 	}
 
 	#heard(text: string): void {

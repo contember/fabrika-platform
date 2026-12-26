@@ -7,7 +7,7 @@ import { createClient, roomOf, type RpcFetch } from '@fabrika/app/client'
 import { defineApp, defineVocabulary } from '@fabrika/app/contract'
 import { FabrikaProvider, useOnline, usePresence } from '@fabrika/app/react'
 import { afterAll, beforeEach, expect, test } from 'bun:test'
-import { act, type ReactNode, StrictMode } from 'react'
+import { act, type ReactNode, StrictMode, useLayoutEffect } from 'react'
 import { z } from 'zod/v4'
 import { liveContract } from './fixture'
 
@@ -108,6 +108,22 @@ test('a component is in the room it names while it is mounted, and shows who els
 	await page.render(inApp(<Talk id={null} />))
 	await act(async () => await Bun.sleep(150))
 	expect(said()).toEqual(['leave t2'])
+	await page.unmount()
+})
+
+test('no render for another room shows those of the last one', async () => {
+	const renders: string[] = []
+	function Who({ id }: { readonly id: string }): ReactNode {
+		const { others } = usePresence(thread, { threadId: id })
+		useLayoutEffect(() => void renders.push(`${id}: ${others.map(({ principal }) => principal).join()}`))
+		return null
+	}
+	const page = await open(<Who id="t1" />)
+	await shows('bob', roomOfThread('t1'))
+	expect(renders.splice(0).at(-1)).toBe('t1: bob')
+	await page.render(inApp(<Who id="t2" />))
+	await settle()
+	expect(new Set(renders)).toEqual(new Set(['t2: ']))
 	await page.unmount()
 })
 

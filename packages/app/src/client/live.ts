@@ -293,6 +293,11 @@ class Run {
 		this.#link?.socket.send(text)
 	}
 
+	/** When the hub was last heard, by the page's clock. */
+	get heardAt(): number | undefined {
+		return this.#link?.heardAt
+	}
+
 	#told(): void {
 		if (this.#stopped) return
 		const next: LiveStatus = {

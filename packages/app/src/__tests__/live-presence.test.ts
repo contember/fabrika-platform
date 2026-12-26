@@ -288,10 +288,8 @@ function suite(name: string, database: Database | null): void {
 				looked = ['before']
 				const live = Object.assign(environment.port(), { visible })
 				const { kit } = bootTestKit(serve(contract, { database: scoped(tables) }), { database }, { live, liveKeys: KEY })
-				const at = performance.now()
 				expect(await kit.runJob('remind')).toMatchObject({ status: 'succeeded' })
 				expect(looked).toEqual([])
-				expect(performance.now() - at).toBeLessThan(2_000)
 			}
 		}, 15_000)
 

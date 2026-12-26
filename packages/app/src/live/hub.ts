@@ -330,12 +330,13 @@ export class LiveHub {
 	}
 
 	#tick(now: number): void {
+		const exact = this.#ports.rules() !== null
 		for (const socket of this.#ports.sockets()) {
 			if (this.#ended(socket, now)) continue
 			this.#expire(socket, now)
 			// What is due within a second is due now, so a hub of many connections wakes once a second at most. Not for a person
-			// from outside, whose page would learn from a word that comes early that somebody else is there.
-			if (socket.connection().renewAt <= now + (socket.connection().external ? 0 : 1_000)) {
+			// from outside where there are rooms: their page would learn from a word that comes early that somebody else is there.
+			if (socket.connection().renewAt <= now + (exact && socket.connection().external ? 0 : 1_000)) {
 				socket.keep({ ...socket.connection(), renewAt: now + LIVE_LIMITS.renewAgainMs })
 				this.#tell(socket, now, { type: 'renew' })
 			}

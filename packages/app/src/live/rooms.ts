@@ -420,10 +420,13 @@ export class Rooms {
 
 	/** When the page last pinged or said something; from now on for one of which a hub that slept knows neither. */
 	#heardAt(socket: HubSocket, now: number): number {
-		const { id } = socket.connection()
-		const spokeAt = this.#spoke.get(id)
-		const heardAt = Math.max(socket.heardAt() ?? spokeAt ?? now, spokeAt ?? 0)
-		if (spokeAt === undefined) this.#spoke.set(id, heardAt)
+		const connection = socket.connection()
+		const { id } = connection
+		// A hub that slept knows only what the page said that is kept beside its socket.
+		const kept = seatsOf(connection).flatMap(({ since, saidAt }) => [since, saidAt])
+		const spokeAt = this.#spoke.get(id) ?? (kept.length === 0 ? now : Math.max(...kept))
+		const heardAt = Math.max(socket.heardAt() ?? 0, spokeAt)
+		if (!this.#spoke.has(id)) this.#spoke.set(id, heardAt)
 		return heardAt
 	}
 
