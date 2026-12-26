@@ -125,7 +125,15 @@ export {
 	SourceBindingError,
 } from './db/registry-types'
 export { RelocationRepository, type RelocationRow } from './db/relocations'
-export { ApplicationObjectsRepository, type ApplicationObjectsRow, type RestoreDeploy, RestoreRepository, type RestoreRow } from './db/restores'
+export {
+	ApplicationObjectsRepository,
+	type ApplicationObjectsRow,
+	type ImportProgress,
+	readImportProgress,
+	type RestoreDeploy,
+	RestoreRepository,
+	type RestoreRow,
+} from './db/restores'
 export {
 	type HandedWorkloadSlot,
 	parseHandedWorkloadVariables,
