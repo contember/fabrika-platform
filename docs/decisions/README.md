@@ -126,4 +126,5 @@ a commit message suffices.
 | [0101](0101-the-google-cloud-provider-runs-on-gke-autopilot-without-an-sdk.md)                     | The Google Cloud provider runs on GKE Autopilot and calls Google and Kubernetes without an SDK (proposed)                |
 | [0102](0102-an-e-mail-signs-a-person-in.md)                                                        | An e-mail signs a person in, with a link or a code, when an installation allows it                                       |
 | [0103](0103-an-action-may-be-held-through-a-relation-only.md)                                      | An action may be held through a relation only: no grant gives it, an administrator's included                            |
+| [0104](0104-an-endpoint-may-need-a-live-browser-session.md)                                        | An endpoint may need a live browser session: a person's own key is refused there                                         |
 | [0105](0105-an-open-page-learns-of-a-change-over-a-live-connection.md)                             | An open page learns of a change over a live connection (proposed)                                                        |

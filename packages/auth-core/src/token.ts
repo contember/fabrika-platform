@@ -145,6 +145,13 @@ export interface AccessTokenClaims {
 	 */
 	session?: true
 	/**
+	 * The id of the application's session the token was minted from (`sessions.id`), on a person's session token only.
+	 * The same across the session's tokens and its renewals, another on every device and after every sign-in. It is an
+	 * identifier, not a credential: nothing accepts it as one, and the cookie's value cannot be derived from it. Absent
+	 * on a token of an IAM that does not know the claim.
+	 */
+	sid?: string
+	/**
 	 * Present only on a session token of a person an application asserted at an enrolled terminal (ADR-0067), and
 	 * always together with `terminal`.
 	 */
@@ -183,6 +190,9 @@ export interface AgentActPayload {
 
 /** The longest grant id and agent label an `act` claim carries. */
 export const MAX_AGENT_ACT_FIELD_LENGTH = 64
+
+/** The longest session id a `sid` claim carries. */
+export const MAX_SESSION_ID_LENGTH = 64
 
 /** The `amr` value of a session an application asserted at a terminal. */
 export const TERMINAL_AUTHENTICATION_METHOD = 'terminal_assertion'
@@ -287,6 +297,8 @@ export interface AccessTokenParams {
 	affiliation?: PrincipalAffiliation
 	/** Minted from a signed-in session; refused on a token without `type` or of a workload. */
 	session?: true
+	/** The id of the session the token is minted from; requires a user `type` and `session`. */
+	sessionId?: string
 	/** The terminal of a person's session asserted on one; sets `amr` too, and requires a user `type` and `session`. */
 	terminal?: TerminalTokenClaims
 	/** The agent a person's exchanged token acts for; requires a user `type`, no `session` and no `terminal`. */
@@ -382,8 +394,9 @@ function agentActPayload(act: AgentActClaims): AgentActPayload {
  * refuses a result still above it. A reader older than `gperms` reads a compact token without its global grants, which
  * denies more and never allows more, and receives one only where the entries layout would have been refused anyway, so
  * a platform release never changes a token an older framework release or a pinned proxy reads (ADR-0062). For the same
- * reason `aff` gives way where a layout has no room for it: a token that fitted before the claim existed is signed as it
- * was, and its person counts as external (`isExternalPerson`).
+ * reason `sid`, and then `aff` too, gives way where a layout has no room for it: a token that fitted before the claims
+ * existed is signed as it was. Without `sid` only the endpoints that need it refuse the person (`liveSession`); without
+ * `aff` the person counts as external (`isExternalPerson`).
  */
 export async function signAccessClaims(
 	claims: AccessTokenClaims,
@@ -391,8 +404,9 @@ export async function signAccessClaims(
 	sign: (payload: AccessTokenPayload) => Promise<string>,
 ): Promise<string> {
 	const layouts = claims.perms.some(isGlobalGrant) ? ['entries', 'compact'] as const : ['entries'] as const
-	const { aff, ...plain } = claims
-	const candidates = aff === undefined ? [claims] : [claims, plain]
+	const { sid, ...unnamed } = claims
+	const { aff, ...plain } = unnamed
+	const candidates = [claims, ...(sid === undefined ? [] : [unnamed]), ...(aff === undefined ? [] : [plain])]
 	let signed = ''
 	for (const layout of layouts) {
 		for (const candidate of candidates) {
@@ -443,6 +457,12 @@ export function buildAccessClaims(params: AccessTokenParams): AccessTokenClaims 
 	if (params.session !== undefined) {
 		if (params.type === undefined || isWorkloadKind(params.type)) throw new Error("Only a person's or a service's token is minted from a session")
 		claims.session = params.session
+	}
+	if (params.sessionId !== undefined) {
+		if (params.type !== 'user' || params.session !== true || !isSessionId(params.sessionId)) {
+			throw new Error("Only a person's session token names its session, and only by an id of at most 64 characters")
+		}
+		claims.sid = params.sessionId
 	}
 	if (params.terminal !== undefined) {
 		if (params.type !== 'user' || params.session !== true || !isTerminalClaims(params.terminal)) {
@@ -513,6 +533,10 @@ export function parseAccessClaims(payload: unknown): AccessTokenClaims | null {
 	if (session !== undefined && (session !== true || ptype === null || isWorkloadKind(ptype) || oauth !== null)) {
 		return null
 	}
+	const sid = prop(payload, 'sid')
+	if (sid !== undefined && (session !== true || ptype !== 'user' || typeof sid !== 'string' || !isSessionId(sid))) {
+		return null
+	}
 	const terminal = parseTerminalClaims(prop(payload, 'amr'), prop(payload, 'terminal'))
 	if (terminal === undefined || (terminal !== null && (ptype !== 'user' || session !== true || oauth !== null))) {
 		return null
@@ -536,6 +560,9 @@ export function parseAccessClaims(payload: unknown): AccessTokenClaims | null {
 	}
 	if (session === true) {
 		claims.session = true
+	}
+	if (sid !== undefined) {
+		claims.sid = sid
 	}
 	if (terminal !== null) {
 		claims.amr = TERMINAL_AUTHENTICATION_METHOD
@@ -581,6 +608,10 @@ function parseActClaims(value: unknown, perms: readonly PermissionEntry[]): Agen
 
 function isActField(value: string): boolean {
 	return value !== '' && value.trim() === value && value.length <= MAX_AGENT_ACT_FIELD_LENGTH
+}
+
+function isSessionId(value: string): boolean {
+	return value !== '' && value.trim() === value && value.length <= MAX_SESSION_ID_LENGTH
 }
 
 /** The name an agent gives itself (`agent_label`): not blank, at most 64 characters, no control character. */

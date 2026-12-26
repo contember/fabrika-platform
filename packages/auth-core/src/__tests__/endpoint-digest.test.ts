@@ -58,6 +58,7 @@ describe('requirementDigest', () => {
 		['only the delegation, to members', { ...row, delegation: 'members' }],
 		['only the delegation, to creates', { ...row, delegation: 'creates' }],
 		["the endpoint opened to the environment's origins", { ...row, crossOrigin: 'environment' }],
+		['a live session required', { ...row, session: 'live' }],
 		['the endpoint opened to any origin', { ...row, crossOrigin: 'any' }],
 		['the answer made a stored file', { ...row, response: 'file' }],
 		['the answer made a stored file shown inline', { ...row, response: 'inline-file' }],

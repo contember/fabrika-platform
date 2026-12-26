@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import type { EndpointRequirement } from '../contract'
-import { callerAdmittedAt, callerOf, satisfies } from '../requirement'
+import { type EndpointRequirement, mayRequireLiveSession } from '../contract'
+import { callerAdmittedAt, callerOf, liveSession, satisfies } from '../requirement'
+import type { AccessTokenClaims } from '../token'
 import type { PermissionEntry, Scope } from '../types'
 
 const grant = (action: string, scope: Scope | null = null): PermissionEntry => ({ action, scope, source: 'grant' })
@@ -102,5 +103,55 @@ describe('callerAdmittedAt', () => {
 		for (const caller of ['human', 'machine', 'link'] as const) {
 			expect(callerAdmittedAt(caller, '/api/notes.list')).toBe(true)
 		}
+	})
+})
+
+describe('liveSession', () => {
+	const signedIn: AccessTokenClaims = {
+		iss: 'https://iam.test',
+		aud: 'notes',
+		sub: 'user-1',
+		iat: 1,
+		exp: 2,
+		perms: [],
+		label: null,
+		ptype: 'user',
+		session: true,
+		sid: 'session-1',
+	}
+	const { session: _session, sid: _sid, ...person } = signedIn
+	const act = { sub: 'agent-cli', grant: 'grant-1', scope: { mode: 'write', within: null } } as const
+
+	test('names the session of a person signed in to a browser', () => {
+		expect(liveSession(signedIn)).toBe('session-1')
+	})
+
+	test.each<[string, AccessTokenClaims]>([
+		["the person's own key", person],
+		['a session token of an IAM that does not name the session', { ...person, session: true }],
+		['an id without the session mark', { ...person, sid: 'session-1' }],
+		['a session asserted at a terminal', { ...signedIn, amr: 'terminal_assertion', terminal: { id: 'terminal-1', label: 'Entrance' } }],
+		["the person's agent", { ...person, act }],
+		['a token that claims both an agent and a session', { ...signedIn, act }],
+		['a service', { ...signedIn, ptype: 'service' }],
+		['a job', { ...signedIn, ptype: 'job', workload: 'nightly' }],
+		['a share link', { ...signedIn, ptype: undefined }],
+		['an OAuth client', { ...signedIn, oauth: { app: 'notes', clientId: 'https://client.test', scopes: [], grantId: 'g', tokenId: 't' } }],
+	])('is null for %s', (_name, claims) => {
+		expect(liveSession(claims)).toBeNull()
+	})
+})
+
+describe('mayRequireLiveSession', () => {
+	const row = { kind: 'mutation', callers: ['human'] }
+
+	test("only on a query or a mutation whose one caller is 'human', from its own origin", () => {
+		expect(mayRequireLiveSession(row)).toBe(true)
+		expect(mayRequireLiveSession({ ...row, kind: 'query' })).toBe(true)
+		for (const kind of ['spa', 'upload', 'download', 'public', 'relay', 'webhook']) expect(mayRequireLiveSession({ ...row, kind })).toBe(false)
+		for (const callers of [[], ['machine'], ['agent'], ['link'], ['app:shop'], ['human', 'machine'], ['human', 'agent']]) {
+			expect(mayRequireLiveSession({ ...row, callers })).toBe(false)
+		}
+		expect(mayRequireLiveSession({ ...row, crossOrigin: 'environment' })).toBe(false)
 	})
 })

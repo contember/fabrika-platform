@@ -204,6 +204,12 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   preflight. A request without `Origin` passes; `Origin: null` does not (ADR-0022's browser admission matrix). A listed origin's request is never
   session-authenticated: without `Authorization` it is 401 `no_credential`, never a bounce. No answer carries
   `Access-Control-Allow-Credentials`.
+- **A row with `session: 'live'` admits the session cookie alone** (ADR-0104). `decideRow` asks it after the caller kind and
+  before `satisfies`: the credential was the cookie (`caller.session`) AND `liveSession(claims)` names a session. Keep both:
+  the first is the proxy's own knowledge, the second is what the application can repeat. A key, a terminal's session and a
+  token without `sid` are 403 `session_required`, answered to everything but a page navigation as the error envelope an RPC
+  client reads. A session token cached before IAM signed `sid` is minted anew once, for such a row only
+  (`authorizeSession(…, live)`). An installation entry's row has no such field.
 - **A workload key opens no `machine` row.** The caller `machine` admits only a `service` key: a key whose token has
   a workload kind (`job`, `webhook`, `app`) is 403 `caller_kind` there, also from the cache (ADR-0022 "Principal
   kinds").

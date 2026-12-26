@@ -1133,6 +1133,30 @@ export type ProviderEnvironmentRemoval =
 	| { readonly state: 'removed'; readonly removed: readonly string[]; readonly kept: readonly string[] }
 
 /**
+ * For `validateAccess` of a provider whose namespace proxies are pinned to a commit: refuses a contract with a procedure
+ * that needs a live session (ADR-0104) while the pin is not the source this control plane deploys. An older proxy's strict
+ * parser refuses the whole manifest over such a row, so publishing it would stop the proxy build of every member of the
+ * namespace. A pin's release is not recorded, so every other commit counts as older. `pinned` is undefined where the
+ * namespace has no proxy yet. `repins` says whether the provider serves `namespaces update --proxy-source`.
+ */
+export function assertProxyReadsLiveSessions(
+	namespace: string,
+	access: ProviderApprovedAccess,
+	{ pinned, current, repins }: { readonly pinned: string | undefined; readonly current: string; readonly repins: boolean },
+): void {
+	const live = access.contract.endpoints.filter((endpoint) => endpoint.session !== undefined).map((endpoint) => `\`${endpoint.id}\``)
+	if (live.length === 0 || pinned === undefined || pinned === current) return
+	const remedy = repins
+		? `re-pin it with \`fabrika control namespaces update --namespace=${namespace} --proxy-source=current\`, then deploy again`
+		: 'this provider re-pins no namespace yet, so deploy to a namespace created by this platform release'
+	throw new Error(
+		`the proxy of deployment namespace \`${namespace}\` is pinned to an older source than this platform's, which may not read ${
+			live.join(', ')
+		}: they need a live session; ${remedy}`,
+	)
+}
+
+/**
  * The control-plane capability bundle selected statically by one composition root.
  *
  * Core owns no provider registry. The selected provider validates registration envelopes and owns
