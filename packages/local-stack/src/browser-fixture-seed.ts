@@ -85,7 +85,7 @@ async function seed(): Promise<void> {
 		sources,
 	})
 	const ingest = parseCatalogIngest(catalog)
-	// One after the other: Operations orders a source's releases by when it first saw them.
+	// One after the other: Operations orders a source's releases by when each was first deployed.
 	const visibleRelease = await projectRelease(visible)
 	const visibleNextRelease = await projectRelease(visible, NEXT_COMMIT_SHA)
 	const hiddenRelease = await projectRelease(hidden)

@@ -43,7 +43,7 @@ A request's and a job's fingerprint and title do not depend on the thrown value,
 
 ## Issue lifecycle and read model
 
-Issues support open, resolved, and ignored states; comments; assignment; time and count snooze; resolution in a release; and merge into a canonical issue. A new event reopens a resolved issue as a regression. An issue resolved in a release reopens only from an event of a release that Operations first saw after that one, so an older version that still runs, or is deployed again, does not reopen it. An event without a release, or of a release Operations does not know, does not reopen it either; it is counted. An expired snooze reopens without recording a regression.
+Issues support open, resolved, and ignored states; comments; assignment; time and count snooze; resolution in a release; and merge into a canonical issue. A new event reopens a resolved issue as a regression. An issue resolved in a release reopens only from an event of a release whose first deploy was reported after that one's, so an older version that still runs, or is deployed again, does not reopen it. An event without a release, or of a release Operations does not know, does not reopen it either; it is counted. An expired snooze reopens without recording a regression.
 
 Historical occurrences keep their original fingerprint after a merge. Canonical issue counts, trends, and occurrence history aggregate those merged children at read time. List queries support source, status, severity, time window, text, assignee, and recent/new/frequency ordering. All orderings and occurrence history use opaque keyset cursors.
 

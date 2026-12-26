@@ -178,7 +178,7 @@ describe('Operations portable repositories', () => {
 		])
 	})
 
-	test('an issue resolved in a release reopens only from a release first seen after it', async () => {
+	test('an issue resolved in a release reopens only from a release first deployed after it', async () => {
 		let now = 0
 		const harness = createHarness(() => now)
 		const env = {
@@ -187,8 +187,8 @@ describe('Operations portable repositories', () => {
 			ingestQueue: new MemoryQueue<IngestMessage>(),
 		}
 		await source(harness, 'source-a')
-		const deploy = async (name: string, at: number): Promise<void> => {
-			now = at
+		const deploy = async (name: string, at: number, reportedAt = at): Promise<void> => {
+			now = reportedAt
 			await harness.repositories.artifacts.upsertRelease({
 				id: `id-${name}`,
 				sourceId: 'source-a',
@@ -221,10 +221,14 @@ describe('Operations portable repositories', () => {
 		expect(await statusAfter('same-release', 'v2')).toBe('resolved')
 		expect(await statusAfter('unknown-release', 'v9')).toBe('resolved')
 
+		// Observed before v2, and reported only now: it is no newer for arriving late.
+		await deploy('v0', 1_500, 3_500)
+		expect(await statusAfter('old-reported-late', 'v0')).toBe('resolved')
+
 		await deploy('v3', 4_000)
 		expect(await statusAfter('old-after-newer-deploy', 'v1')).toBe('resolved')
 		expect(await statusAfter('newer', 'v3')).toBe('open')
-		expect((await harness.repositories.ingest.counts({ sourceId: 'source-a' }))[0]?.count).toBe(7)
+		expect((await harness.repositories.ingest.counts({ sourceId: 'source-a' }))[0]?.count).toBe(8)
 		expect((await harness.repositories.issues.activity('source-a', 'fp-shared')).map((item) => item.kind)).toEqual(['snoozed', 'regressed'])
 	})
 
