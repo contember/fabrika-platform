@@ -28,6 +28,7 @@ import type {
 	IamRevocationRpc,
 	IamRpc,
 	IamSignInSignalsRpc,
+	IamSignOutRpc,
 	IamTerminalRpc,
 	IssueKeyInput,
 	IssueKeyResult,
@@ -73,6 +74,7 @@ import { acceptRequestId } from './request-id'
 import { revocations } from './revocation-feed'
 import { buildServices, type Services } from './services'
 import { signInSignals } from './sign-in-signals'
+import { signOut } from './sign-outs'
 import { getSigner } from './signing'
 import { mintFromKey, mintToken } from './tokens'
 
@@ -80,7 +82,7 @@ import { mintFromKey, mintToken } from './tokens'
 export function createIamRpc(
 	env: Env,
 	ctx: RequestContext,
-): IamRpc & IamHandoffRpc & IamGrantRpc & IamRevocationRpc & IamMembershipRpc & IamTerminalRpc & IamSignInSignalsRpc {
+): IamRpc & IamHandoffRpc & IamGrantRpc & IamRevocationRpc & IamMembershipRpc & IamSignOutRpc & IamTerminalRpc & IamSignInSignalsRpc {
 	// Built ONCE per RPC surface, not once per call (ARCH-1). It was constructed inside every method
 	// and, in `audit`, OUTSIDE the fail-closed try — so a configuration error there threw to the
 	// caller instead of failing closed. It also allocated an `OidcClient` and an email sender on the
@@ -110,6 +112,16 @@ export function createIamRpc(
 		findMember: membership('findMember', findMember),
 		issueLink: membership('issueLink', issueLink),
 		revokeLink: membership('revokeLink', revokeLink),
+		/** An unexpected failure decides nothing about the request, so its application asks again; a refusal would end it. */
+		async signOut(raw) {
+			const input = withAcceptedRequestId(raw)
+			try {
+				return await signOut(services, env, input)
+			} catch (err) {
+				logError(`signOut failed for request '${input.requestId}'`, err)
+				return { ok: true, state: 'pending' }
+			}
+		},
 		/** The identification operations (ADR-0067 §3) never throw to the application; an unexpected failure is a logged refusal. */
 		async inspectIdentification(raw) {
 			const input = withAcceptedRequestId(raw)

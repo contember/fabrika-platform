@@ -201,10 +201,15 @@ function areTexts<A extends string>(actions: { readonly [K in A]: ActionDef }): 
 	return Object.values(actions).every((action) => typeof action === 'string')
 }
 
-/** The actions that manage and list the application's own people. */
+/** The actions that manage and list the application's own people, and the one that signs them out. */
 export interface AppMembers<A extends string> {
 	readonly manage: A
 	readonly list: A
+	/**
+	 * Whose global holder may sign another of the application's people out of the whole installation, through a mutation
+	 * that declares `signsOut: 'members'` (ADR-0104 §6). Left out, everybody signs only themselves out.
+	 */
+	readonly signOut?: A
 }
 
 /**
@@ -221,7 +226,13 @@ export interface AppPeople<A extends string> {
 /** A vocabulary's people fields, copied one by one: each exists only when declared. */
 export function peopleOf<A extends string>(vocabulary: AppPeople<A>): AppPeople<A> {
 	return {
-		...(vocabulary.members === undefined ? {} : { members: { manage: vocabulary.members.manage, list: vocabulary.members.list } }),
+		...(vocabulary.members === undefined ? {} : {
+			members: {
+				manage: vocabulary.members.manage,
+				list: vocabulary.members.list,
+				...(vocabulary.members.signOut === undefined ? {} : { signOut: vocabulary.members.signOut }),
+			},
+		}),
 		...(vocabulary.directory === undefined ? {} : { directory: vocabulary.directory }),
 	}
 }
