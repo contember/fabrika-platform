@@ -125,8 +125,7 @@ application inside the boundary whose backups or mail lie outside it would be a 
 
 ### 3. Where it is enforced
 
-Four places, all of them the platform's. An application cannot ask for a jurisdiction, and one written in its
-configuration is refused.
+Three places. An application cannot ask for a jurisdiction, and one written in its configuration is refused.
 
 1. **The generated configuration.** The deployer writes the jurisdiction into every resource it creates, and into the
    configuration entries that have a field for it: R2, workflows and containers. A queue's entry has none, and D1's
@@ -142,26 +141,20 @@ configuration is refused.
    and the object refuses to start when its own
    [`ctx.id.jurisdiction`](https://developers.cloudflare.com/durable-objects/api/id/) is not the expected one. This
    covers `FabrikaApplication`, `FabrikaService`, the jobs object of a Postgres application and the runner's own object.
-4. **After the deploy, from outside the application.** Place 3 runs in the application's bundle, so the platform does
-   not take its word. Cloudflare's API
-   [lists the objects](https://developers.cloudflare.com/api/resources/durable_objects/) of each Durable Object namespace of the application's Worker,
-   each with whether it holds data, and an id
-   [carries its jurisdiction](https://developers.cloudflare.com/durable-objects/api/id/#jurisdiction), which a Worker
-   reads with `idFromString(id).jurisdiction` without waking the object. A Worker of the platform's classifies every
-   listed id, whatever its name. An object that holds data outside, and is neither excepted nor recorded as left behind by
-   a move, marks the environment as violating and refuses its next deploy. A read that fails is "unknown" and is
-   repeated, not counted as a violation.
 
-When the setting is turned on, an environment may already hold more objects than the serving one: the rehearsal's and
-the originals of earlier side restores. One exception for the environment's objects (`durable_object:<app>@<env>`)
-covers those that existed when the report first listed them. An object found later needs its own, by the id the report
-names (`durable_object:<app>@<env>/<id>`), so a deploy that repairs the code creating them can pass.
+One exception for the environment's objects (`durable_object:<app>@<env>`) covers all of them, the rehearsal's and the
+originals of earlier side restores included.
 
-The first three stop a mistake before it happens. The fourth finds what got past them, after the fact.
+**What this leaves open.** The first two places are the platform's own. The third is the framework's code, and it runs
+inside the application's bundle. An application whose bundle goes around that code, or changes it, can open an object
+outside, and the platform does not notice. The report says what the application's Worker is bound with, not where each
+of its objects lies. So for Durable Objects the refusal guards against a mistake, an old framework and a wrong setting,
+not against an application that means to avoid it. An operator who has to exclude that reviews the application's code.
 
-The [export endpoint](https://developers.cloudflare.com/durable-objects/observability/export-database/) could answer the
-same question by name. It is not used: it finds only names Control knows, its limits are shared with the backups, and it
-may miss recent writes.
+A check from outside would close it: a Worker of the platform's reads the jurisdiction from the id of every object
+Cloudflare lists. It is not part of the first delivery, for two reasons a trial showed (below). Only a Worker bound to the
+application's own namespace can read the ids, so one that guards access to the application would also hold a way to its
+data. And the list lags behind the writes, so the check would find an object no sooner than at the next deploy.
 
 **Older parts of the system:**
 
@@ -232,8 +225,8 @@ in its way. Nothing moves by itself, an upgrade never moves data, and each move 
 Sections 1 to 3 on Cloudflare: the file, the refusal, the platform's own storage under the same file, the exceptions,
 and the list of every resource with where it lies. An installation without the file deploys exactly as before.
 
-Not in it: any move, and the checks of the other providers, which refuse the file until they have one. Everything old
-therefore stays where it is, under an exception, and so do the limits listed under "What `eu` does not promise".
+Not in it: any move, the check of objects from outside the application (section 3), and the checks of the other
+providers, which refuse the file until they have one. Everything old therefore stays where it is, under an exception, and so do the limits listed under "What `eu` does not promise".
 
 ## Consequences
 
@@ -264,7 +257,6 @@ therefore stays where it is, under an exception, and so do the limits listed und
 - The point-in-time history of an object or a D1 database in `eu` is itself kept in `eu`. Not stated separately.
 - A constraint added to an existing container application takes effect on its next start, and `eu` there (EEUR and WEUR)
   means EU member states only. The page calls it EU data residency and lists only the regions.
-- How soon a new object appears in the namespace's list. In the trial below it was not there after two minutes.
 - R2's `CopyObject` cannot cross jurisdictions. Inferred from the S3 host's rule.
 - A D1 export's temporary file: where it is kept is not documented.
 - Whether two buckets of one name may exist in two jurisdictions. The move uses a new name, so it does not matter.
@@ -280,6 +272,7 @@ Throwaway Workers, databases and queues, 2026-12-26, since deleted:
 - An object reads its own `ctx.id.jurisdiction` in the constructor and in a method: `eu`, or nothing without one.
 - `idFromString(id).jurisdiction` works only through a binding to the id's own namespace. Through another namespace every
   id throws. So Control cannot read ids itself; only a Worker bound to the application's namespace can.
+- A new object was not in the namespace's list two minutes after its first write. When it appears was not found out.
 - Cloudflare reports the jurisdiction of a D1 database and of a queue, in the list too, and refuses a second D1
   database of one name whatever its jurisdiction.
 - The export endpoint finds an object in `eu` by its name and jurisdiction. An export without a bookmark, taken within
