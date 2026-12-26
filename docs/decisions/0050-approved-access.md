@@ -433,6 +433,14 @@ a change it has no finer rule for (`valueChange`, a union, an equivalent rewrite
 closer-review mark, so it alone does not make a run wait. A closer-review line names its reason (below), so the mark is the result of a rule
 the approver can read, never a label. On an unprotected environment the run publishes at once, with the same lines.
 
+**A relay step that grows does not wait.** A step that takes or answers more, a new step and a longer time limit of a
+step ([ADR-0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)) each widen without a
+closer-review mark, so none of them alone makes a run wait. A step answers the relay's handler, not the caller, and a
+public endpoint that answers more does not wait either, although it answers whoever calls it. A wait would not catch the
+larger risk: a handler can start to pass on what a step already answers with no change of the contract. What decides how
+far a relay reaches does wait: a new relay or method, an action it gains, a new `egress` origin and a new or changed
+token issuer. A stricter rule would have to cover public endpoints and relay steps together.
+
 **An endpoint's input and output are compared by the values they admit.** A change that can only admit
 fewer values narrows: an enum that loses a value, a lowered maximum, a raised minimum, an added pattern, a
 field that becomes required or loses `null`. Every other change widens: a literal that becomes an enum, an
