@@ -1291,6 +1291,19 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		await lease.release()
 	})
 
+	test("the objects' jurisdiction: recorded once under the lease, and kept by a restore that moves the pointer", async () => {
+		await db.registry.createApp({ id: 'placed', repoUrl: 'https://github.com/acme/placed.git' })
+		await db.registry.upsertAppEnv(providerEnvironment('placed', 'prod'))
+		const fence = { holder: 'the-run', nowMs: Date.now() }
+		expect(await new SqlDeployLocks(raw).acquire(runLeaseKey('placed', 'prod'), fence.holder, LEASE_TTL_MS)).toBe(true)
+		const objects = db.applicationObjects
+		expect(await objects.recordJurisdiction('placed', 'prod', 'eu', { ...fence, holder: 'another' })).toBe(false)
+		expect(await objects.recordJurisdiction('placed', 'prod', 'eu', fence)).toBe(true)
+		expect(await objects.recordJurisdiction('placed', 'prod', 'us', fence)).toBe(false)
+		expect(await objects.set('placed', 'prod', { serving: 'application-x', listed: ['application', 'application-x'] }, fence)).toBe(true)
+		expect(await objects.get('placed', 'prod')).toMatchObject({ jurisdiction: 'eu', serving: 'application-x' })
+	})
+
 	test('operations catalog: a reconcile is recorded only while its writer holds the catalog lease', async () => {
 		await reset()
 		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })

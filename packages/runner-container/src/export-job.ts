@@ -108,7 +108,7 @@ async function writeDump(job: DatabaseExportJob, path: string, deps: ExportJobDe
 		accountId: job.accountId,
 		apiToken: job.apiToken,
 		bucket: job.bucket,
-		...(job.bucketJurisdiction === undefined ? {} : { bucketJurisdictions: [job.bucketJurisdiction] }),
+		...(job.bucketJurisdiction === undefined ? {} : { bucketJurisdiction: job.bucketJurisdiction }),
 		fetch: deps.fetch,
 		sleep: deps.sleep,
 	})

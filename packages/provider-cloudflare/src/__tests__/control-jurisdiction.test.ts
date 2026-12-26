@@ -135,10 +135,10 @@ describe("where Control says an environment's objects are", () => {
 		workers: { 'prod-notes-proxy': ISSUER, 'prod-notes': ISSUER },
 		workerBindings: { 'prod-notes-proxy': PROXY, 'prod-notes': variables },
 	})
-	const placed = (account: FakeCloudflareAccount, setting: DataJurisdictionSetting = EU): Promise<string | null> => {
+	const placed = (account: FakeCloudflareAccount, setting: DataJurisdictionSetting = EU, framework?: string): Promise<string | null> => {
 		const { provider } = control({ dataJurisdiction: setting, cloudflareFetch: fakeCloudflareApi(account) })
 		if (provider.objectJurisdiction === undefined) throw new Error('an installation with the setting answers it')
-		return provider.objectJurisdiction({ environment: deployInput().environment, signal })
+		return provider.objectJurisdiction({ environment: deployInput(framework).environment, signal })
 	}
 
 	test('in the jurisdiction for a new environment, beside other deployments', async () => {
@@ -153,6 +153,18 @@ describe("where Control says an environment's objects are", () => {
 		expect(await placed(deployed([variable]))).toBe('eu')
 		expect(await placed(deployed([variable]), { jurisdiction: null, exceptions: [] })).toBe('eu')
 		await expect(placed(deployed([{ ...variable, text: 'mars' }]))).rejects.toThrow('names no jurisdiction')
+	})
+
+	test('outside for a new environment on a release that cannot reach it, which only an exception then deploys', async () => {
+		expect(await placed({}, EU, '0.9.0-dev.50')).toBeNull()
+	})
+
+	test("by the Worker the environment's proxy binds, whatever its config named it", async () => {
+		const account: FakeCloudflareAccount = {
+			workers: { 'prod-notes-proxy': ISSUER, 'prod-legacy': ISSUER },
+			workerBindings: { 'prod-notes-proxy': [{ type: 'service', name: 'APP', service: 'prod-legacy' }] },
+		}
+		expect(await placed(account)).toBeNull()
 	})
 
 	test('nowhere it can name when a Worker holds objects and no proxy names it', async () => {
@@ -187,6 +199,13 @@ describe('the buckets Control reaches itself', () => {
 		const untold: string[] = []
 		expect(await hostOf(uploads({ seen: untold }))).toBe(`${ACCOUNT}.r2.cloudflarestorage.com`)
 		expect(untold).toEqual([])
+	})
+
+	test('an import finds a source bucket in the jurisdiction, and none where there is none', async () => {
+		const account = { r2: ['prod-notes-files'], jurisdictions: { 'r2_bucket:prod-notes-files': 'eu' } }
+		const { provider } = control({ dataJurisdiction: EU, cloudflareFetch: fakeCloudflareApi(account) })
+		expect(await provider.filesRelocation?.location('prod-notes-files', signal)).toBe('eeur')
+		expect(await provider.filesRelocation?.location('prod-crm-files', signal)).toBeNull()
 	})
 
 	test('a bucket left in the jurisdiction counts as what remains of an environment', async () => {

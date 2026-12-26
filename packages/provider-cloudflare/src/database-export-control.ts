@@ -6,7 +6,7 @@ import type { ProviderDatabaseExports } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { DATA_JURISDICTIONS } from './data-jurisdiction'
 import { type DatabaseExportJob, databaseExportPartsKey, type DatabaseExportStatus } from './database-export'
-import { boundObjectJurisdiction } from './object-jurisdiction'
+import { boundObjectJurisdiction } from './bound-objects'
 import { applicationScript, readSettings, type WorkerSecretsOptions } from './worker-secrets'
 
 /** The runner Worker's half, bound by the composition root; it presents the runner key itself. */

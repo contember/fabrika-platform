@@ -127,11 +127,7 @@ describe('a database export job', () => {
 		const urls: URL[] = []
 		const fetch = (url: string, init?: RequestInit): Promise<Response> => {
 			urls.push(new URL(url))
-			if (!url.endsWith('/r2/buckets/app-files')) return deps.fetch(url, init)
-			const inside = new Headers(init?.headers).get('cf-r2-jurisdiction') === 'eu'
-			return Promise.resolve(
-				Response.json({ success: inside, errors: [], result: inside ? { name: 'app-files' } : null }, { status: inside ? 200 : 404 }),
-			)
+			return deps.fetch(url, init)
 		}
 		expect(await runDatabaseExport({ ...job, objectJurisdiction: 'eu', bucketJurisdiction: 'eu' }, { ...deps, fetch })).toEqual({ state: 'succeeded' })
 		expect(urls.find((url) => url.pathname.endsWith('/export'))?.searchParams.get('jurisdiction')).toBe('eu')

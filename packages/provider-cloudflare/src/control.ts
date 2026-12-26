@@ -36,6 +36,7 @@ import {
 	recordsMigrationBookmark,
 	runsInObject,
 	servesDataOperations,
+	servesObjectJurisdiction,
 	servesOps,
 	servesPostgresDatabase,
 	servesRawSql,
@@ -632,7 +633,9 @@ const objectJurisdictionOf =
 	async ({ environment, signal }) => {
 		const self = { app: environment.appId, env: environment.env }
 		const installation = await options.installationApps?.(signal) ?? []
-		return environmentObjectJurisdiction(cloudflareApi(options), { self, installation, namePrefix: options.namePrefix ?? '' }, created, signal)
+		// A release that cannot reach a jurisdiction creates its objects outside, where only an exception lets it.
+		const inside = environment.access !== undefined && servesObjectJurisdiction(applicationRelease(environment.access)) ? created : null
+		return environmentObjectJurisdiction(cloudflareApi(options), { self, installation, namePrefix: options.namePrefix ?? '' }, inside, signal)
 	}
 
 /** Build the Cloudflare control capability over its runner and source-resolution ports. */

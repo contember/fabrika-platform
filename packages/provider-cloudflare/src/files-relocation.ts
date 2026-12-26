@@ -122,6 +122,8 @@ export function createR2S3Client(options: WorkerSecretsOptions): R2S3Client {
 	/** The host that serves `bucket`: R2 has one for each jurisdiction, and each reaches only its own buckets. */
 	const originOf = async (bucket: string, signal: AbortSignal): Promise<string> => {
 		const outside = `https://${options.accountId}.r2.cloudflarestorage.com`
+		const within = (jurisdiction: DataJurisdiction) => `https://${options.accountId}.${jurisdiction}.r2.cloudflarestorage.com`
+		if (options.bucketJurisdiction !== undefined) return within(options.bucketJurisdiction)
 		const jurisdictions = options.bucketJurisdictions ?? []
 		if (jurisdictions.length === 0) return outside
 		const known = origins.get(bucket)
@@ -130,7 +132,7 @@ export function createR2S3Client(options: WorkerSecretsOptions): R2S3Client {
 		for (const jurisdiction of [null, ...jurisdictions]) {
 			const init = { method: 'GET', nullOn: 404, bucketJurisdiction: jurisdiction, signal }
 			if (await cloudflareResult(options, `reading the R2 bucket ${bucket}`, url, init) === null) continue
-			const origin = jurisdiction === null ? outside : `https://${options.accountId}.${jurisdiction}.r2.cloudflarestorage.com`
+			const origin = jurisdiction === null ? outside : within(jurisdiction)
 			origins.set(bucket, origin)
 			return origin
 		}
