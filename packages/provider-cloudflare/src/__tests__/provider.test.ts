@@ -4445,7 +4445,7 @@ const servingArtifact = (service: Partial<ServiceArtifact> = {}): ContractArtifa
 })
 
 describe('the hub of live connections on Cloudflare (ADR-0105)', () => {
-	const BELOW = '0.9.0-dev.113'
+	const BELOW = '0.9.0-dev.114'
 	const uploads = (): string[] => rec.commands.map((command) => command.args.join(' ')).filter((args) => args.startsWith('deploy '))
 	const objects = (bindings: readonly { name: string; class_name: string; script_name: string }[]): Bindable => ({
 		configureBinding: ({ config }) => ({ ...config, durable_objects: { bindings: [...(config.durable_objects?.bindings ?? []), ...bindings] } }),
