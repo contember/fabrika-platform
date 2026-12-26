@@ -77,7 +77,8 @@ The installation's own repository, the one `fabrika platform init` generates, ge
   fix is not stuck behind a move, and a lasting need such as logs is looked at again whenever its date comes.
 - **It cannot disappear silently.** Each platform Worker (IAM, Operations, the runner, Control) carries the value as
   `FABRIKA_DATA_JURISDICTION`. A stage reads it from the Worker it is about to replace, and refuses to deploy without
-  the file when that Worker has one. Ending it takes an explicit `"jurisdiction": null`.
+  the file when that Worker has one. Ending it takes an explicit `"jurisdiction": null`. The file then stays and the
+  Workers carry `none`, because the stores inside have to be found there afterwards.
 - **It may change later.** Turning it on moves nothing: what lies outside is then a violation, which needs a move or an
   exception. Turning it off moves nothing either.
 - While it is set it replaces the location hint for new resources. A hint cannot widen it.
@@ -248,8 +249,8 @@ therefore stays where it is, under an exception, and so do the limits listed und
 - An `eu` installation cannot use a Cloudflare feature until that feature has a jurisdiction or an exception.
 - **An existing Cloudflare installation** upgrades by raising `fabrika.ref`, and nothing changes for it, because it has
   no file. To turn the setting on, the operator re-runs `init --data-jurisdiction=eu`. That writes the file and a
-  workflow that reads it and also runs when it changes. A file added by hand under the old workflow would be ignored, so
-  the console shows "states no jurisdiction" until Control really has one. The report lists what lies outside, the
+  workflow that also runs when only the file changes. Under an older workflow a file added by hand is read by the next run,
+  but its push starts none. The console shows the setting only once Control has it. The report lists what lies outside, the
   operator writes the exceptions, and only then does the next deploy pass. The runner deploys before Control, as in
   every platform deploy.
 - **The containers' `default` scheduling policy is
@@ -263,11 +264,7 @@ therefore stays where it is, under an exception, and so do the limits listed und
 - The point-in-time history of an object or a D1 database in `eu` is itself kept in `eu`. Not stated separately.
 - A constraint added to an existing container application takes effect on its next start, and `eu` there (EEUR and WEUR)
   means EU member states only. The page calls it EU data residency and lists only the regions.
-- Which binding `idFromString` needs. The page on ids says any namespace's, the page on
-  [namespaces](https://developers.cloudflare.com/durable-objects/api/namespace/#idfromstring) says the same one's. If
-  any will do, Control reads ids itself. If not, the environment's proxy Worker, which is the platform's, gets the
-  binding.
-- How soon a new object appears in the namespace's list.
+- How soon a new object appears in the namespace's list. In the trial below it was not there after two minutes.
 - R2's `CopyObject` cannot cross jurisdictions. Inferred from the S3 host's rule.
 - A D1 export's temporary file: where it is kept is not documented.
 - Whether two buckets of one name may exist in two jurisdictions. The move uses a new name, so it does not matter.
@@ -275,6 +272,18 @@ therefore stays where it is, under an exception, and so do the limits listed und
   [compatibility page](https://developers.cloudflare.com/data-localization/compatibility/) calls it unsupported, and
   D1's own page does not mention a limit.
 - The hints `weur` and `eeur` are not documented as EU only. This decision treats them as outside.
+
+### Settled by a trial on a real account
+
+Throwaway Workers, databases and queues, 2026-12-26, since deleted:
+
+- An object reads its own `ctx.id.jurisdiction` in the constructor and in a method: `eu`, or nothing without one.
+- `idFromString(id).jurisdiction` works only through a binding to the id's own namespace. Through another namespace every
+  id throws. So Control cannot read ids itself; only a Worker bound to the application's namespace can.
+- Cloudflare reports the jurisdiction of a D1 database and of a queue, in the list too, and refuses a second D1
+  database of one name whatever its jurisdiction.
+- The export endpoint finds an object in `eu` by its name and jurisdiction. An export without a bookmark, taken within
+  about a minute of the first write, was an empty database and not an error.
 
 ## Alternatives considered
 
