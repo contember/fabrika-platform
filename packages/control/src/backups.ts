@@ -11,6 +11,7 @@ import {
 	backupExpired,
 	type DataOperationDeps,
 	type DataOperationOutcome,
+	PASS_ACTOR,
 	recordedMaintenance,
 	REHEARSAL_INTERVAL_S,
 	servesMeanwhile,
@@ -33,8 +34,6 @@ export const BACKUP_FAILING_REPORT_S = 12 * 60 * 60
 const BACKUP_REFUSED_REPORT_S = { every: 60 * 60, within: 5 * 60 }
 /** Database exports running at once: Cloudflare serves two of an account, and the other is left to a person's. */
 export const BACKUP_EXPORTS = 1
-/** The actor a scheduled backup records. */
-export const BACKUP_SCHEDULE_ACTOR = 'schedule'
 
 /**
  * One pass's bounds: it stops sending dump and import requests this long after it began, so its last request ends
@@ -127,7 +126,7 @@ export async function runBackupSchedule(deps: BackupScheduleDeps): Promise<Backu
 		let left = false
 		let started: DataOperationOutcome | null = null
 		const created = await turn(summary, row, async () => {
-			started = await startBackup(driving, { appId: row.app_id, env: row.env, actor: BACKUP_SCHEDULE_ACTOR })
+			started = await startBackup(driving, { appId: row.app_id, env: row.env, actor: PASS_ACTOR })
 			if (started.kind !== 'started') return started
 			const driven = await advanceDataOperation(driving, started.operation.id)
 			left = driven?.kind === 'driven' && driven.operation.step === 'backup' && servesMeanwhile(driven.operation)

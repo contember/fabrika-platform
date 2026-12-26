@@ -964,6 +964,14 @@ function ClosedFence() {
 /** Where a restore that went wrong left the data: the fact an operator needs before choosing a recovery. */
 export function RestoreSituation({ operation }: { operation: DataOperationDto }) {
 	if (operation.kind !== 'restore') return null
+	if (operation.errorCode === 'no_progress') {
+		return (
+			<p>
+				The restore made no progress for about an hour, so the platform stopped it. The recovery after it opens the original again, with its data as it
+				was. When the application runs an older framework, deploy it with a newer one before you try again.
+			</p>
+		)
+	}
 	if (RESTORE_BACK_STEPS.some((entry) => entry.step === operation.step)) {
 		return (
 			<p>

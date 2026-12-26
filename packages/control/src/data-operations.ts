@@ -70,6 +70,7 @@ import {
 	parseOpsStaleRefusal,
 	parseOpsStateAck,
 	parseOpsView,
+	sha256Hex,
 } from '@fabrika/auth-core'
 import type { DataOperationDto } from '@fabrika/control-contract'
 import { type DeployLocks, uuidv7 } from '@fabrika/platform'
@@ -400,6 +401,14 @@ export const RESTORE_BACKUP_EXPIRED_CODE = 'backup_expired'
  * import would replace data: the clone is wiped and the original opens again.
  */
 export const HOLDS_ROWS_CODE = 'holds_rows'
+/** Who starts what the maintenance pass starts by itself: a day's backup, the recovery of a restore without progress. */
+export const PASS_ACTOR = 'schedule'
+/** The maintenance pass opened the original of a restore that recorded no progress over `NO_PROGRESS_PASSES`. */
+export const NO_PROGRESS_CODE = 'no_progress'
+/** A pass runs every five minutes and records each answered step, so this is about an hour without a single answer. */
+export const NO_PROGRESS_PASSES = 12
+/** The steps of a restore that work on data while the original is frozen and before the clone serves or opens. */
+const FROZEN_STEPS: ReadonlySet<DataOperationStep> = new Set(['backup', 'verify', 'import'])
 /**
  * An import's keys file of the stored files it copies is absent, or not the digest or the number of keys a person
  * approved; found before anything was frozen, the environment stays open.
@@ -1029,41 +1038,43 @@ export interface StartRecoveryInput {
  * other one is driven in this call, and the pass carries on one this call left running.
  */
 export async function startRecovery(deps: DataOperationDeps, input: StartRecoveryInput): Promise<DataOperationOutcome> {
-	return await underLease(deps, input, async (driver) => {
-		const stuck = await driver.read(input.operationId)
-		if (stuck === null || stuck.app_id !== input.appId || stuck.env !== input.env) return { kind: 'refused', reason: 'not_recoverable' }
-		const interrupted = input.resolution === 'rollback'
-			? await driver.recovered(stuck.id)
-			: await driver.stuckOn(stuck, input.resolution)
-		if (interrupted === null) return { kind: 'refused', reason: 'not_recoverable' }
-		const recoverable = input.resolution === 'rollback'
-			? rollbackOf(interrupted) !== 'ineligible'
-				&& (await deps.repositories.dataOperations.latestBookmarkMigration(input.appId, input.env))?.id === interrupted.id
-			: (interrupted.state === 'running' && !servesMeanwhile(interrupted)) || (interrupted.state === 'failed' && input.resolution === 'open')
-		if (!recoverable) return { kind: 'refused', reason: 'not_recoverable' }
-		// Nor is a recovery of such a backup resumed again: the first one goes on by itself.
-		if (input.resolution === 'resume' && servesMeanwhile(await driver.recovered(interrupted.id))) return { kind: 'refused', reason: 'not_recoverable' }
-		const newest = await latestOperation(deps, input)
-		const latest = newest?.id === interrupted.id ? newest : await yielded(deps, driver, input)
-		if (latest !== null && latest.id !== interrupted.id && latest.state === 'running') return { kind: 'refused', reason: 'operation_running' }
-		const generation = await deps.repositories.dataOperations.allocateGeneration(input.appId, input.env)
-		const created = await driver.create({
-			id: input.held?.id ?? uuidv7(),
-			appId: input.appId,
-			env: input.env,
-			kind: 'recovery',
-			step: 'reconcile',
-			// A rollback keeps the object `inspect` until the failed version's instance is gone, whose boot would migrate again.
-			targetMode: input.resolution === 'rollback' ? 'inspect' : 'closed',
-			generation,
-			actor: input.actor,
-			recovers: { operationId: interrupted.id, resolution: input.resolution },
-		})
-		// Resuming a restore or a relocation runs its deploys, each up to the runner's deadline, and the rest of it: the
-		// maintenance pass owns that, as it owns the operation itself (`startRestore`), so no request's lifetime bounds it.
-		if (input.resolution === 'resume' && PASS_OWNED.has((await driver.recovered(created.id)).kind)) return { kind: 'started', operation: created }
-		return await driver.run(created.id, false)
+	return await underLease(deps, input, async (driver) => await recover(deps, driver, input))
+}
+
+async function recover(deps: DataOperationDeps, driver: OperationDriver, input: StartRecoveryInput): Promise<DataOperationOutcome> {
+	const stuck = await driver.read(input.operationId)
+	if (stuck === null || stuck.app_id !== input.appId || stuck.env !== input.env) return { kind: 'refused', reason: 'not_recoverable' }
+	const interrupted = input.resolution === 'rollback'
+		? await driver.recovered(stuck.id)
+		: await driver.stuckOn(stuck, input.resolution)
+	if (interrupted === null) return { kind: 'refused', reason: 'not_recoverable' }
+	const recoverable = input.resolution === 'rollback'
+		? rollbackOf(interrupted) !== 'ineligible'
+			&& (await deps.repositories.dataOperations.latestBookmarkMigration(input.appId, input.env))?.id === interrupted.id
+		: (interrupted.state === 'running' && !servesMeanwhile(interrupted)) || (interrupted.state === 'failed' && input.resolution === 'open')
+	if (!recoverable) return { kind: 'refused', reason: 'not_recoverable' }
+	// Nor is a recovery of such a backup resumed again: the first one goes on by itself.
+	if (input.resolution === 'resume' && servesMeanwhile(await driver.recovered(interrupted.id))) return { kind: 'refused', reason: 'not_recoverable' }
+	const newest = await latestOperation(deps, input)
+	const latest = newest?.id === interrupted.id ? newest : await yielded(deps, driver, input)
+	if (latest !== null && latest.id !== interrupted.id && latest.state === 'running') return { kind: 'refused', reason: 'operation_running' }
+	const generation = await deps.repositories.dataOperations.allocateGeneration(input.appId, input.env)
+	const created = await driver.create({
+		id: input.held?.id ?? uuidv7(),
+		appId: input.appId,
+		env: input.env,
+		kind: 'recovery',
+		step: 'reconcile',
+		// A rollback keeps the object `inspect` until the failed version's instance is gone, whose boot would migrate again.
+		targetMode: input.resolution === 'rollback' ? 'inspect' : 'closed',
+		generation,
+		actor: input.actor,
+		recovers: { operationId: interrupted.id, resolution: input.resolution },
 	})
+	// Resuming a restore or a relocation runs its deploys, each up to the runner's deadline, and the rest of it: the
+	// maintenance pass owns that, as it owns the operation itself (`startRestore`), so no request's lifetime bounds it.
+	if (input.resolution === 'resume' && PASS_OWNED.has((await driver.recovered(created.id)).kind)) return { kind: 'started', operation: created }
+	return await driver.run(created.id, false)
 }
 
 /** The kinds only the maintenance pass drives, since their steps deploy (`runBackupSchedule`). */
@@ -1072,7 +1083,8 @@ const PASS_OWNED: ReadonlySet<DataOperationKind> = new Set(['restore', 'relocate
 /**
  * Continue a running operation after its holder died (a Control restart): take the lease, fence the object at a
  * generation above every reserved one in the mode the record requires, then carry on from the recorded step. Only the
- * environment's newest operation, still running, advances here; an older one resumes only through its recovery.
+ * environment's newest operation, still running, advances here; an older one resumes only through its recovery. A
+ * restore without progress is opened past instead, as `fabrika env recover … open` would.
  */
 export async function advanceDataOperation(deps: DataOperationDeps, operationId: string): Promise<DataOperationOutcome | null> {
 	const row = await deps.repositories.dataOperations.get(operationId)
@@ -1082,6 +1094,9 @@ export async function advanceDataOperation(deps: DataOperationDeps, operationId:
 		const current = await driver.read(row.id)
 		const latest = await latestOperation(deps, target)
 		if (current?.state !== 'running' || latest?.id !== row.id) return { kind: 'refused', reason: 'superseded' }
+		if (await driver.stalled(current)) {
+			return await recover(deps, driver, { ...target, operationId: current.id, resolution: 'open', actor: PASS_ACTOR })
+		}
 		return await driver.run(row.id, true)
 	})
 }
@@ -2708,7 +2723,7 @@ class OperationDriver {
 	/** The recovery records `objects` as the pointer in the batch that moves it to `open`, then retires the chain. */
 	private async settleRecovery(row: DataOperationRow, objects: { readonly serving: string; readonly listed: readonly string[] }): Promise<Step> {
 		const settled = await this.advance(row, { step: 'open', targetMode: 'open', objects })
-		await this.retireChain(settled, 'recovered_open')
+		await this.retireChain(settled, row.actor === PASS_ACTOR ? NO_PROGRESS_CODE : 'recovered_open')
 		await this.finish(settled)
 		return { kind: 'done', result: 'succeeded' }
 	}
@@ -3997,6 +4012,31 @@ class OperationDriver {
 			operation = await this.require(operation.recovers_operation_id)
 		}
 		return operation
+	}
+
+	/**
+	 * Whether the restore `current` drives, itself or as its resumption, stands where it stood `NO_PROGRESS_PASSES` passes
+	 * ago, its original frozen; otherwise counts this pass. The count belongs to `current` and to the progress on record, so
+	 * an answered step or a person's resume starts it again.
+	 */
+	async stalled(current: DataOperationRow): Promise<boolean> {
+		if (current.kind === 'recovery' && recoveryResolution(current) !== 'resume') return false
+		const operation = await this.recovered(current.id)
+		if (operation.kind !== 'restore' || operation.state !== 'running' || !FROZEN_STEPS.has(operation.step)) return false
+		const restore = await this.restoreOf(operation)
+		const backup = await this.backupOf(operation)
+		const parts = await this.backups.parts(backup.id)
+		const progress = sha256Hex(JSON.stringify([
+			current.id,
+			operation.step,
+			[parts.length, backup.parts, backup.rehearsal_step, backup.rehearsal_cursor],
+			[parts.filter((part) => part.deferred !== null).length, parts.filter((part) => part.linked === 1).length],
+			[restore.import_step, restore.import_part, restore.import_cursor],
+		]))
+		const passes = restore.stalled_at === progress ? restore.stalled_passes : 0
+		if (passes >= NO_PROGRESS_PASSES) return true
+		this.lease.assertWritten(await this.deps.repositories.restores.stalled(restore.operation_id, passes + 1, progress, this.lease.fence()))
+		return false
 	}
 
 	/**

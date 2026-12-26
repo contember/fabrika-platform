@@ -581,7 +581,8 @@ other environment, before the provider prepares anything, and the write maps a r
   repeats the same generation and mode. A successor (`advanceDataOperation`, or a recovery's resumed operation) first
   publishes a generation above every reserved one in the recorded mode. `advanceDataOperation` drives only the
   environment's newest running operation, and a succeeding recovery retires every operation still running in the chain
-  it recovers, so the newest record is the object's mode. A 409 naming a higher generation is adopted once, behind a
+  it recovers, so the newest record is the object's mode. A pass that finds a restore's recorded progress unchanged over
+  `NO_PROGRESS_PASSES` with the original frozen starts the `open` recovery itself (`stalled`). A 409 naming a higher generation is adopted once, behind a
   fenced write; any other 409 fails the operation `stale_generation`. A lost lease stops it with no further write or
   request. `executeDeploy` refuses an environment whose recorded mode (`recordedMaintenance`) is not `open`; the only
   deploy of such an environment is `executeDeployUnderLease`, which runs under the operation's live lease and never
