@@ -12,7 +12,8 @@ import { type HubSocket, type LiveCaller, type LiveConnection, LiveHub } from '.
 import { type RunSql, SqlChangeLog } from '../live/log.js'
 import { callerSchema, changeSchema, endsSchema, LIVE_TELL_MS, type LivePort, liveUnavailable } from '../live/port.js'
 import { LIVE_CLOSE, LIVE_PING, LIVE_PONG } from '../live/protocol.js'
-import { boundObject, proxySecretOf } from './bindings.js'
+import { proxySecretOf } from './bindings.js'
+import { boundObject } from './bound-object.js'
 import { CLOUDFLARE_LIVE_BINDING } from './names.js'
 
 /** What the object needs of a server's WebSocket; workerd's fits it. */

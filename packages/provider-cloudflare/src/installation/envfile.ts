@@ -26,6 +26,9 @@ const ACCOUNT_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 /** This run's env file, bound by `openEnvFile` — the single source of the path. */
 let envFilePath: string | undefined
 
+/** The variables this run took from its env file, because its environment set none. */
+const resumed = new Set<string>()
+
 /** `$XDG_CONFIG_HOME/fabrika/cloudflare/<account>`, falling back to `~/.config`. */
 export function accountEnvDirectory(account: string): string {
 	if (!ACCOUNT_SEGMENT.test(account)) {
@@ -55,11 +58,13 @@ export async function openEnvFile(account: string): Promise<string> {
 	}
 	const path = join(directory, '.env')
 	const file = Bun.file(path)
+	resumed.clear()
 	if (await file.exists()) {
 		for (const [key, value] of Object.entries(parseEnvFile(await file.text()))) {
 			const current = process.env[key]
 			if (current === undefined || current === '') {
 				process.env[key] = value
+				resumed.add(key)
 			}
 		}
 	}
@@ -73,6 +78,11 @@ export function envPath(): string {
 		throw new Error('The installer env file is not open yet — call openEnvFile(account) first.')
 	}
 	return envFilePath
+}
+
+/** Whether `name` came from the env file an earlier run wrote, not from this run's environment. */
+export function resumedFromEnvFile(name: string): boolean {
+	return resumed.has(name)
 }
 
 /** Read an env var, returning undefined for unset OR empty. Dynamic access by design (no literal-key lint). */

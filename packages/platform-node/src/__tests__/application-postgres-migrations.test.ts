@@ -595,6 +595,38 @@ describe.skipIf(!hasPostgres)('database code in an application schema, checked b
 		expect(later.map((row) => row.violation)).not.toContain('trigger deals.noop (no migration declares it)')
 	})
 
+	test('a new framework migration runs over code that the applied migrations of the application declare, and over no other', async () => {
+		const { migrations, db } = application()
+		const files = [
+			migration(
+				'20261008120000_init.sql',
+				`CREATE TABLE deals (id text PRIMARY KEY, title text);
+				CREATE VIEW titles AS SELECT title FROM deals;
+				CREATE FUNCTION deal_kept() RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN RETURN NEW; END $body$;
+				CREATE TRIGGER deal_kept BEFORE UPDATE ON deals FOR EACH ROW EXECUTE FUNCTION deal_kept();`,
+			),
+		]
+		const framework = [migration('0001_first.sql', 'CREATE TABLE first (id text)')]
+		const release = (...added: readonly PostgresMigration[]) => {
+			const plan = migrations.plan(files)
+			return applyPostgresMigrations(db, {
+				...plan,
+				bundles: [{ name: 'fabrika', migrations: [...framework, ...added] }, ...plan.bundles],
+				application: { schema: migrations.schema, lockTimeoutMs: 10_000, statementTimeoutMs: 60_000, frameworkBundle: 'fabrika' },
+			})
+		}
+		await release()
+		expect(await release(migration('0002_second.sql', 'CREATE TABLE second (id text)'))).toEqual(['fabrika/0002_second.sql'])
+		// Of a file that has not run yet nothing may be there.
+		files.push(migration('20261009120000_later.sql', 'CREATE VIEW later AS SELECT title FROM deals'))
+		await db.prepare(`CREATE VIEW ${migrations.schema}.later AS SELECT title FROM ${migrations.schema}.deals`).run()
+		await expect(release(migration('0002_second.sql', 'CREATE TABLE second (id text)'), migration('0003_third.sql', 'CREATE TABLE third (id text)')))
+			.rejects.toThrow(
+				'Postgres migration fabrika/0003_third.sql was rolled back: the schema would hold database code that escapes it or that no '
+					+ 'migration declares: view later (no migration declares it)',
+			)
+	})
+
 	test('every run checks the schema, also with nothing to apply: an object created outside a migration fails it', async () => {
 		const { migrations, db } = application()
 		const files = [migration('20261008120000_init.sql', 'CREATE TABLE deals (id text PRIMARY KEY)')]

@@ -52,6 +52,9 @@ bun run bootstrap
   backstop, whose thrown callbacks `@cloudflare/containers` drops (`backstopTick` reschedules instead).
   A malformed `status.json` reads as failed. The dry-run flag on a persisted status comes from the job
   (relay) or DO storage, never from the container.
+- **A run's object lies in the installation's data jurisdiction** (ADR-0113). `FABRIKA_DATA_JURISDICTION`, which the
+  platform deploy writes, is part of the id `runnerInstanceId` answers, and `startDeploy` and `startExport` refuse an
+  instance that lies elsewhere. Unset, or `none` after the setting ended, `jurisdiction()` is never called: local runtimes do not implement it.
 - **A database export job has no run** (`startExport`, `exportStatus`, `src/export-run.ts`): its container is keyed to the
   dump's id, its outcome lives in the Durable Object's storage, and Control asks for it. It has its own limit,
   `EXPORT_DEADLINE_MS`, and `exportCheck` ends a job whose container hung or was replaced.

@@ -12,6 +12,7 @@ import {
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
 import { Modal } from '../../components/Modal'
+import { reloadable, useReload } from '../../components/Reloadable'
 import { Chip, type Lamp, Status, StatusLamp } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import {
@@ -29,7 +30,7 @@ import {
 	type DataRehearsalOutcome,
 	type MaintenanceMode,
 } from '../../lib/api'
-import { holdsAtApp, holdsGlobally, mayDo, mayOpen, opensApplications } from '../../lib/console-access'
+import { holdsAtApp, holdsGlobally, mayDo, mayOpen } from '../../lib/console-access'
 import { useConsoleAccess } from '../../lib/console-caller'
 import { type EnvironmentState, needsDataAttention } from '../../lib/environment-state'
 import { fmtAgo, fmtBytes, fmtDate, fmtStamp } from '../../lib/format'
@@ -342,11 +343,11 @@ export default createPage()
 		return { data, frame }
 	})
 	.route('/apps/:id/data/:env')
-	.render(({ data, params, invalidate }) =>
+	.render(reloadable(({ data, params, invalidate }) =>
 		data.frame === null
 			? <DataPage appId={params.id} env={params.env} data={data.data} onChanged={invalidate} />
 			: <DataTab frame={data.frame} env={params.env} data={data.data} onChanged={invalidate} />
-	)
+	))
 
 function needsAttention(state: EnvironmentState | undefined): boolean {
 	return state !== undefined && needsDataAttention(state)
@@ -405,6 +406,7 @@ function DataTab({ frame, env, data, onChanged }: {
 	)
 }
 
+/** The page of a data reader who does not manage the application, so it leads back to their environments. */
 export function DataPage(
 	{ appId, env, data, onChanged }: {
 		appId: string
@@ -416,9 +418,12 @@ export function DataPage(
 	return (
 		<>
 			<div className="page-head">
-				<BackLink appId={appId} />
+				<Link to="data" className="back-link">
+					<Icon name="chevron-left" size={14} />
+					All environments
+				</Link>
 				<h1>
-					Data <Chip>{env}</Chip>
+					Data <Chip>{appId}</Chip> <Chip>{env}</Chip>
 				</h1>
 				<p className="hint">What this environment's data holds and admits, and the operations the platform ran on it.</p>
 			</div>
@@ -438,17 +443,6 @@ export function DataPage(
 	)
 }
 
-/** A data reader may hold no global `app.manage`, so the application page is linked only for one who does. */
-function BackLink({ appId }: { appId: string }) {
-	if (!opensApplications(useConsoleAccess())) return null
-	return (
-		<Link to="apps/detail" params={{ id: appId }} className="back-link">
-			<Icon name="chevron-left" size={14} />
-			{appId}
-		</Link>
-	)
-}
-
 export function DataView(
 	{ appId, env, view, operations, recovery, backups, schedule, onChanged }: {
 		appId: string
@@ -462,14 +456,17 @@ export function DataView(
 	},
 ) {
 	const access = useConsoleAccess()
-	useEffect(
-		() =>
-			scheduleOperationPoll(operations, onChanged, (callback, delayMs) => {
-				const timer = window.setTimeout(callback, delayMs)
-				return () => window.clearTimeout(timer)
-			}),
-		[operations, onChanged],
-	)
+	const reload = useReload()
+	// A list that was not answered says nothing of the operation it is asked about, so the last answered one decides.
+	const [answered, setAnswered] = useState(operations)
+	if (operations.kind !== 'unavailable' && operations !== answered) setAnswered(operations)
+	useEffect(() => {
+		if (reload !== 'settled') return
+		return scheduleOperationPoll(answered, onChanged, (callback, delayMs) => {
+			const timer = window.setTimeout(callback, delayMs)
+			return () => window.clearTimeout(timer)
+		})
+	}, [answered, reload, onChanged])
 	return (
 		<DataSections
 			appId={appId}

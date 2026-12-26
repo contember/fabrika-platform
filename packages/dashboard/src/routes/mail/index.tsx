@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
 import { QuerySearch } from '../../components/QuerySearch'
+import { reloadable } from '../../components/Reloadable'
 import { Chip, type Lamp, Status } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import { api, ApiError, type CursorList, type MailMessageDto, type MailMessageState, type MailRuleAction, type MailRuleDto } from '../../lib/api'
@@ -60,7 +61,7 @@ export default createPage()
 		return { held, initialMessages: listed.page, refused: listed.refused, listable, filter, rules, managesMail, loadedAt: Date.now() }
 	})
 	.route('/mail')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const navigate = useNavigate()
 		const [messages, setMessages] = useState<MailMessageDto[]>(data.initialMessages.items)
 		const [cursor, setCursor] = useState<string | null>(data.initialMessages.nextCursor)
@@ -147,7 +148,7 @@ export default createPage()
 				{data.rules !== null && <RulesSection rules={data.rules} onDone={invalidate} />}
 			</>
 		)
-	})
+	}))
 
 /** `unknown` may have reached the recipient, so it reads as a failure a person looks at, as `failed` does. */
 function mailLamp(state: MailMessageState): Lamp {

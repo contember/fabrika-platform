@@ -16,6 +16,7 @@ import {
 	type AccessTokenClaims,
 	buildAccessClaims,
 	DEFAULT_TOKEN_TTL_SECONDS,
+	directRelationActions,
 	isReservedScopeType,
 	type KeyGrant,
 	type LinkTokenClaims,
@@ -33,7 +34,7 @@ import {
 	type TokenPrincipalType,
 } from '@fabrika/auth-core'
 import { sessionEndsAt, sessionUsable } from './auth'
-import type { CredentialGrantRow, CredentialRow, PrincipalRow, SessionTerminal } from './db'
+import type { AuthorityRepositories, CredentialGrantRow, CredentialRow, PrincipalRow, SessionTerminal } from './db'
 import { prefetchedRepositories, principalStatus, sessionTerminal } from './db'
 import { issuerAuthority, issuerCoverage } from './delegation'
 import type { Env } from './env'
@@ -42,6 +43,12 @@ import { hashToken } from './secret'
 import type { Services } from './services'
 import { getSigner } from './signing'
 import { parseStoredChain } from './stored-chain'
+
+/** What signing reads: the application's actions held through a relation only, and the issuer. */
+export interface SigningServices {
+	readonly repositories: { readonly appSchema: Pick<AuthorityRepositories['appSchema'], 'listRelationActions'> }
+	readonly config: Pick<Services['config'], 'issuer'>
+}
 
 /** The env slice minting needs (the signing keys + environment for `getSigner`). */
 type MintEnv = Pick<Env, 'FABRIKA_IAM_SIGNING_KEYS' | 'ENVIRONMENT'>
@@ -128,7 +135,7 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 	)
 	const bound = await proxyMintedBound(reads, input.app)
 	const token = await boundedToken(
-		signAccessToken(services, env, {
+		signAccessToken({ repositories: reads.repositories, config: services.config }, env, {
 			app: input.app,
 			subject: principal.id,
 			type: principal.type,
@@ -265,7 +272,7 @@ export async function mintFromKey(
 	)
 	const bound = await proxyMintedBound(reads, input.app)
 	const token = await boundedToken(
-		signAccessToken(services, env, {
+		signAccessToken({ repositories: reads.repositories, config: services.config }, env, {
 			app: input.app,
 			subject: effective.subject,
 			...(effective.type === undefined ? {} : { type: effective.type }),
@@ -375,9 +382,15 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
 	}
 
 	const rows = await services.repositories.credentials.getCredentialGrants(cred.id)
-	const inline = rows.flatMap(credentialGrantToEntry)
+	const stored = rows.flatMap(credentialGrantToEntry)
 
 	if (cred.principal_id === null) {
+		// An action declared held through a relation only after the key was issued leaves it (ADR-0103): no row names an
+		// anonymous holder. The key keeps its other actions, and one left with none is refused.
+		const inline = await withoutRelationActions(services, app, stored)
+		if (inline.length === 0 && stored.length > 0) {
+			return { ok: false, reason: 'issuer_unauthorized' }
+		}
 		// Anonymous: the frozen inline grants ARE the permission set, delegated by the issuer, who must still hold them.
 		if (cred.link_mount === null) {
 			const issuer = await issuerAuthority(services, cred.issued_by, app, null, inline.map((entry) => ({ action: entry.action, on: [entry.scope] })))
@@ -423,7 +436,9 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
 			return { ok: false, reason: 'wrong_app' }
 		}
 		const actions = (await services.repositories.workloads.declaration(workload.app, workload.kind, workload.name))?.actions ?? []
-		const declared = actions.map((action): PermissionEntry => ({ action, scope: null, source: 'grant' }))
+		const entries = actions.map((action): PermissionEntry => ({ action, scope: null, source: 'grant' }))
+		// A job alone runs without a person whom a row could name, so it alone holds such an action by itself (ADR-0103).
+		const declared = workload.kind === 'job' ? entries : await withoutRelationActions(services, app, entries)
 		return {
 			ok: true,
 			subject: principal.id,
@@ -440,7 +455,7 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
 
 	// Inline grants on a bound credential are a DOWNSCOPE restriction: keep only what the principal
 	// actually holds (effective = resolve(principal) ∩ inline). No inline → the principal's full set.
-	const held = rows.length === 0 ? resolved : inline.filter((e) => permits(resolved, e.action, e.scope ?? undefined))
+	const held = rows.length === 0 ? resolved : stored.filter((e) => permits(resolved, e.action, e.scope ?? undefined))
 	const heldUntil = authorityDeadline(authority, held, Math.floor(Date.now() / 1000))
 	if (cred.issued_by === null || cred.issued_by === principal.id) {
 		return {
@@ -468,6 +483,12 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
 		permissions: issued.permissions,
 		expiresAt,
 	}
+}
+
+/** `entries` without any that would hold an action of `app` directly which is held through a relation only (ADR-0103). */
+async function withoutRelationActions(services: AuthorityServices, app: string, entries: PermissionEntry[]): Promise<PermissionEntry[]> {
+	const relationActions = await services.repositories.appSchema.listRelationActions(app)
+	return entries.filter((entry) => directRelationActions([entry], relationActions).length === 0)
 }
 
 /**
@@ -522,13 +543,26 @@ export async function boundedToken(
 /**
  * Sign an access token with the isolate's active signing key, in the compact layout only when the entries layout is
  * above `bound` (`signAccessClaims`); `boundedToken` refuses one still above it. Shared by every mint front.
+ *
+ * The last lock on an action held through a relation only (ADR-0103): resolution never gives one directly, and a token
+ * that carries one anyway, a job's excepted, is a defect of this service. It is logged and never signed.
  */
 export async function signAccessToken(
-	services: Services,
+	services: SigningServices,
 	env: MintEnv,
 	params: Omit<Parameters<typeof buildAccessClaims>[0], 'iss'>,
 	bound: number,
 ): Promise<string> {
+	if (params.type !== 'job') {
+		const direct = directRelationActions(params.permissions, await services.repositories.appSchema.listRelationActions(params.app))
+		if (direct.length > 0) {
+			const message = `the token of '${params.subject}' at app '${params.app}' would carry ${
+				direct.map((action) => `'${action}'`).join(', ')
+			}, held through a relation only, without a relation`
+			console.error(`${message}; not signed`)
+			throw new Error(message)
+		}
+	}
 	const signer = await getSigner(env)
 	const claims: AccessTokenClaims = buildAccessClaims({ ...params, iss: services.config.issuer })
 	return signAccessClaims(claims, bound, (payload) => signer.sign(payload))

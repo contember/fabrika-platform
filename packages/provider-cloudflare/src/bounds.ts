@@ -13,6 +13,7 @@ import {
 import { type AppEnvironment, appEnvironmentId, FRAMEWORK_VARIABLE_NAMES, isFrameworkVariableName, parseAppEnvironmentId } from '@fabrika/auth-core'
 import { isProxyHost } from '@fabrika/proxy-core/manifest'
 import { dirname, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { GeneratedConfig, Worker } from 'oblaka-iac'
 import { CloudflareClient } from 'oblaka-iac/src/client'
 import { ResourceProcessor } from 'oblaka-iac/src/commands/resource-processor'
@@ -142,9 +143,6 @@ const CTX_EXPORTS_DATE = '2025-11-17'
 /** Whether a Worker of `date` has `ctx.exports` without the flag (a `YYYY-MM-DD` compares as text). */
 export const ctxExportsByDate = (date: unknown): boolean => typeof date === 'string' && date >= CTX_EXPORTS_DATE
 
-/** What a containers entry may carry: exactly the fields the platform writes. */
-const CONTAINER_KEYS = ['class_name', 'image', 'instance_type', 'max_instances', 'name']
-
 /** The framework variables among a Worker's `vars`, as the deployer wrote them. */
 export const frameworkValues = (vars: Readonly<Record<string, unknown>> | undefined): Record<string, string> => {
 	const values: Record<string, string> = {}
@@ -212,6 +210,8 @@ export interface GeneratedResource {
 	readonly name: string
 	readonly remote: string
 	readonly id: string | null
+	/** The jurisdiction the definition asks for; null for none. */
+	readonly jurisdiction: string | null
 }
 
 export interface ConfigGeneration {
@@ -222,6 +222,12 @@ export interface ConfigGeneration {
 const stateId = (state: unknown): string | null => {
 	const id: unknown = typeof state === 'object' && state !== null ? Reflect.get(state, 'id') : undefined
 	return typeof id === 'string' ? id : null
+}
+
+/** Read structurally: a binding of a local checkout comes from its own copy of the classes. */
+const askedJurisdiction = (resource: object): string | null => {
+	const jurisdiction = field(Reflect.get(resource, 'options'), 'jurisdiction')
+	return typeof jurisdiction === 'string' ? jurisdiction : null
 }
 
 /**
@@ -238,7 +244,7 @@ export const generateWranglerConfigs = async (definition: Worker, env: string): 
 		applyResource: async (resource) => {
 			const state = await resource.apply({ dryRun: true, context: { env, client } })
 			const { resource: kind, id: name } = resource.getId()
-			resources.push({ kind, name, remote: `${env}-${name}`, id: stateId(state) })
+			resources.push({ kind, name, remote: `${env}-${name}`, id: stateId(state), jurisdiction: askedJurisdiction(resource) })
 			return state
 		},
 	}, async () => {})
@@ -691,11 +697,7 @@ const assertServiceRuntime = (worker: string, config: WranglerConfig, migrations
 		)
 	}
 	const expected = service.container
-	const [entry] = containers
-	const exact = expected === null
-		? containers.length === 0
-		: containers.length === 1 && typeof entry === 'object' && entry !== null && Object.keys(entry).sort().join(',') === CONTAINER_KEYS.join(',')
-			&& CONTAINER_KEYS.every((key) => field(entry, key) === field(expected, key))
+	const exact = expected === null ? containers.length === 0 : containers.length === 1 && isDeepStrictEqual(containers[0], { ...expected })
 	if (!exact) {
 		throw new Error(
 			expected === null

@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react'
 import { Icon } from './Icon'
+import { useReload } from './Reloadable'
 
 /** When a page's data was read, and the button that reads it again. */
 export function Snapshot({ loadedAt, label, onRefresh }: { loadedAt: number; label: string; onRefresh: () => void }) {
 	const [refreshing, setRefreshing] = useState(false)
-	useEffect(() => setRefreshing(false), [loadedAt])
+	const reload = useReload()
+	useEffect(() => {
+		if (reload !== 'running') setRefreshing(false)
+	}, [reload, loadedAt])
 	return (
 		<>
 			<span className="ov-updated" role="status">

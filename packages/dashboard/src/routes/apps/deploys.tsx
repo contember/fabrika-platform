@@ -3,6 +3,7 @@ import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/a
 import { DeployButton } from '../../components/app/DeployButton'
 import { Clip } from '../../components/Clip'
 import { Icon } from '../../components/Icon'
+import { reloadable } from '../../components/Reloadable'
 import { RunDuration, RunReview } from '../../components/RunDuration'
 import { RunStatus } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
@@ -25,7 +26,7 @@ export default createPage()
 		return { ...frame, runs, env: params.env ?? null }
 	})
 	.route('/apps/:id/deploys')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const { app, envs, runs, env } = data
 		const states = useEnvironmentStates(envs)
 		return (
@@ -111,4 +112,4 @@ export default createPage()
 				)}
 			</AppFrame>
 		)
-	})
+	}))

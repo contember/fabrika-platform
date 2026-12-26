@@ -6,6 +6,7 @@
 
 import { z } from 'zod'
 import { applicationPrefix } from './platform-names'
+import { holdsProvisioningCredential } from './provisioning-credential'
 import { CF_API, cloudflareEnvelope, cloudflareList, cloudflareResult, type WorkerSecretsOptions } from './worker-secrets'
 
 /** The placement the platform gives that Worker: Smart Placement runs it near the database it reaches on every request. */
@@ -198,42 +199,6 @@ export async function writeHyperdriveConfig(
 		throw new Error(`cloudflare: the Hyperdrive config \`${name}\` does not read back with caching disabled`)
 	}
 	return id
-}
-
-/** A password this long is a generated credential; a shorter one could appear by chance inside an ordinary value. */
-const CREDENTIAL_SUBSTRING_LENGTH = 16
-
-/** A URL's password as it is written in the URL and percent-decoded; none when the URL does not parse. */
-const passwordForms = (url: string): readonly string[] => {
-	let raw = ''
-	try {
-		raw = new URL(url).password
-	} catch {
-		return []
-	}
-	if (raw === '') return []
-	let decoded = raw
-	try {
-		decoded = decodeURIComponent(raw)
-	} catch {
-		decoded = raw
-	}
-	return [...new Set([raw, decoded])]
-}
-
-/** Whether `value` carries the provisioning URL, or its password raw or percent-decoded. */
-export const holdsProvisioningCredential = (value: unknown, provisioningUrl: string): boolean => {
-	let text = ''
-	try {
-		text = typeof value === 'string' ? value : (JSON.stringify(value) ?? '')
-	} catch {
-		text = ''
-	}
-	if (text === '') return false
-	if (text.includes(provisioningUrl)) return true
-	return passwordForms(provisioningUrl).some((password) =>
-		text === password || (password.length >= CREDENTIAL_SUBSTRING_LENGTH && text.includes(password))
-	)
 }
 
 /** What the provisioning refusals read: the run's values and the Worker's composed vars and bindings. */

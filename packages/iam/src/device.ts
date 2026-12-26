@@ -26,8 +26,8 @@ import {
 	type StartDeviceAuthorizationResult,
 } from '@fabrika/auth-core'
 import { uuidv7 } from '@fabrika/platform'
-import { contractPatternsProblem } from './contract-rules'
-import { auditLabelOf } from './db'
+import { contractPatternsProblem, relationActionsProblem } from './contract-rules'
+import { auditLabelOf, RefusedWriteError } from './db'
 import type { Env } from './env'
 import { pkceChallenge } from './oidc'
 import type { DeviceAuthorizationRow, DeviceReceiptRow } from './repositories/device'
@@ -128,7 +128,15 @@ export async function startDeviceAuthorization(
 		blockSeconds: 600,
 	})
 	if (throttle.blocked_until !== null && throttle.blocked_until > unixNow()) return { ok: false, reason: 'rate_limited' }
-	return { ok: true, ...await services.repositories.device.start(input) }
+	// The words of every other write of the rule (ADR-0103): an attempt nobody could approve is not started.
+	const problem = await relationActionsProblem(services.repositories.appSchema, input.app, input.permissions)
+	if (problem !== null) return { ok: false, reason: 'not_allowed', problem }
+	try {
+		return { ok: true, ...await services.repositories.device.start(input) }
+	} catch (cause) {
+		if (cause instanceof RefusedWriteError) return { ok: false, reason: 'not_allowed', problem: cause.message }
+		throw cause
+	}
 }
 
 export async function pollDeviceAuthorization(services: Services, raw: unknown): Promise<PollDeviceAuthorizationResult> {
@@ -170,8 +178,11 @@ export async function approveDeviceAuthorization(services: Services, env: Env, r
 	const row = await inspectedRow(services, input)
 	if (!row) return { ok: false, reason: 'invalid_attempt' }
 	if (row.expires_at <= unixNow()) return { ok: false, reason: 'expired' }
-	const authority = await resolveAuthorityAt(services, principal, row.app)
 	const request = requestFromRow(row)
+	// An action declared held through a relation only since the start is one the approver lost too, so its reason comes first.
+	const problem = await relationActionsProblem(services.repositories.appSchema, row.app, request.permissions)
+	if (problem !== null) return { ok: false, reason: 'not_allowed', problem }
+	const authority = await resolveAuthorityAt(services, principal, row.app)
 	if (!request.permissions.every((action) => permits(authority.permissions, action, input.scope))) return { ok: false, reason: 'not_allowed' }
 	// The key's grant is written by raw SQL at exchange (`repositories/device.ts`), so the write rule is checked here.
 	if (await contractPatternsProblem(services.repositories.appSchema, row.app, request.permissions) !== null) {
@@ -241,15 +252,20 @@ export async function exchangeDeviceAuthorization(services: Services, raw: unkno
 	const permissions = principal
 		? await resolvePermissionsAt(services, principal, row.app)
 		: []
-	if (
-		!principal || !services.config.adminAudiences.has(row.app) || !consent.permissions.every((action) => permits(permissions, action, consent.scope))
-		|| await contractPatternsProblem(services.repositories.appSchema, row.app, consent.permissions) !== null
-	) {
+	const loseAuthority = async (problem: string | null): Promise<ExchangeDeviceAuthorizationResult> => {
 		await services.repositories.device.terminate(row.id, 'authority_lost')
 		const recovered = await services.repositories.device.get(row.id)
 		return recovered?.status === 'issued'
 			? { ok: false, reason: 'already_issued', receipt: receiptFromRow(recovered) }
-			: { ok: false, reason: 'authority_lost' }
+			: { ok: false, reason: 'authority_lost', ...(problem === null ? {} : { problem }) }
+	}
+	const patternsProblem = () => contractPatternsProblem(services.repositories.appSchema, row.app, consent.permissions)
+	const problem = await patternsProblem()
+	if (
+		problem !== null || !principal || !services.config.adminAudiences.has(row.app)
+		|| !consent.permissions.every((action) => permits(permissions, action, consent.scope))
+	) {
+		return await loseAuthority(problem)
 	}
 	if (consent.keyExpiresAt <= unixNow()) return { ok: false, reason: 'expired' }
 	const token = `${API_KEY_PREFIX}${generateToken()}`
@@ -265,5 +281,8 @@ export async function exchangeDeviceAuthorization(services: Services, raw: unkno
 	if (!recovered) return { ok: false, reason: 'invalid_attempt' }
 	const latest = status(recovered)
 	if (latest.status === 'issued') return { ok: false, reason: 'already_issued', receipt: latest.receipt }
-	return { ok: false, reason: latest.status === 'approved' ? 'expired' : latest.status }
+	if (latest.status !== 'approved') return { ok: false, reason: latest.status }
+	// The claim refuses what a schema reconciled since the check above no longer lets a key hold, and an expiry.
+	const landed = await patternsProblem()
+	return landed === null ? { ok: false, reason: 'expired' } : await loseAuthority(landed)
 }

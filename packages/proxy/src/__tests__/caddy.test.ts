@@ -761,6 +761,15 @@ describe('access-log redaction', () => {
 		expect('https://github.com/apps/example/installations/new?state=CAPABILITY'.replace(pattern, 'REDACTED')).not.toContain('CAPABILITY')
 	})
 
+	test('the organization a person signs in from is redacted on the way to the provider and back', () => {
+		const pattern = new RegExp(uriRedactionPattern(), 'g')
+		expect('https://idp.example/authorize?client_id=c&hd=org.example&scope=openid'.replace(pattern, 'REDACTED'))
+			.toBe('https://idp.example/authorize?client_id=cREDACTED&scope=openid')
+		expect('/auth/callback?state=S&code=C&hd=org.example'.replace(pattern, 'REDACTED')).not.toContain('org.example')
+		// Only a parameter of exactly that name.
+		expect('/videos?quality=hd&uhd=1'.replace(pattern, 'REDACTED')).toBe('/videos?quality=hd&uhd=1')
+	})
+
 	test('a Location is filtered with the same pattern, and covers the login bounce', () => {
 		const fields = buildCaddyConfig(MANIFEST, OPTIONS).logging.logs['default']?.encoder.fields ?? {}
 		// `resp_headers`, NOT `response>headers`: that is the log record's own field path (verified

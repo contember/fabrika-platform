@@ -12,6 +12,7 @@ import { timingSafeEqual } from 'node:crypto'
 import type { ContractWorker } from './cloudflare.js'
 import { ALARM_RETRY_MS, ALARM_SLACK_MS, type ImplementationLoader, runScheduled, TICK_HEADER } from './cloudflare/application.js'
 import { proxySecretOf } from './cloudflare/bindings.js'
+import { assertObjectJurisdiction } from './cloudflare/jurisdiction.js'
 import { withLiveSocket } from './cloudflare/live.js'
 import {
 	JOB_ATTEMPT_CONNECTIONS,
@@ -234,6 +235,7 @@ export class FabrikaJobObject {
 	#firing: { setSince: boolean } | null = null
 
 	constructor(state: JobObjectState, env: Readonly<Record<string, unknown>>) {
+		assertObjectJurisdiction(env, state)
 		this.#state = state
 		this.#env = env
 		this.#application = registeredPostgresApplication()

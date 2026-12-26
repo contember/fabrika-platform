@@ -99,8 +99,12 @@ export function subjectFragmentHash(snapshot: AccessSnapshot, subject: ChangeSub
 				mounts: mounts.map((mount) => contract.mounts[mount] ?? null),
 			})
 		}
-		case 'job':
-			return digestOf({ job: contract.jobs[name] ?? null, declared: contract.declared?.[`job:${name}`] ?? null })
+		case 'job': {
+			const job = contract.jobs[name] ?? null
+			const relationOnly = (job?.actions ?? []).filter((action) => contract.relationActions?.includes(action))
+			// Present only when the job holds one, so the fragment of every other job stays what it was.
+			return digestOf({ job, declared: contract.declared?.[`job:${name}`] ?? null, ...(relationOnly.length === 0 ? {} : { relationOnly }) })
+		}
 		case 'role':
 			return digestOf(contract.roles[name])
 		case 'table':
@@ -108,7 +112,7 @@ export function subjectFragmentHash(snapshot: AccessSnapshot, subject: ChangeSub
 		case 'dimension':
 			return digestOf(contract.dimensions[name])
 		case 'action':
-			return digestOf(contract.actions[name])
+			return digestOf(contract.relationActions?.includes(name) === true ? { text: contract.actions[name], held: 'relation' } : contract.actions[name])
 		case 'mount':
 			return digestOf(contract.mounts[name])
 		case 'file-collection':

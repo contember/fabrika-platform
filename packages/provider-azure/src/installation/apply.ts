@@ -24,7 +24,7 @@
 // and that a deployment of a managed certificate lasts until Azure has issued or refused it, which is why its state is
 // read again afterwards.
 
-import type { PlatformProxyService } from '@fabrika/installation-init'
+import { checkRequiredClaimsKept, IAM_OIDC_REQUIRED_CLAIMS_VARIABLE, type PlatformProxyService } from '@fabrika/installation-init'
 import { AzureError } from '../azure/arm'
 import type { ContainerAppsClient, JobExecution } from '../azure/container-apps'
 import type { DeploymentsClient } from '../azure/deployments'
@@ -72,6 +72,8 @@ export type AzurePlatformOperation =
 		readonly kind: 'install'
 		readonly choices: AzureSecretsInput['choices']
 		readonly bringUp: NonNullable<AzureSecretsInput['bringUp']>
+		/** The operator said that the run takes away the claims a sign-in must carry, where an earlier run of this install required any. */
+		readonly removesRequiredClaims?: boolean
 		/** Left out where an earlier run of this install wrote it. */
 		readonly databaseAdminPassword?: string
 	}
@@ -157,6 +159,13 @@ async function certifiedHosts(input: AzurePlatformApplyInput, hosts: Settled['ch
 	return { iam: await certified('iam'), control: await certified('control'), operations: await certified('operations') }
 }
 
+/** An install writes its record over an earlier run's, whose required claims it takes away only where the operator said so. */
+function checkClaimsKept(operation: AzurePlatformOperation, record: AzureInstallationRecord | null): void {
+	if (operation.kind !== 'install') return
+	const held = record?.bringUp.iam.values[IAM_OIDC_REQUIRED_CLAIMS_VARIABLE]
+	checkRequiredClaimsKept(held, operation.bringUp.authentication, operation.removesRequiredClaims)
+}
+
 /** The run's choices, or an error naming the command to run instead. */
 async function settledChoices(input: AzurePlatformApplyInput, record: AzureInstallationRecord | null): Promise<Settled['choices']> {
 	const { operation } = input
@@ -169,6 +178,7 @@ async function settledChoices(input: AzurePlatformApplyInput, record: AzureInsta
 	}
 	if (operation.kind === 'install') {
 		if (running) throw new Error('azure: the platform is already installed here: `upgrade` changes it, and finishes an install that stopped')
+		checkClaimsKept(operation, record)
 		return operation.choices
 	}
 	if (record === null) throw new Error(azureNoRecord(input.coordinates.keyVaultPrefix))
@@ -250,6 +260,9 @@ export async function applyAzurePlatform(input: AzurePlatformApplyInput): Promis
 	const { coordinates, operation, signal, log } = input
 	const { record, choices, certified } = await settle(input)
 	if (input.approve !== undefined && !(await input.approve(choices))) return false
+	// Looked at again: the operator may have edited the record while the question stood.
+	const setupVault = input.vault(platformVaultName(coordinates.keyVaultPrefix, 'setup'))
+	if (operation.kind === 'install') checkClaimsKept(operation, await readAzureRecord(setupVault, signal))
 	const { hosts } = choices
 	const deploy = async (name: string, template: AzureGroupTemplate, timeoutMs = AZURE_DEPLOYMENT_TIMEOUT_MS): Promise<void> => {
 		log(`azure: deploying ${name}`)

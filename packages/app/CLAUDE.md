@@ -53,10 +53,12 @@ bun test src/__tests__/multipart.test.ts        # the streaming multipart reader
 bun test src/__tests__/mutation-kick.test.ts    # a mutation's ctx.kick: a run after the commit, nothing on a refusal, stopKicks (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/claim-rearm.test.ts      # a claim re-arms its job from its own eligibility, on Postgres and under the Cloudflare alarm (Postgres half needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/test-kit-due-jobs.test.ts # kit.runDueJobs: wakes due within a window run once through the alarm's scheduler (SQLite; FABRIKA_TEST_POSTGRES_URL adds Postgres)
+bun test src/__tests__/dev-kit-cron.test.ts      # devKit's cronJobs: when each is due, a run beside a kicked one (SQLite)
 bun test src/__tests__/job-mail.test.ts         # ctx.mail: the kit's stand-in, prefixed keys, the installation's and the own transport, an installation without mail, fail-closed boot (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/jobs.test.ts             # the job runner: leases, fenced writes, retries (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/error-reports.test.ts    # what a report carries: scrubbing, frames, causes, caps; crash reports of both adapters
 bun test src/__tests__/intake.test.ts           # the intake recipe's job: each stop, bad records, batches, locks, keys (needs FABRIKA_TEST_POSTGRES_URL)
+bun test src/__tests__/request-connection.test.ts # deciding access with a caller's row holds one connection at a time; grants and people that end while a request waits (SQLite; FABRIKA_TEST_POSTGRES_URL adds the connections)
 bun test src/__tests__/request-signal.test.ts   # ctx.signal of a request handler: a cancelled request, the budget
 bun test src/__tests__/public-egress.test.ts    # a cron job's egress: 'public': the URL rules, the installation's hosts, redirects, bounds, the resolver, pinning (the job run needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/public-egress-pinning.test.ts  # what a pinned hop relies on in Bun: Host, the certificate checked against the TLS serverName, no pooled connection (TLS half needs openssl)
@@ -102,6 +104,7 @@ src/
   cloudflare/         what @fabrika/app/cloudflare runs (ADR-0065)
     application.ts    FabrikaApplication, the environment's one Durable Object: verifies the hop, migrates its SQLite,
                       boots the application once per isolate, serves requests, the alarm and the repair tick; registerApplication
+    bound-object.ts   a named object of a bound namespace, in the environment's jurisdiction and with its location hint
     bindings.ts       the bindings the object boots with, read structurally: IAM (keys, membership, workload tokens),
                       ASSETS (a mount's index for a path that names no file), FABRIKA_CONNECT_<IMPORT>
     r2-files.ts       r2FileObjectStore: the FileObjectStore port over the FABRIKA_FILES bucket (conditional puts,
@@ -189,6 +192,7 @@ src/
     contract.ts       createClient: the typed client of a contract mount; createGroupClient over groupMount: the same
                       client of some groups of an RPC mount, from the group values alone; download, the call of an
                       attachment procedure; ResultOf, InputOf
+    answer.ts         readAnswer: an answer parsed with the page's own output schema, the fields it does not declare left out
     share.ts          shareKey: the key the share SPA's bootstrap kept
     caller.ts         parsePageCaller: the caller document an SPA mount serves at <prefix>/__fabrika-me.json
     locale.ts         rememberSignInLocale: the language the next sign-in its proxy starts speaks (ADR-0077)
@@ -632,8 +636,8 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **Per request, in this order** (ADR-0012 §5): proxy secret → canonical path → `planEndpoint` →
   the proxy's endpoint (`X-Fabrika-Endpoint`) → token verification with `@fabrika/jwks`'s shared verifier → caller kind →
   requirement (`satisfies`) → admission → strict input (a string or key holding U+0000, which Postgres `text` cannot
-  store, is a 400 like any other refused value; so is a path parameter holding one) → the caller's row (`ctx.caller`,
-  ADR-0079) → access form → remove the `from` field → a keyed mutation's receipt (ADR-0078) → handler → output projection → the header policy. Caller kind,
+  store, is a 400 like any other refused value; so is a path parameter holding one) → access form → the caller's row (`ctx.caller`,
+  ADR-0079; its refusal answers first, and a `creates` form comes after it) → remove the `from` field → a keyed mutation's receipt (ADR-0078) → handler → output projection → the header policy. Caller kind,
   requirement and access form are authorization; same-origin and content type are
   admission. Neither is the proxy's enforcement decision; never reorder them so that admission or input
   parsing answers a caller the requirement refused.
@@ -643,10 +647,15 @@ vocabulary (`packages/db/CLAUDE.md`).
   (`withoutCaller`); `kitUnknownOptions` lets `caller` through (`RUNTIME_PROCEDURE_FIELDS`) and the static reader
   accepts both, so the artifact is the one the same contract without them compiles to. `serve` gives every RPC group
   procedure that is not public and does not opt out the declaration (`SiteHandler.caller`), and refuses `caller:
-  false` anywhere else. `dispatch` reads the row before the access form, which may ask IAM to create a scope, through
-  `@fabrika/db`'s `rowsNaming` in the invocation's transaction with the request's file binding (`implement/caller.ts`):
-  a `user` principal without a row, or with one a `refuse` rule meets, is a 403 and neither IAM nor the handler runs; two rows are `caller_ambiguous`, a rule naming a column the row lacks
-  `caller_column`; any other principal gets `null`. It decides no access and the proxy sees none of it.
+  false` anywhere else. `dispatch` decides the access form first and then
+  reads the row (`admitted`), through `@fabrika/db`'s `rowsNaming` in the invocation's transaction with the request's
+  file binding (`implement/caller.ts`). Never the other way round: each read of the access form takes a connection of its
+  own, and a request that kept one and waited for a second would wait for ever once as many of them as the pool has
+  connections ran at once (`request-connection.test.ts`). The row's refusal still answers before the access form's. Only
+  a `creates` form comes after the row, because it asks IAM to create a scope and reads no row. A `user` principal without
+  a row, or with one a `refuse` rule meets, is a 403 and neither IAM's scope nor the handler runs; two rows are
+  `caller_ambiguous`, a rule naming a column the row lacks `caller_column`; any other principal gets `null`. It decides
+  no access and the proxy sees none of it.
 - **An endpoint validates with its schema once its shape is the approved one** (`approved.ts`). Boot reads the
   bundled artifact and checks its digest, not the evaluated schemas. So the first time an endpoint takes an input or
   answers JSON, `approvedInput`/`approvedOutput` describe the schema the application evaluated and compare its
@@ -693,6 +702,14 @@ vocabulary (`packages/db/CLAUDE.md`).
   the Worker adapter's runtime per environment and a retried boot each have their own. Tests mint through an
   issuer of their own. Never export a runtime's mint, nor a handle on the running request beyond
   `isActiveRequest` (`capability-mint.test.ts`). The checker refuses an application import of `boot`.
+- **An action held through a relation only is refused twice when it arrives as a grant** (ADR-0103). `authorize`
+  (`request-checks.ts`) answers 403 `relation_only` before any read for an endpoint of the action, and hands every other
+  endpoint the token's entries without it, so read a caller's permissions from `Caller.perms`, never from the token again.
+  The mint has the same lock (`createCapabilityIssuer(relationActions)`): outside a job a capability of the action carries
+  a relation and no value, container, reveal or path. The contract refuses it in every place `relation-actions.ts` lists,
+  an application table among them, since a scoped endpoint reads every row of one with its own action. `testKit` keeps the
+  rule; the generated isolation cases boot `directlyHeld` of the contract (`testing/direct-holds.ts`), because each of
+  their callers holds one action in one scope.
 - **A capability's facts are frozen at mint, and every resolution is a fresh copy.**
   The chain is stored as frozen pairs, copied into a new `Map` through built-ins
   captured at load, and `resolve` returns a new frozen grant each time. Whoever
@@ -789,8 +806,10 @@ vocabulary (`packages/db/CLAUDE.md`).
   `fetchFile(api.<procedure>, input)` is the same call that saves nothing.
 - **Every handler's `ctx.signal` ends with its request** (`handlerSignal` in `bounded.ts`): the request's own signal
   (the client left, the runtime closed the connection) or `REQUEST_BUDGET_MS`, which equals `Bun.serve`'s default
-  `idleTimeout`. A procedure commits only while it is live (`request_cancelled` otherwise). A webhook delivery gets one
-  too, but commits regardless: its delivery key already decides a redelivery.
+  `idleTimeout`. A procedure commits only while it is live (`request_cancelled` otherwise). A webhook delivery's ends
+  with its time limit alone (`deadline`), and it commits regardless (`commit(null)`): its claim fences a second copy, and a rollback would make the provider
+  send the same slow work again until it gives up. A copy that finds the claim held gets 503 with `Retry-After`; only a
+  completed delivery is answered as received (`webhook-delivery.test.ts`).
 - **Output is projected, then validated:** `project` walks the output's zod schema
   and keeps the fields it declares; a union takes the first branch, in order, whose
   schema accepts the value reduced to it. The strict output schema then validates
@@ -992,11 +1011,11 @@ vocabulary (`packages/db/CLAUDE.md`).
   key. The credential is asked before the key is recorded, so GitHub redelivers a delivery
   that could not run. Never verify the signature after parsing.
 - **Replay protection keys on authenticated content only**: the delivery key is
-  `sha256(bindingId ‖ raw body)`, kept per binding for `WEBHOOK_REPLAY_RETENTION_MS`
+  the SHA-256 of the binding id, the id the scheme signs (if any) and the raw body, kept per binding for `WEBHOOK_REPLAY_RETENTION_MS`
   (30 days). `X-GitHub-Delivery` is unsigned, the caller's word: it decides nothing and reaches no log line. A redelivery of one event therefore has the same key and is ignored.
 - **A webhook handler is at-least-once, and a delivery is recoverable.** The key is claimed before the handler runs,
   outside its transaction, under a lease of the handler's time limit plus `WEBHOOK_CLAIM_GRACE_MS`; a copy that finds
-  the claim held is answered as received at once, without waiting. The handler's transaction completes the claim
+  the claim held is told to come back at once, without waiting. The handler's transaction completes the claim
   (clears the lease, fenced by it) right before it commits, so the work and the completion commit together. A failure
   gives the claim back, so the provider's redelivery runs it again; a crash before the commit leaves the claim to expire,
   and the next redelivery takes it over. A completion that finds its claim taken over fails the delivery
@@ -1131,8 +1150,8 @@ vocabulary (`packages/db/CLAUDE.md`).
   JSON loses or changes into one the schema refuses (`undefined`) is the `step_output_unencodable` fault, and on every
   runtime the relay gets the parsed-back value, whose text (`StepOutcome.body`) is the answer, serialized once. The
   commit passes the step's absolute deadline (`Deadline.at`, `Invocation.commit`'s optional `deadlineAt`), so a step
-  whose synchronous work kept its abort timer from firing rolls back (`request_cancelled`); ordinary procedures pass
-  none yet. The check runs before the commit is requested, so past it the outcome can still be unknown on every
+  whose synchronous work kept its abort timer from firing rolls back (`request_cancelled`); an
+  ordinary procedure passes its own (`request-deadline.test.ts`). The check runs before the commit is requested, so past it the outcome can still be unknown on every
   runtime (a lost commit acknowledgement; on Cloudflare a lost answer, or a deadline the object's frozen clock could
   not see, since a deployed Worker's clock moves only on I/O). `ctx.run` makes one attempt and never retries; a step
   that writes must be safe to run again, its write keyed on something the caller repeats (an id in its input), as a
@@ -1181,7 +1200,7 @@ vocabulary (`packages/db/CLAUDE.md`).
   and the sweep decides from the database, past `FILE_PENDING_GRACE_MS`. Never write an object without a row first.
   On SQLite there is one database, so a put inside a handler's enclosure writes its pending row in that transaction and
   it rolls back with it: the work records each object it wrote (`FileWork.wrote`), and a known rollback deletes an
-  object whose row is gone (`writtenKey`). A commit the maintenance fence refused (`MaintenanceFenceError`) is a known
+  object whose row is gone (`writtenKey`). A commit refused past the request's time or by the maintenance fence (`MaintenanceFenceError`) is a known
   rollback. An incoming file is staged before the enclosure opens, so its pending row commits on its own; such a put's
   object has no durable intent until its commit, and an eviction before it leaks the bytes.
 - **Every answer of a file output carries the file treatment**, denials and errors included: `ContractRuntime.fetch`
@@ -1227,8 +1246,8 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **A file without a verdict is retried, alone, with backoff** (`deferScan`, `SCAN_LIMITS.maxAttempts`): the batch
   takes the due files that waited longest first (`dueSince`, across every scanning kind) and scans a file that
   failed before on its own, so neither old failures nor a busy kind starve anything. Installation failures (no scanner;
-  missing, stale or unusable signatures) count no try. A killed scanner only makes its files wait (`#waitUncounted`):
-  a rejection deletes the object, so a failure known to be the installation's never leads to one. A timeout still counts.
+  missing, stale or unusable signatures) count no try. A scanner that was killed
+  or could not write its temporary files only makes its files wait (`#waitUncounted`): a rejection deletes the object, so a failure known to be the installation's never leads to one. A timeout still counts.
 - **A verdict is written only under the scan job's lease.** `StoredFiles.promote`, `reject`, `deferScan` and `postponeScan`
   refuse to run without a fence and are one conditional update each (still quarantined, same digest), so a pass that lost its lease or timed out, or a file removed meanwhile, changes nothing. The scan job is
   a framework job of `bindJobs` (`FrameworkJob`): a reserved name with `-`, which no `c.cron` name can take, no handler
@@ -1236,7 +1255,9 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **The scanner comes from the runtime adapter.** `runContractJob` passes `clamscanScanner()` (ClamAV on `PATH`), which
   runs with only `PATH` in its environment, its own limits alerting (`--alert-exceeds-max`, `--alert-encrypted`), and
   `--fail-if-cvd-older-than=3`; one deadline covers opening and writing the objects, the run and the cleanup, and no
-  scanner is spawned once it passed. `clamscanVerdicts` reads only an exact `<path>: OK` as clean. `boot` without a
+  scanner is spawned once it passed. `clamscanVerdicts` reads only an exact `<path>: OK` as clean, and none once stderr reports a
+  failed temporary file, after which clamscan may still answer OK; `--tempdir` is the batch directory. Every write of
+  the batch is awaited: Bun reports a full disk to no other caller, and a cut file would come back clean. `boot` without a
   scanner still serves: the scan job reports `scanner_missing` and leaves every file quarantined.
 
 ## The typed client and the test kit
@@ -1260,6 +1281,12 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **An answer is parsed with the procedure's output schema** before the caller sees
   it. The tree's type is tied to the value by one structural check (`coversTree`),
   not a cast.
+- **A page built before the release that answers it reads the answer without the fields it does not know**
+  (`client/answer.ts`, `client-newer-server.test.ts`): it deletes them from its own decoded value, then the strict schema
+  judges the rest, so it is never loosened. In a plain `z.union` it deletes nothing: no rule that picks a branch there
+  (the first that accepts the reduced value, as the server's `project` does, or the one whose literals match) keeps a new
+  branch or a new enum value refused. One pass, no strict parse before it, which costs more than the whole reading; no
+  value of an answer reaches a zod error map.
 - **A key client sends no cookie** (`credentials: 'omit'`): a request presents one
   credential. A link mount's client requires its key. In a browser (`location` set) a
   client with a key refuses a `baseUrl` of another origin; a script names its target.
@@ -1430,7 +1457,11 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   variables, an older deploy); its `scheduled` sends the repair tick there with the `scheduledTime`. Without
   `FABRIKA_PROXY_SECRET` or the binding it forwards nothing. Every stub it asks for, ops included, carries
   `FABRIKA_APPLICATION_LOCATION_HINT` as `locationHint` when it names a hint `parseApplicationLocationHint` knows, and
-  none otherwise; Cloudflare reads it only when it creates the object. Its `fetch` first records the proxy's
+  none otherwise; Cloudflare reads it only when it creates the object. With `FABRIKA_APPLICATION_JURISDICTION` it sends no hint and asks
+  for the stub in that data jurisdiction (`cloudflare/jurisdiction.ts`, ADR-0113), the private service's too, and every
+  object class refuses to start in another one than the variable says. A value it does not know throws: the same name
+  is another, empty object in each jurisdiction, so never fall back to the plain namespace. Absent, as from an older
+  platform and locally, means none. Its `fetch` first records the proxy's
   `X-Request-Id` on its trace (`recordRequestId`), which the proxy records on its own, so the two traces of one request
   share the attribute.
 - **The Worker answers a relay row itself; the object only runs its steps** (ADR-0100, `cloudflare/relay.ts`). On a

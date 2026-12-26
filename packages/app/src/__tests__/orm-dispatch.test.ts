@@ -301,11 +301,11 @@ describe.skipIf(!hasPostgres)('a webhook delivery is one transaction', () => {
 		expect(hooks.deliveries).toHaveLength(2)
 	})
 
-	test('a claim a crashed copy left is answered as received while it holds, then the redelivery takes it over once', async () => {
+	test('a claim a crashed copy left answers 503 while it holds, then the redelivery takes it over once', async () => {
 		const { app, hooks } = start()
 		const binding = await bind(app)
 		const ref = 'refs/heads/crashed'
-		const key = await deliveryKey(binding.id, new TextEncoder().encode(JSON.stringify({ ref, repository: { id: 42 } })))
+		const key = await deliveryKey(binding.id, new TextEncoder().encode(JSON.stringify({ ref, repository: { id: 42 } })), null)
 		const now = Date.now()
 		await admin((sql) =>
 			sql.unsafe(`insert into ${schema}.fabrika_webhook_deliveries (binding_id, delivery_id, received_at, lease_until) values ($1, $2, $3, $4)`, [
@@ -315,7 +315,7 @@ describe.skipIf(!hasPostgres)('a webhook delivery is one transaction', () => {
 				now + 60_000,
 			])
 		)
-		expect((await deliver(app, binding, ref)).status).toBe(200)
+		expect((await deliver(app, binding, ref)).status).toBe(503)
 		expect(hooks.deliveries).toEqual([])
 		await admin((sql) => sql.unsafe(`update ${schema}.fabrika_webhook_deliveries set lease_until = $1 where delivery_id = $2`, [now - 1, key]))
 		expect((await deliver(app, binding, ref)).status).toBe(200)
