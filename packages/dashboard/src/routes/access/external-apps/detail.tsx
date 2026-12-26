@@ -4,6 +4,7 @@ import { ExternalAppForm } from '../../../access/components/ExternalAppForm'
 import { api } from '../../../access/lib/api'
 import { ConfirmDialog } from '../../../components/ConfirmDialog'
 import { Icon } from '../../../components/Icon'
+import { reloadable } from '../../../components/Reloadable'
 import { fmtDate } from '../../../lib/format'
 
 /**
@@ -14,7 +15,7 @@ export default createPage()
 	.params({ app: 'string' })
 	.loader(async ({ params }) => ({ app: await api.externalApps.get({ app: params.app }) }))
 	.route('/access/external-apps/:app')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const { app } = data
 		const navigate = useNavigate()
 		const [confirming, setConfirming] = useState(false)
@@ -81,4 +82,4 @@ export default createPage()
 				)}
 			</>
 		)
-	})
+	}))

@@ -9,6 +9,7 @@ import { auditActionLabel, auditSubject, grantHolderIds, protectionChanges } fro
 import { trimmedQueryValue } from '../../../access/lib/format'
 import { Icon } from '../../../components/Icon'
 import { QuerySearch } from '../../../components/QuerySearch'
+import { reloadable } from '../../../components/Reloadable'
 import { EmptyState, Table } from '../../../components/Table'
 import { When } from '../../../components/When'
 import { filtersReadAction, includesReads, READS_INCLUDED } from '../../../lib/iam'
@@ -54,7 +55,7 @@ export default createPage()
 		return { page, people }
 	})
 	.route('/access/audit')
-	.render(({ params, data }) => {
+	.render(reloadable(({ params, data }) => {
 		const navigate = useNavigate()
 		const events = data.page.items
 		const current: FilterParams = {
@@ -138,7 +139,7 @@ export default createPage()
 				)}
 			</>
 		)
-	})
+	}))
 
 /** IAM's audit filters as the search field's qualifiers, and whether reads are listed; the log has no text search. */
 const AUDIT_QUERY: QueryLanguage<keyof FilterParams> = {

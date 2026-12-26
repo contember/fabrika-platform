@@ -822,7 +822,8 @@ export type HmacAlgorithm = 'sha1' | 'sha256' | 'sha512'
 /**
  * An HMAC of the binding's secret over the signed content, read from `header` as `prefix` and the encoded digest.
  * `'timestamp.body'` signs `<timestamp>.<body>` with the `timestamp` header's Unix seconds, which must be within five
- * minutes of now; `id` names a header whose value the signed content starts with, as `<id>.`.
+ * minutes of now; `id` names a header whose value the signed content starts with, as `<id>.`. The value tells one event
+ * from another, so it must stay the same when the sender repeats the event.
  */
 export interface HmacScheme {
 	readonly header: string

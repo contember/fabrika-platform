@@ -400,7 +400,7 @@ by type.
   `stored-files.ts`); `store.ts` builds their implementations. `framework-tables.ts` reads a unique violation off
   `DatabaseError.sqlState`.
 - **A delivery key is recorded by its primary key.** The `delivery_id` column holds the key `@fabrika/app` derives
-  from the binding and the signed body, never an unsigned header. Two concurrent copies of one delivery insert the
+  from the binding, the body and the event id its scheme signs, never an unsigned header. Two concurrent copies of one delivery insert the
   same `(binding_id, delivery_id)`; exactly one succeeds and the other answers "already recorded". Never replace this
   with a read before the insert. `recordDelivery` first drops the binding's keys older than its retention bound.
 - **Every mutation of a job attempt is fenced by its lease** (`fencedWork` in `store.ts` → `fencedTransaction`). The

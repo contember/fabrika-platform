@@ -1193,8 +1193,8 @@ function compareFileAdoptions(changes: Changes, baseline: AccessSnapshot, candid
 /**
  * The statements of a new or changed migration file that delete or overwrite stored data, or that are not known to keep
  * every stored value, each its own line: access is unchanged, but no later deploy brings the data back, so a person approves it on a
- * protected environment and the platform backs the data up before it runs. A file the baseline holds unchanged has run
- * already.
+ * protected environment, and the platform backs an environment that holds data up, or records a restore point, before it
+ * runs. A file the baseline holds unchanged has run already.
  */
 function compareDataLoss(changes: Changes, baseline: AccessSnapshot, candidate: AccessSnapshot): void {
 	// On Postgres through Hyperdrive no platform backup runs first (ADR-0065 §10): the line says whose backups there are.

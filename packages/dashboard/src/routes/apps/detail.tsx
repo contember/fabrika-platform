@@ -7,6 +7,7 @@ import { RecentRunsSection } from '../../components/app-detail/RecentRunsSection
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
 import { DeployButton } from '../../components/app/DeployButton'
 import { WaitingApprovals } from '../../components/app/WaitingApprovals'
+import { reloadable } from '../../components/Reloadable'
 import { RunStatus, Status } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import { api, type AppDto, type AppEnvDto, type RunDto } from '../../lib/api'
@@ -83,7 +84,7 @@ export default createPage()
 		}
 	})
 	.route('/apps/:id')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const { app, envs, runs, waiting, perEnv, errors } = data
 		const states = useEnvironmentStates(envs)
 		return (
@@ -138,7 +139,7 @@ export default createPage()
 				{runs.data !== null && <RecentRunsSection appId={app.id} runs={runs.data.items} />}
 			</AppFrame>
 		)
-	})
+	}))
 
 /** The run an environment publishes, by its id: never a guess from the newest run. */
 async function publishedRun(env: AppEnvDto): Promise<RunDto | null> {

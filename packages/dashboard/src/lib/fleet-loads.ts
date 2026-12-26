@@ -20,6 +20,7 @@ const addressOf = ({ flag, query }: FleetFilter): string => JSON.stringify([flag
 export class FleetLoads {
 	#read: () => Promise<FleetData>
 	#last: { address: string; fleet: Promise<FleetData> } | null = null
+	#answered: Promise<FleetData> | null = null
 	#open = false
 	#chosen = new Set<string>()
 	#view = 0
@@ -36,10 +37,21 @@ export class FleetLoads {
 			this.#last.address = address
 		} else {
 			if (this.#last?.address !== address) this.#view++
-			this.#last = { address, fleet: this.#read() }
+			const last = { address, fleet: this.#read() }
+			this.#last = last
+			// The open page keeps its data when a refresh fails, so its filters keep answering from that data too. A
+			// filter's load succeeds, so the notice goes; the time of the snapshot beside the refresh button still tells its age.
+			last.fleet.then(() => {
+				this.#answered = last.fleet
+			}, () => {
+				if (this.#last === last && this.#answered !== null) this.#last = { address: last.address, fleet: this.#answered }
+			})
 		}
 		const view = this.#view
-		return { fleet: await this.#last.fleet, view }
+		const answered = this.#answered
+		const { fleet } = this.#last
+		// The filter waited for a refresh that then failed. Its load must not fail with it: the router would drop the page.
+		return { fleet: await (chosen && answered !== null ? fleet.catch(() => answered) : fleet), view }
 	}
 
 	/** The page is about to navigate to this filter. */
