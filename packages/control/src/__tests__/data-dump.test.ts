@@ -70,6 +70,7 @@ function bucketOf(stored: Map<string, string>, failing = false): { files: Provid
 }
 
 const BACKUP = '01a2513b-5ed7-70f6-b9f8-f7a6f2d2aa05'
+const TAKEN_AT = Date.UTC(2026, 11, 18, 10) / 1000
 const DUMP = '01a2513c-0000-7000-8000-000000000001'
 
 /** A consistent backup's manifest as the object's export writes it beside the data. */
@@ -152,7 +153,7 @@ function fixture(
 		)
 		harness.sqlite.exec(`INSERT INTO app_env_backups
 			(id, app_id, env, operation_id, object, dump_id, state, created_at, rehearsal, pre_migration, rewound, bookmark, size_bytes, parts, tables, table_rows)
-			VALUES ('${id}', 'crm', '${env}', 'op-${id}', 'application', '${options.dump ?? DUMP}', 'succeeded', ${Date.UTC(2026, 11, 18, 10)}, 'passed', 0, 1,
+			VALUES ('${id}', 'crm', '${env}', 'op-${id}', 'application', '${options.dump ?? DUMP}', 'succeeded', ${TAKEN_AT}, 'passed', 0, 1,
 			'bookmark-1', ${options.completed === false ? 'NULL, NULL, NULL, NULL' : `512, 1, 1, '[{"name":"notes","rows":2}]'`})`)
 		const ack = {
 			step: 'part',
