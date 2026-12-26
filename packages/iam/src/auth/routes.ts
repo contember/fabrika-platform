@@ -16,6 +16,7 @@ import { SECOND_FACTOR_ENROL_PATH, SECOND_FACTOR_PATH } from '../second-factor-p
 import type { Services } from '../services'
 import { getSigner } from '../signing'
 import { ACCOUNT_PATH, handleAccount, PASSKEYS_PATH } from './account'
+import { handleEmailSignIn } from './email-sign-in'
 import { methodNotAllowed, safeRedirect } from './http'
 import { handleInvitation } from './invitations'
 import { handleAccountChoice, handleLogin } from './login'
@@ -63,6 +64,8 @@ export async function handleAuth(
 	if (url.pathname === '/auth/oidc/start') {
 		return request.method === 'GET' ? handleOidcStart(request, services, env) : methodNotAllowed()
 	}
+	const emailSignIn = handleEmailSignIn(url.pathname, { request, services, env, ctx, clientAddress, requestId, client })
+	if (emailSignIn !== null) return emailSignIn
 	if (url.pathname === '/auth/callback') {
 		return request.method === 'GET' ? handleCallback(request, services, env, ctx, requestId, client) : methodNotAllowed()
 	}

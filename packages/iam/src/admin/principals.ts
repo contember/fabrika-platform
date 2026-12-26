@@ -11,6 +11,7 @@ import {
 	type PrincipalListItem,
 	type UpdatePrincipalInput,
 } from '@fabrika/iam-contract'
+import { openMailSignIns } from '../auth'
 import { issuedKeysReach } from '../credentials-gate'
 import { type PrincipalRow, principalStatus } from '../db'
 import { normalizeEmailIdentity } from '../email-identity'
@@ -177,10 +178,15 @@ export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrinc
 	await requireActableTarget(c, row)
 	// Recorded only when it changes something: disabling a disabled principal is not a change.
 	if (disabled) {
-		await c.services.repositories.principals.disablePrincipal(
-			id,
-			adminEvent(c, { action: 'iam.principal.disable', resourceType: 'principal', resourceId: id }),
-		)
+		const { principals, audit } = c.services.repositories
+		if (row.disabled_at === null) {
+			const disabling = audit.writer.changed(
+				[await openMailSignIns(c.services, row), principals.disablePrincipalChange(id)],
+				adminEvent(c, { action: 'iam.principal.disable', resourceType: 'principal', resourceId: id }),
+			)
+			// The lock first, so the disabling sees every mail opened until then, and none of them signs the person in after it.
+			await audit.commit([...principals.lockStatements(id), ...disabling.statements])
+		}
 	} else {
 		// Re-enabling gives back what a key holds, a workload's being what the schema declares at its own environment, and
 		// what every key the principal issued for others holds (no more than its issuer covers); disabling narrows and is

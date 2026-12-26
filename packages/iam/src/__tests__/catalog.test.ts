@@ -26,6 +26,7 @@ const FAILURES: readonly AuthFailure[] = [
 	{ kind: 'terminal_enrolment_not_allowed' },
 	{ kind: 'terminal_enrolment_unavailable' },
 	{ kind: 'terminal_completion_refused' },
+	{ kind: 'email_sign_in_ended' },
 	{ kind: 'login_refused', reason: 'principal_disabled' },
 ]
 const PROBLEMS: readonly PasswordProblem[] = ['too_short', 'too_long', 'guessable']
@@ -42,7 +43,7 @@ function rendered(catalog: Catalog): Map<string, string> {
 			for (const [key, child] of Object.entries(value)) walk(`${path}.${key}`, child)
 		}
 	}
-	const { pages, messages, applicationMail } = catalog
+	const { pages, messages, applicationMail, otherSignIn } = catalog
 	walk('pages', pages)
 	for (const appName of [null, 'Portal']) {
 		out.set(`pages.signIn.title(${appName})`, pages.signIn.title(appName))
@@ -53,7 +54,20 @@ function rendered(catalog: Catalog): Map<string, string> {
 			const message = messages[kind]({ appName, recipient: 'person@example.test', actionUrl: 'https://iam.test/x', expiresAt: EXPIRES_AT })
 			walk(`messages.${kind}(${appName})`, message)
 		}
+		walk(
+			`messages.signIn(${appName})`,
+			messages.signIn({ appName, actionUrl: 'https://iam.test/x', code: '01234567' }),
+		)
+		for (const singleSignOn of [true, false]) {
+			for (const password of [true, false]) {
+				walk(`otherSignIn(${appName}, ${singleSignOn}, ${password})`, otherSignIn({ appName, singleSignOn, password }))
+			}
+		}
 	}
+	for (const from of [null, 'Chrome, Windows']) {
+		for (const minutes of [0, 1, 2, 5, 11]) out.set(`pages.emailSignIn.requested(${from}, ${minutes})`, pages.emailSignIn.requested(from, minutes))
+	}
+	out.set('pages.emailSignIn.endsLoginOf', pages.emailSignIn.endsLoginOf('person@example.test'))
 	out.set('pages.chooseAccount.continueAs', pages.chooseAccount.continueAs('person@example.test'))
 	for (const purpose of ['enrollment', 'reset'] as const) out.set(`pages.setPassword.title(${purpose})`, pages.setPassword.title(purpose))
 	out.set('pages.setPassword.rule', pages.setPassword.rule(12, 128))
@@ -116,6 +130,16 @@ describe('the catalog', () => {
 			const reset = messages.reset({ appName: null, recipient: 'p@example.test', actionUrl: 'https://iam.test/r#token=t', expiresAt: EXPIRES_AT })
 			expect(reset.text).toContain('https://iam.test/r#token=t')
 			expect(reset.html).toContain('https://iam.test/r#token=t')
+			const signIn = messages.signIn({
+				appName: 'Portal',
+				actionUrl: 'https://iam.test/r#token=t',
+				code: '01234567',
+			})
+			expect(signIn.text).toContain('https://iam.test/r#token=t')
+			expect(signIn.html).toContain('href="https://iam.test/r#token=t"')
+			expect(signIn.text).toContain('0123 4567')
+			expect(signIn.html).toContain('0123 4567')
+			expect(signIn.subject).not.toContain('0123')
 		}
 	})
 

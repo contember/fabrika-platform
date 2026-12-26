@@ -33,10 +33,11 @@ import {
 	signAccessClaims,
 	type TokenPrincipalType,
 } from '@fabrika/auth-core'
-import { sessionEndsAt, sessionUsable } from './auth'
-import type { AuthorityRepositories, CredentialGrantRow, CredentialRow, PrincipalRow, SessionTerminal } from './db'
+import { sessionAllowed, sessionEndsAt, sessionUsable } from './auth'
+import type { AuthorityRepositories, CredentialGrantRow, CredentialRow, PrincipalRow, SessionTerminal, SignedInSessionRow } from './db'
 import { prefetchedRepositories, principalStatus, sessionTerminal } from './db'
 import { issuerAuthority, issuerCoverage } from './delegation'
+import { EMAIL_SESSION_CAP_SECONDS, emailSessionSlideSeconds } from './email-sign-in-config'
 import type { Env } from './env'
 import { authorityDeadline, type AuthorityServices, reachesCrossAppAuthority, resolveAuthorityAt, type ResolvedAuthority } from './resolve'
 import { hashToken } from './secret'
@@ -61,6 +62,8 @@ export interface MintOutcome {
 	result: MintTokenResult
 	principalId: string | null
 	terminal: SessionTerminal | null
+	/** What the visit itself writes, for the caller to run after its answer: a mail sign-in's end moves (`recordVisit`). */
+	visit?: () => Promise<void>
 }
 
 export async function mintToken(services: Services, env: MintEnv, input: MintTokenInput): Promise<MintOutcome> {
@@ -111,6 +114,9 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 	if (principalStatus(principal) === 'disabled') {
 		return refused('disabled', principal.id)
 	}
+	if (!sessionAllowed(session, principal, services.config)) {
+		return refused('invalid_session', principal.id)
+	}
 
 	// Resolve permissions for the requesting app. Sessions are a USER credential (OIDC login).
 	const authority = await resolveAuthorityAt(reads, principal, input.app)
@@ -155,7 +161,31 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 	if (token === null) {
 		return refused('token_too_large', principal.id)
 	}
-	return { result: { ok: true, token, expiresAt }, principalId: principal.id, terminal }
+	const visit = recordVisit(services, session, now)
+	return { result: { ok: true, token, expiresAt }, principalId: principal.id, terminal, ...(visit === null ? {} : { visit }) }
+}
+
+/**
+ * The write a visit asks for, or null when it asks for none. Only a mail sign-in on the person's own computer moves its
+ * end, and only when its last recorded visit is stale (`emailSessionSlideSeconds`), so a day of work writes once. An
+ * application's new session also moves an end it took over from a login not visited for longer than that: it may have
+ * hours left. The end never passes `EMAIL_SESSION_CAP_SECONDS` after the sign-in. Losing the write loses nothing: the next
+ * token tries again.
+ */
+function recordVisit(services: Services, session: SignedInSessionRow, now: number): (() => Promise<void>) | null {
+	const { email } = services.config.authentication
+	if (session.authentication_method !== 'email' || session.ephemeral === 1) return null
+	const stale = emailSessionSlideSeconds(email)
+	const uncapped = now + email.sessionSeconds
+	const expiresAt = Math.min(uncapped, session.signed_in_at + EMAIL_SESSION_CAP_SECONDS)
+	const usedBefore = now - stale
+	// Measured before the cap: near it, an end hours short of the cap is as stale as any, and still moves the rest of the way.
+	const endsBefore = Math.min(uncapped - stale, expiresAt - 1)
+	if ((session.last_used_at ?? session.created_at) > usedBefore && session.expires_at > endsBefore) return null
+	const ids = session.parent_session_id === null ? [session.id] : [session.id, session.parent_session_id]
+	return async () => {
+		await services.repositories.sessions.slideSessions({ ids, expiresAt, usedBefore, endsBefore, now })
+	}
 }
 
 /** What a terminal brings to a session on it at one application: its ceiling and its own grants there. */

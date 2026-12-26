@@ -84,9 +84,11 @@ export type ExchangeAuthCodeResult =
 	/**
 	 * `session` is the opaque APP session the proxy sets as a host-only cookie; `returnUrl` is where
 	 * the browser goes next and is carried server-side so a caller cannot redirect it elsewhere.
-	 * `expiresAt` is the session's absolute expiry, for the cookie's `Max-Age`.
+	 * `expiresAt` is when the session has ended whatever happens, for the cookie's `Max-Age`; a session that moves while it is
+	 * used may end sooner, which IAM decides at every token. `ephemeral` asks for a cookie that ends with the browser: a
+	 * proxy that does not know it keeps the `Max-Age` of the same short session.
 	 */
-	| { ok: true; session: string; returnUrl: string; expiresAt: number }
+	| { ok: true; session: string; returnUrl: string; expiresAt: number; ephemeral?: true }
 	/** Every failure is terminal — a code is single-use, so there is nothing to retry. */
 	| { ok: false; reason: 'invalid_code' | 'expired_code' | 'wrong_app' | 'invalid_verifier' | 'unknown_principal' | 'disabled' }
 

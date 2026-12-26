@@ -120,12 +120,14 @@ function contract(name: string, setup: () => Promise<{ db: SqlDatabase; reposito
 
 describe('sign-in signals', () => {
 	// The allow-list itself: a new `LoginRefusal` fails the typecheck of COUNTED_LOGIN_REFUSALS until it is decided here.
-	test('counts password guesses per account, second-factor guesses and refused keys installation-wide, nothing else', () => {
+	test('counts password and code guesses per account, second-factor guesses and refused keys installation-wide, nothing else', () => {
 		expect(Object.entries(COUNTED_LOGIN_REFUSALS).filter(([, bucket]) => bucket !== null)).toEqual([
 			['password_invalid', 'account'],
 			['password_throttled', 'account'],
 			['second_factor_invalid', 'installation'],
 			['second_factor_throttled', 'installation'],
+			['email_code_invalid', 'account'],
+			['email_code_throttled', 'account'],
 		])
 		expect(COUNTED_KEY_REFUSAL).toBe('invalid_key')
 	})

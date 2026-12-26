@@ -50,8 +50,10 @@ interface LoadedKey {
 	key: SignKey
 	/** Public half, for the JWKS. */
 	publicJwk: PublicJwk
-	/** The HMAC key of IAM's internal cookies, derived from this key's private scalar (`deriveInternalKey`). */
+	/** The HMAC key of IAM's internal cookies, derived from this key's private scalar (`deriveHmacKey`). */
 	internalKey: CryptoKey
+	/** The HMAC key of the codes of sign-in mails (ADR-0102), derived the same way for that purpose alone. */
+	emailCodeKey: CryptoKey
 }
 
 /** IAM's internal cookies are HMAC: IAM alone signs and reads them, and an ML-DSA signature would not fit a 4 kB cookie. */
@@ -64,22 +66,27 @@ const INTERNAL_ALG = 'HS256'
  */
 export const ES256_INTERNAL_ACCEPTED_UNTIL = Date.parse('2027-06-08T00:00:00Z')
 
-const INTERNAL_KEY_INFO = new TextEncoder().encode('fabrika:iam:internal-cookie:hs256')
+const INTERNAL_KEY_INFO = 'fabrika:iam:internal-cookie:hs256'
+const EMAIL_CODE_KEY_INFO = 'fabrika:iam:email-code'
 
 /**
- * HKDF-SHA-256 over the signing key's private scalar, so no installation needs a new secret and a cookie's key rotates
- * with the signing key it was derived from. HKDF output reveals nothing of its input, so the ES256 key stays as strong.
+ * HKDF-SHA-256 over the signing key's private scalar, one key per `info`, so no installation needs a new secret and a
+ * derived key rotates with the signing key it came from. HKDF output reveals nothing of its input, so the ES256 key stays as strong.
  */
-async function deriveInternalKey(d: string | undefined): Promise<CryptoKey> {
+async function deriveHmacKey(d: string | undefined, info: string): Promise<CryptoKey> {
 	if (d === undefined) throw new Error('A signing key has no private scalar')
 	const ikm = await crypto.subtle.importKey('raw', new Uint8Array(base64url.decode(d)), 'HKDF', false, ['deriveKey'])
 	return crypto.subtle.deriveKey(
-		{ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: INTERNAL_KEY_INFO },
+		{ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode(info) },
 		ikm,
 		{ name: 'HMAC', hash: 'SHA-256', length: 256 },
 		false,
 		['sign', 'verify'],
 	)
+}
+
+async function derivedKeys(d: string | undefined): Promise<Pick<LoadedKey, 'internalKey' | 'emailCodeKey'>> {
+	return { internalKey: await deriveHmacKey(d, INTERNAL_KEY_INFO), emailCodeKey: await deriveHmacKey(d, EMAIL_CODE_KEY_INFO) }
 }
 
 export class Signer {
@@ -138,6 +145,20 @@ export class Signer {
 		return found.internalKey
 	}
 
+	/**
+	 * The eight digits of the attempt `attemptId` (ADR-0102). IAM stores them nowhere: a hash of eight digits is found at
+	 * once, and this is computed again to compare. Under the ACTIVE key, so a rotation ends the codes already sent. 48 bits
+	 * modulo a hundred million favour no code by more than one part in a million.
+	 */
+	async emailCode(attemptId: string): Promise<string> {
+		const active = this.keys[0]
+		if (!active) {
+			throw new Error('Signer has no keys')
+		}
+		const mac = new DataView(await crypto.subtle.sign('HMAC', active.emailCodeKey, new TextEncoder().encode(attemptId)))
+		return String((mac.getUint32(0) * 0x1_0000 + mac.getUint16(4)) % 100_000_000).padStart(8, '0')
+	}
+
 	/** The public key set — active key first, then any rotation keys. */
 	jwks(): Jwks {
 		return { keys: this.keys.map((k) => k.publicJwk) }
@@ -149,7 +170,7 @@ export class Signer {
 		for (const jwk of jwks) {
 			const key = await importJWK(jwk, TOKEN_ALG)
 			const kid = jwk.kid ?? (await calculateJwkThumbprint(jwk))
-			keys.push({ kid, key, publicJwk: toPublicJwk(jwk, kid), internalKey: await deriveInternalKey(jwk.d) })
+			keys.push({ kid, key, publicJwk: toPublicJwk(jwk, kid), ...await derivedKeys(jwk.d) })
 		}
 		if (keys.length === 0) {
 			throw new Error('No signing keys configured')
@@ -162,8 +183,7 @@ export class Signer {
 		const { publicKey, privateKey } = await generateKeyPair(TOKEN_ALG, { extractable: true })
 		const publicJwk = await exportJWK(publicKey)
 		const kid = await calculateJwkThumbprint(publicJwk)
-		const internalKey = await deriveInternalKey((await exportJWK(privateKey)).d)
-		return new Signer([{ kid, key: privateKey, publicJwk: toPublicJwk(publicJwk, kid), internalKey }])
+		return new Signer([{ kid, key: privateKey, publicJwk: toPublicJwk(publicJwk, kid), ...await derivedKeys((await exportJWK(privateKey)).d) }])
 	}
 }
 

@@ -40,7 +40,8 @@ Entra ID is that provider; this decision is the Users part. Groups and their map
    password login off, in the same transaction: the provider vouches for the new address, not for whoever reads it,
    so a password reset sent there must not open the account. Single sign-on matches the person by subject first; a
    person who never signed in has no subject yet, so the first OIDC login presenting the new address claims them, as
-   the provider's own directory decides.
+   the provider's own directory decides. A write refused while it names another mailbox moves nothing and still ends
+   signing in by e-mail ([ADR-0102](0102-an-e-mail-signs-a-person-in.md)), which rests on the present mailbox alone.
 3. **The provider takes over a person who signed in before provisioning started.** A filter on a `userName` that no
    provisioned user has answers the unprovisioned user whose mailbox it is, and a POST of a mailbox an unprovisioned
    user holds links that principal instead of answering 409. A POST of a mailbox a provisioned user holds is 409.

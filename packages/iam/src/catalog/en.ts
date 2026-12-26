@@ -15,6 +15,33 @@ export const en: Catalog = {
 			singleSignOn: 'Continue with single sign-on',
 			invalidCredentials: 'Invalid email or password.',
 		},
+		emailSignIn: {
+			submit: 'Send a sign-in link',
+			notMyComputer: 'This is not my computer',
+			otherAddress: 'Use another address',
+			invalidAddress: 'Enter the whole email address.',
+			sentTitle: 'Check your email',
+			sentText: 'If we know this address, we sent it a link and an eight-digit code. They work for 15 minutes.',
+			codeLabel: 'Eight-digit code',
+			codeSubmit: 'Sign in',
+			resend: 'Send again',
+			refusedCode: 'The code did not sign you in. Type it again, or use the link in the email.',
+			openText: 'Checking the sign-in link.',
+			openSubmit: 'Continue',
+			openNoScript: 'The link cannot be read without JavaScript. Type the code from the email where you asked to sign in.',
+			confirmAs: 'You are signing in as',
+			confirmSubmit: 'Sign in on this device',
+			endsOwnLogin: 'You are signed in here already. This sign-in takes the place of the one you have.',
+			endsLoginOf: (label) => `This browser is signed in as ${label}. That sign-in ends, in every application opened with it.`,
+			requested: (from, minutes) => {
+				const when = minutes === 0 ? 'moments ago' : minutes === 1 ? 'a minute ago' : `${minutes} minutes ago`
+				return from === null ? `Somebody asked for this sign-in ${when} in another browser.` : `Somebody asked for this sign-in ${when} in ${from}.`
+			},
+			otherBrowser: 'This signs in this browser. Signing in on a computer, or in an installed app? Type this code there:',
+			invalidTitle: 'The link no longer works',
+			invalidText: 'It expired, you have used it already, or we sent a newer one.',
+			requestNew: 'Send a new link',
+		},
 		chooseAccount: {
 			title: (appName) => (appName === null ? 'Continue to the application' : `Continue to ${appName}`),
 			signedInAs: 'You are signed in as',
@@ -94,6 +121,8 @@ export const en: Catalog = {
 						return 'This sign-in has expired or was already used. Identify again.'
 					case 'second_factor_expired':
 						return 'Your sign-in expired before the code was entered. Sign in again.'
+					case 'email_sign_in_ended':
+						return 'This sign-in was ended before it finished. Sign in again.'
 					case 'second_factor_not_allowed':
 						return 'Sign in with an administrator account to set up two-step sign-in.'
 					case 'second_factor_unavailable':

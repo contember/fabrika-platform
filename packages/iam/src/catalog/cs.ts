@@ -15,6 +15,33 @@ export const cs: Catalog = {
 			singleSignOn: 'Pokračovat přes jednotné přihlášení',
 			invalidCredentials: 'Neplatný e-mail nebo heslo.',
 		},
+		emailSignIn: {
+			submit: 'Poslat přihlašovací odkaz',
+			notMyComputer: 'Tohle není můj počítač',
+			otherAddress: 'Použít jinou adresu',
+			invalidAddress: 'Zadejte celou e-mailovou adresu.',
+			sentTitle: 'Podívejte se do e-mailu',
+			sentText: 'Pokud tuhle adresu známe, poslali jsme na ni odkaz a osmimístný kód. Platí 15 minut.',
+			codeLabel: 'Osmimístný kód',
+			codeSubmit: 'Přihlásit se',
+			resend: 'Poslat znovu',
+			refusedCode: 'Tímhle kódem se přihlásit nepodařilo. Zkuste ho opsat znovu, nebo použijte odkaz z mailu.',
+			openText: 'Ověřujeme přihlašovací odkaz.',
+			openSubmit: 'Pokračovat',
+			openNoScript: 'Bez JavaScriptu odkaz přečíst nejde. Opište kód z mailu tam, kde jste o přihlášení požádali.',
+			confirmAs: 'Přihlásíte se jako',
+			confirmSubmit: 'Přihlásit se na tomto zařízení',
+			endsOwnLogin: 'Tady už přihlášení jste. Tohle přihlášení nahradí to stávající.',
+			endsLoginOf: (label) => `V tomto prohlížeči je teď přihlášený účet ${label}. Jeho přihlášení skončí, i v aplikacích, které jím jsou otevřené.`,
+			requested: (from, minutes) => {
+				const when = minutes === 0 ? 'před chvílí' : minutes === 1 ? 'před minutou' : `před ${minutes} minutami`
+				return from === null ? `O přihlášení někdo požádal ${when} v jiném prohlížeči.` : `O přihlášení někdo požádal ${when} v prohlížeči ${from}.`
+			},
+			otherBrowser: 'Přihlásíte tenhle prohlížeč. Přihlašujete se na počítači nebo v nainstalované aplikaci? Opište tam tenhle kód:',
+			invalidTitle: 'Odkaz už neplatí',
+			invalidText: 'Buď vypršel, už jste ho použili, nebo jsme poslali novější.',
+			requestNew: 'Poslat nový odkaz',
+		},
 		chooseAccount: {
 			title: (appName) => (appName === null ? 'Pokračovat do aplikace' : `Pokračovat do aplikace ${appName}`),
 			signedInAs: 'Jste přihlášeni jako',
@@ -94,6 +121,8 @@ export const cs: Catalog = {
 						return 'Toto přihlášení vypršelo nebo už bylo použito. Identifikujte se znovu.'
 					case 'second_factor_expired':
 						return 'Přihlášení vypršelo dřív, než jste zadali kód. Přihlaste se znovu.'
+					case 'email_sign_in_ended':
+						return 'Tohle přihlášení bylo mezitím ukončeno. Přihlaste se znovu.'
 					case 'second_factor_not_allowed':
 						return 'Dvoufázové přihlášení si nastavíte po přihlášení účtem administrátora.'
 					case 'second_factor_unavailable':

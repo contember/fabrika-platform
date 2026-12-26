@@ -21,7 +21,13 @@ import { passwordLinkApps, passwordLinkFailure } from '../../lib/password-link'
 import { SecretModal } from '../SecretModal'
 
 const propagation = 'Previously issued tokens can remain valid for up to five minutes.'
-const methodLabels = { oidc: 'Organization sign-in', password: 'Email and password', local_dev: 'Local development', terminal_assertion: 'Terminal' }
+const methodLabels = {
+	oidc: 'Organization sign-in',
+	password: 'Email and password',
+	email: 'Email link or code',
+	local_dev: 'Local development',
+	terminal_assertion: 'Terminal',
+}
 const sessionReasons = {
 	revoked: 'Signed out',
 	expired: 'Expired',

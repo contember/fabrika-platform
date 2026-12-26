@@ -128,12 +128,13 @@ fails if that stops being true — it is the guard, not documentation of one.
   only, or one valid credential would zero the bucket between bursts.
 - **A known-device cookie exempts a password login from the client, account and deployment-wide buckets**
   (`auth/known-device.ts`, `Signer.signInternal`, audience `fabrika:iam:known-device`). It is
-  `__Host-fabrika_device` (outside the `__Host-px_` prefix the Caddy proxy strips upstream), set only on a recorded password login, and exempts only a login for the principal it names. That
+  `__Host-fabrika_device` (outside the `__Host-px_` prefix the Caddy proxy strips upstream), set only on a recorded password or e-mail login, and exempts only a login for the principal it names. That
   login spends the device's own bucket instead (`password-login:device:<id>`, 10 / 15 min), taken atomically before the
   check like the client bucket and cleared by a successful login; once it blocks, the attempt is throttled as if no
   cookie were sent. A known device's attempt is not recorded in the other three. They are keyed
   on a value anyone can pick or share, so without the exemption one client locks out a known account, or every password
-  user behind one address.
+  user behind one address. A request for a sign-in mail and a code from such a browser spend buckets of their own the same
+  way, with no fallback to the shared ones (`auth/email-sign-in.ts`).
 - **ONE MAILBOX RULE. `principals.email` is the NORMALIZED mailbox and nothing else; the spelling a
   human or an IdP used lives in `label`.** `PrincipalRepository` is the only place that applies
   `normalizeEmailIdentity`, so every caller may hand it any spelling, and every comparison is plain
@@ -198,7 +199,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   exemption inside the predicate: a local composition runs OIDC off, so
   "refuse an `oidc` session when OIDC is off" would have disabled the bypass itself. Anything that
   seeds a session must therefore name a method that composition enables — `src/node/browser-identity.ts`
-  seeds `password` for exactly that reason.
+  seeds `password` for exactly that reason. An `email` session is also refused once its person is not one the method is on
+  for (`sessionAllowed`: `email_sign_in_at` and `EMAIL_SIGN_IN_FOR`), checked beside `sessionUsable` at every such use.
 - **AN OIDC LOGIN IS USABLE FOR THE INSTALLATION'S CAP AFTER ITS SIGN-IN, AND THE CAP IS MEASURED AT USE**
   (`sessionUsable`/`sessionEndsAt`, `src/oidc-session.ts`, `Config.authentication.oidc.sessionCapSeconds`):
   `OIDC_SESSION_HOURS` (deploy var `FABRIKA_IAM_OIDC_SESSION_HOURS`, default 12, whole hours 1–720, anything else fails
@@ -207,6 +209,14 @@ fails if that stops being true — it is the guard, not documentation of one.
   refused; never measure it from the child's own row. Measuring at use ends logins issued before the cap was lowered; a
   new OIDC login also stores the cap as its `expires_at` and cookie `Max-Age`, a mint and an OAuth refresh clamp
   their token to `sessionEndsAt`, and `sessions.list` reports a capped login `expired`. Password logins are not capped.
+- **AN E-MAIL SESSION MOVES ITS END IN `mintToken`, AFTER THE ANSWER** (ADR-0102, `recordVisit`, `slideSessions`). A
+  mint whose session was last used more than a day ago, or whose end is more than a day behind the one the visit gives
+  (a new child takes over its login's), returns `visit`, which the caller runs in `waitUntil`: it writes `last_used_at`
+  and the new end of the child and its login, in one `UPDATE` that decides by each row's own values. The end is the
+  installation's days from now, at most `EMAIL_SESSION_CAP_SECONDS` after the sign-in, and `sessionEndsAt` measures the
+  days again at use, so a lowered setting ends older sessions. The cookies last until that cap (`cookieEnd`), because
+  nothing can write them later; the row decides. An `ephemeral` session never moves, its cookies have no `Max-Age` on
+  IAM's host and, through `ExchangeAuthCodeResult.ephemeral`, on the application's.
 - **A SESSION ASSERTED AT A TERMINAL MINTS `(person ∩ ceiling) ∪ terminal`, ONLY FOR ITS ASSERTER** (ADR-0067 §4,
   `mintToken`). Each person entry is narrowed by the asserter's ceiling patterns it overlaps (`narrowPermissions`, as an
   OAuth scope narrows: a `*` under `a.read` keeps `a.read` with the entry's scope), then the terminal principal's own
@@ -426,8 +436,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   `computePermissions` drops such a grant, and gives an external no bootstrap `admin` and no cross-app grant. OIDC never claims or creates an external principal: `resolveUserPrincipal`
   refuses it (`oidc_external_principal`), `claimInvitedUser` matches only an internal row, and the allowlist's
   known-principal bypass admits only an internal one. Only `principals.promote` (installation admin, audited) makes one
-  internal, and it revokes the principal's sessions and spends its pending password actions in the same statement
-  group (`promoteToInternal`): promotion widens what it reaches, a bootstrap mailbox to installation admin. No demotion.
+  internal, and it revokes the principal's sessions, spends its pending password actions, ends its open sign-in
+  mails and clears `email_sign_in_at` in the same statement group (`promoteToInternal`): promotion widens what it
+  reaches, a bootstrap mailbox to installation admin. No demotion.
   `principals.erase` (installation admin, audited by id only) deletes a DISABLED user (`erasePrincipal`), never an
   enabled one, a service, the caller or a bootstrap mailbox, and only `ERASE_AFTER_DISABLED_SECONDS` (in
   `@fabrika/iam-contract`, so the console waits the same) after the disabling: the revocation feed names a subject only
@@ -628,7 +639,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   and `createUser` refuses a bootstrap mailbox before any lookup (its principal may not exist yet). The mailbox stays in
   `principals.email`, the provider's other attributes in `scim_users`, never `principals.external_id`. A mailbox move
   revokes the sessions, spends the password actions and switches password login off in its own group
-  (`mailboxMoveChanges`, shared with the OIDC sign-in): a reset mailed to the new address must not open the account. `active=false` and DELETE
+  (`mailboxMoveChanges`, shared with the OIDC sign-in): a reset mailed to the new address must not open the account. A refused move leaves all of that
+  and ends signing in by mail alone (`saveUser`, `disableEmailSignIn`), as a sign-in does whose mailbox somebody else
+  holds (`resolveUserPrincipal`): the provider no longer vouches for the present address (ADR-0102). `active=false` and DELETE
   (`deprovisionChanges`) disable the principal and revoke its sessions, own `px_` keys and OAuth grants and spend its
   password actions in one audited group, after the principal lock. `active` is written only when it differs from what
   the write read (`activityStatements`); an enabling revokes the same set again and meets the `credentials` mode as a
@@ -826,8 +839,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   enrollment without its own landing: `issueSession` lands a `redirect: null` there, and `handleLogout` a refused one.
   A same-origin `?redirect=` still wins; the landing is chosen by IAM from the registry, never by the request.
 - **AN ENROLLED SECOND FACTOR IS ASKED IN `issueSession`, AND NOWHERE ELSE** (`auth/sessions.ts`,
-  `auth/second-factor.ts`). Every login that opens a session ends there: password, OIDC, a completed password action,
-  an invitation enrollment. A principal with a confirmed authenticator gets `challengeSecondFactor` instead: a signed
+  `auth/second-factor.ts`). Every login that opens a session ends there: password, OIDC, an e-mailed link or code, a
+  completed password action, an invitation enrollment. A principal with a confirmed authenticator gets `challengeSecondFactor` instead: a signed
   `__Host-fabrika_second_factor` cookie (audience `fabrika:iam:second-factor`, 300 s) holding the pending login. Only
   `POST /auth/second-factor` finishes it, through `issueSession` again with `secondFactor: 'verified'`. Only
   `local_dev` is exempt, and a terminal's assertion (`terminal_assertion`, ADR-0067), which opens no session here:
@@ -993,8 +1006,28 @@ fails if that stops being true — it is the guard, not documentation of one.
   `repositories/email-sign-in.ts`). The link and the code race for the same row in `consume`, which never spends an
   attempt that names nobody. `spendCodeAttempt` counts a code before anybody compares it, so the caller decides by the
   count it returns. `open` ends the earlier attempts of the same browser and of no other. A change that takes a person's
-  sign-ins away groups `endForPrincipalChange` with its own. The row holds hashes only; the code is derived, not stored.
-  Maintenance deletes a row a day after it ended.
+  sign-ins away groups `endForPrincipalChange` with its own (`openMailSignIns`) in a transaction that starts with the
+  principal's lock. It ends an attempt just spent too, because its login may wait for a second factor or be on its way:
+  `createMailSession` takes the same lock and opens a session only while the attempt stands. The row holds hashes only;
+  the code is derived (`Signer.emailCode`), not stored. Maintenance deletes a row a day after it ended.
+- **AN APPLICATION'S `signIn` WORDING IS AN INTRODUCTION; THE LINK, THE CODE AND THEIR ADVICE ARE IAM'S** (ADR-0102,
+  `mailTemplateProblems` and `iamMessageTemplate` in `@fabrika/auth-core`). It fills `{{displayName}}` alone and holds
+  no address, and IAM asks again once the name is in it (`filledWordsNameAddress`): with one, the message is IAM's alone. A new
+  placeholder there must not be able to bring an address.
+- **THE ANSWER TO A SIGN-IN MAIL REQUEST KNOWS NOTHING OF THE ADDRESS** (`auth/email-sign-in.ts`). `handleStart` answers
+  the same page, headers and cookies whatever happened, and issues the same statements before it for every address; the
+  lookup, `bindPrincipal` and the mail run in `deliver`, a turn of the event loop after the answer. Never read the
+  principal of a typed address before the answer, never vary the answer by a limit, and charge the limits for unknown
+  addresses too. The installation's bucket is only read before the answer and charged by a mail that goes out, so
+  made-up addresses cannot spend it. The person, the permission and the address are checked again when the link or the
+  code is used (`attemptPerson`). A refused code answers one page whatever refused it. A limit that a stranger can use
+  up for somebody else needs a way around it for who showed that the address is theirs (`ownLimit`), and there is none
+  on the codes of the installation.
+- **OPENING A SIGN-IN LINK SPENDS NOTHING.** `GET /auth/email/open` is a static page, its script posts the token to
+  `/auth/email/inspect`, which only reads, and the button's `POST /auth/email/open` signs in. A scanner that runs scripts
+  reaches the button and no further, so no page of the flow may press it.
+- **A MAIL SIGN-IN REPLACES THE LOGIN ITS BROWSER HOLDS** (`issueSession`, `createMailSession`'s `replaced`, ADR-0102), in the
+  batch that opens the new one. The applications would go on with the old login's sessions otherwise, another person's too.
 - **Never log a secret, a key, or an error object that may quote a connection string.** Log which
   surfaces are enabled, not what enabled them. `src/log.ts` (`logError`/`logWarn`) is the ONE place a
   caught value becomes a log line, and it emits only an `Error`'s own message — a driver error

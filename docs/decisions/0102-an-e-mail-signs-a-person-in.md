@@ -29,7 +29,7 @@ What a mailbox sign-in has to survive makes it a decision rather than a form:
 ## Decision
 
 **IAM gets a third independent sign-in method, `email`, off by default. A person who asks for it gets one message
-with a link and a six-digit code. The link signs in the browser where the person confirms it; the code signs in only
+with a link and an eight-digit code. The link signs in the browser where the person confirms it; the code signs in only
 the browser that asked. Both spend the same attempt, once.**
 
 ### Who may use it
@@ -38,70 +38,120 @@ the browser that asked. Both spend the same attempt, once.**
   ([ADR-0020](0020-compose-human-authentication-methods.md)), and says for whom: `EMAIL_SIGN_IN_FOR` is `external`
   (the default) or `everyone`. Without a mail transport IAM refuses to boot, because a method that can only fail
   should not be offered.
+- **It is never the only method.** IAM refuses to boot with neither OIDC nor passwords beside it: each person's
+  permission is given by somebody already signed in, so an installation's first administrator has no way in by mail.
 - **Each person needs their own permission**, `principals.email_sign_in_at`. Switching the method on sets it for nobody.
   Accepting an invitation sets it, and an administrator may, for one person or for every external one.
 - Both are read when the link or the code is used, not only when the mail was asked for: a person disabled, or a
-  method switched off, in between signs nobody in.
-- A confirmed second factor is asked for after the link and after the code, because every login opens its session
-  through `issueSession`. The mailbox is one factor.
+  method switched off, in between signs nobody in. They are read again at every use of the session, so narrowing the
+  method to external people ends the sessions of internal ones.
+- A confirmed second factor is asked for after the link and after the code: the mailbox is one factor. Every login opens
+  its session through `issueSession`, which asks by default and names the two methods it does not ask (the local-dev
+  bypass and a terminal's assertion), so a method added later is asked too.
 
 ### The link
 
 - 32 random bytes; IAM stores their SHA-256. It carries them after the `#`, so no request, proxy log or `Referer` holds
   them.
-- **Opening it changes nothing.** `GET` serves a page. The page reads the token and asks IAM what it is, which spends
-  nothing either, and shows a button. Only the button's `POST`, from IAM's own page, spends it.
+- **Opening it changes nothing.** `GET` serves a page. The page's script reads the token and asks IAM what it is, which
+  spends nothing either, and shows a button. Only the button's `POST`, from IAM's own page, spends it.
 - It works in any browser, because the person's mailbox is the proof. In another browser than the one that asked, the
   page says where and when the request was made and also shows the code, for the person to type into the browser or
-  installed application they came from.
+  installed application they came from. In a browser that is signed in already it says whose sign-in ends and who comes
+  in its place.
+- A link that no longer works offers a new message to the same mailbox without naming it.
 
 ### The code
 
-- Six digits, `HMAC(key, attempt id)` under a key derived from IAM's signing key for this purpose alone. **It is stored
-  nowhere**: a hash of six digits is a hash of a million candidates. Rotating the signing key ends the codes already
+- Eight digits, written by four, `HMAC(key, attempt id)` under a key derived from IAM's signing key for this purpose
+  alone. **IAM stores it nowhere**: a hash of eight digits is found by trying them all. The message itself, link and
+  code, waits in the mail transport until it goes out, where the installation's queue keeps it readable ([backlog 202](../backlog/202-relayed-mail-content-is-plaintext-at-rest.md)). Rotating the signing key ends the codes already
   sent, and no link.
 - **It works only with the attempt's cookie**, which the requesting browser holds. Whoever reads a code over someone's
-  shoulder, or out of a mail, has no browser to type it into.
-- Every try is counted before it is compared, in one statement whose answer decides: 5 on an attempt, 20 in 24 hours on
-  an address. Out of tries, the code is refused even when right, and the link still works: otherwise anybody who knows an
-  address could lock its owner out.
+  shoulder, or out of a mail, has no browser to type it into. It lands where its message was asked for, like the link.
+  Typed into the page of another application, it lands where that page was going, because the browser lets a form
+  redirect to its own application alone (`form-action`). So the page of an application whose registered origin changes
+  while it is open signs the person in without taking them there, like every other form of IAM.
+- Every try is counted before it is compared, in one statement whose answer decides: 5 on an attempt, 20 a day on an
+  address and 100 a day from a client address, where a code that signed in is taken back. Out of tries, the code is
+  refused even when right, and the link still works: otherwise anybody who knows an address could lock its owner out.
+  The installation has no count of its own, because whoever used it up would take the code from everybody. The page is
+  the same for a wrong code and for one too many, or it would say that somebody else tried. The count comes before the
+  comparison, so two right codes at the very moment of the day's last try end like two wrong ones: one is refused and
+  the day is over.
+
+### The message
+
+IAM writes the link, the code, how long they last and the advice to read the code to nobody. An application words the
+subject and an introduction that stands before them (`signIn` in its `mail`), with its name in it and no address but
+a mailbox: the message has one link, IAM's. The contract build and IAM refuse an introduction with one, and a name that
+reads as an address leaves IAM's own words.
 
 ### One attempt, spent once
 
 The link and the code are two proofs of one row (`email_sign_in_attempts`). It is spent by one guarded `UPDATE` that a
 single request can win. It lives 15 minutes. A new request ends the earlier attempts of its own browser, and never
-another browser's, or typing someone's address would cancel their sign-in. A refused request ends nothing, so the
-message already sent keeps working. Disabling a person, signing them out everywhere and taking the method away end
-their open attempts in the same transaction.
+another browser's, or typing someone's address would cancel their sign-in. (Two first requests sent at once, before the
+browser holds a cookie, are two browsers to IAM, and both mails work.) A refused request ends nothing, so the message
+already sent keeps working. The exception is requests at the very moment the installation reaches its own limit: that
+one is charged by a message going out, after the attempt is open. A sign-in that fails once the attempt is spent,
+because the session cannot be written, costs the message, and the person asks for another; they stay activated, as after
+a failed sign-in at an identity provider. Disabling a person, signing them out everywhere, moving them to another
+mailbox and taking the method away end their attempts in the same transaction: the open ones, and one spent moments ago,
+whose sign-in is still asked for a second factor or on its way to its session.
 
 ### The answer says nothing
 
 - The answer to a request is the same page, status, headers and cookies for a known address, an unknown one, a disabled
   person, a person who signs in another way and a refused request.
-- **It does not depend on time either.** Before the answer IAM checks the origin, the shape and the limits, and writes an
-  attempt that names nobody, whatever the address. Finding the person, naming them on the attempt and sending the
-  mail happen after the answer. A code for an attempt that names nobody is computed, compared and refused like a wrong one.
-- The message says what the page does not: a person who may use the method gets the link and the code; an invited one
-  their invitation again; a known one who signs in another way is told which way, with no link; an unknown address and a
+- **It does not depend on time either.** Before the answer IAM checks the origin, the shape and the limits, and writes
+  an attempt that names nobody, whatever the address: the database gets the same statements. Finding the person, naming
+  them on the attempt and sending the mail happen after the answer. A code for an attempt that names nobody is computed,
+  compared and refused like a wrong one. A browser that already signed somebody in has IAM read that person first,
+  whatever address is typed, so its answers say at most that the address is the one its sign-in page already offers.
+- The message says what the page does not: a person who may use the method gets the link and the code; a known one who
+  signs in another way is told which way, with no link; an unknown address, even one with an open invitation, and a
   disabled person get nothing.
 
 ### The limits
 
-An address gets 5 messages in 15 minutes and 20 in 24 hours, a client address makes 30 requests in 15 minutes, and an
-installation sends 1000 messages in 15 minutes. They are charged for an address nobody has too, or the limit would be the
-oracle; the installation's limit counts only messages that go out, so made-up addresses cannot spend it. A browser
-that already signed the person in (the known-device cookie) spends limits of its own, so strangers who exhaust an
-address' limits do not lock its owner out of the browser they use.
+An address gets 5 messages in 15 minutes and 20 a day, and 5 of the 20 at most because of one client address. A client
+address makes 30 requests in 15 minutes, and an installation sends 1000 messages in 15 minutes. They are charged for an
+address nobody has too, or the limit would be the oracle; the installation's limit counts only messages that go out, so
+made-up addresses cannot spend it. Who showed that the address is theirs spends limits of their own, 5 and 20 again: a
+browser that already signed the person in (the known-device cookie), and whoever asks by a link that arrived there in
+the last day. So strangers who exhaust an address' limits do not lock its owner out of the browser they use, nor out of
+a new one while they have such a link.
+
+An installation may not see its clients' addresses. All of them then share 300 requests in 15 minutes, and the counts of
+one client, for an address and for codes, do not exist: one client can use up an address' 20 messages for the day, and its
+20 codes.
 
 ### How long it lasts
 
 - A session of this method ends 90 days after the person last used an application (`EMAIL_SESSION_DAYS`, 1 to 365), and
-  365 days after the sign-in whatever happens. It moves at most once a day, when an application renews its token,
-  because that is the one moment IAM regularly sees a person working. The cookie outlives it up to the 365 days: the row
-  decides, not the cookie.
+  365 days after the sign-in whatever happens. It moves at most once a day (twice with a setting of one day), when an
+  application renews its token, because that is the one moment IAM regularly sees a person working. The cookie outlives
+  it up to the 365 days: the row decides, not the cookie.
+- **It ends with the mailbox that opened it.** When the identity provider names another mailbox for a person, over SCIM
+  or at a sign-in, the permission, the sessions of this method and the open messages end: they were for whoever reads
+  the old one. They end too when IAM cannot give the person the new mailbox, because another principal holds it: a
+  sign-in goes on with the old address and SCIM answers 409, but the provider no longer vouches for that address. IAM
+  ends the three in a transaction of their own, with an audit record when any of them was there, and a sign-in or a SCIM
+  request that cannot write it fails. SCIM ends them for every refused write that names another mailbox, whatever
+  refused it: a provider often sends the address as the `userName` too, and then that collides first.
+- **It ends with a promotion.** Making an external person internal ([ADR-0051](0051-external-principals.md)) ends the
+  same three, because an internal person may reach more. An administrator gives the permission anew where the method is
+  on for everyone.
 - "This is not my computer" makes a session of 8 hours that does not move, in a cookie that ends with the browser, and
-  the browser is not remembered.
+  the browser is not remembered. The choice is made where the login opens: with the request in the browser that asked, on
+  the link's page in any other.
 - The other methods keep their lengths.
+- **It replaces the login its browser holds.** A link opens in the browser the person's mail client picks, which may be
+  signed in already, as another person or as the same one for 90 days on a computer that is not theirs, and the
+  applications would go on with the sessions of that login. It ends in the transaction that opens the new one, as a
+  sign-out ends it: with its application sessions and the connections approved under it. An application may serve a token
+  it already holds for up to 30 seconds more ([ADR-0022](0022-the-proxy-is-the-only-enforcement-point.md)).
 
 ### The list of methods leaves the database
 
@@ -118,10 +168,16 @@ method this release does not know opens nothing.
   else. An invitation can create an account with the password method off.
 - **The mailbox is the account.** Whoever reads it signs in, as with a password reset today. A person with more to
   protect confirms a second factor.
-- **What stays possible.** Someone who knows an address can guess its code 20 times a day, 1 in 50 000; the refusals
-  count towards the sign-in signals, so a rise is visible. They can use up the address' messages for the day, which
-  keeps the owner out of browsers that do not know them yet, and not out of the ones that do. A person talked into
-  reading their code to someone who asked for it signs that someone in; the message says who asked and from where.
+- **Guessing codes stays possible, and rare.** 20 tries a day at one account are 1 in 5 million. 100 accounts give 1 in
+  50 000 a day and take 20 client addresses; 1000 accounts give 1 in 5000 a day, about 7 % in a year, and take 200. One
+  client address has 100 tries however many accounts there are, 1 in a million a day. Each guessed account gets 4
+  messages a day it did not ask for, and the refusals count towards the sign-in signals, so a rise is visible. A
+  confirmed second factor stops a guess that hits.
+- **Somebody with 4 client addresses can use up an address' messages for the day**, and with one where IAM sees no client
+  addresses. That keeps the owner out of browsers
+  that do not know them, unless they hold a link of the last day, and not out of the ones that do.
+- A person talked into reading their code to someone who asked for it signs that someone in; the message asks them never
+  to, and the link's page says which browser asked and when.
 - Without JavaScript the link's page cannot read what follows the `#`, so the person types the code.
 - Mail becomes a condition of signing in: an outage of the transport keeps new sign-ins of this method out, and running
   sessions in.
@@ -139,8 +195,12 @@ brings two migrations, which run before its code does. `0058` only adds. `0059` 
   the new ones do not disturb, and refuses a session of a method it does not know: those people sign in again once the
   newer release is back, and password and OIDC keep working.
 
-Switching the method on takes the new variables, which an installation's workflow passes after `platform init` runs
-again on Cloudflare, or which are set on the `iam` service elsewhere.
+An application's proxy from before this release does not know that a session ends with the browser, and keeps the
+application's cookie of a "not my computer" sign-in for its 8 hours. An application may word the message (`signIn` in its
+`mail`) only once its installation's IAM runs this release: an older one refuses the kind it does not know.
+
+Switching the method on takes the new variables. They are set on the `iam` service, and on Cloudflare they are deploy
+variables of IAM's Worker, which an installation's generated workflow does not pass yet.
 
 ## Alternatives considered
 

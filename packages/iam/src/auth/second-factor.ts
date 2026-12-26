@@ -4,6 +4,7 @@ import type { RequestClient } from '../repositories/audit'
 
 import { IAM_APP } from '../admin/router'
 import { type AppPresentation, INSTALLATION_PRESENTATION, installationLanding } from '../app-presentation'
+import { maySignInByEmail } from '../auth'
 import type { AuditEventInput, PrincipalRow } from '../db'
 import type { RequestContext } from '../env'
 import { installationBrand } from '../installation-brand'
@@ -80,16 +81,22 @@ export async function handleSecondFactor(
 	// The held login is up to five minutes old: a principal disabled or a method switched off since then signs in no more,
 	// and an OIDC sign-in whose token met another rule than the one in force now (`OIDC_REQUIRED_CLAIMS`) starts again.
 	const principal = await services.repositories.principals.getPrincipalById(pending.principalId)
-	const methodEnabled = pending.authenticationMethod === 'oidc'
-		? services.config.authentication.oidc.enabled
-		: services.config.authentication.password.enabled
 	const ruleHolds = pending.authenticationMethod !== 'oidc' || pending.claimRule === await claimRule(services)
-	if (principal === null || principal.disabled_at !== null || !methodEnabled || !ruleHolds) {
+	if (principal === null || principal.disabled_at !== null || !methodAllows(services, pending.authenticationMethod, principal) || !ruleHolds) {
 		return refuseLogin(
 			services,
 			request,
 			{ requestId, client, principalId: principal === null ? null : pending.principalId, reason: 'second_factor_expired' },
 			() => authFailurePage(readerFailure(), { kind: 'second_factor_expired' }, 400),
+		)
+	}
+	// `issueSession` asks again as it writes the session. Asked here too, a sign-in that was ended costs no recovery code.
+	if (pending.attemptId !== null && !await services.repositories.emailSignIn.stands(pending.attemptId)) {
+		return refuseLogin(
+			services,
+			request,
+			{ requestId, client, principalId: pending.principalId, reason: 'email_sign_in_ended' },
+			() => authFailurePage(readerFailure(), { kind: 'email_sign_in_ended' }, 400),
 		)
 	}
 	const form = await readForm(request)
@@ -99,7 +106,7 @@ export async function handleSecondFactor(
 			services,
 			request,
 			{ requestId, client, principalId: pending.principalId, reason },
-			() => challengePage(services, request, pending, problem),
+			() => challengePage(services, request, pending, { problem }),
 		)
 
 	// A recovery code is 80 bits, so guessing one is hopeless either way, and the block would let anyone who knows the
@@ -124,8 +131,15 @@ export async function handleSecondFactor(
 		client,
 		handoff: pending.handoff,
 		rememberDevice: pending.rememberDevice,
+		ephemeral: pending.ephemeral,
+		attemptId: pending.attemptId,
 		secondFactor: 'verified',
 	})
+}
+
+function methodAllows(services: Services, method: PendingLogin['authenticationMethod'], principal: PrincipalRow): boolean {
+	const { config } = services
+	return method === 'email' ? maySignInByEmail(principal, config) : config.authentication[method].enabled
 }
 
 function attemptKey(principalId: string): Promise<string> {

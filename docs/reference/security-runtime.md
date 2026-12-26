@@ -177,7 +177,8 @@ not admit, in this order ([`dispatch.ts`](../../packages/app/src/implement/dispa
   [`packages/control/src/workload-credentials.ts`](../../packages/control/src/workload-credentials.ts),
   [`workload-key-rotation.ts`](../../packages/control/src/workload-key-rotation.ts),
   [ADR-0063](../decisions/0063-a-public-procedure-runs-as-its-own-workload.md)).
-- **Sessions.** A password login lasts 30 days, an OIDC login the cap below
+- **Sessions.** A password login lasts 30 days, an OIDC login the cap below, and a sign-in by e-mail, where the
+  installation switched it on, 90 days from the person's last visit by default and never more than 365 from the sign-in
   ([`sessions.ts`](../../packages/iam/src/auth/sessions.ts)); an application
   session is its child, and revoking the login ends every child at once. A disabled principal mints no token
   ([`tokens.ts`](../../packages/iam/src/tokens.ts)), but keeps its sessions, so enabling it again can restore an
@@ -193,10 +194,10 @@ not admit, in this order ([`dispatch.ts`](../../packages/app/src/implement/dispa
   [`human-authentication.md`](human-authentication.md#admitting-one-organizations-accounts)). Unset, whoever the
   provider's client admits and IAM knows or allows signs in.
 - **Only an enrolled administrator has a second factor in IAM.** An administrator may enrol an authenticator app
-  (TOTP); every later sign-in then asks for a code, an OIDC one included
+  (TOTP); every later sign-in then asks for a code, an OIDC or an e-mail one included
   ([`human-authentication.md`](human-authentication.md#two-step-sign-in-for-administrators)). Enrolment is optional,
   and nobody else can enrol. Everyone else has a second factor only where an OIDC provider requires one; a password
-  login is one factor. The minimum password length is an installation
+  login is one factor, and so is an e-mailed link or code, which is worth as much as the person's mailbox. The minimum password length is an installation
   administrator's setting, at least 4, and both runtimes hash with Argon2id at OWASP's cost
   ([`human-authentication.md`](human-authentication.md)). Approving an access
   change needs a console session, not a fresh sign-in ([`approval/human.ts`](../../packages/control/src/approval/human.ts)).

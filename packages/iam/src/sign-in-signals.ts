@@ -30,6 +30,13 @@ export const COUNTED_LOGIN_REFUSALS: Readonly<Record<LoginRefusal, 'account' | '
 	second_factor_invalid: 'installation',
 	second_factor_throttled: 'installation',
 	second_factor_expired: null,
+	email_code_invalid: 'account',
+	email_code_throttled: 'account',
+	// 32 random bytes nobody guesses: a used, replaced or old link.
+	email_link_invalid: null,
+	email_sign_in_ended: null,
+	email_start_throttled: null,
+	email_send_failed: null,
 }
 
 /**

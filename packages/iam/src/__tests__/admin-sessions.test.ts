@@ -8,6 +8,7 @@
  * app session derived from it WITHOUT a sweep, because the lookup joins to the parent (ADR-0022).
  */
 
+import { builtinEmailProviders } from '@fabrika/email/providers'
 import type { SessionDto } from '@fabrika/iam-contract'
 import { unusedDatabase } from '@fabrika/platform/testing'
 import { describe, expect, test } from 'bun:test'
@@ -43,14 +44,14 @@ function env(h: Harness): Env {
 	}
 }
 
-function call(h: Harness, bearer: string, method: string, input: unknown): Promise<Response> {
+function call(h: Harness, bearer: string, method: string, input: unknown, overrides: Partial<Env> = {}): Promise<Response> {
 	return createIamApp().fetch(
 		new Request(`${ORIGIN}/admin/rpc`, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}` },
 			body: JSON.stringify({ method, input }),
 		}),
-		env(h),
+		{ ...env(h), ...overrides },
 		exec,
 	)
 }
@@ -65,12 +66,12 @@ async function admin(h: Harness): Promise<string> {
 async function openSession(
 	h: Harness,
 	principalId: string,
-	options: { token: string; app?: string | null; parentSessionId?: string; method?: 'oidc' | 'password' },
+	options: { token: string; app?: string | null; parentSessionId?: string; method?: 'oidc' | 'password' | 'email' },
 ): Promise<string> {
 	return h.repositories.sessions.createSession({
 		tokenHash: await hashToken(options.token),
 		principalId,
-		idpSub: options.method === 'password' ? null : `idp-${principalId}`,
+		idpSub: (options.method ?? 'oidc') === 'oidc' ? `idp-${principalId}` : null,
 		authenticationMethod: options.method ?? 'oidc',
 		expiresAt: FUTURE,
 		...(options.app !== undefined ? { app: options.app } : {}),
@@ -79,8 +80,8 @@ async function openSession(
 }
 
 /** The `result` of a successful RPC call. */
-async function ok(h: Harness, bearer: string, method: string, input: unknown): Promise<unknown> {
-	const response = await call(h, bearer, method, input)
+async function ok(h: Harness, bearer: string, method: string, input: unknown, overrides?: Partial<Env>): Promise<unknown> {
+	const response = await call(h, bearer, method, input, overrides)
 	expect(response.status).toBe(200)
 	return prop(await response.json(), 'result')
 }
@@ -90,7 +91,7 @@ function sessionItems(result: unknown): SessionDto[] {
 		items: z.array(z.object({
 			id: z.string(),
 			principalId: z.string(),
-			authenticationMethod: z.enum(['oidc', 'password', 'local_dev']),
+			authenticationMethod: z.enum(['oidc', 'password', 'local_dev', 'email']),
 			app: z.string().nullable(),
 			parentSessionId: z.string().nullable(),
 			status: z.enum(['active', 'revoked', 'expired']),
@@ -178,6 +179,33 @@ describe('sessions.list', () => {
 		expect(reason(child)).toBe('expired')
 		// This installation is OIDC-only, so the password login is unavailable for its method, never for its age.
 		expect(reason(password)).toBe('method_disabled')
+	})
+
+	test('a sign-in by mail is reported unavailable for a person who may not sign in by mail', async () => {
+		const h = createHarness()
+		const bearer = await admin(h)
+		const mail = {
+			EMAIL_SIGN_IN_ENABLED: 'true',
+			EMAIL_PROVIDERS: builtinEmailProviders,
+			EMAIL_CONFIG: {
+				FABRIKA_EMAIL_PROVIDER: 'resend',
+				FABRIKA_EMAIL_FROM: 'Fabrika <auth@example.com>',
+				FABRIKA_EMAIL_RESEND_API_KEY: 'test-key',
+			},
+		}
+		const reasonFor = async (affiliation: string, permittedAt: number | null, overrides: Partial<Env>) => {
+			const user = seedUser(h.sqlite, {
+				sub: `sub-${affiliation}-${permittedAt}-${overrides.EMAIL_SIGN_IN_FOR}`,
+				email: `${crypto.randomUUID()}@example.com`,
+			})
+			h.sqlite.run('UPDATE principals SET affiliation = ?, email_sign_in_at = ? WHERE id = ?', [affiliation, permittedAt, user])
+			await openSession(h, user, { token: crypto.randomUUID(), method: 'email' })
+			return sessionItems(await ok(h, bearer, 'sessions.list', { principalId: user }, overrides)).map((item) => item.unavailableReason)
+		}
+		expect(await reasonFor('external', 1, mail)).toEqual([null])
+		expect(await reasonFor('external', null, mail)).toEqual(['method_disabled'])
+		expect(await reasonFor('internal', 1, mail)).toEqual(['method_disabled'])
+		expect(await reasonFor('internal', 1, { ...mail, EMAIL_SIGN_IN_FOR: 'everyone' })).toEqual([null])
 	})
 })
 

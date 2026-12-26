@@ -25,6 +25,39 @@ export interface PageText {
 		readonly singleSignOn: string
 		readonly invalidCredentials: string
 	}
+	/** Signing in with an e-mailed link or code (ADR-0102). None of these words says whether an address is known. */
+	readonly emailSignIn: {
+		readonly submit: string
+		/** The box that makes the sign-in short and leaves nothing on the computer. */
+		readonly notMyComputer: string
+		readonly otherAddress: string
+		readonly invalidAddress: string
+		readonly sentTitle: string
+		readonly sentText: string
+		readonly codeLabel: string
+		readonly codeSubmit: string
+		readonly resend: string
+		/** A wrong code and one too many alike; the link still works. */
+		readonly refusedCode: string
+		/** The link's page until its script has read the token. */
+		readonly openText: string
+		readonly openSubmit: string
+		/** Without a script the page cannot read the link. */
+		readonly openNoScript: string
+		/** Followed by the address that signs in. */
+		readonly confirmAs: string
+		readonly confirmSubmit: string
+		/** This browser is signed in already, as the same person or as another one, and the new sign-in takes the place of that one. */
+		readonly endsOwnLogin: string
+		readonly endsLoginOf: (label: string) => string
+		/** A link opened in another browser than the one that asked; `from` is that browser, or null when unknown. */
+		readonly requested: (from: string | null, minutesAgo: number) => string
+		/** Followed by the code. */
+		readonly otherBrowser: string
+		readonly invalidTitle: string
+		readonly invalidText: string
+		readonly requestNew: string
+	}
 	/** A handoff a browser already signed in here may continue, or end to sign in with another account. */
 	readonly chooseAccount: {
 		readonly title: (appName: string | null) => string

@@ -1,7 +1,8 @@
 import type { PrincipalAffiliation } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
-import { normalizeEmailIdentity } from '../email-identity'
+import { emailAddressHash, normalizeEmailIdentity } from '../email-identity'
 import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange, type SqlDialect } from './audit'
+import { endAttemptsChange, endPersonAttemptsChange } from './email-sign-in'
 import { mailboxMoveChanges } from './mailbox-move'
 import { firstRow, unixNow } from './sql'
 
@@ -25,6 +26,8 @@ export interface PrincipalRow {
 	 * none: their application's then. Parsed at read; a value IAM no longer speaks counts as none.
 	 */
 	locale: string | null
+	/** When the person was allowed to sign in by mail (ADR-0102); NULL is not allowed. `maySignInByEmail` reads it beside the installation's switch. */
+	email_sign_in_at: number | null
 }
 
 /** Derived principal status — invited (not activated) → active → disabled. */
@@ -55,8 +58,10 @@ export function principalStatus(row: PrincipalRow): PrincipalStatus {
  * On Postgres, the first statement of every transaction that writes more than one of a principal's rows among
  * `principals`, `password_accounts`, `password_credentials`, `password_action_tokens` and `sessions`: it takes the
  * principal row `FOR NO KEY UPDATE`, so every such writer waits at the same row before it locks anything else, and two
- * of them never hold each other's rows. The writers: `promoteToInternal`, `refreshUserLabel`, and `PasswordRepository`'s `upsertCredential`,
- * `disableCredential`, `completeAction` and action-token issuance. A new one must start here too. `FOR NO KEY UPDATE`
+ * of them never hold each other's rows. The writers: `promoteToInternal`, `refreshUserLabel`, `disableEmailSignIn`, an
+ * administrator's disabling (`updatePrincipalUseCase`), `SessionRepository`'s `createMailSession` and
+ * `revokeSessionsForPrincipal`, and `PasswordRepository`'s `upsertCredential`, `disableCredential`, `completeAction` and
+ * action-token issuance. A new one must start here too. `FOR NO KEY UPDATE`
  * leaves a foreign-key check (an inserted session, token or grant) unblocked. `principalId` is SQL that yields the id,
  * with its binds. SQLite and D1 run one writer at a time and need none.
  */
@@ -117,13 +122,38 @@ export class PrincipalRepository {
 	 *
 	 * The reservation moves WITH the mailbox: leaving a stale claim behind would let the next invite
 	 * of the new address create a second principal for the same human. Another mailbox, not another spelling of it, also
-	 * ends what `mailboxMoveChanges` names, as a move over SCIM does; a move
-	 * from `passwordStaysFrom` leaves the password login.
+	 * ends what `mailboxMoveChanges` names, as a move over SCIM does, and what the old one opened by mail: the permission to
+	 * sign in with it (`changeMailbox`) and its open mails. A move from `passwordStaysFrom` leaves the password login. The
+	 * ends test the stored mailbox, so on SQLite, where they run in order, they come before the move.
 	 */
 	async refreshUserLabel(id: string, email: string, audit?: AuditEventInput, passwordStaysFrom: string | null = null): Promise<void> {
+		const mailbox = normalizeEmailIdentity(email)
 		const { change, claim } = this.changeMailbox(id, email)
-		const refresh = this.writer.changed([...mailboxMoveChanges(id, normalizeEmailIdentity(email), passwordStaysFrom), change], audit)
+		const moves = 'EXISTS (SELECT 1 FROM principals WHERE id = ? AND email IS DISTINCT FROM ?)'
+		const refresh = this.writer.changed([
+			endAttemptsChange({ sql: `principal_id = ? AND ${moves}`, binds: [id, id, mailbox] }),
+			...mailboxMoveChanges(id, mailbox, passwordStaysFrom),
+			change,
+		], audit)
 		await this.db.batch([...this.lockStatements(id), ...refresh.statements, claim])
+	}
+
+	/**
+	 * Take away a person's permission to sign in by mail and end what it opened, in one transaction (ADR-0102): their sessions
+	 * of the method, application ones included, and the mails still open. `audit` is written when any of it changed
+	 * something. On Postgres the principal row is locked first (`principalLockStatements`).
+	 */
+	async disableEmailSignIn(person: Pick<PrincipalRow, 'id' | 'email'>, audit?: AuditEventInput): Promise<void> {
+		const { id, email } = person
+		const change = this.writer.changed([
+			endPersonAttemptsChange(id, email === null ? null : await emailAddressHash(email)),
+			{
+				sql: `UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND authentication_method = 'email' AND revoked_at IS NULL RETURNING id`,
+				binds: [unixNow(), id],
+			},
+			{ sql: 'UPDATE principals SET email_sign_in_at = NULL WHERE id = ? AND email_sign_in_at IS NOT NULL RETURNING id', binds: [id] },
+		], audit)
+		await this.db.batch([...this.lockStatements(id), ...change.statements])
 	}
 
 	/**
@@ -299,6 +329,14 @@ export class PrincipalRepository {
 		return results
 	}
 
+	/** Mark a person's first sign-in when no other write does it (ADR-0102): an e-mail login has no credential to store. */
+	activateUser(id: string, audit?: AuditEventInput): Promise<boolean> {
+		return this.guardedUpdate({
+			sql: `UPDATE principals SET activated_at = ? WHERE id = ? AND type = 'user' AND activated_at IS NULL AND disabled_at IS NULL RETURNING id`,
+			binds: [unixNow(), id],
+		}, audit)
+	}
+
 	/** Disable a principal. Returns whether this call disabled it; `audit` is written only then. */
 	disablePrincipal(id: string, audit?: AuditEventInput): Promise<boolean> {
 		return this.guardedUpdate(this.disablePrincipalChange(id), audit)
@@ -351,14 +389,16 @@ export class PrincipalRepository {
 
 	/**
 	 * Move a user to another mailbox (`email` in any spelling), as a change, and its reservation: the statement after the
-	 * change, so the reservation moves only with a mailbox the unique index admitted.
+	 * change, so the reservation moves only with a mailbox the unique index admitted. Another mailbox loses the permission
+	 * to sign in by mail: it was given to whoever reads the old one (ADR-0102).
 	 */
 	changeMailbox(id: string, email: string): { change: SqlChange; claim: SqlStatement } {
 		const mailbox = normalizeEmailIdentity(email)
 		return {
 			change: {
-				sql: 'UPDATE principals SET email = ?, label = ? WHERE id = ? AND (email IS DISTINCT FROM ? OR label IS DISTINCT FROM ?) RETURNING id',
-				binds: [mailbox, email, id, mailbox, email],
+				sql: `UPDATE principals SET email = ?, label = ?, email_sign_in_at = CASE WHEN email IS DISTINCT FROM ? THEN NULL ELSE email_sign_in_at END
+					WHERE id = ? AND (email IS DISTINCT FROM ? OR label IS DISTINCT FROM ?) RETURNING id`,
+				binds: [mailbox, email, mailbox, id, mailbox, email],
 			},
 			claim: this.claimMailboxStatement(mailbox, id),
 		}
@@ -366,12 +406,13 @@ export class PrincipalRepository {
 
 	/**
 	 * Make an external principal internal (ADR-0051), an installation administrator's operation, and in the same
-	 * transaction revoke every session it holds and spend every password action still pending: they were issued to an
-	 * external person, and promotion can widen what they reach (a bootstrap mailbox becomes an installation admin).
+	 * transaction revoke every session it holds, spend every password action still pending, end every open sign-in by mail
+	 * and take the permission to sign in by mail: they were given to an external person, and promotion can widen what they
+	 * reach (a bootstrap mailbox becomes an installation admin).
 	 * Returns whether this call promoted it; `audit` is written only then. There is no demotion.
 	 *
 	 * On Postgres the principal row is locked first (`principalLockStatements`), as a password action's completion does,
-	 * because the three changes are one statement whose parts lock rows in no order of their own. The revocations test
+	 * because the changes are one statement whose parts lock rows in no order of their own. The revocations test
 	 * the affiliation themselves, so on SQLite, where they run in order, they come before the promotion.
 	 */
 	async promoteToInternal(id: string, audit?: AuditEventInput): Promise<boolean> {
@@ -387,7 +428,11 @@ export class PrincipalRepository {
 				sql: `UPDATE password_action_tokens SET consumed_at = ? WHERE principal_id = ? AND consumed_at IS NULL AND ${external} RETURNING id`,
 				binds: [now, id, id],
 			},
-			{ sql: `UPDATE principals SET affiliation = 'internal' WHERE id = ? AND affiliation = 'external' RETURNING id`, binds: [id] },
+			endAttemptsChange({ sql: `principal_id = ? AND ${external}`, binds: [id, id] }),
+			{
+				sql: `UPDATE principals SET affiliation = 'internal', email_sign_in_at = NULL WHERE id = ? AND affiliation = 'external' RETURNING id`,
+				binds: [id],
+			},
 		], audit)
 		const results = await this.db.batch([...lock, ...promotion.statements])
 		return promotion.rows(results, lock.length).length > 0

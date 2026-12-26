@@ -2,6 +2,8 @@ import { REVOCATION_FEED_WINDOW_SECONDS } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 
 import { type AuditEventInput, AuditWriter, type AuthLogInput, authLogStatement, guardedInsert, type SqlChange, type SqlGuard } from './audit'
+import { standingAttempt } from './email-sign-in'
+import { principalLockStatements } from './principals'
 import { queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** The logout row of a session: its principal comes from the session itself. */
@@ -13,7 +15,7 @@ export type LogoutLogInput = Pick<AuthLogInput, 'requestId' | 'app' | 'reason' |
  * `terminal_assertion` is an application's word about who stands at an enrolled terminal (ADR-0067). The column's CHECK
  * names no list, so a new method needs a value here and an answer in `sessionUsable`, and no migration.
  */
-export type AuthenticationMethod = 'oidc' | 'password' | 'local_dev' | 'terminal_assertion'
+export type AuthenticationMethod = 'oidc' | 'password' | 'email' | 'local_dev' | 'terminal_assertion'
 
 /** A browser session row (the `sessions` table). Only the cookie's hash is stored, never plaintext. */
 export interface SessionRow {
@@ -76,6 +78,12 @@ export function sessionTerminal(row: Pick<SessionRow, 'terminal_id' | 'asserted_
 	return row.terminal_id === null || row.asserted_by === null ? null : { terminalId: row.terminal_id, assertedBy: row.asserted_by }
 }
 
+/** The login a new one takes the place of, by its cookie's hash, with the `logout` row its end writes. */
+export interface ReplacedLogin {
+	readonly tokenHash: string
+	readonly log: LogoutLogInput
+}
+
 /** A session to create. */
 export interface NewSession {
 	tokenHash: string
@@ -92,10 +100,12 @@ export interface NewSession {
 	terminal?: SessionTerminal | null
 	/** The terminal's generation the login was asserted in, which a child copies; required with `terminal`. */
 	terminalGeneration?: number | null
+	/** A sign-in on somebody else's computer (ADR-0102), which a child copies: it never moves its end. */
+	ephemeral?: boolean
 }
 
 /** Methods with no upstream subject: the row CHECK pairs every other method with an `idp_sub`. */
-const SUBJECTLESS_METHODS: readonly AuthenticationMethod[] = ['password', 'terminal_assertion']
+const SUBJECTLESS_METHODS: readonly AuthenticationMethod[] = ['password', 'email', 'terminal_assertion']
 
 /**
  * The validity clause over `t`, the terminal of the session or of its parent: a session on no terminal passes, and one
@@ -120,6 +130,15 @@ export function activeSessionQuery(tokenHash: string, now: number): SqlQuery {
 	}
 }
 
+/** The end of the session with this cookie, unless it has ended; with `guard`, only when the guard finds its row. */
+function revocation(tokenHash: string, now: number, guard?: SqlGuard): SqlChange {
+	return {
+		sql: `UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL${guard === undefined ? '' : ` AND EXISTS (${guard.sql})`}
+			RETURNING id, principal_id, terminal_id, asserted_by`,
+		binds: [now, tokenHash, ...guard?.binds ?? []],
+	}
+}
+
 export class SessionRepository {
 	constructor(
 		protected readonly db: SqlDatabase,
@@ -129,12 +148,34 @@ export class SessionRepository {
 	/**
 	 * Create a session. Only the hash of the opaque cookie value is stored; returns the new id. A login passes its
 	 * `auth_log` row, written in the same batch: a session nobody logged is never opened. A child session is a sign-in to
-	 * its app, which the batch records as the principal's last one there (`app_sign_ins`).
+	 * its app, which the batch records as the principal's last one there (`app_sign_ins`). `replaced` ends in it too, so
+	 * the browser has the one or the other whatever fails.
 	 */
-	async createSession(input: NewSession, log?: AuthLogInput): Promise<string> {
+	async createSession(input: NewSession, log?: AuthLogInput, replaced?: ReplacedLogin): Promise<string> {
 		const id = uuidv7()
-		await this.db.batch(this.createSessionStatements(id, input, log))
+		await this.db.batch([
+			...(replaced === undefined ? [] : this.loggedLogout(replaced.tokenHash, replaced.log)),
+			...this.createSessionStatements(id, input, log),
+		])
 		return id
+	}
+
+	/**
+	 * `createSession` for the login a sign-in mail's attempt opens, while nothing has ended the attempt since it was spent:
+	 * the person signed out everywhere, or lost the method, meanwhile. Null then, and nothing is written. On Postgres both
+	 * sides start with the principal's lock, so the revocation comes either before this and ends the attempt, or after it and
+	 * ends the session; SQLite and D1 run one writer at a time.
+	 */
+	async createMailSession(attemptId: string, input: NewSession, log: AuthLogInput, replaced?: ReplacedLogin): Promise<string | null> {
+		const id = uuidv7()
+		const standing = standingAttempt(attemptId)
+		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [input.principalId] })
+		const results = await this.db.batch([
+			...lock,
+			...this.createSessionStatements(id, input, log, standing),
+			...(replaced === undefined ? [] : this.loggedLogout(replaced.tokenHash, replaced.log, standing)),
+		])
+		return (results[lock.length]?.results.length ?? 0) > 0 ? id : null
 	}
 
 	/**
@@ -155,8 +196,8 @@ export class SessionRepository {
 		const now = unixNow()
 		const session = guardedInsert(
 			`sessions (id, token_hash, principal_id, idp_sub, email, authentication_method, expires_at, created_at, app, parent_session_id,
-				terminal_id, asserted_by, terminal_generation)`,
-			'?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?',
+				terminal_id, asserted_by, terminal_generation, ephemeral)`,
+			'?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?',
 			[
 				id,
 				input.tokenHash,
@@ -171,6 +212,7 @@ export class SessionRepository {
 				terminal?.terminalId ?? null,
 				terminal?.assertedBy ?? null,
 				terminalGeneration,
+				input.ephemeral === true ? 1 : 0,
 			],
 			guard,
 		)
@@ -184,7 +226,7 @@ export class SessionRepository {
 			throw new Error('A guarded session is a login, not a sign-in to an app')
 		}
 		return [
-			this.db.prepare(session.sql).bind(...session.binds),
+			this.db.prepare(`${session.sql} RETURNING id`).bind(...session.binds),
 			...signIn,
 			...(log === undefined ? [] : [authLogStatement(this.db, log, guard)]),
 		]
@@ -236,40 +278,60 @@ export class SessionRepository {
 	}
 
 	/**
+	 * Record a visit on the sessions `ids` and move their end to `expiresAt` (ADR-0102): an app session and the login it
+	 * came from. Each row decides for itself in the statement that writes: its last visit (its creation, before the first
+	 * one) is not after `usedBefore`, or its end not after `endsBefore`. So visits at once move it once, a row that ended
+	 * stays ended, and a sign-in on somebody else's computer never moves. Returns how many rows moved.
+	 */
+	async slideSessions(
+		input: { ids: readonly string[]; expiresAt: number; usedBefore: number; endsBefore: number; now: number },
+	): Promise<number> {
+		const result = await this.db
+			.prepare(`UPDATE sessions SET last_used_at = ?, expires_at = ?
+				WHERE id IN (${input.ids.map(() => '?').join(', ')}) AND authentication_method = 'email' AND ephemeral = 0
+					AND revoked_at IS NULL AND expires_at > ? AND (COALESCE(last_used_at, created_at) <= ? OR expires_at <= ?)`)
+			.bind(input.now, input.expiresAt, ...input.ids, input.now, input.usedBefore, input.endsBefore)
+			.run()
+		return result.meta.changes
+	}
+
+	/**
 	 * Revoke a session by the cookie's hash (logout). Idempotent — already-revoked → false. A logout passes its
 	 * `auth_log` row, written in the same transaction and only for the session this call ended, with that session's
 	 * principal: one statement on Postgres, `changes()` right after the revocation on SQLite (see `AuditWriter`).
 	 */
 	async revokeSessionByHash(tokenHash: string, log?: LogoutLogInput): Promise<boolean> {
-		const now = unixNow()
-		const revoke: SqlChange = {
-			sql: 'UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL RETURNING id, principal_id, terminal_id, asserted_by',
-			binds: [now, tokenHash],
-		}
 		if (log === undefined) {
-			return (await this.writer.run([revoke], undefined)).length > 0
+			return (await this.writer.run([revocation(tokenHash, unixNow())], undefined)).length > 0
 		}
+		const [revoked] = await this.db.batch(this.loggedLogout(tokenHash, log))
+		return (revoked?.results.length ?? 0) > 0
+	}
+
+	/** The statements of a logout with its row, for one batch. The first answers with the session they ended, if any. */
+	private loggedLogout(tokenHash: string, log: LogoutLogInput, guard?: SqlGuard): SqlStatement[] {
+		const now = unixNow()
+		const revoke = revocation(tokenHash, now, guard)
 		const values = [log.requestId, log.app, log.reason ?? null, now, log.client?.ip ?? null, log.client?.userAgent ?? null]
 		const columns =
 			'(request_id, app, kind, principal_id, credential_id, decision, reason, privileged, created_at, client_ip, user_agent, terminal_id, asserted_by)'
 		if (this.writer.dialect === 'postgres') {
-			const { results } = await this.db
-				.prepare(`WITH changed AS (${revoke.sql}), logged AS (
-					INSERT INTO auth_log ${columns} SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, ?, ?, terminal_id, asserted_by FROM changed
-				) SELECT id FROM changed`)
-				.bind(...revoke.binds, ...values)
-				.all()
-			return results.length > 0
+			return [
+				this.db
+					.prepare(`WITH changed AS (${revoke.sql}), logged AS (
+						INSERT INTO auth_log ${columns} SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, ?, ?, terminal_id, asserted_by FROM changed
+					) SELECT id FROM changed`)
+					.bind(...revoke.binds, ...values),
+			]
 		}
-		const [revoked] = await this.db.batch([
+		return [
 			this.db.prepare(revoke.sql).bind(...revoke.binds),
 			this.db
 				.prepare(`INSERT INTO auth_log ${columns}
 					SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, ?, ?, terminal_id, asserted_by FROM sessions
 					WHERE token_hash = ? AND changes() > 0`)
 				.bind(...values, tokenHash),
-		])
-		return (revoked?.results.length ?? 0) > 0
+		]
 	}
 
 	/**
@@ -364,11 +426,14 @@ export class SessionRepository {
 	}
 
 	/**
-	 * Revoke every live session a principal holds. Returns how many rows this call revoked; `audit` is written only when
-	 * that is at least one.
+	 * Revoke every live session a principal holds, together with `ending`: what else would sign them in again. Returns how
+	 * many sessions this call revoked; `audit` is written only when it changed anything. On Postgres the principal row is
+	 * locked first, so a login by mail that is being opened is either seen here or refused (`createMailSession`).
 	 */
-	async revokeSessionsForPrincipal(principalId: string, audit?: AuditEventInput): Promise<number> {
-		return (await this.writer.run([this.revokeSessionsForPrincipalChange(principalId)], audit)).length
+	async revokeSessionsForPrincipal(principalId: string, audit?: AuditEventInput, ending: readonly SqlChange[] = []): Promise<number> {
+		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [principalId] })
+		const revoked = this.writer.changed([...ending, this.revokeSessionsForPrincipalChange(principalId)], audit)
+		return revoked.rows(await this.db.batch([...lock, ...revoked.statements]), lock.length).length
 	}
 
 	/** The revocation of every live session of a principal, as a change an audited deprovisioning groups with others. */
