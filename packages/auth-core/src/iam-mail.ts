@@ -56,6 +56,12 @@ export interface OtherSignIn {
 	readonly password: boolean
 }
 
+/** A sign-in link an administrator sent to a person. */
+export interface SentSignIn {
+	readonly appName: string | null
+	readonly actionUrl: string
+}
+
 /**
  * The closed set of values each IAM message is rendered from. Every value is plain text; a template escapes it. IAM
  * builds the action URL itself, and a template places it, except a sign-in's, which IAM places too. `expiresAt` is the
@@ -99,6 +105,8 @@ export interface IamMailCatalog {
 	readonly applicationMail: ApplicationMailText
 	/** The answer to a sign-in mail asked for an address that signs in another way. Its words are IAM's alone: it carries no link and no code. */
 	readonly otherSignIn: (values: OtherSignIn) => RenderedMessage
+	/** A sign-in link an administrator sent. Its words are IAM's alone: no browser asked for it, so it carries no code. */
+	readonly sentSignIn: (values: SentSignIn) => RenderedMessage
 }
 
 /** Escape a value for HTML text and a quoted attribute, as IAM's pages do. */
@@ -200,6 +208,25 @@ function otherSignInMessage(words: OtherSignInWords): IamMailCatalog['otherSignI
 	}
 }
 
+/** A sign-in link an administrator sent, in one language's words. */
+interface SentSignInWords {
+	readonly subject: (appName: string | null) => string
+	readonly link: string
+	readonly button: string
+	readonly lifetime: string
+	readonly ignore: string
+}
+
+function sentSignInMessage(words: SentSignInWords): IamMailCatalog['sentSignIn'] {
+	return ({ appName, actionUrl }) => ({
+		subject: words.subject(nameWithoutAddress(appName)),
+		text: [words.link, actionUrl, words.lifetime, words.ignore].join('\n\n'),
+		html: `<p>${escapeHtml(words.link)}</p><p><a href="${escapeHtml(actionUrl)}">${escapeHtml(words.button)}</a></p><p>${
+			escapeHtml(words.lifetime)
+		}</p><p>${escapeHtml(words.ignore)}</p>`,
+	})
+}
+
 const expiryIn = (tag: string): ApplicationMailText['expiry'] => {
 	const format = new Intl.DateTimeFormat(tag, { dateStyle: 'long', timeStyle: 'short', timeZone: 'UTC' })
 	return (expiresAt) => `${format.format(new Date(expiresAt * 1000))} UTC`
@@ -260,6 +287,13 @@ function enCatalog(): IamMailCatalog {
 			},
 			ignore: 'If it was not you, you can ignore this message.',
 		}),
+		sentSignIn: sentSignInMessage({
+			subject: (appName) => (appName === null ? 'Your sign-in link' : `Your sign-in link to ${appName}`),
+			link: 'An administrator sent you this link to sign in. You need no password:',
+			button: 'Sign in',
+			lifetime: 'The link works once, for 15 minutes. Opened later, it offers to send you a new one.',
+			ignore: 'If you did not expect this, you can ignore this email.',
+		}),
 	}
 }
 
@@ -310,6 +344,13 @@ function csCatalog(): IamMailCatalog {
 				none: 'Požádejte toho, kdo vám přístup dal, ať vám přihlášení zapne.',
 			},
 			ignore: 'Pokud jste to nebyli vy, můžete tento e-mail ignorovat.',
+		}),
+		sentSignIn: sentSignInMessage({
+			subject: (appName) => (appName === null ? 'Přihlašovací odkaz' : `Přihlašovací odkaz do aplikace ${appName}`),
+			link: 'Správce vám poslal odkaz k přihlášení. Heslo nepotřebujete:',
+			button: 'Přihlásit se',
+			lifetime: 'Odkaz funguje jednou a platí 15 minut. Když ho otevřete později, nabídne vám poslat nový.',
+			ignore: 'Pokud jste e-mail nečekali, můžete ho ignorovat.',
 		}),
 	}
 }
@@ -365,6 +406,13 @@ function ukCatalog(): IamMailCatalog {
 				none: 'Попросіть того, хто надав вам доступ, увімкнути для вас вхід.',
 			},
 			ignore: 'Якщо це були не ви, просто проігноруйте цей лист.',
+		}),
+		sentSignIn: sentSignInMessage({
+			subject: (appName) => (appName === null ? 'Ваше посилання для входу' : `Ваше посилання для входу до застосунку ${appName}`),
+			link: 'Адміністратор надіслав вам посилання для входу. Пароль не потрібен:',
+			button: 'Увійти',
+			lifetime: 'Посилання працює один раз упродовж 15 хвилин. Якщо відкрити його пізніше, воно запропонує надіслати нове.',
+			ignore: 'Якщо ви цього не чекали, просто проігноруйте цей лист.',
 		}),
 	}
 }
