@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { manifestWith, serviceRow, verifyRequest } from '../../../proxy-core/src/__tests__/helpers'
 import { createIamApp } from '../app'
 import { createIamRepositories, createPostgresIamRepositories, type IamRepositories } from '../db'
+import { emailAddressHash } from '../email-identity'
 import type { Env } from '../env'
 import { prop } from '../json'
 import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
@@ -384,10 +385,31 @@ for (const [name, engineOf, available] of engines) {
 			const access = await accessOf(iam.engine, userId)
 			const consoleBearer = await adminTokenFor(iam.engine.repositories, userId, { issuer: ORIGIN })
 			expect(await mints(iam.engine, access)).toMatchObject({ session: { ok: true }, key: { ok: true } })
+			// A sign-in mail on its way, and another whose person IAM has not named yet (ADR-0102).
+			const attempts = iam.engine.repositories.emailSignIn
+			const mails = await Promise.all([id('named'), id('unnamed')].map(async (attempt) => {
+				await attempts.open({
+					id: attempt,
+					emailHash: await emailAddressHash('carol@testuser.com'),
+					tokenHash: attempt,
+					browserHash: attempt,
+					app: null,
+					returnUrl: null,
+					locale: null,
+					clientLabel: null,
+					ephemeral: false,
+					expiresAt: now() + 900,
+				})
+				return attempt
+			}))
+			await attempts.bindPrincipal(mails[0] ?? '', userId)
 
 			const disabled = await iam.scim('PATCH', `/Users/${userId}`, entraDisable)
 			expect(disabled.status).toBe(200)
 			expect(await json(disabled)).toMatchObject({ active: false })
+
+			expect(await attempts.consume(mails[0] ?? '', 'link')).toBe(false)
+			expect(await attempts.bindPrincipal(mails[1] ?? '', userId)).toBe(false)
 
 			// The very next request with what the person already holds, not after a token lifetime.
 			expect(await mints(iam.engine, access)).toEqual({

@@ -720,6 +720,29 @@ beside `input` and `access`. A key then gets 403 `session_required`, and so does
 - **Test it** with the kit's default caller, who is signed in, and with `testCaller(grants, { via: 'key' })`, who is
   refused. The leak sweep (`references/tests.md`) asks every such procedure with a key by itself.
 
+## Sign a person out on every device: `signsOut`
+
+For "sign out everywhere" after a lost phone, and for the person who leaves. IAM ends every session the person has, in every
+application, the agents working for them and the sign-in mails already sent. Their own API keys stay, and so do their
+password and their login at the identity provider: tell a person who lost a phone to sign it out there and in their mail too.
+
+Declare it on a mutation, `r.mutation({ session: 'live', signsOut: 'self', output, access })`. The handler calls
+`const started = await ctx.signOuts.start()`, stores `started.requestId` with `started.state`, and answers.
+
+- **`'self'`** ends the caller's sessions, this one included. **`'members'`** ends another person's:
+  `ctx.signOuts.start({ principalId })`, under the action the vocabulary names in
+  `members: { manage, list, signOut: 'people.manage' }`, with `app: true`. A person without a role of the application is 404.
+  Never offer `'members'` for another purpose than taking a device or access away; the approver sees it for closer review.
+- **IAM may not answer.** `start` waits two seconds and answers `pending`; that is no error, and the mutation commits. Store
+  the `requestId` and tell the person it is under way. A cron job with `signsOut: 'finish'` finishes it
+  (`references/jobs.md`); the contract does not build without one.
+- **Return, do not throw, after `start`.** A handler that fails later rolls its rows back, not the sign-out.
+- After a `'self'` sign-out the page's next call is 401: show a goodbye, not an error.
+- To take access away, revoke the role too (`ctx.members`, or IAM's console). A person who is only signed out signs in again.
+  Sign out first, and remove their last role of the application only once the request is `confirmed`, after `start` or in the
+  job: IAM signs out only somebody who holds a role when it decides, so a request still `pending` then ends as
+  `not_a_member` and the person stays signed in elsewhere.
+
 ## The HTTP shape: `http`
 
 A procedure is `POST <prefix>/<group>.<procedure>` with a JSON body by default. `http: { method?, query?, body?,
@@ -864,9 +887,11 @@ containing it, that declares `members`: a task endpoint reads its org's. A dimen
   with `next`. Name the author of a stored change from it, never from a copied label. A holder of `people.manage`
   grants the roles in IAM's console; build no role management of your own (`references/public-intake.md`).
 - A partner company's people: a role with `external: true` whose `assignableBy` names an app-wide staff role.
-  `assign(ref, { email }, 'partner', { label: company.name, message })` mails the invitation with the company's name
-  (≤ 200 characters, one line) and a note (≤ 1000 characters); a new address chooses its password from the mail and
-  lands in the application. `{ locale: 'uk' }` (a `Locale` of `@fabrika/app/implement`: `'en'`, `'cs'` or `'uk'`) is the
+  `assign(ref, { email }, 'partner', { recipientName: contact.name, label: company.name, message })` mails the invitation
+  with the company's name (≤ 200 characters, one line) and a note (≤ 1000 characters); `recipientName` (≤ 100 characters,
+  one line) is whom the page behind the link greets, and is kept with the invitation only. A new address enters with one
+  button where the installation signs external people in by mail, else it chooses its password there, and lands in the
+  application either way. `{ locale: 'uk' }` (a `Locale` of `@fabrika/app/implement`: `'en'`, `'cs'` or `'uk'`) is the
   invited person's own language when the application knows it, for example from the inviter's form or the person's
   record: IAM writes the invitation and the pages its link opens in it and keeps it as the person's, so their later
   password mail and pages speak it too, and a browser they signed in with keeps it on IAM's sign-in page. Without it the

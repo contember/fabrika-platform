@@ -65,6 +65,15 @@ export interface Env {
 	/** Independent authentication-method switches. Absent preserves the legacy OIDC-only mode. */
 	OIDC_ENABLED?: string
 	PASSWORD_ENABLED?: string
+	/**
+	 * Signing in with an e-mailed link or code (ADR-0102); unset means off. Deploy var `FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED`.
+	 * Needs an e-mail transport and another method beside it, or the boot fails.
+	 */
+	EMAIL_SIGN_IN_ENABLED?: string
+	/** `external` (the default) or `everyone`: whom the method serves, beside each person's own permission. Deploy var `FABRIKA_IAM_EMAIL_SIGN_IN_FOR`. */
+	EMAIL_SIGN_IN_FOR?: string
+	/** Days a session of the method lasts after the person's last visit, 1 to 365; unset means 90. Deploy var `FABRIKA_IAM_EMAIL_SESSION_DAYS`. */
+	EMAIL_SESSION_DAYS?: string
 	/** The installation's `FABRIKA_EMAIL_*` variables. An absent or `none` provider disables delivery. */
 	EMAIL_CONFIG?: EmailEnvironment
 	/** The providers `FABRIKA_EMAIL_PROVIDER` may name. Absent is an empty registry, which admits only `none`. */

@@ -117,6 +117,11 @@ serves ([Application runtime](application-runtime.md#testing-a-contract-applicat
 `dev/dev.env`, so a job that calls a real service now does so from your machine. Put stand-in values in `dev/dev.env` first, or start with `--no-cron`; a
 script that starts `app dev` for its own tests passes `--no-cron` too.
 
+From `0.9.0-dev.115`, on Postgres a request may read a file it has just written into a column (`ctx.files.open`, a file
+answer), and so may a job's transaction through `tx.files.open`. Before, that answered 409 `file_not_ready`; on SQLite it
+always gave the file. A file of a kind that scans still answers 409 until its scan. Only code or a test that relies on
+that 409 changes.
+
 A dimension, child or application table with a `version` column is versioned, and one with a `created_by` column has
 its writer stamped there, without `version: 'version'` or `createdBy: 'created_by'` in its policy. Those lines may go:
 the contract and its digest do not change. A table that has such a column without stating it changes at the pin raise:
@@ -302,6 +307,10 @@ needs `0.9.0-dev.115` or later, and an IAM, a proxy and a Control of the same re
 raise the pin, then declare the field. An older proxy refuses the manifest of the deploy, and Control refuses the deploy under
 an older IAM, or while IAM does not answer; the running version serves on. From the first deploy a person's own `px_` key is
 refused there, so move a script that calls it to another procedure first. An application that declares none sees no change.
+
+`signsOut` and `members.signOut` (ADR-0104 §6) need `0.9.0-dev.115` or later too, and the same order of upgrades. The
+framework adds the table `fabrika_sign_outs` (`0018_sign_outs.sql`, `0012_sign_outs.sql` on SQLite) to every application at its next deploy; it
+stays empty where nothing is declared.
 
 A webhook's `bind`, `unbind` and `setSecret` now refuse a `Ref` held through a relation, a member reveal or a secondary
 path (`conditional_binding`): bind with a `Ref` an IAM grant holds.

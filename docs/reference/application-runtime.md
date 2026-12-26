@@ -916,7 +916,9 @@ deal_attachments: {
   order mark and white space, so a feed in another encoding is refused. The name is cut at 255
   code points and loses its control characters. A `scan: true` kind refuses an empty file (400 `empty`). `put` exists
   in a mutation, a job, a public mutation and a webhook, never in a query; it works inside a transaction too, and its
-  connection counts against the pool. A job puts a large file before its transaction, so the upload holds no row lock.
+  connection counts against the pool: a handler that puts after its first statement, or under a declared `caller`, whose
+  row opened the transaction, holds two connections while the file's rows are written. A job puts a large file before
+  its transaction, so the upload holds no row lock.
   After a known rollback the request deletes what it staged and nothing claimed; after an uncertain outcome (a lost
   commit answer, a crash) it deletes nothing, and the sweep decides.
 - **Writing a column.** A file column takes exactly four values: an incoming file of this request's input, a file a
@@ -940,7 +942,11 @@ deal_attachments: {
   returns the reference, never a `Response`, and a file of another kind is a 500. Every byte consumer (a file answer,
   `open`, a mail attachment) reads only a reference the request holds and may read, and only a `live` file, by its
   scanned object version: a `pending` or `quarantined` file is 409 `file_not_ready`, a `rejected` one 409
-  `file_rejected`, and one the sweep deleted since the read 404. Downloads always go through the application: there
+  `file_rejected`, and one the sweep deleted since the read 404. The state is read in the transaction the request holds,
+  or in a job's `ctx.transaction` through `tx.files`, so a file it just wrote into a column is `live` to it already,
+  unless its kind scans. A job's `ctx.files` and the attachments of its `ctx.mail` read on a connection of their own,
+  like its `ctx.db`: inside `ctx.transaction` that is a second one.
+  Downloads always go through the application: there
   are no presigned URLs.
 - **The file treatment** is on every answer of a row with the file-response profile (`response: 'file'` or
   `'inline-file'`), its denials
@@ -1149,6 +1155,20 @@ request the schema cannot express); an IAM that cannot be asked is 503.
   only links it issued. The job is app-wide for that mount: the link is bound to one object,
   the job is not. A webhook issues nothing. The `url` is a path: the job prepends the
   application's public origin from its own configuration before it e-mails the link.
+- **Signing a person out** ([ADR-0104](../decisions/0104-an-endpoint-may-need-a-live-browser-session.md) §6). A mutation
+  with `session: 'live'` that declares `signsOut: 'self'` gets `ctx.signOuts.start()`; one that declares
+  `signsOut: 'members'`, under the vocabulary's `members.signOut` held `app: true`, gets `start({ principalId })` for a
+  person holding a role of the application (404 for anybody else). IAM ends every session of the person in the
+  installation and the agents working for them; their own keys stay. `start` records the request in
+  `fabrika_sign_outs` with the handler's transaction, waits two seconds for IAM and answers
+  `{ requestId, state: 'confirmed', confirmedAt }` or `{ requestId, state: 'pending' }`; a refusal is thrown. A cron job
+  that declares `signsOut: 'finish'`, which such a contract must have, gets `ctx.signOuts.finish(requestId)`: the
+  same two answers or `{ state: 'refused', reason }` (`not_allowed`, `not_a_member`, `expired` after seven days,
+  `unknown_request`). A decided request answers what was decided and ends nothing again, and one asked before a later
+  sign-out of the same person answers that one's time. The contract refuses such a job where no mutation starts a
+  sign-out. `confirmedAt` is unix seconds by IAM's clock; the proxy may serve a token it holds for up to 30 seconds longer. After a timeout the job
+  finds out what IAM did: the request may have been carried out and only its answer lost. On Cloudflare the two seconds
+  are spent inside the object's transaction, so the environment waits with the person who clicked.
 - **A terminal** ([ADR-0067](../decisions/0067-a-terminal-signs-a-person-in-on-an-application-s-word.md)). A
   vocabulary that declares `terminal: { identify: '/path' }` names its identification page: an absolute path that a
   public SPA mount serves, where IAM sends an enrolled terminal's browser with `?identification=<id>`. Its RPC and
@@ -2498,6 +2518,10 @@ const api = createClient(contract, 'api', { fetch: kit.browser(editor) })
   tokens the kit signs for it, are its credential at the stand-in's link operations, as at IAM's: its declared actions
   app-wide, its declared `issues` mount only, and only links it issued; so a job's `ctx.links` works in a plain kit and
   under `fabrika app dev`.
+- The stand-in ends a person's sessions as IAM does: after `ctx.signOuts` confirmed, every caller the test made for that
+  person before it is signed out (401), a new `testCaller` of the same id is a new sign-in, and their `via: 'key'` caller
+  goes on. `kit.signOuts.unreachable()` makes IAM miss the requests, `loseAnswers(n)` makes it carry the next `n` out and
+  lose the answers, `heal()` brings it back. A kit with a `membership` of its own has none of it.
 - `kit.fetch` takes a request as it reaches the proxy; `kit.browser(caller?)` adds
   what a page of the application sends: `Sec-Fetch-Site: same-origin` and, unless the
   request's credentials are `omit`, the caller's session cookie. Both refuse a host

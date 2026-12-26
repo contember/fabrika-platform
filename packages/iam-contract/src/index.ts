@@ -159,10 +159,10 @@ export interface SessionDto {
 	id: string
 	principalId: string
 	/**
-	 * How the human proved who they were; `local_dev` is IAM's `LOCAL_DEV_LOGIN` bypass, `terminal_assertion` an
+	 * How the human proved who they were; `email` is a link or a code from their mailbox, `local_dev` is IAM's `LOCAL_DEV_LOGIN` bypass, `terminal_assertion` an
 	 * application's word about who stands at an enrolled terminal.
 	 */
-	authenticationMethod: 'oidc' | 'password' | 'local_dev' | 'terminal_assertion'
+	authenticationMethod: 'oidc' | 'password' | 'email' | 'local_dev' | 'terminal_assertion'
 	/** The app this session is bound to (an ADR-0022 child); null = the IAM session itself. */
 	app: string | null
 	/** The IAM session this was derived from; null on an IAM session. Revoking that one revokes this. */
@@ -441,8 +441,8 @@ export interface AppSchemaDto {
 	locale?: Locale
 	/** The name IAM shows for the app; absent when the app declares none. */
 	displayName?: string
-	/** The actions that manage and list the app's own people; absent when the app declares none. */
-	members?: { manage: string; list: string }
+	/** The actions that manage, list and sign out (ADR-0104 §6) the app's own people; absent when the app declares none. */
+	members?: { manage: string; list: string; signOut?: string }
 	/** `labels` when the app's directory shows labels to `members.list` holders. */
 	directory?: 'labels'
 	/** The app's identification page at a terminal (ADR-0067); absent when the app declares none. */
@@ -636,8 +636,9 @@ export interface AuthLogDto {
 /**
  * What an IAM does that an older release does not, where a contract may rest on it (ADR-0062). Control asks for the ones a
  * version needs before it publishes the version. `session-id`: a session's token names the session (ADR-0104).
+ * `sign-outs`: an application signs one of its people out (ADR-0104 §6).
  */
-export const IAM_FEATURES = ['session-id'] as const
+export const IAM_FEATURES = ['session-id', 'sign-outs'] as const
 export type IamFeature = (typeof IAM_FEATURES)[number]
 
 export interface MeDto {
