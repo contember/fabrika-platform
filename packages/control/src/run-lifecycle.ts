@@ -995,8 +995,13 @@ async function deployUnder(
 		// Lease loss stops this invocation's effects; the next holder settles what it recorded (ADR-0044).
 		if (invocation.lost) return 'running'
 		if (invocation.cancelled) return (await settleCancelledInvocation(deps, invocation)).status
-		if (accepted) return 'running'
 		const reason = failureReason(error)
+		if (accepted) {
+			// The reconcile settles the run, and learns only what the provider recorded, not why this call ended.
+			logWriter?.log(`Control stopped following the run after the provider accepted it, and will settle it by its recorded outcome: ${reason}`)
+			await logWriter?.flush()
+			return 'running'
+		}
 		console.error(`deploy run ${runId} failed: ${reason}`)
 		// The run log is where `runs log` and the console read a failure from, so it lands there before the row turns failed.
 		logWriter?.log(`deploy failed: ${reason}`)

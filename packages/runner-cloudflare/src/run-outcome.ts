@@ -49,6 +49,8 @@ export interface RunSettlementPorts {
 	readonly runId: string
 	/** From the Durable Object's own storage, never from the container. */
 	readonly dryRun: boolean
+	/** Whether this Durable Object was asked to start the run. One that was not may not be the instance that ran it. */
+	readonly received: boolean
 	readonly bucket: R2Store
 	readonly now: () => number
 	/** The container's current status, or null when it is unreachable. */
@@ -86,14 +88,18 @@ export const settleRun = async (ports: RunSettlementPorts, deadline: number): Pr
 
 /**
  * Recovery after a control-plane restart. `dispatchedAt` is null when the job never reached the
- * container (the caller has already fenced a late start); such a run is persisted failed.
+ * container (the caller has already fenced a late start); such a run is persisted failed. It changed nothing, which only
+ * the instance that received it can say: a changed runner key or jurisdiction addresses another one.
  */
 export const recoverDispatched = async (ports: RunSettlementPorts, dispatchedAt: number | null): Promise<RunnerStatus | null> => {
 	if (dispatchedAt !== null) return settleRun(ports, dispatchedAt + RUN_DEADLINE_MS)
 	const now = ports.now()
 	const persisted = await readTerminalStatus(ports.bucket, ports.runId, now)
 	if (persisted !== null) return persisted
-	const status = failure(ports.runId, NEVER_DISPATCHED, now, now, ports.dryRun)
+	const status: RunnerStatus = {
+		...failure(ports.runId, NEVER_DISPATCHED, now, now, ports.dryRun),
+		...(ports.received ? { untouched: true } : {}),
+	}
 	await ports.bucket.put(statusKey(ports.runId), JSON.stringify(status))
 	return status
 }

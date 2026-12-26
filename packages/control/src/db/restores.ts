@@ -166,10 +166,11 @@ export class RestoreRepository {
 		return row !== null
 	}
 
-	/** Names the run of one of its deploys, once: a run already named stays. */
-	async nameRun(operationId: string, deploy: RestoreDeploy, runId: string, fence: LeaseFence): Promise<boolean> {
+	/** Names the run of one of its deploys, once: a run already named stays, unless it is the one named by `replaces`. */
+	async nameRun(operationId: string, deploy: RestoreDeploy, runId: string, replaces: string | null, fence: LeaseFence): Promise<boolean> {
 		const column = `${deploy}_run_id`
-		return await this.mutate(operationId, { sql: `${column} = ?`, values: [runId] }, { sql: `${column} IS NULL`, values: [] }, fence)
+		const named: Clause = replaces === null ? { sql: `${column} IS NULL`, values: [] } : { sql: `${column} = ?`, values: [replaces] }
+		return await this.mutate(operationId, { sql: `${column} = ?`, values: [runId] }, named, fence)
 	}
 
 	/** Records what `prepare` answered, once, before anything is armed. */

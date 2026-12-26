@@ -2678,7 +2678,7 @@ class OperationDriver {
 		if (point?.status === 'pending' || point?.status === 'running' || revert?.status === 'pending' || revert?.status === 'running') {
 			return { kind: 'done', result: 'interrupted' }
 		}
-		const pointAccepted = point !== null && (point.status === 'succeeded' || point.external_run_id !== null)
+		const pointAccepted = point !== null && !changedNothing(point) && (point.status === 'succeeded' || point.external_run_id !== null)
 		let current = row
 		if (pointAccepted && restore.failure === null) {
 			const listed = objects.objects.includes(restore.clone) ? objects.objects : [...objects.objects, restore.clone]
@@ -2698,7 +2698,10 @@ class OperationDriver {
 		}
 		const kept = { serving: restore.original, listed: objects.objects }
 		if (revert?.status !== 'succeeded' && (objects.object !== restore.original || pointAccepted)) {
-			const deployed = await this.restoreDeploy(current, restore, 'revert', { object: kept.serving, objects: kept.listed })
+			// A deploy back that failed before this recovery is not read again: the recovery starts one of its own. One that went
+			// live stays named, or its success would read as a later deploy that settled the restore.
+			const replaces = revert?.status === 'failed' && revert.deployed_at === null && revert.id < row.id ? revert.id : null
+			const deployed = await this.restoreDeploy(current, restore, 'revert', { object: kept.serving, objects: kept.listed }, replaces)
 			if (deployed === 'unsettled') return { kind: 'done', result: 'interrupted' }
 			if (deployed !== 'succeeded') return await this.failed(current, REVERT_FAILED_CODE)
 		}
@@ -2744,21 +2747,23 @@ class OperationDriver {
 
 	/**
 	 * One of a restore's deploys, from the record: the run it names, created the first time to redeploy what the
-	 * environment runs now, then run under this lease with `objects` as the pointer. `not_started`: no provider accepted
-	 * it, or there was nothing to redeploy; `unsettled`: no outcome yet, or no deploys to run it with.
+	 * environment runs now, then run under this lease with `objects` as the pointer. `replaces` is a failed run it named
+	 * that a new one takes the place of. `not_started`: no provider accepted it, it reported changing nothing, or there was
+	 * nothing to redeploy; `unsettled`: no outcome yet, or no deploys to run it with.
 	 */
 	private async restoreDeploy(
 		row: DataOperationRow,
 		restore: RestoreRow,
 		deploy: RestoreDeploy,
 		objects: ApplicationObjects,
+		replaces: string | null = null,
 	): Promise<'succeeded' | 'failed' | 'not_started' | 'unsettled'> {
 		const deploys = this.deps.deploys
 		if (deploys === undefined) return 'unsettled'
 		let runId = restoreRun(restore, deploy)
-		if (runId === null) {
+		if (runId === null || runId === replaces) {
 			runId = uuidv7()
-			this.lease.assertWritten(await this.deps.repositories.restores.nameRun(restore.operation_id, deploy, runId, this.lease.fence()))
+			this.lease.assertWritten(await this.deps.repositories.restores.nameRun(restore.operation_id, deploy, runId, replaces, this.lease.fence()))
 		}
 		let run = await this.deps.repositories.runs.getRun(runId)
 		this.lease.assertHeld()
@@ -2778,8 +2783,8 @@ class OperationDriver {
 			if (run === null) throw new Error("a restore's run vanished")
 		}
 		if (run.status === 'succeeded') return 'succeeded'
-		// A parked run waits for a human and no provider has it; a failed one no provider accepted changed nothing.
-		if (run.status === 'awaiting_approval' || (run.status === 'failed' && run.external_run_id === null)) return 'not_started'
+		// A parked run waits for a human and no provider has it.
+		if (run.status === 'awaiting_approval' || changedNothing(run)) return 'not_started'
 		return run.status === 'failed' ? 'failed' : 'unsettled'
 	}
 
@@ -4225,6 +4230,11 @@ function sameMetadata(original: ProviderFilesObjectHead, copy: ProviderFilesObje
 function sameEntries(a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>): boolean {
 	const keys = Object.keys(a)
 	return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key])
+}
+
+/** A failed run no provider accepted, or that reported stopping before its first migration or deploy. */
+function changedNothing(run: RunRow): boolean {
+	return run.status === 'failed' && (run.external_run_id === null || run.failure_cause === 'untouched')
 }
 
 /** The run a restore's deploy names, `null` before it was named. */

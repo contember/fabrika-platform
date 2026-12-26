@@ -1469,6 +1469,21 @@ describe('Cloudflare control provider', () => {
 		})
 	})
 
+	test("a reconcile logs the runner's reason for a failed run, and nothing for one that names none", async () => {
+		for (
+			const [error, expected] of [['runner never dispatched the run', ['the runner ended the run: runner never dispatched the run']], [
+				undefined,
+				[],
+			]] as const
+		) {
+			const provider = recoveringProvider({ state: 'failed', ...(error === undefined ? {} : { error }) })
+			if (provider.reconcile === undefined) throw new Error('missing recovery')
+			const logs: string[] = []
+			expect(await provider.reconcile(reconcileInput(logs))).toEqual({ state: 'failed' })
+			expect(logs).toEqual([...expected])
+		}
+	})
+
 	test('a reconcile of a run still in flight leaves it running', async () => {
 		const provider = recoveringProvider({ state: 'running' })
 		if (provider.reconcile === undefined) throw new Error('missing recovery')
