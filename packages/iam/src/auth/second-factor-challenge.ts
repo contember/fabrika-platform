@@ -2,10 +2,12 @@
 // for five minutes, like the OIDC flight: the signature proves IAM wrote it, the prefix that this browser holds it. The
 // code form carries nothing of it, so a posted form names no principal and no destination.
 
+import { oidcClaimRule } from '@fabrika/auth-core'
 import { z } from 'zod'
 import { installationConsole, presentationFor } from '../app-presentation'
 import { normalizeOrigin } from '../handoff'
 import { type ChallengeProblem, secondFactorChallengePage } from '../second-factor-pages'
+import { hashToken } from '../secret'
 import type { Services } from '../services'
 import { getSigner, verifyInternal } from '../signing'
 import { clearCookie, readCookie, serializeCookie } from './cookies'
@@ -35,6 +37,12 @@ export interface PendingLogin {
 	readonly rememberDevice: boolean
 }
 
+/** A pending login as its cookie holds it. */
+export interface HeldLogin extends PendingLogin {
+	/** `claimRule` as the first factor met it; null for none, and for a password. */
+	readonly claimRule: string | null
+}
+
 const handoffSchema = z.object({ app: z.string(), returnUrl: z.string(), state: z.string(), challenge: z.string() })
 const pendingSchema = z.object({
 	sub: z.string().min(1),
@@ -45,16 +53,37 @@ const pendingSchema = z.object({
 	rs: z.string(),
 	ho: handoffSchema.nullable(),
 	dv: z.boolean(),
+	// Absent from a cookie signed before the rule existed, which met none.
+	cr: z.string().nullish(),
 })
 
 /** The pending login the request's challenge cookie proves, or null when it is absent, forged, expired or malformed. */
-export async function readPendingLogin(env: AuthEnv, request: Request): Promise<PendingLogin | null> {
+export async function readPendingLogin(env: AuthEnv, request: Request): Promise<HeldLogin | null> {
 	const raw = readCookie(request.headers.get('cookie'), SECOND_FACTOR_COOKIE)
 	if (raw === null || raw === '') return null
 	const parsed = pendingSchema.safeParse(await verifyInternal(await getSigner(env), raw, SECOND_FACTOR_AUDIENCE))
 	if (!parsed.success) return null
-	const { sub, idp, em, am, rd, rs, ho, dv } = parsed.data
-	return { principalId: sub, idpSub: idp, email: em, authenticationMethod: am, redirect: rd, reason: rs, handoff: ho, rememberDevice: dv }
+	const { sub, idp, em, am, rd, rs, ho, dv, cr } = parsed.data
+	return {
+		principalId: sub,
+		idpSub: idp,
+		email: em,
+		authenticationMethod: am,
+		redirect: rd,
+		reason: rs,
+		handoff: ho,
+		rememberDevice: dv,
+		claimRule: cr ?? null,
+	}
+}
+
+/**
+ * A digest of the claims an OIDC sign-in must carry now (`OIDC_REQUIRED_CLAIMS`), or null when none are required. A
+ * held login keeps no claim of its token, only the rule the token met, so a rule set or changed since is noticed.
+ */
+export async function claimRule(services: Services): Promise<string | null> {
+	const required = services.oidc?.requiredClaims
+	return required === undefined || required.size === 0 ? null : await hashToken(oidcClaimRule(required))
 }
 
 /**
@@ -72,6 +101,7 @@ export async function challengeSecondFactor(services: Services, env: AuthEnv, re
 			rs: pending.reason,
 			ho: pending.handoff,
 			dv: pending.rememberDevice,
+			cr: pending.authenticationMethod === 'oidc' ? await claimRule(services) : null,
 		},
 		SECOND_FACTOR_AUDIENCE,
 		SECOND_FACTOR_CHALLENGE_TTL_SECONDS,

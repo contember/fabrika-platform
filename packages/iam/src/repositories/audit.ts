@@ -111,6 +111,11 @@ export function auditLabelOf(
 	return principal.type === 'service' ? principal.label ?? principal.id : principal.id
 }
 
+/** The actor columns of a record made through a device grant a person approved (ADR-0090); none when the person acted themselves. */
+export function agentActor(agent: { readonly grant: string; readonly label?: string } | null): Pick<AuditEventInput, 'actorId' | 'actorLabel'> {
+	return agent === null ? {} : { actorId: `oauth:${agent.grant}`, actorLabel: agent.label ?? null }
+}
+
 /** A write that ends in `RETURNING`, as SQL text and its bound values, so an `AuditWriter` can wrap it. */
 export interface SqlChange {
 	readonly sql: string

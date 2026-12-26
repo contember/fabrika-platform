@@ -170,6 +170,8 @@ Without `--frozen-lockfile` the install may change `bun.lock`, and the command t
 4. Put the credentials into the environment, not on the command line: the database administrator's password as
    `FABRIKA_AZURE_DATABASE_ADMIN_PASSWORD`, and with single sign-on the client's secret as
    `FABRIKA_IAM_OIDC_CLIENT_SECRET`. In a shell, `read -rs NAME && export NAME` keeps a value out of its history.
+   To admit accounts of one organization only, export `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` too, for Google
+   `{"hd":"example.com"}`.
 5. Run the install:
 
    ```bash
@@ -232,7 +234,8 @@ It sets the database up again before any service moves, and the old services ser
 never gets ready the run stops there, and the old one goes on serving.
 
 **To change how people sign in, or the mail**, write a new version of the record, or of the credential in its service's
-vault, and run `upgrade`. A variable you change on a container app is overwritten by the next upgrade. The hosts and the
+vault, and run `upgrade`. The claims a sign-in must carry are `OIDC_REQUIRED_CLAIMS` among the values of `iam` in the
+record's `bringUp`, a JSON object written as text. A variable you change on a container app is overwritten by the next upgrade. The hosts and the
 environment's name cannot be changed yet.
 
 **Back the vaults up.** Control's vault key, IAM's keys and the record are made once and never again. Without them a

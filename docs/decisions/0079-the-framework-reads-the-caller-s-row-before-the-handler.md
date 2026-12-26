@@ -31,11 +31,16 @@ only because that table is readable by every action.
 2. **Every procedure of an RPC group that names callers reads it, unless it opts out with `caller: false`.** The
    default is on, so a new endpoint cannot forget it. A public procedure, a link or export procedure, a job and a
    webhook read none; `caller: false` anywhere else is refused by the types and again by `serve`.
-3. **The read runs after the proxy's decision and before the access form, in the invocation's transaction.** Order:
-   the requirement, admission, the input, the caller's row, the access form, then the handler. A `creates` access form
-   asks IAM to create a scope, so a person without a row or with a refused one gets the 403 before IAM is asked and
-   before the handler runs; nothing is created or written. The handler gets the row as `ctx.caller`, typed as the
-   table's row read with its read action; a file column of it is a reference the request may serve and open.
+3. **The read runs in the invocation's transaction, after the access form was decided, and its refusal answers first.**
+   Order: the requirement, admission, the input, the access form, the caller's row, a receipt
+   ([ADR-0078](0078-a-repeated-request-is-answered-from-its-receipt.md)), then the handler. The access form reads the
+   database before the transaction opens, each read on a connection it gives back. When it refuses, the row is read all
+   the same, and a person without a row or with a refused one gets that 403 in place of the access form's 403 or 404.
+   A `creates` access form reads no row and asks IAM to create a scope, so there the caller's row comes first and IAM is
+   not asked for a refused person. A refused person's handler does not run, their receipt is not read, and the
+   transaction rolls back. On SQLite a mutation's transaction encloses all of it, as it encloses every statement of the
+   request. The handler gets the row as `ctx.caller`, typed as the table's row read with its read action; a file column
+   of it is a reference the request may serve and open.
 4. **Only a person has a row.** A `human` caller's principal id is looked up; any other caller kind of the group
    (`machine`) gets `ctx.caller === null`, which the type says (`Row | null` for a group of `['human', 'machine']`).
 5. **The read is the framework's own, of one table, by the principal column only.** `@fabrika/db`'s handles gain
@@ -54,6 +59,22 @@ only because that table is readable by every action.
   application endpoint, and a new endpoint has it without a line of code.
 - An application reads its caller row with every procedure, also one whose handler would not have read it: one
   indexed select per request. The principal column should carry a unique index; without one, a second row is a 500.
+- Until the handler runs, a request holds at most one connection: the access form's reads give theirs back before the
+  transaction takes one. The caller's row adds one statement to the transaction and no connection.
+- The caller's row and the handler's statements see the same `now()`, the time the transaction began, and each read of
+  the access form the time it starts itself, as for a procedure without a caller's row.
+- The access form is also decided for a person whose row then refuses them, so its reads run for them. The answer is the
+  same whether the object exists or not (status, headers and body), but its time may differ: an object that exists can
+  take more reads than a missing one, and a read may wait for a lock on the object's table. Seeing it takes a valid
+  token of a refused person and the object's id. Reading the row once more before the access form would hide it, at the
+  cost of one more transaction in every `on` and `in` request. When the access form fails rather than refuses, the
+  failure is logged and reported although the row decides the answer.
+- An access view (ADR-0076) may be read for a person whom the row then refuses, so it must have no side effect. Its reads
+  run outside the request's transaction: what a function it calls writes is kept whatever the request answers.
+- What commits after the access form was decided no longer counts for an `on` or `in` request: an access granted in that
+  moment answers from the next request on. A person archived while it is decided is refused. One archived after the row
+  was read, before the handler ends, is served that one request: the read takes no lock, and under `READ COMMITTED`
+  nothing reads the row again. A handler that must not run for such a person locks and reads the row itself.
 - A handler sees the caller's whole row (the columns of the table's read action) even where its own action could not
   read that table. That is the declaration's purpose: the row is the caller's own, named by the token's principal id.
 - A procedure that must run before a row exists (binding an account to a card) declares `caller: false` and reads
@@ -68,6 +89,16 @@ only because that table is readable by every action.
   separate it from the types that give `ctx.caller` its row type.
 - **A group-level prologue** (`app.group({ callers, caller })`). Each group would have to repeat it, so a new group
   could forget it, which is what the convention already suffers from.
+- **Reading the row first, and the access form while the transaction is open.** Each read of the access form then waits
+  for a second connection while the request keeps its first, and as many requests at once as the pool has connections
+  wait for each other for ever.
+- **The access form in the invocation's transaction too.** One connection is enough, but Postgres answers `now()` in a
+  transaction with the time it began. An access view (ADR-0076) that compares a grant's end with `now()` then admits a
+  grant that ended while an earlier read of the request waited for a lock.
+- **Reading the row before the access form, in a transaction of its own.** The row and the handler then see two different
+  times. Where a person's card ends at the moment their access begins, a request that crosses that moment passes both
+  checks, though the two never held together. A view that writes or locks rows also fails there, because that
+  transaction can only be `READ ONLY`: otherwise a refused person's write would stay.
 - **Reading through the endpoint's own `ctx.db`.** It works only where the endpoint's action reads the caller table,
   and member, `creates` and several-capabilities endpoints have no `ctx.db.app` at all.
 - **Recording the declaration in the artifact for Control.** It decides nothing the platform enforces, and an artifact

@@ -6,7 +6,9 @@ import ts from 'typescript-platform'
 import { z } from 'zod'
 import { type AppAgentSkill, readAppAgentSkill, renderAgentsFile } from '../packages/app/src/agent-skill'
 import { PUBLISH_FLOORS } from '../packages/control/src/approval/floors'
+import { OBJECT_JURISDICTION_SINCE } from '../packages/provider-cloudflare/src/jurisdiction-gate'
 import { MIGRATION_BOOKMARK_SINCE } from '../packages/provider-cloudflare/src/migration-bookmark-gate'
+import { POSTGRES_DATABASE_SINCE, STORAGE_FIELD_SINCE } from '../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../packages/provider-cloudflare/src/service-gate'
 import { checkConsumerDeclarations, declarationManifest, emitDeclarations, shipsDeclarations, tsconfigTypes } from './declarations'
 
@@ -261,7 +263,7 @@ export const packageGraph = (
 export const assertTagMatchesSource = (tag: string, version: string, sourceVersion: string): void => {
 	if (version === sourceVersion) return
 	throw new Error(
-		`${tag} does not match the source version ${sourceVersion}. Run \`bun run release:bump --tag=${tag}\`, commit the result, and tag that commit.`,
+		`${tag} does not match the source version ${sourceVersion}. Run \`bun run release:bump --tag=${tag}\`, commit and push the result, and tag that commit with \`bun run release:tag\`.`,
 	)
 }
 
@@ -319,6 +321,37 @@ export const SERVICE_CLASS_MARKERS: readonly { readonly path: string; readonly t
 	{ path: 'packages/app/src/cloudflare/names.ts', text: "CLOUDFLARE_SERVICE_CLASS = 'FabrikaService'" },
 	{ path: 'packages/app/src/cloudflare/service.ts', text: 'export function serviceClasses(' },
 	{ path: 'packages/app/src/build.ts', text: 'export const { FabrikaService, FabrikaServiceEgress } = serviceClasses(approvedContract)' },
+]
+
+/** What the framework source holds when it keeps its Durable Objects in the jurisdiction the platform names (ADR-0113). */
+export const OBJECT_JURISDICTION_MARKERS: readonly { readonly path: string; readonly text: string }[] = [
+	{ path: 'packages/app/src/cloudflare/worker.ts', text: 'inJurisdiction(env, binding, CLOUDFLARE_APPLICATION_BINDING)' },
+	{ path: 'packages/app/src/cloudflare/service.ts', text: 'inJurisdiction(' },
+	{ path: 'packages/app/src/cloudflare/application.ts', text: 'assertObjectJurisdiction(' },
+]
+
+/**
+ * What the framework source holds when it ships the Postgres runtime on Cloudflare (ADR-0065 §10): the published
+ * `@fabrika/app/cloudflare-postgres` entry and the job object it exports. From the gate the deploy binds `FABRIKA_DATABASE` instead of running on the object's
+ * SQLite, so a release without these would deploy a Worker that ignores its database.
+ */
+export const POSTGRES_RUNTIME_MARKERS: readonly { readonly path: string; readonly text: string }[] = [
+	{ path: 'packages/app/package.json', text: '"./cloudflare-postgres"' },
+	{ path: 'packages/app/src/cloudflare-postgres.ts', text: 'export class FabrikaJobObject' },
+]
+
+/**
+ * What the platform source holds when it reads the storage field (ADR-0065 §10), the first release of the Postgres road:
+ * Control's access snapshot and the Cloudflare runner job parse `storage: 'postgres'` and the provisioning secret's name,
+ * and Control refuses a candidate whose storage differs from the publication. A platform rolled back from the Postgres
+ * gate needs all three to keep the snapshots the gate's release wrote and to deploy nothing onto SQLite.
+ */
+export const STORAGE_FIELD_MARKERS: readonly { readonly path: string; readonly text: string }[] = [
+	{ path: 'packages/control/src/approval/snapshot.ts', text: "storage: z.literal('postgres').optional()" },
+	{ path: 'packages/control/src/approval/snapshot.ts', text: 'provisioningSecret: z.string().regex(' },
+	{ path: 'packages/control/src/approval/publish.ts', text: 'assertStorageKept(candidate, published' },
+	{ path: 'packages/provider-cloudflare/src/runner-protocol.ts', text: "storage: z.literal('postgres').optional()" },
+	{ path: 'packages/provider-cloudflare/src/runner-protocol.ts', text: 'provisioningSecret: z.string().regex(' },
 ]
 
 /** Reads a file of one source tree by its repository path; null when the tree has no such file. */
@@ -401,6 +434,71 @@ export const assertServicesGate = (input: GateInput): Promise<void> =>
 		{ name: 'services gate', constant: 'SERVICES_SINCE', what: "the private service's classes", markers: SERVICE_CLASS_MARKERS },
 		input,
 	)
+
+/** From this gate the deploy trusts a release to open its objects in the jurisdiction, never other ones outside (ADR-0113). */
+export const assertObjectJurisdictionGate = (input: GateInput): Promise<void> =>
+	assertReleaseGate(
+		{
+			name: 'object jurisdiction gate',
+			constant: 'OBJECT_JURISDICTION_SINCE',
+			what: 'the objects of a jurisdiction',
+			markers: OBJECT_JURISDICTION_MARKERS,
+		},
+		input,
+	)
+
+/**
+ * From `servesPostgresDatabase`' gate the deploy provisions a Postgres environment and binds its Hyperdrive config, and
+ * Control approves Postgres only for a release at or above it, so the release must ship the runtime that reads the
+ * binding (review blocker of the Hyperdrive work: a version check that let through a release without the code).
+ */
+export const assertPostgresGate = async (input: GateInput): Promise<void> => {
+	// As the storage field gate: a release above the gate is validated after the gate's release, so its tag missing means
+	// the version check would let through releases whose predecessor at the gate was never tagged with the runtime.
+	if (input.gateSource === null && compareVersions(input.version, input.gate, 'Postgres gate') > 0) {
+		throw new Error(
+			`${input.tag} is above the Postgres gate ${input.gate}, but no release is tagged at it.\nTag the Postgres runtime first, or move POSTGRES_DATABASE_SINCE up.`,
+		)
+	}
+	// A release below the gate that holds the runtime writes the storage field one release early: the release before it, a
+	// rollback's target, may not read the field yet.
+	if (compareVersions(input.version, input.gate, 'Postgres gate') < 0) {
+		const missing = await missingMarkers(POSTGRES_RUNTIME_MARKERS, input.source)
+		if (missing.length < POSTGRES_RUNTIME_MARKERS.length) {
+			throw new Error(
+				`${input.tag} is below the Postgres gate ${input.gate}, but its framework source already holds the Postgres runtime on Cloudflare.\nTag this source as v${input.gate}, or move POSTGRES_DATABASE_SINCE to the release that ships it.`,
+			)
+		}
+	}
+	await assertReleaseGate(
+		{ name: 'Postgres gate', constant: 'POSTGRES_DATABASE_SINCE', what: 'the Postgres runtime on Cloudflare', markers: POSTGRES_RUNTIME_MARKERS },
+		input,
+	)
+}
+
+/**
+ * The storage field ships one release before the Postgres gate, so a platform rolled back from the gate's release still
+ * parses what it wrote and refuses to move a Postgres environment onto SQLite. `postgresGate` must sort strictly above
+ * `input.gate`, and a release above the gate needs its tag (`gateSource` null there means untagged); the rest is a release
+ * gate like the others: a release at or above `STORAGE_FIELD_SINCE` reads the field, and so does the gate's tag. Together they hold for every release a rollback from the gate reaches.
+ */
+export const assertStorageFieldGate = async (input: GateInput & { readonly postgresGate: string }): Promise<void> => {
+	if (compareVersions(input.gate, input.postgresGate, 'storage field gate') >= 0) {
+		throw new Error(
+			`the storage field gate ${input.gate} is not below the Postgres gate ${input.postgresGate}: a platform rolled back from the Postgres release must already read the storage field.\nTag the storage field in an earlier release, and set STORAGE_FIELD_SINCE to it.`,
+		)
+	}
+	// A release above the gate is validated after the gate's release: its tag missing means the rollback target lacks the field.
+	if (input.gateSource === null && compareVersions(input.version, input.gate, 'storage field gate') > 0) {
+		throw new Error(
+			`${input.tag} is above the storage field gate ${input.gate}, but no release is tagged at it.\nTag the storage field first, or move STORAGE_FIELD_SINCE and POSTGRES_DATABASE_SINCE up.`,
+		)
+	}
+	await assertReleaseGate(
+		{ name: 'storage field gate', constant: 'STORAGE_FIELD_SINCE', what: 'the reading of the storage field', markers: STORAGE_FIELD_MARKERS },
+		input,
+	)
+}
 
 /** A file of this checkout, or null when it has none. */
 const checkoutSource: SourceReader = async (path) => {
@@ -1463,13 +1561,15 @@ const bump = async (options: Options, packages: readonly PackageInfo[], sourceVe
 	const lockAfter = rewriteLockfileExamplePins(lockBefore, options.version)
 	if (lockAfter !== lockBefore) await writeFile(lockfile, lockAfter)
 	await run(['bun', 'install'])
-	console.info(`the source is now ${options.version}; review the diff, commit it, and tag that commit ${options.tag}`)
+	console.info(
+		`the source is now ${options.version}; review the diff, commit and push it, and run release:tag --tag=${options.tag} once CI of that commit is green`,
+	)
 }
 
 // ── a hotfix release ────────────────────────────────────────────────────────────
 
 export interface HotfixRequest {
-	/** The repository that receives the branch and the tag. Its checkout is never touched. */
+	/** The repository that receives the branch. Its checkout is never touched. */
 	readonly repository: string
 	readonly from: string
 	readonly tag: string
@@ -1507,7 +1607,7 @@ export const parseHotfixRequest = (argv: readonly string[], repository: string):
 
 export const hotfixBranch = (tag: string): string => `hotfix/${tag}`
 
-export const hotfixPushCommand = (tag: string): readonly string[] => ['git', 'push', 'origin', hotfixBranch(tag), tag]
+export const hotfixPushCommand = (tag: string): readonly string[] => ['git', 'push', '--no-follow-tags', 'origin', hotfixBranch(tag)]
 
 const refExists = async (repository: string, ref: string): Promise<boolean> => {
 	const child = Bun.spawn(['git', 'rev-parse', '--verify', '--quiet', ref], { cwd: repository, stdout: 'ignore', stderr: 'ignore' })
@@ -1526,9 +1626,9 @@ export const worktreeHotfixSteps: HotfixSteps = {
 }
 
 /**
- * Cut `tag` from the release `from` plus the given commits, in a temporary worktree: branch `hotfix/<tag>`,
- * cherry-pick, bump, commit `chore: release <tag>`, validate, tag. Any failure removes the branch again,
- * so a re-run starts clean. Pushes only when asked.
+ * Cut the release commit of `tag` from the release `from` plus the given commits, in a temporary worktree: branch
+ * `hotfix/<tag>`, cherry-pick, bump, commit `chore: release <tag>`, validate. Any failure removes the branch again,
+ * so a re-run starts clean. Pushes only when asked. `tagRelease` tags the commit once its CI is green.
  */
 export const hotfix = async (request: HotfixRequest, steps: HotfixSteps): Promise<void> => {
 	const { repository, from, tag } = request
@@ -1561,7 +1661,6 @@ export const hotfix = async (request: HotfixRequest, steps: HotfixSteps): Promis
 		await git(['commit', '--all', '--message', `chore: release ${tag}`], worktree)
 		console.info(`validating ${tag}`)
 		await steps.validate(worktree, tag)
-		await git(['tag', '--annotate', tag, '--message', tag], worktree)
 	} catch (error) {
 		await removeWorktree()
 		await git(['branch', '--delete', '--force', branch])
@@ -1570,19 +1669,113 @@ export const hotfix = async (request: HotfixRequest, steps: HotfixSteps): Promis
 	await removeWorktree()
 
 	const push = hotfixPushCommand(tag)
-	console.info(`${branch} is ${from} plus ${commits.length} commit(s) and the release commit, tagged ${tag}`)
-	if (!request.push) {
-		console.info(`publish it: ${push.join(' ')}`)
-		return
+	console.info(`${branch} is ${from} plus ${commits.length} commit(s) and the release commit of ${tag}`)
+	if (request.push) await run(push, { cwd: repository })
+	else console.info(`push it: ${push.join(' ')}`)
+	console.info(`once CI of the pushed ${branch} is green, publish it: bun run release:tag --tag=${tag} ${branch}`)
+}
+
+// ── a release tag ───────────────────────────────────────────────────────────────
+
+export interface TagRequest {
+	readonly repository: string
+	readonly tag: string
+	/** The release commit: any name git resolves. */
+	readonly commit: string
+}
+
+const TAG_USAGE = 'Usage: bun run release:tag --tag=v1.2.3 [<commit>]'
+
+export const parseTagRequest = (argv: readonly string[], repository: string): TagRequest => {
+	let tag: string | undefined
+	const commits: string[] = []
+	for (const argument of argv) {
+		if (argument.startsWith('--tag=')) tag = argument.slice('--tag='.length)
+		else if (!argument.startsWith('-')) commits.push(argument)
+		else throw new Error(`Unknown option: ${argument}`)
 	}
-	await run(push, { cwd: repository })
-	console.info(`pushed ${branch} and ${tag}; .github/workflows/release.yml verifies and publishes it`)
+	if (tag === undefined || commits.length > 1) throw new Error(TAG_USAGE)
+	return { repository, tag: parseReleaseTag(tag).tag, commit: commits[0] ?? 'HEAD' }
+}
+
+const ciRunsSchema = z.object({
+	workflow_runs: z.array(z.object({
+		id: z.number(),
+		event: z.string(),
+		head_sha: z.string(),
+		status: z.string(),
+		conclusion: z.string().nullable(),
+		html_url: z.string(),
+	})),
+})
+
+/** `<owner>/<name>` of a GitHub remote's URL, over HTTPS or SSH. */
+export const githubRepository = (url: string): string => {
+	const name = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url)?.[1]
+	if (name === undefined) throw new Error('origin is not a GitHub repository, so its CI cannot be read')
+	return name
+}
+
+/**
+ * GitHub's answer for the push runs of `ci.yml` on a commit, in the repository the tag is pushed to: `gh` would pick its
+ * own (`GH_REPO`, a fork's parent). A pull request's run tests a merge, not the commit.
+ */
+export const readCiRuns = async (repository: string, commit: string): Promise<string> => {
+	const origin = githubRepository((await run(['git', 'remote', 'get-url', '--push', 'origin'], { cwd: repository })).stdout.trim())
+	return (await run([
+		'gh',
+		'api',
+		'--hostname',
+		'github.com',
+		`repos/${origin}/actions/workflows/ci.yml/runs?event=push&head_sha=${commit}&per_page=100`,
+	])).stdout
+}
+
+/** Refuses a commit whose newest push run of CI did not succeed. A re-run keeps its run's id, so the highest id is the newest. */
+export const assertCiPassed = (text: string, commit: string): void => {
+	const runs = ciRunsSchema.parse(parseJson(text, 'the CI runs')).workflow_runs.filter((item) => item.event === 'push' && item.head_sha === commit)
+	const [newest] = runs.toSorted((left, right) => right.id - left.id)
+	if (newest === undefined) {
+		throw new Error(
+			`CI has no push run of ${commit}. Tag the newest commit of a push to main, a channel/ or a hotfix/ branch: after a pull request, its merge commit.`,
+		)
+	}
+	if (newest.status !== 'completed') throw new Error(`CI of ${commit} has not finished: ${newest.html_url}`)
+	if (newest.conclusion !== 'success') {
+		throw new Error(`CI of ${commit} ended ${newest.conclusion ?? 'without a conclusion'}: ${newest.html_url}. Tag it only once a re-run is green.`)
+	}
+}
+
+/**
+ * Tags the release commit and pushes the tag, which starts `release.yml`. Refuses a commit whose source has another
+ * version or whose CI is not green. A failed push removes the tag again, so a re-run starts clean.
+ */
+export const tagRelease = async (request: TagRequest, ciRuns: typeof readCiRuns): Promise<void> => {
+	const { repository, tag } = request
+	const git = (args: readonly string[]) => run(['git', ...args], { cwd: repository })
+	const commit = (await git(['rev-parse', '--verify', '--end-of-options', `${request.commit}^{commit}`])).stdout.trim()
+	const manifest = `${commit}:packages/app/package.json`
+	const source = packageIdentitySchema.parse(parseJson((await git(['show', manifest])).stdout, manifest)).version
+	assertTagMatchesSource(tag, parseReleaseTag(tag).version, source)
+	assertCiPassed(await ciRuns(repository, commit), commit)
+	await git(['tag', '--annotate', tag, '--message', tag, commit])
+	try {
+		await git(['push', '--no-follow-tags', 'origin', `refs/tags/${tag}`])
+	} catch (error) {
+		await git(['tag', '--delete', tag])
+		throw error
+	}
+	console.info(`pushed ${tag} at ${commit}; .github/workflows/release.yml verifies and publishes it`)
 }
 
 const main = async (): Promise<void> => {
 	const argv = Bun.argv.slice(2)
 	if (argv[0] === 'hotfix') {
 		await hotfix(parseHotfixRequest(argv.slice(1), ROOT), worktreeHotfixSteps)
+		return
+	}
+	if (argv[0] === 'tag') {
+		await tagRelease(parseTagRequest(argv.slice(1), ROOT), readCiRuns)
 		return
 	}
 	const options = await parseOptions(argv)
@@ -1609,6 +1802,28 @@ const main = async (): Promise<void> => {
 			gate: SERVICES_SINCE,
 			source: checkoutSource,
 			gateSource: options.version === SERVICES_SINCE ? null : await gateTagSource(SERVICES_SINCE),
+		})
+		await assertObjectJurisdictionGate({
+			tag: options.tag,
+			version: options.version,
+			gate: OBJECT_JURISDICTION_SINCE,
+			source: checkoutSource,
+			gateSource: options.version === OBJECT_JURISDICTION_SINCE ? null : await gateTagSource(OBJECT_JURISDICTION_SINCE),
+		})
+		await assertStorageFieldGate({
+			tag: options.tag,
+			version: options.version,
+			gate: STORAGE_FIELD_SINCE,
+			postgresGate: POSTGRES_DATABASE_SINCE,
+			source: checkoutSource,
+			gateSource: options.version === STORAGE_FIELD_SINCE ? null : await gateTagSource(STORAGE_FIELD_SINCE),
+		})
+		await assertPostgresGate({
+			tag: options.tag,
+			version: options.version,
+			gate: POSTGRES_DATABASE_SINCE,
+			source: checkoutSource,
+			gateSource: options.version === POSTGRES_DATABASE_SINCE ? null : await gateTagSource(POSTGRES_DATABASE_SINCE),
 		})
 	}
 	if (options.command === 'validate' || options.command === 'pack') {

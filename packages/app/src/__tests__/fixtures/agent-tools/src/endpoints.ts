@@ -35,7 +35,7 @@ export const tasks = app.group({ callers: ['human', 'agent'] }, (r) => ({
 		input: SetState,
 		output: StateSet,
 		access: { action: 'work.write', on: 'task', from: 'task' },
-		mcp: { name: 'set_task_state', description: 'Moves a task to another state.', destructive: false, idempotent: true },
+		mcp: { name: 'set_task_state', description: 'Moves a task to another state.', idempotent: true },
 	})
 		.handle(async ({ input, ctx }) => {
 			const task = await ctx.db.target.update({ state: input.state })
@@ -45,7 +45,7 @@ export const tasks = app.group({ callers: ['human', 'agent'] }, (r) => ({
 		input: NewMessage,
 		output: MessageId,
 		access: { action: 'work.write', on: 'task', from: 'task' },
-		mcp: { name: 'add_message', description: "Adds a message to a task's chat." },
+		mcp: { name: 'add_message', description: "Adds a message to a task's chat.", destructive: false },
 	})
 		.handle(async ({ input, ctx }) => ({ id: (await ctx.db.target.messages.insert({ text: input.text })).id })),
 	/** An agent may call it, and it is no tool. */

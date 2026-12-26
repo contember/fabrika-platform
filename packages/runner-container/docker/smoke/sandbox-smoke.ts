@@ -5,11 +5,13 @@
 // the checkout, has no network when the container allows a namespace, leaves nothing running after `reap` (not even a
 // process that keeps forking), and builds the smoke application into an output the runner copies and the deploy opens
 // without importing anything of it, without letting a recorded binding replace the Worker's `main` or a Worker option
-// bind a resource by literal id, and that the step cannot change the tools or the home the deploy runs with as root.
+// bind a resource by literal id, that the step cannot change the tools or the home the deploy runs with as root, and
+// that it runs the image's PostgreSQL 18 on a throwaway cluster of its own, as the schema check of an application on
+// Postgres does.
 //
 // `SMOKE_REQUIRE_NETNS=1` fails unless the network is isolated (run with `--cap-add SYS_ADMIN --cap-add NET_ADMIN`).
 
-import { cp, mkdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { openPrebuiltApplication, rebuildApplicationWorker } from '../../../provider-cloudflare/src/isolated-deploy'
 import { BuildOutputRefused, copyBuildOutput } from '../../src/output'
 import { linuxBuildSandbox, processesOf } from '../../src/sandbox'
@@ -99,6 +101,28 @@ for (let round = 0; round < 5; round++) {
 	await Bun.sleep(500)
 	if ((await stat(`${work}/build/tmp/hop`)).mtimeMs !== before) fail('a process that keeps forking outlived reap')
 }
+
+// The schema check's throwaway PostgreSQL: the build user finds the server, reaches the cluster over its socket whatever
+// the network is, and the cluster is gone afterwards.
+const throwaway = `
+import { defaultCloudflareCollaborators } from '/opt/fabrika/packages/provider-cloudflare/src/collaborators'
+import { postgresServerDirectories, withThrowawayPostgres } from '/opt/fabrika/packages/provider-cloudflare/src/throwaway-postgres'
+const command = (name, args) => defaultCloudflareCollaborators.runCommand({ command: name, args: [...args], cwd: process.cwd() })
+const options = { directories: postgresServerDirectories(), command, signal: new AbortController().signal }
+await withThrowawayPostgres(options, async (url) => {
+	const sql = new Bun.SQL(url, { max: 1 })
+	const [row] = await sql\`SELECT version(), current_setting('unix_socket_directories') AS socket\`
+	await sql.close()
+	console.log('throwaway ' + row.version + ' at ' + row.socket)
+})
+`
+const database = await run('bun', ['-e', throwaway], `${work}/build/tmp`, false)
+const reached = /^throwaway (PostgreSQL 18\.\d+).* at (.+)$/m.exec(database.output)
+if (database.exitCode !== 0 || reached === null) fail(`the throwaway PostgreSQL: ${database.output.slice(-2000)}`)
+else if (!reached[2]?.startsWith(`${work}/build/tmp/`)) fail(`the throwaway PostgreSQL ran outside the build's own directory: ${reached[2]}`)
+else console.info(`sandbox smoke: ${reached[1]} ran in the build's own directory`)
+const leftovers = (await readdir(`${work}/build/tmp`)).filter((name) => name.startsWith('fabrika-postgres-'))
+if (leftovers.length > 0) fail('the throwaway PostgreSQL left its cluster behind')
 
 // The build of the smoke application, offline when the container allows it.
 const built = await run('fabrika-cloudflare-executor', ['build', '--env=smoke', `--out=${work}/build/out`], `${work}/src`, false)

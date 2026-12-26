@@ -9,6 +9,7 @@ import { DataOperationRepository } from './data-operations'
 import { DevSandboxRepository } from './dev-sandboxes'
 import { FleetRepository } from './fleet'
 import { GitHubAccountRepository } from './github-accounts'
+import { LiveKeyRepository } from './live-keys'
 import { MailMessageRepository } from './mail-messages'
 import { MailRuleRepository } from './mail-rules'
 import { MembershipKeyRepository } from './membership-keys'
@@ -48,6 +49,7 @@ export interface ControlRepositories {
 	membershipKeys: MembershipKeyRepository
 	tokenKeys: TokenKeyRepository
 	pushKeys: PushKeyRepository
+	liveKeys: LiveKeyRepository
 	pullRequestAccessChecks: PullRequestAccessCheckRepository
 	openPullRequests: OpenPullRequestRepository
 	opsKeys: OpsKeyRepository
@@ -91,6 +93,7 @@ export function createControlRepositories(db: SqlDatabase, options: ControlRepos
 		membershipKeys: new MembershipKeyRepository(db),
 		tokenKeys: new TokenKeyRepository(db),
 		pushKeys: new PushKeyRepository(db),
+		liveKeys: new LiveKeyRepository(db),
 		pullRequestAccessChecks: new PullRequestAccessCheckRepository(db, now, options.runDocuments ?? null),
 		openPullRequests: new OpenPullRequestRepository(db, now),
 		opsKeys: new OpsKeyRepository(db),

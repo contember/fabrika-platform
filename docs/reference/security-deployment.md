@@ -86,8 +86,10 @@ installation:
 | Any of these, or a Worker, under a name outside its own   | The environment's record in the deploy state (`<app>-state` and a custom one), which outlives them             |
 
 A name that belongs to another registered application (`<env>-<app>-api` of `<app>-api`) does not count; the deploy
-refuses to touch it. An application's config may author its Worker's name, which Control does not know, and a deploy
-takes over any Worker of that name that this installation deployed. So an application database counts for every new
+refuses to touch it. An application's config may author its Worker's name, which Control does not know. A deploy refuses
+a Worker of that name that belongs to another application, but takes over one that a deleted environment of the same
+application left, and one that carries no application id yet
+([provider-bundles.md](./provider-bundles.md)). So an application database counts for every new
 application of the environment when no other registered application is named after its Worker: one a deleted application
 left, one a registered application holds under an authored name, or, in an account shared without a name prefix, another
 installation's. Such a Worker may be in use, so deploy in two steps; delete it only after confirming that no application
@@ -246,7 +248,10 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
     request's deployment lease, and an operation of the environment's object takes the request's operation id
     (`HeldOperation` in [`data-operations.ts`](../../packages/control/src/data-operations.ts)), so `follow` reads the
     outcome from the operation's own record: running waits, failed fails, absent means nothing reached the object.
-    Behind a namespace proxy a suspension is the registry's record, which `follow` reads. A data operation binds the
+    Behind a namespace proxy a suspension is the registry's record, which `follow` reads. One by the provider's switch
+    (Postgres through Hyperdrive) is what the provider reads of it beside the record, and `follow` sets the switch again
+    before it settles a suspension: an execution cut after writing the switch may have left the environment's jobs on
+    the earlier version. A data operation binds the
     environment's serving object and object list, a recovery the state of the operation it recovers, and a change of
     either closes the request `stale`.
 

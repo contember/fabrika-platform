@@ -70,7 +70,18 @@ grant, set the `{{ACCOUNT}}` Environment variables `FABRIKA_CONTROL_BOOTSTRAP_AD
 IAM authentication methods are independent Environment switches: `FABRIKA_IAM_OIDC_ENABLED` and
 `FABRIKA_IAM_PASSWORD_ENABLED`. At least one must be `true`. Password enrollment is managed through
 IAM provisioning and its admin surface. Email delivery is optional; `FABRIKA_EMAIL_PROVIDER=none`
-keeps password enrollment and reset admin-driven. A provider also needs the sender variable
+keeps password enrollment and reset admin-driven. With OIDC, the variable `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` names the
+claims every sign-in's token must carry, so accounts of other organizations are refused: `{"hd":"example.com"}` for one
+Google organization, a list for several. Set it and re-run the workflow, which redeploys IAM:
+
+```sh
+gh variable set FABRIKA_IAM_OIDC_REQUIRED_CLAIMS --env {{ACCOUNT}} --body '{"hd":"example.com"}'
+```
+
+A later `fabrika platform init` keeps the variable as it is here unless its own environment names another. It stops when
+the installer env file still holds other claims: name the right ones in its environment. To require no claim again, delete the variable and its line in the installer env file, then re-run the workflow.
+
+A mail provider also needs the sender variable
 `FABRIKA_EMAIL_FROM` (optionally `FABRIKA_EMAIL_FROM_NAME`) and its own Environment secrets and variables:
 
 {{EMAIL_PROVIDER_VARIABLES}}
@@ -105,6 +116,31 @@ for worker in prod-propustka-worker prod-vozka; do
   bunx wrangler secret delete FABRIKA_EMAIL_SMARTEMAILING_API_KEY --name "$worker"
 done
 ```
+
+## Where the data lies
+
+`data-jurisdiction.json` in the root of this repository holds the installation and every application it deploys to one
+place. `fabrika platform init --data-jurisdiction=eu` writes it, and every stage reads it:
+
+```json
+{
+	"jurisdiction": "eu",
+	"exceptions": [
+		{
+			"resource": "workers-logs",
+			"reason": "needed to find faults",
+			"by": "the operator's name",
+			"until": "2027-06-30"
+		}
+	]
+}
+```
+
+It promises that the data is **stored** in the EU, not that everything is processed there. A store outside, a
+configured mail provider (`email:<provider>`) and Workers logs (`workers-logs`) each need an exception. After its `until`
+day the deploy that needs it is refused. Without `workers-logs` the logs are off, and traces are always off. Nothing is
+moved. To end the setting, state `"jurisdiction": null` once a run of the workflow has succeeded with it, and keep the
+file: the control plane reads from it that stores left inside may still exist, and a stage without it is refused.
 
 ## Routine redeploy or version bump
 

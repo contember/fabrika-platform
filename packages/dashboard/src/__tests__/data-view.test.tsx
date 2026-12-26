@@ -1,4 +1,5 @@
 import { buildRouteTree, BuzolaProvider, createMemoryNavigationAdapter, Router } from '@buzola/router'
+import { OPERATOR_DATABASE_REFUSAL } from '@fabrika/control-contract'
 import { describe, expect, test } from 'bun:test'
 import { isValidElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -15,10 +16,18 @@ import {
 } from '../lib/api'
 import type { ConsoleCaller } from '../lib/console-access'
 import { ConsoleAccessContext } from '../lib/console-caller'
-import { type EnvironmentState, environmentState, needsDataAttention, readEnvironmentState, stateLabel, stateLamp } from '../lib/environment-state'
+import {
+	type EnvironmentState,
+	environmentState,
+	needsDataAttention,
+	readEnvironmentState,
+	stateLabel,
+	stateLamp,
+	stateNote,
+} from '../lib/environment-state'
 import { fmtDate, fmtStamp } from '../lib/format'
 import { workspaceGate } from '../routes/_layout'
-import {
+import environmentDataPage, {
 	ActionOutcome,
 	BackupsSection,
 	BootFailureMessage,
@@ -54,6 +63,7 @@ import {
 	StateSection,
 	StuckOperation,
 } from '../routes/apps/data'
+import dataPage, { EnvironmentList } from '../routes/data'
 import providerBackupsPage from '../routes/settings/backups'
 
 const view = (overrides: Partial<DataViewDto> = {}): DataViewDto => ({
@@ -183,7 +193,7 @@ function routed(element: ReactNode): string {
 	const router = new Router({
 		routes: buildRouteTree([{ path: '/', component: () => null, isIndex: true }]),
 		adapter: createMemoryNavigationAdapter(),
-		pageRegistry: { 'settings/backups': providerBackupsPage.route },
+		pageRegistry: { 'settings/backups': providerBackupsPage.route, data: dataPage.route, 'apps/data': environmentDataPage.route },
 	})
 	return renderToStaticMarkup(<BuzolaProvider router={router}>{element}</BuzolaProvider>)
 }
@@ -284,6 +294,18 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 		expect(html.split('The console cannot reach').length).toBe(2)
 	})
 
+	test("an environment on its operator's Postgres says where its data is and what the platform does not do, and keeps the SQLite wording out", () => {
+		const html = markup(holding(['data.read', 'data.manage']), { kind: 'operator-database' }, page([]), backupPage([]))
+		expect(html).toContain('This environment&#x27;s data is in its operator&#x27;s Postgres.')
+		expect(html).toContain('use the database&#x27;s own tools and its provider&#x27;s backups')
+		expect(html).toContain('nor takes the environment offline')
+		expect(html).toContain('The platform takes no backups of this environment')
+		expect(html).toContain('The platform runs no operation on this environment&#x27;s data')
+		for (const text of ['The console cannot reach', 'at a public address', 'Daily backups do not run here', 'No backups', ...MANAGE_ONLY_TEXT]) {
+			expect(html).not.toContain(text)
+		}
+	})
+
 	test('an environment without an ops channel still says that its operations could not be read', () => {
 		const html = markup(holding(['data.read']), { kind: 'no-channel' }, { kind: 'unavailable' }, backupPage([]))
 		expect(html).toContain('<h2>Operations</h2>')
@@ -359,6 +381,22 @@ describe('a refusal is a plain not-allowed state, never an error', () => {
 			'notes',
 			'prod',
 		)
+		const operator = await loadDataView(
+			createControlClient(
+				fakeControl([], {
+					'data.view': () =>
+						Response.json({ error: { type: OPERATOR_DATABASE_REFUSAL, message: 'refused', data: { storage: 'postgres' } } }, { status: 409 }),
+					'data.operations.list': result({ items: [], nextCursor: null }),
+					'data.operations.recovery': result({ operation: null, resolutions: [], stoppedBy: null }),
+					'data.backups.list': result({ items: [], nextCursor: null }),
+					'data.backups.schedule': result({ appId: 'notes', env: 'prod', daily: true, updatedAt: null }),
+				}),
+			),
+			'notes',
+			'prod',
+		)
+		expect(operator.view).toEqual({ kind: 'operator-database' })
+
 		expect(unreached).toEqual({
 			view: { kind: 'no-channel' },
 			operations: { kind: 'unavailable' },
@@ -620,7 +658,7 @@ describe('a data reader reaches the page', () => {
 
 	test('the data reader gets no other application page, and a caller without data.read does not get the data view', () => {
 		const reader = consoleCaller(holding(['data.read']))
-		expect(workspaceGate(reader, '/apps/notes')).toEqual({ kind: 'no-access' })
+		expect(workspaceGate(reader, '/apps/notes')).toEqual({ kind: 'not-available' })
 		expect(workspaceGate(consoleCaller(holding(['data.read', 'deploy.read'])), '/apps/notes')).toEqual({ kind: 'not-available' })
 		expect(workspaceGate(consoleCaller(holding(['app.manage'])), DATA_PATH)).toEqual({ kind: 'not-available' })
 		expect(workspaceGate(consoleCaller(holding([])), DATA_PATH)).toEqual({ kind: 'no-access' })
@@ -643,9 +681,9 @@ describe('a data reader reaches the page', () => {
 		expect(workspaceGate(manager, DATA_PATH)).not.toEqual({ kind: 'page' })
 	})
 
-	test('the back link to the application shows only to an app.manage holder', () => {
+	test("a data reader's page names its application and leads back to their environments, not to the application", () => {
 		const page = (access: ConsoleAccessDto | null) =>
-			renderToStaticMarkup(
+			routed(
 				<ConsoleAccessContext.Provider value={access}>
 					<DataPage
 						appId="notes"
@@ -661,8 +699,20 @@ describe('a data reader reaches the page', () => {
 					/>
 				</ConsoleAccessContext.Provider>,
 			)
-		expect(page(holding(['data.read']))).not.toContain('back-link')
-		expect(page(holding([], { type: 'app', value: 'notes', actions: ['data.read'] }))).not.toContain('back-link')
+		for (const reader of [holding(['data.read']), holding([], { type: 'app', value: 'notes', actions: ['data.read'] })]) {
+			const html = page(reader)
+			expect(html).toContain('href="/data" class="back-link"')
+			expect(html).toContain('<span class="chip">notes</span>')
+			expect(html).not.toContain('href="/apps/notes"')
+		}
+	})
+
+	test('the Data page links each environment to its data, and says so when there is none', () => {
+		const html = routed(<EnvironmentList environments={[{ appId: 'crm', env: 'prod' }, { appId: 'notes', env: 'stage' }]} />)
+		expect([...html.matchAll(/href="([^"]+)"/g)].map(([, href]) => href)).toEqual(['/apps/crm/data/prod', '/apps/notes/data/stage'])
+		const none = routed(<EnvironmentList environments={[]} />)
+		expect(none).toContain('No environment to show')
+		expect(none).not.toContain('href=')
 	})
 })
 
@@ -1329,6 +1379,18 @@ describe("an environment's state lamp", () => {
 		expect(environmentState(env, view({ bootFailure: null }), [])).toEqual({ kind: 'mode', mode: 'read-only' })
 		expect(environmentState(env, open, [operation('op-1', { state: 'succeeded' })])).toEqual({ kind: 'serving', published: true, source: 'object' })
 		expect(environmentState({ ...env, publishedRunId: null }, null, [])).toEqual({ kind: 'serving', published: false, source: 'control' })
+	})
+
+	test("an environment on its operator's Postgres is not asked for a view, and reads as published, its data the operator's", async () => {
+		const calls: Call[] = []
+		const state = await readEnvironmentState(
+			createControlClient(fakeControl(calls, { 'data.operations.list': result({ items: [], nextCursor: null }) })),
+			{ ...env, storage: 'postgres' },
+		)
+		expect(state).toEqual({ kind: 'serving', published: true, source: 'operator' })
+		expect(calls.map((call) => call.method)).toEqual(['data.operations.list'])
+		expect([stateLabel(state), stateLamp(state), stateNote(state)]).toEqual(['Published', 'idle', "Its data is in its operator's Postgres"])
+		expect(stateNote({ kind: 'serving', published: true, source: 'control' })).toBe('The console cannot read its data state')
 	})
 
 	test('labels and lamps name the state, and only data states ask for the Data tab', () => {

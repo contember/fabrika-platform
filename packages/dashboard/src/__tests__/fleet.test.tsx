@@ -419,6 +419,10 @@ describe('a row', () => {
 		expect(cell(await row({ backup: undefined }), 'Last backup')).toBe('Not readable')
 		expect(cell(await row({ backup: { lastSucceededAt: null, daily: true } }), 'Last backup')).toBe('Never')
 		expect(cell(await row({ backup: { lastSucceededAt: NOW - 7200, daily: false } }), 'Last backup')).toBe('2h agodaily off')
+		// On its operator's Postgres the backups are the operator's: neither "Never" nor the provider's page.
+		const operator = await row({ backup: null, storage: 'postgres' })
+		expect(cell(operator, 'Last backup')).toBe('Operator&#x27;s backups')
+		expect(cell(operator, 'Last backup')).not.toContain('Never')
 	})
 
 	test('says what development keeps open, and nothing where there is nothing', async () => {

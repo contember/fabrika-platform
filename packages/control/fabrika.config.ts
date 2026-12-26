@@ -44,7 +44,7 @@ import {
 	Worker,
 	workerTraces,
 } from '@fabrika/provider-cloudflare'
-import { cloudflareMcpAuthoring, MCP_AUTHORING_VARIABLE } from '@fabrika/provider-cloudflare/installation'
+import { cloudflareMcpAuthoring, installationDataJurisdiction, MCP_AUTHORING_VARIABLE } from '@fabrika/provider-cloudflare/installation'
 import { serviceProxyTable } from '@fabrika/proxy-core/manifest'
 import { controlSchema } from './fabrika.schema'
 import {
@@ -121,11 +121,17 @@ const controlProxyTable = (ctx: ResourceContext, iamUrl: string, table: ControlS
  * The `@fabrika/app` skill `get_app_rules` answers, for a Worker that serves MCP: a Worker reads no files, so wrangler
  * replaces `APP_AGENT_SKILL_DEFINE` in the bundle with the skill read here, at deploy. Without MCP the bundle carries none.
  */
-const appAgentSkillDefine = (table: ControlServiceOptions): { define?: Record<string, string> } => {
+const appAgentSkillDefine = (table: ControlServiceOptions): Record<string, string> => {
 	if (!table.mcp) return {}
 	const { version, body, references } = readAppAgentSkill()
 	const skill: AppRulesSkill = { version, body, references: references.map(({ topic, text }) => ({ topic, text })) }
-	return { define: { [APP_AGENT_SKILL_DEFINE]: JSON.stringify(JSON.stringify(skill)) } }
+	return { [APP_AGENT_SKILL_DEFINE]: JSON.stringify(JSON.stringify(skill)) }
+}
+
+/** The installation's data jurisdiction, exceptions included, for `src/platform-cf.ts`; nothing without the file, or locally. */
+const dataJurisdictionDefine = (isLocal: boolean): Record<string, string> => {
+	const setting = isLocal ? undefined : installationDataJurisdiction(process.env)
+	return setting === undefined ? {} : { __FABRIKA_DATA_JURISDICTION__: JSON.stringify(JSON.stringify(setting)) }
 }
 
 /** The installation's mail transport, from the same `FABRIKA_EMAIL_*` the workflow hands IAM. */
@@ -208,12 +214,13 @@ export const buildControlApplicationWorker = (ctx: ResourceContext, options: Con
 	const locationHint = isLocal ? undefined : parseLocationHint(process.env[LOCATION_HINT_ENV])
 	const fileRetentionDays = isLocal ? undefined : parseFileRetention(process.env[FILE_RETENTION_ENV])
 	const namePrefix = isLocal ? '' : parseNamePrefix(process.env[NAME_PREFIX_ENV])
+	const define = { ...appAgentSkillDefine(table), ...dataJurisdictionDefine(isLocal) }
 
 	return new Worker({
 		dir: '.',
 		name: names.controlWorker,
 		main: './src/index.ts',
-		...appAgentSkillDefine(table),
+		...(Object.keys(define).length === 0 ? {} : { define }),
 		// `process.env` and the importable `env` of `cloudflare:workers` stay empty: otherwise each holds every secret, the
 		// vault key included, for any bundled module to read. Control reads its configuration from the Worker's `env` only.
 		compatibility_flags: ['nodejs_compat', NO_PROCESS_ENV_FLAG, NO_IMPORTABLE_ENV_FLAG],

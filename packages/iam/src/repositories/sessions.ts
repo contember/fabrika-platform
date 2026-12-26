@@ -10,7 +10,8 @@ export type LogoutLogInput = Pick<AuthLogInput, 'requestId' | 'app' | 'reason' |
 /**
  * How a session's holder proved who they were. `local_dev` is the `LOCAL_DEV_LOGIN` bypass — it has a
  * value of its own so `sessionUsable` can ask whether the method is still enabled with no special case.
- * `terminal_assertion` is an application's word about who stands at an enrolled terminal (ADR-0067).
+ * `terminal_assertion` is an application's word about who stands at an enrolled terminal (ADR-0067). The column's CHECK
+ * names no list, so a new method needs a value here and an answer in `sessionUsable`, and no migration.
  */
 export type AuthenticationMethod = 'oidc' | 'password' | 'local_dev' | 'terminal_assertion'
 
@@ -35,6 +36,13 @@ export interface SessionRow {
 	asserted_by: string | null
 	/** The terminal's generation the login was asserted in; the session is valid only while it is still the terminal's. */
 	terminal_generation: number | null
+	/** When an application last asked for a token of the session, at most once a day; NULL when none did since the sign-in. */
+	last_used_at: number | null
+	/** The browser's family and system, and the country its request came from where the platform knows it. */
+	client_label: string | null
+	client_country: string | null
+	/** 1 for a sign-in on somebody else's computer. */
+	ephemeral: number
 }
 
 /** A session as a lookup returns it: with the time its login signed in, the parent's for a child session. */

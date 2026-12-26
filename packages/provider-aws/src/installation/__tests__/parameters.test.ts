@@ -181,6 +181,30 @@ describe("each platform task's parameters", () => {
 		expect(names.control).toContain('FABRIKA_EMAIL_FROM')
 	})
 
+	test('the claims a sign-in must carry are named by an install, or later by hand, and an upgrade hands them to IAM', async () => {
+		const name = '/fabrika/platform/iam/OIDC_REQUIRED_CLAIMS'
+		const claims = '{"hd":"example.com"}'
+		const oidc = { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret-value' }
+		const install = async (requiredClaims?: string) => {
+			const { store, secrets } = fakeStore()
+			const authentication = { passwordEnabled: false, oidc: { ...oidc, ...(requiredClaims === undefined ? {} : { requiredClaims }) } } as const
+			await writeAwsParameters({ ...input(secrets, []), bringUp: { authentication, email: { kind: 'none' } } })
+			return { store, secrets }
+		}
+		expect((await install(claims)).store.get(name)).toBe(claims)
+		const { store, secrets } = await install()
+		expect(store.has(name)).toBe(false)
+		store.set(name, claims)
+		const { variables: names } = await writeAwsParameters(input(secrets, []))
+		expect(store.get(name)).toBe(claims)
+		expect(names.iam).toContain('OIDC_REQUIRED_CLAIMS')
+		// An install that stopped and is run again without them keeps them: nothing takes them away but a hand.
+		const without = { passwordEnabled: false, oidc } as const
+		const again = await writeAwsParameters({ ...input(secrets, []), bringUp: { authentication: without, email: { kind: 'none' } } })
+		expect(store.get(name)).toBe(claims)
+		expect(again.variables.iam).toContain('OIDC_REQUIRED_CLAIMS')
+	})
+
 	test("the proxy's secret for IAM is one value on both, and the manifest's OAuth reaches IAM and Operations", async () => {
 		const { store, secrets } = fakeStore()
 		await writeAwsParameters({

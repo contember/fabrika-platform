@@ -29,3 +29,9 @@ export const CLOUDFLARE_SERVICE_BINDING = 'FABRIKA_SERVICE'
 
 /** The named entrypoint a service's declared egress is intercepted to: the gate that forwards only to declared origins. */
 export const CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT = 'FabrikaServiceEgress'
+
+/**
+ * The Hyperdrive binding through which the Worker and the job object of an application on Postgres reach its database
+ * (`@fabrika/app/cloudflare-postgres`). Its `connectionString` is a credential: nothing logs it.
+ */
+export const CLOUDFLARE_DATABASE_BINDING = 'FABRIKA_DATABASE'

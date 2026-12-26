@@ -46,6 +46,7 @@ export const REFUSAL_RULE_IDS = [
 	'cloudflare-current-timestamp',
 	'cloudflare-framework-name',
 	'cloudflare-view-trigger',
+	'cloudflare-database',
 ] as const
 
 /** Rules that report a step out of the application architecture. */

@@ -26,6 +26,9 @@ import {
 	BUILD_APP_DIR,
 	BUILD_ASSETS_DIR,
 	BUILD_MIGRATIONS_DIR,
+	BUILD_POSTGRES_APP_DIR,
+	BUILD_POSTGRES_DIR,
+	BUILD_POSTGRES_FRAMEWORK_DIR,
 	type BuildBinding,
 	type BuildManifest,
 	type BuildResourceKind,
@@ -228,6 +231,14 @@ export interface PrebuiltApplication {
 	/** The contract the build read statically; only a run without the access Control approved (a dry run) uses it. */
 	readonly contract: ContractArtifact | null
 	readonly manifest: BuildManifest
+	/** A Postgres environment's copied migrations, which `provision-database` applies; null on the object's SQLite. */
+	readonly postgres: PrebuiltMigrations | null
+}
+
+/** Where the build copied a Postgres environment's migrations, and the file names its manifest says it copied. */
+export interface PrebuiltMigrations {
+	readonly app: { readonly directory: string; readonly names: readonly string[] }
+	readonly framework: { readonly directory: string; readonly names: readonly string[] }
 }
 
 /**
@@ -246,13 +257,21 @@ export const openPrebuiltApplication = async (dir: string, env: string): Promise
 	}
 	// Parsed as a config's schema is: `appSchemaSchema`, deep-frozen.
 	const schema = manifest.schema === null || manifest.schema === undefined ? null : configSchema({ schema: manifest.schema })
+	const database = manifest.database
+	// The config's `database` as a config declares it, so the deployer reads it the same way on both paths.
+	const declared = database === undefined ? {} : { database: { kind: database.kind, provisioningSecret: database.provisioningSecret } }
 	const config: CloudflareAppConfig = {
 		id: manifest.appId,
 		pipeline: { secrets: [...manifest.pipeline.secrets], vars: [...manifest.pipeline.vars] },
 		...(schema === null ? {} : { schema }),
+		...declared,
 		// A fresh graph on each call, as a config's `resources` returns one.
 		resources: () => rebuildApplicationWorker(manifest, appDir),
 		[APP_PROVIDER]: 'cloudflare',
 	}
-	return { config, appDir, main: resolve(appDir, manifest.worker.main), contract: contractOf(manifest), manifest }
+	const postgres = database === undefined ? null : {
+		app: { directory: resolve(dir, BUILD_POSTGRES_DIR, BUILD_POSTGRES_APP_DIR), names: database.migrations.app },
+		framework: { directory: resolve(dir, BUILD_POSTGRES_DIR, BUILD_POSTGRES_FRAMEWORK_DIR), names: database.migrations.framework },
+	}
+	return { config, appDir, main: resolve(appDir, manifest.worker.main), contract: contractOf(manifest), manifest, postgres }
 }

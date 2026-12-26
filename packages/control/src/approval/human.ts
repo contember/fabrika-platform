@@ -119,7 +119,7 @@ export function isConsolePerson(auth: AuthContext, admission: ConsoleAdmission |
  * Whether the gate lets a non-person's action of `category` through on this environment without a person: it is not
  * protected, or its mode for the category is `off` (ADR-0083 §3).
  */
-export function gatePasses(appEnv: AppEnvRow, category: ActionCategory): boolean {
+export function gatePasses(appEnv: Pick<AppEnvRow, 'protected' | 'approval_categories' | 'approval_policy'>, category: ActionCategory): boolean {
 	return appEnv.protected !== 1 || gate({ lines: [], actions: [category] }, appEnvPolicy(appEnv)).kind === 'pass'
 }
 

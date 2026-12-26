@@ -177,8 +177,9 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	execute(c: RequestExecutionContext, input: Input, execution: RequestExecution, before: Before): Promise<RequestOutcome>
 	/**
 	 * Settle an `unknown` execution of the same operation by observing what it left: a data operation records its own
-	 * steps, a provider's state is compared with `before`, which held when the execution started. Runs in maintenance,
-	 * with no person's token; it decides nothing new.
+	 * steps, a provider's state is compared with `before`, which held when the execution started. Runs in maintenance
+	 * under the environment's lease, with no person's token; it decides nothing new, though it may repeat an idempotent
+	 * step the execution may have been cut off in.
 	 */
 	follow(
 		c: RequestKindContext,

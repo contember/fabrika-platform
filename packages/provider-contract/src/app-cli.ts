@@ -3,8 +3,36 @@
 
 import type { ProviderDeploymentNamespace, ProviderNamespacePlan } from './control'
 
-/** The runtime a contract application's generated entry is written for (`@fabrika/app/build`'s `EntryRuntime`). */
+/**
+ * The runtime a provider writes a contract application's generated entry for (`@fabrika/app/build`'s `EntryRuntime`).
+ * On `cloudflare` the `fabrika` command writes `cloudflare-postgres` instead when the build was asked for Postgres
+ * (`appBuildDatabaseArgument`).
+ */
 export type AppEntryRuntime = 'bun' | 'cloudflare'
+
+/** The database a deployer composed a Cloudflare application for: its Durable Object's SQLite, or Postgres through Hyperdrive. */
+export type AppBuildDatabase = 'sqlite' | 'postgres'
+
+const APP_BUILD_DATABASE_OPTION = '--database='
+
+/**
+ * What a deployer appends to `fabrika app build --provider=cloudflare` for an environment it composed on Postgres. The
+ * application's own CLI writes the `cloudflare-postgres` entry only when it is asked to, and refuses a config that
+ * chooses Postgres without it: a deployer that does not ask composes no database, so the build fails there instead of
+ * deploying an entry without its database. A build on the object's SQLite passes nothing, as every older deployer does.
+ */
+export const appBuildDatabaseArgument = (database: AppBuildDatabase): string => `${APP_BUILD_DATABASE_OPTION}${database}`
+
+/** The database `fabrika app build` was asked for; none asked is undefined. Throws on a second option or any other value. */
+export const requestedAppBuildDatabase = (argv: readonly string[]): AppBuildDatabase | undefined => {
+	const options = argv.filter((arg) => arg.startsWith(APP_BUILD_DATABASE_OPTION))
+	if (options.length > 1) throw new Error(`${APP_BUILD_DATABASE_OPTION}: give it once`)
+	const option = options[0]
+	if (option === undefined) return undefined
+	const value = option.slice(APP_BUILD_DATABASE_OPTION.length)
+	if (value === 'sqlite' || value === 'postgres') return value
+	throw new Error(`${APP_BUILD_DATABASE_OPTION}${value}: expected sqlite or postgres`)
+}
 
 /** What a namespace command asks of Control. The `fabrika` command holds the Control origin, the credential and the transport. */
 export interface NamespaceControl {

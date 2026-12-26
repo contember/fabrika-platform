@@ -2,11 +2,12 @@ import { type AppEnvironment, type ApplicationObjects, parseAppEnvironmentId, pa
 import { readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
-import type { CloudflareAppConfig } from './authoring'
+import { type CloudflareAppConfig, configDatabase } from './authoring'
 import type { StateNamespaceOwner } from './bounds'
 import { type CloudflareCollaborators, type CommandOutput, defaultCloudflareCollaborators, loadCloudflareConfig } from './collaborators'
+import type { DataJurisdictionSetting } from './data-jurisdiction'
 import { buildCloudflareBundle, type CloudflareBuildResult, fetchCheckTools, parseBuildValues } from './isolated-build'
-import { openPrebuiltApplication } from './isolated-deploy'
+import { openPrebuiltApplication, type PrebuiltMigrations } from './isolated-deploy'
 import { type CloudflareDeployResult, type CloudflareDeployRun, createCloudflareDeployer, type PlatformIamTarget } from './provider'
 import {
 	APPLICATION_OBJECTS_ENV,
@@ -247,6 +248,8 @@ export interface CloudflareCommandDeployOptions {
 	readonly platformResources?: 'refuse' | 'allow'
 	/** Where a platform deploy registers a component's schema (ADR-0058); only the installation sets it. */
 	readonly platformIam?: PlatformIamTarget
+	/** What the installation's `data-jurisdiction.json` states (`CloudflareDeployerOptions.dataJurisdiction`). */
+	readonly dataJurisdiction?: DataJurisdictionSetting
 	/** A platform component's deferred Durable Object code update, in seconds (`CloudflareDeployerOptions.codeUpdateDelay`). */
 	readonly codeUpdateDelay?: number
 	readonly signal?: AbortSignal
@@ -259,7 +262,7 @@ interface DeploySource {
 	readonly cwd: string
 	readonly configPath: string
 	readonly collaborators?: CloudflareCollaborators
-	readonly prebuilt?: { readonly main: string }
+	readonly prebuilt?: { readonly main: string; readonly postgres?: PrebuiltMigrations }
 }
 
 type ControlValues = Pick<
@@ -315,16 +318,30 @@ const deploySource = async (
 	approved: { readonly approved?: RunnerApprovedAccess },
 	authored: DeployValueLookup,
 ): Promise<CloudflareDeployResult> => {
+	// A Postgres environment's provisioning URL, by the secret its config names: from the runner's values file, which holds
+	// every secret Control stores for the environment, never from `pipeline.secrets`, which reach the Worker. Under Control
+	// the name is the one it approved, which the runner checked no variable of the job carries, so the value is a secret's.
+	const database = configDatabase(source.config.database, source.config.pipeline)
+	const approvedSecret = approved.approved?.provisioningSecret
+	if (database !== null && approved.approved !== undefined && approvedSecret !== database.provisioningSecret) {
+		throw new Error(
+			`cloudflare: the config names the provisioning secret \`${database.provisioningSecret}\`, and Control approved ${
+				approvedSecret === undefined ? 'none' : `\`${approvedSecret}\``
+			}: Control reads it statically from the \`fabrika.config.ts\` at the application's root`,
+		)
+	}
 	const deploy = createCloudflareDeployer({
 		accountId: requiredEnvironmentValue('CLOUDFLARE_ACCOUNT_ID'),
 		apiToken: requiredEnvironmentValue('CLOUDFLARE_API_TOKEN'),
 		platformResources: options.platformResources ?? 'refuse',
 		...(options.platformIam === undefined ? {} : { platformIam: options.platformIam }),
+		...(options.dataJurisdiction === undefined ? {} : { dataJurisdiction: options.dataJurisdiction }),
 		...(options.codeUpdateDelay === undefined ? {} : { codeUpdateDelay: options.codeUpdateDelay }),
 		...(source.collaborators === undefined ? {} : { collaborators: source.collaborators }),
 		...(source.prebuilt === undefined ? {} : { prebuilt: source.prebuilt }),
 	})
 	const stateNamespace = options.stateNamespace ?? options.stateNamespaces?.[source.config.id]
+	const provisioningUrl = database === null ? undefined : authored(database.provisioningSecret)
 	return deploy({
 		appId: source.config.id,
 		env: options.env,
@@ -336,6 +353,7 @@ const deploySource = async (
 		...(stateNamespace === undefined ? {} : { stateNamespace }),
 		secrets: declaredValues(source.config.pipeline?.secrets, authored),
 		vars: declaredValues(source.config.pipeline?.vars, authored),
+		...(provisioningUrl === undefined || provisioningUrl === '' ? {} : { databaseProvisioningUrl: provisioningUrl }),
 		// The runner hands what Control handed its job; parsed here, where it enters the executor.
 		managedEnvironment: parseManagedEnvironment(requiredValues(options.managedVarNames, authored)),
 		dryRun: options.dryRun ?? false,
@@ -359,7 +377,7 @@ export const deployCloudflareConfig = async (options: CloudflareCommandDeployOpt
 }
 
 export interface CloudflareBundleDeployOptions
-	extends Omit<CloudflareCommandDeployOptions, 'configPath' | 'cwd' | 'platformResources' | 'platformIam' | 'codeUpdateDelay'>
+	extends Omit<CloudflareCommandDeployOptions, 'configPath' | 'cwd' | 'platformResources' | 'platformIam' | 'dataJurisdiction' | 'codeUpdateDelay'>
 {
 	/** The runner's own copy of the build's output (`copyBuildOutput`), never the directory the build wrote. */
 	readonly bundleDir: string
@@ -405,7 +423,7 @@ export const deployCloudflareBundle = async (options: CloudflareBundleDeployOpti
 			cwd: prebuilt.appDir,
 			configPath: join(prebuilt.appDir, prebuilt.manifest.configFile),
 			collaborators,
-			prebuilt: { main: prebuilt.main },
+			prebuilt: { main: prebuilt.main, ...(prebuilt.postgres === null ? {} : { postgres: prebuilt.postgres }) },
 		},
 		approved,
 		authored,

@@ -83,7 +83,11 @@ export function endingFlightCookies(): string[] {
 
 /** A refusal page that also spends the OIDC flight — every terminal callback outcome goes through here. */
 export function authFailureEndingFlight(presentation: AppPresentation, failure: AuthFailure, status: number): Response {
-	const response = authFailurePage(presentation, failure, status)
+	return endingFlight(authFailurePage(presentation, failure, status))
+}
+
+/** The same page, spending the OIDC flight. */
+export function endingFlight(response: Response): Response {
 	for (const cookie of endingFlightCookies()) {
 		response.headers.append('set-cookie', cookie)
 	}

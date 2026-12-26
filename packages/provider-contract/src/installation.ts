@@ -36,8 +36,32 @@ export const isInstallationCommand = (value: unknown): value is InstallationComm
 	|| value === 'restore'
 	|| value === 'guide'
 
+/** The file in an installation's own repository that states where its data may lie (ADR-0113). */
+export const DATA_JURISDICTION_FILE = 'data-jurisdiction.json'
+
+/** Names the file for a run outside GitHub Actions, as an absolute path. */
+export const DATA_JURISDICTION_FILE_ENV = 'FABRIKA_DATA_JURISDICTION_FILE'
+
+/**
+ * Where a platform command looks for the file: the path the operator named, else the root of the workflow's checkout, which
+ * GitHub Actions names itself, so a workflow generated before the file existed finds it too. Undefined elsewhere.
+ */
+export const dataJurisdictionFile = (
+	env: Readonly<Record<string, string | undefined>>,
+): { readonly path: string; readonly named: boolean } | undefined => {
+	const path = env[DATA_JURISDICTION_FILE_ENV]
+	if (path !== undefined && path !== '') {
+		if (!path.startsWith('/')) throw new Error(`${DATA_JURISDICTION_FILE_ENV} must be an absolute path`)
+		return { path, named: true }
+	}
+	const workspace = env['GITHUB_WORKSPACE']
+	return workspace === undefined || workspace === '' ? undefined : { path: `${workspace}/${DATA_JURISDICTION_FILE}`, named: false }
+}
+
 export interface InstallationCli {
 	readonly provider: string
+	/** The provider holds an installation to its data jurisdiction. Without it the CLI refuses every command beside the file. */
+	readonly holdsDataJurisdiction?: true
 	readonly commands: readonly InstallationCommand[]
 	readonly usage: string
 	run(command: InstallationCommand, argv: readonly string[]): Promise<void>

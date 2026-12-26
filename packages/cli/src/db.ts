@@ -1,5 +1,5 @@
 import { applicationMigrations as sqliteApplicationMigrations } from '@fabrika/app/build'
-import { type ApplicationDialect, applicationDialect, CONFIG_FILE } from '@fabrika/check'
+import { type ApplicationTarget, CONFIG_FILE } from '@fabrika/check'
 import { CodegenError, type GeneratedModule, generateSchema, leftOutText, SCHEMA_FILE } from '@fabrika/db/codegen'
 import { generateSqliteSchema } from '@fabrika/db/codegen-sqlite'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
@@ -10,13 +10,14 @@ import {
 	DEFAULT_MIGRATION_LOCK_TIMEOUT_MS,
 	DEFAULT_MIGRATION_STATEMENT_TIMEOUT_MS,
 	definePostgresApplicationMigrations,
+	isLoopbackHost,
 	type PostgresApplicationMigrations,
-	PostgresMigrationError,
+	postgresFailureText,
 	postgresMigrationResultMessage,
 } from '@fabrika/platform-node'
-import { SQL } from 'bun'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { settleTarget } from './config-database.js'
 
 /** The checker's `migration-name` contract (`@fabrika/check`, `db/migrations/`). */
 const MIGRATIONS_DIR = 'db/migrations'
@@ -39,7 +40,10 @@ file that already ran has changed: an applied migration is immutable, so a chang
 
 An application whose ${CONFIG_FILE} default-exports @fabrika/provider-cloudflare's defineApp runs on SQLite in its
 Durable Object, which applies the migrations itself when it boots: \`migrate\` refuses, \`codegen\` applies them to an
-in-memory database; neither needs a database URL.
+in-memory database; neither needs a database URL. One whose config chooses Postgres through Hyperdrive
+(\`database: { kind: 'postgres', … }\`) is a Postgres application here, as on Zerops, with one difference: the platform
+migrates each environment's database when it deploys, with roles and a schema marker of its own, so \`migrate\` takes
+only a loopback database (localhost, 127.0.0.0/8, ::1), for development and tests, and refuses any other.
 `
 
 export interface DbCommandDependencies {
@@ -60,10 +64,36 @@ const refuseArguments = (command: string, argv: readonly string[]): void => {
 	if (argv.length > 0) throw new Error(`db ${command} takes no argument ${argv[0]}\n\n${DB_USAGE}`)
 }
 
-/** The dialect the config at `configPath` names, read as the checker reads `fabrika.config.ts`; Postgres without a config. */
-const dialectAt = async (cwd: string, configPath: string = CONFIG_FILE): Promise<ApplicationDialect> => {
-	const config = await readFile(join(cwd, configPath), 'utf8').catch(() => undefined)
-	return applicationDialect(new Map(config === undefined ? [] : [[CONFIG_FILE, config]]))
+/**
+ * The dialect the config at `configPath` names, read as the checker and Control read `fabrika.config.ts`: SQLite on
+ * Cloudflare unless its `database` chooses Postgres through Hyperdrive; Postgres without a config.
+ */
+const targetAt = async (cwd: string, configPath: string = CONFIG_FILE): Promise<ApplicationTarget> => {
+	const settled = await settleTarget(cwd, 'unsettled', configPath)
+	if ('refusal' in settled) throw new Error(`db: ${settled.refusal}`)
+	return settled.target
+}
+
+/**
+ * An application on Postgres through Hyperdrive gets its database from the deploy: \`provision-database\` creates the
+ * environment's own roles and the schema's marker, then migrates. This command creates other roles (\`app_<id>\`,
+ * \`run_<id>\`) and an unmarked schema, which the environment's first deploy then refuses. So against anything but a
+ * loopback database, which only development and tests use, it is refused before it connects. The URL is never quoted.
+ */
+const assertLocalDatabase = (url: string): void => {
+	let host: string
+	try {
+		host = new URL(url).hostname
+	} catch {
+		throw new Error('db migrate: FABRIKA_APP_DATABASE_URL is not a connection URL')
+	}
+	if (isLoopbackHost(host)) return
+	throw new Error(
+		"db migrate: this application runs on Postgres through Hyperdrive on Cloudflare, and the platform migrates each environment's database when it deploys it, with roles and a schema marker of its own; "
+			+ 'migrate takes only a loopback database (localhost, 127.0.0.0/8, ::1) for development and tests. '
+			+ "If it already ran against an environment's database, drop what it created before that environment's first deploy, with the provisioning credential: "
+			+ "`DROP SCHEMA app_<id> CASCADE`, then `DROP ROLE run_<id>` and `DROP ROLE app_<id>` (the schema's rows go with it)",
+	)
 }
 
 const CONFIG_OPTION = '--config='
@@ -93,25 +123,14 @@ const newMigration = async (argv: readonly string[], deps: DbCommandDependencies
 	deps.write(`${path}\n`)
 }
 
-/**
- * The runner's own messages name no credential, and neither does a server-reported error. Anything else from the
- * driver (a refused connection, a TLS failure) may quote the URL, so it is replaced.
- */
+/** The runner's own messages and a server's error, as a log may show them (`postgresFailureText`); any other driver error is replaced. */
 const reportable = (error: unknown): Error => {
-	if (error instanceof PostgresMigrationError) {
-		const server = serverError(error.cause)
-		return new Error(server === undefined ? error.message : `${error.message}: ${server}`)
-	}
 	if (error instanceof CodegenError || error instanceof ConnectionCapacityError) return error
-	const server = serverError(error)
-	if (server !== undefined) return new Error(server)
-	return new Error('the database connection failed; check FABRIKA_APP_DATABASE_URL (the driver error is withheld: it may contain the URL)')
+	return new Error(
+		postgresFailureText(error)
+			?? 'the database connection failed; check FABRIKA_APP_DATABASE_URL (the driver error is withheld: it may contain the URL)',
+	)
 }
-
-const serverError = (error: unknown): string | undefined =>
-	error instanceof SQL.PostgresError && error.code === 'ERR_POSTGRES_SERVER_ERROR'
-		? `${error.message} (SQLSTATE ${error.errno ?? 'unknown'})`
-		: undefined
 
 /** The framework's tables, then the application's `db/migrations`, as `migrate` applies them and `codegen` checks them. */
 const applicationMigrations = (appId: string, cwd: string): PostgresApplicationMigrations =>
@@ -123,13 +142,15 @@ const applicationMigrations = (appId: string, cwd: string): PostgresApplicationM
 
 const migrate = async (argv: readonly string[], deps: DbCommandDependencies): Promise<void> => {
 	refuseArguments('migrate', argv)
-	if ((await dialectAt(deps.cwd)) === 'sqlite') {
+	const target = await targetAt(deps.cwd)
+	if (target.dialect === 'sqlite') {
 		throw new Error(
 			'db migrate: an application on Cloudflare migrates its own SQLite database when its Durable Object boots (ADR-0065); there is nothing to run',
 		)
 	}
 	const migrations = applicationMigrations(required(deps.source, 'FABRIKA_APP_ID'), deps.cwd)
 	const url = required(deps.source, 'FABRIKA_APP_DATABASE_URL')
+	if (target.cloudflare) assertLocalDatabase(url)
 	const files = migrations.read()
 	migrations.plan(files)
 	try {
@@ -162,7 +183,7 @@ const codegen = async (argv: readonly string[], deps: DbCommandDependencies): Pr
 	const { config, rest } = configOption(argv)
 	const verify = rest.includes('--verify')
 	refuseArguments('codegen', rest.filter((arg) => arg !== '--verify'))
-	const { source, leftOut } = (await dialectAt(deps.cwd, config)) === 'sqlite' ? await sqliteSchema(deps.cwd) : await postgresSchema(deps)
+	const { source, leftOut } = (await targetAt(deps.cwd, config)).dialect === 'sqlite' ? await sqliteSchema(deps.cwd) : await postgresSchema(deps)
 	const path = join(deps.cwd, SCHEMA_FILE)
 	// Named on every run, --verify's too, so a column the module leaves out is never silent.
 	for (const column of leftOut) deps.write(`${leftOutText(`${column.table}.${column.column}`, column.type, column.of)}\n`)

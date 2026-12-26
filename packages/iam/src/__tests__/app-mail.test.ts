@@ -165,6 +165,13 @@ describe("an application's e-mail template", () => {
 		expect((await f.putSchema({ ...NOTES_SCHEMA, mail: CS_RESET })).status).toBe(200)
 	})
 
+	test("the reconcile keeps a wording that IAM does not send, and the mail is IAM's own", async () => {
+		const template = { subject: 'Nové heslo', text: 'Nové heslo si nastavíte zde: {{actionUrl}}.' }
+		const f = await membershipFixture(createHarness().repositories)
+		expect((await f.putSchema({ ...NOTES_SCHEMA, mail: { reset: { cs: template } } })).status).toBe(200)
+		expect((await resetMail('cs', { reset: { cs: template } })).subject).toBe('Obnovení hesla pro aplikaci Partnerský portál')
+	})
+
 	test("an application's HTML invitation is rendered from its tokens, every value escaped and the links IAM's", async () => {
 		const h = createHarness()
 		const services = h.makeServices({ issuer: ISSUER, environment: 'stage', authentication: { oidc: false, password: true } })

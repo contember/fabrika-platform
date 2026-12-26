@@ -17,7 +17,7 @@ import type { CallToolResult, Server } from '@modelcontextprotocol/server'
 import type { Authorizer, Decision, DenyReason, ForwardedRequest, ResolvedApp } from './authorize'
 import { CLIENT_ADDRESS_HEADER } from './constants'
 import { upstreamHeaders } from './hop'
-import type { ProxyLogger } from './log'
+import { type LogFields, type ProxyLogger, requestFields } from './log'
 import { type ContractProxyApp, isApplicationEntry, type ManifestEndpointRow, type ProxyApp, type ProxyMcp } from './manifest'
 
 /**
@@ -48,6 +48,12 @@ export const MCP_SERVICE_LIMITS = {
 	answerMs: 120_000,
 } as const
 
+/**
+ * The protocol versions a client may speak, the newest of each era. Named here, because the library's own list also holds
+ * versions nobody tried this service with, and one that lets a client send a batch, which is refused.
+ */
+export const MCP_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25'] as const
+
 /** Whether the proxy serves the entry's `/mcp`; where it does not, the path is the application's own. */
 export function servesMcp(app: ProxyApp): app is McpProxyApp {
 	return isApplicationEntry(app) && app.mcp !== undefined
@@ -64,8 +70,8 @@ export interface McpServiceOptions {
 	readonly logger: ProxyLogger
 	/** Unix seconds. */
 	readonly now: () => number
-	/** The service's own answer to a refused request, logged, its challenge included. */
-	readonly refuse: (denial: Denial, app: McpProxyApp, request: ForwardedRequest) => Response
+	/** The service's own answer to a refused request, its challenge included, logged with `fields`. */
+	readonly refuse: (denial: Denial, fields: LogFields) => Response
 	/** The headers an allow carries to the upstream, as `/verify` answers it. */
 	readonly allowed: (decision: Extract<Decision, { outcome: 'allow' }>, requestId: string) => Headers
 }
@@ -82,13 +88,13 @@ export function createMcpService(options: McpServiceOptions): McpService {
 		// The Streamable HTTP transport asks a server to check it. No cookie is read here, so a page gains nothing either way.
 		const origin = forwarded.headers.get('Origin')
 		if (origin !== null && origin !== `${app.scheme}://${forwarded.url.host}`) {
-			return options.refuse({ outcome: 'deny', status: 403, reason: 'cross_origin' }, app, forwarded)
+			return options.refuse({ outcome: 'deny', status: 403, reason: 'cross_origin' }, requestFields(app, forwarded))
 		}
 		const agent = await options.authorizer.presentedAgent(resolved, forwarded)
-		if (!agent.ok) return options.refuse(agent.denial, app, forwarded)
+		if (!agent.ok) return options.refuse(agent.denial, requestFields(app, forwarded))
 		const grant = `${app.id} ${agent.grant}`
 		const wait = limits.take(grant, 'request')
-		if (wait !== null) return tooMany(wait)
+		if (wait !== null) return tooMany(wait, options.logger, { ...requestFields(app, forwarded), grant: agent.grant })
 
 		const body = await readJson(request)
 		if (!body.ok) return body.response
@@ -125,9 +131,13 @@ class McpExchange {
 		const sdk = await import('@modelcontextprotocol/server')
 		const unknownTool = () => new sdk.ProtocolError(sdk.ProtocolErrorCode.InvalidParams, 'unknown tool')
 		const refused = () => new sdk.ProtocolError(sdk.ProtocolErrorCode.InternalError, 'refused')
-		const server = new sdk.Server(serverInfo(this.caller), { capabilities: { tools: {} }, instructions: instructions(this.caller) })
+		const server = new sdk.Server(serverInfo(this.caller), {
+			capabilities: { tools: {} },
+			instructions: instructions(this.caller),
+			supportedProtocolVersions: [...MCP_PROTOCOL_VERSIONS],
+		})
 		server.setRequestHandler('tools/list', async () => {
-			const tools = await this.#callable()
+			const tools = await this.#callable(this.caller.app.mcp.tools)
 			if (tools === null) throw refused()
 			return { tools: tools.map(listed) }
 		})
@@ -140,38 +150,44 @@ class McpExchange {
 		return await exchange(sdk, server, this.caller.forwarded, message)
 	}
 
-	/** The tools whose endpoint the grant could call now. */
-	async #callable(): Promise<readonly McpToolDefinition[] | null> {
-		const { resolved, app, forwarded } = this.caller
-		const callable = await this.options.authorizer.callableByAgent(resolved, forwarded, new Set(app.mcp.tools.map((tool) => tool.endpoint)))
+	/** Which of `tools` the grant could call now, or `null` where the grant itself is refused. */
+	async #callable(tools: readonly McpToolDefinition[]): Promise<readonly McpToolDefinition[] | null> {
+		const { resolved, app, forwarded, agentGrant } = this.caller
+		const callable = await this.options.authorizer.callableByAgent(resolved, forwarded, new Set(tools.map((tool) => tool.endpoint)))
 		if (!callable.ok) {
-			this.refusal = this.options.refuse(callable.denial, app, forwarded)
+			this.refusal = this.options.refuse(callable.denial, { ...requestFields(app, forwarded), grant: agentGrant })
 			return null
 		}
-		return app.mcp.tools.filter((tool) => callable.endpoints.has(tool.endpoint))
+		return tools.filter((tool) => callable.endpoints.has(tool.endpoint))
 	}
 
 	/** Runs one tool. A tool that does not exist and one the decision does not give the grant are both `unknown`. */
 	async #call(name: string, args: Readonly<Record<string, unknown>>): Promise<CallToolResult | 'unknown' | 'refused'> {
-		const { resolved, app, forwarded, grant } = this.caller
+		const { resolved, app, forwarded, grant, agentGrant } = this.caller
 		const { authorizer, forward, logger } = this.options
 		const tool = app.mcp.tools.find((candidate) => candidate.name === name)
 		const row = app.endpoints.find((candidate) => candidate.id === tool?.endpoint)
-		if (tool === undefined || row === undefined) return 'unknown'
+		// A grant that is no longer valid is refused before the name says anything, as on a tool that exists.
+		if (tool === undefined || row === undefined) return await this.#callable([]) === null ? 'refused' : 'unknown'
 
 		const composed = composeCall(tool, row, args, this.caller)
-		const decision = await authorizer.authorize(resolved, composed.ok ? composed.request : bareCall(row, this.caller))
+		const request = composed.ok ? composed.request : bareCall(row, this.caller)
+		// What a refusal is logged with: the request the call becomes, as the same request sent directly is, and who called what.
+		const fields: LogFields = { ...requestFields(app, request), tool: tool.name, grant: agentGrant }
+		const decision = await authorizer.authorize(resolved, request)
 		if (decision.outcome !== 'allow') {
 			if (decision.outcome === 'deny' && !OUTSIDE_THE_GRANT.has(decision.reason)) {
-				this.refusal = this.options.refuse(decision, app, forwarded)
+				this.refusal = this.options.refuse(decision, fields)
 				return 'refused'
 			}
+			// The client reads the same as of a tool that does not exist; the operator reads why.
+			if (decision.outcome === 'deny') logger.warn('deny', { ...fields, reason: decision.reason, status: decision.status })
 			return 'unknown'
 		}
 		if (!composed.ok) return failed(composed.problem)
 		const wait = tool.annotations.readOnlyHint ? null : this.limits.take(grant, 'mutation')
 		if (wait !== null) {
-			this.refusal = tooMany(wait)
+			this.refusal = tooMany(wait, logger, fields)
 			return 'refused'
 		}
 
@@ -514,7 +530,8 @@ class GrantLimits {
 	}
 }
 
-function tooMany(retryAfter: number): Response {
+function tooMany(retryAfter: number, logger: ProxyLogger, fields: LogFields): Response {
+	logger.warn('too many requests', { ...fields, status: 429 })
 	return text(429, 'too many requests', { 'retry-after': String(retryAfter) })
 }
 
@@ -530,7 +547,7 @@ async function readJson(
 	if (body === null) return { ok: false, response: rpcError(413, -32600, `a request has at most ${MCP_SERVICE_LIMITS.requestBytes} bytes`) }
 	const value = parseJson(body)
 	if (value === undefined) return { ok: false, response: rpcError(400, -32700, 'Parse error') }
-	// The protocol dropped batches in 2025-06-18. One would be refused whole by a limit after some of its calls ran.
+	// No version served here has batches. One would be refused whole by a limit after some of its calls ran.
 	if (Array.isArray(value)) return { ok: false, response: rpcError(400, -32600, 'send one message in a request') }
 	return { ok: true, value }
 }

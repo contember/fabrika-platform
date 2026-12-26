@@ -313,6 +313,23 @@ export class RunRepository {
 			ORDER BY finished_at DESC, id DESC LIMIT 1`).bind(input.appId, input.env).first<RunRow>()
 	}
 
+	/**
+	 * Whether any run of the environment may have served: one that deployed (`DEPLOYED_RUN_SQL`), or one that reached its
+	 * provider, failed and did not report that it changed nothing (`untouched`). Runs outlive their environment, so
+	 * those from before it was created belong to a deleted one of the same name (as the fleet list reads them) and do not
+	 * count.
+	 */
+	async mayHaveServed(appEnv: { readonly app_id: string; readonly env: string; readonly created_at: number }): Promise<boolean> {
+		const row = await this.d1
+			.prepare(`SELECT 1 AS found FROM runs WHERE app_id = ? AND env = ? AND created_at >= ?
+				AND (${DEPLOYED_RUN_SQL}
+					OR (status = 'failed' AND external_run_id IS NOT NULL AND COALESCE(failure_cause, '') <> 'untouched'))
+				LIMIT 1`)
+			.bind(appEnv.app_id, appEnv.env, appEnv.created_at)
+			.first<{ found: number }>()
+		return row !== null
+	}
+
 	async getRun(id: string): Promise<RunRow | null> {
 		return this.d1.prepare('SELECT * FROM runs WHERE id = ?').bind(id).first<RunRow>()
 	}
@@ -681,12 +698,13 @@ export class RunRepository {
 	 * the protection revision the run classified against, fenced on the run's lease. False when another publication, a
 	 * registry write or a protection change won. `planEntries` are the approved plan entries that let the run through
 	 * (ADR-0050 §5): the swap also needs each of them still active and unexpired, and consumes them in the same batch, so
-	 * an entry revoked meanwhile fails the swap and an entry covers one publication at most.
+	 * an entry revoked meanwhile fails the swap and an entry covers one publication at most. `snapshot.storage` is the
+	 * environment's published storage, null for the provider's default; required, so no caller clears it by leaving it out.
 	 */
 	async publishRunSnapshot(
 		id: string,
 		expected: { readonly generation: number; readonly protectionRevision: number },
-		snapshot: { readonly json: string; readonly framework: string | null },
+		snapshot: { readonly json: string; readonly framework: string | null; readonly storage: string | null },
 		fence: LeaseFence,
 		planEntries: readonly string[] = [],
 	): Promise<boolean> {
@@ -702,7 +720,7 @@ export class RunRepository {
 				this.d1.prepare(`UPDATE approval_plan_entries SET state = state WHERE id IN (${entryIds})`).bind(...planEntries),
 			]),
 			this.d1.prepare(`UPDATE app_envs SET published_run_id = ?, published_snapshot_json = ?, published_framework = ?,
-					published_framework_run_id = ?, generation = generation + 1
+					published_storage = ?, published_framework_run_id = ?, generation = generation + 1
 				WHERE generation = ? AND protection_revision = ?
 					AND EXISTS (SELECT 1 FROM runs
 						WHERE runs.id = ? AND runs.app_id = app_envs.app_id AND runs.env = app_envs.env
@@ -717,6 +735,7 @@ export class RunRepository {
 				id,
 				snapshot.json,
 				snapshot.framework,
+				snapshot.storage,
 				id,
 				expected.generation,
 				expected.protectionRevision,

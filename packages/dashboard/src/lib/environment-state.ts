@@ -7,7 +7,8 @@ type ControlClient = ReturnType<typeof createControlClient>
 /**
  * What an environment's state lamp says, worst first: Control took it offline, a data operation runs or failed, the
  * application failed to boot, it admits less than everything, it serves. An environment whose provider has no ops channel
- * (ADR-0069) has only Control's own facts; one the caller may not read, or that did not answer, says so.
+ * (ADR-0069) has only Control's own facts; so does one that keeps its data in its operator's Postgres (`source:
+ * 'operator'`, `AppEnvDto.storage`). One the caller may not read, or that did not answer, says so.
  */
 export type EnvironmentState =
 	| { readonly kind: 'reading' }
@@ -15,7 +16,7 @@ export type EnvironmentState =
 	| { readonly kind: 'operation'; readonly operation: DataOperationDto }
 	| { readonly kind: 'boot-failure'; readonly at: string }
 	| { readonly kind: 'mode'; readonly mode: OpsView['maintenance']['mode'] }
-	| { readonly kind: 'serving'; readonly published: boolean; readonly source: 'object' | 'control' }
+	| { readonly kind: 'serving'; readonly published: boolean; readonly source: 'object' | 'control' | 'operator' }
 	| { readonly kind: 'unknown'; readonly reason: 'not-allowed' | 'unavailable' }
 
 /** The newest operation, while it runs or once it failed; the data page shows what a person recovers (`data.operations.recovery`). */
@@ -26,14 +27,14 @@ function stuckOperation(operations: readonly DataOperationDto[]): DataOperationD
 
 /** The state from what Control and the environment's object answered; `view` is null without an ops channel. */
 export function environmentState(
-	env: Pick<AppEnvDto, 'suspendedAt' | 'publishedRunId'>,
+	env: Pick<AppEnvDto, 'suspendedAt' | 'publishedRunId' | 'storage'>,
 	view: Pick<OpsView, 'maintenance' | 'bootFailure'> | null,
 	operations: readonly DataOperationDto[],
 ): EnvironmentState {
 	if (env.suspendedAt !== undefined) return { kind: 'suspended', at: env.suspendedAt }
 	const stuck = stuckOperation(operations)
 	if (stuck !== null) return { kind: 'operation', operation: stuck }
-	if (view === null) return { kind: 'serving', published: env.publishedRunId !== null, source: 'control' }
+	if (view === null) return { kind: 'serving', published: env.publishedRunId !== null, source: env.storage === 'postgres' ? 'operator' : 'control' }
 	if (view.bootFailure !== null) return { kind: 'boot-failure', at: view.bootFailure.at }
 	if (view.maintenance.mode !== 'open') return { kind: 'mode', mode: view.maintenance.mode }
 	return { kind: 'serving', published: env.publishedRunId !== null, source: 'object' }
@@ -58,11 +59,13 @@ async function read<T>(call: () => Promise<T>): Promise<Read<T>> {
  */
 export async function readEnvironmentState(
 	client: ControlClient,
-	env: Pick<AppEnvDto, 'appId' | 'env' | 'suspendedAt' | 'publishedRunId'>,
+	env: Pick<AppEnvDto, 'appId' | 'env' | 'suspendedAt' | 'publishedRunId' | 'storage'>,
 ): Promise<EnvironmentState> {
 	if (env.suspendedAt !== undefined) return { kind: 'suspended', at: env.suspendedAt }
 	const at = { appId: env.appId, env: env.env }
-	const [view, operations] = await Promise.all([read(() => client.data.view(at)), read(() => client.data.operations.list({ ...at, limit: 1 }))])
+	// The operator's Postgres has no object to ask: Control refuses the view, so it is not asked for.
+	const viewed = env.storage === 'postgres' ? Promise.resolve<Read<OpsView>>({ kind: 'no-channel' }) : read(() => client.data.view(at))
+	const [view, operations] = await Promise.all([viewed, read(() => client.data.operations.list({ ...at, limit: 1 }))])
 	if (view.kind === 'not-allowed' || operations.kind === 'not-allowed') return { kind: 'unknown', reason: 'not-allowed' }
 	if (view.kind === 'unavailable') return { kind: 'unknown', reason: 'unavailable' }
 	return environmentState(env, view.kind === 'ok' ? view.value : null, operations.kind === 'ok' ? operations.value.items : [])
@@ -106,10 +109,12 @@ export function stateLabel(state: EnvironmentState): string {
 
 /**
  * What the label leaves out, or null. Without an ops channel only publication is known: whether the data admits
- * requests, and in which mode, the console cannot read.
+ * requests, and in which mode, the console cannot read. On the operator's Postgres there is no mode to read.
  */
 export function stateNote(state: EnvironmentState): string | null {
-	return state.kind === 'serving' && state.published && state.source === 'control' ? 'The console cannot read its data state' : null
+	if (state.kind !== 'serving' || !state.published) return null
+	if (state.source === 'operator') return "Its data is in its operator's Postgres"
+	return state.source === 'control' ? 'The console cannot read its data state' : null
 }
 
 /** Whether the state asks a person to act on the environment's data: the Data tab carries a lamp for it. */

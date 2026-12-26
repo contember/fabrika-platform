@@ -86,7 +86,7 @@ skills users already installed keep working; `scripts/release.ts` names it in `U
 The tarball ships `bin/`, `daemon/` and `skills/`, named by the `files` field. `daemon/dist/` is gitignored but must ship;
 the `files` allow-list lets it through, so do not replace it with an `.npmignore`.
 
-The share worker lives in `packages/canvas-share` and deploys through `.github/workflows/canvas-share-deploy-*.yml`.
+The share worker lives in `packages/canvas-share` and deploys through `.github/workflows/canvas-share-deploy.yml`, called by `release.yml`.
 
 ## Bundled Skill
 

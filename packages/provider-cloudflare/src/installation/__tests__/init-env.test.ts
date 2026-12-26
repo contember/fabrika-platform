@@ -1,14 +1,15 @@
-import { action } from '@fabrika/installation-init'
+import { action, readRequiredClaims } from '@fabrika/installation-init'
 import { describe, expect, spyOn, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { envPath, openEnvFile } from '../envfile'
+import { envPath, openEnvFile, persistEnv } from '../envfile'
 import {
 	type Collected,
 	ensureDataKey,
 	ensureNamePrefix,
 	ensurePlatformNames,
+	ensureRequiredClaims,
 	ensureRunnerKey,
 	ensureVaultKey,
 	environmentPayload,
@@ -160,6 +161,27 @@ describe('Cloudflare installer runner key', () => {
 		})
 
 		expect([...Object.keys(payload.secrets), ...Object.keys(payload.vars)].filter((name) => /^(GH|GITHUB)_/.test(name))).toEqual([])
+	})
+})
+
+describe('Cloudflare installer OIDC claims', () => {
+	const generated = {
+		vaultKey: 'vault',
+		provisioning: 'px_key',
+		operationsSyncKey: 'ops',
+		runnerKey: 'runner-key-value',
+		dataKey: 'data-key-value',
+		signingKeys: '[]',
+	}
+
+	test('the Environment gets the claims named, as a variable, and otherwise keeps the one it has', () => {
+		const oidc = { ...COLLECTED, oidcEnabled: true, oidcIssuer: 'https://accounts.google.com', oidcClientId: 'client' }
+		const claims = '{"hd":"example.com"}'
+		const payload = environmentPayload({ ...oidc, oidcRequiredClaims: claims }, { ...generated, oidcClientSecret: 'secret' })
+		expect(payload.vars['FABRIKA_IAM_OIDC_REQUIRED_CLAIMS']).toBe(claims)
+		expect(environmentPayload(oidc, generated).vars).not.toHaveProperty('FABRIKA_IAM_OIDC_REQUIRED_CLAIMS')
+		const passwordOnly = { ...oidc, oidcEnabled: false, oidcRequiredClaims: claims }
+		expect(environmentPayload(passwordOnly, generated).vars['FABRIKA_IAM_OIDC_REQUIRED_CLAIMS']).toBe(claims)
 	})
 })
 
@@ -408,5 +430,87 @@ describe('Cloudflare installer protection summary', () => {
 			expect(printed).toContain('Environment deployment-branch policy: applied.')
 			expect(printed).not.toContain('restricts nothing')
 		})
+	})
+})
+
+describe('Cloudflare installer required claims', () => {
+	const NAME = 'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS'
+	const BOTH = '{"hd":["one.example","two.example"]}'
+	const ONE = '{"hd":"one.example"}'
+
+	/** What a run writes to the Environment that holds `held`, and what it saves; `saved` came from an earlier run, `named` from this one. */
+	const decided = async (given: { readonly named?: string; readonly saved?: string }, held: string | undefined) => {
+		const result: { written?: string | undefined; saved?: string | undefined; output?: string } = {}
+		const before = process.env[NAME]
+		delete process.env[NAME]
+		await withOpenEnvFile(async () => {
+			try {
+				if (given.saved !== undefined) await persistEnv(NAME, given.saved)
+				delete process.env[NAME]
+				if (given.named !== undefined) process.env[NAME] = given.named
+				await captured(() => openEnvFile('acme'))
+				const { requiredClaims } = readRequiredClaims(process.env)
+				const variables: Record<string, string> = { FABRIKA_CONTROL_DOMAIN: 'x' }
+				if (held !== undefined) variables[NAME] = held
+				result.output = await captured(async () => {
+					result.written = await ensureRequiredClaims({ account: 'acme', repo: 'acme/fabrika-platform' }, requiredClaims, {
+						environmentVariables: () => Promise.resolve(variables),
+					})
+				})
+				delete process.env[NAME]
+				await captured(() => openEnvFile('acme'))
+				result.saved = process.env[NAME]
+			} finally {
+				if (before === undefined) delete process.env[NAME]
+				else process.env[NAME] = before
+			}
+		})
+		return result
+	}
+
+	test('claims saved by an earlier run that differ from the Environment stop the run, whichever of them is newer', async () => {
+		// Taken off the list in the Environment since, and a change that stopped before it was written: the same two values.
+		for (const [saved, held] of [[BOTH, ONE], [ONE, BOTH]] as const) {
+			await expect(decided({ saved }, held)).rejects.toThrow(
+				`${NAME} differs between the installer env file and the acme Environment on acme/fabrika-platform. Set it in the environment of this run`,
+			)
+			for (const named of [ONE, BOTH]) expect(await decided({ named, saved }, held)).toMatchObject({ written: named, saved: named })
+		}
+	})
+
+	test('saved claims that require what the Environment does are not written again', async () => {
+		const spellings = [
+			[ONE, '{ "hd": ["one.example"] }'],
+			[BOTH, '{"hd":["two.example","one.example"]}'],
+			['{"hd":"one.example","tid":"t"}', '{"tid":"t","hd":"one.example"}'],
+		] as const
+		for (const [saved, held] of spellings) expect(await decided({ saved }, held)).toMatchObject({ written: undefined, saved })
+	})
+
+	test('claims this run names replace those of the Environment, also ones that cannot be read', async () => {
+		expect(await decided({ named: BOTH }, ONE)).toMatchObject({ written: BOTH, saved: BOTH })
+		expect(await decided({ named: ONE, saved: BOTH }, '{}')).toMatchObject({ written: ONE, saved: ONE })
+		for (const given of [{}, { saved: ONE }]) {
+			await expect(decided(given, '{}')).rejects.toThrow(
+				/^In the acme Environment on acme\/fabrika-platform, .*names no claim.*in the environment of this run/,
+			)
+		}
+	})
+
+	test('a run that stopped before it wrote the Environment is resumed with its claims', async () => {
+		expect(await decided({ saved: ONE }, undefined)).toMatchObject({ written: ONE, saved: ONE })
+	})
+
+	test('a run that names none leaves the Environment as it is', async () => {
+		expect(await decided({}, ONE)).toMatchObject({ written: undefined, saved: undefined })
+		expect(await decided({}, undefined)).toMatchObject({ written: undefined, saved: undefined })
+	})
+
+	test('a value with an apostrophe or on several lines is saved and resumed as the same claims, and no value is printed', async () => {
+		const run = await decided({ named: '{\n  "department": "O\'Brien",\n  "team": "a\\nb"\n}' }, undefined)
+		expect(JSON.parse(run.written ?? '')).toEqual({ department: "O'Brien", team: 'a\nb' })
+		expect(run.saved).toBe(run.written ?? '')
+		expect(run.output).toContain('department, team')
+		expect(run.output).not.toContain('Brien')
 	})
 })

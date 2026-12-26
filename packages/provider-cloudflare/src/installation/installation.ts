@@ -10,6 +10,7 @@ import { NAME_PREFIX_ENV, parseNamePrefix, platformNames } from '../platform-nam
 import type { PlatformIamTarget } from '../provider'
 import { defaultReconcileSchema } from '../schema'
 import { adminCommand } from './admin'
+import { installationDataJurisdiction } from './data-jurisdiction'
 import { initCommand } from './init'
 import { cloudflareMcpAuthoring } from './mcp-authoring'
 
@@ -44,10 +45,14 @@ init prompts for nothing. Every value is a flag or the environment variable besi
   --email-provider=<name>       FABRIKA_EMAIL_PROVIDER            none, or one of: ${EMAIL_PROVIDERS}
   --email-from=<sender>         FABRIKA_EMAIL_FROM                required with a provider
   --email-from-name=<name>      FABRIKA_EMAIL_FROM_NAME           the sender's display name, optional
+  --data-jurisdiction=eu                                          keep every store of the installation and its applications
+                                                                  in the EU: writes data-jurisdiction.json to the repository
 Credentials come from the environment only: CLOUDFLARE_API_TOKEN, FABRIKA_IAM_OIDC_CLIENT_SECRET (a real
 OIDC client). So does every variable of the mail provider, under its own name:
 ${EMAIL_PROVIDER_VARIABLES}. The account's installer env file resumes all of them.
-The env file resumes the account id, the auth methods, the OIDC issuer and client id, every mail
+FABRIKA_IAM_OIDC_REQUIRED_CLAIMS, from the environment only too, names the claims every OIDC sign-in's token must
+carry, such as {"hd":"example.com"} for one Google organization.
+The env file resumes the account id, the auth methods, the OIDC issuer, client id and required claims, every mail
 setting, and every credential; the hosts, repository, checkout and admins are not saved. An empty flag
 (such as --oidc-client-id=) counts as absent and falls back to that saved value; to return to the
 placeholder client, remove FABRIKA_IAM_OIDC_CLIENT_ID and FABRIKA_IAM_OIDC_CLIENT_SECRET from the env file.
@@ -58,6 +63,9 @@ terminal.
 The pair form deploys the executor then the control plane. The single-component form deploys exactly
 one platform config (IAM, Operations) — the stages a pipeline runs before that pair exists. Both may
 name a platform resource; \`fabrika app deploy\` may not.
+
+plan and deploy read data-jurisdiction.json from the root of the workflow's checkout; elsewhere name it, as an absolute
+path, in FABRIKA_DATA_JURISDICTION_FILE. A component deployed under one is refused without the file.
 
 admin grants a mailbox the cross-app IAM admin role (inviting it when IAM does not know it), and issues
 its password enrollment when it has none; the URL is printed once. Run it once IAM is deployed and before
@@ -89,6 +97,7 @@ const deployPlatform = async (argv: readonly string[], forceDryRun: boolean): Pr
 	refuseMcpClientsVariable(process.env[MCP_CLIENTS_VARIABLE], MCP_CLIENTS_VARIABLE)
 	// A malformed switch stops the stage too; each component's config reads it again (IAM's and the control plane's).
 	cloudflareMcpAuthoring(process.env)
+	const dataJurisdiction = installationDataJurisdiction(process.env)
 	const rootCwd = process.cwd()
 	for (const component of platformComponents(args)) {
 		const absolute = resolve(rootCwd, component.configPath)
@@ -106,6 +115,7 @@ const deployPlatform = async (argv: readonly string[], forceDryRun: boolean): Pr
 				platformResources: 'allow',
 				...(component.codeUpdateDelay === undefined ? {} : { codeUpdateDelay: component.codeUpdateDelay }),
 				...(iam === undefined ? {} : { platformIam: iam }),
+				...(dataJurisdiction === undefined ? {} : { dataJurisdiction }),
 				// An explicit namespace wins: a workflow scaffolded before the scheme existed names IAM's.
 				...(stateNamespace === undefined || stateNamespace === '' ? {} : { stateNamespace }),
 				stateNamespaces: names.stateNamespaces,
@@ -155,6 +165,7 @@ const run = async (command: InstallationCommand, argv: readonly string[]): Promi
 
 export const cloudflareInstallationCli: InstallationCli = {
 	provider: 'cloudflare',
+	holdsDataJurisdiction: true,
 	commands: ['init', 'plan', 'deploy', 'admin'],
 	usage: USAGE,
 	run,
