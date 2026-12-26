@@ -12,7 +12,7 @@
 
 import type { Database } from 'bun:sqlite'
 import { describe, expect, test } from 'bun:test'
-import { INVITATION_RETENTION_SECONDS, PASSWORD_TRANSIENT_RETENTION_SECONDS, runIamMaintenance } from '../cron'
+import { EMAIL_SIGN_IN_RETENTION_SECONDS, INVITATION_RETENTION_SECONDS, PASSWORD_TRANSIENT_RETENTION_SECONDS, runIamMaintenance } from '../cron'
 import { createIamRepositories } from '../db'
 import type { Env } from '../env'
 import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
@@ -43,6 +43,7 @@ const SWEPT_TABLES = [
 	'membership_invitations',
 	'terminal_identifications',
 	'passkey_challenges',
+	'email_sign_in_attempts',
 ] as const
 
 function counts(sqlite: Database): Record<string, number> {
@@ -265,6 +266,22 @@ async function seedBothSides(h: Harness): Promise<string> {
 		await h.repositories.passkeys.issueChallenge({ principalId: principal, kind: 'assertion', challenge: 'c', binding, now: NOW - 300, expiresAt }, 10)
 	}
 
+	// email_sign_in_attempts — an attempt goes a day after it ended; until then it says where a new link goes.
+	for (const [id, expiresAt] of [['mail-old', NOW - EMAIL_SIGN_IN_RETENTION_SECONDS - 1], ['mail-ended', NOW - 60]] as const) {
+		await h.repositories.emailSignIn.open({
+			id,
+			emailHash: 'h-address',
+			tokenHash: `h-${id}`,
+			browserHash: `h-browser-${id}`,
+			app: null,
+			returnUrl: null,
+			locale: null,
+			clientLabel: null,
+			ephemeral: false,
+			expiresAt,
+		})
+	}
+
 	return principal
 }
 
@@ -298,6 +315,7 @@ describe('runIamMaintenance', () => {
 			membership_invitations: 2,
 			terminal_identifications: 2,
 			passkey_challenges: 2,
+			email_sign_in_attempts: 2,
 		})
 
 		const settled: Promise<unknown>[] = []
@@ -323,6 +341,7 @@ describe('runIamMaintenance', () => {
 			membership_invitations: 1,
 			terminal_identifications: 1,
 			passkey_challenges: 1,
+			email_sign_in_attempts: 1,
 		})
 	})
 
@@ -352,6 +371,7 @@ describe('runIamMaintenance', () => {
 			membership_invitations: 1,
 			terminal_identifications: 1,
 			passkey_challenges: 1,
+			email_sign_in_attempts: 1,
 		})
 	})
 })

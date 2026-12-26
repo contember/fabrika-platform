@@ -25,6 +25,43 @@ it to fact without a probe.
 
 - **No interactive transaction.** D1 runs single statements and atomic `batch()` calls; `BEGIN` is not accepted. The
   platform's own services (IAM, Control, Operations) are written for that ([portability surface](portability-surface.md)).
+- **A migration file is applied whole or not at all.** A failing one "will be rolled back, and the previous successful
+  migration will remain applied" (Cloudflare's documentation of `wrangler d1 migrations apply`). Probed on a local D1
+  (wrangler 4.170.0, 2026-12): IAM's `0059_sessions_method.sql` with a failing statement near its end left every row,
+  index and the migration ledger as they were, and the unbroken file then applied. _Not verified live._
+- **A compound `SELECT` holds few terms.** Probed on the same local D1: five `SELECT`s joined by `UNION ALL` run and six are refused, so
+  a comparison over several tables runs one query per table.
+
+### Rehearse a table rebuild on a copy of IAM's D1
+
+SQLite cannot change a constraint, so a migration that needs one changed rebuilds the table, and every table that
+references it (`0023_terminals.sql`, `0059_sessions_method.sql`). The tests compare every row over invented data. On an
+installation with data worth keeping, run the file on a copy of the real one before the release that brings it:
+
+1. Outside working hours, `wrangler d1 export <iam database> --remote --output <file>`. The file holds people's addresses
+   and token hashes: keep it in an encrypted folder and delete it, and the copy, when the rehearsal is over.
+   Until the export ends IAM signs nobody in and issues no token, because a running export blocks every other request of
+   its database ([Cloudflare documentation](https://developers.cloudflare.com/d1/best-practices/import-export-data/)).
+2. `wrangler d1 create iam-rehearsal`, then `wrangler d1 execute iam-rehearsal --remote --file <file>`.
+3. Write down the row count and a hash of the ordered rows of each table the file drops, one query per table, and the
+   indexes (`SELECT name, sql FROM sqlite_master WHERE type = 'index'`).
+4. In a configuration of its own that names `iam-rehearsal` and the release's `packages/iam/migrations`, break the copied
+   file with a failing statement in its middle and run `wrangler d1 migrations apply iam-rehearsal --remote`. The counts and
+   hashes must be those of step 3.
+5. Run it again with the file as released. The rows must match in every column the table had before, every index of step 3
+   must be there with the same `sql` (the release's files may add others), and `PRAGMA foreign_key_check` must be empty.
+6. Before the real run, note the bookmark from `wrangler d1 time-travel info <iam database>` and the time. Upgrade outside
+   working hours. Then `PRAGMA foreign_key_check` must be empty, every index of step 3 there, and no table whose name ends in
+   `_kept` or `_rebuilt` left. A browser that was signed in before must still be, and a new sign-in with each method the
+   installation enables must work. The totals move with every sign-in, so compare only the rows from before the run
+   (`created_at` before the noted time). A sign-in opened while the file ran may be lost.
+7. **Missing rows are no reason to restore the database.** These tables hold sign-ins: whoever lost one signs in again, and
+   approves their command line or agent again. `wrangler d1 time-travel restore <iam database> --bookmark=<bookmark>` takes
+   back everything written since the bookmark, revocations included: a session that signed out works again, a person
+   disabled since is enabled, a withdrawn permission and a revoked key are back. It is for a database IAM cannot run on.
+   Before it, export `audit_events`, because the restore takes the record back too. Right after it, end every sign-in
+   (`UPDATE sessions SET revoked_at = unixepoch() WHERE revoked_at IS NULL`, and the same for `oauth_grants`) and repeat
+   every change of access that export shows since the bookmark.
 
 ## A Durable Object's SQLite
 
