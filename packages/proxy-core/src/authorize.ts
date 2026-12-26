@@ -4,8 +4,8 @@
  * Every entry — a contract application or an installation service — is protected by its endpoint table, in one pass
  * over ONE selected endpoint. A contract application's preflight is decided first, from the endpoint the requested
  * method selects, and never reaches a credential. Then: `planEndpoint` → a `px_` key whose caller kind the endpoint admits, or else the session
- * when `human` may call → the requirement (`satisfies`) → admission → the delegation grant. There is no fall-through
- * to another endpoint. On an installation row that admits `oauth`, a bearer that is not a `px_` key is an OAuth
+ * when `human` may call → the live session a row asks for (ADR-0104) → the requirement (`satisfies`) → admission → the
+ * delegation grant. There is no fall-through to another endpoint. On an installation row that admits `oauth`, a bearer that is not a `px_` key is an OAuth
  * resource token, verified locally. On an application row that lists `agent`, it is an agent's resource token of the
  * environment, verified locally and then exchanged for the person's token (ADR-0090). A key, a session or an agent's
  * grant is exchanged with IAM once, cached, and thereafter verified LOCALLY against the JWKS.
@@ -42,6 +42,7 @@ import {
 	type IamRevocationRpc,
 	isLivePath,
 	isLocale,
+	liveSession,
 	type Locale,
 	LOCALE_COOKIE,
 	LOCALE_PARAM,
@@ -50,6 +51,7 @@ import {
 	satisfies,
 	type Scope,
 	SESSION_COOKIE,
+	SESSION_REQUIRED,
 	TOKEN_REFRESH_SKEW_SECONDS,
 	type TokenCaller,
 } from '@fabrika/auth-core'
@@ -102,6 +104,11 @@ export type DenyReason =
 	 * key), or is a connector caller off an export path.
 	 */
 	| 'caller_kind'
+	/**
+	 * The endpoint needs the session of a person signed in to a browser (`session: 'live'`, ADR-0104), and the person came
+	 * with their own `px_` key or with a session asserted at a terminal.
+	 */
+	| 'session_required'
 	/** The token does not satisfy the endpoint's requirement. */
 	| 'insufficient_permission'
 	/** A session request that is not a `GET`, a WebSocket upgrade, or a sign-out, did not come from the app's own origin. */
@@ -400,7 +407,8 @@ export class Authorizer {
 			return { outcome: 'deny', status: 403, reason: 'internal_error' }
 		}
 		// A listed origin's request is never session-authenticated: a session does not cross origins.
-		const caller = await this.endpointCaller(app, row, binding, callers, request, crossOrigin !== null)
+		const needsLiveSession = 'session' in row && row.session === 'live'
+		const caller = await this.endpointCaller(app, row, binding, callers, request, crossOrigin !== null, needsLiveSession)
 		if (!caller.ok) {
 			return caller.decision
 		}
@@ -410,6 +418,11 @@ export class Authorizer {
 		}
 		if (kind === AGENT_CALLER && (caller.claims.act === undefined || !agentScopeAdmits(caller.claims.act.scope.mode, row.kind))) {
 			return scopeDenial(row.kind, binding, caller.claims.act?.scope.within ?? null)
+		}
+		// The caller kind cannot tell a person's sign-in from the person's own key, so the row that needs one asks for it. A
+		// key decides even beside a valid cookie: `endpointCaller` never falls back from one to the other.
+		if (needsLiveSession && (!caller.session || liveSession(caller.claims) === null)) {
+			return { outcome: 'deny', status: 403, reason: SESSION_REQUIRED }
 		}
 		if (!satisfies(row.requirement, caller.claims.perms)) {
 			return caller.session
@@ -450,12 +463,13 @@ export class Authorizer {
 		callers: readonly TokenCaller[],
 		request: ForwardedRequest,
 		crossOrigin: boolean,
+		needsLiveSession: boolean,
 	): Promise<EndpointCaller> {
-		const live = isLivePath(row.path)
+		const liveConnection = isLivePath(row.path)
 		const authorization = request.headers.get('Authorization')
 		if (authorization !== null && authorization.trim() !== '') {
 			// A connection follows a browser session and ends with it (ADR-0105); a key has none, so it is no way in.
-			if (live) return { ok: false, decision: { outcome: 'deny', status: 401, reason: 'no_credential' } }
+			if (liveConnection) return { ok: false, decision: { outcome: 'deny', status: 401, reason: 'no_credential' } }
 			const bearer = readBearer(authorization)
 			if (binding !== null && (bearer === null || !bearer.startsWith(API_KEY_PREFIX))) {
 				const verified = binding.kind === 'oauth'
@@ -474,7 +488,7 @@ export class Authorizer {
 			const denial: Denial = { outcome: 'deny', status: 401, reason: 'no_credential' }
 			return { ok: false, decision: binding === null ? denial : { ...denial, challenge: { resource_metadata: binding.resource.resourceMetadata } } }
 		}
-		const session = await this.authorizeSession(app, request)
+		const session = await this.authorizeSession(app, request, needsLiveSession)
 		if (session.ok) {
 			return { ok: true, token: session.token, claims: session.claims, session: true }
 		}
@@ -484,7 +498,7 @@ export class Authorizer {
 		if (session.status === 'refused') {
 			return { ok: false, decision: { outcome: 'deny', status: 403, reason: session.reason } }
 		}
-		if (live) {
+		if (liveConnection) {
 			// The page's script asks here, never a navigation: a redirect to sign in would answer nobody.
 			return { ok: false, decision: { outcome: 'deny', status: 401, reason: session.reason } }
 		}
@@ -649,8 +663,12 @@ export class Authorizer {
 	 *
 	 * Every tier additionally requires `ptype: 'user'`: a session asserts that a resolved USER principal
 	 * exists. Without the check a broken IAM could turn a service token into a human allow.
+	 *
+	 * `needsLiveSession` is a row that needs the session named (ADR-0104). A token cached without the name is minted anew
+	 * there, so an upgraded IAM serves its signed-in people at once and not after the token's lifetime. The cached one
+	 * stays good for every other row, so it is kept until IAM answers: the new token replaces it, a refusal drops it.
 	 */
-	private async authorizeSession(app: ProxyApp, request: ForwardedRequest): Promise<SessionAttempt> {
+	private async authorizeSession(app: ProxyApp, request: ForwardedRequest, needsLiveSession: boolean): Promise<SessionAttempt> {
 		const cookieHeader = request.headers.get('Cookie')
 		const now = this.now()
 
@@ -667,19 +685,22 @@ export class Authorizer {
 		if (cached !== undefined && cached.expiresAt - now > TOKEN_REFRESH_SKEW_SECONDS) {
 			const verified = await this.verifier.verify(cached.token, audienceOf(app))
 			if (verified.ok && verified.claims.ptype === 'user' && await this.revocations.admits(verified.claims.sub, verified.claims.iat)) {
-				return { ok: true, token: cached.token, claims: verified.claims }
-			}
-			if (!verified.ok && verified.reason === 'unavailable') {
+				if (!needsLiveSession || verified.claims.sid !== undefined) {
+					return { ok: true, token: cached.token, claims: verified.claims }
+				}
+			} else if (!verified.ok && verified.reason === 'unavailable') {
 				// Nothing is wrong with the entry — we simply cannot check it. Keep it and say so.
 				return { ok: false, status: 'unavailable' }
+			} else {
+				// Only a token that PROVED bad is dropped (rotated key, revoked issuer, wrong principal), or one the revocation
+				// feed cannot vouch for (revoked since its mint, or the feed is stale).
+				this.cache?.delete(key)
 			}
-			// Only a token that PROVED bad is dropped (rotated key, revoked issuer, wrong principal), or one the revocation
-			// feed cannot vouch for (revoked since its mint, or the feed is stale).
-			this.cache?.delete(key)
 		}
 
 		const minted = await this.callIam('mintToken', () => this.options.iam.mintToken({ app: audienceOf(app), session, requestId: request.requestId }))
 		if (!minted.ok) {
+			this.cache?.delete(key)
 			return minted.reason === 'token_too_large'
 				? { ok: false, status: 'refused', reason: minted.reason }
 				: { ok: false, status: 'miss', reason: minted.reason }

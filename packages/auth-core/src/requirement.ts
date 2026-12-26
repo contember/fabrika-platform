@@ -65,6 +65,23 @@ export function callerOf(claims: AccessTokenClaims): TokenCaller | null {
 	}
 }
 
+/** The reason and the error code of a request a `session: 'live'` endpoint refused: 403, from the proxy and the framework alike. */
+export const SESSION_REQUIRED = 'session_required'
+export const SESSION_REQUIRED_MESSAGE = 'This operation needs a signed-in browser session'
+
+/**
+ * The session of a person signed in to a browser at IAM: its id, or `null` for every other credential. A person's own
+ * `px_` key and an agent's grant carry no `session` claim, and a session an application asserted at a terminal names the
+ * terminal (ADR-0067), where IAM saw no sign-in. An endpoint declared `session: 'live'` admits only a caller this names
+ * (ADR-0104); the proxy decides it and the framework repeats it as authorization. It proves a session, not that the
+ * person is at the browser.
+ */
+export function liveSession(claims: AccessTokenClaims): string | null {
+	return claims.ptype === 'user' && claims.session === true && claims.act === undefined && claims.terminal === undefined && claims.oauth === undefined
+		? claims.sid ?? null
+		: null
+}
+
 /**
  * Whether a caller may be admitted at an endpoint path. A connector caller `app:<id>` reaches only an export's paths
  * (ADR-0022 "Principal kinds"); every other caller is not limited by the path.

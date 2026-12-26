@@ -59,7 +59,7 @@ create table case_grants (
 	valid_until ${timestamp},
 	revoked_at ${timestamp}
 );
-create table case_notes (id text not null primary key, case_id text not null references cases (id), body text not null);
+create table case_notes (id text not null primary key, case_id text not null references cases (id), body text not null, unique (case_id, body));
 create view active_case_access as
 	select case_id, principal_id from case_grants
 	where revoked_at is null and (valid_until is null or valid_until > ${now});
@@ -489,6 +489,27 @@ function suite(dialect: 'sqlite' | 'postgres', open: () => Promise<Backend>, clo
 				await expect(into('k3', 'revoked')).rejects.toThrow(NotFoundError)
 				await expect(into('k4', 'someone else')).rejects.toThrow(NotFoundError)
 				expect(await backend.rows('select case_id, body from case_notes')).toEqual([{ case_id: 'k1', body: 'granted' }])
+			})
+
+			test('an insert that updates on a conflict refuses the stored row as an update does, when the view reaches no note', async () => {
+				const layer = scoped(
+					defineTables(vocabulary, columns)({
+						...policies,
+						case_notes: { ...policies.case_notes, actions: { read: 'cases.read', insert: 'notes.insert', update: 'notes.insert' }, update: ['body'] },
+					}),
+				)
+				release()
+				const binding = bindScopedDatabaseProvisionally(layer, { database: backend.database, capabilities: alice })
+				release = () => binding.release()
+				const caller = { data: dataAccessOf(layer), principal: 'user:alice' }
+				const upsert = (relations: readonly string[]) =>
+					invoke('mutation', (db) =>
+						call(db.target(alice.ref('case', 'notes.insert', 'k1', {}, relations), 'on'), 'case_notes.insert', { body: 'same' }, {
+							onConflict: { columns: ['case_id', 'body'], do: 'update' },
+						}), caller)
+				expect(await upsert(['grantee'])).toMatchObject({ inserted: true })
+				await expect(upsert(['grantee'])).rejects.toThrow(CapabilityError)
+				expect(await upsert([])).toMatchObject({ inserted: false })
 			})
 		})
 

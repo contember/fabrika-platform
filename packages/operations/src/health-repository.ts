@@ -1,4 +1,4 @@
-import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
+import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { z } from 'zod'
 import {
 	DEFAULT_FAILURE_THRESHOLD,
@@ -71,7 +71,8 @@ export interface HealthObservationRow {
 	transitionId: string | null
 }
 
-export interface EnqueueHealthAlertsResult {
+/** The alerts stored with an observation, none unless it is a transition. */
+export interface EnqueuedHealthAlerts {
 	enqueued: number
 	deferredEmail: number
 }
@@ -106,6 +107,11 @@ interface HealthObservationDatabaseRow {
 interface ChannelRow {
 	id: string
 	type: string
+}
+
+interface TransitionAlerts {
+	statements: SqlStatement[]
+	deferredEmail: number
 }
 
 export abstract class HealthRepository {
@@ -251,7 +257,7 @@ export abstract class HealthRepository {
 		attempt: HttpCheckAttempt
 		decision: HttpHealthDecision
 		historyLimit?: number
-	}): Promise<void> {
+	}): Promise<EnqueuedHealthAlerts> {
 		const historyLimit = positiveInteger(input.historyLimit ?? DEFAULT_HEALTH_HISTORY_LIMIT, 'history limit')
 		const transition = input.decision.transition
 		const statements = [
@@ -321,7 +327,7 @@ export abstract class HealthRepository {
 					)`)
 				.bind(input.checkId, input.checkId, historyLimit),
 		)
-		await this.db.batch(statements)
+		return this.storeWithAlerts(statements, transition === null ? null : { ...transition, sourceId: input.sourceId, checkId: input.checkId })
 	}
 
 	async history(checkId: string, limit: number): Promise<HealthObservationRow[]> {
@@ -354,7 +360,7 @@ export abstract class HealthRepository {
 		evaluated: EvaluatedTelemetryHealth
 		transition: HealthTransition | null
 		historyLimit?: number
-	}): Promise<void> {
+	}): Promise<EnqueuedHealthAlerts> {
 		const historyLimit = positiveInteger(input.historyLimit ?? DEFAULT_HEALTH_HISTORY_LIMIT, 'history limit')
 		const payload = JSON.stringify(input.evaluated)
 		const statements = [
@@ -414,10 +420,11 @@ export abstract class HealthRepository {
 					)`)
 				.bind(input.sourceId, input.sourceId, historyLimit),
 		)
-		await this.db.batch(statements)
+		return this.storeWithAlerts(statements, input.transition)
 	}
 
-	async enqueueTransitionAlerts(transition: HealthTransition): Promise<EnqueueHealthAlertsResult> {
+	/** The outbox writes of one transition, for the batch that stores it: a stored transition is never decided again. */
+	private async transitionAlerts(transition: HealthTransition): Promise<TransitionAlerts> {
 		const { results: channels } = await this.db
 			.prepare(`SELECT channel.id, channel.type
 				FROM notification_channels channel
@@ -427,26 +434,20 @@ export abstract class HealthRepository {
 				ORDER BY channel.id`)
 			.bind(transition.sourceId, transition.kind)
 			.all<ChannelRow>()
-		let enqueued = 0
-		let deferredEmail = 0
-		for (const channel of channels) {
-			if (channel.type === 'email') {
-				deferredEmail++
-				continue
-			}
-			if (channel.type !== 'webhook') continue
-			const dedupKey = healthAlertDedupKey(transition, channel.id)
-			const result = await this.db
+		const now = this.now()
+		const statements = channels.filter((channel) => channel.type === 'webhook').map((channel) =>
+			this.db
 				.prepare(`INSERT INTO notification_outbox
 					(id, dedup_key, source_id, channel_id, kind, payload, created_at, attempts, max_attempts, visible_at,
 						claimed_until, claim_token, delivered_at, abandoned_at)
 					SELECT ?, ?, ?, ?, ?, ?, ?, 0, 6, ?, NULL, NULL, NULL, NULL
 					FROM notification_channels
 					WHERE id = ? AND source_id = ? AND enabled = 1
-					ON CONFLICT (dedup_key) DO NOTHING`)
+					ON CONFLICT (dedup_key) DO NOTHING
+					RETURNING id`)
 				.bind(
-					uuidv7(this.now()),
-					dedupKey,
+					uuidv7(now),
+					healthAlertDedupKey(transition, channel.id),
 					transition.sourceId,
 					channel.id,
 					transition.kind,
@@ -459,15 +460,21 @@ export abstract class HealthRepository {
 						to: transition.to,
 						at: transition.at,
 					}),
-					this.now(),
-					this.now(),
+					now,
+					now,
 					channel.id,
 					transition.sourceId,
 				)
-				.run()
-			enqueued += result.meta.changes
-		}
-		return { enqueued, deferredEmail }
+		)
+		return { statements, deferredEmail: channels.filter((channel) => channel.type === 'email').length }
+	}
+
+	/** Runs the observation's statements and its alerts as one batch, and counts the alerts it stored. */
+	private async storeWithAlerts(statements: SqlStatement[], transition: HealthTransition | null): Promise<EnqueuedHealthAlerts> {
+		const alerts = transition === null ? { statements: [], deferredEmail: 0 } : await this.transitionAlerts(transition)
+		const results = await this.db.batch([...statements, ...alerts.statements])
+		const enqueued = results.slice(statements.length).reduce((count, result) => count + result.results.length, 0)
+		return { enqueued, deferredEmail: alerts.deferredEmail }
 	}
 }
 

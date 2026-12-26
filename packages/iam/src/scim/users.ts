@@ -11,6 +11,7 @@ import { openMailSignIns } from '../auth'
 import { credentialsRefusal, issuedKeysReach } from '../credentials-gate'
 import { normalizeEmailIdentity } from '../email-identity'
 import type { AuditEventInput, SqlChange } from '../repositories/audit'
+import { mailboxMoveChanges } from '../repositories/mailbox-move'
 import type { ScimUserAttributes, ScimUserRecord } from '../repositories/scim'
 import { unixNow } from '../repositories/sql'
 import { MAILBOX_MOVE_REFUSED } from '../resolve'
@@ -147,7 +148,7 @@ async function writeUser(services: Services, actor: ScimActor, record: ScimUserR
 	const statements = [
 		...principals.lockStatements(record.id),
 		...audit.writer.changed(
-			[moved.change, scim.linkChange(record.id, attributesOf(next), now), ...(moving ? mailboxMoveChanges(services, record.id, now, mailSignIns) : [])],
+			[...mailboxMoveChanges(record.id, mailbox), ...(moving ? [mailSignIns] : []), moved.change, scim.linkChange(record.id, attributesOf(next), now)],
 			scimEvent(actor, record.id, 'iam.scim.user.update', { linked: record.linked_at === null || record.deleted_at !== null, mailboxMoved: moving }),
 		).statements,
 		moved.claim,
@@ -223,22 +224,6 @@ function accessChanges(services: Services, principalId: string, now: number, mai
 		oauth.revokeGrantsForPrincipalChange(principalId, now),
 		principals.consumePasswordActionsChange(principalId),
 		mailSignIns,
-	]
-}
-
-/**
- * A moved mailbox ends the person's sessions, spends their password actions and switches password login off: the
- * provider vouches for the new address, not for whoever reads it, so a password reset sent there must not open the
- * account. Signing in by mail goes with the old address (`changeMailbox`). Single sign-on, which matches the person by
- * subject first, is unaffected.
- */
-function mailboxMoveChanges(services: Services, principalId: string, now: number, mailSignIns: SqlChange): SqlChange[] {
-	const { sessions, principals, passwords } = services.repositories
-	return [
-		sessions.revokeSessionsForPrincipalChange(principalId),
-		principals.consumePasswordActionsChange(principalId),
-		mailSignIns,
-		...passwords.disableLoginChanges(principalId, now),
 	]
 }
 

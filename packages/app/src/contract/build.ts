@@ -195,6 +195,8 @@ const FRAMEWORK_TABLE_PREFIX = 'fabrika_'
 const MAX_EGRESS_ORIGINS = 16
 const DECLARED_ALLOWED =
 	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }, services: ['<service>']"
+/** What a procedure may declare as `session`, and where (ADR-0104). */
+const SESSION_ALLOWED = "(allowed: session: 'live', on a procedure of a group only people call: app.group({ callers: ['human'] }, …))"
 const CSP_FIELDS = ['connectSrc', 'imgSrc', 'frameAncestors', 'scriptSrc', 'frameSrc', 'styleSrc', 'fontSrc', 'camera', 'wasm']
 /** An environment variable an application reads; a challenge names its secret by one. */
 const APPLICATION_VARIABLE = /^[A-Z][A-Z0-9_]*$/
@@ -1334,6 +1336,9 @@ class ArtifactBuilder {
 			if (procedure.actions !== undefined) {
 				this.#problem(`procedure '${id}'`, 'declares actions, which only a public procedure holds; a link procedure holds its link grant')
 			}
+			if (procedure.session !== undefined) {
+				this.#problem(`procedure '${id}'`, `declares session, and a share link signs nobody in ${SESSION_ALLOWED}`)
+			}
 			const rules = this.#rules(id, procedure, 'link')
 			this.#declare(`procedure '${id}'`, id, procedure.declared, { kind: 'link', readOnly: procedure.type === 'query' })
 			if (requirement !== null) {
@@ -1396,6 +1401,7 @@ class ArtifactBuilder {
 			this.#problem(where, "is called by a consuming application, from its server, never cross-origin (allowed: admission.origins: 'same-origin')")
 		}
 		const crossOrigin = source.kind === 'mount' && rules?.origins === 'listed' ? { crossOrigin: 'environment' as const } : {}
+		const session = this.#session(where, source, callers, procedure, rules)
 		if (callers === null) {
 			this.#problem(
 				where,
@@ -1415,9 +1421,46 @@ class ArtifactBuilder {
 				input: procedure.input,
 				output: this.#output(where, procedure),
 				...crossOrigin,
+				...session,
 			})
 		}
 		return null
+	}
+
+	/**
+	 * `session: 'live'` (ADR-0104) as the row carries it, on a procedure of a group only people call. A person's own key and
+	 * a terminal's session present the same caller, so the field is what tells the sign-in from them; beside another caller
+	 * it would mean "a session, or a machine", which two groups say plainly.
+	 */
+	#session(
+		where: string,
+		source: EndpointSource,
+		callers: readonly string[] | null,
+		procedure: ProcedureDeclaration<SchemaShape>,
+		rules: ProcedureRules | null,
+	): Pick<EndpointRow, 'session'> {
+		if (procedure.session === undefined || procedure.declared === undefined) return {}
+		if (procedure.session !== 'live') {
+			this.#problem(where, `session is ${JSON.stringify(procedure.session)} ${SESSION_ALLOWED}`)
+			return {}
+		}
+		if (source.kind === 'export') {
+			this.#problem(where, `declares session, and an application calls an export with its own key ${SESSION_ALLOWED}`)
+			return {}
+		}
+		const others = (callers ?? []).filter((caller) => caller !== 'human')
+		if (others.length > 0) {
+			this.#problem(where, `declares session: 'live', and its group admits ${others.join(', ')} too, which no session signs in ${SESSION_ALLOWED}`)
+			return {}
+		}
+		if (rules !== null && rules.origins !== 'same-origin') {
+			this.#problem(
+				where,
+				"declares session: 'live' and answers another origin, where no session reaches it (allowed: admission.origins: 'same-origin')",
+			)
+			return {}
+		}
+		return { session: 'live' }
 	}
 
 	/**
@@ -1427,6 +1470,9 @@ class ArtifactBuilder {
 	 */
 	#publicProcedure(source: EndpointSource, id: string, path: string, procedure: ProcedureDeclaration<SchemaShape>): readonly string[] | null {
 		const where = `procedure '${id}'`
+		if (procedure.session !== undefined) {
+			this.#problem(where, `declares session, and anyone calls a public procedure without signing in ${SESSION_ALLOWED}`)
+		}
 		if (!hasExactKeys(procedure.access, ['public'])) {
 			this.#problem(where, `access ${JSON.stringify(procedure.access)} is not the public form (allowed: { public: true }, with actions beside it)`)
 		}
@@ -1514,7 +1560,7 @@ class ArtifactBuilder {
 	#rules(id: string, procedure: ProcedureDeclaration<SchemaShape, unknown>, kind: 'public' | 'credentialed' | 'link'): ProcedureRules | null {
 		const where = `procedure '${id}'`
 		if (procedure.declared === undefined) {
-			for (const field of ['admission', 'limits', 'http'] as const) {
+			for (const field of ['admission', 'limits', 'http', 'session'] as const) {
 				if (procedure[field] !== undefined) {
 					this.#problem(where, `declares ${field}, which only a procedure of the staged kit declares`)
 				}

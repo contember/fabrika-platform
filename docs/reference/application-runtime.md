@@ -296,8 +296,8 @@ manifest that still declares `gates`.
 
 - `contractProxyTable(artifact)` (`@fabrika/proxy-core/manifest`) emits every endpoint row's
   rules — kind, method, path, callers, requirement, admission and, only where declared, its cross-origin form
-  (`crossOrigin`), its file-response profile (`response: 'file'`, or `'inline-file'` for an inline kind) and its
-  `cache` — with its delegation and
+  (`crossOrigin`), its file-response profile (`response: 'file'`, or `'inline-file'` for an inline kind), its
+  `cache` and the live session it needs (`session: 'live'`) — with its delegation and
   `requirementDigest`, the reserved prefixes, and the contract digest as `snapshot`. A field absent unless declared
   keeps the digest of every row without it, and an older proxy's strict parser refuses a row that carries one. The
   proxy selects one endpoint per request with `planEndpoint` and decides there
@@ -693,8 +693,8 @@ names the same fix at runtime.
 - **`insert(values, { onConflict: { columns, do } })`** writes idempotently on every insert handle: `columns` name a
   unique index the migrations create (the checker's `on-conflict-index` verifies it), `'nothing'` needs the insert
   action and writes nothing on a conflict, and `'update'` also needs the update action and updates the table's update
-  columns in the same transaction, within the insert's own containment. It answers whether the row was inserted
-  (`{ inserted }`).
+  columns in the same transaction, within the insert's own containment and under the conditions of an update of that
+  row, relations included. A stored row outside them is a 409. It answers whether the row was inserted (`{ inserted }`).
 
 - **A capability reads its own target.** A `Ref` of any action the table names reads its row and the rows of its
   subtree; every column that declares a read action other than exactly the capability's is left out of the
@@ -776,8 +776,9 @@ names the same fix at runtime.
 - **`fromRow(Schema, row)`** (`@fabrika/app`) turns a row into an output object: snake_case columns become the
   schema's camelCase fields, a `Date` its ISO text, an undeclared column is dropped, and the schema parses the rest,
   so a literal-string field the row types as text is checked.
-- **A statement the database refuses** throws `DatabaseError` with its SQLSTATE only: the driver's message and detail,
-  which can quote the failing row and its hidden columns, never leave the data layer.
+- **A statement the database refuses** throws `DatabaseError` with its SQLSTATE: the Postgres driver's message and detail,
+  which can quote the failing row and its hidden columns, never leave the data layer. On SQLite the error also carries
+  SQLite's result code (`sqliteCode`) and, where it quotes no value, its message (`sqliteMessage`).
 - **Errors come from `@fabrika/app`** (`ConflictError`, `NotFoundError`, `BadRequestError`). `@fabrika/db`'s own
   `ConflictError` and `NotFoundError` stay internal and answer 409 and 404 by name, and its `QueryRefusedError`
   `list_cursor` answers 400 `list_cursor`.
@@ -2463,6 +2464,9 @@ seeder cannot write, an own answer that is a refusal or a 5xx, a query whose ans
 an endpoint that declares `unscoped`. `options.inputs` lays fields over an endpoint's sample and `options.seeds` gives
 the addressed row's state.
 
+The same call asks every procedure that declares `session: 'live'` with the own key of a person who holds its actions, and
+fails unless the answer is 403 `session_required`. This case has no hint: the refusal comes before the input is read.
+
 An application's Postgres-backed test opens a test database with `@fabrika/db/testing`'s `testDatabase`: a fresh
 schema `app_test_<database>_<hex>` that the real migration runner fills with the framework's tables and then `db/migrations/`, as
 `fabrika db migrate` does. Without `FABRIKA_TEST_POSTGRES_URL` it prints the standard skip message and the file
@@ -2600,6 +2604,24 @@ covers. `parsePageCaller` (`@fabrika/app/client`) reads it. It is information fo
 never a check: every endpoint decides again. A public SPA answers it 401, because the proxy
 forwards no token to an anonymous kind. The test kit serves it for a test caller, whose
 `email` is `<kind>-<n>@<app>.test` or the `email` option, lower-cased.
+
+### A procedure only a live session reaches
+
+`session: 'live'` on a query or a mutation of a group whose one caller is `human`
+([ADR-0104](../decisions/0104-an-endpoint-may-need-a-live-browser-session.md)) admits a person signed in to a browser at
+IAM and nobody else. The proxy refuses the person's own `px_` key and a session asserted at a terminal with 403
+`session_required`, right after the caller kind; `request-checks.ts` repeats it over the token (`liveSession` of
+`@fabrika/auth-core`), so an application behind an older proxy refuses the key too. The contract build refuses the field
+beside another caller, on a public, link or export procedure, on a `defineContract` one, and with
+`admission.origins` other than `'same-origin'`.
+
+The handler has `ctx.session: { id }`, the token's `sid`: the application's own session at IAM. It is stable for as long as
+that session lives and another one on every device. It is an id, never a credential, so it may be stored to compare a
+later request with ("show the value only where it was asked for"). A browser that lost the application's cookie gets a new
+session from IAM's sign-in, so treat a mismatch as "ask again", not as an attack. No other handler has `ctx.session`.
+
+It proves the session of a person who signed in, not that a person sits at the browser: an agent that drives the browser
+passes.
 
 ## Installing an SPA as an application
 

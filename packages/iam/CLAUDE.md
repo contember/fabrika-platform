@@ -141,7 +141,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   equality. Never ask the engine to case-fold an identity — SQLite's `LOWER()` is ASCII-only where
   Postgres's is full Unicode, so `LOWER(email) = LOWER(?)` used to make the BACKEND decide whether two
   addresses were one person. `principal_email_claims` is the second lock over the same rule and moves
-  with a principal whose address changes. A user's token carries `principals.email` as its `email` claim
+  with a principal whose address changes. A move to another mailbox, at an OIDC sign-in (`refreshUserLabel`) and over SCIM
+  alike, ends what `mailboxMoveChanges` (`src/repositories/mailbox-move.ts`) names; at a sign-in that moves between two bootstrap mailboxes the password stays. A user's token carries `principals.email` as its `email` claim
   (`mailboxClaim` in `src/tokens.ts`, on a session's and a user key's token alike), which an application reads as
   `ctx.principal.email` and mails; never put `label` there.
 - **The OIDC flight cookie is signed AND `__Host-`** (`__Host-fabrika_oidc`; `Signer.signInternal`, audience
@@ -458,7 +459,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   provider first.
   On Postgres every transaction that writes more than one of a principal's rows among `principals`, `password_accounts`,
   `password_credentials`, `password_action_tokens` and `sessions` locks the principal row first
-  (`principalLockStatements`): `promoteToInternal`, `upsertCredential` (enrollment and login rehash), `disableCredential`,
+  (`principalLockStatements`): `promoteToInternal`, `refreshUserLabel`, `upsertCredential` (enrollment and login rehash), `disableCredential`,
   `completeAction` and action-token issuance. They wait at one row and never hold each other's; a new such writer must
   start there too. So does every write that removes a grant: its first statement moves `principals.grant_revision`
   on (`grantRemovalStatement`, `repositories/grants.ts`) — the admin `grants.revoke`, a membership revoke, a delegated
@@ -656,7 +657,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   and `createUser` refuses a bootstrap mailbox before any lookup (its principal may not exist yet). The mailbox stays in
   `principals.email`, the provider's other attributes in `scim_users`, never `principals.external_id`. A mailbox move
   revokes the sessions, spends the password actions and switches password login off in its own group
-  (`mailboxMoveChanges`): a reset mailed to the new address must not open the account. A refused move leaves all of that
+  (`mailboxMoveChanges`, shared with the OIDC sign-in): a reset mailed to the new address must not open the account. A refused move leaves all of that
   and ends signing in by mail alone (`saveUser`, `disableEmailSignIn`), as a sign-in does whose mailbox somebody else
   holds (`resolveUserPrincipal`): the provider no longer vouches for the present address (ADR-0102). `active=false` and DELETE
   (`deprovisionChanges`) disable the principal and revoke its sessions, own `px_` keys and OAuth grants and spend its
@@ -1228,6 +1229,10 @@ fails if that stops being true — it is the guard, not documentation of one.
   opaque `__Host-px_session` cookie, `mintFromKey` from a `px_` credential; `mintFromGrant` (`src/agent-grant.ts`) signs
   through the same `signAccessToken` for an agent's grant. Both end in `signAccessToken`,
   so this runs about once per TTL per app — not per request.
+- **`mintToken` alone names a session** (`sid`, ADR-0104), for a person and never for a service that is signed in: the id
+  of the row the cookie resolved to, the application's child session, not the sign-in above it, which would join a
+  person's movements across applications. An application compares it and keeps it, so it stays the row's id for the
+  session's whole life; whatever renews a session must renew that row (`session-identity.test.ts`).
 - **On D1 `mintToken` and `mintFromKey` read the database in ONE batch** (`MintReadRepository`, `src/repositories/mint-reads.ts`).
   On D1 each statement run alone is a round trip of tens of milliseconds, so the batch carries every read the decision
   may need: a read that depends on another's row is keyed on the cookie's or key's hash through a subquery, whether the

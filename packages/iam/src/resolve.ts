@@ -234,7 +234,7 @@ export type ResolveUserResult =
 export interface UserPrincipalStore {
 	getUserByExternalId(sub: string): Promise<PrincipalRow | null>
 	getUserByEmail(email: string): Promise<PrincipalRow | null>
-	refreshUserLabel(id: string, email: string, audit?: AuditEventInput): Promise<void>
+	refreshUserLabel(id: string, email: string, audit?: AuditEventInput, passwordStaysFrom?: string | null): Promise<void>
 	disableEmailSignIn(person: Pick<PrincipalRow, 'id' | 'email'>, audit?: AuditEventInput): Promise<void>
 	claimInvitedUser(id: string, sub: string, label: string, audit?: AuditEventInput): Promise<PrincipalRow | null>
 	createUser(sub: string, email: string, audit?: (principalId: string) => AuditEventInput): Promise<PrincipalRow>
@@ -278,6 +278,8 @@ function loginEvent(
  *
  * Every write records itself in its own transaction, under the login's `requestId` and `client`: a creation, a claim, a
  * refresh of the mailbox the IdP now reports, and the end of signing in by mail when another principal holds that mailbox.
+ * The refresh ends the person's other ways in (`mailboxMoveChanges`). An administrator `bootstrapAdmins` names by both
+ * addresses keeps the password, the way in while the IdP is down.
  */
 export async function resolveUserPrincipal(
 	db: UserPrincipalStore,
@@ -285,6 +287,7 @@ export async function resolveUserPrincipal(
 	email: string,
 	requestId: string,
 	client: RequestClient,
+	bootstrapAdmins: ReadonlySet<string> = new Set(),
 ): Promise<ResolveUserResult> {
 	const mailbox = normalizeEmailIdentity(email)
 	// 1. By sub — a returning user. Refresh mailbox/label if the token's email changed.
@@ -298,7 +301,9 @@ export async function resolveUserPrincipal(
 		}
 		if (bySub.email !== mailbox || bySub.label !== email) {
 			try {
-				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, client, bySub.id, 'iam.principal.refresh'))
+				const mailboxMoved = bySub.email !== mailbox
+				const passwordStaysFrom = bootstrapAdmins.has(mailbox) && bySub.email !== null && bootstrapAdmins.has(bySub.email) ? bySub.email : null
+				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, client, bySub.id, 'iam.principal.refresh', { mailboxMoved }), passwordStaysFrom)
 			} catch (err) {
 				// Nobody holds the new mailbox, so the move itself failed. It also ends what the old mailbox opened by e-mail
 				// (ADR-0102), so this login must not go on without it.
