@@ -37,12 +37,20 @@ describe('data-jurisdiction.json', () => {
 		expect(() => parseDataJurisdiction(file({ jurisdiction: 'eu', exceptions: [rest] }))).toThrow(`exceptions.0.${field}`)
 	})
 
-	test.each([{ reason: '  ' }, { by: '' }, { until: '2027-02-30' }, { until: '2027-1-1' }, { until: 'never' }])(
+	test.each([{ reason: '  ' }, { reason: 'two\nlines' }, { by: '' }, { until: '2027-02-30' }, { until: '2027-1-1' }, { until: 'never' }])(
 		'refuses an exception with %p',
 		(over) => {
 			expect(() => parseDataJurisdiction(file({ jurisdiction: 'eu', exceptions: [exception(over)] }))).toThrow('exceptions.0.')
 		},
 	)
+
+	test('refuses a repeated field, of which JSON would keep only the last', () => {
+		expect(() => parseDataJurisdiction('{"jurisdiction":"eu","jurisdiction":null}')).toThrow('repeats a field')
+		const twice = file({ jurisdiction: 'eu', exceptions: [exception()] }).replace('"until":', '"until" : "2030-01-01","until":')
+		expect(() => parseDataJurisdiction(twice)).toThrow('repeats a field')
+		const quoted = exception({ reason: 'Ticket "until": see \\"by\\":' })
+		expect(parseDataJurisdiction(file({ jurisdiction: 'eu', exceptions: [quoted] })).exceptions).toEqual([quoted])
+	})
 
 	test('refuses two exceptions of one resource, which would leave two end dates', () => {
 		const text = file({ jurisdiction: 'eu', exceptions: [exception(), exception({ until: '2028-01-31' })] })
@@ -53,6 +61,8 @@ describe('data-jurisdiction.json', () => {
 		'd1_database:prod-fabrika-iam',
 		'queue:prod-notes-mail',
 		'kv_namespace:prod-notes-cache',
+		'workflow:prod-notes-import',
+		'container:prod-fabrika-deploy-runner',
 		'durable_object:notes@prod',
 		`durable_object:notes@prod/${'a1'.repeat(32)}`,
 		'postgres:notes@prod',
@@ -69,6 +79,9 @@ describe('data-jurisdiction.json', () => {
 		'r2_bucket:*',
 		'bucket:prod-notes-files',
 		'durable_object:notes',
+		'durable_object:*@*',
+		'postgres:*@prod',
+		'postgres:a/b@prod',
 		'durable_object:notes@prod/abc',
 		'postgres:notes@prod@x',
 	])('an exception may not name %s', (resource) => {
@@ -98,6 +111,11 @@ describe('the verdict on one resource', () => {
 			kind: 'refused',
 			message: expect.stringContaining('ended on 2027-01-31'),
 		})
+	})
+
+	test('a time that is not one refuses', () => {
+		expect(judgeJurisdiction(setting, bucket, null, at('nonsense')).kind).toBe('refused')
+		expect(judgeJurisdiction({ jurisdiction: EU, exceptions: [exception({ until: '01/01/2020' })] }, bucket, null, now).kind).toBe('refused')
 	})
 
 	test('it says who allowed it and why, and warns in its last 30 days', () => {

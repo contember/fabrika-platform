@@ -36,9 +36,14 @@ const NAMED_KINDS = ['d1_database', 'r2_bucket', 'queue', 'kv_namespace', 'workf
 
 const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,511}$/
 const EMAIL_PROVIDER = /^[a-z0-9][a-z0-9-]*$/
+const APPLICATION = /^[a-z0-9][a-z0-9-]*$/
+const ENVIRONMENT = /^[a-z0-9-]+$/
 const OBJECT_ID = /^[0-9a-f]{64}$/
 
-const isDeployment = (value: string): boolean => !/\s/.test(value) && parseAppEnvironmentId(value) !== null
+const isDeployment = (value: string): boolean => {
+	const deployment = parseAppEnvironmentId(value)
+	return deployment !== null && APPLICATION.test(deployment.app) && ENVIRONMENT.test(deployment.env)
+}
 
 /**
  * Whether an exception's `resource` is one the platform looks up: `<kind>:<remote name>`, `durable_object:<app>@<env>`
@@ -65,7 +70,7 @@ const isDay = (value: string): boolean => {
 	return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value)
 }
 
-const written = z.string().trim().min(1, 'must not be empty')
+const written = z.string().trim().min(1, 'must not be empty').regex(/^\P{Cc}*$/u, 'must be one line')
 
 const settingSchema = z.object({
 	jurisdiction: z.enum(DATA_JURISDICTIONS).nullable(),
@@ -89,6 +94,16 @@ const settingSchema = z.object({
 		}
 	})
 
+/** Every object key in `value`, a repeated one once: `JSON.parse` keeps the last. */
+const keyCount = (value: unknown): number => {
+	if (typeof value !== 'object' || value === null) return 0
+	const own = Array.isArray(value) ? 0 : Object.keys(value).length
+	return Object.values(value).reduce<number>((total, item) => total + keyCount(item), own)
+}
+
+/** Every object key in valid JSON `text`, a repeated one each time: a string followed by a colon is always a key. */
+const writtenKeyCount = (text: string): number => [...text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(([, colon]) => colon !== undefined).length
+
 /** Read the file's text. Anything it does not fully understand fails: a misread exception would let data out. */
 export const parseDataJurisdiction = (text: string): DataJurisdictionSetting => {
 	let value: unknown
@@ -97,6 +112,7 @@ export const parseDataJurisdiction = (text: string): DataJurisdictionSetting => 
 	} catch {
 		throw new Error(`${DATA_JURISDICTION_FILE} is not JSON`)
 	}
+	if (writtenKeyCount(text) !== keyCount(value)) throw new Error(`${DATA_JURISDICTION_FILE} is not valid: it repeats a field`)
 	const parsed = settingSchema.safeParse(value)
 	if (parsed.success) return parsed.data
 	const problems = parsed.error.issues.map((issue) => `${issue.path.length === 0 ? 'the file' : issue.path.join('.')}: ${issue.message}`)
@@ -129,7 +145,8 @@ export const judgeJurisdiction = (
 		return { kind: 'refused', message: `${outside}. A person may allow it for a time in ${DATA_JURISDICTION_FILE} of the installation's repository` }
 	}
 	const end = Date.parse(`${exception.until}T00:00:00Z`) + DAY_MS
-	if (now.getTime() >= end) {
+	// Written so that a time that is not a number refuses.
+	if (!(now.getTime() < end)) {
 		return { kind: 'refused', message: `${outside}. Its exception ended on ${exception.until}` }
 	}
 	return {
