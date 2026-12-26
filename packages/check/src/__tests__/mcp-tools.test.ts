@@ -98,7 +98,7 @@ export const contract = defineContract(
 )
 `
 		expect(refusal(older)).toBe(
-			"procedure 'api.read': 'mcp' is not an option of c.query and c.mutation (allowed: input, output, access, actions, admission, limits, http)",
+			"procedure 'api.read': 'mcp' is not an option of c.query and c.mutation (allowed: input, output, access, actions, admission, limits, http, session)",
 		)
 	})
 })
