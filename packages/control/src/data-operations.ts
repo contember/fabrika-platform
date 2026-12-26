@@ -181,10 +181,12 @@ export interface OpsTransport {
 /**
  * The pointer an operation's own deploy writes: the application objects (a restore's), and the files bucket's location (a
  * relocation's, `null` for the bucket the environment was created with). Each absent is the one Control records.
+ * `verifiesDump`: a dump is verified in an object of the version this deploy starts.
  */
 export interface DeployPointer {
 	readonly objects?: ApplicationObjects
 	readonly filesLocation?: string | null
+	readonly verifiesDump?: true
 }
 
 /** What a deploy that ran under an operation's lease reported (`ProviderTerminalOutcome`). */
@@ -2747,7 +2749,9 @@ class OperationDriver {
 			run = await this.deps.repositories.runs.createRun({ id: runId, appId: row.app_id, env: row.env, ...source, trigger: 'manual', actor: row.actor })
 		}
 		if (run.status === 'pending' || run.status === 'running') {
-			await deploys.run(this.lease, runId, { objects })
+			// The listing's version verifies the freeze backup and the clone; the pointer's only the backup of a rewound original.
+			const verifies = deploy === 'list' || (deploy === 'point' && !rewindsNothing(row))
+			await deploys.run(this.lease, runId, { objects, ...(verifies ? { verifiesDump: true } : {}) })
 			this.lease.assertHeld()
 			run = await this.deps.repositories.runs.getRun(runId)
 			this.lease.assertHeld()

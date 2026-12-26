@@ -146,6 +146,8 @@ export interface CloudflareRunnerJob {
 	readonly approvedAccess?: RunnerApprovedAccess
 	/** The serving object and the listed objects Control records (ADR-0070 §9); absent, the deployer's defaults. */
 	readonly applicationObjects?: ApplicationObjects
+	/** The version verifies a dump (`ProviderDeployInput.verifiesDump`); a runner older than the field ignores it. */
+	readonly verifiesDump?: true
 	/** Where a relocation moved the files bucket, as Control records it (ADR-0070 §12); absent, the bucket it was created with. */
 	readonly filesLocation?: LocationHint
 	readonly dryRun?: boolean
@@ -244,6 +246,7 @@ export const cloudflareRunnerJobSchema = z.object({
 	fileRetentionDays: z.number().refine(isFileRetentionDays).optional(),
 	approvedAccess: runnerApprovedAccessSchema.optional(),
 	applicationObjects: applicationObjectsSchema.optional(),
+	verifiesDump: z.literal(true).optional(),
 	filesLocation: z.string().refine(isLocationHint).optional(),
 	dryRun: z.boolean().optional(),
 	secrets: stringRecordSchema.optional(),
@@ -553,6 +556,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 		...(options.fileRetentionDays === undefined ? {} : { fileRetentionDays: options.fileRetentionDays }),
 		...(approvedAccess === undefined ? {} : { approvedAccess }),
 		...(input.applicationObjects === undefined ? {} : { applicationObjects: input.applicationObjects }),
+		...(input.verifiesDump === undefined ? {} : { verifiesDump: true }),
 		...(filesLocation === undefined ? {} : { filesLocation }),
 		...(input.dryRun ? { dryRun: true } : {}),
 		...(Object.keys(input.secrets).length === 0 ? {} : { secrets: input.secrets }),

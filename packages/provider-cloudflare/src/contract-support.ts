@@ -196,6 +196,12 @@ export const recordsMigrationBookmark = (release: string): boolean => releaseFro
  */
 export const servesServices = (release: string): boolean => releaseFrom(release, SERVICES_SINCE)
 
+/** The first framework release whose importer bounds a verification step by size, not by rows alone (ADR-0070 §6). */
+const SIZED_VERIFY_STEP_SINCE = '0.9.0-dev.114'
+
+/** Whether one step of verifying a dump fits a request's default CPU time on release `release`, however large the rows. */
+export const sizesVerifySteps = (release: string): boolean => releaseFrom(release, SIZED_VERIFY_STEP_SINCE)
+
 /** Whether release `release` keeps its objects in the data jurisdiction the platform names (ADR-0113). */
 export const servesObjectJurisdiction = (release: string): boolean => releaseFrom(release, OBJECT_JURISDICTION_SINCE)
 

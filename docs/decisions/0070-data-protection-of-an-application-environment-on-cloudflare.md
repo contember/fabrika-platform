@@ -343,7 +343,9 @@ reads anything.
    finished table's count and hash with the manifest (`verify_mismatch`, naming the table). A step reads at most 50 000
    rows and about 128 MiB of lines, in pages of at most 1 000 rows and 16 MiB. The rows alone do not bound it: 50 000
    rows of 20 kB took a Durable Object 28 to 32 seconds of CPU, and a request gets 30. An application on a framework
-   release before this bound has the rows' alone. The step records in the marker
+   release before this bound has the rows' alone, so a restore's deploy whose version verifies raises that version's CPU
+   limit to 120 seconds, as long as Control waits (§9). No other deploy names a limit, so the next one returns the
+   Worker to the default. The step records in the marker
    the cursor it handed out, and the last step's cursor with its answer, so a step retried after a lost answer answers
    the same. Any other cursor, or a mismatch, clears that progress, and so does any later part or link.
 5. **`complete`** refuses as `part_mismatch` unless every part and every needed link has its receipt, and as
