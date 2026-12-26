@@ -216,7 +216,14 @@ export interface AppDelegationDef {
 /** An app's full authz vocabulary, declared in the app's code, reconciled into IAM. */
 export interface AppSchema {
 	scopes: AppScopeDef[]
+	/** The actions a grant may name. */
 	actions: AppActionDef[]
+	/**
+	 * The actions held through a relation only, which a role gives through `via` and a job may hold; a contract application
+	 * alone declares them. A list of its own, not a mark on an entry of `actions`: an IAM that does not know it reads a `via`
+	 * or a job of an action it cannot find and refuses the schema, so none stores one as an action anyone may be granted.
+	 */
+	relationActions?: AppActionDef[]
 	/** role_key -> def; these are origin='app' roles. */
 	roles: Record<string, RoleDef>
 	/** Compiled from a contract (`schemaFromContract`): IAM then refuses every wildcard action written for the app. */

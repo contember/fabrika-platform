@@ -25,6 +25,12 @@ export interface ContractArtifact extends EndpointTable {
 	readonly dimensions: Readonly<Record<string, DimensionArtifact>>
 	/** Action → description. Exact actions only; the artifact holds no wildcard. */
 	readonly actions: Readonly<Record<string, string>>
+	/**
+	 * The actions held through a relation only (`actions: { 'mail.read': { label, held: 'relation' } }`), sorted: a role gives
+	 * one through `via` alone, and no direct grant carries it. Each is an action of `actions`. Absent unless declared, so the
+	 * digest stays.
+	 */
+	readonly relationActions?: readonly string[]
 	readonly roles: Readonly<Record<string, RoleArtifact>>
 	/**
 	 * The relations a table's rows confer (`relations: { owner: { dimension: 'project' } }`): a role's `via` holds its

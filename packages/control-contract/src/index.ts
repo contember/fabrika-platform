@@ -562,6 +562,8 @@ export interface AccessMapEndpointDto {
 export interface AccessMapActionDto {
 	action: string
 	description: string
+	/** `relation` when no grant gives it, an administrator's included (ADR-0103). Absent otherwise, and from an older Control. */
+	held?: 'relation'
 	/** The endpoints whose requirement names it and that a person or a script calls, by path. */
 	endpoints: AccessMapEndpointDto[]
 	/** What it does to people: `manage the members of each org`, `list the application's members`. */

@@ -19,9 +19,9 @@ import {
 	type AuditEventInput,
 	auditLabelOf,
 	type CreateGrantRequestInput,
-	ExternalGrantError,
 	type GrantRequestRow,
 	type GrantSetRead,
+	RefusedWriteError,
 	type RequestClient,
 } from '../db'
 import { requestScopeValues } from '../repositories/grants'
@@ -41,7 +41,10 @@ export async function grantsWait(services: Services, app: string | null): Promis
 /** What a grant change asks for, before IAM records it; the request's timestamps are IAM's. */
 export type GrantChangeRequest = Omit<CreateGrantRequestInput, 'requestedAt' | 'expiresAt'>
 
-/** Record the change as a request, with its `iam.grant.request` record built by `event`, and answer it. */
+/**
+ * Record the change as a request, with its `iam.grant.request` record built by `event`, and answer it. The write refuses
+ * an action its application holds through a relation only since the caller's check, with a 409.
+ */
 export async function requestGrantChange(
 	services: Services,
 	change: GrantChangeRequest,
@@ -62,7 +65,10 @@ export async function requestGrantChange(
 				scopeValue: change.scopeValues?.[0] ?? null,
 				...(change.scopeValues !== null && change.scopeValues.length > 1 ? { scopeValues: change.scopeValues } : {}),
 			}),
-	)
+	).catch((cause: unknown) => {
+		if (cause instanceof RefusedWriteError) return fail(409, cause.message)
+		throw cause
+	})
 	return toGrantRequestDto(services, row, now)
 }
 
@@ -129,7 +135,7 @@ export async function decideGrantRequestUseCase(c: AdminContext, person: boolean
 			}))
 	} catch (cause) {
 		// Both roll the whole batch back, the claim included: the request stays open for a later decision or a rejection.
-		if (cause instanceof ExternalGrantError) return fail(409, `${cause.message}; reject the request`)
+		if (cause instanceof RefusedWriteError) return fail(409, `${cause.message}; reject the request`)
 		if (await heldElsewhere(c, request)) return fail(409, 'the principal already holds this grant; reject the request')
 		throw cause
 	}

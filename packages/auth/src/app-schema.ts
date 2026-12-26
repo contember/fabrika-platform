@@ -89,9 +89,20 @@ type Issue = { path: (string | number)[]; message: string }
 function membershipIssues(schema: z.infer<typeof appSchemaShape>): Issue[] {
 	const issues: Issue[] = []
 	const catalog = new Set(schema.actions.map((action) => action.action))
+	const relationOnly = new Set((schema.relationActions ?? []).map((action) => action.action))
 	const dimensions = new Map(schema.scopes.map((scope) => [scope.type, scope]))
 	const exactAction = (path: (string | number)[], action: string): void => {
-		if (!catalog.has(action)) issues.push({ path, message: `${quote(action)} is not an exact action of the catalog` })
+		if (relationOnly.has(action)) {
+			issues.push({ path, message: `${quote(action)} is held through a relation only, and this names it directly` })
+		} else if (!catalog.has(action)) issues.push({ path, message: `${quote(action)} is not an exact action of the catalog` })
+	}
+	const relationNamed = new Set<string>()
+	for (const [index, { action }] of (schema.relationActions ?? []).entries()) {
+		const path = ['relationActions', index, 'action']
+		if (schema.contract !== true) issues.push({ path, message: 'only a contract application declares actions held through a relation only' })
+		if (action.includes('*')) issues.push({ path, message: `an action held through a relation only is exact, not ${quote(action)}` })
+		if (catalog.has(action) || relationNamed.has(action)) issues.push({ path, message: `action ${quote(action)} is declared twice` })
+		relationNamed.add(action)
 	}
 	const membershipRoleOf = (key: string, dimension: string): boolean => {
 		const role = Object.hasOwn(schema.roles, key) ? schema.roles[key] : undefined
@@ -175,7 +186,11 @@ function membershipIssues(schema: z.infer<typeof appSchemaShape>): Issue[] {
 		const key = `${workload.kind}:${workload.name}`
 		if (workloads.has(key)) issues.push({ path: ['workloads', index, 'name'], message: `workload ${quote(key)} is declared twice` })
 		workloads.add(key)
-		for (const [position, action] of workload.actions.entries()) exactAction(['workloads', index, 'actions', position], action)
+		for (const [position, action] of workload.actions.entries()) {
+			// A job runs without a person, so it alone holds such an action by itself.
+			if (workload.kind === 'job' && relationOnly.has(action)) continue
+			exactAction(['workloads', index, 'actions', position], action)
+		}
 		if (workload.kind === 'job' && workload.issues !== undefined) {
 			const link = Object.hasOwn(schema.links ?? {}, workload.issues) ? schema.links?.[workload.issues] : undefined
 			if (link === undefined) {
@@ -235,6 +250,7 @@ const appSchemaShape = z.object({
 	links: z.record(keySchema, linkSchema).optional(),
 	delegations: z.record(keySchema, delegationSchema).optional(),
 	workloads: z.array(workloadSchema).optional(),
+	relationActions: z.array(actionSchema).optional(),
 	locale: z.enum(LOCALES).optional(),
 	displayName: z.string().superRefine((value, ctx) => {
 		const problem = displayNameProblem(value)
@@ -274,14 +290,22 @@ function mailLocales(kind: MessageKind) {
  * An app's authz vocabulary, as an app declares it and IAM reconciles it. Every role permission must
  * name an action the same body declares — IAM's own rule, checked wherever the vocabulary is read. A
  * contract application's roles list exact actions, and a membership role names a declared scope. The
- * membership and link declarations name only scopes, roles and exact actions of the same body.
+ * membership and link declarations name only scopes, roles and exact actions of the same body. An action held through a
+ * relation only (`relationActions`, ADR-0103) is named by a role's `via` and by a job, and nowhere else.
  */
 export const appSchemaSchema = appSchemaShape.superRefine((schema, ctx) => {
 	const catalog = schema.actions.map((action) => action.action)
+	const relationOnly = (schema.relationActions ?? []).map((action) => action.action)
 	const scopes = schema.scopes.map((scope) => scope.type)
 	for (const [key, role] of Object.entries(schema.roles)) {
 		for (const [index, pattern] of role.permissions.entries()) {
-			if (!isActionAllowed(pattern, catalog)) {
+			if (relationOnly.includes(pattern)) {
+				ctx.addIssue({
+					code: 'custom',
+					path: ['roles', key, 'permissions', index],
+					message: `role ${quote(key)} grants ${quote(pattern)}, which is held through a relation only; name it under via`,
+				})
+			} else if (!isActionAllowed(pattern, catalog)) {
 				ctx.addIssue({
 					code: 'custom',
 					path: ['roles', key, 'permissions', index],
@@ -312,7 +336,7 @@ export const appSchemaSchema = appSchemaShape.superRefine((schema, ctx) => {
 				})
 			}
 			for (const [index, action] of actions.entries()) {
-				if (!catalog.includes(action)) {
+				if (!catalog.includes(action) && !relationOnly.includes(action)) {
 					ctx.addIssue({
 						code: 'custom',
 						path: ['roles', key, 'via', relation, index],

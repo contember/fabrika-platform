@@ -12,7 +12,7 @@ import {
 } from '@fabrika/iam-contract'
 import { contractGrantProblem, externalGrantProblem } from '../contract-rules'
 import { issuedKeysReach, type IssuerCover, type KeyReach } from '../credentials-gate'
-import { ExternalGrantError, type GrantRow, type PrincipalRow } from '../db'
+import { type GrantRow, type PrincipalRow, RefusedWriteError } from '../db'
 import { storedExpiryProblem } from '../issue'
 import { parseStoredPermissions } from '../stored-permissions'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
@@ -116,7 +116,7 @@ export async function createGrantUseCase(c: AdminContext, input: CreateGrantRequ
 			try {
 				rows = await c.services.repositories.grants.createGrantSet({ ...values, roleKey, permissions: roleOrInline.permissions, scopeValues }, record)
 			} catch (cause) {
-				if (cause instanceof ExternalGrantError || roleKey === null) throw cause
+				if (cause instanceof RefusedWriteError || roleKey === null) throw cause
 				const raced = await findHeld(roleKey)
 				if (raced !== undefined) return fail(409, heldMessage(raced))
 				throw cause
@@ -137,8 +137,8 @@ export async function createGrantUseCase(c: AdminContext, input: CreateGrantRequ
 			rows = [created]
 		}
 	} catch (cause) {
-		// A reconcile narrowed the role between the check above and the write, which carries the condition itself.
-		if (cause instanceof ExternalGrantError) return fail(409, cause.message)
+		// A reconcile changed the role or the actions between the check above and the write, which carries the conditions itself.
+		if (cause instanceof RefusedWriteError) return fail(409, cause.message)
 		throw cause
 	}
 	return grantDto(rows, new RoleKnownCache(c.services))
@@ -303,7 +303,7 @@ export async function updateGrantUseCase(c: AdminContext, input: UpdateGrantInpu
 			}),
 		)
 	} catch (cause) {
-		if (cause instanceof ExternalGrantError) return fail(409, cause.message)
+		if (cause instanceof RefusedWriteError) return fail(409, cause.message)
 		if (await duplicate()) return fail(409, held)
 		throw cause
 	}
