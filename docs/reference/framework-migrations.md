@@ -275,7 +275,7 @@ raise the pin, then declare the field. An older proxy refuses the manifest of th
 an older IAM, or while IAM does not answer; the running version serves on. From the first deploy a person's own `px_` key is
 refused there, so move a script that calls it to another procedure first. An application that declares none sees no change.
 
-`signsOut` and `members.signOut` (ADR-0104 §6) need `0.9.0-dev.114` or later too, and the same order of upgrades. The
+`signsOut` and `members.signOut` (ADR-0104 §6) need `0.9.0-dev.115` or later too, and the same order of upgrades. The
 framework adds the table `fabrika_sign_outs` (`0017_sign_outs.sql`, `0011_sign_outs.sql` on SQLite) to every application at its next deploy; it
 stays empty where nothing is declared.
 

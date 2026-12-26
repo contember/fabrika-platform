@@ -88,7 +88,7 @@ describe('the approval', () => {
 
 describe('publication', () => {
 	test('refuses the fields to a framework release that does not know them, and names the first that does', () => {
-		for (const pinned of ['0.9.0-dev.14', '0.9.0-dev.112', '0.9.0-dev.113', '0.8.4', undefined]) {
+		for (const pinned of ['0.9.0-dev.14', '0.9.0-dev.112', '0.9.0-dev.113', '0.9.0-dev.114', '0.8.4', undefined]) {
 			expect(enforcementRefusal(own.contract, pinned)).toContain(`enforces from ${SIGN_OUTS_SINCE.text}`)
 			expect(enforcementRefusal(own.contract, pinned)).toContain('session of endpoint api.account.signOutEverywhere')
 		}
