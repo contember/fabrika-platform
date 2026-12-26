@@ -41,7 +41,10 @@ the browser that asked. Both spend the same attempt, once.**
 - **It is never the only method.** IAM refuses to boot with neither OIDC nor passwords beside it: each person's
   permission is given by somebody already signed in, so an installation's first administrator has no way in by mail.
 - **Each person needs their own permission**, `principals.email_sign_in_at`. Switching the method on sets it for nobody.
-  An invitation that creates its person sets it, and an administrator may, for one person or for every external one.
+  An invitation that creates its person sets it, and an administrator may, for one person or for every external one. For
+  all of them at once the administrator confirms their number, and IAM gives it to exactly that many or to none.
+  Taking it away ends the person's sign-ins of this method, finished or not, in the same transaction, and giving it back
+  revives none.
   Accepting an invitation with an account that exists changes nothing about how that person signs in, as it never sets
   their password ([ADR-0020](0020-compose-human-authentication-methods.md)).
 - Both are read when the link or the code is used, not only when the mail was asked for: a person disabled, or a
@@ -62,6 +65,13 @@ the browser that asked. Both spend the same attempt, once.**
   installed application they came from. In a browser that is signed in already it says whose sign-in ends and who comes
   in its place.
 - A link that no longer works offers a new message to the same mailbox without naming it.
+
+### A link an administrator sends
+
+An administrator may mail a person a link nobody asked for. It is an attempt like any other, with no browser of its own: it
+carries no code, its page says nothing of who asked, and a newer one ends only the one before it. The administrator learns
+the address it went to and never the link, so sending one lets nobody sign in as the person. It has a limit of its own, 5 to
+one address in 15 minutes, which the person's requests do not spend.
 
 ### The code
 
@@ -230,8 +240,19 @@ An application's proxy from before this release does not know that a session end
 application's cookie of a "not my computer" sign-in for its 8 hours. An application may word the message (`signIn` in its
 `mail`) only once its installation's IAM runs this release: an older one refuses the kind it does not know.
 
-Switching the method on takes the new variables. They are set on the `iam` service, and on Cloudflare they are deploy
-variables of IAM's Worker, which an installation's generated workflow does not pass yet.
+Switching the method on takes the new variables. A new installation names `email` in `--auth-methods`, beside OIDC or
+passwords. On an existing one the variables go where its provider's next upgrade keeps them
+([the reference](../reference/human-authentication.md#turning-it-on) has the steps):
+
+- **Cloudflare:** `platform init` runs again with `email` among the methods. It writes them to the GitHub Environment and
+  brings a workflow that passes them.
+- **Zerops:** they are set on the `iam` service, which no deploy or upgrade writes them to.
+- **Azure:** they are added to the installation's record, which every upgrade writes over the container app's own.
+- **Google Cloud:** `platform install` runs again with `email` among the methods. It keeps them in the installation's
+  secret, which every upgrade applies.
+- **AWS:** they are written as parameters of the `iam` task, and `platform upgrade` starts IAM with them.
+
+The people it is for are then allowed in the console.
 
 ## Alternatives considered
 

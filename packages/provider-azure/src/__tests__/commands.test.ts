@@ -90,6 +90,15 @@ describe('the arguments', () => {
 		expect(() => parseAzurePlatformArgs('upgrade', [...BOTH, removal], {})).toThrow('is not an argument of this command')
 	})
 
+	test('signing in by e-mail is chosen beside another method, and needs mail', () => {
+		const email = [...INSTALL, '--auth-methods=password,email']
+		expect(() => parseAzurePlatformArgs('install', email, {})).toThrow('needs an email provider')
+		const { operation } = parseAzurePlatformArgs('install', [...email, '--email-provider=resend', '--email-from=auth@example.com'], {
+			FABRIKA_EMAIL_RESEND_API_KEY: 're_key',
+		})
+		expect(operation).toMatchObject({ bringUp: { authentication: { passwordEnabled: true, emailSignIn: {} } } })
+	})
+
 	test('an upgrade names MCP authoring or nothing, and refuses what it would not change', () => {
 		expect(parseAzurePlatformArgs('upgrade', BOTH, {}).operation).toEqual({ kind: 'upgrade' })
 		expect(parseAzurePlatformArgs('upgrade', [...BOTH, '--mcp-authoring=off', '--yes'], {})).toMatchObject({

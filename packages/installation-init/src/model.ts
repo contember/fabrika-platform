@@ -10,6 +10,7 @@
 // provider's applier. `__tests__/model.test.ts` holds the names here equal to the names those two functions write.
 
 import { FABRIKA_SERVICE_TABLE_DIGEST, IAM_PROXY_SECRET_VARIABLE } from '@fabrika/auth-core'
+import { EMAIL_SESSION_DAYS_VARIABLE, EMAIL_SIGN_IN_ENABLED_VARIABLE, EMAIL_SIGN_IN_FOR_VARIABLE } from './auth-methods'
 import type { PlatformProxyService } from './proxy-manifest'
 import type { InstallationSecrets } from './secrets'
 import {
@@ -40,7 +41,7 @@ export type GeneratedSecret = keyof InstallationSecrets
  * OIDC whose operator names the claims a sign-in must carry. `provider-option`
  * is a provider's own variable written only when the operator gives that provider's option.
  */
-export type VariableCondition = 'oidc' | 'oidc-claims' | 'email' | 'oauth' | 'provider-option'
+export type VariableCondition = 'oidc' | 'oidc-claims' | 'email-sign-in' | 'email' | 'oauth' | 'provider-option'
 
 /**
  * One variable a service reads, by kind (ADR-0092):
@@ -188,6 +189,9 @@ export const platformInstallationModel = (input: PlatformInstallationModelInput)
 					derived('ISSUER'),
 					bringUp('FABRIKA_IAM_OIDC_ENABLED'),
 					bringUp('FABRIKA_IAM_PASSWORD_ENABLED'),
+					bringUp(EMAIL_SIGN_IN_ENABLED_VARIABLE, { when: 'email-sign-in' }),
+					bringUp(EMAIL_SIGN_IN_FOR_VARIABLE, { when: 'email-sign-in' }),
+					bringUp(EMAIL_SESSION_DAYS_VARIABLE, { when: 'email-sign-in' }),
 					bringUp('OIDC_ISSUER', { when: 'oidc' }),
 					bringUp('OIDC_CLIENT_ID', { when: 'oidc' }),
 					bringUp(IAM_OIDC_CLIENT_SECRET_VARIABLE, { sensitive: true, when: 'oidc' }),

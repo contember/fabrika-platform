@@ -52,6 +52,11 @@ const TILE_STATES: Partial<Record<SettingsPage['to'], () => Promise<TileState>>>
 		const policy = await iam.passwordPolicy.get()
 		return { lamp: policy.minLength < 8 ? 'stop' : 'ok', text: `At least ${policy.minLength} characters` }
 	},
+	'settings/email-sign-in': async () => {
+		const { enabled, people } = await iam.emailSignIn.get()
+		if (!enabled) return { lamp: 'idle', text: 'Off' }
+		return { lamp: 'ok', text: people === null ? 'On' : `On · ${people.permitted} ${people.permitted === 1 ? 'person' : 'people'}` }
+	},
 	'settings/provisioning': async () => {
 		const scim = await iam.scim.get()
 		return scim.configured ? { lamp: 'ok', text: `On · token from ${fmtDate(scim.createdAt)}` } : { lamp: 'idle', text: 'Off' }

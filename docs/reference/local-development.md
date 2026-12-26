@@ -368,6 +368,12 @@ runs `packages/local-stack/src/iam-server.ts`, the production server, with
 Zerops. So forgot-password, invitations and an administrator's enrollment and reset all work
 here, and the console's Mail page lists every message.
 
+Signing in by e-mail (ADR-0102) is off, as on a new installation. `FABRIKA_LOCAL_EMAIL_SIGN_IN=true bun run local:up`
+turns it on: the link and the code are in the captured message, and an invitation then asks for no password. This stack
+signs a browser in as the local admin before the sign-in page appears (`LOCAL_DEV_LOGIN`), so open an invitation's link,
+or a link an administrator sent, in a private window. The form that asks for a message is on the browser suite's stack,
+which signs nobody in by itself: `FABRIKA_LOCAL_EMAIL_SIGN_IN=true bun run browser:reset`.
+
 An application's mail lands in the same directory. A deploy of an application on framework 0.7
 whose job declares `mailer: 'installation'` hands it the relay, as a deployed Control does, and
 the relay dispatches its mail to the directory. An older application gets the `x-local-mail`

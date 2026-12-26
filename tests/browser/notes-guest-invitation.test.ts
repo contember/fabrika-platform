@@ -1,27 +1,17 @@
 import { actionLinkOf, createPasswordPerson, issuePasswordLink, readNotesPrincipal, waitForMail } from '@fabrika/local-stack/browser-support'
 import { browserTest, byRole, expect, getContext, getPage, invariant, step } from '@opice/harness'
 import { randomUUID } from 'node:crypto'
-import { choosePassword, expectSignedInToNotes, IAM_URL, newMailbox, newPassword, NOTES_URL, signInFromNotes, submitSignIn } from './support/notes'
-
-interface GuestInvitation {
-	readonly workspaceId: string
-	readonly email: string
-	readonly label?: string
-	readonly message?: string
-	readonly resend?: boolean
-}
-
-/** Call `people.guests.invite` from the Notes page, as the signed-in person's browser does, and answer the status. */
-async function inviteGuest(invitation: GuestInvitation): Promise<number> {
-	return getPage().evaluate(async (body) => {
-		const response = await fetch('/people/guests.invite', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(body),
-		})
-		return response.status
-	}, invitation)
-}
+import {
+	choosePassword,
+	CONTROL_URL,
+	expectSignedInToNotes,
+	inviteGuest,
+	newMailbox,
+	newPassword,
+	NOTES_URL,
+	signInFromNotes,
+	submitSignIn,
+} from './support/notes'
 
 /** Open an invitation link and choose IAM's "accept" button, which answers what this browser may do next. */
 async function acceptFromLink(link: string): Promise<void> {
@@ -59,7 +49,7 @@ browserTest(
 			const staff = await createPasswordPerson(staffEmail, 'staff')
 			await getPage().goto(await issuePasswordLink(staff, 'enrollment'))
 			await choosePassword({ title: 'Set your password', label: 'New password', button: 'Set your password' }, staffPassword)
-			await expect.poll(() => new URL(getPage().url()).origin).toBe(IAM_URL)
+			await expect.poll(() => new URL(getPage().url()).origin).toBe(CONTROL_URL)
 			await signInFromNotes(staffEmail, staffPassword)
 			await expectSignedInToNotes()
 		})

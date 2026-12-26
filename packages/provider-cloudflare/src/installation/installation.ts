@@ -1,6 +1,12 @@
 import { builtinEmailProviderVariables } from '@fabrika/email/providers'
 import { IAM_APP_ID, IAM_APP_SCHEMA } from '@fabrika/iam-contract'
-import { MCP_CLIENTS_VARIABLE, refuseMcpClientsVariable } from '@fabrika/installation-init'
+import {
+	AUTH_METHODS_SYNTAX,
+	EMAIL_SIGN_IN_ENABLED_VARIABLE,
+	EMAIL_SIGN_IN_HELP,
+	MCP_CLIENTS_VARIABLE,
+	refuseMcpClientsVariable,
+} from '@fabrika/installation-init'
 import type { InstallationCli, InstallationCommand } from '@fabrika/provider-contract/installation'
 import { resolve } from 'node:path'
 import { parseCloudflareArgs, platformComponents } from '../cli-args'
@@ -21,7 +27,7 @@ const USAGE = `Cloudflare installation
 
 Commands:
   fabrika platform init --provider=cloudflare <account> --console-host=<host> --operations-host=<host> --iam-host=<host>
-      --auth-methods=<oidc|password|oidc,password> --email-provider=<none|provider> [options] [--yes]
+      --auth-methods=<${AUTH_METHODS_SYNTAX}> --email-provider=<none|provider> [options] [--yes]
   fabrika platform plan --provider=cloudflare --runner-config=<path> --worker-config=<path> [--env=<env>]
   fabrika platform deploy --provider=cloudflare --runner-config=<path> --worker-config=<path> [--env=<env>]
   fabrika platform plan --provider=cloudflare --component-config=<path> [--env=<env>]
@@ -38,7 +44,8 @@ init prompts for nothing. Every value is a flag or the environment variable besi
   --name-prefix=<prefix>        FABRIKA_CLOUDFLARE_NAME_PREFIX    such as stg-: every resource name carries it, for a
                                                                   second installation in the same account; fixed once set
   --admins=<email,...>          FABRIKA_CONTROL_BOOTSTRAP_ADMINS  first admins for the escape hatch
-  --auth-methods=<methods>      FABRIKA_IAM_OIDC_ENABLED + FABRIKA_IAM_PASSWORD_ENABLED
+  --auth-methods=<methods>      FABRIKA_IAM_OIDC_ENABLED + FABRIKA_IAM_PASSWORD_ENABLED, and optional
+                                ${EMAIL_SIGN_IN_ENABLED_VARIABLE}: email needs an email provider
   --oidc-issuer=<url>           FABRIKA_IAM_OIDC_ISSUER           default https://accounts.google.com
   --oidc-client-id=<id>         FABRIKA_IAM_OIDC_CLIENT_ID        absent: a placeholder, human SSO login stays inert
   --human-email-domains=<d,...> FABRIKA_IAM_HUMAN_EMAIL_DOMAINS   who may self-provision at login
@@ -47,6 +54,8 @@ init prompts for nothing. Every value is a flag or the environment variable besi
   --email-from-name=<name>      FABRIKA_EMAIL_FROM_NAME           the sender's display name, optional
   --data-jurisdiction=eu                                          keep every store of the installation and its applications
                                                                   in the EU: writes data-jurisdiction.json to the repository
+${EMAIL_SIGN_IN_HELP}
+init writes both every time and saves neither in the installer env file: a run that leaves one out sets its default.
 Credentials come from the environment only: CLOUDFLARE_API_TOKEN, FABRIKA_IAM_OIDC_CLIENT_SECRET (a real
 OIDC client). So does every variable of the mail provider, under its own name:
 ${EMAIL_PROVIDER_VARIABLES}. The account's installer env file resumes all of them.

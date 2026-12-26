@@ -11,6 +11,10 @@ import {
 	CHECKOUT_FLAG,
 	type CommandEnv,
 	EMAIL_FLAGS,
+	EMAIL_SIGN_IN_DEFAULTS,
+	EMAIL_SIGN_IN_ENABLED_VARIABLE,
+	type EmailSignInSettings,
+	emailSignInVariables,
 	type InstallationEmail,
 	OIDC_CLIENT_ID_FLAG,
 	OIDC_CLIENT_ID_INPUT,
@@ -24,6 +28,7 @@ import {
 	readRequiredClaims,
 	refuseFlags,
 	requiredSetting,
+	requireMailForEmailSignIn,
 	setting,
 	shellWord,
 	sidecarCheckoutDir,
@@ -84,6 +89,11 @@ export interface InitInput {
 	 */
 	readonly requiredClaims?: string
 	readonly passwordEnabled: boolean
+	/**
+	 * Signing in by e-mail beside them, with every setting stated: one the run's environment leaves out is its default here,
+	 * whatever an earlier run chose. Absent when the method is off.
+	 */
+	readonly emailSignIn?: Required<EmailSignInSettings>
 	/** IAM's mail transport; the provider's variables come from the environment only. */
 	readonly email: InstallationEmail
 	/** First-admin emails for the escape hatch, admitted to both control and IAM. */
@@ -241,6 +251,8 @@ const readRepo = (argv: readonly string[], account: string): string => {
 export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: string = process.cwd()): InitInput => {
 	const account = parseInitAccount(argv)
 	const methods = readAuthMethods(argv, env)
+	const email = readInstallationEmail(argv, env, { registry: cloudflareEmailProviders, required: true })
+	requireMailForEmailSignIn(methods.emailSignIn, email)
 	const accountId = setting(argv, env, '--account-id', 'CLOUDFLARE_ACCOUNT_ID')
 	if (!methods.oidcEnabled) {
 		refuseFlags(argv, ['--oidc-issuer', '--oidc-client-id', '--human-email-domains'], 'OIDC is not among the IAM authentication methods')
@@ -261,7 +273,7 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 		},
 		namePrefix: parseNamePrefix(setting(argv, env, NAME_PREFIX_FLAG, NAME_PREFIX_ENV)),
 		passwordEnabled: methods.passwordEnabled,
-		email: readInstallationEmail(argv, env, { registry: cloudflareEmailProviders, required: true }),
+		email,
 		bootstrapAdmins: parseList(
 			setting(argv, env, '--admins', 'FABRIKA_CONTROL_BOOTSTRAP_ADMINS'),
 			'--admins',
@@ -269,6 +281,7 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 		),
 		unattended: argv.includes(UNATTENDED_FLAG),
 		...(methods.oidcEnabled ? { oidc: readOidc(argv, env) } : {}),
+		...(methods.emailSignIn === undefined ? {} : { emailSignIn: { ...EMAIL_SIGN_IN_DEFAULTS, ...methods.emailSignIn } }),
 		...readRequiredClaims(env),
 		...(accountId === undefined ? {} : { accountId }),
 		...(dataJurisdiction === undefined ? {} : { dataJurisdiction }),
@@ -290,9 +303,20 @@ const emailFlags = (email: InstallationEmail): string[] => {
 	})
 }
 
+/** The value of `--auth-methods` that repeats `input`. */
+const authMethodsValue = ({ oidc, passwordEnabled, emailSignIn }: InitInput): string =>
+	[...(oidc === undefined ? [] : ['oidc']), ...(passwordEnabled ? ['password'] : []), ...(emailSignIn === undefined ? [] : ['email'])].join(',')
+
+/** The e-mail method's settings as assignments before the command: they have no flag, and the installer env file does not keep them. */
+const emailSignInAssignments = (settings: InitInput['emailSignIn']): string[] =>
+	Object.entries(emailSignInVariables(settings))
+		.filter(([name]) => name !== EMAIL_SIGN_IN_ENABLED_VARIABLE)
+		.map(([name, value]) => `${name}=${value}`)
+
 /** The command that repeats this run, with every value but the credentials, which stay in the environment. */
 export const rerunCommand = (input: InitInput, accountId: string): string =>
 	[
+		...emailSignInAssignments(input.emailSignIn),
 		'fabrika platform init --provider=cloudflare',
 		...[
 			input.account,
@@ -303,7 +327,7 @@ export const rerunCommand = (input: InitInput, accountId: string): string =>
 			`--iam-host=${input.hosts.iam}`,
 			...(input.namePrefix === '' ? [] : [`${NAME_PREFIX_FLAG}=${input.namePrefix}`]),
 			...(input.dataJurisdiction === undefined ? [] : [`${DATA_JURISDICTION_FLAG}=${input.dataJurisdiction}`]),
-			`--auth-methods=${[...(input.oidc === undefined ? [] : ['oidc']), ...(input.passwordEnabled ? ['password'] : [])].join(',')}`,
+			`--auth-methods=${authMethodsValue(input)}`,
 			...(input.oidc === undefined ? [] : [
 				`--oidc-issuer=${input.oidc.issuer}`,
 				...(input.oidc.clientId === PLACEHOLDER_OIDC_CLIENT_ID ? [] : [`--oidc-client-id=${input.oidc.clientId}`]),

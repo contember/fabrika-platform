@@ -35,7 +35,7 @@ async function passwordUser(c: AdminContext, id: string, requireActive: boolean 
  * a person without an active grant at the application would land on a page that refuses them, and an application with
  * no registered origin would land on the console after all.
  */
-async function actionPresentation(c: AdminContext, principal: PrincipalRow, app: string | undefined): Promise<AppPresentation> {
+export async function actionPresentation(c: AdminContext, principal: PrincipalRow, app: string | undefined): Promise<AppPresentation> {
 	if (app === undefined) return INSTALLATION_PRESENTATION
 	// A user administrator names only an application it administers (ADR-0058), and learns nothing of any other: the
 	// scope and the grant are asked before the registry, so an application it does not reach answers the same either way.

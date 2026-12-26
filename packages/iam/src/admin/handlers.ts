@@ -14,6 +14,13 @@ import { listAppSignInsUseCase } from './app-sign-ins'
 import { listAuditUseCase, listAuthLogUseCase } from './audit'
 import { clearInstallationBrandUseCase, getInstallationBrandUseCase, setInstallationBrandUseCase } from './brand'
 import { type AdminContext } from './context'
+import {
+	disableEmailSignInUseCase,
+	enableEmailSignInUseCase,
+	enableExternalsEmailSignInUseCase,
+	getEmailSignInUseCase,
+	sendSignInLinkUseCase,
+} from './email-sign-in'
 import { createGrantUseCase, deleteGrantUseCase, updateGrantUseCase } from './grants'
 import { json, readJson } from './http'
 import { issueMembershipKeyUseCase } from './membership-keys'
@@ -79,6 +86,11 @@ export const adminUseCases = {
 	issuePasswordEnrollment: issuePasswordEnrollmentUseCase,
 	issuePasswordReset: issuePasswordResetUseCase,
 	disablePassword: disablePasswordUseCase,
+	getEmailSignIn: getEmailSignInUseCase,
+	enableEmailSignIn: enableEmailSignInUseCase,
+	disableEmailSignIn: disableEmailSignInUseCase,
+	enableExternalsEmailSignIn: enableExternalsEmailSignInUseCase,
+	sendSignInLink: sendSignInLinkUseCase,
 	createGrant: createGrantUseCase,
 	updateGrant: updateGrantUseCase,
 	deleteGrant: deleteGrantUseCase,

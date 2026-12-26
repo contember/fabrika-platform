@@ -38,6 +38,10 @@ const IAM: Readonly<Record<string, Judged>> = {
 	'passwords.issueEnrollment': { exempt: INSTALLATION },
 	'passwords.issueReset': { exempt: INSTALLATION },
 	'passwords.disable': { exempt: NARROWS },
+	'emailSignIn.enable': { exempt: INSTALLATION },
+	'emailSignIn.enableExternals': { exempt: INSTALLATION },
+	'emailSignIn.send': { exempt: INSTALLATION },
+	'emailSignIn.disable': { exempt: NARROWS },
 	// A machine caller's grant to a key, or to a key's issuer, meets `credentials` before it applies or waits.
 	'grants.create': { category: 'grants', also: 'credentials' },
 	'grants.update': { category: 'grants', also: 'credentials' },

@@ -2,6 +2,7 @@ import { Link } from '@buzola/router'
 import type {
 	AppDto,
 	CursorList,
+	EmailSignInState,
 	PasskeyDto,
 	PasswordActionDelivery,
 	PrincipalDetail,
@@ -14,6 +15,7 @@ import { useState } from 'react'
 import { ConfirmDialog } from '../../../components/ConfirmDialog'
 import { Status } from '../../../components/Status'
 import { EmptyState } from '../../../components/Table'
+import { ApiError } from '../../../lib/api'
 import { fmtAgo, fmtDate, fmtStamp } from '../../../lib/format'
 import { api } from '../../lib/api'
 import { AppName, appOptionLabel, appText, useAppNames } from '../../lib/app-names'
@@ -60,6 +62,9 @@ export function UserSignIn({ principal, apps, secondFactor, passkeys, sessions, 
 				</p>
 			)}
 			<Authentication principal={principal} apps={apps} onDone={onDone} />
+			{(principal.authentication.email.permitted || principal.authentication.email.state === 'disabled') && (
+				<EmailSignIn principal={principal} apps={apps} onDone={onDone} />
+			)}
 			{secondFactor && <SecondFactor principal={principal} secondFactor={secondFactor} onDone={onDone} />}
 			{passkeys && <Passkeys principal={principal} passkeys={passkeys} onDone={onDone} />}
 			<section>
@@ -203,7 +208,7 @@ function Authentication({ principal, apps, onDone }: { principal: PrincipalDetai
 						<strong>Organization sign-in</strong>
 						<p>
 							{external
-								? 'External people sign in with a password only.'
+								? 'External people cannot use organization sign-in.'
 								: oidc.state === 'unavailable'
 								? 'Not enabled on this installation.'
 								: oidc.state === 'linked'
@@ -238,21 +243,18 @@ function Authentication({ principal, apps, onDone }: { principal: PrincipalDetai
 							: 'Not enabled'}
 					</Status>
 				</div>
+				<EmailMethod state={principal.authentication.email.state} />
 			</div>
 			{password.state !== 'unavailable' && (
 				<div className="user-password-actions">
-					{landingApps.length > 0 && (
-						<label className="user-password-landing">
-							After setting the password, open
-							<select value={landingApp ?? ''} disabled={!canIssue} onChange={(event) => setLanding(event.target.value)}>
-								<option value="">Installation console</option>
-								{landingApps.map((app) => {
-									const listed = apps?.find((candidate) => candidate.id === app)
-									return <option key={app} value={app}>{listed === undefined ? app : appOptionLabel(listed)}</option>
-								})}
-							</select>
-						</label>
-					)}
+					<LandingChoice
+						label="After setting the password, open"
+						offered={landingApps}
+						apps={apps}
+						chosen={landingApp}
+						disabled={!canIssue}
+						onChoose={setLanding}
+					/>
 					<div className="user-item-actions">
 						<button type="button" disabled={!canIssue} onClick={issue}>
 							{busy ? 'Issuing link…' : `${password.delivery === 'email' ? 'Send' : 'Create'} ${passwordAction === 'reset' ? 'reset' : 'setup'} link`}
@@ -318,6 +320,145 @@ function Authentication({ principal, apps, onDone }: { principal: PrincipalDetai
 								? 'Password sign-in disabled. Organization sign-ins are unaffected.'
 								: 'Password sign-in disabled. Send a new setup link to restore it.',
 						)
+						onDone()
+					}}
+				/>
+			)}
+		</section>
+	)
+}
+
+/** The application a link ends in; nothing to choose while the person may open none. `''` is the installation's console. */
+function LandingChoice({ label, offered, apps, chosen, disabled, onChoose }: {
+	label: string
+	offered: readonly string[]
+	apps: AppDto[] | null
+	chosen: string | null
+	disabled: boolean
+	onChoose: (app: string) => void
+}) {
+	if (offered.length === 0) return null
+	return (
+		<label className="user-password-landing">
+			{label}
+			<select value={chosen ?? ''} disabled={disabled} onChange={(event) => onChoose(event.target.value)}>
+				<option value="">Installation console</option>
+				{offered.map((app) => {
+					const listed = apps?.find((candidate) => candidate.id === app)
+					return <option key={app} value={app}>{listed === undefined ? app : appOptionLabel(listed)}</option>
+				})}
+			</select>
+		</label>
+	)
+}
+
+const emailStates: Record<EmailSignInState, { text: string; status: string }> = {
+	unavailable: { text: 'Not enabled on this installation.', status: 'Not available' },
+	external_only: { text: 'This installation lets only external people sign in by e-mail.', status: 'Not available' },
+	disabled: { text: 'Allow it, and the person signs in with a link or a code from their mailbox, without a password.', status: 'Not allowed' },
+	enabled: { text: 'The person asks for a link and a code on the sign-in page. Whoever reads their mailbox signs in.', status: 'Allowed' },
+}
+
+function EmailMethod({ state }: { state: EmailSignInState }) {
+	const { text, status } = emailStates[state]
+	return (
+		<div className="authentication-method">
+			<div>
+				<strong>Email link or code</strong>
+				<p>{text}</p>
+			</div>
+			<Status lamp={state === 'enabled' ? 'ok' : 'idle'}>{status}</Status>
+		</div>
+	)
+}
+
+/** Signing in by e-mail for one person (ADR-0102): allow it, withdraw it, and send them a link. */
+export function EmailSignIn({ principal, apps, onDone }: { principal: PrincipalDetail; apps: AppDto[] | null; onDone: () => void }) {
+	const names = useAppNames()
+	const landingApps = passwordLinkApps(principal.grants, apps, Date.now() / 1000)
+	// An external person has no business in the console, so a link of theirs opens their application unless told otherwise.
+	const [landing, setLanding] = useState(principal.affiliation === 'external' ? landingApps[0] ?? '' : '')
+	const [busy, setBusy] = useState(false)
+	const [error, setError] = useState<string | null>(null)
+	const [notice, setNotice] = useState<string | null>(null)
+	const [confirmDisable, setConfirmDisable] = useState(false)
+	const landingApp = landingApps.includes(landing) ? landing : null
+	const { state, permitted } = principal.authentication.email
+	const enabled = state === 'enabled'
+	const canAct = !busy && principal.management.account && principal.status !== 'disabled'
+	async function run(work: () => Promise<string>, failure: (cause: unknown) => string) {
+		setBusy(true)
+		setError(null)
+		setNotice(null)
+		try {
+			setNotice(await work())
+			onDone()
+		} catch (cause) {
+			setError(failure(cause))
+		} finally {
+			setBusy(false)
+		}
+	}
+	const allow = () =>
+		run(async () => {
+			await api.emailSignIn.enable({ principalId: principal.id })
+			return 'The person may now sign in by e-mail.'
+		}, (cause) => cause instanceof ApiError ? cause.message : 'Could not allow it.')
+	const send = () =>
+		run(async () => {
+			const { email } = await api.emailSignIn.send(landingApp === null ? { principalId: principal.id } : { principalId: principal.id, app: landingApp })
+			return `A sign-in link was emailed to ${email}. It works once, for 15 minutes; opened later, it offers a new one.`
+		}, (cause) =>
+			cause instanceof ApiError ? passwordLinkFailure(cause, landingApp === null ? null : appText(names, landingApp)) : 'Could not send the link.')
+	return (
+		<section>
+			<div className="section-head">
+				<h2>Sign-in by e-mail</h2>
+			</div>
+			<div className="user-password-actions">
+				{enabled && (
+					<LandingChoice
+						label="After signing in, open"
+						offered={landingApps}
+						apps={apps}
+						chosen={landingApp}
+						disabled={!canAct}
+						onChoose={setLanding}
+					/>
+				)}
+				<div className="user-item-actions">
+					{enabled && <button type="button" disabled={!canAct} onClick={send}>{busy ? 'Working…' : 'Send sign-in link'}</button>}
+					{state === 'disabled' && <button type="button" disabled={!canAct} onClick={allow}>{busy ? 'Working…' : 'Allow e-mail sign-in'}</button>}
+					{permitted && (
+						<button type="button" className="danger" disabled={busy || !principal.management.account} onClick={() => setConfirmDisable(true)}>
+							Withdraw e-mail sign-in
+						</button>
+					)}
+				</div>
+				<p className="hint">
+					{enabled
+						? 'The person can also ask for a link on the sign-in page, whenever they need one.'
+						: permitted
+						? 'The person was allowed to sign in by e-mail, and may again once this installation lets them. Withdraw it if they should not.'
+						: 'Allowing it sends nothing. You can send the person a link afterwards.'}
+				</p>
+			</div>
+			{notice && <p className="notice" role="status">{notice}</p>}
+			{error && <p className="error-text" role="alert">{error}</p>}
+			{confirmDisable && (
+				<ConfirmDialog
+					title="Withdraw e-mail sign-in"
+					confirmLabel="Withdraw"
+					body={
+						<p>
+							Stop <strong>{principal.label}</strong>{' '}
+							from signing in by e-mail? Their sign-ins of this kind and the links already sent end. Other ways to sign in stay. {propagation}
+						</p>
+					}
+					onClose={() => setConfirmDisable(false)}
+					onConfirm={async () => {
+						await api.emailSignIn.disable({ principalId: principal.id })
+						setNotice('E-mail sign-in was withdrawn.')
 						onDone()
 					}}
 				/>
@@ -469,7 +610,7 @@ function SessionLine({ session, canManage, onDone }: { session: SessionDto; canM
 						<p>
 							{session.parentSessionId === null
 								? 'End this sign-in and every application session connected to it?'
-								: 'End only this application session? The person can return using their organization or password sign-in.'} {propagation}
+								: 'End only this application session? The person can return by signing in again.'} {propagation}
 						</p>
 					}
 					onClose={() => setConfirm(false)}

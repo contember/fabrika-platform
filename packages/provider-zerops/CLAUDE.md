@@ -530,7 +530,7 @@ Invariants:
   `FABRIKA_IAM_PASSWORD_ENABLED` and, with `--auth-methods` naming `oidc`, `OIDC_ISSUER`, `OIDC_CLIENT_ID` and
   `OIDC_CLIENT_SECRET` (sensitive, the operator's own, so neither a generated key nor in the secrets file) on `iam`, with
   `OIDC_REQUIRED_CLAIMS` where the operator names the claims a sign-in must carry,
-  password only by default. `deployedServiceEnvironment` writes none of them, so single sign-on an operator turns on by
+  password only by default; with `email` also `FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED` and the settings named beside it. `deployedServiceEnvironment` writes none of them, so single sign-on an operator turns on by
   hand (the guide's "Turn on single sign-on") survives every `deploy` and `upgrade`; never add them to a deploy.
 - **There is no `source` service (ADR-0029).** A leftover one is ignored with one warning and never deleted.
 - **The platform proxy's manifest is the platform's composition alone, shipped in the proxy's archive.** No
