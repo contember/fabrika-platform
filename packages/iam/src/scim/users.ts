@@ -7,12 +7,14 @@
 
 import { uuidv7 } from '@fabrika/platform'
 import { IAM_APP } from '../admin/router'
+import { openMailSignIns } from '../auth'
 import { credentialsRefusal, issuedKeysReach } from '../credentials-gate'
 import { normalizeEmailIdentity } from '../email-identity'
 import type { AuditEventInput, SqlChange } from '../repositories/audit'
 import { mailboxMoveChanges } from '../repositories/mailbox-move'
 import type { ScimUserAttributes, ScimUserRecord } from '../repositories/scim'
 import { unixNow } from '../repositories/sql'
+import { MAILBOX_MOVE_REFUSED } from '../resolve'
 import type { Services } from '../services'
 import { ScimError, type ScimUserState, stateOf, userNameKey } from './resource'
 
@@ -105,8 +107,26 @@ export async function createUser(services: Services, actor: ScimActor, state: Sc
 	return { record: await requireRecord(services, id), created: true }
 }
 
-/** Write `next` over the user `record` holds; returns the record after the write. */
+/**
+ * Write `next` over the user `record` holds; returns the record after the write. A refused write moves no mailbox, but one
+ * that names another says the provider no longer vouches for the present one, so signing in by mail ends all the same, in a
+ * transaction of its own (ADR-0102). When that write fails, so does the request, and the provider sends it again.
+ */
 export async function saveUser(services: Services, actor: ScimActor, record: ScimUserRecord, next: ScimUserState): Promise<ScimUserRecord> {
+	try {
+		return await writeUser(services, actor, record, next)
+	} catch (cause) {
+		if (cause instanceof ScimError && normalizeEmailIdentity(next.email) !== record.email) {
+			await services.repositories.principals.disableEmailSignIn(
+				record,
+				scimEvent(actor, record.id, 'iam.email_sign_in.disable', { cause: MAILBOX_MOVE_REFUSED }),
+			)
+		}
+		throw cause
+	}
+}
+
+async function writeUser(services: Services, actor: ScimActor, record: ScimUserRecord, next: ScimUserState): Promise<ScimUserRecord> {
 	const { principals, scim, audit } = services.repositories
 	const current = stateOf(record)
 	const mailbox = normalizeEmailIdentity(next.email)
@@ -124,14 +144,15 @@ export async function saveUser(services: Services, actor: ScimActor, record: Sci
 	}
 	const now = unixNow()
 	const moved = principals.changeMailbox(record.id, next.email)
+	const mailSignIns = await openMailSignIns(services, record)
 	const statements = [
 		...principals.lockStatements(record.id),
 		...audit.writer.changed(
-			[...mailboxMoveChanges(record.id, mailbox), moved.change, scim.linkChange(record.id, attributesOf(next), now)],
+			[...mailboxMoveChanges(record.id, mailbox), ...(moving ? [mailSignIns] : []), moved.change, scim.linkChange(record.id, attributesOf(next), now)],
 			scimEvent(actor, record.id, 'iam.scim.user.update', { linked: record.linked_at === null || record.deleted_at !== null, mailboxMoved: moving }),
 		).statements,
 		moved.claim,
-		...activityStatements(services, actor, record.id, current.active, next.active, now),
+		...activityStatements(services, actor, record.id, current.active, next.active, now, mailSignIns),
 	]
 	try {
 		await audit.commit(statements)
@@ -150,6 +171,7 @@ export async function saveUser(services: Services, actor: ScimActor, record: Sci
 export async function deleteUser(services: Services, actor: ScimActor, record: ScimUserRecord): Promise<void> {
 	const { principals, scim, audit } = services.repositories
 	const now = unixNow()
+	const mailSignIns = await openMailSignIns(services, record)
 	const linked = record.linked_at === null
 		// A principal the provider found by its mailbox and never wrote is linked as it is deleted.
 		? [scim.linkStatement(record.id, attributesOf(stateOf(record)), now)]
@@ -157,7 +179,7 @@ export async function deleteUser(services: Services, actor: ScimActor, record: S
 	await audit.commit([
 		...principals.lockStatements(record.id),
 		...linked,
-		...audit.writer.changed(deprovisionChanges(services, record.id, now), scimEvent(actor, record.id, 'iam.principal.disable')).statements,
+		...audit.writer.changed(deprovisionChanges(services, record.id, now, mailSignIns), scimEvent(actor, record.id, 'iam.principal.disable')).statements,
 		...audit.writer.changed([scim.deleteChange(record.id, now)], scimEvent(actor, record.id, 'iam.scim.user.delete')).statements,
 	])
 }
@@ -167,31 +189,41 @@ export async function deleteUser(services: Services, actor: ScimActor, record: S
  * a person deactivated, nor disables one enabled, after it read them. An enabling also ends whatever a login racing
  * the deprovisioning left behind: a disabled person holds nothing, so re-enabling restores nothing.
  */
-function activityStatements(services: Services, actor: ScimActor, principalId: string, was: boolean, next: boolean, now: number) {
+function activityStatements(
+	services: Services,
+	actor: ScimActor,
+	principalId: string,
+	was: boolean,
+	next: boolean,
+	now: number,
+	mailSignIns: SqlChange,
+) {
 	const { principals, audit } = services.repositories
 	if (was === next) return []
 	if (!next) {
-		return audit.writer.changed(deprovisionChanges(services, principalId, now), scimEvent(actor, principalId, 'iam.principal.disable')).statements
+		return audit.writer.changed(deprovisionChanges(services, principalId, now, mailSignIns), scimEvent(actor, principalId, 'iam.principal.disable'))
+			.statements
 	}
 	return audit.writer.changed(
-		[principals.enablePrincipalChange(principalId), ...accessChanges(services, principalId, now)],
+		[principals.enablePrincipalChange(principalId), ...accessChanges(services, principalId, now, mailSignIns)],
 		scimEvent(actor, principalId, 'iam.principal.enable'),
 	).statements
 }
 
 /** Everything that lets the person in, ended, and the principal disabled. Independent changes: one Postgres snapshot. */
-function deprovisionChanges(services: Services, principalId: string, now: number): SqlChange[] {
-	return [...accessChanges(services, principalId, now), services.repositories.principals.disablePrincipalChange(principalId)]
+function deprovisionChanges(services: Services, principalId: string, now: number, mailSignIns: SqlChange): SqlChange[] {
+	return [...accessChanges(services, principalId, now, mailSignIns), services.repositories.principals.disablePrincipalChange(principalId)]
 }
 
-/** Every session, own `px_` key and OAuth grant of the person ended, and every pending password action spent. */
-function accessChanges(services: Services, principalId: string, now: number): SqlChange[] {
+/** Every session, open sign-in by mail, own `px_` key and OAuth grant of the person ended, and every pending password action spent. */
+function accessChanges(services: Services, principalId: string, now: number, mailSignIns: SqlChange): SqlChange[] {
 	const { sessions, credentials, oauth, principals } = services.repositories
 	return [
 		sessions.revokeSessionsForPrincipalChange(principalId),
 		credentials.revokeCredentialsForPrincipalChange(principalId),
 		oauth.revokeGrantsForPrincipalChange(principalId, now),
 		principals.consumePasswordActionsChange(principalId),
+		mailSignIns,
 	]
 }
 
