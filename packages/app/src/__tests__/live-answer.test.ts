@@ -734,7 +734,7 @@ test('another application is asked by the clock whatever a query says it reads, 
 			changes: { ...liveChanges(), stoodSince: async () => true },
 			report: (report) => void (seen = report),
 		})
-		const reader = { principal: 'ann', external: false, validUntil: Date.now() + 60_000 }
+		const reader = { principal: 'ann', external: false, holds: () => false, validUntil: Date.now() + 60_000 }
 		const { poll } = await answers.ticket(
 			{ id: 'api.letters.of', declared, outside, service, caller: null },
 			new LiveQuery('letters', new Set(['room']), () => {}),
