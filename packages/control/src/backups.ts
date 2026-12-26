@@ -1,7 +1,7 @@
 // The daily backup of every Cloudflare environment (ADR-0070 §8) and the backup list `data.read` shows. Control's `*/5`
-// maintenance pass first carries on the restores, the relocations and the orphaned migrations still running, then the
-// backups, then starts the ones that are due, only by a provider whose backup leaves the application writing; every
-// operation itself is driven in `data-operations.ts`.
+// maintenance pass first gives the backups a bounded share: it carries on the running ones, then starts the ones that are
+// due, only by a provider whose backup leaves the application writing. The rest of the pass carries on the restores, the
+// relocations and the orphaned migrations still running. Every operation itself is driven in `data-operations.ts`.
 
 import type { DataBackupDto, DataBackupScheduleDto } from '@fabrika/control-contract'
 import type { ControlProvider } from '@fabrika/provider-contract'
@@ -16,7 +16,15 @@ import {
 	servesMeanwhile,
 	startBackup,
 } from './data-operations'
-import { type AppEnvRow, type BackupHistory, type BackupRow, type BackupScheduleRow, type ControlRepositories, readTableRows } from './db'
+import {
+	type AppEnvRow,
+	type BackupHistory,
+	type BackupRow,
+	type BackupScheduleRow,
+	type ControlRepositories,
+	type DataOperationRow,
+	readTableRows,
+} from './db'
 import { sendControlEvent } from './operations-event'
 
 /** A backup counts for a day: an environment with a succeeded one younger than this is not due. */
@@ -42,6 +50,8 @@ export const BACKUP_SCHEDULE_ACTOR = 'schedule'
  * many new ones. What it leaves running, the next pass continues.
  */
 export const BACKUP_PASS_MS = 4 * 60 * 1000
+/** The most of a pass the backups take before the restores, relocations, migrations and recoveries, which get all of it when no backup has work. */
+export const BACKUP_PASS_SHARE_MS = 60 * 1000
 export const BACKUP_PASS_CONTINUES = 16
 export const BACKUP_PASS_STARTS = 4
 
@@ -79,16 +89,38 @@ export interface BackupScheduleSummary {
 }
 
 /**
- * One maintenance pass of the data operations Control owns: running recoveries, restores, relocations and migrations nobody drives, running
- * backups, then the daily backups due. A provider without the data operations (Zerops) drives nothing, and one without
+ * One maintenance pass of the data operations Control owns: running backups and the daily backups due, then running recoveries,
+ * restores, relocations and migrations nobody drives. A provider without the data operations (Zerops) drives nothing, and one without
  * database exports starts none: its backup would stop the application's writes.
  */
 export async function runBackupSchedule(deps: BackupScheduleDeps): Promise<BackupScheduleSummary> {
 	const summary: BackupScheduleSummary = { resumed: 0, continued: 0, started: 0, succeeded: 0, failed: 0, unfinished: 0, skipped: 0, errored: 0 }
 	if (deps.provider.dataOperations === undefined) return summary
 	const clock = deps.clock ?? Date.now
-	const deadline = clock() + BACKUP_PASS_MS
-	const passSpent = deps.passSpent ?? (() => clock() >= deadline)
+	const start = clock()
+	// First, and in one stretch each: a restore's import replays its receipts and verifies anew whenever a pass interrupts it.
+	await driveBackups(deps, summary, deps.passSpent ?? (() => clock() >= start + BACKUP_PASS_SHARE_MS))
+	// A request ends after its share when it is slow, so a slow backup never costs the others the whole pass.
+	const deadline = Math.max(start + BACKUP_PASS_MS, clock() + BACKUP_PASS_SHARE_MS)
+	await carryOn(deps, summary, deps.passSpent ?? (() => clock() >= deadline))
+	return summary
+}
+
+/**
+ * The running recoveries, restores, relocations and migrations in the order a pass drives them: those of an environment
+ * its users cannot fully use first, so none waits for one that serves. Otherwise as given, so one environment's keep their order.
+ */
+export function inPassOrder(running: readonly DataOperationRow[]): DataOperationRow[] {
+	const environment = (operation: DataOperationRow): string => `${operation.app_id}:${operation.env}`
+	// At `open` the target is `open` already, and the object is not yet.
+	const restricted = new Set(running.filter((operation) => operation.target_mode !== 'open' || operation.step === 'open').map(environment))
+	return [
+		...running.filter((operation) => restricted.has(environment(operation))),
+		...running.filter((operation) => !restricted.has(environment(operation))),
+	]
+}
+
+async function carryOn(deps: BackupScheduleDeps, summary: BackupScheduleSummary, passSpent: () => boolean): Promise<void> {
 	const driving: DataOperationDeps = { ...deps, passSpent }
 	// A restore and a relocation are owned by this pass alone. A migration is driven by its run's invocation, which holds the environment's
 	// lease from its start to its settlement; a free lease means that holder died, and `advanceDataOperation`, which drives
@@ -96,24 +128,31 @@ export async function runBackupSchedule(deps: BackupScheduleDeps): Promise<Backu
 	// request that started it, or only here when it resumes a restore or a relocation (`startRecovery`); one whose request
 	// ended before it did is carried on from its recorded step, since nothing else would drive it, and the operation it
 	// recovers is not the environment's newest any more, so the pass would refuse that one.
+	const running: DataOperationRow[] = []
 	for (const kind of ['recovery', 'restore', 'relocate', 'migrate'] as const) {
-		for (const operation of await deps.repositories.dataOperations.listRunning(kind, BACKUP_PASS_CONTINUES)) {
-			if (passSpent()) return summary
-			summary.resumed++
-			await turn(summary, operation, () => advanceDataOperation(driving, operation.id))
-		}
+		running.push(...await deps.repositories.dataOperations.listRunning(kind, BACKUP_PASS_CONTINUES))
 	}
+	for (const operation of inPassOrder(running)) {
+		if (passSpent()) return
+		summary.resumed++
+		await turn(summary, operation, () => advanceDataOperation(driving, operation.id))
+	}
+}
+
+/** The running backups, then the daily ones due, with the reports of those that keep failing or cannot start. */
+async function driveBackups(deps: BackupScheduleDeps, summary: BackupScheduleSummary, passSpent: () => boolean): Promise<void> {
+	const driving: DataOperationDeps = { ...deps, passSpent }
 	for (const operation of await deps.repositories.dataOperations.listRunning('backup', BACKUP_PASS_CONTINUES)) {
-		if (passSpent()) return summary
+		if (passSpent()) return
 		summary.continued++
 		await turn(summary, operation, () => advanceDataOperation(driving, operation.id))
 	}
-	if (deps.databaseExports === undefined) return summary
+	if (deps.databaseExports === undefined) return
 	const now = deps.now ?? (() => Math.floor(Date.now() / 1000))
 	let exporting = (await deps.repositories.dataOperations.listRunning('backup', BACKUP_PASS_CONTINUES))
 		.filter((operation) => operation.step === 'backup' && servesMeanwhile(operation)).length
 	for (const row of await deps.repositories.registry.listAppEnvsByProvider(deps.provider.id)) {
-		if (summary.started >= BACKUP_PASS_STARTS || exporting >= BACKUP_EXPORTS || passSpent()) return summary
+		if (summary.started >= BACKUP_PASS_STARTS || exporting >= BACKUP_EXPORTS || passSpent()) return
 		let history: BackupHistory | null
 		try {
 			history = await due(deps, row, now())
@@ -141,7 +180,6 @@ export async function runBackupSchedule(deps: BackupScheduleDeps): Promise<Backu
 		if (left) exporting++
 		await reportFailing(deps, row, history, now)
 	}
-	return summary
 }
 
 /**
