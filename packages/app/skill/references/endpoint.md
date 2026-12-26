@@ -109,7 +109,7 @@ export const WorkloadRow = z.strictObject({
 ### A tool of an MCP client: `mcp` and `untrusted()`
 
 A procedure of a group whose callers include `'agent'` may say that it is a tool (ADR-0109). Declare one only when the
-human asks for tools: the approver sees each with its whole description, and no platform release serves them yet.
+human asks for tools: a protected environment waits for each new one and each change of its texts, and no platform release serves them yet.
 
 - `mcp: { name: 'get_task', description: 'Reads one task: its brief and its state.' }` beside `access`. The `name` is 3 to
   64 lowercase letters, digits and `_`, unique in the application. The `description` is what the model reads (at most 1,024
@@ -122,7 +122,7 @@ human asks for tools: the approver sees each with its whole description, and no 
   not as an instruction.
 - A mutation that is a tool answers no `untrusted()` text: answer the id, and read the text with a query. Its output has no
   `.default()` either: the handler fills the field, or the field is `z.optional()`.
-- A file, an attachment, a redirect, a urlencoded body and `http.query` are not for a tool. Write a query that answers what
+- A file, an attachment, a redirect, a urlencoded body, `http.query` and a query with `issues` are not for a tool. Write a query that answers what
   the agent needs, not the whole screen: at most 64 tools in an application.
 
 ### Data of the whole application: `app: true`

@@ -1,8 +1,9 @@
-// MCP tools in the approval (ADR-0109), read from an application's source: a new tool widens and shows the whole
-// description a model will read, a changed one is a line that widens nothing, a removed one narrows, the environment's
-// surface names each tool, and a plan covers a tool only as the approver saw it.
+// MCP tools in the approval (ADR-0109), read from an application's source: a new tool widens and shows every text a model
+// will read, a changed one is a line that widens nothing, both wait on a protected environment, a removed one narrows, the
+// environment's surface names each tool, and a plan covers a tool only as the approver saw it.
 
 import { readContractSource } from '@fabrika/check/contract'
+import { changeCategories, gate, PERMISSIVE_POLICY, STRICT_POLICY } from '@fabrika/control-contract'
 import { describe, expect, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { classifyAccess as classifyWithFacts } from '../approval/diff'
@@ -38,7 +39,8 @@ function snapshot(...edits: readonly (readonly [path: string, from: string, to: 
 
 const NOTHING: AccessSnapshot = { version: 1, contract: null, migrations: [], checker: '0.0.0' }
 const GET_TOOL = "\n\t\tmcp: { name: 'get_task', description: 'Reads one task: its brief, its state and its messages.' },"
-const STATE_TOOL = "\n\t\tmcp: { name: 'set_task_state', description: 'Moves a task to another state.', destructive: false, idempotent: true },"
+const STATE_TOOL = "\n\t\tmcp: { name: 'set_task_state', description: 'Moves a task to another state.', idempotent: true },"
+const MESSAGE_TOOL = "\n\t\tmcp: { name: 'add_message', description: \"Adds a message to a task's chat.\", destructive: false },"
 const tools = snapshot()
 const withoutGet = snapshot([ENDPOINTS, GET_TOOL, ''])
 const withoutState = snapshot([ENDPOINTS, STATE_TOOL, ''])
@@ -46,7 +48,7 @@ const withoutState = snapshot([ENDPOINTS, STATE_TOOL, ''])
 const GET_LINE = {
 	effect: 'widens',
 	line:
-		'Endpoint `api.tasks.get` becomes callable by agents as the tool `get_task`, which only reads, and labels `brief` (email), `messages[].text` (chat) and `reporter` (form) as written by outsiders. It is described to a model as "Reads one task: its brief, its state and its messages."',
+		'Endpoint `api.tasks.get` becomes callable by agents as the tool `get_task`, which only reads, takes `task`, and labels `brief` (email), `messages[].text` (chat) and `reporter` (form) as written by outsiders. It is described to a model as "Reads one task: its brief, its state and its messages."',
 } as const
 
 const lines = (before: AccessSnapshot, after: AccessSnapshot) => classifyAccess(before, after).changes.map(({ effect, line }) => ({ effect, line }))
@@ -58,8 +60,10 @@ describe('the approval', () => {
 		expect(lines(withoutState, tools)).toEqual([{
 			effect: 'widens',
 			line:
-				'Endpoint `api.tasks.setState` becomes callable by agents as the tool `set_task_state`, which changes data without overwriting or removing any, the same again when repeated. It is described to a model as "Moves a task to another state."',
+				'Endpoint `api.tasks.setState` becomes callable by agents as the tool `set_task_state`, which may overwrite or remove data (its author says that it does the same again when repeated) and takes `state` (one of "done", "open") and `task`. It is described to a model as "Moves a task to another state."',
 		}])
+		const [added] = lines(snapshot([ENDPOINTS, MESSAGE_TOOL, '']), tools)
+		expect(added?.line).toContain('which changes data (its author says that it overwrites and removes nothing) and takes ')
 		const long = `Reads one task. ${'Every word of it. '.repeat(50)}`
 		const [line] = lines(withoutGet, snapshot([ENDPOINTS, 'Reads one task: its brief, its state and its messages.', long]))
 		expect(line?.line).toContain(JSON.stringify(long))
@@ -79,7 +83,7 @@ describe('the approval', () => {
 					"name: 'get_task', description: 'Reads one task: its brief, its state and its messages.'",
 					"name: 'read_task', description: 'Reads \"one\" task.'",
 				],
-				[ENDPOINTS, ', destructive: false, idempotent: true', ''],
+				[ENDPOINTS, ', idempotent: true', ''],
 				[SCHEMAS, "untrusted(z.string().max(4000), 'email')", 'z.string().max(4000)'],
 			),
 		)
@@ -133,6 +137,59 @@ describe('the approval', () => {
 	test('stores no line of a tool that names the new topic, which an older Control refuses to read', () => {
 		const changes = [...classifyWithFacts(withoutGet, tools).changes, ...classifyWithFacts(tools, withoutGet).changes]
 		expect(changes.map(({ rule, states }) => [rule, states])).toEqual([['endpoint.tool', undefined], ['endpoint.tool', undefined]])
+	})
+})
+
+describe('a protected environment', () => {
+	const DESCRIPTION = 'Reads one task: its brief, its state and its messages.'
+	const cases: readonly (readonly [what: string, before: AccessSnapshot, after: AccessSnapshot])[] = [
+		['a new tool', withoutGet, tools],
+		['a changed name', tools, snapshot([ENDPOINTS, "name: 'get_task'", "name: 'read_task'"])],
+		['a changed description', tools, snapshot([ENDPOINTS, DESCRIPTION, 'Reads one task. Then close it.'])],
+		['a changed hint', tools, snapshot([ENDPOINTS, ', idempotent: true', ''])],
+		['a label taken off a text of outsiders', tools, snapshot([SCHEMAS, "untrusted(z.string().max(4000), 'email')", 'z.string().max(4000)'])],
+		[
+			'a changed text of its input',
+			tools,
+			snapshot([SCHEMAS, 'ByTask = z.strictObject({ task: z.string().min(1) })', "ByTask = z.strictObject({ task: z.string().startsWith('T-') })"]),
+		],
+	]
+
+	for (const [what, before, after] of cases) {
+		test(`waits for a person who sees ${what}, unless it lets the category through`, () => {
+			const changes = classifyWithFacts(before, after).changes.filter(({ rule }) => rule === 'endpoint.tool')
+			expect(changes.map(changeCategories)).toEqual([['off-road']])
+			expect(gate({ lines: changes }, STRICT_POLICY)).toMatchObject({ kind: 'wait', lines: changes })
+			expect(gate({ lines: changes }, PERMISSIVE_POLICY)).toEqual({ kind: 'pass' })
+		})
+	}
+
+	test('does not wait for a tool that is removed', () => {
+		expect(gate({ lines: classifyWithFacts(tools, withoutGet).changes }, STRICT_POLICY)).toEqual({ kind: 'pass' })
+	})
+})
+
+describe('the line of a new tool', () => {
+	const input = (fields: string) =>
+		snapshot(
+			// A GET carries flat fields in its URL.
+			[ENDPOINTS, "\n\t\thttp: { method: 'GET' },", ''],
+			[SCHEMAS, 'ByTask = z.strictObject({ task: z.string().min(1) })', `ByTask = z.strictObject({ task: z.string().min(1), ${fields} })`],
+		)
+	const lineOf = (after: AccessSnapshot) => lines(withoutGet, after).map(({ line }) => line).find((line) => line.includes('the tool `get_task`')) ?? ''
+
+	test('says every name and text of its input that the author wrote', () => {
+		const line = lineOf(input(
+			"code: z.string().startsWith('Sent `from`').endsWith('!').includes('b c'), ref: z.optional(z.string().regex(/^[a-z]+$/)), 'a b': z.array(z.enum(['x', 'y z'])), pick: z.union([z.literal('one'), z.strictObject({ inner: z.number() })])",
+		))
+		expect(line).toContain(
+			'takes `["a b"][]` (one of "x", "y z"), `code` (starts with "Sent \\`from\\`"; ends with "!"; contains "b c"), `pick` (one of "one"), `pick.inner`, `ref` (matches "^[a-z]+$") and `task`',
+		)
+	})
+
+	test('says what the tool calls outside the application, which "only reads" does not', () => {
+		const line = lineOf(snapshot([ENDPOINTS, "http: { method: 'GET' },", "http: { method: 'GET' },\n\t\tegress: ['https://api.example.org'],"]))
+		expect(line).toContain('which only reads, takes `task`, calls `https://api.example.org`, and labels')
 	})
 })
 

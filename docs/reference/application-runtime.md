@@ -1539,18 +1539,19 @@ get: r.query({
 ```
 
 - **`mcp`** holds the tool's `name` (3 to 64 lowercase letters, digits and `_`, a letter first, unique in the
-  application) and its `description` (1 to 1,024 characters, a line break allowed, no invisible character), which the
-  model reads. A mutation also takes `destructive` (`true` without it) and `idempotent` (`false` without it); that a
+  application) and its `description` (1 to 1,024 characters, a line break allowed), which the model reads. Neither it nor
+  the names, values and checks of the input and the output hold an invisible character. A mutation also takes `destructive` (`true` without it) and `idempotent` (`false` without it); that a
   query only reads follows from its kind.
 - **What is no tool.** The build refuses `mcp`, naming the procedure, on a group without `agent`, a public procedure, a
   link, an export and `defineContract`; on a procedure that takes or answers a file, answers an attachment or a redirect,
-  takes a urlencoded body or reads `http.query`; on one whose input is no object or has a field `idempotency_key`; and on a
+  takes a urlencoded body or reads `http.query`; on a query that declares `issues`; on one whose input is no object or has a field `idempotency_key`; and on a
   mutation whose output holds an `untrusted()` text or a `.default()`. It refuses a second tool of a name, a 65th tool, more than 256 KiB of
   definitions, and an endpoint of the application that serves `/mcp`. The page of the root SPA does not count: it answers
   what nothing else claims.
 - **`untrusted(schema, source)`**, from `@fabrika/app/schema`, marks a text somebody outside wrote: `'email'`, `'call'`, `'chat'`, `'form'`, `'file'` or
   `'web'`. It takes a `z.string()` or a string format of either `z`, and goes around each text, inside a list, an optional
-  value or a union. A later check (`.max(200)`) keeps the mark. It changes no answer of the API, no shape and no export's
+  value or a union. Write the checks inside it, `untrusted(z.string().max(200), 'email')`: the checker refuses a check after
+  the call, except on a const that holds the marked text (`Chat.max(200)`), where the mark stays. It changes no answer of the API, no shape and no export's
   description. In a tool's result the text is `{ "untrusted": "email", "text": "…" }`, and the output schema says so under
   `x-fabrika-untrusted`. Two options of a union that mark one place differently are labelled `mixed`, and a plain text of
   one option is labelled where another option marks one; a record's mark covers each field of the other options.
@@ -1562,8 +1563,9 @@ get: r.query({
   answer that is no object stands under `result`. `idempotency_key` is offered where the application answers a repeat from
   its receipt ([Repeated requests](#repeated-requests)); not where the answer may hold a list with an element left out or a
   URL in a union.
-- **The approval** shows a new tool as a widening with its whole description, a changed one as a line that widens nothing
-  and a removed one as a narrowing.
+- **The approval** shows a new tool as a widening with its whole description, the names and texts of its input and the
+  origins and services it calls, a changed one as a line that widens nothing, and a removed one as a narrowing. A new tool
+  and a changed one belong to the category `off-road`, so a protected environment waits for them by default.
 
 ## Webhooks
 

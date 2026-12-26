@@ -50,20 +50,20 @@ as one link. Two presets are first-class: **strict**, the default, where a perso
 
 A deploy category is a fact the diff already records on a line (ADR-0050 §3), never a new judgement:
 
-| Category        | A line belongs to it when                                                                                                                                  | Default  |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `off-road`      | it needs closer review for reason `off-road` (SQL, unscoped tables, connect, link issuing, a contract outside the staged kit, access views, database code) | `plan`   |
-| `anyone-calls`  | reason `anyone-calls` (a public procedure, the actions it newly holds, a kick from it)                                                                     | `plan`   |
-| `get-mutation`  | reason `get-mutation`                                                                                                                                      | `plan`   |
-| `people`        | reason `people`                                                                                                                                            | `plan`   |
-| `adoption`      | reason `adoption`                                                                                                                                          | `plan`   |
-| `terminal`      | reason `terminal`                                                                                                                                          | `plan`   |
-| `deletes-data`  | reason `deletes-data` (a migration statement not known to keep every stored value)                                                                         | `person` |
-| `role-actions`  | it widens with rule `role.grants` or `role.via`: a role gains an action, directly or through a relation                                                    | `off`    |
-| `role-external` | it widens with rule `role.external`: a role opened to external principals                                                                                  | `person` |
-| `role-added`    | rule `role.added`: a new role                                                                                                                              | `off`    |
-| `public`        | it widens with rule `endpoint.public`, or is rule `endpoint.added` with audience `anyone`: an endpoint (an SPA among them) anyone opens without signing in | `person` |
-| `csp`           | it widens with rule `csp.source` or `csp.feature`: a CSP directive admits another origin, or the pages gain the camera or WebAssembly (ADR-0022)           | `person` |
+| Category        | A line belongs to it when                                                                                                                                                                            | Default  |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| `off-road`      | it needs closer review for reason `off-road` (SQL, unscoped tables, connect, link issuing, a contract outside the staged kit, access views, database code, an MCP tool and what a model reads of it) | `plan`   |
+| `anyone-calls`  | reason `anyone-calls` (a public procedure, the actions it newly holds, a kick from it)                                                                                                               | `plan`   |
+| `get-mutation`  | reason `get-mutation`                                                                                                                                                                                | `plan`   |
+| `people`        | reason `people`                                                                                                                                                                                      | `plan`   |
+| `adoption`      | reason `adoption`                                                                                                                                                                                    | `plan`   |
+| `terminal`      | reason `terminal`                                                                                                                                                                                    | `plan`   |
+| `deletes-data`  | reason `deletes-data` (a migration statement not known to keep every stored value)                                                                                                                   | `person` |
+| `role-actions`  | it widens with rule `role.grants` or `role.via`: a role gains an action, directly or through a relation                                                                                              | `off`    |
+| `role-external` | it widens with rule `role.external`: a role opened to external principals                                                                                                                            | `person` |
+| `role-added`    | rule `role.added`: a new role                                                                                                                                                                        | `off`    |
+| `public`        | it widens with rule `endpoint.public`, or is rule `endpoint.added` with audience `anyone`: an endpoint (an SPA among them) anyone opens without signing in                                           | `person` |
+| `csp`           | it widens with rule `csp.source` or `csp.feature`: a CSP directive admits another origin, or the pages gain the camera or WebAssembly (ADR-0022)                                                     | `person` |
 
 On a protected environment `role-external`, `public` and `csp` wait for a person by default: each lets someone outside
 the organization reach the application, or its pages reach another origin, which no reviewer of the code alone judges.

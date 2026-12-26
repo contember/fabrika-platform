@@ -1,5 +1,6 @@
 // The MCP tools of a contract (ADR-0109): every rule an artifact's `mcpTools` keeps, in one list the build and the
-// artifact parser both read. A rule here is one the proxy could not make good at a call.
+// artifact parser both read. A rule here is one the proxy could not make good at a call. The size of the derived
+// definitions is the build's alone: a derivation that grows must not make a stored contract unreadable.
 
 import {
 	AGENT_CALLER,
@@ -11,6 +12,7 @@ import {
 	MCP_PATH,
 	MCP_TOOL_NAME,
 	mcpDescriptionProblem,
+	mcpHiddenText,
 	type McpToolArtifact,
 	mcpToolDefinitions,
 	planEndpoint,
@@ -56,16 +58,28 @@ export function mcpToolProblems(artifact: ContractArtifact): McpToolProblem[] {
 		})
 	}
 	if (problems.length === 0) {
-		const bytes = new TextEncoder().encode(JSON.stringify(mcpToolDefinitions(artifact))).length
-		if (bytes > MCP_LIMITS.definitionBytes) {
-			problems.push({
-				where: 'mcp',
-				problem:
-					`the tools' names, descriptions and schemas take ${bytes} bytes, more than ${MCP_LIMITS.definitionBytes} (allowed: fewer tools, or smaller schemas)`,
-			})
+		for (const definition of mcpToolDefinitions(artifact)) {
+			const hidden = mcpHiddenText(definition)
+			if (hidden !== null) {
+				problems.push({
+					where: `procedure '${definition.endpoint}' mcp`,
+					problem:
+						`its ${hidden.side} holds an invisible character in '${hidden.text}', which the person approving it could not see (allowed: names, values and checks of visible characters)`,
+				})
+			}
 		}
 	}
 	return problems
+}
+
+/** Why the proxy would not hold the definitions of the artifact's tools, or `null`. For the build alone. */
+export function mcpSizeProblem(artifact: ContractArtifact): McpToolProblem | null {
+	const bytes = new TextEncoder().encode(JSON.stringify(mcpToolDefinitions(artifact))).length
+	return bytes <= MCP_LIMITS.definitionBytes ? null : {
+		where: 'mcp',
+		problem:
+			`the tools' names, descriptions and schemas take ${bytes} bytes, more than ${MCP_LIMITS.definitionBytes} (allowed: fewer tools, or smaller schemas)`,
+	}
 }
 
 /** What the declaration itself may say of this procedure. */
@@ -113,6 +127,10 @@ function wireProblems(tool: McpToolArtifact, row: EndpointRow, artifact: Contrac
 	}
 	if (artifact.procedures?.[row.id]?.query !== undefined) {
 		problems.push('reads http.query beside its input, and a tool call carries one input (allowed: the fields in the input)')
+	}
+	const issues = artifact.declared?.[row.id]?.issues ?? null
+	if (row.kind === 'query' && issues !== null) {
+		problems.push(`is a query that issues share links of '${issues}', and the tool of a query says that it only reads (allowed: a mutation)`)
 	}
 	const output = row.output
 	if (output?.type === 'attachment' || output?.type === 'file' || output?.type === 'redirect') {

@@ -93,7 +93,7 @@ const ELABORATED = [
 	'59-input-field-removed-by-capabilities.ts',
 	'66-relay-run-of-an-undeclared-step.ts',
 	'71-relay-verify-of-an-undeclared-issuer.ts',
-	'75-untrusted-number.ts',
+	'77-untrusted-number.ts',
 ]
 
 describe('the staged kit', () => {

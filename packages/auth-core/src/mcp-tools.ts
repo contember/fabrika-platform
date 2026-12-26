@@ -32,6 +32,33 @@ export function mcpDescriptionProblem(description: string): string | null {
 	return INVISIBLE.test(description) ? 'holds an invisible character, which the person approving it could not see' : null
 }
 
+/**
+ * The first text of a tool's schemas an approver could not see all of, or `null`: a field's name, a value, or the words of
+ * a check, with its invisible characters as escapes. The application writes each of them and a model reads them like the
+ * description.
+ */
+export function mcpHiddenText(definition: McpToolDefinition): { readonly side: 'input' | 'output'; readonly text: string } | null {
+	const input = hiddenText(definition.inputSchema)
+	if (input !== null) return { side: 'input', text: input }
+	const output = hiddenText(definition.outputSchema)
+	return output === null ? null : { side: 'output', text: output }
+}
+
+function hiddenText(json: unknown): string | null {
+	if (typeof json === 'string') return INVISIBLE.test(json) ? withoutHidden(json) : null
+	if (typeof json !== 'object' || json === null) return null
+	for (const [name, value] of Object.entries(json)) {
+		const hidden = hiddenText(name) ?? hiddenText(value)
+		if (hidden !== null) return hidden
+	}
+	return null
+}
+
+/** `text` with each invisible character as its escape, so a message shows where it stands. */
+function withoutHidden(text: string): string {
+	return [...text].map((char) => (INVISIBLE.test(char) ? `\\u{${(char.codePointAt(0) ?? 0).toString(16)}}` : char)).join('')
+}
+
 /** The field a tool of a mutation takes beside its input: sent as `Idempotency-Key`, never to the procedure's input. */
 export const MCP_KEY_FIELD = 'idempotency_key'
 export const MCP_KEY_LENGTH = { min: 8, max: 128 } as const

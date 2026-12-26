@@ -66,7 +66,7 @@ function notesOf(contract: ContractArtifact, roots: ReadonlySet<string>, row: En
 	if (taken.length > 0) note('takes-files', `takes files of kind ${taken.map((kind) => `\`${kind}\``).join(', ')}`)
 	if (row.kind === 'upload' && row.admission !== null) note('body-limit', uploadLimit(row.admission.maxBytes))
 	const tool = contract.mcpTools?.[row.id]
-	if (tool !== undefined) note('tool', `callable by agents as the tool \`${tool.name}\`${toolPhrase(tool)}`)
+	if (tool !== undefined) note('tool', `callable by agents as the tool \`${tool.name}\`${toolPhrase(contract, row.id, tool)}`)
 	const mount = row.source.kind === 'mount' ? contract.mounts[row.source.name] : undefined
 	if (mount?.kind === 'form') { for (const text of formProtection(mount)) note('form', text) }
 	const rules = contract.procedures?.[row.id]

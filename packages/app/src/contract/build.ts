@@ -167,7 +167,7 @@ import {
 	WEBHOOK_BINDING_PARAMETER,
 	WEBHOOK_LIMITS,
 } from './defaults'
-import { mcpToolProblems } from './mcp-tools'
+import { mcpSizeProblem, mcpToolProblems } from './mcp-tools'
 import { ContractError, Problems } from './problems'
 import { relationActionProblems } from './relation-actions'
 import { TOKEN_MAX_DAYS } from './token'
@@ -361,7 +361,9 @@ class ArtifactBuilder {
 			this.#checkIdentifyPage(artifact, terminal)
 		}
 		this.#checkMountFiles(artifact)
-		for (const { where, problem } of mcpToolProblems(artifact)) {
+		const toolProblems = mcpToolProblems(artifact)
+		const size = toolProblems.length === 0 ? mcpSizeProblem(artifact) : null
+		for (const { where, problem } of size === null ? toolProblems : [size]) {
 			this.#problem(where, problem)
 		}
 		return artifact

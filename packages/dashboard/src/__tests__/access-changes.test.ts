@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { effectCounts, statedTopics } from '../lib/access-changes'
+import { effectCounts, reviewReason, statedTopics } from '../lib/access-changes'
 import type { AccessChangeDto } from '../lib/api'
 import { ChangeList } from '../routes/approvals/detail'
 
@@ -33,6 +33,12 @@ describe('access changes in the console', () => {
 		expect(statedTopics({ ...line, effect: 'neutral' })).toEqual([])
 		expect(statedTopics({ effect: 'widens', line: 'New endpoint `api.get`', states: ['cross-origin'] })).toEqual(['cross-origin'])
 		expect(statedTopics(ROLE)).toEqual([])
+	})
+
+	test("a tool's line says what to read, not that the tool is off the paved road", () => {
+		const line = { line: 'Endpoint `api.get` …', effect: 'neutral', review: 'closer', reason: 'off-road' } as const
+		expect(reviewReason({ ...line, rule: 'endpoint.tool' })).toStartWith('A model outside the installation reads these words')
+		expect(reviewReason({ ...line, rule: 'service.egress' })).toStartWith('A step off the paved road')
 	})
 
 	test('the summary leaves out the unchanged lines beside a line that changes access, and names them when they are all there is', () => {

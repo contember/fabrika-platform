@@ -64,8 +64,8 @@ describe('a procedure declared as a tool', () => {
 					fields: { brief: { source: 'email' }, reporter: { source: 'form' }, messages: { items: { fields: { text: { source: 'chat' } } } } },
 				},
 			},
-			'api.tasks.setState': { name: 'set_task_state', description: 'Moves a task to another state.', destructive: false, idempotent: true },
-			'api.tasks.addMessage': { name: 'add_message', description: "Adds a message to a task's chat.", destructive: true, idempotent: false },
+			'api.tasks.setState': { name: 'set_task_state', description: 'Moves a task to another state.', destructive: true, idempotent: true },
+			'api.tasks.addMessage': { name: 'add_message', description: "Adds a message to a task's chat.", destructive: false, idempotent: false },
 		})
 	})
 
@@ -270,6 +270,60 @@ describe('a tool the build refuses, by the name of its procedure', () => {
 		}
 	})
 
+	test('a name, a value or a check of its schemas that holds what its approver would not see', () => {
+		const hidden = (side: 'input' | 'output', text: string) => [
+			`${at}: its ${side} holds an invisible character in '${text}', which the person approving it could not see (allowed: names, values and checks of visible characters)`,
+		]
+		const takes = (field: z.ZodType) =>
+			group((r) => r.query({ input: z.strictObject({ field }), output: Id, access: read, mcp: tool }).handle(() => ({ id: 'x' })))
+		const answers = (output: AnySchema) =>
+			group((r) =>
+				r.query({ output, access: read, mcp: tool }).handle(() => {
+					throw new Error('never called')
+				})
+			)
+		expect(takes(z.enum(['open', 'do\u200bne']))).toEqual(hidden('input', 'do\\u{200b}ne'))
+		expect(takes(z.literal('\u202eopen'))).toEqual(hidden('input', '\\u{202e}open'))
+		expect(takes(z.strictObject({ 'na\u200bme': z.string() }))).toEqual(hidden('input', 'na\\u{200b}me'))
+		expect(takes(z.record(z.enum(['k\u{e0041}']), z.string()))).toEqual(hidden('input', 'k\\u{e0041}'))
+		for (
+			const [check, words] of [
+				[z.string().startsWith('a\u200b'), 'starts with "a\\u{200b}"'],
+				[z.string().endsWith('a\u200b'), 'ends with "a\\u{200b}"'],
+				[z.string().includes('a\u200b'), 'contains "a\\u{200b}"'],
+				[z.string().regex(new RegExp('^a\u200b')), 'matches the regular expression ^a\\u{200b}'],
+			] as const
+		) {
+			expect(takes(check)).toEqual(hidden('input', words))
+		}
+		expect(answers(z.strictObject({ 'na\u200bme': z.string() }))).toEqual(hidden('output', 'na\\u{200b}me'))
+		expect(takes(z.enum(['čtení úkolů', 'two\nlines', '👍']))).toEqual([])
+		// What the source spells as an escape, the approver reads as one.
+		expect(takes(z.string().regex(/^a\u200b/))).toEqual([])
+	})
+
+	test('a query that issues share links, whose tool would say that it only reads', () => {
+		const contract = app.contract((c) => ({
+			shared: app.link('/shared', {
+				spa: 'dist/shared',
+				dimension: 'project',
+				grants: ['work.read'],
+				issuedBy: 'work.write',
+				maxDays: 7,
+				procedures: (l) => ({ read: l.query({ output: Id, access: { action: 'work.read' } }).handle(() => ({ id: 'x' })) }),
+			}),
+			api: c.rpc('/api', {
+				desk: app.group({ callers: ['agent'] }, (r) => ({
+					read: r.query({ input: Id, output: Id, access: { action: 'work.write', on: 'project', from: 'id' }, issues: 'shared', mcp: tool })
+						.handle(() => ({ id: 'x' })),
+				})),
+			}),
+		}))
+		expect(problemsOf(() => compileContract(contract, {}))).toEqual([
+			`${at}: is a query that issues share links of 'shared', and the tool of a query says that it only reads (allowed: a mutation)`,
+		])
+	})
+
 	test('two tools of one name', () => {
 		const twice = app.group({ callers: ['agent'] }, (r) => ({
 			first: r.query({ output: Id, access: read, mcp: tool }).handle(() => ({ id: 'x' })),
@@ -298,6 +352,17 @@ describe('a tool the build refuses, by the name of its procedure', () => {
 				]))))
 		})
 		expect(problem).toMatch(/^mcp: the tools' names, descriptions and schemas take \d+ bytes, more than 262144 /)
+	})
+
+	test('definitions over the limit in a stored contract, which only the build measures', () => {
+		const fields = Object.fromEntries(Array.from({ length: 4000 }, (_, index) => [`field_number_${index}_${'x'.repeat(60)}`, { type: 'boolean' }]))
+		const stored: ContractArtifact = JSON.parse(canonicalArtifactJson(artifact))
+		const wide = {
+			...stored,
+			endpoints: stored.endpoints.map((row) => (row.id === 'api.tasks.get' ? { ...row, output: { type: 'object', fields } } : row)),
+			mcpTools: { 'api.tasks.get': { name: 'get_task', description: 'Reads one task.' } },
+		}
+		expect(JSON.stringify(mcpToolDefinitions(parseContractArtifact(wide))).length).toBeGreaterThan(MCP_LIMITS.definitionBytes)
 	})
 
 	test('a file in, a file out and a redirect', () => {
@@ -399,9 +464,9 @@ describe('the definitions the proxy serves', () => {
 
 	test('come by name, each with its endpoint and its hints', () => {
 		expect([...definitions].map(([name, { endpoint, annotations }]) => [name, endpoint, annotations])).toEqual([
-			['add_message', 'api.tasks.addMessage', { readOnlyHint: false, destructiveHint: true, idempotentHint: false }],
+			['add_message', 'api.tasks.addMessage', { readOnlyHint: false, destructiveHint: false, idempotentHint: false }],
 			['get_task', 'api.tasks.get', { readOnlyHint: true }],
-			['set_task_state', 'api.tasks.setState', { readOnlyHint: false, destructiveHint: false, idempotentHint: true }],
+			['set_task_state', 'api.tasks.setState', { readOnlyHint: false, destructiveHint: true, idempotentHint: true }],
 			['tasks_list', 'api.tasks.list', { readOnlyHint: true }],
 		])
 	})

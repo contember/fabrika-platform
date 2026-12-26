@@ -1157,7 +1157,9 @@ other environment, before the provider prepares anything, and the write maps a r
   role: each role's actions, and once per action its endpoints, tables and member or link reach. They are additive
   fields; a console reads their absence as an older Control.
 - **An MCP tool is part of its endpoint (`compareTools`, `diff.ts`; ADR-0109).** `endpoint.tool` widens for a new tool,
-  in a first version too, narrows for a removed one, and is `neutral` for a changed name, description, hint or label. The
+  in a first version too, narrows for a removed one, and is `neutral` for a changed name, description, hint, label or
+  text of its input. All but the removal are `closer` for `off-road`, neutral ones too, so a protected environment waits;
+  the reason stands on the stored line, which an older Control reads. The
   description stands in the line whole and as a JSON string, because a model outside the installation reads it. The
   surface repeats the line under the note topic `tool`, and the endpoint's fragment of a plan entry holds the tool only
   when there is one, so every other entry keeps its hash.
