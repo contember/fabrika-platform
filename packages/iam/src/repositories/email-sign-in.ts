@@ -1,5 +1,5 @@
 import { type SqlDatabase } from '@fabrika/platform'
-import type { SqlChange, SqlDialect } from './audit'
+import type { SqlChange, SqlDialect, SqlGuard } from './audit'
 import { unixNow } from './sql'
 
 /** What spent an attempt: the link's page, or the code typed into the browser that asked. */
@@ -28,7 +28,8 @@ export interface EmailSignInAttemptRow {
 	/**
 	 * Moved back to `created_at` when a newer request of the same browser, or a revocation, ends the attempt, whether or not
 	 * its time has passed. Every use asks for an `expires_at` after `created_at`, so one that read its clock earlier, or on
-	 * a server whose clock runs behind, is refused too.
+	 * a server whose clock runs behind, is refused too. A revocation ends a spent attempt as well, because the login it
+	 * opens may still be on its way (`standingAttempt`).
 	 */
 	expires_at: number
 	consumed_at: number | null
@@ -56,9 +57,45 @@ export interface NewEmailSignInAttempt {
  */
 const OPEN = 'consumed_at IS NULL AND expires_at > created_at AND expires_at > ?'
 
+/** How long after it is spent an attempt may still open its login: a second factor's form lasts five minutes, by any server's clock. */
+const UNDER_WAY_SECONDS = 15 * 60
+
+/** The end of the attempts of `whose`, a condition on `email_sign_in_attempts`: the open ones, and the spent ones whose login may be on its way. */
+export function endAttemptsChange(whose: SqlChange): SqlChange {
+	return {
+		sql: `UPDATE email_sign_in_attempts SET expires_at = created_at
+			WHERE ${whose.sql} AND expires_at > created_at AND (consumed_at IS NULL OR consumed_at > ?) RETURNING id`,
+		binds: [...whose.binds, unixNow() - UNDER_WAY_SECONDS],
+	}
+}
+
+/**
+ * The end of every attempt of a person. `emailHash` is their address', so a request that has not named its person yet ends
+ * too, and its mail is never sent; null for a person without one.
+ */
+export function endPersonAttemptsChange(principalId: string, emailHash: string | null): SqlChange {
+	return endAttemptsChange({ sql: '(principal_id = ? OR (principal_id IS NULL AND email_hash = ?))', binds: [principalId, emailHash] })
+}
+
+/** Finds a row while nothing has ended the attempt `id`, spent or not, for the statements that open its login. */
+export function standingAttempt(id: string): SqlGuard {
+	return { sql: 'SELECT 1 FROM email_sign_in_attempts WHERE id = ? AND expires_at > created_at', binds: [id] }
+}
+
+/** The same answer for a row already read. The statement that spends it asks again. */
+export function isOpenAttempt(attempt: EmailSignInAttemptRow, now: number): boolean {
+	return attempt.consumed_at === null && attempt.expires_at > attempt.created_at && attempt.expires_at > now
+}
+
 /** The attempts to sign in by mail. Every change that decides a sign-in is one guarded statement, so a burst decides once. */
 export class EmailSignInRepository {
 	constructor(protected readonly db: SqlDatabase, protected readonly dialect: SqlDialect = 'sqlite') {}
+
+	/** Whether the attempt `id`, spent or not, may still open its login: nothing has ended it (`standingAttempt`). */
+	async stands(id: string): Promise<boolean> {
+		const { sql, binds } = standingAttempt(id)
+		return await this.db.prepare(sql).bind(...binds).first() !== null
+	}
 
 	/**
 	 * Open an attempt and end the browser's earlier ones, in one batch: the newest mail is the one that works. Another
@@ -97,12 +134,15 @@ export class EmailSignInRepository {
 		])
 	}
 
-	/** Name the person an open attempt may sign in. False when the attempt ended first, and then no mail may go out. */
-	async bindPrincipal(id: string, principalId: string): Promise<boolean> {
+	/**
+	 * Name the person an open attempt may sign in, and the `locale` their mail speaks, when they have one of their own.
+	 * False when the attempt ended first, and then no mail may go out.
+	 */
+	async bindPrincipal(id: string, principalId: string, locale: string | null = null): Promise<boolean> {
 		const result = await this.db
-			.prepare(`UPDATE email_sign_in_attempts SET principal_id = ?
+			.prepare(`UPDATE email_sign_in_attempts SET principal_id = ?, locale = COALESCE(?, locale)
 				WHERE id = ? AND principal_id IS NULL AND ${OPEN}`)
-			.bind(principalId, id, unixNow())
+			.bind(principalId, locale, id, unixNow())
 			.run()
 		return result.meta.changes > 0
 	}
@@ -146,16 +186,13 @@ export class EmailSignInRepository {
 	}
 
 	/**
-	 * The end of every open attempt of a person, as a change that whatever takes their sign-ins away groups with its own: a
-	 * mail sent a minute before must not sign them back in. `emailHash` is their address', so a request that has not named
-	 * its person yet ends too, and its mail is never sent; null for a person without one.
+	 * The end of every attempt of a person, as a change that whatever takes their sign-ins away groups with its own: a mail
+	 * sent a minute before must not sign them back in, nor a link just used whose second factor is still asked for
+	 * (`endPersonAttemptsChange`). The transaction starts with the principal's lock (`principalLockStatements`), as the one
+	 * that opens a login does (`createMailSession`).
 	 */
 	endForPrincipalChange(principalId: string, emailHash: string | null): SqlChange {
-		return {
-			sql: `UPDATE email_sign_in_attempts SET expires_at = created_at
-				WHERE (principal_id = ? OR (principal_id IS NULL AND email_hash = ?)) AND consumed_at IS NULL AND expires_at > created_at RETURNING id`,
-			binds: [principalId, emailHash],
-		}
+		return endPersonAttemptsChange(principalId, emailHash)
 	}
 
 	/** Prune attempts that ended before `olderThan` (cron). Returns the number removed. */

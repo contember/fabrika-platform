@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mailHtmlTokens, mailTemplateFormProblems, mailTemplateProblems } from '../mail'
+import { filledWordsNameAddress, mailHtmlTokens, mailTemplateFormProblems, mailTemplateProblems, MAX_SIGN_IN_INTRODUCTION_LENGTH } from '../mail'
 
 const TEXT = 'Join {{displayName}}: {{actionUrl}}'
 
@@ -206,4 +206,47 @@ describe("the addresses in an application's wording", () => {
 		expect(mailTemplateFormProblems('reset', template)).toEqual([])
 		expect(mailTemplateProblems('reset', template)).toHaveLength(2)
 	})
+})
+
+describe("an application's introduction to a sign-in e-mail", () => {
+	const template = { subject: 'Sign in to {{displayName}}', text: 'Welcome back to {{displayName}}.\n\nSee you soon.' }
+	const problems = (change: Partial<typeof template & { html: string }>): string[] => mailTemplateProblems('signIn', { ...template, ...change })
+
+	test('is a subject and plain words with the name of the application', () => {
+		expect(problems({})).toEqual([])
+	})
+
+	test('holds neither the link, the code nor any other value: IAM writes those', () => {
+		for (const name of ['actionUrl', 'code', 'appUrl', 'recipient', 'expiry']) {
+			for (const part of ['subject', 'text'] as const) {
+				expect(problems({ [part]: `Hello {{${name}}}` })).toEqual([
+					`the ${part} names {{${name}}}, which the signIn message does not fill (allowed: {{displayName}})`,
+				])
+			}
+		}
+	})
+
+	test('has no HTML, something to say, and an end', () => {
+		expect(problems({ html: '<p>Hello</p>' })).toEqual(['the HTML has no place in this message: IAM lays it out itself'])
+		expect(problems({ text: ' \n' })).toEqual(['the text is empty: it introduces the message'])
+		expect(problems({ text: 'x'.repeat(MAX_SIGN_IN_INTRODUCTION_LENGTH) })).toEqual([])
+		expect(problems({ text: 'x'.repeat(MAX_SIGN_IN_INTRODUCTION_LENGTH + 1) })).toHaveLength(1)
+	})
+
+	test('has no address, whole or made with the name', () => {
+		for (const words of ['Open https://pages.example.test/', '{{displayName}}.example', 'https://{{displayName}}']) {
+			for (const part of ['subject', 'text'] as const) {
+				expect(problems({ [part]: words })).toEqual([expect.stringContaining(`the ${part} names an address of its own`)])
+			}
+		}
+	})
+})
+
+test('filled words name an address where a value brings one, and none for a mailbox', () => {
+	for (const text of ['https://pages', 'Portal example.test', 'At 10.0.0.12', 'exam\u200bple.test']) {
+		expect([text, filledWordsNameAddress(text)]).toEqual([text, true])
+	}
+	for (const text of ['', 'Portal', 'Café Müller, s.r.o.', 'help@example.test', 'Welcome back. Sign in below.']) {
+		expect([text, filledWordsNameAddress(text)]).toEqual([text, false])
+	}
 })

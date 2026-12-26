@@ -106,13 +106,19 @@ describe('parseOidcSessionSeconds', () => {
 
 describe('sessionUsable and the OIDC cap', () => {
 	const config = {
-		authentication: { oidc: { enabled: true, sessionCapSeconds: CAP }, password: { enabled: true, minLengthFloor: PASSWORD_MIN_LENGTH_FLOOR } },
+		authentication: {
+			oidc: { enabled: true, sessionCapSeconds: CAP },
+			password: { enabled: true, minLengthFloor: PASSWORD_MIN_LENGTH_FLOOR },
+			email: { enabled: false, audience: 'external' as const, sessionSeconds: 90 * 86_400 },
+		},
 		localDevLogin: false,
 	}
 	const at = 1_000_000
 	const session = (authentication_method: AuthenticationMethod, signedInAgo: number) => ({
 		authentication_method,
 		signed_in_at: at - signedInAgo,
+		created_at: at - signedInAgo,
+		last_used_at: null,
 		expires_at: at + 30 * 24 * HOUR,
 	})
 
