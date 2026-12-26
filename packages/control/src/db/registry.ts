@@ -269,7 +269,8 @@ export class ControlRegistryRepository {
 	/**
 	 * With `protectedAt`, the update applies only while every protected environment of the app is one it names, at the
 	 * generation it names (a protection or a mode change advances it), judged in the same statement; `[]` while none is
-	 * protected. Null when the app is missing or, with it, when that no longer holds.
+	 * protected. With `ownedBy`, only while that is the owner, null for nobody. Null when the app is missing or when one of
+	 * them no longer holds.
 	 */
 	async updateApp(id: string, patch: {
 		repoUrl?: string
@@ -280,7 +281,10 @@ export class ControlRegistryRepository {
 		githubConnectionId?: string | null
 		githubInstallationId?: number | null
 		ownerId?: string | null
-	}, options: { readonly protectedAt?: readonly { readonly env: string; readonly generation: number }[] } = {}): Promise<AppRow | null> {
+	}, options: {
+		readonly protectedAt?: readonly { readonly env: string; readonly generation: number }[]
+		readonly ownedBy?: string | null
+	} = {}): Promise<AppRow | null> {
 		const judged = options.protectedAt ?? null
 		const known = judged === null || judged.length === 0
 			? ''
@@ -288,6 +292,8 @@ export class ControlRegistryRepository {
 		const unprotected = judged === null
 			? ''
 			: ` AND NOT EXISTS (SELECT 1 FROM app_envs WHERE app_envs.app_id = apps.id AND app_envs.protected = 1${known})`
+		// An owner is never the empty string, so it stands for nobody.
+		const owned = options.ownedBy === undefined ? '' : ` AND COALESCE(owner_id, '') = ?`
 		return this.d1
 			.prepare(`UPDATE apps SET
 				repo_url = COALESCE(?, repo_url),
@@ -298,7 +304,7 @@ export class ControlRegistryRepository {
 				github_connection_id = CASE WHEN ? = 1 THEN ? ELSE github_connection_id END,
 				github_installation_id = CASE WHEN ? = 1 THEN ? ELSE github_installation_id END,
 				owner_id = CASE WHEN ? = 1 THEN ? ELSE owner_id END
-				WHERE id = ?${unprotected} RETURNING *`)
+				WHERE id = ?${unprotected}${owned} RETURNING *`)
 			.bind(
 				patch.repoUrl ?? null,
 				patch.defaultBranch ?? null,
@@ -313,6 +319,7 @@ export class ControlRegistryRepository {
 				patch.ownerId ?? null,
 				id,
 				...(judged ?? []).flatMap((appEnv) => [appEnv.env, appEnv.generation]),
+				...(options.ownedBy === undefined ? [] : [options.ownedBy ?? '']),
 			)
 			.first<AppRow>()
 	}
@@ -748,6 +755,14 @@ export class ControlRegistryRepository {
 
 	async getAppEnv(appId: string, env: string): Promise<AppEnvRow | null> {
 		return this.d1.prepare('SELECT * FROM app_envs WHERE app_id = ? AND env = ?').bind(appId, env).first<AppEnvRow>()
+	}
+
+	/** The names of every environment of the installation; a whole row may hold a snapshot of over a megabyte. */
+	async listAppEnvNames(): Promise<Pick<AppEnvRow, 'app_id' | 'env'>[]> {
+		const { results } = await this.d1
+			.prepare('SELECT app_id, env FROM app_envs ORDER BY app_id, env')
+			.all<Pick<AppEnvRow, 'app_id' | 'env'>>()
+		return results
 	}
 
 	/** Every app environment owned by one statically composed provider. */
@@ -1480,23 +1495,34 @@ export class ControlRegistryRepository {
 	/**
 	 * Record the environment's suspension, or clear it with null, under its coordinate lock, only while its `suspended_at`
 	 * is still `expectedAt`, so of two concurrent calls only one owns the record. It changes no `generation`: nothing a
-	 * publication or a protection change compares depends on it. Null when the environment does not exist or the
-	 * comparison lost.
+	 * publication or a protection change compares depends on it. A caller that works under the environment's run lease
+	 * hands its `fence`: a repeated suspension keeps its time, so the comparison alone would let a caller that lost the
+	 * lease clear the record its successor stands on. Null when the environment does not exist, the comparison lost, or
+	 * the lease is no longer the caller's.
 	 */
 	async setAppEnvSuspension(
 		appId: string,
 		env: string,
 		suspension: { readonly at: number; readonly fromMode: 'open' | 'read-only' | null } | null,
 		expectedAt: number | null,
+		fence?: LeaseFence,
 	): Promise<AppEnvRow | null> {
-		const lock = coordinateLockStatements(this.d1, appId, env)
+		const held = fence === undefined ? [] : [runLeaseKey(appId, env), fence.holder, fence.nowMs]
+		const leading = [
+			...(fence === undefined
+				? []
+				: [this.d1.prepare('UPDATE deploy_locks SET holder = holder WHERE lock_key = ? AND holder = ? AND expires_at > ?').bind(...held)]),
+			...coordinateLockStatements(this.d1, appId, env),
+		]
 		const results = await this.d1.batch<AppEnvRow>([
-			...lock,
+			...leading,
 			this.d1.prepare(
-				'UPDATE app_envs SET suspended_at = ?, suspended_from_mode = ? WHERE app_id = ? AND env = ? AND suspended_at IS NOT DISTINCT FROM ? RETURNING *',
-			).bind(suspension?.at ?? null, suspension?.fromMode ?? null, appId, env, expectedAt),
+				`UPDATE app_envs SET suspended_at = ?, suspended_from_mode = ? WHERE app_id = ? AND env = ? AND suspended_at IS NOT DISTINCT FROM ?
+					${fence === undefined ? '' : 'AND EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)'}
+				RETURNING *`,
+			).bind(suspension?.at ?? null, suspension?.fromMode ?? null, appId, env, expectedAt, ...held),
 		])
-		return results[lock.length]?.results[0] ?? null
+		return results[leading.length]?.results[0] ?? null
 	}
 
 	/** The contract digest IAM accepted for the environment's schema; written under the environment's coordinate lock. */

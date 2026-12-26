@@ -66,6 +66,27 @@ describe('a read behind the view', () => {
 		expect(entry.snapshot).toMatchObject({ status: 'error', data: undefined, error: { kind: 'forbidden' } })
 	})
 
+	test('a refusal of anything but the person leaves what the page shows, beside it', async () => {
+		const { state, store, target, show } = world()
+		const entry = store.query(target('api.get'), undefined)
+		const list = store.pages(target('api.list'), {}, 1)
+		state.answer = () => ({ items: ['a'], next: null })
+		for (const shown of [entry, list]) {
+			show(shown)
+			await shown.load()
+		}
+		// A deploy may take another input, or answer in a form this page does not read.
+		for (const [status, type, kind] of [[400, 'validation', 'validation'], [409, 'conflict', 'conflict'], [422, 'other', 'other']] as const) {
+			state.answer = () => Promise.reject(refusal(status, type))
+			expect(await store.refresh(false)).toBe(false)
+			expect(entry.snapshot).toMatchObject({ status: 'error', data: { items: ['a'] }, error: { kind } })
+			expect(list.snapshot).toMatchObject({ status: 'error', items: ['a'], error: { kind } })
+		}
+		state.answer = () => Promise.reject(refusal(404, 'not-found'))
+		expect(await store.refresh(false)).toBe(true)
+		expect([entry.snapshot.data, list.snapshot.items]).toEqual([undefined, []])
+	})
+
 	test('what waits for a sign-in is read only when it is asked for again', async () => {
 		const { asked, state, store, target, show } = world()
 		const entry = store.query(target('api.get'), undefined)

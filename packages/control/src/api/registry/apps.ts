@@ -2,6 +2,7 @@ import type { AuthContext } from '@fabrika/auth'
 import type { AppDto, AppOptionalFields, CreateAppRequest, DeleteAppResponse, ListResponse, UpdateAppRequest } from '@fabrika/control-contract'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { gatePasses, isConsolePerson, requireHumanForProtectedDelete, requirePersonToRedirect } from '../../approval/human'
+import { absentStartingProtected } from '../../approval/requests/rules'
 import {
 	AppEnvChangedError,
 	AppEnvLeaseHeldError,
@@ -78,14 +79,17 @@ export async function updateAppUseCase(c: RegistryUseCaseContext, id: string, in
 	const patch = { ...(repoUrlChanged ? { repoUrl } : {}), ...fields, ...(bindingChanged ? sourceBinding : {}), ...owner }
 	// Every field but the owner decides what a deploy of the app runs, or where it comes from.
 	const changed = [...(repoUrlChanged ? ['repoUrl'] : []), ...(bindingChanged ? ['GitHub source binding'] : []), ...Object.keys(fields)]
-	const byKey = changed.length > 0 && !isConsolePerson(c.auth, c.admission)
-	const judged = byKey ? await requirePersonToChangeSource(c, id, changed) : undefined
+	const byKey = (changed.length > 0 || owner.ownerId !== undefined) && !isConsolePerson(c.auth, c.admission)
+	const judged = byKey ? await requirePersonToChangeApp(c, id, changed) : undefined
 	// A key's write applies only while the protected environments are the ones judged, at the generations judged, in the
-	// same statement, so a protect or a stricter mode after the check holds.
-	const row = await c.repositories.registry.updateApp(id, patch, judged === undefined ? {} : { protectedAt: judged })
-	if (row === null && byKey && (await c.repositories.registry.getApp(id)) !== null) {
-		await requirePersonToChangeSource(c, id, changed)
-		fail(409, `app ${id} changed while the request ran; retry`)
+	// same statement, so a protect or a stricter mode after the check holds. An owner replaces only the one read above.
+	const row = await c.repositories.registry.updateApp(id, patch, {
+		...(judged === undefined ? {} : { protectedAt: judged }),
+		...(owner.ownerId === undefined ? {} : { ownedBy: existing.owner_id }),
+	})
+	if (row === null && (await c.repositories.registry.getApp(id)) !== null) {
+		if (byKey) await requirePersonToChangeApp(c, id, changed)
+		failAppChanged(id)
 	}
 	if (row === null) fail(404, 'app not found')
 	const metadata = {
@@ -215,17 +219,26 @@ export function toBuilderAppDto(row: AppRow): AppDto {
 
 /**
  * Changing what a deploy of an app with a protected environment runs, or where it comes from, takes a person, unless
- * every protected environment's `registry` mode is `off` (ADR-0083 §3). Answers those environments at their generations.
+ * the `registry` mode of every one is `off` (ADR-0083 §3); one that does not exist yet but starts protected counts, as the
+ * gate counts it. With nothing `changed` but the owner, the gate let the write through, so the owner or the protection
+ * changed since, and it judges a retry again. Answers the protected environments that exist, at their generations.
  */
-async function requirePersonToChangeSource(
+async function requirePersonToChangeApp(
 	c: RegistryUseCaseContext,
 	appId: string,
 	changed: readonly string[],
 ): Promise<{ readonly env: string; readonly generation: number }[]> {
-	const protectedEnvs = (await c.repositories.registry.listAppEnvs(appId)).filter((row) => row.protected === 1)
-	const guarded = protectedEnvs.find((row) => !gatePasses(row, 'registry'))
+	const appEnvs = await c.repositories.registry.listAppEnvs(appId)
+	const protectedEnvs = appEnvs.filter((row) => row.protected === 1)
+	const absent = await absentStartingProtected(c.repositories.registry, appId, appEnvs)
+	const guarded = [...protectedEnvs, ...absent].find((row) => !gatePasses(row, 'registry'))
+	if (guarded !== undefined && changed.length === 0) failAppChanged(appId)
 	requirePersonToRedirect(c.auth, c.admission, guarded?.env ?? null, `its application's ${changed.join(', ')}`)
 	return protectedEnvs.map((row) => ({ env: row.env, generation: row.generation }))
+}
+
+function failAppChanged(appId: string): never {
+	fail(409, `app ${appId} changed while the request ran; retry`)
 }
 
 /** The fields of `appFields` whose value differs from the stored one. A `null` keeps the stored value (`updateApp`). */

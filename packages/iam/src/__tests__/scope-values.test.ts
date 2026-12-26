@@ -1,5 +1,5 @@
 import { type AppSchema, type DimensionValueSource, MAX_SCOPE_VALUE_SOURCE_BYTES } from '@fabrika/auth-core'
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { type AdminContext } from '../admin/context'
 import { adminUseCases } from '../admin/handlers'
 import { listScopeValuesUseCase, SCOPE_VALUE_KEY_TTL_SECONDS, type SourceFetch } from '../admin/scope-values'
@@ -117,6 +117,32 @@ function suite(label: string, backend: () => IamRepositories) {
 			expect(records[0]?.resourceId).toBe(credential?.id ?? '')
 			expect(records[0]?.principalId).toBe(f.person.id)
 			expect(JSON.stringify(records[0])).not.toContain(key)
+		})
+
+		test('no key is issued for an action the application holds through a relation only since the check', async () => {
+			const f = await fixture(backend())
+			await f.edit('w1')
+			const { audit } = f.repositories
+			const commit = audit.commit.bind(audit)
+			const write = spyOn(audit, 'commit').mockImplementationOnce(async (statements, actions) => {
+				write.mockRestore()
+				const declared = await f.putSchema({
+					scopes: [{ type: 'workspace' }],
+					actions: [],
+					relationActions: [{ action: 'notes.read' }],
+					roles: { reader: { name: 'Reader', permissions: [], via: { owner: ['notes.read'] } } },
+					contract: true,
+				})
+				expect(declared.status).toBe(200)
+				return commit(statements, actions)
+			})
+			const app = proxy()
+			expect(await listScopeValuesUseCase(f.context, { app: APP, scopeType: 'workspace' }, app.fetch)).toEqual({
+				source: 'unavailable',
+				reason: 'not_held',
+			})
+			expect(app.requests).toEqual([])
+			expect(await f.records()).toEqual([])
 		})
 
 		test('a global holder gets one global entry; a key never outlives the person losing the action', async () => {

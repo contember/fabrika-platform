@@ -52,6 +52,16 @@ jobs:
       - run: bun run release:publish
       - run: bun run release:registry-smoke
 
+  # The worker serves the runtime bundles of the agent-canvas version this tag publishes.
+  canvas-share:
+    needs: verify
+    uses: ./.github/workflows/canvas-share-deploy.yml
+    with:
+      env: prod
+    # inherit so the reusable workflow can resolve secrets; the env-scoped
+    # values (set on the `prod` environment) win over repo-level ones.
+    secrets: inherit
+
   # The procedure of examples/zerops-app/README.md, run once the release installs from npm.
   example-mirror:
     needs: publish

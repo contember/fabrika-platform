@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { environmentStateOf, EnvironmentStates, readableEnvironments, useEnvironmentStatesAcross } from '../../components/app/AppFrame'
 import { Clip } from '../../components/Clip'
 import { Icon } from '../../components/Icon'
+import { reloadable } from '../../components/Reloadable'
 import { SearchField } from '../../components/SearchField'
 import { Chip } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
@@ -27,7 +28,7 @@ export default createPage()
 		return { apps: apps.items, external: mayOpen(session, 'access/external-apps'), waiting: waitingByApp(approvals.data?.items ?? []) }
 	})
 	.route('/apps')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const [query, setQuery] = useState('')
 		const q = query.trim().toLowerCase()
 		const filtered = useMemo(
@@ -124,7 +125,7 @@ export default createPage()
 				</Table>
 			</>
 		)
-	})
+	}))
 
 /** One application's environment list as the page has it: each is asked on its own, after the list renders. */
 export type EnvironmentsRead =

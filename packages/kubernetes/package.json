@@ -1,7 +1,7 @@
 {
 	"name": "@fabrika/kubernetes",
 	"private": true,
-	"version": "0.9.0-dev.112",
+	"version": "0.9.0-dev.114",
 	"type": "module",
 	"exports": {
 		".": {

@@ -159,6 +159,23 @@ describe('the provider and the live connection', () => {
 		await page.unmount()
 	})
 
+	test('a caller that a failed read did not bring is asked for again with the next round', async () => {
+		const world = application('socket')
+		let broken = false
+		const page = await open(async (input, init) => {
+			if (broken && String(input).endsWith('/__fabrika-me.json')) return new Response(null, { status: 503 })
+			return await world.fetch(input, init)
+		})
+		await Socket.opened[0]?.hello()
+		broken = true
+		await Socket.opened[0]?.says({ type: 'access' })
+		expect(page.notes()?.textContent).toBe('success: First for nobody')
+		broken = false
+		await comesBack()
+		expect(page.notes()?.textContent).toBe('success: First for Ann')
+		await page.unmount()
+	})
+
 	test('a mount that names none, or a page that turned it off, connects nowhere and reads nothing by itself', async () => {
 		const none = application()
 		const page = await open(none.fetch)

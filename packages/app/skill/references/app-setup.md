@@ -19,20 +19,20 @@ the SPA is added with it.
 		"test": "bun test --isolate --pass-with-no-tests"
 	},
 	"dependencies": {
-		"@fabrika/app": "0.9.0-dev.112",
-		"@fabrika/db": "0.9.0-dev.112",
-		"@fabrika/provider-zerops": "0.9.0-dev.112",
-		"@fabrika/proxy-core": "0.9.0-dev.112",
-		"@fabrika/ui": "0.9.0-dev.112",
+		"@fabrika/app": "0.9.0-dev.114",
+		"@fabrika/db": "0.9.0-dev.114",
+		"@fabrika/provider-zerops": "0.9.0-dev.114",
+		"@fabrika/proxy-core": "0.9.0-dev.114",
+		"@fabrika/ui": "0.9.0-dev.114",
 		"kysely": "0.29.6",
 		"react": "^19.0.0",
 		"react-dom": "^19.0.0",
 		"zod": "^3.25.76"
 	},
 	"devDependencies": {
-		"@fabrika/check": "0.9.0-dev.112",
-		"@fabrika/cli": "0.9.0-dev.112",
-		"@fabrika/platform": "0.9.0-dev.112",
+		"@fabrika/check": "0.9.0-dev.114",
+		"@fabrika/cli": "0.9.0-dev.114",
+		"@fabrika/platform": "0.9.0-dev.114",
 		"@happy-dom/global-registrator": "^20.11.2",
 		"@types/bun": "^1.4.3",
 		"@types/react": "^19.0.0",
@@ -304,7 +304,8 @@ the build read it without running the file, and refuse a form they cannot settle
 `process.env`, another key). `provisioningSecret` names the application secret that holds the provisioning URL, which the
 human sets in Control per environment as a secret, never a variable, and which no `pipeline.secrets` or `pipeline.vars`
 names. The URL connects directly (no pooler) as a role that may create roles, with `sslmode=require`, `verify-ca` or
-`verify-full`, and a password of at least 20 characters. Each environment has a database of its own. `package.json` pins
+`verify-full`, and a password of at least 20 characters. On PlanetScale that is the branch's connection string on port
+5432, with its `<role>.<branch id>` login as the console shows it. Each environment has a database of its own. `package.json` pins
 `@fabrika/app` at `0.9.0-dev.113` or later.
 
 The deploy builds with `fabrika app build --provider=cloudflare --database=postgres`, migrates the environment's database

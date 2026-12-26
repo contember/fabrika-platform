@@ -171,7 +171,7 @@ application that does not choose Postgres.
     lease/cancel suites (review P2). It covers `set_config(..., true)`, `pg_backend_pid()` in the fence and
     `cancelInFlight`. If cancel by pid cannot work behind the pooler, the cancel path changes here.
 - **Touch points.** `packages/db/src/{hyperdrive,errors,testing}.ts`, `packages/db/package.json`,
-  `.github/workflows/*`, `scripts/check-ci*`. Backlog 232 is related.
+  `.github/workflows/*`, `scripts/test-backends.ts`. Backlog 232 is related.
 
 ### WU3 — roles, the environment marker, and migrations run by the platform (M)
 

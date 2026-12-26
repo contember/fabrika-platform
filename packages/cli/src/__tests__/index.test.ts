@@ -221,6 +221,23 @@ describe('installation capabilities', () => {
 		)
 	})
 
+	test('refuses every command of a provider that cannot hold the data jurisdiction the installation states', async () => {
+		const root = mkdtempSync(join(import.meta.dir, '.tmp-cli-'))
+		const before = process.env['GITHUB_WORKSPACE']
+		process.env['GITHUB_WORKSPACE'] = root
+		try {
+			const deploy = (provider: string) => runCli(['platform', 'deploy', `--provider=${provider}`, '--source-dir=fixture-checkout'])
+			await expect(deploy('zerops')).rejects.toThrow('FABRIKA_ZEROPS_PROJECT_ID')
+			writeFileSync(join(root, 'data-jurisdiction.json'), '{"jurisdiction":"eu"}')
+			await expect(deploy('zerops')).rejects.toThrow('zerops: this installation states a data jurisdiction in data-jurisdiction.json')
+			await expect(deploy('cloudflare')).rejects.toThrow('Missing --runner-config')
+		} finally {
+			if (before === undefined) delete process.env['GITHUB_WORKSPACE']
+			else process.env['GITHUB_WORKSPACE'] = before
+			rmSync(root, { recursive: true, force: true })
+		}
+	})
+
 	test('forwards a value-less provider flag verbatim, `--yes` included', async () => {
 		expect(parseCliArgs(['platform', 'install', '--provider=zerops', '--yes'])).toEqual({
 			area: 'platform',

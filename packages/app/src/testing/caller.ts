@@ -149,6 +149,9 @@ export function resolveGrants<C extends AnyContract>(contract: C, grants: readon
 			if (!Object.hasOwn(actions, grant.action)) {
 				throw new Error(`'${grant.action}' is not an action of the contract`)
 			}
+			if (contract.vocabulary.relationActions?.includes(grant.action)) {
+				throw new Error(`'${grant.action}' is held through a relation only, so IAM grants it to nobody: give the caller a role that holds it under via`)
+			}
 			return [{ action: grant.action, scope: scopeOf(grant.scope), source: 'grant' }]
 		}
 		const role = Object.hasOwn(roles, grant.role) ? roles[grant.role] : undefined

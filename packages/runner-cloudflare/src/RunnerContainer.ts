@@ -36,7 +36,7 @@ import {
 	type RunSettlementPorts,
 	settleRun,
 } from './run-outcome'
-import { assertRunnerInstance } from './runner-key'
+import { assertRunnerInstance, assertRunnerPlace } from './runner-key'
 import type { Env } from './worker-env'
 
 const DISPATCHED_AT = 'dispatchedAt'
@@ -58,6 +58,7 @@ export class RunnerContainer extends Container<Env> {
 	}
 
 	async startDeploy(runId: string, dryRun: boolean): Promise<void> {
+		assertRunnerPlace(this.ctx.id, this.env.FABRIKA_DATA_JURISDICTION)
 		await this.ownRun(runId)
 		await this.runGate.run(async () => {
 			await this.ctx.storage.put(DRY_RUN, dryRun)
@@ -127,6 +128,7 @@ export class RunnerContainer extends Container<Env> {
 
 	/** Start a database export job in this container, once: a repeated start changes nothing. */
 	async startExport(job: DatabaseExportJob): Promise<void> {
+		assertRunnerPlace(this.ctx.id, this.env.FABRIKA_DATA_JURISDICTION)
 		await this.ownRun(job.dump)
 		// Outside the gate, which a job that ended has closed.
 		if ((await this.dispatchedAt()) !== null) return

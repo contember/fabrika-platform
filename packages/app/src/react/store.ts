@@ -53,6 +53,9 @@ export function under(id: string, prefix: string): boolean {
 /** Whether a refusal says something about the query; no answer, and a server in trouble, do not. */
 const decides = (error: FabrikaError): boolean => error.kind !== 'other' || (error.status !== 0 && error.status !== 429 && error.status < 500)
 
+/** Whether it says that the person may not see what they did, or that it is gone. Of the others the page shows what it has. */
+const takesAway = (error: FabrikaError): boolean => error.kind === 'unauthenticated' || error.kind === 'forbidden' || error.kind === 'not-found'
+
 abstract class Entry<S extends { readonly status: QueryStatus; readonly error: FabrikaError | null; readonly fetching: boolean }> {
 	snapshot: S
 	protected sequence = 0
@@ -86,7 +89,9 @@ abstract class Entry<S extends { readonly status: QueryStatus; readonly error: F
 
 	/**
 	 * Reads again behind the view: the snapshot changes only when the answer does, so a form the page seeded from it is
-	 * left alone. A refusal takes the data away; a request that got no answer leaves it. True when it was answered.
+	 * left alone. A refusal of the person, and a row that is gone, take the data away. Another refusal, as of an input the
+	 * application takes no more after a deploy, stands beside it, and a request that got no answer changes nothing. True
+	 * when what the view shows is what stands now.
 	 */
 	abstract refresh(): Promise<boolean>
 }
@@ -118,11 +123,11 @@ export class QueryEntry extends Entry<QuerySnapshot> {
 		} catch (refusal) {
 			const error = this.mapError(refusal)
 			if (!decides(error)) return false
-			next = { status: 'error', data: undefined, error, fetching: false }
+			next = { status: 'error', data: takesAway(error) ? undefined : this.snapshot.data, error, fetching: false }
 		}
 		if (sequence !== this.sequence) return false
 		if (stableKey(next) !== stableKey(this.snapshot)) this.publish(next)
-		return true
+		return next.error === null || takesAway(next.error)
 	}
 }
 
@@ -183,7 +188,13 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 	async refresh(): Promise<boolean> {
 		if (this.snapshot.fetching) return false
 		const sequence = ++this.sequence
-		const refused = (error: FabrikaError): PagesSnapshot => ({ status: 'error', items: [], next: null, error, fetching: false, loadingMore: false })
+		const refused = (error: FabrikaError): PagesSnapshot => ({
+			...(takesAway(error) ? { items: [], next: null } : { items: this.snapshot.items, next: this.snapshot.next }),
+			status: 'error',
+			error,
+			fetching: false,
+			loadingMore: false,
+		})
 		let read: PagesSnapshot
 		try {
 			read = await this.#read(sequence) ?? refused(NOT_A_PAGE)
@@ -194,7 +205,7 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 		}
 		if (sequence !== this.sequence) return false
 		if (stableKey(read) !== stableKey(this.snapshot)) this.publish(read)
-		return true
+		return read.error === null || takesAway(read.error)
 	}
 
 	#refuse(error: FabrikaError): void {

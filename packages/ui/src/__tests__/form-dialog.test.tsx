@@ -119,6 +119,62 @@ describe('useForm with a Field', () => {
 		expect(input('title').value).toBe('Printers, third floor')
 	})
 
+	describe('of a row that says its version', () => {
+		const row = (title: string, version: number, value = '1') => ({ title, value, version })
+		const saves: unknown[] = []
+		function Edit({ title, value, version }: ReturnType<typeof row>) {
+			const form = useForm(dealSchema, { title, value, stage: 'lead' }, { version })
+			return (
+				<form
+					onSubmit={(event) => {
+						event.preventDefault()
+						saves.push({ title: form.values.title, value: form.values.value, expectVersion: form.version })
+					}}
+				>
+					<Field label="Title" {...form.field('title')}>
+						<Input />
+					</Field>
+					<Field label="Value" {...form.field('value')}>
+						<Input />
+					</Field>
+					<button type="button" onClick={form.reset}>Start over</button>
+				</form>
+			)
+		}
+		const saved = async () => {
+			await submit(document)
+			return saves.at(-1)
+		}
+
+		test('what was typed outlives a change of somebody else, and is saved over the version it was typed over', async () => {
+			mounted = await mount(<Edit {...row('Printers', 1)} />)
+			await type(input('title'), 'Mine')
+			await mounted.render(<Edit {...row('Theirs', 2)} />)
+			// The one the application refuses: with the new version, `Mine` would write over `Theirs`, which nobody here saw.
+			expect(await saved()).toEqual({ title: 'Mine', value: '1', expectVersion: 1 })
+			await mounted.render(<Edit {...row('Theirs', 3, '9')} />)
+			expect(await saved()).toEqual({ title: 'Mine', value: '1', expectVersion: 1 })
+			await click(byText(document, 'button', 'Start over', HTMLButtonElement))
+			expect(await saved()).toEqual({ title: 'Theirs', value: '9', expectVersion: 3 })
+		})
+
+		test('one that nobody edited follows the row, also where only its version changed', async () => {
+			mounted = await mount(<Edit {...row('Printers', 1)} />)
+			await mounted.render(<Edit {...row('Theirs', 2)} />)
+			expect(await saved()).toEqual({ title: 'Theirs', value: '1', expectVersion: 2 })
+			await mounted.render(<Edit {...row('Theirs', 3)} />)
+			expect(await saved()).toEqual({ title: 'Theirs', value: '1', expectVersion: 3 })
+		})
+
+		test('one whose own save came back goes on from it', async () => {
+			mounted = await mount(<Edit {...row('Printers', 1)} />)
+			await type(input('title'), 'Mine')
+			await mounted.render(<Edit {...row('Mine', 2)} />)
+			await type(input('value'), '5')
+			expect(await saved()).toEqual({ title: 'Mine', value: '5', expectVersion: 2 })
+		})
+	})
+
 	test('initial values built on every render, a list and a day among them, keep what was typed', async () => {
 		interface Tagged {
 			readonly title: string

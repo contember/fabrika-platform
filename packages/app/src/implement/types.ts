@@ -32,6 +32,8 @@ export interface RequestContext<P> {
 	/**
 	 * Aborts when the client leaves or the request outlives its time limit (`limits.timeoutMs`, `REQUEST_BUDGET_MS` by
 	 * default); its transaction then rolls back. Pass it to every outbound call, so the call stops with the request.
+	 * A webhook delivery's aborts on its time limit alone, and a handler that returns after it still commits: throw
+	 * (`throwIfAborted()`) when work is left, so the sender's next attempt runs it again.
 	 */
 	readonly signal: AbortSignal
 	/** The client the proxy saw. Information to record, never a check. */

@@ -336,6 +336,37 @@ describe('what stops the run', () => {
 		await refused(lost, 'restore it')
 	})
 
+	test('is an install that would take away the claims a sign-in must carry, before it asks, until the operator says so', async () => {
+		const run = platform()
+		const oidc = { issuer: 'https://sso.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret' }
+		const requiring = (requiredClaims: string): GcpInstallationChoices => ({
+			...choices,
+			authentication: { passwordEnabled: false, oidc: { ...oidc, requiredClaims } },
+		})
+		await applyGcpPlatform(run.release('a', { choices: requiring('{"hd":"example.com"}') }))
+		const before = run.changes.length
+		const unasked = async () => {
+			throw new Error('the operator was asked')
+		}
+		const open: GcpInstallationChoices = { ...choices, authentication: { passwordEnabled: false, oidc } }
+		for (const forgotten of [open, { ...choices, authentication: { passwordEnabled: true } } as const]) {
+			await expect(applyGcpPlatform(run.release('a', { choices: forgotten, approve: unasked }))).rejects.toThrow('--remove-oidc-required-claims')
+		}
+		expect([run.changes.length, run.versions.length]).toEqual([before, 1])
+		// Other claims are named, so they replace the ones held; an upgrade keeps them.
+		await applyGcpPlatform(run.release('a', { choices: requiring('{"hd":"example.org"}') }))
+		await applyGcpPlatform(run.release('a'))
+		expect(run.versions).toHaveLength(2)
+		expect(run.versions.at(-1)).toContain('example.org')
+		// Said once, it is done: the same command again, as after a run that stopped, finds nothing to take away.
+		const removal = { operation: { kind: 'install', choices: open, removesRequiredClaims: true } } as const
+		await applyGcpPlatform(run.release('a', removal))
+		expect(run.versions.at(-1)).not.toContain('requiredClaims')
+		await applyGcpPlatform(run.release('a', removal))
+		await applyGcpPlatform(run.release('a', { choices: open }))
+		expect(run.versions).toHaveLength(3)
+	})
+
 	test('is a host an application holds, before the choices are written', async () => {
 		const taken = platform()
 		const request = { name: gcpHostResource(hosts.control), host: hosts.control, labels: gcpHostLabels('shared', 'prod') }

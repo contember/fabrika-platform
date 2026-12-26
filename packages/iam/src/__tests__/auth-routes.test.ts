@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { exportJWK, generateKeyPair } from 'jose'
 import { handleAuth } from '../auth/routes'
 import type { RequestContext } from '../env'
-import { OidcClient, type OidcIdentity, type OidcMetadata } from '../oidc'
+import { type IdTokenVerification, OidcClient, type OidcIdentity, type OidcMetadata } from '../oidc'
 import { hashToken } from '../secret'
 import { createHarness, type Harness, seedUser } from './helpers/harness'
 
@@ -36,15 +36,23 @@ const IDP_METADATA: OidcMetadata = {
 class FakeOidc extends OidcClient {
 	constructor(private readonly identity: OidcIdentity | null) {
 		super(
-			{ issuer: 'https://idp.test', clientId: 'x', clientSecret: 'y', redirectUri: `${ISSUER}/auth/callback`, scopes: '', requireVerifiedEmail: true },
+			{
+				issuer: 'https://idp.test',
+				clientId: 'x',
+				clientSecret: 'y',
+				redirectUri: `${ISSUER}/auth/callback`,
+				scopes: '',
+				requireVerifiedEmail: true,
+				requiredClaims: new Map(),
+			},
 			{ metadata: IDP_METADATA },
 		)
 	}
 	override async exchangeCode(): Promise<string | null> {
 		return 'fake-id-token'
 	}
-	override async verifyIdToken(): Promise<OidcIdentity | null> {
-		return this.identity
+	override async verifyIdToken(): Promise<IdTokenVerification> {
+		return this.identity === null ? { ok: false, reason: 'invalid' } : { ok: true, identity: this.identity }
 	}
 }
 

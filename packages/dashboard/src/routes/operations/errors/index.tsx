@@ -1,5 +1,6 @@
 import { createPage } from '@buzola/router'
 import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
+import { reloadable } from '../../../components/Reloadable'
 import { mayDo } from '../../../lib/console-access'
 import { consoleSession } from '../../../lib/session'
 import { operationsClient } from '../../../operations/client'
@@ -22,7 +23,7 @@ export default createPage()
 		return { issues, filters, sources: sources.items, triages: mayDo(access, OPERATIONS_ACTIONS.TRIAGE) }
 	})
 	.route('/operations/errors')
-	.render(({ data, invalidate }) => (
+	.render(reloadable(({ data, invalidate }) => (
 		<>
 			<PageHead title="Errors" description="Grouped failures ordered by recency and operator attention." />
 			<ErrorsView
@@ -51,4 +52,4 @@ export default createPage()
 					: {})}
 			/>
 		</>
-	))
+	)))
