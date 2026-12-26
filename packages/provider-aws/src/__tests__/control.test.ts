@@ -65,7 +65,7 @@ const PROXY_SOURCE = { repository: { owner: 'contember', name: 'fabrika-platform
 /** The namespace the environment is placed in, and what its stack names. */
 const PROXY_GROUP = 'sg-0123456789abcdef7'
 const SERVICE_CONNECT = 'arn:aws:servicediscovery:eu-central-1:123456789012:namespace/ns-abcdefghij123456'
-const NAMESPACE: ProviderDeploymentNamespace = {
+const namespacePinnedTo = (proxyCommitSha: string): ProviderDeploymentNamespace => ({
 	id: 'shared',
 	env: 'prod',
 	target: {
@@ -77,10 +77,11 @@ const NAMESPACE: ProviderDeploymentNamespace = {
 			stackName: 'fabrika-ns-6-shared-prod',
 			sizing: 'cheap',
 			proxyRepository: 'contember/fabrika-platform',
-			proxyCommitSha: PROXY_SOURCE.commitSha,
+			proxyCommitSha,
 		}),
 	},
-}
+})
+const NAMESPACE = namespacePinnedTo(PROXY_SOURCE.commitSha)
 /** The notes contract without what this version refuses: a database, jobs, file collections. */
 const contract = { ...notesArtifact, tables: {}, jobs: {}, files: {}, fileKinds: {} }
 const access: ProviderApprovedAccess = { contract, contractDigest: contractDigest(contract), schema: schemaFromContract(contract), checker: '0.9.1' }
@@ -794,6 +795,17 @@ describe('the AWS control provider', () => {
 		expect(() => validate({ environment: environmentOf(), access })).not.toThrow()
 		expect(() => validate({ environment: environmentOf(), access: { ...access, contract: notesArtifact } })).toThrow('not deployed on AWS yet')
 		expect(() => validate({ environment: environmentOf({ env: 'prod_x' }), access })).toThrow('not one this provider names')
+	})
+
+	test("a procedure that needs a live session is refused before Control publishes it while the namespace's proxy is of an older source", () => {
+		const validate = new Fake().provider().validateAccess ?? fail
+		const [first, ...rest] = contract.endpoints
+		if (first === undefined) throw new Error('the fixture declares no endpoint')
+		const live: ProviderApprovedAccess = { ...access, contract: { ...contract, endpoints: [{ ...first, session: 'live' }, ...rest] } }
+		const [current, older] = [NAMESPACE, namespacePinnedTo('e'.repeat(40))]
+		expect(() => validate({ environment: environmentOf({ namespace: current }), access: live })).not.toThrow()
+		expect(() => validate({ environment: environmentOf({ namespace: older }), access })).not.toThrow()
+		expect(() => validate({ environment: environmentOf({ namespace: older }), access: live })).toThrow('re-pins no namespace yet')
 	})
 
 	test('credentials that expire before the source URL fail the run before the build starts', async () => {

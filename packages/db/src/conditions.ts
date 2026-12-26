@@ -108,6 +108,26 @@ const CONNECTIVES = freeze(['anyOf', 'allOf', 'not', 'some', 'none'])
  */
 export type HopRule = (from: string, column: string, to: string, key: string, backward: boolean) => boolean
 
+/** Whether a condition is settled by the row's own columns, whatever the time: only such a one can be judged in a trigger. */
+export function byRowAlone(condition: ConditionModel): boolean {
+	switch (condition.kind) {
+		case 'all':
+		case 'any':
+			for (let index = 0; index < condition.terms.length; index++) {
+				const term = condition.terms[index]
+				if (term !== undefined && !byRowAlone(term)) return false
+			}
+			return true
+		case 'not':
+			return byRowAlone(condition.term)
+		case 'some':
+			return false
+		case 'test':
+			// A literal or a list of them; the one object is the statement's clock.
+			return condition.hops.length === 0 && (typeof condition.value !== 'object' || isArray(condition.value))
+	}
+}
+
 /** Parses `input` as a condition over `table`. `hops` is the rule a path's foreign keys are held to. */
 export function parseCondition(
 	input: unknown,

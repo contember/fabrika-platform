@@ -33,6 +33,20 @@ export const liveContract = defineApp(liveVocabulary, liveTables).contract((c) =
 
 export const liveApp = () => serve(liveContract, { database: scoped(liveTables) })
 
+const quietVocabulary = defineVocabulary({
+	app: 'notes',
+	dimensions: { workspace: {}, note: { in: 'workspace' } },
+	actions: { 'notes.read': 'Read' },
+	roles: {},
+})
+const quietTables = defineTables(quietVocabulary, columns)({
+	notes: { scope: { dimension: 'note', key: 'id', in: { dimension: 'workspace', column: 'workspace_id' } }, actions: { read: 'notes.read' } },
+})
+
+/** The same application before it turned `realtime` on. */
+export const quietApp = () =>
+	serve(defineApp(quietVocabulary, quietTables).contract((c) => ({ health: c.health('/healthz') })), { database: scoped(quietTables) })
+
 const Person = z.strictObject({ person: z.string() })
 
 /** The same with `POST /api/people.remove`, which waits for `commit` after it asked to end somebody's connections. */

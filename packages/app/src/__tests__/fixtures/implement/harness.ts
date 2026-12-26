@@ -273,6 +273,7 @@ export function bootApp(app: ContractImplementation, options: Partial<BootOption
 		jobs: runtime.jobs,
 		stopKicks: runtime.stopKicks,
 		runStep: runtime.runStep,
+		liveTables: runtime.liveTables,
 		release: runtime.release,
 	}
 }

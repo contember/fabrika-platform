@@ -12,9 +12,9 @@ import {
 	API_KEY_PREFIX,
 	buildAccessClaims,
 	buildResourceAccessClaims,
-	canonicalArtifactJson,
 	CLIENT_ADDRESS_HEADER,
 	type ContractArtifact,
+	contractDigestText,
 	contractWorkloads,
 	FABRIKA_APP_ORIGIN,
 	FABRIKA_CONTRACT_DIGEST,
@@ -51,6 +51,8 @@ import {
 import type { Database } from '@fabrika/db'
 import { frameworkTablesOf, isScopedDatabase, type LeaseFence } from '@fabrika/db/framework'
 import { refuseInProduction } from '@fabrika/db/production'
+import { contractLiveTables } from '@fabrika/db/tables'
+import { testLiveTriggers } from '@fabrika/db/testing-live'
 import { MemoryEmailSender } from '@fabrika/email/memory'
 import type { FileObjectStore } from '@fabrika/platform'
 import { type IamGateway, REQUEST_ID_HEADER, stripFabrikaCookies } from '@fabrika/proxy-core'
@@ -400,7 +402,7 @@ function stripClientAsserted(headers: Headers): void {
  * JavaScript costs a test file about as much as everything else its kit does at boot.
  */
 export function kitContractDigest(artifact: ContractArtifact): string {
-	return `sha256:${createHash('sha256').update(canonicalArtifactJson(artifact)).digest('hex')}`
+	return `sha256:${createHash('sha256').update(contractDigestText(artifact)).digest('hex')}`
 }
 
 const NO_TABLES: Readonly<Record<string, never>> = Object.freeze({})
@@ -717,6 +719,7 @@ export function bootTestKit<C extends AnyContract>(
 			perms: Object.freeze(resolveGrants<AnyContract>(app.contract, grants)),
 			key: via === 'key' ? `${API_KEY_PREFIX}test_${credential}` : null,
 			cookie: via === 'session' ? `${SESSION_COOKIE}=${credential}` : null,
+			session: via === 'session' ? crypto.randomUUID() : null,
 		}
 		const link = callerOptions.link
 		const caller: TestCaller = kind === 'link'
@@ -823,8 +826,10 @@ export function bootTestKit<C extends AnyContract>(
 			...(caller.link === null ? {} : { link: { mount: caller.link.mount, chain: [...caller.link.chain] } }),
 			label: caller.label,
 			...(caller.email === null ? {} : { email: caller.email }),
+			// As `mintToken` signs a session's token; a person's key and an agent's grant carry no session.
+			...(agent !== undefined || typeof caller.session !== 'string' ? {} : { session: true, sessionId: caller.session }),
 			...(caller.kind === 'human' ? { affiliation: caller.affiliation } : {}),
-			...(terminal === null ? {} : { session: true, terminal: { id: terminal.id, label: terminal.label } }),
+			...(terminal === null ? {} : { terminal: { id: terminal.id, label: terminal.label } }),
 			permissions,
 			issuedAt: now,
 			expiresAt: Math.min(now + TOKEN_TTL_SECONDS, agent?.notAfter ?? Number.POSITIVE_INFINITY),
@@ -956,6 +961,7 @@ export function bootTestKit<C extends AnyContract>(
 			),
 			key,
 			cookie: null,
+			session: null,
 			kind: 'link',
 			app: null,
 			label: null,
@@ -1007,6 +1013,12 @@ export function bootTestKit<C extends AnyContract>(
 		},
 	}
 
+	// What a deploy puts in place for `realtime`, before the kit's first call: without it, no page would hear of a change.
+	// Without `realtime` the database gets none, also where an earlier kit of a live application had it.
+	const triggers = options.database === undefined
+		? null
+		: testLiveTriggers(options.database, artifact.realtime === true ? contractLiveTables(artifact) : {})
+	triggers?.catch(() => {})
 	// The requests, job runs and due-job runs still running: a takeover waits for them, since they read the binding it moves.
 	const running = new Set<Promise<void>>()
 	let retired = false
@@ -1017,7 +1029,7 @@ export function bootTestKit<C extends AnyContract>(
 				new Error(`this test kit of '${name}' was replaced by a later testKit of the same application in this process; use that one`),
 			)
 		}
-		const result = work()
+		const result = triggers === null ? work() : triggers.then(work)
 		const settled = result.then(() => undefined, () => undefined)
 		running.add(settled)
 		void settled.then(() => running.delete(settled))

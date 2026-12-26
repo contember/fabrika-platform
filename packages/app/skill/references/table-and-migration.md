@@ -254,6 +254,9 @@ CREATE TRIGGER tasks_done_clears_overdue BEFORE UPDATE ON tasks
 	FOR EACH ROW EXECUTE FUNCTION tasks_done_clears_overdue();
 ```
 
+Names that start with `fabrika_live_` are the framework's own triggers, which it keeps by the table policies. A migration
+neither writes nor drops one.
+
 The platform's build runs `fabrika db codegen --verify` on a database it migrates from scratch; it fails when the
 committed `schema.generated.ts` is stale, or the schema holds database code that no migration declares.
 
@@ -360,6 +363,17 @@ export const tables = defineTables(vocabulary, columns)({
 - A column has one write action. A state that two actions change is two columns: in `references/public-intake.md` the
   link holder's `candidates.verify` sets `verified_at`, HR's `candidates.review` sets `status`, and `logic.ts` derives
   the stage HR sees from both (`stageOf`).
+- `live` says what open pages hear of the table's changes, in an application with `realtime` (`references/spa.md`). Leave
+  it out: whoever may read a changed row or column is told that it changed, and nobody else is. Five cases need it.
+  `live: { ignore: ['last_opened_at'] }` for a column that changes often and that no page shows; `live: { person:
+  '<column>' }` for rows that others may read but that concern only the person named there; `live: false` for a table no
+  page shows, such as a log; `live: { published: { when: { state: { eq: 'out' } }, columns: ['title'] } }` for what a
+  public or guest page shows of a table its reader may not read, where `when` reads the row alone; `live: { readers:
+  ['<relation>'] }` for rows a view lists (`access`), whose readers are otherwise not told: the view is then asked after
+  every transaction that wrote the table, so declare it for a conversation and not for a list that may be 15 s old. A row
+  condition that reads another table is not told: its pages read again by the clock. A migration that drops a column the
+  policy still reads fails the deploy (`live_triggers_missing`), and so does one that retypes a column a `when` compares
+  while the policy keeps the old literal (`live_triggers_unfit`).
 - An audit or history table is an ordinary child table that a handler writes in its own transaction:
   `project_exports` logs each export of a project's tasks, so its insert action is the export's read action
   (`references/endpoint.md`). The log of an export across every record is an application table instead

@@ -1046,6 +1046,7 @@ interface StepDatabase {
 	 */
 	readonly written: { runtimeRole: string | null; moved: boolean }
 	readonly migrations: DatabaseMigrations
+	readonly contract: ContractArtifact
 	/** The schema marker's installation: the host of the installation's IAM issuer, absent outside an installation. */
 	readonly installation: string | undefined
 }
@@ -1452,6 +1453,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				secret: database.declared.provisioningSecret,
 				provisioningUrl: run.databaseProvisioningUrl,
 				migrations: database.migrations,
+				contract: database.contract,
 				api: { accountId: credentials.accountId, apiToken: credentials.apiToken, fetch: cf.cloudflareApi },
 				provisioner: cf.databaseProvisioner ?? platformDatabaseProvisioner,
 				dryRun,
@@ -1940,13 +1942,14 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 			managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? '',
 			run.signal,
 		),
-		database: databaseRuntime === null || database === null
+		database: databaseRuntime === null || database === null || contract === null
 			? null
 			: {
 				declared: database,
 				runtime: databaseRuntime,
 				written: { runtimeRole: null, moved: false },
 				migrations: await databaseMigrations(options.prebuilt, loaded.cwd, cf),
+				contract,
 				installation: markerInstallation(run),
 			},
 		notices: [],

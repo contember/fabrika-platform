@@ -11,13 +11,16 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod/v4'
 import type { Primitive } from './description'
+import type { LiveTables } from './live-tables'
+import { sqliteLiveTriggers } from './live-triggers'
 import { FILES_TABLE, FRAMEWORK_MIGRATION_BUNDLE } from './migrations'
 import { SQLITE_FRAMEWORK_MIGRATIONS, SQLITE_NOW_FORMAT } from './migrations-sqlite'
 import { refuseInProduction } from './production'
 import { openSqlite, type SqliteValue } from './sqlite'
 import { bunSqliteStorage } from './sqlite-bun'
-import { migrateSqlite, type SqliteMigrationBundle } from './sqlite-migrate'
+import { migrateSqlite, planSqliteMigrations, type SqliteMigrationBundle } from './sqlite-migrate'
 import type { TableProbe } from './store'
+import { takesLiveTriggers } from './testing-live'
 import {
 	type CheckConstraint,
 	checkLimit,
@@ -69,6 +72,8 @@ export interface TestDatabaseOptions {
 	readonly label: string
 	/** A database migrated and seeded once (`testDatabaseTemplate`), which this one starts as a copy of. */
 	readonly template?: TestDatabaseTemplate
+	/** What the contract tells of its tables' changes (`contractLiveTables`): the database gets the triggers a deploy gives it. */
+	readonly live?: LiveTables
 }
 
 /** A migrated database with its base seed, as an image every `testDatabase({ template })` copies. */
@@ -110,7 +115,7 @@ async function migratedDatabase(migrations: SqliteMigrationBundle['migrations'],
  * copy of: in milliseconds, without migrating or seeding again.
  */
 export async function testDatabaseTemplate(
-	options: Omit<TestDatabaseOptions, 'template'> & { readonly seed?: (database: TestDatabase) => Promise<void> },
+	options: Omit<TestDatabaseOptions, 'template' | 'live'> & { readonly seed?: (database: TestDatabase) => Promise<void> },
 ): Promise<TestDatabaseTemplate> {
 	refuseInProduction(MODULE)
 	const { database, sqlite, migrations } = await openTestDatabase({ migrations: options.migrations, label: options.label })
@@ -569,6 +574,16 @@ async function openTestDatabase(
 		migratedImages.set(key, sqlite.serialize())
 	}
 	const storage = bunSqliteStorage(sqlite)
+	const installLive = async (live: LiveTables): Promise<void> => {
+		const bundles = [
+			{ bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: SQLITE_FRAMEWORK_MIGRATIONS },
+			{ bundle: APPLICATION_MIGRATION_BUNDLE, migrations },
+		]
+		const target = { exec: storage.sql.exec, transactionSync: <T>(fn: () => T): T => storage.transactionSync(fn) }
+		const plan = await planSqliteMigrations(target, bundles, sqliteLiveTriggers(live))
+		plan.apply()
+	}
+	if (options.live !== undefined) await installLive(options.live)
 	const exec: Exec = (query, ...bindings) => storage.sql.exec(query, ...bindings).toArray()
 	const columns = readColumns(exec)
 	const withoutRowid = new Set(
@@ -691,6 +706,7 @@ async function openTestDatabase(
 		},
 	}
 	const database = openSqlite(storage)
+	takesLiveTriggers(database, installLive, options.live)
 	return {
 		database: {
 			...testSeeding(backend),

@@ -45,6 +45,7 @@ import {
 } from '@fabrika/auth-core'
 import type { AzureTokenSource } from '@fabrika/platform-node/azure-identity'
 import {
+	assertProxyReadsLiveSessions,
 	cancelRun,
 	type ControlProvider,
 	decodeEnvelope,
@@ -398,7 +399,9 @@ export function createAzureControlProvider(options: AzureControlProviderOptions)
 			targetOf(environment)
 			resourcesOf(environment)
 			// A placement of another installation never becomes the approved one either.
-			if (environment.namespace !== undefined) checkAzureNamespaceTarget(environment.namespace, installation)
+			if (environment.namespace === undefined) return
+			const { proxyCommitSha } = checkAzureNamespaceTarget(environment.namespace, installation)
+			assertProxyReadsLiveSessions(environment.namespace.id, access, { pinned: proxyCommitSha, current: proxySource.commitSha, repins: true })
 		},
 		resolveSource: async (input) => {
 			input.signal.throwIfAborted()

@@ -4,6 +4,8 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { acquireMigrationLock, grantRuntimeRole, normalizeDefaultPrivileges } from './application-postgres-grants'
 import { DATABASE_CODE_FAILURE, databaseCodeCheck } from './database-code'
+import { LIVE_OFF_SETTING } from './live-trigger-names'
+import { dropBrokenLiveTriggers, installLiveTriggers, type LiveTriggersStep, named, refuseForeign, refuseUnread } from './live-triggers'
 import { classifyMigrations, type DatabaseObject, migrationManifest } from './migration-classify'
 import { refusedStatement } from './migration-sql'
 import { PostgresMigrationError } from './postgres-migration-error'
@@ -52,11 +54,19 @@ export interface PostgresApplicationMigrationSettings {
 	runtimeRole?: string
 	/** An environment's second runtime slot, granted and verified exactly as `runtimeRole`, after it (ADR-0065 §10). */
 	standbyRole?: string
+	/**
+	 * The live triggers of the contract that is deployed (ADR-0106), brought into place after the last file: none for a
+	 * contract without `realtime`. Absent where the caller has no contract at hand, which leaves them as they are.
+	 */
+	liveTriggers?: LiveTriggersStep
 	/** How long the runner waits for the migration lock; any session may take an advisory lock, so the wait is bounded. */
 	advisoryLockTimeoutMs?: number
 }
 
 export { PostgresMigrationError }
+
+/** How the name of the framework's migration that creates the table of changes ends, whatever its number. */
+const LIVE_CHANGES_MIGRATION = '_live_changes.sql'
 
 export interface ReadPostgresMigrationBundleOptions {
 	name: string
@@ -174,6 +184,11 @@ export async function applyPostgresMigrations(
 			verifyChecksums(plan.bundles, applied)
 			manifests = classifyApplicationPlan(plan.bundles, applied, plan.application)
 		}
+		const files = new Set(plan.bundles.flatMap((bundle) => bundle.migrations.map(({ name }) => postgresMigrationIdentity(bundle.name, name))))
+		// Whether a later release migrated the database, as after a rollback.
+		const ahead = [...applied.keys()].some((identity) => !files.has(identity))
+		if (plan.application?.liveTriggers?.functions === null) await refuseUnread(db, plan.application.schema)
+		else if (plan.application?.liveTriggers !== undefined && !ahead) await refuseForeign(db, plan.application.schema)
 		await ensureLedger(db, plan)
 		if (plan.application?.runtimeRole !== undefined) await normalizeDefaultPrivileges(db, plan.application.schema)
 		for (const bundle of plan.bundles) {
@@ -188,6 +203,7 @@ export async function applyPostgresMigrations(
 						db.prepare(migration.sql),
 						db.prepare(guardCheck(plan.application)),
 						...databaseCodeStatements(db, plan.application, manifests.get(identity) ?? []),
+						...(plan.application === undefined ? [] : [db.prepare(dropBrokenLiveTriggers(plan.application.schema))]),
 						ledgerInsert(db, plan, bundle.name, migration, (options.now ?? unixNow)()),
 					])
 				} catch (error) {
@@ -216,6 +232,7 @@ export async function applyPostgresMigrations(
 				await grantRuntimeRole(db, plan.application.schema, plan.ledgerTable, plan.application.standbyRole)
 			}
 		}
+		await installLive(db, plan, ahead)
 	} catch (error) {
 		migrationFailed = true
 		migrationError = error
@@ -232,6 +249,40 @@ export async function applyPostgresMigrations(
 	if (migrationFailed) throw migrationError
 	if (unlockFailed) throw new Error('Postgres migration advisory unlock failed')
 	return fresh
+}
+
+/**
+ * The last step, under the same lock and limits as a file. After the runtime role's grants: the triggers write a table with
+ * the rights of whoever writes the row, and the release that still serves is one. A live table left without its
+ * triggers fails the run, so no deploy ends well with pages that are told nothing. Only a database ahead of the release,
+ * as after a rollback, may have what they do not fit: the release then runs with those pages asking by the clock.
+ *
+ * On Cloudflare the functions are of the platform's release and the framework's files of the application's (ADR-0062). One
+ * from before the table of changes reads nothing of it, and has none unless a later release made it: it gets no triggers.
+ */
+async function installLive(db: SqlDatabase, plan: PostgresMigrationPlan, ahead: boolean): Promise<void> {
+	const { application } = plan
+	if (application?.liveTriggers === undefined) return
+	const { functions: wanted, log } = application.liveTriggers
+	if (wanted === null) return
+	const tells = plan.bundles.some((bundle) =>
+		bundle.name === application.frameworkBundle && bundle.migrations.some(({ name }) => name.endsWith(LIVE_CHANGES_MIGRATION))
+	)
+	if (wanted.length > 0 && !tells) {
+		log?.('no live triggers: the framework release of the application has no table for what they tell, so its open pages ask by the clock')
+	}
+	const functions = tells ? wanted : []
+	try {
+		const settings = () => applicationSettings(db, application)
+		const { changed, removed, foreign, untold } = await installLiveTriggers(db, application.schema, functions, { settings, ahead })
+		if (changed.length > 0) log?.(`live triggers brought to the contract: ${changed.join(', ')}`)
+		if (removed.length > 0) log?.(`live triggers the contract does not ask for were dropped: ${removed.join(', ')}`)
+		if (foreign.length > 0) log?.(`left as a later release made it: ${foreign.join(', ')}`)
+		if (untold.length > 0) log?.(`no live triggers, since a later release changed what they read: ${named(untold)}`)
+	} catch (error) {
+		if (error instanceof PostgresMigrationError) throw error
+		throw new PostgresMigrationError('the live-triggers step failed', { cause: error })
+	}
 }
 
 /**
@@ -469,6 +520,7 @@ function applicationSettings(db: SqlDatabase, application: PostgresApplicationMi
 		db.prepare(`SET LOCAL search_path TO ${applicationSearchPath(application)}`),
 		db.prepare(`SET LOCAL lock_timeout = ${application.lockTimeoutMs}`),
 		db.prepare(`SET LOCAL statement_timeout = ${application.statementTimeoutMs}`),
+		db.prepare(`SET LOCAL ${LIVE_OFF_SETTING} = on`),
 		// The tokenizer reads '…' without backslash escapes, as Postgres does with this setting on.
 		db.prepare('SET LOCAL standard_conforming_strings = on'),
 	]

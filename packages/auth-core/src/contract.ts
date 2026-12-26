@@ -288,7 +288,17 @@ interface EndpointRowBase {
 	 * otherwise, so every other row keeps its digest.
 	 */
 	readonly authorization?: EndpointAuthorization
+	/**
+	 * `live`: only a person's request made with the session of a sign-in at IAM reaches the endpoint (`liveSession`,
+	 * ADR-0104); the person's own `px_` key and a session asserted at a terminal get 403 `session_required`. Only a mount's
+	 * query or mutation whose one caller is `human` carries it, never beside `crossOrigin`. Absent unless declared, so
+	 * every other row keeps its digest.
+	 */
+	readonly session?: EndpointSession
 }
+
+/** What a row asks of the credential beside its caller kind: `live`, the session of a person signed in to a browser. */
+export type EndpointSession = 'live'
 
 /** What the proxy does with an anonymous request's `Authorization` on a row that names it: forward it to the application. */
 export type EndpointAuthorization = 'forward'
@@ -316,6 +326,16 @@ export type CrossOriginForm = 'environment' | 'any'
 /** The endpoint kinds that may declare `crossOrigin`, and those of them that may admit any origin. */
 export const CROSS_ORIGIN_KINDS: readonly EndpointKind[] = ['query', 'mutation', 'form', 'public']
 export const ANY_ORIGIN_KINDS: readonly EndpointKind[] = ['form', 'public']
+
+/**
+ * Whether a row may ask for a live session: a query or a mutation whose one caller is `human`, called from its own
+ * origin, since no session crosses origins. Beside `agent` or `machine` the field would say two things about one row.
+ */
+export function mayRequireLiveSession(
+	row: { readonly kind: string; readonly callers: readonly string[]; readonly crossOrigin?: CrossOriginForm },
+): boolean {
+	return (row.kind === 'query' || row.kind === 'mutation') && row.callers.length === 1 && row.callers[0] === 'human' && row.crossOrigin === undefined
+}
 
 export interface CredentialedEndpoint extends EndpointRowBase {
 	readonly kind: CredentialedEndpointKind
@@ -1160,6 +1180,42 @@ export interface TablePolicyArtifact {
 	 * A reader that ignores it reaches less, never more.
 	 */
 	readonly access?: Readonly<Record<string, AccessArtifact>>
+	/**
+	 * What an open page is told of the table's changes (ADR-0106). Absent without `realtime`, so the digest stays, and for
+	 * a table nobody is told of: a view, and one that declares `live: false`.
+	 */
+	readonly live?: LiveTableArtifact
+}
+
+/**
+ * What an open page is told of a change of a table (ADR-0106), and all its triggers are made of. A topic is a stream at a
+ * node: that a row there changed, as the stream carries it.
+ */
+export interface LiveTableArtifact {
+	/** The column that names a row; `null` for a reference table, which has none. */
+	readonly key: string | null
+	/** The nodes a row lies at, outermost first. A topic names a node by its own value and those of all above it. */
+	readonly nodes: readonly { readonly dimension: string; readonly column: string }[]
+	/** The column that holds a principal id: a row where it is filled is told to that person alone. */
+	readonly person: string | null
+	/** The version moves with every write: alone it is news only where none of `unless` changed. */
+	readonly version: { readonly column: string; readonly unless: readonly string[] } | null
+	readonly streams: readonly LiveStreamArtifact[]
+}
+
+/** The changes that everybody who holds one right learns of: of the rows it reads and the columns it reads in them. */
+export interface LiveStreamArtifact {
+	readonly name: string
+	/** The rows it carries, by their own columns; `null`: every row. */
+	readonly when: ConditionArtifact | null
+	readonly columns: readonly string[]
+	/**
+	 * `rows` carries that a row came, went, moved or changed. `published` the same of what the application shows of it,
+	 * where a new version alone is no news. `columns` only that one of them changed in a row that was there and stayed.
+	 */
+	readonly kind: 'rows' | 'published' | 'columns'
+	/** The view that says who reads the row now, whose `principal` alone is told; `null`: whoever hears the topic. */
+	readonly readers: { readonly view: string; readonly row: string; readonly principal: string } | null
 }
 
 /** An access view: its `row` column names the table's key; `principal` is compared to the caller, `member` to its nodes. */

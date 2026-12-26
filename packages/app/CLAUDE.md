@@ -476,14 +476,15 @@ src/
   principal (409 `push_subscription_taken`) and a replacement of one that was not the caller's (409
   `push_replacement_refused`) roll back. The inbox row, `POST /__fabrika/push/inbox` (`PUSH_INBOX_ROW_ID`, the same
   form, `PUSH_INBOX_LIMITS`), takes `{ endpoint }` and answers the worker's `PushInboxAnswer`: for the caller's own
-  subscription, the caller's rows of `@fabrika/db`'s `fabrika_notifications` after its cursor (at most
+  subscription, the caller's rows of `@fabrika/db`'s `fabrika_notifications` it has not read (at most
   `PUSH_INBOX_LIMITS.rows`), of which only those the caller may read now (`#mayRead`: a row about an object takes
-  `#onRef`, the `on` check; an application-wide one the action as a global grant; an undeclared action nothing); the
-  cursor moves past every row read, and `more` counts the rest, unchecked. Another principal's subscription is
+  `#onRef`, the `on` check; an application-wide one the action as a global grant; an undeclared action nothing);
+  every row read is recorded as read (`fabrika_notification_reads`), shown or not, and `more` counts the rest, unchecked. Another principal's subscription is
   deleted and answered `mine: false`, as is one the table does not hold. A notifying contract does not boot without a
   `scoped(tables)` layer. The artifact parser admits exactly those three rows field for field, and only beside
   `notifications: true` and the reserved prefix. No authored path may lie under `/__fabrika`.
-- **`realtime: true` adds the rows of the live connection and nothing else** (ADR-0105, `LIVE_ROWS`): the handshake
+- **`realtime: true` adds the rows of the live connection and `tables.*.live`, what is told of each table (ADR-0106), and
+  nothing else** (ADR-0105, `LIVE_ROWS`). `contractDigest` leaves `live` out, as it is worked out of the policies. The handshake
   `GET /__fabrika/live/socket` (kind `live`) and `POST /__fabrika/live/renew`, both `human` with requirement `member`.
   It needs an SPA of signed-in people and tables. `boot` hands an admitted handshake to `BootOptions.live`; without one
   both rows are the 503 `live_unavailable` and pages refresh by the clock. **The hub sends that a topic changed, never
@@ -717,6 +718,12 @@ vocabulary (`packages/db/CLAUDE.md`).
   an application table among them, since a scoped endpoint reads every row of one with its own action. `testKit` keeps the
   rule; the generated isolation cases boot `directlyHeld` of the contract (`testing/direct-holds.ts`), because each of
   their callers holds one action in one scope.
+- **`session: 'live'` is checked in `request-checks.ts` too** (ADR-0104), after the caller kind, over the token's claims
+  (`liveSession`): 403 `session_required`. The proxy's check is the first one; this one holds where the proxy is older or
+  missing. `ctx.session` exists only in a handler of such a row, in the types (`SessionContext`) and at run time
+  (`dispatch.ts`), so a value of it is never missing by surprise. Every builder carries the field to `buildArtifact`, the
+  `defineContract` one as well, because a guard a builder drops looks declared and is not. `testKit` signs a session of
+  its own into the token of every person who is not `via: 'key'`; `leakSweep` asks each such procedure with a key.
 - **A capability's facts are frozen at mint, and every resolution is a fresh copy.**
   The chain is stored as frozen pairs, copied into a new `Map` through built-ins
   captured at load, and `resolve` returns a new frozen grant each time. Whoever
@@ -1537,7 +1544,8 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   reconciled from its own ledger rows (none `rolled_back`, all `committed`, else `diverged`, which only marks it).
   With files pending it puts a new record (id, the `FABRIKA_VERSION` binding's id or `null`, the bookmark, the files)
   by a conditional put, applies every pending file of both bundles in one `transactionSync` that ends in
-  `PRAGMA foreign_key_check` (`planSqliteMigrations`), puts the outcome, and puts `booted` before the first ordinary
+  `PRAGMA foreign_key_check` (`planSqliteMigrations`, which also brings the live triggers to the contract of the release that
+  boots; a boot where only those differ writes no record), puts the outcome, and puts `booted` before the first ordinary
   event. A failed first put migrates nothing (`record_unwritable`, 503 to traffic); any later put that fails or
   conflicts admits nothing, and the next event reads the record and the ledger again, so it never migrates twice.
   `migrate` acknowledges with the record, or answers the 422 `migration_failed`. A boot that fails elsewhere (the module,

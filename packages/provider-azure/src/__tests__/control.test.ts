@@ -595,6 +595,20 @@ describe('the Azure control provider', () => {
 		expect(() => validate({ environment: environmentOf({ namespace: namespaceOf({ location: 'westeurope' }) }), access })).toThrow('another location')
 	})
 
+	test("a procedure that needs a live session is refused before Control publishes it while the namespace's proxy is of an older source", () => {
+		const provider = new Fake().provider()
+		const validate = (input: { environment: ProviderEnvironment; access: ProviderApprovedAccess }) => provider.validateAccess?.(input)
+		const [first, ...rest] = contract.endpoints
+		if (first === undefined) throw new Error('the fixture declares no endpoint')
+		const live: ProviderApprovedAccess = { ...access, contract: { ...contract, endpoints: [{ ...first, session: 'live' }, ...rest] } }
+		const pinned = (proxyCommitSha: string) => namespaceOf({ proxyRepository: 'contember/fabrika-platform', proxyCommitSha })
+		const [current, older] = [pinned('d'.repeat(40)), pinned('e'.repeat(40))]
+		expect(() => validate({ environment: environmentOf(), access: live })).not.toThrow()
+		expect(() => validate({ environment: environmentOf({ namespace: current }), access: live })).not.toThrow()
+		expect(() => validate({ environment: environmentOf({ namespace: older }), access })).not.toThrow()
+		expect(() => validate({ environment: environmentOf({ namespace: older }), access: live })).toThrow('--proxy-source=current')
+	})
+
 	test('a source resolves through the repository the app names, and a different commit than recorded is refused', async () => {
 		const fake = new Fake()
 		const provider = fake.provider()

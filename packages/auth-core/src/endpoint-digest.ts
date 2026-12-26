@@ -28,7 +28,10 @@ export type EndpointDelegation = 'members' | 'creates'
  */
 export type EndpointRules =
 	| (
-		& Pick<EndpointRow, 'kind' | 'method' | 'path' | 'callers' | 'requirement' | 'admission' | 'crossOrigin' | 'response' | 'cache' | 'authorization'>
+		& Pick<
+			EndpointRow,
+			'kind' | 'method' | 'path' | 'callers' | 'requirement' | 'admission' | 'crossOrigin' | 'response' | 'cache' | 'authorization' | 'session'
+		>
 		& {
 			readonly delegation: EndpointDelegation | null
 		}
@@ -67,8 +70,8 @@ export function endpointDigest(artifact: Pick<ContractArtifact, 'dimensions'>, r
 
 /**
  * The digest of what the proxy applies to an endpoint: its kind, method, path, callers, requirement, admission and
- * delegation, an installation row's OAuth scopes, and an application row's cross-origin form, file-response profile, cache
- * and `Authorization` forwarding.
+ * delegation, an installation row's OAuth scopes, and an application row's cross-origin form, file-response profile, cache,
+ * `Authorization` forwarding and required session.
  * Caller, content-type and scope order carry no meaning, so they do not change it; input and output schemas are not
  * part of it, because the proxy does not apply them.
  */
@@ -83,13 +86,14 @@ export function requirementDigest(rules: EndpointRules): string {
 		admission: rules.admission === null ? null : canonicalAdmission(rules.admission),
 		delegation: rules.delegation,
 	}
-	// Only a row that admits `oauth` or another origin, answers a file, caches or forwards `Authorization` adds the key, so
-	// every other row keeps its digest byte for byte.
+	// Only a row that admits `oauth` or another origin, answers a file, caches, forwards `Authorization` or needs a live
+	// session adds the key, so every other row keeps its digest byte for byte.
 	const oauth = 'oauth' in rules ? rules.oauth : null
 	const crossOrigin = 'crossOrigin' in rules ? rules.crossOrigin : undefined
 	const response = 'response' in rules ? rules.response : undefined
 	const cache = 'cache' in rules ? rules.cache : undefined
 	const authorization = 'authorization' in rules ? rules.authorization : undefined
+	const session = 'session' in rules ? rules.session : undefined
 	return digestOf(canonicalJson({
 		...applied,
 		...(oauth === null ? {} : { oauth: { scopes: sortedCodeUnits(oauth.scopes) } }),
@@ -97,6 +101,7 @@ export function requirementDigest(rules: EndpointRules): string {
 		...(response === undefined ? {} : { response }),
 		...(cache === undefined ? {} : { cache }),
 		...(authorization === undefined ? {} : { authorization }),
+		...(session === undefined ? {} : { session }),
 	}))
 }
 
@@ -104,9 +109,25 @@ function sortedCodeUnits(values: readonly string[]): string[] {
 	return [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
-/** The digest of the whole artifact, over its one canonical serialization. */
+/**
+ * The digest of what the contract's source declares, over its one canonical serialization. A table's `live` is worked
+ * out of the declarations by the release that reads them, so it is left out: an application's own release and the
+ * platform's, which may read a contract with `realtime` differently, agree on the digest.
+ */
 export function contractDigest(artifact: ContractArtifact): string {
-	return digestOf(canonicalArtifactJson(artifact))
+	return digestOf(contractDigestText(artifact))
+}
+
+/** What `contractDigest` hashes. */
+export function contractDigestText(artifact: ContractArtifact): string {
+	return canonicalArtifactJson(declared(artifact))
+}
+
+function declared(artifact: ContractArtifact): ContractArtifact {
+	return artifact.realtime !== true ? artifact : {
+		...artifact,
+		tables: Object.fromEntries(Object.entries(artifact.tables).map(([name, { live: _, ...table }]) => [name, table])),
+	}
 }
 
 /**
@@ -116,7 +137,7 @@ export function contractDigest(artifact: ContractArtifact): string {
 export function canonicalArtifactDigest(canonical: ContractArtifact): string {
 	const hash = new Sha256()
 	let pending = ''
-	writeCanonicalJson(canonical, (piece) => {
+	writeCanonicalJson(declared(canonical), (piece) => {
 		pending += piece
 		if (pending.length >= HASH_CHUNK) {
 			hash.update(pending)

@@ -799,6 +799,48 @@
 			"enum_labels": []
 		},
 		{
+			"table_name": "fabrika_live_changes",
+			"view": false,
+			"column_name": "tx",
+			"type_name": "xid8",
+			"type_type": "b",
+			"type_category": "U",
+			"nullable": false,
+			"generated": "no",
+			"computed": false,
+			"formatted_type": "xid8",
+			"keyed": true,
+			"enum_labels": []
+		},
+		{
+			"table_name": "fabrika_live_changes",
+			"view": false,
+			"column_name": "topic",
+			"type_name": "text",
+			"type_type": "b",
+			"type_category": "S",
+			"nullable": false,
+			"generated": "no",
+			"computed": false,
+			"formatted_type": "text",
+			"keyed": true,
+			"enum_labels": []
+		},
+		{
+			"table_name": "fabrika_live_changes",
+			"view": false,
+			"column_name": "at",
+			"type_name": "timestamptz",
+			"type_type": "b",
+			"type_category": "D",
+			"nullable": false,
+			"generated": "default",
+			"computed": false,
+			"formatted_type": "timestamp with time zone",
+			"keyed": false,
+			"enum_labels": []
+		},
+		{
 			"table_name": "fabrika_migrations",
 			"view": false,
 			"column_name": "bundle",
@@ -852,6 +894,34 @@
 			"computed": false,
 			"formatted_type": "integer",
 			"keyed": false,
+			"enum_labels": []
+		},
+		{
+			"table_name": "fabrika_notification_reads",
+			"view": false,
+			"column_name": "subscription_id",
+			"type_name": "uuid",
+			"type_type": "b",
+			"type_category": "U",
+			"nullable": false,
+			"generated": "no",
+			"computed": false,
+			"formatted_type": "uuid",
+			"keyed": true,
+			"enum_labels": []
+		},
+		{
+			"table_name": "fabrika_notification_reads",
+			"view": false,
+			"column_name": "notification_id",
+			"type_name": "uuid",
+			"type_type": "b",
+			"type_category": "U",
+			"nullable": false,
+			"generated": "no",
+			"computed": false,
+			"formatted_type": "uuid",
+			"keyed": true,
 			"enum_labels": []
 		},
 		{
@@ -1766,6 +1836,28 @@
 		}
 	],
 	"foreignKeys": [
+		{
+			"table_name": "fabrika_notification_reads",
+			"constraint_name": "fabrika_notification_reads_notification_id_fkey",
+			"columns": [
+				"notification_id"
+			],
+			"referenced_table": "fabrika_notifications",
+			"referenced_columns": [
+				"id"
+			]
+		},
+		{
+			"table_name": "fabrika_notification_reads",
+			"constraint_name": "fabrika_notification_reads_subscription_id_fkey",
+			"columns": [
+				"subscription_id"
+			],
+			"referenced_table": "fabrika_push_subscriptions",
+			"referenced_columns": [
+				"id"
+			]
+		},
 		{
 			"table_name": "fabrika_webhook_deliveries",
 			"constraint_name": "fabrika_webhook_deliveries_binding_id_fkey",

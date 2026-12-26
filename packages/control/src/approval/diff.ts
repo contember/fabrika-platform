@@ -28,6 +28,7 @@ import {
 	endpointMembers,
 	type EndpointRequirement,
 	type EndpointRow,
+	type EndpointSession,
 	type FileCollectionArtifact,
 	type FileKindArtifact,
 	type FileShape,
@@ -38,6 +39,8 @@ import {
 	isSchemaOutput,
 	JOB_SITE_PREFIX,
 	type JobMailer,
+	type LiveStreamArtifact,
+	type LiveTableArtifact,
 	LOCALES,
 	MESSAGE_KINDS,
 	type MountArtifact,
@@ -284,6 +287,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	changes.add(application, ...terminalChanges(baseline, candidate))
 	changes.add(application, ...notificationsChanges(baseline, candidate))
 	changes.add(application, ...realtimeChanges(baseline, candidate))
+	for (const [name, lines] of liveTableChanges(baseline, candidate)) changes.add(subjectOf('table', name), ...lines)
 	changes.add(application, ...databaseChanges(baseline, candidate))
 	const mountsShown = compareEndpoints(changes, baseline, candidate)
 	changes.add(
@@ -1621,6 +1625,8 @@ const ADMITS_NO_MORE: { readonly [Field in keyof EndpointRow]-?: (after: Endpoin
 	cache: (after, before) => canonicalJson(after.cache ?? null) === canonicalJson(before.cache ?? null),
 	// A forwarded `Authorization` reaches application code: a row that forwards where the removed one did not is shown.
 	authorization: (after, before) => after.authorization === undefined || after.authorization === before.authorization,
+	// A row that asks for a browser session turns a person's own key and a terminal away.
+	session: (after, before) => before.requirement === null || before.session === undefined || after.session === before.session,
 	// The rows that answer the removed row's paths now were selected by its method; the paths are the removed row's.
 	method: (after, before) => after.method === before.method,
 	path: () => true,
@@ -1690,6 +1696,8 @@ function endpointChanges(id: string, from: EndpointRow, to: EndpointRow): RuledL
 		...ruled('endpoint.route', valueChange(`${name} route`, `${from.method} ${from.path}`, `${to.method} ${to.path}`)),
 		...ruled('endpoint.callers', setChanges(name, from.callers, to.callers, 'gains caller', 'loses caller')),
 		...ruled('endpoint.requirement', requirementChanges(name, from.requirement, to.requirement)),
+		// Where people no longer call, or anyone does, the line of the callers says it: the session went with the person.
+		...ruled('endpoint.session', to.requirement === null || !to.callers.includes('human') ? [] : sessionChange(name, from.session, to.session)),
 		...admissionChanges(name, from, to),
 		...ruled('endpoint.cross-origin', crossOriginChanges(name, from.crossOrigin, to.crossOrigin)),
 		...ruled('endpoint.cache', cacheChange(name, from.cache, to.cache)),
@@ -1719,6 +1727,14 @@ function requirementChanges(name: string, from: EndpointRequirement | null, to: 
 function globalActions(requirement: EndpointRequirement | null): readonly string[] | null {
 	if (requirement?.kind === 'anyOf') return requirement.actions
 	return requirement?.kind === 'action' && requirement.access.form === 'app' ? [requirement.action] : null
+}
+
+/** `session: 'live'` (ADR-0104): without it a person's own `px_` key, and so a script that holds it, calls the endpoint too. */
+function sessionChange(name: string, from: EndpointSession | undefined, to: EndpointSession | undefined): Line[] {
+	if (from === to) return []
+	return to === undefined
+		? [widening(`${name} no longer needs a signed-in browser session: a person's own key calls it too`)]
+		: [narrowing(`${name} needs a signed-in browser session: a person's own key no longer calls it`)]
 }
 
 /**
@@ -2189,7 +2205,7 @@ function segmentsOf(path: string): string[] {
 function audience(row: EndpointRow): string {
 	if (row.kind === 'public-spa' || row.kind === 'public') return 'for anyone, without signing in'
 	if (row.requirement === null) return `for anonymous ${row.kind} requests`
-	return `for ${row.callers.join(', ')} callers ${requirementPhrase(row.requirement)}`
+	return `for ${row.callers.join(', ')} callers ${requirementPhrase(row.requirement)}${row.session === undefined ? '' : ', signed in to a browser'}`
 }
 
 /** What a credentialed caller must hold: `who are members`, or `` with `notes.read` (on `note`) ``. */
@@ -2931,7 +2947,84 @@ function realtimeChanges(baseline: ContractArtifact, candidate: ContractArtifact
 				"A signed-in person's open page holds a live connection (`/__fabrika/live`) and hears when something it shows changed, never what",
 			)
 			: narrowing("People's open pages no longer hold a live connection"),
+		...(after && Object.values(candidate.tables).some((table) => table.live !== undefined)
+			? [neutral(
+				'The deploy puts triggers in the database that write down which tables changed. A Postgres application goes back to framework release 0.9.0-dev.114 or older only after a deploy without `realtime`, which takes them away',
+			)]
+			: []),
 	])
+}
+
+/**
+ * Who hears of a table's changes (ADR-0106). Whoever may read a row there does, so only an exception has a line: a table
+ * nobody hears of, and one whose rows for one person are told to that person alone. Between two contracts with `realtime`,
+ * a step to more people widens.
+ */
+function liveTableChanges(baseline: ContractArtifact, candidate: ContractArtifact): readonly (readonly [string, RuledLine[]])[] {
+	if (candidate.realtime !== true) return []
+	return Object.entries(candidate.tables).flatMap(([name, table]) => {
+		if (table.view === true) return []
+		const known = baseline.realtime === true && Object.hasOwn(baseline.tables, name)
+		return [[name, ruled('table.live', liveChanges(name, known ? baseline.tables[name] : undefined, table))]]
+	})
+}
+
+function liveChanges(name: string, from: TablePolicyArtifact | undefined, { live }: TablePolicyArtifact): Line[] {
+	const silent = `No open page hears that \`${name}\` changed`
+	if (live === undefined) return from === undefined ? [neutral(silent)] : from.live === undefined ? [] : [narrowing(silent)]
+	const lines = [
+		...(from !== undefined && from.live === undefined ? [widening(`An open page hears that a row of \`${name}\` it may read changed`)] : []),
+		...publishedChanges(name, publishedOf(from?.live), publishedOf(live)),
+		...readerChanges(name, from?.live, live),
+	]
+	const before = from?.live?.person ?? null
+	if (live.person === before) return lines
+	const filled = `A change of a row of \`${name}\` with \`${live.person ?? before}\` filled is told to`
+	if (live.person === null) return [...lines, widening(`${filled} everybody who may read the row, not to that person alone`)]
+	return [...lines, (from === undefined ? neutral : before === null ? narrowing : widening)(`${filled} that person alone`)]
+}
+
+const publishedOf = (live: TablePolicyArtifact['live']): LiveStreamArtifact | undefined => live?.streams.find((stream) => stream.kind === 'published')
+
+/** `live.published`: who learns of these changes need not read the table, so more of it told is more shown. */
+function publishedChanges(name: string, was: LiveStreamArtifact | undefined, is: LiveStreamArtifact | undefined): Line[] {
+	if (is === undefined) {
+		return was === undefined
+			? []
+			: [narrowing(`An open page whose reader may not read \`${name}\` no longer hears that what the application shows of it changed`)]
+	}
+	const rows = is.when === null ? 'any row' : `a row with ${shown(canonicalJson(is.when))}`
+	const line = `An open page hears that ${
+		listOf(is.columns, 'nothing')
+	} of ${rows} of \`${name}\` changed, also where its reader may not read the table`
+	if (was === undefined) return [widening(line)]
+	const same = canonicalJson(was.when) === canonicalJson(is.when)
+	const gained = is.columns.some((column) => !was.columns.includes(column))
+	if (same && !gained) return was.columns.length === is.columns.length ? [] : [narrowing(line)]
+	return [widening(line)]
+}
+
+/** `live.readers`: whom the view lists is the relation's own line; here that they now hear of a write, and when it was. */
+function readerChanges(name: string, from: TablePolicyArtifact['live'], to: LiveTableArtifact): Line[] {
+	// Relations may share a view and read other columns of it, or be told of other rows.
+	const views = (live: TablePolicyArtifact['live']): ReadonlyMap<string, readonly [view: string, rows: string]> =>
+		new Map((live?.streams ?? []).flatMap(({ readers, when }) =>
+			readers === null ? [] : [[
+				canonicalJson([readers.view, readers.principal, readers.row, when]),
+				[
+					`\`${readers.view}\` lists in \`${readers.principal}\` for \`${readers.row}\``,
+					`${when === null ? 'a row' : `a row with ${shown(canonicalJson(when))}`} of \`${name}\``,
+				],
+			]]
+		))
+	const [before, after] = [views(from), views(to)]
+	const only = (one: typeof before, other: typeof before) => [...one].filter(([key]) => !other.has(key)).map(([, told]) => told).sort()
+	return [
+		...only(after, before).map(([view, rows]) =>
+			widening(`An open page of whoever view ${view} hears at once that ${rows} changed; the view is asked after each write`)
+		),
+		...only(before, after).map(([view, rows]) => narrowing(`An open page of whoever view ${view} asks by the clock whether ${rows} changed`)),
+	]
 }
 
 /**

@@ -31,6 +31,7 @@ import {
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
 	MAX_SERVICES,
+	mayRequireLiveSession,
 	type MessageKind,
 	type NumberShape,
 	type OutputShape,
@@ -269,7 +270,11 @@ function endpointRowOf(shape: z.ZodType<SchemaShape>): z.ZodType<EndpointRow> {
 			callers: z.tuple([caller], caller),
 			requirement,
 			crossOrigin: z.literal('environment').optional(),
-		}),
+			session: z.literal('live').optional(),
+		}).refine(
+			(row) => row.session === undefined || (row.source.kind === 'mount' && mayRequireLiveSession(row)),
+			"only a mount's query or mutation whose one caller is 'human', called from its own origin, requires a live session",
+		),
 		z.strictObject({
 			...rowBase,
 			kind: z.enum(['health', 'form', 'webhook', 'link-spa']),
@@ -534,6 +539,19 @@ const tablePolicy: z.ZodType<TablePolicyArtifact> = z.strictObject({
 			'an access view binds the principal, a member node or both (ADR-0076)',
 		),
 	).optional(),
+	live: z.strictObject({
+		key: nullableName,
+		nodes: z.array(z.strictObject({ dimension: name, column: name })),
+		person: nullableName,
+		version: z.strictObject({ column: name, unless: names.nonempty() }).nullable(),
+		streams: z.array(z.strictObject({
+			name,
+			when: condition.nullable(),
+			columns: names,
+			kind: z.enum(['rows', 'published', 'columns']),
+			readers: z.strictObject({ view: name, row: name, principal: name }).nullable(),
+		})).nonempty(),
+	}).optional(),
 })
 
 /** A contract artifact whose schemas `shape` parses. */
@@ -812,6 +830,12 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 				path: ['realtime'],
 				message: "declared realtime has exactly the live connection's rows, as the framework writes them",
 			})
+		}
+		if (artifact.realtime !== true) {
+			for (const [table, policy] of Object.entries(artifact.tables)) {
+				if (policy.live === undefined) continue
+				context.addIssue({ code: 'custom', path: ['tables', table, 'live'], message: 'only a contract with realtime tells of a change' })
+			}
 		}
 		if (artifact.realtime === true && !artifact.reservedPrefixes.includes(LIVE_PREFIX)) {
 			context.addIssue({ code: 'custom', path: ['reservedPrefixes'], message: `realtime reserves ${LIVE_PREFIX}` })

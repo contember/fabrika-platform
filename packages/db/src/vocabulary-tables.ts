@@ -11,6 +11,7 @@ import type {
 	FilePolicies,
 	JsonColumn,
 	JsonPolicies,
+	LivePolicy,
 	MemberRevealsPolicy,
 	RecordActions,
 	ReferencePolicy,
@@ -136,6 +137,8 @@ interface WritableFields<Col extends string, A extends string, Acts = TableActio
 	readonly memberReveals?: { readonly [dimension: string]: MemberRevealsPolicy<Col, A> }
 	/** Relation → the access view that lists the rows it reaches: the escape path, decided by the view's SQL. */
 	readonly access?: { readonly [relation: string]: AccessPolicy }
+	/** With `realtime`, an open page learns of every change of the table; `false`: of none, or the exceptions (ADR-0106). */
+	readonly live?: false | LivePolicy<Col>
 }
 
 /**
