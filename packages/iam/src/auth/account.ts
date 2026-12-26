@@ -76,8 +76,6 @@ export async function handleAccount(request: Request, services: Services, reques
 	switch (ended) {
 		case 'none':
 			return accountRedirect(await revokeOwn(services, login, form.get('grant') ?? '', requestId) ? 'revoked' : 'already_ended', presentation.app)
-		case 'unknown':
-			return new Response('Not found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
 		case 'self':
 			return signedOutAnswer(request, services, new URL(signInBack(services, presentation), services.config.issuer).toString(), presentation)
 		default:

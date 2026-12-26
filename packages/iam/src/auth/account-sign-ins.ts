@@ -15,10 +15,10 @@ export const ACCOUNT_SIGN_INS_SHOWN = 50
 const DAY_SECONDS = 24 * 60 * 60
 
 /**
- * What a form of the section did: `none` for a form of another section, `unknown` for an id that is no sign-in of the
- * person's, `self` where the browser that asked is signed out too.
+ * What a form of the section did: `none` for a form of another section, `sign_in_ended` for an id that is no live sign-in of
+ * the person's, `self` where the browser that asked is signed out too.
  */
-export type SignInsEnded = 'none' | 'unknown' | 'self' | 'signed_out' | 'signed_out_elsewhere' | 'sign_in_ended'
+export type SignInsEnded = 'none' | 'self' | 'signed_out' | 'signed_out_elsewhere' | 'sign_in_ended'
 
 /**
  * End the sign-ins a form of the section names: one by id, all but this browser's, or all. Ending one ends its app sessions
@@ -47,8 +47,8 @@ export async function endOwnSignIns(services: Services, login: CurrentLogin, for
 	}
 	const id = form.get('session')
 	if (id === null) return 'none'
-	// Said the same of another person's sign-in, of an app session and of no session at all.
-	if (!await sessions.isOwnSignIn(id, principal.id)) return 'unknown'
+	// Said the same of another person's sign-in, of an app session, of no session at all and of one that ended and is gone.
+	if (!await sessions.isOwnSignIn(id, principal.id)) return 'sign_in_ended'
 	const ended = await sessions.revokeSessionById(
 		id,
 		record({ action: 'iam.session.revoke', resourceType: 'session', resourceId: id, metadata: { principalId: principal.id, reason: 'owner' } }),

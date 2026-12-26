@@ -621,7 +621,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   method, and `auth/invitations.ts` is untouched otherwise). The same `acceptAsNewPrincipal` batch runs with `password: null`:
   it sets `email_sign_in_at` and writes no password account. `POST /auth/invitations/inspect` only reads. For a mailbox with
   an account, and for a used or ended link, the page offers a sign-in mail, whose attempt carries `invitation_id`; it travels
-  through the second-factor cookie (`iv`) to `openLogin`, which accepts it (`acceptAfterSignIn`) AFTER the session is
+  through the second-factor cookie (`iv`) to `issueSession`, which accepts it (`acceptAfterSignIn`) AFTER the session is
   written, under the checks of any acceptance. A refusal or a fault there never takes the sign-in away. An accepted
   invitation never sets `email_sign_in_at` on a principal that existed. A mailbox nobody holds that asks to sign in gets its
   open, creating invitation again (`reofferInvitation`): a new hash, the same expiry, charged to the installation's bucket
@@ -631,7 +631,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   `auth/account-sign-ins.ts`). The list holds logins (`app IS NULL`) that `sessionUsable` and `sessionAllowed` would let in
   now, and never an address or a raw `User-Agent`: `sessions.client_label` and `client_country` are what IAM read at
   sign-in, the country only from `request.cf`, never from a header (`readClientCountry`). Another person's id, an app
-  session's and an unknown one are one 404 (`isOwnSignIn`). Ending all the others or all ends the open sign-in mails too.
+  session's, an unknown one and an ended one get one answer, already ended (`isOwnSignIn`). Ending all the others or all ends the open sign-in mails too.
 - **A SHARE LINK IS BOUND TO ITS MOUNT AND ITS CHAIN** (`credentials.link_mount`, `link_dimension`,
   `link_chain`). `issueLink` checks the chain against the schema's containment, requires an expiry of
   at most the mount's `maxDays`, stores the earlier of that and the issuer's authority deadline over every delegated

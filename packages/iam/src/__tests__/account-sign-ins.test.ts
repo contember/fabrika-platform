@@ -176,7 +176,7 @@ for (const engine of mailEngines('account-sign-ins.test.ts')) {
 			expect(await audit(world, person.id)).toHaveLength(1)
 		})
 
-		test('answers 404 for another person’s sign-in, an app session and an id of nothing, and ends none', async () => {
+		test('says of another person’s sign-in, an app session and an id of nothing that it has ended, and ends none', async () => {
 			const world = await mailWorld(engine)
 			const [person, stranger] = [await world.person(), await world.person()]
 			const here = await signIn(world, person.email)
@@ -185,7 +185,7 @@ for (const engine of mailEngines('account-sign-ins.test.ts')) {
 			const child = String(await world.value('SELECT id FROM sessions WHERE principal_id = ? AND app IS NOT NULL', person.id))
 			for (const session of [await idOf(world, other), child, uuidv7(), '']) {
 				const answer = await here.send(PAGE, { session })
-				expect([answer.status, await answer.text()]).toEqual([404, 'Not found'])
+				expect([answer.status, answer.headers.get('Location')]).toEqual([303, `${PAGE}?done=sign_in_ended#sign-ins`])
 			}
 			expect(
 				await world.value('SELECT COUNT(*) FROM sessions WHERE revoked_at IS NOT NULL AND principal_id IN (?, ?)', person.id, stranger.id).then(Number),
