@@ -568,9 +568,61 @@ describe('classifyAccess compares output shapes', () => {
 		const secret = 'z.strictObject({ title: z.string(), secret: z.string() })'
 		const reordered = classifyAccess(output(`${plain}, ${secret}`), output(`${secret}, ${plain}`))
 		expect(reordered.outcome).toBe('widening')
-		expect(reordered.changes).toEqual([{ effect: 'widens', line: expect.stringMatching(/^Endpoint `api.get` output changes from /) }])
+		expect(reordered.changes).toEqual([{ effect: 'widens', line: 'Endpoint `api.get` output tries its options in another order' }])
 		expect(classifyAccess(output(`${plain}, ${secret}`), output(secret)).outcome).toBe('widening')
 		expect(classifyAccess(output(`${plain}, ${secret}`), output(plain)).outcome).toBe('widening')
+	})
+
+	test('a change inside a union names each differing path: the option by its literals, else by its position', () => {
+		const output = (branches: string) => snapshot(edited('output: Note', `output: z.union([${branches}])`))
+		const done = `z.strictObject({ kind: z.literal('done'), note: z.strictObject({ id: z.uuid() }) })`
+		const wider = `z.strictObject({ kind: z.literal('done'), note: z.strictObject({ id: z.string(), body: z.string() }) })`
+		const failed = `z.strictObject({ kind: z.literal('failed'), reason: z.string() })`
+		expect(lines(output(`${done}, ${failed}`), output(`${wider}, z.string()`))).toEqual([
+			'Endpoint `api.get` output `(kind: "done").note` gains field `body`',
+			'Endpoint `api.get` output `(kind: "done").note.id` format changes from `uuid` to `null`',
+			'Endpoint `api.get` output loses option `(kind: "failed")` `{ kind: "failed", reason: string }` (any change inside a union counts as widening)',
+			'Endpoint `api.get` output gains option `(option 2)` `string`',
+		])
+		expect(lines(output(done), output(`${failed}, ${done}`))).toEqual([
+			'Endpoint `api.get` output gains option `(kind: "failed")` `{ kind: "failed", reason: string }`',
+		])
+	})
+
+	test('an option whose literals change is still compared field by field, and options that share literals keep their position', () => {
+		const output = (branches: string) => snapshot(edited('output: Note', `output: z.union([${branches}])`))
+		const before = `z.strictObject({ kind: z.literal('a'), note: z.strictObject({ id: z.uuid() }) })`
+		const after = `z.strictObject({ kind: z.enum(['a', 'b']), v: z.literal(2), note: z.strictObject({ id: z.uuid(), secret: z.string() }) })`
+		expect(lines(output(`${before}, z.string()`), output(`${after}, z.string()`))).toEqual([
+			'Endpoint `api.get` output `(kind: "a").kind` admits `b`',
+			'Endpoint `api.get` output `(kind: "a").note` gains field `secret`',
+			'Endpoint `api.get` output `(kind: "a")` gains field `v`',
+		])
+		const twin = (field: string) => `z.strictObject({ ok: z.literal(true), ${field} })`
+		expect(
+			lines(output(`${twin('a: z.string()')}, ${twin('b: z.string()')}`), output(`${twin('a: z.string()')}, ${twin('b: z.string(), c: z.string()')}`)),
+		)
+			.toEqual(['Endpoint `api.get` output `(option 2, ok: true)` gains field `c`'])
+	})
+
+	test('every change of a record or a tuple widens and names its path; a value of another kind shows both types whole', () => {
+		const output = (schema: string) => snapshot(edited('output: Note', `output: z.strictObject({ value: ${schema} })`))
+		const record = (value: string) => output(`z.record(z.string(), z.strictObject({ ${value} }))`)
+		expect(classifyAccess(record('a: z.string(), b: z.string()'), record('a: z.string()')).changes).toEqual([
+			{ effect: 'widens', line: 'Endpoint `api.get` output `value[value]` loses field `b` (any change inside a record counts as widening)' },
+		])
+		expect(lines(output('z.tuple([z.string(), z.int()])'), output('z.tuple([z.string(), z.number()])'))).toEqual([
+			'Endpoint `api.get` output `value[1]` admits non-integers',
+		])
+		expect(lines(output('z.tuple([z.boolean()])'), output('z.tuple([z.string(), z.int()], z.strictObject({ secret: z.string() }))'))).toEqual([
+			'Endpoint `api.get` output `value[0]` changes from `boolean` to `string`',
+			'Endpoint `api.get` output `value` gains item `[1]` `integer`',
+			'Endpoint `api.get` output `value` admits any number of further items `{ secret: string }`',
+		])
+		const item = (field: string) => `z.strictObject({ a: z.strictObject({ id: z.uuid()${field} }) })`
+		expect(lines(output(`z.array(${item('')})`), output(`z.record(z.string(), ${item(', secret: z.string().optional()')})`))).toEqual([
+			'Endpoint `api.get` output `value` changes from `{ a: { id: uuid } }[]` to `{ [string]: { a: { id: uuid, secret?: string } } }`',
+		])
 	})
 
 	test('an output default its own schema refuses is refused, since the endpoint would emit a value the shape does not admit', () => {
