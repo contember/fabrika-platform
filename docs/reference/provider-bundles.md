@@ -1043,6 +1043,19 @@ is re-run. Turning the setting on moves nothing, so the first stage that binds a
 that needs an exception. Push a change of the jurisdiction while no application deploy or database export runs: the runner looks
 for a run in the jurisdiction it holds now, so Control would record one in flight as failed although it may still finish.
 
+**Where the data lies** is shown in the console under **Settings → Data jurisdiction** and by
+`fabrika platform jurisdiction`: the setting, each exception with its reason, author and last day, and every D1 database,
+R2 bucket, queue and KV namespace under the installation's names, with what each application's Worker binds besides and
+where its objects are. Both read Cloudflare live, need `namespace.manage` and change nothing. They answer without the
+setting too, so an operator sees what an exception is needed for before stating one. A store Cloudflare did not answer for
+is unknown, never outside. Two things are not listed: what an application left behind once it is no longer registered,
+since nothing says whose it is, and the deploy state in KV, which holds names and ids. An application's Overview shows the
+exceptions its environments rely on.
+
+The setting says where data is **stored**. It does not cover processing (requests are served from the data centre nearest
+the visitor), the ids of Durable Objects, which Cloudflare logs outside, code, secrets and static files, what an
+application sends elsewhere itself, or who may be compelled to hand data over.
+
 An exception ends with its `until` day (UTC), and from 30 days before it every deploy ends with a notice. The refusal names the
 resource as the exception has to: `r2_bucket:prod-notes-files`. An installation without the setting asks for nothing and
 reads nothing more.

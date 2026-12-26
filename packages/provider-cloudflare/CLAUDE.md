@@ -601,6 +601,9 @@ this one import.
   (`assertSettingKept`), and the exception
   `email:<provider>` for a configured transport. Without the file that one read of each Worker is all that is new. A
   provider that cannot hold the setting leaves `holdsDataJurisdiction` out of its `installationCli`, and the CLI refuses it.
+- **`jurisdictionReport` (`src/jurisdiction-report.ts`) says where the data lies** (`ControlProvider.dataJurisdiction`): the
+  account's lists by the installation's names, then each application's bindings. It reads through `storeLocator`, as the
+  deploy's check does, and a read that fails is `unreadable`. A new kind of storage goes into both.
 - **The file retention takes the same path** (`FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`, `parseFileRetention`): whole
   days from 30 to 365, unset the default 60, anything else fails the Control stage. Control always sends it
   (`CloudflareRunnerJob.fileRetentionDays`), and `withApplicationRuntime` writes it as the plain var

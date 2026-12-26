@@ -1,4 +1,4 @@
-import type { ApplicationObjects, AppSchema, ContractArtifact, ManagedEnvironment } from '@fabrika/auth-core'
+import type { AppEnvironment, ApplicationObjects, AppSchema, ContractArtifact, ManagedEnvironment } from '@fabrika/auth-core'
 import type { InstallationBrand } from '@fabrika/proxy-core/brand'
 import type { JsonValue, ProviderEnvelope } from './json'
 
@@ -988,6 +988,45 @@ export interface ProviderDatabaseExports {
 /** Where a data store lives: beside the installation's own services, or in a deployment namespace. */
 export type ProviderDataStorePlacement = { readonly kind: 'installation' } | { readonly kind: 'namespace'; readonly namespaceId: string }
 
+/** One resource outside the jurisdiction a person accepted, until the end of the day `until` (UTC). */
+export interface ProviderJurisdictionException {
+	readonly resource: string
+	readonly reason: string
+	readonly by: string
+	readonly until: string
+	readonly state: 'inForce' | 'endsSoon' | 'ended'
+}
+
+/** One resource of the installation and where the provider says it lies. */
+export interface ProviderPlacedResource {
+	/** Null for the installation's own. */
+	readonly environment: AppEnvironment | null
+	/** `<kind>:<remote name>`, as an exception names it; a kind alone when its list could not be read. */
+	readonly resource: string
+	/** `jurisdiction` null: in none. `reason` is a short message that carries no credential. */
+	readonly place: { readonly state: 'read'; readonly jurisdiction: string | null } | { readonly state: 'unreadable'; readonly reason: string }
+	/** Null for an unreadable place, and while no jurisdiction is in force. */
+	readonly judgement: 'held' | 'excepted' | 'refused' | null
+}
+
+export interface ProviderDataJurisdictionReport {
+	/** The jurisdiction in force; null when the installation states none, or ended it. */
+	readonly jurisdiction: string | null
+	readonly exceptions: readonly ProviderJurisdictionException[]
+	readonly resources: readonly ProviderPlacedResource[]
+}
+
+export interface ProviderDataJurisdiction {
+	/** Reads every resource live. What cannot be read is reported so, never as outside. */
+	read(input: { readonly now: Date; readonly signal: AbortSignal }): Promise<ProviderDataJurisdictionReport>
+	/** The setting's exceptions one environment's deploys may rely on; none while no jurisdiction is in force. */
+	exceptions(input: {
+		readonly environment: AppEnvironment
+		readonly now: Date
+		readonly signal: AbortSignal
+	}): Promise<readonly ProviderJurisdictionException[]>
+}
+
 /** What the provider's own backups hold of one data store, as read now. */
 export type ProviderDataStoreBackupState =
 	/** The provider backs nothing of this store up (object storage on Zerops). */
@@ -1211,6 +1250,8 @@ export interface ControlProvider {
 	removeEnvironment?(
 		input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal; readonly check?: boolean },
 	): Promise<ProviderEnvironmentRemoval>
+	/** Where the installation's data lies (ADR-0113). Absent means the provider cannot tell, and the console says so. */
+	readonly dataJurisdiction?: ProviderDataJurisdiction
 	/** Absent means the provider reports none of its own backups, and the console says so. */
 	readonly backups?: ProviderBackups
 	/** Absent means no environment of this provider has a files bucket Control can move (ADR-0070 §12). */

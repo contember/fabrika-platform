@@ -29,7 +29,7 @@ const settingsSchema = z.object({ bindings: z.array(z.unknown()) }).passthrough(
 const objectNamespacesSchema = z.array(
 	z.object({ name: z.string(), script: z.string().nullish(), class: z.string().nullish() }).passthrough(),
 )
-const databasesSchema = z.array(z.object({ name: z.string() }).passthrough())
+const databasesSchema = z.array(z.object({ uuid: z.string(), name: z.string() }).passthrough())
 const bucketsSchema = z.object({ buckets: z.array(z.object({ name: z.string() }).passthrough()) }).passthrough()
 const bucketsInfoSchema = z.object({ cursor: z.string().optional(), per_page: z.number().int().min(1).optional() }).passthrough()
 
@@ -80,10 +80,10 @@ export async function environmentRemains(options: WorkerSecretsOptions, input: E
 		return `the application database of the Worker \`${reachable}\`, which another application may use: this deploy could run on it if its config names that Worker`
 	}
 	for (const jurisdiction of [null, ...(options.bucketJurisdictions ?? [])]) {
-		const bucket = own(await bucketNames(options, prefix, jurisdiction, signal))
+		const bucket = own(await accountBuckets(options, prefix, jurisdiction, signal))
 		if (bucket !== undefined) return `the R2 bucket \`${bucket}\``
 	}
-	const database = own(await databaseNames(options, signal))
+	const database = own((await accountDatabases(options, signal)).map(({ name }) => name))
 	if (database !== undefined) return `the D1 database \`${database}\``
 	const namespace = own((await kvNamespaces(options, 'listing the KV namespaces', signal)).map(({ title }) => title))
 	if (namespace !== undefined) return `the KV namespace \`${namespace}\``
@@ -157,15 +157,18 @@ async function objectNamespaces(
 	return namespaces.data.map((item) => ({ holder: item.script ?? item.name, application: (item.class ?? APPLICATION_CLASS) === APPLICATION_CLASS }))
 }
 
-async function databaseNames(options: WorkerSecretsOptions, signal: AbortSignal): Promise<readonly string[]> {
+export async function accountDatabases(
+	options: WorkerSecretsOptions,
+	signal: AbortSignal,
+): Promise<readonly { readonly uuid: string; readonly name: string }[]> {
 	const what = 'listing the D1 databases'
 	const databases = databasesSchema.safeParse(await cloudflareList(options, what, `${accountUrl(options)}/d1/database`, signal))
 	if (!databases.success) throw new Error(`cloudflare: ${what}: unexpected response`)
-	return databases.data.map(({ name }) => name)
+	return databases.data
 }
 
 /** The buckets of one jurisdiction, or in none, whose name contains `prefix`. The list pages by a cursor, which it leaves out of the last page. */
-async function bucketNames(
+export async function accountBuckets(
 	options: WorkerSecretsOptions,
 	prefix: string,
 	jurisdiction: string | null,

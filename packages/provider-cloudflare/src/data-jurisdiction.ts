@@ -136,6 +136,14 @@ export const parseDataJurisdiction = (text: string): DataJurisdictionSetting => 
 	throw new Error(`${DATA_JURISDICTION_FILE} is not valid: ${problems.join('; ')}`)
 }
 
+/** Whether an exception still lets its resource lie outside; `endsSoon` is in force too. */
+export const exceptionState = ({ until }: JurisdictionException, now: Date): 'inForce' | 'endsSoon' | 'ended' => {
+	const left = Date.parse(`${until}T00:00:00Z`) + DAY_MS - now.getTime()
+	// Written so that a time that is not a number has ended.
+	if (!(left > 0)) return 'ended'
+	return left <= EXCEPTION_WARNING_DAYS * DAY_MS ? 'endsSoon' : 'inForce'
+}
+
 /** Whether a resource meets the setting; `message` is the line a deploy logs or fails with. */
 export type JurisdictionVerdict =
 	| { readonly kind: 'held' }
@@ -161,15 +169,14 @@ export const judgeJurisdiction = (
 	if (exception === undefined) {
 		return { kind: 'refused', message: `${outside}. A person may allow it for a time in ${DATA_JURISDICTION_FILE} of the installation's repository` }
 	}
-	const end = Date.parse(`${exception.until}T00:00:00Z`) + DAY_MS
-	// Written so that a time that is not a number refuses.
-	if (!(now.getTime() < end)) {
+	const state = exceptionState(exception, now)
+	if (state === 'ended') {
 		return { kind: 'refused', message: `${outside}. Its exception ended on ${exception.until}` }
 	}
 	return {
 		kind: 'excepted',
 		exception,
-		endsSoon: end - now.getTime() <= EXCEPTION_WARNING_DAYS * DAY_MS,
+		endsSoon: state === 'endsSoon',
 		message: `${outside}. Allowed until ${exception.until}: ${exception.reason} (${exception.by})`,
 	}
 }

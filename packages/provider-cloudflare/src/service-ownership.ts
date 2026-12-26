@@ -13,6 +13,7 @@ const containerApplicationSchema = z.object({
 	id: z.string().min(1),
 	name: z.string(),
 	durable_objects: z.object({ namespace_id: z.string() }).passthrough().optional(),
+	constraints: z.object({ jurisdiction: z.string().nullish() }).passthrough().nullish(),
 }).passthrough()
 const namespaceSchema = z.object({ id: z.string().min(1), script: z.string().nullish(), class: z.string().nullish() }).passthrough()
 const serviceSchema = z.object({

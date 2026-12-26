@@ -3,6 +3,7 @@ import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
 import type { OperationsSourceHealthDto } from '@fabrika/operations-contract/operator-api'
 import type { ReactNode } from 'react'
+import { JurisdictionExceptionsSection } from '../../components/app-detail/JurisdictionExceptionsSection'
 import { RecentRunsSection } from '../../components/app-detail/RecentRunsSection'
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
 import { DeployButton } from '../../components/app/DeployButton'
@@ -42,11 +43,12 @@ export default createPage()
 		const readsErrors = access === null || mayDo(access, OPERATIONS_ACTIONS.READ)
 		// Secrets need `secret.manage` at the application, as on the console overview, which flags the same gaps.
 		const readsSecrets = access === null || holdsAtApp(access, CONTROL_ACTIONS.SECRET_MANAGE, params.id)
-		const [runs, approvals, health, secrets, perEnv] = await Promise.all([
+		const [runs, approvals, health, secrets, exceptions, perEnv] = await Promise.all([
 			overviewRead(readsRuns, () => api.runs.list({ appId: params.id, limit: RECENT_RUNS })),
 			overviewRead(decides, () => api.approvals.list()),
 			overviewRead(readsErrors, () => operationsClient.health()),
 			overviewRead(readsSecrets, () => api.apps.secrets.list({ appId: params.id }).then((list) => list.items)),
+			overviewRead(readsRuns, () => api.dataJurisdiction.exceptions({ appId: params.id }).then((list) => list.items)),
 			Promise.all(frame.envs.map(async (env) => {
 				const [published, last] = await Promise.all([
 					publishedRun(env),
@@ -75,6 +77,7 @@ export default createPage()
 		return {
 			...frame,
 			runs,
+			exceptions: exceptions.data ?? [],
 			waiting: approvals.data?.items.filter((approval) => approval.run.appId === params.id) ?? [],
 			perEnv: new Map(perEnv.map((entry) => [entry.env, entry])),
 			errors: new Map(errors),
@@ -135,6 +138,7 @@ export default createPage()
 						))}
 					</Table>
 				</section>
+				<JurisdictionExceptionsSection exceptions={data.exceptions} />
 				{waiting.length > 0 && <WaitingApprovals waiting={waiting} />}
 				{runs.data !== null && <RecentRunsSection appId={app.id} runs={runs.data.items} />}
 			</AppFrame>
