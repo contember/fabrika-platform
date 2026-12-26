@@ -147,11 +147,13 @@ export async function jurisdictionReport(
 	const unreadable = (resource: string, reason: string) => ({ resource, read: () => Promise.reject(new Error(reason)) })
 	const missing = (kind: string): string => unlisted.has(kind) ? 'the list of its kind could not be read' : NOT_LISTED
 	// Two of one name are one row, and the one outside is the one to say.
+	const outermost = (places: readonly (string | null)[]): string | null =>
+		places.includes(null) ? null : places.find((place) => place !== held?.jurisdiction) ?? places[0] ?? null
 	const database = (name: string) => ({
 		resource: `d1_database:${name}`,
 		read: async () => {
 			const places = await Promise.all(databases.filter((item) => item.name === name).map(({ uuid }) => located('d1_database', name, uuid)))
-			return places.includes(null) ? null : places[0] ?? null
+			return outermost(places)
 		},
 	})
 	const bucket = (name: string) => ({
@@ -159,7 +161,7 @@ export async function jurisdictionReport(
 		read: async () => {
 			const found = buckets.filter((item) => item.name === name)
 			if (found.length === 0) throw new Error(missing('r2_bucket'))
-			return found.some((item) => item.jurisdiction === null) ? null : found[0]?.jurisdiction ?? null
+			return outermost(found.map((item) => item.jurisdiction))
 		},
 	})
 	const queue = (name: string) => ({ resource: `queue:${name}`, read: () => located('queue', name, null) })

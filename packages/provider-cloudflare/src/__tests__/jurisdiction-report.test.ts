@@ -109,6 +109,9 @@ describe('where the data of an installation lies', () => {
 		const d1 = [{ uuid: 'inside', name: 'prod-notes' }, { uuid: 'outside', name: 'prod-notes' }]
 		const report = await provider({ ...ACCOUNT, d1, jurisdictions: { 'd1_database:inside': 'eu' } }, eu()).read({ now: NOW, signal })
 		expect(placed(report)['d1_database:prod-notes']).toBe('notes@prod none refused')
+		const elsewhere = { 'd1_database:inside': 'eu', 'd1_database:outside': 'us' }
+		expect(placed(await provider({ ...ACCOUNT, d1, jurisdictions: elsewhere }, eu()).read({ now: NOW, signal }))['d1_database:prod-notes'])
+			.toBe('notes@prod us refused')
 	})
 
 	test('what Cloudflare does not answer is unreadable, never outside, and the rest is still read', async () => {
