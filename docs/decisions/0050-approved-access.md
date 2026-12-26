@@ -447,8 +447,12 @@ field that becomes required or loses `null`. Every other change widens: a litera
 enum that gains a value, a removed or relaxed bound, a field that becomes optional or nullable, any new field,
 a changed type, any change of a union (its first accepting option decides what projection keeps of a value). A
 removed field narrows, except a required input field: an input that omits it was refused
-before and is admitted now. The comparison descends into objects, arrays, optional and nullable values and
-names the field, for example "Endpoint `api.deals.move` input `items[].stage` admits `won`". It attempts no
+before and is admitted now. The comparison descends into objects, arrays, optional and nullable values, unions,
+records and tuples and names each differing field, for example "Endpoint `api.deals.move` input `items[].stage` admits
+`won`". A value that becomes another kind shows both types whole. Every line inside a union, a record or a tuple widens,
+and one that only takes something away says so: "output `(kind: "done").note` loses field `author` (any change inside a
+union counts as widening)". An option of a union is named by its literal fields, or by its position when they do not tell
+it from the others. A relay step's input and output are compared the same way. The comparison attempts no
 logical implication between schemas, so an equivalent rewrite of a schema widens too. The proxy applies no
 schema, so the per-endpoint digest of [ADR-0022](0022-the-proxy-is-the-only-enforcement-point.md) does not
 cover them; the snapshot digest and the contract digest do.
