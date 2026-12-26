@@ -49,6 +49,16 @@ export interface RequestContext<P> {
 export type AgentContext<Caller extends string> = 'agent' extends Caller ? { readonly agent: AgentGrant | null } : unknown
 
 /**
+ * `ctx.session` of a procedure that declares `session: 'live'` (ADR-0104). `id` names the application's session the person
+ * made this request with: the same across token refreshes, another on every device and after every sign-in. It is no
+ * credential, so an application may store it and later ask for the same session (`stored.session_id === ctx.session.id`),
+ * to show a one-time value only where it was requested for one. Never answer it to the browser: nothing there needs it.
+ */
+export interface LiveSession {
+	readonly id: string
+}
+
+/**
  * The client of a request: its address as the proxy saw it, `null` where the platform cannot vouch for it (behind a
  * balancer whose range it does not trust); its `User-Agent`, cut to `MAX_USER_AGENT_LENGTH`, `null` when it sends none.
  */

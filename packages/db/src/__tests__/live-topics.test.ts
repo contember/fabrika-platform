@@ -530,6 +530,11 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 					}
 					const shown = publishedPapers(changedWorld)
 					for (const [topic, papers] of publishedPapers(world)) {
+						// The papers of many projects of an organization, told as one: whoever sees those of one project reads them with the next grant.
+						if (topic.includes('/') && written.has(manyOf(topic))) {
+							expect(written.has(topic), `${statement}\n${topic}`).toBe(false)
+							continue
+						}
 						expect(written.has(topic), `${statement}\n${topic}`).toBe(!same(papers, shown.get(topic) ?? []))
 						if (written.has(topic)) published++
 					}

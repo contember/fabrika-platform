@@ -4,15 +4,18 @@
 
 import { ReconcileSchemaError } from '@fabrika/auth'
 import type { AppSchema } from '@fabrika/auth-core'
+import { IAM_FEATURES } from '@fabrika/iam-contract'
 import { uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, ProviderDeployInput, ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
+import { fileURLToPath } from 'node:url'
+import { LIVE_SESSION_SINCE } from '../approval/floors'
 import type { ControlRepositories } from '../db'
 import { narrowingOf } from '../iam-narrowing'
 import type { IamSchemaPort } from '../iam-schema'
 import { executeDeploy, type RunDeps } from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
-import { memoryCommits } from './helpers/commits'
+import { frameworkLockfile, memoryCommits } from './helpers/commits'
 import { BASE, edited } from './helpers/contracts'
 import { createHarness } from './helpers/harness'
 import { makeFakeLock } from './helpers/lock'
@@ -34,15 +37,34 @@ interface World {
 	readonly republished: Array<readonly ProviderNamespaceMember[]>
 	readonly logs: Map<string, string>
 	contract: string
+	/** The commit's files beside the contract. */
+	readonly files: Record<string, string>
 	/** What IAM holds for `notes@stage`, and every write it was asked for, with how many deploys had started then. */
 	readonly iam: { held: AppSchema | null; writes: Array<{ schema: AppSchema; deploysBefore: number; republishedBefore: number }> }
 	/** What IAM answers the next write; it takes it otherwise. */
 	refuse: Array<Error | null>
+	/** What IAM says it does, or the error it answers instead; `asked` counts the deploys that asked. */
+	features: readonly string[] | Error | null
+	asked: number
+	/** The membership transport keys the deploys asked for. */
+	keysIssued: number
 }
 
 function world(): World {
 	const { db } = createHarness()
-	return { db, deploys: [], republished: [], logs: new Map(), contract: BASE, iam: { held: null, writes: [] }, refuse: [] }
+	return {
+		db,
+		deploys: [],
+		republished: [],
+		logs: new Map(),
+		contract: BASE,
+		files: {},
+		iam: { held: null, writes: [] },
+		refuse: [],
+		features: [],
+		asked: 0,
+		keysIssued: 0,
+	}
 }
 
 function iam(w: World): IamSchemaPort {
@@ -91,7 +113,20 @@ function deps(w: World): RunDeps {
 		queue: { send: () => Promise.resolve() },
 		logs,
 		iamSchema: iam(w),
-		commits: { ...memoryCommits(), open: (input) => memoryCommits({ 'fabrika.contract.ts': w.contract }).open(input) },
+		...(w.features === null ? {} : {
+			iamFeatures: {
+				read: () => {
+					w.asked += 1
+					return w.features instanceof Error ? Promise.reject(w.features) : Promise.resolve(w.features ?? [])
+				},
+			},
+		}),
+		membershipTransport: {
+			reconcile: (_app, _env, needed) => Promise.resolve(needed ? void (w.keysIssued += 1) : undefined).then(() => null),
+			retire: () => Promise.resolve(),
+			sweepOrphanedCopies: () => Promise.resolve(0),
+		},
+		commits: { ...memoryCommits(), open: (input) => memoryCommits({ ...w.files, 'fabrika.contract.ts': w.contract }).open(input) },
 	}
 }
 
@@ -137,6 +172,63 @@ async function running(w: World): Promise<AppSchema> {
 	w.republished.length = 0
 	return held
 }
+
+describe('a deploy of an endpoint only a live session reaches (ADR-0104)', () => {
+	/** The `live-session` fixture at the first release that enforces the field, also `notes`: over `BASE` it takes roles and actions away too. */
+	const fixture = new URL('../../../app/src/__tests__/fixtures/live-session/', import.meta.url)
+	const live = async (w: World): Promise<void> => {
+		for await (const path of new Bun.Glob('**/*.ts').scan(fileURLToPath(fixture))) w.files[path] = await Bun.file(new URL(path, fixture)).text()
+		w.files['bun.lock'] = frameworkLockfile(LIVE_SESSION_SINCE.text)
+		w.contract = w.files['fabrika.contract.ts'] ?? ''
+	}
+
+	test('an IAM whose tokens name no session, or that does not answer, stops it before anything is written or published', async () => {
+		for (
+			const [features, why] of [
+				[[], "this installation's IAM does not name the session in its tokens yet, so the version is not published; upgrade the platform first"],
+				[new Error('connect ECONNREFUSED'), 'IAM did not say whether it serves the contract'],
+				[null, 'so the version is not published: this Control names no IAM'],
+			] as const
+		) {
+			const w = world()
+			const before = await running(w)
+			const published = async () => (await w.db.registry.getAppEnv('notes', 'stage'))?.published_run_id
+			const serving = await published()
+			expect(serving).toBeString()
+			expect(w.asked).toBe(0)
+			await live(w)
+			w.features = features
+
+			const run = await deploy(w)
+
+			expect(run.status).toBe('failed')
+			expect(run.log).toContain(why)
+			expect(run.log).toContain('endpoint api.mail.reveal declares')
+			// The next table of the proxy is built from the published snapshot: it still is the one that runs.
+			expect(await published()).toBe(serving ?? '')
+			expect(w.keysIssued).toBe(0)
+			expect(w.iam.writes).toEqual([])
+			expect(w.republished).toEqual([])
+			expect(w.deploys).toEqual([])
+			expect(w.iam.held).toEqual(before)
+		}
+	})
+
+	test('an upgraded IAM lets it out, and a contract without the field asks IAM nothing', async () => {
+		const w = world()
+		await running(w)
+		await live(w)
+		w.features = IAM_FEATURES
+		expect((await deploy(w)).status).toBe('succeeded')
+		expect(w.deploys).toHaveLength(1)
+		expect(w.asked).toBe(1)
+		expect(w.keysIssued).toBe(1)
+
+		w.contract = BASE
+		expect((await deploy(w)).status).toBe('succeeded')
+		expect(w.asked).toBe(1)
+	})
+})
 
 describe('a deploy that narrows access', () => {
 	test('a narrowing IAM refuses fails the run before anything is published, and leaves IAM as it was', async () => {

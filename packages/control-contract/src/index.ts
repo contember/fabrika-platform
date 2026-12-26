@@ -557,6 +557,8 @@ export interface AccessMapEndpointDto {
 	access: string
 	/** The callers among role holders: `human` (a person), `machine` (a script's key). */
 	callers: string[]
+	/** `live` when only a signed-in browser session calls it, never the person's own key (ADR-0104). Absent otherwise. */
+	session?: 'live'
 }
 
 export interface AccessMapActionDto {
