@@ -19,10 +19,17 @@ export const iamFeatures = (options: IamProvisioningOptions): IamFeaturesPort =>
 
 /** What `contract` needs of IAM, with the first thing in it that does, as a refusal names it. */
 function neededFeatures(contract: ContractArtifact | null): { readonly feature: IamFeature; readonly by: string; readonly why: string }[] {
-	const live = contract?.endpoints.find((row) => row.session !== undefined)
-	return live === undefined
-		? []
-		: [{ feature: 'session-id', by: `endpoint ${live.id} declares \`session\``, why: 'does not name the session in its tokens yet' }]
+	if (contract === null) return []
+	const live = contract.endpoints.find((row) => row.session !== undefined)
+	const [signsOut] = Object.entries(contract.declared ?? {}).find(([, reach]) => reach.signsOut !== undefined) ?? []
+	return [
+		...(live === undefined
+			? []
+			: [{ feature: 'session-id', by: `endpoint ${live.id} declares \`session\``, why: 'does not name the session in its tokens yet' } as const]),
+		...(signsOut === undefined
+			? []
+			: [{ feature: 'sign-outs', by: `${signsOut} declares \`signsOut\``, why: 'does not sign a person out for an application yet' } as const]),
+	]
 }
 
 /**

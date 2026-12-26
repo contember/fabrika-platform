@@ -241,7 +241,8 @@ class SurfaceReader {
 		const displayName = fields.get('displayName')
 		const mail = fields.get('mail')
 		const members = fields.get('members')
-		const memberFields = members === undefined ? undefined : strictFields(members, 'the vocabulary members', ['manage', 'list'], [])
+		const memberFields = members === undefined ? undefined : strictFields(members, 'the vocabulary members', ['manage', 'list'], ['signOut'])
+		const signOut = memberFields?.get('signOut')
 		const directory = fields.get('directory')
 		const terminal = fields.get('terminal')
 		const notifications = fields.get('notifications')
@@ -254,7 +255,13 @@ class SurfaceReader {
 			...(mail === undefined ? {} : { mail: this.#mail(mail) }),
 			...(memberFields === undefined
 				? {}
-				: { members: { manage: text(memberFields.get('manage'), value, 'manage'), list: text(memberFields.get('list'), value, 'list') } }),
+				: {
+					members: {
+						manage: text(memberFields.get('manage'), value, 'manage'),
+						list: text(memberFields.get('list'), value, 'list'),
+						...(signOut === undefined ? {} : { signOut: text(signOut, value, 'signOut') }),
+					},
+				}),
 			...(directory === undefined ? {} : { directory: directoryOf(directory, value) }),
 			...(terminal === undefined ? {} : { terminal: terminalOf(terminal) }),
 			...(notifications === undefined ? {} : { notifications: onlyTrue(notifications, 'notifications') }),
@@ -838,6 +845,7 @@ function declared(options: Entries): DeclaredDeclaration {
 		egress: plain(options.get('egress')),
 		clientCertificates: plain(options.get('clientCertificates')),
 		services: plain(options.get('services')),
+		signsOut: plain(options.get('signsOut')),
 	})
 }
 
@@ -902,7 +910,7 @@ function plain(value: LiteralValue | undefined): unknown {
 }
 
 const DECLARED_ALLOWED =
-	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }, services: ['<service>']"
+	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }, services: ['<service>'], signsOut: 'self' | 'members' (a mutation with session: 'live') | 'finish' (a cron job)"
 
 /** A builder of the kit read as the `defineContract` builder of the same name, which builds the same declaration. */
 const asSurface = (builder: BuilderValue): LiteralValue => ({

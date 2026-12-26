@@ -707,6 +707,15 @@ describe('Cloudflare control provider', () => {
 		expect(cloudflareRunnerJobSchema.safeParse(outside).success).toBe(false)
 	})
 
+	test('tells the runner of a deploy whose version verifies a dump, and names nothing on any other (ADR-0070 §9)', async () => {
+		const jobs: CloudflareRunnerJob[] = []
+		await recordingProvider(jobs).deploy({ ...deployInput(), verifiesDump: true })
+		expect(jobs[0]?.verifiesDump).toBe(true)
+		expect(cloudflareRunnerJobSchema.safeParse(jobs[0]).success).toBe(true)
+		await recordingProvider(jobs).deploy(deployInput())
+		expect(jobs[1]).not.toHaveProperty('verifiesDump')
+	})
+
 	test('hands the runner where a relocation moved the files bucket, and the schema takes only R2 location hints (ADR-0070 §12)', async () => {
 		const jobs: CloudflareRunnerJob[] = []
 		await recordingProvider(jobs).deploy({ ...deployInput(), filesLocation: 'eeur' })

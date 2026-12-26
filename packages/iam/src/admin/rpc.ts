@@ -99,7 +99,7 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 			.query(({ ctx, input }) => adminUseCases.listPrincipals(context(ctx), input)),
 		get: t.procedure.input(principalIdInput).query(({ ctx, input }) => adminUseCases.getPrincipal(context(ctx), input)),
 		invite: t.procedure
-			.input(z.object({ email: nonEmpty, affiliation: z.enum(['internal', 'external']).optional() }))
+			.input(z.object({ email: nonEmpty, affiliation: z.enum(['internal', 'external']).optional(), emailSignIn: z.boolean().optional() }))
 			.mutation(({ ctx, input }) => adminUseCases.invitePrincipal(context(ctx), input)),
 		update: t.procedure
 			.input(z.object({ principalId: nonEmpty, disabled: z.boolean() }))
@@ -137,6 +137,22 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 		disable: t.procedure
 			.input(principalIdInput)
 			.mutation(({ ctx, input }) => adminUseCases.disablePassword(context(ctx), input)),
+	}),
+	emailSignIn: t.router({
+		get: t.procedure.query(({ ctx }) => adminUseCases.getEmailSignIn(context(ctx))),
+		enable: t.procedure
+			.input(principalIdInput)
+			.mutation(({ ctx, input }) => adminUseCases.enableEmailSignIn(context(ctx), input)),
+		disable: t.procedure
+			.input(principalIdInput)
+			.mutation(({ ctx, input }) => adminUseCases.disableEmailSignIn(context(ctx), input)),
+		enableExternals: t.procedure
+			.input(z.object({ expected: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict())
+			.require(ADMIN_ACTION)
+			.mutation(({ ctx, input }) => adminUseCases.enableExternalsEmailSignIn(context(ctx), input)),
+		send: t.procedure
+			.input(issuePasswordActionInput)
+			.mutation(({ ctx, input }) => adminUseCases.sendSignInLink(context(ctx), input)),
 	}),
 	grants: t.router({
 		create: t.procedure.input(grantSchema).mutation(({ ctx, input }) => adminUseCases.createGrant(context(ctx), input)),

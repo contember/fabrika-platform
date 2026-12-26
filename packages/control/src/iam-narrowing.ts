@@ -85,6 +85,7 @@ export function narrowingOf(before: AppSchema, after: AppSchema): Narrowing {
 	}
 	keep(before.members?.manage)
 	keep(before.members?.list)
+	keep(before.members?.signOut)
 
 	const actions = declaredActions(before).filter(({ action }) => named.has(action))
 		.map((action): DeclaredAction => (next.get(action.action)?.consent === undefined ? action : { ...action, consent: 'explicit' }))

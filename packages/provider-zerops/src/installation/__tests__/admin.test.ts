@@ -97,6 +97,7 @@ const fakeApi = (options: FakeOptions = {}): { api: FirstAdministratorApi; calls
 						authentication: {
 							oidc: { state: options.oidc ?? 'unavailable' },
 							password: { state: options.password ?? 'disabled', delivery: 'manual', latestAction: null },
+							email: { state: 'unavailable', permitted: false },
 						},
 					}
 				},

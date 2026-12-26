@@ -38,6 +38,7 @@ import {
 	type RunnerStatus,
 	STATE_NAMESPACES_ENV,
 	TRACE_SAMPLING_ENV,
+	VERIFIES_DUMP_ENV,
 } from '@fabrika/provider-cloudflare/runner'
 import { APPLICATION_CODE_UPDATE_DELAY_S } from '@fabrika/provider-contract'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -606,6 +607,8 @@ export class Runner {
 		else env[MCP_CLIENTS_ENV] = this.job.mcp
 		if (this.job.applicationObjects === undefined) delete env[APPLICATION_OBJECTS_ENV]
 		else env[APPLICATION_OBJECTS_ENV] = JSON.stringify(this.job.applicationObjects)
+		if (this.job.verifiesDump === undefined) delete env[VERIFIES_DUMP_ENV]
+		else env[VERIFIES_DUMP_ENV] = 'true'
 		if (this.job.filesLocation === undefined) delete env[FILES_LOCATION_ENV]
 		else env[FILES_LOCATION_ENV] = this.job.filesLocation
 		if (this.job.operationsOrigin === undefined) delete env[OPERATIONS_ORIGIN_ENV]

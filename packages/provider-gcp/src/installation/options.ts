@@ -101,14 +101,15 @@ function readOperation(kind: GcpPlatformOperation['kind'], argv: readonly string
 	const environment = requiredGcpOption(argv, env, ENVIRONMENT)
 	if (!ENVIRONMENT_NAME.test(environment)) throw new Error(`${ENVIRONMENT[0]} is not an environment name (a-z, 0-9, -)`)
 	const host = (option: readonly [string, string]): string => requiredGcpOption(argv, env, option).toLowerCase()
+	const email = readEmail(argv, env)
 	return {
 		kind,
 		choices: {
 			environment,
 			hosts: { iam: host(HOSTS.iam), control: host(HOSTS.control), operations: host(HOSTS.operations) },
 			mcp: mcp ?? false,
-			authentication: readInstallationAuthentication(argv, env),
-			email: readEmail(argv, env),
+			authentication: readInstallationAuthentication(argv, env, email),
+			email,
 		},
 		...readRequiredClaimsRemoval(argv, env),
 	}

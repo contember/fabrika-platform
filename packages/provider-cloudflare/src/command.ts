@@ -32,6 +32,7 @@ import {
 	runnerApprovedAccessSchema,
 	STATE_NAMESPACES_ENV,
 	TRACE_SAMPLING_ENV,
+	VERIFIES_DUMP_ENV,
 } from './runner-protocol'
 
 const requiredEnvironmentValue = (name: string): string => {
@@ -288,6 +289,7 @@ type ControlValues = Pick<
 	| 'locationHint'
 	| 'fileRetentionDays'
 	| 'filesLocation'
+	| 'verifiesDump'
 >
 
 /** What Control handed the run, from the executor's environment, parsed where it enters; an unset value is absent. */
@@ -305,6 +307,7 @@ export const controlValues = (): ControlValues => {
 	const locationHint = parseLocationHint(environmentValue(LOCATION_HINT_ENV))
 	const fileRetentionDays = parseFileRetention(environmentValue(FILE_RETENTION_ENV))
 	const filesLocation = parseFilesLocationEnvironment(environmentValue(FILES_LOCATION_ENV))
+	const verifiesDump = environmentValue(VERIFIES_DUMP_ENV) === 'true'
 	return {
 		...(domain === undefined ? {} : { domain }),
 		...(crossOrigins === undefined ? {} : { crossOrigins }),
@@ -319,6 +322,7 @@ export const controlValues = (): ControlValues => {
 		...(locationHint === undefined ? {} : { locationHint }),
 		fileRetentionDays,
 		...(filesLocation === undefined ? {} : { filesLocation }),
+		...(verifiesDump ? { verifiesDump: true } : {}),
 	}
 }
 
