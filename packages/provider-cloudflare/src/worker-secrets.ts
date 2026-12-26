@@ -5,6 +5,7 @@
 
 import { isRefusalForGood, ProviderFilesRefusedError, type ProviderManagedCredentialsInput } from '@fabrika/provider-contract'
 import { z } from 'zod'
+import type { DataJurisdiction } from './data-jurisdiction'
 import { remoteEnvironment } from './platform-names'
 import { isWorkerName } from './runner-protocol'
 
@@ -24,6 +25,11 @@ export interface WorkerSecretsOptions {
 	 * it (the files relocation's requests, ADR-0070 §12); otherwise every failure is a plain error.
 	 */
 	readonly refusesForGood?: true
+	/**
+	 * The jurisdictions the installation's buckets may lie in beside none (ADR-0113). R2 shows only those of the one it is
+	 * asked for, so a caller that finds a bucket by name asks each. Absent on an installation that never stated one.
+	 */
+	readonly bucketJurisdictions?: readonly DataJurisdiction[]
 }
 
 /** The binding the platform's proxy Worker reaches its application Worker through (`createCloudflareProxyWorker`). */

@@ -79,8 +79,10 @@ export async function environmentRemains(options: WorkerSecretsOptions, input: E
 	if (reachable !== undefined) {
 		return `the application database of the Worker \`${reachable}\`, which another application may use: this deploy could run on it if its config names that Worker`
 	}
-	const bucket = own(await bucketNames(options, prefix, signal))
-	if (bucket !== undefined) return `the R2 bucket \`${bucket}\``
+	for (const jurisdiction of [null, ...(options.bucketJurisdictions ?? [])]) {
+		const bucket = own(await bucketNames(options, prefix, jurisdiction, signal))
+		if (bucket !== undefined) return `the R2 bucket \`${bucket}\``
+	}
 	const database = own(await databaseNames(options, signal))
 	if (database !== undefined) return `the D1 database \`${database}\``
 	const namespace = own((await kvNamespaces(options, 'listing the KV namespaces', signal)).map(({ title }) => title))
@@ -162,8 +164,13 @@ async function databaseNames(options: WorkerSecretsOptions, signal: AbortSignal)
 	return databases.data.map(({ name }) => name)
 }
 
-/** The buckets whose name contains `prefix`. The list pages by a cursor, which it leaves out of the last page. */
-async function bucketNames(options: WorkerSecretsOptions, prefix: string, signal: AbortSignal): Promise<readonly string[]> {
+/** The buckets of one jurisdiction, or in none, whose name contains `prefix`. The list pages by a cursor, which it leaves out of the last page. */
+async function bucketNames(
+	options: WorkerSecretsOptions,
+	prefix: string,
+	jurisdiction: string | null,
+	signal: AbortSignal,
+): Promise<readonly string[]> {
 	const what = 'listing the R2 buckets'
 	const names: string[] = []
 	let cursor: string | undefined
@@ -172,7 +179,7 @@ async function bucketNames(options: WorkerSecretsOptions, prefix: string, signal
 		url.searchParams.set('name_contains', prefix)
 		url.searchParams.set('per_page', String(BUCKETS_PER_PAGE))
 		if (cursor !== undefined) url.searchParams.set('cursor', cursor)
-		const envelope = await cloudflareEnvelope(options, what, url.toString(), { method: 'GET', signal })
+		const envelope = await cloudflareEnvelope(options, what, url.toString(), { method: 'GET', bucketJurisdiction: jurisdiction, signal })
 		const page = bucketsSchema.safeParse(envelope?.result)
 		const info = bucketsInfoSchema.safeParse(envelope?.result_info ?? {})
 		if (!page.success || !info.success) throw new Error(`cloudflare: ${what}: unexpected response`)

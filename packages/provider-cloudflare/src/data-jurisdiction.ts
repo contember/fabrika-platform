@@ -12,6 +12,8 @@ export const DATA_JURISDICTIONS = ['eu'] as const
 
 export type DataJurisdiction = (typeof DATA_JURISDICTIONS)[number]
 
+export const isDataJurisdiction = (value: string): value is DataJurisdiction => DATA_JURISDICTIONS.some((known) => known === value)
+
 /** Days before an exception's last day from which a deploy warns. */
 export const EXCEPTION_WARNING_DAYS = 30
 

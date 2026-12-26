@@ -59,6 +59,7 @@ async function download(job: DatabaseExportJob, directory: string, deps: ExportJ
 		namespaceId: job.namespaceId,
 		objectName: job.object,
 		bookmark: job.bookmark,
+		...(job.objectJurisdiction === undefined ? {} : { jurisdiction: job.objectJurisdiction }),
 		apiToken: job.apiToken,
 	}
 	for (let attempt = 1;; attempt++) {
@@ -107,6 +108,7 @@ async function writeDump(job: DatabaseExportJob, path: string, deps: ExportJobDe
 		accountId: job.accountId,
 		apiToken: job.apiToken,
 		bucket: job.bucket,
+		...(job.bucketJurisdiction === undefined ? {} : { bucketJurisdictions: [job.bucketJurisdiction] }),
 		fetch: deps.fetch,
 		sleep: deps.sleep,
 	})

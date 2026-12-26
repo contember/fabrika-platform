@@ -973,6 +973,16 @@ exception `workers-logs`. It refuses the deploy, before anything is created:
 - when the objects are in a jurisdiction and the application's framework is older than `OBJECT_JURISDICTION_SINCE`. This
   one holds for a rollback too, and after the setting ended: that release would open other, empty objects.
 
+A jurisdiction is part of a Durable Object's id, so Control records it per environment
+(`app_env_application_objects.jurisdiction`) before the deploy that first creates the objects, and hands every later
+deploy the same one, also after the setting ended. An environment deployed before the setting has none recorded: its
+objects are outside, and it needs an exception. Control cannot tell when a Worker of the environment holds objects and no
+proxy names it (a first deploy that failed halfway); the deploy then fails and names the Worker.
+
+Control's own requests follow the stores: a files bucket inside is reached at the jurisdiction's R2 host, and a backup
+exports the object from its jurisdiction. While a jurisdiction is in force no files bucket is relocated, since a location
+hint lies outside one.
+
 An exception ends with its `until` day (UTC), and from 30 days before it every deploy ends with a notice. The refusal names the
 resource as the exception has to: `r2_bucket:prod-notes-files`. An installation without the setting asks for nothing and
 reads nothing more.

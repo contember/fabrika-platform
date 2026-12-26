@@ -54,15 +54,7 @@ import { constants } from 'node:fs'
 import { mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { DurableObject, type GeneratedConfig, R2Bucket, ServiceReference, VersionMetadata, Worker } from 'oblaka-iac'
-import {
-	askedIn,
-	assertHeldGeneration,
-	assertHeldResources,
-	assertObjectJurisdiction,
-	heldWorker,
-	type JurisdictionGuard,
-	type JurisdictionReport,
-} from './application-jurisdiction'
+import { assertHeldGeneration, assertHeldResources, heldWorker } from './application-jurisdiction'
 import { assertLiteralAssets } from './assets'
 import { type CloudflareAppConfig, type CloudflarePostgresDatabase, configDatabase } from './authoring'
 import { assertObjectsKept } from './bound-objects'
@@ -108,6 +100,7 @@ import { deployOrder } from './deploy-order'
 import { filesBucketName, filesBucketRemote } from './files-bucket'
 import { assertNoForeignReferences, type ForeignReferenceReads, foreignReferenceReads } from './foreign-references'
 import type { PrebuiltMigrations } from './isolated-deploy'
+import { askedIn, assertObjectJurisdiction, type JurisdictionGuard, type JurisdictionReport } from './jurisdiction-guard'
 import { localWorkloadKeyVariables } from './local-workload-keys'
 import { parseSecretNames, splitManagedEnvironment, staleManagedSecrets, withSecretsFile } from './managed-secrets'
 import { buildPlan, type CloudflareStep, findMigratableDatabases } from './plan'

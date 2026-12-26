@@ -44,11 +44,20 @@ import {
 // `./runner` is this module: keep every import here clear of `oblaka-iac`, which the runner packages
 // cannot typecheck (they do not relax the two strict flags the raw TS needs).
 import { updateObjectsNow } from './code-update'
+import {
+	DATA_JURISDICTIONS,
+	type DataJurisdiction,
+	type DataJurisdictionInForce,
+	type DataJurisdictionSetting,
+	isDataJurisdiction,
+} from './data-jurisdiction'
 import { createCloudflareDatabaseExports, type DatabaseExportRunner } from './database-export-control'
 import { createCloudflareDumpUploads } from './dump-uploads'
 import { environmentRemains } from './environment-remains'
 import { removeEnvironment } from './environment-removal'
 import { createCloudflareFilesRelocation } from './files-relocation'
+import { assertObjectJurisdiction, exceptionsFor } from './jurisdiction-guard'
+import { environmentObjectJurisdiction } from './object-jurisdiction'
 import { isNamePrefix } from './platform-names'
 import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
 import {
@@ -290,6 +299,13 @@ export interface CloudflareControlOptions {
 	readonly locationHint?: LocationHint
 	/** The installation's file retention in days (`FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`), sent with each job. */
 	readonly fileRetentionDays?: number
+	/**
+	 * What the installation states of its data jurisdiction (ADR-0113); `jurisdiction: null` ended one. Absent, it never
+	 * stated any, and no request or job differs from an installation without the setting.
+	 */
+	readonly dataJurisdiction?: DataJurisdictionSetting
+	/** Overridable for tests; the time a jurisdiction's exceptions are judged at. */
+	readonly now?: () => Date
 	/** Every Cloudflare deployment in Control's registry, sent with each job so another application's names are refused. */
 	installationApps?(signal: AbortSignal): Promise<readonly InstallationDeployment[]>
 	resolveSource(input: ProviderSourceResolutionInput): Promise<ProviderSourceResolution>
@@ -367,7 +383,23 @@ const awaitWithSignal = async <T>(signal: AbortSignal, invoke: () => Promise<T>)
 	}
 }
 
-const runnerApprovedAccess = (environment: ProviderEnvironment, namePrefix: string): RunnerApprovedAccess | undefined =>
+/** The jurisdiction in force; undefined when the installation states none, or ended it. */
+const jurisdictionInForce = ({ dataJurisdiction }: CloudflareControlOptions): DataJurisdictionInForce | undefined => {
+	const jurisdiction = dataJurisdiction?.jurisdiction ?? null
+	return dataJurisdiction === undefined || jurisdiction === null ? undefined : { jurisdiction, exceptions: dataJurisdiction.exceptions }
+}
+
+/** Where the environment's data is held: the setting with its own exceptions, and the jurisdiction its objects are in. */
+interface AccessJurisdiction {
+	readonly dataJurisdiction?: DataJurisdictionInForce
+	readonly objectJurisdiction?: DataJurisdiction
+}
+
+const runnerApprovedAccess = (
+	environment: ProviderEnvironment,
+	namePrefix: string,
+	jurisdiction: AccessJurisdiction,
+): RunnerApprovedAccess | undefined =>
 	environment.access === undefined
 		? undefined
 		: {
@@ -379,6 +411,8 @@ const runnerApprovedAccess = (environment: ProviderEnvironment, namePrefix: stri
 			// Only a runner that builds in the sandbox knows this field, and the access is strict: an older runner, which
 			// imports the config beside the account token, refuses the run instead of running it (ADR-0086).
 			isolatedBuild: true,
+			// Strict for the same reason: an older runner would create the storage anywhere (ADR-0113).
+			...jurisdiction,
 			...(namePrefix === '' ? {} : { namePrefix }),
 			...(environment.access.storage === undefined ? {} : { storage: environment.access.storage }),
 			...(environment.access.provisioningSecret === undefined ? {} : { provisioningSecret: environment.access.provisioningSecret }),
@@ -393,13 +427,27 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 	if (filesLocation !== undefined && !isLocationHint(filesLocation)) {
 		throw new Error('Cloudflare deploy: the recorded files bucket location is not an R2 location hint')
 	}
+	const objectJurisdiction = input.objectJurisdiction
+	if (objectJurisdiction !== undefined && !isDataJurisdiction(objectJurisdiction)) {
+		throw new Error("Cloudflare deploy: the recorded jurisdiction of the environment's objects is not one this release knows")
+	}
 	const storedTarget = decodeEnvelope('target', 'cloudflare', input.environment.target, cloudflareStoredTargetCodec)
 	const artifact = decodeEnvelope('artifact', 'cloudflare', input.environment.artifact, cloudflareArtifactCodec)
 	const ref = input.app.source.ref
 	if (!input.dryRun && !isCanonicalCommit(ref)) {
 		throw new Error('Cloudflare deploy requires a canonical 40-character commit SHA')
 	}
-	const approvedAccess = runnerApprovedAccess(input.environment, options.namePrefix ?? '')
+	const listInstallationApps = options.installationApps
+	const deployments = listInstallationApps === undefined
+		? undefined
+		: await awaitWithSignal(input.signal, () => listInstallationApps(input.signal))
+	const self = { app: input.environment.appId, env: input.environment.env }
+	const inForce = jurisdictionInForce(options)
+	const setting = inForce && exceptionsFor(inForce, { self, installation: deployments ?? [], namePrefix: options.namePrefix ?? '' })
+	const approvedAccess = runnerApprovedAccess(input.environment, options.namePrefix ?? '', {
+		...(setting === undefined ? {} : { dataJurisdiction: setting }),
+		...(objectJurisdiction === undefined ? {} : { objectJurisdiction }),
+	})
 	const release = input.environment.access === undefined ? undefined : applicationRelease(input.environment.access)
 	// The deployer refuses it again from the contract it serves; this fails before the clone.
 	if (approvedAccess !== undefined) {
@@ -409,13 +457,18 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 			servesServices: release !== undefined && servesServices(release),
 		})
 	}
+	if (input.environment.access !== undefined) {
+		assertObjectJurisdiction({
+			guard: setting === undefined ? null : { setting, now: options.now?.() ?? new Date() },
+			self,
+			recorded: objectJurisdiction,
+			release,
+			postgres: accessStorage(input.environment.access) === 'postgres',
+		})
+	}
 	const stateless = release !== undefined && !runsInObject(release)
 	if (stateless) assertStatelessEnvironment(input.managedEnvironment, release)
 	const source = await awaitWithSignal(input.signal, () => options.prepareClone(input.app.source, input.signal, input.sourceBinding))
-	const listInstallationApps = options.installationApps
-	const deployments = listInstallationApps === undefined
-		? undefined
-		: await awaitWithSignal(input.signal, () => listInstallationApps(input.signal))
 	const installationApps = deployments?.map((deployment) => appEnvironmentId(deployment.app, deployment.env))
 	const stateNamespaces = deployments?.flatMap((deployment) => {
 		if (deployment.target === undefined) return []
@@ -501,6 +554,8 @@ const cloudflareApi = (options: CloudflareControlOptions): WorkerSecretsOptions 
 	accountId: options.accountId,
 	apiToken: options.apiToken,
 	...(options.namePrefix === undefined || options.namePrefix === '' ? {} : { namePrefix: options.namePrefix }),
+	// An ended setting too: what was created under it stays where it is.
+	...(options.dataJurisdiction === undefined ? {} : { bucketJurisdictions: DATA_JURISDICTIONS }),
 	// Wrapped: a Worker refuses the global `fetch` called with another `this`.
 	fetch: options.cloudflareFetch ?? ((url, init) => fetch(url, init)),
 })
@@ -571,6 +626,15 @@ const validateStorage = (environment: ProviderEnvironment, access: ProviderAppro
 	}
 }
 
+/** Where an environment's objects are, for the first deploy Control records it at (`environmentObjectJurisdiction`). */
+const objectJurisdictionOf =
+	(options: CloudflareControlOptions, created: DataJurisdiction | null): NonNullable<ControlProvider['objectJurisdiction']> =>
+	async ({ environment, signal }) => {
+		const self = { app: environment.appId, env: environment.env }
+		const installation = await options.installationApps?.(signal) ?? []
+		return environmentObjectJurisdiction(cloudflareApi(options), { self, installation, namePrefix: options.namePrefix ?? '' }, created, signal)
+	}
+
 /** Build the Cloudflare control capability over its runner and source-resolution ports. */
 /** Cloudflare's egress addresses share GitHub's 60 anonymous reads an hour with other tenants (ADR-0029). */
 export const CLOUDFLARE_SOURCE: ProviderSourceCapabilities = { binding: 'connection', anonymous: 'refused' }
@@ -599,6 +663,7 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 		const installation = await options.installationApps?.(signal) ?? []
 		return environmentRemains(cloudflareApi(options), { self, stateNamespace: target.stateNamespace, installation }, signal)
 	},
+	...(options.dataJurisdiction === undefined ? {} : { objectJurisdiction: objectJurisdictionOf(options, options.dataJurisdiction.jurisdiction) }),
 	// A Postgres environment's Hyperdrive config, once its Workers are gone (ADR-0065 §10); nothing else is deleted.
 	removeEnvironment: async ({ environment, signal, check }) => {
 		const storage = environment.access === undefined ? 'sqlite' : accessStorage(environment.access)
@@ -614,7 +679,11 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	// An environment on Postgres is taken offline by `FABRIKA_SUSPENDED` on its Worker; one on SQLite by its object's
 	// maintenance `closed`, which Control drives over the ops channel.
 	suspension: createCloudflareSuspension(cloudflareApi(options)),
-	filesRelocation: createCloudflareFilesRelocation({ ...cloudflareApi(options), locationHint: options.locationHint }),
+	filesRelocation: createCloudflareFilesRelocation({
+		...cloudflareApi(options),
+		locationHint: options.locationHint,
+		dataJurisdiction: jurisdictionInForce(options)?.jurisdiction,
+	}),
 	dumpUploads: createCloudflareDumpUploads(cloudflareApi(options)),
 	...(options.databaseExports === undefined
 		? {}
