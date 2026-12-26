@@ -1888,7 +1888,7 @@ function itemsSite(site: SchemaSite): SchemaSite {
  */
 function schemaChanges(site: SchemaSite, from: SchemaShape | null, to: SchemaShape | null): Line[] {
 	if (canonicalJson(from) === canonicalJson(to)) return []
-	if (from === null || to === null) return valueChange(siteLabel(site), from, to)
+	if (from === null || to === null) return shapeChange(siteLabel(site), from, to)
 	const before = unwrapped(from)
 	const after = unwrapped(to)
 	const label = siteLabel(site)
@@ -1937,9 +1937,128 @@ function coreChanges(site: SchemaSite, from: SchemaShape, to: SchemaShape): Line
 			...schemaChanges(itemsSite(site), from.items, to.items),
 		]
 	}
-	// Every union change widens, a removed or reordered option too: the first option that accepts a value decides what
-	// projection keeps of it, so another option can pass on fields the old one stripped.
-	return valueChange(label, from, to)
+	if (from.type === 'union' || to.type === 'union') {
+		// The first option that accepts a value decides what projection keeps of it, so another option can pass on fields the
+		// old one stripped: a removed or reordered option widens too.
+		return countedAsWidening(label, 'union', optionChanges(site, optionsOf(from), optionsOf(to)))
+	}
+	if (from.type === 'record' && to.type === 'record') {
+		return countedAsWidening(label, 'record', [
+			...schemaChanges({ ...site, path: `${site.path}[key]` }, from.key, to.key),
+			...schemaChanges({ ...site, path: `${site.path}[value]` }, from.value, to.value),
+		])
+	}
+	if (from.type === 'tuple' && to.type === 'tuple' && from.items.length === to.items.length && (from.rest === null) === (to.rest === null)) {
+		return countedAsWidening(label, 'tuple', [
+			...from.items.flatMap((item, index) => schemaChanges({ ...site, path: `${site.path}[${index}]` }, item, to.items[index] ?? null)),
+			...schemaChanges({ ...site, path: `${site.path}[rest]` }, from.rest, to.rest),
+		])
+	}
+	return shapeChange(label, from, to)
+}
+
+/**
+ * The lines of a change inside a shape whose every change widens: each names its own path, and one that only takes
+ * something away says why it widens. A rewrite the comparison finds no difference in widens too.
+ */
+function countedAsWidening(label: string, shape: 'record' | 'tuple' | 'union', lines: readonly Line[]): Line[] {
+	if (lines.length === 0) return [widening(`${label} declares its ${shape} in another form`)]
+	return lines.map((change) => change.effect === 'widens' ? change : widening(`${change.line} (any change inside a ${shape} counts as widening)`))
+}
+
+function optionsOf(shape: SchemaShape): readonly SchemaShape[] {
+	return shape.type === 'union' ? shape.options : [shape]
+}
+
+/**
+ * Two unions, option by option: an option is the same one when it is equal, or else when it has the same type and the
+ * same literal fields (a discriminated union's `kind`). Any other is a removed or a new option.
+ */
+function optionChanges(site: SchemaSite, from: readonly SchemaShape[], to: readonly SchemaShape[]): Line[] {
+	const pairs = new Map<number, number>()
+	for (const identity of [canonicalJson, optionIdentity]) {
+		for (const [index, option] of from.entries()) {
+			if (pairs.has(index)) continue
+			const taken = new Set(pairs.values())
+			const match = to.findIndex((candidate, at) => !taken.has(at) && identity(candidate) === identity(option))
+			if (match !== -1) pairs.set(index, match)
+		}
+	}
+	const label = siteLabel(site)
+	const kept = new Set(pairs.values())
+	const order = from.flatMap((_, index) => pairs.get(index) ?? [])
+	return [
+		...from.flatMap((option, index) => {
+			const match = pairs.get(index)
+			return match === undefined
+				? [narrowing(`${label} loses option \`${optionName(option, index)}\`: ${shapeWords(option)}`)]
+				: schemaChanges({ ...site, path: `${site.path}${optionName(option, index)}` }, option, to[match] ?? null)
+		}),
+		...to.flatMap((option, index) =>
+			kept.has(index) ? [] : [widening(`${label} gains option \`${optionName(option, index)}\`: ${shapeWords(option)}`)]
+		),
+		...(order.some((match, index) => match < (order[index - 1] ?? 0)) ? [widening(`${label} tries its options in another order`)] : []),
+	]
+}
+
+/** The fields of an option that hold one literal each, as `kind: "a"`: what tells it from the other options. */
+function literalFields(option: SchemaShape): string[] {
+	const { core } = unwrapped(option)
+	if (core.type !== 'object') return []
+	return union(Object.keys(core.fields), []).flatMap((field) => {
+		const shape = core.fields[field]
+		return shape?.type === 'literal' ? [`${field}: ${canonicalJson(shape.value)}`] : []
+	})
+}
+
+function optionIdentity(option: SchemaShape): string {
+	return canonicalJson([unwrapped(option).core.type, ...literalFields(option)])
+}
+
+/** `(kind: "a")`, or `(option 2)` by its position when no literal names it. */
+function optionName(option: SchemaShape, index: number): string {
+	const literals = literalFields(option)
+	return `(${literals.length === 0 ? `option ${index + 1}` : literals.join(', ')})`
+}
+
+/** A value of one kind that becomes another, each in words. */
+function shapeChange(label: string, from: SchemaShape | null, to: SchemaShape | null): Line[] {
+	return [widening(`${label} changes from ${from === null ? 'none' : shapeWords(from)} to ${to === null ? 'none' : shapeWords(to)}`)]
+}
+
+function shapeWords(shape: SchemaShape): string {
+	switch (shape.type) {
+		case 'string':
+			return shape.format === null ? 'a string' : `a string (${shape.format})`
+		case 'number':
+			return shape.int ? 'an integer' : 'a number'
+		case 'boolean':
+			return 'a boolean'
+		case 'null':
+			return 'null'
+		case 'literal':
+			return shownValue(canonicalJson(shape.value))
+		case 'enum':
+			return `one of ${listOf(shape.values, 'no value')}`
+		case 'array':
+			return `a list (each item ${shapeWords(shape.items)})`
+		case 'tuple':
+			return `a tuple of ${shape.items.length}${shape.rest === null ? '' : ' or more'} (${shape.items.map(shapeWords).join(', ')})`
+		case 'record':
+			return `a record (each value ${shapeWords(shape.value)})`
+		case 'object':
+			return `an object with ${listOf(union(Object.keys(shape.fields), []), 'no field')}`
+		case 'optional':
+			return `${shapeWords(shape.inner)} or nothing`
+		case 'nullable':
+			return `${shapeWords(shape.inner)} or null`
+		case 'union':
+			return `a union of ${shape.options.length} options`
+		case 'token':
+			return `a signed token of purpose \`${shape.purpose}\``
+		case 'file':
+			return storedFileName(shape)
+	}
 }
 
 function fieldChanges(site: SchemaSite, from: Readonly<Record<string, SchemaShape>>, to: Readonly<Record<string, SchemaShape>>): Line[] {
@@ -3149,7 +3268,10 @@ function compatibilityChange(name: string, before: MountCompatibility | undefine
 function valueChange(subject: string, before: unknown, after: unknown): Line[] {
 	const from = canonicalJson(before)
 	const to = canonicalJson(after)
-	return from === to ? [] : [widening(`${subject} changes from ${shown(from)} to ${shown(to)}`)]
+	if (from === to) return []
+	let same = 0
+	while (same < from.length && from[same] === to[same]) same++
+	return [widening(`${subject} changes from ${shown(from, same)} to ${shown(to, same)}`)]
 }
 
 /** A larger or removed limit widens; a smaller one narrows. `null` is no limit. */
@@ -3160,9 +3282,15 @@ function limitChange(subject: string, before: number | null, after: number | nul
 }
 
 const SHOWN_MAX = 120
+/** How much of what both values share stays before the first difference of a cut value. */
+const SHOWN_BEFORE = 40
 
-function shown(json: string): string {
-	return `\`${json.length > SHOWN_MAX ? `${json.slice(0, SHOWN_MAX)}…` : json}\``
+/** A long value is cut around `from`, where it first differs from the value it is shown beside. */
+function shown(json: string, from = 0): string {
+	if (json.length <= SHOWN_MAX) return `\`${json}\``
+	const start = Math.max(0, from - SHOWN_BEFORE)
+	const end = start + SHOWN_MAX
+	return `\`${start > 0 ? '…' : ''}${json.slice(start, end)}${end < json.length ? '…' : ''}\``
 }
 
 function bytes(value: number | null): string {

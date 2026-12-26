@@ -568,9 +568,43 @@ describe('classifyAccess compares output shapes', () => {
 		const secret = 'z.strictObject({ title: z.string(), secret: z.string() })'
 		const reordered = classifyAccess(output(`${plain}, ${secret}`), output(`${secret}, ${plain}`))
 		expect(reordered.outcome).toBe('widening')
-		expect(reordered.changes).toEqual([{ effect: 'widens', line: expect.stringMatching(/^Endpoint `api.get` output changes from /) }])
+		expect(reordered.changes).toEqual([{ effect: 'widens', line: 'Endpoint `api.get` output tries its options in another order' }])
 		expect(classifyAccess(output(`${plain}, ${secret}`), output(secret)).outcome).toBe('widening')
 		expect(classifyAccess(output(`${plain}, ${secret}`), output(plain)).outcome).toBe('widening')
+	})
+
+	test('a change inside a union names each differing path: the option by its literals, else by its position', () => {
+		const output = (branches: string) => snapshot(edited('output: Note', `output: z.union([${branches}])`))
+		const done = `z.strictObject({ kind: z.literal('done'), note: z.strictObject({ id: z.uuid() }) })`
+		const wider = `z.strictObject({ kind: z.literal('done'), note: z.strictObject({ id: z.string(), body: z.string() }) })`
+		const failed = `z.strictObject({ kind: z.literal('failed'), reason: z.string() })`
+		const loses = 'loses option `(kind: "failed")`: an object with `kind`, `reason` (any change inside a union counts as widening)'
+		expect(lines(output(`${done}, ${failed}`), output(`${wider}, z.string()`))).toEqual([
+			'Endpoint `api.get` output `(kind: "done").note` gains field `body`',
+			'Endpoint `api.get` output `(kind: "done").note.id` format changes from `uuid` to `null`',
+			`Endpoint \`api.get\` output ${loses}`,
+			'Endpoint `api.get` output gains option `(option 2)`: a string',
+		])
+		expect(lines(output(done), output(`${failed}, ${done}`))).toEqual([
+			'Endpoint `api.get` output gains option `(kind: "failed")`: an object with `kind`, `reason`',
+		])
+	})
+
+	test('every change of a record or a tuple widens and names its path; a value of another kind is told in words', () => {
+		const output = (schema: string) => snapshot(edited('output: Note', `output: z.strictObject({ value: ${schema} })`))
+		const record = (value: string) => output(`z.record(z.string(), z.strictObject({ ${value} }))`)
+		expect(classifyAccess(record('a: z.string(), b: z.string()'), record('a: z.string()')).changes).toEqual([
+			{ effect: 'widens', line: 'Endpoint `api.get` output `value[value]` loses field `b` (any change inside a record counts as widening)' },
+		])
+		expect(classifyAccess(output('z.tuple([z.string(), z.int()])'), output('z.tuple([z.string(), z.number()])')).changes).toEqual([
+			expect.objectContaining({ effect: 'widens', line: 'Endpoint `api.get` output `value[1]` admits non-integers' }),
+		])
+		expect(lines(output('z.tuple([z.string()])'), output('z.tuple([z.string(), z.int()])'))).toEqual([
+			'Endpoint `api.get` output `value` changes from a tuple of 1 (a string) to a tuple of 2 (a string, an integer)',
+		])
+		expect(lines(output('z.uuid()'), output('z.strictObject({ id: z.uuid(), name: z.string() })'))).toEqual([
+			'Endpoint `api.get` output `value` changes from a string (uuid) to an object with `id`, `name`',
+		])
 	})
 
 	test('an output default its own schema refuses is refused, since the endpoint would emit a value the shape does not admit', () => {
