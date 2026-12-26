@@ -189,6 +189,15 @@ before is refused: an application on SQLite keeps its plan, its Worker and its d
 deploy refuse there only. A local deploy, which runs the release the application itself pins, also refuses
 `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`.
 
+### Requests with an `Upgrade` header
+
+From the release after `v0.9.0-dev.113`, the proxy answers 400 `upgrade_not_allowed` to a request with an `Upgrade`
+header anywhere but at an application's live connection
+([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)). It holds for every application
+and installation service as soon as the platform is upgraded, whatever release an application pins; before, the header had
+no effect. A browser sends one only to open a WebSocket, so pages are not affected. An HTTP client that offers `h2c` over
+plain HTTP is: switch the offer off.
+
 ## Cutting a hotfix
 
 A hotfix is the last release plus some commits, not `main`. One command builds it:
