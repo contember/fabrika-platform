@@ -470,8 +470,8 @@ row alone. A file column with its own read action follows the column rule above.
 layer's `wrong_action` refusal answers 403 when the caller holds only some of the listed actions, because a holder of
 more might have been allowed; a caller holding every listed action gets a 500, since no caller could be allowed and the
 fault is the handler's code, and so is it outside `anyOf`. An insert under several
-held actions with a `when` that follows a foreign key is refused (`unenforceable`), `ctx.sql.scope` is refused when a
-held action has a `when`, and a claim or a join needs a capability of one action. The types allow an operation one
+held actions with a `when` that follows a foreign key is refused (`unenforceable`), `ctx.sql.scope` is refused on a
+`sql: 'write'` site when a held action has a `when`, and a claim or a join needs a capability of one action. The types allow an operation one
 listed action allows, and show a column with its own read actions only when every listed action is one of them and
 none has a `when` (every set of them a caller may hold then reads it at run time); otherwise they hide it; `ctx.app.action` is unavailable (read
 `ctx.app.actions` or `ctx.holds`), and at runtime it throws on a capability of several actions. An
@@ -802,7 +802,13 @@ work first and the external call after. `ctx.sql` (`sql: 'read' | 'write'`) runs
   `ctx.sql` has no scope predicate of its own: `${ctx.sql.scope(capability, table, { alias, use })}` interpolates the
   capability's whole predicate on that table, as the handles apply it — a `Ref`'s object and every link of its chain,
   a `Within`'s values, its container grants on their own columns, every row for `all`, none when empty, an `app`
-  capability's every row — with each value a bound parameter. `use` states what the statement does with the table:
+  capability's every row — with each value a bound parameter. A read held through more than the table's own columns (a
+  relation, an access view, a member reveal, a secondary path, a view's parent row) or under an action's `when` renders
+  the predicate `ctx.db` lists by: subqueries that name their tables with the schema, so no alias or CTE of the statement
+  stands in for one. All fragments of one statement judge an expiry by one clock. Only a `sql: 'read'` site renders such
+  a read; a `'write'` site is refused it (`unenforceable`), because its statement never names a table that hands out
+  access. A `Within` whose node a `memberReveals` row also reveals is not refused there and leaves the revealed rows
+  out. `use` states what the statement does with the table:
   `'read'` (the default), `'update'` or `'delete'`. `scope` checks it against the capability's action when the
   fragment is built, before anything is sent: a write use needs a `'write'` site and the operation's own action from
   the table's policy (for `'update'` a column's own write action too, as a handle's `update` takes one), and an `app`

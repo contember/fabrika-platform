@@ -132,9 +132,10 @@ T.<key> in (select V.<row> from V where [V.<member> in (<nodes>)] [and V.<princi
   - An insert into a node that no table owns, held only through an access relation, is refused: nothing lists that node.
   - A move into a destination held through the relation is judged the same way. The insert's own `when` is judged as
     ADR-0073 section 3 says.
-- **What refuses every relation refuses this one too:**
-  - `ctx.sql.scope`, whose fragment renders column tests only;
-  - a webhook binding, which outlives every statement (ADR-0073 section 1).
+- **`ctx.sql.scope` renders the term for a read** on a site that declares `sql: 'read'`, as it does every relation's
+  (ADR-0073 section 2). A writing site is refused it.
+- **What refuses every relation refuses this one too:** a webhook binding, which outlives every statement (ADR-0073
+  section 1).
 - **A child view may name an access view.** Its term serves a `Within`'s reads, beside the parent subquery. A `Ref`
   reads the view through its parent, as ADR-0072 says.
 
