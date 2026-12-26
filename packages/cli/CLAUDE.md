@@ -217,8 +217,9 @@ Postgres through Hyperdrive, keep their own.
   what codegen writes for its migrations.
 - `FABRIKA_APP_ID` and `FABRIKA_APP_DATABASE_URL` (Postgres) come from the ENVIRONMENT ONLY.
   An error reaches the output only as the runner's own message (a `PostgresMigrationError`, which every refusal of
-  the bundle is: it names files, never a URL) or a server-reported Postgres error; any other driver error is replaced,
-  because it may quote the URL.
+  the bundle is: it names files, never a URL) or a server-reported Postgres error, less what it quotes that may be a
+  row's value (`postgresFailureText`, `@fabrika/platform-node`); any other driver error is replaced, because it may
+  quote the URL.
 
 ## The `job` area
 

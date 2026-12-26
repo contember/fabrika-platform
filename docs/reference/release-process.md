@@ -182,8 +182,10 @@ An installation whose applications choose Postgres adds **Hyperdrive Edit** to i
 ([Cloudflare platform](cloudflare-platform.md#hyperdrive)); the upgrade changes no generated file or variable of
 an environment on SQLite.
 
-The upgrade refuses nothing that deployed before it: an application on SQLite keeps its plan, its Worker and its
-declarations (ADR-0062). On Postgres a contract may not declare `database: 'owned'`, which the checker, Control and the
+The upgrade reserves two names, and the release's notes must say so: `FABRIKA_SUSPENDED` on every provider, and
+`FABRIKA_DATABASE` on Cloudflare. An application that has a variable, a secret or a Cloudflare binding of its own under
+one of them keeps running, and its next deploy is refused until that name is changed. Nothing else that deployed
+before is refused: an application on SQLite keeps its plan, its Worker and its declarations (ADR-0062). On Postgres a contract may not declare `database: 'owned'`, which the checker, Control and the
 deploy refuse there only. A local deploy, which runs the release the application itself pins, also refuses
 `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`.
 

@@ -100,7 +100,7 @@ import type { PrebuiltMigrations } from './isolated-deploy'
 import { localWorkloadKeyVariables } from './local-workload-keys'
 import { parseSecretNames, splitManagedEnvironment, staleManagedSecrets, withSecretsFile } from './managed-secrets'
 import { buildPlan, type CloudflareStep, findMigratableDatabases } from './plan'
-import { isNamePrefix, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
+import { isNamePrefix, isUnderPrefix, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import { APPLICATION_MIGRATIONS_DIR, readFrameworkPostgresMigrations } from './postgres-bundle'
 import { type DatabaseMigrations, platformDatabaseProvisioner, provisionDatabase, retireDatabaseStandby } from './provision-database'
 import {
@@ -113,7 +113,7 @@ import {
 } from './proxy'
 import { awaitQueuesListed } from './queue-visibility'
 import { assertResourcesOwned } from './resource-ownership'
-import { CHECKOUT_INSTALL_ARGS, type LocationHint, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
+import { CHECKOUT_INSTALL_ARGS, isWorkerName, type LocationHint, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
 import { defaultReconcileSchema } from './schema'
 import { serviceContainerName, ServiceObjectBinding, serviceRuntime } from './service-container'
 import { assertServiceClassKept, assertServiceContainerOwned, deleteOwnServiceContainer, type ServiceContainerTarget } from './service-ownership'
@@ -781,6 +781,19 @@ const withObservability = (authored: Worker, traceRate: number | undefined): Wor
 	const observability = traceRate === undefined ? sampled : { ...sampled, traces: workerTraces(traceRate) }
 	if (observability === own) return authored
 	return replaceApplicationWorker(authored, new Worker({ ...application.options, observability }))
+}
+
+/**
+ * An environment on Postgres is taken offline by a switch on its application Worker, which Control finds through the
+ * proxy and writes only when its name is the application's own (`applicationScript`). Under another name `suspend` would
+ * fail in an incident, and `resume` could not clear the suspension it recorded.
+ */
+const assertSwitchableName = (run: Pick<CloudflareDeployRun, 'namePrefix' | 'env' | 'appId'>, name: string): void => {
+	const remote = remoteName(runRemoteEnv(run), name)
+	if (isUnderPrefix(name, run.appId) && isWorkerName(remote)) return
+	throw new Error(
+		`cloudflare: the application Worker \`${name}\` would run as \`${remote}\`; an environment on Postgres is taken offline through its Worker, which Control finds only under the application's own name, so name it \`${run.appId}\` or \`${run.appId}-…\`, in lower-case letters, digits and \`-\`, at most 63 characters with the environment before it`,
+	)
 }
 
 /** The proxy Worker the platform builds for application `appId`, before oblaka's environment prefix. */
@@ -1704,6 +1717,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const schema = configSchema(loaded.config)
 	assertContractSchema(schema, contract, platformResources)
 	const authored = runnerWorkerGraph(loaded.config.resources({ env: run.env, domain: run.domain }))
+	if (database !== null) assertSwitchableName(run, applicationWorker(authored).options.name)
 	// Only a release Control named pins the entry or serves ops; a local deploy names none and keeps its authored `main`.
 	const release = run.approved?.framework
 	// A Postgres environment has no ops channel (ADR-0065 §10); its migrations run in `provision-database`, before the Worker deploys.

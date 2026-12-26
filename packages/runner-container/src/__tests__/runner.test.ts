@@ -1267,11 +1267,23 @@ describe('build sandbox', () => {
 		expect(rec).toEqual([])
 	})
 
-	test('a Postgres job with a variable named like its provisioning secret is refused before Git, and the value reaches no log', async () => {
+	test.each([
+		[
+			'named like its provisioning secret',
+			{ NOTES_DB: 'postgres://owner:hunter2@db/notes' },
+			"the environment has a variable `NOTES_DB`, the name of its database's provisioning secret",
+		],
+		[
+			'that holds the provisioning URL under another name',
+			{ REPORTS_DB: 'postgres://owner:hunter2@db/notes' },
+			"the environment's variable `REPORTS_DB` holds the database credential of the secret `NOTES_DB`",
+		],
+	])('a Postgres job with a variable %s is refused before Git, and the value reaches no log', async (_, vars, refusal) => {
 		const rec: RecordedSpawn[] = []
 		const calls: SandboxCommand[] = []
 		const job = baseJob({
-			vars: { NOTES_DB: 'postgres://owner:hunter2@db/notes' },
+			vars,
+			secrets: { NOTES_DB: 'postgres://owner:hunter2@db/notes' },
 			approvedAccess: {
 				kind: 'contract',
 				contract: notesArtifact,
@@ -1283,7 +1295,7 @@ describe('build sandbox', () => {
 		const runner = new Runner(job, withSandbox(makeSpawner(rec, () => ({ exitCode: 0 })), calls))
 		const status = await runner.run()
 		expect(status.state).toBe('failed')
-		expect(status.error).toContain("the environment has a variable `NOTES_DB`, the name of its database's provisioning secret")
+		expect(status.error).toContain(refusal)
 		expect(rec).toEqual([])
 		expect(calls).toEqual([])
 		expect(JSON.stringify(status)).not.toContain('hunter2')

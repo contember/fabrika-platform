@@ -648,7 +648,7 @@ export class Runner {
 		if (containedPath(dir, this.job.configPath) === null) {
 			return this.refuse('configPath must be a relative path inside the checkout')
 		}
-		// Before the clone: a variable reaches the build sandbox, so none may carry the provisioning URL's name.
+		// Before the clone: a variable reaches the build sandbox, so none may carry the provisioning URL's name or value.
 		const database = provisioningSecretRefusal(this.job)
 		if (database !== null) return this.refuse(database)
 

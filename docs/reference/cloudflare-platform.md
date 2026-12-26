@@ -152,8 +152,11 @@ PostgreSQL 18 cluster with 25 connection slots.
   set in Control for the environment. It is the direct connection, not a pooler's (PgBouncer, a provider's "pooled"
   endpoint), of a role with `CREATEROLE` or a superuser. Only the runner's own code connects with it: it creates the
   environment's migration and runtime roles, applies the migrations, and derives each role's password from it. Control
-  refuses a run of an environment that also has a variable of that name, and the runner refuses such a job before the
-  build: variables reach the build sandbox. A value that is no `postgres://` URL, or whose password holds a `%` that
+  refuses a run of an environment that also has a variable of that name, and the runner refuses such a job, or one with
+  a variable that holds the URL or its password under another name, before the build: variables reach the build sandbox.
+  An environment's first preview has no published config, so no secret is named yet: there the runner compares the
+  variables with every secret that is a Postgres URL with a password a deploy accepts, and a variable that holds
+  the URL while no secret does is not found. A value that is no `postgres://` URL, or whose password holds a `%` that
   starts no escape, is refused as unreadable. Two more rules on its value, each refused before the database is reached, by
   the secret's name and never its value:
   - **TLS.** Its `sslmode` is `require`, `verify-ca` or `verify-full` (with `sslrootcert` naming the CA for the last
@@ -232,8 +235,10 @@ use, drop after the last release that reads it.
 **When a migration fails.** The run names the file, the server's message and its SQLSTATE (`Postgres migration
 app/<file> failed: column "email" of relation "notes" contains null values (SQLSTATE 23502)`), as `fabrika db migrate`
 does (`postgresFailureText`, `packages/platform-node`). It leaves out what quotes a row: the server's `DETAIL`
-(`Key (email)=(…) is duplicated.`) and the value inside a data exception's message (`invalid input syntax for type
-integer: "…"`). Look those up in the database. An error of the driver itself, such as a refused connection, is withheld,
+(`Key (email)=(…) is duplicated.`), and what the message itself puts in quotes (`invalid input syntax for type
+integer: "…"`, or `relation "…" does not exist` where a migration casts a value to `regclass`). A quoted name stays when
+the migration's own text holds it, or when the server reports it as the constraint, column or table of the error. Look the rest up in the database. What a
+migration raises itself (`RAISE`) is reported in its own words, less what it quotes: put no value into them. An error of the driver itself, such as a refused connection, is withheld,
 because it may contain the provisioning URL. The failed file is rolled back whole; the files before it stay applied.
 
 **When a run is cancelled during the migrations.** The file that is running finishes and is recorded, no further one
@@ -399,7 +404,7 @@ under the environment's run lease and with no run of it still running, so no dep
 config it deletes, and it holds the lease until the registry delete has committed (the delete takes the lease over), so
 no deploy starts between the two and recreates Workers and a config for an environment Control no longer knows. The config goes only once neither the application Worker
 `<prefix><env>-<app>` nor its proxy `<prefix><env>-<app>-proxy` exists, nor any other Worker of the same env that binds
-the config: an application with its own `resources` names its Worker itself, and the delete finds it by its Durable
+the config: an application with its own `resources` names its Worker itself (`<app>` or `<app>-…`), and the delete finds it by its Durable
 Object namespace, as `environmentRemains` does, and by its binding of this config. While one exists, the delete is refused with 409,
 nothing is deleted, and the message names each Worker that exists with its `wrangler delete --name …`. Delete them, then
 delete the environment again. This is the order every environment's removal follows (the resources at the provider
@@ -433,6 +438,11 @@ have uploaded a version before the failure, and that version may hold rows. A ru
 commit's `database` strands nothing: the environment takes the database of its next commit, in either direction. After
 any other failure, delete the environment and create it again, or deploy the change to a new one. A suspended environment
 keeps its database too, because each database is taken offline its own way: resume it first.
+
+**Its Worker's name.** A config that writes its own `resources` names the application Worker `<app>` or `<app>-…`, in
+lower-case letters, digits and `-`, at most 63 characters with the environment before it; a deploy refuses any other
+name on Postgres. Control finds the Worker to switch off through the proxy and writes only to a
+name of the application's own, so an environment under another name could not be taken offline, nor brought back.
 
 **Taking it offline.** "Take offline" (`apps.environments.suspend`) cannot close the environment's object, which runs
 only the jobs, so Control switches the Worker instead (`packages/provider-cloudflare/src/suspension.ts`). Under the
