@@ -238,6 +238,14 @@ the child rows) or fails the migration: copy each referencing table aside first 
 the same migration. A relation's source or path table cannot be rebuilt this way: Control refuses a rename to its
 name.
 
+From `0.9.0-dev.91`, an application on Cloudflare cannot go back to an older release, with a private service or without
+one: the first deploy adds a second Durable Object class to its Worker (`FabrikaService`, migration `v0002`), an older
+release's entry does not export it, and Cloudflare refuses a Worker that drops a class, so the deploy refuses an older
+pin before it uploads anything
+([ADR-0097](../decisions/0097-an-application-calls-a-private-service-container-the-platform-owns.md)). Raise the pin in
+a deploy without a pending migration: Control's rollback deploy of a failed one would return to the older pin, and be
+refused too.
+
 From the release after `0.9.0-dev.90`, an action never updates a column its own condition follows a path from: the
 parse refuses a table whose `when.<action>` or `relationWhen.<relation>.<action>` starts a path at a column that
 `<action>` writes, through the `update` list (when it is the table's update action) or a column's own `write`. Such
