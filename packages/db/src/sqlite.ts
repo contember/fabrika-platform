@@ -22,7 +22,7 @@ import {
 	ValueNode,
 } from 'kysely'
 import { Database, freezePrototypeChain, type LooseDB, type TransactionRunner } from './database'
-import { DatabaseError, QueryRefusedError } from './errors'
+import { DatabaseError, QueryRefusedError, type SqliteFailure } from './errors'
 
 /** A value `sql.exec` binds and answers; a Durable Object's `SqlStorageValue`. */
 export type SqliteValue = ArrayBuffer | string | number | null
@@ -42,6 +42,9 @@ export interface SqliteStorage {
 	/** Runs `closure` in one transaction of its own, nested in a savepoint inside an open one; rolls back when it throws. */
 	transactionSync<T>(closure: () => T): T
 }
+
+/** workerd's `SQLITE_LIMIT_LIKE_PATTERN_LENGTH`, in bytes of UTF-8; it bounds GLOB too. */
+export const MAX_PATTERN_BYTES = 50
 
 // Captured at load, as the compiler's prototype is frozen at load: a later patch would change what a list binds.
 const stringify = JSON.stringify
@@ -192,14 +195,53 @@ const CONSTRAINT_STATES: readonly (readonly [string, string])[] = Object.freeze(
 	['NOT NULL constraint failed', '23502'],
 ])
 
-/** The driver's failure as a `DatabaseError`; its message can quote row values, so none of it is kept. */
+const PATTERN_TOO_LONG = 'LIKE or GLOB pattern too complex'
+
+/** Messages that name at most a table, a column or a declared type. Any other may quote a bound value (`bad JSON path: '…'`). */
+const VALUELESS_MESSAGES: readonly RegExp[] = Object.freeze([
+	/^(?:UNIQUE|FOREIGN KEY|CHECK|NOT NULL) constraint failed/,
+	/^cannot store [A-Z]+ value in [A-Z]+ column /,
+	/^no such table: /,
+	new RegExp(`^${PATTERN_TOO_LONG}$`),
+	/^(?:malformed JSON|datatype mismatch|integer overflow|string or blob too big|too many SQL variables|too many columns in result set|too many terms in compound SELECT|database or disk is full|interrupted|out of memory)$/,
+])
+
+/** A trigger's own `RAISE` text, which may hold a row value whatever it starts with; without the extended code nothing tells it apart. */
+const TRIGGER_CODES: readonly string[] = Object.freeze(['SQLITE_CONSTRAINT_TRIGGER', 'SQLITE_CONSTRAINT'])
+
+/** What workerd ends a message with: ` at offset 7: SQLITE_ERROR`, or `: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)`. */
+const WORKERD_CODE = /(?: at offset \d+)?: (SQLITE_[A-Z_]+)(?: \(extended: (SQLITE_[A-Z_]+)\))?$/
+/** The `code` of bun:sqlite's `SQLiteError`. */
+const RESULT_CODE = /^SQLITE_[A-Z_]+$/
+
+/** SQLite's code and message out of the driver's error, or undefined when it names no result code. */
+function sqliteFailure(error: Error): SqliteFailure | undefined {
+	const own: unknown = Reflect.get(error, 'code')
+	const driverCode = typeof own === 'string' && RESULT_CODE.test(own) ? own : undefined
+	// A driver that names the code writes none into the message, so an ending like it is a trigger's own text.
+	const suffix = driverCode === undefined ? WORKERD_CODE.exec(error.message) : null
+	const code = driverCode ?? suffix?.[2] ?? suffix?.[1]
+	if (code === undefined) {
+		return undefined
+	}
+	const message = suffix === null ? error.message : error.message.slice(0, suffix.index)
+	return {
+		code,
+		message: !TRIGGER_CODES.includes(code) && VALUELESS_MESSAGES.some((known) => known.test(message)) ? message : null,
+		...(message === PATTERN_TOO_LONG ? { hint: `a Durable Object takes a LIKE or GLOB pattern of at most ${MAX_PATTERN_BYTES} bytes in UTF-8` } : {}),
+	}
+}
+
+/** The driver's failure as a `DatabaseError`, which keeps SQLite's message only where it quotes no value. */
 function sqliteError(error: unknown): DatabaseError {
 	if (error instanceof DatabaseError) {
 		return error
 	}
-	const message = error instanceof Error ? error.message : ''
-	const match = CONSTRAINT_STATES.find(([prefix]) => message.startsWith(prefix))
-	return new DatabaseError(match === undefined ? null : match[1])
+	if (!(error instanceof Error)) {
+		return new DatabaseError(null)
+	}
+	const match = CONSTRAINT_STATES.find(([prefix]) => error.message.startsWith(prefix))
+	return new DatabaseError(match === undefined ? null : match[1], sqliteFailure(error))
 }
 
 /** Postgres's SQLSTATE for a write in a `READ ONLY` transaction, which the backstop answers too. */
@@ -290,7 +332,23 @@ class SqliteDialect implements Dialect {
 export function openSqlite(storage: SqliteStorage): Database {
 	const kysely = new Kysely<LooseDB>({ dialect: new SqliteDialect(storage, false) })
 	const reads = new Kysely<LooseDB>({ dialect: new SqliteDialect(storage, true) })
-	const transaction: TransactionRunner = (options, body) => options.readOnly ? body(reads) : storage.transaction(() => body(kysely))
+	const transaction: TransactionRunner = async (options, body) => {
+		if (options.readOnly) return body(reads)
+		let failure: { readonly error: unknown } | undefined
+		try {
+			return await storage.transaction(async () => {
+				try {
+					return await body(kysely)
+				} catch (error) {
+					failure = { error }
+					throw error
+				}
+			})
+		} catch (error) {
+			// The body's own error passes through; any other is the COMMIT's, as a deferred foreign key's.
+			throw failure !== undefined && failure.error === error ? error : sqliteError(error)
+		}
+	}
 	return Database.fromEngine({ dialect: 'sqlite', kysely, compiler: sqliteCompiler, transaction, reads })
 }
 // Application modules load after this one: a replaced opener would receive the object's storage.
