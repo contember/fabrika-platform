@@ -7,6 +7,7 @@ import { readRequestClient } from '../client-address'
 import type { RequestContext } from '../env'
 import { TERMINAL_COMPLETE_PATH } from '../identification'
 import { installationBrand } from '../installation-brand'
+import { INVITATION_INSPECT_PATH } from '../invitation-pages'
 import { INVITATION_ACCEPT_PATH } from '../membership'
 import { ACCOUNT_CHOICE_PATH, logoutPage, TERMINAL_ENROL_PATH } from '../password-pages'
 import { readerLocale } from '../person-locale'
@@ -18,6 +19,7 @@ import { getSigner } from '../signing'
 import { ACCOUNT_PATH, handleAccount, PASSKEYS_PATH } from './account'
 import { handleEmailSignIn } from './email-sign-in'
 import { methodNotAllowed, safeRedirect } from './http'
+import { handleInvitationByMail, handleInvitationInspect } from './invitation-by-mail'
 import { handleInvitation } from './invitations'
 import { handleAccountChoice, handleLogin } from './login'
 import { handleCallback, handleOidcStart } from './oidc'
@@ -79,7 +81,12 @@ export async function handleAuth(
 		return handlePasswordAction(request, services, env, ctx, 'reset', requestId, client)
 	}
 	if (url.pathname === INVITATION_ACCEPT_PATH) {
-		return handleInvitation(request, services, env, ctx, requestId, client)
+		return services.config.authentication.email.enabled
+			? handleInvitationByMail({ request, services, env, ctx, requestId, client })
+			: handleInvitation(request, services, env, ctx, requestId, client)
+	}
+	if (url.pathname === INVITATION_INSPECT_PATH && services.config.authentication.email.enabled) {
+		return handleInvitationInspect({ request, services, env, ctx, requestId, client })
 	}
 	if (url.pathname === TERMINAL_ENROL_PATH) {
 		return request.method === 'GET' || request.method === 'POST' ? handleTerminalEnrolment(request, services, requestId, client) : methodNotAllowed()

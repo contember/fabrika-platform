@@ -25,11 +25,12 @@ export interface RenderedMessage {
 
 /**
  * How the owner of an invitation's mailbox accepts it. `create`: no principal holds the mailbox and accepting creates
- * one with the password its owner chooses (ADR-0051). `sign_in`: a principal holds it, or single sign-on would admit
+ * one with the password its owner chooses (ADR-0051). `enter`: the same, for a person who will sign in by mail, so
+ * accepting asks for nothing (ADR-0102). `sign_in`: a principal holds it, or single sign-on would admit
  * it, so its owner signs in and accepts. `no_account`: neither, so the owner cannot accept until someone gives the
  * mailbox an account.
  */
-export type InvitationAcceptance = 'create' | 'sign_in' | 'no_account'
+export type InvitationAcceptance = 'create' | 'enter' | 'sign_in' | 'no_account'
 
 export interface PasswordActionValues {
 	/** The application the action returns to; `null` for an action on the installation itself. */
@@ -215,6 +216,7 @@ function enCatalog(): IamMailCatalog {
 				writes: (inviterLabel) => `${inviterLabel} writes:`,
 				accept: {
 					create: 'Open this one-time link to accept. With an account here, sign in with this address first; without one, you choose a password.',
+					enter: 'Open this one-time link and enter. You need no password.',
 					sign_in: 'Open this one-time link and sign in with this address to accept.',
 					no_account:
 						'There is no account for this address here yet, and this invitation does not create one. Ask the person who invited you to have one set up, then open this one-time link and sign in to accept.',
@@ -273,6 +275,7 @@ function csCatalog(): IamMailCatalog {
 				writes: (inviterLabel) => `${inviterLabel} píše:`,
 				accept: {
 					create: 'Pozvánku přijmete tímto jednorázovým odkazem. Máte-li zde účet, nejprve se přihlaste touto adresou; pokud ho nemáte, zvolíte si heslo.',
+					enter: 'Otevřete tento jednorázový odkaz a vstupte. Heslo nepotřebujete.',
 					sign_in: 'Pozvánku přijmete tímto jednorázovým odkazem po přihlášení touto adresou.',
 					no_account:
 						'Pro tuto adresu tu zatím není účet a tato pozvánka ho nezakládá. Požádejte toho, kdo vás pozval, aby vám ho zřídil; potom pozvánku přijmete tímto jednorázovým odkazem po přihlášení.',
@@ -327,6 +330,7 @@ function ukCatalog(): IamMailCatalog {
 				accept: {
 					create:
 						'Щоб прийняти запрошення, відкрийте це одноразове посилання. Якщо у вас тут уже є обліковий запис, спочатку увійдіть із цією адресою; якщо немає, ви створите пароль.',
+					enter: 'Відкрийте це одноразове посилання й увійдіть. Пароль не потрібен.',
 					sign_in: 'Щоб прийняти запрошення, відкрийте це одноразове посилання й увійдіть із цією адресою.',
 					no_account:
 						'Для цієї адреси тут ще немає облікового запису, і це запрошення його не створює. Попросіть того, хто вас запросив, створити його, а потім відкрийте це одноразове посилання й увійдіть, щоб прийняти запрошення.',

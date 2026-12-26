@@ -180,7 +180,8 @@ not admit, in this order ([`dispatch.ts`](../../packages/app/src/implement/dispa
 - **Sessions.** A password login lasts 30 days, an OIDC login the cap below, and a sign-in by e-mail, where the
   installation switched it on, 90 days from the person's last visit by default and never more than 365 from the sign-in
   ([`sessions.ts`](../../packages/iam/src/auth/sessions.ts)); an application
-  session is its child, and revoking the login ends every child at once. A disabled principal mints no token
+  session is its child, and revoking the login ends every child at once. A person sees and ends their own logins on IAM's
+  account page ([`human-authentication.md`](human-authentication.md#where-a-person-is-signed-in)). A disabled principal mints no token
   ([`tokens.ts`](../../packages/iam/src/tokens.ts)), but keeps its sessions, so enabling it again can restore an
   unexpired one ([`human-authentication.md`](human-authentication.md)). An OIDC login, and every application session
   derived from it, is usable only for the installation's cap after its sign-in (`FABRIKA_IAM_OIDC_SESSION_HOURS`,

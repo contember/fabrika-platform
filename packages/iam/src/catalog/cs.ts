@@ -42,6 +42,29 @@ export const cs: Catalog = {
 			invalidText: 'Buď vypršel, už jste ho použili, nebo jsme poslali novější.',
 			requestNew: 'Poslat nový odkaz',
 		},
+		enterInvitation: {
+			openText: 'Otevíráme pozvánku.',
+			openNoScript: 'Bez JavaScriptu pozvánku otevřít nejde. Povolte ho, nebo otevřete odkaz v jiném prohlížeči.',
+			title: (appName) => (appName === null ? 'Pozvánka' : `Pozvánka do aplikace ${appName}`),
+			greeting: ({ name, company, appName }) => {
+				const access = company === null
+					? appName === null ? 'Máte tu připravený přístup.' : `V aplikaci ${appName} máte připravený přístup.`
+					: `${company} ${appName === null ? 'tu má' : `má v aplikaci ${appName}`} připravený přístup.`
+				return `Dobrý den${name === null ? '' : `, ${name}`}. ${access}`
+			},
+			enterAs: (address) => `Vstoupíte jako ${address}. Heslo nepotřebujete.`,
+			enter: 'Vstoupit',
+			haveAccountTitle: 'Účet už tu máte',
+			haveAccountText: (address) => `Na adresu ${address} pošleme přihlašovací odkaz a kód. Přihlášením pozvánku rovnou přijmete.`,
+			usedTitle: 'Pozvánku už jste použili',
+			usedText: 'Dovnitř se dostanete přihlašovacím odkazem. Pošleme ho na adresu z pozvánky.',
+			endedText: 'Buď vypršel, nebo jsme poslali novější. Když vám nový nepřijde, požádejte o pozvánku toho, kdo vás pozval.',
+			otherAccountText: (address) => `Pozvánka je pro adresu ${address} a tento prohlížeč je přihlášený jiným účtem.`,
+			signOutAndContinue: 'Odhlásit a pokračovat',
+			notAcceptedTitle: 'Pozvánku se nepodařilo přijmout',
+			notAcceptedText: 'Přihlášení proběhlo v pořádku. Otevřete odkaz z pozvánky ještě jednou.',
+			goOn: 'Pokračovat',
+		},
 		chooseAccount: {
 			title: (appName) => (appName === null ? 'Pokračovat do aplikace' : `Pokračovat do aplikace ${appName}`),
 			signedInAs: 'Jste přihlášeni jako',
@@ -234,6 +257,27 @@ export const cs: Catalog = {
 			revokeTitle: 'Odvolat tento přístup?',
 			revokeConfirm: (holder, reaches) => `${holder}: přístup k ${reaches} skončí do pěti minut. Co už bylo změněno, zůstává.`,
 			cancel: 'Zrušit',
+		},
+		signIns: {
+			title: 'Kde jste přihlášeni',
+			text:
+				'Odhlášením zařízení skončí i jeho přihlášení v aplikacích a připojení, která jste z něj povolili. Návštěva se zapisuje nejvýš jednou denně.',
+			device: 'Zařízení',
+			unknownDevice: 'Neznámé zařízení',
+			thisDevice: 'tohle zařízení',
+			signedIn: 'Přihlášeno',
+			lastVisit: 'Naposledy',
+			visited: (daysAgo, date) => (daysAgo === 0 ? 'dnes' : daysAgo === 1 ? 'včera' : date),
+			notRecorded: 'Nezaznamenáno',
+			signOut: 'Odhlásit',
+			signOutLabel: (device, signedIn) => `Odhlásit ${device}, přihlášeno ${signedIn}`,
+			signOutElsewhere: 'Odhlásit všude jinde',
+			signOutEverywhere: 'Odhlásit všude',
+			ended: 'Zařízení je odhlášené.',
+			endedElsewhere: 'Všude jinde jste odhlášeni.',
+			alreadyEnded: 'Tohle přihlášení už skončilo.',
+			more: (shown) => `Zobrazeno ${shown} posledních. „Odhlásit všude jinde“ ukončí i ostatní.`,
+			back: (appName) => (appName === null ? 'Zpět do aplikace' : `Zpět do aplikace ${appName}`),
 		},
 		passkeys: {
 			title: 'Přístupové klíče',

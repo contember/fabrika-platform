@@ -102,7 +102,9 @@ principal, a disabled one or one whose password is disabled included; such a mai
 to sign out or use another browser profile, so the new account never replaces a session unnoticed. It needs
 password authentication and e-mail to be enabled, and IAM never creates a mailbox the organization names (a bootstrap
 admin, or one the human-admission allowlist names by address or domain; `*` names nobody) this way: the invitation is
-refused when it is sent.
+refused when it is sent. Where the installation lets people sign in by e-mail
+([ADR-0102](0102-an-e-mail-signs-a-person-in.md)), the same invitation creates the principal with that method's permission
+in place of a password, and asks for none.
 
 The existing bootstrap-admin email list grants authorization only after identity is proven, and never to an external principal. When mail is available, control of a configured bootstrap address may complete the first password enrollment. Without mail, the existing provisioning bearer authorizes the first explicit enrollment; there is no persistent bootstrap password.
 

@@ -30,7 +30,7 @@ const FAILURES: readonly AuthFailure[] = [
 	{ kind: 'login_refused', reason: 'principal_disabled' },
 ]
 const PROBLEMS: readonly PasswordProblem[] = ['too_short', 'too_long', 'guessable']
-const ACCEPTANCES: readonly InvitationAcceptance[] = ['create', 'sign_in', 'no_account']
+const ACCEPTANCES: readonly InvitationAcceptance[] = ['enter', 'create', 'sign_in', 'no_account']
 const EXPIRES_AT = 1_900_000_000
 
 /** Every string a catalog can render, from fixed sample values, by a path that names where it came from. */
@@ -83,6 +83,22 @@ function rendered(catalog: Catalog): Map<string, string> {
 	out.set('pages.invitation.otherAccountText', pages.invitation.otherAccountText('person@example.test'))
 	out.set('pages.invitation.noAccountText', pages.invitation.noAccountText('person@example.test'))
 	out.set('pages.invitation.acceptedText', pages.invitation.acceptedText({ role: 'Editor', scope: 'workspace', appName: 'Portal' }))
+	const { enterInvitation, signIns } = pages
+	for (const appName of [null, 'Portal']) {
+		out.set(`pages.enterInvitation.title(${appName})`, enterInvitation.title(appName))
+		out.set(`pages.signIns.back(${appName})`, signIns.back(appName))
+		for (const name of [null, 'Ada']) {
+			for (const company of [null, 'Acme']) {
+				out.set(`pages.enterInvitation.greeting(${appName}, ${name}, ${company})`, enterInvitation.greeting({ appName, name, company }))
+			}
+		}
+	}
+	out.set('pages.enterInvitation.enterAs', enterInvitation.enterAs('person@example.test'))
+	out.set('pages.enterInvitation.haveAccountText', enterInvitation.haveAccountText('person@example.test'))
+	out.set('pages.enterInvitation.otherAccountText', enterInvitation.otherAccountText('person@example.test'))
+	for (const daysAgo of [0, 1]) out.set(`pages.signIns.visited(${daysAgo})`, signIns.visited(daysAgo, '2026-07-29'))
+	out.set('pages.signIns.signOutLabel', signIns.signOutLabel('Firefox', '2026-07-29'))
+	out.set('pages.signIns.more', signIns.more(50))
 	for (const acceptance of ACCEPTANCES) {
 		for (const [companyLabel, message] of [['', ''], ['Acme', 'Welcome aboard']]) {
 			walk(

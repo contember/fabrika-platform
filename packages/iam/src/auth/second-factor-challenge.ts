@@ -42,6 +42,8 @@ export interface PendingLogin {
 	readonly attemptId: string | null
 	/** The application the form speaks for when there is no handoff. */
 	readonly app: string | null
+	/** The invitation the login accepts once it is open (`LoginInput.invitationId`). */
+	readonly invitationId: string | null
 }
 
 /** A pending login as its cookie holds it. */
@@ -64,6 +66,7 @@ const pendingSchema = z.object({
 	ep: z.boolean().optional(),
 	at: z.string().nullable().optional(),
 	ap: z.string().nullable().optional(),
+	iv: z.string().nullable().optional(),
 	// Absent from a cookie signed before the rule existed, which met none.
 	cr: z.string().nullish(),
 })
@@ -74,7 +77,7 @@ export async function readPendingLogin(env: AuthEnv, request: Request): Promise<
 	if (raw === null || raw === '') return null
 	const parsed = pendingSchema.safeParse(await verifyInternal(await getSigner(env), raw, SECOND_FACTOR_AUDIENCE))
 	if (!parsed.success) return null
-	const { sub, idp, em, am, rd, rs, ho, dv, ep = false, at = null, ap = null, cr } = parsed.data
+	const { sub, idp, em, am, rd, rs, ho, dv, ep = false, at = null, ap = null, iv = null, cr } = parsed.data
 	return {
 		principalId: sub,
 		idpSub: idp,
@@ -87,6 +90,7 @@ export async function readPendingLogin(env: AuthEnv, request: Request): Promise<
 		ephemeral: ep,
 		attemptId: at,
 		app: ap,
+		invitationId: iv,
 		claimRule: cr ?? null,
 	}
 }
@@ -124,6 +128,7 @@ export async function challengeSecondFactor(
 			ep: pending.ephemeral,
 			at: pending.attemptId,
 			ap: pending.app,
+			iv: pending.invitationId,
 			cr: pending.authenticationMethod === 'oidc' ? await claimRule(services) : null,
 		},
 		SECOND_FACTOR_AUDIENCE,

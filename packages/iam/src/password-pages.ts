@@ -436,17 +436,23 @@ export function invitationOutcomePage(
 		readonly signIn?: string
 		/** IAM's sign-out page, which asks before it signs out. */
 		readonly signOut?: string
+		/** Where a person already signed in was going. */
+		readonly goOn?: string
 	},
 ): Response {
-	const text = catalogFor(input.presentation.locale).pages.invitation
+	const pages = catalogFor(input.presentation.locale).pages
+	const text = pages.invitation
 	const title = input.title(text)
 	const signIn = input.signIn === undefined ? '' : `<p><a class="button" href="${escapeHtml(input.signIn)}">${escapeHtml(text.signIn)}</a></p>`
 	const signOut = input.signOut === undefined ? '' : `<p><a class="button" href="${escapeHtml(input.signOut)}">${escapeHtml(text.signOut)}</a></p>`
+	const goOn = input.goOn === undefined
+		? ''
+		: `<p><a class="button" href="${escapeHtml(input.goOn)}">${escapeHtml(pages.enterInvitation.goOn)}</a></p>`
 	return htmlPage({
 		locale: input.presentation.locale,
 		brand: input.presentation.brand,
 		title,
-		content: `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(input.text(text))}</p>${signIn}${signOut}`,
+		content: `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(input.text(text))}</p>${signIn}${signOut}${goOn}`,
 		status: input.status,
 	})
 }

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { emailSessionSlideSeconds, emailSignInConfig, type EmailSignInVariables } from '../email-sign-in-config'
+import { emailSignInConfig, type EmailSignInVariables, visitStaleSeconds } from '../email-sign-in-config'
 
 const DAY = 24 * 60 * 60
 const ready = { otherMethod: true, transport: true }
@@ -37,7 +37,7 @@ test('the method needs a transport, and another method beside it for the adminis
 })
 
 test('a visit moves the end once a day, and in time for a session shorter than two', () => {
-	const slide = (days: number) => emailSessionSlideSeconds({ enabled: true, audience: 'external', sessionSeconds: days * DAY })
+	const slide = (days: number) => visitStaleSeconds(days * DAY)
 	expect(slide(90)).toBe(DAY)
 	expect(slide(2)).toBe(DAY)
 	expect(slide(1)).toBe(DAY / 2)

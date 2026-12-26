@@ -38,7 +38,7 @@ export interface SessionRow {
 	asserted_by: string | null
 	/** The terminal's generation the login was asserted in; the session is valid only while it is still the terminal's. */
 	terminal_generation: number | null
-	/** When an application last asked for a token of the session, at most once a day; NULL when none did since the sign-in. */
+	/** When an application last asked for a token of the session, written at most once a day; NULL in its first day. */
 	last_used_at: number | null
 	/** The browser's family and system, and the country its request came from where the platform knows it. */
 	client_label: string | null
@@ -47,9 +47,11 @@ export interface SessionRow {
 	ephemeral: number
 }
 
-/** A session as a lookup returns it: with the time its login signed in, the parent's for a child session. */
+/** A session as a lookup returns it: with the times of its login, the parent's for a child session. */
 export interface SignedInSessionRow extends SessionRow {
 	signed_in_at: number
+	/** The login's last recorded visit, its sign-in before the first one. */
+	visited_at: number
 }
 
 export interface ListedSessionRow extends SignedInSessionRow {
@@ -102,6 +104,9 @@ export interface NewSession {
 	terminalGeneration?: number | null
 	/** A sign-in on somebody else's computer (ADR-0102), which a child copies: it never moves its end. */
 	ephemeral?: boolean
+	/** The browser and the country a login came from, for the person's own list of sign-ins; an app session has none. */
+	clientLabel?: string | null
+	clientCountry?: string | null
 }
 
 /** Methods with no upstream subject: the row CHECK pairs every other method with an `idp_sub`. */
@@ -114,13 +119,14 @@ const SUBJECTLESS_METHODS: readonly AuthenticationMethod[] = ['password', 'email
 const TERMINAL_ENROLLED = `AND (COALESCE(s.terminal_id, p.terminal_id) IS NULL
 	OR (t.principal_id IS NOT NULL AND t.revoked_at IS NULL AND t.generation = COALESCE(s.terminal_generation, p.terminal_generation)))`
 
-/** When the login of `s` signed in: its parent's creation for a child session (`p`), its own for a login. */
-const SIGNED_IN_AT = 'COALESCE(p.created_at, s.created_at) AS signed_in_at'
+/** When the login of `s` signed in and was last visited: its parent's times for a child session (`p`), its own for a login. */
+const LOGIN_TIMES = `COALESCE(p.created_at, s.created_at) AS signed_in_at,
+	COALESCE(p.last_used_at, p.created_at, s.last_used_at, s.created_at) AS visited_at`
 
 /** The read behind `SessionRepository.getActiveSessionByHash`: the session while it is valid at `now`. */
 export function activeSessionQuery(tokenHash: string, now: number): SqlQuery {
 	return {
-		sql: `SELECT s.*, ${SIGNED_IN_AT} FROM sessions s
+		sql: `SELECT s.*, ${LOGIN_TIMES} FROM sessions s
 			LEFT JOIN sessions p ON p.id = s.parent_session_id
 			LEFT JOIN terminals t ON t.principal_id = COALESCE(s.terminal_id, p.terminal_id)
 			WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?
@@ -196,8 +202,8 @@ export class SessionRepository {
 		const now = unixNow()
 		const session = guardedInsert(
 			`sessions (id, token_hash, principal_id, idp_sub, email, authentication_method, expires_at, created_at, app, parent_session_id,
-				terminal_id, asserted_by, terminal_generation, ephemeral)`,
-			'?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?',
+				terminal_id, asserted_by, terminal_generation, ephemeral, client_label, client_country)`,
+			'?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?',
 			[
 				id,
 				input.tokenHash,
@@ -213,6 +219,8 @@ export class SessionRepository {
 				terminal?.assertedBy ?? null,
 				terminalGeneration,
 				input.ephemeral === true ? 1 : 0,
+				input.clientLabel ?? null,
+				input.clientCountry ?? null,
 			],
 			guard,
 		)
@@ -255,7 +263,7 @@ export class SessionRepository {
 	async getActiveSessionById(id: string): Promise<SignedInSessionRow | null> {
 		const now = unixNow()
 		return this.db
-			.prepare(`SELECT s.*, ${SIGNED_IN_AT} FROM sessions s
+			.prepare(`SELECT s.*, ${LOGIN_TIMES} FROM sessions s
 				LEFT JOIN sessions p ON p.id = s.parent_session_id
 				LEFT JOIN terminals t ON t.principal_id = COALESCE(s.terminal_id, p.terminal_id)
 				WHERE s.id = ? AND s.revoked_at IS NULL AND s.expires_at > ?
@@ -278,21 +286,66 @@ export class SessionRepository {
 	}
 
 	/**
-	 * Record a visit on the sessions `ids` and move their end to `expiresAt` (ADR-0102): an app session and the login it
-	 * came from. Each row decides for itself in the statement that writes: its last visit (its creation, before the first
-	 * one) is not after `usedBefore`, or its end not after `endsBefore`. So visits at once move it once, a row that ended
-	 * stays ended, and a sign-in on somebody else's computer never moves. Returns how many rows moved.
+	 * Record a visit on the sessions `ids`, an app session and the login it came from, and move the end of a mail sign-in's
+	 * to `expiresAt` (ADR-0102); any other session keeps its end, and so does a sign-in on somebody else's computer. Each
+	 * row decides for itself in the statement that writes: its last visit (its creation, before the first one) is not after
+	 * `usedBefore`, or it moves and its end is not after `endsBefore`. So visits at once write once, and a row that ended
+	 * stays ended. Returns how many rows it wrote.
 	 */
-	async slideSessions(
+	async recordVisit(
 		input: { ids: readonly string[]; expiresAt: number; usedBefore: number; endsBefore: number; now: number },
 	): Promise<number> {
+		const moves = "authentication_method = 'email' AND ephemeral = 0"
 		const result = await this.db
-			.prepare(`UPDATE sessions SET last_used_at = ?, expires_at = ?
-				WHERE id IN (${input.ids.map(() => '?').join(', ')}) AND authentication_method = 'email' AND ephemeral = 0
-					AND revoked_at IS NULL AND expires_at > ? AND (COALESCE(last_used_at, created_at) <= ? OR expires_at <= ?)`)
+			.prepare(`UPDATE sessions SET last_used_at = ?, expires_at = CASE WHEN ${moves} THEN ? ELSE expires_at END
+				WHERE id IN (${input.ids.map(() => '?').join(', ')}) AND revoked_at IS NULL AND expires_at > ?
+					AND (COALESCE(last_used_at, created_at) <= ? OR (${moves} AND expires_at <= ?))`)
 			.bind(input.now, input.expiresAt, ...input.ids, input.now, input.usedBefore, input.endsBefore)
 			.run()
 		return result.meta.changes
+	}
+
+	/**
+	 * A person's sign-ins that have not ended, `currentId` first and then by the last visit: the logins at IAM, not the app
+	 * sessions under them. The caller asks the installation's own rules of each (`sessionUsable`, `sessionAllowed`).
+	 */
+	async listLiveSignIns(
+		principalId: string,
+		currentId: string,
+		page: { readonly limit: number; readonly offset: number },
+	): Promise<SignedInSessionRow[]> {
+		const { results } = await this.db
+			.prepare(`SELECT s.*, s.created_at AS signed_in_at, COALESCE(s.last_used_at, s.created_at) AS visited_at
+				FROM sessions s LEFT JOIN terminals t ON t.principal_id = s.terminal_id
+				WHERE s.principal_id = ? AND s.app IS NULL AND s.revoked_at IS NULL AND s.expires_at > ?
+					AND (s.terminal_id IS NULL OR (t.principal_id IS NOT NULL AND t.revoked_at IS NULL AND t.generation = s.terminal_generation))
+				ORDER BY CASE WHEN s.id = ? THEN 0 ELSE 1 END, visited_at DESC, s.id DESC LIMIT ? OFFSET ?`)
+			.bind(principalId, unixNow(), currentId, page.limit, page.offset)
+			.all<SignedInSessionRow>()
+		return results
+	}
+
+	/** Whether `id` is a sign-in of the person at all, ended or not; an app session is none. */
+	async isOwnSignIn(id: string, principalId: string): Promise<boolean> {
+		const row = await this.db
+			.prepare('SELECT id FROM sessions WHERE id = ? AND principal_id = ? AND app IS NULL')
+			.bind(id, principalId)
+			.first<{ id: string }>()
+		return row !== null
+	}
+
+	/**
+	 * Revoke every live session of a person but the sign-in `keptId` and the app sessions under it, together with `ending`.
+	 * Returns how many this call revoked; `audit` is written only when it revoked any. The principal row is locked first, as
+	 * in `revokeSessionsForPrincipal`.
+	 */
+	async revokeOtherSessions(principalId: string, keptId: string, audit: AuditEventInput, ending: readonly SqlChange[]): Promise<number> {
+		const revoke: SqlChange = {
+			sql: `UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL AND id <> ?
+				AND (parent_session_id IS NULL OR parent_session_id <> ?) RETURNING id`,
+			binds: [unixNow(), principalId, keptId, keptId],
+		}
+		return await this.endSessions(principalId, [...ending, revoke], audit)
 	}
 
 	/**
@@ -354,7 +407,7 @@ export class SessionRepository {
 		const where = options.before === undefined ? '' : ' AND s.id < ?'
 		const bindings = options.before === undefined ? [principalId, options.limit] : [principalId, options.before, options.limit]
 		const { results } = await this.db
-			.prepare(`SELECT s.*, ${SIGNED_IN_AT}, p.expires_at AS parent_expires_at, p.revoked_at AS parent_revoked_at FROM sessions s
+			.prepare(`SELECT s.*, ${LOGIN_TIMES}, p.expires_at AS parent_expires_at, p.revoked_at AS parent_revoked_at FROM sessions s
 				LEFT JOIN sessions p ON p.id = s.parent_session_id
 				WHERE s.principal_id = ?${where}${options.signInsOnly ? ' AND s.parent_session_id IS NULL' : ''} ORDER BY s.id DESC LIMIT ?`)
 			.bind(...bindings)
@@ -364,7 +417,7 @@ export class SessionRepository {
 
 	async listChildren(parentIds: string[]): Promise<ListedSessionRow[]> {
 		if (parentIds.length === 0) return []
-		const { results } = await this.db.prepare(`SELECT s.*, ${SIGNED_IN_AT}, p.expires_at AS parent_expires_at, p.revoked_at AS parent_revoked_at
+		const { results } = await this.db.prepare(`SELECT s.*, ${LOGIN_TIMES}, p.expires_at AS parent_expires_at, p.revoked_at AS parent_revoked_at
 			FROM sessions s JOIN sessions p ON p.id = s.parent_session_id
 			WHERE s.parent_session_id IN (${parentIds.map(() => '?').join(', ')}) ORDER BY s.id DESC`).bind(...parentIds).all<ListedSessionRow>()
 		return results
@@ -431,9 +484,14 @@ export class SessionRepository {
 	 * locked first, so a login by mail that is being opened is either seen here or refused (`createMailSession`).
 	 */
 	async revokeSessionsForPrincipal(principalId: string, audit?: AuditEventInput, ending: readonly SqlChange[] = []): Promise<number> {
+		return await this.endSessions(principalId, [...ending, this.revokeSessionsForPrincipalChange(principalId)], audit)
+	}
+
+	/** Run `changes` under the lock of the principal; the rows of the last one count. */
+	private async endSessions(principalId: string, changes: readonly SqlChange[], audit: AuditEventInput | undefined): Promise<number> {
 		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [principalId] })
-		const revoked = this.writer.changed([...ending, this.revokeSessionsForPrincipalChange(principalId)], audit)
-		return revoked.rows(await this.db.batch([...lock, ...revoked.statements]), lock.length).length
+		const ended = this.writer.changed(changes, audit)
+		return ended.rows(await this.db.batch([...lock, ...ended.statements]), lock.length).length
 	}
 
 	/** The revocation of every live session of a principal, as a change an audited deprovisioning groups with others. */

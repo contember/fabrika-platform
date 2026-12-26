@@ -133,6 +133,7 @@ export async function handleSecondFactor(
 		rememberDevice: pending.rememberDevice,
 		ephemeral: pending.ephemeral,
 		attemptId: pending.attemptId,
+		invitationId: pending.invitationId,
 		secondFactor: 'verified',
 	})
 }

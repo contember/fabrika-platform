@@ -34,15 +34,15 @@ subsidiary.
 - **The principal.** `principals.affiliation` is `internal` or `external`. Every existing row, and every service, is
   `internal`; the column's `CHECK` keeps a service internal. Two paths create an external principal: an installation
   administrator (`principals.invite` with `affiliation: 'external'`), and the acceptance of an application's invitation
-  to a role declared external for a mailbox no principal holds, which creates it with its password and its grant in one
-  transaction ([ADR-0020](0020-compose-human-authentication-methods.md)); IAM refuses such an invitation for a mailbox
-  the organization names. An external principal becomes internal only through the administrator's `principals.promote`.
+  to a role declared external for a mailbox no principal holds, which creates it with its password, or with the
+  permission to sign in by e-mail ([ADR-0102](0102-an-e-mail-signs-a-person-in.md)), and its grant in one transaction
+  ([ADR-0020](0020-compose-human-authentication-methods.md)); IAM refuses such an invitation for a mailbox the
+  organization names. An external principal becomes internal only through the administrator's `principals.promote`.
   Promotion writes no grant row, but it widens what the principal reaches: it may then hold any role, OIDC may claim it,
   and a mailbox listed in `IAM_BOOTSTRAP_ADMINS` makes it an installation admin at once. So in the change's own
   transaction it revokes every session the principal holds, spends its pending password actions, and ends its open
-  sign-in mails and the permission to sign in by mail ([ADR-0102](0102-an-e-mail-signs-a-person-in.md)), and
-  `iam.principal.promote` records whether the mailbox is a bootstrap admin; the console warns before promoting one.
-  There is no demotion.
+  sign-in mails and the permission to sign in by mail, and `iam.principal.promote` records whether the mailbox is a
+  bootstrap admin; the console warns before promoting one. There is no demotion.
 - **The role.** A contract declares `external: true` on a membership role (`member: { scope, … }`): an external
   principal may hold it. `buildArtifact` refuses it on any other role, and IAM's schema parser refuses it again. The
   artifact carries it only when declared, so existing digests stay. IAM reconciles it into `roles.external`, whose

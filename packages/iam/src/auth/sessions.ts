@@ -3,6 +3,8 @@ import { iamAdministrationScope } from '@fabrika/iam-contract'
 import { IAM_APP } from '../admin/router'
 import { type AppPresentation, installationLanding, installationPresentation } from '../app-presentation'
 import { sessionAllowed, sessionUsable } from '../auth'
+import { readClientCountry } from '../client-address'
+import { clientLabel } from '../client-label'
 import { type AuthenticationMethod, type AuthLogInput, type PrincipalRow, principalStatus, type SessionRow } from '../db'
 import { EMAIL_SESSION_CAP_SECONDS, EPHEMERAL_SESSION_SECONDS } from '../email-sign-in-config'
 import { type RequestContext } from '../env'
@@ -21,6 +23,7 @@ import { type Handoff, handoffLocation } from './handoff'
 import { authFailurePage, signedOutPage } from '../password-pages'
 import { redirectHeaders, safeRedirect, sameOrigin } from './http'
 
+import { acceptAfterSignIn } from './invitation-acceptance'
 import { EMAIL_KNOWN_DEVICE_TTL_SECONDS, knownDeviceCookie } from './known-device'
 import { endingLoginArrivalCookie, loginArrivalCookie } from './login-arrival'
 import { type AuthEnv, endingFlightCookies } from './oidc-flight'
@@ -93,6 +96,8 @@ export interface LoginInput {
 	app?: string | null
 	/** The installation's logo, where the request already read it, for the same form. */
 	brand?: AppPresentation['brand']
+	/** The invitation an e-mail login was asked for from: accepted once the login is open (ADR-0102). */
+	invitationId?: string | null
 	/** Set only by the second-factor form, after the principal's code or recovery code was accepted. */
 	secondFactor?: 'verified'
 }
@@ -137,6 +142,7 @@ export async function issueSession(
 				ephemeral: input.ephemeral === true,
 				attemptId: input.attemptId ?? null,
 				app: input.app ?? null,
+				invitationId: input.invitationId ?? null,
 			}, input.brand)
 		}
 	}
@@ -157,6 +163,8 @@ export async function issueSession(
 			authenticationMethod: input.authenticationMethod,
 			expiresAt,
 			ephemeral: input.ephemeral === true,
+			clientLabel: clientLabel(request.headers.get('User-Agent')),
+			clientCountry: readClientCountry(request),
 		}
 		const log: AuthLogInput = {
 			requestId: input.requestId,
@@ -198,7 +206,17 @@ export async function issueSession(
 	const location = input.handoff == null
 		? input.redirect ?? await installationLanding(services)
 		: await handoffLocation(services, input.handoff, sessionId)
-	const headers = redirectHeaders(location)
+	const invited = input.invitationId == null
+		? null
+		: await acceptAfterSignIn(services, request, {
+			principalId: input.principalId,
+			invitationId: input.invitationId,
+			goOn: location,
+			requestId: input.requestId,
+			brand: input.brand,
+		})
+	const response = invited ?? new Response(null, { status: 302, headers: redirectHeaders(location) })
+	const { headers } = response
 	headers.append('Set-Cookie', sessionCookie(sessionToken, cookieSeconds))
 	// So a sign-in page this browser is sent back to can tell a login that never arrived from no login (`login-arrival.ts`).
 	headers.append('Set-Cookie', loginArrivalCookie(cookieSeconds === undefined))
@@ -227,7 +245,7 @@ export async function issueSession(
 	if (input.rememberDevice === true) {
 		headers.append('Set-Cookie', await knownDeviceCookie(env, input.principalId, method === 'email' ? EMAIL_KNOWN_DEVICE_TTL_SECONDS : undefined))
 	}
-	return new Response(null, { status: 302, headers })
+	return response
 }
 
 /** How long a new login lasts, and how long the browser keeps its cookie: undefined ends it with the browser. */
@@ -390,7 +408,8 @@ function signedOutRedirect(location: string): Response {
 	return new Response(null, { status: 302, headers })
 }
 
-function endLoginCookies(headers: Headers): void {
+/** Clear an ended login's cookie. */
+export function endLoginCookies(headers: Headers): void {
 	headers.append('Set-Cookie', clearCookie(SESSION_COOKIE, { path: '/' }))
 	// A sign-out moments after a sign-in removed the login on purpose; the next sign-in page is the form, not a report.
 	headers.append('Set-Cookie', endingLoginArrivalCookie())
