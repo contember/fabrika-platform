@@ -12,6 +12,7 @@ export type NavPage =
 	| 'runs'
 	| 'approvals'
 	| 'mail'
+	| 'data'
 	| 'settings'
 	| 'settings/source'
 	| 'settings/backups'
@@ -110,6 +111,8 @@ export function mayOpen(caller: ConsoleCaller, page: NavPage): boolean {
 				|| caller.administersPeople === true
 		case 'mail':
 			return control(caller, (access) => holdsAnywhere(access, MAIL_READ))
+		case 'data':
+			return opensDataView(caller.access)
 		// Settings holds no data of its own: it opens when one of its tiles does.
 		case 'settings':
 			return SETTINGS_PAGES.some((setting) => mayOpen(caller, setting.to))

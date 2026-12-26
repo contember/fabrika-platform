@@ -48,9 +48,9 @@ export interface EnvironmentRemainsInput {
  * proxy, a resource its oblaka state records whatever its name, and a Durable Object namespace, R2 bucket, D1 database, KV namespace,
  * queue or Hyperdrive config under `<prefix><env>-<app>`. A name of another registered deployment is skipped: the deploy's bounds refuse it.
  *
- * The application's config may author its Worker's name, which Control does not know, and the deploy takes over any Worker
- * of that name the installation deployed, whatever application it was. So an application database in this env under a name
- * no other registered deployment holds counts too.
+ * The application's config may author its Worker's name, which Control does not know, and the deploy takes over a Worker
+ * of that name that a deleted environment of the application left, or that names no application yet
+ * (`worker-ownership.ts`). So an application database in this env under a name no other registered deployment holds counts too.
  */
 export async function environmentRemains(options: WorkerSecretsOptions, input: EnvironmentRemainsInput, signal: AbortSignal): Promise<string | null> {
 	const { self, installation } = input

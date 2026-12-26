@@ -129,6 +129,13 @@ export interface ProviderRegistrationInput {
 	readonly environment: ProviderEnvironment
 }
 
+/** A deployment of the provider in Control's registry, with the target it is stored with. */
+export interface ProviderRegisteredDeployment {
+	readonly appId: string
+	readonly env: string
+	readonly target: ProviderEnvelope
+}
+
 /** Canonical registration returned after provider-owned validation and normalization. */
 export type ProviderRegistration = ProviderRegistrationInput
 
@@ -1090,6 +1097,19 @@ export interface ControlProvider {
 	readonly id: string
 	/** Absent means core stores the registration as submitted. */
 	normalizeRegistration?(input: ProviderRegistrationInput): ProviderRegistration
+	/**
+	 * Why an environment of `appId` may not have this normalized target, or null: it names what belongs to another
+	 * application. `registered` is every deployment of this provider, `applications` the id of every application, with or
+	 * without an environment. Pure. Control asks before it saves an environment
+	 * and refuses the save with the answer, so the answer does not say which application. Absent means a target names nothing
+	 * two applications could share.
+	 */
+	targetRefusal?(input: {
+		readonly appId: string
+		readonly target: ProviderEnvelope
+		readonly registered: readonly ProviderRegisteredDeployment[]
+		readonly applications: readonly string[]
+	}): string | null
 	resolveSource?(input: ProviderSourceResolutionInput): Promise<ProviderSourceResolution>
 	/**
 	 * The environment's artifact with the build descriptor a deploy's commit carries, validated as a registration is; it

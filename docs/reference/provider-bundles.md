@@ -44,6 +44,8 @@ The control plane receives one `ControlProvider`. Every provider implements
 
 - `normalizeRegistration` to validate and canonicalize its target and artifact;
   absent means control stores the registration as submitted;
+- `targetRefusal` to refuse a target that names what belongs to another application, asked at each save; absent means
+  a target names nothing two applications could share;
 - `resolveSource` to resolve a requested source revision before deployment;
 - `source: { binding: 'connection' }` to accept a private-source binding — a `(connectionId,
   installationId)` pair — which Control then passes as `sourceBinding` to `resolveSource` and `deploy`;
@@ -867,6 +869,24 @@ first deploy that failed before it uploaded the application, which carries no va
 another issuer is refused whatever the state says, because two installations without a prefix share one state
 namespace, so an installation whose IAM issuer changes cannot redeploy its existing environments.
 
+Within the installation, an application Worker belongs to the environment whose IAM id (`<app>@<env>`) it carries as its
+plain `FABRIKA_IAM_APP_ID` variable, which every deploy writes. The same read refuses a Worker that carries the id of
+another application, registered or deleted, or of another registered environment of the same application, and names that
+id. A proxy carries no id: it belongs to the application whose Worker it fronts. The way out is another Worker name in
+`resources`, or deleting that Worker once nothing uses it or its data. Two environments that shared one Worker before this
+rule meet the refusal in the one that deployed it earlier; under a new name it starts empty, so first decide whose data
+the shared Worker holds. A Worker that a deleted environment of the same application left is taken over, and one that
+carries no id deploys as before and carries it from then on, so an existing environment needs no step.
+
+The deploy also keeps an environment on the Worker that holds its data. A Durable Object namespace belongs to its Worker,
+so an application Worker under a new name would start with an empty object. The environment's proxy names the Worker it
+fronts (its `APP` binding): when that Worker still exists, belongs to this environment, and binds the application's object
+(`FABRIKA_APPLICATION`) without a Hyperdrive database (`FABRIKA_DATABASE`), a deploy under another name is refused before
+any resource, naming both. Keep the old name in `resources`, or delete the old Worker first when its data is not needed.
+An environment that was renamed before this rule runs in the new Worker, with its earlier data still in the old one: to
+return to the old name, first make sure that the new Worker holds nothing to keep, then delete it and deploy. A
+stateless Worker, one on Postgres and one that no longer exists may be renamed.
+
 oblaka adopts an existing D1 database, R2 bucket or queue by its name when the deployment's own state has no record of
 it, so before provisioning an application deploy also refuses each D1 database, KV namespace, R2 bucket or queue it
 declares that the account already holds and the installation does not own. It owns one its own oblaka state (the
@@ -886,6 +906,25 @@ its own records. One gap remains: a custom state namespace is the operator's cho
 name a KV namespace another application already created and binds. The new application's first deploy then reads the
 records planted there, and the check above refuses the other application only once Control records the namespace. Pick
 a custom state namespace that no KV namespace of the account has yet.
+
+An environment keeps its state only in a namespace of its own application. Control refuses to save an environment, and
+to deploy it before its source is cloned, when the state namespace it uses is the default `<app>-state` of another
+registered application, one that an environment of another application names, or one of the platform's own. An
+application with an environment keeps its default, and one that names it is refused; so an application without an
+environment gets none while another one names its default, whatever it names itself. The environments of one application
+may name the same namespace, because oblaka keeps the state in it by environment. The refusal does not say which
+application it is. The deploy counts only applications that have a Cloudflare environment, and neither counts a deleted
+application, whose state remains in the account: do not name the default of one.
+
+An installation in which an environment already names the default of another registered application, or a namespace that
+another application names, keeps running it, and its next deploy or save is refused. The operator step: when an
+environment names another application's default, that environment moves, even if the state in it is its own; otherwise
+decide which one moves. Create a KV namespace, copy the state of the moving environment to it (the key is the
+environment's name, with the installation's prefix), and save its title without the prefix as the environment's
+`stateNamespace`. When both applications deployed an environment of that name, the key holds the entries of both: keep
+only those of the moving application under `resources`. Without the copy the environment starts there without a record:
+its next deploy keeps the Workers and the resources that its own Workers bind, as after a lost state (above), and cannot
+redeploy a KV namespace.
 
 An application that declares a KV namespace whose title ends in `-state` stops deploying once its installation runs a release with this check; the refusal
 names the title. The operator step: rename the resource in its `fabrika.config.ts` (for example `session-state` to

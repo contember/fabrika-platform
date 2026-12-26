@@ -4,7 +4,7 @@ import { Status } from '../../../components/Status'
 import { EmptyState } from '../../../components/Table'
 import { fmtDate, fmtStamp } from '../../../lib/format'
 import { AppName } from '../../lib/app-names'
-import { auditActor, credentialLabel } from '../../lib/audit-actors'
+import { auditActor, auditAgent, credentialLabel } from '../../lib/audit-actors'
 import { auditActionLabel } from '../../lib/audit-labels'
 import { JsonView } from '../JsonView'
 
@@ -70,6 +70,7 @@ export function UserActivity({ principal, mode, audit, authLog, actors, before }
 			<ol className="user-timeline">
 				{audit?.items.map((event) => {
 					const actor = auditActor(event, actors)
+					const agent = auditAgent(event)
 					return (
 						<li key={event.id}>
 							<time dateTime={new Date(event.createdAt * 1000).toISOString()} title={fmtStamp(event.createdAt)}>{fmtDate(event.createdAt)}</time>
@@ -80,7 +81,8 @@ export function UserActivity({ principal, mode, audit, authLog, actors, before }
 										? <Link to="access/users/detail" params={{ id: actor.principalId }}>{actor.label}</Link>
 										: actor.kind === 'credential'
 										? <span title={`Credential ${actor.credentialId}`}>{credentialLabel(actor)}</span>
-										: actor.label} · <AppName app={event.app} />
+										: actor.label}
+									{agent !== null && ` via ${agent}`} · <AppName app={event.app} />
 								</p>
 								<details>
 									<summary>Event details</summary>

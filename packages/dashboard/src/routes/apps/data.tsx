@@ -30,7 +30,7 @@ import {
 	type DataRehearsalOutcome,
 	type MaintenanceMode,
 } from '../../lib/api'
-import { holdsAtApp, holdsGlobally, mayDo, mayOpen, opensApplications } from '../../lib/console-access'
+import { holdsAtApp, holdsGlobally, mayDo, mayOpen } from '../../lib/console-access'
 import { useConsoleAccess } from '../../lib/console-caller'
 import { type EnvironmentState, needsDataAttention } from '../../lib/environment-state'
 import { fmtAgo, fmtBytes, fmtDate, fmtStamp } from '../../lib/format'
@@ -406,6 +406,7 @@ function DataTab({ frame, env, data, onChanged }: {
 	)
 }
 
+/** The page of a data reader who does not manage the application, so it leads back to their environments. */
 export function DataPage(
 	{ appId, env, data, onChanged }: {
 		appId: string
@@ -417,9 +418,12 @@ export function DataPage(
 	return (
 		<>
 			<div className="page-head">
-				<BackLink appId={appId} />
+				<Link to="data" className="back-link">
+					<Icon name="chevron-left" size={14} />
+					All environments
+				</Link>
 				<h1>
-					Data <Chip>{env}</Chip>
+					Data <Chip>{appId}</Chip> <Chip>{env}</Chip>
 				</h1>
 				<p className="hint">What this environment's data holds and admits, and the operations the platform ran on it.</p>
 			</div>
@@ -436,17 +440,6 @@ export function DataPage(
 				onChanged={onChanged}
 			/>
 		</>
-	)
-}
-
-/** A data reader may hold no global `app.manage`, so the application page is linked only for one who does. */
-function BackLink({ appId }: { appId: string }) {
-	if (!opensApplications(useConsoleAccess())) return null
-	return (
-		<Link to="apps/detail" params={{ id: appId }} className="back-link">
-			<Icon name="chevron-left" size={14} />
-			{appId}
-		</Link>
 	)
 }
 

@@ -123,7 +123,7 @@ import { serviceContainerName, ServiceObjectBinding, type ServiceRuntime, servic
 import { assertServiceClassKept, assertServiceContainerOwned, deleteOwnServiceContainer, type ServiceContainerTarget } from './service-ownership'
 import { type AssetMount, assetMounts, SPA_ASSETS, SPA_ASSETS_DIRECTORY, stageSpaAssets } from './spa-assets'
 import { postgresServerDirectories, THROWAWAY_POSTGRES_MAJOR, type ThrowawayPostgresOptions, withThrowawayPostgres } from './throwaway-postgres'
-import { assertWorkersOwned } from './worker-ownership'
+import { assertApplicationWorkerKept, assertWorkersOwned, type OwnScripts } from './worker-ownership'
 import { proxyScriptName } from './worker-secrets'
 
 const CANCELLED = 'deploy cancelled'
@@ -1123,20 +1123,14 @@ const assertOwnedDomain = async (env: StepEnv): Promise<void> => {
 	await assertCustomDomainsOwned(api, proxyScriptName(run.appId, runRemoteEnv(run)), [hostname])
 }
 
-/**
- * Before any resource: the run takes over no Worker, references no Worker or dead-letter queue of another installation,
- * and adopts no D1 database, KV namespace, R2 bucket or queue the installation does not own (`worker-ownership.ts`,
- * `foreign-references.ts`, `resource-ownership.ts`).
- */
+const applicationScriptName = ({ run, worker }: StepEnv): string => `${runRemoteEnv(run)}-${applicationWorker(worker).options.name}`
+
 /** The Workers an application deploy uploads: the application Worker and its proxy, by remote name. */
-const ownScripts = ({ run, worker, bounds }: StepEnv): readonly string[] => [
-	`${runRemoteEnv(run)}-${applicationWorker(worker).options.name}`,
-	...(bounds.proxy === null ? [] : [bounds.proxy]),
-]
+const ownScripts = (env: StepEnv): readonly string[] => [applicationScriptName(env), ...(env.bounds.proxy === null ? [] : [env.bounds.proxy])]
 
 /** The application Worker and its container application, by remote name (ADR-0097 §5). */
 const serviceTarget = (env: StepEnv): ServiceContainerTarget => ({
-	script: `${runRemoteEnv(env.run)}-${applicationWorker(env.worker).options.name}`,
+	script: applicationScriptName(env),
 	container: remoteName(runRemoteEnv(env.run), serviceContainerName(env.run.appId)),
 })
 
@@ -1182,11 +1176,20 @@ const deleteRemovedService = async (env: StepEnv): Promise<void> => {
 	}
 }
 
+/**
+ * Before any resource: the run takes over no Worker of another application or installation and leaves none that holds its
+ * data, references no Worker or dead-letter queue of another installation, and adopts no D1 database, KV namespace, R2
+ * bucket or queue the installation does not own (`worker-ownership.ts`, `foreign-references.ts`, `resource-ownership.ts`).
+ */
 const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: string): Promise<void> => {
 	const { run, bounds } = env
 	const scripts = ownScripts(env)
 	if (run.dryRun) {
-		run.log(`  [dry-run] would check that this installation owns any existing Worker of ${scripts.join(', ')} and any resource it adopts`)
+		run.log(
+			`  [dry-run] would check that this application owns any existing Worker of ${
+				scripts.join(', ')
+			}, that a new Worker name leaves no data behind, and that this installation owns any resource it adopts`,
+		)
 		if (env.references.length > 0) {
 			const named = [...new Set(env.references.map((reference) => reference.remote))].join(', ')
 			run.log(`  [dry-run] would check that none of ${named}, which it binds by name, belongs to another installation`)
@@ -1197,9 +1200,13 @@ const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: stri
 	assertRunning(run.signal)
 	const api = { accountId: env.credentials.accountId, apiToken: env.credentials.apiToken, fetch: env.cf.cloudflareApi }
 	const issuer = managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? ''
+	const own: OwnScripts = { application: applicationScriptName(env), proxy: bounds.proxy }
+	const owner = { issuer, self: { app: run.appId, env: run.env }, installation: bounds.installation }
 	const state = { namespace: stateNamespace, env: runRemoteEnv(run) }
-	const marked = await assertWorkersOwned(api, issuer, scripts, state, run.signal)
+	const marked = await assertWorkersOwned(api, owner, own, state, run.signal)
 	assertObjectsKept(marked, run.approved?.objectJurisdiction)
+	const proxied = own.proxy === null ? undefined : marked.get(own.proxy)
+	if (proxied !== undefined) await assertApplicationWorkerKept(api, owner, own.application, proxied, run.signal)
 	await assertNoForeignReferences(env.foreignReads, env.references, scripts, bounds)
 	// The files bucket the platform gives a contract application is named by Control's pointer, which records it, and a
 	// relocated one Control created itself. An application without a contract has none, so its own bucket of that name is checked.
@@ -1348,8 +1355,8 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			return
 		}
 		case 'provision-resources': {
-			// Before any resource or migration: an application takes over no Worker of another installation or outside
-			// Fabrika, and no hostname another Worker or a DNS record holds.
+			// Before any resource or migration: an application takes over no Worker of another application or installation or
+			// outside Fabrika, and no hostname another Worker or a DNS record holds.
 			if (env.platformResources === 'refuse') {
 				await assertOwnedWorkersAndResources(env, stateNamespace(config, run))
 				await assertServiceAccount(env)

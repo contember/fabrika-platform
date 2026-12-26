@@ -159,7 +159,8 @@ An application on Cloudflare that raises its pin to 0.9:
    declares `schema: schemaFromContract(artifact)` deploys as before. Without `schema`, Control writes the approved
    contract's schema, as it already did. Without `resources`, `defineApp` names the application Worker `<app>`: an
    environment already deployed under another Worker name keeps `resources` and its name, because a Worker of a new
-   name binds a new Durable Object namespace, whose database starts empty. A local run takes its proxy and application
+   name binds a new Durable Object namespace, whose database starts empty. The deploy refuses that rename once the
+   environment runs in the object. A local run takes its proxy and application
    Worker from `composeLocalApplication` (`@fabrika/provider-cloudflare`) instead of composing them by hand. A contract
    with an SPA or link mount stages its files first, at the top of `oblaka.ts`, with
    `const assets = await stageLocalAssets(contract, import.meta.dir)`, and passes `assets` to `composeLocalApplication`.

@@ -136,10 +136,14 @@ const environmentScripts = (options: WorkerSecretsOptions, environment: { readon
 	return { own: `${env}-${environment.appId}`, proxy: proxyScriptName(environment.appId, env) }
 }
 
-function boundApplication(proxySettings: WorkerSettings, proxy: string): string {
-	const application = proxySettings.bindings
+/** The Workers a proxy Worker with `bindings` fronts, by remote name: one, unless something else wrote its bindings. */
+export const boundApplications = (bindings: Readonly<WorkerSettings['bindings']>): string[] =>
+	bindings
 		.map((binding) => serviceBindingSchema.safeParse(binding))
 		.flatMap((parsed) => parsed.success && parsed.data.name === APPLICATION_BINDING ? [parsed.data.service] : [])
+
+function boundApplication(proxySettings: WorkerSettings, proxy: string): string {
+	const application = boundApplications(proxySettings.bindings)
 	const script = application[0]
 	if (application.length !== 1 || script === undefined) {
 		throw new Error(`cloudflare: the proxy Worker ${proxy} binds no single application Worker as ${APPLICATION_BINDING}; deploy the environment`)

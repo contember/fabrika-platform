@@ -757,6 +757,14 @@ export class ControlRegistryRepository {
 		return this.d1.prepare('SELECT * FROM app_envs WHERE app_id = ? AND env = ?').bind(appId, env).first<AppEnvRow>()
 	}
 
+	/** The names of every environment of the installation; a whole row may hold a snapshot of over a megabyte. */
+	async listAppEnvNames(): Promise<Pick<AppEnvRow, 'app_id' | 'env'>[]> {
+		const { results } = await this.d1
+			.prepare('SELECT app_id, env FROM app_envs ORDER BY app_id, env')
+			.all<Pick<AppEnvRow, 'app_id' | 'env'>>()
+		return results
+	}
+
 	/** Every app environment owned by one statically composed provider. */
 	async listAppEnvsByProvider(provider: string): Promise<AppEnvRow[]> {
 		const { results } = await this.d1
