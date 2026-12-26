@@ -82,6 +82,9 @@ invalidates every IAM session. Always use `OPICE_AUTH_REFRESH=1` after a reset.
   Notes' sign-in; `notes-guest-invitation` has a `staff` member invite a new
   mailbox as an external `guest` of two workspaces through `people.guests.invite`,
   and the staff member's own browser is refused the creating form.
+  `notes-email-sign-in` recreates IAM with signing in by e-mail on
+  (`setEmailSignIn`) and off again in its cleanup: a guest enters an invitation
+  without a password, signs in with a code, and signs a second browser out.
 - `Hidden sibling / secret` is the negative access-control witness. Never expose
   its identifiers, release, health data, DSN, or alert target in output.
 
@@ -96,8 +99,9 @@ with `--video=<directory>`. These paths are ignored by Git. Preserve a failing
 artifact until diagnosis is complete, then remove it with the browser stack.
 
 The outage scenario owns its Operations stop/start cycle. Its cleanup must
-restart Operations and wait for health even when an assertion fails. No other
-scenario may stop a shared service.
+restart Operations and wait for health even when an assertion fails.
+`notes-email-sign-in` recreates IAM twice, for its setting. No other scenario may
+stop a shared service.
 
 See [invariants.md](./invariants.md) for acceptance properties and
 [legacy-poplach-inventory.md](./legacy-poplach-inventory.md) for the source-suite
