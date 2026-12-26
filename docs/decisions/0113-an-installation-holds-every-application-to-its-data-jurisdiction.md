@@ -153,8 +153,8 @@ not against an application that means to avoid it. An operator who has to exclud
 
 A check from outside would close it: a Worker of the platform's reads the jurisdiction from the id of every object
 Cloudflare lists. It is not part of the first delivery, for two reasons a trial showed (below). Only a Worker bound to the
-application's own namespace can read the ids, so one that guards access to the application would also hold a way to its
-data. And the list lags behind the writes, so the check would find an object no sooner than at the next deploy.
+application's own namespace can read the ids. The proxy would need that binding, and with it could reach the
+application's data. And the list lags behind the writes, so a check right after a deploy could miss a new object.
 
 **Older parts of the system:**
 
@@ -171,15 +171,18 @@ data. And the list lags behind the writes, so the check would find an object no 
   setting. So **the platform of an installation in `eu` never goes back below 0.9.0-dev.114**, the first release that
   knows the setting. Nothing stops an operator who does it, because the older release cannot be changed:
   - Its workflow passes. It ignores the file, binds the platform's buckets without the jurisdiction, and `wrangler deploy`
-    creates each missing one: new, empty and outside. From then on it writes run logs, copies of mail and Operations
-    payloads there, and the runner's container loses its constraint.
-  - The trial's application deploy failed before a new version ran, because Control looked for the previous run's access
-    document in the new bucket. That is luck, not a guard. A deploy that got past it would bind a new, empty files bucket
-    outside, and the framework, told of no jurisdiction, would open a new, empty object. This follows from the code and
-    was not tried.
-  - The way forward is refused at the first bucket the older release created, since one outside may hold data. The operator
-    decides about its content and deletes it. An exception would bind the one outside and hide the one in `eu`. This
-    follows from the code too.
+    creates each missing one: new, empty and outside. In the trial that made three, for run logs, copies of mail and
+    Operations payloads, and the runner's container lost its constraint. The databases stay the ones in `eu`.
+  - An application last deployed under `eu` is stopped only by accident: Control reads the access document of the last
+    succeeded run and does not find it in the new bucket. The trial saw this, and no new version ran. Where the run log
+    bucket lies outside under an exception, not even that stops it. An environment without such a run, a new one for
+    example, gets through. All its data then lies outside. Had it an object in `eu`, the framework would be told of no
+    jurisdiction and open a new, empty one. This part follows from the code and was not tried.
+  - The way forward, also read from the code only, is, while the setting is in force, refused at each bucket the older
+    release created, since one outside may hold data. It does: the databases in `eu` name objects in it by now. So its
+    content moves into the bucket in `eu` before a person deletes it. An exception does not help, because the deploy
+    state records the bucket in `eu`. An application that got through although its objects are recorded in `eu` is
+    refused, and no supported step brings it back.
 - **An older runner** drops job fields it does not know. The jurisdiction therefore travels in the approved access,
   which is parsed strictly, so an older runner refuses the job. `isolatedBuild` travels there for the same reason.
 - **Local development** has no jurisdictions: workerd answers "Jurisdiction restrictions are not implemented" (tried

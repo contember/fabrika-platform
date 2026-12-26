@@ -53,7 +53,7 @@ the Environment with its secrets and variables, and triggers the workflow. The r
 runner container image into the account.
 
 Before the first application, connect GitHub from the control plane at **Settings → Source**. Every repository needs it,
-a public one too, because on Cloudflare the control plane reads none anonymously. Each connection is a GitHub App
+a public one too, because on Cloudflare the control plane reads no source anonymously. Each connection is a GitHub App
 owned by an organization or a personal account, whose key Control keeps in its encrypted vault, never in this
 Environment.
 

@@ -755,7 +755,7 @@ export function finalNotes(notes: FinalNotes): void {
 		...closeHatchLines(repo, account).map((line) => `   ${line}`),
 		'3. Authorization is then fully IAM-owned.',
 	])
-	info('Every application repository, a public one too, needs a GitHub App connected in Control: nothing is read anonymously.')
+	info('Every application repository, a public one too, needs a GitHub App connected in Control: Control reads no source anonymously.')
 	action('OPERATOR ACTION — connect GitHub source in Control once the deploy is live', [url(`https://${controlPlaneDomain}/settings/source`)])
 	if (passwordEnabled) {
 		action('OPERATOR ACTION — enroll the first password user through IAM provisioning', [
