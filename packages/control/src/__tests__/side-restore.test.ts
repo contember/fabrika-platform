@@ -310,7 +310,7 @@ for (const backend of backends) {
 				/** The `@fabrika/app` release the commit's lockfile pins; by default the release whose importer an import needs. */
 				framework: DATA_IMPORT_SINCE.text,
 				/** Where in the object's requests each deploy happened, and the pointer it was handed. */
-				deploys: [] as { at: number; objects: ApplicationObjects | undefined }[],
+				deploys: [] as { at: number; objects: ApplicationObjects | undefined; verifiesDump: boolean }[],
 				verdict: (_objects: ApplicationObjects | undefined): Verdict => 'succeeded',
 				/** Whether the clone boots once a request reaches it. */
 				cloneBoots: true,
@@ -354,7 +354,7 @@ for (const backend of backends) {
 				filesRelocation: files,
 				dumpUploads: uploads,
 				deploy: async (input) => {
-					state.deploys.push({ at: fake.requests().length, objects: input.applicationObjects })
+					state.deploys.push({ at: fake.requests().length, objects: input.applicationObjects, verifiesDump: input.verifiesDump === true })
 					const verdict = state.verdict(input.applicationObjects)
 					if (verdict === 'not_accepted') throw new Error('the provider refused the deploy')
 					await input.events.externalId(`${input.runId}-external`)
@@ -550,6 +550,8 @@ for (const backend of backends) {
 				{ object: 'application', objects: ['application', 'rehearsal', clone] },
 				{ object: clone, objects: ['application', 'rehearsal', clone] },
 			])
+			// The listing's version verifies the clone, the pointer's the backup of the rewound original.
+			expect(f.state.deploys.map((deploy) => deploy.verifiesDump)).toEqual([true, true])
 			expect(await f.operations()).toMatchObject([{ kind: 'restore', state: 'succeeded', step: 'check', target_mode: 'open', generation: 5 }])
 			expect(await f.restoreRow()).toMatchObject({
 				current_bookmark: 'bookmark-0009',
@@ -574,7 +576,7 @@ for (const backend of backends) {
 			f.state.deploys.length = 0
 			const later = await f.run()
 			expect(await executeDeploy(f.runDeps(), { runId: later })).toEqual({ runId: later, status: 'succeeded' })
-			expect(f.state.deploys.map((deploy) => deploy.objects)).toEqual([{ object: clone, objects: ['application', 'rehearsal', clone] }])
+			expect(f.state.deploys).toMatchObject([{ objects: { object: clone, objects: ['application', 'rehearsal', clone] }, verifiesDump: false }])
 		})
 
 		test("a key's restore of a protected environment redeploys, since its record names its runs; the key's own run does not", async () => {
@@ -1279,6 +1281,8 @@ for (const backend of backends) {
 				expect(f.mode(clone)?.mode).toBe('inspect')
 				expect(f.mode('application')?.mode).toBe('open')
 				expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual(['application', clone, 'application'])
+				// The deploy that takes the pointer back verifies nothing.
+				expect(f.state.deploys.map((deploy) => deploy.verifiesDump)).toEqual([true, true, false])
 			})
 		}
 
@@ -2533,6 +2537,8 @@ for (const backend of backends) {
 				expect(f.mode(previous)?.mode).toBe('inspect')
 				expect(f.mode(clone)?.mode).toBe('open')
 				expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual([previous, clone])
+				// Nothing is rewound, so nothing is verified once the pointer moved.
+				expect(f.state.deploys.map((deploy) => deploy.verifiesDump)).toEqual([true, false])
 				expect(await recordedObjects(f.b, TARGET)).toEqual({ object: clone, objects: ['application', 'rehearsal', previous, clone] })
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 			})

@@ -1485,6 +1485,7 @@ async function deployUnder(
 					managedEnvironment: handed,
 					applicationObjects: objects,
 					...(filesLocation === null ? {} : { filesLocation }),
+					...(pointer.verifiesDump === undefined ? {} : { verifiesDump: true }),
 					...(objectJurisdiction === null ? {} : { objectJurisdiction }),
 					...(backupBeforeMigrations === null ? {} : { backupBeforeMigrations }),
 					// The replaced version of a relocation's deploy must stop binding the old bucket at once.

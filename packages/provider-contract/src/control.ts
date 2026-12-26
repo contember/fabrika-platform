@@ -203,6 +203,11 @@ export interface ProviderDeployInput {
 	 */
 	readonly filesLocation?: string
 	/**
+	 * Set on a deploy of a restore or an import after which the application verifies a whole database read back in long
+	 * requests (ADR-0070 §9). A provider that bounds a request's CPU time may raise the bound for this version alone.
+	 */
+	readonly verifiesDump?: true
+	/**
 	 * The jurisdiction the environment's objects were created in, as Control records it from `objectJurisdiction`
 	 * (ADR-0113): the deploy keeps reaching them there. Absent, none.
 	 */

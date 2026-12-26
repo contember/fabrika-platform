@@ -55,6 +55,19 @@ describe('controlValues', () => {
 		}
 	})
 
+	test('the executor hands the deploy that its version verifies a dump only when the runner says so', () => {
+		const saved = process.env['FABRIKA_RUNNER_VERIFIES_DUMP']
+		try {
+			delete process.env['FABRIKA_RUNNER_VERIFIES_DUMP']
+			expect(controlValues()).not.toHaveProperty('verifiesDump')
+			process.env['FABRIKA_RUNNER_VERIFIES_DUMP'] = 'true'
+			expect(controlValues()).toMatchObject({ verifiesDump: true })
+		} finally {
+			if (saved === undefined) delete process.env['FABRIKA_RUNNER_VERIFIES_DUMP']
+			else process.env['FABRIKA_RUNNER_VERIFIES_DUMP'] = saved
+		}
+	})
+
 	test('the executor hands the deploy where a relocation moved the files bucket, nothing when unset, and refuses anything else', () => {
 		const saved = process.env['FABRIKA_RUNNER_FILES_LOCATION']
 		try {
