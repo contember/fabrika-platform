@@ -1133,12 +1133,6 @@ export type ProviderEnvironmentRemoval =
 	| { readonly state: 'removed'; readonly removed: readonly string[]; readonly kept: readonly string[] }
 
 /**
- * The control-plane capability bundle selected statically by one composition root.
- *
- * Core owns no provider registry. The selected provider validates registration envelopes and owns
- * every provider-specific deploy lifecycle capability.
- */
-/**
  * For `validateAccess` of a provider whose namespace proxies are pinned to a commit: refuses a contract with a procedure
  * that needs a live session (ADR-0104) while the pin is not the source this control plane deploys. An older proxy's strict
  * parser refuses the whole manifest over such a row, so publishing it would stop the proxy build of every member of the
@@ -1162,6 +1156,12 @@ export function assertProxyReadsLiveSessions(
 	)
 }
 
+/**
+ * The control-plane capability bundle selected statically by one composition root.
+ *
+ * Core owns no provider registry. The selected provider validates registration envelopes and owns
+ * every provider-specific deploy lifecycle capability.
+ */
 export interface ControlProvider {
 	readonly id: string
 	/** Absent means core stores the registration as submitted. */
