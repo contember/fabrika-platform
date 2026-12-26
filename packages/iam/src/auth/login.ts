@@ -9,6 +9,7 @@ import { authFailurePage, chooseAccountPage, loginPage } from '../password-pages
 import { parseLocale } from '../person-locale'
 import { resolveUserPrincipal } from '../resolve'
 import { type Services } from '../services'
+import { loginPageEmail } from './email-sign-in'
 import { type Handoff, handoffLocation, handoffLoginUrl, handoffOf, handoffRedirectOr, loginDestinationFields, readHandoff } from './handoff'
 import { readForm, redirectHeaders, sameOrigin, stringValue } from './http'
 import { endingLoginArrivalCookie, loginCookieLost } from './login-arrival'
@@ -82,12 +83,15 @@ export async function handleLogin(
 	if (services.config.localDevLogin) {
 		return handleLocalLogin(request, services, env, ctx, requestId, client, redirect, handoff, presentation)
 	}
-	if (services.config.authentication.password.enabled) {
+	const { oidc, password, email } = services.config.authentication
+	if (password.enabled || email.enabled) {
 		return loginPage({
 			presentation,
 			redirect,
-			oidcEnabled: services.config.authentication.oidc.enabled,
+			passwordEnabled: password.enabled,
+			oidcEnabled: oidc.enabled,
 			forgotEnabled: services.email !== null,
+			email: await loginPageEmail(request, services, env),
 			selectAccount: selectsAccount(url),
 			...await loginDestinationFields(services, handoff, redirect),
 		})
