@@ -27,7 +27,7 @@ import { DATA_IMPORT_SINCE } from '../approval/floors'
 import type { RequestExecutionContext } from '../approval/requests/kind'
 import { startDataOperationKind } from '../approval/requests/kinds/data'
 import { approvedSnapshot } from '../approval/snapshot'
-import { runBackupSchedule } from '../backups'
+import { BACKUP_PASS_MS, runBackupSchedule } from '../backups'
 import { importDumpKeys, importUploadEnds } from '../data-import'
 import {
 	advanceDataOperation,
@@ -684,6 +684,71 @@ for (const backend of backends) {
 			expect(await recordedObjects(f.b, TARGET)).toEqual({ object: clone, objects: ['application', 'rehearsal', clone] })
 			expect(f.mode(clone)?.mode).toBe('open')
 			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+		})
+
+		// The last step the clone answers, the one it then leaves unanswered, and what the next pass sends.
+		for (
+			const [last, next, rest] of [
+				['part 2', 'part 3', ['part 3', 'link 2', 'verify', 'verify', 'complete']],
+				['part 3', 'link 2', ['link 2', 'verify', 'verify', 'complete']],
+				['link 2', 'verify', ['verify', 'verify', 'complete']],
+				['verify', 'verify', ['verify', 'complete']],
+				['verify, verify', 'complete', ['complete']],
+			] as const
+		) {
+			test(`an import cut after ${last} goes on at ${next} in the next pass, repeating nothing the clone answered`, async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				const importSteps = () =>
+					f.fake.sent.flatMap((sent) =>
+						sent.op === 'import' && sent.object === clone ? [`${sent.step}${sent.part === undefined ? '' : ` ${sent.part}`}`] : []
+					)
+				let answered: string[] = []
+				f.fake.fault = (sent) => {
+					if (sent.op !== 'import' || sent.object !== clone) return undefined
+					const request = `${sent.step}${sent.part === undefined ? '' : ` ${sent.part}`}`
+					if (answered.join(', ').endsWith(last) && request === next) return 'down'
+					answered.push(request)
+					return undefined
+				}
+				expect(await f.drive(id)).toMatchObject({ result: 'interrupted', operation: { state: 'running', step: 'import' } })
+				expect(answered).toEqual(['begin', 'part 1', 'part 2', 'part 3', 'link 2', 'verify', 'verify', 'complete'].slice(0, -rest.length))
+
+				answered = []
+				const before = importSteps().length
+				f.fake.fault = () => undefined
+				expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { state: 'succeeded', step: 'check' } })
+				expect(importSteps().slice(before)).toEqual([...rest])
+			})
+		}
+
+		test('a restore whose verification takes longer than a pass ends', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			let ms = NOW * 1000
+			f.fake.fault = (sent) => {
+				ms += 500
+				if (sent.op === 'import' && sent.object === restoreClone(id) && sent.step === 'verify') ms += BACKUP_PASS_MS
+				return undefined
+			}
+			let passes = 0
+			for (; passes < 20 && (await f.operations())[0]?.state === 'running'; passes++) {
+				await runBackupSchedule({
+					...f.deps(),
+					clock: () => ms,
+					wait: (waited) => {
+						ms += waited
+						return Promise.resolve()
+					},
+					repositories: f.b.repositories,
+					provider: f.provider,
+				})
+			}
+			expect((await f.operations()).find((operation) => operation.id === id)).toMatchObject({ state: 'succeeded' })
+			expect(f.mode(restoreClone(id))?.mode).toBe('open')
 		})
 
 		test('an environment without a recorded pointer deploys the defaults', async () => {

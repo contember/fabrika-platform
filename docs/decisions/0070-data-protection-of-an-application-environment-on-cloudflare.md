@@ -340,7 +340,10 @@ reads anything.
 3. **`link`** _n_, once every part is loaded, sets the deferred keys of part _n_'s rows by their keyset, in one
    `transactionSync` that records its receipt. Control calls it only for the parts that reported deferred rows.
 4. **`verify`** reads the tables back from a cursor with the producer's projection and fold, and compares each
-   finished table's count and hash with the manifest (`verify_mismatch`, naming the table). It records in the marker
+   finished table's count and hash with the manifest (`verify_mismatch`, naming the table). A step reads at most 50 000
+   rows and about 128 MiB of lines, in pages of at most 1 000 rows and 16 MiB. The rows alone do not bound it: 50 000
+   rows of 20 kB took a Durable Object 28 to 32 seconds of CPU, and a request gets 30. An application on a framework
+   release before this bound has the rows' alone. The step records in the marker
    the cursor it handed out, and the last step's cursor with its answer, so a step retried after a lost answer answers
    the same. Any other cursor, or a mismatch, clears that progress, and so does any later part or link.
 5. **`complete`** refuses as `part_mismatch` unless every part and every needed link has its receipt, and as
@@ -451,7 +454,9 @@ write; Control's maintenance pass owns it and drives it a bounded stretch at a t
    runner that does not forward the pointer, fails the operation before anything is frozen.
 2. **Freeze** the serving object: `read-only`, then the acknowledged drain.
 3. **Back up** consistently, and rehearse the backup.
-4. **Import** the backup into `application-<op>`, published `inspect`, and verify it.
+4. **Import** the backup into `application-<op>`, published `inspect`, and verify it. Control records each step the
+   clone answered, so an import that takes several maintenance passes, or whose step was cut, goes on from there: it
+   loads no part twice and verifies from the last recorded cursor, however long the whole verification takes.
 5. **Make the clone authoritative.** Publish the clone `open` and the original `inspect`, so the original never boots
    again. The operation's pointer deploy then writes `FABRIKA_APPLICATION_OBJECT=application-<op>` and keeps both names
    in `FABRIKA_APPLICATION_OBJECTS`. The clone boots, finds an equal ledger, repairs its scheduler and serves. Before
