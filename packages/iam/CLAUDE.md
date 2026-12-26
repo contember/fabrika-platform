@@ -970,6 +970,21 @@ fails if that stops being true — it is the guard, not documentation of one.
   assigner, gives a role only when it holds every action the role carries, its `via` actions included
   (`delegatedActions`), through a grant: `permits` reads no `~` entry, so an action held through a relation counts
   for none.
+- **AN ACTION HELD THROUGH A RELATION ONLY IS GIVEN BY NO GRANT** (ADR-0103, `app_actions.held = 'relation'`, migration
+  `0060_relation_actions`). Four locks, each enough alone: every write of a list of actions refuses it
+  (`relationActionsProblem` in `src/contract-rules.ts`, one sentence; `actionProblem` for a key); `computeAuthority` adds
+  an entry of it only with a `~` scope, whatever row it came from; `signAccessToken` refuses to sign one for anything but
+  a job and logs it; and `delegatedActions` asks no assigner for it. A schema can land between that check and the write, so
+  the write carries the rule too (`repositories/ordinary-actions.ts`; the device claim states it in its own SQL) and throws
+  `RelationOnlyActionError`, whose sentence every use case answers. A batch of several repositories names its actions in
+  `AuditRepository.commit`. On Postgres each takes the app's `app_schema_revisions` row first, which a reconcile moves before
+  it writes an action. A revocation lists the actions it takes away and carries no rule. `reconcileAppSchema` takes a newly
+  marked action out of the stored grants and policies in its own batch (`iam.grant.revoke`, reason
+  `action_relation_only`), locking their principals in the order `byPrincipal`, which every transaction that locks several
+  principals keeps; its guard fails the batch when a grant slipped in between the read and the write;
+  `?directHolds=keep` leaves them stored for a deploy that may still return to the version before it.
+  `relation-actions.test.ts` lists every statement and caller that writes a list of actions: a new one belongs there,
+  asks `relationActionsProblem` and carries the guard.
 - **Both migration sets must land the same OUTCOME.** `migrations/` (SQLite/D1) and
   `migrations-postgres/` state the same schema; `src/db.ts` runs against both with one dialect switch (how a guarded
   change writes its record, above), and

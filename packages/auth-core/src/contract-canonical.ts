@@ -38,6 +38,7 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 				dimension.values === undefined ? dimension : { ...dimension, values: [...dimension.values].sort((a, b) => compare(a.value, b.value)) },
 		),
 		actions: artifact.actions,
+		...(artifact.relationActions === undefined ? {} : { relationActions: sorted(artifact.relationActions) }),
 		roles: mapValues(artifact.roles, canonicalRole),
 		...(artifact.relations === undefined ? {} : { relations: artifact.relations }),
 		mounts: mapValues(artifact.mounts, canonicalMount),

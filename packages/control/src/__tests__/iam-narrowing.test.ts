@@ -237,6 +237,47 @@ describe('narrowingOf', () => {
 		expect(narrowing.schema.scopes).toEqual(base.scopes)
 	})
 
+	test('an action the new schema holds through a relation only stays one a grant may name until the publish', () => {
+		const before: AppSchema = {
+			...base,
+			actions: [...base.actions, { action: 'mail.read' }],
+			roles: {
+				...base.roles,
+				reader: { name: 'reader', permissions: ['notes.read', 'mail.read'] },
+				colleague: { name: 'colleague', permissions: [], via: { owner: ['mail.read'] } },
+			},
+			workloads: [{ kind: 'job', name: 'digest', actions: ['notes.read', 'mail.read'] }],
+		}
+		const after: AppSchema = {
+			...before,
+			actions: base.actions,
+			relationActions: [{ action: 'mail.archive' }, { action: 'mail.read' }],
+			roles: {
+				...base.roles,
+				reader: { name: 'reader', permissions: ['notes.read'] },
+				colleague: { name: 'colleague', permissions: [], via: { owner: ['mail.archive', 'mail.read'] } },
+			},
+		}
+
+		const narrowing = narrowingOf(before, after)
+
+		if (narrowing.kind !== 'narrowing') throw new Error(`expected a narrowing, got ${narrowing.kind}`)
+		// IAM takes a relation-only action out of stored grants and custom policies for good, and the deploy may still fail.
+		expect(narrowing.schema).toEqual({ ...before, roles: { ...before.roles, reader: { name: 'reader', permissions: ['notes.read'] } } })
+		expect(narrowingOf({ ...before, roles: base.roles }, { ...after, roles: base.roles })).toEqual({ kind: 'none' })
+
+		// Giving it back to grants widens, so nothing goes ahead.
+		const { relationActions: _held, ...ordinary } = after
+		expect(narrowingOf(after, { ...ordinary, actions: [...after.actions, { action: 'mail.archive' }, { action: 'mail.read' }] })).toEqual({
+			kind: 'none',
+		})
+		// One the running version already holds so goes with the rest of what the new schema drops.
+		const { relationActions: _dropped, ...without } = after
+		const dropped = narrowingOf(after, { ...without, roles: base.roles, workloads: [{ kind: 'job', name: 'digest', actions: ['notes.read'] }] })
+		if (dropped.kind !== 'narrowing') throw new Error(`expected a narrowing, got ${dropped.kind}`)
+		expect([dropped.schema.actions, dropped.schema.relationActions]).toEqual([base.actions, undefined])
+	})
+
 	test('a schema that only adds narrows nothing', () => {
 		const after: AppSchema = {
 			...base,

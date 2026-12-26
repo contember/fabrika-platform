@@ -1,5 +1,6 @@
 import { appSchemaSchema } from '@fabrika/auth'
 import {
+	type AppActionDef,
 	type AppDelegationDef,
 	type AppLinkMountDef,
 	type DimensionValue,
@@ -13,6 +14,7 @@ import {
 	type AppInput,
 	type AppSchemaDto,
 	type ListRolesInput,
+	type PutAppSchemaResponse,
 	type ReturnOriginsDto,
 	type RoleDto,
 	type SetReturnOriginsRequest,
@@ -20,6 +22,8 @@ import {
 import type { z } from 'zod'
 import { parsePresentation } from '../app-presentation'
 import { normalizeOrigin } from '../handoff'
+import type { AppActionRow, DirectHolds, RelationOnlyRemoval } from '../repositories/app-schema'
+import type { AuditEventInput } from '../repositories/audit'
 import { BUILTIN_ROLES } from '../roles'
 import { parseStoredPermissions, parseStoredValueList, parseStoredValueSource } from '../stored-permissions'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
@@ -102,6 +106,7 @@ function appSchemaError(issues: readonly z.ZodIssue[]): string {
 	if (field === 'locale') return `locale must be one of ${LOCALES.map((locale) => `'${locale}'`).join(', ')}`
 	if (field === 'displayName') return issue?.code === 'custom' ? issue.message : 'displayName must be a string'
 	if (field === 'terminal') return issue?.code === 'custom' ? issue.message : "terminal must be { identify: '/path' }"
+	if (field === 'relationActions') return 'relationActions must be an array of { action, description? }'
 	if (key === undefined) return 'scopes and actions must be arrays'
 	return field === 'scopes'
 		? 'each scope needs a non-empty `type` and, when present, a non-empty `label`, `in`, `creator` and `members`'
@@ -113,6 +118,10 @@ function appSchemaError(issues: readonly z.ZodIssue[]): string {
  * origin='app' roles, delete app-origin rows absent from the body, and NEVER touch
  * origin='custom' roles. Every role's patterns are validated against the body's own
  * action catalog. The `:app` path segment is the app id this vocabulary belongs to.
+ *
+ * `?directHolds=keep` leaves stored grants and policies as they are where the schema declares an action they name held
+ * through a relation only (ADR-0103): they give nothing, and a deploy that may still return to the schema before it
+ * loses nothing. The same body without it takes them away.
  */
 export async function putAppSchema(c: AdminContext, app: string): Promise<Response> {
 	// No knownApps gate: an app's FIRST schema reconcile is how it REGISTERS itself (this endpoint is
@@ -123,6 +132,8 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 		return error(400, appSchemaError(parsed.error.issues))
 	}
 	const schema = parsed.data
+	const directHolds = new URL(c.request.url).searchParams.get('directHolds')
+	if (directHolds !== null && directHolds !== 'keep') return error(400, "directHolds must be 'keep' when given")
 	// A role's holders, keys among them, gain what the role gains at once. Whether this vocabulary widens a key is not
 	// judged: a machine caller other than the provisioning key, which every deploy reconciles with, is refused wherever
 	// the application's `credentials` mode is not `off` (ADR-0083 §8).
@@ -182,7 +193,14 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 				+ 'Delete those grants first, or keep the role external.',
 		)
 	}
-	await c.services.repositories.appSchema.reconcileAppSchema(
+	// A direct hold of an action the schema holds through a relation only gives nothing any more. Unless the caller keeps
+	// them, each grant and custom policy that names one loses it in the reconcile's own transaction, with its own record.
+	const relationActions = schema.relationActions ?? []
+	const removals: DirectHolds = directHolds === 'keep' ? 'keep' : {
+		holds: () => c.services.repositories.appSchema.listDirectHolds(app, relationActions.map((action) => action.action)),
+		event: (hold) => relationOnlyEvent(c, app, hold),
+	}
+	const taken = await c.services.repositories.appSchema.reconcileAppSchema(
 		{
 			app,
 			scopes: schema.scopes.map((s) => ({
@@ -197,6 +215,7 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 				valueSource: s.valueSource ?? null,
 			})),
 			actions: schema.actions.map((a) => ({ action: a.action, description: a.description ?? null })),
+			relationActions: relationActions.map((a) => ({ action: a.action, description: a.description ?? null })),
 			roles: Object.entries(schema.roles).map(([roleKey, def]) => ({
 				roleKey,
 				name: def.name,
@@ -226,6 +245,7 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 			metadata: {
 				scopes: schema.scopes.length,
 				actions: schema.actions.length,
+				...(relationActions.length === 0 ? {} : { relationActions: relationActions.map((action) => action.action) }),
 				roles: Object.keys(schema.roles),
 				contract: schema.contract === true,
 				links: Object.keys(schema.links ?? {}),
@@ -239,8 +259,37 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 				agentCallers: schema.agentCallers === true,
 			},
 		}),
+		removals,
 	)
-	return json(await readAppSchemaDto(c, app))
+	const answer: PutAppSchemaResponse = {
+		...await readAppSchemaDto(c, app),
+		...(taken.length === 0
+			? {}
+			: {
+				relationOnlyRemovals: taken.map(({ kind, id, principalId, actions, left }) => ({
+					kind,
+					id,
+					principalId,
+					actions: [...actions],
+					left: [...left],
+				})),
+			}),
+	}
+	return json(answer)
+}
+
+/**
+ * The record of one grant or custom policy that lost the actions its application now holds through a relation only. One
+ * event name for all of them, whole or in part, so that one filter lists what the schema took from anybody.
+ */
+function relationOnlyEvent(c: AdminContext, app: string, hold: RelationOnlyRemoval): AuditEventInput {
+	const metadata = { app, reason: 'action_relation_only', actions: hold.actions, permissions: hold.left }
+	return adminEvent(c, {
+		action: 'iam.grant.revoke',
+		...(hold.kind === 'policy'
+			? { resourceType: 'policy', resourceId: `${app}/${hold.id}`, metadata: { ...metadata, key: hold.id } }
+			: { resourceType: 'grant', resourceId: hold.id, metadata: { ...metadata, principalId: hold.principalId } }),
+	})
 }
 
 /** Read the app's scopes, actions, and origin='app' roles into a DTO (no auth gate). */
@@ -276,7 +325,8 @@ async function readAppSchemaDto(c: AdminContext, app: string): Promise<AppSchema
 			...valueListOf(r.value_list),
 			...valueSourceOf(r.value_source),
 		})),
-		actions: actionRows.map((r) => ({ action: r.action, ...(r.description !== null ? { description: r.description } : {}) })),
+		actions: actionRows.filter((r) => r.held === null).map(actionOf),
+		...(actionRows.some((r) => r.held === 'relation') ? { relationActions: actionRows.filter((r) => r.held === 'relation').map(actionOf) } : {}),
 		roles,
 		...(Object.keys(links).length > 0 ? { links } : {}),
 		...(Object.keys(delegations).length > 0 ? { delegations } : {}),
@@ -286,6 +336,10 @@ async function readAppSchemaDto(c: AdminContext, app: string): Promise<AppSchema
 		...(members?.directory === 'labels' ? { directory: 'labels' } : {}),
 		...(identify === null ? {} : { terminal: { identify } }),
 	}
+}
+
+function actionOf(row: AppActionRow): AppActionDef {
+	return { action: row.action, ...(row.description !== null ? { description: row.description } : {}) }
 }
 
 /**

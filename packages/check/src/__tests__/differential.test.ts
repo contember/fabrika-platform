@@ -28,6 +28,8 @@ import { contract as notesContract } from '../../../app/src/__tests__/fixtures/n
 import { contract as ownedCatalogContract } from '../../../app/src/__tests__/fixtures/owned-catalog/fabrika.contract'
 import { contract as publicKickContract } from '../../../app/src/__tests__/fixtures/public-kick/fabrika.contract'
 import { tables as publicKickTables } from '../../../app/src/__tests__/fixtures/public-kick/src/db/tables'
+import { contract as relationOnlyContract } from '../../../app/src/__tests__/fixtures/relation-only/fabrika.contract'
+import { tables as relationOnlyTables } from '../../../app/src/__tests__/fixtures/relation-only/src/db/tables'
 import { contract as scopedContract } from '../../../app/src/__tests__/fixtures/scoped-notes/fabrika.contract'
 import { tables as scopedTables } from '../../../app/src/__tests__/fixtures/scoped-notes/src/db/tables'
 import { contract as organizationsContract } from '../../../app/src/__tests__/fixtures/scoped-organizations/fabrika.contract'
@@ -138,6 +140,11 @@ const fixtures: readonly Fixture[] = [
 		root: join(APP_TESTS, 'fixtures', 'implement'),
 		evaluated: () => compileContract(implementContract, { notes: NOTE_TABLE }),
 		tables: { notes: NOTE_TABLE },
+	},
+	{
+		name: '@fabrika/app relation-only (actions held through a relation only, read from source)',
+		root: join(APP_TESTS, 'fixtures', 'relation-only'),
+		evaluated: () => compileContract(relationOnlyContract, relationOnlyTables),
 	},
 	{
 		name: '@fabrika/app scoped-notes (src/db/tables.ts read from source)',

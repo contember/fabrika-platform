@@ -47,6 +47,7 @@ export function accessMap(contract: ContractArtifact): AccessMapDto {
 	const actions = [...held].sort(compareText).map((action): AccessMapActionDto => ({
 		action,
 		description: contract.actions[action] ?? '',
+		...(contract.relationActions?.includes(action) === true ? { held: 'relation' as const } : {}),
 		endpoints: byPath(contract.endpoints.flatMap((row) => requiredAccess(row, action))),
 		members: memberReach(contract, action),
 		links: Object.entries(contract.mounts)

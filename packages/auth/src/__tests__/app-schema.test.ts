@@ -174,6 +174,48 @@ describe('a role that holds actions through a relation', () => {
 	})
 })
 
+describe('an action held through a relation only', () => {
+	const held = (overrides: Partial<AppSchema> = {}) =>
+		notes({
+			relationActions: [{ action: 'mail.read', description: 'Read the own mailbox' }],
+			roles: { ...notes().roles, starter: { name: 'Starter', permissions: ['workspaces.create'], via: { owner: ['mail.read'] } } },
+			...overrides,
+		})
+
+	test('is declared apart from the catalog, held under via and by a job, and kept as written', () => {
+		const schema = held({ workloads: [{ kind: 'job', name: 'sync', actions: ['mail.read', 'notes.read'] }] })
+		expect(appSchemaSchema.parse(schema)).toEqual(schema)
+	})
+
+	test('is refused everywhere else a schema names an action', () => {
+		const direct = '`mail.read` is held through a relation only, and this names it directly'
+		const [workspace, note] = notes().scopes
+		if (workspace === undefined || note === undefined) throw new Error('fixture')
+		const { links, delegations } = notes()
+		expect(messages(held({ roles: { ...held().roles, clerk: { name: 'Clerk', permissions: ['mail.read'] } } }))).toEqual([
+			'role `clerk` grants `mail.read`, which is held through a relation only; name it under via',
+		])
+		expect(messages(held({ links: { shared: { dimension: 'note', grants: ['mail.read'], issuedBy: 'notes.share', maxDays: 30 } } }))).toContain(direct)
+		expect(messages(held({ links: { shared: { dimension: 'note', grants: ['notes.read'], issuedBy: 'mail.read', maxDays: 30 } } }))).toContain(direct)
+		expect(messages(held({ delegations: { ...delegations, 'api.x': { action: 'mail.read', dimension: 'workspace', purpose: 'members' } }, links })))
+			.toContain(direct)
+		expect(messages(held({ members: { manage: 'mail.read', list: 'notes.read' } }))).toContain(direct)
+		expect(messages(held({ scopes: [{ ...workspace, members: { manage: 'notes.admin', list: 'mail.read' } }, note] }))).toContain(direct)
+		expect(messages(held({ scopes: [{ ...workspace, lookups: ['mail.read'] }, note] }))).toContain(direct)
+		for (const kind of ['webhook', 'public', 'app'] as const) {
+			expect(messages(held({ workloads: [{ kind, name: 'x', actions: ['mail.read'] }] }))).toContain(direct)
+		}
+	})
+
+	test('is exact, declared once, and declared by a contract application only', () => {
+		const once = (action: string) => messages(held({ relationActions: [{ action: 'mail.read' }, { action }] }))
+		expect(once('mail.read')).toContain('action `mail.read` is declared twice')
+		expect(once('notes.read')).toContain('action `notes.read` is declared twice')
+		expect(once('mail.*')).toContain('an action held through a relation only is exact, not `mail.*`')
+		expect(messages({ ...held(), contract: false })).toContain('only a contract application declares actions held through a relation only')
+	})
+})
+
 describe('a reserved scope type', () => {
 	test('no dimension starts with ~', () => {
 		expect(appSchemaSchema.safeParse(notes({ scopes: [...notes().scopes, { type: '~rel' }] })).success).toBe(false)
