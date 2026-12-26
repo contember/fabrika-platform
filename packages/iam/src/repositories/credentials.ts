@@ -1,5 +1,5 @@
 import type { Scope } from '@fabrika/auth-core'
-import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
+import { ID_SET, idSet, type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 
 import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange } from './audit'
 import { queryStatement, type SqlQuery, unixNow } from './sql'
@@ -250,10 +250,9 @@ export class CredentialRepository {
 		if (principalIds.length === 0) {
 			return []
 		}
-		const placeholders = principalIds.map(() => '?').join(', ')
 		const { results } = await this.db
-			.prepare(`SELECT * FROM credentials WHERE principal_id IN (${placeholders}) AND revoked_at IS NULL ORDER BY created_at DESC, id DESC`)
-			.bind(...principalIds)
+			.prepare(`SELECT * FROM credentials WHERE principal_id IN (${ID_SET}) AND revoked_at IS NULL ORDER BY created_at DESC, id DESC`)
+			.bind(idSet(principalIds))
 			.all<CredentialRow>()
 		return results
 	}
@@ -298,10 +297,9 @@ export class CredentialRepository {
 		if (credentialIds.length === 0) {
 			return []
 		}
-		const placeholders = credentialIds.map(() => '?').join(', ')
 		const { results } = await this.db
-			.prepare(`SELECT * FROM credential_grants WHERE credential_id IN (${placeholders})`)
-			.bind(...credentialIds)
+			.prepare(`SELECT * FROM credential_grants WHERE credential_id IN (${ID_SET})`)
+			.bind(idSet(credentialIds))
 			.all<CredentialGrantRow>()
 		return results
 	}

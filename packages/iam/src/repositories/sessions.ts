@@ -1,5 +1,5 @@
 import { REVOCATION_FEED_WINDOW_SECONDS } from '@fabrika/auth-core'
-import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
+import { ID_SET, idSet, type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 
 import { type AuditEventInput, AuditWriter, type AuthLogInput, authLogStatement, guardedInsert, type SqlChange, type SqlGuard } from './audit'
 import { queryStatement, type SqlQuery, unixNow } from './sql'
@@ -296,7 +296,7 @@ export class SessionRepository {
 		if (parentIds.length === 0) return []
 		const { results } = await this.db.prepare(`SELECT s.*, ${SIGNED_IN_AT}, p.expires_at AS parent_expires_at, p.revoked_at AS parent_revoked_at
 			FROM sessions s JOIN sessions p ON p.id = s.parent_session_id
-			WHERE s.parent_session_id IN (${parentIds.map(() => '?').join(', ')}) ORDER BY s.id DESC`).bind(...parentIds).all<ListedSessionRow>()
+			WHERE s.parent_session_id IN (${ID_SET}) ORDER BY s.id DESC`).bind(idSet(parentIds)).all<ListedSessionRow>()
 		return results
 	}
 

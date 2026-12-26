@@ -22,5 +22,6 @@ export type {
 	StoredObject,
 	WaitUntil,
 } from './ports'
+export { ID_SET, idSet } from './sql'
 export type { SqlDatabase, SqlQueryResult, SqlRunResult, SqlStatement } from './sql'
 export { uuidv7 } from './uuid'

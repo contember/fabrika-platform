@@ -4,6 +4,7 @@ import { CLOUDFLARE_BINDING_EMAIL_PROVIDER, type SendEmailBuilder } from '@fabri
 import { installationMailKey, PLATFORM_MAIL_SEND_PATH } from '@fabrika/email/platform'
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import { ResendEmailSender } from '@fabrika/email/resend'
+import { refuseOverD1Limit } from '@fabrika/platform/testing'
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import { PROVISIONING_ADMIN_ID } from '../auth'
@@ -59,6 +60,7 @@ class SqliteStatement implements D1PreparedStatement {
 	constructor(private readonly db: Database, private readonly sql: string, private readonly args: unknown[] = []) {}
 
 	bind(...values: unknown[]): D1PreparedStatement {
+		refuseOverD1Limit(values)
 		return new SqliteStatement(this.db, this.sql, values)
 	}
 

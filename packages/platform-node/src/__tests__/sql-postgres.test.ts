@@ -6,7 +6,7 @@
 //
 // Skips cleanly (with a reason) when FABRIKA_TEST_POSTGRES_URL is unset — see helpers/postgres.ts.
 
-import type { SqlDatabase } from '@fabrika/platform'
+import { ID_SET, idSet, type SqlDatabase } from '@fabrika/platform'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { PostgresDatabase } from '../sql-postgres'
 import { createPostgres, hasPostgres, type PostgresFixture, postgresUrl, skipReason } from './helpers/postgres'
@@ -74,6 +74,18 @@ describe.skipIf(!hasPostgres)('PostgresDatabase — placeholders end to end', ()
 			.bind('a', 1)
 			.all<{ id: string }>()
 		expect(results).toEqual([{ id: 'b' }])
+	})
+
+	test('a set of ids binds as one value, whatever its size and the characters of an id', async () => {
+		await reset()
+		const ids = ['10', '2', 'quote"d', 'back\\slash', 'ž', '__proto__', 'https://a.example/?b=c']
+		for (const id of [...ids, 'outside']) await db.prepare('INSERT INTO widgets (id, qty, created_at) VALUES (?, ?, ?)').bind(id, 1, 0).run()
+		const statement = db.prepare(`SELECT id FROM widgets WHERE id IN (${ID_SET}) AND qty = ?`)
+		const padding = Array.from({ length: 500 }, (_, index) => `absent-${index}`)
+		const { results } = await statement.bind(idSet([...ids, ...ids, ...padding]), 1).all<{ id: string }>()
+		expect(results.map((row) => row.id).sort()).toEqual([...ids].sort())
+		expect((await statement.bind(idSet([]), 1).all()).results).toEqual([])
+		expect((await statement.bind(idSet(['\ud800']), 1).all()).results).toEqual([])
 	})
 
 	test('binding the wrong number of values fails loudly, before hitting the server', async () => {

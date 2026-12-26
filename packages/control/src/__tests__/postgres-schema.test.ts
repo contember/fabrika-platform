@@ -855,6 +855,35 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect(await db.registry.getAppEnv('acme', 'stage')).toMatchObject({ protected: 1, protection_revision: 1 })
 	})
 
+	test('approved access: a revocation waits for the holder of its environment before it locks its entries', async () => {
+		await reset()
+		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })
+		await db.registry.upsertAppEnv(stage, { absent: true })
+		const digest = `sha256:${'0'.repeat(64)}`
+		const by = { id: 'p-ada', label: 'ada', stepUp: null }
+		await db.approvalPlans.create({
+			id: 'plan-1',
+			appId: 'acme',
+			env: 'stage',
+			commitSha: 'a'.repeat(40),
+			requester: { id: 'p-ada', type: 'user', label: 'ada', credential: 'console', clientId: null, grantId: null },
+			outcome: 'widening',
+			changesJson: '[]',
+			candidateDigest: digest,
+			baselineDigest: digest,
+			baselineRunId: null,
+			ttlSeconds: 3600,
+			entries: [{ id: 'entry-1', subject: 'role:editor', beforeHash: digest, afterHash: digest, lines: [digest] }],
+		})
+		expect(await db.approvalPlans.approve('plan-1', by, null, Math.floor(Date.now() / 1000) + 3600)).toBe(true)
+		const outcome = await interleaved(
+			(human) => fixtureProtect(human.registry, new SqlDeployLocks(raw), { appId: 'acme', env: 'stage' }, true),
+			(person) => person.approvalPlans.revoke('plan-1', by),
+		)
+		expect(outcome).toEqual({ status: 'fulfilled', value: true })
+		expect((await db.approvalPlans.entries('plan-1')).map((entry) => entry.state)).toEqual(['revoked'])
+	})
+
 	test('approved access: an environment deletion waits for a protection change, and then refuses', async () => {
 		await reset()
 		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })

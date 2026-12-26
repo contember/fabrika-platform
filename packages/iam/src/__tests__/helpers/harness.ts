@@ -2,6 +2,7 @@ import { accessTokenPayload, buildAccessClaims, isWorkloadKind, TOKEN_ALG } from
 import type { EmailSender } from '@fabrika/email'
 import { PASSWORD_MIN_LENGTH_FLOOR } from '@fabrika/iam-contract'
 import type { SqlDatabase, SqlQueryResult, SqlRunResult, SqlStatement } from '@fabrika/platform'
+import { refuseOverD1Limit } from '@fabrika/platform/testing'
 import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { exportJWK, generateKeyPair } from 'jose'
 import type { DataKeyring } from '../../data-key'
@@ -52,6 +53,7 @@ class TestSqlStatement implements SqlStatement {
 	constructor(private readonly db: Database, private readonly sql: string) {}
 
 	bind(...values: unknown[]): SqlStatement {
+		refuseOverD1Limit(values)
 		const next = new TestSqlStatement(this.db, this.sql)
 		next.params = values.map((v) => toBinding(v))
 		return next

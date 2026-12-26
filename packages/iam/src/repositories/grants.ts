@@ -1,4 +1,4 @@
-import { type SqlDatabase, type SqlQueryResult, type SqlStatement, uuidv7 } from '@fabrika/platform'
+import { ID_SET, idSet, type SqlDatabase, type SqlQueryResult, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { z } from 'zod'
 import { type AuditEventInput, AuditWriter, type SqlChange, type SqlDialect } from './audit'
 import type { GrantRequestRow } from './grant-requests'
@@ -192,10 +192,9 @@ export class GrantRepository {
 		if (principalIds.length === 0) {
 			return []
 		}
-		const placeholders = principalIds.map(() => '?').join(', ')
 		const { results } = await this.db
-			.prepare(`SELECT * FROM grants WHERE principal_id IN (${placeholders}) ORDER BY created_at DESC, id DESC`)
-			.bind(...principalIds)
+			.prepare(`SELECT * FROM grants WHERE principal_id IN (${ID_SET}) ORDER BY created_at DESC, id DESC`)
+			.bind(idSet(principalIds))
 			.all<GrantRow>()
 		return results
 	}

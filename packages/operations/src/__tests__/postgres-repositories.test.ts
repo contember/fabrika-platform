@@ -307,6 +307,22 @@ describe.skipIf(!hasPostgres)('Operations repositories on real Postgres', () => 
 		expect(await clocked.alerts.hasNotification('order:missing')).toBe(false)
 	})
 
+	test('reads and changes a set of issues bound as one value', async () => {
+		const sourceIds = ['set-a', 'set-b']
+		for (const id of sourceIds) {
+			await repositories.sources.upsert({ id, appId: id, environment: 'production', displayName: id, enabled: true })
+			await repositories.ingest.record({ ...occurrence(`event-${id}`, 1_000), sourceId: id })
+		}
+		const { operator } = repositories
+		const issues = await operator.listIssues({ sourceIds, sort: 'recent', limit: 10 })
+		expect(issues.map((issue) => issue.source_id).sort()).toEqual(sourceIds)
+		expect(await operator.issueTrends({ issues, since: 0, until: 3_000, buckets: 1 })).toHaveLength(2)
+		expect(await operator.issueStatusCounts({ sourceIds })).toEqual([{ status: 'open', count: 2 }])
+		expect(await operator.listReleases({ sourceIds, limit: 10, offset: 0 })).toEqual([])
+		const updated = await operator.bulkStatus({ issues, status: 'resolved', actorId: null, actorLabel: null })
+		expect(updated.map((issue) => issue.status)).toEqual(['resolved', 'resolved'])
+	})
+
 	test('keeps the installation source, its thresholds and the sign-in signal mark', async () => {
 		const clocked = createPostgresOperationsRepositories(db, { now: () => 1_800_000_000_000 })
 		const source = await clocked.security.ensureInstallationSource()
