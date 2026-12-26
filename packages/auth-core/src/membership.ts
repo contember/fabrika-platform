@@ -76,15 +76,20 @@ export function endpointDirectory(artifact: Pick<ContractArtifact, 'directories'
 
 /**
  * The actions of the endpoints whose directory is `dimension`, sorted: what IAM's schema holds as the dimension's
- * `lookups`, so IAM answers a lookup only for an action an approved endpoint below the dimension holds.
+ * `lookups`, so IAM answers a lookup only for an action an approved endpoint below the dimension holds. IAM asks the
+ * caller for the action itself, so one held through a relation only looks nobody up and is left out.
  */
-export function directoryLookups(artifact: Pick<ContractArtifact, 'directories' | 'endpoints'>, dimension: string): string[] {
+export function directoryLookups(
+	artifact: Pick<ContractArtifact, 'directories' | 'endpoints' | 'relationActions'>,
+	dimension: string,
+): string[] {
 	const actions = new Set<string>()
 	for (const row of artifact.endpoints) {
 		if (row.requirement?.kind === 'action' && endpointDirectory(artifact, row)?.dimension === dimension) {
 			actions.add(row.requirement.action)
 		}
 	}
+	for (const action of artifact.relationActions ?? []) actions.delete(action)
 	return [...actions].sort()
 }
 

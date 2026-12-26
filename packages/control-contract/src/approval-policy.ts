@@ -31,7 +31,8 @@ const LISTED_REASONS = REVIEW_REASONS.filter((reason): reason is Exclude<ReviewR
 
 /**
  * The kinds of change an environment may make wait for a person (ADR-0083): each closer-review reason, the permission
- * changes in the contract (`role-actions`, `role-external`, `role-added`), an endpoint anyone opens (`public`), a CSP
+ * changes in the contract (`role-actions`, an action a job or anyone may newly hold without a relation among them,
+ * `role-external`, `role-added`), an endpoint anyone opens (`public`), a CSP
  * origin or a browser capability the pages gain, the camera or WebAssembly (`csp`), and a console grant, grant edit or revocation in IAM (`grants`). `changeCategories` places a line.
  */
 export const APPROVAL_CATEGORIES = [...REVIEW_REASONS, 'role-actions', 'role-external', 'role-added', 'public', 'csp', 'grants'] as const
@@ -69,6 +70,8 @@ export function changeCategories(change: CategorizedChange): ApprovalCategory[] 
 	switch (change.rule) {
 		case 'role.grants':
 		case 'role.via':
+		case 'action.held':
+		case 'job.relation-action':
 			categories.push('role-actions')
 			break
 		case 'role.external':

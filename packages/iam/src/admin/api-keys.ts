@@ -23,7 +23,15 @@ import { z } from 'zod'
 import { PROVISIONING_ADMIN_ID } from '../auth'
 import { contractGrantProblem } from '../contract-rules'
 import type { KeyReach } from '../credentials-gate'
-import { type CredentialRow, type GrantRow, type PrincipalRow, principalStatus, type RequestedApiKeyRow } from '../db'
+import {
+	type CredentialRow,
+	type GrantRow,
+	type PrincipalRow,
+	principalStatus,
+	RefusedWriteError,
+	type RequestedApiKeyRow,
+	type StoredActions,
+} from '../db'
 import { futureExpiryProblem, keyExpiryProblem } from '../issue'
 import { encryptToRecipient } from '../key-delivery'
 import { generateToken, hashToken } from '../secret'
@@ -136,7 +144,12 @@ export async function provisionApiKeyUseCase(c: AdminContext, input: ProvisionAp
 	}
 	const plan = await planProvision(c, input)
 	await requireCredentialsMode(c, plan.reach)
-	await c.services.repositories.audit.commit(plan.statements)
+	try {
+		await c.services.repositories.audit.commit(plan.statements, plan.stores)
+	} catch (cause) {
+		if (cause instanceof RefusedWriteError) return fail(409, cause.message)
+		throw cause
+	}
 	const response: ProvisionApiKeyResponse = { principalId: plan.principalId, apiKey: plan.apiKey }
 	return response
 }
@@ -153,6 +166,8 @@ interface ProvisionPlan {
 	readonly credentialId: string
 	readonly apiKey: string
 	readonly statements: SqlStatement[]
+	/** The inline actions the statements store, which their commit names. */
+	readonly stores: StoredActions
 	/** Where the key's grant acts, which the `credentials` mode judges. */
 	readonly reach: KeyReach[]
 }
@@ -240,7 +255,14 @@ async function planProvision(c: AdminContext, input: ProvisionApiKeyRequest, rec
 			},
 		})),
 	]
-	return { principalId, credentialId, apiKey, statements, reach: grantReach(app, scope.scopeType, scope.scopeValues) }
+	return {
+		principalId,
+		credentialId,
+		apiKey,
+		statements,
+		stores: { app, permissions: roleOrInline.permissions },
+		reach: grantReach(app, scope.scopeType, scope.scopeValues),
+	}
 }
 
 /** Where a grant at `app` acts: globally, or in each of its scope values. */
@@ -299,8 +321,9 @@ export async function provisionRequestedApiKeyUseCase(c: AdminContext, input: Pr
 				jwe,
 				expires_at: input.expiresAt,
 			}),
-		])
+		], plan.stores)
 	} catch (cause) {
+		if (cause instanceof RefusedWriteError) return fail(409, cause.message)
 		// A concurrent repeat committed first; its key is this request's, and nothing of this attempt was written.
 		const raced = await credentials.getRequestedKey(input.approvalRequest.id)
 		if (raced === null) throw cause

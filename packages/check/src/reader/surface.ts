@@ -4,6 +4,8 @@
 
 import {
 	type AccessDeclaration,
+	type ActionDef,
+	actionsOf,
 	type AnyContract,
 	type AnyMount,
 	attachmentOutput,
@@ -259,7 +261,7 @@ class SurfaceReader {
 			...(realtime === undefined ? {} : { realtime: onlyTrue(realtime, 'realtime') }),
 			...(database === undefined ? {} : { database: databaseOf(database) }),
 			dimensions: this.#each(entries(fields.get('dimensions'), value, 'dimensions'), (name, dimension) => this.#dimension(name, dimension)),
-			actions: this.#each(entries(fields.get('actions'), value, 'actions'), (_, description) => text(description, description, 'an action description')),
+			...actionsOf({ actions: this.#each(entries(fields.get('actions'), value, 'actions'), actionOf) }),
 			roles: this.#each(entries(fields.get('roles'), value, 'roles'), (name, role) => this.#role(name, role)),
 			...(relations === undefined
 				? {}
@@ -1017,6 +1019,19 @@ function text(value: LiteralValue | undefined, owner: Owner, field: string): str
 		)
 	}
 	return value.value
+}
+
+/** An action of the vocabulary: its description, or `{ label, held: 'relation' }`. */
+function actionOf(name: string, value: LiteralValue): ActionDef {
+	if (value.kind !== 'object') {
+		return text(value, value, 'an action description')
+	}
+	const fields = strictFields(value, `action '${name}'`, ['label', 'held'], [])
+	const held = text(fields.get('held'), value, 'held')
+	if (held !== 'relation') {
+		throw new Refused(fields.get('held')?.at ?? value.at, `held is '${held}'`, "held: 'relation'")
+	}
+	return { label: text(fields.get('label'), value, 'label'), held }
 }
 
 /** The vocabulary's `locale`: one of the languages IAM speaks. */
