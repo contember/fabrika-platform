@@ -102,7 +102,7 @@ reads none of that. A fragment it refused for its place (under an `OR`, in paren
 the approver's to review: keep each fragment a top-level conjunct of its WHERE or JOIN … ON. A write of a reference
 table is no longer refused by the tag; write none. `ctx.sql` now runs on Cloudflare too (step 3 below).
 
-From the release after `0.9.0-dev.112`, `ctx.sql.scope` on a `sql: 'read'` site answers the rows `ctx.db` lists for the
+From the release after `0.9.0-dev.113`, `ctx.sql.scope` on a `sql: 'read'` site answers the rows `ctx.db` lists for the
 same capability also where it was refused before: a capability held through a relation, a reveal or `readThrough`, a
 view, and an action with a `when`. A call that failed for some callers succeeds for them. A `Within` whose node a
 `memberReveals` row also reveals used to answer fewer rows than `ctx.db`, without an error; it now answers them all.
@@ -186,6 +186,12 @@ migrating instance can wait up to about 2.5 s and then get a 503 (a demo measure
 read-only migration phase. An application that stays on 0.8 keeps its stateless Worker: Control
 names the release it read the application with, and the deployer gives that Worker no object, bucket, tick or proxy
 secret, and refuses its jobs, webhooks, public procedures, installation mail and token purposes as before.
+
+From the release after `0.9.0-dev.113`, the generated entry on Cloudflare also exports `FabrikaLiveObject`, the hub of
+the live connections ([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)), and the
+first deploy on that release creates the class (`v0003`) for every application, whether or not its contract declares
+`realtime`. Cloudflare refuses a later script without the class, so from then on the application cannot lower its pin
+below that release: the deploy refuses it before any upload and names the release it needs.
 
 `EndpointBuilder` (`@fabrika/app/contract`), an endpoint before `.handle`, is invariant in each of its type parameters.
 On 0.8 a builder was assignable to some builders of other type arguments, for example one with a wider procedure type

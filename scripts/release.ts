@@ -337,6 +337,7 @@ export const OBJECT_JURISDICTION_MARKERS: readonly { readonly path: string; read
 	{ path: 'packages/app/src/cloudflare/bound-object.ts', text: 'inJurisdiction(env, namespace, binding)' },
 	{ path: 'packages/app/src/cloudflare/service.ts', text: 'inJurisdiction(' },
 	{ path: 'packages/app/src/cloudflare/application.ts', text: 'assertObjectJurisdiction(' },
+	{ path: 'packages/app/src/cloudflare/live.ts', text: 'assertObjectJurisdiction(' },
 ]
 
 /**
