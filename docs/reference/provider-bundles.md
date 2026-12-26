@@ -963,7 +963,11 @@ then asks for every D1 database, R2 bucket, queue, workflow and container inside
 exception `workers-logs`. It refuses the deploy, before anything is created:
 
 - when a store it binds, or a queue it only names, lies elsewhere without an exception in force, or cannot be read;
-- when an exception names a store that does not exist (it would be created outside) or that already lies inside;
+- when an exception names a store that does not exist (it would be created outside), that already lies inside, or that lies
+  in another jurisdiction;
+- when the exception for the logs or for the service's container ended: delete it to turn the logs off and to keep the
+  container inside;
+- when the Worker it replaces keeps its objects in another place than Control records;
 - when a KV namespace or a Postgres database has no exception, since neither has a jurisdiction Fabrika can read;
 - when the environment's objects are recorded in no jurisdiction and have no exception;
 - when the objects are in a jurisdiction and the application's framework is older than `OBJECT_JURISDICTION_SINCE`. This

@@ -65,6 +65,7 @@ import {
 } from './application-jurisdiction'
 import { assertLiteralAssets } from './assets'
 import { type CloudflareAppConfig, type CloudflarePostgresDatabase, configDatabase } from './authoring'
+import { assertObjectsKept } from './bound-objects'
 import {
 	type ApplicationRuntime,
 	assertDeclaredBuckets,
@@ -1205,6 +1206,7 @@ const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: stri
 	const issuer = managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? ''
 	const state = { namespace: stateNamespace, env: runRemoteEnv(run) }
 	const marked = await assertWorkersOwned(api, issuer, scripts, state, run.signal)
+	assertObjectsKept(marked, run.approved?.objectJurisdiction)
 	await assertNoForeignReferences(env.foreignReads, env.references, scripts, bounds)
 	// The files bucket the platform gives a contract application is named by Control's pointer, which records it, and a
 	// relocated one Control created itself. An application without a contract has none, so its own bucket of that name is checked.
@@ -1213,7 +1215,8 @@ const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: stri
 	await assertResourcesOwned(api, { resources: env.resources, state, marked, platformOwned }, run.signal)
 	if (env.guard === null) return
 	const queues = env.references.flatMap((reference) => reference.kind === 'queue' ? [reference.remote] : [])
-	tell(env, await assertHeldResources(api, { guard: env.guard, resources: env.resources, queues, state }, run.signal))
+	const container = bounds.application?.service?.container == null ? null : serviceTarget(env).container
+	tell(env, await assertHeldResources(api, { guard: env.guard, resources: env.resources, queues, container, state }, run.signal))
 }
 
 const tell = ({ run, notices }: Pick<StepEnv, 'run' | 'notices'>, report: JurisdictionReport): void => {

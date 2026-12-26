@@ -579,7 +579,8 @@ this one import.
   `assertResourcesOwned` skips. A new kind of storage is added to all three. A bucket of one name is looked for outside
   first: one inside would hide it. `assertObjectJurisdiction` refuses a release below `OBJECT_JURISDICTION_SINCE`
   (`src/jurisdiction-gate.ts`) for objects recorded in a jurisdiction, whatever the setting says now. The build sandbox
-  never gets the exceptions: they name people and stores.
+  never gets the exceptions: they name people and stores. `assertObjectsKept` (`src/bound-objects.ts`), setting or not,
+  refuses to replace a Worker whose objects lie elsewhere than the job says.
 - **The file retention takes the same path** (`FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`, `parseFileRetention`): whole
   days from 30 to 365, unset the default 60, anything else fails the Control stage. Control always sends it
   (`CloudflareRunnerJob.fileRetentionDays`), and `withApplicationRuntime` writes it as the plain var

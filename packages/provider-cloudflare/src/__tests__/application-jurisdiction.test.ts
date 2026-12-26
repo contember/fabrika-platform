@@ -15,6 +15,7 @@ import { OBJECT_JURISDICTION_SINCE } from '../jurisdiction-gate'
 import { type FakeCloudflareAccount, fakeCloudflareApi } from './helpers/cloudflare-api'
 
 const DAY_MS = 86_400_000
+const ISSUER = 'https://iam.example.com'
 const dayIn = (days: number): string => new Date(Date.now() + days * DAY_MS).toISOString().slice(0, 10)
 
 const REPO = await mkdtemp(join(tmpdir(), 'fabrika-jurisdiction-'))
@@ -53,6 +54,8 @@ interface Run {
 	readonly bindings?: () => Worker['options']['bindings']
 	readonly contract?: ContractArtifact
 	readonly traceSampling?: number
+	/** What oblaka writes instead of what the run generated: a stateful binding can emit differently the second time. */
+	readonly written?: (config: GeneratedConfig['config']) => GeneratedConfig['config']
 }
 
 const deploy = async (run: Run) => {
@@ -94,8 +97,9 @@ const deploy = async (run: Run) => {
 			provision: async (input) => {
 				if (input.definition === undefined) throw new Error('nothing to provision')
 				const generated = await generateWranglerConfigs(input.definition, input.env)
-				configs.push(...generated.configs)
-				return { wranglerConfigs: [...generated.configs], wranglerConfig: generated.configs[0]?.config ?? {} }
+				const written = generated.configs.map((item) => ({ ...item, config: run.written?.(item.config) ?? item.config }))
+				configs.push(...written)
+				return { wranglerConfigs: written, wranglerConfig: written[0]?.config ?? {} }
 			},
 			writeOutcome: () => Promise.resolve(),
 			cloudflareApi: fakeCloudflareApi(account),
@@ -109,7 +113,7 @@ const deploy = async (run: Run) => {
 		configPath: 'fabrika.config.ts',
 		secrets: {},
 		vars: {},
-		managedEnvironment: parseManagedEnvironment({}),
+		managedEnvironment: parseManagedEnvironment({ FABRIKA_IAM_ISSUER: ISSUER }),
 		locationHint: 'weur',
 		...(run.traceSampling === undefined ? {} : { traceSampling: run.traceSampling }),
 		approved: {
@@ -229,6 +233,13 @@ describe('a store that already exists', () => {
 		expect(error).toContain('queue:stage-demo-dead is in the jurisdiction `us`')
 	})
 
+	test('inside that the installation does not own is not taken over', async () => {
+		const account = { r2: ['stage-demo-uploads'], jurisdictions: { 'r2_bucket:stage-demo-uploads': 'eu' } }
+		const { error } = await deploy({ account, setting: eu(), objects: 'eu' })
+		expect(error).toContain('stage-demo-uploads')
+		expect(error).toContain('does not own')
+	})
+
 	test('a workflow is held too, on a release whose Worker may still declare one', async () => {
 		const run = {
 			setting: eu(exception('durable_object:demo@stage')),
@@ -257,6 +268,26 @@ describe('a store that already exists', () => {
 		const outside = await deploy({ account: { queues: [{ queue_name: 'stage-demo-raw' }] }, setting: eu(), objects: 'eu', bindings })
 		expect(outside.error).toContain('queue:stage-demo-raw is in no jurisdiction')
 	})
+})
+
+describe('the configs oblaka wrote', () => {
+	const off = { enabled: false, logs: { enabled: false }, traces: { enabled: false } }
+	const changes: [string, (config: GeneratedConfig['config']) => GeneratedConfig['config']][] = [
+		[
+			'a bucket outside',
+			(config) => ({ ...config, ...(config.r2_buckets ? { r2_buckets: config.r2_buckets.map(({ jurisdiction: _, ...b }) => b) } : {}) }),
+		],
+		['traces', (config) => ({ ...config, observability: { ...off, traces: { enabled: true } } })],
+		['logs', (config) => ({ ...config, observability: { ...off, enabled: true, logs: { enabled: true } } })],
+	]
+	for (const [what, written] of changes) {
+		test(`are checked again before the upload: ${what}`, async () => {
+			const { result, error, configs } = await deploy({ setting: eu(), objects: 'eu', written })
+			expect(result.status).toBe('failed')
+			expect(configs).not.toEqual([])
+			expect(error).toContain("does not follow this installation's data jurisdiction `eu`")
+		})
+	}
 })
 
 describe('an exception', () => {
@@ -304,8 +335,28 @@ describe('an exception', () => {
 		const { application, proxy } = await deploy({ setting: eu(exception('workers-logs')), objects: 'eu', traceSampling: 1 })
 		expect(application?.observability).toMatchObject({ enabled: true, logs: { enabled: true }, traces: { enabled: false } })
 		expect(proxy?.observability).toMatchObject({ logs: { enabled: true, invocation_logs: false }, traces: { enabled: false } })
-		const ended = await deploy({ setting: eu(exception('workers-logs', dayIn(-1))), objects: 'eu' })
-		expect(ended.application?.observability?.enabled).toBe(false)
+		await expect(deploy({ setting: eu(exception('workers-logs', dayIn(-1))), objects: 'eu' })).rejects.toThrow('Its exception ended')
+	})
+
+	test('for the logs or a container ends with a notice, as every other', async () => {
+		const setting = eu(exception('workers-logs', dayIn(10)), exception('container:stage-demo-service', dayIn(10)))
+		const account = {
+			containers: [{ id: 'c-1', name: 'stage-demo-service', namespace: 'n-1' }],
+			namespaces: [{ id: 'n-1', script: 'stage-demo', class: 'FabrikaService' }],
+		}
+		const { result, application } = await deploy({ account, setting, objects: 'eu', contract: serving })
+		expect(result.status).toBe('succeeded')
+		expect(application?.containers?.[0]?.constraints).toBeUndefined()
+		expect(result.notices).toHaveLength(2)
+		const absent = await deploy({ setting, objects: 'eu', contract: serving })
+		expect(absent.error).toContain('container:stage-demo-service has an exception from the data jurisdiction and does not exist')
+		const ended = eu(exception('container:stage-demo-service', dayIn(-1)))
+		await expect(deploy({ account, setting: ended, objects: 'eu', contract: serving })).rejects.toThrow('Its exception ended')
+	})
+
+	test('keeps no store of another jurisdiction, which the binding would miss', async () => {
+		const { error } = await deploy({ account: existing({ ...inside, [FILES]: 'us' }), setting: eu(exception(FILES)), objects: 'eu' })
+		expect(error).toContain(`${FILES} has an exception from the data jurisdiction and lies in \`us\``)
 	})
 })
 
@@ -330,6 +381,23 @@ describe("the environment's objects", () => {
 		for (const setting of [eu(), eu(exception(OBJECTS)), undefined]) {
 			const run = { objects: 'eu' as const, framework: '0.9.0-dev.112', ...(setting === undefined ? {} : { setting }) }
 			await expect(deploy(run)).rejects.toThrow(`@fabrika/app 0.9.0-dev.112 cannot reach them there; upgrade it to ${OBJECT_JURISDICTION_SINCE}`)
+		}
+	})
+
+	test('are never swapped for the empty ones of another jurisdiction under a Worker that exists', async () => {
+		const objects = { type: 'durable_object_namespace', name: 'FABRIKA_APPLICATION', namespace_id: 'n-1' }
+		const placed = { type: 'plain_text', name: 'FABRIKA_APPLICATION_JURISDICTION', text: 'eu' }
+		const holding = (...bindings: { type: string; name: string }[]): FakeCloudflareAccount => ({
+			workers: { 'stage-demo': ISSUER },
+			workerBindings: { 'stage-demo': bindings },
+		})
+		const outside = await deploy({ account: holding(objects), setting: eu(), objects: 'eu' })
+		expect(outside.error).toContain("the Worker stage-demo keeps its application's objects in no jurisdiction")
+		expect(outside.configs).toEqual([])
+		const back = await deploy({ account: holding(objects, placed) })
+		expect(back.error).toContain("keeps its application's objects in the jurisdiction `eu`")
+		for (const account of [holding(objects, placed), holding()]) {
+			expect((await deploy({ account, setting: eu(), objects: 'eu' })).result.status).toBe('succeeded')
 		}
 	})
 

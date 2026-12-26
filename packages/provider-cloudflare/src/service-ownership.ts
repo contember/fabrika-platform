@@ -26,7 +26,7 @@ export interface ServiceContainerTarget {
 }
 
 /** The container applications of the account named `name`; the list filters by name, and each is checked again. */
-async function containerApplications(
+export async function containerApplications(
 	options: WorkerSecretsOptions,
 	name: string,
 	signal: AbortSignal,

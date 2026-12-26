@@ -11,6 +11,7 @@ import { type DataJurisdiction, type DataJurisdictionInForce, judgeJurisdiction 
 import { OBJECT_JURISDICTION_SINCE } from './jurisdiction-gate'
 import { accountUrl, type OblakaStateLocation, recordedResources } from './oblaka-state'
 import { accountQueues } from './resource-ownership'
+import { containerApplications } from './service-ownership'
 import { cloudflareResult, type WorkerSecretsOptions } from './worker-secrets'
 
 /** The setting a deploy runs under and the time its exceptions are judged at, one for the whole run. */
@@ -154,7 +155,11 @@ export const assertHeldGeneration = (
 			throw unheld(`Worker \`${worker}\` may write logs, which`)
 		}
 	}
-	return judged(guard, resources.flatMap((resource) => resource.kind === 'kv_namespace' ? [[`kv_namespace:${resource.remote}`, null] as const] : []))
+	// What Cloudflare reports no place of: outside whenever an exception names it, so an ended one refuses the deploy.
+	const named = [...configs.flatMap(({ config }) => (config.containers ?? []).map((entry) => `container:${String(entry.name)}`)), LOGS]
+		.filter((name) => guard.setting.exceptions.some(({ resource }) => resource === name))
+	const namespaces = resources.flatMap((resource) => resource.kind === 'kv_namespace' ? [`kv_namespace:${resource.remote}`] : [])
+	return judged(guard, [...namespaces, ...named].map((name) => [name, null]))
 }
 
 const placedSchema = z.object({ jurisdiction: z.string().nullish() }).passthrough()
@@ -222,12 +227,19 @@ const locator = (options: WorkerSecretsOptions, recorded: ReadonlyMap<string, un
 	}
 }
 
+const absentStore = (resource: string): Error =>
+	new Error(
+		`cloudflare: ${resource} has an exception from the data jurisdiction and does not exist, so it would be created outside; delete the exception`,
+	)
+
 export interface HeldResourcesInput {
 	readonly guard: JurisdictionGuard
 	/** Every resource the run applies. */
 	readonly resources: readonly GeneratedResource[]
 	/** Every queue the configs name, a raw name such as a dead-letter queue's included. */
 	readonly queues: readonly string[]
+	/** The container application of the run's private service; null without one. */
+	readonly container: string | null
 	readonly state: OblakaStateLocation
 }
 
@@ -240,7 +252,10 @@ export async function assertHeldResources(
 	input: HeldResourcesInput,
 	signal: AbortSignal,
 ): Promise<JurisdictionReport> {
-	const { guard } = input
+	const { guard, container } = input
+	if (container !== null && isExcepted(guard, `container:${container}`) && (await containerApplications(options, container, signal)).length === 0) {
+		throw absentStore(`container:${container}`)
+	}
 	const stores = input.resources.filter((resource) => PLACED_KINDS.includes(resource.kind))
 	const applied = new Set(stores.map((resource) => `${resource.kind}:${resource.remote}`))
 	const named = [...new Set(input.queues)].filter((queue) => !applied.has(`queue:${queue}`))
@@ -250,12 +265,17 @@ export async function assertHeldResources(
 	for (const { kind, remote, name } of stores) {
 		const resource = `${kind}:${remote}`
 		const located = await locate(kind, remote, name)
-		if (isExcepted(guard, resource) && (located === null || located.jurisdiction === guard.setting.jurisdiction)) {
-			throw new Error(
-				`cloudflare: ${resource} has an exception from the data jurisdiction and ${
-					located === null ? 'does not exist, so it would be created outside' : `lies in \`${located.jurisdiction}\``
-				}; delete the exception`,
-			)
+		if (isExcepted(guard, resource)) {
+			if (located === null) throw absentStore(resource)
+			// The run asks for an excepted store in no jurisdiction, so one in another would be created beside it, empty.
+			if (located.jurisdiction !== null) {
+				const inside = located.jurisdiction === guard.setting.jurisdiction
+				throw new Error(
+					`cloudflare: ${resource} has an exception from the data jurisdiction and lies in \`${located.jurisdiction}\`; ${
+						inside ? 'delete the exception' : 'an exception keeps only a store in no jurisdiction'
+					}`,
+				)
+			}
 		}
 		if (located !== null) found.push([resource, located.jurisdiction])
 	}
