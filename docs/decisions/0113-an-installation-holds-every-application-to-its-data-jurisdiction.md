@@ -38,6 +38,14 @@ listed under [Assumptions](#assumptions-to-check-before-the-implementation-relie
 it, and refuses the deploy that would do otherwise. The only way around is an exception a person wrote down.** The
 first version knows one value, `eu`.
 
+Three choices shape the rest:
+
+- **The scope is storage and where the database runs.** An operator may then promise "data is stored in the EU". It may
+  not promise "everything is processed only in the EU": section 2 lists what stays outside.
+- **Existing storage outside needs an exception with a reason and an end date.** After that date the deploy is refused.
+- **The first delivery holds what is new and lists what is old.** It moves nothing. Section 5 describes how a move would
+  work, and no move command is part of this decision.
+
 ### 1. The setting
 
 The installation's own repository, the one `fabrika platform init` generates, gets one file:
@@ -64,9 +72,9 @@ The installation's own repository, the one `fabrika platform init` generates, ge
   [5 KB](https://developers.cloudflare.com/workers/platform/limits/). Control hands it to every application deploy.
 - **It fails closed.** An unknown value, an unknown field, or an exception that names nothing the platform knows fails
   the stage or the deploy that meets it.
-- **An exception ends.** `until` is a date, or `null` for one meant to last, such as logs. From 30 days before the date
+- **An exception carries a reason, an author and an end date.** All three are required. From 30 days before the date
   every deploy and the console warn. After it, the deploy is refused. Extending it is one reviewed commit, so an urgent
-  fix is not stuck behind a move.
+  fix is not stuck behind a move, and a lasting need such as logs is looked at again whenever its date comes.
 - **It cannot disappear silently.** Each platform Worker (IAM, Operations, the runner, Control) carries the value as
   `FABRIKA_DATA_JURISDICTION`. A stage reads it from the Worker it is about to replace, and refuses to deploy without
   the file when that Worker has one. Ending it takes an explicit `"jurisdiction": null`.
@@ -91,12 +99,12 @@ says so on its own page.
 | Workflows                                                                          | [Jurisdiction](https://developers.cloudflare.com/workflows/reference/data-location/). Their settings are stored outside                                                                                                                                                                                                                                                                                       | **Held** where a release still allows them. The generated entry refuses them already                                                     |
 | Containers: the runner (checkout, database exports on its disk), a private service | A [placement constraint](https://developers.cloudflare.com/containers/concepts/placement/#jurisdictional-constraints) `eu` on the container application, under the `default` scheduling policy both use today. It means the regions EEUR and WEUR. Images and snapshots are not covered                                                                                                                       | **Held**: the platform writes the constraint, and the object that starts the container is in `eu`. Images hold code, so they are allowed |
 | KV                                                                                 | [None](https://developers.cloudflare.com/data-localization/compatibility/). Stored centrally, [cached worldwide](https://developers.cloudflare.com/kv/concepts/how-kv-works/)                                                                                                                                                                                                                                 | **Refused** for an application. The platform's deploy state stays: it holds resource names and ids                                       |
-| Workers Logs and traces                                                            | Only the account-wide [Customer Metadata Boundary](https://developers.cloudflare.com/data-localization/metadata-boundary/), an [Enterprise add-on](https://developers.cloudflare.com/data-localization/). Without it [logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) and [traces](https://developers.cloudflare.com/workers/observability/traces/) may be stored worldwide | **Exception** `workers-logs`, and `traces` separately. Without them the platform turns them off                                          |
-| E-mail                                                                             | No statement found for [Cloudflare's Email Service](https://developers.cloudflare.com/email-service/). Another provider's location is that provider's                                                                                                                                                                                                                                                         | **Exception** `email:<provider>`. Stored mail content is R2, so held                                                                     |
+| Workers Logs and traces                                                            | Only the account-wide [Customer Metadata Boundary](https://developers.cloudflare.com/data-localization/metadata-boundary/), an [Enterprise add-on](https://developers.cloudflare.com/data-localization/). Without it [logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) and [traces](https://developers.cloudflare.com/workers/observability/traces/) may be stored worldwide | Logs: **exception** `workers-logs`, without which the platform turns them off. Traces: **off**, with no exception                        |
+| E-mail                                                                             | No statement found for [Cloudflare's Email Service](https://developers.cloudflare.com/email-service/). Another provider's location is that provider's                                                                                                                                                                                                                                                         | **Exception** `email:<provider>`, without which a configured mail transport is refused. The copy the platform stores is R2, so held      |
 | Workers AI, AI Gateway, Vectorize, Analytics Engine                                | [Not supported or not guaranteed](https://developers.cloudflare.com/data-localization/compatibility/)                                                                                                                                                                                                                                                                                                         | **Refused**. The configuration allowlist (`CONFIG_KEYS`) admits none of them today, and a later one arrives refused                      |
 | Postgres through Hyperdrive                                                        | The pool sits [near the database](https://developers.cloudflare.com/hyperdrive/concepts/how-hyperdrive-works/), and no jurisdiction is documented. The database is the operator's                                                                                                                                                                                                                             | **Exception** `postgres:<app>@<env>`, whose reason names the database's region. Fabrika cannot verify it                                 |
 
-A traces exception deserves thought: a trace stores the bound values of the object's SQL statements.
+Traces have no exception because a trace stores the bound values of the object's SQL statements, which is the data itself.
 
 **The platform is held first.** Control, IAM, Operations and the runner obey the same file through the same check. An
 application inside the boundary whose backups or mail lie outside it would be a false promise.
@@ -195,7 +203,8 @@ gets its check, before its first production installation. Logs and e-mail need t
 
 ### 5. Moving what exists
 
-Nothing moves by itself. An upgrade never moves data, and each move is one operation a person starts.
+**Not part of the first delivery.** This section records how a move would work, so that the first delivery does not stand
+in its way. Nothing moves by itself, an upgrade never moves data, and each move would be one operation a person starts.
 
 | What                                | How                                                                                                                                                                                                                                                                        | Outage                                                                                     | Way back                                                                           | What stays behind                                          |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- | ---------------------------------------------------------- |
@@ -219,17 +228,13 @@ Nothing moves by itself. An upgrade never moves data, and each move is one opera
   Whether that history survives emptying the object is not documented and was not tried, so a move counts as finished
   30 days after the last deletion.
 
-### 6. The order of the work
+### 6. The first delivery
 
-1. **Report.** Read-only: the file, and the list of every resource with where it lies. It stops nothing.
-2. **Hold what is new.** Everything in sections 1 to 3. New environments and new installations are created inside.
-   Old resources need an exception with an end date. This is the smallest step that keeps the promise from growing
-   weaker, and the recommended first delivery, with the report inside it.
-3. **Move applications**, then **the platform's own storage**.
-4. **The Zerops check**, then the other providers with their first installation.
+Sections 1 to 3 on Cloudflare: the file, the refusal, the platform's own storage under the same file, the exceptions,
+and the list of every resource with where it lies. An installation without the file deploys exactly as before.
 
-After step 2 the following stays open: everything old stays where it is, under an exception, and the limits listed
-under "What `eu` does not promise" stay as they are.
+Not in it: any move, and the checks of the other providers, which refuse the file until they have one. Everything old
+therefore stays where it is, under an exception, and so do the limits listed under "What `eu` does not promise".
 
 ## Consequences
 
@@ -280,7 +285,7 @@ under "What `eu` does not promise" stay as they are.
   needs a reason, an author and an end.
 - **Exceptions in the console.** Faster to write. Rejected: IAM and Operations deploy before Control can answer, and
   whoever deploys an application could then also excuse it.
-- **Only warn.** Rejected as the end state: a warning nobody must act on is a hint. It is step 1 of the order above.
+- **Only warn.** Rejected: a warning nobody must act on is a hint.
 - **Refuse every old resource at once, without exceptions.** Rejected: turning the setting on would block every deploy
   of an existing installation, security fixes included, until everything moved.
 - **Let each application state it.** Rejected: the operator makes the promise, and an application could forget it.
