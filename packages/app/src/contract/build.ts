@@ -469,7 +469,7 @@ class ArtifactBuilder {
 			challenge: null,
 			timeoutMs: PROCEDURE_LIMITS.timeoutMs,
 		}
-		// A POST, because it moves the subscription's cursor; the worker's own request is same-origin.
+		// A POST, because it records what was read; the worker's own request is same-origin.
 		this.#row({
 			id: PUSH_INBOX_ROW_ID,
 			source: { kind: 'push', name: 'inbox' },

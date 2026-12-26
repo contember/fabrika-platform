@@ -1,5 +1,5 @@
-// The Web Push inbox (ADR-0088 §4–§7): the worker names its subscription and gets the caller's notifications written
-// after its cursor, only those the caller may read now, through the production proxy decision and the dispatcher.
+// The Web Push inbox (ADR-0088 §4–§7): the worker names its subscription and gets the caller's notifications
+// it has not read, only those the caller may read now, through the production proxy decision and the dispatcher.
 // Every row read counts as read; another person's subscription is deleted and answered as not the caller's. On
 // SQLite, the Durable Object's storage. Nothing here sends a push, and nothing writes a notification but the test.
 
