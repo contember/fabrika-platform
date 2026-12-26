@@ -119,6 +119,8 @@ describe('Operations health execution', () => {
 		expect(await execution.run()).toMatchObject({ recordedChecks: 1, transitions: 1, enqueuedAlerts: 1, errors: 0 })
 		expect((await health.getCurrent('check-a'))?.state).toBe('failed')
 		expect(count(harness.sqlite, 'notification_outbox')).toBe(1)
+		const alert = harness.sqlite.query<{ payload: string }, []>('SELECT payload FROM notification_outbox').get()
+		expect(JSON.parse(alert?.payload ?? '')).toMatchObject({ checkId: 'check-a' })
 	})
 
 	test('releases a claimed check on persistence failure and schedules a bounded retry', async () => {
