@@ -109,7 +109,7 @@ parse refuses `'any'` on any other operation and kind of table, and a vocabulary
 the types read it as `IndexedTable.readsAny`, with `actions.read` `never`.
 
 `@fabrika/db/testing` is the database half of the test kits:
-`testDatabase` migrates a fresh `app_test_<hex>` schema with its own role family through `@fabrika/platform-node`'s
+`testDatabase` migrates a fresh `app_test_<database OID>_<hex>` schema with its own role family through `@fabrika/platform-node`'s
 application runner (`migrate`, as the migration role: the framework's tables, then the application's, as
 `fabrika db migrate` applies them), connects and seeds as its runtime role, so every test of
 application code runs least-privileged, or answers `null` after the standard skip message; `seedWorlds` seeds one row of a table in each of two containment
@@ -377,8 +377,11 @@ by type.
   apply.
 - **A throwaway schema is held by its advisory lock for its whole life.** The lock (SHA-256 of
   `fabrika-test-schema:<name>`) is taken on a reserved connection before the schema and its roles exist. Each
-  `testDatabase` first drops every `app_test_*` schema and `app_test_*`/`run_test_*` role family whose lock it can
-  take, and never one whose lock is held. A failed migration drops the schema and the roles, and `close` runs every
+  `testDatabase` first drops every `app_test_*` schema and `app_test_*`/`run_test_*` role family of its database whose
+  lock it can take, and never one whose lock is held. An advisory lock is one database's and roles are the server's, so
+  the family's name carries the database's OID: a role of another database is left alone from the moment it exists, and
+  the roles of a database that is gone are any run's to drop, two of them at once included (`testing-reclaim.test.ts`). A family
+  named without an OID (an earlier release's) is dropped only where its schema is. A failed migration drops the schema and the roles, and `close` runs every
   cleanup step even when one throws. `FABRIKA_TEST_POSTGRES_URL` is a provisioning credential: it must be able to
   create roles (a superuser, or `CREATEROLE` with `CREATE` on the database). A family the kit cannot administer (another provisioner's) is left to its creator.
 - **A test database holds at most `TEST_DATABASE_CONNECTIONS` (4) and never fails a case for want of one** (ADR-0043).

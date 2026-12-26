@@ -2423,7 +2423,7 @@ an endpoint that declares `unscoped`. `options.inputs` lays fields over an endpo
 the addressed row's state.
 
 An application's Postgres-backed test opens a test database with `@fabrika/db/testing`'s `testDatabase`: a fresh
-schema `app_test_<hex>` that the real migration runner fills with the framework's tables and then `db/migrations/`, as
+schema `app_test_<database>_<hex>` that the real migration runner fills with the framework's tables and then `db/migrations/`, as
 `fabrika db migrate` does. Without `FABRIKA_TEST_POSTGRES_URL` it prints the standard skip message and the file
 registers no test; `FABRIKA_TEST_POSTGRES_REQUIRED=1` turns that into a failure. The Zerops build runs the tests
 before any database: it counts those skip lines and reports `fabrika-tests: N Postgres-backed test files did not run`,
@@ -2432,7 +2432,10 @@ and no later step runs them.
 - **Throwaway schemas.** A schema is held by a session-level advisory lock derived from its
   name, taken before it exists and kept for its whole life. Every test database first drops
   the `app_test_*` schemas whose lock it can take (a run that crashed or was killed) and
-  never one whose lock is held (a live run, in any process). A schema is dropped again when
+  never one whose lock is held (a live run, in any process). The lock is one database's and
+  roles are the whole server's, so the name carries the database's OID: a run leaves the
+  roles of another database alone, unless that database is gone. Several working copies may
+  test on one server, each in a database of its own. A schema is dropped again when
   its migrations fail, and `close` runs every cleanup step. Every application plan refuses a
   migration that names `public`, an `app_…` or a `fabrika…` schema, quoted or not, so neither
   the test run nor `fabrika db migrate` can reach a live schema; names resolve through the
