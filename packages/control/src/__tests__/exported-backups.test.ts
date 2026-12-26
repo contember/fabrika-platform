@@ -427,14 +427,17 @@ for (const backend of backends) {
 			expect(await w.backups()).toMatchObject([{ state: 'succeeded', rehearsal: 'passed' }])
 		})
 
-		test('beside a restore, an environment that hangs does not take the turn of the next one, and backups leave the restore time in each pass', async () => {
+		test('beside a restore, an environment that hangs does not take the turn of the next one, and the backups send nothing past their share', async () => {
 			const w = await world()
 			await w.environment('aaa')
 			await w.environment('stage')
 			await w.restoring('stage', 'restrict', 'read-only')
 			w.exports.outcome = { state: 'succeeded' }
 			const asked = { aaa: 0, stage: 0 }
+			let lastSent = 0
 			w.fake.fault = (sent) => {
+				// In a pass that begins with the backups, whose slot is even.
+				if (sent.env !== 'stage' && Math.floor(seconds / PASS) % 2 === 0) lastSent = Math.max(lastSent, seconds % PASS)
 				if (sent.env === 'aaa') {
 					asked.aaa++
 					seconds += 2 * 60
@@ -450,13 +453,14 @@ for (const backend of backends) {
 			}
 			let passes = 0
 			for (; passes < 40 && (await w.backups())[0]?.state !== 'succeeded'; passes++) {
-				const before = asked.stage
 				seconds = (Math.floor(seconds / PASS) + 1) * PASS
 				await w.pass()
-				expect(asked.stage).toBeGreaterThan(before)
 			}
 			expect(await w.backups()).toMatchObject([{ state: 'succeeded', rehearsal: 'passed' }])
 			expect(asked.aaa).toBeGreaterThan(1)
+			expect(asked.stage).toBeGreaterThanOrEqual(passes / 2)
+			// A minute of the running backups, whose last request takes 50 seconds, and then the due ones.
+			expect(lastSent).toBeLessThan(2 * 60)
 		})
 
 		test('an environment closed to its users is carried on before one that serves, and one environment keeps the order of its operations', async () => {

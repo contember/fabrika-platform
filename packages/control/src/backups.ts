@@ -111,7 +111,9 @@ export async function runBackupSchedule(deps: BackupScheduleDeps): Promise<Backu
 	// The even ones hold the first of each hour, which reports the backups that cannot start.
 	if (pass % 2 === 0 && (await listOthers(deps)).length > 0) {
 		await driveBackups(deps, summary, pass, now, share)
-		await carryOn(deps, summary, passSpent)
+		// Beside a backup a minute early, so that no request still holds its lease when the next pass, a whole one, begins.
+		const worked = summary.continued + summary.started + summary.skipped + summary.errored > 0
+		await carryOn(deps, summary, worked ? deps.passSpent ?? (() => clock() >= deadline - BACKUP_PASS_SHARE_MS) : passSpent)
 	} else {
 		await carryOn(deps, summary, passSpent)
 		await driveBackups(deps, summary, pass, now, () => passSpent)

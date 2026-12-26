@@ -664,6 +664,7 @@ for (const backend of backends) {
 			const id = await f.start()
 			let ms = NOW * 1000
 			let hung = 0
+			let lastSent = 0
 			f.fake.fault = (sent) => {
 				ms += 500
 				if (sent.env === 'aaa') {
@@ -671,7 +672,9 @@ for (const backend of backends) {
 					ms += 120_000
 					return 'down'
 				}
-				if (sent.op === 'import' && sent.step === 'verify') ms += 70_000
+				// In a pass that begins with the backups, whose slot is even.
+				if (Math.floor(ms / PASS_EVERY_MS) % 2 === 0) lastSent = Math.max(lastSent, ms % PASS_EVERY_MS)
+				if (sent.op === 'import' && sent.step === 'verify') ms += 90_000
 				return undefined
 			}
 			const never = () => Promise.reject(new Error('no backup starts'))
@@ -692,6 +695,9 @@ for (const backend of backends) {
 				})
 			}
 			expect(hung).toBeGreaterThan(1)
+			// So a request of two minutes, the longest, ends before the next pass, which would find the environment busy.
+			expect(lastSent).toBeGreaterThan(2 * 60_000)
+			expect(lastSent).toBeLessThanOrEqual(3 * 60_000 + 1_000)
 			expect((await f.operations()).find((operation) => operation.id === id)).toMatchObject({ state: 'succeeded' })
 		})
 
