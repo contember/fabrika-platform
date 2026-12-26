@@ -59,13 +59,17 @@ The installation's own repository, the one `fabrika platform init` generates, ge
 - `data-jurisdiction.json` is a file and not a variable, because a file has a history: who allowed what, when, and who
   reviewed it. `init --data-jurisdiction=eu` writes it.
 - An application cannot write it, and neither can an agent that works in an application's repository or the console.
-- Every stage of the installation's workflow reads it. Control's stage puts it on Control's Worker as
-  `FABRIKA_DATA_JURISDICTION`, and Control hands it to every application deploy. A Worker variable holds
-  [5 KB](https://developers.cloudflare.com/workers/platform/limits/), so a larger file fails the stage.
-- **It fails closed.** An unknown value, an unknown field, an exception that names nothing the platform knows, or an
-  exception past its `until` fails the stage or the deploy that meets it.
-- **It cannot disappear silently.** A stage whose component already runs with a jurisdiction refuses to deploy without
-  the file. Ending it takes an explicit `"jurisdiction": null`.
+- Every stage of the installation's workflow reads it. Control's stage bakes it into Control's bundle, as the proxy's
+  manifest is, because a Worker variable holds only
+  [5 KB](https://developers.cloudflare.com/workers/platform/limits/). Control hands it to every application deploy.
+- **It fails closed.** An unknown value, an unknown field, or an exception that names nothing the platform knows fails
+  the stage or the deploy that meets it.
+- **An exception ends.** `until` is a date, or `null` for one meant to last, such as logs. From 30 days before the date
+  every deploy and the console warn. After it, the deploy is refused. Extending it is one reviewed commit, so an urgent
+  fix is not stuck behind a move.
+- **It cannot disappear silently.** Each platform Worker (IAM, Operations, the runner, Control) carries the value as
+  `FABRIKA_DATA_JURISDICTION`. A stage reads it from the Worker it is about to replace, and refuses to deploy without
+  the file when that Worker has one. Ending it takes an explicit `"jurisdiction": null`.
 - **It may change later.** Turning it on moves nothing: what lies outside is then a violation, which needs a move or an
   exception. Turning it off moves nothing either.
 - While it is set it replaces the location hint for new resources. A hint cannot widen it.
@@ -78,19 +82,19 @@ says so on its own page.
 
 "Held" means created with the jurisdiction, checked on every deploy, and refused otherwise.
 
-| Kind                                                                               | What Cloudflare offers                                                                                                                                                                                                                                                                                                          | With `eu` stated                                                                                                    |
-| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Durable Object and its SQLite: the application's data, jobs, cache, realtime       | Jurisdiction. The object [runs and stores](https://developers.cloudflare.com/durable-objects/reference/data-location/) only inside                                                                                                                                                                                              | **Held**                                                                                                            |
-| D1: Control, IAM, Operations, an application's own                                 | Jurisdiction, [read replicas included](https://developers.cloudflare.com/d1/configuration/data-location/)                                                                                                                                                                                                                       | **Held**                                                                                                            |
-| R2: files, backups, exports, run logs, mail content, payloads                      | Jurisdiction for [stored objects](https://developers.cloudflare.com/r2/reference/data-location/). The binding, the REST header and the S3 host each name it                                                                                                                                                                     | **Held**                                                                                                            |
-| Queues, with their dead-letter queues                                              | Jurisdiction for [messages](https://developers.cloudflare.com/queues/configuration/data-location/). A dead-letter queue must share it. Consumers may run anywhere                                                                                                                                                               | **Held**                                                                                                            |
-| Workflows                                                                          | [Jurisdiction](https://developers.cloudflare.com/workflows/reference/data-location/). Their settings are stored outside                                                                                                                                                                                                         | **Held** where a release still allows them. The generated entry refuses them already                                |
-| Containers: the runner (checkout, database exports on its disk), a private service | Placement [follows the object's jurisdiction](https://developers.cloudflare.com/containers/concepts/placement/) under the `durable_object` scheduling policy. Images and snapshots are not covered                                                                                                                              | **Held**: the object is in `eu` and the platform writes the policy. Images hold code, so they are allowed           |
-| KV                                                                                 | [None](https://developers.cloudflare.com/data-localization/compatibility/). Stored centrally, [cached worldwide](https://developers.cloudflare.com/kv/concepts/how-kv-works/)                                                                                                                                                   | **Refused** for an application. The platform's deploy state stays: it holds resource names and ids                  |
-| Workers Logs and traces                                                            | Only the account-wide [Customer Metadata Boundary](https://developers.cloudflare.com/data-localization/metadata-boundary/), an [Enterprise add-on](https://developers.cloudflare.com/data-localization/). Without it they [may be stored worldwide](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) | **Exception** `workers-logs`, and `traces` separately. Without them the platform turns them off                     |
-| E-mail                                                                             | No statement found for [Cloudflare's Email Service](https://developers.cloudflare.com/email-service/). Another provider's location is that provider's                                                                                                                                                                           | **Exception** `email:<provider>`. Stored mail content is R2, so held                                                |
-| Workers AI, AI Gateway, Vectorize, Analytics Engine                                | [Not supported or not guaranteed](https://developers.cloudflare.com/data-localization/compatibility/)                                                                                                                                                                                                                           | **Refused**. The configuration allowlist (`CONFIG_KEYS`) admits none of them today, and a later one arrives refused |
-| Postgres through Hyperdrive                                                        | The pool sits [near the database](https://developers.cloudflare.com/hyperdrive/concepts/how-hyperdrive-works/), and no jurisdiction is documented. The database is the operator's                                                                                                                                               | **Exception** `postgres:<app>@<env>`, whose reason names the database's region. Fabrika cannot verify it            |
+| Kind                                                                               | What Cloudflare offers                                                                                                                                                                                                                                                                                                                                                                                        | With `eu` stated                                                                                                                         |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Durable Object and its SQLite: the application's data, jobs, cache, realtime       | Jurisdiction. The object [runs and stores](https://developers.cloudflare.com/durable-objects/reference/data-location/) only inside                                                                                                                                                                                                                                                                            | **Held**                                                                                                                                 |
+| D1: Control, IAM, Operations, an application's own                                 | Jurisdiction, [read replicas included](https://developers.cloudflare.com/d1/configuration/data-location/)                                                                                                                                                                                                                                                                                                     | **Held**                                                                                                                                 |
+| R2: files, backups, exports, run logs, mail content, payloads                      | Jurisdiction for [stored objects](https://developers.cloudflare.com/r2/reference/data-location/). The binding, the REST header and the S3 host each name it                                                                                                                                                                                                                                                   | **Held**                                                                                                                                 |
+| Queues, with their dead-letter queues                                              | Jurisdiction for [messages](https://developers.cloudflare.com/queues/configuration/data-location/). A dead-letter queue must share it. Consumers may run anywhere                                                                                                                                                                                                                                             | **Held**                                                                                                                                 |
+| Workflows                                                                          | [Jurisdiction](https://developers.cloudflare.com/workflows/reference/data-location/). Their settings are stored outside                                                                                                                                                                                                                                                                                       | **Held** where a release still allows them. The generated entry refuses them already                                                     |
+| Containers: the runner (checkout, database exports on its disk), a private service | A [placement constraint](https://developers.cloudflare.com/containers/concepts/placement/#jurisdictional-constraints) `eu` on the container application, under the `default` scheduling policy both use today. It means the regions EEUR and WEUR. Images and snapshots are not covered                                                                                                                       | **Held**: the platform writes the constraint, and the object that starts the container is in `eu`. Images hold code, so they are allowed |
+| KV                                                                                 | [None](https://developers.cloudflare.com/data-localization/compatibility/). Stored centrally, [cached worldwide](https://developers.cloudflare.com/kv/concepts/how-kv-works/)                                                                                                                                                                                                                                 | **Refused** for an application. The platform's deploy state stays: it holds resource names and ids                                       |
+| Workers Logs and traces                                                            | Only the account-wide [Customer Metadata Boundary](https://developers.cloudflare.com/data-localization/metadata-boundary/), an [Enterprise add-on](https://developers.cloudflare.com/data-localization/). Without it [logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) and [traces](https://developers.cloudflare.com/workers/observability/traces/) may be stored worldwide | **Exception** `workers-logs`, and `traces` separately. Without them the platform turns them off                                          |
+| E-mail                                                                             | No statement found for [Cloudflare's Email Service](https://developers.cloudflare.com/email-service/). Another provider's location is that provider's                                                                                                                                                                                                                                                         | **Exception** `email:<provider>`. Stored mail content is R2, so held                                                                     |
+| Workers AI, AI Gateway, Vectorize, Analytics Engine                                | [Not supported or not guaranteed](https://developers.cloudflare.com/data-localization/compatibility/)                                                                                                                                                                                                                                                                                                         | **Refused**. The configuration allowlist (`CONFIG_KEYS`) admits none of them today, and a later one arrives refused                      |
+| Postgres through Hyperdrive                                                        | The pool sits [near the database](https://developers.cloudflare.com/hyperdrive/concepts/how-hyperdrive-works/), and no jurisdiction is documented. The database is the operator's                                                                                                                                                                                                                             | **Exception** `postgres:<app>@<env>`, whose reason names the database's region. Fabrika cannot verify it                                 |
 
 A traces exception deserves thought: a trace stores the bound values of the object's SQL statements.
 
@@ -115,9 +119,11 @@ application inside the boundary whose backups or mail lie outside it would be a 
 Four places, all of them the platform's. An application cannot ask for a jurisdiction, and one written in its
 configuration is refused.
 
-1. **The generated configuration.** The deployer writes the jurisdiction into every D1, R2, queue and workflow entry.
-   `assertGeneration` and `assertGeneratedConfigs` (`bounds.ts`) refuse an entry without it and a kind that has none.
-   `resourceOptions` (`isolated-deploy.ts`) keeps refusing it as an authored option.
+1. **The generated configuration.** The deployer writes the jurisdiction into every resource it creates, and into the
+   configuration entries that have a field for it: R2, workflows and containers. A queue's entry has none, and D1's
+   matters only when wrangler creates the database, so those two are held by the resource and by place 2.
+   `assertGeneration` and `assertGeneratedConfigs` (`bounds.ts`) refuse a resource or entry without it, and a kind that
+   has none. `resourceOptions` (`isolated-deploy.ts`) keeps refusing it as an authored option.
 2. **What already exists.** A new check in `provision-resources`, before any resource or migration, asks Cloudflare for
    the jurisdiction of **every** resource the run binds. `assertResourcesOwned` (`resource-ownership.ts`) is not
    enough: it skips what oblaka's state records and the platform's files bucket, which is exactly where old resources
@@ -127,23 +133,38 @@ configuration is refused.
    and the object refuses to start when its own
    [`ctx.id.jurisdiction`](https://developers.cloudflare.com/durable-objects/api/id/) is not the expected one. This
    covers `FabrikaApplication`, `FabrikaService`, the jobs object of a Postgres application and the runner's own object.
-4. **After the deploy, from outside the application.** Place 3 runs in the application's bundle, so Control does not
-   take its word. For each listed object it calls the
-   [export endpoint](https://developers.cloudflare.com/durable-objects/observability/export-database/) with
-   `jurisdiction=none`. It must answer 404: no data under that name outside. Any other answer marks the environment as
-   violating and refuses its next deploy. The call starts an export only when there is a violation, and that export is
-   dropped unread.
+4. **After the deploy, from outside the application.** Place 3 runs in the application's bundle, so the platform does
+   not take its word. Cloudflare's API
+   [lists the objects](https://developers.cloudflare.com/api/resources/durable_objects/) of the application's namespace,
+   each with whether it holds data (seen in live answers), and an id
+   [carries its jurisdiction](https://developers.cloudflare.com/durable-objects/api/id/#jurisdiction), which a Worker
+   reads with `idFromString(id).jurisdiction` without waking the object. A Worker of the platform's classifies every
+   listed id, whatever its name. An object that holds data outside, and is neither excepted nor recorded as left behind by
+   a move, marks the environment as violating and refuses its next deploy. A read that fails is "unknown" and is
+   repeated, not counted as a violation.
 
-The first three stop a mistake before it happens. The fourth only reports one, and only under the names Control knows.
-Code that asks for an object of another name in its own namespace is not refused. The namespace's object list shows
-that such an object holds data, but the documentation gives no way to read a jurisdiction from a listed id, so the
-report shows it as unknown.
+The first three stop a mistake before it happens. The fourth finds what got past them, after the fact.
+
+The [export endpoint](https://developers.cloudflare.com/durable-objects/observability/export-database/) could answer the
+same question by name. It is not used: it finds only names Control knows, its limits are shared with the backups, and it
+may miss recent writes.
 
 **Older parts of the system:**
 
-- **An older framework** ignores place 3, so its data would land outside. A release gate read with `releaseFrom`
-  refuses its deploy while the setting is on, naming the release to upgrade to, unless the environment's object has an
-  exception. What runs keeps running. This is ADR-0062 rule 8: the operator turned the setting on, not an upgrade.
+- **An older framework** ignores place 3 and asks for the object without a jurisdiction. A release gate read with
+  `releaseFrom` refuses its deploy in two cases, naming the release to upgrade to:
+  - The setting is on and the environment's object has no exception. The data would land outside. What runs keeps
+    running. This is ADR-0062 rule 8: the operator turned the setting on, not an upgrade.
+  - Control's record says the object **is** in a jurisdiction. This holds whatever the setting and the exceptions say,
+    and for a rollback too: the older release would open a different, empty database.
+- **The recorded jurisdiction is always sent**, `none` included and also after the setting was turned off, because the
+  object stays where it is. From the gate on, the framework refuses to start without it. That breaks no supported pair:
+  Control already refuses an application of a newer version than the platform (ADR-0062). Two prereleases of one version
+  are not told apart there, and such an application stops until the platform follows.
+- **An older Control** does not know the record and sends nothing, so an application at the gate or above stops instead
+  of opening an empty database. An older Control deploying an older framework cannot be stopped by code that release
+  does not have. The upgrade guide therefore names it: while any object is in a jurisdiction, do not roll Control back
+  below the gate.
 - **An older runner** drops job fields it does not know. The jurisdiction therefore travels in the approved access,
   which is parsed strictly, so an older runner refuses the job. `isolatedBuild` travels there for the same reason.
 - **Local development** has no jurisdictions: workerd answers "Jurisdiction restrictions are not implemented" (tried
@@ -157,7 +178,7 @@ without a check refuses the file. It never ignores it.
 
 | Provider     | Smallest check                                                                                                                                                                                                                                    | Refused in its first version                                                               |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Zerops       | The region is on a list of EU regions. Its [documentation](https://docs.zerops.io/llms-full.txt) names Prague (`prg1`), New York and Seattle                                                                                                      | Any region but `prg1`. Where backups are kept is not documented, so they need an exception |
+| Zerops       | The region is on a list of EU regions, for the project **and** for each Object Storage service, whose region [can differ](https://docs.zerops.io/llms-full.txt). The documentation names Prague (`prg1`), New York and Seattle                    | Any region but `prg1`. Where backups are kept is not documented, so they need an exception |
 | AWS          | The region and both backup copy regions are on the list. [S3 objects do not leave their region](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html) by themselves                                                                 | A region or a backup copy outside                                                          |
 | Azure        | The location is on the list. Storage and database backups are not [replicated to a paired region](https://learn.microsoft.com/en-us/azure/storage/common/storage-redundancy) outside                                                              | A location outside, and geo-redundancy whose pair is outside                               |
 | Google Cloud | The region is on the list, and Cloud SQL's backup location is written explicitly. Fabrika's module sets none today, and the default is the [closest multi-region](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/backup-options) | A region outside, London and Zürich included                                               |
@@ -168,7 +189,7 @@ gets its check, before its first production installation. Logs and e-mail need t
 
 ### 5. Moving what exists
 
-Nothing moves by itself. `platform upgrade` never moves data, and each move is one operation a person starts.
+Nothing moves by itself. An upgrade never moves data, and each move is one operation a person starts.
 
 | What                                | How                                                                                                                                                                                                                                                                        | Outage                                                                                     | Way back                                                                           | What stays behind                                          |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- | ---------------------------------------------------------- |
@@ -177,17 +198,20 @@ Nothing moves by itself. `platform upgrade` never moves data, and each move is o
 | Control's, IAM's and Operations' D1 | Export, import into a new database, compare, bind it                                                                                                                                                                                                                       | That plane is down. Without Control no deploys, without IAM no new sign-ins                | Bind the old database again. Writes since the switch are lost                      | The old database until a person deletes it                 |
 | Run logs, mail content, payloads    | A new bucket for new writes, a copy of the old one, reads from both until it is done                                                                                                                                                                                       | None                                                                                       | Bind the old bucket                                                                | The old bucket until a person deletes it                   |
 | Queues                              | A new queue for producers. The old consumer stays until the old queue is empty                                                                                                                                                                                             | None                                                                                       | Point the producers back                                                           | Nothing once it is empty                                   |
-| Runner's objects                    | Each run has its own, so new runs simply start in `eu`                                                                                                                                                                                                                     | None                                                                                       | None needed                                                                        | Old objects hold a run's status only                       |
+| Runner's objects and containers     | Each run has its own object, so new runs start in `eu`. The constraint goes on the container application                                                                                                                                                                   | None                                                                                       | Remove the constraint                                                              | Old objects hold a run's status only                       |
 
 - **The files bucket and the object move in one closed window**, the bucket first, because the bucket holds the
   object's maintenance state and its dumps.
 - **The old copy is still a copy outside.** An environment counts as moved only once the old object, bucket and
   database are gone. Until then the console shows what remains. Deleting is a separate, confirmed step. Emptying an old
   object for good is new work: today a side restore leaves the original in `inspect` for ever.
+- A D1 database can be restored to any point of the past
+  [30 days on the paid plan](https://developers.cloudflare.com/d1/reference/time-travel/). Whether that covers a deleted database was not found
+  in the documentation.
 - Cloudflare can restore an object to any point of the past
   [30 days](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api).
   Whether that history survives emptying the object is not documented and was not tried, so a move counts as finished
-  30 days after the deletion.
+  30 days after the last deletion.
 
 ### 6. The order of the work
 
@@ -213,15 +237,28 @@ under "What `eu` does not promise" stay as they are.
   an `eu` bucket, answer that nothing remains, and let a first deploy change stored data without a restore point.
   `database-export.ts` asks with `jurisdiction=none` and would answer 404 for an object in `eu`.
 - An `eu` installation cannot use a Cloudflare feature until that feature has a jurisdiction or an exception.
-- **An existing installation on `platform upgrade`:** nothing changes, because it has no file. To turn the setting on,
-  the operator re-runs `init --data-jurisdiction=eu`, which writes the file and the workflow that reads it. An upgrade
-  alone does not rewrite the workflow, so a file added by hand would be ignored. The console therefore shows "states no
-  jurisdiction" until Control really has one. The report lists what lies outside, the operator writes the exceptions,
-  and only then does the next deploy pass. The runner deploys before Control, as in every platform deploy.
+- **An existing Cloudflare installation** upgrades by raising `fabrika.ref`, and nothing changes for it, because it has
+  no file. To turn the setting on, the operator re-runs `init --data-jurisdiction=eu`. That writes the file and a
+  workflow that reads it and also runs when it changes. A file added by hand under the old workflow would be ignored, so
+  the console shows "states no jurisdiction" until Control really has one. The report lists what lies outside, the
+  operator writes the exceptions, and only then does the next deploy pass. The runner deploys before Control, as in
+  every platform deploy.
+- **The containers' `default` scheduling policy is
+  [deprecated](https://developers.cloudflare.com/containers/configuration/scheduling-policy/).** Its successor `durable_object` follows the object's
+  jurisdiction by itself, but an existing application
+  [cannot switch](https://developers.cloudflare.com/containers/guides/migrate-to-durable-object-scheduling-policy/): it
+  takes a new class and a new container application. That is separate work, and this decision does not wait for it.
 
 ### Assumptions to check before the implementation relies on them
 
 - The point-in-time history of an object or a D1 database in `eu` is itself kept in `eu`. Not stated separately.
+- A constraint added to an existing container application takes effect on its next start, and `eu` there (EEUR and WEUR)
+  means EU member states only. The page calls it EU data residency and lists only the regions.
+- Which binding `idFromString` needs. The page on ids says any namespace's, the page on
+  [namespaces](https://developers.cloudflare.com/durable-objects/api/namespace/#idfromstring) says the same one's. If
+  any will do, Control reads ids itself. If not, the environment's proxy Worker, which is the platform's, gets the
+  binding.
+- How soon a new object appears in the namespace's list.
 - R2's `CopyObject` cannot cross jurisdictions. Inferred from the S3 host's rule.
 - A D1 export's temporary file: where it is kept is not documented.
 - Whether two buckets of one name may exist in two jurisdictions. The move uses a new name, so it does not matter.
