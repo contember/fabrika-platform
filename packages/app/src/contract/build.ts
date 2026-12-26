@@ -84,6 +84,8 @@ import {
 	type ScopeBinding,
 	type ServiceArtifact,
 	serviceProblem,
+	SIGN_OUT_REACHES,
+	type SignOutReach,
 	tableActions,
 	type TablePolicyArtifact,
 	type TerminalArtifact,
@@ -168,6 +170,7 @@ import {
 } from './defaults'
 import { ContractError, Problems } from './problems'
 import { relationActionProblems } from './relation-actions'
+import { signOutProblems, SIGNS_OUT_ALLOWED } from './sign-outs'
 import { TOKEN_MAX_DAYS } from './token'
 import { hmacSchemeSchema, WEBHOOK_SCHEME_ALLOWED, webhookSchemeSchema } from './webhook-scheme'
 
@@ -194,7 +197,9 @@ const FRAMEWORK_TABLE_PREFIX = 'fabrika_'
 /** The most origins one site calls: a site that reaches more is an integration hub, which a connector import serves. */
 const MAX_EGRESS_ORIGINS = 16
 const DECLARED_ALLOWED =
-	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }, services: ['<service>']"
+	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }, services: ['<service>'], signsOut: 'self' | 'members' (a mutation with session: 'live') | 'finish' (a cron job)"
+/** What a procedure may declare as `session`, and where (ADR-0104). */
+const SESSION_ALLOWED = "(allowed: session: 'live', on a procedure of a group only people call: app.group({ callers: ['human'] }, …))"
 const CSP_FIELDS = ['connectSrc', 'imgSrc', 'frameAncestors', 'scriptSrc', 'frameSrc', 'styleSrc', 'fontSrc', 'camera', 'wasm']
 /** An environment variable an application reads; a challenge names its secret by one. */
 const APPLICATION_VARIABLE = /^[A-Z][A-Z0-9_]*$/
@@ -340,7 +345,7 @@ class ArtifactBuilder {
 			...(Object.keys(this.#procedureRules).length === 0 ? {} : { procedures: this.#procedureRules }),
 			...(Object.keys(tokens).length === 0 ? {} : { tokens }),
 		}
-		for (const { where, problem } of relationActionProblems(artifact)) {
+		for (const { where, problem } of [...relationActionProblems(artifact), ...signOutProblems(artifact)]) {
 			this.#problem(where, problem)
 		}
 		if (owned) {
@@ -467,7 +472,7 @@ class ArtifactBuilder {
 			challenge: null,
 			timeoutMs: PROCEDURE_LIMITS.timeoutMs,
 		}
-		// A POST, because it moves the subscription's cursor; the worker's own request is same-origin.
+		// A POST, because it records what was read; the worker's own request is same-origin.
 		this.#row({
 			id: PUSH_INBOX_ROW_ID,
 			source: { kind: 'push', name: 'inbox' },
@@ -568,6 +573,7 @@ class ArtifactBuilder {
 		if (members !== undefined) {
 			this.#knownAction('members.manage', members.manage)
 			this.#knownAction('members.list', members.list)
+			if (members.signOut !== undefined) this.#knownAction('members.signOut', members.signOut)
 		}
 		if (directory !== undefined && directory !== 'labels') {
 			this.#problem('directory', `is '${String(directory)}' (allowed: 'labels')`)
@@ -576,7 +582,9 @@ class ArtifactBuilder {
 			this.#problem('directory', 'declares a directory and no members: { manage, list } whose list it labels')
 		}
 		return {
-			...(members === undefined ? {} : { members: { manage: members.manage, list: members.list } }),
+			...(members === undefined
+				? {}
+				: { members: { manage: members.manage, list: members.list, ...(members.signOut === undefined ? {} : { signOut: members.signOut }) } }),
 			...(directory === 'labels' ? { directory: 'labels' } : {}),
 		}
 	}
@@ -1334,6 +1342,9 @@ class ArtifactBuilder {
 			if (procedure.actions !== undefined) {
 				this.#problem(`procedure '${id}'`, 'declares actions, which only a public procedure holds; a link procedure holds its link grant')
 			}
+			if (procedure.session !== undefined) {
+				this.#problem(`procedure '${id}'`, `declares session, and a share link signs nobody in ${SESSION_ALLOWED}`)
+			}
 			const rules = this.#rules(id, procedure, 'link')
 			this.#declare(`procedure '${id}'`, id, procedure.declared, { kind: 'link', readOnly: procedure.type === 'query' })
 			if (requirement !== null) {
@@ -1396,6 +1407,7 @@ class ArtifactBuilder {
 			this.#problem(where, "is called by a consuming application, from its server, never cross-origin (allowed: admission.origins: 'same-origin')")
 		}
 		const crossOrigin = source.kind === 'mount' && rules?.origins === 'listed' ? { crossOrigin: 'environment' as const } : {}
+		const session = this.#session(where, source, callers, procedure, rules)
 		if (callers === null) {
 			this.#problem(
 				where,
@@ -1415,9 +1427,46 @@ class ArtifactBuilder {
 				input: procedure.input,
 				output: this.#output(where, procedure),
 				...crossOrigin,
+				...session,
 			})
 		}
 		return null
+	}
+
+	/**
+	 * `session: 'live'` (ADR-0104) as the row carries it, on a procedure of a group only people call. A person's own key and
+	 * a terminal's session present the same caller, so the field is what tells the sign-in from them; beside another caller
+	 * it would mean "a session, or a machine", which two groups say plainly.
+	 */
+	#session(
+		where: string,
+		source: EndpointSource,
+		callers: readonly string[] | null,
+		procedure: ProcedureDeclaration<SchemaShape>,
+		rules: ProcedureRules | null,
+	): Pick<EndpointRow, 'session'> {
+		if (procedure.session === undefined || procedure.declared === undefined) return {}
+		if (procedure.session !== 'live') {
+			this.#problem(where, `session is ${JSON.stringify(procedure.session)} ${SESSION_ALLOWED}`)
+			return {}
+		}
+		if (source.kind === 'export') {
+			this.#problem(where, `declares session, and an application calls an export with its own key ${SESSION_ALLOWED}`)
+			return {}
+		}
+		const others = (callers ?? []).filter((caller) => caller !== 'human')
+		if (others.length > 0) {
+			this.#problem(where, `declares session: 'live', and its group admits ${others.join(', ')} too, which no session signs in ${SESSION_ALLOWED}`)
+			return {}
+		}
+		if (rules !== null && rules.origins !== 'same-origin') {
+			this.#problem(
+				where,
+				"declares session: 'live' and answers another origin, where no session reaches it (allowed: admission.origins: 'same-origin')",
+			)
+			return {}
+		}
+		return { session: 'live' }
 	}
 
 	/**
@@ -1427,6 +1476,9 @@ class ArtifactBuilder {
 	 */
 	#publicProcedure(source: EndpointSource, id: string, path: string, procedure: ProcedureDeclaration<SchemaShape>): readonly string[] | null {
 		const where = `procedure '${id}'`
+		if (procedure.session !== undefined) {
+			this.#problem(where, `declares session, and anyone calls a public procedure without signing in ${SESSION_ALLOWED}`)
+		}
 		if (!hasExactKeys(procedure.access, ['public'])) {
 			this.#problem(where, `access ${JSON.stringify(procedure.access)} is not the public form (allowed: { public: true }, with actions beside it)`)
 		}
@@ -1514,7 +1566,7 @@ class ArtifactBuilder {
 	#rules(id: string, procedure: ProcedureDeclaration<SchemaShape, unknown>, kind: 'public' | 'credentialed' | 'link'): ProcedureRules | null {
 		const where = `procedure '${id}'`
 		if (procedure.declared === undefined) {
-			for (const field of ['admission', 'limits', 'http'] as const) {
+			for (const field of ['admission', 'limits', 'http', 'session'] as const) {
 				if (procedure[field] !== undefined) {
 					this.#problem(where, `declares ${field}, which only a procedure of the staged kit declares`)
 				}
@@ -2773,6 +2825,7 @@ class ArtifactBuilder {
 		const egress = this.#egress(where, value['egress'], place)
 		const clientCertificates = this.#clientCertificates(where, value['clientCertificates'], egress, value['egress'] !== undefined)
 		const services = this.#siteServices(where, site, value['services'], place)
+		const signsOut = this.#signsOut(where, value['signsOut'])
 		const reach: DeclaredReach = {
 			sql: this.#sqlMode(where, value['sql'], place.readOnly),
 			unscoped: this.#unscoped(where, value['unscoped'], place.readOnly),
@@ -2790,6 +2843,7 @@ class ArtifactBuilder {
 			...(egress === null ? {} : { egress }),
 			...(clientCertificates === null ? {} : { clientCertificates }),
 			...(services.length === 0 ? {} : { services }),
+			...(signsOut === undefined ? {} : { signsOut }),
 		}
 		if (place.kind !== 'rpc') {
 			this.#rpcOnly(where, 'connect', value['connect'])
@@ -2801,6 +2855,7 @@ class ArtifactBuilder {
 			reach.sql !== null || Object.keys(reach.unscoped).length > 0 || reach.connect.length > 0 || reach.issues !== null
 			|| reach.mailer !== undefined || reach.actions !== undefined || reach.kicks !== undefined || reach.binds !== undefined
 			|| reach.signs !== undefined || reach.egress !== undefined || reach.clientCertificates !== undefined || reach.services !== undefined
+			|| reach.signsOut !== undefined
 		) {
 			this.#declared[site] = reach
 		}
@@ -2842,6 +2897,15 @@ class ArtifactBuilder {
 			...(egress === null ? {} : { egress }),
 			...(clientCertificates === null ? {} : { clientCertificates }),
 		}
+	}
+
+	/** The site's sign-out reach; `signOutProblems` then checks which site may carry it. */
+	#signsOut(where: string, value: unknown): SignOutReach | undefined {
+		const reach = SIGN_OUT_REACHES.find((known) => known === value)
+		if (value !== undefined && reach === undefined) {
+			this.#problem(where, `signsOut ${JSON.stringify(value)} is no reach ${SIGNS_OUT_ALLOWED}`)
+		}
+		return reach
 	}
 
 	#sqlMode(where: string, value: unknown, readOnly: boolean): DeclaredReach['sql'] {

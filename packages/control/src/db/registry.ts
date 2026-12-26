@@ -173,7 +173,7 @@ export class ControlRegistryRepository {
 		return this.d1.prepare('SELECT * FROM apps WHERE id = ?').bind(id).first<AppRow>()
 	}
 
-	/** Exact repository, connection and installation lookup for a connection-scoped webhook. */
+	/** Repository, connection and installation lookup for a connection-scoped webhook; the letter case of the URL is ignored, as GitHub does. */
 	async getAppsByRepoUrlAndSourceConnection(
 		repoUrl: string,
 		connectionId: string,
@@ -184,7 +184,7 @@ export class ControlRegistryRepository {
 			INNER JOIN github_source_connections_keyed c
 				ON c.connection_id = a.github_connection_id
 				AND c.installation_id = a.github_installation_id
-			WHERE a.repo_url = ? AND a.github_connection_id = ? AND a.github_installation_id = ?
+			WHERE LOWER(a.repo_url) = LOWER(?) AND a.github_connection_id = ? AND a.github_installation_id = ?
 			ORDER BY a.id`)
 			.bind(repoUrl, connectionId, installationId)
 			.all<AppRow>()

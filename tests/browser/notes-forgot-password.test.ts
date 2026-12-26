@@ -2,9 +2,9 @@ import { actionLinkOf, createPasswordPerson, issuePasswordLink, type PasswordPer
 import { browserTest, byRole, expect, getPage, invariant, step } from '@opice/harness'
 import {
 	choosePassword,
+	CONTROL_URL,
 	expectOnIam,
 	expectSignedInToNotes,
-	IAM_URL,
 	newMailbox,
 	newPassword,
 	NOTES_URL,
@@ -39,7 +39,7 @@ browserTest(
 			person = await createPasswordPerson(newMailbox('notes-forgot'))
 			await getPage().goto(await issuePasswordLink(createdPerson(), 'enrollment'))
 			await choosePassword({ title: 'Set your password', label: 'New password', button: 'Set your password' }, forgottenPassword)
-			await expect.poll(() => new URL(getPage().url()).origin).toBe(IAM_URL)
+			await expect.poll(() => new URL(getPage().url()).origin).toBe(CONTROL_URL)
 		})
 
 		await step('the person asks for a reset from the sign-in page Notes sent it to', {

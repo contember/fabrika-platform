@@ -22,6 +22,7 @@ import {
 	LIVE_SOCKET_PATH,
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
+	mayRequireLiveSession,
 	OPS_CONTENT_TYPE,
 	OPS_METHOD,
 	OPS_PREFIX,
@@ -124,7 +125,7 @@ interface ProxyEndpointExtras {
 /** A row a contract declares, as the proxy applies it: the rules without the schemas, plus the digest and the delegation. */
 export type DeclaredProxyEndpointRow =
 	| (
-		& Pick<CredentialedEndpoint, 'id' | 'kind' | 'method' | 'path' | 'callers' | 'requirement' | 'admission' | 'crossOrigin' | 'response'>
+		& Pick<CredentialedEndpoint, 'id' | 'kind' | 'method' | 'path' | 'callers' | 'requirement' | 'admission' | 'crossOrigin' | 'response' | 'session'>
 		& ProxyEndpointExtras
 	)
 	| (
@@ -321,6 +322,7 @@ export const proxyEndpointRowSchema = z.union([
 		delegation: z.enum(['members', 'creates']).nullable(),
 		crossOrigin: z.literal('environment').optional(),
 		response: z.enum(['file', 'inline-file']).optional(),
+		session: z.literal('live').optional(),
 	}).strict(),
 	z.object({
 		...endpointRuleFields,
@@ -382,6 +384,9 @@ export const proxyEndpointRowSchema = z.union([
 ).refine(
 	(row) => !('authorization' in row) || row.authorization === undefined || row.kind === 'webhook' || row.kind === 'relay',
 	"only a webhook or a relay forwards the request's Authorization",
+).refine(
+	(row) => !('session' in row) || row.session === undefined || mayRequireLiveSession(row),
+	"only a query or a mutation whose one caller is 'human', called from its own origin, requires a live session",
 ).refine(
 	(row) => row.digest === requirementDigest(row),
 	'endpoint digest does not match its rules',
@@ -582,6 +587,7 @@ export function contractProxyTable(
 				callers: row.callers,
 				requirement: row.requirement,
 				delegation: endpointDelegation(artifact, row),
+				...(row.session === undefined ? {} : { session: row.session }),
 			}
 			return { ...credentialed, digest: requirementDigest(credentialed) }
 		}).concat(options.ops === true ? [opsProxyRow()] : []),

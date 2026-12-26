@@ -67,7 +67,7 @@ describe('the console shows what its caller may use', () => {
 		])
 		expect(tiles(caller({ global: EVERYTHING }, { iam: { kind: 'installation' } }))).toEqual([
 			'Delivery: Namespaces, Provider backups, Data jurisdiction, Source connection',
-			'Access: Branding, Password policy, Provisioning, External applications',
+			'Access: Branding, Password policy, Sign-in by e-mail, Provisioning, External applications',
 			'Operations: Telemetry sources',
 		])
 	})
@@ -111,7 +111,9 @@ describe('the console shows what its caller may use', () => {
 			'Access: Overview, Users, Credentials, Permissions, Audit',
 			'Settings',
 		])
-		expect(tiles(caller({}, { iam: { kind: 'installation' } }))).toEqual(['Access: Branding, Password policy, Provisioning, External applications'])
+		expect(tiles(caller({}, { iam: { kind: 'installation' } }))).toEqual([
+			'Access: Branding, Password policy, Sign-in by e-mail, Provisioning, External applications',
+		])
 		expect(rail(caller({}, { administersPeople: true }))).toEqual(['Delivery: Approvals', 'Your applications: People'])
 	})
 

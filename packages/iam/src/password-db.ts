@@ -250,20 +250,6 @@ export class PasswordRepository {
 		])
 	}
 
-	/**
-	 * Password login switched off, as changes an audited group composes: the account disabled and the verifier deleted.
-	 * Pending actions and sessions are the caller's to end in the same group.
-	 */
-	disableLoginChanges(principalId: string, now: number): SqlChange[] {
-		return [
-			{
-				sql: `UPDATE password_accounts SET state = 'disabled', updated_at = ? WHERE principal_id = ? AND state <> 'disabled' RETURNING principal_id`,
-				binds: [now, principalId],
-			},
-			{ sql: 'DELETE FROM password_credentials WHERE principal_id = ? RETURNING principal_id', binds: [principalId] },
-		]
-	}
-
 	async revokePasswordSessions(principalId: string): Promise<number> {
 		const result = await this.revokePasswordSessionsStatement(principalId, unixNow()).run()
 		return result.meta.changes
@@ -401,7 +387,10 @@ export class PasswordRepository {
 			.first<PasswordLoginThrottleRow>()
 	}
 
-	/** Atomically record one failed login and establish a fixed-window block at the threshold. */
+	/**
+	 * Atomically record one failed login and establish a fixed-window block at the threshold. An attempt during the block
+	 * changes nothing: were it to start a window, the full count would come along and block again when this block ends.
+	 */
 	async recordLoginFailure(input: {
 		loginKeyHash: string
 		windowSeconds: number
@@ -425,6 +414,7 @@ export class PasswordRepository {
 				VALUES (?, ?, 1, CASE WHEN ? <= 1 THEN ? ELSE NULL END, ?)
 				ON CONFLICT (login_key_hash) DO UPDATE SET
 					window_started_at = CASE
+						WHEN password_login_throttles.blocked_until > ? THEN password_login_throttles.window_started_at
 						WHEN password_login_throttles.window_started_at <= ? THEN excluded.window_started_at
 						ELSE password_login_throttles.window_started_at END,
 					attempt_count = CASE
@@ -444,6 +434,7 @@ export class PasswordRepository {
 					input.maxAttempts,
 					now + input.blockSeconds,
 					now,
+					now,
 					windowCutoff,
 					now,
 					windowCutoff,
@@ -456,6 +447,20 @@ export class PasswordRepository {
 					now + input.blockSeconds,
 				),
 		)
+	}
+
+	/**
+	 * Take back one attempt that `recordLoginFailure` counted before anybody knew that it was a right one. A block stays: an
+	 * attempt that reached it was refused, so there is none to take back.
+	 */
+	async takeBackLoginFailure(loginKeyHash: string): Promise<void> {
+		// The first statement leaves nothing for the second: a row counts one attempt at least.
+		await this.db.batch([
+			this.db.prepare('DELETE FROM password_login_throttles WHERE login_key_hash = ? AND attempt_count = 1 AND blocked_until IS NULL')
+				.bind(loginKeyHash),
+			this.db.prepare(`UPDATE password_login_throttles SET attempt_count = attempt_count - 1
+				WHERE login_key_hash = ? AND attempt_count > 1 AND blocked_until IS NULL`).bind(loginKeyHash),
+		])
 	}
 
 	async clearLoginFailures(loginKeyHash: string): Promise<void> {

@@ -25,13 +25,13 @@ before its form is posted), it has only the request.
 on an invitation (`InvitationOptions.locale`) when the person accepts it, and speak it on IAM's pages and e-mails for
 every application.**
 
-1. **The person's language beats the application's.** A page takes the first language IAM speaks from: the person's
-   own as stored for the flow (invitation, password action, principal); a link's or form's `?locale=`, which IAM's own
-   links carry on and the proxy's sign-in bounce writes (item 5); the host-only `__Host-fabrika_locale` cookie a
-   sign-in, or an invitation's "sign in first", leaves on IAM's host; the application's `locale`; the browser's
-   `Accept-Language`; the default. An e-mail has no request: the person's, else the application's, else the
-   default; a forgot-password e-mail to a person without a language of their own takes the language of the page that
-   asked for it, so an application without a `locale` sends it in the browser's language.
+1. **The person's language beats the application's.** A page takes the first language IAM speaks from: the person's own
+   as stored for the flow (invitation, password action, principal); a link's or form's `?locale=`, which IAM's own links
+   carry on and the proxy's sign-in bounce writes (item 5); the host-only `__Host-fabrika_locale` cookie a sign-in, or
+   an invitation's "sign in first", leaves on IAM's host; the application's `locale`; the browser's `Accept-Language`;
+   the default. An e-mail has no request: the person's, else the application's, else the default; a forgot-password or a
+   sign-in e-mail to a person without a language of their own takes the language of the page that asked for it, so an
+   application without a `locale` sends it in the browser's language.
 2. **The application's language ranks above the browser's.** An application that declares a `locale` and names none
    on an invitation shows exactly the pages and e-mails it showed before.
 3. **Every source picks words only.** None decides a landing, an origin or an authority. `principals.locale` is written

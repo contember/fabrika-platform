@@ -68,7 +68,13 @@ export const assignMemberSchema = z.object({
 	role: z.string(),
 	member: z.union([z.object({ principalId: z.string() }).strict(), z.object({ email: z.string() }).strict()]),
 	invitation: z
-		.object({ label: z.string().optional(), message: z.string().optional(), resend: z.boolean().optional(), locale: z.enum(LOCALES).optional() })
+		.object({
+			recipientName: z.string().optional(),
+			label: z.string().optional(),
+			message: z.string().optional(),
+			resend: z.boolean().optional(),
+			locale: z.enum(LOCALES).optional(),
+		})
 		.strict()
 		.optional(),
 }).catch(rejectRpcInput)
@@ -95,6 +101,13 @@ export const issueLinkSchema = z.object({ ...caller, mount: z.string(), chain: z
 	rejectRpcInput,
 )
 export const revokeLinkSchema = z.object({ ...caller, id: z.string() }).catch(rejectRpcInput)
+export const signOutSchema = z.object({
+	...caller,
+	id: z.string(),
+	principalId: z.string(),
+	requestedBy: z.string(),
+	requestedAt: z.number().finite(),
+}).catch(rejectRpcInput)
 export const inspectIdentificationSchema = z.object({ ...caller, id: z.string() }).catch(rejectRpcInput)
 export const assertIdentitySchema = z.object({ ...caller, id: z.string(), principalId: z.string() }).catch(rejectRpcInput)
 export const cancelIdentificationSchema = z.object({ ...caller, id: z.string() }).catch(rejectRpcInput)

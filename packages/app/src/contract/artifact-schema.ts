@@ -31,6 +31,7 @@ import {
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
 	MAX_SERVICES,
+	mayRequireLiveSession,
 	type MessageKind,
 	type NumberShape,
 	type OutputShape,
@@ -49,6 +50,7 @@ import {
 	type SchemaShape,
 	serviceProblem,
 	SHARED_SHAPES_ENCODING,
+	SIGN_OUT_REACHES,
 	type StringShape,
 	type TablePolicyArtifact,
 	terminalIdentifyProblem,
@@ -81,6 +83,7 @@ import {
 	RELAY_STEP_NAME,
 } from './defaults'
 import { relationActionProblems } from './relation-actions'
+import { signOutProblems } from './sign-outs'
 import { TOKEN_MAX_DAYS } from './token'
 import { webhookSchemeSchema } from './webhook-scheme'
 
@@ -269,7 +272,11 @@ function endpointRowOf(shape: z.ZodType<SchemaShape>): z.ZodType<EndpointRow> {
 			callers: z.tuple([caller], caller),
 			requirement,
 			crossOrigin: z.literal('environment').optional(),
-		}),
+			session: z.literal('live').optional(),
+		}).refine(
+			(row) => row.session === undefined || (row.source.kind === 'mount' && mayRequireLiveSession(row)),
+			"only a mount's query or mutation whose one caller is 'human', called from its own origin, requires a live session",
+		),
 		z.strictObject({
 			...rowBase,
 			kind: z.enum(['health', 'form', 'webhook', 'link-spa']),
@@ -663,6 +670,7 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			signs: z.array(name).nonempty().optional(),
 			egress: z.union([z.array(z.string().refine((origin) => parseEgressEntry(origin).ok)).nonempty(), z.literal(PUBLIC_EGRESS)]).optional(),
 			services: z.array(name).nonempty().optional(),
+			signsOut: z.enum(SIGN_OUT_REACHES).optional(),
 			clientCertificates: record(z.strictObject({ cert: name, key: name, passphrase: name.optional(), ca: name.optional() }))
 				.refine((certificates) => Object.keys(certificates).length > 0, 'an empty clientCertificates is absent')
 				.optional(),
@@ -686,9 +694,14 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		directories: record(z.strictObject({ dimension: name, lists: z.boolean() })).optional(),
 		locale: z.enum(LOCALES).optional(),
 		displayName: z.string().refine((value) => displayNameProblem(value) === null, 'not a display name').optional(),
-		mail: z.strictObject({ invitation: mailLocales('invitation'), enrollment: mailLocales('enrollment'), reset: mailLocales('reset') }).partial()
+		mail: z.strictObject({
+			invitation: mailLocales('invitation'),
+			enrollment: mailLocales('enrollment'),
+			reset: mailLocales('reset'),
+			signIn: mailLocales('signIn'),
+		}).partial()
 			.optional(),
-		members: z.strictObject({ manage: action, list: action }).optional(),
+		members: z.strictObject({ manage: action, list: action, signOut: action.optional() }).optional(),
 		directory: z.literal('labels').optional(),
 		terminal: z.strictObject({ identify: z.string().refine((path) => terminalIdentifyProblem(path) === null, 'not an identification path') })
 			.optional(),
@@ -711,6 +724,9 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 	}).superRefine((artifact, context) => {
 		for (const { where, problem } of relationActionProblems(artifact)) {
 			context.addIssue({ code: 'custom', path: ['relationActions'], message: `${where}: ${problem}` })
+		}
+		for (const { where, problem } of signOutProblems(artifact)) {
+			context.addIssue({ code: 'custom', path: ['declared'], message: `${where} ${problem}` })
 		}
 		for (const row of artifact.endpoints) {
 			if (row.callers.some((caller) => caller === AGENT_CALLER)) {
@@ -872,7 +888,7 @@ function relayIssues(
 	} else if (
 		reach.sql !== null || Object.keys(reach.unscoped).length > 0 || reach.connect.length > 0 || reach.issues !== null || reach.then !== undefined
 		|| reach.mailer !== undefined || reach.kicks !== undefined || reach.binds !== undefined || reach.signs !== undefined || reach.services !== undefined
-		|| reach.egress === PUBLIC_EGRESS
+		|| reach.signsOut !== undefined || reach.egress === PUBLIC_EGRESS
 	) {
 		issue(`relay '${name}' declares only its actions and its egress`, ['declared', site])
 	}

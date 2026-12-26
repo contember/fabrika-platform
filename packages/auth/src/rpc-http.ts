@@ -59,6 +59,7 @@ import type {
 	IamMembershipRpc,
 	IamRpc,
 	IamSignInSignalsRpc,
+	IamSignOutRpc,
 	IamTerminalRpc,
 	InspectDeviceAuthorizationInput,
 	InspectDeviceAuthorizationResult,
@@ -92,6 +93,8 @@ import type {
 	RevokeMemberResult,
 	SignInSignalsInput,
 	SignInSignalsResult,
+	SignOutInput,
+	SignOutResult,
 	TerminalFailure,
 } from '@fabrika/auth-core'
 import {
@@ -100,6 +103,7 @@ import {
 	parseInspectDeviceAuthorizationResult,
 	parseListOwnDeviceAuthorizationsResult,
 	SIGN_IN_SIGNALS_LIMIT,
+	SIGN_OUT_REFUSALS,
 } from '@fabrika/auth-core'
 import { parseJwks } from '@fabrika/jwks'
 import { z } from 'zod'
@@ -164,6 +168,11 @@ const findMemberSuccessSchema = z.object({
 })
 const issueLinkSuccessSchema = z.object({ ...okEnvelope, key: z.string().min(1), id: z.string(), expiresAt: z.number().finite() })
 const revokedSuccessSchema = z.object(okEnvelope)
+const signOutSuccessSchema = z.discriminatedUnion('state', [
+	z.object({ ...okEnvelope, state: z.literal('confirmed'), confirmedAt: z.number().int().positive() }),
+	z.object({ ...okEnvelope, state: z.literal('pending') }),
+	z.object({ ...okEnvelope, state: z.literal('refused'), reason: z.enum(SIGN_OUT_REFUSALS) }),
+])
 const membershipMessageSchema = z.object({ message: z.string().catch('') })
 const count = z.number().int().nonnegative()
 const signInSignalsSuccessSchema = z.object({
@@ -214,7 +223,7 @@ export class IamTransportError extends Error {
 	}
 }
 
-export class HttpIamRpc implements IamRpc, IamMembershipRpc, IamSignInSignalsRpc {
+export class HttpIamRpc implements IamRpc, IamMembershipRpc, IamSignOutRpc, IamSignInSignalsRpc {
 	async inspectDeviceAuthorization(input: InspectDeviceAuthorizationInput): Promise<InspectDeviceAuthorizationResult> {
 		const result = parseInspectDeviceAuthorizationResult(await this.call('inspectDeviceAuthorization', input))
 		if (!result) throw new IamTransportError('inspectDeviceAuthorization')
@@ -344,6 +353,10 @@ export class HttpIamRpc implements IamRpc, IamMembershipRpc, IamSignInSignalsRpc
 		return this.#membership.revokeLink(input)
 	}
 
+	signOut(input: SignOutInput): Promise<SignOutResult> {
+		return this.#membership.signOut(input)
+	}
+
 	async getJwks(): Promise<Jwks> {
 		// `getJwks` takes no input, so an empty object body is the natural call (the server tolerates a
 		// wholly empty body too). It goes through `/rpc/*` like every other method rather than the public
@@ -427,14 +440,14 @@ async function post(endpoint: TransportEndpoint, method: string, input: unknown)
 }
 
 /** The membership operations, by name, as a transport carries them. */
-export type IamMembershipMethod = keyof IamMembershipRpc
+export type IamMembershipMethod = keyof IamMembershipRpc | keyof IamSignOutRpc
 
 /**
  * `IamMembershipRpc` over any transport that answers each call with a JSON-shaped body: `HttpIamRpc`, or a Workers
  * binding to IAM's application entrypoint. Every answer is decoded here, so a body that breaks the contract is
  * `IamTransportError`, never a value of the declared type.
  */
-export class DecodedIamMembership implements IamMembershipRpc {
+export class DecodedIamMembership implements IamMembershipRpc, IamSignOutRpc {
 	readonly #call: (method: IamMembershipMethod, input: unknown) => Promise<unknown>
 
 	constructor(call: (method: IamMembershipMethod, input: unknown) => Promise<unknown>) {
@@ -484,6 +497,11 @@ export class DecodedIamMembership implements IamMembershipRpc {
 	async revokeLink(input: RevokeLinkInput): Promise<RevokeLinkResult> {
 		const body = await this.#call('revokeLink', input)
 		return readMembershipFailure(body) ?? decode(revokedSuccessSchema, body, 'revokeLink')
+	}
+
+	async signOut(input: SignOutInput): Promise<SignOutResult> {
+		const body = await this.#call('signOut', input)
+		return readMembershipFailure(body) ?? decode(signOutSuccessSchema, body, 'signOut')
 	}
 }
 
