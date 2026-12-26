@@ -241,8 +241,18 @@ application's cookie of a "not my computer" sign-in for its 8 hours. An applicat
 `mail`) only once its installation's IAM runs this release: an older one refuses the kind it does not know.
 
 Switching the method on takes the new variables. A new installation names `email` in `--auth-methods`, beside OIDC or
-passwords. On an existing one the variables are set on the `iam` service, and on Cloudflare after `platform init` runs again,
-which brings a workflow that passes them. The people it is for are then allowed in the console.
+passwords. On an existing one the variables go where its provider's next upgrade keeps them
+([the reference](../reference/human-authentication.md#turning-it-on) has the steps):
+
+- **Cloudflare:** `platform init` runs again with `email` among the methods. It writes them to the GitHub Environment and
+  brings a workflow that passes them.
+- **Zerops:** they are set on the `iam` service, which no deploy or upgrade writes them to.
+- **Azure:** they are added to the installation's record, which every upgrade writes over the container app's own.
+- **Google Cloud:** `platform install` runs again with `email` among the methods. It keeps them in the installation's
+  secret, which every upgrade applies.
+- **AWS:** they are written as parameters of the `iam` task, and `platform upgrade` starts IAM with them.
+
+The people it is for are then allowed in the console.
 
 ## Alternatives considered
 

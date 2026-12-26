@@ -141,8 +141,13 @@ describe('Cloudflare init arguments', () => {
 		expect(() => parse(required('--auth-methods=email'))).toThrow('does not stand alone')
 		const withMail = [...required('--auth-methods=password,email', '--email-provider=resend'), '--email-from=auth@example.com']
 		const input = parse(withMail, { ...CREDENTIALS, FABRIKA_EMAIL_RESEND_API_KEY: 're_key' })
-		expect(input.emailSignIn).toEqual({})
+		expect(input.emailSignIn).toEqual({ audience: 'external', sessionDays: 90 })
 		expect(rerunCommand(input, 'cf-account')).toContain('--auth-methods=password,email ')
+		// They have no flag, so the command carries them in front.
+		expect(rerunCommand(input, 'cf-account')).toStartWith(
+			'FABRIKA_IAM_EMAIL_SIGN_IN_FOR=external FABRIKA_IAM_EMAIL_SESSION_DAYS=90 fabrika platform init --provider=cloudflare acme ',
+		)
+		expect(rerunCommand(parse(REQUIRED), 'cf-account')).toStartWith('fabrika platform init ')
 	})
 
 	test('OIDC defaults to the placeholder client, and a real client needs its secret from the environment', () => {
@@ -388,6 +393,8 @@ describe('Cloudflare init flow', () => {
 			FABRIKA_IAM_OIDC_ENABLED: 'false',
 			FABRIKA_IAM_PASSWORD_ENABLED: 'true',
 			FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'false',
+			FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'external',
+			FABRIKA_IAM_EMAIL_SESSION_DAYS: '90',
 			FABRIKA_EMAIL_PROVIDER: 'none',
 			FABRIKA_IAM_BOOTSTRAP_ADMINS: '["ops@example.com"]',
 			FABRIKA_CLOUDFLARE_NAMES: 'fabrika',
@@ -454,7 +461,7 @@ describe('Cloudflare init flow', () => {
 		)
 		const { recorded, collaborators } = recorder({})
 		const { output, persisted } = await withEnvFile(() => runInit(input, collaborators))
-		expect(persisted).toMatchObject({ FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'true', FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone' })
+		expect(persisted['FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED']).toBe('true')
 
 		const environment = recorded.environments[0]
 		expect(environment?.vars).toEqual({
@@ -467,6 +474,7 @@ describe('Cloudflare init flow', () => {
 			FABRIKA_IAM_PASSWORD_ENABLED: 'true',
 			FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'true',
 			FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone',
+			FABRIKA_IAM_EMAIL_SESSION_DAYS: '90',
 			FABRIKA_EMAIL_PROVIDER: 'resend',
 			FABRIKA_IAM_OIDC_ISSUER: 'https://sso.example.com',
 			FABRIKA_IAM_OIDC_CLIENT_ID: 'client-1',
@@ -536,6 +544,69 @@ describe('Cloudflare init flow', () => {
 			expect(persisted[name]).toBeDefined()
 		}
 		expect(output).not.toContain('se_private_')
+	})
+
+	test('a later run that does not say everyone takes the e-mail sign-in back to external people, and one without the method leaves nothing wider', async () => {
+		const withMail = [
+			...required('--auth-methods=password,email', '--email-provider=resend'),
+			'--email-from=auth@example.com',
+		]
+		// What the GitHub Environment holds: a run adds and replaces variables, and removes none.
+		const held: Record<string, string> = {}
+		const runs: string[] = []
+		/** One `init` on the machine of the runs before it, over the env file they left. */
+		const run = async (argv: readonly string[], own: Record<string, string>): Promise<Record<string, string | undefined>> => {
+			const before = { ...process.env }
+			const { recorded, collaborators } = recorder({})
+			const confirm = collaborators.prompts.confirm
+			let shown = ''
+			const lines = spyOn(console, 'log').mockImplementation((...values) => {
+				shown += `${values.map(String).join(' ')}\n`
+			})
+			try {
+				Object.assign(process.env, CREDENTIALS, { FABRIKA_EMAIL_RESEND_API_KEY: 're_key' }, own)
+				await openEnvFile('acme')
+				await runInit(parseInitArgs(argv, process.env, CWD), {
+					...collaborators,
+					prompts: {
+						confirm: (question, defaultYes) => {
+							if (question === SCAFFOLD_QUESTION) runs.push(shown)
+							return confirm(question, defaultYes)
+						},
+					},
+				})
+			} finally {
+				lines.mockRestore()
+				for (const name of Object.keys(process.env)) {
+					if (!(name in before)) delete process.env[name]
+				}
+				Object.assign(process.env, before)
+			}
+			Object.assign(held, recorded.environments[0]?.vars)
+			return {
+				enabled: held['FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED'],
+				audience: held['FABRIKA_IAM_EMAIL_SIGN_IN_FOR'],
+				days: held['FABRIKA_IAM_EMAIL_SESSION_DAYS'],
+			}
+		}
+
+		await withEnvFile(async () => {
+			const everyone = { FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone', FABRIKA_IAM_EMAIL_SESSION_DAYS: '30' }
+			expect(await run(withMail, everyone)).toEqual({ enabled: 'true', audience: 'everyone', days: '30' })
+			expect(await run(withMail, {})).toEqual({ enabled: 'true', audience: 'external', days: '90' })
+			await run(withMail, everyone)
+			expect(await run(required('--auth-methods=password'), {})).toEqual({ enabled: 'false', audience: 'external', days: '90' })
+			expect(await run(withMail, {})).toEqual({ enabled: 'true', audience: 'external', days: '90' })
+		})
+
+		// Each run said whom the method serves before it asked for its first write.
+		expect(runs.map((shown) => /Signing in by e-mail: (off|on for (?:everyone|external people only))/.exec(shown)?.[1])).toEqual([
+			'on for everyone',
+			'on for external people only',
+			'on for everyone',
+			'off',
+			'on for external people only',
+		])
 	})
 
 	test('declining the trigger leaves the run to the operator', async () => {

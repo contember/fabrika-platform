@@ -55,6 +55,7 @@ init prompts for nothing. Every value is a flag or the environment variable besi
   --data-jurisdiction=eu                                          keep every store of the installation and its applications
                                                                   in the EU: writes data-jurisdiction.json to the repository
 ${EMAIL_SIGN_IN_HELP}
+init writes both every time and saves neither in the installer env file: a run that leaves one out sets its default.
 Credentials come from the environment only: CLOUDFLARE_API_TOKEN, FABRIKA_IAM_OIDC_CLIENT_SECRET (a real
 OIDC client). So does every variable of the mail provider, under its own name:
 ${EMAIL_PROVIDER_VARIABLES}. The account's installer env file resumes all of them.

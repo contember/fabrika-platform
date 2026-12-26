@@ -21,7 +21,9 @@ import {
 	type Confirmations,
 	confirmations,
 	detail,
+	EMAIL_SIGN_IN_DEFAULTS,
 	EMAIL_SIGN_IN_ENABLED_VARIABLE,
+	EMAIL_SIGN_IN_FOR_VARIABLE,
 	type EmailSignInSettings,
 	emailSignInVariables,
 	type EnvironmentConfig,
@@ -64,8 +66,8 @@ export interface Collected {
 	iamHostname: string
 	oidcEnabled: boolean
 	passwordEnabled: boolean
-	/** Signing in by e-mail; absent when it is off. */
-	emailSignIn?: EmailSignInSettings
+	/** Signing in by e-mail, every setting stated; absent when it is off. */
+	emailSignIn?: Required<EmailSignInSettings>
 	/** OIDC provider issuer IAM federates human login to (discovery URL base). */
 	oidcIssuer: string
 	/** OIDC client id (public). The placeholder constant when the operator deferred real SSO. */
@@ -316,9 +318,10 @@ export function environmentPayload(
 			FABRIKA_IAM_HOSTNAME: collected.iamHostname,
 			FABRIKA_IAM_OIDC_ENABLED: String(collected.oidcEnabled),
 			FABRIKA_IAM_PASSWORD_ENABLED: String(collected.passwordEnabled),
-			// Stated when off too: a re-run without it turns the method off.
-			[EMAIL_SIGN_IN_ENABLED_VARIABLE]: 'false',
-			...emailSignInVariables(collected.emailSignIn),
+			// All three every time, when the method is off too: `gh` only adds and replaces variables, so one left unwritten
+			// would keep what an earlier run chose.
+			...emailSignInVariables(collected.emailSignIn ?? EMAIL_SIGN_IN_DEFAULTS),
+			[EMAIL_SIGN_IN_ENABLED_VARIABLE]: String(collected.emailSignIn !== undefined),
 			...email.vars,
 			...(collected.oidcEnabled
 				? {
@@ -383,6 +386,15 @@ async function checkZone(effects: InitEffects, token: string, hostname: string, 
 	}
 }
 
+/** Whom signing in by e-mail serves, shown before the first write is confirmed. */
+function emailSignInLine(settings: InitInput['emailSignIn']): string {
+	if (settings === undefined) return 'Signing in by e-mail: off.'
+	const audience = settings.audience === 'everyone'
+		? 'everyone, people of the organization too'
+		: `external people only (${EMAIL_SIGN_IN_FOR_VARIABLE}=everyone includes people of the organization)`
+	return `Signing in by e-mail: on for ${audience}; a sign-in lasts ${settings.sessionDays} day(s) after the last visit.`
+}
+
 /** Check the hosts against the account's zones and persist the resumable selections. */
 async function collect(input: InitInput, cfAccount: CfAccount, effects: InitEffects): Promise<Collected> {
 	step('Account details')
@@ -403,7 +415,8 @@ async function collect(input: InitInput, cfAccount: CfAccount, effects: InitEffe
 	await persistEnv('FABRIKA_IAM_OIDC_ENABLED', String(oidc !== undefined))
 	await persistEnv('FABRIKA_IAM_PASSWORD_ENABLED', String(input.passwordEnabled))
 	await persistEnv(EMAIL_SIGN_IN_ENABLED_VARIABLE, String(input.emailSignIn !== undefined))
-	for (const [name, value] of Object.entries(emailSignInVariables(input.emailSignIn))) await persistEnv(name, value)
+	// Its settings are not saved: the next run would read them back as its own, and a wider audience would outlive the run that chose it.
+	ok(emailSignInLine(input.emailSignIn))
 	if (oidc !== undefined) {
 		await persistEnv('FABRIKA_IAM_OIDC_ISSUER', oidc.issuer)
 		if (oidc.clientId === PLACEHOLDER_OIDC_CLIENT_ID) {

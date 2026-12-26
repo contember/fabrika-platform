@@ -173,10 +173,26 @@ password, and it is off by default.
 | `FABRIKA_IAM_EMAIL_SESSION_DAYS`    | `90`       | How long a session lasts after the person's last visit, 1 to 365 whole days.                               |
 
 A new installation gets it from `--auth-methods`: `password,email`, `oidc,email` or `oidc,password,email`. `email` alone is
-refused, and so is `email` without a mail provider. The other two variables have no flag. On an installation that runs, they
-are set where `FABRIKA_IAM_OIDC_SESSION_HOURS` is (above): on Zerops as variables of the `iam` service, on Cloudflare in the
-installation's GitHub Environment, by running `platform init` again or by hand, once its workflow is of this release. IAM
-reads them at boot, and a value it does not know fails the boot.
+refused, and so is `email` without a mail provider. The other two variables have no flag. IAM reads all three at boot, and a
+value it does not know fails the boot.
+
+On an installation that runs, turn it on where the next upgrade keeps it:
+
+- **Cloudflare:** run `platform init` again with `email` in `--auth-methods` and the other two variables in its environment;
+  it also brings a workflow that passes them. A bump of `fabrika.ref` keeps the choice. Every `init` writes all three
+  variables to the GitHub Environment, over a change by hand too: one left out goes back to its default, and `init` says
+  whom the method serves before it asks. Read [what a re-run writes](release-process.md#deployment-boundary) first.
+- **Zerops:** set the variables on the `iam` service and restart it. `platform deploy` and `platform upgrade` neither write
+  nor remove them.
+- **Azure:** add the variables to the values of `iam` in the `bringUp` of the installation's record, the secret
+  `installation-record` in the setup's key vault, and run `platform upgrade`. A variable changed on the container app is
+  overwritten by the next upgrade.
+- **Google Cloud:** run `platform install` again, naming every choice, with `email` in `--auth-methods` and the other two
+  variables in its environment. It keeps the choices in the installation's secret, which every upgrade applies again, over
+  a change of the Deployment by hand; what a later `install` leaves out goes back to its default.
+- **AWS:** write the variables as parameters under `/fabrika/platform/iam/` and run `platform upgrade`, which starts IAM with
+  them and never changes them. An `install` that is run again after it stopped keeps the parameters its first run wrote,
+  also when it names others: change or delete them by hand.
 
 Turning the method on lets nobody in by itself. Each person needs a permission of their own
 (`principals.email_sign_in_at`), as with a password. A person an [invitation](#an-invitation-that-creates-its-principal)

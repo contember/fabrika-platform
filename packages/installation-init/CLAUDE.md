@@ -23,7 +23,8 @@ Public because both provider packages are, and
 - `auth-methods.ts`: `readAuthMethods` (`--auth-methods`, or the `FABRIKA_IAM_OIDC_ENABLED` +
   `FABRIKA_IAM_PASSWORD_ENABLED` pair with an optional `FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED`; a provider may pass the default
   it installs when neither is given), `requireMailForEmailSignIn` (ADR-0102: `email` never stands alone and needs a mail
-  provider; its two settings are environment only and written only when given),
+  provider; its two settings are environment only and written only when given, but Cloudflare's `init`, whose GitHub Environment
+  keeps what a run does not write, states all of them from `EMAIL_SIGN_IN_DEFAULTS`),
   `checkedOidcIssuer`, `refuseFlags`, and the OIDC flag and input names both installers read. The client secret's
   input, `FABRIKA_IAM_OIDC_CLIENT_SECRET`, is environment only.
 - `confirmations.ts` — `confirmations` and `UNATTENDED_FLAG`: confirm on a TTY, `--yes` answers every

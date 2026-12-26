@@ -72,7 +72,9 @@ IAM authentication methods are independent Environment switches: `FABRIKA_IAM_OI
 IAM provisioning and its admin surface. `FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED=true` adds signing in with a link or a
 code sent by e-mail, beside either of them and with an e-mail provider: for external people, or for everybody with
 `FABRIKA_IAM_EMAIL_SIGN_IN_FOR=everyone`, and for `FABRIKA_IAM_EMAIL_SESSION_DAYS` days (90) after a person's last
-visit. It lets nobody in by itself: in the console, Settings → Sign-in by e-mail allows it. Email delivery is optional; `FABRIKA_EMAIL_PROVIDER=none`
+visit. It lets nobody in by itself: in the console, Settings → Sign-in by e-mail allows it. A later
+`fabrika platform init` writes the three `FABRIKA_IAM_EMAIL_*` variables again, over a change made here: name `email` in
+`--auth-methods` and the other two in its environment every time, because one left out goes back to its default. Email delivery is optional; `FABRIKA_EMAIL_PROVIDER=none`
 keeps password enrollment and reset admin-driven. With OIDC, the variable `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` names the
 claims every sign-in's token must carry, so accounts of other organizations are refused: `{"hd":"example.com"}` for one
 Google organization, a list for several. Set it and re-run the workflow, which redeploys IAM:

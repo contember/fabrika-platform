@@ -11,7 +11,10 @@ import {
 	CHECKOUT_FLAG,
 	type CommandEnv,
 	EMAIL_FLAGS,
+	EMAIL_SIGN_IN_DEFAULTS,
+	EMAIL_SIGN_IN_ENABLED_VARIABLE,
 	type EmailSignInSettings,
+	emailSignInVariables,
 	type InstallationEmail,
 	OIDC_CLIENT_ID_FLAG,
 	OIDC_CLIENT_ID_INPUT,
@@ -86,8 +89,11 @@ export interface InitInput {
 	 */
 	readonly requiredClaims?: string
 	readonly passwordEnabled: boolean
-	/** Signing in by e-mail beside them; absent when it is off. */
-	readonly emailSignIn?: EmailSignInSettings
+	/**
+	 * Signing in by e-mail beside them, with every setting stated: one the run's environment leaves out is its default here,
+	 * whatever an earlier run chose. Absent when the method is off.
+	 */
+	readonly emailSignIn?: Required<EmailSignInSettings>
 	/** IAM's mail transport; the provider's variables come from the environment only. */
 	readonly email: InstallationEmail
 	/** First-admin emails for the escape hatch, admitted to both control and IAM. */
@@ -275,7 +281,7 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 		),
 		unattended: argv.includes(UNATTENDED_FLAG),
 		...(methods.oidcEnabled ? { oidc: readOidc(argv, env) } : {}),
-		...(methods.emailSignIn === undefined ? {} : { emailSignIn: methods.emailSignIn }),
+		...(methods.emailSignIn === undefined ? {} : { emailSignIn: { ...EMAIL_SIGN_IN_DEFAULTS, ...methods.emailSignIn } }),
 		...readRequiredClaims(env),
 		...(accountId === undefined ? {} : { accountId }),
 		...(dataJurisdiction === undefined ? {} : { dataJurisdiction }),
@@ -297,13 +303,20 @@ const emailFlags = (email: InstallationEmail): string[] => {
 	})
 }
 
-/** The value of `--auth-methods` that repeats `input`; the e-mail method's settings stay in the installer env file. */
+/** The value of `--auth-methods` that repeats `input`. */
 const authMethodsValue = ({ oidc, passwordEnabled, emailSignIn }: InitInput): string =>
 	[...(oidc === undefined ? [] : ['oidc']), ...(passwordEnabled ? ['password'] : []), ...(emailSignIn === undefined ? [] : ['email'])].join(',')
+
+/** The e-mail method's settings as assignments before the command: they have no flag, and the installer env file does not keep them. */
+const emailSignInAssignments = (settings: InitInput['emailSignIn']): string[] =>
+	Object.entries(emailSignInVariables(settings))
+		.filter(([name]) => name !== EMAIL_SIGN_IN_ENABLED_VARIABLE)
+		.map(([name, value]) => `${name}=${value}`)
 
 /** The command that repeats this run, with every value but the credentials, which stay in the environment. */
 export const rerunCommand = (input: InitInput, accountId: string): string =>
 	[
+		...emailSignInAssignments(input.emailSignIn),
 		'fabrika platform init --provider=cloudflare',
 		...[
 			input.account,

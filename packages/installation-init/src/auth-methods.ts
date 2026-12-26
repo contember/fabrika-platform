@@ -45,6 +45,9 @@ export interface EmailSignInSettings {
 	readonly sessionDays?: number
 }
 
+/** IAM's own defaults (its `email-sign-in-config.ts`), for an installer that states every setting. */
+export const EMAIL_SIGN_IN_DEFAULTS: Required<EmailSignInSettings> = { audience: 'external', sessionDays: 90 }
+
 /**
  * OIDC, passwords or both: IAM refuses to boot with neither, so neither is not a value. Signing in by e-mail stands beside
  * them, never alone: a person's permission for it is given by somebody signed in, so it admits no first administrator.
