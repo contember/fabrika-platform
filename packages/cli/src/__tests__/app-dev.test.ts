@@ -570,6 +570,24 @@ describe.skipIf(url === '')('fabrika app dev on an application with a share link
 		expect((await fetch(`${origin}__fabrika/dev/mail/invitation-unknown`)).status).toBe(404)
 	})
 
+	test('a person who signed out everywhere is sent to the picker, and choosing them there signs them in again', async () => {
+		const choice = `${origin}__fabrika/dev/as?persona=Lena&next=/`
+		const lena = await chosen(choice, '/')
+		const signOut = async (cookie: string) => {
+			const answer = await fetch(`${origin}api/me.signOut`, json({}, cookie))
+			expect(answer.status).toBe(200)
+			return z.object({ result: z.object({ state: z.literal('confirmed'), session: z.uuid() }) }).parse(await answer.json()).result.session
+		}
+		const first = await signOut(lena)
+		const refused = await fetch(`${origin}api/cards.list`, json({}, lena))
+		expect(refused.status).toBe(401)
+		expect(await refused.json()).toMatchObject({ error: { loginUrl: '/__fabrika/dev?next=%2Fapi%2Fcards.list' } })
+		const again = await chosen(choice, '/')
+		expect((await fetch(`${origin}api/cards.list`, json({}, again))).status).toBe(200)
+		expect(await signOut(again)).not.toBe(first)
+		await chosen(choice, '/')
+	})
+
 	test("the built SPA page has the toolbar before its </body> under app dev, and none from the kit's own browser", async () => {
 		const lena = await chosen(`${origin}__fabrika/dev/as?persona=Lena&next=/`, '/')
 		const page = await (await fetch(origin, { headers: { Cookie: lena } })).text()

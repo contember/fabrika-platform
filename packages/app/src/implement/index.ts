@@ -58,6 +58,16 @@ export type {
 export type { AgentGrant, AppPrincipal, LinkHolder, Principal, PrincipalOf, PublicPrincipal, ServicePrincipal, UserPrincipal } from './principal'
 export { RelayStepError } from './relay'
 export { type AppDeps, defineDeps, serve, type ServeOptions } from './serve'
+export type {
+	ConfirmedSignOut,
+	FinishedSignOut,
+	MemberSignOut,
+	PendingSignOut,
+	RefusedSignOut,
+	SelfSignOut,
+	SignOutFinishing,
+	StartedSignOut,
+} from './sign-outs'
 export type { AssertedIdentity, OpenIdentification, TerminalIdentification } from './terminals'
 export type {
 	AccessContext,

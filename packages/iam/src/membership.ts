@@ -51,7 +51,7 @@ import {
 import { EmailDeliveryError, type EmailMessage } from '@fabrika/email'
 import { uuidv7 } from '@fabrika/platform'
 import { appQuery, presentationFor } from './app-presentation'
-import { type CallerResolution, resolveCaller, resolveLinkCaller } from './auth'
+import { type CallerResolution, resolveCaller, resolveJobOrMemberCaller } from './auth'
 import { contractGrantProblem, externalGrantProblem } from './contract-rules'
 import {
 	agentActor,
@@ -65,6 +65,7 @@ import {
 	type PrincipalRow,
 	principalStatus,
 	type RoleRow,
+	type WorkloadDeclaration,
 } from './db'
 import { issuerAuthority } from './delegation'
 import type { Env, RequestContext } from './env'
@@ -135,7 +136,7 @@ async function resolveMemberCaller(
  * The member caller of a resolved credential. `writes` refuses a person's token an agent holds under a `read` scope
  * (ADR-0090): it makes no membership, scope or link change and obtains no delegation grant.
  */
-async function memberCallerOf(
+export async function memberCallerOf(
 	services: Services,
 	input: MembershipCaller,
 	resolution: CallerResolution,
@@ -188,7 +189,7 @@ interface IssuingJob {
 type LinkCallerOutcome = { ok: true; caller: MemberCaller; job: IssuingJob | null } | MembershipFailure
 
 async function resolveLinkOperationCaller(services: Services, env: CallerEnv, input: MembershipCaller): Promise<LinkCallerOutcome> {
-	const resolution = await resolveLinkCaller(services, env, input)
+	const resolution = await resolveJobOrMemberCaller(services, env, input)
 	if (!resolution.ok) {
 		return { ok: false, reason: resolution.reason }
 	}
@@ -203,19 +204,12 @@ async function resolveLinkOperationCaller(services: Services, env: CallerEnv, in
 		)
 		return member.ok ? { ...member, job: null } : member
 	}
-	const principal = await services.repositories.principals.getPrincipalById(caller.id)
-	if (principal === null) {
-		return { ok: false, reason: 'unknown_principal' }
+	const job = await declaredJob(services, caller.id, verifiedApp)
+	if (!job.ok) {
+		return job
 	}
-	if (principalStatus(principal) === 'disabled') {
-		return { ok: false, reason: 'disabled' }
-	}
-	const workload = await services.repositories.workloads.getByPrincipal(principal.id)
-	if (workload === null || workload.kind !== 'job' || workload.app !== verifiedApp) {
-		return NOT_ALLOWED
-	}
-	const declaration = await services.repositories.workloads.declaration(workload.app, 'job', workload.name)
-	if (declaration === null || declaration.issues === null) {
+	const { principal, name, declaration } = job
+	if (declaration.issues === null) {
 		return NOT_ALLOWED
 	}
 	const permissions = caller.permissions.filter((entry) => entry.scope === null && declaration.actions.includes(entry.action))
@@ -228,8 +222,29 @@ async function resolveLinkOperationCaller(services: Services, env: CallerEnv, in
 			app: verifiedApp,
 			agent: null,
 		},
-		job: { name: workload.name, issues: declaration.issues, actions: declaration.actions },
+		job: { name, issues: declaration.issues, actions: declaration.actions },
 	}
+}
+
+/** The job behind a job's token, with what `app`'s schema declares for it now; a job of another application is none. */
+export async function declaredJob(
+	services: Services,
+	principalId: string,
+	app: string,
+): Promise<{ ok: true; principal: PrincipalRow; name: string; declaration: WorkloadDeclaration } | MembershipFailure> {
+	const principal = await services.repositories.principals.getPrincipalById(principalId)
+	if (principal === null) {
+		return { ok: false, reason: 'unknown_principal' }
+	}
+	if (principalStatus(principal) === 'disabled') {
+		return { ok: false, reason: 'disabled' }
+	}
+	const workload = await services.repositories.workloads.getByPrincipal(principal.id)
+	if (workload === null || workload.kind !== 'job' || workload.app !== app) {
+		return NOT_ALLOWED
+	}
+	const declaration = await services.repositories.workloads.declaration(workload.app, 'job', workload.name)
+	return declaration === null ? NOT_ALLOWED : { ok: true, principal, name: workload.name, declaration }
 }
 
 /**

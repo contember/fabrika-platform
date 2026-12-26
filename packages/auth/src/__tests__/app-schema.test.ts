@@ -216,6 +216,34 @@ describe('an action held through a relation only', () => {
 	})
 })
 
+describe("the sign-out of an application's people", () => {
+	const finisher: NonNullable<AppSchema['workloads']>[number] = { kind: 'job', name: 'finisher', actions: [], finishesSignOuts: true }
+	const members = { manage: 'notes.admin', list: 'notes.read', signOut: 'notes.admin' }
+
+	test('names an exact action and a job that finishes it, and is kept as written', () => {
+		const schema = notes({ members, workloads: [finisher] })
+		expect(appSchemaSchema.parse(schema)).toEqual(schema)
+		// People may sign themselves out without an application's own directory.
+		expect(messages(notes({ workloads: [finisher] }))).toEqual([])
+		expect(messages(notes({ members: { ...members, signOut: 'notes.*' }, workloads: [finisher] }))).toEqual([
+			'`notes.*` is not an exact action of the catalog',
+		])
+		expect(messages(notes({ members, workloads: [{ kind: 'job', name: 'nightly', actions: [] }] }))).toEqual([
+			'the application signs its members out and declares no job that finishes a sign-out',
+		])
+	})
+
+	test('is held by no action given through a relation only', () => {
+		const schema = notes({
+			relationActions: [{ action: 'mail.read' }],
+			roles: { ...notes().roles, starter: { name: 'Starter', permissions: ['workspaces.create'], via: { owner: ['mail.read'] } } },
+			members: { ...members, signOut: 'mail.read' },
+			workloads: [finisher],
+		})
+		expect(messages(schema)).toEqual(['`mail.read` is held through a relation only, and this names it directly'])
+	})
+})
+
 describe('a reserved scope type', () => {
 	test('no dimension starts with ~', () => {
 		expect(appSchemaSchema.safeParse(notes({ scopes: [...notes().scopes, { type: '~rel' }] })).success).toBe(false)

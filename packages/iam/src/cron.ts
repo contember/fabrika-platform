@@ -8,6 +8,7 @@
 // on every redeploy. The operation is idempotent (a DELETE by cutoff), so a duplicate run from an
 // overlapping cron is harmless either way.
 
+import { SIGN_OUT_RECORD_SECONDS } from '@fabrika/auth-core'
 import type { Env, RequestContext } from './env'
 import { recordMovedPasskeys } from './passkeys'
 import { rewrapSecondFactors } from './second-factor-keys'
@@ -27,7 +28,7 @@ export const EMAIL_SIGN_IN_RETENTION_SECONDS = DAY_SECONDS
 
 /**
  * Prune old auth-log rows, audit rows past an operator's retention, password action tokens, login throttles, spent handoff codes and delegation
- * grants, old invitations, dead sessions, ended terminal identifications, unanswered passkey challenges and ended attempts to sign in by mail, clear the copies of requested keys whose secret no longer authenticates, record the passkeys
+ * grants, old invitations, dead sessions, ended terminal identifications, settled sign-out requests, unanswered passkey challenges and ended attempts to sign in by mail, clear the copies of requested keys whose secret no longer authenticates, record the passkeys
  * migration 0047 removed, and re-wrap TOTP secrets under the first `FABRIKA_IAM_DATA_KEY`. Registered through `waitUntil`
  * because a Worker scheduled handler that returns before its writes settle is cut off; in a process the supervised promise
  * means a failure is logged rather than fatal.
@@ -53,6 +54,8 @@ export function runIamMaintenance(env: Env, ctx: RequestContext, now: number = D
 			services.repositories.sessions.pruneSessions(nowSeconds),
 			// Identifications live two minutes and are single-use, like handoff codes.
 			services.repositories.terminals.pruneIdentifications(nowSeconds),
+			// A settled sign-out request, once it is too old to be asked again.
+			services.repositories.signOuts.prune(nowSeconds - SIGN_OUT_RECORD_SECONDS),
 			// Passkey challenges live five minutes and are single-use; this sweeps the ones nobody answered.
 			services.repositories.passkeys.pruneChallenges(nowSeconds),
 			// Attempts to sign in by mail live fifteen minutes and are single-use; each goes a day after it ended.

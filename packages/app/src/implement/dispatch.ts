@@ -147,6 +147,7 @@ import {
 } from './relay'
 import { admitContentType, authorize, type Caller, checkEndpointDecision, mediaType } from './request-checks'
 import { servicesContext, type ServiceTransport } from './services'
+import { signOutStart } from './sign-outs'
 import { serveStatic, type SpaAssets, type StaticEndpoint, type StaticParts } from './statics'
 import { type TerminalIdentification, terminalIdentification } from './terminals'
 import type { SignedTokens } from './tokens'
@@ -867,6 +868,9 @@ export class ContractRuntime {
 								? {}
 								: { webhooks: this.#webhookBindings(served.row.id, served.binds, invocation, caller.subject) }),
 							...this.#signing(`'${served.row.id}'`, site?.declaration.signs ?? []),
+							...(site === undefined || invocation === null
+								? {}
+								: this.#signOuts(served.row, site.declaration, invocation, caller, request.headers.get(REQUEST_ID_HEADER) ?? frame.id)),
 							kick: kicks.kick,
 							...(site === undefined || invocation === null || site.kind === 'query' || served.readOnly === true
 								? {}
@@ -993,6 +997,34 @@ export class ContractRuntime {
 	/** `ctx.tokens` of a site that declares `signs`; nothing for one that declares none, whose type has no such member. */
 	#signing(site: string, signs: readonly string[]): { readonly tokens?: object } {
 		return signs.length === 0 ? {} : { tokens: this.#parts.tokens.context(site, signs) }
+	}
+
+	/** `ctx.signOuts` of a mutation that declares `signsOut`, as its caller; nothing for any other, whose type has no such member. */
+	#signOuts(
+		row: CredentialedEndpoint,
+		declaration: SiteDeclaration,
+		invocation: Invocation,
+		caller: Caller,
+		requestId: string,
+	): { readonly signOuts?: object } {
+		const reach = declaration.signsOut
+		if (reach === null || reach === 'finish') {
+			return {}
+		}
+		const iam = this.#parts.membership
+		if (iam === null) {
+			throw new ServerFault('facility_unbound', `'${row.id}' signs people out, and boot bound no IAM membership transport`)
+		}
+		return {
+			signOuts: signOutStart({
+				iam,
+				caller: { credential: caller.token, requestId },
+				principal: caller.subject,
+				reach,
+				requests: this.#framework().signOuts,
+				...invocation.frameworkSite('ctx.signOuts'),
+			}),
+		}
 	}
 
 	#fileKinds(endpoint: string): StoredFileKinds {

@@ -22,6 +22,7 @@ export const LIST_CURSOR_KEY_TABLE = 'fabrika_list_cursor_key'
 export const PUSH_SUBSCRIPTIONS_TABLE = 'fabrika_push_subscriptions'
 export const NOTIFICATIONS_TABLE = 'fabrika_notifications'
 export const NOTIFICATION_READS_TABLE = 'fabrika_notification_reads'
+export const SIGN_OUTS_TABLE = 'fabrika_sign_outs'
 /** The function an application's last adoption migration calls with the name of a file collection it adopted. */
 export const FILES_RELEASE_FUNCTION = 'fabrika_files_release'
 /**
@@ -392,6 +393,23 @@ CREATE TABLE ${NOTIFICATION_READS_TABLE} (
 	PRIMARY KEY (subscription_id, notification_id)
 );
 CREATE INDEX ${NOTIFICATION_READS_TABLE}_notification ON ${NOTIFICATION_READS_TABLE} (notification_id);
+`,
+	}),
+	Object.freeze({
+		name: '0018_sign_outs.sql',
+		sql: `-- A person's request to end the sessions of one of the application's people in the whole installation (ADR-0104 §6): whose
+-- (principal_id), who asked, and what IAM decided, confirmed_at or refused, both null until it did. The id is what IAM knows
+-- the request by, so a repeat ends nothing again. Times are unix seconds, confirmed_at by IAM's clock; a decided row lives 30 days.
+CREATE TABLE ${SIGN_OUTS_TABLE} (
+	id TEXT PRIMARY KEY,
+	principal_id TEXT NOT NULL,
+	requested_by TEXT NOT NULL,
+	requested_at BIGINT NOT NULL,
+	confirmed_at BIGINT,
+	refused TEXT,
+	CONSTRAINT ${SIGN_OUTS_TABLE}_outcome CHECK (confirmed_at IS NULL OR refused IS NULL)
+);
+CREATE INDEX ${SIGN_OUTS_TABLE}_requested_at ON ${SIGN_OUTS_TABLE} (requested_at);
 `,
 	}),
 ])

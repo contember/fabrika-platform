@@ -19,6 +19,7 @@ import {
 	LeaseLostError,
 	type Notifications,
 	type Session,
+	type SignOutRequests,
 	type Wake,
 } from '@fabrika/db/framework'
 import { EmailDeliveryError, type EmailSenderCapabilities, mayRetryDelivery } from '@fabrika/email'
@@ -57,6 +58,7 @@ import { type LiveReach, liveSite } from '../implement/live-site'
 import { jobLinkIssuing, type JobLinkMount } from '../implement/membership'
 import { notifier, type NotifyRules } from '../implement/notify'
 import { servicesContext, type ServiceTransport } from '../implement/services'
+import { signOutFinish, type SignOutFinishing } from '../implement/sign-outs'
 import type { SignedTokens } from '../implement/tokens'
 import { type AppUrl, appUrl } from '../implement/urls'
 import { type WorkloadAuthority, type WorkloadCredential, workloadSite } from '../implement/workload'
@@ -275,6 +277,8 @@ interface BoundJob {
 	readonly links: JobLinkMount | null
 	/** The mail transport the approved artifact says the job reaches: its `ctx.mail`. */
 	readonly mailer: JobMailer | null
+	/** Whether the approved artifact says the job finishes sign-outs: its `ctx.signOuts`. */
+	readonly finishesSignOuts: boolean
 }
 
 interface RunnerContext {
@@ -317,6 +321,8 @@ interface RunnerContext {
 	readonly live: LiveReach
 	/** What the run's transactions still tell the hub: the run ends after it, its attempts do not wait. It never rejects. */
 	readonly telling?: Promise<void>[]
+	/** The requests `ctx.signOuts.finish` reads and settles (ADR-0104 §6). */
+	readonly signOuts: SignOutRequests
 }
 
 export interface JobBindingInput {
@@ -342,7 +348,7 @@ export interface JobBindingInput {
 	readonly fileKinds?: StoredFileKinds | null
 	/** The framework's own jobs this contract needs: the scan of its `scan: true` file kinds, and the file sweep. */
 	readonly frameworkJobs?: readonly FrameworkJob[]
-	/** IAM's membership operations, which a job that `issues` links asks; `null` when the adapter supplies none. */
+	/** IAM's membership operations, which a job that `issues` links or finishes sign-outs asks; `null` when the adapter supplies none. */
 	readonly membership: IamMembership | null
 	/** The runtime's authority, which a `Ref` passed to IAM must resolve with. */
 	readonly capabilities: CapabilityAuthority
@@ -418,6 +424,12 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 		const credential = input.credentials.get(workloadSite('job', name))
 		const links = jobLinks(where, `${JOB_SITE_PREFIX}${name}`, site, input, problems)
 		const mailer = input.artifact.declared?.[`${JOB_SITE_PREFIX}${name}`]?.mailer ?? null
+		const finishesSignOuts = input.artifact.declared?.[`${JOB_SITE_PREFIX}${name}`]?.signsOut === 'finish'
+		if (finishesSignOuts && input.membership === null) {
+			problems.push(
+				`${where} finishes sign-outs, and the runtime adapter supplies no IAM membership transport (the IAM binding on Cloudflare; FABRIKA_IAM_RPC_URL and FABRIKA_IAM_RPC_KEY on Bun)`,
+			)
+		}
 		if (typeof handler !== 'function') {
 			problems.push(`${where} has no handler; add it to handlers.jobs`)
 		} else if (site !== null && input.data === null) {
@@ -433,6 +445,7 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 				site,
 				links,
 				mailer,
+				finishesSignOuts,
 			})
 		}
 	}
@@ -483,6 +496,7 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 		notify: input.notify,
 		live: input.live,
 		notifications: tables.notifications,
+		signOuts: tables.signOuts,
 	})
 	const jobs: ContractJobs = Object.freeze({
 		names,
@@ -1549,6 +1563,9 @@ function jobContext(
 			)),
 		...(job.links === null || context.membership === null ? {} : { links: jobLinksOf(job, job.links, context.membership, frame, context) }),
 		...(job.mailer === null ? {} : { mail: jobMailOf(job, job.mailer, frame, signal, context) }),
+		...(!job.finishesSignOuts || context.membership === null || context.data === null
+			? {}
+			: { signOuts: jobSignOutsOf(job, context.membership, context.data, frame, context) }),
 		...(job.site === null || job.site.signs.length === 0 || context.tokens === null
 			? {}
 			: { tokens: context.tokens.context(`job '${job.name}'`, job.site.signs) }),
@@ -1590,6 +1607,27 @@ function jobLinksOf(job: BoundJob, mount: JobLinkMount, iam: IamMembership, fram
 			}
 			return { credential: authority.token, requestId: frame.id }
 		},
+	})
+}
+
+/** `ctx.signOuts` of a job that finishes them: IAM is asked with the job's current token, under the attempt's id. */
+function jobSignOutsOf(job: BoundJob, iam: IamMembership, data: DataAccess, frame: RequestFrame, context: RunnerContext): SignOutFinishing {
+	return signOutFinish({
+		iam,
+		requests: context.signOuts,
+		assertLive: boundTo(frame, () => false, 'ctx.signOuts'),
+		async caller() {
+			const authority = await job.credential.authority()
+			if (authority.ok) {
+				return { credential: authority.token, requestId: frame.id }
+			}
+			if (authority.reason === 'unavailable') {
+				return null
+			}
+			throw new ServerFault('workload_unauthorized', `IAM signs no token for the key of job '${job.name}'`, 503)
+		},
+		read: () => data.direct(),
+		write: (work) => data.transaction(work),
 	})
 }
 

@@ -334,19 +334,28 @@ fails if that stops being true — it is the guard, not documentation of one.
   through, `getActiveGrantsForApp`, excludes workload principals in its SQL; `createGrant` and
   `createRoleGrantUnlessHeld` throw `WorkloadGrantError` for one, and `grants.create` answers 409 before anything else.
   A workload token is refused before any permission is resolved: by `resolveAdmin`'s token branch, by `resolveCaller`
-  for every management and membership operation. The one exception is `resolveLinkCaller`, for `issueLink` and
-  `revokeLink` only: it admits a **job**, which `membership.ts` then holds to its current declaration
+  for every management and membership operation. The one exception is `resolveJobOrMemberCaller`, for `issueLink`,
+  `revokeLink` and `signOut` only: it admits a **job**, which `membership.ts` then holds to its current declaration
   (`app_workloads.issues`, reconciled from the approved artifact's `issues`): it issues only links of that mount,
   with its declared actions app-wide (never more than its token carries), and revokes only links it issued of that
   mount. Without the declaration, for another mount, another app, and for every webhook, public or connector token, the answer
   is a refusal. `createLinkCredential` inserts a job's link only while the job's whole checked declaration still holds. An
   issuing job is app-wide for its mount: the link is bound to one object, the job is not. `apiKeys.list`, `get`,
   `rotate` and `revoke` do not see workload principals.
+- **AN APPLICATION SIGNS A PERSON OUT OF THE INSTALLATION ONCE PER REQUEST** (ADR-0104 §6, `src/sign-outs.ts`,
+  `app_sign_outs`). A person asks on their own live browser session (the token's `sid` is looked up, so a token that
+  outlived its session is refused), for themselves or, holding `app_members.sign_out` globally, for a holder of any role of
+  the application. A job asks only while `app_workloads.finishes_sign_outs` is set, and only for a request its application
+  says a person made: IAM checks that person's authority as it is now. `SignOutRepository.confirm` records the request, its
+  audit row and the end of every session in one batch, and a repeat of the id answers the first time. A job's request asked
+  at or before an earlier sign-out of the person answers that one's time (`endedSince`), and what is not the person's own
+  click counts towards `MAX_SIGN_OUTS_PER_HOUR`; both are judged in the batch, behind the person's row lock. Every way a person
+  is signed in must resolve through a `sessions` row: a new one that does not has to end in that batch.
 - **AN APPLICATION WITHOUT A BINDING CALLS `/membership/<method>`, AND ITS KEY ONLY PINS THE APPLICATION** (ADR-0022
   rule 6, `src/membership-http.ts`, mounted by the Bun composition only). The bearer is the environment's membership
   transport key (`membership_transport_keys`, hash only, no `credentials` row, so no `px_` path finds it and it mints
   nothing); a call whose `app` is not the key's is `not_allowed` before the operation runs. It serves `createScope`,
-  `assignMember`, `revokeMember`, `listMembers`, `listAppMembers`, `findMember`, `issueLink` and `revokeLink`, never `requestDelegation`: only the
+  `assignMember`, `revokeMember`, `listMembers`, `listAppMembers`, `findMember`, `issueLink`, `revokeLink` and `signOut`, never `requestDelegation`: only the
   proxy obtains a grant. The caller is still the token in the body. `membershipKeys.issue` (admin RPC) issues a key
   for an `<app>@<env>` id only, ≤30 days, numbered after every earlier key of the id
   (`membership_transport_key_counters`), and deletes only a key numbered below `keep` or issued on top of one below it

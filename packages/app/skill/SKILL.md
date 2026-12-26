@@ -223,22 +223,23 @@ the access check. `references/spa.md` shows the stack.
 
 ## Off the road: declare it
 
-| What the handler needs         | Declare on the endpoint                                 | It gets                                            |
-| ------------------------------ | ------------------------------------------------------- | -------------------------------------------------- |
-| a join, a report, a bulk write | `sql: 'read'` (or `'write'`)                            | `` ctx.sql(Row)`…` ``, scoped with `ctx.sql.scope` |
-| rows outside its capability    | `unscoped: { <table>: 'read' }`                         | `ctx.db.unscoped.<table>`                          |
-| another application's export   | `connect: ['<import>']`                                 | `ctx.connect.<import>`                             |
-| a share link                   | `issues: '<link mount>'`                                | `ctx.links.issue`                                  |
-| e-mail (a cron job only)       | `mailer: 'installation'`                                | `ctx.mail.send`                                    |
-| a file from a public procedure | `file('<kind>')` input, `admission` with `bytesPerHour` | a reference the handler writes into a file column  |
-| an outside HTTPS API           | `egress: ['https://api.example.com']`                   | `fetch` to those (`https://*.<domain>`: one label) |
-| any public website (a job)     | `egress: 'public'`                                      | `fetch` to public hosts, never the installation    |
-| a partner that requires mTLS   | `clientCertificates: { '<origin>': { cert, key } }`     | the certificate on `fetch` to that origin          |
-| a signed link (unsubscribe)    | `signs: ['<purpose>']`                                  | `ctx.tokens.sign`                                  |
-| a webhook binding              | `binds: '<webhook>'`                                    | `ctx.webhooks('<webhook>').bind` and `.unbind`     |
-| a job run after the commit     | `kicks: ['<job>']`                                      | `ctx.kick('<job>')`, `ctx.kick('<job>', { at })`   |
-| a private service (an image)   | `services: ['<service>']` (Cloudflare, Google Cloud)    | `ctx.services.<service>.fetch(request)`            |
-| a trigger, function or view    | its migration                                           | —                                                  |
+| What the handler needs          | Declare on the endpoint                                 | It gets                                            |
+| ------------------------------- | ------------------------------------------------------- | -------------------------------------------------- |
+| a join, a report, a bulk write  | `sql: 'read'` (or `'write'`)                            | `` ctx.sql(Row)`…` ``, scoped with `ctx.sql.scope` |
+| rows outside its capability     | `unscoped: { <table>: 'read' }`                         | `ctx.db.unscoped.<table>`                          |
+| another application's export    | `connect: ['<import>']`                                 | `ctx.connect.<import>`                             |
+| a share link                    | `issues: '<link mount>'`                                | `ctx.links.issue`                                  |
+| e-mail (a cron job only)        | `mailer: 'installation'`                                | `ctx.mail.send`                                    |
+| a file from a public procedure  | `file('<kind>')` input, `admission` with `bytesPerHour` | a reference the handler writes into a file column  |
+| an outside HTTPS API            | `egress: ['https://api.example.com']`                   | `fetch` to those (`https://*.<domain>`: one label) |
+| any public website (a job)      | `egress: 'public'`                                      | `fetch` to public hosts, never the installation    |
+| a partner that requires mTLS    | `clientCertificates: { '<origin>': { cert, key } }`     | the certificate on `fetch` to that origin          |
+| a signed link (unsubscribe)     | `signs: ['<purpose>']`                                  | `ctx.tokens.sign`                                  |
+| a webhook binding               | `binds: '<webhook>'`                                    | `ctx.webhooks('<webhook>').bind` and `.unbind`     |
+| a job run after the commit      | `kicks: ['<job>']`                                      | `ctx.kick('<job>')`, `ctx.kick('<job>', { at })`   |
+| a private service (an image)    | `services: ['<service>']` (Cloudflare, Google Cloud)    | `ctx.services.<service>.fetch(request)`            |
+| to sign a person out everywhere | `signsOut: 'self'` or `'members'`, `session: 'live'`    | `ctx.signOuts.start` (`references/endpoint.md`)    |
+| a trigger, function or view     | its migration                                           | —                                                  |
 
 Scope every scoped table a raw statement reads with `${ctx.sql.scope(<capability>, '<table>', { alias: '<alias>' })}`,
 a conjunct of its WHERE or JOIN … ON (`where (<filter>) and ${…}`): `ctx.target` for `on` and `in`, `ctx.within` for

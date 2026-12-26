@@ -19,6 +19,11 @@ A second question had no answer at all: **which** session. A one-time value shou
 and not on their other device. Both devices carry the same principal and the same `session: true`, and `iat` and `exp`
 change with every token.
 
+A third question follows from the first two. A person loses a phone and presses "sign out on every device" in an
+application. The application could end nothing: its own session is one of many, and while the login at IAM lives, the same
+phone opens a new one without a password. Only an administrator ended everything, in IAM's console, and while IAM was
+unreachable there was nothing to try again with.
+
 ## Decision
 
 ### 1. A procedure declares it
@@ -103,9 +108,83 @@ drops it, and an IAM that does not answer leaves it.
 
 The kit's person signs in by default and their token carries a session of their own; two callers of one person are that
 person on two devices. `fabrika app dev` keeps one caller for each person it offers, so every browser that chose the person
-there shares one session. The leak sweep asks every procedure
+there shares one session, and choosing the person again after a sign-out opens the
+next one. The leak sweep asks every procedure
 that declares the field with the own key of a person who holds its actions, and fails unless the answer is
 `session_required`.
+
+### 6. An application signs one of its people out everywhere
+
+```ts
+members: { manage: 'people.manage', list: 'people.read', signOut: 'people.manage' },   // the vocabulary
+
+signOutEverywhere: r.mutation({ session: 'live', signsOut: 'self', access: { action: 'account.use', app: true }, … })
+	.handle(({ ctx }) => ctx.signOuts.start()),
+signOut: r.mutation({ session: 'live', signsOut: 'members', access: { action: 'people.manage', app: true }, … })
+	.handle(({ input, ctx }) => ctx.signOuts.start({ principalId: input.personId })),
+
+export const signOuts = app.cron('* * * * *', { actions: [ … ], signsOut: 'finish' })
+	.handle(({ ctx }) => ctx.signOuts.finish(requestId))
+```
+
+**What ends.** Every session of the person in the installation: the login at IAM, the session of every application, and with
+them the agents that work for the person and a sign-in that is under way. Their own `px_` keys stay, because a key is not
+a device and revoking it breaks a script nobody lost. So does an approval on the device page that a command line has not
+traded for its key yet: it is for a key. A token that is already out lives on in a proxy for the 30 seconds
+between two reads of the revocation feed (ADR-0022).
+
+**Who may ask.** A mutation with `session: 'live'`, so never a key, an agent or a terminal. `'self'` ends the caller's own
+sessions. `'members'` ends another person's and stands under the one action the vocabulary names in `members.signOut`, held
+in the whole application. That person must hold a role of the application, in any scope. Anybody else is 404, whether or
+not the account exists.
+
+**IAM decides, once per request.** The framework writes the request to its own table in the handler's transaction: whose
+sessions, who asked and when. Then it asks IAM (`signOut` on the membership transport) under that request's id. IAM ends the
+sessions, records the id and writes the audit row in one batch, and answers the time it did so, which is never before the
+sessions ended. The same id asked again answers the same time and ends nothing. So a repeat that arrives after the person
+signed in again leaves the new session alone. So does another request that comes late: where a job asks and the person was
+signed out this way at or after the time it was asked, by any application, IAM answers that time, ends nothing and writes
+no audit row. A click is not judged so. IAM sees it itself, and the session it comes from opened after whatever ended the
+ones before. The time a job's request was asked is by the application's clock: one that runs a minute behind lets a
+sign-out of the minute before answer for the request.
+
+Two limits stand against a loop. A request lives a week. And one application signs the same person out at most ten times an
+hour other than on that person's own click: for somebody else, or through its job, also where the job says the person asked
+for themselves. Above that the answer is `pending`. The person who clicks is never held up.
+
+**It reaches people the console would not.** A user administrator cannot act in IAM's console on somebody who holds access
+outside the applications they administer. A holder of `members.signOut` can sign such a person out, an installation
+administrator included, as long as they hold a role of the application. That is meant: whose phone was lost does not depend
+on what else they may do, and the worst it does to them is a new sign-in. The action gives nothing else over them.
+
+**IAM may be away.** `start` waits two seconds and answers `pending`, and the mutation commits. A cron job with
+`signsOut: 'finish'` asks again until IAM answers. The build refuses a contract that signs people out and has no such job,
+because the request would stay pending for good, and IAM refuses the same. The job names a request, never a person: whose
+sessions end is read from the row the mutation wrote, and application code cannot write that table through the framework.
+
+IAM sees none of that. It has only the application's word for who asked, so code that takes the application over can have
+the job sign any of its people out, as if they had asked themselves. IAM holds it to what it can judge: the job is declared
+now, the person who is said to have asked holds a permission of the application, and `members.signOut` for anybody else,
+**now**, and the ten an hour above. The build also refuses such a job in a contract where nothing starts a sign-out. The
+audit names the person who is said to have asked, with the job beside them.
+
+Because rights are judged when IAM decides, a request about somebody whose last role is gone answers `not_a_member` and
+they stay signed in elsewhere. IAM deletes a grant and keeps no history of it to judge by, so an application that takes
+access away waits for `confirmed` before it removes the role.
+
+One request takes at most ten seconds of a run, so an IAM that never answers does not hold the others up. An outage that
+outlasts the job's own token, which lives five minutes, fails its runs with `iam_unavailable` before the handler, as those
+of every job. The request waits, and the first run after IAM is back asks again.
+
+An IAM of an earlier release takes the schema and drops the two fields it does not know. So Control asks for `sign-outs`
+among the features of IAM's `me` before it publishes such a contract (§4).
+
+**The approver sees it.** A mutation that signs its own caller out widens. One that signs others out widens for closer
+review, and so does the action in `members.signOut`, because the effect reaches past the application: it signs a person out
+of applications whose administrators never saw this one. The job that finishes widens for closer review too, in words that
+say it acts on the application's word.
+
+Nothing changes for an application that declares none of it: no column of its schema at IAM, no row and no digest.
 
 ## Consequences
 
@@ -122,6 +201,10 @@ that declares the field with the own key of a person who holds its actions, and 
   was before, without the id, and logs it. The person works on, and the procedures of this decision refuse them. Signing
   such a token in the compact layout to keep the id would take the global grants from every reader older than that layout,
   for the sake of endpoints it does not have (ADR-0062).
+- An application that signs people out can sign its own out of every other application of the installation, with
+  `members.signOut` or through its job. It reads and changes nothing there, and a person signs in again.
+- A handler that fails after `start` rolls its request back, but not what IAM already did. The person is signed out and the
+  application has no record of it. IAM's audit does.
 
 ## Alternatives considered
 
@@ -135,3 +218,8 @@ that declares the field with the own key of a person who holds its actions, and 
 - **A confirmation by passkey for each step.** The platform has one for its own sensitive steps
   ([Passkeys](../reference/human-authentication.md#passkeys)). It answers a stronger question at the cost of an
   interruption for every step.
+- **An application ends its own session only.** It needs no request to IAM and does not do what the button says: the lost
+  phone opens a new session from IAM's login.
+- **The application's job names the person**, with no table of the framework's. A faulty query in a job would sign the whole
+  company out, and the audit would name a job instead of the person who asked.
+- **IAM keeps the request and does it later by itself.** It cannot: it was unreachable when the request was made.

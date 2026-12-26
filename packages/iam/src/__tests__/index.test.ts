@@ -781,6 +781,7 @@ describe('the entrypoint an application binds', () => {
 		'revocations',
 		'revokeLink',
 		'revokeMember',
+		'signOut',
 	]
 
 	// The name `@fabrika/provider-cloudflare` binds (`IAM_APPLICATION_ENTRYPOINT`); its tests pin the same literal.

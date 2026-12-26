@@ -3,7 +3,7 @@
 // artifact the build compiled, or compiles it), binds every handler to its endpoint and refuses to start when anything
 // declared cannot be served.
 
-import { IamMembership } from '@fabrika/auth'
+import { IamMembership, type IamMembershipBinding } from '@fabrika/auth'
 import {
 	canonicalArtifactDigest,
 	type CompiledEndpointTable,
@@ -17,7 +17,6 @@ import {
 	type EndpointRow,
 	FABRIKA_LIVE_KEYS,
 	FABRIKA_PUSH_KEYS,
-	type IamMembershipRpc,
 	type IamTerminalRpc,
 	isLoopbackHost,
 	planEndpoint,
@@ -176,7 +175,7 @@ export interface BootOptions {
 	 * IAM's membership operations: the IAM binding on Cloudflare, `HttpIamRpc` elsewhere. Without it, a contract that
 	 * creates scopes, manages members or issues share links does not boot.
 	 */
-	readonly membership?: IamMembershipRpc
+	readonly membership?: IamMembershipBinding
 	/**
 	 * IAM's identification operations at a terminal (ADR-0067): the IAM binding on Cloudflare, `HttpIamTerminals`
 	 * elsewhere. Without it, a contract that declares a terminal does not boot.
@@ -658,15 +657,16 @@ function readDirectory(artifact: ContractArtifact, row: EndpointRow): ReadDirect
 }
 
 /**
- * Whether serving the endpoint needs IAM: a new scope, a membership change or a share link. A member directory does
- * not: it asks IAM only when the handler calls it, and fails that call alone without a transport.
+ * Whether serving the endpoint needs IAM: a new scope, a membership change, a share link or a sign-out. A member directory
+ * does not: it asks IAM only when the handler calls it, and fails that call alone without a transport.
  */
 function asksIam(served: ServedEndpoint): boolean {
 	if (served.kind !== 'procedure') {
 		return false
 	}
 	const creates = served.row.requirement.kind === 'action' && served.row.requirement.access.form === 'creates'
-	return creates || served.facilities.members === 'manage' || served.facilities.links.length > 0
+	const signsOut = served.site !== undefined && served.site.declaration.signsOut !== null
+	return creates || signsOut || served.facilities.members === 'manage' || served.facilities.links.length > 0
 }
 
 /** A webhook and a procedure's buckets write the framework's own tables, which only `@fabrika/db`'s `scoped(tables)` reaches. */
@@ -1535,8 +1535,14 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const asking = [...endpoints.values()].find(asksIam)
 	if (asking !== undefined && options.membership === undefined) {
 		problems.push(
-			`'${asking.row.id}' asks IAM to create a scope, manage members or issue a link, and the runtime adapter supplies no IAM membership transport (the IAM binding on Cloudflare; FABRIKA_IAM_RPC_URL and FABRIKA_IAM_RPC_KEY on Bun)`,
+			`'${asking.row.id}' asks IAM to create a scope, manage members, issue a link or sign a person out, and the runtime adapter supplies no IAM membership transport (the IAM binding on Cloudflare; FABRIKA_IAM_RPC_URL and FABRIKA_IAM_RPC_KEY on Bun)`,
 		)
+	}
+	if (membership !== null && !membership.signsOut) {
+		const signing = Object.entries(artifact.declared ?? {}).find(([, reach]) => reach.signsOut !== undefined)
+		if (signing !== undefined) {
+			problems.push(`'${signing[0]}' signs people out, and the IAM membership transport the runtime adapter supplies has no signOut`)
+		}
 	}
 	if (problems.length > 0) {
 		throw new BootError(problems)

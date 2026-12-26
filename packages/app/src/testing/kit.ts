@@ -3,6 +3,7 @@
 // endpoint table, a token signed the way IAM signs it, the proxy's header stripping, `X-Fabrika-Endpoint` — into the
 // real `boot` and its dispatcher.
 
+import type { IamMembershipBinding } from '@fabrika/auth'
 import {
 	AGENT_CALLER,
 	AGENT_CLIENT_ID,
@@ -23,7 +24,6 @@ import {
 	FABRIKA_LIVE_KEYS,
 	FABRIKA_TOKEN_KEYS,
 	type IamGrantRpc,
-	type IamMembershipRpc,
 	type IamTerminalRpc,
 	isActionAllowed,
 	isAgentLabel,
@@ -104,6 +104,7 @@ import {
 	type MintedToken,
 	TEST_ENVIRONMENT,
 	type TestMembership,
+	type TestSignOuts,
 } from './membership'
 import { endpointProxy } from './proxy'
 import { kitIdentifications, type TestIdentification, type TestIdentificationState } from './terminals'
@@ -153,7 +154,7 @@ export interface TestKitOptions {
 	 * IAM's membership operations in place of the kit's own stand-in: `boot` asks it as the adapter's transport, and the
 	 * kit's proxy obtains each delegation grant from it. Without it the kit's IAM answers them under IAM's rules.
 	 */
-	readonly membership?: IamMembershipRpc
+	readonly membership?: IamMembershipBinding
 	/**
 	 * IAM's identifications at a terminal (ADR-0067), for a contract that declares one. Without it the kit's IAM answers
 	 * them under IAM's rules over the identifications `kit.openIdentification` opened.
@@ -304,6 +305,12 @@ export interface TestKit<C extends AnyContract> {
 	 * in the background, so `await kit.drain()` comes before the look.
 	 */
 	readonly live: { readonly closed: readonly TestLiveEnd[] }
+	/**
+	 * The faults of the kit's IAM at `ctx.signOuts`: `unreachable()` until `heal()`, or `loseAnswers(count)`. A sign-out it
+	 * confirms ends every session of the person this kit signed in so far, and their agents' grants; the next
+	 * `testCaller` with the same `id` is their new sign-in. Throws in a kit given its own `membership`.
+	 */
+	readonly signOuts: TestSignOuts
 	/** Whose keys this kit's prefix separates: `mailKeyPrefix(kit.mailKeyScope)` is what a job's key gets in front. */
 	readonly mailKeyScope: MailKeyScope
 	/**
@@ -344,6 +351,10 @@ function builtAssets(root: string): SpaAssets {
 	return {
 		serve: (mount, request) => (existsSync(resolve(root, mount.dir)) ? disk.serve(mount, request) : Promise.resolve(empty())),
 	}
+}
+
+function noSignOuts(): never {
+	throw new Error('this kit was given its own membership transport, so its IAM signs nobody out')
 }
 
 function toRequest(origin: string, input: RequestInfo | URL, init: RequestInit | undefined): Promise<Request> {
@@ -482,6 +493,8 @@ export interface BootedTestKit<C extends AnyContract> {
 	/** One run of any job by its name, which waits for no kicked run, unlike `kit.runJob`: only its lease keeps two apart. */
 	runScheduledJob(name: string, options?: JobRunOptions): Promise<JobRunResult>
 	readonly kicked: KickedRuns
+	/** `caller` signs in again where a sign-out ended their session: its cookie works again, for a session with an id of its own. */
+	signIn(caller: TestCaller): void
 }
 
 /** What only `fabrika app dev`'s kit boots with, never a test's. */
@@ -525,7 +538,9 @@ export function bootTestKit<C extends AnyContract>(
 	const jobCredentials = new Map<string, JobCredential>()
 	const jobCallerOf = (name: string): KitJobCaller | undefined => {
 		const job = Object.hasOwn(artifact.jobs, name) ? artifact.jobs[name] : undefined
-		return job === undefined ? undefined : { id: `job-${name}`, actions: job.actions, issues: artifact.declared?.[`job:${name}`]?.issues ?? null }
+		if (job === undefined) return undefined
+		const declared = artifact.declared?.[`job:${name}`]
+		return { id: `job-${name}`, actions: job.actions, issues: declared?.issues ?? null, finishesSignOuts: declared?.signsOut === 'finish' }
 	}
 	for (const workload of contractWorkloads(artifact)) {
 		const key = `${API_KEY_PREFIX}test_${crypto.randomUUID().replaceAll('-', '')}`
@@ -565,7 +580,11 @@ export function bootTestKit<C extends AnyContract>(
 	}
 	const byKey = new Map<string, TestCaller>()
 	const bySession = new Map<string, TestCaller>()
+	/** The session id of a caller who signed in again (`signIn`), in place of the one that ended. */
+	const laterSessions = new Map<TestCaller, string>()
 	const byToken = new Map<string, MintedToken>()
+	/** The agents' grants the kit's IAM approved, by id: whose they are, and their scope, actions and label. */
+	const agentGrants = new Map<string, { readonly person: PersonTestCaller; readonly act: AgentActClaims; readonly granted: AgentGrantScope }>()
 	const memberships = new Map<TestCaller, readonly TestMembership[]>()
 	const directoryCallers = credentialCallers(
 		appId,
@@ -576,7 +595,20 @@ export function bootTestKit<C extends AnyContract>(
 	)
 	// The stand-in answers the member directory from the kit's own callers and the writes under IAM's rules; it also
 	// issues the proxy's delegation grants.
-	const standIn = options.membership === undefined ? kitMembership(artifact, directoryCallers) : null
+	const standIn = options.membership === undefined
+		? kitMembership(artifact, directoryCallers, undefined, {
+			live: (caller) => [...bySession.values()].includes(caller),
+			// As in IAM, an agent's grant rests on the sign-in that approved it, and a key on none.
+			end(principalId) {
+				for (const [session, caller] of bySession) {
+					if (caller.id === principalId) bySession.delete(session)
+				}
+				for (const [grant, { person }] of agentGrants) {
+					if (person.id === principalId) agentGrants.delete(grant)
+				}
+			},
+		})
+		: null
 	const membership = options.membership ?? standIn?.rpc
 	// The kit's IAM opens identifications for a contract that declares a terminal, unless the test brings its own.
 	const identifyPath = artifact.terminal?.identify
@@ -825,7 +857,7 @@ export function bootTestKit<C extends AnyContract>(
 			label: caller.label,
 			...(caller.email === null ? {} : { email: caller.email }),
 			// As `mintToken` signs a session's token; a person's key and an agent's grant carry no session.
-			...(agent !== undefined || typeof caller.session !== 'string' ? {} : { session: true, sessionId: caller.session }),
+			...(agent !== undefined || typeof caller.session !== 'string' ? {} : { session: true, sessionId: laterSessions.get(caller) ?? caller.session }),
 			...(caller.kind === 'human' ? { affiliation: caller.affiliation } : {}),
 			...(terminal === null ? {} : { terminal: { id: terminal.id, label: terminal.label } }),
 			permissions,
@@ -851,8 +883,6 @@ export function bootTestKit<C extends AnyContract>(
 		return { ok: true, token, expiresAt: claims.exp }
 	}
 
-	/** The agents' grants the kit's IAM approved, by id: whose they are, and their scope, actions and label. */
-	const agentGrants = new Map<string, { readonly person: PersonTestCaller; readonly act: AgentActClaims; readonly granted: AgentGrantScope }>()
 	const admitsAgent = artifact.endpoints.some((row) => row.callers.some((caller) => caller === AGENT_CALLER))
 
 	/** A person's approval of an agent's device grant at this environment, refused where IAM's device start refuses it. */
@@ -1175,6 +1205,7 @@ export function bootTestKit<C extends AnyContract>(
 		}
 		return invitee
 	}
+	const signOuts: TestSignOuts = standIn?.signOuts ?? Object.freeze({ unreachable: noSignOuts, loseAnswers: noSignOuts, heal: noSignOuts })
 	return {
 		kit: Object.freeze({
 			origin,
@@ -1194,6 +1225,7 @@ export function bootTestKit<C extends AnyContract>(
 			identification: (id: string) => identifications?.stateOf(id),
 			mail,
 			live: Object.freeze({ closed: recordedLive.closed }),
+			signOuts,
 			mailKeyScope,
 			signToken,
 			solveChallenge: (procedure: object) => solveChallengeAt(kitFetch, new URL(challengeUrl(procedure), origin).href),
@@ -1202,5 +1234,11 @@ export function bootTestKit<C extends AnyContract>(
 		callerOf: (value) => [...memberships.keys()].find((caller) => caller === value),
 		runScheduledJob: (name, runOptions) => call(async () => await application.jobs.run(name, runOptions)),
 		kicked: { running: () => background.size > 0, ended: drainBackground, stop: () => application.stopKicks() },
+		signIn(caller) {
+			const credential = caller.cookie?.slice(SESSION_COOKIE.length + 1)
+			if (credential === undefined || !memberships.has(caller) || bySession.has(credential)) return
+			bySession.set(credential, caller)
+			laterSessions.set(caller, crypto.randomUUID())
+		},
 	}
 }

@@ -9,6 +9,7 @@ import type {
 	FindMemberInput,
 	FindMemberResult,
 	IamMembershipRpc,
+	IamSignOutRpc,
 	IssueLinkInput,
 	IssueLinkResult,
 	ListAppMembersInput,
@@ -22,6 +23,8 @@ import type {
 	RevokeLinkResult,
 	RevokeMemberInput,
 	RevokeMemberResult,
+	SignOutInput,
+	SignOutResult,
 } from '@fabrika/auth-core'
 
 export type MembershipCall =
@@ -33,8 +36,9 @@ export type MembershipCall =
 	| { readonly method: 'findMember'; readonly input: FindMemberInput }
 	| { readonly method: 'issueLink'; readonly input: IssueLinkInput }
 	| { readonly method: 'revokeLink'; readonly input: RevokeLinkInput }
+	| { readonly method: 'signOut'; readonly input: SignOutInput }
 
-export class RecordingMembership implements IamMembershipRpc {
+export class RecordingMembership implements IamMembershipRpc, IamSignOutRpc {
 	readonly calls: MembershipCall[] = []
 	/** The delegation grants a proxy asked for: the test kit's proxy asks here, the framework never does. */
 	readonly delegations: RequestDelegationInput[] = []
@@ -102,5 +106,10 @@ export class RecordingMembership implements IamMembershipRpc {
 	async revokeLink(input: RevokeLinkInput): Promise<RevokeLinkResult> {
 		this.calls.push({ method: 'revokeLink', input })
 		return this.#answer({ ok: true })
+	}
+
+	async signOut(input: SignOutInput): Promise<SignOutResult> {
+		this.calls.push({ method: 'signOut', input })
+		return this.#answer({ ok: true, state: 'confirmed', confirmedAt: 2 })
 	}
 }

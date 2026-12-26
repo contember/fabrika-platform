@@ -232,6 +232,10 @@ if (postgres !== null) {
 - `kit.runJob('<job>')` runs a cron job once and answers `{ status: 'succeeded', attempts }`. A job's `ctx.links`
   reaches the kit's stand-in IAM under the job's own key, so a job that declares `issues` issues and revokes links in a
   plain `testKit` and under `fabrika app dev`, as IAM allows it: for its declared mount only.
+- `ctx.signOuts` reaches the kit's stand-in IAM. After a confirmed sign-out the callers made for that person before it get
+  401, and a new `kit.testCaller` of the same id is a new sign-in. Test the outage as well: `kit.signOuts.unreachable()`,
+  call the mutation (it answers `pending`), `kit.signOuts.heal()`, `kit.runJob('<the finishing job>')`, and the person is
+  out. `kit.signOuts.loseAnswers(1)` has IAM do it and lose the answer.
 - A mutation that kicks (`kicks`, `ctx.kick`) starts its job in the background of the call. `kit.drain()` waits for
   those runs, and `kit.runJob` first waits for them. The kicked
   run may start at once, so arm a fault before the call, never between the call and the run.

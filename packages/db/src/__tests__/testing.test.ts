@@ -260,6 +260,7 @@ describe.skipIf(!hasPostgres)('a test database on Postgres', () => {
 				{ bundle: 'fabrika', name: '0015_push_subscriptions.sql' },
 				{ bundle: 'fabrika', name: '0016_notifications.sql' },
 				{ bundle: 'fabrika', name: '0017_notification_reads.sql' },
+				{ bundle: 'fabrika', name: '0018_sign_outs.sql' },
 				{ bundle: 'app', name: '20261009120000_init.sql' },
 			])
 		} finally {

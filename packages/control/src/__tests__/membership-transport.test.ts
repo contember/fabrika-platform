@@ -91,6 +91,12 @@ describe('needsMembershipTransport', () => {
 		expect(needsMembershipTransport(null)).toBe(false)
 		// The identifications at a terminal travel on the same transport (ADR-0067).
 		expect(needsMembershipTransport({ ...plain, terminal: { identify: '/identify' } })).toBe(true)
+		// So do the requests to end a person's sessions (ADR-0104 §6), the procedure's and the job's.
+		const reach = { sql: null, unscoped: {}, connect: [], issues: null }
+		for (const [site, signsOut] of [['api.account.signOut', 'self'], ['job:sign-outs', 'finish']] as const) {
+			expect(needsMembershipTransport({ ...plain, declared: { [site]: reach } })).toBe(false)
+			expect(needsMembershipTransport({ ...plain, declared: { [site]: { ...reach, signsOut } } })).toBe(true)
+		}
 	})
 
 	test('an endpoint on or in a dimension with members, or below one, needs it for its member directory; a list over one does not', () => {

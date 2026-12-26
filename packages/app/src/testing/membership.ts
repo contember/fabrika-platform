@@ -24,6 +24,7 @@ import {
 	type FindMemberResult,
 	type IamMembershipRpc,
 	iamMessageTemplate,
+	type IamSignOutRpc,
 	type InvitationAcceptance,
 	type InvitationOptions,
 	invitationOptionsProblem,
@@ -40,6 +41,7 @@ import {
 	MAX_APP_MEMBERS_PAGE,
 	MAX_LINK_CHAIN_LENGTH,
 	MAX_MEMBERSHIP_SCOPE_PART_LENGTH,
+	MAX_SIGN_OUTS_PER_HOUR,
 	type MemberItem,
 	type MembershipCaller,
 	type MembershipFailure,
@@ -56,6 +58,10 @@ import {
 	type RevokeMemberInput,
 	type RevokeMemberResult,
 	type Scope,
+	SIGN_OUT_REQUEST_TTL_SECONDS,
+	type SignOutInput,
+	type SignOutRefusal,
+	type SignOutResult,
 } from '@fabrika/auth-core'
 import { MAX_EMAIL_SUBJECT_LENGTH } from '@fabrika/email'
 import { type LabelledTestCaller, relationEntries, signedPermissions, type TestCaller, type TestScope } from './caller'
@@ -80,11 +86,13 @@ export interface DirectoryCallers {
 	all(): readonly { readonly caller: TestCaller; readonly memberships: readonly TestMembership[] }[]
 }
 
-/** A job's principal, as IAM holds it to its declaration: its actions app-wide, and the one link mount it issues. */
+/** A job's principal, as IAM holds it to its declaration: its actions app-wide, the one link mount it issues, and the sign-outs it finishes. */
 export interface KitJobCaller {
 	readonly id: string
 	readonly actions: readonly string[]
 	readonly issues: string | null
+	/** Whether it declares `signsOut: 'finish'` (ADR-0104 §6). */
+	readonly finishesSignOuts: boolean
 }
 
 /** A job's workload key (`expiresAt: null`) or a token the kit signed for it. */
@@ -108,6 +116,35 @@ export type AskedWrite =
 	| { readonly operation: 'revokeMember'; readonly principalId: string; readonly scope: Scope; readonly member: RevokeMemberInput['member'] }
 	| { readonly operation: 'issueLink'; readonly principalId: string; readonly id: string; readonly mount: string; readonly chain: readonly Scope[] }
 	| { readonly operation: 'revokeLink'; readonly principalId: string; readonly id: string }
+	| {
+		readonly operation: 'signOut'
+		/** The person who asked, also when a job finished the request. */
+		readonly principalId: string
+		/** Whose sessions ended. */
+		readonly member: string
+		readonly id: string
+		readonly via: 'procedure' | 'job'
+	}
+
+/** The browser sessions the kit's IAM holds, which a sign-out ends (ADR-0104 §6). */
+export interface KitSessions {
+	/** Whether the session `caller` signed in with still lives. */
+	live(caller: TestCaller): boolean
+	/** Ends every session of the person and every grant of an agent that works for them. Their keys stay. */
+	end(principalId: string): void
+}
+
+const NO_SESSIONS: KitSessions = { live: () => true, end: () => undefined }
+
+/** Faults of the kit's IAM when an application signs a person out: an outage a job makes up for (ADR-0104 §6). */
+export interface TestSignOuts {
+	/** Every following sign-out reaches no IAM and ends nothing. */
+	unreachable(): void
+	/** The next `count` sign-outs are carried out, and their answers are lost. */
+	loseAnswers(count: number): void
+	/** IAM answers again. */
+	heal(): void
+}
 
 /** An invitation its addressee accepted: the role it gave, in its scope, to the invited address. */
 export interface AcceptedInvitation {
@@ -117,7 +154,9 @@ export interface AcceptedInvitation {
 }
 
 export interface KitMembership {
-	readonly rpc: IamMembershipRpc
+	readonly rpc: IamMembershipRpc & IamSignOutRpc
+	/** The faults of `rpc.signOut`. */
+	readonly signOuts: TestSignOuts
 	/** Every write it allowed, in order. */
 	readonly asked: readonly AskedWrite[]
 	/** The permissions IAM signs for `caller` now: the test's grants, with the roles this stand-in assigned or revoked. */
@@ -502,9 +541,14 @@ export const TEST_ENVIRONMENT = 'test'
 
 /**
  * The directory of the kit's callers, and every write checked against the caller's grants as IAM checks it.
- * `organization` names the mailboxes IAM's configuration would; by default none.
+ * `organization` names the mailboxes IAM's configuration would; by default none. `sessions` are the ones a sign-out ends.
  */
-export function kitMembership(artifact: ContractArtifact, callers: DirectoryCallers, organization = NO_ORGANIZATION): KitMembership {
+export function kitMembership(
+	artifact: ContractArtifact,
+	callers: DirectoryCallers,
+	organization = NO_ORGANIZATION,
+	sessions = NO_SESSIONS,
+): KitMembership {
 	const asked: AskedWrite[] = []
 	const grants = new Map<string, DelegationGrant>()
 	const changes = membershipChanges(artifact, callers)
@@ -874,7 +918,92 @@ export function kitMembership(artifact: ContractArtifact, callers: DirectoryCall
 		return { ok: true }
 	}
 
-	const rpc: IamMembershipRpc = {
+	const signedOut = new Map<
+		string,
+		{ readonly principalId: string; readonly requestedBy: string; readonly confirmedAt: number; readonly byJob: boolean }
+	>()
+	const members = artifact.members
+
+	/** The people the kit signed in under `id`: two callers of one id are one person on two devices. */
+	const personOf = (id: string) => live.all().filter(({ caller }) => caller.id === id && caller.kind === 'human')
+
+	/**
+	 * Who asks to sign somebody out, as IAM resolves it: a person in their own name on a browser session that still
+	 * lives, or a job that finishes sign-outs, for the person its application names.
+	 */
+	const signOutRequester = (
+		input: SignOutInput,
+	): { readonly perms: readonly PermissionEntry[]; readonly via: 'procedure' | 'job' } | MembershipFailure => {
+		const job = input.credential === null ? undefined : callers.jobByCredential(input.app, input.credential)
+		if (job !== undefined) {
+			if (!job.finishesSignOuts) return NOT_ALLOWED
+			const active = personOf(input.requestedBy).filter(({ caller }) => !caller.disabled)
+			return { perms: active.flatMap(({ caller }) => ownPermsOf(caller)), via: 'job' }
+		}
+		const caller = memberCaller(callers, input, WRITES)
+		if (isFailure(caller)) return caller
+		const agent = input.credential !== null && callers.agentOf(input.app, input.credential) !== undefined
+		if (agent || caller.session === null || caller.terminal !== null || caller.id !== input.requestedBy) return NOT_ALLOWED
+		return sessions.live(caller) ? { perms: permsOf(caller), via: 'procedure' } : { ok: false, reason: 'invalid_token' }
+	}
+
+	/** One request ends a person's sessions once; its repeat answers the first time (ADR-0104 §6). */
+	const signOut = (input: SignOutInput): SignOutResult => {
+		const named = [input.id, input.principalId, input.requestedBy]
+		if (named.some((part) => part === '' || part.length > MAX_MEMBERSHIP_SCOPE_PART_LENGTH)) {
+			return invalid('a sign-out names its request and its people')
+		}
+		if (!Number.isSafeInteger(input.requestedAt) || input.requestedAt < 0) return invalid('a sign-out names the unix second it was asked at')
+		const requester = signOutRequester(input)
+		if ('ok' in requester) return requester
+		const refused = (reason: SignOutRefusal): SignOutResult => ({ ok: true, state: 'refused', reason })
+		const settled = signedOut.get(input.id)
+		if (settled !== undefined) {
+			return settled.principalId === input.principalId && settled.requestedBy === input.requestedBy
+				? { ok: true, state: 'confirmed', confirmedAt: settled.confirmedAt }
+				: invalid('this request was made for another person')
+		}
+		const confirmedAt = now()
+		if (requester.via === 'job' && confirmedAt - input.requestedAt > SIGN_OUT_REQUEST_TTL_SECONDS) return refused('expired')
+		const byOther = input.requestedBy !== input.principalId
+		if (byOther && (members?.signOut === undefined || !permits([...requester.perms], members.signOut))) return refused('not_allowed')
+		if (
+			personOf(input.requestedBy).length === 0
+			|| (byOther || requester.perms.length === 0)
+				&& !live.all().some(({ caller, memberships }) => caller.id === input.principalId && memberships.length > 0)
+		) {
+			return refused('not_a_member')
+		}
+		const byJob = requester.via === 'job'
+		const earlier = [...signedOut.values()].filter(({ principalId }) => principalId === input.principalId)
+		const since = Math.min(input.requestedAt, confirmedAt)
+		const ended = byJob ? earlier.find((settled) => settled.confirmedAt >= since) : undefined
+		if (ended !== undefined) return { ok: true, state: 'confirmed', confirmedAt: ended.confirmedAt }
+		const recent = earlier.filter((settled) =>
+			(settled.byJob || settled.requestedBy !== settled.principalId) && settled.confirmedAt > confirmedAt - 60 * 60
+		)
+		if ((byOther || byJob) && recent.length >= MAX_SIGN_OUTS_PER_HOUR) return { ok: true, state: 'pending' }
+		signedOut.set(input.id, { principalId: input.principalId, requestedBy: input.requestedBy, confirmedAt, byJob })
+		sessions.end(input.principalId)
+		asked.push({ operation: 'signOut', principalId: input.requestedBy, member: input.principalId, id: input.id, via: requester.via })
+		return { ok: true, state: 'confirmed', confirmedAt }
+	}
+	let signOutsUnreachable = false
+	let lostSignOutAnswers = 0
+	const signOuts: TestSignOuts = Object.freeze({
+		unreachable: () => {
+			signOutsUnreachable = true
+		},
+		loseAnswers: (count: number) => {
+			lostSignOutAnswers = count
+		},
+		heal: () => {
+			signOutsUnreachable = false
+			lostSignOutAnswers = 0
+		},
+	})
+
+	const rpc: IamMembershipRpc & IamSignOutRpc = {
 		listMembers: (input) => Promise.resolve(listMembers(artifact, live, (caller) => heldPermsOf(caller, input), input)),
 		listAppMembers: (input) => Promise.resolve(listAppMembers(artifact, live, (caller) => heldPermsOf(caller, input), input)),
 		findMember: (input) => Promise.resolve(findMember(artifact, live, (caller) => heldPermsOf(caller, input), input)),
@@ -884,6 +1013,13 @@ export function kitMembership(artifact: ContractArtifact, callers: DirectoryCall
 		revokeMember: (input) => Promise.resolve(revokeMember(input)),
 		issueLink: (input) => Promise.resolve(issueLink(input)),
 		revokeLink: (input) => Promise.resolve(revokeLink(input)),
+		signOut(input) {
+			if (signOutsUnreachable) return Promise.reject(new Error("the kit's IAM is unreachable"))
+			const result = signOut(input)
+			if (lostSignOutAnswers === 0) return Promise.resolve(result)
+			lostSignOutAnswers -= 1
+			return Promise.reject(new Error("the kit's IAM lost its answer"))
+		},
 	}
 	const seedInvitation = (scope: Scope, role: string, email: string): string => {
 		const address = invitedAddress(email)
@@ -964,6 +1100,7 @@ export function kitMembership(artifact: ContractArtifact, callers: DirectoryCall
 	}
 	return Object.freeze({
 		rpc,
+		signOuts,
 		asked,
 		permsOf,
 		ownPermsOf,

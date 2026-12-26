@@ -141,6 +141,12 @@ export const contract = app.contract((c) => ({
   `ctx.links.issue(await ctx.ref('<issuedBy>', '<dimension>', id), { mount, days })`, and `ctx.links.revoke(id)` for
   a link it issued. It is a widening for closer review. `references/public-intake.md` is the whole recipe: a public
   procedure's row, the record, the link and its e-mail, each step recorded before the next.
+- A contract that signs people out (`signsOut` in `references/endpoint.md`) has a job that asks IAM again for what it did
+  not answer: `app.cron('* * * * *', { actions: […], signsOut: 'finish' })`. For each stored request still `pending` it
+  calls `await ctx.signOuts.finish(requestId)` and writes the answer: `confirmed` with `confirmedAt` (unix seconds),
+  `refused` with a `reason` (tell whoever asked), or `pending` again, which it leaves for the next run. It names requests,
+  never people, and a repeat ends nothing twice, so running it late or twice is safe. The contract refuses the job where no
+  mutation starts a sign-out, and the approver sees it for closer review: IAM takes the application's word for who asked.
 - A job reads a file column through a capability it minted and opens a file with `ctx.files.open(ref)`, to hand it to
   another service; it removes files by deleting the rows that hold them, inside its transaction (`references/files.md`).
   The framework's own `fabrika-file-sweep` then deletes a file no column references; never write a sweep.
