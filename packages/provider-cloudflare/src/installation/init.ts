@@ -13,6 +13,7 @@
  * from the console (ADR-0029); init creates no GitHub App.
  */
 
+import { oidcClaimRule, parseOidcRequiredClaims } from '@fabrika/auth-core'
 import {
 	action,
 	branchProtectionCommand,
@@ -28,10 +29,12 @@ import {
 	ghRepoExists,
 	info,
 	type InstallationEmail,
+	OIDC_REQUIRED_CLAIMS_INPUT,
 	ok,
 	type ProtectionOutcome,
 	randomPxKey,
 	randomSecret,
+	readRequiredClaims,
 	step,
 	triggerPlatformWorkflow,
 	url,
@@ -40,7 +43,7 @@ import {
 import { NAME_PREFIX_ENV, parseNamePrefix, PLATFORM_NAMES_ENV, type PlatformNameScheme, platformNameScheme } from '../platform-names'
 import { CLOSE_HATCH_TITLE, closeHatchLines, cloudflareAdminCommand } from './admin'
 import { type CfAccount, type CfZone, findZone, listAccounts, selectAccount, verifyToken } from './cloudflare'
-import { envPath, fromEnv, openEnvFile, persistEnv } from './envfile'
+import { envPath, fromEnv, openEnvFile, persistEnv, resumedFromEnvFile } from './envfile'
 import { type InitInput, NAME_PREFIX_FLAG, parseInitAccount, parseInitArgs, PLACEHOLDER_OIDC_CLIENT_ID, rerunCommand } from './init-options'
 import { readFabrikaRef, type ScaffoldInput, scaffoldPlatformRepo, type ScaffoldResult } from './scaffold'
 
@@ -63,6 +66,8 @@ export interface Collected {
 	oidcClientId: string
 	/** Email domains admitted as a human at IAM login (self-provisioning allowlist). */
 	humanEmailDomains: string[]
+	/** The claims every OIDC sign-in's id_token must carry; absent leaves the Environment's variable as it is. */
+	oidcRequiredClaims?: string
 	/** IAM's mail transport. */
 	email: InstallationEmail
 	bootstrapAdmins: string[]
@@ -304,6 +309,7 @@ export function environmentPayload(
 					FABRIKA_IAM_HUMAN_EMAIL_DOMAINS: JSON.stringify(collected.humanEmailDomains),
 				}
 				: {}),
+			...(collected.oidcRequiredClaims === undefined ? {} : { [OIDC_REQUIRED_CLAIMS_INPUT]: collected.oidcRequiredClaims }),
 			// The same first-admin emails admit the operator to IAM itself (its own bootstrap hatch).
 			FABRIKA_IAM_BOOTSTRAP_ADMINS: JSON.stringify(collected.bootstrapAdmins),
 		},
@@ -389,6 +395,7 @@ async function collect(input: InitInput, cfAccount: CfAccount, effects: InitEffe
 	// One read of the Environment serves both: the names and the prefix an existing installation was created with.
 	let variables: ReturnType<InitEffects['environmentVariables']> | undefined
 	const environment = { environmentVariables: (repo: string, name: string) => (variables ??= effects.environmentVariables(repo, name)) }
+	const requiredClaims = await ensureRequiredClaims(input, input.requiredClaims, environment)
 	const platformNames = await ensurePlatformNames(input, ENVIRONMENT_SOURCE, environment)
 	const namePrefix = await ensureNamePrefix(input, environment)
 
@@ -406,10 +413,54 @@ async function collect(input: InitInput, cfAccount: CfAccount, effects: InitEffe
 		oidcIssuer: oidc?.issuer ?? '',
 		oidcClientId: oidc?.clientId ?? '',
 		humanEmailDomains: oidc === undefined ? [] : [...oidc.humanEmailDomains],
+		...(requiredClaims === undefined ? {} : { oidcRequiredClaims: requiredClaims }),
 		email: input.email,
 		bootstrapAdmins: [...input.bootstrapAdmins],
 		platformNames,
 		namePrefix,
+	}
+}
+
+/**
+ * The claims an OIDC sign-in must carry (`FABRIKA_IAM_OIDC_REQUIRED_CLAIMS`), to write to the Environment; `undefined`
+ * leaves its variable as it is. Claims this run's own environment names replace whatever the Environment holds. Ones an
+ * earlier run saved may be older than the Environment's (an organization taken off the list there) or newer (a run that
+ * stopped before it wrote them), so where the two differ the run is refused and the operator names the ones that hold.
+ * Where they agree nothing is written, so a change made in the Environment while this run goes on stays.
+ */
+export async function ensureRequiredClaims(
+	input: Pick<InitInput, 'account' | 'repo'>,
+	asked: string | undefined,
+	effects: Pick<InitEffects, 'environmentVariables'>,
+): Promise<string | undefined> {
+	if (asked === undefined || resumedFromEnvFile(OIDC_REQUIRED_CLAIMS_INPUT)) {
+		const variables = await effects.environmentVariables(input.repo, input.account)
+		const where = `the ${input.account} Environment on ${input.repo}`
+		const held = heldClaims(variables?.[OIDC_REQUIRED_CLAIMS_INPUT], where)
+		if (held !== undefined && (asked === undefined || oidcClaimRule(parseOidcRequiredClaims(held)) === oidcClaimRule(parseOidcRequiredClaims(asked)))) {
+			ok(`Claims a sign-in must carry: as ${where} has them.`)
+			return undefined
+		}
+		if (asked === undefined) return undefined
+		if (held !== undefined) {
+			throw new Error(
+				`${OIDC_REQUIRED_CLAIMS_INPUT} differs between the installer env file and ${where}. `
+					+ 'Set it in the environment of this run to the claims a sign-in must carry; both then take that value.',
+			)
+		}
+	}
+	await persistEnv(OIDC_REQUIRED_CLAIMS_INPUT, asked)
+	ok(`Claims a sign-in must carry: ${[...parseOidcRequiredClaims(asked).keys()].join(', ')}.`)
+	return asked
+}
+
+/** The claims the Environment holds, checked as this run's own are. */
+function heldClaims(value: string | undefined, where: string): string | undefined {
+	try {
+		return readRequiredClaims({ [OIDC_REQUIRED_CLAIMS_INPUT]: value }).requiredClaims
+	} catch (error) {
+		const why = error instanceof Error ? error.message : 'it cannot be read'
+		throw new Error(`In ${where}, ${why}. Set ${OIDC_REQUIRED_CLAIMS_INPUT} in the environment of this run to replace it.`)
 	}
 }
 

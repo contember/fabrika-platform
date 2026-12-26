@@ -36,7 +36,7 @@ import {
 } from '../totp'
 import { readForm, redirectHeaders, sameOrigin, stringValue } from './http'
 import type { AuthEnv } from './oidc-flight'
-import { challengePage, type PendingLogin, readPendingLogin } from './second-factor-challenge'
+import { challengePage, claimRule, type PendingLogin, readPendingLogin } from './second-factor-challenge'
 import { administersIam, type CurrentLogin, currentLogin, issueSession, refuseLogin } from './sessions'
 
 /** Codes one account may try in a window before the next waits out the block: a burst, not a person mistyping. */
@@ -77,12 +77,14 @@ export async function handleSecondFactor(
 			() => authFailurePage(readerFailure(), { kind: 'second_factor_expired' }, 400),
 		)
 	}
-	// The held login is up to five minutes old: a principal disabled, or a method switched off, since then signs in no more.
+	// The held login is up to five minutes old: a principal disabled or a method switched off since then signs in no more,
+	// and an OIDC sign-in whose token met another rule than the one in force now (`OIDC_REQUIRED_CLAIMS`) starts again.
 	const principal = await services.repositories.principals.getPrincipalById(pending.principalId)
 	const methodEnabled = pending.authenticationMethod === 'oidc'
 		? services.config.authentication.oidc.enabled
 		: services.config.authentication.password.enabled
-	if (principal === null || principal.disabled_at !== null || !methodEnabled) {
+	const ruleHolds = pending.authenticationMethod !== 'oidc' || pending.claimRule === await claimRule(services)
+	if (principal === null || principal.disabled_at !== null || !methodEnabled || !ruleHolds) {
 		return refuseLogin(
 			services,
 			request,

@@ -21,6 +21,7 @@ import {
 	readEnv,
 	readFlag,
 	readInstallationEmail,
+	readRequiredClaims,
 	refuseFlags,
 	requiredSetting,
 	setting,
@@ -74,6 +75,11 @@ export interface InitInput {
 	readonly namePrefix: string
 	/** Absent when OIDC login is not enabled. */
 	readonly oidc?: OidcInput
+	/**
+	 * The claims every OIDC sign-in's id_token must carry, as the Environment stores them. Environment only; absent for
+	 * none. Read with OIDC off as well: IAM reads the Environment's value then too, and refuses one it cannot read.
+	 */
+	readonly requiredClaims?: string
 	readonly passwordEnabled: boolean
 	/** IAM's mail transport; the provider's variables come from the environment only. */
 	readonly email: InstallationEmail
@@ -250,6 +256,7 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 		),
 		unattended: argv.includes(UNATTENDED_FLAG),
 		...(methods.oidcEnabled ? { oidc: readOidc(argv, env) } : {}),
+		...readRequiredClaims(env),
 		...(accountId === undefined ? {} : { accountId }),
 	}
 }

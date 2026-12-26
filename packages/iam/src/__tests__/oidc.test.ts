@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { createLocalJWKSet, exportJWK, generateKeyPair, type JSONWebKeySet, type JWTPayload, SignJWT } from 'jose'
-import { generatePkce, OidcClient, type OidcConfig, type OidcMetadata, randomToken } from '../oidc'
+import { generatePkce, type IdTokenVerification, OidcClient, type OidcConfig, type OidcMetadata, randomToken } from '../oidc'
 
 const ISSUER = 'https://idp.test'
 const METADATA: OidcMetadata = {
@@ -16,7 +16,10 @@ const CONFIG: OidcConfig = {
 	redirectUri: 'https://iam.test/auth/callback',
 	scopes: '',
 	requireVerifiedEmail: true,
+	requiredClaims: new Map(),
 }
+/** What the client answers for a token it refuses on its signature, issuer, audience or e-mail. */
+const INVALID: IdTokenVerification = { ok: false, reason: 'invalid' }
 
 // A local key + JWKS so verifyIdToken runs the real jose verification without network.
 const { publicKey, privateKey } = await generateKeyPair('RS256')
@@ -141,55 +144,55 @@ describe('verifyIdToken', () => {
 	test('optional verification claims retain legacy tolerance but never override an invalid identity', async () => {
 		for (const email_verified of [null, 1, 'TRUE', {}]) {
 			const token = await signIdToken({ sub: '', email: '', email_verified, extra: true })
-			expect(await oidc({ requireVerifiedEmail: false }).verifyIdToken(token)).toEqual({ sub: '', email: '' })
-			expect(await oidc().verifyIdToken(token)).toBeNull()
+			expect(await oidc({ requireVerifiedEmail: false }).verifyIdToken(token)).toEqual({ ok: true, identity: { sub: '', email: '' } })
+			expect(await oidc().verifyIdToken(token)).toEqual(INVALID)
 		}
 		const explicitFalse = await signIdToken({ sub: 's', email: 'e', email_verified: 'false' })
-		expect(await oidc({ requireVerifiedEmail: false }).verifyIdToken(explicitFalse)).toBeNull()
+		expect(await oidc({ requireVerifiedEmail: false }).verifyIdToken(explicitFalse)).toEqual(INVALID)
 		const malformedEmail = await signIdToken({ sub: 's', email: 42, email_verified: true })
-		expect(await oidc().verifyIdToken(malformedEmail)).toBeNull()
+		expect(await oidc().verifyIdToken(malformedEmail)).toEqual(INVALID)
 	})
 
 	test('accepts a valid, email-verified token', async () => {
 		const token = await signIdToken({ sub: 's-1', email: 'a@b.cz', email_verified: true })
-		expect(await oidc().verifyIdToken(token)).toEqual({ sub: 's-1', email: 'a@b.cz' })
+		expect(await oidc().verifyIdToken(token)).toEqual({ ok: true, identity: { sub: 's-1', email: 'a@b.cz' } })
 	})
 
 	test('accepts the string "true" form of email_verified', async () => {
 		const token = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: 'true' })
-		expect(await oidc().verifyIdToken(token)).toEqual({ sub: 's', email: 'a@b.cz' })
+		expect(await oidc().verifyIdToken(token)).toEqual({ ok: true, identity: { sub: 's', email: 'a@b.cz' } })
 	})
 
 	test('rejects an unverified email when verification is required', async () => {
 		const token = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: false })
-		expect(await oidc().verifyIdToken(token)).toBeNull()
+		expect(await oidc().verifyIdToken(token)).toEqual(INVALID)
 	})
 
 	test('with requireVerifiedEmail=false, a MISSING claim is accepted but an explicit false is still rejected', async () => {
 		const lenient = oidc({ requireVerifiedEmail: false })
 		const missing = await signIdToken({ sub: 's', email: 'a@b.cz' })
-		expect(await lenient.verifyIdToken(missing)).toEqual({ sub: 's', email: 'a@b.cz' })
+		expect(await lenient.verifyIdToken(missing)).toEqual({ ok: true, identity: { sub: 's', email: 'a@b.cz' } })
 		const explicitFalse = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: false })
-		expect(await lenient.verifyIdToken(explicitFalse)).toBeNull()
+		expect(await lenient.verifyIdToken(explicitFalse)).toEqual(INVALID)
 	})
 
 	test('rejects a wrong audience', async () => {
 		const token = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: true }, { audience: 'other' })
-		expect(await oidc().verifyIdToken(token)).toBeNull()
+		expect(await oidc().verifyIdToken(token)).toEqual(INVALID)
 	})
 
 	test('rejects a wrong issuer (must match the discovered issuer)', async () => {
 		const token = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: true }, { issuer: 'https://evil.example' })
-		expect(await oidc().verifyIdToken(token)).toBeNull()
+		expect(await oidc().verifyIdToken(token)).toEqual(INVALID)
 	})
 
 	test('rejects a missing email', async () => {
 		const token = await signIdToken({ sub: 's', email_verified: true })
-		expect(await oidc().verifyIdToken(token)).toBeNull()
+		expect(await oidc().verifyIdToken(token)).toEqual(INVALID)
 	})
 
 	test('rejects garbage', async () => {
-		expect(await oidc().verifyIdToken('not.a.jwt')).toBeNull()
+		expect(await oidc().verifyIdToken('not.a.jwt')).toEqual(INVALID)
 	})
 })
 
@@ -275,7 +278,7 @@ describe('discovery', () => {
 			// jose's remote JWKS fetch sends `redirect: 'manual'` itself; this pins that across upgrades.
 			const client = new OidcClient(CONFIG, { metadata: { ...METADATA, jwksUri: `${idp.origin}/jwks` } })
 			const token = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: true })
-			expect(await client.verifyIdToken(token)).toBeNull()
+			expect(await client.verifyIdToken(token)).toEqual(INVALID)
 			expect(idp.arrivals).toEqual([])
 		} finally {
 			await idp.stop()

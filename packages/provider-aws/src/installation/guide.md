@@ -63,7 +63,8 @@ is finished by running the same command again, with the same choices. One that s
 created is finished by `platform upgrade` instead (below), which the install's refusal says.
 
 People sign in with a password unless you name `--auth-methods`. OIDC takes `--oidc-issuer`, `--oidc-client-id` and
-`FABRIKA_IAM_OIDC_CLIENT_SECRET` in the environment. Mail takes `--email-provider` and its variables; to keep it in
+`FABRIKA_IAM_OIDC_CLIENT_SECRET` in the environment. To admit accounts of one organization only, set
+`FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` too, for Google `{"hd":"example.com"}`. Mail takes `--email-provider` and its variables; to keep it in
 the account, send it through SES (next section).
 
 ## Send mail through Amazon SES
@@ -213,6 +214,15 @@ with its lock, days and copy region) and the audit bucket's days (or `off`, [The
 included: it writes the record back. The ranges must be the networks' own, the hosts, the environment's name and the
 retentions the ones the installation holds, and the settings the ones its stacks were last applied with, or it refuses.
 A sign-in method or a mailer you changed by hand stays as you set it.
+
+To admit accounts of one organization only on an installation that signs people in with OIDC, write the claims its
+provider's token must carry, then run `platform upgrade`, which starts IAM with them:
+
+```bash
+aws ssm put-parameter --region <region> --name /fabrika/platform/iam/OIDC_REQUIRED_CLAIMS --type SecureString \
+  --value '{"hd":"example.com"}'
+```
+
 Name a certificate (`--control-certificate=<ARN>`, after renewing it under a new ARN), `--mcp-authoring`,
 `--ses-identity`, a retention or a setting of availability and backups to change it; the run names the change before it asks. A changed network range, host or environment name is refused: those
 would replace the networks or rewrite what every service derives. An upgrade requests no certificate: each one, the

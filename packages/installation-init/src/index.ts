@@ -13,15 +13,20 @@ export {
 	AUTH_METHODS_FLAG,
 	type AuthMethods,
 	checkedOidcIssuer,
+	checkRequiredClaimsKept,
 	OIDC_CLIENT_ID_FLAG,
 	OIDC_CLIENT_ID_INPUT,
 	OIDC_CLIENT_SECRET_INPUT,
 	OIDC_ISSUER_FLAG,
 	OIDC_ISSUER_INPUT,
+	OIDC_REQUIRED_CLAIMS_INPUT,
 	type OidcClient,
 	readAuthMethods,
 	readInstallationAuthentication,
+	readRequiredClaims,
+	readRequiredClaimsRemoval,
 	refuseFlags,
+	REMOVE_OIDC_REQUIRED_CLAIMS_FLAG,
 } from './auth-methods'
 export { CHECKOUT_FLAG, sidecarCheckoutDir } from './checkout'
 export { type Confirmations, confirmations, UNATTENDED_FLAG } from './confirmations'
@@ -142,6 +147,7 @@ export {
 	deriveIamProxySecret,
 	IAM_OAUTH_CONFIG_VARIABLE,
 	IAM_OIDC_CLIENT_SECRET_VARIABLE,
+	IAM_OIDC_REQUIRED_CLAIMS_VARIABLE,
 	INSTALLATION_SECRET_VARIABLES,
 	type InstallationAuthentication,
 	installationServiceEnvironment,
