@@ -64,7 +64,9 @@ created is finished by `platform upgrade` instead (below), which the install's r
 
 People sign in with a password unless you name `--auth-methods`. OIDC takes `--oidc-issuer`, `--oidc-client-id` and
 `FABRIKA_IAM_OIDC_CLIENT_SECRET` in the environment. To admit accounts of one organization only, set
-`FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` too, for Google `{"hd":"example.com"}`. Mail takes `--email-provider` and its variables; to keep it in
+`FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` too, for Google `{"hd":"example.com"}`. `email` beside either lets people sign in with a
+link or a code sent by e-mail, once an administrator allows it in the console (Settings → Sign-in by e-mail); it needs a
+mail provider. Mail takes `--email-provider` and its variables; to keep it in
 the account, send it through SES (next section).
 
 ## Send mail through Amazon SES

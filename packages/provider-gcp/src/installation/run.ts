@@ -102,6 +102,7 @@ export async function runGcpPlatform(run: GcpPlatformRun): Promise<boolean> {
 			const methods = [
 				...(authentication.passwordEnabled ? ['password'] : []),
 				...(oidc === undefined ? [] : [`oidc with ${oidc.requiredClaims ?? 'no required claims'}`]),
+				...(authentication.emailSignIn === undefined ? [] : ['email']),
 			]
 			const mail = email.kind === 'none' ? 'none' : email.variables.get('FABRIKA_EMAIL_PROVIDER') ?? 'a provider'
 			log(`gcp: sign-in by ${methods.join(' and ')}; mail: ${mail}`)
