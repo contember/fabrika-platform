@@ -28,6 +28,8 @@ export interface FileRef {
 	 * recorded none.
 	 */
 	readonly sha256: string | null
+	/** Present when nobody verified the file's type (`opaque: true` kinds): a screen warns before it offers the download. */
+	readonly opaque?: true
 }
 
 /** What `file()` adds to its schema: the kind of file it holds. */

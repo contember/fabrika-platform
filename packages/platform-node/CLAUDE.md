@@ -193,6 +193,9 @@ Read this before moving a service onto this driver.
   `S3BlobStore` also implements `FileObjectStore`: `write` counts the bytes in a transform that errors past
   `maxBytes`, which cancels the body and fails the upload, then deletes the key; `read` is one HEAD (`stat`)
   for the size and type, then the stream.
+- **A ranged read proves its answer** (`object-range.ts`, all three HTTP stores): a 206 whose `Content-Range` is exactly the
+  range asked for. A 200 is a store that ignored the range, a 416 or a cut range an object that does not hold it: each
+  is `ObjectRangeError`. The object's size comes from `Content-Range`, never from `Content-Length`.
 - **One parser of a storage connection** (`storage-connection.ts`): `parseStorageConnection(variables, prefix, …)`
   reads `<prefix>_BUCKET`, `_ENDPOINT`, `_REGION`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_ADDRESSING` and
   `_CREDENTIALS` for the application's files, Control's run logs and Operations' payloads; `S3BlobStore.open` builds

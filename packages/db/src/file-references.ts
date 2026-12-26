@@ -3,6 +3,7 @@
 // reference is a frozen object of the file's metadata, registered here with the work it belongs to: a reference of
 // another request, or one read under an action that does not read the file, is refused where it is written or served.
 
+import { OPAQUE_FILE_TYPE } from '@fabrika/auth-core'
 import { freeze } from './builtins'
 import type { StoredFileMeta, StoredFileStatus } from './stored-files'
 
@@ -18,6 +19,8 @@ export interface FileReference {
 	 * guessed content, and for a migrated file that came without one.
 	 */
 	readonly sha256: string | null
+	/** Present when nobody verified the file's type: its `type` is then `application/octet-stream`, and it is only downloaded. */
+	readonly opaque?: true
 }
 
 /** Whose a reference is, and what it lets that work do. */
@@ -41,16 +44,19 @@ const setReadable: (this: WeakMap<object, Set<string>>, key: object, value: Set<
 
 /**
  * A reference to a file for `holder`; only `@fabrika/db` and the framework mint one. A `readable` one also lets its
- * holder write the file into a column, serve it and open it, through any reference to the same file.
+ * holder write the file into a column, serve it and open it, through any reference to the same file. `opaque` says the
+ * file's kind is; a file it stored before it became one loses its verified type here, as its download does.
  */
-export function fileReference(meta: StoredFileMeta, holder: object, readable: boolean): FileReference {
+export function fileReference(meta: StoredFileMeta, holder: object, readable: boolean, opaque: boolean): FileReference {
+	const unverified = opaque || meta.type === OPAQUE_FILE_TYPE
 	const reference: FileReference = freeze({
 		id: meta.id,
 		name: meta.name,
-		type: meta.type,
+		type: unverified ? OPAQUE_FILE_TYPE : meta.type,
 		size: meta.size,
 		status: meta.status,
 		sha256: readable ? meta.sha256 : null,
+		...(unverified ? { opaque: true } : {}),
 	})
 	apply(setHolding, holdings, [reference, freeze({ id: meta.id, kind: meta.kind, holder, readable })])
 	if (readable) {

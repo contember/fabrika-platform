@@ -216,6 +216,29 @@ A link holder's client has a key, which never goes into a URL: a link page uses 
 api.tasks.get>` and `InputOf<typeof api.tasks.create>` of `@fabrika/app/client` name a procedure's answer and input for
 a view that maps them.
 
+## Video, audio, and files nobody can verify
+
+`types` lists only types the framework verifies from the first bytes: `image/png`, `image/jpeg`, `image/gif`,
+`image/webp`, `image/heic`, `application/pdf`, `application/zip`, `application/gzip`, the Office Open XML types,
+`application/msword`, `application/vnd.ms-excel`, `video/mp4`, `video/quicktime`, `video/webm`, `audio/mp4`,
+`audio/x-m4a`, `audio/mpeg`, `audio/wav`, `audio/x-wav`, the text types and the XML types. An upload is refused (415)
+when the type the browser gave it is not listed, or its bytes are not of it. Browsers call an `.m4a` file `audio/x-m4a`
+and may call a `.wav` one `audio/x-wav`, so list both names of each.
+
+- `ranges: true` lets a `GET` query that answers the file answer one byte range of it, e.g.
+  `c.files({ types: ['video/mp4', 'video/webm', 'audio/mp4', 'audio/x-m4a'], maxBytes: 50331648, ranges: true })`, whose
+  query's `.url(input)` is the `src` of a `<video>`. Declare it for everything a page plays: a browser seeks by ranges,
+  and Safari does not play an MP4 without them. A player sends many ranges, and each is a call of its own: it is
+  authorized again, runs the handler again and counts against the query's `limits.perMinute`, so give a played file's
+  query room and keep its handler to one read. A mutation that answers a file (a `POST`) has no ranges.
+- `opaque: true` admits any bytes, in place of `types`, e.g. `c.files({ opaque: true, maxBytes: 50331648 })`: the
+  claimed type is dropped, the file is always an `application/octet-stream` attachment, and its reference carries
+  `opaque: true`. Return that flag in the procedure's output (`opaque: z.optional(z.literal(true))`) and let the screen
+  warn before it offers the download. Never infer a type from the file's name to show it. With `scan: true` an opaque
+  file is served only after a clean scan, like any other.
+- HEIC images, video and audio are attachments like every other file that is not an inert image: a page embeds a
+  recording with `<video>` or `<audio>`, and no browser but Safari shows HEIC.
+
 ## From a handler or a job: `ctx.files`
 
 `ctx.files` of a mutation, a webhook, a job and a job's `tx` has two calls; a query's has `open` only:

@@ -673,8 +673,8 @@ class SurfaceReader {
 	// ── Sections ────────────────────────────────────────────────────────────────────────────────
 
 	/**
-	 * `c.files({ … })`: a kind of stored file. Every option but `types`, `maxBytes`, `scan` and `inline` is unknown, as the kit
-	 * records it, so `buildArtifact` refuses a file collection's `owner` in its own words.
+	 * `c.files({ … })`: a kind of stored file. Every option the kit does not name is unknown, as the kit records it, so
+	 * `buildArtifact` refuses a file collection's `owner` in its own words.
 	 */
 	#files(value: LiteralValue, form: Form): FileKind {
 		const at =
@@ -683,12 +683,18 @@ class SurfaceReader {
 		const options = builderOptions(kind, at, 'c.files')
 		const scan = options.get('scan')
 		const inline = options.get('inline')
+		const opaque = options.get('opaque')
+		const ranges = options.get('ranges')
+		const types = options.get('types')
 		return {
 			kind: 'file-kind',
-			types: texts(options.get('types'), at, 'types'),
+			// An opaque kind names no types, and `buildArtifact` refuses any other kind without them.
+			types: types === undefined ? undefined : texts(types, at, 'types'),
 			maxBytes: numeric(options.get('maxBytes'), at, 'maxBytes'),
 			scan: scan === undefined ? undefined : boolean(scan, 'scan'),
 			inline: inline === undefined ? undefined : boolean(inline, 'inline'),
+			opaque: opaque === undefined ? undefined : boolean(opaque, 'opaque'),
+			ranges: ranges === undefined ? undefined : boolean(ranges, 'ranges'),
 			unknownOptions: optionKeys(options, 'fileKind'),
 		}
 	}

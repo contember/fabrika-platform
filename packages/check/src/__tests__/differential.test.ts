@@ -36,6 +36,8 @@ import { contract as visitorIntakeContract } from '../../../app/src/__tests__/fi
 import { tables as visitorIntakeTables } from '../../../app/src/__tests__/fixtures/visitor-intake/src/db/tables'
 import { contract as kitContract } from '../../../app/src/__tests__/kit-fixture/fabrika.contract'
 import { tables as kitTables } from '../../../app/src/__tests__/kit-fixture/src/db/tables'
+import { contract as mediaContract } from '../../../app/src/__tests__/media-fixture/fabrika.contract'
+import { tables as mediaTables } from '../../../app/src/__tests__/media-fixture/src/db/tables'
 import { contract as publicContract } from '../../../app/src/__tests__/public-fixture/fabrika.contract'
 import { tables as publicTables } from '../../../app/src/__tests__/public-fixture/src/db/tables'
 import { contract as storedFilesContract } from '../../../app/src/__tests__/stored-files-fixture/fabrika.contract'
@@ -212,6 +214,11 @@ const fixtures: readonly Fixture[] = [
 		evaluated: () => compileContract(storedFilesContract, storedFilesTables),
 	},
 	{
+		name: '@fabrika/app media (file kinds that are opaque or answer byte ranges, read from source)',
+		root: join(APP_TESTS, 'media-fixture'),
+		evaluated: () => compileContract(mediaContract, mediaTables),
+	},
+	{
 		name: "@fabrika/app owned-catalog (database: 'owned'; its src/db/tables.ts, which the reader cannot read, is not read)",
 		root: join(APP_TESTS, 'fixtures', 'owned-catalog'),
 		evaluated: () => compileContract(ownedCatalogContract, {}),
@@ -277,6 +284,7 @@ const MISTAKES: Readonly<Record<string, string>> = {
 	'22-app-caller-on-rpc-mount.ts': "fabrika.contract.ts:30:40 'app:billing' is not a caller of an RPC mount",
 	'23-member-access-in-export.ts': 'fabrika.contract.ts:36:55 an export procedure names its action',
 	'24-unsupported-locale.ts': "fabrika.contract.ts:6:10 locale is 'de'",
+	'25-opaque-kind-with-types.ts': "files 'originals': is opaque and names types: an opaque kind verifies none (allowed: types, or opaque: true)",
 }
 
 /** The first refusal, as a finding line without its rule id and allowed form, or as a compile problem. */

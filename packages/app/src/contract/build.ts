@@ -61,6 +61,7 @@ import {
 	MESSAGE_KINDS,
 	type MessageKind,
 	type MountArtifact,
+	OPAQUE_FILE_TYPE,
 	type OutputShape,
 	parseEgressEntry,
 	planEndpoint,
@@ -2286,25 +2287,38 @@ class ArtifactBuilder {
 
 	// ── Sections ────────────────────────────────────────────────────────────────────────────────
 
-	/** The media types, the scan and the inline serving of a file kind: exact types, a scan that can vouch for each file. */
-	#fileTypes(where: string, declared: Pick<FileKindDeclaration, 'types' | 'maxBytes' | 'scan' | 'inline'>): void {
-		this.#unique(where, 'types', declared.types)
-		for (const type of declared.types) {
+	/** An opaque kind verifies no type and shows no file, so it names neither. */
+	#opaqueFiles(where: string, declared: FileKindDeclaration): void {
+		if (declared.types !== undefined) {
+			this.#problem(where, 'is opaque and names types: an opaque kind verifies none (allowed: types, or opaque: true)')
+		}
+		if (declared.inline !== undefined) {
+			this.#problem(
+				where,
+				'is opaque and names inline: a file of a type nobody verified is only ever an attachment (allowed: opaque: true without inline)',
+			)
+		}
+	}
+
+	/** The media types and the inline serving of a file kind: exact types, a scan that can vouch for each file. */
+	#fileTypes(where: string, declared: FileKindDeclaration, types: readonly string[]): void {
+		this.#unique(where, 'types', types)
+		for (const type of types) {
 			if (!MIME_TYPE.test(type)) {
 				this.#problem(where, `'${type}' is not an exact media type (allowed: 'image/png'; no wildcards or parameters)`)
 			}
 		}
-		if (declared.types.length === 0) {
-			this.#problem(where, 'admits no media type (allowed: types: [<exact media types>])')
+		if (types.length === 0) {
+			this.#problem(where, 'admits no media type (allowed: types: [<exact media types>]; or opaque: true for any bytes, only ever downloaded)')
 		}
-		if (declared.scan !== undefined && typeof declared.scan !== 'boolean') {
-			this.#problem(where, 'scan is true or false')
+		if (types.includes(OPAQUE_FILE_TYPE)) {
+			this.#problem(where, `admits '${OPAQUE_FILE_TYPE}', which names no type to verify (allowed: opaque: true in place of types)`)
 		}
 		if (declared.inline !== undefined && typeof declared.inline !== 'boolean') {
 			this.#problem(where, 'inline is true or false')
 		}
 		const shown = inlineFileTypes('inline-file')
-		for (const type of declared.inline === true ? declared.types.filter((candidate) => !shown.includes(candidate)) : []) {
+		for (const type of declared.inline === true ? types.filter((candidate) => !shown.includes(candidate)) : []) {
 			this.#problem(
 				where,
 				`is served inline and admits '${type}', which a browser could run or render as a page (allowed: ${
@@ -2312,11 +2326,20 @@ class ArtifactBuilder {
 				}; or leave out inline, so each file is an attachment)`,
 			)
 		}
-		for (const type of declared.scan === true ? declared.types.filter((candidate) => FILE_LIMITS.unscannedTypes.includes(candidate)) : []) {
+		for (const type of declared.scan === true ? types.filter((candidate) => FILE_LIMITS.unscannedTypes.includes(candidate)) : []) {
 			this.#problem(
 				where,
 				`scans its files and admits '${type}', an archive the framework does not open, so no scan can vouch for its contents (allowed: application/zip, which the framework checks entry by entry)`,
 			)
+		}
+	}
+
+	/** The options of any file kind, whatever its files are. */
+	#fileOptions(where: string, declared: FileKindDeclaration): void {
+		for (const option of ['scan', 'opaque', 'ranges'] as const) {
+			if (declared[option] !== undefined && typeof declared[option] !== 'boolean') {
+				this.#problem(where, `${option} is true or false`)
+			}
 		}
 		if (declared.scan === true && declared.maxBytes > FILE_LIMITS.maxScannedBytes) {
 			this.#problem(
@@ -2326,7 +2349,7 @@ class ArtifactBuilder {
 		}
 	}
 
-	/** The file kinds (`c.files({ types, maxBytes, scan?, inline? })`), before the mounts that name them. */
+	/** The file kinds (`c.files({ … })`), before the mounts that name them. */
 	#readFileKinds(): Record<string, FileKindArtifact> {
 		const kinds: Record<string, FileKindArtifact> = {}
 		for (const [name, declared] of Object.entries(this.#contract.files)) {
@@ -2353,12 +2376,21 @@ class ArtifactBuilder {
 					`admits ${declared.maxBytes} bytes per file, more than the ${PROCEDURE_LIMITS.maxFileBodyBytes} bytes a request may carry (allowed: maxBytes: ${PROCEDURE_LIMITS.maxFileBodyBytes} or less)`,
 				)
 			}
-			this.#fileTypes(where, declared)
+			this.#fileOptions(where, declared)
+			const opaque = declared.opaque === true
+			const types = declared.types ?? []
+			if (opaque) {
+				this.#opaqueFiles(where, declared)
+			} else {
+				this.#fileTypes(where, declared, types)
+			}
 			kinds[name] = {
-				types: [...declared.types],
+				types: opaque ? [OPAQUE_FILE_TYPE] : [...types],
 				maxBytes: declared.maxBytes,
 				...(declared.scan === true ? { scan: true } : {}),
-				...(declared.inline === true ? { inline: true } : {}),
+				...(!opaque && declared.inline === true ? { inline: true } : {}),
+				...(opaque ? { opaque: true } : {}),
+				...(declared.ranges === true ? { ranges: true } : {}),
 			}
 		}
 		return kinds

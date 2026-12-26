@@ -66,7 +66,7 @@ export const BUILDER_FIELDS: Readonly<Record<Builder, BuilderFields>> = {
 	webhook: { options: ['scheme', 'boundTo', 'actions', 'input', 'limits'], owned: ['kind', 'path'] },
 	relay: { options: ['methods', 'actions', 'steps', 'limits', 'issuers'], owned: ['kind', 'prefix'] },
 	step: { options: ['input', 'output', 'limits'], owned: [] },
-	fileKind: { options: ['types', 'maxBytes', 'scan', 'inline'], owned: ['kind'] },
+	fileKind: { options: ['types', 'maxBytes', 'scan', 'inline', 'opaque', 'ranges'], owned: ['kind'] },
 	cron: { options: ['actions', 'limits', 'retries'], owned: ['kind', 'schedule'] },
 	export: { options: ['version', 'consumers', 'audience', 'procedures'], owned: ['kind'] },
 	attachment: { options: ['format', 'filename', 'row', 'maxBytes', 'maxRows'], owned: [] },
@@ -355,17 +355,23 @@ export interface RelayStepDeclaration<S> extends OptionsRecord {
 }
 
 /**
- * A file kind (`c.files({ types, maxBytes, scan?, inline? })`, no `owner`): a class of stored files a table's file column holds.
+ * A file kind (`c.files({ types, maxBytes, scan?, inline?, ranges? })`, or `opaque: true` in place of `types`; no `owner`): a class
+ * of stored files a table's file column holds.
  * It has no owner, no actions and no endpoint.
  */
 export interface FileKindDeclaration extends OptionsRecord {
 	readonly kind: 'file-kind'
-	readonly types: readonly string[]
+	/** Absent on an opaque kind. */
+	readonly types: readonly string[] | undefined
 	readonly maxBytes: number
 	/** Every file waits `quarantined` until the scan gives it a clean verdict; a byte consumer answers 409 until then. */
 	readonly scan?: boolean
 	/** Its files are shown, not downloaded: only inert images and the XML documents a machine reads. */
 	readonly inline?: boolean
+	/** Any bytes, of a type nobody verified: always an attachment, never beside `types` or `inline`. */
+	readonly opaque?: boolean
+	/** A `GET` of its file answers one byte range: what a media player seeks with. */
+	readonly ranges?: boolean
 }
 
 export interface CronDeclaration extends OptionsRecord {

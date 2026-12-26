@@ -59,6 +59,11 @@ import {
 	token,
 	workloadTokensFor,
 } from './fixtures/implement/harness'
+import { behindWorkerProxy, withdraw } from './fixtures/media-proxies'
+import { describeMediaRanges } from './fixtures/media-ranges'
+import { describeObjectRanges, writingBucket } from './fixtures/object-ranges'
+import { describeRangeAnswers } from './fixtures/range-answers'
+import { MEDIA_ROOT, mediaApp } from './media-fixture/src/app'
 
 const FIXTURE_ROOT = join(import.meta.dir, 'cloudflare-fixture')
 const WORKSPACE = { type: 'workspace', value: 'w1' }
@@ -539,6 +544,41 @@ describe('boot on SQLite', () => {
 			"files 'documents' declares scan: true; no malware scanner runs on Cloudflare, so a scanning file kind is not served there",
 		)
 	})
+})
+
+const rangedBucket = async () => {
+	const testEnv = await createTestEnv({ bindings: { FILES: 'r2' } })
+	const store = r2FileObjectStore(testEnv.env['FILES'])
+	if (store === undefined) throw new Error('FILES is not a bucket')
+	return writingBucket(store, async () => testEnv.dispose())
+}
+describeObjectRanges('R2', rangedBucket)
+describeRangeAnswers('R2', rangedBucket)
+
+describeMediaRanges('behind the proxy Worker, in the Durable Object, from R2', async () => {
+	const implementation = mediaApp()
+	const approvedContract = encodedArtifactJson(compileContract(implementation.contract, implementation.database?.tables ?? {}))
+	const worker = createContractWorker(() => Promise.resolve({ default: implementation }), {
+		migrations: await applicationMigrations(MEDIA_ROOT),
+		approvedContract,
+	})
+	const testEnv = await createTestEnv({
+		clock: new TestClock(Date.now() - 60 * 60_000),
+		worker: { default: worker, [CLOUDFLARE_APPLICATION_CLASS]: FabrikaApplication },
+		bindings: {
+			[CLOUDFLARE_APPLICATION_BINDING]: { type: 'durable-object', className: CLOUDFLARE_APPLICATION_CLASS },
+			[CLOUDFLARE_FILES_BINDING]: 'r2',
+		},
+		vars: { ...frameworkEnvFor(implementation), FABRIKA_PROXY_SECRET: PROXY_SECRET },
+	})
+	testEnv.env['IAM'] = { getJwks: () => keySource.getJwks() }
+	const send = await behindWorkerProxy((request) => testEnv.fetch(request))
+	return {
+		proxied: true,
+		withdraw,
+		fetch: (path, request) => keepingProcessEnvironment(() => send(path, request)),
+		close: async () => testEnv.dispose(),
+	}
 })
 
 describe("the maintenance state in the environment's bucket", () => {

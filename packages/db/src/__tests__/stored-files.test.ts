@@ -168,7 +168,7 @@ beforeEach(async () => {
 /** One request's work: its holder and the binding its handles carry. */
 function request(id = Bun.randomUUIDv7()): { readonly holder: object; readonly binding: FileBinding } {
 	const holder = {}
-	return { holder, binding: { holder, request: id, graceMs: GRACE, scans: (kind) => kind === 'attachments' } }
+	return { holder, binding: { holder, request: id, graceMs: GRACE, scans: (kind) => kind === 'attachments', opaque: () => false } }
 }
 
 function handlesIn(kind: DataKind, session: Session, binding: FileBinding) {
@@ -196,7 +196,12 @@ async function staged(work: { readonly holder: object; readonly binding: FileBin
 	const id = Bun.randomUUIDv7()
 	await files.stage({ id, kind, objectKey: `${kind}/${id}`, contentType: 'application/pdf', name: 'a.pdf', request: work.binding.request })
 	await files.written(id, { size: 3, sha256: 'c'.repeat(64) })
-	return fileReference({ id, kind, name: 'a.pdf', type: 'application/pdf', size: 3, status: 'pending', sha256: 'c'.repeat(64) }, work.holder, true)
+	return fileReference(
+		{ id, kind, name: 'a.pdf', type: 'application/pdf', size: 3, status: 'pending', sha256: 'c'.repeat(64) },
+		work.holder,
+		true,
+		false,
+	)
 }
 
 async function fileRow(id: string): Promise<{ status: string; scope: string | null; legacy: string | null } | undefined> {
@@ -257,6 +262,7 @@ describeDb('a file column', () => {
 			{ id: idOf(file), kind: 'attachments', name: null, type: 'application/pdf', size: 3, status: 'pending', sha256: 'c'.repeat(64) },
 			other.holder,
 			true,
+			false,
 		)
 		await expect(insert(other.binding, copy)).rejects.toThrow(/claimed only by the request that wrote it/)
 		expect((await fileRow(idOf(file)))?.status).toBe('pending')

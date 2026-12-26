@@ -24,6 +24,8 @@ import {
 	type FileObjectStore,
 	ObjectExistsError,
 	type ObjectMetadata,
+	type ObjectRange,
+	ObjectRangeError,
 	ObjectTooLargeError,
 	type ObjectWriteOptions,
 	type StoredObject,
@@ -35,6 +37,7 @@ import {
 	isIdentityEndpoint,
 	managedIdentityTokens,
 } from './azure-identity'
+import { rangedObjectSize, rangeHeader } from './object-range'
 import { StorageConnectionError } from './storage-connection'
 import { streamBlocks } from './stream-blocks'
 
@@ -215,12 +218,35 @@ export class AzureBlobStore implements BlobStore, FileObjectStore {
 		return this.#read(key, { 'if-match': version }, signal)
 	}
 
-	async #read(key: string, headers: Readonly<Record<string, string>>, signal: AbortSignal | undefined): Promise<StoredObject | null> {
-		const request: BlobRequest = { operation: 'Get Blob', method: 'GET', key, headers, expected: 200, ...(signal === undefined ? {} : { signal }) }
-		const response = await this.#send(request)
+	async readRange(key: string, version: string | null, range: ObjectRange, signal?: AbortSignal): Promise<StoredObject | null> {
+		return await this.#read(key, { range: rangeHeader(range), ...(version === null ? {} : { 'if-match': version }) }, signal, range)
+	}
+
+	async #read(
+		key: string,
+		headers: Readonly<Record<string, string>>,
+		signal: AbortSignal | undefined,
+		range?: ObjectRange,
+	): Promise<StoredObject | null> {
+		const response = await this.#send({
+			operation: 'Get Blob',
+			method: 'GET',
+			key,
+			headers,
+			expected: range === undefined ? 200 : 206,
+			...(signal === undefined ? {} : { signal }),
+		}).catch((error: unknown) => {
+			// 416 is a range past the blob, 200 one the service ignored: neither answers the bytes asked for.
+			throw range !== undefined && error instanceof AzureBlobError && (error.status === 416 || error.status === 200) ? new ObjectRangeError() : error
+		})
 		if (response === null) return null
+		const ranged = range === undefined ? null : rangedObjectSize(range, response.headers.get('content-range'))
+		if (range !== undefined && ranged === null) {
+			await drop(response)
+			throw new ObjectRangeError()
+		}
 		const version = response.headers.get('etag')
-		const length = response.headers.get('content-length')
+		const length = ranged === null ? response.headers.get('content-length') : String(ranged)
 		if (version === null || length === null || !/^\d{1,15}$/.test(length)) {
 			await drop(response)
 			throw new Error('Blob Storage: Get Blob answered no version or no length')

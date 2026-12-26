@@ -22,7 +22,7 @@ import { applicationSchema, Database, scoped, type TypedColumnList } from '@fabr
 import { FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
 import { openPostgres } from '@fabrika/db/postgres'
 import { defineTables } from '@fabrika/db/tables'
-import type { FileObjectStore, ObjectMetadata, ObjectWriteOptions, StoredObject } from '@fabrika/platform'
+import type { FileObjectStore, ObjectMetadata, ObjectRange, ObjectWriteOptions, StoredObject } from '@fabrika/platform'
 import { S3BlobStore } from '@fabrika/platform-node'
 import { MemoryFileObjects } from '@fabrika/platform/testing'
 import { SQL } from 'bun'
@@ -353,6 +353,10 @@ class FlakyDeletes implements FileObjectStore {
 
 	readVersion(key: string, version: string, signal?: AbortSignal): Promise<StoredObject | null> {
 		return this.#inner.readVersion(key, version, signal)
+	}
+
+	readRange(key: string, version: string | null, range: ObjectRange, signal?: AbortSignal): Promise<StoredObject | null> {
+		return this.#inner.readRange(key, version, range, signal)
 	}
 
 	delete(key: string): Promise<void> {

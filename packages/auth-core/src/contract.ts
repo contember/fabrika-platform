@@ -858,8 +858,12 @@ export interface FileCollectionArtifact {
 	readonly scan?: true
 }
 
+/** What every file of an opaque kind is stored and served as: bytes of a type nobody verified. */
+export const OPAQUE_FILE_TYPE = 'application/octet-stream'
+
 /** One file kind: the media types its files may be, the largest file, and whether each waits for a clean scan. */
 export interface FileKindArtifact {
+	/** The types the framework verifies from a file's first bytes; `[OPAQUE_FILE_TYPE]` on an opaque kind, which verifies none. */
 	readonly types: readonly string[]
 	readonly maxBytes: number
 	/** Present when every file of the kind waits `quarantined` for a clean malware verdict before it is served. */
@@ -869,6 +873,13 @@ export interface FileKindArtifact {
 	 * reads, and a row answering it is `response: 'inline-file'`. Absent otherwise, so every other kind keeps its digest.
 	 */
 	readonly inline?: true
+	/**
+	 * Present when any bytes are admitted: the type a client claims is dropped, and every file is an `OPAQUE_FILE_TYPE`
+	 * attachment. Never beside `inline`. Absent otherwise, so every other kind keeps its digest.
+	 */
+	readonly opaque?: true
+	/** Present when a `GET` of its file answers one byte range (206, 416). Absent otherwise, so every other kind keeps its digest. */
+	readonly ranges?: true
 }
 
 export interface JobArtifact {

@@ -3156,7 +3156,7 @@ Object.freeze(ChildTable.prototype)
  */
 function probeRunner(context: TableContext): { readonly run: Runner; readonly held: (values: unknown) => Promise<unknown> } {
 	const holder = {}
-	const run: Runner = { ...storeRunner(context), files: { holder, request: 'probe', graceMs: 1, scans: () => false } }
+	const run: Runner = { ...storeRunner(context), files: { holder, request: 'probe', graceMs: 1, scans: () => false, opaque: () => false } }
 	const held = async (values: unknown): Promise<unknown> => {
 		const columns = ownKeys(context.model.files)
 		if (columns.length === 0 || typeof values !== 'object' || values === null) {
@@ -3172,7 +3172,7 @@ function probeRunner(context: TableContext): { readonly run: Runner; readonly he
 			const value: unknown = ownDescriptor(values, column)?.value
 			const meta = typeof value === 'string' ? metadata.get(value) : undefined
 			if (meta !== undefined) {
-				defineValue(copy, column, fileReference(meta, holder, true))
+				defineValue(copy, column, fileReference(meta, holder, true, false))
 			}
 		}
 		return copy
