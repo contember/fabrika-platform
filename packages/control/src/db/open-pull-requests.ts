@@ -3,7 +3,7 @@ import type { SqlDatabase } from '@fabrika/platform'
 /** One open pull request of a connection's repository, as its last `pull_request` delivery left it. */
 export interface OpenPullRequestRow {
 	connection_id: string
-	/** `normalizeRepoUrl` of the base repository, as an app's `repo_url` is matched. */
+	/** `normalizeRepoUrl` of the base repository, in the letter case of the delivery; compared without it, as GitHub does. */
 	repo_url: string
 	pull_number: number
 	installation_id: number
@@ -34,7 +34,7 @@ export class OpenPullRequestRepository {
 
 	async close(connectionId: string, repoUrl: string, pullNumber: number): Promise<void> {
 		await this.db
-			.prepare('DELETE FROM open_pull_requests WHERE connection_id = ? AND repo_url = ? AND pull_number = ?')
+			.prepare('DELETE FROM open_pull_requests WHERE connection_id = ? AND LOWER(repo_url) = LOWER(?) AND pull_number = ?')
 			.bind(connectionId, repoUrl, pullNumber)
 			.run()
 	}
@@ -43,7 +43,7 @@ export class OpenPullRequestRepository {
 	async newest(connectionId: string, repoUrl: string, limit: number): Promise<OpenPullRequestRow[]> {
 		const { results } = await this.db
 			.prepare(
-				'SELECT * FROM open_pull_requests WHERE connection_id = ? AND repo_url = ? ORDER BY updated_at DESC, pull_number DESC LIMIT ?',
+				'SELECT * FROM open_pull_requests WHERE connection_id = ? AND LOWER(repo_url) = LOWER(?) ORDER BY updated_at DESC, pull_number DESC LIMIT ?',
 			)
 			.bind(connectionId, repoUrl, limit)
 			.all<OpenPullRequestRow>()
