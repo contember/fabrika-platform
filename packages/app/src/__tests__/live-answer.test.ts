@@ -11,6 +11,7 @@ import { type Database, scoped, type TypedColumnList } from '@fabrika/db'
 import { contractLiveTables, defineTables } from '@fabrika/db/tables'
 import { testDatabase as postgresDatabase } from '@fabrika/db/testing'
 import { testDatabase as sqliteDatabase } from '@fabrika/db/testing-sqlite'
+import { MemoryFileObjects } from '@fabrika/platform/testing'
 import { afterAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -31,8 +32,6 @@ interface DB {
 	rooms: { id: string; name: string }
 	members: { id: string; room_id: string; who: string; until: Date | null }
 	letters: { id: string; room_id: string; title: string; state: string }
-	/** Scanned papers of a room. */
-	papers: { id: string; room_id: string; file: string }
 	/** Whoever is a member of a room, a view of `members`. */
 	clerks: { id: string; room_id: string; who: string }
 }
@@ -42,7 +41,6 @@ const columns: TypedColumnList<DB> = {
 	rooms: { columns: ['id', 'name'], foreignKeys: [] },
 	members: { columns: ['id', 'room_id', 'who', 'until'], timestamps: ['until'], ...inRoom },
 	letters: { columns: ['id', 'room_id', 'title', 'state'], ...inRoom },
-	papers: { columns: ['id', 'room_id', 'file'], ...inRoom },
 	clerks: { columns: ['id', 'room_id', 'who'], foreignKeys: [], view: true },
 }
 
@@ -69,7 +67,6 @@ const policies = {
 		insert: ['title', 'state'],
 		live: { published: { when: { state: { eq: 'out' } }, columns: ['title'] } },
 	},
-	papers: { scope: { child: 'rooms' }, actions: { ...reads, insert: 'letters.write' }, insert: ['file'], files: { file: 'papers' } },
 	clerks: { scope: { child: 'rooms' }, actions: reads },
 } as const
 const tables = defineTables(vocabulary, columns)(policies)
@@ -97,8 +94,6 @@ const letters = app.group({ callers: ['human', 'agent'] }, (r) => ({
 			ctx.live.nodes('room', rooms)
 			return titled((await ctx.db.within.letters.list({ where: [['room_id', 'in', rooms]] })).items)
 		}),
-	papers: r.query({ input: Room, output: Titles, access: ofRoom })
-		.handle(async ({ ctx }) => titled((await ctx.db.target.papers.list()).items.map(({ file }) => ({ title: file.status })))),
 	soon: r.query({ input: Room, output: Titles, access: ofRoom }).handle(async ({ ctx }) => {
 		ctx.live.until(new Date(Date.now() + 120_000))
 		ctx.live.until(new Date(Date.now() + 60_000))
@@ -190,7 +185,6 @@ const letters = app.group({ callers: ['human', 'agent'] }, (r) => ({
 const contract = app.contract((c) => ({
 	web: c.spa('/', { dir: 'dist/web', access: { member: true } }),
 	api: c.rpc('/api', { letters }),
-	files: { papers: c.files({ maxBytes: 1_000, types: ['text/plain'], scan: true }) },
 }))
 /** The keys of an application that serves it. */
 const keys = keysUnder(kitContractDigest(compileContract(contract, tables)))
@@ -225,7 +219,6 @@ const before = (() => {
 		rooms: { scope: { dimension: 'room' }, actions: reads },
 		members: { scope: { child: 'rooms' }, actions: reads, confers: { works: { principal: 'who', expires: 'until' } } },
 		letters: { scope: { child: 'rooms' }, actions: { ...reads, insert: 'letters.write' }, insert: ['title', 'state'] },
-		papers: policies.papers,
 		clerks: policies.clerks,
 	})
 	const old = defineApp(plain, plainTables)
@@ -237,17 +230,16 @@ const before = (() => {
 	})
 })()
 
-const migration = (strict: string, time: string, file: string) => `
+const migration = (strict: string, time: string) => `
 CREATE TABLE rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL)${strict};
 CREATE TABLE members (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), who TEXT NOT NULL, until ${time})${strict};
 CREATE TABLE letters (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), title TEXT NOT NULL, state TEXT NOT NULL)${strict};
-CREATE TABLE papers (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), file ${file} NOT NULL REFERENCES fabrika_files (id))${strict};
 CREATE VIEW clerks AS SELECT id, room_id, who FROM members;
 `
 const directory = mkdtempSync(join(tmpdir(), 'fabrika-live-answer-'))
-for (const [name, strict, time, file] of [['sqlite', ' STRICT', 'TEXT', 'TEXT'], ['postgres', '', 'TIMESTAMPTZ', 'UUID']] as const) {
+for (const [name, strict, time] of [['sqlite', ' STRICT', 'TEXT'], ['postgres', '', 'TIMESTAMPTZ']] as const) {
 	mkdirSync(join(directory, name))
-	writeFileSync(join(directory, name, '20261225120000_rooms.sql'), migration(strict, time, file))
+	writeFileSync(join(directory, name, '20261225120000_rooms.sql'), migration(strict, time))
 }
 const live = contractLiveTables(compileContract(contract, tables))
 const label = 'live-answer.test.ts'
@@ -419,25 +411,6 @@ function suite(name: string, database: Database | null): void {
 			// Nor does it say how many of them there are.
 			const many = Array.from({ length: 600 }, (_, index) => `nowhere${index}`)
 			expect(await picked('a', ...many)).toEqual(none)
-		})
-
-		test('an answer with a file that waits for its scan asks by the clock, until there is a verdict', async () => {
-			const { ann } = start()
-			const file = '01900000-0000-7000-8000-000000000001'
-			await run(`insert into fabrika_files (id, kind, status, object_key, size, sha256, content_type, name, created_at)
-				values ('${file}', 'papers', 'quarantined', 'papers/${file}', 3, '${'a'.repeat(64)}', 'text/plain', 'a.txt', 'ann', '${
-				new Date().toISOString()
-			}')`)
-			await run(`insert into papers values ('p1', 'a', '${file}')`)
-			try {
-				expect(await ask(ann, 'papers', { room: 'a' })).toMatchObject({ titles: ['quarantined'], ticket: { poll: true } })
-				await run(`update fabrika_files set status = 'live'`)
-				const { titles, ticket } = await ask(ann, 'papers', { room: 'a' })
-				expect([titles, ticket?.poll]).toEqual([['live'], undefined])
-			} finally {
-				await run('delete from papers')
-				await run('delete from fabrika_files')
-			}
 		})
 
 		test('somebody else on the way there changes nothing', async () => {
@@ -799,6 +772,66 @@ test('a query with SQL of its own says what it reads, or the application does no
 	// No page of an agent waits.
 	const byAgents = app.contract((c) => ({ web: c.spa('/', { dir: 'dist/web', access }), api: c.rpc('/api', { agents }) }))
 	expect(() => testKit(serve(byAgents, options), { database: sqlite.database })).not.toThrow()
+})
+
+// No scanner runs beside SQLite, so a kind whose files wait for one is served on Postgres alone.
+test.skipIf(postgres === null)('an answer with a file that waits for its scan asks by the clock, until there is a verdict', async () => {
+	const paperVocabulary = defineVocabulary({
+		app: 'papers',
+		dimensions: { room: {} },
+		actions: { 'papers.read': 'Read papers', 'papers.write': 'File papers' },
+		roles: { clerk: { grants: ['papers.read', 'papers.write'] } },
+		realtime: true,
+	})
+	const paperColumns: TypedColumnList<{ rooms: { id: string }; papers: { id: string; room_id: string; file: string } }> = {
+		rooms: { columns: ['id'], foreignKeys: [] },
+		papers: { columns: ['id', 'room_id', 'file'], ...inRoom },
+	}
+	const paperTables = defineTables(paperVocabulary, paperColumns)({
+		rooms: { scope: { dimension: 'room' }, actions: { read: 'papers.read' } },
+		papers: { scope: { child: 'rooms' }, actions: { read: 'papers.read', insert: 'papers.write' }, insert: ['file'], files: { file: 'papers' } },
+	})
+	const own = defineApp(paperVocabulary, paperTables)
+	const group = own.group({ callers: ['human'] }, (r) => ({
+		of: r.query({ input: Room, output: Titles, access: { action: 'papers.read', in: 'room', from: 'room' } })
+			.handle(async ({ ctx }) => titled((await ctx.db.target.papers.list()).items.map(({ file }) => ({ title: file.status })))),
+	}))
+	const filed = own.contract((c) => ({
+		web: c.spa('/', { dir: 'dist/web', access: { member: true } }),
+		api: c.rpc('/api', { letters: group }),
+		files: { papers: c.files({ maxBytes: 1_000, types: ['text/plain'], scan: true }) },
+	}))
+	const migrations = mkdtempSync(join(tmpdir(), 'fabrika-live-papers-'))
+	writeFileSync(
+		join(migrations, '20261225120000_papers.sql'),
+		`CREATE TABLE rooms (id TEXT PRIMARY KEY);
+CREATE TABLE papers (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), file UUID NOT NULL REFERENCES fabrika_files (id));
+`,
+	)
+	const paperDatabase = await postgresDatabase({
+		migrations,
+		label: 'live-answer.test.ts, files',
+		live: contractLiveTables(compileContract(filed, paperTables)),
+	})
+	if (paperDatabase === null) throw new Error('no database')
+	try {
+		const { database } = paperDatabase
+		const kit = testKit(serve(filed, { database: scoped(paperTables) }), { database, files: new MemoryFileObjects() })
+		const ann = kit.browser(kit.testCaller([{ role: 'clerk' }], { id: 'ann' }))
+		const run = (sql: string) => runFixedStatement(sessionOf({ database }), sql, [])
+		const file = '01900000-0000-7000-8000-000000000001'
+		await run("insert into rooms values ('a')")
+		await run(`insert into fabrika_files (id, kind, status, object_key, size, sha256, content_type, name, created_at)
+			values ('${file}', 'papers', 'quarantined', 'papers/${file}', 3, '${'a'.repeat(64)}', 'text/plain', 'a.txt', now())`)
+		await run(`insert into papers values ('p1', 'a', '${file}')`)
+		expect(await ask(ann, 'of', { room: 'a' })).toMatchObject({ titles: ['quarantined'], ticket: { poll: true } })
+		await run(`update fabrika_files set status = 'live'`)
+		const { titles, ticket } = await ask(ann, 'of', { room: 'a' })
+		expect([titles, ticket?.poll]).toEqual([['live'], undefined])
+	} finally {
+		await paperDatabase.close()
+		rmSync(migrations, { recursive: true })
+	}
 })
 
 suite('SQLite', sqlite.database)
