@@ -204,7 +204,7 @@ if (!share.encryptionKey || !share.ownerToken) {
 }
 
 const key = await importShareKey(share.encryptionKey)
-let since = '' // keep it between polls
+let since = '' // keep it between polls, and the ids of the entries you have
 const page = await fetchShareFeedback(endpoint, share.shareId, since)
 for (const wire of page.entries) {
 	try {
@@ -216,7 +216,12 @@ for (const wire of page.entries) {
 	}
 }
 // page.malformed: ids of entries that did not match the wire format.
-since = page.latestAt ?? since
+// The worker may list an entry minutes after a newer one, so `since` stays behind the last five minutes:
+// entries come again until it passes them, and the ids tell which are new.
+const settled = new Date(Date.now() - 5 * 60_000).toISOString()
+if (page.latestAt !== undefined && page.latestAt <= settled) {
+	since = page.latestAt
+}
 
 await revokeShareOnWorker(endpoint, share.shareId, share.ownerToken)
 ```
