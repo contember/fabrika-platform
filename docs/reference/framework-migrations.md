@@ -102,7 +102,7 @@ reads none of that. A fragment it refused for its place (under an `OR`, in paren
 the approver's to review: keep each fragment a top-level conjunct of its WHERE or JOIN … ON. A write of a reference
 table is no longer refused by the tag; write none. `ctx.sql` now runs on Cloudflare too (step 3 below).
 
-From the release after `0.9.0-dev.112`, `ctx.sql.scope` on a `sql: 'read'` site answers the rows `ctx.db` lists for the
+From the release after `0.9.0-dev.113`, `ctx.sql.scope` on a `sql: 'read'` site answers the rows `ctx.db` lists for the
 same capability also where it was refused before: a capability held through a relation, a reveal or `readThrough`, a
 view, and an action with a `when`. A call that failed for some callers succeeds for them. A `Within` whose node a
 `memberReveals` row also reveals used to answer fewer rows than `ctx.db`, without an error; it now answers them all.
@@ -111,6 +111,11 @@ only writes the table is refused with `wrong_action`, and is a type error on a `
 site an action that updates or deletes the table still passes the types, for a fragment with that `use`, so look there
 for one without a `use`. Declare the endpoint under the table's read action. Nothing else in the application needs to
 change.
+
+From the release after `0.9.0-dev.113`, `fabrika app dev` runs the contract's cron jobs on their schedules while it
+serves ([Application runtime](application-runtime.md#testing-a-contract-application)). They run with the variables of your shell, under those of
+`dev/dev.env`, so a job that calls a real service now does so from your machine. Put stand-in values in `dev/dev.env` first, or start with `--no-cron`; a
+script that starts `app dev` for its own tests passes `--no-cron` too.
 
 A dimension, child or application table with a `version` column is versioned, and one with a `created_by` column has
 its writer stamped there, without `version: 'version'` or `createdBy: 'created_by'` in its policy. Those lines may go:
@@ -265,7 +270,7 @@ takes it out of the application's policies, and lists them, once its migrations 
 application that marks none sees no change.
 
 A procedure declared `session: 'live'` ([ADR-0104](../decisions/0104-an-endpoint-may-need-a-live-browser-session.md))
-needs `0.9.0-dev.114` or later, and an IAM, a proxy and a Control of the same release or later: upgrade the platform, then
+needs `0.9.0-dev.115` or later, and an IAM, a proxy and a Control of the same release or later: upgrade the platform, then
 raise the pin, then declare the field. An older proxy refuses the manifest of the deploy, and Control refuses the deploy under
 an older IAM, or while IAM does not answer; the running version serves on. From the first deploy a person's own `px_` key is
 refused there, so move a script that calls it to another procedure first. An application that declares none sees no change.
