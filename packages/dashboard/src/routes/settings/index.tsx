@@ -6,6 +6,7 @@ import { type Lamp, Status } from '../../components/Status'
 import { api } from '../../lib/api'
 import { visibleSettings } from '../../lib/console-access'
 import { fmtDate } from '../../lib/format'
+import { jurisdictionSummary } from '../../lib/jurisdiction'
 import { backupSummary } from '../../lib/provider-backups'
 import { consoleSession } from '../../lib/session'
 import type { SettingsPage } from '../../lib/settings'
@@ -31,6 +32,7 @@ const TILE_STATES: Partial<Record<SettingsPage['to'], () => Promise<TileState>>>
 		return { lamp: ready === items.length ? 'ok' : 'run', text: `${ready} of ${items.length} ready` }
 	},
 	'settings/backups': async () => backupSummary(await api.providerBackups()),
+	'settings/jurisdiction': async () => jurisdictionSummary(await api.dataJurisdiction.setting()),
 	'settings/source': async () => {
 		const { items, nextCursor, workflow } = await api.sourceConnection.list({ limit: 1 })
 		// Control has no vault to keep an App's credentials in, so nothing can be connected.

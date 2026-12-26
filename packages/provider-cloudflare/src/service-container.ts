@@ -37,9 +37,6 @@ export interface ServiceRuntime {
 	readonly container: ServiceContainerEntry | null
 }
 
-/** The name of an application's container before oblaka's environment prefix. */
-export const serviceContainerName = (appId: string): string => `${appId}-service`
-
 /** The smallest named instance type that gives at least the declared vCPUs and memory. */
 export const serviceInstanceType = (vcpu: number | null, memoryMib: number | null): ServiceInstanceType => {
 	const fits = INSTANCE_TYPES.find((candidate) => candidate.vcpu >= (vcpu ?? 0) && candidate.memoryMib >= (memoryMib ?? 0))

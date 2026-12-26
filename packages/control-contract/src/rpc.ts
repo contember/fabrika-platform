@@ -41,6 +41,7 @@ import type {
 	AdoptDeploymentNamespaceRequest,
 	AppDto,
 	AppEnvDto,
+	ApplicationJurisdictionException,
 	ApprovalDto,
 	AppSecretDto,
 	AppVarDto,
@@ -49,6 +50,8 @@ import type {
 	CreateDeploymentNamespaceRequest,
 	CursorList,
 	DataDumpDto,
+	DataJurisdictionResponse,
+	DataJurisdictionSettingResponse,
 	DeploymentNamespaceDetailDto,
 	DeploymentNamespaceListResponse,
 	FleetDto,
@@ -336,6 +339,15 @@ export interface ControlRpcContract {
 	 * does not back up; `namespace.manage`, read live on every call.
 	 */
 	providerBackups: RpcProcedure<void, ProviderBackupsResponse>
+	/** The installation's data jurisdiction (ADR-0113). */
+	dataJurisdiction: {
+		/** The setting and its exceptions alone, with no read of the provider; `namespace.manage`. */
+		setting: RpcProcedure<void, DataJurisdictionSettingResponse>
+		/** The setting, its exceptions, and where the provider says every store lies; `namespace.manage`, read live on every call. */
+		read: RpcProcedure<void, DataJurisdictionResponse>
+		/** The exceptions the application's environments may rely on; `deploy.read` at the application. */
+		exceptions: RpcProcedure<AppIdInput, ListResponse<ApplicationJurisdictionException>>
+	}
 	runs: {
 		list: RpcProcedure<RunListInput, CursorList<RunDto>>
 		/** Per app environment, its newest finished run when that run failed: a later finished run supersedes a failure. */

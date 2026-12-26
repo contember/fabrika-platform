@@ -3,14 +3,13 @@
 // anything is created. An exception in force lets one existing store stay outside. Without the setting none of this runs.
 
 import { Container, D1Database, type GeneratedConfig, Queue, R2Bucket, Worker, Workflow } from 'oblaka-iac'
-import { z } from 'zod'
 import type { GeneratedResource } from './bounds'
 import type { DataJurisdiction } from './data-jurisdiction'
 import { askedIn, isExcepted, judged, type JurisdictionGuard, type JurisdictionReport } from './jurisdiction-guard'
-import { accountUrl, type OblakaStateLocation, recordedResources } from './oblaka-state'
-import { accountQueues } from './resource-ownership'
+import { type OblakaStateLocation, recordedResources } from './oblaka-state'
 import { containerApplications } from './service-ownership'
-import { cloudflareResult, type WorkerSecretsOptions } from './worker-secrets'
+import { storeLocator } from './store-locator'
+import type { WorkerSecretsOptions } from './worker-secrets'
 
 const LOGS = 'workers-logs'
 
@@ -122,71 +121,6 @@ export const assertHeldGeneration = (
 	return judged(guard, [...namespaces, ...named].map((name) => [name, null]))
 }
 
-const placedSchema = z.object({ jurisdiction: z.string().nullish() }).passthrough()
-const recordedDatabaseSchema = z.object({ id: z.string() }).passthrough()
-const databasesSchema = z.array(z.object({ uuid: z.string(), name: z.string() }).passthrough())
-const namedSchema = z.object({ name: z.string() }).passthrough()
-
-/** Where buckets are looked for, none first: a bucket there may hold data that one of the same name inside would hide. */
-const BUCKET_JURISDICTIONS = [null, 'eu', 'us'] as const
-
-/** Where Cloudflare says a store lies; null when the account holds none of that name. */
-type Located = { readonly jurisdiction: string | null } | null
-
-/** Reads one store at a time by kind and remote name; a read that fails or does not parse throws. */
-const locator = (options: WorkerSecretsOptions, recorded: ReadonlyMap<string, unknown>, signal: AbortSignal) => {
-	let queues: ReturnType<typeof accountQueues> | undefined
-	const at = async (what: string, path: string, nullOn?: number): Promise<Located> => {
-		const result = await cloudflareResult(options, what, `${accountUrl(options)}${path}`, {
-			method: 'GET',
-			...(nullOn === undefined ? {} : { nullOn }),
-			signal,
-		})
-		if (nullOn !== undefined && result === null) return null
-		const parsed = placedSchema.safeParse(result)
-		if (!parsed.success) throw new Error(`cloudflare: ${what}: unexpected response`)
-		return { jurisdiction: parsed.data.jurisdiction ?? null }
-	}
-	return async (kind: string, remote: string, declared: string | null): Promise<Located> => {
-		const what = `reading where ${kind}:${remote} lies`
-		switch (kind) {
-			case 'd1_database': {
-				// The database the state records is the one bound: D1 allows two of one name.
-				const known = recordedDatabaseSchema.safeParse(declared === null ? undefined : recorded.get(`d1_database:${declared}`))
-				let id = known.success ? known.data.id : undefined
-				if (id === undefined) {
-					const url = `${accountUrl(options)}/d1/database?name=${encodeURIComponent(remote)}`
-					const found = databasesSchema.safeParse(await cloudflareResult(options, what, url, { method: 'GET', signal }))
-					if (!found.success) throw new Error(`cloudflare: ${what}: unexpected response`)
-					id = found.data.find((item) => item.name === remote)?.uuid
-				}
-				return id === undefined ? null : at(what, `/d1/database/${encodeURIComponent(id)}`)
-			}
-			case 'r2_bucket': {
-				for (const jurisdiction of BUCKET_JURISDICTIONS) {
-					const url = `${accountUrl(options)}/r2/buckets/${encodeURIComponent(remote)}`
-					const found = await cloudflareResult(options, what, url, { method: 'GET', nullOn: 404, bucketJurisdiction: jurisdiction, signal })
-					if (found === null) continue
-					if (!namedSchema.safeParse(found).success) throw new Error(`cloudflare: ${what}: unexpected response`)
-					return { jurisdiction }
-				}
-				return null
-			}
-			case 'queue': {
-				queues ??= accountQueues(options, what, signal)
-				const queue = (await queues).find((item) => item.queue_name === remote)
-				if (queue === undefined) return null
-				if (queue.queue_id === undefined) throw new Error(`cloudflare: ${what}: unexpected response`)
-				return at(what, `/queues/${encodeURIComponent(queue.queue_id)}`)
-			}
-			case 'workflow':
-				return at(what, `/workflows/${encodeURIComponent(remote)}`, 404)
-			default:
-				throw new Error(`cloudflare: ${what}: no such kind`)
-		}
-	}
-}
-
 const absentStore = (resource: string): Error =>
 	new Error(
 		`cloudflare: ${resource} has an exception from the data jurisdiction and does not exist, so it would be created outside; delete the exception`,
@@ -220,7 +154,7 @@ export async function assertHeldResources(
 	const applied = new Set(stores.map((resource) => `${resource.kind}:${resource.remote}`))
 	const named = [...new Set(input.queues)].filter((queue) => !applied.has(`queue:${queue}`))
 	if (stores.length === 0 && named.length === 0) return { lines: [], notices: [] }
-	const locate = locator(options, await recordedResources(options, input.state, signal), signal)
+	const locate = storeLocator(options, await recordedResources(options, input.state, signal), signal)
 	const found: (readonly [string, string | null])[] = []
 	for (const { kind, remote, name } of stores) {
 		const resource = `${kind}:${remote}`

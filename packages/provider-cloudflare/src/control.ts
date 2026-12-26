@@ -58,6 +58,7 @@ import { environmentRemains } from './environment-remains'
 import { removeEnvironment } from './environment-removal'
 import { createCloudflareFilesRelocation } from './files-relocation'
 import { assertObjectJurisdiction, exceptionsFor } from './jurisdiction-guard'
+import { jurisdictionReport, platformResources, reportedExceptions } from './jurisdiction-report'
 import { environmentObjectJurisdiction } from './object-jurisdiction'
 import { isNamePrefix, PLATFORM_RESOURCE_NAMES, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
@@ -713,6 +714,27 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 		const self = { app: environment.appId, env: environment.env }
 		const installation = await options.installationApps?.(signal) ?? []
 		return environmentRemains(cloudflareApi(options), { self, stateNamespace: target.stateNamespace, installation }, signal)
+	},
+	dataJurisdiction: {
+		setting: (now) => ({
+			jurisdiction: jurisdictionInForce(options)?.jurisdiction ?? null,
+			exceptions: reportedExceptions(options.dataJurisdiction ?? { exceptions: [] }, now),
+		}),
+		read: async ({ now, signal }) => {
+			const installation = await options.installationApps?.(signal) ?? []
+			const { dataJurisdiction: setting, iamService } = options
+			// Without the setting too: an operator reads what lies outside before stating one.
+			const api = { ...cloudflareApi(options), bucketJurisdictions: DATA_JURISDICTIONS }
+			return jurisdictionReport(api, { setting, installation, iamService, now }, signal)
+		},
+		exceptions: async ({ environment: self, now, signal }) => {
+			const setting = jurisdictionInForce(options)
+			if (setting === undefined) return []
+			const installation = await options.installationApps?.(signal) ?? []
+			const own = exceptionsFor(setting, { self, installation, namePrefix: options.namePrefix ?? '' })
+			const platform = platformResources(options.iamService)
+			return reportedExceptions({ exceptions: own.exceptions.filter(({ resource }) => !platform.has(resource)) }, now)
+		},
 	},
 	...(options.dataJurisdiction === undefined ? {} : { objectJurisdiction: objectJurisdictionOf(options, options.dataJurisdiction.jurisdiction) }),
 	// A Postgres environment's Hyperdrive config, once its Workers are gone (ADR-0065 §10); nothing else is deleted.

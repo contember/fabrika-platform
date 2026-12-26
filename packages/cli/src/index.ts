@@ -26,6 +26,7 @@ Usage:
   fabrika platform deploy --provider=<cloudflare|zerops> [provider options]
   fabrika platform admin --provider=<cloudflare|zerops> --email=<address> [provider options]
   fabrika platform upgrade --provider=zerops --to=<tag> [<installation>] [--sidecar=<path>|<owner>/<name>]
+  fabrika platform jurisdiction [--url=<console origin>] [--json]
   fabrika app deploy [--provider=cloudflare] --env=<env> [--config=<path>] [--dry-run]
   fabrika app build [--provider=zerops] --env=<env> [--config=<path>] [--output=<path>]
   fabrika app build --provider=cloudflare [--config=<path>] [--database=postgres]
@@ -329,6 +330,11 @@ export const runCli = async (argv: readonly string[]): Promise<void> => {
 		console.info(CONTROL_USAGE)
 		return
 	}
+	if (parsed.help && parsed.area === 'platform' && parsed.command === 'jurisdiction') {
+		const { JURISDICTION_USAGE } = await import('./jurisdiction.js')
+		console.info(JURISDICTION_USAGE)
+		return
+	}
 	if (parsed.help && parsed.area === 'env') {
 		const { ENV_USAGE } = await import('./data.js')
 		console.info(ENV_USAGE)
@@ -381,6 +387,11 @@ export const runCli = async (argv: readonly string[]): Promise<void> => {
 	}
 	if (parsed.help || parsed.area === undefined) {
 		console.info(USAGE)
+		return
+	}
+	if (parsed.area === 'platform' && parsed.command === 'jurisdiction') {
+		const { runJurisdictionCli } = await import('./jurisdiction.js')
+		await runJurisdictionCli(parsed.rest)
 		return
 	}
 	if (parsed.area === 'platform') {
