@@ -81,6 +81,7 @@ describe('what a Cloudflare account holds of an environment', () => {
 		['a KV namespace', { kv: { 'prod-crm-cache': {} } }, 'the KV namespace `prod-crm-cache`'],
 		['a queue', { queues: [{ queue_name: 'prod-crm-jobs' }] }, 'the queue `prod-crm-jobs`'],
 		['a bucket past the first page', { r2: ['x-prod-crm-1', 'x-prod-crm-2', 'prod-crm-files'], r2PerPage: 1 }, 'the R2 bucket `prod-crm-files`'],
+		['its Hyperdrive config', { hyperdrive: [{ id: 'a'.repeat(32), name: 'prod-crm-database' }] }, 'the Hyperdrive config `prod-crm-database`'],
 	]
 	for (const [name, account, expected] of found) {
 		test(name, async () => {
@@ -139,6 +140,33 @@ describe('what a Cloudflare account holds of an environment', () => {
 				await expect(remains({}, { fetch })).rejects.toThrow('cloudflare: ')
 			})
 		}
+	}
+
+	test('its Hyperdrive config is its own beside an application named `<app>-database`, whose config is not', async () => {
+		// `crm-database` in `prod` holds the names under `prod-crm-database`, which is also `crm`'s config name; its own
+		// config is `prod-crm-database-database`. A config is the environment's by its exact name, not by prefix.
+		const installationApps = () => Promise.resolve([{ app: 'crm', env: 'prod' }, { app: 'crm-database', env: 'prod' }])
+		expect(await remains({ hyperdrive: [{ id: 'a'.repeat(32), name: 'prod-crm-database' }] }, { installationApps })).toBe(
+			'the Hyperdrive config `prod-crm-database`',
+		)
+		expect(await remains({ hyperdrive: [{ id: 'a'.repeat(32), name: 'prod-crm-database-database' }] }, { installationApps })).toBeNull()
+		// Without the neighbour registered too, a config under the prefix that is not the environment's own name is not its.
+		expect(await remains({ hyperdrive: [{ id: 'a'.repeat(32), name: 'prod-crm-api-database' }] })).toBeNull()
+	})
+
+	test("another environment's Hyperdrive config is not this one's, and a token without Hyperdrive permission reads none", async () => {
+		expect(await remains({ hyperdrive: [{ id: 'a'.repeat(32), name: 'stage-crm-database' }] })).toBeNull()
+		expect(await remains({ hyperdriveRefused: true })).toBeNull()
+		expect(await remains({ hyperdriveRefused: true, r2: ['prod-crm-files'] })).toBe('the R2 bucket `prod-crm-files`')
+	})
+
+	for (const [name, response] of failures.filter(([failure]) => failure !== 'a refusal')) {
+		test(`${name} of the Hyperdrive configs is no answer`, async () => {
+			const api = fakeCloudflareApi({})
+			const fetch: CloudflareApiFetch = (url, init) =>
+				new URL(url).pathname.endsWith('/hyperdrive/configs') ? Promise.resolve(response()) : api(url, init)
+			await expect(remains({}, { fetch })).rejects.toThrow('cloudflare: ')
+		})
 	}
 
 	const cutShort: [string, string, () => Response][] = [

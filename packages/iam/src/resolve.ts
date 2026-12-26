@@ -225,13 +225,33 @@ export interface UserPrincipalStore {
 	getUserByExternalId(sub: string): Promise<PrincipalRow | null>
 	getUserByEmail(email: string): Promise<PrincipalRow | null>
 	refreshUserLabel(id: string, email: string, audit?: AuditEventInput): Promise<void>
+	disableEmailSignIn(person: Pick<PrincipalRow, 'id' | 'email'>, audit?: AuditEventInput): Promise<void>
 	claimInvitedUser(id: string, sub: string, label: string, audit?: AuditEventInput): Promise<PrincipalRow | null>
 	createUser(sub: string, email: string, audit?: (principalId: string) => AuditEventInput): Promise<PrincipalRow>
 }
 
+/** Why signing in by mail ended without an administrator: the identity provider named a mailbox IAM could not give the person. */
+export const MAILBOX_MOVE_REFUSED = 'mailbox_move_refused'
+
 /** The record of a change a login made to its own principal: by the principal, about it, with no email in it. */
-function loginEvent(requestId: string, client: RequestClient, principalId: string, action: string): AuditEventInput {
-	return { requestId, client, principalId, principalLabel: principalId, app: 'propustka', action, resourceType: 'principal', resourceId: principalId }
+function loginEvent(
+	requestId: string,
+	client: RequestClient,
+	principalId: string,
+	action: string,
+	metadata?: Record<string, unknown>,
+): AuditEventInput {
+	return {
+		requestId,
+		client,
+		principalId,
+		principalLabel: principalId,
+		app: 'propustka',
+		action,
+		resourceType: 'principal',
+		resourceId: principalId,
+		...(metadata === undefined ? {} : { metadata }),
+	}
 }
 
 /**
@@ -246,8 +266,8 @@ function loginEvent(requestId: string, client: RequestClient, principalId: strin
  * for `Bob@Example.com` is claimed by an IdP that says `bob@example.com` instead of lazy-creating a
  * second principal and stranding every grant on the first.
  *
- * Every write records itself in its own transaction, under the login's `requestId` and `client`: a creation, a claim, and
- * a refresh of the mailbox the IdP now reports.
+ * Every write records itself in its own transaction, under the login's `requestId` and `client`: a creation, a claim, a
+ * refresh of the mailbox the IdP now reports, and the end of signing in by mail when another principal holds that mailbox.
  */
 export async function resolveUserPrincipal(
 	db: UserPrincipalStore,
@@ -272,11 +292,20 @@ export async function resolveUserPrincipal(
 			} catch (err) {
 				// Nobody holds the new mailbox, so the move itself failed. It also ends what the old mailbox opened by e-mail
 				// (ADR-0102), so this login must not go on without it.
-				if (await db.getUserByEmail(mailbox) === null) throw err
+				const holder = await db.getUserByEmail(mailbox)
+				if (holder === null) throw err
 				// Non-fatal: the new token email may collide with another principal's
 				// unique-email row. This user is already a known principal by sub, so a
 				// cosmetic label refresh must never lock them out — keep serving the
 				// existing identity (its current email/label) and skip the refresh.
+				if (holder.id !== bySub.id) {
+					// The IdP no longer vouches for the mailbox they keep, so what it opened by e-mail ends as with a move, or this
+					// login fails.
+					await db.disableEmailSignIn(
+						bySub,
+						loginEvent(requestId, client, bySub.id, 'iam.email_sign_in.disable', { cause: MAILBOX_MOVE_REFUSED }),
+					)
+				}
 				logWarn(`refreshUserLabel skipped for principal ${bySub.id} (its new mailbox collides with another principal)`, err)
 				return { ok: true, principal: bySub }
 			}

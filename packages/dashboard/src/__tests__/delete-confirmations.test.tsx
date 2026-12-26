@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { DeleteEnvironmentConsequences } from '../components/app-detail/EnvironmentsSection'
 import { DeleteAppConsequences } from '../routes/apps/settings'
 
+type Environment = Parameters<typeof DeleteEnvironmentConsequences>[0]['env']
+
 const text = (html: string): string => html.replace(/<[^>]+>/g, '')
 
 describe('delete confirmations', () => {
@@ -26,6 +28,14 @@ describe('delete confirmations', () => {
 		const words = text(renderToStaticMarkup(<DeleteEnvironmentConsequences appId="notes" env={{ env: 'test', domain: null, namespaceId: null }} />))
 		expect(words).not.toContain('route')
 		expect(words).not.toContain('unreachable')
+	})
+
+	test('an environment on Postgres through Hyperdrive says its config goes and its Workers go first', () => {
+		const postgres: Environment = { env: 'stage', domain: null, namespaceId: null, provider: 'cloudflare', storage: 'postgres' }
+		const [goes = ''] = text(renderToStaticMarkup(<DeleteEnvironmentConsequences appId="notes" env={postgres} />)).split('Stays:')
+		expect(goes).toContain('its Hyperdrive config, which holds its database password. Delete its Workers in Cloudflare first')
+		const sqlite: Environment = { env: 'stage', domain: null, namespaceId: null, provider: 'cloudflare' }
+		expect(text(renderToStaticMarkup(<DeleteEnvironmentConsequences appId="notes" env={sqlite} />))).not.toContain('Hyperdrive')
 	})
 
 	test('deleting an application says its deploy history goes with it', () => {

@@ -30,6 +30,13 @@ class FakeStore implements UserPrincipalStore {
 		return Promise.resolve()
 	}
 
+	readonly mailSignInsEnded: string[] = []
+
+	disableEmailSignIn(person: Pick<PrincipalRow, 'id'>): Promise<void> {
+		this.mailSignInsEnded.push(person.id)
+		return Promise.resolve()
+	}
+
 	claimInvitedUser(id: string, sub: string, email: string): Promise<PrincipalRow | null> {
 		const row = this.rows.find((r) => r.id === id && r.external_id === null)
 		if (!row) {
@@ -134,7 +141,9 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 		db.refreshUserLabel = () => Promise.reject(failure)
 		const collision = await resolveUserPrincipal(db, 'sub-1', 'taken@x.com', 'req-resolve', NO_CLIENT)
 		expect(collision.ok && [collision.principal.id, collision.principal.email]).toEqual(['u-sub-1', 'old@x.com'])
+		expect(db.mailSignInsEnded).toEqual(['u-sub-1'])
 		await expect(resolveUserPrincipal(db, 'sub-1', 'new@x.com', 'req-resolve', NO_CLIENT)).rejects.toBe(failure)
+		expect(db.mailSignInsEnded).toHaveLength(1)
 		// Another spelling of the same mailbox moves nothing.
 		const spelled = await resolveUserPrincipal(db, 'sub-1', 'Old@x.com', 'req-resolve', NO_CLIENT)
 		expect(spelled.ok && spelled.principal.label).toBe('old@x.com')

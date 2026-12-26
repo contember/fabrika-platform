@@ -104,6 +104,9 @@ bounded delegation:
   key column.
 - `ctx.sql` on a writing site never names a source table or a table its principal path or its `when` reads, `unscoped`
   never writes a source table, and no seed helper reaches production.
+- `ctx.sql.scope` renders a read held through a relation, a member reveal or a secondary path on a site that declares
+  `sql: 'read'`: the predicate `ctx.db` lists by, over the same rows, read again by every statement. It names the tables
+  that hand out access, so a writing site is refused one, whatever the fragment's `use` says.
 - Access tables are written only by the platform: the migration classifier refuses a function or procedure body or a
   rule action that writes one of those tables or a member-revealing table (`accessTables` of `@fabrika/db/tables`), or
   a view over one, a `BEFORE` or `INSTEAD OF` trigger or a rule on either, and a rename of another relation to
@@ -250,7 +253,10 @@ key, so no writer picks a node someone already holds a grant at.
   `FOR SHARE` before the write, and an insert with none left is a 404.
 - **A member-revealing table delegates**: it is never written unscoped or by `ctx.sql`, its rows never move, and its key
   is the layer's. A row that moved or was revived under an old key would hand its members another node.
-- **`ctx.sql.scope` refuses such a `Ref`**: the fragment renders column tests and would leave the term out.
+- **`ctx.sql.scope` renders such a `Ref` with its term** on a site that declares `sql: 'read'`, and refuses it on a
+  writing one (section 2). A `Within` that reads through a member reveal is rendered whole on the former. On the latter
+  it leaves the revealed rows out and is not refused, as in every earlier release: it reads fewer rows, never more.
+  Whether to refuse it is open ([backlog 340](../backlog/340-a-writing-sites-scope-fragment-leaves-out-revealed-rows.md)).
 
 The declaration is unchanged, so the artifact and its digest are too. A framework release that reads the declaration
 only for a `Within` mints no such `Ref`, which fails closed. Raising the pin to one that mints them widens an existing
@@ -290,8 +296,8 @@ the reveal and `writeThrough` list. A path, or an action, it does not list holds
 - **A writing `Within` does not arise.** A `Within` writes only through a queue claim and `ctx.sql`; a queue table takes
   no secondary path, and `ctx.sql` never writes a table with a write path. A `Within` reads through every path, as before.
 - **The bound has no way around it.** A table whose path hands out an action, or whose column a container path reads,
-  is never written unscoped or by `ctx.sql`, and `ctx.sql.scope` refuses a `Ref` held through a path: the fragment
-  renders column tests and would leave the path term out.
+  is never written unscoped or by `ctx.sql`. `ctx.sql.scope` renders a `Ref` held through a path, with the path term, on
+  a site that declares `sql: 'read'` only (section 2).
 - **The guard admits one more member.** A `Ref`'s statement is its chain's equalities and a parenthesized `OR` that may
   now hold a scope membership (`T.<column> in (<values>)`, or the container form) beside relation memberships. The
   nesting bound stays four: the deepest is a reveal matched through a path below the relation's dimension, under the

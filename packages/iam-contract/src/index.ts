@@ -571,6 +571,10 @@ export interface AuditEventDto {
 	principalId: string | null
 	principalLabel: string
 	credentialId: string | null
+	/** The device grant an agent acted under for the principal (`oauth:<grant id>`); null when the principal acted itself. */
+	actorId: string | null
+	/** The name the agent gave itself, not verified; null when it gave none or the principal acted itself. */
+	actorLabel: string | null
 	app: string
 	action: string
 	resourceType: string

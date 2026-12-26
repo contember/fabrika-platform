@@ -3,6 +3,7 @@ import { GrantRow, GrantTableHead } from '../../../../access/components/GrantRow
 import { api } from '../../../../access/lib/api'
 import { AppName } from '../../../../access/lib/app-names'
 import { Icon } from '../../../../components/Icon'
+import { reloadable } from '../../../../components/Reloadable'
 import { PrincipalStatus } from '../../../../components/Status'
 import { EmptyState, Table } from '../../../../components/Table'
 import { Expires, When } from '../../../../components/When'
@@ -15,7 +16,7 @@ export default createPage()
 	.params({ id: 'string' })
 	.loader(async ({ params }) => ({ apiKey: await api.apiKeys.get({ principalId: params.id }) }))
 	.route('/access/credentials/keys/:id')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const { apiKey } = data
 		const { credential } = apiKey
 		const editable = apiKey.status !== 'disabled' && credential !== null
@@ -86,4 +87,4 @@ export default createPage()
 				</section>
 			</>
 		)
-	})
+	}))

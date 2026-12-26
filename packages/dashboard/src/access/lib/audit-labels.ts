@@ -46,6 +46,7 @@ const ACTION_LABELS = new Map<string, string>([
 	['iam.password.reset.delivery_failed', 'Password reset email failed'],
 	['iam.mail.relay_fallback', "Email sent past Control's mail relay"],
 	['iam.password.disable', 'Password sign-in disabled'],
+	['iam.email_sign_in.disable', 'E-mail sign-in withdrawn'],
 	['iam.password.rehash', 'Password hash upgraded'],
 	['iam.second_factor.enrol', 'Two-step sign-in turned on'],
 	['iam.second_factor.recovery_code.use', 'Recovery code used to sign in'],

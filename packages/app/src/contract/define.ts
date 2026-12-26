@@ -146,7 +146,7 @@ export interface RelationDef<D extends string> {
 }
 
 export interface Vocabulary<A extends string, D extends string, R extends string>
-	extends Presentation, AppPeople<A>, AppTerminal, AppNotifications, AppDatabase
+	extends Presentation, AppPeople<A>, AppTerminal, AppNotifications, AppRealtime, AppDatabase
 {
 	readonly app: string
 	readonly dimensions: { readonly [K in D]: DimensionDef<A, D, R> }
@@ -211,6 +211,19 @@ export interface AppNotifications {
 /** A vocabulary's notifications declaration, copied: it exists only when declared. */
 export function notificationsOf(vocabulary: AppNotifications): AppNotifications {
 	return vocabulary.notifications === undefined ? {} : { notifications: vocabulary.notifications }
+}
+
+/**
+ * `realtime: true`: an open page of the application learns that something it shows changed (ADR-0105). The framework then
+ * serves the rows of the live connection under `/__fabrika/live`. A reviewed declaration.
+ */
+export interface AppRealtime {
+	readonly realtime?: true
+}
+
+/** A vocabulary's realtime declaration, copied: it exists only when declared. */
+export function realtimeOf(vocabulary: AppRealtime): AppRealtime {
+	return vocabulary.realtime === undefined ? {} : { realtime: vocabulary.realtime }
 }
 
 /**
@@ -711,7 +724,7 @@ export function defineContract<
 	const Dims extends { readonly [K in D]: DimensionDef<NoInfer<A>, NoInfer<D>, NoInfer<R>> },
 	const S extends Surface,
 >(
-	vocabulary: Presentation & AppPeople<NoInfer<A>> & AppTerminal & AppNotifications & AppDatabase & {
+	vocabulary: Presentation & AppPeople<NoInfer<A>> & AppTerminal & AppNotifications & AppRealtime & AppDatabase & {
 		readonly app: string
 		readonly dimensions: Dims & { readonly [K in D]: DimensionDef<NoInfer<A>, NoInfer<D>, NoInfer<R>> }
 		readonly actions: { readonly [K in A]: K extends `${string}*${string}` ? WildcardMessage : string }
@@ -729,6 +742,7 @@ export function defineContract<
 			...peopleOf(vocabulary),
 			...terminalOf(vocabulary),
 			...notificationsOf(vocabulary),
+			...realtimeOf(vocabulary),
 			...databaseOf(vocabulary),
 		},
 		dimensions: vocabulary.dimensions,

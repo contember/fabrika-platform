@@ -7,12 +7,13 @@
 //
 // The URL is a credential: it is never logged.
 
-import { openPostgres } from '@fabrika/db/postgres'
+import { openTestPostgres } from '@fabrika/db/testing'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { z } from 'zod/v4'
 import { generateSqliteSchema } from '../codegen-sqlite'
 import type { Database } from '../database'
 import { QueryRefusedError } from '../errors'
@@ -236,14 +237,36 @@ function viewCases(open: () => Database): void {
 		await update('e1', 'own note')
 	})
 
-	test('ctx.sql.scope renders no read of a child view, which only its parent row places', async () => {
+	test('ctx.sql.scope reads a child view through its parent row, as ctx.db does; a site that writes renders none', async () => {
 		const own = project('projects.read', 'p1', 'o1')
+		const elsewhere = project('projects.read', 'p2', 'o1')
+		const organization = alice.within('organization', 'projects.read', ['o1'])
+		const inside = alice.ref('organization', 'projects.read', 'o1')
+		const outside = alice.ref('organization', 'projects.read', 'o2')
 		const transaction = data.invocation(true)
+		const site = (mode: 'read' | 'write') => data.sql({ mode, check() {}, session: () => transaction.session(), fail: () => transaction.fail() })
+		const Id = z.strictObject({ id: z.string() })
+		const idsOfRows = (rows: readonly { readonly id: string }[]) => rows.map((row) => row.id)
 		try {
-			const sql = data.sql({ mode: 'read', check() {}, session: () => transaction.session(), fail: () => transaction.fail() })
-			expect(() => sql.scope(own, 'event_titles')).toThrow('ctx.sql.scope cannot render the read of the view event_titles through its parent')
-			expect(() => sql.scope(alice.within('organization', 'projects.read', ['o1']), 'event_notes')).toThrow(
-				'ctx.sql.scope cannot render the read of the view event_notes through its parent',
+			const sql = site('read')
+			expect(idsOfRows(await sql(Id)`select id from event_titles where ${sql.scope(own, 'event_titles')} order by id`)).toEqual(['e1', 'e2'])
+			// p2 lies in o2: a chain its parent row does not confirm reads nothing.
+			expect(idsOfRows(await sql(Id)`select id from event_titles where ${sql.scope(elsewhere, 'event_titles')} order by id`)).toEqual([])
+			expect(idsOfRows(await sql(Id)`select id from event_notes where ${sql.scope(organization, 'event_notes')} order by id`)).toEqual(['e1', 'e2'])
+			// A Ref above the parent reaches the view's rows as it reaches the parent's own.
+			for (const table of ['events', 'event_notes', 'event_titles'] as const) {
+				const under = async (ref: unknown) =>
+					idsOfRows(
+						table === 'events'
+							? await sql(Id)`select id from events where ${sql.scope(ref, 'events')} order by id`
+							: table === 'event_notes'
+							? await sql(Id)`select id from event_notes where ${sql.scope(ref, 'event_notes')} order by id`
+							: await sql(Id)`select id from event_titles where ${sql.scope(ref, 'event_titles')} order by id`,
+					)
+				expect([table, await under(inside), await under(outside)]).toEqual([table, ['e1', 'e2'], ['e3']])
+			}
+			expect(() => site('write').scope(own, 'event_titles')).toThrow(
+				"only for a read on a site that declares sql: 'read', and projects.read reaches event_titles through one",
 			)
 		} finally {
 			await transaction.rollback()
@@ -406,7 +429,7 @@ describe.skipIf(!hasPostgres)('a view on Postgres', () => {
 	})
 
 	viewCases(() => {
-		postgres = openPostgres({ url, schema, max: 2 })
+		postgres = openTestPostgres({ url, schema, max: 2 })
 		return postgres
 	})
 })

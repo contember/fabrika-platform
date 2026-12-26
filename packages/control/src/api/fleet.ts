@@ -35,6 +35,9 @@ export async function listFleetUseCase(c: FleetUseCaseContext): Promise<FleetDto
 	}
 }
 
+/** An environment on Postgres through Hyperdrive (`published_storage`); any other value is the provider's default. */
+const POSTGRES_STORAGE: Pick<FleetEnvironmentDto, 'storage'> = { storage: 'postgres' }
+
 interface Coordinates {
 	readonly app_id: string
 	readonly env: string
@@ -63,6 +66,7 @@ function toFleetEnvironmentDto(
 		namespaceId: row.namespace_id,
 		createdAt: row.created_at,
 		...(row.suspended_at === null ? {} : { suspendedAt: row.suspended_at }),
+		...(row.published_storage === 'postgres' ? POSTGRES_STORAGE : {}),
 		published: toFleetRunDto(row.published_id, row.published_commit_sha, row.published_actor, row.published_finished_at),
 		lastRelease: toFleetRunDto(row.released_id, row.released_commit_sha, row.released_actor, row.released_finished_at),
 		framework: row.published_framework === null
@@ -75,7 +79,8 @@ function toFleetEnvironmentDto(
 
 /** `daily` is the schedule's `due` (`backups.ts`) without what the published contract decides, whose snapshot this list does not read. */
 function toFleetBackupDto(provider: FleetUseCaseContext['provider'], row: FleetEnvironmentRow): FleetEnvironmentDto['backup'] {
-	if (provider.dataOperations === undefined || row.provider !== provider.id) return null
+	// On Postgres through Hyperdrive the cluster is its operator's, who backs it up; Control takes none (`storage` says so).
+	if (provider.dataOperations === undefined || row.provider !== provider.id || row.published_storage === 'postgres') return null
 	return {
 		lastSucceededAt: row.backup_finished_at,
 		daily: provider.databaseExports !== undefined && row.backup_daily !== 0 && row.domain !== null && row.domain !== '' && row.published_id !== null,

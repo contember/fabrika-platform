@@ -28,6 +28,7 @@ import { freeze, hasOwn, isArray, isSafeInteger, OBJECT_PROTOTYPE, ownDescriptor
 import { runApplicationStatement, type Session, type SqlParameter } from './database'
 import { type QueryRefusal, QueryRefusedError, SqlRowError } from './errors'
 import { isPlainIdentifier } from './identifier'
+import type { ScopeText } from './scope-text'
 import { dayText } from './temporal'
 
 /** What a site declares: `'read'` runs queries only, `'write'` also `INSERT`, `UPDATE` and `DELETE`. */
@@ -51,8 +52,19 @@ export type ScopeTerms = 'all' | readonly (readonly ScopeTest[])[]
 /** What a fragment's table is to its statement, as its author states it: read, or the target of an UPDATE or DELETE. */
 export type ScopeUse = 'read' | 'update' | 'delete'
 
-/** The scope of `capability` on `table` for `use`, as the data layer predicates its handles; throws when it does not reach it. */
-export type ScopeOf = (capability: unknown, table: string, use: ScopeUse) => ScopeTerms
+/**
+ * A scope no column test expresses: the predicate `ctx.db` reads the table by, over the rows `alias` names, as of `now`.
+ * Built for each statement, so a fragment kept in a variable holds no old clock.
+ */
+export interface ScopeRows {
+	readonly rows: (alias: string, now: Date) => ScopeText
+}
+
+/**
+ * The scope of `capability` on `table` for `use`, on a site of `mode`, as the data layer predicates its handles; throws
+ * when it does not reach the table, or cannot be said there.
+ */
+export type ScopeOf = (capability: unknown, table: string, use: ScopeUse, mode: SqlMode) => ScopeTerms | ScopeRows
 
 /** The third argument of `ctx.sql.scope`: the table's alias in the statement, and what the statement does with it. */
 export interface SqlScopeOptions {
@@ -74,7 +86,7 @@ export interface SqlScope {
 interface ScopeData {
 	readonly site: SqlSite
 	readonly alias: string
-	readonly terms: ScopeTerms
+	readonly terms: ScopeTerms | ScopeRows
 }
 
 const scopes = new WeakMap<object, ScopeData>()
@@ -468,15 +480,17 @@ function rowIssue(
 	return `ctx.sql: row ${index + 1} does not match the row schema${where}: ${kind}`
 }
 
+/** Whether `terms` render rows; an own property, so nothing an application puts on `Array.prototype` is taken for one. */
+function saysRows(terms: ScopeTerms | ScopeRows): terms is ScopeRows {
+	return terms !== 'all' && hasOwn(terms, 'rows')
+}
+
 /**
  * The predicate `terms` make over `alias`'s columns: static parts around one bound value per test. A list is
  * `= any($n)` on Postgres and `in (select value from json_each(?n))` on SQLite, one parameter either way.
  */
-function scopeFragment(
-	terms: ScopeTerms,
-	alias: string,
-	database: SqlDatabase,
-): { readonly parts: readonly string[]; readonly values: readonly SqlValue[] } {
+function scopeFragment(terms: ScopeTerms | ScopeRows, alias: string, database: SqlDatabase, now: Date): ScopeText {
+	if (saysRows(terms)) return terms.rows(alias, now)
 	if (terms === 'all') return { parts: ['(true)'], values: [] }
 	if (terms.length === 0) return { parts: ['(false)'], values: [] }
 	const [listOpen, listClose] = database.dialect === 'postgres' ? [' = any(', ')'] : [' in (select value from json_each(', '))']
@@ -514,6 +528,8 @@ function expandScopes(
 	database: SqlDatabase,
 ): { parts: string[]; values: unknown[] } {
 	placedTokens(parts, database)
+	// One clock for the whole statement, so two fragments of it agree on what has expired.
+	const now = new Date()
 	const expanded: string[] = [parts[0] ?? '']
 	const bound: unknown[] = []
 	for (let index = 0; index < values.length; index++) {
@@ -528,7 +544,7 @@ function expandScopes(
 		if (fragment.site !== site) {
 			refuse('sql_scope', 'a ctx.sql.scope(…) of another invocation or site is refused; build it with this ctx.sql')
 		}
-		const rendered = scopeFragment(fragment.terms, fragment.alias, database)
+		const rendered = scopeFragment(fragment.terms, fragment.alias, database, now)
 		expanded[expanded.length - 1] += rendered.parts[0] ?? ''
 		for (let position = 0; position < rendered.values.length; position++) {
 			bound.push(rendered.values[position])
@@ -617,7 +633,10 @@ export function sqlTag(site: SqlSite, database: SqlDatabase, termsOf: ScopeOf, s
 			if (use !== 'read' && site.mode !== 'write') {
 				refuse('sql_read_only', `sql: 'read' runs queries only, and ctx.sql.scope(…, { use: '${use}' }) is the target of a write; declare sql: 'write'`)
 			}
-			return newScope({ site, alias: name, terms: termsOf(capability, table, use) })
+			const terms = termsOf(capability, table, use, site.mode)
+			// Rendered once now, so what cannot be said is refused here, before any statement, as every other scope is.
+			scopeFragment(terms, name, database, new Date())
+			return newScope({ site, alias: name, terms })
 		} catch (error) {
 			site.fail()
 			throw error

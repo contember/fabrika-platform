@@ -13,6 +13,7 @@ import { normalizeEmailIdentity } from '../email-identity'
 import type { AuditEventInput, SqlChange } from '../repositories/audit'
 import type { ScimUserAttributes, ScimUserRecord } from '../repositories/scim'
 import { unixNow } from '../repositories/sql'
+import { MAILBOX_MOVE_REFUSED } from '../resolve'
 import type { Services } from '../services'
 import { ScimError, type ScimUserState, stateOf, userNameKey } from './resource'
 
@@ -105,8 +106,26 @@ export async function createUser(services: Services, actor: ScimActor, state: Sc
 	return { record: await requireRecord(services, id), created: true }
 }
 
-/** Write `next` over the user `record` holds; returns the record after the write. */
+/**
+ * Write `next` over the user `record` holds; returns the record after the write. A refused write moves no mailbox, but one
+ * that names another says the provider no longer vouches for the present one, so signing in by mail ends all the same, in a
+ * transaction of its own (ADR-0102). When that write fails, so does the request, and the provider sends it again.
+ */
 export async function saveUser(services: Services, actor: ScimActor, record: ScimUserRecord, next: ScimUserState): Promise<ScimUserRecord> {
+	try {
+		return await writeUser(services, actor, record, next)
+	} catch (cause) {
+		if (cause instanceof ScimError && normalizeEmailIdentity(next.email) !== record.email) {
+			await services.repositories.principals.disableEmailSignIn(
+				record,
+				scimEvent(actor, record.id, 'iam.email_sign_in.disable', { cause: MAILBOX_MOVE_REFUSED }),
+			)
+		}
+		throw cause
+	}
+}
+
+async function writeUser(services: Services, actor: ScimActor, record: ScimUserRecord, next: ScimUserState): Promise<ScimUserRecord> {
 	const { principals, scim, audit } = services.repositories
 	const current = stateOf(record)
 	const mailbox = normalizeEmailIdentity(next.email)
