@@ -13,9 +13,9 @@ import { z } from 'zod/v4'
 import { runFixedStatement, sessionOf } from '../../../db/src/database'
 import { compileContract } from '../contract/compile'
 import { LIVE_CONNECTION_HEADER, LIVE_NO_CONNECTION, liveTicketSchema } from '../live/protocol'
-import { bootTestKit } from '../testing/kit'
+import { bootTestKit, kitContractDigest } from '../testing/kit'
 import { liveDatabases } from './fixtures/live-databases'
-import { Environment, KEY } from './fixtures/live-environment'
+import { Environment, KEY, keysUnder } from './fixtures/live-environment'
 
 interface DB {
 	rooms: { id: string }
@@ -177,7 +177,7 @@ function suite(name: string, database: Database | null): void {
 		})
 
 		test('of a thousand letters changed inside not one message goes out, and of one that is shown one goes to whoever sees it', async () => {
-			const environment = new Environment()
+			const environment = new Environment(undefined, keysUnder(kitContractDigest(compileContract(contract, tables))))
 			const { kit } = bootTestKit(serve(contract, { database: scoped(tables) }), { database }, { live: environment.port(), liveKeys: KEY })
 			const open = async (id: string, room: string, letter: string) => {
 				const person = kit.testCaller([{ role: 'guest', scope: { type: 'room', value: room } }], { id, affiliation: 'external' })
