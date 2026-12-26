@@ -34,7 +34,7 @@ export const storeLocator = (options: WorkerSecretsOptions, recorded: ReadonlyMa
 		const what = `reading where ${kind}:${remote} lies`
 		switch (kind) {
 			case 'd1_database': {
-				// The database the state records is the one bound: D1 allows two of one name.
+				// The database the state records is the one bound, whatever the account holds under the name now.
 				const known = recordedDatabaseSchema.safeParse(declared === null ? undefined : recorded.get(`d1_database:${declared}`))
 				let id = known.success ? known.data.id : undefined
 				if (id === undefined) {
