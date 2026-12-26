@@ -6,7 +6,9 @@ import {
 	type AccessTokenClaims,
 	agentScopeAdmits,
 	type Caller as CallerKind,
+	type ContractArtifact,
 	type CredentialedEndpoint,
+	directRelationActions,
 	ENDPOINT_HEADER,
 	type EndpointRow,
 	type LinkTokenClaims,
@@ -14,6 +16,7 @@ import {
 	type PermissionEntry,
 	PROXY_TOKEN_HEADER,
 	satisfies,
+	withoutDirectRelationActions,
 } from '@fabrika/auth-core'
 import type { TokenVerifier } from '@fabrika/jwks'
 import { ForbiddenError, HttpError, UnauthorizedError } from '../errors'
@@ -28,6 +31,7 @@ export interface Caller {
 	readonly agent: AgentGrant | null
 	/** The principal id a capability is granted to: the token's subject. */
 	readonly subject: string
+	/** What the token carries, but no action held through a relation only that a grant would give (`withoutDirectRelationActions`). */
 	readonly perms: PermissionEntry[]
 	/** The verified token, which IAM resolves the caller from on a membership request. */
 	readonly token: string
@@ -37,10 +41,25 @@ export interface Caller {
 	readonly claims: AccessTokenClaims
 }
 
-/** What verifies the token the proxy injected: IAM's keys, and the audience every token must carry. */
-export interface CallerVerification {
+/** What verifies the token the proxy injected: IAM's keys, the audience every token must carry, and the actions it may name. */
+export interface CallerVerification extends ActionCatalog {
 	readonly verifier: TokenVerifier
 	readonly audience: string
+}
+
+/** The contract's actions as a token's entries are read with them. */
+export interface ActionCatalog {
+	/** Every action, sorted: what a caller document lists a pattern grant as. */
+	readonly actions: readonly string[]
+	/** Those held through a relation only (ADR-0103), sorted; none for a contract that declares none. */
+	readonly relationActions: readonly string[]
+}
+
+export function actionCatalogOf(artifact: Pick<ContractArtifact, 'actions' | 'relationActions'>): ActionCatalog {
+	return {
+		actions: Object.freeze(Object.keys(artifact.actions).sort()),
+		relationActions: Object.freeze([...(artifact.relationActions ?? [])].sort()),
+	}
 }
 
 /** The media type of a `Content-Type` value, without parameters, lower-cased. */
@@ -61,6 +80,36 @@ function describeRequirement(row: CredentialedEndpoint): string {
 		case 'capabilities':
 			return `each of ${Object.values(requirement.capabilities).map((capability) => `'${capability.action}'`).join(', ')} in some scope`
 	}
+}
+
+/** The actions an endpoint's requirement asks the token for. */
+function requiredActions(row: CredentialedEndpoint): readonly string[] {
+	const { requirement } = row
+	switch (requirement.kind) {
+		case 'member':
+			return []
+		case 'action':
+			return [requirement.action]
+		case 'anyOf':
+			return requirement.actions
+		case 'capabilities':
+			return Object.values(requirement.capabilities).map((capability) => capability.action)
+	}
+}
+
+/**
+ * The token's entries as this contract reads them. No grant gives an action held through a relation only, so IAM signs
+ * none (ADR-0103). A token that carries one directly anyway came from an IAM that does not know the rule: an endpoint of
+ * that action refuses it before anything is read, and every other endpoint sees the token without it.
+ */
+function heldEntries(catalog: ActionCatalog, row: CredentialedEndpoint, perms: PermissionEntry[]): PermissionEntry[] {
+	const direct = directRelationActions(perms, catalog.relationActions)
+	if (direct.length === 0) return perms
+	const asked = requiredActions(row).find((action) => direct.includes(action))
+	if (asked !== undefined) {
+		throw new HttpError(403, 'relation_only', `'${asked}' is held through a relation only, and the credential carries it as a grant`)
+	}
+	return withoutDirectRelationActions(perms, catalog.relationActions, catalog.actions)
 }
 
 /**
@@ -116,7 +165,8 @@ export async function authorize(verification: CallerVerification, row: Credentia
 	if (presented.agent !== null && !agentScopeAdmits(presented.agent.scope.mode, row.kind)) {
 		throw new ForbiddenError(`An agent's ${presented.agent.scope.mode} grant cannot call the ${row.kind} '${row.id}'`)
 	}
-	if (!satisfies(row.requirement, verified.claims.perms)) {
+	const perms = heldEntries(verification, row, verified.claims.perms)
+	if (!satisfies(row.requirement, perms)) {
 		throw new ForbiddenError(`'${row.id}' needs ${describeRequirement(row)}, and the caller holds none`)
 	}
 	admit(row, request)
@@ -125,7 +175,7 @@ export async function authorize(verification: CallerVerification, row: Credentia
 		principal: presented.principal,
 		agent: presented.agent,
 		subject: verified.claims.sub,
-		perms: verified.claims.perms,
+		perms,
 		token,
 		link: verified.claims.link ?? null,
 		claims: verified.claims,

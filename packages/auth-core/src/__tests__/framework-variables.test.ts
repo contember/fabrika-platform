@@ -14,6 +14,7 @@ import {
 	isFrameworkVariableName,
 	isPlatformTransportVariable,
 	isWorkloadKeyVariable,
+	parseApplicationJurisdiction,
 	parseApplicationLocationHint,
 	PLATFORM_RECEIVERS,
 	platformTransportVariables,
@@ -176,5 +177,21 @@ describe('the location hint', () => {
 		for (const value of [undefined, '', 'WEUR', ' weur', 'eu', 'mars', 3]) {
 			expect(parseApplicationLocationHint(value)).toBeNull()
 		}
+	})
+})
+
+describe('the data jurisdiction', () => {
+	test('absent and `none` are none, and a jurisdiction this release knows passes', () => {
+		expect(parseApplicationJurisdiction(undefined)).toBeNull()
+		expect(parseApplicationJurisdiction('none')).toBeNull()
+		expect(parseApplicationJurisdiction('eu')).toBe('eu')
+	})
+
+	test.each(['', 'EU', ' eu', 'us', 'fedramp', 'NONE', null, 3])('%p throws: read as none it would open an empty database outside', (value) => {
+		expect(() => parseApplicationJurisdiction(value)).toThrow('names no jurisdiction this framework release knows')
+	})
+
+	test('an application may not author it', () => {
+		expect(isFrameworkVariableName('FABRIKA_APPLICATION_JURISDICTION')).toBe(true)
 	})
 })

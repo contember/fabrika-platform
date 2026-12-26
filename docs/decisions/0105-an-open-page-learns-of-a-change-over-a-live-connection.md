@@ -194,7 +194,10 @@ and a clock by an adapter.
   private service's are (ADR-0097), because a conditional migration would renumber the ones after it. An object nobody
   calls is never created. The object of a SQLite application is not involved: it admits the handshake and its Worker
   opens the socket at the hub, so a connection never keeps the object with the data awake. The hub answers only a call
-  with the environment's hop secret, which its own Worker holds.
+  with the environment's hop secret, which its own Worker holds. It lies in the environment's data jurisdiction, as the
+  application's other objects do (ADR-0113), because it keeps who was connected and when. Sockets survive a deploy here,
+  so an object that starts with another release than it last ran as sends its pages to connect again: only a new
+  connection tells a page the release. On Bun the process ends with the deploy, which does the same.
 - **On Bun** it runs in the serving process. Containers of one application tell each other of a change, a renewal and a
   removed person with `pg_notify`; an application on SQLite has one process and tells nobody. Any role that may connect
   to the database can listen and send there, so every message is sealed with the environment's key. The line takes two of

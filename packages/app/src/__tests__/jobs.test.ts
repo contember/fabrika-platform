@@ -309,6 +309,24 @@ describe.skipIf(!hasPostgres)('the job runner on Postgres', () => {
 		expect(await first).toEqual({ status: 'succeeded', attempts: 1 })
 	})
 
+	test('a run its signal stops ends as stopped, frees its lease and reports nothing', async () => {
+		await seedNote('expired')
+		const held = gate()
+		const { reports, reporter } = recorder()
+		const stop = new AbortController()
+		const run = quietly(() => boot({ ...passing, beforeDelete: () => held.wait() }).jobs.run('sweep', { reporter, signal: stop.signal }))
+		await held.reached
+		stop.abort()
+		expect(await run).toEqual({ status: 'failed', attempts: 1, code: 'stopped' })
+		held.open()
+		const { result, lines } = await logged(() => boot(passing).jobs.run('sweep', { reporter, signal: stop.signal }))
+		expect(result).toEqual({ status: 'skipped' })
+		// Nobody holds the lease: the line that says so would be wrong.
+		expect(lines).toEqual([])
+		expect(await boot(passing).jobs.run('sweep', { reporter })).toEqual({ status: 'succeeded', attempts: 1 })
+		expect(reports).toEqual([])
+	})
+
 	test('a runner whose clock is minutes ahead still waits for the lease to expire by the database clock', async () => {
 		await seedNote('expired')
 		const held = gate()
@@ -475,6 +493,23 @@ describe.skipIf(!hasPostgres)('the job runner on Postgres', () => {
 			message: expect.stringMatching(/^job 'purge' last succeeded at .+; it is due every 1440 min and has missed twice that$/),
 			tags: { job: 'purge' },
 		}])
+	})
+
+	test('a run stopped while it looks for missed runs takes no lease', async () => {
+		const { reports, reporter } = recorder()
+		await boot(passing).jobs.run('purge', { reporter })
+		await setLease('purge', `last_succeeded_at = now() - interval '3 days'`)
+		const stop = new AbortController()
+		const stopping = {
+			report: (report: OperationsReport) => {
+				stop.abort()
+				return reporter.report(report)
+			},
+		}
+		const { result, lines } = await logged(() => boot(passing).jobs.run('purge', { reporter: stopping, signal: stop.signal }))
+		expect(result).toEqual({ status: 'skipped' })
+		expect(lines.filter((line) => line.includes('lease'))).toEqual([])
+		expect(kinds(reports)).toEqual([['JobMissed', null]])
 	})
 
 	test('concurrent invocations that all skip claim one missed-run report', async () => {

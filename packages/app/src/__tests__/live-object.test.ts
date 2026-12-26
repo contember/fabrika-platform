@@ -96,7 +96,7 @@ afterEach(() => {
 	made.length = 0
 })
 
-/** An environment whose Worker reaches the object; `sleep` drops its memory and nothing else. */
+/** An environment whose Worker reaches the object; `sleep` drops its memory and nothing else, and wakes it as `env` says. */
 async function environment() {
 	const state = new State()
 	let object = new FabrikaLiveObject(state, ENV)
@@ -123,8 +123,8 @@ async function environment() {
 		object: () => object,
 		env,
 		open: (port: LivePort, person: string) => opened(port, env, caller(person)),
-		async sleep() {
-			object = new FabrikaLiveObject(state, ENV)
+		async sleep(env: Readonly<Record<string, unknown>> = ENV) {
+			object = new FabrikaLiveObject(state, env)
 			await Promise.resolve()
 		},
 	}
@@ -183,6 +183,25 @@ describe('the object', () => {
 		expect(await place.live.renew('x', caller('ada'))).toBe(false)
 		await place.live.publish({ ids: ['1'], topics: keys.published(['a']), origin: null })
 		expect([socket.closed, whole.closed]).toEqual([LIVE_CLOSE.restart, null])
+	})
+
+	test('a deploy sends the pages to connect again, which is how they learn of the release; the same release leaves them', async () => {
+		const place = await environment()
+		const { socket } = await place.open(place.live, 'ada')
+		await place.sleep()
+		expect(socket.closed).toBeNull()
+		await place.sleep({ ...ENV, FABRIKA_RELEASE: 'v2' })
+		expect(socket.closed).toBe(LIVE_CLOSE.restart)
+		const { socket: again } = await place.open(place.live, 'ada')
+		await place.sleep({ ...ENV, FABRIKA_RELEASE: 'v2' })
+		expect(again.closed).toBeNull()
+	})
+
+	test('one that wakes without its keys leaves no page open that it cannot serve', async () => {
+		const place = await environment()
+		const { socket } = await place.open(place.live, 'ada')
+		await place.sleep({ ...ENV, [FABRIKA_LIVE_KEYS]: undefined })
+		expect(socket.closed).toBe(LIVE_CLOSE.restart)
 	})
 
 	test('a hub that slept still refuses a handshake decided before the application ended its person', async () => {

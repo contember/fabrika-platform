@@ -2,6 +2,7 @@ import { createPage } from '@buzola/router'
 import type { PasswordPolicyDto } from '@fabrika/iam-contract'
 import { useState } from 'react'
 import { api as iam } from '../../access/lib/api'
+import { reloadable } from '../../components/Reloadable'
 import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { ApiError } from '../../lib/api'
 import { fmtDate } from '../../lib/format'
@@ -14,7 +15,7 @@ import { type MinLengthRisk, minLengthRisk, typedMinLength } from '../../lib/pas
 export default createPage()
 	.loader(async () => ({ current: await iam.passwordPolicy.get() }))
 	.route('/settings/passwords')
-	.render(({ data, invalidate }) => (
+	.render(reloadable(({ data, invalidate }) => (
 		<>
 			<div className="page-head">
 				<SettingsBackLink />
@@ -25,7 +26,7 @@ export default createPage()
 			</div>
 			<PasswordPolicyEditor current={data.current} onSaved={invalidate} />
 		</>
-	))
+	)))
 
 export function PasswordPolicyEditor({ current, onSaved }: { current: PasswordPolicyDto; onSaved: () => void }) {
 	const [raw, setRaw] = useState(String(current.minLength))

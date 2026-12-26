@@ -297,6 +297,8 @@ other environment, before the provider prepares anything, and the write maps a r
   the run; on a reconcile or a cancellation an IAM that does not answer (no response, 5xx, 408, 429) leaves the run
   unsettled for the next pass, and a refusal fails it, with the reason appended to the run log. The port exists only
   when `FABRIKA_IAM_ISSUER` is set (`iamSchemaDeps`, `src/services.ts`); every composition that settles runs spreads it.
+  A schema with relation-only actions (ADR-0103) goes through `writeIamSchema`, which logs before the write where IAM records
+  what it takes from grants and policies and after it what it took: a repeated write finds nothing left to take.
   A provider never calls IAM's admin surface for an application, and nothing else here does per deploy, with one
   exception: before the namespace republish and `provider.deploy`, `applyNarrowing` writes what the approved schema
   takes away from the roles and actions of the schema of the environment's last succeeded run, and nothing it adds
@@ -449,7 +451,7 @@ other environment, before the provider prepares anything, and the write maps a r
   `app_env_push_keys`; the current key first, then each retired one for 30 days (nothing retires one yet). The value is
   redacted from the run's log, pair and private key alike. A contract that stops notifying gets `null` and keeps its
   key. Without a vault a notifying contract does not deploy.
-- **The keys of live connections are kept the same way (migration `0070_live_keys`, ADR-0105, `live-keys.ts`).** A deploy
+- **The keys of live connections are kept the same way (migration `0071_live_keys`, ADR-0105, `live-keys.ts`).** A deploy
   of a contract that declares `realtime: true` hands `FABRIKA_LIVE_KEYS`, 32 random bytes per environment sealed under
   `platform:live-key:<app>@<env>:<key id>`, only when the provider's `liveHub(access)` says that the environment runs a
   hub (the release gate is the provider's); `null` elsewhere, and the application then refreshes by the clock.
@@ -583,6 +585,8 @@ other environment, before the provider prepares anything, and the write maps a r
   until it ends or `DATA_OPERATION_WAIT_S` (20 minutes, below the stale-run sweep) passes since the run was created; a
   waited run's log says how long it waited. A running restore, recovery or migration still refuses at once. `data.read` and `data.manage` are checked at the coordinates, `data.content.read` as a global grant only,
   and every denial is the 404 of an absent environment; `data.view` refuses an answer that carries content.
+  `data.environments` lists, by name only, the environments that same check admits the caller to with `data.read`; a
+  caller without it anywhere is answered none, not refused.
   An object whose release does not serve `state` or `migrate` answers 501 `{refused:'not_implemented'}`; the operation
   fails `not_served` at once instead of staying running, `recordedMaintenance` skips it, and deploys stay open.
 - **A daily backup is a `backup` data operation the maintenance pass starts and drives (`src/backups.ts`, ADR-0070
@@ -697,6 +701,12 @@ other environment, before the provider prepares anything, and the write maps a r
   to `open` from each. What a recovery acts on, and which resolutions `startRecovery` accepts for it, Control resolves
   over every record (`recoveryTarget`, `data.operations.recovery`): through a chain of failed recoveries, and from an open
   refused by the rewind gate to the newest bookmark migration. The console reads it there, never from its page of operations.
+  `startRecovery` resolves it again under the lease, and opens or resumes only that operation, named by its own id, by the
+  newest one that stopped on it (the id the CLI prints) or by another failed recovery of it; any other is
+  `not_recoverable`. A roll back keeps its own rule, the newest bookmark migration. A maintenance or a backup settles
+  neither the serving object nor the files location, so under one the target is the newest restore or relocation whose
+  pointer deploy a provider accepted, until its own end, a recovery that opened past it, or any later deploy settles it
+  (`unsettledPointerMove`). It only opens: a resume brings the data copied before the environment was opened.
   A refusal before any `arm` records `refused` and `rewind_refusal` and takes the branch below for a record it cannot
   rewind. `rolled_back`, `record_unwritable`, a rewound migration, and a `committed` one not rewound without
   `data_loss`, go to `revert`, the rollback deploy of `getLatestDeployedRun` (a succeeded run that recorded its
@@ -731,7 +741,11 @@ other environment, before the provider prepares anything, and the write maps a r
   is no baseline. The operation ends it through `OperationDeploys.finishRun`: `succeeded` only when the new version
   answered, `failed` at `revert` (first, since an environment runs one run at a time) and at every failure. The
   reconciler ends a `deployed` run whose operation ended without it (a recovery's `open`) as the operation did; a run
-  not known deployed first settles its provider's work, which may still activate, and then fails.
+  not known deployed first settles its provider's work, which may still activate, and then fails. Until the migration
+  succeeded, the schema write asks IAM to keep the stored grants of an action it now holds through a relation only
+  (`keepDirectHolds`, ADR-0103), which a rollback needs back; `takeDirectHolds` writes the schema once more after it did,
+  on both paths that end the run, and a failure there only logs, because such a grant gives nothing. `applyNarrowing`
+  writes the running schema first when the new version no longer holds one of its actions so, which takes what is left.
 - **A migration that may change stored data runs only behind a backup (ADR-0050, `deployUnder`).** The files are the candidate's
   `dataLoss` of any kind that the environment's last succeeded run did not deploy as they are now (`unheldDataChanges`,
   never the publication). A stored snapshot without `dataLoss` is classified again at its commit (`rereadDataLoss`), and
@@ -820,6 +834,11 @@ other environment, before the provider prepares anything, and the write maps a r
   `copy`s; present and equal by `sameObject` (the relocation's comparison), it counts copied unwritten; otherwise it
   fails `files_target_exists`. Progress is recorded after each key. A refusal for good fails `files_refused`; every
   failure there fails the operation's backup (`failedBackup`) and leaves the environment open (`REOPENED_CODES`).
+- **An environment's objects stay in the jurisdiction they were created in** (ADR-0113). `placeObjects`
+  (`run-lifecycle.ts`) sends `app_env_application_objects.jurisdiction` with every deploy; while it is null it asks the
+  provider (`ControlProvider.objectJurisdiction`) and records the answer under the lease before the deploy runs
+  (`recordJurisdiction`, never overwritten; a dry run records nothing). Never derive it from the setting: another
+  jurisdiction means other, empty objects.
 - **A files bucket relocation is a `relocate` data operation (`startRelocation`, `data.start` kind `relocate`;
   ADR-0070 §12).** It needs the provider's `filesRelocation` (`DataOperationDeps.files`, composed in the RPC, the
   approval kind and both crons) and is recorded and driven as a restore is, its progress in `app_env_relocations`
@@ -1060,7 +1079,8 @@ other environment, before the provider prepares anything, and the write maps a r
 - **Relation fields publish only to a framework that enforces them** (ADR-0073 §5, `src/approval/enforcement.ts`, the
   floors in `src/approval/floors.ts`).
   `relationGrantsRefusal` refuses a snapshot that declares a relation, a role's `via`, a table's `confers` or `when`
-  for an application pinned before `RELATION_GRANTS_SINCE`, and a table's `relationWhen` before `RELATION_WHEN_SINCE`
+  for an application pinned before `RELATION_GRANTS_SINCE`, a table's `relationWhen` before `RELATION_WHEN_SINCE`, and
+  an action held through a relation only (`relationActions`, ADR-0103) before `RELATION_ACTIONS_SINCE`
   (`relationFloors`, one list of floors; the refusal names the highest one missed), compared by prerelease precedence
   (`comparePrecedence`), before anything publishes: a reader that ignores a narrowing field widens access. A floor is
   the first release whose source enforces its fields, so a field that lands between releases takes the next prerelease
@@ -1070,7 +1090,8 @@ other environment, before the provider prepares anything, and the write maps a r
   `table.relation-when`, `table.reveals`, `table.read-through`, `table.write-through`, `table.member-reveals`,
   `table.access`, a role's `via`): a new `via` action, source table, reveal, read-through or write-through action
   widens, a longer or self delegation widens, an added `when` or `relationWhen` narrows, a removed or changed one
-  widens. An added or changed access view widens with closer review, and a removed one narrows (ADR-0076); the
+  widens. A job that holds a relation-only action widens on a line of its own (`job.relation-action`), in a first version too; an
+  action that stops being relation-only widens and one that becomes it narrows (`action.held`). An added or changed access view widens with closer review, and a removed one narrows (ADR-0076); the
   database-code line of a view that some table names under `access` says which relations its SQL decides, and an entry
   that newly names an already-deployed view shows its SQL again. `access` counts at `RELATION_WHEN_SINCE`: an older
   release refuses the field at build and boot rather than ignoring it, and the floor turns that failure into a refusal
@@ -1091,8 +1112,12 @@ other environment, before the provider prepares anything, and the write maps a r
   clears it. An environment the provider's switch covers (`suspensionSwitch`: on Cloudflare one on Postgres through
   Hyperdrive) is recorded and switched under its run lease, by the row read again under that lease
   (`underDeployLease`): never decide on the row from before it, since another `suspend`, `resume` or deploy may have
-  finished in between. Without a record `resume` reads the switch and clears one that is set, which a rolled-back Control
-  leaves. The suspension changes no `generation`. Both verbs are retries: a repeated suspend republishes (or closes)
+  finished in between, and never write the record there without the lease's fence (`writeUnderLease`): a repeated
+  suspend keeps `suspended_at`, so the comparison alone would let a resume that lost its lease clear the record of a
+  suspension that took it over. The switch itself has no fence at the provider: a holder aborts its requests a renew
+  period before its lease can be taken over, and after a write that lands later still, a repeated suspend or the next
+  deploy sets the switch again from the record. Without a record `resume` reads the switch and clears one that is set,
+  which a rolled-back Control leaves. The suspension changes no `generation`. Both verbs are retries: a repeated suspend republishes (or closes)
   again. A suspended environment cannot change namespace (`apps.environments.put`), whose pin may not read the flag.
   A protected environment is resumed only by a person in the console (`requirePersonToResume`, `src/approval/human.ts`),
   whatever its `data` mode; an approved resume request executes as its approver, who is one. While it is suspended,
@@ -1321,9 +1346,11 @@ other environment, before the provider prepares anything, and the write maps a r
 - **An application's owner is a name to ask, not a permission** (`apps.owner_id`, `AppDto.ownerId`). `apps.create` and
   `register` take the caller's principal id when it is a user's, an OAuth client acting for them included; a service or
   builder key names nobody (`firstOwner`). `apps.update` changes or, with `null`, removes it, audited as its own
-  `app.owner.set` with both ids; Control neither resolves nor checks the id, and no check may read it. `apps.get` answers it to a person only, and
-  a builder receipt never holds it (`toBuilderAppDto`): released builders parse both strictly. The `registry` gate
-  still judges a non-person's change, with the rest of `apps.update`.
+  `app.owner.set` with both ids; Control neither resolves nor checks the id, and no check may read it. A new owner
+  replaces only the one the update read (409 otherwise). `apps.get` answers it to a user's principal, an OAuth client
+  acting for them included, never to a service or builder key, and a builder receipt never holds it (`toBuilderAppDto`): released builders
+  parse both strictly. The other answers hold it for any caller. The `registry` gate still judges a non-person's change,
+  with the rest of `apps.update`.
 - **`fleet.list` answers every environment of the installation at once** (`src/api/fleet.ts`, `src/db/fleet.ts`), so it
   needs `app.manage`, `deploy.read` and `namespace.manage`, each global, and filters nothing; a caller without a
   global `data.read` is answered no `backup`. It runs four statements whatever the number of environments: add a fact to

@@ -79,8 +79,10 @@ bun run typecheck   # typecheck src/
 
 ## Continuous deployment
 
-`canvas-share-deploy-prod.yml` deploys the worker to `prod` on a release tag push (`v*`) or by hand
-(`workflow_dispatch`). It calls the reusable `canvas-share-deploy.yml`, which:
+A release tag (`v*`) deploys the worker to `prod` in `release.yml`, once the full CI of the tagged commit is green.
+`canvas-share-deploy-prod.yml` does the same by hand (`workflow_dispatch`, from a release tag), after its own run of the
+full CI. A tag up to v0.9.0-dev.112 carries the older workflow, which does not wait: do not dispatch from one. Both call
+the reusable `canvas-share-deploy.yml`, which:
 
 1. Installs deps + builds the daemon runtime bundles (auto-mirrored into `public/assets/`)
 2. Runs `bunx wrangler deploy --config wrangler.<env>.jsonc --secrets-file <file>`. The file carries
@@ -100,9 +102,9 @@ Set on the GitHub environment the deploy runs in (`prod`):
 
 Use the GitHub Environment (`Settings → Environments → prod`) to gate prod deploys behind a manual approval if you want belt-and-suspenders safety.
 
-## Manual production deploy
+## Setting up and deploying by hand
 
-If you'd rather deploy by hand instead of via CI:
+Production is deployed by the workflows above, never from a checkout: only they wait for the full CI.
 
 1. (Recommended) Generate a shared bearer token to gate share creation:
    ```bash
@@ -116,13 +118,10 @@ If you'd rather deploy by hand instead of via CI:
    echo "604800" | bunx wrangler secret put SHARE_TTL_SECONDS --config wrangler.prod.jsonc  # 7 days
    ```
 
-3. Build daemon bundles + deploy the committed `wrangler.prod.jsonc`.
+3. Deploy the committed `wrangler.prod.jsonc` of a release tag.
    On a fresh account, run [Provisioning](#provisioning) first:
    ```bash
-   cd ../..
-   bun run build
-   cd packages/canvas-share
-   bun run deploy:prod
+   gh workflow run canvas-share-deploy-prod.yml --ref v1.2.3
    ```
 
 4. Configure the daemon:

@@ -227,7 +227,8 @@ describe('an installation upgraded to the public workload kind', () => {
 	test('keeps every job, webhook and connector workload, and each key still mints what it minted', async () => {
 		// The reconcile of this release also writes `app_terminals`, `app_agents` (whose file also alters the device
 		// attempts of 0034) and a dimension's `value_list` and `value_source`, reads `external_apps`, records where each
-		// request came from (0050), and numbers workload keys (0055): later and independent.
+		// request came from (0050), numbers workload keys (0055), and marks the actions a relation alone gives (0060): later
+		// and independent.
 		const h = createHarness(
 			[
 				migrationsBefore('0020_public_workloads.sql'),
@@ -241,6 +242,7 @@ describe('an installation upgraded to the public workload kind', () => {
 				migrationFile('0042_agent_grants.sql'),
 				migrationFile('0050_request_client.sql'),
 				migrationFile('0055_workload_key_sequence.sql'),
+				migrationFile('0060_relation_actions.sql'),
 			].join('\n'),
 		)
 		const workloads: AppSchema['workloads'] = [
@@ -697,7 +699,8 @@ describe('the issuance order of a workload key', () => {
 
 describe('an installation upgraded to numbered workload keys', () => {
 	test('a key issued before the upgrade stays through the first issuance that keeps it, and goes with the next', async () => {
-		const h = createHarness(migrationsBefore('0055_workload_key_sequence.sql'))
+		// The reconcile of this release also writes the column of 0060, later and independent.
+		const h = createHarness([migrationsBefore('0055_workload_key_sequence.sql'), migrationFile('0060_relation_actions.sql')].join('\n'))
 		expect((await reconcile(h, schema([{ kind: 'job', name: 'nightly', actions: ['notes.purge'] }]))).status).toBe(200)
 		const principalId = '0190a000-0000-7000-8000-0000000000aa'
 		const legacy = '0190a000-0000-7000-8000-0000000000bb'

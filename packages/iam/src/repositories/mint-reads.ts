@@ -6,6 +6,7 @@ import {
 	contractAdminActionsOf,
 	contractAdminActionsQuery,
 	type LinkMountRow,
+	relationActionsOf,
 	type RoleRow,
 	terminalIdentifyPathOf,
 } from './app-schema'
@@ -28,7 +29,7 @@ export interface AuthorityRepositories {
 	readonly grants: Pick<GrantRepository, 'getActiveGrantsForApp'>
 	readonly appSchema: Pick<
 		AppSchemaRepository,
-		'listRoles' | 'isContractApp' | 'listContractAdminActions' | 'getLinkMount' | 'getTerminalIdentifyPath'
+		'listRoles' | 'isContractApp' | 'listContractAdminActions' | 'listRelationActions' | 'getLinkMount' | 'getTerminalIdentifyPath'
 	>
 	readonly workloads: Pick<WorkloadRepository, 'getByPrincipal' | 'declaration'>
 	readonly credentials: Pick<CredentialRepository, 'getCredentialGrants'>
@@ -48,6 +49,7 @@ export class MintSnapshot {
 	readonly roles = new Map<string, RoleRow[]>()
 	readonly contractApps = new Map<string, boolean>()
 	readonly contractAdminActions = new Map<string, string[]>()
+	readonly relationActions = new Map<string, string[]>()
 	readonly credentialGrants = new Map<string, CredentialGrantRow[]>()
 	readonly linkMounts = new Map<string, LinkMountRow | null>()
 	readonly terminals = new Map<string, TerminalRow | null>()
@@ -275,6 +277,7 @@ export function prefetchedRepositories(snapshot: MintSnapshot, live: AuthorityRe
 			listRoles: (app) => answer(snapshot.roles, app, () => live.appSchema.listRoles(app)),
 			isContractApp: (app) => answer(snapshot.contractApps, app, () => live.appSchema.isContractApp(app)),
 			listContractAdminActions: (app) => answer(snapshot.contractAdminActions, app, () => live.appSchema.listContractAdminActions(app)),
+			listRelationActions: (app) => remember(snapshot.relationActions, app, () => live.appSchema.listRelationActions(app)),
 			getLinkMount: (app, mount) => answer(snapshot.linkMounts, mountKey(app, mount), () => live.appSchema.getLinkMount(app, mount)),
 			getTerminalIdentifyPath: (app) => answer(snapshot.identifyPaths, app, () => live.appSchema.getTerminalIdentifyPath(app)),
 		},
@@ -296,6 +299,13 @@ export function prefetchedRepositories(snapshot: MintSnapshot, live: AuthorityRe
 function answer<T extends object | string | boolean | null>(held: ReadonlyMap<string, T>, key: string, live: () => Promise<T>): Promise<T> {
 	const value = held.get(key)
 	return value === undefined ? live() : Promise.resolve(value)
+}
+
+/** `answer`, kept for the mint's next question: its resolution and its signature both ask which actions a relation alone gives. */
+async function remember<T extends object>(held: Map<string, T>, key: string, live: () => Promise<T>): Promise<T> {
+	const value = await answer(held, key, live)
+	held.set(key, value)
+	return value
 }
 
 /** A read of the batch and the tag its rows carry. The tag is a fixed name, never input. */
@@ -320,7 +330,9 @@ function appQueries(app: string): TaggedRead[] {
 function fileApp(snapshot: MintSnapshot, app: string, rows: readonly MintRow[]): void {
 	snapshot.roles.set(app, rows.filter((row) => row.mint_read === 'role'))
 	snapshot.contractApps.set(app, rows.some((row) => row.mint_read === 'contract'))
-	snapshot.contractAdminActions.set(app, contractAdminActionsOf(rows.filter((row) => row.mint_read === 'admin_action')))
+	const actions = rows.filter((row) => row.mint_read === 'admin_action')
+	snapshot.contractAdminActions.set(app, contractAdminActionsOf(actions))
+	snapshot.relationActions.set(app, relationActionsOf(actions))
 }
 
 function principalQuery(id: SqlQuery): SqlQuery {

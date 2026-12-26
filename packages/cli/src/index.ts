@@ -3,7 +3,14 @@
 import { CONTRACT_FILE, type EntryRuntime, writeGeneratedEntry } from '@fabrika/app/build'
 import { authoredAppProvider } from '@fabrika/provider-contract'
 import { type AppCli, appCliFromModule, type AppEntryRuntime, type NamespaceCli, requestedAppBuildDatabase } from '@fabrika/provider-contract/app-cli'
-import { installationCliFromModule, isInstallationCommand, supportsInstallationCommand } from '@fabrika/provider-contract/installation'
+import {
+	DATA_JURISDICTION_FILE,
+	dataJurisdictionFile,
+	installationCliFromModule,
+	isInstallationCommand,
+	supportsInstallationCommand,
+} from '@fabrika/provider-contract/installation'
+import { lstatSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import cliPackage from '../package.json' with { type: 'json' }
 import { settleTarget } from './config-database.js'
@@ -19,6 +26,7 @@ Usage:
   fabrika platform deploy --provider=<cloudflare|zerops> [provider options]
   fabrika platform admin --provider=<cloudflare|zerops> --email=<address> [provider options]
   fabrika platform upgrade --provider=zerops --to=<tag> [<installation>] [--sidecar=<path>|<owner>/<name>]
+  fabrika platform jurisdiction [--url=<console origin>] [--json]
   fabrika app deploy [--provider=cloudflare] --env=<env> [--config=<path>] [--dry-run]
   fabrika app build [--provider=zerops] --env=<env> [--config=<path>] [--output=<path>]
   fabrika app build --provider=cloudflare [--config=<path>] [--database=postgres]
@@ -205,6 +213,14 @@ const runPlatform = async (parsed: ParsedCommand): Promise<void> => {
 	if (!supportsInstallationCommand(installation, parsed.command)) {
 		throw new Error(`${installation.provider} installation does not support \`platform ${parsed.command}\`\n\n${installation.usage}`)
 	}
+	if (installation.holdsDataJurisdiction !== true) {
+		const file = dataJurisdictionFile(process.env)
+		if (file !== undefined && (file.named || lstatSync(file.path, { throwIfNoEntry: false }) !== undefined)) {
+			throw new Error(
+				`${installation.provider}: this installation states a data jurisdiction in ${DATA_JURISDICTION_FILE}, and the provider cannot hold it to one yet`,
+			)
+		}
+	}
 	await installation.run(parsed.command, parsed.rest)
 }
 
@@ -314,6 +330,11 @@ export const runCli = async (argv: readonly string[]): Promise<void> => {
 		console.info(CONTROL_USAGE)
 		return
 	}
+	if (parsed.help && parsed.area === 'platform' && parsed.command === 'jurisdiction') {
+		const { JURISDICTION_USAGE } = await import('./jurisdiction.js')
+		console.info(JURISDICTION_USAGE)
+		return
+	}
 	if (parsed.help && parsed.area === 'env') {
 		const { ENV_USAGE } = await import('./data.js')
 		console.info(ENV_USAGE)
@@ -366,6 +387,11 @@ export const runCli = async (argv: readonly string[]): Promise<void> => {
 	}
 	if (parsed.help || parsed.area === undefined) {
 		console.info(USAGE)
+		return
+	}
+	if (parsed.area === 'platform' && parsed.command === 'jurisdiction') {
+		const { runJurisdictionCli } = await import('./jurisdiction.js')
+		await runJurisdictionCli(parsed.rest)
 		return
 	}
 	if (parsed.area === 'platform') {

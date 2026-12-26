@@ -21,6 +21,8 @@ import {
 	parseMcpAuthoring,
 	readInstallationAuthentication,
 	readInstallationEmail,
+	readRequiredClaimsRemoval,
+	REMOVE_OIDC_REQUIRED_CLAIMS_FLAG,
 	requiredSetting,
 	setting,
 	UNATTENDED_FLAG,
@@ -108,12 +110,14 @@ function readOperation(kind: GcpPlatformOperation['kind'], argv: readonly string
 			authentication: readInstallationAuthentication(argv, env),
 			email: readEmail(argv, env),
 		},
+		...readRequiredClaimsRemoval(argv, env),
 	}
 }
 
 /** The arguments and environment of `install` or `upgrade`. */
 export function parseGcpPlatformArgs(kind: GcpPlatformOperation['kind'], argv: readonly string[], env: CommandEnv): GcpPlatformOptions {
-	checkGcpArguments(argv, kind === 'install' ? INSTALL_FLAGS : UPGRADE_FLAGS)
+	const install = kind === 'install'
+	checkGcpArguments(argv, install ? INSTALL_FLAGS : UPGRADE_FLAGS, install ? [UNATTENDED_FLAG, REMOVE_OIDC_REQUIRED_CLAIMS_FLAG] : [UNATTENDED_FLAG])
 	const baseImage = requiredGcpBaseImage(argv, env)
 	return {
 		coordinatesFile: requiredGcpOption(argv, env, GCP_COORDINATES_OPTION),

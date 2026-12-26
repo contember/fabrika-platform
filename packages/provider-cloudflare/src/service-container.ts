@@ -1,6 +1,7 @@
 import { CLOUDFLARE_SERVICE_CLASS } from '@fabrika/app/build'
 import type { ContractArtifact } from '@fabrika/auth-core'
 import { DurableObject } from 'oblaka-iac'
+import type { DataJurisdiction } from './data-jurisdiction'
 
 type ObjectBinding = DurableObject['configureBinding']
 
@@ -27,15 +28,14 @@ export interface ServiceContainerEntry {
 	readonly image: string
 	readonly instance_type: ServiceInstanceType
 	readonly max_instances: number
+	/** Where its instances may run, on an installation with a data jurisdiction (ADR-0113). */
+	readonly constraints?: { readonly jurisdiction: DataJurisdiction }
 }
 
 /** The service object of a release that serves services, and the container of the service the contract declares, if any. */
 export interface ServiceRuntime {
 	readonly container: ServiceContainerEntry | null
 }
-
-/** The name of an application's container before oblaka's environment prefix. */
-export const serviceContainerName = (appId: string): string => `${appId}-service`
 
 /** The smallest named instance type that gives at least the declared vCPUs and memory. */
 export const serviceInstanceType = (vcpu: number | null, memoryMib: number | null): ServiceInstanceType => {
@@ -49,7 +49,11 @@ export const serviceInstanceType = (vcpu: number | null, memoryMib: number | nul
  * The service runtime the platform writes for `contract`: always the object, and the container of its one declared
  * service under the remote name `remoteContainer` (the caller's `remoteName` of `serviceContainerName`).
  */
-export const serviceRuntime = (contract: ContractArtifact, remoteContainer: string): ServiceRuntime => {
+export const serviceRuntime = (
+	contract: ContractArtifact,
+	remoteContainer: string,
+	jurisdiction: DataJurisdiction | null,
+): ServiceRuntime => {
 	const [service] = Object.values(contract.services ?? {})
 	if (service === undefined) return { container: null }
 	return {
@@ -59,6 +63,7 @@ export const serviceRuntime = (contract: ContractArtifact, remoteContainer: stri
 			image: service.image,
 			instance_type: serviceInstanceType(service.vcpu, service.memoryMib),
 			max_instances: service.maxInstances,
+			...(jurisdiction === null ? {} : { constraints: { jurisdiction } }),
 		},
 	}
 }

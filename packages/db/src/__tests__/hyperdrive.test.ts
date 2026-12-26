@@ -529,6 +529,28 @@ describe('a connection of the Hyperdrive engine, without a server', () => {
 		expect(await promptly(refusal(later))).toMatchObject({ sqlState: '28P01' })
 	})
 
+	test('a connection that comes to a waiting reservation as the client is lost is given back, and the reservation is refused', async () => {
+		const options: ConnectionHooks = {}
+		const connections = connectionsOf(options)
+		const holder = await connections.reserve({ reserve: async () => ({ release: () => undefined }) })
+		const statement: PromiseLike<never> = {
+			then: (resolve, reject) => {
+				if (typeof options.debug === 'function') options.debug(1, 'select 1', [], [])
+				return new Promise<never>(() => undefined).then(resolve, reject)
+			},
+		}
+		const running = refusal(holder.run(statement))
+		let released = 0
+		let serve: (connection: { release(): void }) => void = () => undefined
+		const waiting = refusal(connections.reserve({ reserve: () => new Promise<{ release(): void }>((resolve) => void (serve = resolve)) }))
+		// The held connection closes, and another one of the client comes free before the waiting ones are told.
+		options.onclose?.(1)
+		serve({ release: () => void released++ })
+		expect(await promptly(waiting)).toMatchObject({ sqlState: '08006' })
+		expect(await promptly(running)).toMatchObject({ sqlState: '08006' })
+		expect(released).toBe(1)
+	})
+
 	test("the socket's own error, before its close, is the lost connection, which is not given back", async () => {
 		let released = 0
 		const options: ConnectionHooks = {}
@@ -681,6 +703,19 @@ describe.skipIf(!hasPostgres)('postgres.js through the engine reads and binds as
 		const session = sessionOf({ database: engine })
 		const both = await Promise.all([1, 2].map(() => runApplicationStatement(session, `select pg_sleep(0.05), (${text}) v`, [], 'read')))
 		expect(both).toMatchObject([[{ v: '{"NULL",NULL}' }], [{ v: '{"NULL",NULL}' }]])
+	})
+	test('a statement that failed after its first rows leaves the ones after it on the connection whole', async () => {
+		const one = runtimeClient(1)
+		const session = sessionOf({ database: openHyperdrive({ schema, client: () => one }) })
+		const fails = 'select 1 / (3 - n) as v from generate_series(1, 5) n'
+		const read = () => runApplicationStatement(session, `select n, array[n]::text[] as v from generate_series(1, 2) n`, [], 'read')
+		const rows = [{ n: 1, v: ['1'] }, { n: 2, v: ['2'] }]
+		expect(await refusal(runApplicationStatement(session, fails, [], 'read'))).toMatchObject({ sqlState: '22012' })
+		expect(await read()).toEqual(rows)
+		expect(await read()).toEqual(rows)
+		expect(await refusal(runApplicationStatement(session, fails, [], 'read'))).toMatchObject({ sqlState: '22012' })
+		const [first, second] = await runFixedStatement(session, 'select 1 as v; select 2 as v', [])
+		expect([first, second].map((results) => (Array.isArray(results) ? [...results] : results))).toEqual([[{ v: 1 }], [{ v: 2 }]])
 	})
 	test('a number where its type has no operator is refused on both, with the same SQLSTATE', async () => {
 		const bun = new SQL({ url: applicationRuntimeUrl(url, appId), adapter: 'postgres', max: 1, prepare: false })
