@@ -77,6 +77,14 @@ import { type CloudflareApiFetch, type WorkerSecretsOptions, writeApplicationSec
 import { cloudflareAuthoring } from './workspace-authoring'
 
 export * from './build-manifest'
+export {
+	DATA_JURISDICTION_ENDED,
+	DATA_JURISDICTION_VARIABLE,
+	type DataJurisdiction,
+	type DataJurisdictionSetting,
+	isDataJurisdiction,
+	parseDataJurisdiction,
+} from './data-jurisdiction'
 export * from './database-export'
 export type { DatabaseExportRunner } from './database-export-control'
 export { createR2DumpBucket } from './dump-bucket'

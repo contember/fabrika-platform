@@ -3,7 +3,14 @@
 import { CONTRACT_FILE, type EntryRuntime, writeGeneratedEntry } from '@fabrika/app/build'
 import { authoredAppProvider } from '@fabrika/provider-contract'
 import { type AppCli, appCliFromModule, type AppEntryRuntime, type NamespaceCli, requestedAppBuildDatabase } from '@fabrika/provider-contract/app-cli'
-import { installationCliFromModule, isInstallationCommand, supportsInstallationCommand } from '@fabrika/provider-contract/installation'
+import {
+	DATA_JURISDICTION_FILE,
+	dataJurisdictionFile,
+	installationCliFromModule,
+	isInstallationCommand,
+	supportsInstallationCommand,
+} from '@fabrika/provider-contract/installation'
+import { lstatSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import cliPackage from '../package.json' with { type: 'json' }
 import { settleTarget } from './config-database.js'
@@ -204,6 +211,14 @@ const runPlatform = async (parsed: ParsedCommand): Promise<void> => {
 	)
 	if (!supportsInstallationCommand(installation, parsed.command)) {
 		throw new Error(`${installation.provider} installation does not support \`platform ${parsed.command}\`\n\n${installation.usage}`)
+	}
+	if (installation.holdsDataJurisdiction !== true) {
+		const file = dataJurisdictionFile(process.env)
+		if (file !== undefined && (file.named || lstatSync(file.path, { throwIfNoEntry: false }) !== undefined)) {
+			throw new Error(
+				`${installation.provider}: this installation states a data jurisdiction in ${DATA_JURISDICTION_FILE}, and the provider cannot hold it to one yet`,
+			)
+		}
 	}
 	await installation.run(parsed.command, parsed.rest)
 }

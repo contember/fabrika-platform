@@ -40,6 +40,7 @@ import {
 	url,
 	warn,
 } from '@fabrika/installation-init'
+import { DATA_JURISDICTION_FILE } from '../data-jurisdiction'
 import { NAME_PREFIX_ENV, parseNamePrefix, PLATFORM_NAMES_ENV, type PlatformNameScheme, platformNameScheme } from '../platform-names'
 import { CLOSE_HATCH_TITLE, closeHatchLines, cloudflareAdminCommand } from './admin'
 import { type CfAccount, type CfZone, findZone, listAccounts, selectAccount, verifyToken } from './cloudflare'
@@ -147,7 +148,16 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 		repo: collected.platformRepo,
 		account: collected.account,
 		dir: input.checkout,
+		...(input.dataJurisdiction === undefined ? {} : { dataJurisdiction: input.dataJurisdiction }),
 	})
+	if (input.dataJurisdiction !== undefined) {
+		info(`${DATA_JURISDICTION_FILE} keeps the data in \`${input.dataJurisdiction}\`. Workers logs and traces are off under it.`)
+		if (input.email.kind === 'provider') {
+			action(`OPERATOR ACTION — the deploy refuses the mail provider without an exception in ${DATA_JURISDICTION_FILE}`, [
+				`Add one for email:${input.email.variables.get('FABRIKA_EMAIL_PROVIDER') ?? '<provider>'} with its reason, by and until, and push (${dir}).`,
+			])
+		}
+	}
 
 	// Generated after the scaffold: a `gh` login that cannot see the repository reads its Environment as missing and fails above. A
 	// key saved before that would count as the installation's own on the next run.

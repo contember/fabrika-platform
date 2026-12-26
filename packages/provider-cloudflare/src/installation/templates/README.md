@@ -117,6 +117,31 @@ for worker in prod-propustka-worker prod-vozka; do
 done
 ```
 
+## Where the data lies
+
+`data-jurisdiction.json` in the root of this repository holds the installation and every application it deploys to one
+place. `fabrika platform init --data-jurisdiction=eu` writes it, and every stage reads it:
+
+```json
+{
+	"jurisdiction": "eu",
+	"exceptions": [
+		{
+			"resource": "workers-logs",
+			"reason": "needed to find faults",
+			"by": "the operator's name",
+			"until": "2027-06-30"
+		}
+	]
+}
+```
+
+It promises that the data is **stored** in the EU, not that everything is processed there. A store outside, a
+configured mail provider (`email:<provider>`) and Workers logs (`workers-logs`) each need an exception. After its `until`
+day the deploy that needs it is refused. Without `workers-logs` the logs are off, and traces are always off. Nothing is
+moved. To end the setting, state `"jurisdiction": null` once a run of the workflow has succeeded with it, and keep the
+file: the control plane reads from it that stores left inside may still exist, and a stage without it is refused.
+
 ## Routine redeploy or version bump
 
 - Bump [`fabrika.ref`](./fabrika.ref) to a new `contember/fabrika-platform` commit or tag and push.

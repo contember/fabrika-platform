@@ -593,6 +593,14 @@ this one import.
   (`src/jurisdiction-gate.ts`) for objects recorded in a jurisdiction, whatever the setting says now. The build sandbox
   never gets the exceptions: they name people and stores. `assertObjectsKept` (`src/bound-objects.ts`), setting or not,
   refuses to replace a Worker whose objects lie elsewhere than the job says.
+- **Fabrika's own components are held by the same checks** (ADR-0113, `CloudflareDeployerOptions.dataJurisdiction`, `allow`
+  only). `installationDataJurisdiction` reads `data-jurisdiction.json` once per stage, from the root of the workflow's
+  checkout (`GITHUB_WORKSPACE`) or `FABRIKA_DATA_JURISDICTION_FILE`; never name a jurisdiction in a component's config.
+  `src/platform-jurisdiction.ts` adds what an application does not have: the plain variable `FABRIKA_DATA_JURISDICTION` on
+  every Worker (`none` once the file ends the setting), by which a later stage without the file refuses to replace it
+  (`assertSettingKept`), and the exception
+  `email:<provider>` for a configured transport. Without the file that one read of each Worker is all that is new. A
+  provider that cannot hold the setting leaves `holdsDataJurisdiction` out of its `installationCli`, and the CLI refuses it.
 - **The file retention takes the same path** (`FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`, `parseFileRetention`): whole
   days from 30 to 365, unset the default 60, anything else fails the Control stage. Control always sends it
   (`CloudflareRunnerJob.fileRetentionDays`), and `withApplicationRuntime` writes it as the plain var
