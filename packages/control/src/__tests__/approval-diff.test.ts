@@ -366,6 +366,11 @@ describe('classifyAccess', () => {
 					effect: 'widens',
 					line: "A signed-in person's open page holds a live connection (`/__fabrika/live`) and hears when something it shows changed, never what",
 				},
+				{
+					effect: 'neutral',
+					line:
+						'The deploy puts triggers in the database that write down which tables changed. A Postgres application goes back to framework release 0.9.0-dev.113 or older only after a deploy without `realtime`, which takes them away',
+				},
 				{ effect: 'widens', line: 'New endpoint `__fabrika.live.renew` (POST /__fabrika/live/renew) for human callers who are members' },
 				{ effect: 'widens', line: 'New endpoint `__fabrika.live.socket` (GET /__fabrika/live/socket) for human callers who are members' },
 				{ effect: 'narrows', line: 'Reserved prefix `/__fabrika/live` is added' },

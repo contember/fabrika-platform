@@ -163,15 +163,26 @@ function wholeRowTopics(dialect: Dialect, live: LiveTableArtifact, row: string):
 }
 
 /**
+ * Whether a row may move, or take another key, by a column that `stream` does not carry. Postgres pairs no such row with
+ * the one it was, and its readers see it move only where a topic of theirs ends: `movedUnseen` tells of it.
+ */
+const movesUnseen = (live: LiveTableArtifact, stream: LiveStreamArtifact): boolean =>
+	stream.kind !== 'columns' && live.key !== null
+	&& [live.key, ...live.nodes.map((node) => node.column)].some((column) => !stream.columns.includes(column))
+
+/**
  * What an update has to be asked, once for each question that streams share: did the stream carry the row before, does it
- * now, and did a column it carries change.
+ * now, and did a column it carries change. A topic's own name counts too, the nodes down to its own and the person: a row
+ * that comes to the topic or leaves it is news there, and a move further in is none, unless the stream carries the column
+ * that says it. `left` and `came` have an answer for each topic of `topicsSql`.
  */
 function askedOf(dialect: Dialect, live: LiveTableArtifact, before: string, after: string) {
 	const { version } = live
-	const moves = [...live.nodes.map((node) => node.column), ...(live.person === null ? [] : [live.person])]
-	const own = (stream: LiveStreamArtifact): string => {
-		const columns = stream.kind === 'columns' ? stream.columns : [...new Set([...stream.columns, ...moves])]
-		const differ = differSql(dialect, columns, before, after)
+	const own = (stream: LiveStreamArtifact, depth: number): string => {
+		const named = stream.kind === 'columns'
+			? []
+			: [...live.nodes.slice(0, depth).map((node) => node.column), ...(live.person === null ? [] : [live.person])]
+		const differ = differSql(dialect, [...new Set([...stream.columns, ...named])], before, after)
 		return stream.kind !== 'rows' || version === null
 			? differ
 			: `(${differ} or (${differSql(dialect, [version.column], before, after)} and not ${differSql(dialect, version.unless, before, after)}))`
@@ -187,11 +198,18 @@ function askedOf(dialect: Dialect, live: LiveTableArtifact, before: string, afte
 		return `f.a${known === -1 ? asked.push(question) - 1 : known}`
 	}
 	const streams = live.streams.map((stream) => {
-		const [was, is, changed] = [ask(holds(stream, before)), ask(holds(stream, after)), ask(own(stream))]
-		const stayed = `${was} and ${is} and ${changed}`
-		return stream.kind === 'columns'
-			? { stream, left: stayed, came: stayed }
-			: { stream, left: `${was} and (${changed} or not ${is})`, came: `${is} and (${changed} or not ${was})` }
+		const [was, is] = [ask(holds(stream, before)), ask(holds(stream, after))]
+		const paired = dialect === 'postgres' && live.key !== null && movesUnseen(live, stream)
+			? `${ask(`${before}.${quoted(live.key)} is not null and ${after}.${quoted(live.key)} is not null`)} and `
+			: ''
+		const asks = Array.from({ length: live.nodes.length + 1 }, (_, depth) => {
+			const changed = ask(own(stream, depth))
+			const stayed = `${was} and ${is} and ${changed}`
+			return stream.kind === 'columns'
+				? { left: stayed, came: stayed }
+				: { left: `${paired}${was} and (${changed} or not ${is})`, came: `${paired}${is} and (${changed} or not ${was})` }
+		})
+		return { stream, left: asks.map(({ left }) => left), came: asks.map(({ came }) => came) }
 	})
 	return { answers: `(select ${asked.map((question, index) => `${question} as a${index}`).join(', ')}) f`, streams }
 }
@@ -207,10 +225,11 @@ const changedRowTopics = (
 	streams.flatMap(({ stream, left, came }) =>
 		stream.readers === null
 			? [
-				...topicsSql(dialect, live.nodes, stream.name, before, personSql(dialect, live, before)).map((topic) => when([left], topic)),
-				...topicsSql(dialect, live.nodes, stream.name, after, personSql(dialect, live, after)).map((topic) => when([came], topic)),
+				...topicsSql(dialect, live.nodes, stream.name, before, personSql(dialect, live, before)).map((topic, depth) => when([left[depth] ?? ''], topic)),
+				...topicsSql(dialect, live.nodes, stream.name, after, personSql(dialect, live, after)).map((topic, depth) => when([came[depth] ?? ''], topic)),
 			]
-			: [when([came], markSql(dialect, live, stream, after))]
+			// One mark stands for every node, since a policy with readers shows them where a row lies (`parseLive`).
+			: [when([came.at(-1) ?? ''], markSql(dialect, live, stream, after))]
 	)
 
 /** The table with the streams told here, and with those whose rows are marked for the readers of a view. */
@@ -244,6 +263,10 @@ const objectName = (table: string, event = ''): string => {
 	return name.length <= 63 ? name : `${name.slice(0, 50 - event.length)}_${sha256Hex(table).slice(0, 12)}${event}`
 }
 
+/** What `stream` carries of `row`, as one text on Postgres. */
+const rowText = (stream: LiveStreamArtifact, row: string): string =>
+	`cast(row(${stream.columns.map((column) => `${row}.${quoted(column)}`).join(', ')}) as pg_catalog.text)`
+
 /**
  * Whether an update of a table without a key changed what `stream` carries: nothing says there which row became which, so
  * the rows before and after are compared as two bags, whatever types they hold. Such a table lies at no node.
@@ -251,9 +274,7 @@ const objectName = (table: string, event = ''): string => {
 function tableDiffers(stream: LiveStreamArtifact): string {
 	const rows = (row: 'o' | 'n'): string => {
 		const admitted = stream.when === null ? '' : ` where ${conditionSql('postgres', stream.when, row)}`
-		return `select cast(row(${stream.columns.map((column) => `${row}.${quoted(column)}`).join(', ')}) as pg_catalog.text) from ${
-			row === 'o' ? LIVE_OLD_ROWS : LIVE_NEW_ROWS
-		} ${row}${admitted}`
+		return `select ${rowText(stream, row)} from ${row === 'o' ? LIVE_OLD_ROWS : LIVE_NEW_ROWS} ${row}${admitted}`
 	}
 	return `exists ((${rows('o')} except all ${rows('n')}) union all (${rows('n')} except all ${rows('o')}))`
 }
@@ -302,7 +323,35 @@ function postgresFunction(schema: string, table: string, live: LiveTableArtifact
 			)
 		}
 		return `${changed(marked(live), mark)}
-	${changed(told(live), write)}`
+	${changed(told(live), write)}${movedUnseen(key)}`
+	}
+	/**
+	 * Of the rows an update moved, which it pairs with none, for the streams that do not carry what moved them. Each topic is
+	 * asked whether what its readers see differs: the rows it had and the rows it has, as two bags of the columns it carries.
+	 */
+	const movedUnseen = (key: string): string => {
+		const streams = told(live).streams.filter((stream) => movesUnseen(live, stream))
+		if (streams.length === 0) return ''
+		const depths = live.nodes.length + 1
+		const rows = (row: 'o' | 'n'): string => {
+			const [own, other] = row === 'o' ? [LIVE_OLD_ROWS, `${LIVE_NEW_ROWS} n`] : [LIVE_NEW_ROWS, `${LIVE_OLD_ROWS} o`]
+			const topics = streams.flatMap((stream) => {
+				const carried = stream.when === null ? '' : conditionSql('postgres', stream.when, row)
+				return topicsSql('postgres', live.nodes, stream.name, row, personSql('postgres', live, row)).map((topic) => when([carried], topic))
+			})
+			const seen = streams.map((stream) => rowText(stream, row))
+			return `select t.topic, t.seen collate pg_catalog."C" from (select ${pick(topics, 'k.i')} collate pg_catalog."C" as topic, ${
+				pick(seen, `k.i / ${depths}`)
+			} as seen
+	from ${own} ${row} cross join ${numbers(topics.length)} k (i) where not exists (select from ${other} where ${sameRow(live, key)})) t
+	where t.topic is not null`
+		}
+		return `
+	with had as materialized (${rows('o')}), has as materialized (${rows('n')})
+	insert into ${changes} (tx, topic) select distinct ${transaction}, d.topic
+	from ((select * from had except all select * from has) union all (select * from has except all select * from had)) d
+	where ${fits('postgres', 'd.topic')}
+	on conflict (tx, topic) do nothing;`
 	}
 	const compared = (): string[] =>
 		live.streams.flatMap((stream) =>

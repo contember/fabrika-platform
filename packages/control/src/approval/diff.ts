@@ -2749,6 +2749,11 @@ function realtimeChanges(baseline: ContractArtifact, candidate: ContractArtifact
 				"A signed-in person's open page holds a live connection (`/__fabrika/live`) and hears when something it shows changed, never what",
 			)
 			: narrowing("People's open pages no longer hold a live connection"),
+		...(after && Object.values(candidate.tables).some((table) => table.live !== undefined)
+			? [neutral(
+				'The deploy puts triggers in the database that write down which tables changed. A Postgres application goes back to framework release 0.9.0-dev.113 or older only after a deploy without `realtime`, which takes them away',
+			)]
+			: []),
 	])
 }
 

@@ -1926,6 +1926,11 @@ function parseLive(
 	}
 	const personInput = ownEntry(declared, 'person')
 	const person = personInput === undefined ? undefined : column(personInput, 'person')
+	if (person !== undefined && hasOwn(table.columnReads, person)) {
+		throw new PolicyError(
+			`${table.name}: live.person names ${person}, which has a read action of its own: whom the change is told to would say what it holds`,
+		)
+	}
 	const columnsOf = (list: unknown, field: string): readonly string[] => {
 		const named = list === undefined ? [] : parseList(list, (name) => column(name, field))
 		if (named === undefined) {
@@ -1990,6 +1995,15 @@ function parseReaders(table: LinkedTable, access: readonly AccessModel[], input:
 			if (view === undefined) continue
 			viewed[viewed.length] = view.relation
 			if (view.relation !== relation) continue
+			// A reader is told of a marked row at every node it lies at, and that would tell of a move they may not see.
+			const placed = table.scope.mode === 'reference' ? [] : [table.scope.key]
+			for (let place = 0; place < table.chain.length; place++) placed[placed.length] = table.chain[place]?.column ?? ''
+			const hidden = placed.find((column) => hasOwn(table.columnReads, column))
+			if (hidden !== undefined) {
+				throw new PolicyError(
+					`${table.name}: live.readers takes no table whose ${hidden}, which says which row it is or where it lies, has a read action of its own`,
+				)
+			}
 			if (view.principal === undefined || view.member !== undefined) {
 				throw new PolicyError(`${table.name}: live.readers names ${relation}, whose view lists a row for the members of a node, not for each person`)
 			}

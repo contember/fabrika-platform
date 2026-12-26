@@ -65,6 +65,9 @@ export interface PostgresApplicationMigrationSettings {
 
 export { PostgresMigrationError }
 
+/** How the name of the framework's migration that creates the table of changes ends, whatever its number. */
+const LIVE_CHANGES_MIGRATION = '_live_changes.sql'
+
 export interface ReadPostgresMigrationBundleOptions {
 	name: string
 	directory: string
@@ -229,7 +232,7 @@ export async function applyPostgresMigrations(
 				await grantRuntimeRole(db, plan.application.schema, plan.ledgerTable, plan.application.standbyRole)
 			}
 		}
-		await installLive(db, plan.application, ahead)
+		await installLive(db, plan, ahead)
 	} catch (error) {
 		migrationFailed = true
 		migrationError = error
@@ -253,11 +256,22 @@ export async function applyPostgresMigrations(
  * the rights of whoever writes the row, and the release that still serves is one. A live table left without its
  * triggers fails the run, so no deploy ends well with pages that are told nothing. Only a database ahead of the release,
  * as after a rollback, may have what they do not fit: the release then runs with those pages asking by the clock.
+ *
+ * On Cloudflare the functions are of the platform's release and the framework's files of the application's (ADR-0062). One
+ * from before the table of changes reads nothing of it, and has none unless a later release made it: it gets no triggers.
  */
-async function installLive(db: SqlDatabase, application: PostgresApplicationMigrationSettings | undefined, ahead: boolean): Promise<void> {
+async function installLive(db: SqlDatabase, plan: PostgresMigrationPlan, ahead: boolean): Promise<void> {
+	const { application } = plan
 	if (application?.liveTriggers === undefined) return
-	const { functions, log } = application.liveTriggers
-	if (functions === null) return
+	const { functions: wanted, log } = application.liveTriggers
+	if (wanted === null) return
+	const tells = plan.bundles.some((bundle) =>
+		bundle.name === application.frameworkBundle && bundle.migrations.some(({ name }) => name.endsWith(LIVE_CHANGES_MIGRATION))
+	)
+	if (wanted.length > 0 && !tells) {
+		log?.('no live triggers: the framework release of the application has no table for what they tell, so its open pages ask by the clock')
+	}
+	const functions = tells ? wanted : []
 	try {
 		const settings = () => applicationSettings(db, application)
 		const { changed, removed, foreign, untold } = await installLiveTriggers(db, application.schema, functions, { settings, ahead })

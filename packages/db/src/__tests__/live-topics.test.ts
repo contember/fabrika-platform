@@ -27,7 +27,7 @@ import { bunSqliteStorage } from '../sqlite-bun'
 import { layerReach, scoped } from '../store'
 import { TestAuthority } from './fixtures/authority'
 import { liveMigration, liveWorld } from './fixtures/live-world'
-import { ALICE, insertion, PRINCIPALS, randomWrite, type Row, rowList, TABLES, type World, worldOf, Writes } from './fixtures/live-writes'
+import { ALICE, insertion, PRINCIPALS, randomWrite, type Row, rowList, TABLES, TWINS, type World, worldOf, Writes } from './fixtures/live-writes'
 
 const URL_VAR = 'FABRIKA_TEST_POSTGRES_URL'
 const url = process.env[URL_VAR]
@@ -124,11 +124,24 @@ const UNDER_ORG = [
 	'notes',
 	'files',
 	'remarks',
+	'offers',
 	'papers',
 	'paper_people',
 	'audits',
 ]
-const UNDER_PROJECT = ['project_people', 'project_contacts', 'tasks', 'task_guests', 'notes', 'files', 'remarks', 'papers', 'paper_people', 'audits']
+const UNDER_PROJECT = [
+	'project_people',
+	'project_contacts',
+	'tasks',
+	'task_guests',
+	'notes',
+	'files',
+	'remarks',
+	'offers',
+	'papers',
+	'paper_people',
+	'audits',
+]
 const UNDER_TASK = ['task_guests', 'notes', 'files']
 
 /** Every way a caller of the application holds a right, over the rows that stand now. */
@@ -328,26 +341,34 @@ async function see(database: Database, reads: readonly Read[]): Promise<Readonly
 
 /** What the application shows of its papers beside their readers, in a project or in all of them, with the topic that tells of it. */
 function publishedPapers(world: World): ReadonlyMap<string, readonly Row[]> {
-	const shown = (world.get('papers') ?? []).filter((paper) => paper['state'] === 'out')
-		.map(({ id, title, project_id, org_id }) => ({ id, title, project_id, org_id }))
-	const places = new Map<string, readonly Row[]>([['papers.published@*', shown]])
+	const shown = [...(world.get('papers') ?? [])].filter((paper) => paper['state'] === 'out')
+		.sort((left, right) => String(left['title']).localeCompare(String(right['title'])))
+	// Only what it shows: neither that a paper lies in another project is said, nor which one it is.
+	const titles = (papers: readonly Row[]): readonly Row[] => papers.map(({ title }) => ({ title }))
+	const places = new Map<string, readonly Row[]>([['papers.published@*', titles(shown)]])
 	for (const project of world.get('projects') ?? []) {
 		const node = topicNode('project', [String(project['org_id']), String(project['id'])])
-		places.set(topicOf('papers.published', node), shown.filter((paper) => paper.project_id === project['id'] && paper.org_id === project['org_id']))
+		places.set(
+			topicOf('papers.published', node),
+			titles(shown.filter((paper) => paper['project_id'] === project['id'] && paper['org_id'] === project['org_id'])),
+		)
 	}
 	return places
 }
 
 /** Which row it is among those of its table: a key may be unique only within the nodes that hold it. */
-const rowName = (row: Row): string => JSON.stringify([row['id'], row['project_id'], row['org_id']])
+const rowName = (table: string, row: Row): string =>
+	JSON.stringify(TWINS.includes(table) ? [row['id'], row['project_id'], row['org_id']] : [row['id']])
 
 /** The rows of `table` whose ignored columns, or columns with a right of their own, one write changed. */
 function movedQuietly(table: string, before: World, after: World): ReadonlySet<unknown> {
 	const model = modelOf(models, table)
 	const quiet = [...Object.keys(model?.live?.ignore ?? {}), ...Object.keys(model?.columnReads ?? {})]
-	const old = new Map((before.get(table) ?? []).map((row) => [rowName(row), row]))
+	const old = new Map((before.get(table) ?? []).map((row) => [rowName(table, row), row]))
 	return new Set(
-		(after.get(table) ?? []).filter((row) => quiet.some((column) => row[column] !== old.get(rowName(row))?.[column])).map(rowName),
+		(after.get(table) ?? []).filter((row) => quiet.some((column) => row[column] !== old.get(rowName(table, row))?.[column])).map((row) =>
+			rowName(table, row)
+		),
 	)
 }
 
@@ -363,9 +384,17 @@ function news(read: Read, rows: readonly Row[], quietly: ReadonlySet<unknown>): 
 		.filter((row) => person === undefined || row[person] === null || row[person] === read.principal)
 		.map((row) =>
 			Object.fromEntries(
-				Object.entries(row).filter(([column]) => !ignored.includes(column) && (column !== model?.version || !quietly.has(rowName(row)))),
+				Object.entries(row).filter(([column]) => !ignored.includes(column) && (column !== model?.version || !quietly.has(rowName(read.table, row)))),
 			)
 		)
+}
+
+/** The rows of an answer that lie in the project of `topic`: the topic is about them alone, wherever else its reader sees. */
+function inProjectOf(topic: string, table: string, rows: readonly Row[], world: World): readonly Row[] {
+	const places = new Map(
+		(world.get(table) ?? []).map((row) => [rowName(table, row), topicNode('project', [String(row['org_id']), String(row['project_id'])])]),
+	)
+	return rows.filter((row) => topic.endsWith(`@${places.get(rowName(table, row))}`))
 }
 
 const same = (one: unknown, other: unknown): boolean => Bun.deepEquals(one, other, true)
@@ -423,8 +452,12 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 						const heard = was.reach.topics.filter((topic) => written.has(topic))
 						const context = `${statement}\n${read.name}\nwritten: ${[...written].join(' ')}\nheard: ${heard.join(' ')}`
 						const quietly = movedQuietly(read.table, world, changedWorld)
-						const differs = !same(news(read, was.rows, quietly), news(read, is?.rows ?? [], quietly))
-						if (heard.length > 0 && !differs) throw new Error(`told of a change they do not see\n${context}`)
+						const [had, has] = [news(read, was.rows, quietly), news(read, is?.rows ?? [], quietly)]
+						const differs = !same(had, has)
+						// Whoever may not see where an offer lies hears that it left a project they read, also if they still see it in another.
+						const moved = read.table === 'offers'
+							&& heard.some((topic) => !same(inProjectOf(topic, 'offers', had, world), inProjectOf(topic, 'offers', has, changedWorld)))
+						if (heard.length > 0 && !differs && !moved) throw new Error(`told of a change they do not see\n${context}`)
 						if (heard.length > 0) told++
 						if (heard.length > 0 && read.viewed) byName++
 						const missed = was.reach.whole && heard.length === 0 && differs
@@ -432,9 +465,11 @@ function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
 						// also list a row nobody wrote, since it names one by its key, which another may come to share.
 						const [, target] = statement.match(/^(?:insert into|update|delete from) (\w+)/) ?? []
 						const known = new Set(news(read, was.rows, quietly).map((row) => JSON.stringify(row)))
-						const stood = new Map((world.get(read.table) ?? []).map((row) => [rowName(row), row]))
-						const wrote = new Set((changedWorld.get(read.table) ?? []).filter((row) => !same(row, stood.get(rowName(row)))).map(rowName))
-						const fresh = news(read, is?.rows ?? [], quietly).some((row) => wrote.has(rowName(row)) && !known.has(JSON.stringify(row)))
+						const stood = new Map((world.get(read.table) ?? []).map((row) => [rowName(read.table, row), row]))
+						const wrote = new Set(
+							(changedWorld.get(read.table) ?? []).filter((row) => !same(row, stood.get(rowName(read.table, row)))).map((row) => rowName(read.table, row)),
+						)
+						const fresh = news(read, is?.rows ?? [], quietly).some((row) => wrote.has(rowName(read.table, row)) && !known.has(JSON.stringify(row)))
 						if (read.viewed && target === read.table && fresh && heard.length === 0) throw new Error(`a reader of the view is not told\n${context}`)
 						if (missed && read.table !== 'audits' && same(was.standing, is?.standing)) throw new Error(`not told of a change they see\n${context}`)
 						if (differs) changed++

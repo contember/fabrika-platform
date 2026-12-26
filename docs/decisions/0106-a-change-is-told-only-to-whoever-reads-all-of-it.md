@@ -80,7 +80,8 @@ Nothing has to be. Two things that change without being news:
   A page then keeps the older version until it reads again; a write with it is refused as any write with an old version is.
 
 `live: { person: '…' }` names a column with the one person a row is for. A change of a row with a value in it is told to
-that person alone, though others could read the row. **`live: false`** says that nobody hears of the table, which is right
+that person alone, though others could read the row. A column with a read action of its own cannot say it: whom the change
+is told to would say what the column holds. **`live: false`** says that nobody hears of the table, which is right
 for a log.
 
 **`live: { published: { when: { state: { eq: 'out' } }, columns: ['title'] } }`** is for what the application shows to
@@ -175,6 +176,15 @@ boots, as it did, and a failed boot shows as any other does.
 A release whose contract does not read says nothing of its triggers. It is not migrated where the database has any
 (`live_triggers_unread`), because its migrations might drop them, and nothing would say which to put back. An
 application that never was live migrates as before.
+
+**An application pinned to a framework release from before `fabrika_live_changes` gets no triggers.** On Cloudflare with
+Postgres the platform's release writes the triggers and the application's brings the table
+([ADR-0062](0062-an-application-may-run-an-older-framework-release.md)). Its deploy logs that there are none, and its pages
+ask by the clock.
+
+**The way back below that release leads through a deploy without `realtime`.** The older release checks the database code
+at every `fabrika db migrate` and refuses what no migration declares, so it does not migrate a database with live triggers.
+The page that approves `realtime` says so.
 
 **Inside a migration nothing is written down.** An application deployed is a new release to every page, so they load
 again anyway, and a backfill of a million rows would only slow the migration down.

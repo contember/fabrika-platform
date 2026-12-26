@@ -62,6 +62,18 @@ describe('live refuses', () => {
 		expect(() => told(live)).toThrow(message)
 	})
 
+	test('a person some of its readers may not see', () => {
+		expect(() => told({ person: 'reader' }, { columns: { reader: { read: 'price.read' } } })).toThrow(
+			'live.person names reader, which has a read action of its own',
+		)
+	})
+
+	test('readers of a row that lies somewhere they may not see', () => {
+		expect(() => told({ readers: ['borrowed'] }, { columns: { shelf_id: { read: 'price.read' } } })).toThrow(
+			'live.readers takes no table whose shelf_id, which says which row it is or where it lies, has a read action of its own',
+		)
+	})
+
 	test('a view: the tables it reads say what changed', () => {
 		const columns = { shelves: { columns: ['id'], foreignKeys: [] }, full: { columns: ['id', 'shelf_id'], foreignKeys: [], view: true } }
 		const policies = {

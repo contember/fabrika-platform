@@ -1,7 +1,7 @@
 // A small application for what an open page may be told (ADR-0106). Every way a table can keep something from a reader is
 // in it once: rows an action does not admit, a column of its own action, rows a relation alone narrows, rows a view
-// lists, rows of one person, a person's own node, rows that hang on their parent's column or on a second path. The key of a
-// project and of a paper is unique only within what holds it.
+// lists, rows of one person, a person's own node, rows that hang on their parent's column or on a second path, rows whose
+// place not all of their readers see. The key of a project and of a paper is unique only within what holds it.
 
 import type { TypedColumnList } from '@fabrika/db'
 import type { SqlDialect } from '../../database'
@@ -49,6 +49,9 @@ create table files (
 );
 create table remarks (
 	id text not null primary key, project_id text not null, org_id text not null, body text not null, for_principal text, ${project}
+);
+create table offers (
+	id text not null primary key, project_id text not null, org_id text not null, body text not null, seller text, version integer not null default 1, ${project}
 );
 -- Its key is not unique alone, which the checker refuses under an access view (ADR-0076): what is told must hold without that.
 create table papers (
@@ -116,6 +119,7 @@ export interface DB {
 	}
 	files: { id: string; task_id: string; project_id: string; org_id: string; name: string }
 	remarks: { id: string; project_id: string; org_id: string; body: string; for_principal: string | null }
+	offers: { id: string; project_id: string; org_id: string; body: string; seller: string | null; version: number }
 	papers: {
 		id: string
 		project_id: string
@@ -193,6 +197,11 @@ export const liveColumns: TypedColumnList<DB, 'message_readers' | 'paper_readers
 		columns: ['id', 'project_id', 'org_id', 'body', 'for_principal'],
 		foreignKeys: [project],
 		notNull: ['id', 'project_id', 'org_id', 'body'],
+	},
+	offers: {
+		columns: ['id', 'project_id', 'org_id', 'body', 'seller', 'version'],
+		foreignKeys: [project],
+		notNull: ['id', 'project_id', 'org_id', 'body', 'version'],
 	},
 	papers: {
 		columns: ['id', 'project_id', 'org_id', 'title', 'state', 'draft', 'price', 'version'],
@@ -286,6 +295,13 @@ export const liveWorld = defineTables(liveVocabulary, liveColumns)({
 	},
 	files: { scope: { child: 'tasks' }, actions: work, when: { 'work.read': { 'task_id.stage': { notEq: 'closed' } } } },
 	remarks: { scope: { child: 'projects' }, actions: work, live: { person: 'for_principal' } },
+	// Whoever reads the work does not see which project an offer is for.
+	offers: {
+		scope: { child: 'projects' },
+		actions: work,
+		columns: { project_id: { read: 'money.read' } },
+		live: { person: 'seller' },
+	},
 	papers: {
 		scope: { child: 'projects' },
 		actions: work,

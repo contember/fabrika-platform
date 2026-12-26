@@ -3,7 +3,7 @@
 
 import { applicationRuntimeUrl, definePostgresApplicationMigrations, dropApplicationDatabase, PostgresMigrationError } from '@fabrika/platform-node'
 import { SQL } from 'bun'
-import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { z } from 'zod/v4'
 import { generateSchema } from '../codegen'
 import { applicationSchema } from '../database'
@@ -17,6 +17,9 @@ import { contractLiveTables, tablePolicies } from '../tables'
 
 const url = process.env['FABRIKA_TEST_POSTGRES_URL']
 if (url === undefined) console.info('live-triggers.test.ts: the Postgres half is skipped; set FABRIKA_TEST_POSTGRES_URL to run it')
+
+// A test here is several deploys of a database of its own.
+setDefaultTimeout(30_000)
 
 const vocabulary = {
 	dimensions: { shelf: {} },
@@ -142,6 +145,28 @@ union all select 'trigger ' || c.relname || ' ' || t.tgname || ' ' || t.oid || '
 		expect(await told(upsert)).toEqual([])
 		expect(await told("update books set shelf_id = 'b/~'")).toEqual(['books@*', 'books@shelf/a', 'books@shelf/b~1~0'])
 		expect(await told('delete from books', 'delete from books')).toEqual(['books@*', 'books@shelf/b~1~0'])
+	})
+
+	test('a move by a column that a stream does not carry is told in it only where the row leaves the topic or comes to it', async () => {
+		const hidden = liveOf(BOOKS, {
+			columns: { shelf_id: { read: 'price.read' }, price: { read: 'price.read' } },
+			live: { published: { columns: ['title'] } },
+		})
+		await deploy([initial('jsonb')], hidden)
+		await told("insert into shelves values ('a', 'A'), ('b', 'B')", "insert into books values ('1', 'a', 'One'), ('2', 'b', 'Two')")
+		const nodes = ['books.published@shelf/a', 'books.published@shelf/b', 'books:price@*', 'books:price@shelf/b', 'books@shelf/a', 'books@shelf/b']
+		// Not to the whole table: those who see every book do not see where this one went.
+		expect((await told("update books set shelf_id = 'b' where id = '1'")).filter((topic) => !topic.startsWith('books:price')))
+			.toEqual(nodes.filter((topic) => !topic.startsWith('books:price')))
+		expect(await told("update books set shelf_id = 'a', title = 'New' where id = '1'")).toEqual(
+			expect.arrayContaining(['books@*', 'books.published@*']),
+		)
+		// Two that change places look the same to whoever is shown the titles alone.
+		await told("update books set title = 'Same', note = null, details = null")
+		const swapped = await told("update books set shelf_id = case shelf_id when 'a' then 'b' else 'a' end")
+		expect(swapped).not.toContain('books@*')
+		expect(swapped.filter((topic) => topic.startsWith('books.published'))).toEqual([])
+		expect(swapped).toEqual(expect.arrayContaining(['books@shelf/a', 'books@shelf/b']))
 	})
 
 	test('a row that shares its key with one elsewhere is told of for its own changes alone', async () => {
@@ -550,10 +575,25 @@ create operator ${own}.${name} (function = ${own}.f${index}, leftarg = ${type}, 
 			.toEqual(['shelves@*', 'shelves@shelf/a'])
 	})
 
-	test('no deploy ends well with a live table that tells nothing', async () => {
+	test('an application of a framework release without the table they write to deploys without them, and says so', async () => {
 		const older = FRAMEWORK_MIGRATIONS.filter((migration) => !migration.name.endsWith('_live_changes.sql'))
-		const without = migrationsOf(liveOf(), undefined, older).migrate(url ?? '', [initial('jsonb')])
-		expect(await without.catch((error: unknown) => error)).toMatchObject({ message: expect.stringContaining('shelves (fabrika_live_changes)') })
+		const files = [initial('jsonb')]
+		const pinned = async () => {
+			const lines: string[] = []
+			await migrationsOf(liveOf(), (line) => lines.push(line), older).migrate(url ?? '', files)
+			return lines
+		}
+		const none = 'no live triggers: the framework release of the application has no table for what they tell, so its open pages ask by the clock'
+		expect(await pinned()).toEqual([none])
+		expect(await kinds()).toEqual([])
+		// Upgraded, and then back on the older release: nothing would read what they write.
+		await deploy(files, liveOf())
+		expect(await kinds()).toEqual(EVERY)
+		expect(await pinned()).toEqual([none, expect.stringContaining('live triggers brought to the contract'), expect.stringContaining('were dropped')])
+		expect(await kinds()).toEqual([])
+	})
+
+	test('no deploy ends well with a live table that tells nothing', async () => {
 		await deploy([initial('jsonb')], liveOf())
 		const before = await objects()
 		expect(await deploy([initial('jsonb')], liveOf([...BOOKS, 'isbn'], { live: { ignore: ['note'] } })).catch((error: unknown) => error)).toMatchObject(
