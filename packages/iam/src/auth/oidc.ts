@@ -130,7 +130,8 @@ export async function handleCallback(
 
 	// Resolve (or claim/lazy-create) the principal from the verified OIDC identity — the 3-step flow
 	// keyed on the IdP `sub` and verified email.
-	const resolved = await resolveUserPrincipal(services.repositories.principals, identity.sub, identity.email, requestId, client)
+	const { principals } = services.repositories
+	const resolved = await resolveUserPrincipal(principals, identity.sub, identity.email, requestId, client, services.config.bootstrapAdmins)
 	if (!resolved.ok) {
 		// The answer does not say an external principal holds the address.
 		const failure: AuthFailure = resolved.reason === 'external_principal'

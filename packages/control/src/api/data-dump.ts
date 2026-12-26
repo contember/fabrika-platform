@@ -180,7 +180,7 @@ async function consistentBackupDump(
 		namespaceId: row.namespace_id,
 		shared: false,
 		backup: backup.id,
-		takenAt: new Date(backup.created_at).toISOString(),
+		takenAt: new Date(backup.created_at * 1000).toISOString(),
 		bytes: backup.size_bytes,
 		fresh: false,
 		format: CONSISTENT_DUMP_FORMAT,

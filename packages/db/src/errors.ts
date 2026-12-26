@@ -109,18 +109,40 @@ export class LeaseLostError extends Error {
 
 const SQLSTATE = /^[0-9A-Z]{5}$/
 
+/** What SQLite said of a failure, as far as the layer keeps it. */
+export interface SqliteFailure {
+	/** SQLite's result code by name (`SQLITE_ERROR`), the extended one where the runtime reports it. */
+	readonly code: string
+	/** SQLite's message, or `null` for one that is not known to quote no value. */
+	readonly message: string | null
+	/** What the message means on Cloudflare, when it does not say so itself. */
+	readonly hint?: string
+}
+
 /**
- * A statement the database refused or could not run, as the layer reports it: its SQLSTATE only. The driver's message,
- * detail and hint can quote the whole failing row, columns the capability may not read included, so none is kept.
+ * A statement the database refused or could not run, as the layer reports it: its SQLSTATE, and SQLite's own code and
+ * message. Postgres's message, detail and hint can quote the whole failing row, columns the capability may not read
+ * included, so none is kept.
  */
 export class DatabaseError extends Error {
 	override name = 'DatabaseError'
-	/** The five-character SQLSTATE, or `null` when none was reported (a connection that could not be opened). */
+	/** The five-character SQLSTATE, or `null` when none was reported (a connection that could not be opened, a SQLite failure with no equivalent). */
 	readonly sqlState: string | null
+	/** SQLite's result code by name, `null` on Postgres. */
+	readonly sqliteCode: string | null
+	/** SQLite's message, `null` on Postgres and where the message could quote a value. */
+	readonly sqliteMessage: string | null
 
-	constructor(sqlState: string | null) {
-		super(sqlState === null ? 'the database could not run the statement' : `the database refused the statement (SQLSTATE ${sqlState})`)
+	constructor(sqlState: string | null, sqlite?: SqliteFailure) {
+		const said: string[] = sqlState === null ? [] : [`SQLSTATE ${sqlState}`]
+		if (sqlite !== undefined) {
+			said.push(`${sqlite.code}: ${sqlite.message ?? "SQLite's message is left out, as it may quote a value"}`)
+			if (sqlite.hint !== undefined) said.push(sqlite.hint)
+		}
+		super(said.length === 0 ? 'the database could not run the statement' : `the database refused the statement (${said.join('; ')})`)
 		this.sqlState = sqlState
+		this.sqliteCode = sqlite?.code ?? null
+		this.sqliteMessage = sqlite?.message ?? null
 	}
 }
 
