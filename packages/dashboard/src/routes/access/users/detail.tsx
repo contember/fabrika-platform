@@ -87,7 +87,9 @@ export default createPage()
 							{principal.status === 'disabled'
 								? 'Assigned access is kept, but new access tokens are refused. Previously issued tokens can remain valid for up to five minutes.'
 								: principal.affiliation === 'external'
-								? 'Send a password setup link so they can sign in. External people cannot use organization sign-in.'
+								? `${
+									principal.authentication.email.state === 'enabled' ? 'Send a sign-in link' : 'Send a password setup link'
+								} so they can sign in. External people cannot use organization sign-in.`
 								: 'Assign their access, then send a password setup link or ask them to use organization sign-in if available.'}
 						</p>
 						<Link to="access/users/detail" params={{ id: principal.id, tab: principal.status === 'disabled' ? 'account' : 'sign-in' }}>

@@ -768,7 +768,7 @@ checkpointed lifecycle.
 `InstallationCli` from `@fabrika/provider-contract/installation`:
 
 ```text
-fabrika platform init --provider=cloudflare <account> --console-host=<host> --operations-host=<host> --iam-host=<host> --auth-methods=<oidc|password|oidc,password> --email-provider=<none|ahasend|brevo|cloudflare|lettermint|postmark|resend|ses|smartemailing> [--email-from=<address>] [--email-from-name=<name>] [--yes]
+fabrika platform init --provider=cloudflare <account> --console-host=<host> --operations-host=<host> --iam-host=<host> --auth-methods=<oidc|password|oidc,password[,email]> --email-provider=<none|ahasend|brevo|cloudflare|lettermint|postmark|resend|ses|smartemailing> [--email-from=<address>] [--email-from-name=<name>] [--yes]
 fabrika platform plan --provider=cloudflare (--runner-config=<path> --worker-config=<path> | --component-config=<path>)
 fabrika platform deploy --provider=cloudflare (--runner-config=<path> --worker-config=<path> | --component-config=<path>)
 fabrika platform init --provider=zerops <installation> --tag=<tag> --project-id=<id> [--repo=<owner>/<name>] [--checkout=<dir>] [--yes]

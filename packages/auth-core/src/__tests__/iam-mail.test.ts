@@ -130,11 +130,13 @@ describe('the sign-in message', () => {
 
 	test("leaves out a name that reads as an address, in IAM's own subject too", () => {
 		for (const locale of LOCALES) {
-			const { messages, otherSignIn } = iamMailCatalog(locale)
+			const { messages, otherSignIn, sentSignIn } = iamMailCatalog(locale)
+			const { actionUrl } = values
 			for (const appName of ['example.test', 'www.example', 'https://pages']) {
 				expect(messages.signIn({ ...values, appName }).subject).toBe(messages.signIn({ ...values, appName: null }).subject)
 				const other = { singleSignOn: true, password: false }
 				expect(otherSignIn({ ...other, appName }).subject).toBe(otherSignIn({ ...other, appName: null }).subject)
+				expect(sentSignIn({ actionUrl, appName }).subject).toBe(sentSignIn({ actionUrl, appName: null }).subject)
 			}
 			expect(messages.signIn(values).subject).toContain('Portal')
 		}
