@@ -98,7 +98,7 @@ says so on its own page.
 | Queues, with their dead-letter queues                                              | Jurisdiction for [messages](https://developers.cloudflare.com/queues/configuration/data-location/). A dead-letter queue must share it. Consumers may run anywhere                                                                                                                                                                                                                                             | **Held**                                                                                                                                 |
 | Workflows                                                                          | [Jurisdiction](https://developers.cloudflare.com/workflows/reference/data-location/). Their settings are stored outside                                                                                                                                                                                                                                                                                       | **Held** where a release still allows them. The generated entry refuses them already                                                     |
 | Containers: the runner (checkout, database exports on its disk), a private service | A [placement constraint](https://developers.cloudflare.com/containers/concepts/placement/#jurisdictional-constraints) `eu` on the container application, under the `default` scheduling policy both use today. It means the regions EEUR and WEUR. Images and snapshots are not covered                                                                                                                       | **Held**: the platform writes the constraint, and the object that starts the container is in `eu`. Images hold code, so they are allowed |
-| KV                                                                                 | [None](https://developers.cloudflare.com/data-localization/compatibility/). Stored centrally, [cached worldwide](https://developers.cloudflare.com/kv/concepts/how-kv-works/)                                                                                                                                                                                                                                 | **Refused** for an application. The platform's deploy state stays: it holds resource names and ids                                       |
+| KV                                                                                 | [None](https://developers.cloudflare.com/data-localization/compatibility/). Stored centrally, [cached worldwide](https://developers.cloudflare.com/kv/concepts/how-kv-works/)                                                                                                                                                                                                                                 | **Refused** for an application without an exception. The platform's deploy state stays: it holds resource names and ids                  |
 | Workers Logs and traces                                                            | Only the account-wide [Customer Metadata Boundary](https://developers.cloudflare.com/data-localization/metadata-boundary/), an [Enterprise add-on](https://developers.cloudflare.com/data-localization/). Without it [logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) and [traces](https://developers.cloudflare.com/workers/observability/traces/) may be stored worldwide | Logs: **exception** `workers-logs`, without which the platform turns them off. Traces: **off**, with no exception                        |
 | E-mail                                                                             | No statement found for [Cloudflare's Email Service](https://developers.cloudflare.com/email-service/). Another provider's location is that provider's                                                                                                                                                                                                                                                         | **Exception** `email:<provider>`, without which a configured mail transport is refused. The copy the platform stores is R2, so held      |
 | Workers AI, AI Gateway, Vectorize, Analytics Engine                                | [Not supported or not guaranteed](https://developers.cloudflare.com/data-localization/compatibility/)                                                                                                                                                                                                                                                                                                         | **Refused**. The configuration allowlist (`CONFIG_KEYS`) admits none of them today, and a later one arrives refused                      |
@@ -136,8 +136,8 @@ configuration is refused.
    the jurisdiction of **every** resource the run binds. `assertResourcesOwned` (`resource-ownership.ts`) is not
    enough: it skips what oblaka's state records and the platform's files bucket, which is exactly where old resources
    are. A resource outside and without an exception refuses the deploy. A read that fails refuses it too.
-3. **Where the object is asked for.** Control records the jurisdiction of each object beside its object pointer and
-   sends it with the deploy. The framework asks for the object through `jurisdiction('eu')`, an unknown value throws,
+3. **Where the object is asked for.** Control records the jurisdiction of the environment's objects beside its
+   object pointer and sends it with the deploy. It is one for the whole environment: only a move would need one per object. The framework asks for the object through `jurisdiction('eu')`, an unknown value throws,
    and the object refuses to start when its own
    [`ctx.id.jurisdiction`](https://developers.cloudflare.com/durable-objects/api/id/) is not the expected one. This
    covers `FabrikaApplication`, `FabrikaService`, the jobs object of a Postgres application and the runner's own object.
@@ -170,20 +170,18 @@ may miss recent writes.
     running. This is ADR-0062 rule 8: the operator turned the setting on, not an upgrade.
   - Control's record says the object **is** in a jurisdiction. This holds whatever the setting and the exceptions say,
     and for a rollback too: the older release would open a different, empty database.
-- **The recorded jurisdiction is always sent**, `none` included and also after the setting was turned off, because the
-  object stays where it is. From the gate on, the framework refuses to start without it. That breaks no supported pair:
-  Control already refuses an application of a newer version than the platform (ADR-0062). Two prereleases of one version
-  are not told apart there, and such an application stops until the platform follows.
-- **An older Control** does not know the record and sends nothing, so an application at the gate or above stops instead
-  of opening an empty database. An older Control deploying an older framework cannot be stopped by code that release
-  does not have. The upgrade guide therefore names it: while any object is in a jurisdiction, do not roll Control back
-  below the gate.
+- **The recorded jurisdiction is always sent**, also after the setting was turned off, because the object stays where it
+  is.
+- **An older platform** sends nothing, and the framework reads that as no jurisdiction. It cannot refuse to start,
+  because that would stop an application which upgraded before its platform, on an installation that never heard of the
+  setting. Rolling the platform back under an environment in `eu` is still safe: every such environment binds its files
+  bucket, an older platform binds it without the jurisdiction, and Cloudflare finds no bucket of that name there, so the
+  deploy fails before a new version runs. The proof on a test installation checks this.
 - **An older runner** drops job fields it does not know. The jurisdiction therefore travels in the approved access,
   which is parsed strictly, so an older runner refuses the job. `isolatedBuild` travels there for the same reason.
 - **Local development** has no jurisdictions: workerd answers "Jurisdiction restrictions are not implemented" (tried
-  with 1.20261129.1). A run on the developer's machine therefore always says `none`, written by the local
-  composition (`composeLocalApplication`), also for an application in its own repository. With `none` the framework
-  never calls `jurisdiction()`. Tests use a double, and the proof is a deploy to a real test installation.
+  with 1.20261129.1). A run on the developer's machine therefore sets nothing, and the framework never calls
+  `jurisdiction()`. Tests use a double, and the proof is a deploy to a real test installation.
 
 ### 4. Other providers
 
