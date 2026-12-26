@@ -146,7 +146,9 @@ An application on Cloudflare that raises its pin to 0.9:
    `fabrika db codegen`, which needs no database URL, and serves `scoped(tables)` from `defineApp(vocabulary, tables)`
    as on Zerops. There is no `fabrika db migrate`: the object applies the framework's tables and then the
    application's migrations when it boots. The application's own tests import `testDatabase` from
-   `@fabrika/db/testing-sqlite`, which runs in memory.
+   `@fabrika/db/testing-sqlite`, which runs in memory. From the release after `0.9.0-dev.114` it refuses a `LIKE` or
+   `GLOB` pattern over 50 bytes, as the object does: a test that fails with `LIKE or GLOB pattern too complex` shows a
+   search that already failed on Cloudflare. Limit the length of the search text.
    An application without tables skips this step.
 3. Keeps every procedure's and webhook's `limits.timeoutMs` at or below 25 s and declares no file kind with
    `scan: true`: a handler holds the object's transaction, and no scanner runs there. The checker (`cloudflare-scan`),
