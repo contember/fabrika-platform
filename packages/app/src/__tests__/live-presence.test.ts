@@ -3,6 +3,7 @@
 
 import { defineApp, defineVocabulary } from '@fabrika/app/contract'
 import { serve } from '@fabrika/app/implement'
+import { LIVE_JOIN_PATH } from '@fabrika/auth-core'
 import { type Database, scoped, type TypedColumnList } from '@fabrika/db'
 import { contractLiveTables, defineTables } from '@fabrika/db/tables'
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
@@ -19,11 +20,11 @@ import { Environment, KEY } from './fixtures/live-environment'
 import { until } from './fixtures/live-pages'
 
 interface DB {
-	rooms: { id: string; name: string }
+	rooms: { id: string; name: string; state: string }
 	members: { id: string; room_id: string; who: string; until: Date | null }
 }
 const columns: TypedColumnList<DB> = {
-	rooms: { columns: ['id', 'name'], foreignKeys: [] },
+	rooms: { columns: ['id', 'name', 'state'], foreignKeys: [] },
 	members: {
 		columns: ['id', 'room_id', 'who', 'until'],
 		timestamps: ['until'],
@@ -44,7 +45,12 @@ const vocabulary = defineVocabulary({
 	realtime: true,
 })
 const tables = defineTables(vocabulary, columns)({
-	rooms: { scope: { dimension: 'room' }, actions: { read: 'post.read' } },
+	rooms: {
+		scope: { dimension: 'room' },
+		actions: { read: 'post.read' },
+		when: { 'post.read': { state: { eq: 'open' } } },
+		relationWhen: { works: { 'post.read': { name: { notEq: 'Closed to clerks' } } } },
+	},
 	members: {
 		scope: { child: 'rooms' },
 		actions: { read: 'post.read', delete: 'post.write' },
@@ -96,7 +102,7 @@ const desk = roomOf<typeof contract>()('desk')
 const counter = roomOf<typeof contract>()('counter')
 
 const migration = (strict: string) => `
-CREATE TABLE rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL)${strict};
+CREATE TABLE rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL)${strict};
 CREATE TABLE members (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), who TEXT NOT NULL, until ${
 	strict === '' ? 'TIMESTAMPTZ' : 'TEXT'
 })${strict};
@@ -108,7 +114,7 @@ afterAll(close)
 const FILLED = [
 	'delete from members',
 	'delete from rooms',
-	"insert into rooms values ('a', 'A'), ('b', 'B')",
+	"insert into rooms values ('a', 'A', 'open'), ('b', 'B', 'open')",
 	"insert into members (id, room_id, who) values ('1', 'a', 'ann'), ('2', 'a', 'bob'), ('3', 'b', 'bob')",
 	"delete from fabrika_live_changes where topic not like '!%'",
 ]
@@ -185,6 +191,33 @@ function suite(name: string, database: Database | null): void {
 			expect([other.joins, cyd.joins]).toEqual([[404], [404, 404]])
 			expect([names(ann), names(view)]).toEqual([[], []])
 			expect(environment.wire.filter((text) => text.includes('"room"'))).toEqual([])
+		})
+
+		test('an object whose row a condition hides has no room, from the start or once it is hidden while somebody is there', async () => {
+			const { kit, clerk } = start()
+			const asked = async (person: PersonTestCaller, room: string) => {
+				const answer = await kit.browser(person)(LIVE_JOIN_PATH, {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ room: 'desk', key: { roomId: room } }),
+				})
+				return [answer.status, answer.ok ? null : await answer.text()] as const
+			}
+			const [bob, gus, head] = [
+				clerk('bob'),
+				kit.testCaller([{ role: 'host', scope: { type: 'room', value: 'b' } }], { id: 'gus' }),
+				kit.testCaller([{ role: 'head' }], { id: 'head' }),
+			]
+			const everybody = (room: string) => Promise.all([bob, gus, head].map((person) => asked(person, room)))
+			expect((await everybody('b')).map(([status]) => status)).toEqual([200, 200, 200])
+			const missing = await asked(head, 'none')
+			expect(missing[0]).toBe(404)
+			// The next grant the page asks for is refused, as the first one is: they are in the same room until the last one ends.
+			await run("update rooms set state = 'shut' where id = 'b'")
+			expect(await everybody('b')).toEqual([missing, missing, missing])
+			// One for those who come by a relation only.
+			await run("update rooms set state = 'open', name = 'Closed to clerks' where id = 'b'")
+			expect((await everybody('b')).map(([status]) => status)).toEqual([404, 200, 200])
 		})
 
 		test('an access that is taken away puts the person out, and one that ends by itself does at its time', async () => {

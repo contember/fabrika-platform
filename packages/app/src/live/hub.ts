@@ -36,6 +36,8 @@ export interface LiveConnection {
 	readonly held: readonly HeldGrant[]
 	/** Whether the person looks at the page, as it said last; absent for a page that shows nobody who else is there. */
 	readonly visible?: boolean | undefined
+	/** The page said that the others are not to see its person, before it is in any room. */
+	readonly hidden?: true | undefined
 	/** The rooms it is in (ADR-0112). */
 	readonly rooms?: readonly Seat[] | undefined
 	/** Who closed the application a moment ago, and when, for a hub that slept meanwhile; beside a few connections of colleagues. */
@@ -179,7 +181,6 @@ export class LiveHub {
 			version: this.#ports.release,
 			...this.#cursor(connection, now),
 		})
-		this.#rooms.came(connection)
 		this.#ports.wake(deadline(connection))
 	}
 

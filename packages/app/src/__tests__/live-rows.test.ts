@@ -28,7 +28,7 @@ import { browserConfigs } from '../implement/browser-config'
 import { LiveKeys } from '../live/grant'
 import type { LiveCaller, LiveEnd } from '../live/hub'
 import type { LivePort } from '../live/port'
-import { roomTicketSchema } from '../live/room-protocol'
+import { ROOM_WIRE, roomTicketSchema } from '../live/room-protocol'
 import { roomIdOf, type RoomRules } from '../live/rooms'
 import { APP_ID, bootApp, environment, errorType, frameworkEnvFor, grant, ISSUER, linkToken, send, sign, token } from './fixtures/implement/harness'
 import { liveApp, liveContract, liveTables, liveVocabulary } from './fixtures/live-app'
@@ -231,7 +231,7 @@ describe('the way into a room (ADR-0112)', () => {
 	const NOTE = { room: 'note', key: { workspaceId: 'w1' } }
 	const ticketIn = (body: unknown) => roomTicketSchema.parse(body)
 
-	test('is a grant of that room and person, for five minutes and no longer than their token', async () => {
+	test('is a grant of that room and person, for a minute and no longer than their token', async () => {
 		const hub = new FakeHub()
 		const app = roomy(hub)
 		for (const [aff, external] of [['internal', false], ['external', true], [undefined, true]] as const) {
@@ -242,8 +242,9 @@ describe('the way into a room (ADR-0112)', () => {
 			const ticket = ticketIn(answer.body)
 			expect(ticket).toMatchObject({ room: roomIdOf('note', 'workspace', 'w1'), expires: { typing: 5 } })
 			const grant = held.admitted(ticket.grant)
-			expect(grant).toMatchObject({ principal: 'user-1', external, room: ticket.room, name: 'note', until: validUntil })
+			expect(grant).toMatchObject({ principal: 'user-1', external, room: ticket.room, name: 'note' })
 			expect(grant?.startedAt).toBeGreaterThanOrEqual(before)
+			expect(grant?.until).toBe(Math.min((grant?.startedAt ?? 0) + ROOM_WIRE.grantMs, validUntil))
 			// It names nothing, and is no grant of what changes either.
 			expect(ticket.grant).not.toContain('user-1')
 			expect(held.read(ticket.grant)).toBeNull()

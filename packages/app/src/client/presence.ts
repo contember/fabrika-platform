@@ -104,6 +104,8 @@ class Place {
 	#cancelLeave = NOTHING
 	/** What the hub was last told of whether the others are to see this person. */
 	#shownHidden = false
+	/** Whether a view hides them, or the last one did until the page has left. */
+	hides = false
 
 	constructor(private readonly presence: Presence, private readonly asked: Asked, private readonly over: () => void) {}
 
@@ -115,13 +117,24 @@ class Place {
 		const view = { hidden, listener }
 		this.#cancelLeave()
 		this.#views.add(view)
+		this.#hide(this.#hidden)
 		if (this.#joined !== null && this.#shownHidden !== this.#hidden) this.#show()
 		this.connected()
 		return () => {
 			if (!this.#views.delete(view)) return
 			if (this.#views.size === 0) this.#cancelLeave = this.presence.after(LEAVE_MS, () => this.#leave())
-			else if (this.#joined !== null && this.#shownHidden !== this.#hidden) this.#show()
+			else {
+				if (this.#joined !== null && this.#shownHidden !== this.#hidden) this.#show()
+				this.#hide(this.#hidden)
+			}
 		}
+	}
+
+	/** Said before the way into the room is asked for: whoever hides is not online for that long either. */
+	#hide(hides: boolean): void {
+		if (this.hides === hides) return
+		this.hides = hides
+		this.presence.hide()
 	}
 
 	get #hidden(): boolean {
@@ -143,10 +156,25 @@ class Place {
 		for (const { listener } of [...this.#views]) listener()
 	}
 
-	/** The hub says that the page is not in the room. */
+	/** The hub says that the page is not in the room: each time in a row that it does, the page waits longer. */
 	left(): void {
 		this.#out()
-		this.#askLater(TAKEN_BACK_MS + this.presence.random() * SPREAD_MS)
+		const longer = this.#failures === 0 ? 0 : WAITS_MS[this.#failures] ?? LATER_MS
+		this.#failures++
+		this.#askLater(Math.max(TAKEN_BACK_MS, longer) + this.presence.random() * SPREAD_MS)
+	}
+
+	/** The page may be another person's: whom the one before saw goes, and the way in is asked for anew. */
+	wiped(): void {
+		if (this.#joined === null) return
+		this.#refused()
+		this.#askLater(this.presence.random() * SPREAD_MS)
+	}
+
+	/** The hub said who is there, so the page is in the room. */
+	seated(others: readonly Other[]): void {
+		this.#failures = 0
+		this.heard(others)
 	}
 
 	set(value: State): void {
@@ -206,12 +234,13 @@ class Place {
 				this.#askLater(ticket === 'refused' ? LATER_MS : WAITS_MS[this.#failures++] ?? LATER_MS)
 				return
 			}
-			this.#failures = 0
 			this.#ticket = ticket
 			const { connection } = this.presence
 			// Asked for again once there is one.
 			if (connection === null) return
 			const again = this.#joined === connection
+			// The hub, which says nothing to somebody who is alone there, did not put the page out since the last one.
+			if (again) this.#failures = 0
 			this.#joined = connection
 			this.#show()
 			if (!again) this.#say()
@@ -236,6 +265,7 @@ class Place {
 	#leave(): void {
 		this.#refused()
 		this.#cancelAsk()
+		this.#hide(false)
 		this.over()
 	}
 }
@@ -254,6 +284,9 @@ class Presence {
 	constructor(live: LiveClient) {
 		this.#live = live
 		live.others = (text) => this.#heard(text)
+		live.wiped = () => {
+			for (const place of [...this.#places.values()]) place.wiped()
+		}
 		live.subscribe(() => this.#told())
 		this.#told()
 	}
@@ -291,6 +324,11 @@ class Presence {
 
 	say(frame: RoomClientFrame): void {
 		this.#live.run?.say(JSON.stringify(frame))
+	}
+
+	hide(): void {
+		this.#live.hides = [...this.#places.values()].some((place) => place.hides)
+		this.#live.run?.seen()
 	}
 
 	/** `refused` where the person may not be there; `null` where nobody could say. */
@@ -362,7 +400,7 @@ class Presence {
 		for (const place of [...this.#places.values()]) {
 			if (place.room !== frame.room) continue
 			if (frame.op === 'left') place.left()
-			else place.heard(frame.others)
+			else place.seated(frame.others)
 		}
 	}
 }

@@ -6,8 +6,11 @@ import { z } from 'zod/v4'
 export const ROOM_WIRE = Object.freeze({
 	stateBytes: 512,
 	roomsPerConnection: 8,
-	/** How long a grant of a room holds at most; the page then asks again, and is decided again. */
-	grantMs: 5 * 60_000,
+	/**
+	 * How long a grant of a room holds at most; the page then asks again, and is decided again. It is how long somebody stays
+	 * whose right ended by what no row says of them, and a page asks as often as it renews its connection.
+	 */
+	grantMs: 60_000,
 	/** A page says no more than one change of its state in this time. */
 	changeMs: 1_000,
 	/** How often a page that is looked at pings while it is in a room, and how long after its last ping it counts as gone. */

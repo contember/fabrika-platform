@@ -688,6 +688,36 @@ describe('who is online', () => {
 		expect(names(ann.shown())).toEqual(['ann'])
 	})
 
+	test('is nobody whose page did not say yet whether it hides them, nor whoever it hides before they are in a room', () => {
+		const hub = setup()
+		const ann = hub.join(hub.page('ann'), null)
+		// Connected, and on its way: what the page says comes later than the hub's hello.
+		const [eva, bob] = [hub.page('eva', false, null), hub.page('bob', false, null)]
+		hub.pass(5 * SECOND)
+		hub.send(eva, { type: 'page', visible: true, hidden: true })
+		hub.send(bob, { type: 'page', visible: true })
+		hub.pass(5 * SECOND)
+		hub.sleep()
+		hub.join(eva, 'thread', { hidden: true })
+		hub.pass(3 * SECOND)
+		hub.leave(eva)
+		hub.pass(3 * SECOND)
+		const shown = ann.rooms().flatMap((frame) => frame.op === 'state' ? [names(frame.others)] : [])
+		expect(shown.flat()).not.toContain('eva')
+		expect(shown.at(-1)).toEqual(['ann', 'bob'])
+		// One that closes before it said anything leaves nobody behind.
+		hub.leave(hub.page('eva', false, null))
+		hub.pass(3 * SECOND)
+		expect(ann.rooms()).toEqual([])
+		// Shown again once no view hides them.
+		const back = hub.page('eva', false, null)
+		hub.send(back, { type: 'page', visible: true, hidden: true })
+		hub.pass(3 * SECOND)
+		hub.send(back, { type: 'page', visible: true })
+		hub.pass(3 * SECOND)
+		expect(names(ann.shown())).toEqual(['ann', 'bob', 'eva'])
+	})
+
 	test('is not somebody hidden in one window, also once either window is closed', () => {
 		const hub = setup()
 		const ann = hub.join(hub.page('ann'), null)

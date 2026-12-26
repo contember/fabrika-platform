@@ -1642,10 +1642,12 @@ online: { action: 'people.list' },
 ```
 
 - `on` and `action` say who may be in the room of one object, as `access: { action, on }` of an endpoint does. Whoever may
-  not, and a room or an object that does not exist, is a 404. The grant lasts five minutes, and no longer than the access
-  it rests on; the page renews it. Whoever loses the right to the object but not to the application sees the others in the
-  room until the grant ends, five minutes at most, where no row the policies know of was what gave it, such as with a
-  role in IAM. `ctx.live.close(person)` ends it at once, and the person does not get in again.
+  not, and a room or an object that does not exist, is a 404. So is one whose row a condition hides from the action (`when`,
+  `relationWhen`). The grant lasts a minute, and no longer than the access it rests on; the page renews it. Whoever loses
+  the right to the object but not to the application sees the others in the room until the grant ends, a minute at most,
+  where no row that gives access said so: a role in IAM was taken away, the object moved to another container, its row does
+  not meet the action's condition any more, or a view without a declared `live.access` stopped to give it.
+  `ctx.live.close(person)` ends it at once for a person you know, and they do not get in again.
 - `state` is an object whose fields are a boolean, an enum, a literal, a number without a step, or a string with `min` and
   `max` alone, each `.optional()` unless it is a boolean, which starts as `false`. A state is 512 bytes at most. The hub
   drops one that does not fit, and one that comes more often than once a second for long; the connection stays.
@@ -1653,6 +1655,8 @@ online: { action: 'people.list' },
 - `showToExternal: 'active'` shows external people whoever has a field of `expires` on, while it is. Without it they are
   shown nobody and hear nothing of the room. A connection whose token does not say `aff` is external.
 - A page is in eight rooms at most. A person with several windows is one entry with the state they said last.
+- A room is meant for some tens of people. Each change sends its whole list to each of them, so what it costs grows with the
+  square of how many are there.
 - A closed page is gone within a second, one that lost its network within 15 s, and one in the background within about 40 s.
 - `online` shows whoever holds its action as a global grant who has the application open, or had it in the last 60 s. The
   list changes every two seconds at most. External people are neither shown it nor in it.

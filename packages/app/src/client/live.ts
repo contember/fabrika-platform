@@ -138,6 +138,10 @@ export class LiveClient {
 
 	/** Hears every frame that is about nothing the page read; `presence.ts` sets it, on a page that shows who else is there. */
 	others: ((text: string) => void) | null = null
+	/** What the page showed of anybody else goes with what it read. */
+	wiped: (() => void) | null = null
+	/** The person is not to be seen by the others. */
+	hides = false
 
 	constructor(private readonly queries: LiveQueries) {}
 
@@ -171,10 +175,17 @@ export class LiveClient {
 	}
 
 	#made(ports: LivePorts): Run {
-		return new Run(ports, this.queries, (status) => {
-			this.status = status
-			for (const listener of [...this.#listeners]) listener()
-		}, (text) => this.others?.(text))
+		return new Run(
+			ports,
+			this.queries,
+			(status) => {
+				this.status = status
+				for (const listener of [...this.#listeners]) listener()
+			},
+			(text) => this.others?.(text),
+			() => this.wiped?.(),
+			() => this.hides,
+		)
 	}
 
 	/** Learns of changes the way `config` says, until the answered function is called. */
@@ -231,6 +242,8 @@ class Run {
 		private readonly queries: LiveQueries,
 		private readonly publish: (status: LiveStatus) => void,
 		private readonly others: (text: string) => void,
+		private readonly wiped: () => void,
+		private readonly hides: () => boolean,
 	) {
 		this.#online = ports.page.online()
 		this.#visible = ports.page.visible()
@@ -291,6 +304,11 @@ class Run {
 
 	say(text: string): void {
 		this.#link?.socket.send(text)
+	}
+
+	/** Tells the hub, where it wants to know, whether the person looks at the page, and whether the others may see them. */
+	seen(): void {
+		if (this.#looks) this.say(JSON.stringify({ type: 'page', visible: this.#visible, ...(this.hides() ? { hidden: true } : {}) }))
 	}
 
 	/** When the hub was last heard, by the page's clock. */
@@ -438,6 +456,7 @@ class Run {
 	#wipe(): void {
 		this.#reads.clear()
 		this.queries.wipe()
+		this.wiped()
 	}
 
 	// The page.
@@ -448,7 +467,7 @@ class Run {
 		const back = restored || (online && !this.#online) || (visible && !this.#visible)
 		this.#online = online
 		this.#visible = visible
-		if (this.#looks) this.say(JSON.stringify({ type: 'page', visible }))
+		this.seen()
 		// Its timers may have stood still.
 		if (visible) this.#reads.over()
 		if (back && online) {
@@ -532,7 +551,7 @@ class Run {
 				const gap = this.#greeted
 				this.#parked = null
 				this.#greeted = true
-				if (this.#looks) this.say(JSON.stringify({ type: 'page', visible: this.#visible }))
+				this.seen()
 				if (frame.version !== null && this.#release !== null && frame.version !== this.#release) this.#newVersion = true
 				// An external person is not told that something changed while they were away. The hub tells anybody else what did
 				// since each read, once it is shown the grants; what has none is read now.

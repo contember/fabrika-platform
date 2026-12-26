@@ -267,6 +267,55 @@ describe('a page in a room', () => {
 		expect([it.asked.length, it.said()]).toEqual([2, [joins('g2')]])
 	})
 
+	test('that the hub puts out again and again asks less and less, until it is let in', async () => {
+		const it = await inside()
+		for (const wait of [5_500, 15_000, 30_000, 60_000, 60_000]) {
+			const before = it.asked.length
+			it.left()
+			await it.clock.pass(wait - 1)
+			expect(it.asked).toHaveLength(before)
+			await it.clock.pass(1)
+			expect(it.asked).toHaveLength(before + 1)
+		}
+		it.shows(OPENED)
+		const before = it.asked.length
+		it.left()
+		await it.clock.pass(5_500)
+		expect(it.asked).toHaveLength(before + 1)
+		// Nobody else there is no word of the hub, but a page that is still in the room at its next grant was let in.
+		await it.clock.pass(270_000)
+		it.left()
+		const after = it.asked.length
+		await it.clock.pass(5_500)
+		expect(it.asked).toHaveLength(after + 1)
+	})
+
+	test('says that it hides its person as soon as it is connected, before it is let in', async () => {
+		const it = world()
+		const pages = () => it.side().heard.filter((text) => text.includes('"page"')).map((text): unknown => JSON.parse(text))
+		const view = joinRoom(it.connection, thread, KEY, { hidden: true })
+		it.hello()
+		expect([pages(), it.asked.length]).toEqual([[{ type: 'page', visible: true, hidden: true }], 1])
+		await it.clock.pass(0)
+		view.leave()
+		await it.clock.pass(200)
+		expect(pages().at(-1)).toEqual({ type: 'page', visible: true })
+		joinRoom(it.connection, thread, KEY, { hidden: true })
+		expect(pages().at(-1)).toEqual({ type: 'page', visible: true, hidden: true })
+	})
+
+	test('shows nobody once the page may be the page of another person, and asks for them anew', async () => {
+		const it = await inside()
+		it.shows(OPENED)
+		it.side().events.message(JSON.stringify({ type: 'access' }))
+		expect([it.view.others, it.said()]).toEqual([[], [{ type: 'room', op: 'leave', room: ROOM }]])
+		// What the hub said before it heard that.
+		it.shows(OPENED)
+		expect(it.view.others).toEqual([])
+		await it.clock.pass(0)
+		expect(it.said()).toEqual([joins('g2')])
+	})
+
 	test('asks nothing of an answer that comes after it left or lost its connection', async () => {
 		const it = world()
 		let answer = () => {}

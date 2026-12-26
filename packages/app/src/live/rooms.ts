@@ -57,7 +57,7 @@ const saidSchema = z.record(z.string(), z.unknown())
 
 /** What a page may say. Another `op` is one of a later release. */
 const clientFrameSchema = z.discriminatedUnion('type', [
-	z.object({ type: z.literal('page'), visible: z.boolean() }),
+	z.object({ type: z.literal('page'), visible: z.boolean(), hidden: z.boolean().optional() }),
 	z.object({
 		type: z.literal('room'),
 		op: z.enum(['join', 'leave', 'set']).nullable().catch(null),
@@ -123,7 +123,9 @@ export function seatsBytes(seats: readonly Seat[], left: Readonly<Record<string,
 }
 
 const seatsOf = (connection: LiveConnection): readonly Seat[] => connection.rooms ?? []
-const isHidden = (connection: LiveConnection): boolean => seatsOf(connection).some((seat) => seat.hidden)
+const isHidden = (connection: LiveConnection): boolean => connection.hidden === true || seatsOf(connection).some((seat) => seat.hidden)
+/** A page says at once whether it hides its person. Until it did, nobody is told of them. */
+const isKnown = (connection: LiveConnection): boolean => connection.visible !== undefined
 
 export class Rooms {
 	readonly #ports: RoomPorts
@@ -162,7 +164,11 @@ export class Rooms {
 		const connection = socket.connection()
 		this.#spoke.set(connection.id, now)
 		if (frame.type === 'page') {
-			socket.keep({ ...connection, visible: frame.visible })
+			socket.keep({ ...connection, visible: frame.visible, hidden: frame.hidden === true ? true : undefined })
+			if (!isKnown(connection) || (connection.hidden === true) !== (frame.hidden === true)) {
+				if (frame.hidden === true) this.#left.delete(connection.principal)
+				this.#changed.add(ONLINE_ROOM)
+			}
 			// Whether anybody has to ask when it was last heard may be another answer now.
 			for (const seat of seatsOf(connection)) this.#changed.add(seat.room)
 			return true
@@ -265,11 +271,6 @@ export class Rooms {
 		return true
 	}
 
-	/** Somebody new holds a connection. */
-	came(connection: LiveConnection): void {
-		if (!connection.external) this.#changed.add(ONLINE_ROOM)
-	}
-
 	/** The connection is over; `closed` where the page itself closed it, and may be back in a moment. */
 	went(connection: LiveConnection, now: number, closed: boolean): void {
 		this.#changes.delete(connection.id)
@@ -278,7 +279,7 @@ export class Rooms {
 		if (connection.external) return
 		this.#changed.add(ONLINE_ROOM)
 		if (isHidden(connection)) this.#left.delete(connection.principal)
-		else if (closed && this.#ports.rules()?.online !== undefined) this.#left.set(connection.principal, now)
+		else if (closed && isKnown(connection) && this.#ports.rules()?.online !== undefined) this.#left.set(connection.principal, now)
 	}
 
 	/** The application or IAM took the person's access away: they are not about to be back. */
@@ -433,7 +434,7 @@ export class Rooms {
 	#refreshOnline({ online }: RoomRules, sockets: readonly HubSocket[], members: readonly Member[], now: number): void {
 		if (online === undefined) return
 		for (const [principal, at] of this.#left) if (at + ROOM_WIRE.onlineMs <= now) this.#left.delete(principal)
-		const here = sockets.map((socket) => socket.connection()).filter(({ external }) => !external)
+		const here = sockets.map((socket) => socket.connection()).filter((connection) => !connection.external && isKnown(connection))
 			.map((connection): Present => ({ ...NOTHING, principal: connection.principal, since: connection.openedAt, hidden: isHidden(connection) }))
 		// Hidden in one window is hidden, also for the time after another one was closed.
 		for (const { principal } of [...here, ...this.#present(ONLINE_ROOM)].filter(({ hidden }) => hidden)) this.#left.delete(principal)

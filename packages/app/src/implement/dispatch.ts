@@ -1794,7 +1794,14 @@ export class ContractRuntime {
 			row,
 			request,
 			exec,
-			(frame) => runInRequest(frame, async () => this.#parts.capabilities.resolve(await this.#onRef(caller, action, dimension, value, frame))),
+			(frame, invocation) =>
+				runInRequest(frame, async () => {
+					const ref = await this.#onRef(caller, action, dimension, value, frame)
+					if (this.#parts.data !== null && !await this.#callerHandles(row, invocation, caller.subject, undefined).isThere(ref)) {
+						throw new NotFoundError('Not found')
+					}
+					return this.#parts.capabilities.resolve(ref)
+				}),
 		)
 	}
 

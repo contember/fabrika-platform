@@ -327,9 +327,13 @@ class ObjectSocket implements HubSocket {
 
 	keep(connection: LiveConnection): void {
 		this.#connection = connection
-		const { held, visible, rooms, ...rest } = connection
+		const { held, visible, hidden, rooms, ...rest } = connection
 		// Kept only where there are any: a connection of an application without rooms is what it was.
-		const present = { ...(visible === undefined ? {} : { visible }), ...(rooms === undefined ? {} : { rooms: rooms.map((seat) => ({ ...seat })) }) }
+		const present = {
+			...(visible === undefined ? {} : { visible }),
+			...(hidden === undefined ? {} : { hidden }),
+			...(rooms === undefined ? {} : { rooms: rooms.map((seat) => ({ ...seat })) }),
+		}
 		const kept: z.input<typeof attachmentSchema> = { ...rest, ...present, held: held.map(({ from, until, topics }) => [from, until, topics.join('')]) }
 		this.#ws.serializeAttachment(kept)
 	}
@@ -371,6 +375,7 @@ const attachmentSchema = z.object({
 	endsAt: z.number(),
 	held: z.array(z.tuple([z.number(), z.number(), z.string()])),
 	visible: z.boolean().optional(),
+	hidden: z.literal(true).optional(),
 	rooms: z.array(seatSchema).optional(),
 	left: z.record(z.string(), z.number()).optional(),
 })
