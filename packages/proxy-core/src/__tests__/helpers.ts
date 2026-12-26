@@ -103,6 +103,8 @@ export interface SignOptions {
 	act?: AgentActClaims
 	/** The terminal of a person's session asserted on one (ADR-0067); marks the token a session's too. */
 	terminal?: TerminalTokenClaims
+	/** The id of the person's session, as `mintToken` signs it; marks the token a session's too. */
+	sessionId?: string
 }
 
 export async function signToken(options: SignOptions = {}): Promise<string> {
@@ -119,6 +121,7 @@ export async function signToken(options: SignOptions = {}): Promise<string> {
 		expiresAt: now + (options.ttlSeconds ?? 300),
 		...(options.act === undefined ? {} : { act: options.act }),
 		...(options.terminal === undefined ? {} : { session: true, terminal: options.terminal }),
+		...(options.sessionId === undefined ? {} : { session: true, sessionId: options.sessionId }),
 	})
 	return new SignJWT({ ...accessTokenPayload(claims, 'entries') })
 		.setProtectedHeader({ alg: 'ES256', kid: options.kid ?? 'k1' })

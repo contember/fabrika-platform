@@ -21,6 +21,7 @@ export const REQUEST_RECEIPTS_TABLE = 'fabrika_request_receipts'
 export const LIST_CURSOR_KEY_TABLE = 'fabrika_list_cursor_key'
 export const PUSH_SUBSCRIPTIONS_TABLE = 'fabrika_push_subscriptions'
 export const NOTIFICATIONS_TABLE = 'fabrika_notifications'
+export const NOTIFICATION_READS_TABLE = 'fabrika_notification_reads'
 export const LIVE_CHANGES_TABLE = 'fabrika_live_changes'
 /** The function an application's last adoption migration calls with the name of a file collection it adopted. */
 export const FILES_RELEASE_FUNCTION = 'fabrika_files_release'
@@ -382,7 +383,20 @@ CREATE INDEX ${NOTIFICATIONS_TABLE}_created_at ON ${NOTIFICATIONS_TABLE} (create
 `,
 	}),
 	Object.freeze({
-		name: '0018_live_changes.sql',
+		name: '0017_notification_reads.sql',
+		sql: `-- The notifications the inbox answered for a subscription (ADR-0088 §5), one row each. A notification's id is made
+-- before its transaction commits, so one may appear after a newer one was read: a position in the ids cannot say which
+-- were read. A subscription's cursor stays where it was, the id its reading starts after.
+CREATE TABLE ${NOTIFICATION_READS_TABLE} (
+	subscription_id UUID NOT NULL REFERENCES ${PUSH_SUBSCRIPTIONS_TABLE} (id) ON DELETE CASCADE,
+	notification_id UUID NOT NULL REFERENCES ${NOTIFICATIONS_TABLE} (id) ON DELETE CASCADE,
+	PRIMARY KEY (subscription_id, notification_id)
+);
+CREATE INDEX ${NOTIFICATION_READS_TABLE}_notification ON ${NOTIFICATION_READS_TABLE} (notification_id);
+`,
+	}),
+	Object.freeze({
+		name: '0019_live_changes.sql',
 		sql: `-- What a transaction changed, for the open pages (ADR-0106): each topic once, written by the triggers of a contract with
 -- realtime and deleted once the pages were told. Empty in any other application.
 CREATE TABLE ${LIVE_CHANGES_TABLE} (

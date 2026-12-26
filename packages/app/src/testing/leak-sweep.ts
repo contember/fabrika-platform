@@ -44,24 +44,25 @@ function isSwept(row: EndpointRow): boolean {
 	return requirement?.kind === 'action' && (requirement.access.form === 'on' || requirement.access.form === 'in' || requirement.access.form === 'over')
 }
 
-/** The cases of the sweep, in endpoint order, and the hints of what it does not ask. */
+/** The cases of the sweep and the procedures that need a live session, in endpoint order, and the hints of what it does not ask. */
 export function planSweep<DB, P>(
 	app: ContractImplementation<AnyContract>,
 	tables: Tables<DB, P> | Readonly<Record<string, TablePolicyArtifact>>,
 	options: LeakSweepOptions = {},
-): { readonly cases: readonly SweepCase[]; readonly hints: readonly string[] } {
+): { readonly cases: readonly SweepCase[]; readonly live: readonly string[]; readonly hints: readonly string[] } {
 	const artifact = compileContract(app.contract, tables)
 	const cases: SweepCase[] = []
 	const hints: string[] = []
 	const byId = (left: EndpointRow, right: EndpointRow) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
 	const rows = [...artifact.endpoints].filter(isSwept).sort(byId)
+	const asked = (row: EndpointRow) => (row.session === undefined ? 'the sweep does not ask it' : 'the sweep asks only that no key reaches it')
 	for (const row of [...artifact.endpoints].filter((candidate) => candidate.requirement?.kind === 'anyOf').sort(byId)) {
-		hints.push(`${row.id}: admits any of several actions application-wide, so it answers no scope of its own; the sweep does not ask it`)
+		hints.push(`${row.id}: admits any of several actions application-wide, so it answers no scope of its own; ${asked(row)}`)
 	}
 	for (const row of rows) {
 		const declared = artifact.declared?.[row.id]
 		if (declared !== undefined && Object.keys(declared.unscoped).length > 0) {
-			hints.push(`${row.id}: declares unscoped, so it reaches across scopes by design; the sweep does not ask it`)
+			hints.push(`${row.id}: declares unscoped, so it reaches across scopes by design; ${asked(row)}`)
 			continue
 		}
 		const sample = row.input === null ? {} : sampleOf(row.input)
@@ -81,10 +82,12 @@ export function planSweep<DB, P>(
 	const unknown = (option: string, keys: readonly string[]) =>
 		keys.filter((id) => !named.has(id)).map((id) => `${id}: ${option} names it, but the sweep asks no such endpoint`)
 	hints.push(...unknown('inputs', Object.keys(options.inputs ?? {})), ...unknown('seeds', Object.keys(options.seeds ?? {})))
+	const live = [...artifact.endpoints].filter((row) => row.session !== undefined).sort(byId).map((row) => row.id)
 	if (rows.length === 0) {
-		hints.push('no endpoint is on, in or over a dimension, so no answer can hold rows of another scope; the sweep asks nothing')
+		const asks = live.length === 0 ? 'nothing' : 'only that no key reaches a live-session procedure'
+		hints.push(`no endpoint is on, in or over a dimension, so no answer can hold rows of another scope; the sweep asks ${asks}`)
 	}
-	return { cases, hints }
+	return { cases, live, hints }
 }
 
 /** One case through `kit`: what it found (a leak each), and its hints, each naming the endpoint. */
@@ -100,7 +103,8 @@ export async function sweepCase(
 
 /**
  * Registers the leak sweep of `app`, whose data layer is `scoped(tables)`, over `database`: one case per planned
- * endpoint, failing only on a leak, with every hint printed after the run. A `null` database registers nothing.
+ * endpoint, failing only on a leak, with every hint printed after the run. Every procedure that declares `session: 'live'`
+ * gets a case of its own: the key of a person who holds its actions is refused. A `null` database registers nothing.
  */
 export function leakSweep<DB, P>(
 	app: ContractImplementation<AnyContract>,
@@ -110,7 +114,7 @@ export function leakSweep<DB, P>(
 ): void {
 	if (database === null) return
 	afterAll(() => database.close())
-	const { cases, hints: planned } = planSweep(app, tables, options)
+	const { cases, live, hints: planned } = planSweep(app, tables, options)
 	const hints = [...planned]
 	afterAll(() => {
 		if (hints.length > 0) {
@@ -128,4 +132,13 @@ export function leakSweep<DB, P>(
 			})
 		}
 	})
+	if (live.length > 0) {
+		describe("leak sweep: a person's own key reaches no procedure that needs a live session", () => {
+			for (const endpoint of live) {
+				test(endpoint, async () => {
+					expect(await kit.personalKey(endpoint)).toEqual({ refused: true })
+				})
+			}
+		})
+	}
 }

@@ -48,6 +48,7 @@ describe('the leak sweep over anyOf endpoints', () => {
 	test('plans without throwing, and names each anyOf endpoint as one it does not ask', () => {
 		expect(planSweep(serve(contract, { database: scoped(tables) }), tables)).toEqual({
 			cases: [],
+			live: [],
 			hints: [
 				'api.cash.detail: admits any of several actions application-wide, so it answers no scope of its own; the sweep does not ask it',
 				'api.cash.list: admits any of several actions application-wide, so it answers no scope of its own; the sweep does not ask it',

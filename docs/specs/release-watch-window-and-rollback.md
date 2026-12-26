@@ -40,8 +40,8 @@ to the score.
   (`packages/operations/src/repositories/artifacts.ts:45-49`). `deploy_run_links` keeps one row per run
   (`0001_init.sql:207`).
 - Occurrences carry the release name (`occurrences.release`); an issue records `first_seen` and `regressed_at`
-  (`0001_init.sql:56-93`). `decideOccurrenceTransition` marks a regression against `resolved_in_release`
-  (`packages/operations/src/issues.ts:8`).
+  (`0001_init.sql:56-93`). `record` marks a regression against `resolved_in_release`
+  (`packages/operations/src/repositories/ingest.ts`).
 - Alerts: rules per source and type, channels per source and scope, an outbox with a dedup key
   (`packages/operations/src/alerts.ts:35-121`). Spikes are per fingerprint per minute against a threshold
   (`alerts.ts:84`).

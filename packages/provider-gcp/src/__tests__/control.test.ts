@@ -599,6 +599,18 @@ describe('the Google Cloud control provider', () => {
 		expect(() => validate({ environment: environmentOf({ namespace: namespaceOf({ region: 'us-central1' }) }), access })).toThrow('another region')
 	})
 
+	test("a procedure that needs a live session is refused before Control publishes it while the namespace's proxy is of an older source", () => {
+		const provider = cloud().provider()
+		const validate = (input: { environment: ProviderEnvironment; access: ProviderApprovedAccess }) => provider.validateAccess?.(input)
+		const [first, ...rest] = contract.endpoints
+		if (first === undefined) throw new Error('the fixture declares no endpoint')
+		const live: ProviderApprovedAccess = { ...access, contract: { ...contract, endpoints: [{ ...first, session: 'live' }, ...rest] } }
+		const [current, older] = [namespaceOf(), namespaceOf({ proxyCommitSha: 'e'.repeat(40) })]
+		expect(() => validate({ environment: environmentOf({ namespace: current }), access: live })).not.toThrow()
+		expect(() => validate({ environment: environmentOf({ namespace: older }), access })).not.toThrow()
+		expect(() => validate({ environment: environmentOf({ namespace: older }), access: live })).toThrow('re-pins no namespace yet')
+	})
+
 	test('a source resolves through the repository the app names, and a different commit than recorded is refused', async () => {
 		const { provider, state } = cloud()
 		const input = { runId: RUN, app: deployInput().app, environment: environmentOf(), signal: new AbortController().signal }
