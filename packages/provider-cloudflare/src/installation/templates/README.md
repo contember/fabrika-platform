@@ -52,9 +52,10 @@ fabrika platform init --provider=cloudflare {{ACCOUNT}} \
 the Environment with its secrets and variables, and triggers the workflow. The run builds and pushes the
 runner container image into the account.
 
-Public repositories deploy without a GitHub App. To deploy private repositories, connect GitHub from the
-control plane at **Settings → Source**: each connection is a GitHub App owned by an organization or a personal account, whose key
-Control keeps in its encrypted vault, never in this Environment.
+Before the first application, connect GitHub from the control plane at **Settings → Source**. Every repository needs it,
+a public one too, because on Cloudflare the control plane reads none anonymously. Each connection is a GitHub App
+owned by an organization or a personal account, whose key Control keeps in its encrypted vault, never in this
+Environment.
 
 The `--admins` of init are admitted through a bootstrap escape hatch, with no IAM grant. Before you close
 it, grant yourself IAM's cross-app admin role, or the installation is left without an administrator:
