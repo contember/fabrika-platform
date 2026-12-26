@@ -148,6 +148,7 @@ describe('the static text', () => {
 			[parts`select 1::pg_catalog.int4`, "the schema 'pg_catalog'"],
 			[parts`select * from fabrika_job_leases`, "'fabrika_job_leases' at line 1 is the framework's"],
 			[parts`delete from fabrika_migrations`, "'fabrika_migrations' at line 1 is the framework's"],
+			[parts`insert into fabrika_sign_outs (id) values ('r')`, "'fabrika_sign_outs' at line 1 is the framework's"],
 			[parts`select * from notes n join "FABRIKA_webhook_bindings" b on true`, "'FABRIKA_webhook_bindings' at line 1 is the framework's"],
 			[parts`select * from U&"pg_\\0061uthid"`, 'a U&"…" name is refused'],
 		]
