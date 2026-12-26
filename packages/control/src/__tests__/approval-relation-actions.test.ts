@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { accessMap } from '../approval/access-map'
 import { classifyAccess as classifyWithFacts } from '../approval/diff'
-import { relationGrantsRefusal } from '../approval/enforcement'
+import { enforcementRefusal } from '../approval/enforcement'
 import { RELATION_ACTIONS_SINCE } from '../approval/floors'
 import { fragmentSource, planCoverage, plannedEntries, subjectFragmentHash } from '../approval/plans/coverage'
 import type { AccessSnapshot } from '../approval/snapshot'
@@ -84,7 +84,7 @@ describe('the approval', () => {
 			[VOCABULARY, "'mail.write': { label: 'Write into the own mailbox', held: 'relation' }", "'mail.write': 'Write into the own mailbox'"],
 		)
 		expect(holds(NOTHING, none)).toEqual([])
-		expect(relationGrantsRefusal(none.contract, '0.9.0-dev.112')).toBeNull()
+		expect(enforcementRefusal(none.contract, '0.9.0-dev.112')).toBeNull()
 	})
 })
 
@@ -118,15 +118,15 @@ describe('an approval plan', () => {
 describe('publication', () => {
 	test('refuses the action to a framework release that does not know the field, and names the first that does', () => {
 		for (const pinned of ['0.9.0-dev.14', '0.9.0-dev.112']) {
-			expect(relationGrantsRefusal(marked.contract, pinned)).toContain(
-				'declares 2 relation grant fields (relation-only action mail.read, relation-only action mail.write)',
+			expect(enforcementRefusal(marked.contract, pinned)).toContain(
+				'declares 2 fields an earlier release would not enforce (relation-only action mail.read, relation-only action mail.write)',
 			)
 		}
 		for (const pinned of ['0.9.0-dev.14', '0.9.0-dev.112', '0.8.4', undefined]) {
-			expect(relationGrantsRefusal(marked.contract, pinned)).toContain(`enforces from ${RELATION_ACTIONS_SINCE.text}`)
+			expect(enforcementRefusal(marked.contract, pinned)).toContain(`enforces from ${RELATION_ACTIONS_SINCE.text}`)
 		}
-		expect(relationGrantsRefusal(marked.contract, RELATION_ACTIONS_SINCE.text)).toBeNull()
-		expect(relationGrantsRefusal(marked.contract, '0.9.0')).toBeNull()
+		expect(enforcementRefusal(marked.contract, RELATION_ACTIONS_SINCE.text)).toBeNull()
+		expect(enforcementRefusal(marked.contract, '0.9.0')).toBeNull()
 	})
 })
 

@@ -146,7 +146,9 @@ An application on Cloudflare that raises its pin to 0.9:
    `fabrika db codegen`, which needs no database URL, and serves `scoped(tables)` from `defineApp(vocabulary, tables)`
    as on Zerops. There is no `fabrika db migrate`: the object applies the framework's tables and then the
    application's migrations when it boots. The application's own tests import `testDatabase` from
-   `@fabrika/db/testing-sqlite`, which runs in memory.
+   `@fabrika/db/testing-sqlite`, which runs in memory. From the release after `0.9.0-dev.114` it refuses a `LIKE` or
+   `GLOB` pattern over 50 bytes, as the object does: a test that fails with `LIKE or GLOB pattern too complex` shows a
+   search that already failed on Cloudflare. Limit the length of the search text.
    An application without tables skips this step.
 3. Keeps every procedure's and webhook's `limits.timeoutMs` at or below 25 s and declares no file kind with
    `scan: true`: a handler holds the object's transaction, and no scanner runs there. The checker (`cloudflare-scan`),
@@ -238,6 +240,14 @@ the child rows) or fails the migration: copy each referencing table aside first 
 the same migration. A relation's source or path table cannot be rebuilt this way: Control refuses a rename to its
 name.
 
+From `0.9.0-dev.91`, an application on Cloudflare cannot go back to an older release, with a private service or without
+one: the first deploy adds a second Durable Object class to its Worker (`FabrikaService`, migration `v0002`), an older
+release's entry does not export it, and Cloudflare refuses a Worker that drops a class, so the deploy refuses an older
+pin before it uploads anything
+([ADR-0097](../decisions/0097-an-application-calls-a-private-service-container-the-platform-owns.md)). Raise the pin in
+a deploy without a pending migration: Control's rollback deploy of a failed one would return to the older pin, and be
+refused too.
+
 From the release after `0.9.0-dev.90`, an action never updates a column its own condition follows a path from: the
 parse refuses a table whose `when.<action>` or `relationWhen.<relation>.<action>` starts a path at a column that
 `<action>` writes, through the `update` list (when it is the table's update action) or a column's own `write`. Such
@@ -268,6 +278,12 @@ needs `0.9.0-dev.114` or later, and an IAM and a Control of the same release or 
 pin, then mark the action. The deploy that marks an action which was an ordinary one removes the stored grants of it and
 takes it out of the application's policies, and lists them, once its migrations succeeded; a role that grants it must name it under `via` first. An
 application that marks none sees no change.
+
+A procedure declared `session: 'live'` ([ADR-0104](../decisions/0104-an-endpoint-may-need-a-live-browser-session.md))
+needs `0.9.0-dev.115` or later, and an IAM, a proxy and a Control of the same release or later: upgrade the platform, then
+raise the pin, then declare the field. An older proxy refuses the manifest of the deploy, and Control refuses the deploy under
+an older IAM, or while IAM does not answer; the running version serves on. From the first deploy a person's own `px_` key is
+refused there, so move a script that calls it to another procedure first. An application that declares none sees no change.
 
 A webhook's `bind`, `unbind` and `setSecret` now refuse a `Ref` held through a relation, a member reveal or a secondary
 path (`conditional_binding`): bind with a `Ref` an IAM grant holds.

@@ -130,6 +130,7 @@ function EndpointList({ endpoints }: { endpoints: readonly AccessMapEndpointDto[
 			</code>{' '}
 			<span className="muted small">
 				{endpoint.access} · {endpoint.callers.map((caller) => CALLER_LABELS[caller] ?? caller).join(', ')}
+				{endpoint.session === 'live' && ' signed in to a browser, never with their own key'}
 			</span>
 		</div>
 	))

@@ -35,6 +35,7 @@ import { containerImage } from '@fabrika/app/build'
 import { FABRIKA_CONTRACT_DIGEST, isFrameworkVariableName, isManagedCredential } from '@fabrika/auth-core'
 import type { SigningCredentials } from '@fabrika/aws-signing'
 import {
+	assertProxyReadsLiveSessions,
 	cancelRun,
 	type ControlProvider,
 	decodeEnvelope,
@@ -602,7 +603,9 @@ export function createAwsControlProvider(options: AwsControlProviderOptions): Co
 			refuseUnsupported(access)
 			resourcesOf(environment, targetOf(environment))
 			// A placement of another installation never becomes the approved one either.
-			if (environment.namespace !== undefined) checkNamespaceTarget(environment.namespace, installation, proxySource)
+			if (environment.namespace === undefined) return
+			const { proxyCommitSha } = checkNamespaceTarget(environment.namespace, installation, proxySource)
+			assertProxyReadsLiveSessions(environment.namespace.id, access, { pinned: proxyCommitSha, current: proxySource.commitSha, repins: false })
 		},
 		resolveSource: async (input) => {
 			input.signal.throwIfAborted()

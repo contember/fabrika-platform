@@ -75,7 +75,8 @@ issue write for an open/new group.
 
 Notification delivery is an outbox with leased claims and six attempts.
 External senders receive the stable outbox dedup key as their idempotency key.
-New-issue and regression producers run after durable ingest persistence. The
+New-issue and regression producers run after durable ingest persistence. A health
+transition and its alerts are stored in one batch, so a failed write leaves both to the next pass. The
 scheduled maintenance pass evaluates the preceding one-minute occurrence window
 for spikes and claims each source/fingerprint for fifteen minutes before enqueue.
 New-issue alerts take one of ten source/channel claims (`alert_claims`, ten minutes each); none free means no alert.

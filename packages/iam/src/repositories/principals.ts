@@ -3,6 +3,7 @@ import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { emailAddressHash, normalizeEmailIdentity } from '../email-identity'
 import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange, type SqlDialect } from './audit'
 import { endAttemptsChange, endPersonAttemptsChange } from './email-sign-in'
+import { mailboxMoveChanges } from './mailbox-move'
 import { firstRow, unixNow } from './sql'
 
 export interface PrincipalRow {
@@ -124,21 +125,18 @@ export class PrincipalRepository {
 	 * DISTINCT FROM/DOCUMENT/JSON); `IS DISTINCT FROM` is standard and valid in both (SQLite ≥ 3.39).
 	 *
 	 * The reservation moves WITH the mailbox: leaving a stale claim behind would let the next invite
-	 * of the new address create a second principal for the same human. Another mailbox ends what the old one opened: the
-	 * permission to sign in by mail (`changeMailbox`), its sessions and its open mails. The ends test the mailbox
-	 * themselves, so on SQLite, where they run in order, they come before the move.
+	 * of the new address create a second principal for the same human. Another mailbox, not another spelling of it, also
+	 * ends what `mailboxMoveChanges` names, as a move over SCIM does, and what the old one opened by mail: the permission to
+	 * sign in with it (`changeMailbox`) and its open mails. A move from `passwordStaysFrom` leaves the password login. The
+	 * ends test the stored mailbox, so on SQLite, where they run in order, they come before the move.
 	 */
-	async refreshUserLabel(id: string, email: string, audit?: AuditEventInput): Promise<void> {
+	async refreshUserLabel(id: string, email: string, audit?: AuditEventInput, passwordStaysFrom: string | null = null): Promise<void> {
 		const mailbox = normalizeEmailIdentity(email)
 		const { change, claim } = this.changeMailbox(id, email)
 		const moves = 'EXISTS (SELECT 1 FROM principals WHERE id = ? AND email IS DISTINCT FROM ?)'
 		const refresh = this.writer.changed([
 			endAttemptsChange({ sql: `principal_id = ? AND ${moves}`, binds: [id, id, mailbox] }),
-			{
-				sql: `UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND authentication_method = 'email' AND revoked_at IS NULL AND ${moves}
-					RETURNING id`,
-				binds: [unixNow(), id, id, mailbox],
-			},
+			...mailboxMoveChanges(id, mailbox, passwordStaysFrom),
 			change,
 		], audit)
 		await this.db.batch([...this.lockStatements(id), ...refresh.statements, claim])
