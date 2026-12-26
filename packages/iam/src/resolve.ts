@@ -1,4 +1,5 @@
 import {
+	directRelationActions,
 	isReservedScopeType,
 	matchAction,
 	type PermissionEntry,
@@ -48,6 +49,11 @@ export interface ResolutionInputs {
 	 * declared actions but those of its public procedures. Absent, such a grant contributes nothing.
 	 */
 	contractAdmin?: readonly string[]
+	/**
+	 * The application's actions held through a relation only (ADR-0103): an entry of one counts only with a relation's
+	 * scope, whatever grants it. Absent, the application declares none.
+	 */
+	relationActions?: readonly string[]
 }
 
 /**
@@ -107,6 +113,10 @@ export function computeAuthority(inputs: ResolutionInputs, roles: RoleSource): R
 
 	const add = (action: string, scope: Scope | null, source: PermissionSource, until: number | null): void => {
 		if (inputs.exactActions === true && action.includes('*')) {
+			return
+		}
+		// Whatever row names it, `admin` included: an action held through a relation only is held by no grant (ADR-0103).
+		if (directRelationActions([{ action, scope, source }], inputs.relationActions ?? []).length > 0) {
 			return
 		}
 		const scopeKey = scope === null ? '' : `${scope.type}:${scope.value}`
@@ -418,5 +428,6 @@ export async function resolveAuthorityAt(
 	const personAdmin = exactActions && principal.type === 'user' && principal.affiliation === 'internal'
 		&& grants.some((grant) => grant.role_key === ADMIN_ROLE_KEY && grant.app === app)
 	const contractAdmin = personAdmin ? await services.repositories.appSchema.listContractAdminActions(app) : undefined
-	return computeAuthority({ app, grants, isBootstrapAdmin, affiliation: principal.affiliation, exactActions, contractAdmin }, roles)
+	const relationActions = exactActions ? await services.repositories.appSchema.listRelationActions(app) : []
+	return computeAuthority({ app, grants, isBootstrapAdmin, affiliation: principal.affiliation, exactActions, contractAdmin, relationActions }, roles)
 }

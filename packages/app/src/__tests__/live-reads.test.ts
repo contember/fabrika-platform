@@ -3,7 +3,7 @@
 // not read by the clock is what the server has. FABRIKA_TEST_SEED sets the first world, LIVE_WORLDS how many there are.
 
 import { afterAll, describe, expect, mock, spyOn, test } from 'bun:test'
-import { randomOf } from '../../../db/src/__tests__/fixtures/live-writes'
+import { firstSeed, randomOf } from '../../../db/src/__tests__/fixtures/live-writes'
 import { LiveClient, type LiveSocketEvents, POLL_MS } from '../client/live'
 import { type LiveCall, LiveReads, READ_MS } from '../client/live-reads'
 import { LiveKeys } from '../live/grant'
@@ -52,7 +52,7 @@ interface Reading {
 	readonly at: number
 }
 
-const keys = new LiveKeys([Buffer.alloc(32, 5)])
+const keys = new LiveKeys([Buffer.alloc(32, 5)], '')
 
 /** What a key reads: its topics, and what else its answer says. */
 interface Query {
@@ -961,6 +961,29 @@ describe('a request', () => {
 		expect([frames, reads.state('letters')]).toEqual([[], 'due'])
 	})
 
+	test('that got no answer leaves its key to the clock, however much changes meanwhile', async () => {
+		const { reads, answer, topics: { a }, clock, read } = alone()
+		reads.reading('letters', false)().answered(answer([a]))
+		await clock.pass(2_000)
+		reads.changed([a], 'other')
+		await clock.pass(200)
+		expect(read.splice(0)).toEqual(['letters'])
+		// A 429 or a 5xx: the server has too much to do.
+		reads.reading('letters', false)().answered(null)
+		for (let second = 0; second < 10; second++) {
+			reads.changed([a], 'other')
+			await clock.pass(1_000)
+		}
+		expect([read, reads.state('letters')]).toEqual([[], 'due'])
+		// Once it is answered again, the changes have it read again.
+		reads.reading('letters', false)().answered(answer([a]))
+		await clock.pass(2_000)
+		expect([read, reads.state('letters')]).toEqual([[], 'told'])
+		reads.changed([a], 'other')
+		await clock.pass(200)
+		expect(read).toEqual(['letters'])
+	})
+
 	test("of the page's own that got no answer may be committed at any time, so its change is read", async () => {
 		const { reads, answer, topics: { a }, clock, read } = alone()
 		reads.writing()().answered({})
@@ -1061,7 +1084,7 @@ describe('the hub', () => {
 })
 
 test('in random worlds nothing the page shows stays behind', async () => {
-	const first = Number(process.env['FABRIKA_TEST_SEED'] ?? Math.floor(Math.random() * 1e9))
+	const first = firstSeed()
 	const count = Number(process.env['LIVE_WORLDS'] ?? 1_000)
 	for (let seed = first; seed < first + count; seed++) {
 		const random = randomOf(seed)
@@ -1152,7 +1175,7 @@ test('what a page needs no more goes back in frames that the hub takes', async (
 })
 
 test('in random worlds nothing is shown longer than its person may see it, and nothing goes sooner', async () => {
-	const first = Number(process.env['FABRIKA_TEST_SEED'] ?? Math.floor(Math.random() * 1e9))
+	const first = firstSeed()
 	for (let seed = first; seed < first + Number(process.env['LIVE_WORLDS'] ?? 1_000); seed++) {
 		const random = randomOf(seed)
 		const { reads, answer, topics: { a }, clock, dropped } = alone()

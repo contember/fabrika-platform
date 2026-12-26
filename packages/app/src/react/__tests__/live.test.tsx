@@ -95,6 +95,7 @@ function application(live?: string) {
 	return { requests, state, fetch, named, reads: () => named.filter(([path]) => path === 'notes.window').length }
 }
 
+const NOTHING: readonly [] = []
 let renders = 0
 function Notes(): ReactNode {
 	const [limit, setLimit] = useState(1)
@@ -171,6 +172,24 @@ test('the first read of the caller document names no signal, and the ones after 
 	await settle()
 	await caller.whose()
 	expect(signals).toEqual([false, true])
+})
+
+test('a caller that a failed read did not bring is named by the next one, and nobody else comes for it', async () => {
+	const answers = [() => new Response(null, { status: 503 }), () => new Response(null, { status: 401 })]
+	let read = 0
+	const caller = new CallerSource('/__fabrika-me.json', async () => {
+		read++
+		return answers.shift()?.() ?? Response.json({ label: 'Ann', email: 'ann@example.com', actions: { app: [], scopes: [] } })
+	})
+	caller.start()
+	await settle()
+	// Who is signed out is asked for once somebody signed in.
+	await caller.refresh(false)
+	await caller.refresh(false)
+	expect([read, caller.state.status]).toEqual([2, 'error'])
+	await caller.refresh(true)
+	await caller.refresh(true)
+	expect([read, caller.state.status, await caller.whose()]).toEqual([3, 'ready', 'same'])
 })
 
 describe('the provider and the live connection', () => {
@@ -423,6 +442,50 @@ describe('the provider and the live connection', () => {
 		await page.unmount()
 	})
 
+	test('what the person before did goes with them, and what comes of it later says nothing', async () => {
+		const world = application('socket')
+		let held: Promise<void> | null = null
+		const send: RpcFetch = async (input, init) => {
+			if (String(input).endsWith('/api/notes.create')) await held
+			return await world.fetch(input, init)
+		}
+		const heard: string[] = []
+		const results: boolean[] = []
+		const done = (note: { readonly title: string }) => void heard.push(note.title)
+		function Create(): ReactNode {
+			const create = useMutation(names.notes.create, { invalidates: NOTHING, onSuccess: done })
+			const run = async () => void results.push((await create.mutate({ workspaceId: 'w1', title: 'New' })).ok)
+			return <button type="button" onClick={() => void run()}>{`${create.status} ${create.data?.title ?? '-'}`}</button>
+		}
+		const page = await mount(
+			<FabrikaProvider clients={[createClient(liveContract, 'api', { fetch: send })]} fetch={send}>
+				<Create />
+			</FabrikaProvider>,
+		)
+		await settle()
+		await Socket.opened[0]?.hello()
+		const button = () => page.container.querySelector('button')
+		await press(button())
+		expect([button()?.textContent, heard, results]).toEqual(['success New', ['New'], [true]])
+		const { promise, resolve } = Promise.withResolvers<void>()
+		held = promise
+		await press(button())
+		expect(button()?.textContent).toBe('pending -')
+		world.state.person = 'Bob'
+		await comesBack()
+		expect(button()?.textContent).toBe('idle -')
+		await act(async () => resolve())
+		await settle()
+		expect([button()?.textContent, heard, results]).toEqual(['idle -', ['New'], [true, false]])
+		// The next one is of the person the page is of now.
+		await press(button())
+		expect([button()?.textContent, heard]).toEqual(['success New', ['New', 'New']])
+		world.state.person = 'Eve'
+		await comesBack()
+		expect(button()?.textContent).toBe('idle -')
+		await page.unmount()
+	})
+
 	test('closed by the application for another person’s sake, it shows nothing of before while it asks again', async () => {
 		const world = application('socket')
 		let hold = false
@@ -432,6 +495,23 @@ describe('the provider and the live connection', () => {
 		hold = true
 		await Socket.opened[0]?.closes(LIVE_CLOSE.removed)
 		expect(page.notes()?.textContent).toBe('loading: nothing for nobody')
+		await page.unmount()
+	})
+
+	test('a caller that a failed read did not bring is asked for again with the next round', async () => {
+		const world = application('socket')
+		let broken = false
+		const page = await open(async (input, init) => {
+			if (broken && String(input).endsWith('/__fabrika-me.json')) return new Response(null, { status: 503 })
+			return await world.fetch(input, init)
+		})
+		await Socket.opened[0]?.hello()
+		broken = true
+		await Socket.opened[0]?.says({ type: 'access' })
+		expect(page.notes()?.textContent).toBe('success: First for nobody')
+		broken = false
+		await comesBack()
+		expect(page.notes()?.textContent).toBe('success: First for Ann')
 		await page.unmount()
 	})
 

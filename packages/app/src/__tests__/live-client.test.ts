@@ -294,12 +294,21 @@ describe('an access that ends', () => {
 		expect(sides).toHaveLength(1)
 		await clock.pass(3_000)
 		expect([sides.length, last().at - at]).toEqual([2, LIVE_LIMITS.clocksMs + 1_500])
-		// Decided while the access was being taken away: what the page read since may be from before it, too.
-		last().events.open()
+		// Refused again, as when the clocks differ by more: the page is not emptied anew each time, only read, and it waits longer.
+		for (const longer of [5_000, 15_000, 30_000, 60_000, 60_000]) {
+			const [tries, reads] = [sides.length, seen.reads]
+			last().events.open()
+			last().events.close(LIVE_CLOSE.removed)
+			expect([seen.wipes, seen.reads, renewals]).toEqual([1, reads + 1, []])
+			await clock.pass(LIVE_LIMITS.clocksMs + longer)
+			expect(sides).toHaveLength(tries)
+			await clock.pass(3_000)
+			expect(sides).toHaveLength(tries + 1)
+		}
+		// Once it was taken back, an access that ends is the first one again.
+		last().hello()
 		last().events.close(LIVE_CLOSE.removed)
-		expect([seen.wipes, renewals]).toEqual([2, []])
-		await clock.pass(LIVE_LIMITS.clocksMs + 3_000)
-		expect(sides).toHaveLength(3)
+		expect(seen.wipes).toBe(2)
 	})
 
 	test('a page that has its connection back reads at once: nobody told it what changed meanwhile', async () => {
@@ -386,6 +395,29 @@ describe('the visible queries', () => {
 })
 
 describe('whose page it is', () => {
+	test('a person whom no document named is asked for with each round of the clock, while nobody else may have come', async () => {
+		const named: boolean[] = []
+		let whose: WhosePage = 'same'
+		const { clock, last, turn } = world({
+			queries: {
+				whose: async () => whose,
+				named: async (again) => void named.push(again),
+			},
+		})
+		last().hello()
+		await clock.pass(45_000)
+		expect(named).toEqual([false, false, false])
+		// Nobody says whose the page is since its person came back, and a document that only names one would settle nothing.
+		whose = null
+		turn({ visible: false })
+		turn({ visible: true })
+		await clock.pass(30_000)
+		expect(named).toHaveLength(3)
+		whose = 'same'
+		await clock.pass(15_000)
+		expect(named.length).toBeGreaterThan(3)
+	})
+
 	/** A page whose person a test changes; `log` is what happened, in its order. */
 	const someone = (live: 'socket' | 'poll' = 'socket') => {
 		const log: string[] = []

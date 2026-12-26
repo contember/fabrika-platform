@@ -4,11 +4,12 @@
 // in-memory bucket whose versions, conflicts and failures the test controls, and workerd's input gate: while a storage
 // transaction or `blockConcurrencyWhile` runs, no other event reaches the object.
 
-import { defineApp, file } from '@fabrika/app/contract'
+import { defineApp, defineVocabulary, file } from '@fabrika/app/contract'
 import {
 	ENDPOINT_HEADER,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
+	FABRIKA_LIVE_KEYS,
 	FABRIKA_OPS_KEY_DIGESTS,
 	formatOpsKeyDigests,
 	opsKeyDigest,
@@ -96,6 +97,26 @@ const DOCUMENTS_MIGRATION = {
 }
 
 const app = defineApp(vocabulary, tables)
+
+/** An application whose open pages learn of a change, over the fixture's notes. */
+const liveVocabulary = defineVocabulary({
+	app: 'notes',
+	realtime: true,
+	dimensions: { workspace: {}, note: { in: 'workspace' } },
+	actions: { 'notes.read': 'Read notes', 'notes.write': 'Write notes' },
+	roles: { editor: { grants: ['notes.read', 'notes.write'] } },
+})
+const liveTables = defineTables(liveVocabulary, columns)({
+	notes: {
+		scope: { dimension: 'note', key: 'id', in: { dimension: 'workspace', column: 'workspace_id' } },
+		actions: { read: 'notes.read' },
+	},
+	documents: { scope: { app: 'one shelf of documents per environment' }, actions: { read: 'notes.read' } },
+})
+const liveContract = defineApp(liveVocabulary, liveTables).contract((c) => ({
+	health: c.health('/healthz'),
+	web: c.spa('/', { dir: 'dist/web', access: { member: true } }),
+}))
 
 /** What the handlers of the contract below wait for; each test sets the ones it holds. */
 const holds: {
@@ -322,6 +343,8 @@ interface Started {
 	/** What the object handed to `waitUntil`. */
 	readonly pending: Promise<unknown>[]
 	readonly loads: { count: number }
+	/** The object's synchronous KV, which a restore rewinds with the database. */
+	readonly kv: Map<string, unknown>
 	/** Every time the object armed its alarm, `null` for a delete, in order. */
 	readonly alarms: (number | null)[]
 	/** Another instance of the same object over the same database and bucket, as after an eviction. */
@@ -331,6 +354,8 @@ interface Started {
 }
 
 interface StartOptions {
+	/** The application; the contract above by default. */
+	readonly implementation?: () => ContractImplementation
 	readonly bucket?: Bucket
 	readonly database?: BunDatabase
 	readonly load?: () => Promise<{ readonly default: ContractImplementation }>
@@ -349,7 +374,8 @@ interface StartOptions {
 const iam: { held: Promise<void> } = { held: Promise.resolve() }
 
 async function start(options: StartOptions = {}): Promise<Started> {
-	const implementation = serve(contract, { database: scoped(tables) })
+	const implement = options.implementation ?? (() => serve(contract, { database: scoped(tables) }))
+	const implementation = implement()
 	const loads = { count: 0 }
 	const migrations = [...(await applicationMigrations(FIXTURE_ROOT)), DOCUMENTS_MIGRATION, ...(options.migrations ?? [])]
 	const register = (loaded: ContractImplementation) =>
@@ -386,6 +412,10 @@ async function start(options: StartOptions = {}): Promise<Started> {
 			delete: (key: string) => gate.io(() => bucket.delete(key)),
 		},
 		[FABRIKA_OPS_KEY_DIGESTS]: formatOpsKeyDigests([opsKeyDigest(OPS_KEY)]),
+		...(options.implementation === undefined ? {} : {
+			[FABRIKA_LIVE_KEYS]: Buffer.alloc(32, 7).toString('base64url'),
+			ASSETS: { fetch: async () => new Response(null, { status: 404 }) },
+		}),
 		[FABRIKA_APPLICATION_OBJECT]: 'application',
 		[FABRIKA_APPLICATION_OBJECTS]: 'application',
 		...(options.version === undefined ? {} : { [CLOUDFLARE_VERSION_BINDING]: options.version }),
@@ -421,10 +451,10 @@ async function start(options: StartOptions = {}): Promise<Started> {
 	}
 	const restartIsolate = (): ObjectStub => {
 		// A fresh isolate loads the module again, and its data layer binds anew.
-		register(serve(contract, { database: scoped(tables) }))
+		register(implement())
 		return instance()
 	}
-	return { object: instance(), database, bucket, pending, loads, alarms, restart: instance, restartIsolate }
+	return { object: instance(), database, bucket, pending, loads, kv, alarms, restart: instance, restartIsolate }
 }
 
 function opsRequest(operation: string, body: unknown): Request {
@@ -1963,4 +1993,66 @@ describe('the migrating boot through the object', () => {
 			expect(noteTitles(database)).toEqual(['served'])
 		})
 	})
+})
+
+describe('whoever has access after a maintenance (ADR-0106)', () => {
+	const live = { implementation: () => serve(liveContract, { database: scoped(liveTables) }) }
+	/** What waits to be told to the hub, and what was, as the first change after it would. */
+	const ends = (database: BunDatabase): string[] => {
+		const found = database.query<{ topic: string }, []>("select topic from fabrika_live_changes where topic like '-%'").all()
+		database.run("delete from fabrika_live_changes where topic like '-%'")
+		return found.map((row) => row.topic)
+	}
+
+	test("a restore to an earlier time ends everybody's access before the object serves again, though the triggers stand", async () => {
+		await keepingProcessEnvironment(async () => {
+			const { object, database, kv, restart } = await start(live)
+			await acked(await transition(object, 1, 'open'))
+			expect((await object.fetch(health())).status).toBe(200)
+			ends(database)
+			// Neither the next event nor the next instance of the same opening ends anything.
+			expect((await object.fetch(health())).status).toBe(200)
+			expect((await restart().fetch(health())).status).toBe(200)
+			expect(ends(database)).toEqual([])
+
+			const [rows, keys] = [database.serialize(), [...kv]]
+			await acked(await transition(object, 2, 'inspect'))
+			// The storage of before it, at the generation the operation opens it at.
+			const rewound = await start({ ...live, database: BunDatabase.deserialize(rows), bucket: bucketOpenAt(3) })
+			for (const [key, value] of keys) rewound.kv.set(key, value)
+			expect((await rewound.object.fetch(health())).status).toBe(200)
+			expect(ends(rewound.database)).toEqual(['-*'])
+			expect((await rewound.restart().fetch(health())).status).toBe(200)
+			expect(ends(rewound.database)).toEqual([])
+		})
+	})
+
+	test("an import into another object ends everybody's access, though no trigger stood to be dropped", async () => {
+		await keepingProcessEnvironment(async () => {
+			const from = await start(live)
+			expect((await from.object.fetch(health())).status).toBe(200)
+			// As the importer leaves it: the rows, and no trigger.
+			for (const { name } of from.database.query<{ name: string }, []>("select name from sqlite_schema where type = 'trigger'").all()) {
+				from.database.run(`drop trigger "${name}"`)
+			}
+			ends(from.database)
+			const filled = await start({ ...live, database: from.database, bucket: bucketOpenAt(2) })
+			expect((await filled.object.fetch(health())).status).toBe(200)
+			expect(ends(filled.database)).toEqual(['-*'])
+		})
+	})
+
+	test('an application without `realtime` gets no row of it', async () => {
+		await keepingProcessEnvironment(async () => {
+			const { object, database } = await start({ bucket: bucketOpenAt(2) })
+			expect((await object.fetch(health())).status).toBe(200)
+			expect(ends(database)).toEqual([])
+		})
+	})
+
+	function bucketOpenAt(generation: number): Bucket {
+		const bucket = new Bucket()
+		bucket.set({ generation, mode: 'open' })
+		return bucket
+	}
 })

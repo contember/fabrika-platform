@@ -54,6 +54,7 @@ test('creates every table the worker reads/writes', () => {
 			// ADR-0022's cross-host handoff: the return-origin registry and the single-use codes.
 			'app_return_origins',
 			'auth_codes',
+			'email_sign_in_attempts',
 		]
 	) {
 		expect(names).toContain(t)
@@ -90,8 +91,9 @@ test('the provisioning principal is active and sessions enforce their authentica
 })
 
 test('the local-dev bypass is a method of its own, and it belongs to the subject-bearing arm', () => {
-	// Both checks name it: the enum, and the row check pairing a method with `idp_sub`. The bypass
-	// records its fixed subject, so it sits with `oidc` — a `local_dev` row without one is refused.
+	// The row check pairs a method with `idp_sub`. The bypass records its fixed subject, so it sits with `oidc`: a
+	// `local_dev` row without one is refused. The column lists no methods, so one the schema does not know belongs to the
+	// arm without a subject, and `sessionUsable` decides whether it opens anything.
 	const db = freshDb()
 	seedP1(db)
 	expect(() =>
@@ -104,8 +106,12 @@ test('the local-dev bypass is a method of its own, and it belongs to the subject
 	).toThrow()
 	expect(() =>
 		db.run(`INSERT INTO sessions (id, token_hash, principal_id, idp_sub, authentication_method, created_at, expires_at)
-			VALUES ('s-bogus', 'h-bogus', 'p1', 'idp-sub', 'bypass', ${T}, ${T + 100})`)
+			VALUES ('s-later-subject', 'h-later-subject', 'p1', 'idp-sub', 'later_method', ${T}, ${T + 100})`)
 	).toThrow()
+	expect(() =>
+		db.run(`INSERT INTO sessions (id, token_hash, principal_id, idp_sub, authentication_method, created_at, expires_at)
+			VALUES ('s-later', 'h-later', 'p1', NULL, 'later_method', ${T}, ${T + 100})`)
+	).not.toThrow()
 })
 
 test('password capability state is explicit and constrained', () => {

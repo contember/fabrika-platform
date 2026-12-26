@@ -36,17 +36,18 @@ export function webhookSubject(bindingId: string): string {
 export const WEBHOOK_REPLAY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 
 /**
- * How long a delivery's claim outlasts its handler's time limit: a copy that arrives later finds the claim held and is
- * answered as received; once the lease passed without a completion (a crash, a lost connection), the redelivery runs.
+ * How long a delivery's claim outlasts its handler's time limit: a copy that arrives meanwhile finds the claim held and
+ * is told to come back; once the lease passed without a completion (a crash, a lost connection), the redelivery runs.
  */
 export const WEBHOOK_CLAIM_GRACE_MS = 30_000
 
 /**
- * `sha256:<hex>` of the binding id and the signed body: what replay protection and an idempotent handler key on.
- * A redelivery of one event has the same key, whatever its `X-GitHub-Delivery` says.
+ * `sha256:<hex>` of the binding id, the event's id where the scheme signs one, and the signed body: what replay
+ * protection and an idempotent handler key on. A redelivery of one event has the same key, whatever its
+ * `X-GitHub-Delivery` says.
  */
-export async function deliveryKey(bindingId: string, body: Uint8Array<ArrayBuffer>): Promise<string> {
-	const id = new TextEncoder().encode(bindingId)
+export async function deliveryKey(bindingId: string, body: Uint8Array<ArrayBuffer>, signedId: string | null): Promise<string> {
+	const id = new TextEncoder().encode(signedId === null ? bindingId : `${bindingId}\n${signedId}\n`)
 	const content = new Uint8Array(id.byteLength + body.byteLength)
 	content.set(id, 0)
 	content.set(body, id.byteLength)

@@ -13,7 +13,8 @@ import {
 	type ProviderDeployOutcome,
 	ProviderInvocationAbort,
 } from '@fabrika/provider-contract'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, onTestFinished, spyOn, test } from 'bun:test'
+import { RELATION_ACTIONS_SINCE } from '../approval/floors'
 import { runBackupSchedule } from '../backups'
 import {
 	advanceDataOperation,
@@ -41,13 +42,15 @@ import {
 import { type ControlRepositories, createControlRepositories } from '../db'
 import type { RunTrigger } from '../db/runs'
 import type { CommitSource } from '../github/source/commit-files'
+import type { IamSchemaPort } from '../iam-schema'
 import type { LeaseClock } from '../lease'
 import { runLeaseKey } from '../lease'
 import { VaultOpsKeys } from '../ops-key'
 import { reconcileProviderRuns } from '../provider-reconcile'
 import { executeDeploy, operationDeploys, type RunDeps } from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
-import { memoryCommits } from './helpers/commits'
+import type { WorkloadCredentialsPort } from '../workload-credentials'
+import { frameworkLockfile, memoryCommits } from './helpers/commits'
 import { healthOnly } from './helpers/contracts'
 import { createHarness } from './helpers/harness'
 import { fixtureProtect, fixtureRuns } from './helpers/lock'
@@ -96,9 +99,26 @@ export const contract = defineContract({ app: '${APP}', dimensions: {}, actions:
 }))
 `
 
+/** A job that reads mail, whose action a grant may name, or which is held through a relation only (ADR-0103). */
+const withMail = (held: 'relation' | null): string =>
+	`import { defineContract } from '@fabrika/app/contract'
+
+export const contract = defineContract({
+	app: '${APP}',
+	dimensions: {},
+	actions: { 'mail.read': ${held === null ? "'Read mail'" : "{ label: 'Read mail', held: 'relation' }"} },
+	roles: {},
+}, (c) => ({
+	health: c.health('/healthz'),
+	jobs: { sync: c.cron('0 3 * * *', { actions: ['mail.read'] }) },
+}))
+`
+
 /** The commit a run deploys: the contract and these application migrations. */
 function tree(migrations: readonly string[], contract: string): Record<string, string> {
 	const files: Record<string, string> = { 'fabrika.contract.ts': contract }
+	// Such a contract publishes only for an application pinned to a framework that enforces it.
+	if (contract === withMail('relation')) files['bun.lock'] = frameworkLockfile(RELATION_ACTIONS_SINCE.text)
 	for (const name of migrations) files[`db/migrations/${name}`] = migrationText(name)
 	return files
 }
@@ -1807,6 +1827,138 @@ for (const backend of backends) {
 			await b.db.prepare("UPDATE app_env_data_operations SET state = 'failed', error_code = 'superseded' WHERE id = ?").bind(stuck?.id ?? '').run()
 			expect(await reconcileProviderRuns(deps())).toMatchObject({ failed: 1 })
 			expect(await runStatus(second)).toBe('failed')
+		})
+
+		describe('a candidate that holds an action through a relation only', () => {
+			type IamApply = Parameters<IamSchemaPort['apply']>[0]
+			const REMOVAL = { kind: 'grant', id: 'grant-1', actions: ['mail.read'], left: [] } as const
+			const REMOVED = 'access: IAM revoked the grant grant-1 of `mail.read`, now held through a relation only'
+
+			/** The contracts here have a job, whose key is not what these tests are about. */
+			const NO_KEYS: WorkloadCredentialsPort = {
+				reconcile: () => Promise.resolve({ variables: {}, expiresAt: null, slots: [] }),
+				retire: () => Promise.resolve(),
+				renew: () => Promise.resolve([]),
+				sweepOrphanedCopies: () => Promise.resolve(0),
+				retryRevocations: () => Promise.resolve({ revoked: 0, failed: 0 }),
+				confirm: () => Promise.resolve(),
+			}
+
+			/** The opened harness whose first version lets a grant name the action, and an IAM double that would take one grant. */
+			const openMail = async (take: (input: IamApply) => Promise<void> = () => Promise.resolve()) => {
+				const h = await open()
+				const applied: IamApply[] = []
+				const iamSchema: IamSchemaPort = {
+					apply: async (input) => {
+						// As `fetch` does.
+						input.signal.throwIfAborted()
+						applied.push(input)
+						if (input.keepDirectHolds === true || input.schema.relationActions === undefined) return
+						await take(input)
+						await input.onReconciled?.({ relationOnlyRemovals: [REMOVAL] })
+					},
+				}
+				const deps = (): RunDeps => ({ ...h.deps(), iamSchema, workloadCredentials: NO_KEYS })
+				h.state.contract = withMail(null)
+				const first = await h.run()
+				expect(await executeDeploy(deps(), { runId: first })).toEqual({ runId: first, status: 'succeeded' })
+				h.fake.ledger = [{ bundle: 'app', name: FIRST, checksum: sha256Hex(migrationText(FIRST)), appliedAt: '2027-01-14T08:00:00.000Z' }]
+				h.fake.bundled = [FIRST]
+				h.fake.previous = null
+				applied.length = 0
+				h.state.contract = withMail('relation')
+				/** Each schema IAM was asked to write: whether it holds the action so, and whether stored grants stay. */
+				const writes = () =>
+					applied.map(({ schema, keepDirectHolds }) => [schema.relationActions?.map(({ action }) => action) ?? [], keepDirectHolds === true])
+				return { ...h, deps, writes }
+			}
+
+			test('takes no grant when its migration fails: the version before it is served again with every grant', async () => {
+				const { state, deps, log, candidateRun, operations, writes, runStatus } = await openMail()
+				state.failure = 'rolled_back'
+				const second = await candidateRun([FIRST, SECOND])
+				expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
+				const [operation] = await operations()
+				expect(operation).toMatchObject({ state: 'failed', error_code: MIGRATION_REVERTED_CODE })
+				expect(await runStatus(operation?.revert_run_id ?? '')).toBe('succeeded')
+				expect(writes()).toEqual([[['mail.read'], true], [[], false]])
+				expect(log(second)).not.toContain('access: IAM')
+			})
+
+			test('has the grants taken once its migration succeeded, and its log lists them', async () => {
+				const { deps, log, candidateRun, writes } = await openMail()
+				const second = await candidateRun([FIRST, SECOND])
+				expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'succeeded' })
+				expect(writes()).toEqual([[['mail.read'], true], [['mail.read'], false]])
+				expect(log(second)).toContain(REMOVED)
+			})
+
+			test('succeeds when IAM does not take them then: they give nothing, and the next deploy takes them', async () => {
+				const { deps, log, candidateRun } = await openMail(() => Promise.reject(new Error('connect ECONNREFUSED')))
+				const second = await candidateRun([FIRST, SECOND])
+				expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'succeeded' })
+				expect(log(second)).toContain('the next deploy takes them: connect ECONNREFUSED')
+			})
+
+			test('has them taken before a version that lets a grant name the action again is published, or publishes nothing', async () => {
+				let down = true
+				const { state, deps, log, candidateRun, run, writes } = await openMail(() =>
+					down ? Promise.reject(new Error('connect ECONNREFUSED')) : Promise.resolve()
+				)
+				const second = await candidateRun([FIRST, SECOND])
+				await executeDeploy(deps(), { runId: second })
+				state.contract = withMail(null)
+				const deploys = state.deploys.length
+				const refused = await run()
+				expect(await executeDeploy(deps(), { runId: refused })).toEqual({ runId: refused, status: 'failed' })
+				expect(log(refused)).toContain('so the version is not published: connect ECONNREFUSED')
+				expect(state.deploys).toHaveLength(deploys)
+
+				down = false
+				const third = await run()
+				expect(await executeDeploy(deps(), { runId: third })).toEqual({ runId: third, status: 'succeeded' })
+				expect(log(third)).toContain(REMOVED)
+				const [taken, ...after] = writes().slice(3)
+				expect([taken, after.at(-1)]).toEqual([[['mail.read'], false], [[], false]])
+			})
+
+			test('succeeds when what the run declared cannot be read then, and says that the next deploy takes them', async () => {
+				const { b, deps, log, candidateRun, operations, writes, runStatus } = await openMail()
+				const { runs } = b.repositories
+				const document = runs.document.bind(runs)
+				const reading = spyOn(runs, 'document').mockImplementation(async (stored) => {
+					if ((await operations())[0]?.state === 'succeeded') throw new Error('the bucket does not answer')
+					return await document(stored)
+				})
+				onTestFinished(() => reading.mockRestore())
+				const second = await candidateRun([FIRST, SECOND])
+				expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'succeeded' })
+				expect(await runStatus(second)).toBe('succeeded')
+				expect(writes()).toEqual([[['mail.read'], true]])
+				expect(log(second)).toContain('the next deploy takes them: the bucket does not answer')
+			})
+
+			test.each([['', false], [', also of a run somebody cancelled meanwhile', true]])(
+				'has them taken by the successor of a holder that stopped after the migration succeeded%s',
+				async (_, cancels) => {
+					let stops = true
+					const { b, deps, log, candidateRun, operations, runStatus, writes } = await openMail(async () => {
+						if (!stops) return
+						stops = false
+						await b.db.prepare('UPDATE deploy_locks SET holder = ? WHERE lock_key = ?').bind('thief', KEY).run()
+					})
+					const second = await candidateRun([FIRST, SECOND])
+					await executeDeploy(deps(), { runId: second }).catch(() => {})
+					expect(await operations()).toMatchObject([{ state: 'succeeded', deployed: 1 }])
+					expect(await runStatus(second)).toBe('running')
+					await b.db.prepare('DELETE FROM deploy_locks WHERE lock_key = ?').bind(KEY).run()
+					if (cancels) expect(await b.repositories.runs.requestRunCancellation(second)).not.toBeNull()
+					expect(await reconcileProviderRuns(deps())).toMatchObject({ succeeded: 1 })
+					expect(await runStatus(second)).toBe('succeeded')
+					expect(writes()).toEqual([[['mail.read'], true], [['mail.read'], false], [['mail.read'], false]])
+					expect(log(second)).toContain(REMOVED)
+				},
+			)
 		})
 
 		test('a rollback that widens back what the failed candidate narrowed returns to the run it redeploys: no new approval', async () => {

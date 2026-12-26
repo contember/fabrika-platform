@@ -101,6 +101,11 @@ export const cs: Catalog = {
 				}
 			},
 		},
+		wrongAccount: {
+			title: 'Přihlaste se firemním účtem',
+			text: 'Tento účet nepatří žádné organizaci, která se zde smí přihlásit.',
+			another: 'Vybrat jiný účet',
+		},
 		invalidLink: {
 			title: 'Odkaz není k dispozici',
 			text: 'Tento odkaz je neplatný, vypršel, nebo už byl použit.',

@@ -68,11 +68,15 @@ export async function liveAnswer(
 	session: () => Promise<Session>,
 ): Promise<LiveAnswer> {
 	const { principal, at, external, holds, held, reads, declared, inside } = question
-	/** What the query says it read replaces what nobody could tell from the read itself. */
+	/**
+	 * What the query says it read replaces what nobody could tell from the read itself: of a table that it names, and of a
+	 * view, of which nobody but the query says what tables it reads.
+	 */
 	const known = declared === null ? reads : reads.filter(({ table, grant, statement }) => {
 		const model = modelOf(models, table)
 		if (statement && declared.includes(`${table}${PUBLISHED}`)) return false
-		return model !== undefined && !model.view && (grant !== null || model.scope.mode === 'reference')
+		if (model === undefined || model.view) return false
+		return grant !== null || model.scope.mode === 'reference' || !declared.some((name) => tableOf(name) === table)
 	})
 	const used = new Set([...known.flatMap(({ grant }) => grant ?? []), ...(declared === null ? [] : held)])
 	const standing = await standingAt(

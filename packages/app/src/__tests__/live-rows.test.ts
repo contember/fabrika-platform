@@ -7,6 +7,7 @@ import {
 	type AccessTokenClaims,
 	buildAccessClaims,
 	type ContractArtifact,
+	contractDigest,
 	DECIDED_AT_HEADER,
 	FABRIKA_LIVE_KEYS,
 	LIVE_JOIN_PATH,
@@ -227,7 +228,7 @@ describe('the way into a room (ADR-0112)', () => {
 		const env = environment({ ...frameworkEnvFor(app), ...(hub === null ? {} : { [FABRIKA_LIVE_KEYS]: KEYS }) })
 		return bootApp(app, { database: notes.database, environment: env, ...(hub === null ? {} : { live: hub }) })
 	}
-	const held = new LiveKeys([Buffer.from(KEYS, 'base64url')])
+	const held = new LiveKeys([Buffer.from(KEYS, 'base64url')], contractDigest(compileContract(contract, liveTables)))
 	const NOTE = { room: 'note', key: { workspaceId: 'w1' } }
 	const ticketIn = (body: unknown) => roomTicketSchema.parse(body)
 

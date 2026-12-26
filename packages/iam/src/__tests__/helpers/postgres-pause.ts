@@ -7,8 +7,8 @@ import { type PostgresFixture, postgresUrl } from './postgres'
 export interface Pause {
 	/** Resolves once a transaction is held at the pause. */
 	reached(): Promise<void>
-	/** Resolves once a transaction other than the paused one waits on a row lock. */
-	blocked(): Promise<void>
+	/** Resolves once `writers` (one by default) transactions other than the paused one wait on a row lock. */
+	blocked(writers?: number): Promise<void>
 	release(): Promise<void>
 }
 
@@ -45,10 +45,10 @@ export async function pauseAt(fixture: PostgresFixture, point: PausePoint, lock:
 				[lock],
 				'the pause',
 			),
-		blocked: () =>
+		blocked: (writers = 1) =>
 			until(
-				`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype IN ('transactionid', 'tuple') AND NOT granted) AS found`,
-				[],
+				`SELECT count(DISTINCT pid) >= $1 AS found FROM pg_locks WHERE locktype IN ('transactionid', 'tuple') AND NOT granted`,
+				[writers],
 				'a blocked writer',
 			),
 		async release() {

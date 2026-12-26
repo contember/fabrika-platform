@@ -45,12 +45,10 @@ export type StaticEndpoint =
 	/** The shell of a link mount's share SPA: anonymous, and served with the fragment bootstrap. */
 	| { readonly kind: 'link-spa'; readonly row: EndpointRow; readonly prefix: string; readonly dir: string }
 
-/** What a static answer needs beside its endpoint: the token check of a credentialed mount, the files and the actions. */
+/** What a static answer needs beside its endpoint: the token check of a credentialed mount, and the files. */
 export interface StaticParts {
 	readonly verification: CallerVerification
 	readonly assets: SpaAssets | null
-	/** The contract's actions, sorted: what a caller document lists a pattern grant as. */
-	readonly actions: readonly string[]
 }
 
 function isCredentialed(row: EndpointRow | undefined): row is CredentialedEndpoint {
@@ -126,7 +124,7 @@ async function spaFile(
 		if (caller === null || caller.principal.kind !== 'user') {
 			throw new UnauthorizedError('A public page carries no caller')
 		}
-		return jsonResponse(pageCallerOf(caller.principal, caller.perms, parts.actions), 200)
+		return jsonResponse(pageCallerOf(caller.principal, caller.perms, parts.verification.actions), 200)
 	}
 	if (install === null) {
 		return await mountFile(served, request, parts)

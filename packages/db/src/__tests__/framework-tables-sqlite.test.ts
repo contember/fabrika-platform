@@ -76,7 +76,10 @@ describe('the webhook deliveries on SQLite', () => {
 		expect(await framework.webhooks.claimDelivery('b3', 'd1', 10, 1000, 0)).not.toBeNull()
 		const [claim] = claims
 		if (claim === undefined) throw new Error('no claim')
+		expect(await framework.webhooks.deliveryCompleted('b2', 'd1')).toBe(false)
 		expect(await complete(claim)).toBe(true)
+		expect(await framework.webhooks.deliveryCompleted('b2', 'd1')).toBe(true)
+		expect(await framework.webhooks.deliveryCompleted('b3', 'd1')).toBe(false)
 		// Completed: not even a copy that comes after the lease would have ended runs it again.
 		expect(await framework.webhooks.claimDelivery('b2', 'd1', 5000, 1000, 0)).toBeNull()
 	})

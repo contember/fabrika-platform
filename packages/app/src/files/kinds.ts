@@ -139,12 +139,13 @@ export class StoredFileKinds {
 	}
 
 	/** What the data layer claims and checks a site's file references with. */
-	binding(work: FileWork): FileBinding {
+	binding(work: FileWork, awaitsScan?: (table: string) => void): FileBinding {
 		return {
 			holder: work.holder,
 			request: work.request,
 			graceMs: FILE_PENDING_GRACE_MS,
 			scans: (kind) => this.#kinds.get(kind)?.artifact.scan === true,
+			awaitsScan,
 		}
 	}
 

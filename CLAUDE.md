@@ -35,29 +35,30 @@ facts settled against a real account, several of which contradict Zerops' publis
 ```bash
 bun install
 bun run typecheck          # one incremental tsrs --build: every package, example and scripts/
-bun run test               # all tests; isolates DOM-heavy agent-interface suites and the Lopata ones (they replace globals)
+bun run test               # all tests, which CI runs in shards; isolates DOM-heavy agent-interface suites and the Lopata ones (they replace globals)
 bun test packages/provider-contract/src/__tests__/steps.test.ts   # a single file
 bun run lint               # oxlint
 bun run format             # dprint fmt  (format:check to verify only)
-bun run check:ci           # every step of CI's verify workflow, its jobs at once, with throwaway Postgres + SeaweedFS; run before pushing to main
+bun run check:local        # format, lint, types, generated artifacts, release pack, builds; run before a push, CI runs the rest
 
 bun run local:up           # the Docker stack: both Postgres, SeaweedFS, a Zerops emulator, all planes
 bun run local:status       # …:smoke (disruptive end-to-end), :compat (older releases, ADR-0062), :reset (wipes volumes), :down
 bun run test:browser       # opice suites in tests/browser/ (browser:up/reset/down manage the stack)
 
 bun run release:bump --tag=v1.2.3   # set the next release's version in the source, before tagging
+bun run release:tag --tag=v1.2.3    # tag the release commit and push the tag; refuses until CI of that commit is green
 bun run release:validate   # publishability + dependency direction + tag = source version; also :pack :smoke :publish
 bun run release:pack --local --artifacts=<dir>   # unreleased tarballs for an app outside the repo (app-setup.md)
 ```
 
-On a machine with `cpu-lease`, CPU-heavy runs (full typecheck, full test suite, docker builds, `check:ci`) go through
+On a machine with `cpu-lease`, CPU-heavy runs (full typecheck, docker builds, `check:local`) go through
 `cpu-lease run -n 4 -- …`; without it, run them directly. No script depends on it.
 
-Run `bun run check:ci` before a push to `main`: `release.yml` verifies a tag with the same workflow, so a red `main`
-blocks a release. It runs CI's jobs at once, one test job per CPU, and takes about 7 minutes on a 4-vCPU lease. It starts
-each backend it needs with docker unless `FABRIKA_TEST_POSTGRES_URL` or `FABRIKA_TEST_S3_ENDPOINT` already names one,
-and its summary lists everything it could not run. A test that fails without a code change is made deterministic or
-deleted the same day; CI never retries it.
+Run `bun run check:local` before a push: formatting, lint, types, generated artifacts, the release pack and the builds.
+Locally run only the test files your change touches. The full suites, the images, the release smoke and the OpenTofu
+checks run in GitHub CI, which is the gate: merge a pull request, and tag a release commit (`release:tag`), only once its
+CI is green. A red `main` blocks a release. A test that fails without a code change is made
+deterministic or deleted the same day; CI never retries it.
 
 Suites that need a real backend **skip cleanly** when it is absent and say what to set to run them:
 `FABRIKA_TEST_POSTGRES_URL` (the Postgres driver and the IAM/control/Operations schemas) and
@@ -81,11 +82,10 @@ that project, and `FABRIKA_LIVE_ZEROPS_SLOW=1` adds the build-length rows. `FABR
 `FABRIKA_LIVE_ZBOX_API_KEY` run the dev sandbox lifecycle against a real Zerops Box host
 (`packages/provider-zerops/src/__tests__/zbox.live.test.ts`), and what the dev sandboxes rely on of the Box router and of TTLs (`zbox-router.live.test.ts`; `FABRIKA_LIVE_ZBOX_RELAY_ORIGIN` + `FABRIKA_LIVE_ZBOX_RELAY_TOKEN` name the relay its router requests go through, `helpers/router-relay.ts` run as a service in the Box's project; `FABRIKA_LIVE_ZBOX_ARCHIVE=1` adds the archive case, which gives its own throwaway sandbox a 60 s TTL); both create and remove throwaway sandboxes there. `FABRIKA_LIVE_CF_ACCOUNT_ID` + `FABRIKA_LIVE_CF_API_TOKEN` + `FABRIKA_LIVE_HYPERDRIVE_POSTGRES_URL` (the direct URL of a CREATEROLE role, with `sslmode=require` or stricter and a password of at least 20 characters, as a deploy requires) deploy a throwaway application on Postgres through Hyperdrive and probe the REST shapes and the runtime from inside the Worker (`packages/provider-cloudflare/src/__tests__/hyperdrive.live.test.ts`); it creates and removes a schema with its roles, Hyperdrive configs, an R2 bucket and a Worker, and prints the client latency it measured. `FABRIKA_TEST_RELEASE_PACK=1` packs locally, installs the set into a scratch application and checks it with `--packed` (`scripts/__tests__/release.test.ts`; needs npm). `FABRIKA_TEST_TOFU_BIN` names a tofu binary at the version `packages/provider-aws/tofu/.opentofu-version` pins and runs the AWS provider's OpenTofu modules against its CloudFormation renderers with a mock provider, no account reached (`packages/provider-aws/src/tofu/__tests__/tofu.live.test.ts`, `bun run --filter @fabrika/provider-aws tofu:check`), and the Google Cloud installation's module against its own tests the same way (`bun run --filter @fabrika/provider-gcp tofu:check`). `FABRIKA_TEST_CADDY_BIN` names a
 caddy 2.10.2 binary (copy it out of the `caddy:2.10.2-alpine` image) and runs the generated proxy chain in a real
-Caddy (`packages/proxy/src/__tests__/caddy.live.test.ts`). `FABRIKA_TEST_CLAMSCAN_BIN` names a `clamscan` (or a wrapper
-that runs the `clamav/clamav:1.4` image with the batch directory mounted at its own path) and runs the file scan against
-a real ClamAV (`packages/app/src/__tests__/{clamscan,file-scan}.test.ts`). The scan refuses signatures older than three
-days (`signatures_stale`), and the image's own go stale between releases: keep them in a volume refreshed with
-`docker run --rm -v <volume>:/var/lib/clamav clamav/clamav:1.4 freshclam`, and mount that volume in the wrapper. A green `bun test` with everything skipped proves
+Caddy (`packages/proxy/src/__tests__/caddy*.live.test.ts`; CI's `proxy-image` job runs them on the image it built). `bun run test:clamscan` runs the file scan
+against a real ClamAV (`packages/app/src/__tests__/{clamscan,file-scan}.test.ts`, needs docker and
+`FABRIKA_TEST_POSTGRES_URL`; CI runs it nightly): it refreshes the signatures, which a scan refuses past three days, and
+sets `FABRIKA_TEST_CLAMSCAN_BIN` to a wrapper of the `clamav/clamav:1.4` image. A green `bun test` with everything skipped proves
 nothing about any of them — run them before trusting those halves.
 
 `release:validate` enforces that every package is either `private: true` or declares
@@ -169,7 +169,7 @@ needed only when there is no app config. Platform commands load the provider's
   Object migration history; regenerating from scratch shifts tags when a DO class is added or removed
   and `wrangler deploy` fails with code 10074. Regenerate with `bun run oblaka` after a resource-graph
   change and commit the result. Never hand-edit it.
-- **`oblaka-iac` resolves from npm, pinned to `^0.0.23`.** fabrika + oblaka are co-versioned — bump the
+- **`oblaka-iac` resolves from npm, pinned to `^0.0.24`.** fabrika + oblaka are co-versioned — bump the
   pin deliberately, in every package plus `runner-container/docker/package.json`.
 - **`provider-cloudflare`, `control`, and `runner-cloudflare` relax exactly two strict flags**
   (`noUncheckedIndexedAccess`, `noPropertyAccessFromIndexSignature`) ONLY to tolerate oblaka's raw-TS

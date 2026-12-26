@@ -15,6 +15,7 @@ import { createClient } from '../client/contract'
 import { type AnyContract, defineContract, type FileKind, type Path, type PublicAccess } from '../contract/define'
 import { implement } from '../implement/implement'
 import type { TestGrant } from './caller'
+import { directlyHeld } from './direct-holds'
 import { testKit } from './kit'
 import { refusalStatus, statusOf } from './status'
 
@@ -193,9 +194,18 @@ async function wrote(run: () => Promise<unknown>): Promise<IsolationOutcome> {
 	return { status: await statusOf(run()) }
 }
 
+/**
+ * `probe` over the application's own vocabulary, whose relations (a table's `confers` and a role's `via` name them)
+ * `defineContract` does not take. Each caller of a probe holds one action in one scope, so no action of it is held
+ * through a relation only (`directlyHeld`).
+ */
+function overVocabulary<C extends AnyContract>(contract: AnyContract, probe: C) {
+	return { ...probe, vocabulary: directlyHeld(contract).vocabulary }
+}
+
 function dimensionProbe(contract: AnyContract, dimension: string, list: string, actions: ProbeActions) {
 	const { read } = actions
-	return defineContract(contract.vocabulary, (c) => ({
+	const probe = defineContract(contract.vocabulary, (c) => ({
 		files: fileKindsOf(contract),
 		...terminalPage(contract, (prefix, options) => c.spa(prefix, options)),
 		probe: c.rpc('/probe', { callers: ['human'] }, {
@@ -209,11 +219,12 @@ function dimensionProbe(contract: AnyContract, dimension: string, list: string, 
 			removeWithRead: c.mutation({ input: ById, output: Refused, access: { action: read, on: dimension, from: 'id' } }),
 		}),
 	}))
+	return overVocabulary(contract, probe)
 }
 
 function childProbe(contract: AnyContract, parent: string, list: string, actions: ProbeActions) {
 	const { read } = actions
-	return defineContract(contract.vocabulary, (c) => ({
+	const probe = defineContract(contract.vocabulary, (c) => ({
 		files: fileKindsOf(contract),
 		...terminalPage(contract, (prefix, options) => c.spa(prefix, options)),
 		probe: c.rpc('/probe', { callers: ['human'] }, {
@@ -228,6 +239,7 @@ function childProbe(contract: AnyContract, parent: string, list: string, actions
 			removeWithRead: c.mutation({ input: ChildByKey, output: Refused, access: { action: read, on: parent, from: 'parent' } }),
 		}),
 	}))
+	return overVocabulary(contract, probe)
 }
 
 /** An action the table names besides its read action, or `null` when it names none. */
@@ -237,7 +249,7 @@ function otherAction(actions: ProbeActions): string | null {
 
 function appProbe(contract: AnyContract, actions: ProbeActions) {
 	const { read } = actions
-	return defineContract(contract.vocabulary, (c) => ({
+	const probe = defineContract(contract.vocabulary, (c) => ({
 		files: fileKindsOf(contract),
 		...terminalPage(contract, (prefix, options) => c.spa(prefix, options)),
 		probe: c.rpc('/probe', { callers: ['human'] }, {
@@ -250,11 +262,12 @@ function appProbe(contract: AnyContract, actions: ProbeActions) {
 			removeWithRead: c.mutation({ input: ById, output: Refused, access: { action: read, app: true } }),
 		}),
 	}))
+	return overVocabulary(contract, probe)
 }
 
 /** Scoped sites over an application table: `over` the vocabulary's first dimension, of its read action and of another. */
 function scopedAppProbe(contract: AnyContract, actions: ProbeActions, dimension: string) {
-	return defineContract(contract.vocabulary, (c) => ({
+	const probe = defineContract(contract.vocabulary, (c) => ({
 		files: fileKindsOf(contract),
 		...terminalPage(contract, (prefix, options) => c.spa(prefix, options)),
 		probe: c.rpc('/probe', { callers: ['human'] }, {
@@ -262,6 +275,7 @@ function scopedAppProbe(contract: AnyContract, actions: ProbeActions, dimension:
 			listWithOther: c.query({ output: Refused, access: { action: otherAction(actions) ?? actions.read, over: dimension } }),
 		}),
 	}))
+	return overVocabulary(contract, probe)
 }
 
 /**
@@ -434,7 +448,7 @@ export function appPolicyIsolationKit<C extends AnyContract, DB, P>(
 
 /** `app` endpoints of one action over a dimension or child table: what its `appRead` and `appCount` reach. */
 function appReachProbe(contract: AnyContract, action: string) {
-	return defineContract(contract.vocabulary, (c) => ({
+	const probe = defineContract(contract.vocabulary, (c) => ({
 		files: fileKindsOf(contract),
 		...terminalPage(contract, (prefix, options) => c.spa(prefix, options)),
 		probe: c.rpc('/probe', { callers: ['human'] }, {
@@ -445,6 +459,7 @@ function appReachProbe(contract: AnyContract, action: string) {
 			groupRefused: c.query({ output: Refused, access: { action, app: true } }),
 		}),
 	}))
+	return overVocabulary(contract, probe)
 }
 
 /**

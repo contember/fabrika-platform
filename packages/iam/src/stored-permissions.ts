@@ -24,13 +24,18 @@ export function parseStoredPermissions(json: string): string[] {
 }
 
 /**
- * Every action a grant of a role carries: its own, and each one it holds through a relation (`via`). Whoever gives the
- * role must hold each of them, by a grant of the action itself: a relation it holds them through does not count.
+ * Every action whoever gives a role must hold, by a grant of the action itself: the role's own, and each one it holds
+ * through a relation (`via`); a relation the giver holds them through does not count. `relationActions`, the application's
+ * actions held through a relation only (ADR-0103), are left out: nobody holds one by a grant, and the role alone gives
+ * nobody one, only a row that names its holder does.
  */
-export function delegatedActions(role: { readonly permissions: string; readonly via: string | null }): string[] {
+export function delegatedActions(
+	role: { readonly permissions: string; readonly via: string | null },
+	relationActions: readonly string[],
+): string[] {
 	const actions = parseStoredPermissions(role.permissions)
 	for (const held of Object.values(parseStoredVia(role.via))) actions.push(...held)
-	return actions
+	return actions.filter((action) => !relationActions.includes(action))
 }
 
 /**

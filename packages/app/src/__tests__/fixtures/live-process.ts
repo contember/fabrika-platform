@@ -10,7 +10,7 @@ import { admitted } from './live-admitted'
 import { RULES } from './live-room-rules'
 
 const { url, channel, key } = z.object({ url: z.string(), channel: z.string(), key: z.string() }).parse(JSON.parse(process.argv[2] ?? '{}'))
-const keys = new LiveKeys([Buffer.from(key, 'base64url')])
+const keys = new LiveKeys([Buffer.from(key, 'base64url')], '')
 const live = new BunLive({
 	keys,
 	release: null,

@@ -18,6 +18,7 @@ import { parseEncodedArtifact } from '../contract/artifact-schema.js'
 import { readBoundedBytes } from '../implement/bounded.js'
 import { proxySecretDigest } from '../implement/hop.js'
 import type { ServiceBinding } from '../implement/services.js'
+import { assertObjectJurisdiction, inJurisdiction } from './jurisdiction.js'
 import { CLOUDFLARE_SERVICE_BINDING, CLOUDFLARE_SERVICE_EGRESS_ENTRYPOINT } from './names.js'
 
 /** What the class needs of `ctx.container`; workerd's `Container` fits it. */
@@ -120,6 +121,7 @@ export function serviceClasses(encoded: string): {
 		#holding = false
 
 		constructor(state: ServiceState, env: Readonly<Record<string, unknown>>) {
+			assertObjectJurisdiction(env, state)
 			this.#state = state
 			this.#env = env
 			const secret = env[FABRIKA_PROXY_SECRET]
@@ -358,7 +360,8 @@ function egressRefused(): Response {
  * at random per call (a call is stateless), with the hop secret the class checks. Absent without the binding.
  */
 export function bindingServices(env: Readonly<Record<string, unknown>>): ServiceBinding | undefined {
-	const namespace = env[CLOUDFLARE_SERVICE_BINDING]
+	const binding = env[CLOUDFLARE_SERVICE_BINDING]
+	const namespace = binding === undefined ? undefined : inJurisdiction(env, binding, CLOUDFLARE_SERVICE_BINDING)
 	const secret = env[FABRIKA_PROXY_SECRET]
 	const idFromName: unknown = typeof namespace === 'object' && namespace !== null ? Reflect.get(namespace, 'idFromName') : undefined
 	const get: unknown = typeof namespace === 'object' && namespace !== null ? Reflect.get(namespace, 'get') : undefined

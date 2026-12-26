@@ -10,6 +10,7 @@ import {
 	releaseFrom,
 } from '@fabrika/auth-core'
 import type { ProviderManagedEnvironment } from '@fabrika/provider-contract'
+import { OBJECT_JURISDICTION_SINCE } from './jurisdiction-gate'
 import { LIVE_SINCE } from './live-gate'
 import { MIGRATION_BOOKMARK_SINCE } from './migration-bookmark-gate'
 import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
@@ -195,6 +196,9 @@ export const recordsMigrationBookmark = (release: string): boolean => releaseFro
  * `enable_ctx_exports`), and may run a declared service (ADR-0097). A one-way door: an older entry lacks the class.
  */
 export const servesServices = (release: string): boolean => releaseFrom(release, SERVICES_SINCE)
+
+/** Whether release `release` keeps its objects in the data jurisdiction the platform names (ADR-0113). */
+export const servesObjectJurisdiction = (release: string): boolean => releaseFrom(release, OBJECT_JURISDICTION_SINCE)
 
 /**
  * Whether the Worker of release `release` binds the hub of its live connections (`FABRIKA_LIVE`, with its `v0003`

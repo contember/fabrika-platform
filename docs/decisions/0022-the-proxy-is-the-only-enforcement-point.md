@@ -772,8 +772,9 @@ still refuses any `Authorization` header, as authorization.
   application's schema lists under `delegations`, to a user principal, and consumes it like a handoff
   code: once, before its binding to the caller, the endpoint and the request id is compared.
 - **Who assigns a membership role.** IAM lets a user assign or revoke a membership role in a value only when it holds
-  the dimension's `members.manage` there, every action of that role there, and a role that the role's `assignableBy`
-  names. `assignableBy` names membership roles of the same dimension, held in that value, or application-wide roles
+  the dimension's `members.manage` there, every action of that role there but one held through a relation only
+  ([ADR-0103](0103-an-action-may-be-held-through-a-relation-only.md)), which the role alone gives to nobody, and a role
+  that the role's `assignableBy` names. `assignableBy` names membership roles of the same dimension, held in that value, or application-wide roles
   (roles with no `member`), held in that value or globally. So a staff member with a global role invites into any
   value. The grant expires no later than the earliest expiry among the grants that authorize it (the assigning role,
   `members.manage` and every action of the role), whoever the target is, the assigner itself included; a scope's
@@ -787,7 +788,8 @@ still refuses any `Authorization` header, as authorization.
   or in a value. A user holding `manage` globally at the application grants and revokes the application's global roles
   through IAM's administration API (`appPeople.*` of `/admin/rpc`, reached through the console's gateway) without being
   an installation administrator: only roles the application declares with no `member`, never a built-in or a custom
-  policy, only a role whose every action that user holds globally there, and only to a person IAM already has (by
+  policy, only a role whose every action that user holds globally there (one held through a relation only excepted, as
+  above), and only to a person IAM already has (by
   address; inviting a person stays an IAM administrator's). Each change writes its `audit_events` row under the
   application, in the change's own transaction, and writes only under the authority its check read: the user still
   enabled, the user's grant revision and the application's schema revision unchanged, so a reconcile or the removal of
@@ -825,7 +827,9 @@ still refuses any `Authorization` header, as authorization.
   every write path, and resolves none: a pattern stored before the rule contributes nothing to its token, so no grant
   tracks the catalog beyond the approved revision. The built-in `admin` is the one role with a wildcard IAM writes
   there, and only for an internal user's grant at that application: it resolves to the application's declared
-  actions, those of its public procedures excepted, as named entries, never `*`. So the token still carries no action
+  actions, those of its public procedures and those held through a relation only excepted, as named entries, never `*`.
+  An action held through a relation only (ADR-0103) is refused on every one of these write paths, and a stored grant of
+  it resolves to nothing. So the token still carries no action
   the approved contract does not declare; what the grant tracks is the approved catalog, which is what an
   administrator of the application is. A service principal (a provisioned API key) is refused it, because such a key never
   grows with the catalog; a person's own key without inline grants carries the person's live set, this one included,

@@ -67,6 +67,8 @@ interface Home {
 	/** A view shows the entry from now on. */
 	readonly shown: () => void
 }
+/** Whether it says that the person may not see what they did, or that it is gone. Of the others the page shows what it has. */
+const takesAway = (error: FabrikaError): boolean => error.kind === 'unauthenticated' || error.kind === 'forbidden' || error.kind === 'not-found'
 
 abstract class Entry<S extends { readonly status: QueryStatus; readonly error: FabrikaError | null; readonly fetching: boolean }> {
 	snapshot: S
@@ -122,14 +124,16 @@ abstract class Entry<S extends { readonly status: QueryStatus; readonly error: F
 
 	/**
 	 * Reads again behind the view: the snapshot changes only when the answer does, so a form the page seeded from it is
-	 * left alone. A refusal takes the data away; a request that got no answer leaves it. True when it was answered. What is
-	 * under way is left to it, or with `anew` asked for once more, since it takes too long.
+	 * left alone. A refusal of the person, and a row that is gone, take the data away. Another refusal, as of an input the
+	 * application takes no more after a deploy, stands beside it, and a request that got no answer changes nothing. True
+	 * when what the view shows is what stands now. What is under way is left to it, or with `anew` asked for once more,
+	 * since it takes too long.
 	 */
 	abstract refresh(anew: boolean): Promise<boolean>
 
 	protected async anew(): Promise<boolean> {
 		await this.load()
-		return this.snapshot.error === null || decides(this.snapshot.error)
+		return this.snapshot.error === null || takesAway(this.snapshot.error)
 	}
 }
 
@@ -161,11 +165,11 @@ export class QueryEntry extends Entry<QuerySnapshot> {
 		} catch (refusal) {
 			const error = this.mapError(refusal)
 			if (!decides(error)) return false
-			next = { status: 'error', data: undefined, error, fetching: false }
+			next = { status: 'error', data: takesAway(error) ? undefined : this.snapshot.data, error, fetching: false }
 		}
 		if (sequence !== this.sequence) return false
 		if (stableKey(next) !== stableKey(this.snapshot)) this.publish(next)
-		return true
+		return next.error === null || takesAway(next.error)
 	}
 }
 
@@ -235,7 +239,13 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 	async refresh(anew: boolean): Promise<boolean> {
 		if (this.snapshot.fetching) return anew && this.anew()
 		const sequence = ++this.sequence
-		const refused = (error: FabrikaError): PagesSnapshot => ({ status: 'error', items: [], next: null, error, fetching: false, loadingMore: false })
+		const refused = (error: FabrikaError): PagesSnapshot => ({
+			...(takesAway(error) ? { items: [], next: null } : { items: this.snapshot.items, next: this.snapshot.next }),
+			status: 'error',
+			error,
+			fetching: false,
+			loadingMore: false,
+		})
 		let read: PagesSnapshot
 		try {
 			read = await this.#read(sequence) ?? refused(NOT_A_PAGE)
@@ -246,7 +256,7 @@ export class PagesEntry extends Entry<PagesSnapshot> {
 		}
 		if (sequence !== this.sequence) return false
 		if (stableKey(read) !== stableKey(this.snapshot)) this.publish(read)
-		return true
+		return read.error === null || takesAway(read.error)
 	}
 
 	#refuse(error: FabrikaError): void {
@@ -288,6 +298,8 @@ export class QueryStore {
 	readonly #entries = new Map<string, QueryEntry | PagesEntry>()
 	/** How many times something was dropped: a value read before the last time is not shown again. */
 	wipes = 0
+	/** How many times all of it was: what the page did before the last time is not its person's to see any more. */
+	emptied = 0
 	readonly #onWipe = new Set<Listener>()
 	/** The entries let go of that no view showed: one may still hold it, and show it later. */
 	readonly #gone = new WeakMap<QueryEntry | PagesEntry, WeakRef<QueryEntry | PagesEntry>>()
@@ -387,6 +399,7 @@ export class QueryStore {
 			else this.#letGo(key, entry)
 		}
 		this.#forgetGone()
+		this.emptied++
 		this.#wiped()
 	}
 

@@ -190,7 +190,7 @@ export interface MembershipFixture {
 	/** A workload key, issued as Control issues it (`workloads.issueKey`). */
 	workload(kind: WorkloadKind, name: string): Promise<Workload>
 	/** Reconcile `schema` as a deploy does, for `APP` unless another app id is named. */
-	putSchema(schema: AppSchema, app?: string): Promise<Response>
+	putSchema(schema: AppSchema, app?: string, query?: string): Promise<Response>
 }
 
 export async function membershipFixture(
@@ -210,9 +210,9 @@ export async function membershipFixture(
 	await repositories.grants.createGrant({ principalId: admin.id, roleKey: 'admin' })
 	const adminBearer = await adminTokenFor(repositories, admin.id, { issuer: ORIGIN })
 
-	const putSchema = (schema: AppSchema, app: string = APP): Promise<Response> =>
+	const putSchema = (schema: AppSchema, app: string = APP, query = ''): Promise<Response> =>
 		handleAdmin(
-			new Request(`${ORIGIN}/admin/apps/${encodeURIComponent(app)}/schema`, {
+			new Request(`${ORIGIN}/admin/apps/${encodeURIComponent(app)}/schema?${query}`, {
 				method: 'PUT',
 				headers: { authorization: `Bearer ${adminBearer}`, 'content-type': 'application/json' },
 				body: JSON.stringify(schema),

@@ -12,8 +12,10 @@ import { type Present, roomIdOf, type RoomRules } from '../live/rooms'
 
 const T0 = 1_800_000_000_000
 const SECOND = 1_000
-const keys = new LiveKeys([Buffer.alloc(32, 7)])
-const other = new LiveKeys([Buffer.alloc(32, 8)])
+const keys = new LiveKeys([Buffer.alloc(32, 7)], 'sha256:c')
+const other = new LiveKeys([Buffer.alloc(32, 8)], 'sha256:c')
+/** The same key under the contract of the deploy before, or of the next one. */
+const anotherContract = new LiveKeys([Buffer.alloc(32, 7)], 'sha256:d')
 
 const typing = { type: 'boolean' } as const
 const RULES: RoomRules = {

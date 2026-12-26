@@ -3,7 +3,7 @@
 // happens the object is in no memory and costs nothing, and what a connection is stays with its socket. The
 // application decides who may connect, wherever it runs; its Worker then opens the socket here.
 
-import { FABRIKA_LIVE_KEYS, FABRIKA_PROXY_SECRET, LIVE_SOCKET_PATH, PROXY_SECRET_HEADER } from '@fabrika/auth-core'
+import { FABRIKA_CONTRACT_DIGEST, FABRIKA_LIVE_KEYS, FABRIKA_PROXY_SECRET, LIVE_SOCKET_PATH, PROXY_SECRET_HEADER } from '@fabrika/auth-core'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod/v4'
 import { parseEncodedArtifact } from '../contract/artifact-schema.js'
@@ -14,7 +14,9 @@ import { type RunSql, SqlChangeLog } from '../live/log.js'
 import { callerSchema, changeSchema, endsSchema, LIVE_LOOK_MS, LIVE_TELL_MS, type LivePort, liveUnavailable } from '../live/port.js'
 import { LIVE_CLOSE, LIVE_PING, LIVE_PONG, unpackTopics } from '../live/protocol.js'
 import { type RoomRules, roomRules, seatSchema } from '../live/rooms.js'
-import { boundObject, proxySecretOf } from './bindings.js'
+import { proxySecretOf } from './bindings.js'
+import { boundObject } from './bound-object.js'
+import { assertObjectJurisdiction } from './jurisdiction.js'
 import { CLOUDFLARE_LIVE_BINDING } from './names.js'
 
 /** What the object needs of a server's WebSocket; workerd's fits it. */
@@ -156,17 +158,24 @@ export class FabrikaLiveObject {
 	#wanted: number | null = null
 
 	constructor(state: LiveObjectState, env: Readonly<Record<string, unknown>>, rules: RoomRules | null = null) {
+		assertObjectJurisdiction(env, state)
 		this.#state = state
 		this.#rules = rules
 		const secret = env[FABRIKA_PROXY_SECRET]
-		const text = env[FABRIKA_LIVE_KEYS]
-		const keys = readLiveKeys(typeof text === 'string' ? text : undefined, [])
+		const listed = env[FABRIKA_LIVE_KEYS]
+		const contract = env[FABRIKA_CONTRACT_DIGEST]
+		const keys = readLiveKeys(typeof listed === 'string' ? listed : undefined, typeof contract === 'string' ? contract : undefined, [])
 		if (typeof secret !== 'string' || secret === '' || keys === null) {
 			this.#served = null
+			// Nobody here can renew or end them any more, and an open socket would wait for an alarm that is never set.
+			for (const ws of state.getWebSockets()) this.#restart(ws)
 			return
 		}
-		const release = env['FABRIKA_RELEASE']
-		this.#served = { secret: proxySecretDigest(secret), hub: this.#hub(keys, typeof release === 'string' ? release.trim() || null : null) }
+		const text = env['FABRIKA_RELEASE']
+		const release = typeof text === 'string' ? text.trim() || null : null
+		this.#served = { secret: proxySecretDigest(secret), hub: this.#hub(keys, release) }
+		// A deploy leaves the sockets open, and a page learns the release only when it connects.
+		if (!this.#sameRelease(release)) { for (const ws of state.getWebSockets()) this.#restart(ws) }
 		// The page's ping is answered while the object sleeps.
 		state.setWebSocketAutoResponse(construct('WebSocketRequestResponsePair', LIVE_PING, LIVE_PONG))
 		void state.blockConcurrencyWhile(async () => {
@@ -240,12 +249,10 @@ export class FabrikaLiveObject {
 	}
 
 	#hub(keys: LiveKeys, release: string | null): LiveHub {
-		const { storage } = this.#state
-		const run: RunSql = (sql, ...binds) => storage.sql.exec(sql, ...binds).toArray()
 		return new LiveHub({
 			sockets: (principal) => this.#sockets(principal === undefined ? undefined : personTag(principal)),
 			socket: (connection) => this.#sockets(connectionTag(connection))[0] ?? null,
-			log: new SqlChangeLog(run, Date.now()),
+			log: new SqlChangeLog(runSql(this.#state), Date.now()),
 			wake: (at) => {
 				this.#wanted = Math.min(at, this.#wanted ?? at)
 			},
@@ -254,6 +261,23 @@ export class FabrikaLiveObject {
 			release,
 			rules: () => this.#rules,
 		})
+	}
+
+	/** Whether the object last ran as `release`, which it is from now on. */
+	#sameRelease(release: string | null): boolean {
+		const run = runSql(this.#state)
+		const name = release ?? ''
+		run('CREATE TABLE IF NOT EXISTS live_release (only INTEGER PRIMARY KEY CHECK (only = 1), name TEXT NOT NULL)')
+		const before = run('SELECT name FROM live_release')[0]?.['name']
+		if (before === name) return true
+		run('INSERT INTO live_release (only, name) VALUES (1, ?) ON CONFLICT (only) DO UPDATE SET name = excluded.name', name)
+		return false
+	}
+
+	#restart(ws: LiveObjectSocket): void {
+		if (ws.readyState !== OPEN) return
+		ws.serializeAttachment(null)
+		ws.close(LIVE_CLOSE.restart, 'restart')
 	}
 
 	#sockets(tag: string | undefined): ObjectSocket[] {
@@ -280,6 +304,8 @@ export class FabrikaLiveObject {
 		return result
 	}
 }
+
+const runSql = ({ storage }: LiveObjectState): RunSql => (sql, ...binds) => storage.sql.exec(sql, ...binds).toArray()
 
 /** The hub's object of a contract that says who sees whom, which the generated entrypoint of such an application exports. */
 export function liveObjectOf(encoded: string): new(state: LiveObjectState, env: Readonly<Record<string, unknown>>) => FabrikaLiveObject {

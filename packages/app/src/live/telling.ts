@@ -5,7 +5,7 @@
 // all. A release whose triggers do not stand tells ends and nothing else, and says so to the operator. Nothing here fails a
 // request: what was not told stays in the table, and the next transaction or the next page that renews tells it.
 
-import type { DataAccess, LiveBatch, LiveChanges, LiveSilence, Session, Told } from '@fabrika/db/framework'
+import { type DataAccess, LIVE_MOST, type LiveBatch, type LiveChanges, type LiveSilence, type Session, type Told } from '@fabrika/db/framework'
 import type { LiveTables } from '@fabrika/db/tables'
 import type { LiveKeys } from './grant'
 import { LIVE_ENDS, type LivePort } from './port'
@@ -214,7 +214,10 @@ export class LiveTeller {
 		if (to === null) return
 		const session = data.direct()
 		const at = Date.now()
-		const topics = [...batch.topics, ...(await batch.gained?.(session) ?? []).map(gainTopic)]
+		const gained = await batch.gained?.(session) ?? []
+		// Counted together: where that is more than one transaction may take of what the hub remembers, whoever gained
+		// something finds out when their grant ends.
+		const topics = batch.topics.length + gained.length > LIVE_MOST ? batch.topics : [...batch.topics, ...gained.map(gainTopic)]
 		// The last thing before it: whose access ended before this began is told of it, or the change waits.
 		if (!await this.#ends()) return
 		if (topics.length > 0) await to.hub.publish({ ids: [batch.id], topics: to.keys.published(topics), at, origin })
@@ -229,10 +232,12 @@ export class LiveTeller {
 	/**
 	 * Sees to it that the views are asked about `marks`: waits until somebody's round has taken them, and is the next where
 	 * nobody's has. One round at a time in a process, with all that came meanwhile in the next one: however slow a view is,
-	 * it takes one connection. Each waits by a clock of its own: on Workers the round of another request may end with it.
+	 * it takes one connection. Each waits by a clock of its own: on Workers the round of another request may end with it. Nor
+	 * longer than a round may take: a row written all the time is marked anew by writes that wait for it themselves.
 	 */
 	async #ask(marks: readonly string[]): Promise<void> {
-		while (marks.some((mark) => this.#marks.has(mark))) {
+		const until = Date.now() + ASKING_MS
+		while (Date.now() < until && marks.some((mark) => this.#marks.has(mark))) {
 			if (Date.now() >= this.#askingUntil) await this.#round()
 			else await new Promise<void>((resolve) => setTimeout(resolve, ASK_AGAIN_MS))
 		}

@@ -1,6 +1,6 @@
 {
 	"name": "@fabrika/dashboard",
-	"version": "0.9.0-dev.112",
+	"version": "0.9.0-dev.114",
 	"private": true,
 	"type": "module",
 	"scripts": {
@@ -13,7 +13,7 @@
 		"preview": "vite preview"
 	},
 	"dependencies": {
-		"@buzola/router": "^0.0.30",
+		"@buzola/router": "^0.0.32",
 		"@fabrika/app": "workspace:*",
 		"@fabrika/auth-core": "workspace:*",
 		"@fabrika/control-contract": "workspace:*",
@@ -29,8 +29,8 @@
 	},
 	"devDependencies": {
 		"@axe-core/playwright": "^4.14.1",
-		"@buzola/codegen": "^0.0.30",
-		"@buzola/vite-plugin": "^0.0.30",
+		"@buzola/codegen": "^0.0.32",
+		"@buzola/vite-plugin": "^0.0.32",
 		"@types/react": "^19.0.0",
 		"@types/react-dom": "^19.0.0",
 		"@vitejs/plugin-react": "^5.0.0",

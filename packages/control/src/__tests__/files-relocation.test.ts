@@ -30,6 +30,7 @@ import {
 	POINT_FAILED_CODE,
 	recordedFilesLocation,
 	recordedMaintenance,
+	recoveryTarget,
 	RELOCATION_LOCATION_MISMATCH_CODE,
 	REPLACED_VERSION_DEADLINE_S,
 	SEAL_REFUSED_CODE,
@@ -939,6 +940,44 @@ for (const backend of backends) {
 			// Only the open's check, which finds the old bucket the pointer names.
 			expect(f.files.called('bound')).toEqual(['bound'])
 			expect(await recordedFilesLocation(f.b, TARGET)).toBeNull()
+		})
+
+		test('a relocation that failed closed is still recovered after a maintenance closed', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			f.files.refusing = (call) => call === 'bound' ? { status: 403, code: null } : null
+			expect(await f.drive()).toMatchObject({ result: 'failed' })
+			f.files.refusing = () => null
+			expect(await startMaintenance(f.deps(), { ...TARGET, mode: 'closed', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+			expect(await recoveryTarget(f.b, TARGET)).toMatchObject({ operation: { id }, resolutions: ['open'], stoppedBy: null })
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+			expect(await recordedFilesLocation(f.b, TARGET)).toBe(HINT)
+			expect(await recoveryTarget(f.b, TARGET)).toBeNull()
+		})
+
+		test('a relocation whose deploy never ran is not recovered once a maintenance opened the environment: it keeps the files stored since', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			const deploys = operationDeploys(f.runDeps())
+			await expect(f.drive({ deploys: { ...deploys, run: () => Promise.reject(new Error('the process ended')) } })).rejects.toThrow('the process ended')
+			expect(await f.relocation()).toMatchObject({ point_run_id: expect.any(String) })
+			f.fake.fault = (sent) => sent.op === 'state' ? 'not_served' : undefined
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'failed' })
+			f.fake.fault = () => undefined
+			expect(await startMaintenance(f.deps(), { ...TARGET, mode: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+
+			expect(await recoveryTarget(f.b, TARGET)).toBeNull()
+			for (const resolution of ['resume', 'open'] as const) {
+				expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution, actor: 'user:ops' })).toEqual({
+					kind: 'refused',
+					reason: 'not_recoverable',
+				})
+			}
+			expect(f.files.boundBucket).toBe(SOURCE)
+			expect(await recordedFilesLocation(f.b, TARGET)).toBeNull()
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 		})
 
 		test('a recovery that finds neither bucket bound fails, the environment closed', async () => {

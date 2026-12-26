@@ -81,6 +81,7 @@ import {
 	RELAY_STEP_NAME,
 	showsPeople,
 } from './defaults'
+import { relationActionProblems } from './relation-actions'
 import { roomProblems } from './rooms'
 import { TOKEN_MAX_DAYS } from './token'
 import { webhookSchemeSchema } from './webhook-scheme'
@@ -574,6 +575,9 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			valuesFrom: z.string().min(1).optional(),
 		})),
 		actions: z.record(action, z.string()),
+		relationActions: actions.nonempty().refine((list) => list.every((entry, index) => index === 0 || (list[index - 1] ?? '') < entry), {
+			message: 'lists distinct actions, sorted',
+		}).optional(),
 		roles: z.record(
 			roleKey,
 			z.strictObject({
@@ -736,6 +740,9 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		})).optional(),
 		tokens: record(z.strictObject({ claims: shape, maxDays: z.int().positive().max(TOKEN_MAX_DAYS) })).optional(),
 	}).superRefine((artifact, context) => {
+		for (const { where, problem } of relationActionProblems(artifact)) {
+			context.addIssue({ code: 'custom', path: ['relationActions'], message: `${where}: ${problem}` })
+		}
 		for (const row of artifact.endpoints) {
 			if (row.callers.some((caller) => caller === AGENT_CALLER)) {
 				const mount = row.source.kind === 'mount' ? artifact.mounts[row.source.name] : undefined

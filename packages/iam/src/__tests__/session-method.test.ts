@@ -14,7 +14,7 @@ import { PASSWORD_MIN_LENGTH_FLOOR } from '@fabrika/iam-contract'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { LOCAL_DEV_ADMIN_ID, sessionUsable } from '../auth'
 import { handleAuth } from '../auth/routes'
-import { type AuthenticationMethod, createPostgresIamRepositories, type IamRepositories } from '../db'
+import { type AuthenticationMethod, createPostgresIamRepositories, type IamRepositories, type SignedInSessionRow } from '../db'
 import type { RequestContext } from '../env'
 import { pkceChallenge } from '../oidc'
 import { hashToken } from '../secret'
@@ -79,6 +79,16 @@ describe('sessionUsable', () => {
 		expect(sessionUsable(method('local_dev'), config(false, true, true), now)).toBe(true)
 		expect(sessionUsable(method('local_dev'), config(true, true, false), now)).toBe(false)
 	})
+
+	test('answers false for a method this release does not know, whatever the installation allows', async () => {
+		const harness = createHarness()
+		const principalId = seedUser(harness.sqlite, { email: 'human@contember.com', sub: 'sub-1' })
+		await harness.signSession(principalId, { idpSub: null, authenticationMethod: 'password' })
+		harness.sqlite.run("UPDATE sessions SET authentication_method = 'later_method'")
+		const session = harness.sqlite.query<SignedInSessionRow, []>('SELECT *, created_at AS signed_in_at FROM sessions').get()
+		if (session === null) throw new Error('no session')
+		expect(sessionUsable(session, config(true, true, true), session.created_at)).toBe(false)
+	})
 })
 
 describe('a session whose method the installation has since disabled — SQLite', () => {
@@ -113,6 +123,22 @@ describe('a session whose method the installation has since disabled — SQLite'
 
 		const dead = await oidcSessionAfter(false)
 		expect(await handoffStatus(dead.services, dead.session)).toBe(200)
+	})
+
+	test('and so is one whose method this release does not know, which a later release left before a rollback', async () => {
+		const harness = createHarness()
+		const services = harness.makeServices({ issuer: ISSUER, environment: 'stage', authentication: { oidc: true, password: true } })
+		await services.repositories.handoff.setReturnOrigins('notes', [APP_ORIGIN])
+		const principalId = seedUser(harness.sqlite, { email: 'human@contember.com', sub: 'sub-1' })
+		const session = await harness.signSession(principalId, { idpSub: null, authenticationMethod: 'password' })
+		expect(await handoffStatus(services, session)).toBe(302)
+
+		harness.sqlite.run("UPDATE sessions SET authentication_method = 'later_method'")
+		expect((await mintToken(services, AUTH_ENV, { app: 'notes', session, requestId: 'r1' })).result).toEqual({
+			ok: false,
+			reason: 'invalid_session',
+		})
+		expect(await handoffStatus(services, session)).toBe(200)
 	})
 })
 
@@ -175,6 +201,19 @@ describe.skipIf(!hasPostgres)('a session whose method the installation has since
 
 		const dead = await scenario('oidc', { oidc: false })
 		expect(await handoffStatus(dead.services, dead.session)).toBe(200)
+	})
+
+	test('and so is one whose method this release does not know, which a later release left before a rollback', async () => {
+		const later = await scenario('password', { oidc: true })
+		expect(await handoffStatus(later.services, later.session)).toBe(302)
+
+		if (fixture === null) throw new Error('postgres')
+		await fixture.db.prepare("UPDATE sessions SET authentication_method = 'later_method' WHERE principal_id = ?").bind(later.principalId).run()
+		expect((await mintToken(later.services, AUTH_ENV, { app: 'notes', session: later.session, requestId: 'r1' })).result).toEqual({
+			ok: false,
+			reason: 'invalid_session',
+		})
+		expect(await handoffStatus(later.services, later.session)).toBe(200)
 	})
 
 	test('the local-dev bypass survives OIDC being off — the reason it has a method of its own', async () => {

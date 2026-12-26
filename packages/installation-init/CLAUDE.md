@@ -35,7 +35,7 @@ Public because both provider packages are, and
 - `github-oidc.ts`: how a cloud tells the sidecar's workflow: the `sub` of GitHub's OIDC token customized to GitHub's
   numeric ids and the job's Environment (`GITHUB_SUBJECT_CLAIMS`, `githubJobSubject`), and the two `gh` calls for it.
 - `environment.ts` — create the GitHub Environment (carrying its deployment-branch policy), write its
-  secrets over `gh` stdin and its variables.
+  secrets over `gh` stdin and its variables, and read what one holds: its variables, and the names of its secrets.
 - `protection.ts` — the two hardening PUTs and the commands that apply them by hand.
 - `scaffold.ts` — create or refresh a sidecar repository around a provider-supplied `materialize`.
 - `admin.ts` — the first administrator: a typed `/admin/rpc` client over the provisioning key, and

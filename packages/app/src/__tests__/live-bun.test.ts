@@ -1000,7 +1000,7 @@ describe('the line', () => {
 	test('is private to the environment: others on the medium read nothing and are not heard', async () => {
 		const wire = new Wire()
 		const [here, there] = [line(wire.open), line(wire.open)]
-		const stranger = line(wire.open, new LiveKeys([key(8)]))
+		const stranger = line(wire.open, new LiveKeys([key(8)], ''))
 		await until(() => here.line.up && there.line.up && stranger.line.up)
 		await stranger.line.send(remove('ada'))
 		for (const junk of ['', 'x', 'a:0:1:', 'a:0:2:x', 'a:1:2:x', 'a:0:1:AAAA', 'a:-1:1:x', `a:0:1:${'x'.repeat(100)}`]) {
@@ -1014,7 +1014,7 @@ describe('the line', () => {
 
 	test('carries on both ways while a deploy exchanges the key', async () => {
 		const wire = new Wire()
-		const [before, during, after] = [[key(1)], [key(2), key(1)], [key(2)]].map((held) => line(wire.open, new LiveKeys(held)))
+		const [before, during, after] = [[key(1)], [key(2), key(1)], [key(2)]].map((held) => line(wire.open, new LiveKeys(held, '')))
 		if (before === undefined || during === undefined || after === undefined) throw new Error('no lines')
 		await until(() => before.line.up && during.line.up && after.line.up)
 		await before.line.send(remove('1'))

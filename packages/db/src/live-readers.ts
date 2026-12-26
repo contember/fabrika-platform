@@ -4,7 +4,7 @@
 
 import type { LiveAccessArtifact, LiveStreamArtifact } from '@fabrika/auth-core'
 import { runFixedStatement, type Session } from './database'
-import { QueryRefusedError } from './errors'
+import { DatabaseError, QueryRefusedError } from './errors'
 import { EVERYWHERE, LIVE_MANY, LIVE_MOST, type LiveTables, manyOf, topicNode, topicOf } from './live-tables'
 import { conditionSql, LIVE_GAINED, LIVE_LOST, LIVE_MARK, LIVE_MARKS, LIVE_TOPIC_BYTES, markedKey, markedRowSql, quoted } from './live-triggers'
 
@@ -96,7 +96,7 @@ export function toldOf(tables: LiveTables, written: readonly string[], many = LI
 		})),
 		// `LIVE_EVERYBODY` leads to nobody, and neither does what another release wrote by a relation that this one lacks.
 		lost: lost.every((name) => name.startsWith('#') || [...paths.keys()].some((path) => name.startsWith(path)))
-			? accessOf(paths, lost)
+			? lostBy(accessOf(paths, lost))
 			: async () => null,
 		gained: accessOf(paths, gained),
 	}
@@ -108,17 +108,26 @@ export function toldOf(tables: LiveTables, written: readonly string[], many = LI
  * by itself, so that how a change is told says nothing of what else changed elsewhere.
  *
  * Only where that leaves more than `LIVE_MOST` is there one for the innermost nodes under every other, and past that
- * nothing for what lies deepest: whoever looks at one place then reads it when their grant ends. That is counted for the
- * whole transaction, so whoever may read every task of a project learns there that much changed at once, not where or what.
+ * nothing for what lies deepest: whoever looks at one place then reads it when their grant ends. Rows for one person each
+ * are told to nobody where there are more than that of them alone: they lie under no node. That is counted for the whole
+ * transaction, so whoever may read every task of a project learns there that much changed at once, not where or what.
  */
 function fewer(topics: readonly string[], depthOf: (stream: string) => number, many: number): readonly string[] {
 	let told = topics.length <= many ? topics : folded(topics, depthOf, many)
 	if (told.length > LIVE_MOST) told = folded(told, depthOf, 0)
+	if (told.length > LIVE_MOST) told = withoutPeople(told, LIVE_MOST)
 	// Not `Math.max(...)`: there may be more of them than a call takes arguments.
 	let deepest = 0
 	for (const topic of told) deepest = Math.max(deepest, depthIn(topic))
 	for (let depth = deepest; told.length > LIVE_MOST && depth > 0; depth--) told = told.filter((topic) => depthIn(topic) < depth)
-	return told
+	return told.length > LIVE_MOST ? withoutPeople(told, 0) : told
+}
+
+/** `topics` without those that name a person, where these alone are more than `few`. */
+function withoutPeople(topics: readonly string[], few: number): readonly string[] {
+	// An id holds neither sign unescaped.
+	const others = topics.filter((topic) => !topic.slice(0, Math.max(topic.indexOf('@'), 0)).includes('#'))
+	return topics.length - others.length > few ? others : topics
 }
 
 /** How many nodes the name of a topic goes through. An id holds no such sign unescaped. */
@@ -141,6 +150,22 @@ function folded(topics: readonly string[], depthOf: (stream: string) => number, 
 	}
 	return [...others, ...[...beside].flatMap(([all, each]) => each.length > many ? [all] : each)]
 }
+
+/**
+ * A key that the column does not take any more, as one retyped since, leads to nobody, and an end that cannot be looked up
+ * would hold back every change until somebody deleted its row. So it ends everybody's access.
+ */
+const lostBy = (access: ChangedAccess | null): ChangedAccess<null> | null =>
+	access && (async (session) => {
+		try {
+			return await access(session)
+		} catch (error) {
+			if (error instanceof DatabaseError && error.sqlState?.startsWith(DATA_EXCEPTION) === true) return null
+			throw error
+		}
+	})
+/** The class of what Postgres says of a value it cannot take. */
+const DATA_EXCEPTION = '22'
 
 /** The people `named` says: `#<principal>`, or `<table>.<key>.<column>=<value>` for the row that holds the id of one. */
 function accessOf(paths: ReadonlyMap<string, NonNullable<LiveAccessArtifact['through']>>, named: readonly string[]): ChangedAccess | null {

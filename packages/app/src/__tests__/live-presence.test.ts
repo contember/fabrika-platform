@@ -14,9 +14,9 @@ import { joinRoom, roomOf, type RoomView, watchOnline } from '../client/presence
 import type { RpcFetch } from '../client/transport'
 import { compileContract } from '../contract/compile'
 import type { PersonTestCaller } from '../testing/caller'
-import { bootTestKit } from '../testing/kit'
+import { bootTestKit, kitContractDigest } from '../testing/kit'
 import { liveDatabases } from './fixtures/live-databases'
-import { Environment, KEY } from './fixtures/live-environment'
+import { Environment, KEY, keysUnder } from './fixtures/live-environment'
 import { until } from './fixtures/live-pages'
 
 interface DB {
@@ -134,7 +134,7 @@ function suite(name: string, database: Database | null): void {
 		afterEach(stopped)
 
 		const start = () => {
-			const environment = new Environment(undefined, compiled)
+			const environment = new Environment(undefined, keysUnder(kitContractDigest(compiled)), compiled)
 			const { kit } = bootTestKit(serve(contract, { database: scoped(tables) }), { database }, { live: environment.port(), liveKeys: KEY })
 			const page = (person: PersonTestCaller, visible = true, browser: RpcFetch = kit.browser(person)) => {
 				const line = new LiveClient({ refresh: async () => true, wipe: () => {} })
@@ -314,7 +314,7 @@ function suite(name: string, database: Database | null): void {
 		})
 
 		test('a job goes on as if nobody looked when the hub does not say so in time, or not at all', async () => {
-			const environment = new Environment(undefined, compiled)
+			const environment = new Environment(undefined, keysUnder(kitContractDigest(compiled)), compiled)
 			const never = new Promise<readonly string[]>(() => {})
 			const late = () => Bun.sleep(1_050).then(() => ['ann'])
 			for (const visible of [() => never, late, () => Promise.reject(new Error('the hub is away'))]) {
