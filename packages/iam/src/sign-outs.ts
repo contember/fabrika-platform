@@ -22,6 +22,7 @@ import {
 } from '@fabrika/auth-core'
 import { resolveJobOrMemberCaller, sessionUsable } from './auth'
 import { type AppSignOutRow, auditLabelOf, type PrincipalRow, principalStatus } from './db'
+import { emailAddressHash } from './email-identity'
 import type { Env } from './env'
 import { declaredJob, memberCallerOf } from './membership'
 import { unixNow } from './repositories/sql'
@@ -52,7 +53,7 @@ export async function signOut(services: Services, env: CallerEnv, input: SignOut
 	const resolved = await requesterOf(services, env, input)
 	if (!resolved.ok) return resolved
 	const { app, principal, permissions, via, job } = resolved.requester
-	const { signOuts, membership, appSchema, sessions } = services.repositories
+	const { signOuts, membership, appSchema, principals, sessions } = services.repositories
 	const settled = await signOuts.get(app, input.id)
 	if (settled !== null) return repeated(settled, input)
 	const now = unixNow()
@@ -65,7 +66,8 @@ export async function signOut(services: Services, env: CallerEnv, input: SignOut
 	// A person holding no role of the application is nobody it may name, whether or not the account exists. Who asks for
 	// themselves is one of its people by any permission there: also by IAM's built-in `admin` or a grant of single actions.
 	const known = principal !== null && ((self && permissions.length > 0) || await membership.holdsRole(app, input.principalId))
-	if (!known) return refused('not_a_member')
+	const person = known ? await principals.getPrincipalById(input.principalId) : null
+	if (!known || person === null) return refused('not_a_member')
 	const request: AppSignOutRow = {
 		app,
 		request_id: input.id,
@@ -75,7 +77,7 @@ export async function signOut(services: Services, env: CallerEnv, input: SignOut
 		confirmed_at: now,
 		by_job: job ? 1 : 0,
 	}
-	const confirmedAt = await signOuts.confirm(request, {
+	const confirmedAt = await signOuts.confirm(request, person.email === null ? null : await emailAddressHash(person.email), {
 		requestId: input.requestId,
 		// The person who asked, not the job that finished it.
 		principalId: principal.id,

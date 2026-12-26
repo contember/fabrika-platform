@@ -723,7 +723,8 @@ beside `input` and `access`. A key then gets 403 `session_required`, and so does
 ## Sign a person out on every device: `signsOut`
 
 For "sign out everywhere" after a lost phone, and for the person who leaves. IAM ends every session the person has, in every
-application, and the agents working for them. Their own API keys stay.
+application, the agents working for them and the sign-in mails already sent. Their own API keys stay, and so do their
+password and their login at the identity provider: tell a person who lost a phone to sign it out there and in their mail too.
 
 Declare it on a mutation, `r.mutation({ session: 'live', signsOut: 'self', output, access })`. The handler calls
 `const started = await ctx.signOuts.start()`, stores `started.requestId` with `started.state`, and answers.

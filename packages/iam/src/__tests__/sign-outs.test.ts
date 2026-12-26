@@ -547,8 +547,8 @@ function signOutSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect }): 
 		}, w.f.ctx)
 		// The record itself fails: an audit row that breaks a NOT NULL rolls the whole batch back.
 		const confirm = w.repositories.signOuts.confirm.bind(w.repositories.signOuts)
-		const failing = spyOn(w.repositories.signOuts, 'confirm').mockImplementation((request, audit) =>
-			confirm(request, { ...audit, action: JSON.parse('null') })
+		const failing = spyOn(w.repositories.signOuts, 'confirm').mockImplementation((request, emailHash, audit) =>
+			confirm(request, emailHash, { ...audit, action: JSON.parse('null') })
 		)
 		const logged = spyOn(console, 'error').mockImplementation(() => {})
 		try {
@@ -605,7 +605,7 @@ describe.skipIf(!hasPostgres)('signing a person out everywhere — Postgres', ()
 				confirmed_at: at,
 				by_job: 0,
 			}
-			return repositories.signOuts.confirm(request, {
+			return repositories.signOuts.confirm(request, null, {
 				requestId: 'test',
 				principalId: manager,
 				principalLabel: 'test',

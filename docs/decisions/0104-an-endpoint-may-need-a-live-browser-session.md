@@ -128,10 +128,27 @@ export const signOuts = app.cron('* * * * *', { actions: [ … ], signsOut: 'fin
 ```
 
 **What ends.** Every session of the person in the installation: the login at IAM, the session of every application, and with
-them the agents that work for the person and a sign-in that is under way. Their own `px_` keys stay, because a key is not
-a device and revoking it breaks a script nobody lost. So does an approval on the device page that a command line has not
-traded for its key yet: it is for a key. A token that is already out lives on in a proxy for the 30 seconds
-between two reads of the revocation feed (ADR-0022).
+them the agents that work for the person and an application's sign-in that is under way. Every open sign-in by mail
+([ADR-0102](0102-an-e-mail-signs-a-person-in.md)) ends too: a link or a code already sent, a request whose mail is not out
+yet, and one just used whose login waits for the second factor or for its session. A mail the person asks for afterwards
+works. A token that is already out lives on in a proxy for the 30 seconds between two reads of the revocation feed
+(ADR-0022).
+
+**What stays, and why:**
+
+- Their own `px_` keys. Revoking one breaks a script nobody lost. So does an approval on the device page that a command line
+  has not traded for its key yet: it is for a key.
+- The password, the passkeys, the second factor and the permission to sign in by mail. A person who is signed out signs in
+  again, and whoever knows the password still does.
+- A sign-in by password or at an identity provider that waits for its second factor, for at most five minutes. IAM keeps no
+  row of it, it has opened nothing, and it opens nothing without the code. It counts as a new sign-in.
+- A link to set or reset a password: an hour, or a week for somebody's first password. It signs in whoever completes it,
+  after the second factor where there is one. "Sign out everywhere" on IAM's account page and in its console leaves it too.
+  Whoever reads the mailbox can ask for another one, so ending this one would keep nobody out.
+- An open invitation. It signs in only the person it creates; one who has an account signs in first.
+
+So the lost phone comes back in where it still holds a way to sign in: its browser is signed in at the identity provider, or
+it reads the mailbox. A sign-out does not reach either. That needs the provider's own sign-out, or the mailbox's.
 
 **Who may ask.** A mutation with `session: 'live'`, so never a key, an agent or a terminal. `'self'` ends the caller's own
 sessions. `'members'` ends another person's and stands under the one action the vocabulary names in `members.signOut`, held
@@ -139,14 +156,14 @@ in the whole application. That person must hold a role of the application, in an
 not the account exists.
 
 **IAM decides, once per request.** The framework writes the request to its own table in the handler's transaction: whose
-sessions, who asked and when. Then it asks IAM (`signOut` on the membership transport) under that request's id. IAM ends the
-sessions, records the id and writes the audit row in one batch, and answers the time it did so, which is never before the
-sessions ended. The same id asked again answers the same time and ends nothing. So a repeat that arrives after the person
-signed in again leaves the new session alone. So does another request that comes late: where a job asks and the person was
-signed out this way at or after the time it was asked, by any application, IAM answers that time, ends nothing and writes
-no audit row. A click is not judged so. IAM sees it itself, and the session it comes from opened after whatever ended the
-ones before. The time a job's request was asked is by the application's clock: one that runs a minute behind lets a
-sign-out of the minute before answer for the request.
+sessions, who asked and when. Then it asks IAM (`signOut` on the membership transport) under that request's id. IAM ends
+the sessions and the open sign-ins by mail, records the id and writes the audit row in one batch, and answers the time
+it did so, which is never before the sessions ended. The same id asked again answers the same time and ends nothing. So
+a repeat that arrives after the person signed in again leaves the new session alone. So does another request that comes
+late: where a job asks and the person was signed out this way at or after the time it was asked, by any application, IAM
+answers that time, ends nothing and writes no audit row. A click is not judged so. IAM sees it itself, and the session
+it comes from opened after whatever ended the ones before. The time a job's request was asked is by the application's
+clock: one that runs a minute behind lets a sign-out of the minute before answer for the request.
 
 Two limits stand against a loop. A request lives a week. And one application signs the same person out at most ten times an
 hour other than on that person's own click: for somebody else, or through its job, also where the job says the person asked

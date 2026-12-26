@@ -1,6 +1,7 @@
 import { MAX_SIGN_OUTS_PER_HOUR } from '@fabrika/auth-core'
 import type { SqlDatabase } from '@fabrika/platform'
-import type { AuditEventInput, AuditWriter, SqlChange } from './audit'
+import type { AuditEventInput, AuditWriter, SqlChange, SqlGuard } from './audit'
+import { endPersonAttemptsChange } from './email-sign-in'
 import { principalLockStatements } from './principals'
 
 const HOUR_SECONDS = 60 * 60
@@ -58,9 +59,11 @@ export class SignOutRepository {
 	 *
 	 * Every sign-in is a session row: an application's session, an agent's grant, an agent's approved device sign-in and a
 	 * handoff code each resolve through the session they came from, so none outlives it. The one approval that does is of a
-	 * command line's device authorization (`device_authorizations`): it is for a key, and keys stay.
+	 * command line's device authorization (`device_authorizations`): it is for a key, and keys stay. A sign-in by mail has
+	 * no session row until it opens one, so the person's open ones end here too; `emailHash` is their address'
+	 * (`emailAddressHash`).
 	 */
-	async confirm(request: AppSignOutRow, audit: AuditEventInput): Promise<number | null> {
+	async confirm(request: AppSignOutRow, emailHash: string | null, audit: AuditEventInput): Promise<number | null> {
 		const { app, request_id, principal_id, requested_by, requested_at, confirmed_at, by_job } = request
 		const conditions: SqlChange[] = []
 		if (by_job === 1 || requested_by !== principal_id) {
@@ -76,28 +79,31 @@ export class SignOutRepository {
 				binds: [principal_id, requested_at],
 			})
 		}
-		const guard = conditions.length === 0 ? '1 = 1' : conditions.map(({ sql }) => sql).join(' AND ')
+		const allowed = conditions.length === 0 ? '1 = 1' : conditions.map(({ sql }) => sql).join(' AND ')
 		const recorded = this.writer.changed([{
 			sql: `INSERT INTO app_sign_outs (app, request_id, principal_id, requested_by, requested_at, confirmed_at, by_job)
-				SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${guard}
+				SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${allowed}
 				ON CONFLICT (app, request_id) DO NOTHING RETURNING request_id`,
 			binds: [app, request_id, principal_id, requested_by, requested_at, confirmed_at, by_job, ...conditions.flatMap(({ binds }) => binds)],
 		}], audit)
+		// Only the call that recorded the request ends anything: its audit row exists exactly then.
+		const guard: SqlGuard = { sql: 'SELECT 1 FROM audit_events WHERE id = ?', binds: [recorded.recordId] }
+		const mails = endPersonAttemptsChange(principal_id, emailHash, guard)
 		const later = (time: string) => `${this.writer.dialect === 'postgres' ? 'GREATEST' : 'MAX'}(${time}, ${DATABASE_NOW[this.writer.dialect]})`
 		// Two requests for one person wait for each other here, so the second counts the first and sees its time.
 		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [principal_id] })
 		const results = await this.db.batch<{ request_id: string; confirmed_at: number }>([
 			...lock,
 			...recorded.statements,
-			// Only the call that recorded the request ends anything: its audit row exists exactly then.
+			this.db.prepare(mails.sql).bind(...mails.binds),
 			this.db
 				.prepare(`UPDATE sessions SET revoked_at = ${later('CAST(? AS BIGINT)')}
-					WHERE principal_id = ? AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM audit_events WHERE id = ?)`)
-				.bind(confirmed_at, principal_id, recorded.recordId),
+					WHERE principal_id = ? AND revoked_at IS NULL AND EXISTS (${guard.sql})`)
+				.bind(confirmed_at, principal_id, ...guard.binds),
 			this.db
 				.prepare(`UPDATE app_sign_outs SET confirmed_at = ${later('confirmed_at')}
-					WHERE app = ? AND request_id = ? AND EXISTS (SELECT 1 FROM audit_events WHERE id = ?) RETURNING confirmed_at`)
-				.bind(app, request_id, recorded.recordId),
+					WHERE app = ? AND request_id = ? AND EXISTS (${guard.sql}) RETURNING confirmed_at`)
+				.bind(app, request_id, ...guard.binds),
 		])
 		return results.at(-1)?.results[0]?.confirmed_at ?? null
 	}

@@ -54,6 +54,9 @@ with the authors. How to report a vulnerability, and which releases get fixes, i
   person of one application. A sign-out takes no access and gives none, an approver sees the action, the endpoints for
   other people and the job for closer review, and IAM audits it under the person who asked, or is said to have, with the
   job beside them.
+- **A sign-out does not take a way to sign in away.** It ends the sessions and the sign-in mails already sent. A device
+  that is still signed in at the identity provider, or that reads the person's mailbox, signs in again until it is signed
+  out there; so does whoever knows the password.
 - **It is not a sandbox against hostile code in an application.** The data-layer guard and the egress guard run in
   the application's own process, so code that takes that process over (a malicious dependency, a remote code
   execution) acts with everything the application holds

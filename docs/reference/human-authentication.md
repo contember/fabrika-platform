@@ -248,11 +248,11 @@ sign-in whatever happens. IAM moves the end at most once a day (twice with a set
 proxy renews its token; the same write records the day of the last use, for every method. A lower value counts for the
 sessions that exist too, at their next use. A confirmed second factor is asked for after the link and after the code.
 
-"Sign out everywhere", disabling the person and moving their mailbox also end the messages already sent, and a sign-in
-that still waits for its second factor. An identity provider moves the mailbox over SCIM, or at a sign-in that names
-another address; the permission then goes with the old one. It goes too, with the sign-ins by mail, when another account
-holds the new address: the person keeps the old one, SCIM is answered 409, and the audit log says `iam.email_sign_in.disable`
-with the cause `mailbox_move_refused`.
+"Sign out everywhere", also where an application asks for it (`signsOut`), disabling the person and moving their mailbox
+end the messages already sent, and a sign-in that still waits for its second factor. An identity provider moves the
+mailbox over SCIM, or at a sign-in that names another address; the permission then goes with the old one. It goes too,
+with the sign-ins by mail, when another account holds the new address: the person keeps the old one, SCIM is answered
+409, and the audit log says `iam.email_sign_in.disable` with the cause `mailbox_move_refused`.
 
 ## Where a person is signed in
 
