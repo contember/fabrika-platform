@@ -5,7 +5,7 @@
  */
 
 import { SessionManager } from '@fabrika/canvas-kernel/server'
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -131,6 +131,52 @@ describe('startRemoteFeedbackPoller', () => {
 		// Even after multiple polls returning the same entry, only one should be persisted.
 		const persisted = sm.getRemoteFeedback(sessionId, 1)
 		expect(persisted).toHaveLength(1)
+
+		sm.remove(sessionId)
+	})
+
+	test('stores an entry the worker lists after a newer one, and announces each entry once', async () => {
+		const sm = newSessionManager()
+		const { sessionId, shareId } = setupSession(sm)
+		const entry = (id: string, age: number) => ({
+			id,
+			shareId,
+			revision: 1,
+			submittedAt: new Date(Date.now() - age).toISOString(),
+			author: { id: 'u1', name: 'Eve' },
+			annotations: [],
+		})
+		const late = entry('fb-late', 30_000)
+		const listed = [entry('fb-old', 600_000), entry('fb-first', 1_000)]
+		// Answers as the worker does: the entries after `since`, and the time of the newest one.
+		stubFetch((url) => {
+			const since = new URL(url).searchParams.get('since') ?? ''
+			const entries = listed.filter((e) => e.submittedAt > since)
+			return Response.json({ entries, latestAt: entries.reduce((acc, e) => (e.submittedAt > acc ? e.submittedAt : acc), since) })
+		})
+		const announced: string[][] = []
+		const poll = async () => {
+			const poller = startRemoteFeedbackPoller(sm, (_session, _revision, entries) => announced.push(entries.map((e) => e.id)), '0.0.0')
+			await new Promise((r) => setTimeout(r, 100))
+			poller.stop()
+		}
+
+		await poll()
+		listed.push(late)
+		await poll()
+		await poll()
+
+		expect(announced).toEqual([['fb-old', 'fb-first'], ['fb-late']])
+		expect(sm.getRemoteFeedback(sessionId, 1).map((e) => e.id)).toEqual(['fb-old', 'fb-first', 'fb-late'])
+		// The cursor is past the old entry, and not past those another one may still precede.
+		expect(sm.getShares(sessionId)[0]?.lastFeedbackAt).toBe(listed[0]?.submittedAt)
+
+		// Minutes later it passes them too, and nothing is announced again.
+		setSystemTime(Date.now() + 6 * 60_000)
+		await poll()
+		setSystemTime()
+		expect(announced).toHaveLength(2)
+		expect(sm.getShares(sessionId)[0]?.lastFeedbackAt).toBe(listed[1]?.submittedAt)
 
 		sm.remove(sessionId)
 	})

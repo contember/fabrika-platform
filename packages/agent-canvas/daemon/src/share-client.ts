@@ -140,7 +140,7 @@ export interface FeedbackPage {
 	entries: WireFeedbackEntry[]
 	/** Ids of entries that did not match the wire format; they are skipped. */
 	malformed: string[]
-	/** High-water mark: pass it back as `since` on the next call. */
+	/** The newest entry's time. The worker may list an older one minutes later: pass a `since` a few minutes back, and skip the ids you have. */
 	latestAt?: string
 }
 
@@ -247,7 +247,7 @@ export async function revokeShareOnWorker(endpoint: string, shareId: string, own
 }
 
 /**
- * Feedback submitted since `since` (the previous `latestAt`, or "" for all).
+ * Feedback submitted after `since` ("" for all); see `latestAt` for how to move it.
  * Throws ShareGoneError when the worker no longer serves the share.
  */
 export async function fetchShareFeedback(endpoint: string, shareId: string, since: string): Promise<FeedbackPage> {
