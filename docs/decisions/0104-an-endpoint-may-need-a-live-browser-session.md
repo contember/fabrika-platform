@@ -130,7 +130,8 @@ export const signOuts = app.cron('* * * * *', { actions: [ … ], signsOut: 'fin
 **What ends.** Every session of the person in the installation: the login at IAM, the session of every application, and with
 them the agents that work for the person and an application's sign-in that is under way. Every open sign-in by mail
 ([ADR-0102](0102-an-e-mail-signs-a-person-in.md)) ends too: a link or a code already sent, a request whose mail is not out
-yet, and one just used whose login waits for the second factor or for its session. A mail the person asks for afterwards
+yet, and one just used whose login waits for the second factor or for its session. So does a sign-in by password or at an
+identity provider that waits for its second factor: it began before the sign-out. A mail the person asks for afterwards
 works. A token that is already out lives on in a proxy for the 30 seconds between two reads of the revocation feed
 (ADR-0022).
 
@@ -140,8 +141,6 @@ works. A token that is already out lives on in a proxy for the 30 seconds betwee
   has not traded for its key yet: it is for a key.
 - The password, the passkeys, the second factor and the permission to sign in by mail. A person who is signed out signs in
   again, and whoever knows the password still does.
-- A sign-in by password or at an identity provider that waits for its second factor, for at most five minutes. IAM keeps no
-  row of it, it has opened nothing, and it opens nothing without the code. It counts as a new sign-in.
 - A link to set or reset a password: an hour, or a week for somebody's first password. It signs in whoever completes it,
   after the second factor where there is one. "Sign out everywhere" on IAM's account page and in its console leaves it too.
   Whoever reads the mailbox can ask for another one, so ending this one would keep nobody out.
