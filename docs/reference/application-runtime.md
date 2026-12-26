@@ -1509,6 +1509,11 @@ and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that proje
   away, so everybody's grants end with it. The pages keep what they show, connect again after 5 to 8 s and read. The release
   that still serves tells of no change from then on, and its pages refresh by the clock until they load the next one. After
   a rollback the same happens in the other direction.
+- **Restored a Postgres database yourself? Write down that everybody's access ended**, before the application serves again:
+  `INSERT INTO fabrika_live_changes (tx, topic) VALUES (pg_current_xact_id(), '-*')`, in the application's schema. The rows
+  are of another time and no trigger says so, while a hub that went on running remembers the time before. Without it a page
+  may hear, for up to five minutes, that something changed where its person may no longer look. A restore or an import on
+  Cloudflare's SQLite writes it itself when the object opens.
 - **An application tells of a change only while the triggers in its database are those of its own deploy.** On Cloudflare
   with Postgres the deploy names them in `FABRIKA_LIVE_TRIGGERS`, elsewhere the application puts them in place itself. When
   others have stood for ten minutes, the log says `live_triggers_not_ours`, and Operations gets a `LiveTriggersNotOurs`
