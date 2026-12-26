@@ -178,10 +178,12 @@ export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrinc
 	if (disabled) {
 		const { principals, audit } = c.services.repositories
 		if (row.disabled_at === null) {
-			await audit.writer.run(
+			const disabling = audit.writer.changed(
 				[await openMailSignIns(c.services, row), principals.disablePrincipalChange(id)],
 				adminEvent(c, { action: 'iam.principal.disable', resourceType: 'principal', resourceId: id }),
 			)
+			// The lock first, so the disabling sees every mail opened until then, and none of them signs the person in after it.
+			await audit.commit([...principals.lockStatements(id), ...disabling.statements])
 		}
 	} else {
 		// Re-enabling gives back what a key holds, a workload's being what the schema declares at its own environment, and

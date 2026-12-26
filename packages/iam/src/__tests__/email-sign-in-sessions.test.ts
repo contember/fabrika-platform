@@ -519,6 +519,44 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			}
 		})
 
+		// SQLite and D1 run one writer at a time, so only Postgres has this moment.
+		if (engine.name === 'Postgres') {
+			test('a mail opened while the disabling of its person waits for their row leaves no session', async () => {
+				const world = await mailWorld(engine)
+				const call = await administration(world)
+				const person = await world.person()
+				// Another writer holds the person until the mail is spent.
+				const holding = world.db.batch([
+					world.db.prepare('SELECT id FROM principals WHERE id = ? FOR NO KEY UPDATE').bind(person.id),
+					world.db.prepare(`DO $$ BEGIN
+						FOR i IN 1..500 LOOP
+							EXIT WHEN EXISTS (SELECT 1 FROM email_sign_in_attempts WHERE principal_id = '${person.id}' AND consumed_at IS NOT NULL);
+							PERFORM pg_sleep(0.02);
+						END LOOP;
+					END $$`),
+				])
+				const until = async (sql: string) => {
+					for (let tries = 0; tries < 200; tries += 1) {
+						if ((await world.rows(sql, `%'${person.id}'%`)).length > 0) return
+						await new Promise((resolve) => setTimeout(resolve, 20))
+					}
+					throw new Error('the other writer never came')
+				}
+				const holder = "SELECT h.pid FROM pg_stat_activity h WHERE h.pid <> pg_backend_pid() AND h.state = 'active' AND h.query LIKE ?"
+				await until(holder)
+				const disabling = call('principals.update', { principalId: person.id, disabled: true })
+				await until(`${holder} AND EXISTS (SELECT 1 FROM pg_stat_activity w WHERE h.pid = ANY(pg_blocking_pids(w.pid)))`)
+
+				const browser = world.browser()
+				await browser.ask(person.email)
+				const opened = await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
+				await Promise.all([holding, disabling])
+				expect(await world.value('SELECT disabled_at FROM principals WHERE id = ?', person.id)).not.toBeNull()
+				expect(setCookie(opened, SESSION_COOKIE)).toBeNull()
+				expect(await world.logins(person.id)).toBe(0)
+			})
+		}
+
 		/** Sign a person out everywhere, as an administrator does. */
 		const signOut = async (world: MailWorld, person: { id: string; email: string }, during: readonly SqlChange[] = []) =>
 			world.repositories.sessions.revokeSessionsForPrincipal(
