@@ -20,7 +20,7 @@ export interface Env {
 	/** Deploy environment this worker runs in (e.g. `prod`) — for parity with the control plane; diagnostics only. */
 	ENVIRONMENT: string
 
-	/** The installation's data jurisdiction (ADR-0113), which every run's object is opened in; unset, none. */
+	/** The installation's data jurisdiction (ADR-0113), which every run's object is opened in; `none` or unset, none. */
 	FABRIKA_DATA_JURISDICTION?: string
 
 	// ── Secrets (provisioned out-of-band, never in `vars`) ─────────────────────

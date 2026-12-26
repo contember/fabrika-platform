@@ -597,7 +597,8 @@ this one import.
   only). `installationDataJurisdiction` reads `data-jurisdiction.json` once per stage, from the root of the workflow's
   checkout (`GITHUB_WORKSPACE`) or `FABRIKA_DATA_JURISDICTION_FILE`; never name a jurisdiction in a component's config.
   `src/platform-jurisdiction.ts` adds what an application does not have: the plain variable `FABRIKA_DATA_JURISDICTION` on
-  every Worker, by which a later stage without the file refuses to replace it (`assertSettingKept`), and the exception
+  every Worker (`none` once the file ends the setting), by which a later stage without the file refuses to replace it
+  (`assertSettingKept`), and the exception
   `email:<provider>` for a configured transport. Without the file that one read of each Worker is all that is new. A
   provider that cannot hold the setting leaves `holdsDataJurisdiction` out of its `installationCli`, and the CLI refuses it.
 - **The file retention takes the same path** (`FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`, `parseFileRetention`): whole

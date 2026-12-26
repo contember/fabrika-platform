@@ -3,7 +3,7 @@
 // control plane holds the binding" authenticates nothing. Every job carries the shared secret the
 // control plane holds and the Worker verifies it BEFORE it addresses a container or touches R2.
 
-import { type DataJurisdiction, isDataJurisdiction } from '@fabrika/provider-cloudflare/runner'
+import { DATA_JURISDICTION_ENDED, type DataJurisdiction, isDataJurisdiction } from '@fabrika/provider-cloudflare/runner'
 
 /** SHA-256 hex of a value. Hashing first keeps the comparison fixed-width, so neither length nor prefix leaks. */
 const digestHex = async (value: string): Promise<string> => {
@@ -69,16 +69,16 @@ export const runnerInstanceId = async (
 	jurisdiction: string | null | undefined,
 ): Promise<DurableObjectId> => {
 	const name = await runnerInstanceName(configured, runId)
-	if (jurisdiction === undefined || jurisdiction === null) return namespace.idFromName(name)
+	if (jurisdiction === undefined || jurisdiction === null || jurisdiction === DATA_JURISDICTION_ENDED) return namespace.idFromName(name)
 	if (!isDataJurisdiction(jurisdiction)) throw new Error('runner: FABRIKA_DATA_JURISDICTION names a jurisdiction this release does not know')
 	return namespace.jurisdiction(jurisdiction).idFromName(name)
 }
 
 /** Refuse to start a job in an instance that lies elsewhere than the installation keeps its data. */
 export const assertRunnerPlace = (self: DurableObjectId, jurisdiction: string | undefined): void => {
-	if ((self.jurisdiction ?? null) !== (jurisdiction ?? null)) {
-		throw new Error(`runner: this instance is in the jurisdiction ${self.jurisdiction ?? 'none'}, not ${jurisdiction ?? 'none'}`)
-	}
+	const actual = self.jurisdiction ?? DATA_JURISDICTION_ENDED
+	const stated = jurisdiction ?? DATA_JURISDICTION_ENDED
+	if (actual !== stated) throw new Error(`runner: this instance is in the jurisdiction ${actual}, not ${stated}`)
 }
 
 /**

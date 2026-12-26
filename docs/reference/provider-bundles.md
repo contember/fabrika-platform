@@ -1031,7 +1031,10 @@ mail is handed over, while the copy Control keeps is held like any bucket. Contr
 bundle, so an exception added or ended there reaches applications with the next platform deploy.
 
 Every platform Worker carries the value as `FABRIKA_DATA_JURISDICTION`. A stage that finds no file and such a Worker
-refuses to replace it, so deleting the file does not end the setting; `"jurisdiction": null` does. A provider that cannot
+refuses to replace it, so deleting the file does not end the setting; `"jurisdiction": null` does. The file then stays, and
+the Workers carry `none`: without it Control would look for buckets outside only, and take an environment whose bucket lies
+inside for an empty one. End the setting only after a run of the workflow succeeded with it. When Control's stage never ran,
+it would create a second, empty run log bucket outside while the runner writes to the one inside. A provider that cannot
 hold the setting yet (every one but Cloudflare) refuses its platform commands beside the file.
 
 **On an existing installation** nothing changes until the file is there: a stage only reads each Worker it replaces once

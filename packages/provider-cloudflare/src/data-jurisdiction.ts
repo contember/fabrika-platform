@@ -10,6 +10,9 @@ export { DATA_JURISDICTION_FILE }
 /** The plain variable every platform Worker carries the jurisdiction in, which the next deploy of it reads. */
 export const DATA_JURISDICTION_VARIABLE = 'FABRIKA_DATA_JURISDICTION'
 
+/** Its value once the file ends the setting. */
+export const DATA_JURISDICTION_ENDED = 'none'
+
 /** The jurisdictions an installation may state; Cloudflare's others are refused until someone needs them. */
 export const DATA_JURISDICTIONS = ['eu'] as const
 

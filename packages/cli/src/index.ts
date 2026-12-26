@@ -10,7 +10,7 @@ import {
 	isInstallationCommand,
 	supportsInstallationCommand,
 } from '@fabrika/provider-contract/installation'
-import { existsSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import cliPackage from '../package.json' with { type: 'json' }
 import { settleTarget } from './config-database.js'
@@ -214,7 +214,7 @@ const runPlatform = async (parsed: ParsedCommand): Promise<void> => {
 	}
 	if (installation.holdsDataJurisdiction !== true) {
 		const file = dataJurisdictionFile(process.env)
-		if (file !== undefined && (file.named || existsSync(file.path))) {
+		if (file !== undefined && (file.named || lstatSync(file.path, { throwIfNoEntry: false }) !== undefined)) {
 			throw new Error(
 				`${installation.provider}: this installation states a data jurisdiction in ${DATA_JURISDICTION_FILE}, and the provider cannot hold it to one yet`,
 			)

@@ -125,19 +125,24 @@ describe('an installation without the file', () => {
 		expect(component?.observability).toEqual({ enabled: true, traces: { enabled: true } })
 	})
 
-	test.each(['prod-platform', 'prod-platform-proxy'])('refuses to replace %s once it was deployed under one', async (script) => {
-		const account = { workers: { [script]: null }, workerBindings: { [script]: [MARK] } }
+	test.each([
+		['prod-platform', 'eu'],
+		['prod-platform-proxy', 'eu'],
+		['prod-platform', 'none'],
+	])('refuses to replace %s once it was deployed with one that stated %s', async (script, text) => {
+		const account = { workers: { [script]: null }, workerBindings: { [script]: [{ ...MARK, text }] } }
 		const { result, component, error } = await deploy({ account })
 		expect(result.status).toBe('failed')
 		expect(component).toBeUndefined()
-		expect(error).toContain(`the Worker ${script} was deployed under a data jurisdiction, and this stage found no data-jurisdiction.json`)
+		expect(error).toContain(`the Worker ${script} was deployed with a data-jurisdiction.json, and this stage found none`)
 	})
 
-	test('an explicit null ends it, and the next deploy carries no mark', async () => {
+	test('an explicit null ends it, and both Workers say so', async () => {
 		const account = { workers: { 'prod-platform': null }, workerBindings: { 'prod-platform': [MARK] } }
-		const { result, component } = await deploy({ account, setting: { jurisdiction: null, exceptions: [] } })
+		const { result, component, proxy } = await deploy({ account, setting: { jurisdiction: null, exceptions: [] } })
 		expect(result.status).toBe('succeeded')
-		expect(JSON.stringify(component).toLowerCase()).not.toContain('jurisdiction')
+		expect([component, proxy].map((config) => config?.vars?.['FABRIKA_DATA_JURISDICTION'])).toEqual(['none', 'none'])
+		expect(component?.r2_buckets?.map((bucket) => bucket.jurisdiction)).toEqual([undefined])
 	})
 })
 

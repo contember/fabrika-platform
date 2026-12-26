@@ -78,6 +78,7 @@ import { cloudflareAuthoring } from './workspace-authoring'
 
 export * from './build-manifest'
 export {
+	DATA_JURISDICTION_ENDED,
 	DATA_JURISDICTION_VARIABLE,
 	type DataJurisdiction,
 	type DataJurisdictionSetting,

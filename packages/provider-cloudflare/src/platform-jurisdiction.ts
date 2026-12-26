@@ -3,14 +3,23 @@
 
 import { EMAIL_PROVIDER_VARIABLE, NO_EMAIL_PROVIDER } from '@fabrika/email'
 import { Worker } from 'oblaka-iac'
-import { DATA_JURISDICTION_FILE, DATA_JURISDICTION_VARIABLE } from './data-jurisdiction'
+import { DATA_JURISDICTION_ENDED, DATA_JURISDICTION_FILE, DATA_JURISDICTION_VARIABLE, type DataJurisdiction } from './data-jurisdiction'
 import { judged, type JurisdictionGuard, type JurisdictionReport } from './jurisdiction-guard'
 import { readWorker } from './worker-ownership'
 import type { WorkerSecretsOptions } from './worker-secrets'
 
-/** The Worker with the jurisdiction as a plain variable, for `assertSettingKept` of its next deploy. */
-export const markedWorker = (worker: Worker, { setting }: JurisdictionGuard): Worker =>
-	new Worker({ ...worker.options, vars: { ...worker.options.vars, [DATA_JURISDICTION_VARIABLE]: setting.jurisdiction } })
+/**
+ * The Worker, and the one it binds as `APP`, with what the file states as a plain variable, for `assertSettingKept` of the
+ * next deploy. An ended setting is marked too: Control reads from the file that stores left inside may still exist.
+ */
+export const markedGraph = (worker: Worker, jurisdiction: DataJurisdiction | null): Worker => {
+	const child = worker.options.bindings?.['APP']
+	return new Worker({
+		...worker.options,
+		vars: { ...worker.options.vars, [DATA_JURISDICTION_VARIABLE]: jurisdiction ?? DATA_JURISDICTION_ENDED },
+		...(child instanceof Worker ? { bindings: { ...worker.options.bindings, APP: markedGraph(child, jurisdiction) } } : {}),
+	})
+}
 
 /** Refuse to replace a Worker that carries the mark on a stage that found no file: only an explicit null ends the setting. */
 export async function assertSettingKept(options: WorkerSecretsOptions, scripts: readonly string[], signal: AbortSignal): Promise<void> {
@@ -18,8 +27,8 @@ export async function assertSettingKept(options: WorkerSecretsOptions, scripts: 
 		const worker = await readWorker(options, '', script, signal)
 		if (worker?.bindings.some((binding) => binding.name === DATA_JURISDICTION_VARIABLE) !== true) continue
 		throw new Error(
-			`cloudflare: the Worker ${script} was deployed under a data jurisdiction, and this stage found no ${DATA_JURISDICTION_FILE}. `
-				+ 'Restore the file in the root of the installation\'s repository; to end the jurisdiction, state `"jurisdiction": null` in it',
+			`cloudflare: the Worker ${script} was deployed with a ${DATA_JURISDICTION_FILE}, and this stage found none. `
+				+ 'Restore the file in the root of the installation\'s repository; to end a jurisdiction, state `"jurisdiction": null` in it and keep it',
 		)
 	}
 }

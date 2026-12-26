@@ -62,6 +62,7 @@ describe('the data jurisdiction', () => {
 	test("a run's instance is opened in the installation's, and in none without one", async () => {
 		expect((await runnerInstanceId(namespace, 'key-a', RUN_ID, 'eu')).jurisdiction).toBe('eu')
 		expect((await runnerInstanceId(namespace, 'key-a', RUN_ID, undefined)).jurisdiction).toBeUndefined()
+		expect((await runnerInstanceId(namespace, 'key-a', RUN_ID, 'none')).jurisdiction).toBeUndefined()
 		await expect(runnerInstanceId(namespace, 'key-a', RUN_ID, 'mars')).rejects.toThrow('a jurisdiction this release does not know')
 	})
 
@@ -70,6 +71,8 @@ describe('the data jurisdiction', () => {
 		expect(() => assertRunnerPlace(id('a'), undefined)).not.toThrow()
 		expect(() => assertRunnerPlace(id('a'), 'eu')).toThrow('in the jurisdiction none, not eu')
 		expect(() => assertRunnerPlace(id('a', 'eu'), undefined)).toThrow('in the jurisdiction eu, not none')
+		expect(() => assertRunnerPlace(id('a'), 'none')).not.toThrow()
+		expect(() => assertRunnerPlace(id('a', 'eu'), 'none')).toThrow('in the jurisdiction eu, not none')
 	})
 
 	test('a run in flight while the setting changes still settles in its own instance', async () => {

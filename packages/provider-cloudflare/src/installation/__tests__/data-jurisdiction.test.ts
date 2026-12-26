@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { installationDataJurisdiction } from '../data-jurisdiction'
@@ -31,6 +31,9 @@ describe('the file a stage reads', () => {
 		expect(() => installationDataJurisdiction({ GITHUB_WORKSPACE: dir })).toThrow(`${FILE} is not valid`)
 		expect(() => installationDataJurisdiction({ FABRIKA_DATA_JURISDICTION_FILE: join(dir, 'missing.json') })).toThrow('ENOENT')
 		expect(() => installationDataJurisdiction({ FABRIKA_DATA_JURISDICTION_FILE: FILE })).toThrow('must be an absolute path')
+		const dangling = await temporary()
+		await symlink(join(dangling, 'missing.json'), join(dangling, FILE))
+		expect(() => installationDataJurisdiction({ GITHUB_WORKSPACE: dangling })).toThrow('ENOENT')
 	})
 })
 

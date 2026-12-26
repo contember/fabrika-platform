@@ -105,7 +105,7 @@ import { askedIn, assertObjectJurisdiction, type JurisdictionGuard, type Jurisdi
 import { localWorkloadKeyVariables } from './local-workload-keys'
 import { parseSecretNames, splitManagedEnvironment, staleManagedSecrets, withSecretsFile } from './managed-secrets'
 import { buildPlan, type CloudflareStep, findMigratableDatabases } from './plan'
-import { assertHeldMail, assertSettingKept, markedWorker } from './platform-jurisdiction'
+import { assertHeldMail, assertSettingKept, markedGraph } from './platform-jurisdiction'
 import { isNamePrefix, isUnderPrefix, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import { APPLICATION_MIGRATIONS_DIR, readFrameworkPostgresMigrations } from './postgres-bundle'
 import { type DatabaseMigrations, platformDatabaseProvisioner, provisionDatabase, retireDatabaseStandby } from './provision-database'
@@ -953,13 +953,12 @@ const replaceApplicationWorker = (worker: Worker, replacement: Worker): Worker =
 	})
 }
 
-/** Every Worker of the graph held to the data jurisdiction: the proxy and the Worker it binds, marked when it is Fabrika's own. */
-const heldGraph = (worker: Worker, remoteEnv: string, guard: JurisdictionGuard, own: boolean): Worker => {
+/** Every Worker of the graph held to the data jurisdiction: the proxy and the Worker it binds. */
+const heldGraph = (worker: Worker, remoteEnv: string, guard: JurisdictionGuard): Worker => {
 	const child = worker.options.bindings?.['APP']
-	const asked = heldWorker(worker, remoteEnv, guard)
-	const held = own ? markedWorker(asked, guard) : asked
+	const held = heldWorker(worker, remoteEnv, guard)
 	if (!(child instanceof Worker)) return held
-	return new Worker({ ...held.options, bindings: { ...held.options.bindings, APP: heldGraph(child, remoteEnv, guard, own) } })
+	return new Worker({ ...held.options, bindings: { ...held.options.bindings, APP: heldGraph(child, remoteEnv, guard) } })
 }
 
 const databaseOwnerDir = (worker: Worker, binding: string, rootDir: string): string => {
@@ -1849,7 +1848,8 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const spaAssets = mounts.length > 0 && applicationWorker(connected).options.assets === undefined ? { mounts, root: loaded.cwd } : null
 	const composed = runtime === null ? connected : withApplicationRuntime(connected, run, runtime, opsRelease, spaAssets !== null)
 	const observed = platformResources === 'refuse' ? withObservability(withoutProcessEnvironment(composed), run.traceSampling) : composed
-	const worker = guard === null ? observed : heldGraph(observed, runRemoteEnv(run), guard, platformResources === 'allow')
+	const held = guard === null ? observed : heldGraph(observed, runRemoteEnv(run), guard)
+	const worker = options.dataJurisdiction === undefined ? held : markedGraph(held, options.dataJurisdiction.jurisdiction)
 	if (database !== null) {
 		// Refused before any step, as a declared secret without a value is (`assertDeclaredSecrets`).
 		if (!run.dryRun && (run.databaseProvisioningUrl === undefined || run.databaseProvisioningUrl === '')) {
