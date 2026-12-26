@@ -1,27 +1,11 @@
 // The contacts of every company the person can see, one contact with its calls, and the dialogs that create and edit.
 
 import { Can, useInfiniteQuery, useMutation, useQuery } from '@fabrika/app/react'
-import {
-	Button,
-	Card,
-	type Column,
-	Columns,
-	DataTable,
-	Dialog,
-	Field,
-	FieldList,
-	Form,
-	FormActions,
-	FormDialog,
-	Input,
-	PageHeader,
-	Select,
-	useForm,
-} from '@fabrika/ui'
+import { Button, Card, type Column, Columns, DataTable, Field, FieldList, FormDialog, Input, PageHeader, Select, useForm } from '@fabrika/ui'
 import { type ReactNode, useState } from 'react'
 import { z } from 'zod/v4'
 import { api, type Company, type Contact } from '../api'
-import { orNull, orOmitted, text } from '../format'
+import { orNull, orOmitted } from '../format'
 import { href, Link } from '../routes'
 import { describe, Loaded, tableState, useCompanies, useReport } from './common'
 import { ActivityLog } from './deal'
@@ -113,48 +97,45 @@ export function Contacts(): ReactNode {
 	)
 }
 
+// What the person types, as the input `contacts.edit` takes: a field left empty clears it.
+const EditContactForm = z.object({
+	name: z.string().trim().min(1, 'Enter a name').max(200),
+	email: z.string().trim().max(500).transform(orNull),
+	phone: z.string().trim().max(500).transform(orNull),
+})
+
 function EditContact({ contact, open, onClose }: { readonly contact: Contact; readonly open: boolean; readonly onClose: () => void }) {
 	const edit = useMutation(api.contacts.edit)
+	const form = useForm(EditContactForm, { name: contact.name, email: contact.email ?? '', phone: contact.phone ?? '' }, { version: contact.version })
 	const report = useReport()
 	const close = () => {
 		edit.reset()
 		onClose()
 	}
-	const submit = async (form: FormData) => {
-		const outcome = await edit.mutate({
-			id: contact.id,
-			name: text(form, 'name'),
-			email: orNull(text(form, 'email')),
-			phone: orNull(text(form, 'phone')),
-			expectVersion: contact.version,
-		})
-		if (!outcome.ok) return
-		report(outcome, 'Contact saved')
-		close()
-	}
 	return (
-		<Dialog open={open} title="Edit contact" onClose={close}>
-			<Form
-				key={contact.version}
-				onSubmit={(form) => void submit(form)}
-				error={edit.error === null ? null : describe(edit.error)}
-				aria-label="Edit contact"
-			>
-				<Field label="Name" name="name" required>
-					<Input name="name" defaultValue={contact.name} />
-				</Field>
-				<Field label="Email" name="email">
-					<Input name="email" type="email" defaultValue={contact.email ?? ''} />
-				</Field>
-				<Field label="Phone" name="phone">
-					<Input name="phone" type="tel" defaultValue={contact.phone ?? ''} />
-				</Field>
-				<FormActions>
-					<Button variant="ghost" onClick={close}>Cancel</Button>
-					<Button type="submit" variant="primary" loading={edit.pending}>Save</Button>
-				</FormActions>
-			</Form>
-		</Dialog>
+		<FormDialog
+			open={open}
+			title="Edit contact"
+			form={form}
+			error={edit.error === null ? null : describe(edit.error)}
+			onClose={close}
+			onSubmit={async (values) => {
+				const outcome = await edit.mutate({ id: contact.id, ...values, expectVersion: form.version })
+				if (!outcome.ok) return
+				report(outcome, 'Contact saved')
+				close()
+			}}
+		>
+			<Field label="Name" required {...form.field('name')}>
+				<Input />
+			</Field>
+			<Field label="Email" {...form.field('email')}>
+				<Input type="email" />
+			</Field>
+			<Field label="Phone" {...form.field('phone')}>
+				<Input type="tel" />
+			</Field>
+		</FormDialog>
 	)
 }
 

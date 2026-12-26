@@ -162,7 +162,7 @@ not admit, in this order ([`dispatch.ts`](../../packages/app/src/implement/dispa
   [ADR-0022 rule 6](../decisions/0022-the-proxy-is-the-only-enforcement-point.md#6-an-application-token-is-minted-for-one-application-in-one-environment)).
   A removed member or revoked link keeps access until its cached token expires.
 - **The proxy's logs do not carry credentials.** Caddy's access log drops the token, delegation, proxy secret,
-  `Cookie` and `Authorization` headers and redacts the handoff code; Cloudflare proxy invocation logs are off
+  `Cookie` and `Authorization` headers and redacts the handoff code and the `hd` parameter of a provider's sign-in; Cloudflare proxy invocation logs are off
   ([`caddy.ts`](../../packages/proxy/src/caddy.ts), [`proxy.ts`](../../packages/provider-cloudflare/src/proxy.ts)).
   This is the proxy's guarantee, not every service's: three service log lines print a provider's error text without
   redaction ([backlog 207](../backlog/207-three-service-log-lines-skip-redaction.md)).
@@ -186,6 +186,11 @@ not admit, in this order ([`dispatch.ts`](../../packages/app/src/implement/dispa
   token minted from it ends at the cap too. So a person disabled only at the OIDC provider keeps their sign-in until the
   cap, unless an administrator disables or signs out the principal first; a key they issued or approved (up to 30 days,
   or with no expiry for one they provisioned in the console) lasts until it is revoked or the person is disabled in IAM.
+- **An installation can admit one organization's accounts only.** `OIDC_REQUIRED_CLAIMS` names claims of the verified
+  id_token and their exact values, checked on every OIDC sign-in, a known person's included
+  ([`oidc.ts`](../../packages/iam/src/oidc.ts),
+  [`human-authentication.md`](human-authentication.md#admitting-one-organizations-accounts)). Unset, whoever the
+  provider's client admits and IAM knows or allows signs in.
 - **Only an enrolled administrator has a second factor in IAM.** An administrator may enrol an authenticator app
   (TOTP); every later sign-in then asks for a code, an OIDC one included
   ([`human-authentication.md`](human-authentication.md#two-step-sign-in-for-administrators)). Enrolment is optional,

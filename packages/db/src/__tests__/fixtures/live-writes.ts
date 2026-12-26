@@ -18,6 +18,16 @@ export function randomOf(seed: number): () => number {
 	}
 }
 
+/**
+ * The first seed of a test of random worlds: `FABRIKA_TEST_SEED`, or the same one for every pull request, so that a rare
+ * fault turns no unrelated one red. A run at home and the nightly one look at others each time.
+ */
+export function firstSeed(): number {
+	const { FABRIKA_TEST_SEED: seed, CI, GITHUB_EVENT_NAME: event } = process.env
+	if (seed !== undefined) return Number(seed)
+	return CI !== undefined && event !== 'schedule' ? 1 : Math.floor(Math.random() * 1e9)
+}
+
 export const ALICE = 'user:alice'
 const BOB = 'user:bob'
 /** Holds both characters a topic escapes, as an id of theirs may. */
@@ -95,6 +105,7 @@ export class Writes {
 			case 'principal_id':
 			case 'owner':
 				return this.pick(PRINCIPALS)
+			case 'seller':
 			case 'for_principal':
 			case 'only_for':
 				return this.pick([null, null, ...PRINCIPALS])
@@ -166,6 +177,12 @@ export const TABLES: Readonly<
 	},
 	files: { prefix: 'f', under: 'tasks', place: { task_id: 'id', project_id: 'project_id', org_id: 'org_id' }, columns: ['name'] },
 	remarks: { prefix: 'r', under: 'projects', place: { project_id: 'id', org_id: 'org_id' }, columns: ['body', 'for_principal'] },
+	offers: {
+		prefix: 'q',
+		under: 'projects',
+		place: { project_id: 'id', org_id: 'org_id' },
+		columns: ['body', 'seller', 'version'],
+	},
 	papers: {
 		prefix: 'w',
 		under: 'projects',
@@ -184,7 +201,7 @@ export const TABLES: Readonly<
 }
 
 /** The tables whose rows may share a key, each unique within what holds it. */
-const TWINS = ['projects', 'papers']
+export const TWINS = ['projects', 'papers']
 
 export type World = ReadonlyMap<string, readonly Row[]>
 
@@ -216,7 +233,19 @@ export function insertion(writes: Writes, world: World, table: string): string |
 }
 
 export function randomWrite(writes: Writes, world: World): string {
-	const table = writes.pick([...Object.keys(TABLES), 'tasks', 'notes', 'notes', 'project_people', 'messages', 'papers', 'papers', 'project_contacts'])
+	const table = writes.pick([
+		...Object.keys(TABLES),
+		'tasks',
+		'notes',
+		'notes',
+		'project_people',
+		'messages',
+		'papers',
+		'papers',
+		'offers',
+		'offers',
+		'project_contacts',
+	])
 	if (table === 'project_contacts') {
 		const [projects, people] = [world.get('projects') ?? [], world.get('people') ?? []]
 		if (projects.length === 0 || people.length === 0 || writes.chance(0.4)) {
@@ -233,15 +262,20 @@ export function randomWrite(writes: Writes, world: World): string {
 	if (rows.length > 1 && action === 'delete' && (table !== 'orgs' || writes.chance(0.2))) {
 		return `delete from ${table} where id = ${writes.literal(String(writes.pick(rows)['id']))}`
 	}
-	if (rows.length > 0 && action === 'move' && ['projects', 'tasks', 'papers', 'threads', 'orgs'].includes(table)) {
+	if (rows.length > 0 && action === 'move' && ['projects', 'tasks', 'papers', 'offers', 'threads', 'orgs'].includes(table)) {
 		const id = writes.literal(String(writes.pick(rows)['id']))
 		if (table === 'orgs' || table === 'threads') return `update ${table} set id = ${writes.literal(writes.id(spec.prefix))} where id = ${id}`
 		if (table === 'tasks' && writes.chance(0.4)) {
 			return `update tasks set team_id = (select min(id) from teams where teams.org_id = tasks.org_id) where id = ${id}`
 		}
-		const parent = writes.pick(world.get(table === 'projects' ? 'orgs' : 'projects') ?? [])
+		const parents = world.get(table === 'projects' ? 'orgs' : 'projects') ?? []
+		// Mostly within the organization, which nobody who may not see the project hears of.
+		const near = writes.chance(0.7)
+			? parents.filter((parent) => parent['org_id'] === rows.find((row) => writes.literal(String(row['id'])) === id)?.['org_id'])
+			: []
+		const parent = writes.pick(near.length === 0 ? parents : near)
 		const place = `project_id = ${writes.literal(String(parent['id']))}, org_id = ${writes.literal(String(parent['org_id']))}`
-		if (table === 'papers') return `update papers set ${place} where id = ${id}`
+		if (table === 'papers' || table === 'offers') return `update ${table} set ${place} where id = ${id}`
 		// A team stays behind: its rows belong to one organization.
 		return table === 'tasks'
 			? `update tasks set team_id = null, ${place} where id = ${id}`

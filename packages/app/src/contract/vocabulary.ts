@@ -3,6 +3,8 @@
 // Browser-safe: plain data.
 
 import {
+	type ActionDef,
+	actionsOf,
 	type AppMembers,
 	type DimensionDef,
 	type Presentation,
@@ -55,7 +57,7 @@ export function defineVocabulary<
 	vocabulary: Presentation & {
 		readonly app: string
 		readonly dimensions: Dims & { readonly [K in D]: DimensionDef<NoInfer<A>, NoInfer<D>, NoInfer<R>> }
-		readonly actions: { readonly [K in A]: K extends `${string}*${string}` ? WildcardMessage : string }
+		readonly actions: { readonly [K in A]: K extends `${string}*${string}` ? WildcardMessage : ActionDef }
 		readonly roles: RoleDefs<NoInfer<A>, NoInfer<D>, R>
 		readonly relations?: { readonly [name: string]: RelationDef<NoInfer<D>> }
 		readonly members?: M
@@ -69,7 +71,7 @@ export function defineVocabulary<
 	return {
 		app: vocabulary.app,
 		dimensions: vocabulary.dimensions,
-		actions: vocabulary.actions,
+		...actionsOf<A>(vocabulary),
 		roles: vocabulary.roles,
 		...(vocabulary.relations === undefined ? {} : { relations: vocabulary.relations }),
 		...presentationOf(vocabulary),

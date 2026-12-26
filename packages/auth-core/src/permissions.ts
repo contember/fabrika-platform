@@ -1,5 +1,5 @@
 import type { KeyGrant } from './rpc'
-import type { PermissionEntry, Scope } from './types'
+import { type PermissionEntry, RELATION_INSIDE_SCOPE_TYPE, RELATION_SCOPE_TYPE, type Scope } from './types'
 
 /**
  * Wildcard action matching. The pattern is one of:
@@ -64,6 +64,38 @@ export function permits(entries: PermissionEntry[], action: string, scope?: Scop
 		}
 	}
 	return false
+}
+
+/** Whether a permission entry's scope is a relation's: held where a row names the principal, not by a grant of the action. */
+export function isRelationScope(scope: Scope | null): boolean {
+	return scope !== null && (scope.type === RELATION_SCOPE_TYPE || scope.type === RELATION_INSIDE_SCOPE_TYPE)
+}
+
+/**
+ * The actions among `relationActions` that `entries` hold other than through a relation, a pattern covering one included.
+ * Such an action is held through a relation only (`relationActions` of the contract), so nobody but a job holds one so.
+ */
+export function directRelationActions(entries: readonly PermissionEntry[], relationActions: readonly string[]): string[] {
+	return relationActions.filter((action) => entries.some((entry) => !isRelationScope(entry.scope) && matchAction(entry.action, action)))
+}
+
+/**
+ * `entries` without any direct hold of `relationActions`: an exact entry of one is dropped, and a pattern that covers one
+ * becomes the other actions of `catalog` it covers. The same array when nothing holds one directly.
+ */
+export function withoutDirectRelationActions(
+	entries: PermissionEntry[],
+	relationActions: readonly string[],
+	catalog: readonly string[],
+): PermissionEntry[] {
+	if (directRelationActions(entries, relationActions).length === 0) {
+		return entries
+	}
+	return uniquePermissions(entries.flatMap((entry) => {
+		if (directRelationActions([entry], relationActions).length === 0) return [entry]
+		return catalog.filter((action) => action !== entry.action && matchAction(entry.action, action) && !relationActions.includes(action))
+			.map((action): PermissionEntry => ({ ...entry, action }))
+	}))
 }
 
 /**

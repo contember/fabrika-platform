@@ -338,6 +338,16 @@ for (const backend of backends) {
 			expect((await w.fleet()).items.map((item) => [item.env, item.lastRelease?.runId])).toEqual(expected)
 		})
 
+		test('the last release is the run that deployed last, not the one created last', async () => {
+			const w = await world()
+			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+			await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', 'stage'))
+			// A newer run deployed and failed at a later step; the older one, queued behind it, deployed after.
+			const queued = await w.run('notes', 'stage', { finishedAt: 300, deployedAt: 290 })
+			await w.run('notes', 'stage', { finishedAt: 200, status: 'failed', deployedAt: 190 })
+			expect((await w.fleet()).items[0]?.lastRelease?.runId).toBe(queued)
+		})
+
 		test("a recreated environment does not answer the deleted one's last release", async () => {
 			const w = await world()
 			const { registry } = w.repositories

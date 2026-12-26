@@ -28,6 +28,7 @@ export {
 	LIVE_OLD_ROWS,
 	type LiveTriggerFunction,
 } from './live-trigger-names'
+export { loginSuffix } from './managed-postgres'
 export {
 	classifyMigration,
 	type ClassifyMigrationOptions,

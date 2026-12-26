@@ -163,6 +163,7 @@ describe('servesLive (ADR-0105)', () => {
 	const cases: ReadonlyArray<readonly [string, boolean]> = [
 		[LIVE_SINCE, true],
 		['0.9.0', true],
+		['0.9.0-dev.114', false],
 		['0.9.0-dev.113', false],
 		[SERVICES_SINCE, false],
 		['0.9.0-0', false],

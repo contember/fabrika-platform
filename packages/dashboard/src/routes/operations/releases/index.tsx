@@ -2,6 +2,7 @@ import { createPage, Link } from '@buzola/router'
 import type { OperationsReleaseSummaryDto, OperationsSourceSummaryDto } from '@fabrika/operations-contract/operator-api'
 import { useMemo, useState } from 'react'
 import { QuerySearch } from '../../../components/QuerySearch'
+import { reloadable } from '../../../components/Reloadable'
 import { fmtAgo, fmtStamp } from '../../../lib/format'
 import type { QueryFilters, QueryLanguage } from '../../../lib/query-search'
 import { operationsClient } from '../../../operations/client'
@@ -39,7 +40,7 @@ export default createPage()
 		return { releases, sources }
 	})
 	.route('/operations/releases')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const [filters, setFilters] = useState<QueryFilters<ReleaseQueryKey>>({})
 		const language = useMemo(() => releaseQueryLanguage(data.sources.items, data.releases.items), [data.sources.items, data.releases.items])
 		const visible = useMemo(() => {
@@ -131,4 +132,4 @@ export default createPage()
 				</div>
 			</>
 		)
-	})
+	}))

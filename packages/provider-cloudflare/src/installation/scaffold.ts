@@ -4,7 +4,7 @@
  * (`@fabrika/installation-init`); everything here is Cloudflare's answer to what gets written.
  *
  * `fabrika.ref` is written ONLY when absent (operator-owned after creation — bumping it is how you roll a new
- * base); `platform.yml` / `README.md` / `.gitignore` are CLI-owned and refreshed every run.
+ * base), and so is `data-jurisdiction.json`, and only when asked for; `platform.yml` / `README.md` / `.gitignore` are CLI-owned and refreshed every run.
  */
 
 import { builtinEmailProviderVariables } from '@fabrika/email/providers'
@@ -16,6 +16,7 @@ import {
 } from '@fabrika/installation-init'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { DATA_JURISDICTION_FILE, type DataJurisdiction, parseDataJurisdiction } from '../data-jurisdiction'
 import { cloudflareEmailProviders } from '../email'
 
 const TEMPLATES = resolve(import.meta.dir, 'templates')
@@ -35,6 +36,8 @@ export interface ScaffoldInput {
 	account: string
 	/** Local directory to check the repo out into. */
 	dir: string
+	/** State it in `data-jurisdiction.json`; absent, the file is left as it is. */
+	dataJurisdiction?: DataJurisdiction
 }
 
 /** Result of scaffolding: the local checkout dir + whether the repo was freshly created. */
@@ -89,7 +92,7 @@ async function writeFile(dir: string, rel: string, content: string): Promise<voi
  * Legacy two-repository pins need an operator-chosen merged-repository ref. Stop before writing anything
  * so a refresh cannot hide the migration requirement or delete operator-owned files.
  */
-export async function materializePlatformScaffold(dir: string, account: string): Promise<void> {
+export async function materializePlatformScaffold(dir: string, account: string, dataJurisdiction?: DataJurisdiction): Promise<void> {
 	const legacyRefs = LEGACY_REF_FILES.filter((name) => existsSync(resolve(dir, name)))
 	if (legacyRefs.length > 0) {
 		throw new Error(
@@ -98,6 +101,14 @@ export async function materializePlatformScaffold(dir: string, account: string):
 				+ 'pin files manually and run `fabrika platform init --provider=cloudflare` again. '
 				+ 'The CLI cannot infer the merged ref.',
 		)
+	}
+	const statement = Bun.file(resolve(dir, DATA_JURISDICTION_FILE))
+	const stated = await statement.exists() ? parseDataJurisdiction(await statement.text()) : undefined
+	if (dataJurisdiction !== undefined && stated !== undefined && stated.jurisdiction !== dataJurisdiction) {
+		throw new Error(`${DATA_JURISDICTION_FILE} of the repository already states \`${stated.jurisdiction}\`; change it there, in a commit of its own`)
+	}
+	if (dataJurisdiction !== undefined && stated === undefined) {
+		await writeFile(dir, DATA_JURISDICTION_FILE, `${JSON.stringify({ jurisdiction: dataJurisdiction, exceptions: [] }, null, '\t')}\n`)
 	}
 	await writeFile(dir, '.gitignore', await Bun.file(resolve(TEMPLATES, 'gitignore')).text())
 	await writeFile(dir, 'README.md', await renderTemplate('README.md', account))
@@ -115,8 +126,8 @@ export async function scaffoldPlatformRepo(input: ScaffoldInput): Promise<Scaffo
 	return scaffoldSidecarRepository({
 		repo: input.repo,
 		dir: input.dir,
-		files: ALL_FILES,
-		materialize: (dir) => materializePlatformScaffold(dir, input.account),
+		files: [...ALL_FILES, ...(input.dataJurisdiction === undefined ? [] : [DATA_JURISDICTION_FILE])],
+		materialize: (dir) => materializePlatformScaffold(dir, input.account, input.dataJurisdiction),
 	})
 }
 

@@ -29,6 +29,7 @@ describe('@fabrika/platform-node/sql', () => {
 			'application-schema.ts',
 			'file-table-ddl.ts',
 			'live-trigger-names.ts',
+			'managed-postgres.ts',
 			'migration-classify.ts',
 			'migration-sql.ts',
 			'pg-catalog-names.ts',

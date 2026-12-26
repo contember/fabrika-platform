@@ -53,6 +53,28 @@ describe('the IAM Bun runtime environment', () => {
 		await expect(createRuntime({ ...source, FABRIKA_IAM_DATA_KEY: 'c2hvcnQ=' })).rejects.toThrow('FABRIKA_IAM_DATA_KEY must be 32 bytes')
 	})
 
+	test('passes the required claims through, and stops the start on a value that would check nothing or something else', async () => {
+		const source = { ...base, FABRIKA_IAM_DATABASE_URL: DATABASE_URL }
+		const runtime = await createRuntime({ ...source, OIDC_REQUIRED_CLAIMS: '{"hd":"example.com"}' })
+		try {
+			expect(runtime.env.OIDC_REQUIRED_CLAIMS).toBe('{"hd":"example.com"}')
+			// All the way to the client that verifies a sign-in's token.
+			expect([...(buildServices(runtime.env).oidc?.requiredClaims ?? [])]).toEqual([['hd', ['example.com']]])
+		} finally {
+			await runtime.shutdown()
+		}
+		for (const raw of ['{hd: example.com}', '{}', '{"sub":"s"}', '{"hd":1}']) {
+			await expect(createRuntime({ ...source, OIDC_REQUIRED_CLAIMS: raw })).rejects.toThrow('OIDC_REQUIRED_CLAIMS')
+			// A password-only installation is told now, not on the day single sign-on is turned on.
+			const passwordOnly = { ...source, FABRIKA_IAM_OIDC_ENABLED: 'false', FABRIKA_IAM_PASSWORD_ENABLED: 'true' }
+			await expect(createRuntime({ ...passwordOnly, OIDC_REQUIRED_CLAIMS: raw })).rejects.toThrow('OIDC_REQUIRED_CLAIMS')
+		}
+		// The Cloudflare spelling would be read by nobody here, and the check would be off.
+		await expect(createRuntime({ ...source, FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: '{"hd":"example.com"}' })).rejects.toThrow(
+			'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS has no effect on this runtime: name it OIDC_REQUIRED_CLAIMS',
+		)
+	})
+
 	test('names the variable it needs when the database URL is unset', async () => {
 		await expect(createRuntime(base)).rejects.toThrow('FABRIKA_IAM_DATABASE_URL is required')
 	})

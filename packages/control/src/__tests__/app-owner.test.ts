@@ -94,9 +94,34 @@ for (const backend of backends) {
 				}
 				return rpcResult(rpcRequest(method, input), deps, { consoleOrigin: 'https://control.test' })
 			}
+			/** Runs `change` once, between the next update's read of the application and its write. */
+			const beforeAppWrite = (change: () => Promise<unknown>) => {
+				const { registry } = repositories
+				const updateApp = registry.updateApp.bind(registry)
+				registry.updateApp = async (...input) => {
+					registry.updateApp = updateApp
+					await change()
+					return updateApp(...input)
+				}
+			}
+			/** Runs `change` once, right after the application was read `reads` times. */
+			const afterReads = (reads: number, change: () => Promise<unknown>) => {
+				const { registry } = repositories
+				const getApp = registry.getApp.bind(registry)
+				let left = reads
+				registry.getApp = async (id) => {
+					const row = await getApp(id)
+					left -= 1
+					if (left === 0) {
+						registry.getApp = getApp
+						await change()
+					}
+					return row
+				}
+			}
 			const update = (auth: AuthContext, app: Record<string, JsonValue>) => call(auth, 'apps.update', { appId: 'notes', app })
 			const owner = async (appId = 'notes') => (await repositories.registry.getApp(appId))?.owner_id
-			return { db: b.db, repositories, audited, call, update, owner }
+			return { db: b.db, repositories, audited, call, update, owner, beforeAppWrite, afterReads }
 		}
 
 		test('is the person who creates it, also through a client acting for them, and nobody for a key', async () => {
@@ -182,6 +207,38 @@ for (const backend of backends) {
 			await fixtureProtect(w.repositories.registry, new SqlDeployLocks(w.db), { appId: 'notes', env: 'prod' }, true, Date.now, policy)
 			expect((await w.update(key, { ownerId: 'p-bob' })).status).toBe(200)
 			expect(await w.owner()).toBe('p-bob')
+		})
+
+		test('changed by somebody else while an update runs refuses that update, so the audit never names a wrong previous owner', async () => {
+			const w = await world()
+			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes', ownerId: 'p-ada' })
+			w.beforeAppWrite(() => w.repositories.registry.updateApp('notes', { ownerId: 'p-eve' }))
+			expect((await w.update(person, { ownerId: 'p-bob' })).status).toBe(409)
+			expect(await w.owner()).toBe('p-eve')
+			expect(w.audited).toEqual([])
+			expect((await w.update(person, { ownerId: 'p-bob' })).status).toBe(200)
+			expect(w.audited).toMatchObject([{ action: 'app.owner.set', metadata: { ownerId: 'p-bob', previousOwnerId: 'p-eve' } }])
+
+			// An update that does not change the owner has nothing to lose to that.
+			w.beforeAppWrite(() => w.repositories.registry.updateApp('notes', { ownerId: 'p-ada' }))
+			expect((await w.update(person, { buildCmd: 'make' })).status).toBe(200)
+			expect(await w.owner()).toBe('p-ada')
+		})
+
+		test('cannot be put back by a key that named the current owner when the approval was judged', async () => {
+			const w = await world()
+			await w.repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes', ownerId: 'p-ada' })
+			// The gate also judges `prod` before it exists, so it is tried absent, with only an unprotected environment, and present.
+			for (const env of ['stage', 'prod']) {
+				await w.repositories.registry.upsertAppEnv(providerEnvironment('notes', env))
+				await w.repositories.registry.updateApp('notes', { ownerId: 'p-ada' })
+				// The gate reads the application twice, for what the write reaches and for what it changes: nothing. A person changes
+				// the owner before the use case reads it.
+				w.afterReads(2, () => w.repositories.registry.updateApp('notes', { ownerId: 'p-bob' }))
+				expect({ env, status: (await w.update(key, { ownerId: 'p-ada' })).status }).toEqual({ env, status: 409 })
+				expect(await w.owner()).toBe('p-bob')
+			}
+			expect(w.audited).toEqual([])
 		})
 
 		test('is on the application every read answers a person, and absent for a key: a released builder refuses the field', async () => {

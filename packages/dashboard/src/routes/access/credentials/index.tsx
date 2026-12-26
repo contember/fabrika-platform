@@ -7,6 +7,7 @@ import { AppName } from '../../../access/lib/app-names'
 import { fmtGrantScope, shareLinkState } from '../../../access/lib/format'
 import { ConfirmDialog } from '../../../components/ConfirmDialog'
 import { Icon } from '../../../components/Icon'
+import { reloadable } from '../../../components/Reloadable'
 import { PrincipalStatus, Status } from '../../../components/Status'
 import { EmptyState, Table } from '../../../components/Table'
 import { Expires, When } from '../../../components/When'
@@ -28,7 +29,7 @@ export default createPage()
 		return { apiKeys: apiKeys.items, shareLinks: shareLinks.items }
 	})
 	.route('/access/credentials')
-	.render(({ data, invalidate }) => (
+	.render(reloadable(({ data, invalidate }) => (
 		<>
 			<div className="page-head">
 				<h1>Credentials</h1>
@@ -111,7 +112,7 @@ export default createPage()
 				</Table>
 			</section>
 		</>
-	))
+	)))
 
 /** An API key's grants: what it may do, where, and until when. Rendered inside the row's muted line. */
 function GrantSummary({ grants }: { grants: GrantDto[] }) {

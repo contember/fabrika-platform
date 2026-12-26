@@ -80,7 +80,8 @@ Nothing has to be. Two things that change without being news:
   A page then keeps the older version until it reads again; a write with it is refused as any write with an old version is.
 
 `live: { person: '…' }` names a column with the one person a row is for. A change of a row with a value in it is told to
-that person alone, though others could read the row. **`live: false`** says that nobody hears of the table, which is right
+that person alone, though others could read the row. A column with a read action of its own cannot say it: whom the change
+is told to would say what the column holds. **`live: false`** says that nobody hears of the table, which is right
 for a log; a page that shows it asks by the clock.
 
 **`live: { published: { when: { state: { eq: 'out' } }, columns: ['title'] } }`** is for what the application shows to
@@ -177,6 +178,15 @@ A release whose contract does not read says nothing of its triggers. It is not m
 (`live_triggers_unread`), because its migrations might drop them, and nothing would say which to put back. An
 application that never was live migrates as before.
 
+**An application pinned to a framework release from before `fabrika_live_changes` gets no triggers.** On Cloudflare with
+Postgres the platform's release writes the triggers and the application's brings the table
+([ADR-0062](0062-an-application-may-run-an-older-framework-release.md)). Its deploy logs that there are none, and its pages
+ask by the clock.
+
+**The way back below that release leads through a deploy without `realtime`.** The older release checks the database code
+at every `fabrika db migrate` and refuses what no migration declares, so it does not migrate a database with live triggers.
+The page that approves `realtime` says so.
+
 **Inside a migration no change is written down.** An application deployed is a new release to every page, so they load
 again anyway, and a backfill of a million rows would only slow the migration down. Whom it takes access away from nobody
 knows, so it ends everybody's, as below.
@@ -251,7 +261,8 @@ whom it takes access away from has to be known before the answer.
   theirs to know. They hear what is still known, and what was forgotten with their next grant. Everybody else reads anew.
 - **The page names its own connection** in `Fabrika-Connection`, and the hub hands it on as the change's `origin`, only to
   that connection. A page is not told by whom something changed.
-- Where an environment runs no hub, nobody listens, and what was written down is deleted.
+- Where an environment runs no hub, nobody listens, and what a request or a job wrote down is deleted with its own
+  transaction. What `psql` wrote and the end that a deploy wrote stay: a few rows, which the next hub is told of.
 
 ### What a page is granted
 
@@ -272,7 +283,9 @@ them beside its `result`: `{ result, live: { grant, for, ends?, poll? } }`. The 
   first, the answer says `ends`: what the page shows is over then, and it drops it before it asks again.
 - **What the data layer cannot see, the query names.** Beside a statement of its own (`ctx.sql`), a view or a service, a
   query says `live: { reads: ['notes'] }`. That is no way around a policy: which rows of `notes` it is told of is still
-  what its own capability reads. `live: false` says that its page needs no more than the clock. A query of people that
+  what its own capability reads. It speaks of the tables it names, of views and of services: another table that is read by no
+  capability is asked for by the clock, as are another application, an address outside and a file whose scan has no verdict
+  yet, which changes no row of its table. `live: false` says that its page needs no more than the clock. A query of people that
   declares `sql` and says neither keeps the application from starting (`live_reads_missing`). A statement that
   `ctx.sql.scope` bounds is of the rows the query names: with `notes.published` it is told of those alone. The row of
   `ctx.caller` counts as read where it is a view's or its table says `live: false`; any other table's own row is told to
@@ -352,6 +365,17 @@ person keeps their access, and where the hub does not take it, the page goes on 
   everybody, and so does an end by a relation that the release telling it does not know, as after a rollback. The hub closes
   all connections, and takes neither a grant nor an admission from before that. Most of these people lost nothing, so their
   pages keep what they show, connect again after 5 to 8 s, each at a moment of its own, and read.
+- **A grant is good only under the contract it was decided by.** A deploy that changes nothing but which action or role
+  reads a table migrates nothing, and the triggers stand as they stood, so nobody's access ends by it. The digest of the
+  contract is therefore signed into every grant, and the hub of the next release answers `stale` to one of the release
+  before. Its page reads again, and whoever may read no more is refused.
+- **So does a restore and an import.** The rows are then of another time or another object, while the hub remembers the
+  time before. On Cloudflare the object keeps the maintenance generation it last opened at beside its rows, where a restore
+  takes it back too. An object that opens at another one writes `-*` before it serves anything, also after a maintenance
+  that changed nothing. A Postgres that its operator restored says nothing by itself, so writing `-*` is a step of the
+  restore ([application-runtime.md](../reference/application-runtime.md)).
+- **An end whose person cannot be looked up is the end of everybody**, such as one that names a key by a value that the
+  column's type does not take since. Waiting for it would hold back every change.
 - **After that the release before tells of nothing**, as the row that says whose triggers stand is not its own. Its pages
   ask by the clock until they load the next release. After a rollback the step puts the older triggers and the older row
   back, which ends everybody's access once more, and that release tells again, also what waited.
@@ -363,7 +387,9 @@ person keeps their access, and where the hub does not take it, the page goes on 
 - Whoever gained something hears one topic of their own, and their page reads again.
 
 Not covered at once: a relation that ends because a condition in another table's row changed, a view's list without a
-declared `access`, and a role taken away in IAM, which the proxy finds out within 70 s (ADR-0105).
+declared `access`, and a role taken away in IAM. Somebody whom the proxy no longer admits at all loses the connection
+within 70 s; somebody who stays with fewer roles keeps what the connection holds until its grant ends, 300 s at most
+(ADR-0105).
 
 ## Consequences
 

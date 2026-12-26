@@ -10,7 +10,7 @@ import { LIVE_CLOSE, LIVE_LIMITS, parseServerFrame, type ServerFrame } from '../
 
 const T0 = 1_800_000_000_000
 const MINUTE = 60_000
-const keys = new LiveKeys([Buffer.alloc(32, 7)])
+const keys = new LiveKeys([Buffer.alloc(32, 7)], 'sha256:c')
 
 class Page implements HubSocket {
 	closed: number | null = null
@@ -245,7 +245,7 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			s.grant('petr', ['tasks@1']),
 			s.grant('eva', ['tasks@1'], { until: s.now() }),
 			s.grant('eva', ['tasks@1'], { external: true }),
-			new LiveKeys([Buffer.alloc(32, 8)]).sign({
+			new LiveKeys([Buffer.alloc(32, 8)], 'sha256:c').sign({
 				principal: 'eva',
 				external: false,
 				startedAt: s.now(),

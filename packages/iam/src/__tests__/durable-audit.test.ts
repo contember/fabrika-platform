@@ -613,7 +613,7 @@ function durableAuditSuite(backend: () => Backend): void {
 			const parentId = await b.repositories.sessions.createSession({
 				tokenHash: await hashToken(unique('token')),
 				principalId: user.id,
-				idpSub: 'sub',
+				authenticationMethod: 'password',
 				expiresAt: Math.floor(Date.now() / 1000) + 3600,
 			})
 			const redeem = async (requestId: string) => {

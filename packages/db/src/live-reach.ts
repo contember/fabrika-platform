@@ -51,7 +51,10 @@ export type LiveGap =
 	| 'written'
 	/** The action at hand does not read the table. */
 	| 'unread'
-	/** A node of the grant that the database does not know, or one below the rows. */
+	/**
+	 * A node of the grant that the database does not know, or one below the rows; or one that the query names and the caller
+	 * reads nothing at. Whether there is such a node is not theirs to know, so both say the same.
+	 */
 	| 'unplaced'
 	/** The table says `live: false`: its changes are told to nobody. */
 	| 'table_off'
@@ -121,13 +124,20 @@ export function liveReach(
 		return nodes === undefined ? [undefined] : nodes.map((node) => ({ dimension, node }))
 	}
 	const narrowing = nodesOf(model).flatMap(({ dimension }) => scope.inside?.find((given) => given.dimension === dimension) ?? []).at(-1)
-	const inside = narrowing?.values.flatMap((value) => named(narrowing.dimension, value))
+	const inside = narrowing?.values.flatMap((value) => named(narrowing.dimension, value).map((part) => ({ value, part })))
+	/** The values among them that a read of the caller reaches. */
+	const met = new Set<string>()
 	/** The names of `place`, or of every row for `null`, within what the query says it read; `undefined` where one is not known. */
 	const namesOf = (place: Place | null): readonly { readonly name: string; readonly part: Place | null }[] | undefined => {
-		const parts = inside === undefined ? [place] : inside.flatMap((part) => part === undefined ? [undefined] : meet(place, part) ?? [])
+		const parts = inside === undefined ? [place] : inside.flatMap(({ value, part }) => {
+			const both = part === undefined ? undefined : meet(place, part)
+			if (both === undefined) return []
+			met.add(value)
+			return [both]
+		})
 		const names = parts.map((part) => {
-			const name = part === undefined ? undefined : part === null ? EVERYWHERE : at(part)
-			return part === undefined || name === undefined ? undefined : { name, part }
+			const name = part === null ? EVERYWHERE : at(part)
+			return name === undefined ? undefined : { name, part }
 		})
 		return names.every((name) => name !== undefined) ? names : undefined
 	}
@@ -162,7 +172,10 @@ export function liveReach(
 		}
 		return []
 	}
-	const answer = (gaps: readonly LiveGap[]): LiveReach => ({ topics: [...topics], gaps: [...new Set(gaps)] })
+	const answer = (gaps: readonly LiveGap[]): LiveReach => ({
+		topics: [...topics],
+		gaps: [...new Set([...gaps, ...(narrowing?.values.every((value) => met.has(value)) === false ? ['unplaced' as const] : [])])],
+	})
 
 	if (grant === null) return answer(tell('', soleReach(''), null))
 	/** Of the rows an access view lists for the caller: the view is asked who reads a changed one, and they are told by name. */

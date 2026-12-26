@@ -73,17 +73,16 @@ const worktreeCount = (): number =>
 	git(repository, 'worktree', 'list', '--porcelain').split('\n').filter((line) => line.startsWith('worktree ')).length
 
 describe('a hotfix release', () => {
-	test("branches off the release, cherry-picks, bumps, commits and tags, leaving the caller's checkout alone", async () => {
+	test("branches off the release, cherry-picks, bumps and commits without a tag, leaving the caller's checkout alone", async () => {
 		await writeFile(join(repository, 'notes.txt'), 'uncommitted\n')
 		const head = git(repository, 'rev-parse', 'HEAD')
 		const validated: string[] = []
 
 		await hotfix(request(), fixtureSteps(validated))
 
-		expect(git(repository, 'log', '--format=%s', 'v0.4.5..v0.4.6')).toBe('chore: release v0.4.6\nfix: the hotfix')
-		expect(git(repository, 'rev-parse', 'hotfix/v0.4.6')).toBe(git(repository, 'rev-parse', 'v0.4.6^{commit}'))
-		expect(git(repository, 'cat-file', '-t', 'v0.4.6')).toBe('tag')
-		expect(git(repository, 'show', 'v0.4.6:package.json')).toBe(manifest('0.4.6').trim())
+		expect(git(repository, 'log', '--format=%s', 'v0.4.5..hotfix/v0.4.6')).toBe('chore: release v0.4.6\nfix: the hotfix')
+		expect(refExists(repository, 'refs/tags/v0.4.6')).toBe(false)
+		expect(git(repository, 'show', 'hotfix/v0.4.6:package.json')).toBe(manifest('0.4.6').trim())
 		expect(git(repository, 'log', '-1', '--format=%B', 'hotfix/v0.4.6~1')).toContain(`(cherry picked from commit ${fix})`)
 		expect(validated).toEqual(['v0.4.6 0.4.6'])
 		expect(git(repository, 'rev-parse', 'HEAD')).toBe(head)
@@ -92,27 +91,28 @@ describe('a hotfix release', () => {
 		expect(worktreeCount()).toBe(1)
 	})
 
-	test('pushes the branch and the tag only when asked', async () => {
+	test('pushes the branch only when asked, and never a tag', async () => {
 		const origin = join(root, 'origin.git')
 		git(root, 'init', '--quiet', '--bare', origin)
 		git(repository, 'remote', 'add', 'origin', origin)
+		// v0.4.5 is an annotated tag origin does not have: this setting would push it along.
+		git(repository, 'config', 'push.followTags', 'true')
 
 		await hotfix(request(), fixtureSteps())
 		expect(git(origin, 'for-each-ref', '--format=%(refname)')).toBe('')
 
 		await hotfix(request({ tag: 'v0.4.7', push: true }), fixtureSteps())
-		expect(git(origin, 'for-each-ref', '--format=%(refname)').split('\n').sort()).toEqual(['refs/heads/hotfix/v0.4.7', 'refs/tags/v0.4.7'])
+		expect(git(origin, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/hotfix/v0.4.7')
 	})
 
-	test('a commit that does not apply names itself and leaves no branch, tag or worktree behind', async () => {
+	test('a commit that does not apply names itself and leaves no branch or worktree behind', async () => {
 		await expect(hotfix(request({ commits: [fix, conflicting] }), fixtureSteps())).rejects.toThrow(`${conflicting} does not apply on v0.4.5`)
 
 		expect(refExists(repository, 'refs/heads/hotfix/v0.4.6')).toBe(false)
-		expect(refExists(repository, 'refs/tags/v0.4.6')).toBe(false)
 		expect(worktreeCount()).toBe(1)
 	})
 
-	test('a failed validation leaves no branch or tag, so a re-run starts clean', async () => {
+	test('a failed validation leaves no branch, so a re-run starts clean', async () => {
 		const steps: HotfixSteps = {
 			...fixtureSteps(),
 			validate: async () => {
@@ -123,10 +123,9 @@ describe('a hotfix release', () => {
 		await expect(hotfix(request(), steps)).rejects.toThrow('does not match the source version')
 
 		expect(refExists(repository, 'refs/heads/hotfix/v0.4.6')).toBe(false)
-		expect(refExists(repository, 'refs/tags/v0.4.6')).toBe(false)
 		expect(worktreeCount()).toBe(1)
 		await hotfix(request(), fixtureSteps())
-		expect(refExists(repository, 'refs/tags/v0.4.6')).toBe(true)
+		expect(refExists(repository, 'refs/heads/hotfix/v0.4.6')).toBe(true)
 	})
 
 	test('refuses a bump that leaves an untracked file the release commit would miss', async () => {

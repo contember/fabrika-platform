@@ -16,6 +16,7 @@ import {
 	endpointDirectory,
 	endpointMembers,
 	type EndpointRow,
+	FABRIKA_CONTRACT_DIGEST,
 	FABRIKA_LIVE_KEYS,
 	FABRIKA_LIVE_TRIGGERS,
 	FABRIKA_PUSH_KEYS,
@@ -127,6 +128,7 @@ import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedur
 import { isVapidPublicKey, readPushKeys } from './push-subscription'
 import { answersJson } from './receipts'
 import type { RelayHandler, ServedRelay, ServedStep, StepOutcome } from './relay'
+import { actionCatalogOf, type CallerVerification } from './request-checks'
 import type { ServiceBinding, ServiceTransport } from './services'
 import { staticEndpoints, type StaticRuntime } from './statics'
 import { readTokenKeys, type RuntimePurpose, SignedTokens } from './tokens'
@@ -611,7 +613,7 @@ function liveOfSite(
 		if (live !== null) {
 			problems.push(`procedure '${row.id}' declares live, which a query of a group that answers JSON does in a vocabulary with realtime`)
 		}
-		return waits ? { live: { id: row.id, declared: null, outside: false, caller: null } } : {}
+		return waits ? { live: { id: row.id, declared: null, outside: false, service: false, caller: null } } : {}
 	}
 	if (live === null && declaration.sql !== null && row.callers.includes('human')) {
 		problems.push(
@@ -626,9 +628,10 @@ function liveOfSite(
 			}; it takes a table, or <table>.published of one whose policy declares live.published`,
 		)
 	}
-	const outside = declaration.connect.length > 0 || declaration.egress.length > 0 || declaration.services.length > 0
+	const outside = declaration.connect.length > 0 || declaration.egress.length > 0
+	const service = declaration.services.length > 0
 	const told = caller === null || artifact.tables[caller.table]?.live?.streams.some((stream) => stream.kind === 'rows') === true
-	return { live: { id: row.id, declared: live, outside, caller: told ? null : caller.table } }
+	return { live: { id: row.id, declared: live, outside, service, caller: told ? null : caller.table } }
 }
 
 /** The origins a staged-kit site's handler reaches, a kit without tables included; nothing for a bare handler. */
@@ -1009,12 +1012,7 @@ function mountConfigs(
  * What every request is selected, checked and answered with, from the artifact and the framework variables: one
  * construction for the object's runtime and the Worker's static answers, so the two cannot drift apart.
  */
-interface RequestFoundation extends RequestSelection {
-	readonly verifier: TokenVerifier
-	readonly audience: string
-	/** The contract's actions, sorted: what a caller document lists a pattern grant as. */
-	readonly actions: readonly string[]
-}
+interface RequestFoundation extends RequestSelection, CallerVerification {}
 
 /** What selects a request's endpoint, checks the proxy's decision for it and applies the header policy to its answer. */
 interface RequestSelection {
@@ -1032,19 +1030,15 @@ function requestSelection(artifact: ContractArtifact, variables: FrameworkVariab
 }
 
 function requestFoundation(artifact: ContractArtifact, variables: FrameworkVariables, iam: IamKeySource): RequestFoundation {
-	return { ...requestSelection(artifact, variables), ...callerVerification(artifact, variables, iam), actions: sortedActions(artifact) }
+	return { ...requestSelection(artifact, variables), ...callerVerification(artifact, variables, iam) }
 }
 
-function callerVerification(
-	artifact: ContractArtifact,
-	variables: FrameworkVariables,
-	iam: IamKeySource,
-): { readonly verifier: TokenVerifier; readonly audience: string } {
-	return { verifier: new TokenVerifier({ getJwks: () => platformCall(() => iam.getJwks()), issuer: variables.issuer }), audience: variables.iamAppId }
-}
-
-function sortedActions(artifact: ContractArtifact): readonly string[] {
-	return Object.freeze(Object.keys(artifact.actions).sort())
+function callerVerification(artifact: ContractArtifact, variables: FrameworkVariables, iam: IamKeySource): CallerVerification {
+	return {
+		verifier: new TokenVerifier({ getJwks: () => platformCall(() => iam.getJwks()), issuer: variables.issuer }),
+		audience: variables.iamAppId,
+		...actionCatalogOf(artifact),
+	}
 }
 
 export interface WorkerSelectionOptions {
@@ -1116,7 +1110,7 @@ export function bootStatics(
 		digests,
 		endpoints: staticEndpoints(artifact, configs),
 		policy,
-		parts: { verification: callerVerification(artifact, variables, options.iam), assets: options.assets ?? null, actions: sortedActions(artifact) },
+		parts: { verification: callerVerification(artifact, variables, options.iam), assets: options.assets ?? null },
 	}
 }
 
@@ -1240,7 +1234,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	unservable(artifact, options.assets, owned, containers, problems)
 	sqliteProblems(artifact, options.database, problems)
 	// This runtime's own: what another `boot` call mints, application code's included, its stores refuse.
-	const issuer = createCapabilityIssuer()
+	const issuer = createCapabilityIssuer(artifact.relationActions)
 	const fileKinds = storedFileKinds(artifact, app.database, objects, problems, options.fileRetentionMs ?? 0)
 	const bound = contractDatabase(app.database, options.database, issuer.authority, options.projectWakes, problems)
 	binding.release = bound?.release ?? null
@@ -1452,7 +1446,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 			database === null || !owned.has(dimension) ? null : database.locate(dimension, key, using),
 	})
 	const failures = new FailureReports(reporterFor('fabrika.requests'), { reveal: options.revealHandlerErrors ?? null })
-	const liveKeys = readLiveKeys(options.environment.framework[FABRIKA_LIVE_KEYS], problems)
+	const liveKeys = readLiveKeys(options.environment.framework[FABRIKA_LIVE_KEYS], options.environment.framework[FABRIKA_CONTRACT_DIGEST], problems)
 	const hub = options.live ?? null
 	const liveTables = contractLiveTables(artifact)
 	const standing = options.environment.framework[FABRIKA_LIVE_TRIGGERS]?.trim() || framework?.live.standing(liveTables) || ''

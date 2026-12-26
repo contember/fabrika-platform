@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Clip } from '../../components/Clip'
 import { Icon } from '../../components/Icon'
 import { QuerySearch } from '../../components/QuerySearch'
+import { reloadable } from '../../components/Reloadable'
 import { RunDuration, RunReview } from '../../components/RunDuration'
 import { Chip, RunStatus } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
@@ -66,7 +67,7 @@ export default createPage()
 		return { initialRuns: listed.page, refused: listed.refused, filter, listsApps, loadedAt: Date.now() }
 	})
 	.route('/runs')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const navigate = useNavigate()
 		const [runs, setRuns] = useState<RunDto[]>(data.initialRuns.items)
 		const [cursor, setCursor] = useState<string | null>(data.initialRuns.nextCursor)
@@ -201,7 +202,7 @@ export default createPage()
 				)}
 			</>
 		)
-	})
+	}))
 
 function runFilter(app: string, env: string): { appId?: string; env?: string } {
 	return { ...(app === '' ? {} : { appId: app }), ...(env === '' ? {} : { env }) }

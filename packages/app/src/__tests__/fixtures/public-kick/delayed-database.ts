@@ -13,6 +13,10 @@ export interface StatementHooks {
 	readonly before?: StatementHook
 	/** Runs after `query` executed and before its caller sees the answer. */
 	readonly after?: StatementHook
+	/** Runs when a connection is asked for, before the pool gives one; a throw refuses it. */
+	readonly acquiring?: () => void
+	/** Runs once a connection went back to the pool. */
+	readonly released?: () => void
 }
 
 function delayed(base: Dialect, hooks: StatementHooks): Dialect {
@@ -32,6 +36,7 @@ function delayed(base: Dialect, hooks: StatementHooks): Dialect {
 				init: () => driver.init(),
 				destroy: () => driver.destroy(),
 				async acquireConnection() {
+					hooks.acquiring?.()
 					const connection = await driver.acquireConnection()
 					const wrapped: DatabaseConnection = {
 						async executeQuery<R>(query: CompiledQuery): Promise<QueryResult<R>> {
@@ -45,7 +50,10 @@ function delayed(base: Dialect, hooks: StatementHooks): Dialect {
 					underlying.set(wrapped, connection)
 					return wrapped
 				},
-				releaseConnection: (connection) => driver.releaseConnection(original(connection)),
+				async releaseConnection(connection) {
+					await driver.releaseConnection(original(connection))
+					hooks.released?.()
+				},
 				beginTransaction: (connection, settings) => driver.beginTransaction(original(connection), settings),
 				commitTransaction: (connection) => driver.commitTransaction(original(connection)),
 				rollbackTransaction: (connection) => driver.rollbackTransaction(original(connection)),
@@ -54,7 +62,7 @@ function delayed(base: Dialect, hooks: StatementHooks): Dialect {
 	}
 }
 
-export function delayedDatabase(url: string, schema: string, hooks: StatementHooks): Database {
-	const pool = new SQL({ url, adapter: 'postgres', prepare: false, max: 4, connection: { search_path: schema } })
+export function delayedDatabase(url: string, schema: string, hooks: StatementHooks, max = 4): Database {
+	const pool = new SQL({ url, adapter: 'postgres', prepare: false, max, connection: { search_path: schema } })
 	return Database.fromDialect(delayed(new PostgresJSDialect({ postgres: pool }), hooks))
 }

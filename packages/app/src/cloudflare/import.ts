@@ -11,7 +11,6 @@ import {
 	OPS_DATA_REFUSED_STATUS,
 	OPS_DUMP_KEY,
 	OPS_DUMP_MANIFEST_MAX_BYTES,
-	OPS_DUMP_PAGE_ROWS,
 	OPS_DUMP_PART_MAX_RAW_BYTES,
 	OPS_DUMP_PART_MAX_ROWS,
 	OPS_DUMP_PART_SIZE,
@@ -50,7 +49,6 @@ import {
 	parseOpsImportVerifyAck,
 	planOpsDump,
 	readOpsDumpManifest,
-	readOpsDumpPage,
 	sha256Hex,
 } from '@fabrika/auth-core'
 import type { SqliteStorage, SqliteValue } from '@fabrika/db/sqlite'
@@ -58,6 +56,7 @@ import { migrateSqlite, type SqliteMigrationBundle } from '@fabrika/db/sqlite-mi
 import { layoutFreeSqlite } from '@fabrika/platform-node/sql'
 import { jsonResponse } from '../errors.js'
 import { method } from './bindings.js'
+import { readPage } from './dump-page.js'
 import type { MaintenanceBarrier, TurnStep } from './maintenance.js'
 import type { OpsTarget } from './ops.js'
 
@@ -323,17 +322,13 @@ function readSeededTables(storage: SqliteStorage, plan: readonly OpsDumpTablePla
 		let after: string | null = null
 		for (;;) {
 			const page = readPage(storage, table, after)
-			rows += page.length
-			hash = foldOpsTableHash(hash, page.map((row) => encodeOpsDumpRow(row)))
-			stableHash = foldOpsTableHash(stableHash, page.map((row) => encodeOpsDumpRow(opsStableRow(table, row))))
-			const last = page.at(-1)?.[0]
-			if (page.length < OPS_DUMP_PAGE_ROWS) {
+			rows += page.rows.length
+			hash = foldOpsTableHash(hash, page.rows.map((row) => encodeOpsDumpRow(row.values)))
+			stableHash = foldOpsTableHash(stableHash, page.rows.map((row) => encodeOpsDumpRow(opsStableRow(table, row.values))))
+			if (page.last) {
 				return { name: table.name, rows, hash, stableHash }
 			}
-			if (last?.type !== 'integer') {
-				throw new Error('a full page did not end with a rowid')
-			}
-			after = last.value
+			after = page.rows.at(-1)?.rowid ?? after
 		}
 	})
 }
@@ -481,10 +476,17 @@ async function linkPart(target: ImportTarget, source: OpsDumpSource, manifest: O
 }
 
 /**
- * Reads the loaded tables back from `cursor` with the producer's projection and fold, at most a part's row bound per
- * step, and compares each finished table with the manifest. A verification starts at `null`; any other cursor must be
- * the one the marker records this verification handed out last, or the one its last step was sent, whose answer it
- * repeats. It writes no row: only its progress, into the marker, which a mismatch clears.
+ * About how many bytes of lines one verify step reads and hashes. Two gigabytes took a Durable Object 30 seconds of CPU,
+ * the most a request gets, so a step of this size takes about two.
+ */
+export const OPS_IMPORT_VERIFY_MAX_BYTES = 128 * 1024 * 1024
+
+/**
+ * Reads the loaded tables back from `cursor` with the producer's projection and fold, at most a part's row bound and
+ * about `OPS_IMPORT_VERIFY_MAX_BYTES` per step, and compares each finished table with the manifest. A verification
+ * starts at `null`; any other cursor must be the one the marker records this verification handed out last, or the one
+ * its last step was sent, whose answer it repeats. It writes no row: only its progress, into the marker, which a
+ * mismatch clears.
  */
 function verify(
 	storage: ImportStorage,
@@ -522,25 +524,26 @@ function verify(
 		table === undefined ? null : { table: table.name, after: null, rows: 0, hash: OPS_EMPTY_TABLE_HASH }
 	let current = cursor ?? startOf(order[0])
 	const finished: OpsDumpTable[] = []
-	let budget = OPS_DUMP_PART_MAX_ROWS
-	while (current !== null && budget > 0) {
+	let rows = 0
+	let bytes = 0
+	while (current !== null && rows < OPS_DUMP_PART_MAX_ROWS && bytes < OPS_IMPORT_VERIFY_MAX_BYTES) {
 		const expected = order[index]
 		if (expected === undefined) {
 			throw new Error('a verify cursor past the last table of the manifest')
 		}
 		const page = readPage(storage, planned(tables, expected.name), current.after)
-		const last = page.at(-1)?.[0]
 		current = {
 			table: expected.name,
-			after: last?.type === 'integer' ? last.value : current.after,
-			rows: current.rows + page.length,
-			hash: foldOpsTableHash(current.hash, page.map((row) => encodeOpsDumpRow(row))),
+			after: page.rows.at(-1)?.rowid ?? current.after,
+			rows: current.rows + page.rows.length,
+			hash: foldOpsTableHash(current.hash, page.rows.map((row) => encodeOpsDumpRow(row.values))),
 		}
-		budget -= page.length
+		rows += page.rows.length
+		bytes += page.bytes
 		if (current.rows > expected.rows) {
 			return mismatch(expected.name)
 		}
-		if (page.length < OPS_DUMP_PAGE_ROWS) {
+		if (page.last) {
 			if (current.rows !== expected.rows || current.hash !== expected.hash) {
 				return mismatch(expected.name)
 			}
@@ -558,13 +561,6 @@ function verify(
 /** A cursor as the marker records it: its fields in a fixed order, whatever order a request named them in. */
 function cursorKey(cursor: OpsDumpCursor): string {
 	return JSON.stringify([cursor.table, cursor.after, cursor.rows, cursor.hash])
-}
-
-/** One keyset page of `table` after the rowid `after`: each row its rowid, then its columns, as the producer reads them. */
-export function readPage(storage: SqliteStorage, table: OpsDumpTablePlan, after: string | null): (readonly OpsDumpValue[])[] {
-	const condition = after === null ? '' : `WHERE ${quote(table.keyset)} > CAST(? AS INTEGER)`
-	const query = (sql: string) => after === null ? storage.sql.exec(sql).toArray() : storage.sql.exec(sql, after).toArray()
-	return readOpsDumpPage(query, table, condition, OPS_DUMP_PAGE_ROWS).map((row) => row.values)
 }
 
 /**

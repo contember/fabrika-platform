@@ -213,7 +213,7 @@ const [MINE, ANN] = ['m'.repeat(22), 'ann']
 const names = new Map(
 	Object.values(live).flatMap(({ streams }) => streams.map(({ name }) => name))
 		.flatMap((stream) => [EVERYWHERE, topicNode('room', ['a'])].flatMap((node) => [topicOf(stream, node), topicOf(stream, node, ANN)]))
-		.map((name) => [new LiveKeys([Buffer.from(KEY, 'base64url')]).topics([name])[0] ?? '', name] as const),
+		.map((name) => [new LiveKeys([Buffer.from(KEY, 'base64url')], '').topics([name])[0] ?? '', name] as const),
 )
 
 /** A hub that keeps what it is told, and can be away. */
@@ -793,7 +793,7 @@ function telling(
 	const unanswered: string[] = []
 	let gone = 0
 	const teller = new LiveTeller({
-		to: { hub, keys: new LiveKeys([Buffer.from(KEY, 'base64url')]) },
+		to: { hub, keys: new LiveKeys([Buffer.from(KEY, 'base64url')], '') },
 		tables,
 		standing: 'mine',
 		data: { ...unused, direct: () => sessionOf(sqlite) },
@@ -919,6 +919,27 @@ test('whoever asks waits for the round that takes its row, and not for those tha
 	await others
 	await Promise.all(more)
 }, 60_000)
+
+test('a row that is written all the time keeps nobody who wrote it for longer than a round may take', async () => {
+	let writing = true
+	const others: Promise<void>[] = []
+	const { change } = telling(async () => {
+		// Marked anew before the round is over, so it is never seen as asked about.
+		if (writing) others.push(change('busy'))
+		await Bun.sleep(5)
+		return []
+	})
+	const mine = change('busy').then(() => 'over')
+	expect(await Promise.race([mine, Bun.sleep(500)])).toBeUndefined()
+	setSystemTime(Date.now() + 31_000)
+	try {
+		expect(await Promise.race([mine, Bun.sleep(5_000)])).toBe('over')
+	} finally {
+		writing = false
+		setSystemTime()
+	}
+	await Promise.all(others)
+}, 20_000)
 
 test('a row that two pages changed is news to both, and one that one page changed says so', async () => {
 	const [asked, first] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]

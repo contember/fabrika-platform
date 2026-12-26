@@ -294,7 +294,7 @@ export interface TestSeeding {
 export interface TestDatabase extends TestSeeding {
 	/** The connection `boot` binds the data layer to: on Postgres the runtime role on the migrated schema; on SQLite the database itself. */
 	readonly database: Database
-	/** The migrated schema: `app_test_<hex>` on Postgres, `main` on SQLite. */
+	/** The migrated schema: `app_test_<database OID>_<hex>` on Postgres, `main` on SQLite. */
 	readonly schema: string
 	/** Closes the connections and drops the schema and its roles (on SQLite: closes the in-memory database). */
 	close(): Promise<void>

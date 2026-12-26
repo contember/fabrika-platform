@@ -9,7 +9,7 @@ import type { Schema, SchemaOutput } from '../contract/define'
 import { zodOf } from '../schema/data-schema'
 import { type FabrikaError, toFabrikaError } from './errors'
 import { parentOf, prefixOf, useFabrika } from './provider'
-import type { PagesEntry, QueryEntry } from './store'
+import type { PagesEntry, QueryEntry, QueryStore } from './store'
 import type { InputArgument, InvalidateTarget, PagedProcedure, PageInput, TypedProcedure } from './types'
 
 /** Pass as the input to wait: the query sends nothing until its input is known. */
@@ -179,7 +179,7 @@ export type DownloadArgument<I> = DownloadInput<I>[0]
 export function useDownload<I>(procedure: AttachmentProcedure<I> | FileProcedure<I>): MutationState<DownloadArgument<I>, DownloadedFile> {
 	const fabrika = useFabrika('useDownload')
 	const run = useMemo(() => fabrika.attachment(procedure, 'useDownload'), [fabrika, procedure])
-	return useRun(run, NOTHING_AFTER)
+	return useRun(fabrika.store, run, NOTHING_AFTER)
 }
 
 /**
@@ -218,18 +218,36 @@ export interface MutationOptions<T> {
 
 type RunState<T> = Pick<MutationState<unknown, T>, 'status' | 'data' | 'error'>
 
+const NOT_RUN = Object.freeze({ status: 'idle', data: undefined, error: null } as const)
+
+const EMPTIED: FabrikaError = {
+	kind: 'other',
+	message: 'the page was emptied while the call was under way, so what became of it is not known',
+	status: 0,
+}
+
 /**
  * The state machine of a call a person starts: pending, then its answer or its refusal, then what it invalidates. When
- * calls overlap, only the latest one's outcome becomes the state, and `pending` holds while any of them runs.
+ * calls overlap, only the latest one's outcome becomes the state, and `pending` holds while any of them runs. Once the
+ * page is emptied, as for another person, nothing shows of a call that began before.
  */
-function useRun<I, T>(run: (input: I) => Promise<T>, after: () => Promise<void>, onSuccess?: (data: T) => void): MutationState<I, T> {
-	const [state, setState] = useState<RunState<T>>({ status: 'idle', data: undefined, error: null })
-	const [running, setRunning] = useState(0)
+function useRun<I, T>(
+	store: QueryStore,
+	run: (input: I) => Promise<T>,
+	after: () => Promise<void>,
+	onSuccess?: (data: T) => void,
+): MutationState<I, T> {
+	const subscribe = useCallback((listener: () => void) => store.onWipe(listener), [store])
+	const emptied = useSyncExternalStore(subscribe, () => store.emptied, () => store.emptied)
+	// Both of the time since the page was emptied `of` times.
+	const [state, setState] = useState<RunState<T> & { readonly of: number }>({ ...NOT_RUN, of: emptied })
+	const [running, setRunning] = useState({ calls: 0, of: emptied })
 	const latest = useRef(0)
 	const mutate = useCallback(async (input: I): Promise<MutationResult<T>> => {
 		const call = ++latest.current
-		setRunning((count) => count + 1)
-		setState({ status: 'pending', data: undefined, error: null })
+		const of = store.emptied
+		setRunning((before) => ({ calls: (before.of === of ? before.calls : 0) + 1, of }))
+		setState({ status: 'pending', data: undefined, error: null, of })
 		try {
 			let data: T
 			try {
@@ -238,23 +256,26 @@ function useRun<I, T>(run: (input: I) => Promise<T>, after: () => Promise<void>,
 				const error = toFabrikaError(refusal)
 				// A conflict means the rows changed under the page: refetch them, so a form reseeds from the current version.
 				if (error.kind === 'conflict') await after()
-				if (call === latest.current) setState({ status: 'error', data: undefined, error })
+				if (of !== store.emptied) return { ok: false, error: EMPTIED }
+				if (call === latest.current) setState({ status: 'error', data: undefined, error, of })
 				return { ok: false, error }
 			}
 			await after()
-			if (call === latest.current) setState({ status: 'success', data, error: null })
+			if (of !== store.emptied) return { ok: false, error: EMPTIED }
+			if (call === latest.current) setState({ status: 'success', data, error: null, of })
 			onSuccess?.(data)
 			return { ok: true, data }
 		} finally {
-			setRunning((count) => count - 1)
+			setRunning((before) => before.of === of ? { calls: before.calls - 1, of } : before)
 		}
-	}, [run, after, onSuccess])
+	}, [store, run, after, onSuccess])
 	const reset = useCallback(() => {
 		latest.current++
-		setState({ status: 'idle', data: undefined, error: null })
-	}, [])
-	const status = running > 0 ? 'pending' : state.status
-	return { ...state, status, pending: running > 0, mutate, reset }
+		setState({ ...NOT_RUN, of: store.emptied })
+	}, [store])
+	const pending = running.of === emptied && running.calls > 0
+	const { status, data, error } = state.of === emptied ? state : NOT_RUN
+	return { status: pending ? 'pending' : status, data, error, pending, mutate, reset }
 }
 
 /**
@@ -277,7 +298,7 @@ export function useMutation<I, O extends Schema>(
 		options.invalidates,
 	])
 	const after = useCallback(() => fabrika.store.invalidate(prefixes), [fabrika, prefixes])
-	return useRun(run, after, options.onSuccess)
+	return useRun(fabrika.store, run, after, options.onSuccess)
 }
 
 /**
@@ -288,7 +309,7 @@ export function useAction<I, T>(run: (input: I) => Promise<T>, options: Mutation
 	const fabrika = useFabrika('useAction')
 	const prefixes = useMemo(() => (options.invalidates ?? []).map(prefixOf), [options.invalidates])
 	const after = useCallback(() => fabrika.store.invalidate(prefixes), [fabrika, prefixes])
-	return useRun(run, after, options.onSuccess)
+	return useRun(fabrika.store, run, after, options.onSuccess)
 }
 
 /** Refetches every shown query under the procedures or groups given, and forgets the cached rest. */

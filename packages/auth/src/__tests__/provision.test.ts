@@ -1,6 +1,6 @@
 import type { AppSchema } from '@fabrika/auth-core'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
-import { reconcileSchema, ReconcileSchemaError } from '../provision'
+import { type ReconciledSchema, reconcileSchema, ReconcileSchemaError, type RelationOnlyRemoval } from '../provision'
 
 // reconcileSchema goes over the global fetch (HTTP to the admin origin). We spy on fetch, capture
 // the outgoing request, and drive the response status — no network, no `as` casts.
@@ -67,6 +67,63 @@ describe('reconcileSchema', () => {
 		expect(req.url).toBe('https://iam.example.com/admin/apps/opice/schema')
 		expect(req.method).toBe('PUT')
 		expect(req.body).toEqual(SCHEMA)
+	})
+
+	test('tells what IAM took from stored grants, and says so when its answer cannot be read', async () => {
+		const removal: RelationOnlyRemoval = { kind: 'grant', id: 'g1', actions: ['report.read'], left: [] }
+		const told: ReconciledSchema[] = []
+		const call = {
+			url: 'https://iam.example.com',
+			app: 'opice',
+			schema: { ...SCHEMA, relationActions: [{ action: 'report.read' }] },
+			onReconciled: (reconciled: ReconciledSchema) => void told.push(reconciled),
+		}
+		for (
+			const body of [
+				{ app: 'opice', relationOnlyRemovals: [{ ...removal, principalId: 'p1' }] },
+				{ app: 'opice' },
+				{ relationOnlyRemovals: 'none' },
+				null,
+			]
+		) {
+			stubFetch(200, body)
+			await reconcileSchema(call)
+			restore?.()
+		}
+		// IAM leaves the field out when it took nothing. The last two stored the schema too, and what it took stays unread.
+		expect(told.map(({ relationOnlyRemovals }) => relationOnlyRemovals)).toEqual([[removal], [], null, null])
+		// A schema without such an action takes nothing, whatever the answer looks like.
+		stubFetch(200, null)
+		await reconcileSchema({ ...call, schema: SCHEMA })
+		expect(told.at(-1)).toEqual({ relationOnlyRemovals: [] })
+	})
+
+	test('asks IAM to keep the grants that name a relation-only action, and is told of none', async () => {
+		const told: ReconciledSchema[] = []
+		const spy = stubFetch(200, null)
+		await reconcileSchema({
+			url: 'https://iam.example.com',
+			app: 'opice',
+			schema: { ...SCHEMA, relationActions: [{ action: 'report.read' }] },
+			keepDirectHolds: true,
+			onReconciled: (reconciled) => void told.push(reconciled),
+		})
+		expect(captured(spy).url).toBe('https://iam.example.com/admin/apps/opice/schema?directHolds=keep')
+		expect(told).toEqual([{ relationOnlyRemovals: [] }])
+	})
+
+	test('tells it also when the origins then fail to register: a repeat of the schema finds nothing left to take', async () => {
+		const removal: RelationOnlyRemoval = { kind: 'policy', id: 'readers', actions: ['report.read'], left: [] }
+		const told: ReconciledSchema[] = []
+		stubFetchSequence({ status: 200, body: { relationOnlyRemovals: [{ ...removal, principalId: null }] } }, { status: 503 })
+		await expect(reconcileSchema({
+			url: 'https://iam.example.com',
+			app: 'opice',
+			schema: { ...SCHEMA, relationActions: [{ action: 'report.read' }] },
+			returnOrigins: ['https://opice.example.com'],
+			onReconciled: (reconciled) => void told.push(reconciled),
+		})).rejects.toMatchObject({ status: 503 })
+		expect(told).toEqual([{ relationOnlyRemovals: [removal] }])
 	})
 
 	test('forwards the admin key as an Authorization: Bearer header when provided', async () => {

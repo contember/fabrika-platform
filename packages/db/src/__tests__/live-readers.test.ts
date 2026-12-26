@@ -8,6 +8,7 @@ import { SQL } from 'bun'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
 import { type Database, runFixedStatement, sessionOf, type SqlDialect } from '../database'
+import { DatabaseError } from '../errors'
 import { liveChanges } from '../live-changes'
 import { LIVE_READERS, LIVE_READERS_MS, type Told, toldOf } from '../live-readers'
 import { type LiveTables, liveTables } from '../live-tables'
@@ -361,6 +362,25 @@ test.skipIf(url === undefined)('nor is one who lost it before the write that mar
 		expect(stable(named.flat())).toEqual(heard('bob'))
 	} finally {
 		await other.close()
+		await world.close()
+	}
+})
+
+test.skipIf(url === undefined)('an end told by a key that its column takes no more is the end of everybody, and holds nothing up', async () => {
+	const world = await openWorldOnPostgres('integer')
+	try {
+		await world.commit(BOOK, "insert into loans values (1, 'ann')")
+		const loans = live['books']
+		if (loans === undefined) throw new Error('no books')
+		const access = [{ person: 'loan', through: { table: 'loans', key: 'book_id', column: 'who' }, when: null, columns: [], expires: null }]
+		const lost = async (key: string) => await toldOf({ ...live, books: { ...loans, access } }, [`-loans.book_id.who=${key}`]).lost?.(sessionOf(world))
+		expect(await lost('1')).toEqual(['ann'])
+		// Written while the column was another type.
+		expect(await lost('b-1')).toBeNull()
+		// What is no fault of the key is tried again.
+		await world.commit('drop view borrowers', 'drop table loans')
+		expect(await lost('1').catch((error: unknown) => error)).toBeInstanceOf(DatabaseError)
+	} finally {
 		await world.close()
 	}
 })

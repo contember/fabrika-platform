@@ -1,30 +1,41 @@
-# `bun run check:ci` (scripts/check-ci.ts) runs these steps locally; scripts/__tests__/check-ci.test.ts keeps the two equal.
+# `bun run check:local` (scripts/check-local.ts) runs the quality and build jobs and the pack locally; everything else runs only here.
 name: CI
 
 on:
   push:
-    branches: [main, 'channel/**']
+    # A release commit is tagged only once its push run is green (`bun run release:tag`), a hotfix's too.
+    branches: [main, 'channel/**', 'hotfix/**']
   pull_request:
     branches: [main, 'channel/**']
   workflow_call:
-  # Nightly, the test matrix adds every other supported PostgreSQL major.
+  # Nightly, the test matrix adds every other supported PostgreSQL major, and the scan and local stack jobs run.
   schedule:
     - cron: '23 3 * * *'
+  # The nightly run by hand: `gh workflow run ci.yml`. The input tells it from another workflow's dispatch that calls this
+  # one: a called workflow sees its caller's event, but not its inputs.
+  workflow_dispatch:
+    inputs:
+      nightly:
+        description: Run what the nightly run does
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  # The event keeps a push to main from cancelling the nightly run of main, and the other way round.
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # The event keeps a push to main from cancelling the nightly run of main, and the other way round. A pushed commit has a
+  # group of its own, so the next push does not cancel the run a release tag of that commit waits for.
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # Nightly only: a push run of main that already passed this commit ran every job but the extra PostgreSQL majors, so
-  # the nightly run then runs only those. An unanswered query counts as not passed: the nightly run then runs everything.
+  # Nightly only: a push run of main that already passed this commit ran every job but the extra PostgreSQL majors, the
+  # ClamAV scan and the local stack's walk, so the nightly run then runs only those. An unanswered query counts as not
+  # passed: the nightly run then runs everything.
   nightly-gate:
     name: Nightly gate
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || inputs.nightly
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -94,7 +105,7 @@ jobs:
         # The gate (pull requests, pushes, release tags) runs the major Zerops runs. The nightly run adds 17, the local
         # stack's major; `pg-catalog-names.ts` is the union of both.
         # When main's push run already passed the commit, the nightly run tests 17 alone.
-        postgres: ${{ fromJSON(github.event_name == 'schedule' && (needs.nightly-gate.outputs.tested == 'true' && '["17"]' || '["17","18"]') || '["18"]') }}
+        postgres: ${{ fromJSON((github.event_name == 'schedule' || inputs.nightly) && (needs.nightly-gate.outputs.tested == 'true' && '["17"]' || '["17","18"]') || '["18"]') }}
         # The serial main suite takes 10–16 minutes on one runner; `--shard` with `--timings` splits its files by measured time.
         shard: [1, 2, 3, 4]
     services:
@@ -163,8 +174,8 @@ jobs:
       - name: Run a shard of the main suite
         run: bun run test:unit --shard=${{ matrix.shard }}/4 --timings=test-timings.json
 
-      # The isolated suites, spread over the shards by their measured time (36, 25, 13 and 10 s; the postgres.js run adds
-      # about 35 s to shard 4, the PgBouncer run about 15 s to shard 3).
+      # The isolated suites, spread over the shards by their measured time (36, 25, 13 and 10 s; shard 3 also takes
+      # the postgres.js run, about 50 s, and the PgBouncer run, about 20 s).
       - name: Run the builder suite
         if: matrix.shard == 1
         run: bun run test:builder
@@ -183,14 +194,14 @@ jobs:
         if: matrix.shard == 3
         run: bun run test:pooler
 
+      # The data layer's suites and the app's job suites again over postgres.js, the driver a Worker reaches Hyperdrive with.
+      - name: Run the data layer suites over postgres.js
+        if: matrix.shard == 3
+        run: bun run test:postgres-js
+
       - name: Run the example suites
         if: matrix.shard == 4
         run: bun run test:examples
-
-      # The data layer's suites and the app's job suites again over postgres.js, the driver a Worker reaches Hyperdrive with.
-      - name: Run the data layer suites over postgres.js
-        if: matrix.shard == 4
-        run: bun run test:postgres-js
 
   build:
     name: Build deployable artifacts
@@ -215,7 +226,8 @@ jobs:
         run: bun run --filter @fabrika/proxy build:check
 
   # The namespace proxy's image, as the AWS build makes it: the commit's archive plus a compiled manifest, built by
-  # `packages/proxy/Dockerfile` for linux/amd64 and started once. Nothing is pushed and no registry is logged in to.
+  # `packages/proxy/Dockerfile` for linux/amd64 and started once. Its Caddy then runs the proxy's live suites, which skip
+  # in the test job. Nothing is pushed and no registry is logged in to.
   proxy-image:
     name: Build the proxy image
     needs: nightly-gate
@@ -232,7 +244,7 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build and start the proxy image
+      - name: Build and start the proxy image, and run the live suites on its Caddy
         run: bun run --filter @fabrika/provider-aws proxy-image:check
 
   # The platform services' image of each cloud that builds one: AWS's, then Azure's, which shares its layers, and Google
@@ -350,3 +362,67 @@ jobs:
 
       - name: Check the Google Cloud installation's OpenTofu module
         run: bun run --filter @fabrika/provider-gcp tofu:check
+
+  # Nightly only: the image and its fresh signatures are a download of hundreds of megabytes, and what can break here
+  # without a change of ours is ClamAV. It runs also for a commit main's push run passed, because no push run has it.
+  clamscan:
+    name: Scan files with a real ClamAV
+    needs: nightly-gate
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.nightly) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+    env:
+      FABRIKA_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run the file scan's suites
+        run: bun run test:clamscan
+
+  # Nightly only: every plane as a real process in the Docker stack, from a signed push to a served application
+  # (docs/reference/local-development.md).
+  local-smoke:
+    name: Walk the local stack end to end
+    needs: nightly-gate
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.nightly) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Start the local stack
+        run: bun run local:up
+
+      - name: Run the smoke
+        run: bun run local:smoke
+
+      # Every credential in these logs was generated for this run.
+      - name: Show the end of each container's log
+        if: failure()
+        run: docker ps --all --quiet | xargs --max-args=1 docker logs --tail 80

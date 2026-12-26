@@ -10,7 +10,9 @@ import {
 } from '@fabrika/auth-core'
 import { FRAMEWORK_RELEASE_PATTERN } from '@fabrika/provider-contract'
 import { z } from 'zod'
+import { DATA_JURISDICTIONS, type DataJurisdiction, type DataJurisdictionInForce, dataJurisdictionInForceSchema } from './data-jurisdiction'
 import { isNamePrefix } from './platform-names'
+import { holdsProvisioningCredential, mayBeProvisioningUrl } from './provisioning-credential'
 
 /** How the runner, and the check step after the tests, install a checkout: the dependencies its `bun.lock` pins. */
 export const CHECKOUT_INSTALL_ARGS: readonly string[] = ['install', '--frozen-lockfile']
@@ -191,6 +193,13 @@ export interface RunnerApprovedAccess {
 	 * from the job's secrets alone.
 	 */
 	readonly provisioningSecret?: string
+	/**
+	 * The installation's data jurisdiction (ADR-0113), with the exceptions that may name this deployment. Absent without one.
+	 * A runner older than the field refuses the job, since this object is strict, rather than create storage outside.
+	 */
+	readonly dataJurisdiction?: DataJurisdictionInForce
+	/** The jurisdiction the environment's objects were created in, as Control records it; absent for none. */
+	readonly objectJurisdiction?: DataJurisdiction
 }
 
 export const runnerApprovedAccessSchema = z.object({
@@ -203,6 +212,8 @@ export const runnerApprovedAccessSchema = z.object({
 	namePrefix: z.string().min(1).refine(isNamePrefix).optional(),
 	storage: z.literal('postgres').optional(),
 	provisioningSecret: z.string().regex(PROVISIONING_SECRET_NAME).optional(),
+	dataJurisdiction: dataJurisdictionInForceSchema.optional(),
+	objectJurisdiction: z.enum(DATA_JURISDICTIONS).optional(),
 })
 	.strict()
 	.transform((access, context): RunnerApprovedAccess => {
@@ -221,6 +232,8 @@ export const runnerApprovedAccessSchema = z.object({
 			...(access.namePrefix === undefined ? {} : { namePrefix: access.namePrefix }),
 			...(access.storage === undefined ? {} : { storage: access.storage }),
 			...(access.provisioningSecret === undefined ? {} : { provisioningSecret: access.provisioningSecret }),
+			...(access.dataJurisdiction === undefined ? {} : { dataJurisdiction: access.dataJurisdiction }),
+			...(access.objectJurisdiction === undefined ? {} : { objectJurisdiction: access.objectJurisdiction }),
 		}
 	})
 
@@ -275,21 +288,36 @@ export const buildValuesOf = (
 
 /**
  * Why a job cannot run for the database it names, or null: a Postgres job names the secret of its provisioning URL, and
- * no variable of the job carries that name, since variables reach the build sandbox and the URL is a credential.
+ * no variable of the job carries that name, or the URL or its password under another one, since variables reach the build
+ * sandbox and the URL is a credential. The first preview of an environment has no approved access and so names no secret:
+ * its variables are compared with every secret that may be such a URL. The refusal names the variable, never a value.
  */
 export const provisioningSecretRefusal = (
-	job: { readonly vars?: Readonly<Record<string, string>>; readonly approvedAccess?: Pick<RunnerApprovedAccess, 'storage' | 'provisioningSecret'> },
+	job: {
+		readonly vars?: Readonly<Record<string, string>>
+		readonly secrets?: Readonly<Record<string, string>>
+		readonly approvedAccess?: Pick<RunnerApprovedAccess, 'storage' | 'provisioningSecret'>
+	},
 ): string | null => {
 	const access = job.approvedAccess
-	if (access?.storage !== 'postgres') {
-		return access?.provisioningSecret === undefined ? null : 'the job names a provisioning secret without a Postgres database'
+	const name = access?.provisioningSecret
+	if (access !== undefined && access.storage !== 'postgres') {
+		return name === undefined ? null : 'the job names a provisioning secret without a Postgres database'
 	}
-	const name = access.provisioningSecret
-	if (name === undefined) {
+	if (access !== undefined && name === undefined) {
 		return 'the job runs on Postgres and names no provisioning secret: Control runs a newer release than the runner, or an older one'
 	}
-	if (Object.hasOwn(job.vars ?? {}, name)) {
+	if (name !== undefined && Object.hasOwn(job.vars ?? {}, name)) {
 		return `the environment has a variable \`${name}\`, the name of its database's provisioning secret: the provisioning URL is a secret, and variables reach the build; delete the variable and keep the URL as a secret`
+	}
+	for (const [secret, url] of Object.entries(job.secrets ?? {})) {
+		if (name === undefined ? !mayBeProvisioningUrl(url) : secret !== name || url === '') continue
+		const copy = Object.entries(job.vars ?? {}).find(([, value]) => holdsProvisioningCredential(value, url))
+		if (copy !== undefined) {
+			return `the environment's variable \`${
+				copy[0]
+			}\` holds the database credential of the secret \`${secret}\`, its URL or its password, and variables reach the build; delete the variable`
+		}
 	}
 	return null
 }

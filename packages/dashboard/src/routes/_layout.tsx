@@ -64,6 +64,7 @@ const NAV: NavSection[] = [
 			{ to: 'runs', label: 'Deploy runs', description: 'Build and release log', icon: 'runs', match: '/runs' },
 			{ to: 'approvals', label: 'Approvals', description: 'Changes waiting for a person to decide', icon: 'stamp', match: '/approvals' },
 			{ to: 'mail', label: 'Mail', description: 'Relayed mail and its gate', icon: 'mail', match: '/mail' },
+			{ to: 'data', label: 'Data', description: 'The environments whose data you may read', icon: 'database', match: '/data' },
 		],
 	},
 	{
@@ -136,12 +137,16 @@ function isActive(item: NavItem, pathname: string): boolean {
 	return under(item.match, pathname) || (item.also ?? []).some((match) => under(match, pathname))
 }
 
-/** The rail as this caller may use it: a section with no usable page is left out, and Settings when no tile opens. */
+/**
+ * The rail as this caller may use it: a section with no usable page is left out, and Settings when no tile opens. Data is
+ * only in the rail of a caller who cannot open the overview: whoever can reaches data through it and the applications.
+ */
 export function visibleNav(caller: ConsoleCaller): { lead: NavItem | null; sections: NavSection[]; settings: NavItem | null } {
+	const lead = mayOpen(caller, LEAD.to) ? LEAD : null
 	const sections = NAV
-		.map((section) => ({ ...section, items: section.items.filter((item) => mayOpen(caller, item.to)) }))
+		.map((section) => ({ ...section, items: section.items.filter((item) => mayOpen(caller, item.to) && (item.to !== 'data' || lead === null)) }))
 		.filter((section) => section.items.length > 0)
-	return { lead: mayOpen(caller, LEAD.to) ? LEAD : null, sections, settings: mayOpen(caller, SETTINGS.to) ? SETTINGS : null }
+	return { lead, sections, settings: mayOpen(caller, SETTINGS.to) ? SETTINGS : null }
 }
 
 export default function RootLayout() {
@@ -708,11 +713,13 @@ export type WorkspaceGate =
 
 /**
  * What the workspace shows at `pathname`. Hiding is presentation only: each procedure behind a page still decides. The
- * overview needs the whole Delivery plane, so a caller without it starts on the first page they may use.
+ * overview needs the whole Delivery plane, so a caller without it starts on the first page they may use, on Data only
+ * when no other page opens to them.
  */
 export function workspaceGate(caller: ConsoleCaller, pathname: string): WorkspaceGate {
 	const { lead, sections, settings } = visibleNav(caller)
-	const first = lead ?? sections[0]?.items[0] ?? settings
+	const pages = sections.flatMap((section) => section.items)
+	const first = lead ?? pages.find((item) => item.to !== 'data') ?? settings ?? pages[0] ?? null
 	const dataView = DATA_VIEW_PATH.test(pathname)
 	if (dataView && opensDataView(caller.access)) return { kind: 'page' }
 	if (!dataView && managesAppAt(caller, pathname)) return { kind: 'page' }

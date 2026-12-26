@@ -3,7 +3,7 @@
 // version still serves; the whole schema, widenings included, follows once the version is live (`applyApprovedSchema`).
 
 import { appSchemaSchema } from '@fabrika/auth'
-import type { AppLinkMountDef, AppSchema, AppScopeDef, AppWorkloadDef, RoleDef } from '@fabrika/auth-core'
+import type { AppActionDef, AppLinkMountDef, AppSchema, AppScopeDef, AppWorkloadDef, RoleDef } from '@fabrika/auth-core'
 
 /**
  * `none`: the new schema narrows nothing the ahead write may take away. `narrowing`: the running schema with those
@@ -25,6 +25,9 @@ export type Narrowing =
  * IAM revokes a dropped workload's or mount's keys and deletes the membership transport key with the last of them, which
  * no later write restores, so a deploy that fails after this write would leave the running version without them. Each of
  * them grants only actions the roles and keys carry, so the window until the whole write is the one before this change.
+ *
+ * An action `after` holds through a relation only (ADR-0103) stays as `before` has it for the same reason: declaring it
+ * so takes it out of stored grants and custom policies for good. The version being published refuses such a grant itself.
  */
 export function narrowingOf(before: AppSchema, after: AppSchema): Narrowing {
 	// A kept delegation that creates values of a dimension needs its creator role.
@@ -52,7 +55,7 @@ export function narrowingOf(before: AppSchema, after: AppSchema): Narrowing {
 	const workloads = before.workloads?.map((workload) => narrowWorkload(workload, after.workloads ?? [], links ?? {}))
 
 	// An action stays while the new schema declares it, or while something kept from the running one still names it.
-	const named = new Set(after.actions.map((action) => action.action))
+	const named = new Set([...after.actions, ...(after.relationActions ?? [])].map((action) => action.action))
 	const keep = (action: string | undefined): void => {
 		if (action !== undefined) named.add(action)
 	}
@@ -70,10 +73,15 @@ export function narrowingOf(before: AppSchema, after: AppSchema): Narrowing {
 	keep(before.members?.manage)
 	keep(before.members?.list)
 
+	const kept = (action: AppActionDef): boolean => named.has(action.action)
+	const relationActions = (before.relationActions ?? []).filter(kept)
+
+	const { relationActions: _held, ...rest } = before
 	const narrowed: AppSchema = {
-		...before,
+		...rest,
 		scopes,
-		actions: before.actions.filter((action) => named.has(action.action)),
+		actions: before.actions.filter(kept),
+		...(relationActions.length === 0 ? {} : { relationActions }),
 		roles,
 		...(links === undefined ? {} : { links }),
 		...(workloads === undefined ? {} : { workloads }),

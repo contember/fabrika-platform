@@ -6,6 +6,7 @@ import { ConfirmDialog } from '../../../components/ConfirmDialog'
 import { DecisionFailureNotice, StepUpHint } from '../../../components/DecisionFailureNotice'
 import { Icon } from '../../../components/Icon'
 import { PasskeyCheckPrompt } from '../../../components/PasskeyCheckPrompt'
+import { reloadable } from '../../../components/Reloadable'
 import { Chip, type Lamp, Status } from '../../../components/Status'
 import { Words } from '../../../components/Words'
 import { type AccessMapRoleDto, api, ApiError, type ApprovalRequestDto, type ApprovalRequestText } from '../../../lib/api'
@@ -27,7 +28,7 @@ export default createPage()
 		return { request, me: session.principal?.id ?? null }
 	})
 	.route('/approvals/requests/:id')
-	.render(({ data, invalidate }) => <RequestPage request={data.request} me={data.me} onDecided={invalidate} />)
+	.render(reloadable(({ data, invalidate }) => <RequestPage request={data.request} me={data.me} onDecided={invalidate} />))
 
 /**
  * The title says what is asked and where, the decision plate stands under the head while the request waits, and the

@@ -14,7 +14,10 @@ export type LiveCall = () => {
 	readonly answered: (answer: { readonly live?: unknown } | null) => void
 }
 
-/** Changes that come together are one round of reads, and the pages that hear of one do not all ask at once. */
+/**
+ * Changes that come together are one round of reads, and the pages that hear of one do not all ask at once. It is meant for
+ * some hundred pages that show the same thing: a hundred of them ask within this time, a thousand a second.
+ */
 const TOGETHER_MS = 100
 /** A key that changes all the time is read this often. */
 const PACE_MS = 1_000
@@ -54,6 +57,8 @@ interface Read {
 	open: number
 	/** Nobody tells of all of it. */
 	poll: boolean
+	/** Its last request got no answer: the server is in trouble or has too much to do, so only the clock asks again. */
+	failed: boolean
 	/** What it shows is the person's until then only. */
 	ends: number | null
 	/** The same of the read before, which the page goes on showing until it has all of this one. */
@@ -156,6 +161,7 @@ export class LiveReads {
 			calm: this.#writes === 0,
 			open: 0,
 			poll: false,
+			failed: false,
 			ends: null,
 			before: found === undefined ? null : endOf(found),
 			grants: [],
@@ -316,6 +322,7 @@ export class LiveReads {
 					return
 				}
 				this.#person = granted?.person ?? this.#person
+				read.failed = answer === null
 				if (answer !== null) found.shown = read
 				const grant = answer === null ? null : this.#taken(read, ticket, granted?.topics ?? null, at)
 				if (grant === null) {
@@ -356,7 +363,7 @@ export class LiveReads {
 
 	#lookSoon(): void {
 		if (this.#looks) return
-		if ([...this.#keys.values()].some(({ last, changed }) => changed > last.order)) this.#lookAfter(this.#ports.random() * TOGETHER_MS)
+		if ([...this.#keys.values()].some(({ last, changed }) => changed > last.order && !last.failed)) this.#lookAfter(this.#ports.random() * TOGETHER_MS)
 	}
 
 	#lookAfter(ms: number): void {
@@ -374,7 +381,7 @@ export class LiveReads {
 		let next = Number.POSITIVE_INFINITY
 		for (const [key, { last, changed }] of this.#keys) {
 			// What is under way is read again once it is answered: a store shows the answer of its last request only.
-			if (changed < last.order || (last.open > 0 && now - last.sentAt < READ_MS)) continue
+			if (changed < last.order || last.failed || (last.open > 0 && now - last.sentAt < READ_MS)) continue
 			const from = Math.max(free, last.at + PACE_MS)
 			if (from <= now) keys.add(key)
 			else next = Math.min(next, from)

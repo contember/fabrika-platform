@@ -189,7 +189,11 @@ describe('device authorization', () => {
 			redemptionVerifier,
 			consentId: approval.consent.consentId,
 		}, 'device-contract-exchange')
-		expect(exchanged).toEqual({ ok: false, reason: 'authority_lost' })
+		expect(exchanged).toEqual({
+			ok: false,
+			reason: 'authority_lost',
+			problem: 'a contract application lists exact actions, not the wildcard: deploy.*',
+		})
 		expect(count('grants')).toBe(grants)
 		expect(count('credentials')).toBe(0)
 	})

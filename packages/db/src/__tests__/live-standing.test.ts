@@ -240,7 +240,7 @@ test('an id of a dimension without a table is a node only as a column of any typ
 	))
 	const session = sessionOf({ database: openSqlite(bunSqliteStorage()) })
 	const known = async (...values: readonly string[]) => {
-		const standing = await standingOf(unowned, {}, session, { principal: ANN, relations: [], grants: [{ dimension: 'firm', values }] }, new Date(), 10)
+		const standing = await standingOf(unowned, {}, session, { principal: ANN, relations: [], grants: [{ dimension: 'firm', values }] }, new Date(), 20)
 		return Object.keys(standing?.nodes['firm'] ?? {}).sort()
 	}
 	const asStored = ['-7', '0', '42', 'ACME', 'acme 1', 'o/1~', '0xyz', '1e', 'e2', '1.2.3', '2026-01-02', FIRM]

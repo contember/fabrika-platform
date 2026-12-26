@@ -420,7 +420,7 @@ interface KitContract {
 const compiled = new WeakMap<object, { readonly tables: object; readonly kit: KitContract }>()
 
 /** `app`'s contract compiled and hashed once per process, and its endpoint table built once, however many test files boot it. */
-function compiledOnce(app: ContractImplementation): KitContract {
+export function compiledOnce(app: ContractImplementation): KitContract {
 	const tables = app.database?.tables ?? NO_TABLES
 	const cached = compiled.get(app.contract)
 	if (cached !== undefined && cached.tables === tables) return cached.kit
@@ -468,12 +468,25 @@ export function standInIamKit<C extends AnyContract>(
 	return { kit, standIn }
 }
 
+/** The runs a `ctx.kick` started. One a job kicked counts as part of that job's run, which waits for it. */
+export interface KickedRuns {
+	/** Whether one a request kicked still runs. */
+	running(): boolean
+	/** Resolves once none a request kicked runs any more. */
+	ended(): Promise<void>
+	/** Cancels every one, as the process's own stop does; no kick starts a run after it. */
+	stop(): void
+}
+
 /** A booted kit, and its stand-in IAM unless it was given a membership transport. */
 export interface BootedTestKit<C extends AnyContract> {
 	readonly kit: TestKit<C>
 	readonly standIn: KitMembership | null
 	/** The caller `value` is when `testCaller` or `acceptInvitation` of this kit made it; `undefined` for any other value. */
 	callerOf(value: unknown): TestCaller | undefined
+	/** One run of any job by its name, which waits for no kicked run, unlike `kit.runJob`: only its lease keeps two apart. */
+	runScheduledJob(name: string, options?: JobRunOptions): Promise<JobRunResult>
+	readonly kicked: KickedRuns
 }
 
 /** What only `fabrika app dev`'s kit boots with, never a test's. */
@@ -605,7 +618,7 @@ export function bootTestKit<C extends AnyContract>(
 	const liveParts: LiveKitParts = {
 		hub: recordedLive,
 		get keys() {
-			const keys = readLiveKeys(liveKeys, [])
+			const keys = readLiveKeys(liveKeys, compiledContract.digest, [])
 			if (artifact.realtime !== true || keys === null) {
 				throw new Error('kit.live is for a contract with live queries: defineVocabulary({ realtime: true })')
 			}
@@ -1252,5 +1265,7 @@ export function bootTestKit<C extends AnyContract>(
 		}),
 		standIn,
 		callerOf: (value) => [...memberships.keys()].find((caller) => caller === value),
+		runScheduledJob: (name, runOptions) => call(async () => await application.jobs.run(name, runOptions)),
+		kicked: { running: () => background.size > 0, ended: drainBackground, stop: () => application.stopKicks() },
 	}
 }

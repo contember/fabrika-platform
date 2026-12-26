@@ -69,15 +69,23 @@ export function connectLive(options: ConnectLiveOptions): PageConnection {
 	const send: RpcFetch = options.fetch ?? ((input, init) => fetch(input, init))
 	const person = new PagePerson()
 	const callerUrl = joinPath(options.spa ?? '/', PAGE_CALLER_FILE)
+	/** Whether the document that says for whom the page began to read did not come. */
+	let unnamed = false
 	const begins = async (): Promise<void> => {
 		const learned = person.begins()
-		learned(await callerAt(callerUrl, send))
+		unnamed = false
+		const caller = await callerAt(callerUrl, send)
+		learned(caller)
+		unnamed = caller === undefined
 	}
 	const { drop } = options
 	const client = new LiveClient({
 		async whose(): Promise<WhosePage> {
 			const learned = person.asks()
 			return learned(await callerAt(callerUrl, send))
+		},
+		async named() {
+			if (unnamed) await begins()
 		},
 		async refresh(again, due) {
 			try {

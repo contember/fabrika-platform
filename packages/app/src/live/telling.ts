@@ -232,10 +232,12 @@ export class LiveTeller {
 	/**
 	 * Sees to it that the views are asked about `marks`: waits until somebody's round has taken them, and is the next where
 	 * nobody's has. One round at a time in a process, with all that came meanwhile in the next one: however slow a view is,
-	 * it takes one connection. Each waits by a clock of its own: on Workers the round of another request may end with it.
+	 * it takes one connection. Each waits by a clock of its own: on Workers the round of another request may end with it. Nor
+	 * longer than a round may take: a row written all the time is marked anew by writes that wait for it themselves.
 	 */
 	async #ask(marks: readonly string[]): Promise<void> {
-		while (marks.some((mark) => this.#marks.has(mark))) {
+		const until = Date.now() + ASKING_MS
+		while (Date.now() < until && marks.some((mark) => this.#marks.has(mark))) {
 			if (Date.now() >= this.#askingUntil) await this.#round()
 			else await new Promise<void>((resolve) => setTimeout(resolve, ASK_AGAIN_MS))
 		}
