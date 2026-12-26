@@ -1410,7 +1410,7 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   variables, an older deploy); its `scheduled` sends the repair tick there with the `scheduledTime`. Without
   `FABRIKA_PROXY_SECRET` or the binding it forwards nothing. Every stub it asks for, ops included, carries
   `FABRIKA_APPLICATION_LOCATION_HINT` as `locationHint` when it names a hint `parseApplicationLocationHint` knows, and
-  none otherwise; Cloudflare reads it only when it creates the object. With `FABRIKA_APPLICATION_JURISDICTION` it asks
+  none otherwise; Cloudflare reads it only when it creates the object. With `FABRIKA_APPLICATION_JURISDICTION` it sends no hint and asks
   for the stub in that data jurisdiction (`cloudflare/jurisdiction.ts`, ADR-0113), the private service's too, and every
   object class refuses to start in another one than the variable says. A value it does not know throws: the same name
   is another, empty object in each jurisdiction, so never fall back to the plain namespace. Absent, as from an older

@@ -4,10 +4,12 @@
 
 import {
 	type ApplicationObjects,
+	FABRIKA_APPLICATION_JURISDICTION,
 	FABRIKA_APPLICATION_LOCATION_HINT,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
 	FABRIKA_PROXY_SECRET,
+	parseApplicationJurisdiction,
 	parseApplicationLocationHint,
 	parseApplicationObjects,
 } from '@fabrika/auth-core'
@@ -50,9 +52,11 @@ export function applicationObject(env: Readonly<Record<string, unknown>>, name: 
 	if (idFromName === null || get === null) {
 		throw new Error(`the ${CLOUDFLARE_APPLICATION_BINDING} binding is missing; the provider binds the application's Durable Object to its Worker`)
 	}
-	// Cloudflare places an object near its first caller unless told; the hint counts only when the object is created, and
-	// never takes it out of its jurisdiction.
-	const locationHint = parseApplicationLocationHint(env[FABRIKA_APPLICATION_LOCATION_HINT])
+	// Cloudflare places an object near its first caller unless told; the hint counts only when the object is created. A
+	// jurisdiction replaces it (ADR-0113): what Cloudflare does with a hint outside one is not documented.
+	const locationHint = parseApplicationJurisdiction(env[FABRIKA_APPLICATION_JURISDICTION]) === null
+		? parseApplicationLocationHint(env[FABRIKA_APPLICATION_LOCATION_HINT])
+		: null
 	const id = idFromName(name)
 	const stub: unknown = locationHint === null ? get(id) : get(id, { locationHint })
 	// Read, not tested with `in`: a stub answers `fetch` without owning the property.

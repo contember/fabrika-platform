@@ -1,5 +1,5 @@
-// The data jurisdiction of the environment's objects (ADR-0113), over a double of the namespace: neither workerd nor
-// Lopata implements `jurisdiction()`, so only a deployed Worker proves Cloudflare's side.
+// The data jurisdiction of the environment's objects (ADR-0113), over a double of the namespace: workerd's
+// `jurisdiction()` only throws and Lopata has none, so only a deployed Worker proves Cloudflare's side.
 
 import { FABRIKA_APPLICATION_JURISDICTION, FABRIKA_APPLICATION_LOCATION_HINT, FABRIKA_PROXY_SECRET } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
@@ -30,10 +30,13 @@ describe('the Worker asks for the object in the jurisdiction the platform wrote'
 		return asked
 	}
 
-	test('in `eu`, with the hint or without', async () => {
+	test('in `eu`, where a location hint is not sent', async () => {
 		expect(await ask({ [FABRIKA_APPLICATION_JURISDICTION]: 'eu' })).toEqual([['eu', 'application', undefined]])
-		expect(await ask({ [FABRIKA_APPLICATION_JURISDICTION]: 'eu', [FABRIKA_APPLICATION_LOCATION_HINT]: 'weur' })).toEqual([
-			['eu', 'application', { locationHint: 'weur' }],
+		expect(await ask({ [FABRIKA_APPLICATION_JURISDICTION]: 'eu', [FABRIKA_APPLICATION_LOCATION_HINT]: 'wnam' })).toEqual([
+			['eu', 'application', undefined],
+		])
+		expect(await ask({ [FABRIKA_APPLICATION_JURISDICTION]: 'none', [FABRIKA_APPLICATION_LOCATION_HINT]: 'weur' })).toEqual([
+			[null, 'application', { locationHint: 'weur' }],
 		])
 	})
 
