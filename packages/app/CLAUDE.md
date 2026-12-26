@@ -202,7 +202,8 @@ src/
     error-reporting.ts  the page's uncaught errors as Sentry error events to the DSN of that file
                       (not exported; FabrikaProvider starts it)
     live.ts           LiveClient: the page's live connection and its 15 s clock (ADR-0105), over ports that a test replaces
-                      (not exported; FabrikaProvider starts it)
+                      (not exported; FabrikaProvider and connectLive start it)
+    connect-live.ts   connectLive: the same for a page with a store of its own, without React
     transport.ts      RpcError, the login bounce, reading the { result } / { error } envelope or a file
   react/              @fabrika/app/react — browser-safe; React is an optional peer dependency (ADR-0052)
     provider.tsx      FabrikaProvider: the clients by mount, the cache, the caller document, the page's error reporting

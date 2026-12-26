@@ -270,6 +270,10 @@ that says nothing of the person, as of an input that a new release takes no more
 that is gone, takes away what a query showed. A person who has more than 20 pages open keeps the ones they look at: a page whose
 place was taken comes back for it when it is looked at.
 
+**An application whose page keeps what it read in a store of its own starts the same connection** with `connectLive` of
+`@fabrika/app/client`, and says how that store reads again and how it drops everything. When either happens is not its to
+decide. `FabrikaProvider` does the same for the queries of the hooks.
+
 ## Consequences
 
 - **An application may show what others change without a refresh button**, and without a second permission system: the
