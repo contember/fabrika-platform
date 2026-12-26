@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { assertRunnerInstance, type RunnerInstanceIds, runnerInstanceName } from '../runner-key'
+import { assertRunnerInstance, assertRunnerPlace, runnerInstanceId, type RunnerInstanceIds, runnerInstanceName } from '../runner-key'
 
 // Any Worker on the account can bind `RunnerContainer` and address an instance by name. A name keyed with
 // FABRIKA_RUNNER_KEY is what keeps it away from a real run's container (backlog 89).
@@ -7,8 +7,16 @@ import { assertRunnerInstance, type RunnerInstanceIds, runnerInstanceName } from
 const RUN_ID = '0198c0de-0000-7000-8000-000000000001'
 const OTHER_RUN_ID = '0198c0de-0000-7000-8000-000000000002'
 
-const id = (name: string): DurableObjectId => ({ name, toString: () => name, equals: (other) => other.name === name })
-const namespace: RunnerInstanceIds = { idFromName: (name) => id(name) }
+const id = (name: string, jurisdiction?: string): DurableObjectId => ({
+	name,
+	...(jurisdiction === undefined ? {} : { jurisdiction }),
+	toString: () => name,
+	equals: (other) => other.name === name && other.jurisdiction === jurisdiction,
+})
+const namespace: RunnerInstanceIds = {
+	idFromName: (name) => id(name),
+	jurisdiction: (jurisdiction) => ({ idFromName: (name) => id(name, jurisdiction) }),
+}
 
 describe('runnerInstanceName', () => {
 	test('is never the run id, differs per key and per run, and is stable for the same pair', async () => {
@@ -47,5 +55,25 @@ describe('assertRunnerInstance', () => {
 
 	test('an unset key refuses every instance', async () => {
 		await expect(assertRunnerInstance(namespace, id(RUN_ID), undefined, RUN_ID)).rejects.toThrow('FABRIKA_RUNNER_KEY is not configured')
+	})
+})
+
+describe('the data jurisdiction', () => {
+	test("a run's instance is opened in the installation's, and in none without one", async () => {
+		expect((await runnerInstanceId(namespace, 'key-a', RUN_ID, 'eu')).jurisdiction).toBe('eu')
+		expect((await runnerInstanceId(namespace, 'key-a', RUN_ID, undefined)).jurisdiction).toBeUndefined()
+		await expect(runnerInstanceId(namespace, 'key-a', RUN_ID, 'mars')).rejects.toThrow('a jurisdiction this release does not know')
+	})
+
+	test('no job starts in an instance that lies elsewhere', () => {
+		expect(() => assertRunnerPlace(id('a', 'eu'), 'eu')).not.toThrow()
+		expect(() => assertRunnerPlace(id('a'), undefined)).not.toThrow()
+		expect(() => assertRunnerPlace(id('a'), 'eu')).toThrow('in the jurisdiction none, not eu')
+		expect(() => assertRunnerPlace(id('a', 'eu'), undefined)).toThrow('in the jurisdiction eu, not none')
+	})
+
+	test('a run in flight while the setting changes still settles in its own instance', async () => {
+		const name = await runnerInstanceName('key-a', RUN_ID)
+		for (const self of [id(name), id(name, 'eu')]) await expect(assertRunnerInstance(namespace, self, 'key-a', RUN_ID)).resolves.toBeUndefined()
 	})
 })

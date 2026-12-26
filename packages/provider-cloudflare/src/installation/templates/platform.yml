@@ -23,8 +23,8 @@ on:
         default: ''
   push:
     branches: [main]
-    # Only a version bump (or a workflow edit) redeploys — not a README tweak.
-    paths: ['fabrika.ref', '.github/workflows/platform.yml']
+    # Only a version bump, a change of the data jurisdiction or a workflow edit redeploys — not a README tweak.
+    paths: ['fabrika.ref', 'data-jurisdiction.json', '.github/workflows/platform.yml']
 
 concurrency:
   group: platform-deploy

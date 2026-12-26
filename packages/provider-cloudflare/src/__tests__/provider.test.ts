@@ -3493,15 +3493,16 @@ describe('a Worker of the account this installation does not own', () => {
 		expect(stepError(result, 'provision-resources')).toBe(refusal('stage-demo'))
 	})
 
-	test('a platform deploy and a dry run read nothing', async () => {
+	test('a dry run reads nothing, and a platform deploy only whether each Worker it replaces is held to a data jurisdiction', async () => {
 		const seen: string[] = []
 		const cloudflareApi = fakeCloudflareApi({ workers: { 'stage-demo': null }, seen })
 		expect((await deploy(rec, config(), { dryRun: true, managedEnvironment: handed, cloudflareApi })).status).toBe('succeeded')
 		expect(rec.logs).toContain(
 			'  [dry-run] would check that this application owns any existing Worker of stage-demo, stage-demo-proxy, that a new Worker name leaves no data behind, and that this installation owns any resource it adopts',
 		)
-		expect((await deploy(rec, config(), { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
 		expect(seen).toEqual([])
+		expect((await deploy(rec, config(), { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
+		expect(seen.map((url) => new URL(url).pathname)).toEqual([expect.stringMatching(/\/workers\/scripts\/stage-demo\/settings$/)])
 	})
 })
 
@@ -4105,8 +4106,9 @@ describe('a Worker or queue of another installation that an application binds by
 		)
 		expect(seen).toEqual([])
 		expect((await deploy(rec, both, { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
-		// Only the wait until wrangler can find the queue it binds by name, which every real deploy runs.
-		expect(seen.map((url) => new URL(url).search)).toEqual(['?name=stage-demo-jobs&per_page=100'])
+		// Only the read of the Worker it replaces, for a data jurisdiction, and the wait until wrangler can find the queue it
+		// binds by name, which every real deploy runs.
+		expect(seen.map((url) => new URL(url).search)).toEqual(['', '?name=stage-demo-jobs&per_page=100'])
 	})
 })
 

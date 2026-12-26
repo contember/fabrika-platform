@@ -2,9 +2,10 @@
 // store inside it, the generated configs must say so, and every store that already exists is read from Cloudflare before
 // anything is created. An exception in force lets one existing store stay outside. Without the setting none of this runs.
 
-import { D1Database, type GeneratedConfig, Queue, R2Bucket, Worker, Workflow } from 'oblaka-iac'
+import { Container, D1Database, type GeneratedConfig, Queue, R2Bucket, Worker, Workflow } from 'oblaka-iac'
 import { z } from 'zod'
 import type { GeneratedResource } from './bounds'
+import type { DataJurisdiction } from './data-jurisdiction'
 import { askedIn, isExcepted, judged, type JurisdictionGuard, type JurisdictionReport } from './jurisdiction-guard'
 import { accountUrl, type OblakaStateLocation, recordedResources } from './oblaka-state'
 import { accountQueues } from './resource-ownership'
@@ -15,6 +16,23 @@ const LOGS = 'workers-logs'
 
 type Bindings = NonNullable<Worker['options']['bindings']>
 type AnyBinding = Bindings[string]
+
+/** The declared container, a subclass included, with the placement constraint in the entry it writes. */
+class HeldContainer extends Container {
+	constructor(private readonly declared: Container, private readonly jurisdiction: DataJurisdiction) {
+		super({ ...declared.options, jurisdiction })
+	}
+
+	override configureBinding(args: Parameters<Container['configureBinding']>[0]): ReturnType<Container['configureBinding']> {
+		const config = this.declared.configureBinding(args)
+		const containers = (config.containers ?? []).map((entry) =>
+			entry.class_name === this.options.className
+				? { ...entry, constraints: { ...entry.constraints, jurisdiction: this.jurisdiction } }
+				: entry
+		)
+		return { ...config, containers }
+	}
+}
 
 /** One store of the application Worker asked for where `guard` holds it; every other binding as it is. */
 const placed = (binding: AnyBinding, remoteEnv: string, guard: JurisdictionGuard): AnyBinding => {
@@ -37,6 +55,10 @@ const placed = (binding: AnyBinding, remoteEnv: string, guard: JurisdictionGuard
 	if (binding instanceof Workflow) {
 		const { jurisdiction: _asked, ...options } = binding.options
 		return new Workflow({ ...options, ...at('workflow', options.name) })
+	}
+	if (binding instanceof Container) {
+		const jurisdiction = askedIn(guard, `container:${remoteEnv}-${binding.options.name}`)
+		return jurisdiction === null ? binding : new HeldContainer(binding, jurisdiction)
 	}
 	return binding
 }
@@ -176,7 +198,7 @@ export interface HeldResourcesInput {
 	readonly resources: readonly GeneratedResource[]
 	/** Every queue the configs name, a raw name such as a dead-letter queue's included. */
 	readonly queues: readonly string[]
-	/** The container application of the run's private service; null without one. */
+	/** The run's container application, a private service's or the runner's; null without one. */
 	readonly container: string | null
 	readonly state: OblakaStateLocation
 }

@@ -95,6 +95,7 @@ import {
 	servesServices,
 } from './contract-support'
 import { assertCustomDomainsOwned } from './custom-domains'
+import type { DataJurisdictionSetting } from './data-jurisdiction'
 import { assertProvisioningCredentialKept, hyperdriveConfigName, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT } from './database'
 import { deployOrder } from './deploy-order'
 import { filesBucketName, filesBucketRemote } from './files-bucket'
@@ -104,6 +105,7 @@ import { askedIn, assertObjectJurisdiction, type JurisdictionGuard, type Jurisdi
 import { localWorkloadKeyVariables } from './local-workload-keys'
 import { parseSecretNames, splitManagedEnvironment, staleManagedSecrets, withSecretsFile } from './managed-secrets'
 import { buildPlan, type CloudflareStep, findMigratableDatabases } from './plan'
+import { assertHeldMail, assertSettingKept, markedWorker } from './platform-jurisdiction'
 import { isNamePrefix, isUnderPrefix, remoteEnvironment, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import { APPLICATION_MIGRATIONS_DIR, readFrameworkPostgresMigrations } from './postgres-bundle'
 import { type DatabaseMigrations, platformDatabaseProvisioner, provisionDatabase, retireDatabaseStandby } from './provision-database'
@@ -951,12 +953,13 @@ const replaceApplicationWorker = (worker: Worker, replacement: Worker): Worker =
 	})
 }
 
-/** Every Worker of the graph held to the data jurisdiction: the platform's proxy and the application it binds. */
-const heldGraph = (worker: Worker, remoteEnv: string, guard: JurisdictionGuard): Worker => {
+/** Every Worker of the graph held to the data jurisdiction: the proxy and the Worker it binds, marked when it is Fabrika's own. */
+const heldGraph = (worker: Worker, remoteEnv: string, guard: JurisdictionGuard, own: boolean): Worker => {
 	const child = worker.options.bindings?.['APP']
-	const held = heldWorker(worker, remoteEnv, guard)
+	const asked = heldWorker(worker, remoteEnv, guard)
+	const held = own ? markedWorker(asked, guard) : asked
 	if (!(child instanceof Worker)) return held
-	return new Worker({ ...held.options, bindings: { ...held.options.bindings, APP: heldGraph(child, remoteEnv, guard) } })
+	return new Worker({ ...held.options, bindings: { ...held.options.bindings, APP: heldGraph(child, remoteEnv, guard, own) } })
 }
 
 const databaseOwnerDir = (worker: Worker, binding: string, rootDir: string): string => {
@@ -992,6 +995,10 @@ interface StepEnv {
 	readonly bounds: DeploymentBounds
 	/** The installation's data jurisdiction (ADR-0113), or null when it states none. */
 	readonly guard: JurisdictionGuard | null
+	/** A platform deploy that found no `data-jurisdiction.json`, unlike one whose file ends the setting. */
+	readonly settingAbsent: boolean
+	/** Every Worker the run uploads, by remote name. */
+	readonly scripts: readonly string[]
 	/** The secrets the config's own Worker's version is uploaded with (`versionSecrets`): never written after its deploy. */
 	readonly versionSecrets: Readonly<Record<string, string>>
 	/** What the check step checks: an application deploy Control approved; null for a local or a platform deploy. */
@@ -1219,6 +1226,24 @@ const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: stri
 	tell(env, await assertHeldResources(api, { guard: env.guard, resources: env.resources, queues, container, state }, run.signal))
 }
 
+/** Fabrika's own component: its stores held to the installation's file, or, without one, no Worker that was held before. */
+const assertPlatformJurisdiction = async (env: StepEnv, stateNamespace: string): Promise<void> => {
+	const { run, guard } = env
+	if (run.dryRun) {
+		if (guard !== null) run.log(`  [dry-run] would check that every store it binds lies in \`${guard.setting.jurisdiction}\``)
+		return
+	}
+	assertRunning(run.signal)
+	const api = { accountId: env.credentials.accountId, apiToken: env.credentials.apiToken, fetch: env.cf.cloudflareApi }
+	if (guard === null) {
+		if (env.settingAbsent) await assertSettingKept(api, env.scripts, run.signal)
+		return
+	}
+	const container = env.resources.find((resource) => resource.kind === 'container')?.remote ?? null
+	const state = { namespace: stateNamespace, env: runRemoteEnv(run) }
+	tell(env, await assertHeldResources(api, { guard, resources: env.resources, queues: [], container, state }, run.signal))
+}
+
 const tell = ({ run, notices }: Pick<StepEnv, 'run' | 'notices'>, report: JurisdictionReport): void => {
 	for (const line of report.lines) run.log(`  ${line}`)
 	notices.push(...report.notices)
@@ -1361,6 +1386,8 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				await assertOwnedWorkersAndResources(env, stateNamespace(config, run))
 				await assertServiceAccount(env)
 				await assertOwnedDomain(env)
+			} else {
+				await assertPlatformJurisdiction(env, stateNamespace(config, run))
 			}
 			assertRunning(signal)
 			const result = await cf.provision({
@@ -1543,6 +1570,8 @@ export interface CloudflareDeployerOptions {
 	readonly platformResources?: 'refuse' | 'allow'
 	/** Where a platform deploy (`allow`) registers a component's schema. Never set for an application deploy. */
 	readonly platformIam?: PlatformIamTarget
+	/** What the installation's `data-jurisdiction.json` states, for a platform deploy (`allow`) only; absent, it has none. */
+	readonly dataJurisdiction?: DataJurisdictionSetting
 	/** Replaces the HTTP reconcile with IAM (tests). */
 	readonly reconcileSchema?: SchemaReconciler
 	/**
@@ -1718,6 +1747,12 @@ const databaseMigrations = async (
 	return { app: { directory: resolve(appDir, APPLICATION_MIGRATIONS_DIR) }, framework: { migrations: framework } }
 }
 
+/** The setting a deploy is held to; null for an installation that states none, or ended it. */
+const jurisdictionGuard = (setting: DataJurisdictionSetting | undefined): JurisdictionGuard | null =>
+	setting === undefined || setting.jurisdiction === null
+		? null
+		: { setting: { jurisdiction: setting.jurisdiction, exceptions: setting.exceptions }, now: new Date() }
+
 export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => async (run: CloudflareDeployRun): Promise<CloudflareDeployResult> => {
 	const cf = options.collaborators ?? defaultCloudflareCollaborators
 	const loaded = await cf.loadConfig(run.cwd, run.configPath)
@@ -1725,6 +1760,9 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		throw new Error(`Cloudflare config declares app "${loaded.config.id}", expected "${run.appId}"`)
 	}
 	const platformResources = options.platformResources ?? 'refuse'
+	if (options.dataJurisdiction !== undefined && platformResources === 'refuse') {
+		throw new Error('cloudflare: an application gets the data jurisdiction from Control, with the access it approved')
+	}
 	// Every remote name derives from it, so a malformed one stops the deploy before any name is.
 	if (!isNamePrefix(namePrefixOf(run))) throw new Error(`cloudflare: \`${namePrefixOf(run)}\` is not a resource-name prefix`)
 	// Before the declared values are read: a local deploy finds the account token under its name in the environment.
@@ -1756,10 +1794,8 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	if (database !== null && contract?.database === 'owned') {
 		throw new Error('cloudflare: the contract owns its database (`database: owned`), which an application on Postgres through Hyperdrive cannot run')
 	}
-	const guard: JurisdictionGuard | null = run.approved?.dataJurisdiction === undefined
-		? null
-		: { setting: run.approved.dataJurisdiction, now: new Date() }
-	const placedObjects = assertObjectJurisdiction({
+	const guard = jurisdictionGuard(platformResources === 'allow' ? options.dataJurisdiction : run.approved?.dataJurisdiction)
+	const placedObjects = platformResources === 'allow' ? null : assertObjectJurisdiction({
 		guard,
 		self: { app: run.appId, env: run.env },
 		recorded: run.approved?.objectJurisdiction,
@@ -1813,7 +1849,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const spaAssets = mounts.length > 0 && applicationWorker(connected).options.assets === undefined ? { mounts, root: loaded.cwd } : null
 	const composed = runtime === null ? connected : withApplicationRuntime(connected, run, runtime, opsRelease, spaAssets !== null)
 	const observed = platformResources === 'refuse' ? withObservability(withoutProcessEnvironment(composed), run.traceSampling) : composed
-	const worker = guard === null ? observed : heldGraph(observed, runRemoteEnv(run), guard)
+	const worker = guard === null ? observed : heldGraph(observed, runRemoteEnv(run), guard, platformResources === 'allow')
 	if (database !== null) {
 		// Refused before any step, as a declared secret without a value is (`assertDeclaredSecrets`).
 		if (!run.dryRun && (run.databaseProvisioningUrl === undefined || run.databaseProvisioningUrl === '')) {
@@ -1870,6 +1906,8 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		reconcileSchema: options.reconcileSchema ?? defaultReconcileSchema,
 		bounds,
 		guard,
+		settingAbsent: platformResources === 'allow' && options.dataJurisdiction === undefined,
+		scripts: generation.configs.flatMap(({ config }) => config.name === undefined ? [] : [config.name]),
 		versionSecrets: versionSecrets(managed.secrets, loaded.config, run),
 		// A local deploy and fabrika's own components are not checked: only a run Control approved names a checker. A
 		// prebuilt application was checked in the build sandbox, which ran the same checks.
@@ -1905,7 +1943,8 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		notices: [],
 		generatedConfigs: [],
 	}
-	tell(env, placedObjects)
+	if (placedObjects !== null) tell(env, placedObjects)
+	if (guard !== null && platformResources === 'allow') tell(env, assertHeldMail(applicationWorker(worker).options.vars ?? {}, guard))
 	if (heldGeneration !== null) tell(env, heldGeneration)
 	const result = await runSteps(buildPlan(loaded.config, worker, env.checks, env.database !== null), run, (step) => runStep(step, env))
 	return { appId: run.appId, env: run.env, ...result, ...(env.notices.length === 0 ? {} : { notices: [...env.notices] }) }

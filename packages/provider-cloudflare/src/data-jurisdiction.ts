@@ -2,10 +2,13 @@
 // states, and whether one resource meets it. Nothing here reads the account or the clock; the caller passes both.
 
 import { parseAppEnvironmentId } from '@fabrika/auth-core'
+import { DATA_JURISDICTION_FILE } from '@fabrika/provider-contract/installation'
 import { z } from 'zod'
 
-/** The file in the installation's repository that states the jurisdiction. */
-export const DATA_JURISDICTION_FILE = 'data-jurisdiction.json'
+export { DATA_JURISDICTION_FILE }
+
+/** The plain variable every platform Worker carries the jurisdiction in, which the next deploy of it reads. */
+export const DATA_JURISDICTION_VARIABLE = 'FABRIKA_DATA_JURISDICTION'
 
 /** The jurisdictions an installation may state; Cloudflare's others are refused until someone needs them. */
 export const DATA_JURISDICTIONS = ['eu'] as const

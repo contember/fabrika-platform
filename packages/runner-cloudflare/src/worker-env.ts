@@ -20,6 +20,9 @@ export interface Env {
 	/** Deploy environment this worker runs in (e.g. `prod`) — for parity with the control plane; diagnostics only. */
 	ENVIRONMENT: string
 
+	/** The installation's data jurisdiction (ADR-0113), which every run's object is opened in; unset, none. */
+	FABRIKA_DATA_JURISDICTION?: string
+
 	// ── Secrets (provisioned out-of-band, never in `vars`) ─────────────────────
 	/**
 	 * Shared secret the control plane presents on every RPC. A service binding is not a capability —
