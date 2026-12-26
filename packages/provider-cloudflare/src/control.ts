@@ -36,6 +36,7 @@ import {
 	recordsMigrationBookmark,
 	runsInObject,
 	servesDataOperations,
+	servesLive,
 	servesObjectJurisdiction,
 	servesOps,
 	servesPostgresDatabase,
@@ -700,6 +701,7 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 	// From the release whose object records a bookmark and binds its version metadata; the deploy writes that binding.
 	migrationBookmark: (access) =>
 		accessStorage(access) === 'sqlite' && servesOps(applicationRelease(access)) && recordsMigrationBookmark(applicationRelease(access)),
+	liveHub: (access) => servesLive(applicationRelease(access)),
 	validateAccess: ({ environment, access }) => validateStorage(environment, access),
 	// A contract's private service runs in a container the platform owns (ADR-0097); `buildJob` refuses it below the gate.
 	servesServices: true,

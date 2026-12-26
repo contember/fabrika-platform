@@ -636,6 +636,32 @@ A rotation needs the same: it cannot start while no slot logs in.
   291 KiB) and the Worker reads it back intact. Probed live (2026-11-20): the account accepts a proxy Worker of
   545,747 bytes whose `define` bakes a 219,931-byte manifest of 700 endpoints, and the proxy serves.
 
+## WebSockets and hibernation
+
+[ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md) rests on these facts. Probed live
+in December 2026 with two throwaway Workers and an object, wrangler 4.170.0 and 100 clients from one machine: a public
+Worker, a service binding, a Worker without a route, and a Durable Object that called `acceptWebSocket`.
+
+- **A `101` crosses a service binding with its socket**, when the Worker in front passes `webSocket` on. An answer
+  rebuilt from its body and headers alone reaches the client as a 502.
+- **An object sleeps with its sockets open.** 59 messages, each after a minute without one, were all sent by a new
+  instance, and none of the 100 connections dropped. Waking added about 35 ms. The attachment of a socket and the
+  object's storage survive, its memory does not.
+- **A ping answered by `setWebSocketAutoResponse` wakes nothing.** 100 clients pinged every 20 s meanwhile.
+- **A deferred deploy keeps the sockets, an immediate one drops them.** After a deploy with `deferred 300s` all 100 stayed
+  connected and the object ran the new code within 22 s. After an `immediate` one all 100 closed with 1006 and were back
+  within 3.1 s, most of which was their own random delay. A deploy of the Worker in front dropped none in 5 minutes.
+- **The object answers a page's close itself** below compatibility date 2026-04-07: until `webSocketClose` calls
+  `ws.close`, the page's socket stays closing. A code that came with no close frame (1005) may not be sent back.
+- **Probed on local workerd only (1.20260312.1 and 1.20261129.1): a close from the object may arrive late.** On a socket over which the
+  page has sent nothing yet, the page hears of `ws.close` only once the object leaves memory, about 10 s later. After
+  one message from the page it hears at once. So a page sends a ping as soon as its socket opens. _Not verified live._
+- **Billing.** Documented: an object is billed for duration while it runs or cannot hibernate; one that waits for an
+  alarm with hibernating sockets can. An incoming WebSocket message counts as a twentieth of a request, an automatic
+  answer as none, and a `setAlarm` as one row written
+  ([Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)). _Not verified
+  against an invoice._
+
 ## Containers
 
 Probed live on 2026-12-10, with wrangler 4.170.0 (the runner's pin), on an account shared with other Workers,

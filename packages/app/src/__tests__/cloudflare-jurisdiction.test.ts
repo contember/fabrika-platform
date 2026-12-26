@@ -1,21 +1,22 @@
 // The data jurisdiction of the environment's objects (ADR-0113), over a double of the namespace: workerd's
 // `jurisdiction()` only throws and Lopata has none, so only a deployed Worker proves Cloudflare's side.
 
-import { FABRIKA_APPLICATION_JURISDICTION, FABRIKA_APPLICATION_LOCATION_HINT, FABRIKA_PROXY_SECRET } from '@fabrika/auth-core'
+import { FABRIKA_APPLICATION_JURISDICTION, FABRIKA_APPLICATION_LOCATION_HINT, FABRIKA_LIVE_KEYS, FABRIKA_PROXY_SECRET } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { FabrikaJobObject } from '../cloudflare-postgres'
 import { FabrikaApplication } from '../cloudflare/application'
-import { CLOUDFLARE_APPLICATION_BINDING, CLOUDFLARE_SERVICE_BINDING } from '../cloudflare/names'
+import { bindingLive, FabrikaLiveObject, type LiveObjectState } from '../cloudflare/live'
+import { CLOUDFLARE_APPLICATION_BINDING, CLOUDFLARE_LIVE_BINDING, CLOUDFLARE_SERVICE_BINDING } from '../cloudflare/names'
 import { bindingServices, serviceClasses, type ServiceState } from '../cloudflare/service'
 import { applicationObject } from '../cloudflare/worker'
 
 /** A namespace that records each object asked for as `[jurisdiction, name, options]`. */
-const recording = (asked: unknown[]) => {
+const recording = (asked: unknown[], answer = () => new Response('object')) => {
 	const within = (jurisdiction: string | null) => ({
 		idFromName: (name: string) => name,
 		get: (id: string, options?: unknown) => {
 			asked.push([jurisdiction, id, options])
-			return { fetch: () => Promise.resolve(new Response('object')) }
+			return { fetch: () => Promise.resolve(answer()) }
 		},
 	})
 	return { ...within(null), jurisdiction: (name: string) => within(name) }
@@ -76,6 +77,21 @@ test("the application asks for its private service's object in the same jurisdic
 	expect(bindingServices({ [FABRIKA_APPLICATION_JURISDICTION]: 'eu' })).toBeUndefined()
 })
 
+test('the application asks for the hub of its live connections in the same jurisdiction, and sends no hint inside one', async () => {
+	const hint = { [FABRIKA_APPLICATION_LOCATION_HINT]: 'weur' }
+	const cases = [
+		[{ ...hint, [FABRIKA_APPLICATION_JURISDICTION]: 'eu' }, ['eu', 'live', undefined]],
+		[hint, [null, 'live', { locationHint: 'weur' }]],
+	] as const
+	for (const [more, expected] of cases) {
+		const asked: unknown[] = []
+		const answering = recording(asked, () => Response.json({ ok: true }))
+		const { live } = bindingLive({ [CLOUDFLARE_LIVE_BINDING]: answering, [FABRIKA_LIVE_KEYS]: 'k', [FABRIKA_PROXY_SECRET]: 's'.repeat(40), ...more })
+		await live?.remove([{ principal: 'ada' }], 1)
+		expect(asked).toEqual([expected])
+	}
+})
+
 describe('an object that lies elsewhere than the platform says does not start', () => {
 	const unused = () => Promise.reject(new Error('unused'))
 	const jobState = (id: object) => ({
@@ -90,6 +106,17 @@ describe('an object that lies elsewhere than the platform says does not start', 
 		['FabrikaService', (id, env) => {
 			const state: ServiceState & { readonly id: object } = { id }
 			return new FabrikaService(state, env)
+		}],
+		['FabrikaLiveObject', (id, env) => {
+			const state: LiveObjectState & { readonly id: object } = {
+				id,
+				storage: { sql: { exec: () => ({ toArray: () => [] }) }, setAlarm: unused, getAlarm: unused },
+				acceptWebSocket: () => {},
+				getWebSockets: () => [],
+				setWebSocketAutoResponse: () => {},
+				blockConcurrencyWhile: unused,
+			}
+			return new FabrikaLiveObject(state, env)
 		}],
 		['FabrikaApplication', (id, env) => Reflect.construct(FabrikaApplication, [{ id, blockConcurrencyWhile: unused, waitUntil: () => {} }, env])],
 	]

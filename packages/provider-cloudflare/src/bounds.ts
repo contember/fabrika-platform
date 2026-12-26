@@ -3,6 +3,8 @@ import {
 	CLOUDFLARE_APPLICATION_CLASS,
 	CLOUDFLARE_DATABASE_BINDING,
 	CLOUDFLARE_FILES_BINDING,
+	CLOUDFLARE_LIVE_BINDING,
+	CLOUDFLARE_LIVE_CLASS,
 	CLOUDFLARE_SERVICE_BINDING,
 	CLOUDFLARE_SERVICE_CLASS,
 	CLOUDFLARE_VERSION_BINDING,
@@ -100,6 +102,8 @@ export interface ApplicationRuntime {
 	readonly version: boolean
 	/** The private service's object and container (`servesServices`, ADR-0097), or null for a release that has none. */
 	readonly service: ServiceRuntime | null
+	/** The Worker binds the hub of its live connections (`servesLive`, ADR-0105), whether or not its contract has any. */
+	readonly live: boolean
 	/**
 	 * The environment's Postgres database through Hyperdrive (ADR-0065 §10): the Worker binds its Hyperdrive config as
 	 * `FABRIKA_DATABASE` and runs with Smart Placement. Absent or null on the object's SQLite, where it carries neither.
@@ -126,6 +130,9 @@ const APPLICATION_OBJECT_MIGRATION = { tag: 'v0001', new_sqlite_classes: [CLOUDF
 
 /** The service object's migration (ADR-0097 §5), fixed for the same reason: the deployer binds it second. */
 const SERVICE_OBJECT_MIGRATION_TAG = 'v0002'
+
+/** The hub's (ADR-0105), which the deployer binds third. */
+const LIVE_OBJECT_MIGRATION_TAG = 'v0003'
 
 /** The flag `FabrikaService` reaches its egress gate through (`ctx.exports`), below `CTX_EXPORTS_DATE`. */
 export const CTX_EXPORTS_FLAG = 'enable_ctx_exports'
@@ -642,6 +649,12 @@ const bindsOwnObjectOnce = (config: WranglerConfig, worker: string, binding: str
 		&& field(object, 'script_name') === undefined
 }
 
+/** Whether the config binds the object `binding` or the class `className`, or names the class in a migration. */
+const touchesObject = (config: WranglerConfig, worker: string, migrations: readonly unknown[], binding: string, className: string): boolean =>
+	entries(config.durable_objects?.bindings, worker, 'durable_objects.bindings').some((entry) =>
+		field(entry, 'name') === binding || field(entry, 'class_name') === className
+	) || migrations.some((migration) => namesClass(migration, className))
+
 const isPlatformTriggers = (triggers: unknown, crons: readonly string[]): boolean => {
 	const keys = typeof triggers === 'object' && triggers !== null ? Object.keys(triggers) : []
 	const written = field(triggers, 'crons')
@@ -656,10 +669,7 @@ const isPlatformTriggers = (triggers: unknown, crons: readonly string[]): boolea
 const assertServiceRuntime = (worker: string, config: WranglerConfig, migrations: readonly unknown[], service: ServiceRuntime | null): void => {
 	const containers = entries(config.containers, worker, 'containers')
 	if (service === null) {
-		const bound = entries(config.durable_objects?.bindings, worker, 'durable_objects.bindings').some((entry) =>
-			field(entry, 'name') === CLOUDFLARE_SERVICE_BINDING || field(entry, 'class_name') === CLOUDFLARE_SERVICE_CLASS
-		)
-		if (bound || migrations.some((migration) => namesClass(migration, CLOUDFLARE_SERVICE_CLASS))) {
+		if (touchesObject(config, worker, migrations, CLOUDFLARE_SERVICE_BINDING, CLOUDFLARE_SERVICE_CLASS)) {
 			throw new Error(
 				`cloudflare: application Worker \`${worker}\` binds \`${CLOUDFLARE_SERVICE_CLASS}\`, which only the platform binds, and only on a release that serves private services`,
 			)
@@ -698,6 +708,34 @@ const assertServiceRuntime = (worker: string, config: WranglerConfig, migrations
 }
 
 /**
+ * On a release that has the hub, the Worker binds `FABRIKA_LIVE` once to its own `FabrikaLiveObject` under the fixed
+ * `v0003` (ADR-0105). On an older one it binds no such object and names the class in no migration.
+ */
+const assertLiveRuntime = (worker: string, config: WranglerConfig, migrations: readonly unknown[], live: boolean): void => {
+	if (!live) {
+		if (touchesObject(config, worker, migrations, CLOUDFLARE_LIVE_BINDING, CLOUDFLARE_LIVE_CLASS)) {
+			throw new Error(
+				`cloudflare: application Worker \`${worker}\` binds \`${CLOUDFLARE_LIVE_CLASS}\`, which only the platform binds, and only on a release that serves live connections`,
+			)
+		}
+		return
+	}
+	if (!bindsOwnObjectOnce(config, worker, CLOUDFLARE_LIVE_BINDING, CLOUDFLARE_LIVE_CLASS)) {
+		throw new Error(
+			`cloudflare: application Worker \`${worker}\` must bind \`${CLOUDFLARE_LIVE_BINDING}\` once, to its own \`${CLOUDFLARE_LIVE_CLASS}\`; the platform writes that binding`,
+		)
+	}
+	if (
+		!createsOnly(migrations[2], LIVE_OBJECT_MIGRATION_TAG, CLOUDFLARE_LIVE_CLASS)
+		|| migrations.slice(3).some((migration) => namesClass(migration, CLOUDFLARE_LIVE_CLASS))
+	) {
+		throw new Error(
+			`cloudflare: application Worker \`${worker}\` must carry \`${LIVE_OBJECT_MIGRATION_TAG}\` creating \`${CLOUDFLARE_LIVE_CLASS}\` right after \`${SERVICE_OBJECT_MIGRATION_TAG}\`, and name the class nowhere else`,
+		)
+	}
+}
+
+/**
  * A contract application's Worker binds its own object (`FABRIKA_APPLICATION`, the class the generated entry exports)
  * under the one fixed migration, the environment's files bucket, and exactly the platform's cron triggers.
  */
@@ -717,6 +755,7 @@ const assertApplicationRuntime = (worker: string, config: WranglerConfig, runtim
 		)
 	}
 	assertServiceRuntime(worker, config, migrations, runtime.service)
+	assertLiveRuntime(worker, config, migrations, runtime.live)
 	const files = entries(config.r2_buckets, worker, 'r2_buckets').filter((entry) => field(entry, 'binding') === CLOUDFLARE_FILES_BINDING)
 	if (files.length !== 1 || field(files[0], 'bucket_name') !== runtime.filesBucket) {
 		throw new Error(`cloudflare: application Worker \`${worker}\` must bind \`${CLOUDFLARE_FILES_BINDING}\` once, to \`${runtime.filesBucket}\``)
@@ -745,7 +784,13 @@ const assertVersionMetadata = (worker: string, binding: unknown, expected: boole
  * A pinned release's Worker runs the entry the deploy regenerates, and nothing that entry does not export: a hand-written
  * `main` would skip the contract digest check, the hop secret and the framework's scheduling.
  */
-const assertGeneratedEntry = (worker: string, generated: GeneratedConfig, cwd: string, entry: string, service: boolean): void => {
+const assertGeneratedEntry = (
+	worker: string,
+	generated: GeneratedConfig,
+	cwd: string,
+	entry: string,
+	{ service, live }: Pick<ApplicationRuntime, 'service' | 'live'>,
+): void => {
 	const config = generated.config
 	const main: unknown = config.main
 	if (typeof main !== 'string' || resolve(dirname(resolve(cwd, generated.path)), main) !== entry) {
@@ -756,20 +801,24 @@ const assertGeneratedEntry = (worker: string, generated: GeneratedConfig, cwd: s
 		)
 	}
 	// `assertServiceRuntime` checks the one containers entry a release that serves services may carry.
-	const unexported: readonly ('workflows' | 'containers')[] = service ? ['workflows'] : ['workflows', 'containers']
+	const unexported: readonly ('workflows' | 'containers')[] = service === null ? ['workflows', 'containers'] : ['workflows']
 	for (const key of unexported) {
 		if (entries(config[key], worker, key).length > 0) {
 			throw new Error(`cloudflare: application Worker \`${worker}\` declares \`${key}\`, which the generated entry does not export`)
 		}
 	}
-	const platformObjects = service ? [CLOUDFLARE_APPLICATION_BINDING, CLOUDFLARE_SERVICE_BINDING] : [CLOUDFLARE_APPLICATION_BINDING]
+	const platformObjects = [
+		[CLOUDFLARE_APPLICATION_BINDING, CLOUDFLARE_APPLICATION_CLASS],
+		...(service === null ? [] : [[CLOUDFLARE_SERVICE_BINDING, CLOUDFLARE_SERVICE_CLASS]]),
+		...(live ? [[CLOUDFLARE_LIVE_BINDING, CLOUDFLARE_LIVE_CLASS]] : []),
+	]
 	const object = entries(config.durable_objects?.bindings, worker, 'durable_objects.bindings').find((binding) =>
-		!platformObjects.some((name) => field(binding, 'name') === name)
+		!platformObjects.some(([name]) => field(binding, 'name') === name)
 	)
 	if (object !== undefined) {
 		throw new Error(
 			`cloudflare: application Worker \`${worker}\` binds the Durable Object \`${String(field(object, 'name'))}\`; the generated entry exports only ${
-				platformObjects.length === 1 ? `\`${CLOUDFLARE_APPLICATION_CLASS}\`` : `\`${CLOUDFLARE_APPLICATION_CLASS}\` and \`${CLOUDFLARE_SERVICE_CLASS}\``
+				platformObjects.map(([, className]) => `\`${className}\``).join(' and ')
 			}`,
 		)
 	}
@@ -863,7 +912,7 @@ export const assertGeneratedConfigs = (configs: readonly GeneratedConfig[], boun
 		if (bounds.application === null) continue
 		assertApplicationRuntime(worker, config, bounds.application)
 		if (bounds.application.entry !== null) {
-			assertGeneratedEntry(worker, generated, bounds.cwd, bounds.application.entry, bounds.application.service !== null)
+			assertGeneratedEntry(worker, generated, bounds.cwd, bounds.application.entry, bounds.application)
 		}
 	}
 }

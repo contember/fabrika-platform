@@ -1,12 +1,11 @@
 // The hub of the live connections in a Bun process (ADR-0105): its sockets are the server's own, its log is memory, and
 // the other processes of the environment, if there may be any, are on the line.
 
-import { ServerFault } from '../implement/faults'
 import type { LiveKeys } from './grant'
 import { type HubSocket, type LiveCaller, type LiveChange, type LiveConnection, type LiveEnd, LiveHub } from './hub'
 import { type LineMessage, LiveLine, type OpenChannel } from './line'
 import { MemoryChangeLog, randomId } from './log'
-import type { LivePort } from './port'
+import { type LivePort, liveUnavailable } from './port'
 import { LIVE_LIMITS, LIVE_PING, LIVE_PONG } from './protocol'
 
 /** What the handshake was admitted as, and the connection it became. */
@@ -65,8 +64,6 @@ class BunSocket implements HubSocket {
 		this.#ws.close(code, reason)
 	}
 }
-
-const unavailable = (message: string) => new ServerFault('live_unavailable', message, 503)
 
 export class BunLive implements LivePort {
 	readonly #hub: LiveHub
@@ -158,7 +155,7 @@ export class BunLive implements LivePort {
 		// A handshake decided earlier may be of a person whose connections all were ended since; one asked for again is not.
 		const unknown = caller.askedAt <= this.#knowsSince + LIVE_LIMITS.clocksMs
 		if (this.#stopped || this.#server === null || this.#line?.up === false || unknown) {
-			throw unavailable('this process takes no live connection now')
+			throw liveUnavailable('this process takes no live connection now')
 		}
 		const own = this.#held() ?? request
 		if (!this.#server.upgrade(own, { data: { caller, protocol, socket: null } })) {
@@ -177,7 +174,7 @@ export class BunLive implements LivePort {
 		// Nobody answers for a connection that is nowhere, and a late answer is as silent, so silence is no refusal.
 		const call = randomId()
 		const { promise, resolve, reject } = Promise.withResolvers<boolean>()
-		const unheard = () => reject(unavailable('no process answered for the live connection'))
+		const unheard = () => reject(liveUnavailable('no process answered for the live connection'))
 		const timer = setTimeout(unheard, RENEWED_ELSEWHERE_MS)
 		this.#renewals.set(call, () => resolve(true))
 		line.send({ kind: 'renew', call, connection, caller }).catch(unheard)

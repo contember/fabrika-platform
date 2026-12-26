@@ -38,6 +38,7 @@ import {
 } from '..'
 import { SCHEMA_CHECK_CONFIG_SINCE } from '../contract-support'
 import { deployOrder } from '../deploy-order'
+import { LIVE_SINCE } from '../live-gate'
 import { MIGRATION_BOOKMARK_SINCE } from '../migration-bookmark-gate'
 import { changedNothing } from '../plan'
 import { assertNoAccountToken, DEFAULT_LOG_SAMPLING, type PlatformIamTarget } from '../provider'
@@ -123,6 +124,14 @@ const GATES = { rules: [{ path: '/*', kind: 'public' }] }
 const INSTALLED_PROXY_DIR = '/repo/node_modules/@fabrika/provider-cloudflare/src'
 
 /** A binding that writes whatever it likes into the generated config: oblaka calls `configureBinding` on any object. */
+/** The objects every application's Worker binds on this release, and the migrations that create them, in their fixed order. */
+const PLATFORM_OBJECTS = [
+	{ name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication' },
+	{ name: 'FABRIKA_SERVICE', class_name: 'FabrikaService' },
+	{ name: 'FABRIKA_LIVE', class_name: 'FabrikaLiveObject' },
+]
+const PLATFORM_MIGRATIONS = PLATFORM_OBJECTS.map(({ class_name }, index) => ({ tag: `v000${index + 1}`, new_sqlite_classes: [class_name] }))
+
 const emitting = (extra: Record<string, unknown>): Bindable => ({ configureBinding: ({ config }) => ({ ...config, ...extra }) })
 
 /** A checkout is plain JavaScript: its options object carries whatever raw wrangler keys it likes. */
@@ -2098,14 +2107,9 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 	test('the application Worker binds its object under a fixed migration, the files bucket, and the repair tick of a job or a file kind', async () => {
 		await deploy(rec, config(), { contract: notesArtifact })
 		const application = await generatedConfig('stage-demo')
-		// From the services gate the service object comes second, so its migration is `v0002` (ADR-0097).
-		expect(application.durable_objects).toEqual({
-			bindings: [{ name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication' }, { name: 'FABRIKA_SERVICE', class_name: 'FabrikaService' }],
-		})
-		expect(application.migrations).toEqual([
-			{ tag: 'v0001', new_sqlite_classes: ['FabrikaApplication'] },
-			{ tag: 'v0002', new_sqlite_classes: ['FabrikaService'] },
-		])
+		// From their gates the service object comes second and the hub of live connections third (ADR-0097, ADR-0105).
+		expect(application.durable_objects).toEqual({ bindings: PLATFORM_OBJECTS })
+		expect(application.migrations).toEqual(PLATFORM_MIGRATIONS)
 		expect(application.r2_buckets).toEqual([{ binding: 'FABRIKA_FILES', bucket_name: 'stage-demo-files' }])
 		expect(application.triggers).toEqual({ crons: [STAGE_DEMO_REPAIR_TICK] })
 		expect(application.containers).toBeUndefined()
@@ -2196,7 +2200,7 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		await deploy(rec, config(), { contract: quiet })
 		const application = await generatedConfig('stage-demo')
 		expect(application.triggers).toEqual({ crons: [] })
-		expect(application.durable_objects?.bindings).toHaveLength(2)
+		expect(application.durable_objects?.bindings).toEqual(PLATFORM_OBJECTS)
 		expect(application.r2_buckets).toEqual([{ binding: 'FABRIKA_FILES', bucket_name: 'stage-demo-files' }])
 		const fileKind: ContractArtifact = { ...quiet, fileKinds: { photo: { types: ['image/png'], maxBytes: 1024 } } }
 		await deploy(rec, config(), { contract: fileKind })
@@ -4440,6 +4444,60 @@ const servingArtifact = (service: Partial<ServiceArtifact> = {}): ContractArtifa
 	declared: { 'job:purgeDeleted': { sql: null, unscoped: {}, connect: [], issues: null, services: ['solver'] } },
 })
 
+describe('the hub of live connections on Cloudflare (ADR-0105)', () => {
+	const BELOW = '0.9.0-dev.114'
+	const uploads = (): string[] => rec.commands.map((command) => command.args.join(' ')).filter((args) => args.startsWith('deploy '))
+	const objects = (bindings: readonly { name: string; class_name: string; script_name: string }[]): Bindable => ({
+		configureBinding: ({ config }) => ({ ...config, durable_objects: { bindings: [...(config.durable_objects?.bindings ?? []), ...bindings] } }),
+	})
+
+	test('every Worker from the gate on binds it third, and none below', async () => {
+		await deploy(rec, config(), { framework: LIVE_SINCE })
+		expect((await generatedConfig('stage-demo')).durable_objects?.bindings).toEqual(PLATFORM_OBJECTS)
+		rec.provisions.length = 0
+		await deploy(rec, config(), { framework: BELOW })
+		const older = await generatedConfig('stage-demo')
+		expect(older.durable_objects?.bindings).toEqual(PLATFORM_OBJECTS.slice(0, 2))
+		expect(older.migrations).toEqual(PLATFORM_MIGRATIONS.slice(0, 2))
+	})
+
+	test('only the platform binds it, once and to the class of its own Worker', async () => {
+		await expect(deploy(rec, authoredWorker(ENTRY, { FABRIKA_LIVE: new DurableObject({ name: 'x', className: 'FabrikaLiveObject' }) })))
+			.rejects.toThrow('application variable `FABRIKA_LIVE` is managed by Fabrika')
+		const another = { X: objects([{ name: 'X', class_name: 'FabrikaLiveObject', script_name: 'stage-demo-other' }]) }
+		await expect(deploy(rec, authoredWorker(ENTRY, another), { framework: BELOW })).rejects.toThrow(
+			'application Worker `stage-demo` binds `FabrikaLiveObject`, which only the platform binds, and only on a release that serves live connections',
+		)
+		await expect(deploy(rec, authoredWorker(ENTRY, another))).rejects.toThrow(
+			'application Worker `stage-demo` must bind `FABRIKA_LIVE` once, to its own `FabrikaLiveObject`',
+		)
+		for (
+			const migrations of [
+				[...PLATFORM_MIGRATIONS.slice(0, 2), { tag: 'v0003', new_classes: ['FabrikaLiveObject'] }],
+				[...PLATFORM_MIGRATIONS, { tag: 'v0004', deleted_classes: ['FabrikaLiveObject'] }],
+			]
+		) {
+			await expect(deploy(rec, authoredWorker(ENTRY, { X: emitting({ migrations }) }))).rejects.toThrow(
+				'application Worker `stage-demo` must carry `v0003` creating `FabrikaLiveObject` right after `v0002`',
+			)
+		}
+		expect(uploads()).toEqual([])
+	})
+
+	test('a Worker that carries v0003 refuses a pin below the gate before any upload; a release at the gate deploys over it', async () => {
+		const carrying = (tag: string) => fakeCloudflareApi({ migrationTags: { 'stage-demo': tag } })
+		for (const framework of [BELOW, '0.9.0-dev.90']) {
+			const result = await deploy(rec, config(), { framework, cloudflareApi: carrying('v0003') })
+			expect(stepError(result, 'provision-resources')).toBe(
+				`cloudflare: the Worker stage-demo already carries the migration v0003, which creates FabrikaLiveObject, so it deploys only on framework ${LIVE_SINCE} or later; raise the application's framework pin`,
+			)
+		}
+		expect(uploads()).toEqual([])
+		expect((await deploy(rec, config(), { framework: BELOW, cloudflareApi: carrying('v0002') })).status).toBe('succeeded')
+		expect((await deploy(rec, config(), { framework: LIVE_SINCE, cloudflareApi: carrying('v0003') })).status).toBe('succeeded')
+	})
+})
+
 describe('a private service on Cloudflare (ADR-0097)', () => {
 	const touched = (): string[] => rec.commands.filter((command) => command.command === 'wrangler').map((command) => command.args.join(' '))
 	const OWN_NAMESPACE = { id: 'ns-own', script: 'stage-demo', class: 'FabrikaService' }
@@ -4447,14 +4505,8 @@ describe('a private service on Cloudflare (ADR-0097)', () => {
 	test('the platform writes the service object, its v0002, the ctx.exports flag and the containers entry the contract derives', async () => {
 		await deploy(rec, config(), { contract: servingArtifact() })
 		const application = await generatedConfig('stage-demo')
-		expect(application.durable_objects?.bindings).toEqual([
-			{ name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication' },
-			{ name: 'FABRIKA_SERVICE', class_name: 'FabrikaService' },
-		])
-		expect(application.migrations).toEqual([
-			{ tag: 'v0001', new_sqlite_classes: ['FabrikaApplication'] },
-			{ tag: 'v0002', new_sqlite_classes: ['FabrikaService'] },
-		])
+		expect(application.durable_objects?.bindings).toEqual(PLATFORM_OBJECTS)
+		expect(application.migrations).toEqual(PLATFORM_MIGRATIONS)
 		expect(application.compatibility_flags).toContain('enable_ctx_exports')
 		expect(application.containers).toEqual([{
 			class_name: 'FabrikaService',

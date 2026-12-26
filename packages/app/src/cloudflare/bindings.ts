@@ -2,7 +2,7 @@
 // entrypoint, the SPA's Workers Assets and the owners' proxy Workers.
 
 import { DecodedIamMembership, DecodedIamTerminals } from '@fabrika/auth'
-import type { IamMembershipRpc, IamTerminalRpc, Jwks, MintFromKeyResult } from '@fabrika/auth-core'
+import { FABRIKA_PROXY_SECRET, type IamMembershipRpc, type IamTerminalRpc, type Jwks, type MintFromKeyResult } from '@fabrika/auth-core'
 import { parseJwks } from '@fabrika/jwks'
 import { z } from 'zod/v4'
 import { BootError } from '../implement/boot.js'
@@ -22,6 +22,15 @@ export function method(target: unknown, name: string): ((...args: unknown[]) => 
 	}
 	const found: unknown = Reflect.get(target, name)
 	return typeof found === 'function' ? (...args) => Reflect.apply(found, target, args) : null
+}
+
+/** The environment's proxy secret, which every request to an object of the application carries. */
+export function proxySecretOf(env: Readonly<Record<string, unknown>>): string {
+	const secret = env[FABRIKA_PROXY_SECRET]
+	if (typeof secret !== 'string' || secret === '') {
+		throw new Error(`${FABRIKA_PROXY_SECRET} is not set; the application's Worker forwards nothing to its object without it`)
+	}
+	return secret
 }
 
 export function bindingKeySource(binding: unknown): IamKeySource {

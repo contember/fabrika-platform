@@ -104,15 +104,20 @@ src/
   cloudflare/         what @fabrika/app/cloudflare runs (ADR-0065)
     application.ts    FabrikaApplication, the environment's one Durable Object: verifies the hop, migrates its SQLite,
                       boots the application once per isolate, serves requests, the alarm and the repair tick; registerApplication
+    bound-object.ts   a named object of a bound namespace, in the environment's jurisdiction and with its location hint
     bindings.ts       the bindings the object boots with, read structurally: IAM (keys, membership, workload tokens),
                       ASSETS (a mount's index for a path that names no file), FABRIKA_CONNECT_<IMPORT>
     r2-files.ts       r2FileObjectStore: the FileObjectStore port over the FABRIKA_FILES bucket (conditional puts,
                       multipart above R2_PART_BYTES, the etag as the version)
     names.ts          the class and binding names the provider shares: FabrikaApplication, FABRIKA_APPLICATION,
                       FABRIKA_FILES, ASSETS, FABRIKA_VERSION, FabrikaService, FABRIKA_SERVICE, FabrikaServiceEgress,
-                      FABRIKA_DATABASE (the Hyperdrive binding of an application on Postgres)
+                      FABRIKA_DATABASE (the Hyperdrive binding of an application on Postgres), FabrikaLiveObject,
+                      FABRIKA_LIVE
     worker.ts         what both Cloudflare Workers share: the proxy secret, the object's name and location hint, the
                       bundled artifact's statics
+    live.ts           the hub of the live connections (ADR-0105): FabrikaLiveObject, one per environment, with hibernating
+                      sockets and its log in its own SQLite; bindingLive, the port `boot` calls it through;
+                      withLiveSocket, which gives an admitted handshake its socket in the Worker
     postgres-runtime.ts  the Postgres Worker's and job object's shared half: the isolate's boot, one postgres.js
                       client per event (connectHyperdrive), the wake notice
   cloudflare-postgres.ts  @fabrika/app/cloudflare-postgres: createPostgresContractWorker (the Worker serves every

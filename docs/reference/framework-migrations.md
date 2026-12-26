@@ -194,6 +194,12 @@ read-only migration phase. An application that stays on 0.8 keeps its stateless 
 names the release it read the application with, and the deployer gives that Worker no object, bucket, tick or proxy
 secret, and refuses its jobs, webhooks, public procedures, installation mail and token purposes as before.
 
+From the release after `0.9.0-dev.114`, the generated entry on Cloudflare also exports `FabrikaLiveObject`, the hub of
+the live connections ([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)), and the
+first deploy on that release creates the class (`v0003`) for every application, whether or not its contract declares
+`realtime`. Cloudflare refuses a later script without the class, so from then on the application cannot lower its pin
+below that release: the deploy refuses it before any upload and names the release it needs.
+
 `EndpointBuilder` (`@fabrika/app/contract`), an endpoint before `.handle`, is invariant in each of its type parameters.
 On 0.8 a builder was assignable to some builders of other type arguments, for example one with a wider procedure type
 or declaration; a variable or parameter typed that way is now a type error. Let such a variable's type be inferred.

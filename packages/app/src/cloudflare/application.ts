@@ -48,6 +48,7 @@ import {
 } from './bindings.js'
 import { importInProgress } from './import.js'
 import { assertObjectJurisdiction } from './jurisdiction.js'
+import { bindingLive } from './live.js'
 import { type BarrierEvent, MaintenanceBarrier, r2MaintenanceStore } from './maintenance.js'
 import {
 	markBooted,
@@ -415,6 +416,7 @@ async function bootApplication(
 		workloadTokens: bindingWorkloadTokens(env['IAM']),
 		connectBindings: connectBindings(env),
 		...servicesOf(env),
+		...bindingLive(env),
 		database,
 		files: r2FileObjectStore(env[CLOUDFLARE_FILES_BINDING]),
 		// A removed file's object outlives its row for the window, so a rewound state finds its bytes (ADR-0070 §5).

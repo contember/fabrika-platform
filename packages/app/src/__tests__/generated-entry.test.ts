@@ -21,7 +21,7 @@ import { dirname, join } from 'node:path'
 
 const fixtures = join(import.meta.dir, 'fixtures', 'implement')
 
-/** The digests of the Bun and SQLite entrypoints as v0.9.0-dev.110 writes them: the Postgres runtime changes neither. */
+/** The digests of the Bun and SQLite entrypoints as v0.9.0-dev.110 writes them: the Postgres runtime changes neither, and the hub's class only adds itself. */
 const BUN_ENTRY_SHA256 = 'adb82cec884ccd53a4604364015e81cdc72bdb7503bb2ef65cb7742116100e98'
 const CLOUDFLARE_ENTRY_SHA256 = '8839b409f6dcb7cc21f4e1f22115e6fe5b9c6ae5441000519193ddf58a058a60'
 
@@ -111,6 +111,12 @@ describe('the generated entrypoint', () => {
 		})
 	})
 
+	test('both Cloudflare entrypoints export the hub of live connections, whether or not the contract has any', () => {
+		for (const runtime of ['cloudflare', 'cloudflare-postgres'] as const) {
+			expect(generatedEntry(runtime)).toContain(`export { FabrikaLiveObject } from '@fabrika/app/${runtime}'`)
+		}
+	})
+
 	test('the Postgres entrypoint exports the job object under the class name the platform binds, and the service classes', () => {
 		const entry = generatedEntry('cloudflare-postgres')
 		expect(entry).toContain("export { FabrikaJobObject as FabrikaApplication } from '@fabrika/app/cloudflare-postgres'")
@@ -119,8 +125,9 @@ describe('the generated entrypoint', () => {
 		expect(entry.indexOf('markProductionProcess()')).toBeLessThan(entry.indexOf('export default createPostgresContractWorker('))
 	})
 
-	test('the Bun and SQLite entrypoints are byte for byte what they were before the Postgres one', () => {
-		const digest = (runtime: EntryRuntime) => createHash('sha256').update(generatedEntry(runtime)).digest('hex')
+	test('the Bun and SQLite entrypoints are byte for byte what they were before the Postgres one, but for the hub', () => {
+		const withoutHub = (entry: string) => entry.split('\n').filter((line) => !/FabrikaLiveObject|ADR-0105/.test(line)).join('\n')
+		const digest = (runtime: EntryRuntime) => createHash('sha256').update(withoutHub(generatedEntry(runtime))).digest('hex')
 		expect({ bun: digest('bun'), cloudflare: digest('cloudflare') }).toEqual({ bun: BUN_ENTRY_SHA256, cloudflare: CLOUDFLARE_ENTRY_SHA256 })
 	})
 
