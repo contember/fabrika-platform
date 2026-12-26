@@ -5,7 +5,7 @@
 // all. A release whose triggers do not stand tells ends and nothing else, and says so to the operator. Nothing here fails a
 // request: what was not told stays in the table, and the next transaction or the next page that renews tells it.
 
-import type { DataAccess, LiveBatch, LiveChanges, LiveSilence, Session, Told } from '@fabrika/db/framework'
+import { type DataAccess, LIVE_MOST, type LiveBatch, type LiveChanges, type LiveSilence, type Session, type Told } from '@fabrika/db/framework'
 import type { LiveTables } from '@fabrika/db/tables'
 import type { LiveKeys } from './grant'
 import { LIVE_ENDS, type LivePort } from './port'
@@ -214,7 +214,10 @@ export class LiveTeller {
 		if (to === null) return
 		const session = data.direct()
 		const at = Date.now()
-		const topics = [...batch.topics, ...(await batch.gained?.(session) ?? []).map(gainTopic)]
+		const gained = await batch.gained?.(session) ?? []
+		// Counted together: where that is more than one transaction may take of what the hub remembers, whoever gained
+		// something finds out when their grant ends.
+		const topics = batch.topics.length + gained.length > LIVE_MOST ? batch.topics : [...batch.topics, ...gained.map(gainTopic)]
 		// The last thing before it: whose access ended before this began is told of it, or the change waits.
 		if (!await this.#ends()) return
 		if (topics.length > 0) await to.hub.publish({ ids: [batch.id], topics: to.keys.published(topics), at, origin })

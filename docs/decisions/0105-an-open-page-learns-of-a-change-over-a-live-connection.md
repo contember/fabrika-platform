@@ -238,8 +238,10 @@ minutes. When it cannot tell, it says so and the page loads its visible queries 
 **What a page learns does not depend on changes it may not see.** Every frame with an id carries it encrypted anew, so a
 page cannot tell whether two of them name the same change, which would say that nobody did anything in between. Whether
 the hub still knows what a page missed is decided by how long it was away, never by what happened meanwhile. One thing
-remains: more than 10 000 changes or 100 000 topics within 10 minutes, whoever's they were, also end in reading again. An
-external person gets no id at all, and their page reads everything again when it comes back.
+remains: more than 10 000 changes or 100 000 topics within 10 minutes, whoever's they were, also end in reading again. A
+person from outside is the exception: they are not told that the hub forgot
+([ADR-0106](0106-a-change-is-told-only-to-whoever-reads-all-of-it.md)). An external person gets no id at all, and their
+page reads everything again when it comes back.
 
 ### When there is no connection
 

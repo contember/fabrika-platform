@@ -815,7 +815,7 @@ function telling(
 				return {
 					topics: written.filter((name) => name.startsWith('letters#')),
 					lost: written.includes('-#ann') ? async () => ['ann'] : null,
-					gained: null,
+					gained: written.some((name) => name.startsWith('+#')) ? async () => written.filter((name) => name.startsWith('+#')) : null,
 					marked: written.length === 0 ? [] : [{ table: 'letters', view: 'letter_readers', name: 'v', marks: written, topics: () => ask(written) }],
 				}
 			},
@@ -841,6 +841,21 @@ test('one that cannot be read fails nobody and holds up no other, and whose acce
 	} finally {
 		log.mockRestore()
 	}
+})
+
+test('people who gained access count into what one transaction may tell, and past that none of them is told', async () => {
+	const { hub, teller } = telling(async () => [])
+	const tell = async (letters: number, people: number) => {
+		const written = [
+			...Array.from({ length: letters }, (_, index) => `letters#${index}`),
+			...Array.from({ length: people }, (_, index) => `+#p${index}`),
+		]
+		await teller.tell({ key: '8', id: '8', written }, null, null).told
+		return hub.told.splice(0).map(({ topics }) => topics.length)
+	}
+	expect(await tell(100, 9_900)).toEqual([10_000])
+	expect(await tell(100, 9_901)).toEqual([100])
+	expect(await tell(1, 100_000)).toEqual([1])
 })
 
 test('an end that does not go out of the table once it was told holds up every change, and nobody looks for it for ever', async () => {

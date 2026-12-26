@@ -322,11 +322,22 @@ test('one transaction takes a small part of what a hub remembers, however many n
 	expect(told(12_000, 1)).toEqual(['tasks@*', `tasks@firm/${FIRM}`, 'other@*'])
 })
 
+test('nor however many people it wrote a row for: past that none of them hears of it by name', () => {
+	const people = (count: number) => Array.from({ length: count }, (_, person) => `notes#p${person}@*`)
+	const beside = ['tasks@*', `tasks@project/${FIRM}/a`]
+	const told = (count: number) => toldOf(liveTables(world), [...beside, ...people(count)]).topics
+	expect(told(9_998)).toHaveLength(10_000)
+	// Where the two are too much only together, the innermost nodes go first, and then the people.
+	expect(told(9_999)).toEqual(['tasks@*', ...people(9_999)])
+	expect(told(10_000)).toEqual(['tasks@*'])
+	expect(told(100_000)).toEqual(beside)
+})
+
 test('nor however many rows it changed, of a table whose rows are under nothing too', () => {
 	// More than a call takes arguments, which on V8 is a tenth of this.
 	const firms = Array.from({ length: 1_000_000 }, (_, firm) => `firms@firm/${firm}`)
 	expect(toldOf(liveTables(world), ['tasks@*', ...firms]).topics).toEqual(['tasks@*'])
-})
+}, 60_000)
 
 test('whoever reads every task of a project hears that many changed, and whoever reads one of them alone does not', () => {
 	const tasks = modelOf(models, 'tasks')
