@@ -205,7 +205,8 @@ export function createIamRpc(
 		async mintToken(raw: MintTokenInput): Promise<MintTokenResult> {
 			const input = withAcceptedRequestId(raw)
 			try {
-				const { result, principalId, terminal } = await mintToken(services, env, input)
+				const { result, principalId, terminal, visit } = await mintToken(services, env, input)
+				if (visit !== undefined) ctx.waitUntil(visit())
 				ctx.waitUntil(
 					services.repositories.audit.writeAuthLog({
 						requestId: input.requestId,

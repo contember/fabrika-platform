@@ -28,7 +28,7 @@ import {
 } from '@fabrika/iam-contract'
 import { uuidv7 } from '@fabrika/platform'
 import { agentScopeDeclared, applicationResource } from './agent-resource'
-import { sessionEndsAt, sessionUsable } from './auth'
+import { sessionAllowed, sessionEndsAt, sessionUsable } from './auth'
 import { type AuditEventInput, type OAuthGrantRow, type PrincipalRow, principalStatus, type SessionRow } from './db'
 import type { Env } from './env'
 import { parseJsonOrNull } from './json'
@@ -349,6 +349,7 @@ export async function grantAuthority(
 	}
 	const principal = await services.repositories.principals.getPrincipalById(grant.principal_id)
 	if (principal === null || principal.type !== 'user' || principalStatus(principal) !== 'active') return null
+	if (!sessionAllowed(session, principal, services.config)) return null
 	if (ceiling.kind === 'application') {
 		return { principal, scopes, permissions: [], expiresAt: sessionEndsAt(session, services.config), agent: ceiling.granted }
 	}
