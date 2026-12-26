@@ -138,7 +138,7 @@ browserTest(
 
 		await step('a post-resolution occurrence is shown as a regression for the same release context', {
 			intent: 'a new occurrence reopens a resolved issue and records regression correlation instead of losing its history',
-			manual: 'Resolve the test issue, send the same error again, and verify that the issue reopens as "regressed".',
+			manual: 'Resolve the test issue in its release, send the same error from the next release, and verify that the issue reopens as "regressed".',
 		}, async () => {
 			const state = currentFixtures()
 			await byRole('link', 'Errors', { exact: true }).click()
