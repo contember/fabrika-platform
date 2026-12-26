@@ -501,10 +501,23 @@ describe('buildArtifact refuses a declaration the types would refuse', () => {
 			'mail.reset.en: the text has no {{actionUrl}}: IAM puts the one-time link there',
 			'mail.enrollment.cs: the subject has no words of its own: a value may be empty',
 			'mail.enrollment.cs: the subject names {{actionUrl}}: the one-time link belongs in the text, never in a header',
-			"mail 'welcome': is not a message IAM sends (allowed: 'invitation', 'enrollment', 'reset')",
+			"mail 'welcome': is not a message IAM sends (allowed: 'invitation', 'enrollment', 'reset', 'signIn')",
 		])
 		const reset = { subject: 'Nové heslo do {{displayName}}', text: 'Odkaz: {{actionUrl}} (platí do {{expiry}})' }
 		expect(buildArtifact({ ...base, mail: { reset: { cs: reset } } }, noteTables).mail).toEqual({ reset: { cs: reset } })
+	})
+
+	test('a sign-in e-mail that places the link or the code, has an address or HTML: IAM writes that part', () => {
+		const signIn = (template: { subject: string; text: string; html?: string }) => ({ signIn: { en: template } })
+		expect(build({ ...base, mail: signIn({ subject: 'Your code {{code}}', text: 'Open {{actionUrl}} or example.test', html: '<p>Hello</p>' }) }))
+			.toEqual([
+				'mail.signIn.en: the subject names {{code}}, which the signIn message does not fill (allowed: {{displayName}})',
+				'mail.signIn.en: the text names {{actionUrl}}, which the signIn message does not fill (allowed: {{displayName}})',
+				'mail.signIn.en: the HTML has no place in this message: IAM lays it out itself',
+				'mail.signIn.en: the text names an address of its own, example.test: write {{appUrl}} or an e-mail address, and a space after each full stop',
+			])
+		const whole = { subject: 'Sign in to {{displayName}}', text: 'Welcome back to {{displayName}}.' }
+		expect(buildArtifact({ ...base, mail: signIn(whole) }, noteTables).mail).toEqual(signIn(whole))
 	})
 
 	test('an e-mail template that joins the action link to something or names an address of its own', () => {

@@ -6,7 +6,8 @@ import {
 	type SessionIdInput,
 	type SessionList,
 } from '@fabrika/iam-contract'
-import { sessionEndsAt, sessionUsable } from '../auth'
+import { openMailSignIns, sessionAllowed, sessionEndsAt, sessionUsable } from '../auth'
+import type { PrincipalRow } from '../db'
 import type { ListedSessionRow } from '../repositories/sessions'
 
 import { type AdminContext, adminEvent, fail } from './context'
@@ -15,16 +16,16 @@ import { cursorOf, normalizeLimit } from './pagination'
 import { requireActableTarget } from './user-admin'
 
 /** Stored lifecycle stays compatible; availability also reflects the parent, account and installation switches. */
-function toSessionDto(c: AdminContext, row: ListedSessionRow, now: number, disabled: boolean): SessionDto {
+function toSessionDto(c: AdminContext, row: ListedSessionRow, now: number, principal: PrincipalRow): SessionDto {
 	const unavailableReason = row.revoked_at !== null
 		? 'revoked'
 		: sessionEndsAt(row, c.services.config) <= now
 		? 'expired'
 		: row.parent_session_id !== null && (row.parent_expires_at === null || row.parent_expires_at <= now || row.parent_revoked_at !== null)
 		? 'parent_ended'
-		: disabled
+		: principal.disabled_at !== null
 		? 'account_disabled'
-		: !sessionUsable(row, c.services.config, now)
+		: !sessionUsable(row, c.services.config, now) || !sessionAllowed(row, principal, c.services.config)
 		? 'method_disabled'
 		: null
 	return {
@@ -54,12 +55,12 @@ export async function listSessionsUseCase(c: AdminContext, input: ListSessionsIn
 		signInsOnly: input.signInsOnly,
 	})
 	const now = Math.floor(Date.now() / 1000)
-	const items = rows.map((row) => toSessionDto(c, row, now, principal.disabled_at !== null))
+	const items = rows.map((row) => toSessionDto(c, row, now, principal))
 	const children = input.signInsOnly ? await c.services.repositories.sessions.listChildren(rows.map((row) => row.id)) : []
 	return {
 		items,
 		nextCursor: cursorOf(items, limit, (item) => item.id),
-		applications: children.map((row) => toSessionDto(c, row, now, principal.disabled_at !== null)),
+		applications: children.map((row) => toSessionDto(c, row, now, principal)),
 	}
 }
 
@@ -98,7 +99,7 @@ export async function revokeSessionUseCase(c: AdminContext, input: SessionIdInpu
 	return { revoked: revoked ? 1 : 0 }
 }
 
-/** Revoke every live session a principal holds — the "sign them out everywhere" answer. */
+/** Revoke every live session a principal holds — the "sign them out everywhere" answer. A sign-in mail already sent ends with them (ADR-0102). */
 export async function revokeSessionsForPrincipalUseCase(c: AdminContext, input: PrincipalIdInput): Promise<RevokedSessionsResponse> {
 	const principal = await c.services.repositories.principals.getPrincipalById(input.principalId)
 	if (!principal) {
@@ -110,6 +111,7 @@ export async function revokeSessionsForPrincipalUseCase(c: AdminContext, input: 
 	const revoked = await c.services.repositories.sessions.revokeSessionsForPrincipal(
 		input.principalId,
 		adminEvent(c, { action: 'iam.session.revoke_all', resourceType: 'principal', resourceId: input.principalId, metadata: { revoked: unrevoked } }),
+		[await openMailSignIns(c.services, principal)],
 	)
 	return { revoked }
 }

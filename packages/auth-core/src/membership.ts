@@ -176,9 +176,13 @@ export const MAX_INVITATION_LABEL_LENGTH = 200
 /** The longest personal message an invitation carries. */
 export const MAX_INVITATION_MESSAGE_LENGTH = 1000
 
+/** The longest name of the invited person an invitation carries. */
+export const MAX_INVITATION_RECIPIENT_NAME_LENGTH = 100
+
 /**
- * What an invitation by address carries besides its role. `label` is the invited person's company as the application
- * names it, `message` the inviter's personal note; both are plain text IAM escapes wherever it inserts them. `resend`
+ * What an invitation by address carries besides its role. `recipientName` is the invited person's name, which the page the
+ * invitation opens greets them with; it stays with the invitation and names no account. `label` is the invited person's company as the application
+ * names it, `message` the inviter's personal note; all are plain text IAM escapes wherever it inserts them. `resend`
  * rotates the open invitation's link, restarts its lifetime and sends it again; without it, repeating an invitation
  * answers the open one and sends nothing. `locale` is the invited person's language, when the application knows it: IAM
  * writes the invitation and the pages its link opens in it, and its acceptance keeps it as the person's, so IAM's later
@@ -186,17 +190,21 @@ export const MAX_INVITATION_MESSAGE_LENGTH = 1000
  * application's. A resend that names one replaces the stored one.
  */
 export interface InvitationOptions {
+	readonly recipientName?: string
 	readonly label?: string
 	readonly message?: string
 	readonly resend?: boolean
 	readonly locale?: Locale
 }
 
-/** Why IAM refuses an invitation's label, message or locale, or `null`. A message may break lines; nothing else is a control character. */
+/** Why IAM refuses an invitation's name, label, message or locale, or `null`. A message may break lines; nothing else is a control character. */
 export function invitationOptionsProblem(options: InvitationOptions): string | null {
-	const { label, message, locale } = options
+	const { recipientName, label, message, locale } = options
 	if (locale !== undefined && !isLocale(locale)) {
 		return `an invitation locale is one of ${LOCALES.map((value) => `'${value}'`).join(', ')}`
+	}
+	if (recipientName !== undefined && (recipientName.length > MAX_INVITATION_RECIPIENT_NAME_LENGTH || /\p{Cc}/u.test(recipientName))) {
+		return `an invitation's name of the person is at most ${MAX_INVITATION_RECIPIENT_NAME_LENGTH} characters on one line`
 	}
 	if (label !== undefined && (label.length > MAX_INVITATION_LABEL_LENGTH || /\p{Cc}/u.test(label))) {
 		return `an invitation label is at most ${MAX_INVITATION_LABEL_LENGTH} characters on one line`
@@ -246,7 +254,7 @@ export interface AssignMemberInput extends MembershipCaller {
 	scope: Scope
 	role: string
 	member: MemberTarget
-	/** Only with an address: the invitation's label, message, resend and locale (`InvitationOptions`). */
+	/** Only with an address: the invitation's name of the person, label, message, resend and locale (`InvitationOptions`). */
 	invitation?: InvitationOptions
 }
 

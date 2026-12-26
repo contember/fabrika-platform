@@ -228,7 +228,12 @@ a view that maps them.
 `open` takes a reference the site read from a file column under that table's `read` action, or a queue row a job
 claimed while it also declares that action (`references/jobs.md`). It answers 409
 `file_not_ready` until the scan called the file clean, 409 `file_rejected` for a rejected one, and 413 for a file over
-`maxBytes` (the kind's by default), before any byte is read. Pass the size you hold in memory.
+`maxBytes` (the kind's by default), before any byte is read. Pass the size you hold in memory. A file the request itself
+has just written into a column opens too, unless its kind scans.
+
+Inside a job's `ctx.transaction((tx) => …)` open files with `tx.files`, never `ctx.files`: `ctx.files` reads outside the
+transaction, so it does not see the rows the transaction wrote, and on Postgres it waits for a second connection while
+the transaction holds one.
 
 A job reads each task's rows with a `Ref` it minted and opens each live file, here to hand it to an archive service of
 `deps`. A file can also leave as an e-mail attachment (`attachments` of `ctx.mail.send`, `references/jobs.md`):

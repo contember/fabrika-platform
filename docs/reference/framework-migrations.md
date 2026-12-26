@@ -117,6 +117,11 @@ serves ([Application runtime](application-runtime.md#testing-a-contract-applicat
 `dev/dev.env`, so a job that calls a real service now does so from your machine. Put stand-in values in `dev/dev.env` first, or start with `--no-cron`; a
 script that starts `app dev` for its own tests passes `--no-cron` too.
 
+From `0.9.0-dev.115`, on Postgres a request may read a file it has just written into a column (`ctx.files.open`, a file
+answer), and so may a job's transaction through `tx.files.open`. Before, that answered 409 `file_not_ready`; on SQLite it
+always gave the file. A file of a kind that scans still answers 409 until its scan. Only code or a test that relies on
+that 409 changes.
+
 A dimension, child or application table with a `version` column is versioned, and one with a `created_by` column has
 its writer stamped there, without `version: 'version'` or `createdBy: 'created_by'` in its policy. Those lines may go:
 the contract and its digest do not change. A table that has such a column without stating it changes at the pin raise:
