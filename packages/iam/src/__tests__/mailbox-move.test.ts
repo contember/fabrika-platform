@@ -3,17 +3,12 @@
 // through the OIDC callback, on SQLite and on Postgres when `FABRIKA_TEST_POSTGRES_URL` is set; `scim.test.ts` holds SCIM's.
 
 import { SESSION_COOKIE } from '@fabrika/auth-core'
-import type { EmailDeliveryResult, EmailMessage, EmailSender } from '@fabrika/email'
 import type { SqlDatabase } from '@fabrika/platform'
-import { unusedDatabase } from '@fabrika/platform/testing'
 import { Database } from 'bun:sqlite'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { createIamApp } from '../app'
 import { handleAuth } from '../auth/routes'
 import { createIamRepositories, createPostgresIamRepositories, type IamRepositories } from '../db'
-import type { Env, RequestContext } from '../env'
-import { prop } from '../json'
-import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
+import type { RequestContext } from '../env'
 import { type IdTokenVerification, OidcClient } from '../oidc'
 import type { PasswordHasher, StoredPasswordHash } from '../password-crypto'
 import { hashToken } from '../secret'
@@ -25,7 +20,6 @@ import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from '.
 const ISSUER = 'https://iam.example.test'
 const AUTH_ENV = { FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS, ENVIRONMENT: 'stage' }
 const PASSWORD = 'a valid long password'
-const PROVISIONING_KEY = 'px_provisioning-mailbox-move'
 
 /** A provider that signs in one subject under the address it is told, without the network. */
 class Provider extends OidcClient {
@@ -55,15 +49,6 @@ const hasher: PasswordHasher = {
 	hash: (password: string): Promise<StoredPasswordHash> =>
 		Promise.resolve({ algorithm: 'test', parameters: '{}', salt: 'salt', passwordHash: `hash:${password}` }),
 	verify: (password: string, stored: StoredPasswordHash) => Promise.resolve({ valid: stored.passwordHash === `hash:${password}`, needsRehash: false }),
-}
-
-class CapturingEmail implements EmailSender {
-	readonly capabilities = { idempotent: true, confirmation: 'sync', maxBatch: 1 } satisfies EmailSender['capabilities']
-	readonly messages: EmailMessage[] = []
-	async send(message: EmailMessage): Promise<EmailDeliveryResult> {
-		this.messages.push(message)
-		return { status: 'accepted', provider: 'test', messageId: `message-${this.messages.length}` }
-	}
 }
 
 function cookie(response: Response, name: string): string | null {
@@ -143,7 +128,7 @@ let seq = 0
 for (const [name, engineOf, available] of engines) {
 	describe.skipIf(!available)(`a mailbox moved at an OIDC sign-in on ${name}${available ? '' : ` — ${skipReason}`}`, () => {
 		/** A person signed in through the provider who also has a password, an open reset and a grant. */
-		const person = async (options: { readonly named?: boolean; readonly beside?: Engine } = {}) => {
+		const person = async (options: { readonly named?: readonly string[]; readonly beside?: Engine } = {}) => {
 			const engine = options.beside ?? engineOf()
 			if (engine === null) throw new Error('no engine')
 			const { db, repositories } = engine
@@ -151,18 +136,16 @@ for (const [name, engineOf, available] of engines) {
 			const address = `person-${seq}-${Math.random().toString(36).slice(2, 8)}@contember.com`
 			const moved = `moved-${address}`
 			const provider = new Provider(`sub-${address}`, address)
-			const email = new CapturingEmail()
-			const services = (oidc: boolean) =>
-				makeServicesFor(repositories, {
-					issuer: ISSUER,
-					environment: 'stage',
-					authentication: { oidc, password: true },
-					oidc: provider,
-					passwordHasher: hasher,
-					email,
-					bootstrapAdmins: new Set(options.named === true ? [address, moved] : []),
-				})
-			const iam = services(true)
+			const iam = makeServicesFor(repositories, {
+				issuer: ISSUER,
+				environment: 'stage',
+				authentication: { oidc: true, password: true },
+				oidc: provider,
+				passwordHasher: hasher,
+				bootstrapAdmins: new Set(
+					(options.named ?? ['nobody']).map((which) => which === 'old' ? address : which === 'new' ? moved : 'else@contember.com'),
+				),
+			})
 			const session = await signIn(iam)
 			const id = (await repositories.principals.getUserByEmail(address))?.id
 			if (id === undefined) throw new Error('no principal')
@@ -189,7 +172,7 @@ for (const [name, engineOf, available] of engines) {
 					.bind(id).all<{ metadata: string }>()
 				return results.map((row): unknown => JSON.parse(row.metadata))
 			}
-			return { engine, id, address, moved, provider, email, services, iam, session, live, state, refreshes }
+			return { engine, id, address, moved, provider, iam, session, live, state, refreshes }
 		}
 
 		test('ends the other sessions, the open reset and the password; access and the sign-in itself stay', async () => {
@@ -250,53 +233,27 @@ for (const [name, engineOf, available] of engines) {
 			expect(await p.refreshes()).toHaveLength(2)
 		})
 
-		test('an administrator named in the settings signs in with a password again only after a new enrollment', async () => {
-			const p = await person({ named: true })
-			expect(await post(p.iam, '/auth/login', { email: p.address, password: PASSWORD })).not.toBeNull()
+		test('an administrator named by both addresses keeps the password, and loses the other sessions and the open reset', async () => {
+			const p = await person({ named: ['old', 'new'] })
 			p.provider.email = p.moved
-			await signIn(p.iam)
-
-			// Recovery sends nothing, not even with single sign-on switched off.
-			for (const services of [p.iam, p.services(false)]) {
-				expect(await post(services, '/auth/login', { email: p.moved, password: PASSWORD })).toBeNull()
-				await post(services, '/auth/forgot-password', { email: p.moved })
-			}
-			expect(p.email.messages).toHaveLength(0)
-
-			// The provisioning key issues the enrollment without anybody signed in. The first sign-in was before this second.
-			await p.engine.db.prepare('UPDATE principals SET activated_at = activated_at - 60 WHERE id = ?').bind(p.id).run()
-			const env: Env = {
-				DB: unusedDatabase,
-				REPOSITORIES: p.engine.repositories,
-				PASSWORD_HASHING: BUN_PASSWORD_HASHING,
-				HUMAN_EMAIL_DOMAINS: '[]',
-				HUMAN_EMAILS: '[]',
-				IAM_BOOTSTRAP_ADMINS: JSON.stringify([p.address, p.moved]),
-				ENVIRONMENT: 'stage',
-				PASSWORD_ENABLED: 'true',
-				ISSUER,
-				FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
-				FABRIKA_IAM_PROVISIONING_KEY: PROVISIONING_KEY,
-				OIDC_ISSUER: 'https://idp.test',
-				OIDC_CLIENT_ID: 'client',
-				OIDC_CLIENT_SECRET: 'secret',
-				OIDC_SCOPES: '',
-				OIDC_REQUIRE_VERIFIED_EMAIL: 'true',
-			}
-			const issued = await createIamApp().fetch(
-				new Request(`${ISSUER}/admin/rpc`, {
-					method: 'POST',
-					headers: { 'content-type': 'application/json', authorization: `Bearer ${PROVISIONING_KEY}` },
-					body: JSON.stringify({ method: 'passwords.issueEnrollment', input: { principalId: p.id } }),
-				}),
-				env,
-				{ waitUntil() {} },
-			)
-			const url = prop(prop(await issued.json(), 'result'), 'url')
-			if (typeof url !== 'string') throw new Error('no enrollment link')
-			const token = new URLSearchParams(new URL(url).hash.slice(1)).get('token') ?? ''
-			expect(await post(p.iam, '/auth/password/enroll', { token, password: 'another valid long password' })).not.toBeNull()
-			expect(await post(p.iam, '/auth/login', { email: p.moved, password: 'another valid long password' })).not.toBeNull()
+			const current = await signIn(p.iam)
+			expect(await p.state()).toEqual({ email: p.moved, password: 'enabled', credential: true, reset: false, grants: 1 })
+			expect(await p.live(p.session)).toBe(false)
+			expect(await p.live(current)).toBe(true)
+			expect(await post(p.iam, '/auth/login', { email: p.moved, password: PASSWORD })).not.toBeNull()
+			expect(await p.refreshes()).toEqual([{ mailboxMoved: true }])
 		})
+
+		for (const only of ['old', 'new']) {
+			test(`an administrator named by the ${only} address only loses the password like everyone else`, async () => {
+				const p = await person({ named: [only] })
+				p.provider.email = p.moved
+				const current = await signIn(p.iam)
+				expect(await p.state()).toEqual({ email: p.moved, password: 'disabled', credential: false, reset: false, grants: 1 })
+				expect(await p.live(p.session)).toBe(false)
+				expect(await p.live(current)).toBe(true)
+				expect(await post(p.iam, '/auth/login', { email: p.moved, password: PASSWORD })).toBeNull()
+			})
+		}
 	})
 }

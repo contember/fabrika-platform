@@ -117,11 +117,11 @@ export class PrincipalRepository {
 	 *
 	 * The reservation moves WITH the mailbox: leaving a stale claim behind would let the next invite
 	 * of the new address create a second principal for the same human. Another mailbox, not another spelling of it, also
-	 * ends what `mailboxMoveChanges` names, as a move over SCIM does.
+	 * ends what `mailboxMoveChanges` names, as a move over SCIM does; `keepsPassword` leaves the password login.
 	 */
-	async refreshUserLabel(id: string, email: string, audit?: AuditEventInput): Promise<void> {
+	async refreshUserLabel(id: string, email: string, audit?: AuditEventInput, keepsPassword = false): Promise<void> {
 		const { change, claim } = this.changeMailbox(id, email)
-		const refresh = this.writer.changed([...mailboxMoveChanges(id, normalizeEmailIdentity(email)), change], audit)
+		const refresh = this.writer.changed([...mailboxMoveChanges(id, normalizeEmailIdentity(email), keepsPassword), change], audit)
 		await this.db.batch([...this.lockStatements(id), ...refresh.statements, claim])
 	}
 

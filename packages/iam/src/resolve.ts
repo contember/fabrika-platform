@@ -234,7 +234,7 @@ export type ResolveUserResult =
 export interface UserPrincipalStore {
 	getUserByExternalId(sub: string): Promise<PrincipalRow | null>
 	getUserByEmail(email: string): Promise<PrincipalRow | null>
-	refreshUserLabel(id: string, email: string, audit?: AuditEventInput): Promise<void>
+	refreshUserLabel(id: string, email: string, audit?: AuditEventInput, keepsPassword?: boolean): Promise<void>
 	claimInvitedUser(id: string, sub: string, label: string, audit?: AuditEventInput): Promise<PrincipalRow | null>
 	createUser(sub: string, email: string, audit?: (principalId: string) => AuditEventInput): Promise<PrincipalRow>
 }
@@ -273,7 +273,8 @@ function loginEvent(
  * second principal and stranding every grant on the first.
  *
  * Every write records itself in its own transaction, under the login's `requestId` and `client`: a creation, a claim, and
- * a refresh of the mailbox the IdP now reports.
+ * a refresh of the mailbox the IdP now reports. That refresh ends the person's other ways in (`mailboxMoveChanges`). An
+ * administrator `bootstrapAdmins` names by both addresses keeps the password, the way in while the IdP is down.
  */
 export async function resolveUserPrincipal(
 	db: UserPrincipalStore,
@@ -281,6 +282,7 @@ export async function resolveUserPrincipal(
 	email: string,
 	requestId: string,
 	client: RequestClient,
+	bootstrapAdmins: ReadonlySet<string> = new Set(),
 ): Promise<ResolveUserResult> {
 	const mailbox = normalizeEmailIdentity(email)
 	// 1. By sub — a returning user. Refresh mailbox/label if the token's email changed.
@@ -295,7 +297,8 @@ export async function resolveUserPrincipal(
 		if (bySub.email !== mailbox || bySub.label !== email) {
 			try {
 				const mailboxMoved = bySub.email !== mailbox
-				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, client, bySub.id, 'iam.principal.refresh', { mailboxMoved }))
+				const keepsPassword = bootstrapAdmins.has(mailbox) && bySub.email !== null && bootstrapAdmins.has(bySub.email)
+				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, client, bySub.id, 'iam.principal.refresh', { mailboxMoved }), keepsPassword)
 			} catch (err) {
 				// Non-fatal: the new token email may collide with another principal's
 				// unique-email row. This user is already a known principal by sub, so a

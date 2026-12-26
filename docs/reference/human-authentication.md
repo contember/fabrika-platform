@@ -798,10 +798,8 @@ admin RPC to invite the first user and issue a manual enrollment link. The same
 path is used for later manual enrollment. Fabrika does not store or print a
 bootstrap password.
 
-A bootstrap administrator whose address the identity provider changes loses the password like anyone else
-([Per-user state](#per-user-state)). Recovery does not start an enrollment for a `disabled` password, so an installation
-administrator (that person too, while signed in) or the provisioning key issues one. List the new address in `IAM_BOOTSTRAP_ADMINS` as well: the authority follows
-the address.
+When the identity provider changes an administrator's address and both the old and the new one are named here, the
+password stays, unlike for everyone else ([Per-user state](#per-user-state)); the sessions and the open links end.
 
 ## First machine caller
 
