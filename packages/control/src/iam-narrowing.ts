@@ -72,6 +72,7 @@ export function narrowingOf(before: AppSchema, after: AppSchema): Narrowing {
 	}
 	keep(before.members?.manage)
 	keep(before.members?.list)
+	keep(before.members?.signOut)
 
 	const kept = (action: AppActionDef): boolean => named.has(action.action)
 	const relationActions = (before.relationActions ?? []).filter(kept)
