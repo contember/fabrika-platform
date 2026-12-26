@@ -320,6 +320,7 @@ describe('connectLive', () => {
 		})
 		await until(() => live.status.state === 'live')
 		tab.returns()
+		await until(() => reads > 0)
 		await Bun.sleep(5)
 		expect([reads, live.status.syncedAt]).toEqual([1, null])
 		tab.returns()
