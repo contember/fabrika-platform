@@ -664,10 +664,11 @@ export class Authorizer {
 	 * Every tier additionally requires `ptype: 'user'`: a session asserts that a resolved USER principal
 	 * exists. Without the check a broken IAM could turn a service token into a human allow.
 	 *
-	 * `live` is a row that needs the session named (ADR-0104). A token cached from an IAM that did not name it yet is
-	 * minted anew there, so an upgraded IAM serves its signed-in people at once and not after the token's lifetime.
+	 * `needsLiveSession` is a row that needs the session named (ADR-0104). A token cached without the name is minted anew
+	 * there, so an upgraded IAM serves its signed-in people at once and not after the token's lifetime. The cached one
+	 * stays good for every other row, so it is kept until IAM answers: the new token replaces it, a refusal drops it.
 	 */
-	private async authorizeSession(app: ProxyApp, request: ForwardedRequest, live: boolean): Promise<SessionAttempt> {
+	private async authorizeSession(app: ProxyApp, request: ForwardedRequest, needsLiveSession: boolean): Promise<SessionAttempt> {
 		const cookieHeader = request.headers.get('Cookie')
 		const now = this.now()
 
@@ -683,21 +684,23 @@ export class Authorizer {
 		const cached = this.cache?.get(key)
 		if (cached !== undefined && cached.expiresAt - now > TOKEN_REFRESH_SKEW_SECONDS) {
 			const verified = await this.verifier.verify(cached.token, audienceOf(app))
-			const unnamed = live && verified.ok && verified.claims.sid === undefined
-			if (verified.ok && verified.claims.ptype === 'user' && !unnamed && await this.revocations.admits(verified.claims.sub, verified.claims.iat)) {
-				return { ok: true, token: cached.token, claims: verified.claims }
-			}
-			if (!verified.ok && verified.reason === 'unavailable') {
+			if (verified.ok && verified.claims.ptype === 'user' && await this.revocations.admits(verified.claims.sub, verified.claims.iat)) {
+				if (!needsLiveSession || verified.claims.sid !== undefined) {
+					return { ok: true, token: cached.token, claims: verified.claims }
+				}
+			} else if (!verified.ok && verified.reason === 'unavailable') {
 				// Nothing is wrong with the entry — we simply cannot check it. Keep it and say so.
 				return { ok: false, status: 'unavailable' }
+			} else {
+				// Only a token that PROVED bad is dropped (rotated key, revoked issuer, wrong principal), or one the revocation
+				// feed cannot vouch for (revoked since its mint, or the feed is stale).
+				this.cache?.delete(key)
 			}
-			// Only a token that PROVED bad is dropped (rotated key, revoked issuer, wrong principal), one the revocation
-			// feed cannot vouch for (revoked since its mint, or the feed is stale), or one without the session id `live` needs.
-			this.cache?.delete(key)
 		}
 
 		const minted = await this.callIam('mintToken', () => this.options.iam.mintToken({ app: audienceOf(app), session, requestId: request.requestId }))
 		if (!minted.ok) {
+			this.cache?.delete(key)
 			return minted.reason === 'token_too_large'
 				? { ok: false, status: 'refused', reason: minted.reason }
 				: { ok: false, status: 'miss', reason: minted.reason }

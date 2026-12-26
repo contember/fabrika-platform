@@ -236,6 +236,30 @@ describe('a token cached before IAM named its session', () => {
 		expect(await refusal(await proxy(verifyRequest(call('/api/mail.send', { cookie: COOKIE }))))).toMatchObject({ type: 'session_required' })
 		expect(iam.mintTokenCalls).toBe(1)
 	})
+
+	test('keeps serving the other endpoints while IAM does not answer the new mint', async () => {
+		const cache = new MemoryTokenCache()
+		cache.set(cacheKey(APP, 'session', 'cookie-value'), { token: older, expiresAt: Math.floor(Date.now() / 1000) + 300 })
+		const iam = new FakeIam({
+			mintToken: () => {
+				throw new Error('IAM is down')
+			},
+		})
+		const proxy = service(iam, { cache })
+		expect((await proxy(verifyRequest(call('/api/mail.send', { cookie: COOKIE })))).status).toBe(503)
+		const other = await proxy(verifyRequest(call('/api/mail.list', { cookie: COOKIE })))
+		expect(other.headers.get(PROXY_TOKEN_HEADER)).toBe(older)
+		expect(iam.mintTokenCalls).toBe(1)
+	})
+
+	test('is dropped once IAM refuses the session', async () => {
+		const cache = new MemoryTokenCache()
+		cache.set(cacheKey(APP, 'session', 'cookie-value'), { token: older, expiresAt: Math.floor(Date.now() / 1000) + 300 })
+		const proxy = service(new FakeIam({ mintToken: { ok: false, reason: 'invalid_session' } }), { cache })
+		for (const path of ['/api/mail.send', '/api/mail.list']) {
+			expect((await proxy(verifyRequest(call(path, { cookie: COOKIE, headers: { 'Sec-Fetch-Mode': 'cors' } })))).status).toBe(401)
+		}
+	})
 })
 
 describe('the row of the manifest', () => {
