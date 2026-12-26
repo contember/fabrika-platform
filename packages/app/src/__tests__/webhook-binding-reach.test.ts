@@ -27,6 +27,7 @@ async function bindHeld(held: Held): Promise<unknown> {
 			replaceSecret: async () => false,
 			removeBinding: async () => false,
 			claimDelivery: async () => null,
+			deliveryCompleted: async () => false,
 			completeDelivery: async () => false,
 			releaseDelivery: async () => {},
 		}),
