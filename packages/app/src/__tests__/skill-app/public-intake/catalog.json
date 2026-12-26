@@ -1335,6 +1335,34 @@
 			"enum_labels": []
 		},
 		{
+			"table_name": "fabrika_notification_reads",
+			"view": false,
+			"column_name": "subscription_id",
+			"type_name": "uuid",
+			"type_type": "b",
+			"type_category": "U",
+			"nullable": false,
+			"generated": "no",
+			"computed": false,
+			"formatted_type": "uuid",
+			"keyed": true,
+			"enum_labels": []
+		},
+		{
+			"table_name": "fabrika_notification_reads",
+			"view": false,
+			"column_name": "notification_id",
+			"type_name": "uuid",
+			"type_type": "b",
+			"type_category": "U",
+			"nullable": false,
+			"generated": "no",
+			"computed": false,
+			"formatted_type": "uuid",
+			"keyed": true,
+			"enum_labels": []
+		},
+		{
 			"table_name": "fabrika_notifications",
 			"view": false,
 			"column_name": "id",
@@ -2496,6 +2524,28 @@
 				"photo"
 			],
 			"referenced_table": "fabrika_files",
+			"referenced_columns": [
+				"id"
+			]
+		},
+		{
+			"table_name": "fabrika_notification_reads",
+			"constraint_name": "fabrika_notification_reads_notification_id_fkey",
+			"columns": [
+				"notification_id"
+			],
+			"referenced_table": "fabrika_notifications",
+			"referenced_columns": [
+				"id"
+			]
+		},
+		{
+			"table_name": "fabrika_notification_reads",
+			"constraint_name": "fabrika_notification_reads_subscription_id_fkey",
+			"columns": [
+				"subscription_id"
+			],
+			"referenced_table": "fabrika_push_subscriptions",
 			"referenced_columns": [
 				"id"
 			]

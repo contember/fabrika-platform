@@ -20,6 +20,7 @@ import {
 	JOB_SCHEDULE_TABLE,
 	JOB_WAKES_TABLE,
 	LIST_CURSOR_KEY_TABLE,
+	NOTIFICATION_READS_TABLE,
 	NOTIFICATIONS_TABLE,
 	PUSH_SUBSCRIPTIONS_TABLE,
 	REQUEST_RECEIPTS_TABLE,
@@ -255,8 +256,19 @@ CREATE INDEX ${NOTIFICATIONS_TABLE}_created_at ON ${NOTIFICATIONS_TABLE} (create
 `,
 	}),
 	Object.freeze({
-		name: '0011_sign_outs.sql',
-		sql: `-- A person's request to end the sessions of one of the application's people (ADR-0104 §6); see the Postgres bundle's 0017.
+		name: '0011_notification_reads.sql',
+		sql: `-- The notifications the inbox answered for a subscription (ADR-0088 §5); see the Postgres bundle's 0017.
+CREATE TABLE ${NOTIFICATION_READS_TABLE} (
+	subscription_id TEXT NOT NULL REFERENCES ${PUSH_SUBSCRIPTIONS_TABLE} (id) ON DELETE CASCADE,
+	notification_id TEXT NOT NULL REFERENCES ${NOTIFICATIONS_TABLE} (id) ON DELETE CASCADE,
+	PRIMARY KEY (subscription_id, notification_id)
+) STRICT;
+CREATE INDEX ${NOTIFICATION_READS_TABLE}_notification ON ${NOTIFICATION_READS_TABLE} (notification_id);
+`,
+	}),
+	Object.freeze({
+		name: '0012_sign_outs.sql',
+		sql: `-- A person's request to end the sessions of one of the application's people (ADR-0104 §6); see the Postgres bundle's 0018.
 CREATE TABLE ${SIGN_OUTS_TABLE} (
 	id TEXT PRIMARY KEY,
 	principal_id TEXT NOT NULL,

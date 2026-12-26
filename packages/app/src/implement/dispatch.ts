@@ -1762,12 +1762,12 @@ export class ContractRuntime {
 	}
 
 	/**
-	 * The Web Push inbox (ADR-0088 §4–§7): the worker names its subscription, and gets the caller's notifications written
-	 * after its cursor, at most `PUSH_INBOX_LIMITS.rows`, of which only those the caller may read now. A row about an
+	 * The Web Push inbox (ADR-0088 §4–§7): the worker names its subscription, and gets the caller's notifications this
+	 * subscription has not read, at most `PUSH_INBOX_LIMITS.rows`, of which only those the caller may read now. A row about an
 	 * object takes the `on` check of an endpoint of its action on it (`#onRef`: grants on the object and its containers,
 	 * relations, reveals, paths); an application-wide row takes the action as a global grant; an action the contract no
-	 * longer declares reads nothing. The cursor moves past every row read, shown or not, so a row the caller lost stays
-	 * unread. `more` counts the caller's rows after the new cursor, unchecked: a count for the worker's summary, never
+	 * longer declares reads nothing. Every row read counts as read, shown or not, so a row the caller lost is not
+	 * read again. `more` counts the caller's other unread rows, unchecked: a count for the worker's summary, never
 	 * text. A subscription of another principal is deleted and answered as not the caller's, and so is one the table
 	 * does not hold. One transaction under the token's subject.
 	 */
@@ -1796,18 +1796,15 @@ export class ContractRuntime {
 				let answer: PushInboxAnswer = { mine: false, notifications: [], more: 0 }
 				if (subscription !== null) {
 					const now = Date.now()
-					const unseen = await framework.notifications.unseen(session, principal, subscription.cursor, now, PUSH_INBOX_LIMITS.rows)
+					const unread = await framework.notifications.unread(session, principal, subscription, now, PUSH_INBOX_LIMITS.rows)
 					const shown: PushInboxAnswer['notifications'][number][] = []
-					for (const notification of unseen) {
+					for (const notification of unread) {
 						if (await runInRequest(frame, () => this.#mayRead(caller, notification.about, frame))) {
 							shown.push({ id: notification.id, title: notification.title, body: notification.body, path: notification.path })
 						}
 					}
-					const last = unseen.at(-1)?.id ?? subscription.cursor
-					if (last !== null && last !== subscription.cursor) {
-						await framework.push.advance(session, principal, endpoint, last)
-					}
-					answer = { mine: true, notifications: shown, more: await framework.notifications.countAfter(session, principal, last, now) }
+					await framework.notifications.markRead(session, subscription, unread.map((notification) => notification.id))
+					answer = { mine: true, notifications: shown, more: await framework.notifications.countUnread(session, principal, subscription, now) }
 				}
 				frame.end()
 				const response = jsonResponse(answer, 200)
@@ -1823,7 +1820,7 @@ export class ContractRuntime {
 
 	/**
 	 * Whether the caller may read a notification about `about` now: the check an endpoint of its action makes. Any
-	 * failure but "not found" fails the whole read, so the cursor stays and every later push answers 500 until the row
+	 * failure but "not found" fails the whole read, so nothing counts as read and every later push answers 500 until the row
 	 * expires. `ctx.notify` keeps that from happening under the contract it ran under: it writes only a declared action
 	 * and dimension, and locates a key of a dimension a table owns in the writer's transaction, so a value Postgres cannot
 	 * cast fails the writer, not here. A row lives seven days, though, and a later deploy within them that gives a

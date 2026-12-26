@@ -638,7 +638,9 @@ describe('a consistent backup written into a SQLite file', () => {
 
 			const written = await writeDumpSqliteFile(manifest, dataPath, path)
 
-			expect(written.tables).toEqual(manifest.tables.map(({ name, rows }) => ({ name, rows })).sort((a, b) => a.name < b.name ? -1 : 1))
+			// Loaded parents first, so in another order than the manifest's.
+			const byName = (a: { readonly name: string }, b: { readonly name: string }) => a.name < b.name ? -1 : 1
+			expect([...written.tables].sort(byName)).toEqual(manifest.tables.map(({ name, rows }) => ({ name, rows })).sort(byName))
 			const restored = bunSqliteStorage(new BunDatabase(path))
 			expect(tablesOf(restored)).toEqual(tablesOf(source.storage))
 			expect(ddlOf(restored)).toEqual(ddlOf(source.storage))

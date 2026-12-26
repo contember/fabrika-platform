@@ -466,10 +466,10 @@ src/
   principal (409 `push_subscription_taken`) and a replacement of one that was not the caller's (409
   `push_replacement_refused`) roll back. The inbox row, `POST /__fabrika/push/inbox` (`PUSH_INBOX_ROW_ID`, the same
   form, `PUSH_INBOX_LIMITS`), takes `{ endpoint }` and answers the worker's `PushInboxAnswer`: for the caller's own
-  subscription, the caller's rows of `@fabrika/db`'s `fabrika_notifications` after its cursor (at most
+  subscription, the caller's rows of `@fabrika/db`'s `fabrika_notifications` it has not read (at most
   `PUSH_INBOX_LIMITS.rows`), of which only those the caller may read now (`#mayRead`: a row about an object takes
-  `#onRef`, the `on` check; an application-wide one the action as a global grant; an undeclared action nothing); the
-  cursor moves past every row read, and `more` counts the rest, unchecked. Another principal's subscription is
+  `#onRef`, the `on` check; an application-wide one the action as a global grant; an undeclared action nothing);
+  every row read is recorded as read (`fabrika_notification_reads`), shown or not, and `more` counts the rest, unchecked. Another principal's subscription is
   deleted and answered `mine: false`, as is one the table does not hold. A notifying contract does not boot without a
   `scoped(tables)` layer. The artifact parser admits exactly those three rows field for field, and only beside
   `notifications: true` and the reserved prefix. No authored path may lie under `/__fabrika`.
