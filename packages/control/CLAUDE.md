@@ -771,7 +771,8 @@ other environment, before the provider prepares anything, and the write maps a r
   that advances the step. A resumed restore first publishes each object's mode at its step (`restoreModes`). Steps:
   `list` (the listing deploy, then `inspect` of the clone: the channel reaches only a listed object, so a refusal is a
   runner that did not forward the pointer, `objects_not_deployed`, before anything is frozen), `restrict`/`backup`/
-  `verify` as a backup, `import` into the clone (`inspect`), `promote` (clone `open`, original `inspect`), `point` (the
+  `verify` as a backup, `import` into the clone (`inspect`; `importClone` records each answered step on the restore,
+  `import_step` … `import_cursor`, migration `0072`, and the next pass goes on from it), `promote` (clone `open`, original `inspect`), `point` (the
   pointer deploy; one no provider accepted reopens the original), `serve` (positive confirmation: `prepare` on the
   original is refused as `serving_object` while traffic still reaches it, asked again until the pointer deploy's
   end plus `NEW_VERSION_DEADLINE_S`, since the original's instance keeps the replaced version until the deferred code
