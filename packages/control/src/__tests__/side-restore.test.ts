@@ -28,7 +28,7 @@ import type { RequestExecutionContext } from '../approval/requests/kind'
 import { startDataOperationKind } from '../approval/requests/kinds/data'
 import { approvedSnapshot } from '../approval/snapshot'
 import { BACKUP_PASS_MS, runBackupSchedule } from '../backups'
-import { IMPORT_UPLOAD_WINDOW_MS, importDumpKeys } from '../data-import'
+import { importDumpKeys, importUploadEnds } from '../data-import'
 import {
 	advanceDataOperation,
 	BACKUP_FAILED_CODE,
@@ -97,6 +97,12 @@ const NEXT_ROOT = 'next'
 const PURGE = '20261026000000_purge.sql'
 
 const vault = await createTestVault()
+
+/**
+ * A time after the upload window of every dump named so far. A window counts from the time in the dump's id, and ids never go
+ * back (`uuidv7`): in a process where another file's test moved the clock ahead, that time is later than now.
+ */
+const afterUploads = (): number => importUploadEnds(uuidv7())
 
 /** Thrown from a request or a deploy to stand for Control dying there: nothing after it runs, the lease is released. */
 class Crash extends Error {}
@@ -1707,7 +1713,7 @@ for (const backend of backends) {
 					const uploaded = await startUploaded(f, { keys })
 					if (uploaded.started.kind !== 'started') throw new Error(`the import did not start: ${JSON.stringify(uploaded.started)}`)
 					f.fake.importDigest = opsImportDigest(uploaded.manifest)
-					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					f.clock.ms = afterUploads()
 					return { ...uploaded, id: uploaded.started.operation.id }
 				}
 
@@ -1725,7 +1731,7 @@ for (const backend of backends) {
 					// Nothing is copied while the upload links still take a PUT.
 					await f.drive(id)
 					expect(f.stored.copies).toEqual([])
-					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					f.clock.ms = afterUploads()
 					await f.drive(id)
 
 					expect(f.stored.copies.map((copy) => [copy.from, copy.to, copy.key])).toEqual([
@@ -1757,7 +1763,7 @@ for (const backend of backends) {
 					f.fake.importDigest = opsImportDigest(manifest)
 					const id = started.operation.id
 					f.stored.failCopy = 'avatar/b'
-					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					f.clock.ms = afterUploads()
 
 					expect(await f.drive(id)).toMatchObject({ kind: 'driven', result: 'interrupted' })
 					expect(await f.operations()).toMatchObject([{ state: 'running', step: 'copy', files_after: 'avatar/a', files_copied: 1 }])
@@ -1776,7 +1782,7 @@ for (const backend of backends) {
 					f.stored.tooLarge.add('avatar/b')
 					const { started } = await startUploaded(f, { keys: ['avatar/a', 'avatar/b'] })
 					if (started.kind !== 'started') throw new Error('the import did not start')
-					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					f.clock.ms = afterUploads()
 					await f.drive(started.operation.id)
 					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: OBJECT_TOO_LARGE_CODE }])
 					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: OBJECT_TOO_LARGE_CODE }])
@@ -1794,7 +1800,7 @@ for (const backend of backends) {
 					const { dump, started } = await startUploaded(f, { keys: ['avatar/a'] })
 					if (started.kind !== 'started') throw new Error('the import did not start')
 					uploadKeys(f, dump, ['avatar/a', 'avatar/b'])
-					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					f.clock.ms = afterUploads()
 					await f.drive(started.operation.id)
 					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: FILES_KEYS_MISMATCH_CODE }])
 					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: FILES_KEYS_MISMATCH_CODE }])
@@ -2113,7 +2119,7 @@ for (const backend of backends) {
 				expect(f.state.deploys).toEqual([])
 				expect(await f.operations()).toMatchObject([{ id, state: 'running', step: 'list' }])
 
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				f.fake.sent.length = 0
 				await f.drive(id)
 				expect(f.timeline()).toEqual([
@@ -2144,7 +2150,7 @@ for (const backend of backends) {
 				await f.deployFirst()
 				const { dump, started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error(`the import did not start: ${JSON.stringify(started)}`)
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				f.fake.bookmarkUnavailable = true
 				const clone = restoreClone(started.operation.id)
 				expect(await f.drive(started.operation.id)).toMatchObject({ result: 'succeeded' })
@@ -2162,7 +2168,7 @@ for (const backend of backends) {
 				f.fake.seededRows = 0
 				const { started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error('the import did not start')
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				const clone = restoreClone(started.operation.id)
 				expect(await f.operations()).toMatchObject([{
@@ -2186,7 +2192,7 @@ for (const backend of backends) {
 				if (started.kind !== 'started') throw new Error('the import did not start')
 				const clone = restoreClone(started.operation.id)
 				f.fake.fault = (sent) => sent.op === 'import' && sent.object === clone && sent.step === 'begin' ? { refused: 'schema_mismatch' } : undefined
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				expect(await f.operations()).toMatchObject([{
 					state: 'failed',
@@ -2212,7 +2218,7 @@ for (const backend of backends) {
 					if (sent.step === 'begin') return { refused: 'not_fresh' }
 					return sent.step === 'complete' ? { refused: 'no_import' } : undefined
 				}
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: IMPORT_FAILED_CODE, import_refusal: 'not_fresh' }])
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
@@ -2224,7 +2230,7 @@ for (const backend of backends) {
 				f.fake.seededEdited = true
 				const { started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error('the import did not start')
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				const clone = restoreClone(started.operation.id)
 				expect(await f.operations()).toMatchObject([{
@@ -2245,7 +2251,7 @@ for (const backend of backends) {
 				const { manifest, started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error('the import did not start')
 				f.fake.importDigest = opsImportDigest(manifest)
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				const clone = restoreClone(started.operation.id)
 				expect(await f.operations()).toMatchObject([{ state: 'succeeded', import_refusal: null }])
@@ -2259,7 +2265,7 @@ for (const backend of backends) {
 				f.fake.seededStableEdited = true
 				const { started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error('the import did not start')
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				expect(await f.operations()).toMatchObject([{ state: 'failed', import_refusal: HOLDS_ROWS_CODE, import_refusal_table: 't1' }])
 			})
@@ -2271,7 +2277,7 @@ for (const backend of backends) {
 				if (started.kind !== 'started') throw new Error('the import did not start')
 				// The upload was replaced after Control checked it: the importer reads another manifest at its own step.
 				f.fake.importDigest = 'f'.repeat(64)
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				const clone = restoreClone(started.operation.id)
 				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: IMPORT_MISMATCH_CODE }])
@@ -2308,7 +2314,7 @@ for (const backend of backends) {
 				f.fake.seededRows = null
 				const { started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error('the import did not start')
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				expect(await f.operations()).toMatchObject([{
 					state: 'failed',
@@ -2351,7 +2357,7 @@ for (const backend of backends) {
 				const { dump, started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error('the import did not start')
 				upload(f, importManifest(dump, 2))
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'list', error_code: IMPORT_MISMATCH_CODE }])
 				expect(f.state.deploys).toEqual([])

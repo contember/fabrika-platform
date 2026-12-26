@@ -59,8 +59,9 @@ async function handoffStatus(services: Services, session: string): Promise<numbe
 }
 
 describe('sessionUsable', () => {
-	const config = (oidc: boolean, password: boolean, localDevLogin: boolean) => ({
+	const config = (oidc: boolean, password: boolean, localDevLogin: boolean, email = false) => ({
 		authentication: {
+			email: { enabled: email, audience: 'external' as const, sessionSeconds: 90 * 86_400 },
 			oidc: { enabled: oidc, sessionCapSeconds: 12 * 3600 },
 			password: { enabled: password, minLengthFloor: PASSWORD_MIN_LENGTH_FLOOR },
 		},
@@ -70,7 +71,13 @@ describe('sessionUsable', () => {
 
 	test('answers for every method the column can hold, and answers only from configuration', () => {
 		// Signed in a moment ago, so the OIDC cap (`oidc-session-cap.test.ts`) does not decide here.
-		const method = (authentication_method: AuthenticationMethod) => ({ authentication_method, signed_in_at: now, expires_at: now + 3600 })
+		const method = (authentication_method: AuthenticationMethod) => ({
+			authentication_method,
+			signed_in_at: now,
+			created_at: now,
+			last_used_at: null,
+			expires_at: now + 3600,
+		})
 		expect(sessionUsable(method('oidc'), config(true, false, false), now)).toBe(true)
 		expect(sessionUsable(method('oidc'), config(false, true, true), now)).toBe(false)
 		expect(sessionUsable(method('password'), config(false, true, false), now)).toBe(true)
@@ -78,6 +85,18 @@ describe('sessionUsable', () => {
 		// The bypass is the case the naive rule broke: a local installation runs with OIDC off.
 		expect(sessionUsable(method('local_dev'), config(false, true, true), now)).toBe(true)
 		expect(sessionUsable(method('local_dev'), config(true, true, false), now)).toBe(false)
+		expect(sessionUsable(method('email'), config(false, true, false, true), now)).toBe(true)
+		expect(sessionUsable(method('email'), config(true, true, true, false), now)).toBe(false)
+	})
+
+	test('answers false for a method this release does not know, whatever the installation allows', async () => {
+		const harness = createHarness()
+		const principalId = seedUser(harness.sqlite, { email: 'human@contember.com', sub: 'sub-1' })
+		await harness.signSession(principalId, { idpSub: null, authenticationMethod: 'password' })
+		harness.sqlite.run("UPDATE sessions SET authentication_method = 'later_method'")
+		const session = harness.sqlite.query<SignedInSessionRow, []>('SELECT *, created_at AS signed_in_at, created_at AS visited_at FROM sessions').get()
+		if (session === null) throw new Error('no session')
+		expect(sessionUsable(session, config(true, true, true), session.created_at)).toBe(false)
 	})
 
 	test('answers false for a method this release does not know, whatever the installation allows', async () => {

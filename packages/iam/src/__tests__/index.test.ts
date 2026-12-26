@@ -688,6 +688,17 @@ describe('the IAM Worker environment', () => {
 		expect(buildServices(iamEnv({ ...workerBindings(freshDb()), ...RELAYED, FABRIKA_EMAIL_PROVIDER: 'none' })).email).toBeNull()
 	})
 
+	test('REFUSES signing in by mail with no transport to send it with', () => {
+		const on = { EMAIL_SIGN_IN_ENABLED: 'true', EMAIL_SESSION_DAYS: '30' }
+		const transportless = iamEnv({ ...workerBindings(freshDb()), ...on, FABRIKA_EMAIL_PROVIDER: 'none' })
+		expect(() => buildServices(transportless)).toThrow('EMAIL_SIGN_IN_ENABLED needs an e-mail transport')
+		expect(buildServices(iamEnv({ ...workerBindings(freshDb()), ...RELAYED, ...on })).config.authentication.email).toEqual({
+			enabled: true,
+			audience: 'external',
+			sessionSeconds: 30 * 86_400,
+		})
+	})
+
 	// A Worker has no boot, so `local` from a public issuer fails where a Worker fails everything else:
 	// on the request. The Bun half of this witness is in fail-closed-boot.test.ts.
 	test('REFUSES ENVIRONMENT=local when the issuer it mints for is a public origin', () => {

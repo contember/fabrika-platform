@@ -58,7 +58,7 @@ bun test src/__tests__/job-mail.test.ts         # ctx.mail: the kit's stand-in, 
 bun test src/__tests__/jobs.test.ts             # the job runner: leases, fenced writes, retries (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/error-reports.test.ts    # what a report carries: scrubbing, frames, causes, caps; crash reports of both adapters
 bun test src/__tests__/intake.test.ts           # the intake recipe's job: each stop, bad records, batches, locks, keys (needs FABRIKA_TEST_POSTGRES_URL)
-bun test src/__tests__/request-connection.test.ts # deciding access with a caller's row holds one connection at a time; grants and people that end while a request waits (SQLite; FABRIKA_TEST_POSTGRES_URL adds the connections)
+bun test src/__tests__/request-connection.test.ts # deciding access with a caller's row, and reading a stored file, hold one connection at a time; grants and people that end while a request waits (SQLite; FABRIKA_TEST_POSTGRES_URL adds the connections)
 bun test src/__tests__/request-signal.test.ts   # ctx.signal of a request handler: a cancelled request, the budget
 bun test src/__tests__/public-egress.test.ts    # a cron job's egress: 'public': the URL rules, the installation's hosts, redirects, bounds, the resolver, pinning (the job run needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/public-egress-pinning.test.ts  # what a pinned hop relies on in Bun: Host, the certificate checked against the TLS serverName, no pooled connection (TLS half needs openssl)
@@ -1205,6 +1205,11 @@ vocabulary (`packages/db/CLAUDE.md`).
   object whose row is gone (`writtenKey`). A commit refused past the request's time or by the maintenance fence (`MaintenanceFenceError`) is a known
   rollback. An incoming file is staged before the enclosure opens, so its pending row commits on its own; such a put's
   object has no durable intent until its commit, and an eviction before it leaks the bytes.
+- **A file's state is read in the transaction the work holds** (`StoredFileSite.read`: the invocation's, or `tx.files` of
+  a job; a job's `ctx.files` is outside its transaction like its `ctx.db`), or on a connection of its own before one is open; the handler may open it meanwhile, so `Invocation.read` orders the two. Never read a file's state
+  on a second connection beside an open transaction: as many such requests at once as the pool has connections wait for
+  each other for ever (`request-connection.test.ts`). The mark of a replaced object is still written there, because the
+  409 it comes with rolls the transaction back (backlog 339).
 - **Every answer of a file output carries the file treatment**, denials and errors included: `ContractRuntime.fetch`
   chooses it by the planned endpoint's row, and a file is a `FileDownload`, never a `Response`, so no handler or store
   can set its headers. Keep the treatment equal to ADR-0022's. Only a kind declared `inline: true` shows a non-image

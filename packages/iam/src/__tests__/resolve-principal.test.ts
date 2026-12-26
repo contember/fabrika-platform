@@ -30,6 +30,13 @@ class FakeStore implements UserPrincipalStore {
 		return Promise.resolve()
 	}
 
+	readonly mailSignInsEnded: string[] = []
+
+	disableEmailSignIn(person: Pick<PrincipalRow, 'id'>): Promise<void> {
+		this.mailSignInsEnded.push(person.id)
+		return Promise.resolve()
+	}
+
 	claimInvitedUser(id: string, sub: string, email: string): Promise<PrincipalRow | null> {
 		const row = this.rows.find((r) => r.id === id && r.external_id === null)
 		if (!row) {
@@ -54,6 +61,7 @@ class FakeStore implements UserPrincipalStore {
 			affiliation: 'internal',
 			grant_revision: 0,
 			locale: null,
+			email_sign_in_at: null,
 		}
 		this.rows.push(row)
 		return Promise.resolve(row)
@@ -72,6 +80,7 @@ const invited = (email: string): PrincipalRow => ({
 	affiliation: 'internal',
 	grant_revision: 0,
 	locale: null,
+	email_sign_in_at: null,
 })
 
 describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
@@ -89,6 +98,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			affiliation: 'internal',
 			grant_revision: 0,
 			locale: null,
+			email_sign_in_at: null,
 		})
 		const res = await resolveUserPrincipal(db, 'sub-1', 'a@x.com', 'req-resolve', NO_CLIENT)
 		expect(res.ok).toBe(true)
@@ -111,6 +121,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			affiliation: 'internal',
 			grant_revision: 0,
 			locale: null,
+			email_sign_in_at: null,
 		})
 		const res = await resolveUserPrincipal(db, 'sub-1', 'new@x.com', 'req-resolve', NO_CLIENT)
 		expect(res.ok).toBe(true)
@@ -120,6 +131,22 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 		}
 		// Identity is still the same row — grants/audit keyed by id, not email.
 		expect(db.rows).toHaveLength(1)
+	})
+
+	test('1. a mailbox that cannot move keeps the old one where another principal holds the new one, and fails the login where nobody does', async () => {
+		const db = new FakeStore()
+		await db.createUser('sub-1', 'old@x.com')
+		await db.createUser('sub-2', 'taken@x.com')
+		const failure = new Error('the write failed')
+		db.refreshUserLabel = () => Promise.reject(failure)
+		const collision = await resolveUserPrincipal(db, 'sub-1', 'taken@x.com', 'req-resolve', NO_CLIENT)
+		expect(collision.ok && [collision.principal.id, collision.principal.email]).toEqual(['u-sub-1', 'old@x.com'])
+		expect(db.mailSignInsEnded).toEqual(['u-sub-1'])
+		await expect(resolveUserPrincipal(db, 'sub-1', 'new@x.com', 'req-resolve', NO_CLIENT)).rejects.toBe(failure)
+		expect(db.mailSignInsEnded).toHaveLength(1)
+		// Another spelling of the same mailbox moves nothing.
+		const spelled = await resolveUserPrincipal(db, 'sub-1', 'Old@x.com', 'req-resolve', NO_CLIENT)
+		expect(spelled.ok && spelled.principal.label).toBe('old@x.com')
 	})
 
 	test('disabled returning user → disabled', async () => {
@@ -136,6 +163,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			affiliation: 'internal',
 			grant_revision: 0,
 			locale: null,
+			email_sign_in_at: null,
 		})
 		const res = await resolveUserPrincipal(db, 'sub-1', 'a@x.com', 'req-resolve', NO_CLIENT)
 		expect(res).toEqual({ ok: false, reason: 'disabled' })
@@ -177,6 +205,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			affiliation: 'internal',
 			grant_revision: 0,
 			locale: null,
+			email_sign_in_at: null,
 		})
 		const res = await resolveUserPrincipal(db, 'sub-other', 'shared@x.com', 'req-resolve', NO_CLIENT)
 		expect(res).toEqual({ ok: false, reason: 'unknown_principal' })

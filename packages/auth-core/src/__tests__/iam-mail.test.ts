@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { iamMailCatalog, iamMessageTemplate, mailLocale, type MessageValues } from '../iam-mail'
+import { groupedCode, iamMailCatalog, iamMessageTemplate, mailLocale, type MessageValues } from '../iam-mail'
 import { LOCALES } from '../locale'
 
 const INVITATION: MessageValues['invitation'] = {
@@ -88,4 +88,60 @@ describe('iamMessageTemplate', () => {
 		const message = iamMessageTemplate('invitation', { ...rendering, maxSubjectLength: 10, locale: 'en', template })(INVITATION)
 		expect(message.subject).toBe('Portal in…')
 	})
+})
+
+describe('the sign-in message', () => {
+	const values: MessageValues['signIn'] = { appName: 'Portal', actionUrl: 'https://iam.test/auth/email/open?app=portal#token=t', code: '12345678' }
+	const template = { subject: 'Welcome to {{displayName}}', text: 'Hello from <b>{{displayName}}</b>.\r\n\r\nSee you\nsoon.' }
+
+	test("has IAM's link, code, time and advice in every language, whatever the application says before them", () => {
+		for (const locale of LOCALES) {
+			const ours = iamMailCatalog(locale).messages.signIn(values)
+			expect(ours.text).toContain(`\n\n${values.actionUrl}\n\n`)
+			expect(ours.text).toContain('\n\n1234 5678\n\n')
+			expect(ours.html).toContain('<strong>1234 5678</strong>')
+			const message = iamMessageTemplate('signIn', { ...rendering, locale, template })(values)
+			expect(message).toEqual({
+				subject: 'Welcome to Portal',
+				text: `Hello from <b>Portal</b>.\n\nSee you\nsoon.\n\n${ours.text}`,
+				html: `<p>Hello from &lt;b&gt;Portal&lt;/b&gt;.</p><p>See you<br>soon.</p>${ours.html}`,
+			})
+		}
+	})
+
+	test("is IAM's alone where the application's words have an address, by themselves or with its name", () => {
+		const ours = iamMailCatalog('en').messages.signIn(values)
+		for (
+			const [words, displayName] of [
+				[{ subject: 'Hello', text: 'Open {{actionUrl}}' }, 'Portal'],
+				[{ subject: 'Hello', text: 'Open example.test' }, 'Portal'],
+				[{ subject: 'Hello', text: 'Hello', html: '<p>Hello</p>' }, 'Portal'],
+				[template, 'https://pages.example.test/'],
+				[template, 'example.test'],
+				[{ subject: 'Hello', text: 'Hello from {{displayName}}.' }, 'example.test'],
+				[{ subject: 'Hello from {{displayName}}', text: 'Hello' }, 'example.test'],
+				[{ subject: 'Hello', text: 'At 10.0.0.{{displayName}}' }, '12'],
+				[{ subject: 'At 10.0.0.{{displayName}}', text: 'Hello' }, '12'],
+			] as const
+		) {
+			expect(iamMessageTemplate('signIn', { ...rendering, displayName, locale: 'en', template: words })(values)).toEqual(ours)
+		}
+	})
+
+	test("leaves out a name that reads as an address, in IAM's own subject too", () => {
+		for (const locale of LOCALES) {
+			const { messages, otherSignIn } = iamMailCatalog(locale)
+			for (const appName of ['example.test', 'www.example', 'https://pages']) {
+				expect(messages.signIn({ ...values, appName }).subject).toBe(messages.signIn({ ...values, appName: null }).subject)
+				const other = { singleSignOn: true, password: false }
+				expect(otherSignIn({ ...other, appName }).subject).toBe(otherSignIn({ ...other, appName: null }).subject)
+			}
+			expect(messages.signIn(values).subject).toContain('Portal')
+		}
+	})
+})
+
+test('a code is read by four', () => {
+	expect(groupedCode('12345678')).toBe('1234 5678')
+	expect(groupedCode('00000000')).toBe('0000 0000')
 })

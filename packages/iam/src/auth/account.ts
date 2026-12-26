@@ -1,25 +1,26 @@
-// The signed-in person's own page on IAM's host (`/auth/account`): every OAuth grant that acts as them, an agent's at an
-// application included (ADR-0090), and its revocation. It lives here because the login cookie is IAM's (ADR-0023).
+// The signed-in person's own page on IAM's host (`/auth/account`): where they are signed in, their passkeys, and every OAuth
+// grant that acts as them, an agent's at an application included (ADR-0090), each with its end. It lives here because the
+// login cookie is IAM's (ADR-0023). An application links to it with `?app=`: the page then speaks its language and links back.
 
-import { AGENT_CLIENT_ID, agentScopeToken, OAUTH_CLI_CLIENT_ID, parseAgentGrantScope, parseAppEnvironmentId } from '@fabrika/auth-core'
+import { AGENT_CLIENT_ID, agentScopeToken, LOCALE_PARAM, OAUTH_CLI_CLIENT_ID, parseAgentGrantScope, parseAppEnvironmentId } from '@fabrika/auth-core'
 import { CONTROL_APP_ID, CONTROL_CLI_PRESETS, CONTROL_CLI_RESOURCES, type ControlCliPreset } from '@fabrika/control-contract'
 import { ACCOUNT_PAGE_PATH, MAX_PASSKEY_LABEL_LENGTH } from '@fabrika/iam-contract'
 import { IAM_APP } from '../admin/router'
-import { INSTALLATION_PRESENTATION, parsePresentation } from '../app-presentation'
+import { type AppPresentation, INSTALLATION_PRESENTATION, landingUrl, parsePresentation, presentationFor } from '../app-presentation'
 import { type Catalog, catalogFor } from '../catalog'
-import { escapeHtml } from '../html'
-import { installationBrand } from '../installation-brand'
+import { escapeHtml, utc } from '../html'
 import { grantRecord, grantResources } from '../oauth'
 import { authFailurePage, htmlPage } from '../password-pages'
-import { chooseLocale, parseLocale, requestLocales } from '../person-locale'
+import { chooseLocale, requestLocales } from '../person-locale'
 import type { AuditEventInput } from '../repositories/audit'
 import type { OAuthGrantRow } from '../repositories/oauth'
 import type { PasskeyRow } from '../repositories/passkeys'
 import { unixNow } from '../repositories/sql'
 import type { Services } from '../services'
 import { parseStoredPermissions } from '../stored-permissions'
+import { endOwnSignIns, signInsSection } from './account-sign-ins'
 import { readForm, redirectHeaders, sameOrigin } from './http'
-import { type CurrentLogin, currentLogin } from './sessions'
+import { type CurrentLogin, currentLogin, signedOutAnswer } from './sessions'
 
 export const ACCOUNT_PATH = ACCOUNT_PAGE_PATH
 
@@ -39,6 +40,9 @@ const NOTICES = [
 	'passkey_duplicate',
 	'passkey_limit',
 	'passkey_label',
+	'signed_out',
+	'signed_out_elsewhere',
+	'sign_in_ended',
 ] as const
 
 export type AccountNotice = (typeof NOTICES)[number]
@@ -49,35 +53,68 @@ type Notice = AccountNotice
 const NOTICE_PARAM = 'done'
 
 /**
- * GET lists the person's live grants; a same-origin POST revokes one of them by id and redirects back with its outcome.
- * A browser with no login is sent to sign in and back here, a POST included: nothing was revoked, and the person submits
- * again.
+ * GET shows the page; a same-origin POST ends a grant or a sign-in of the person's by id, or their other sign-ins or all,
+ * and redirects back with its outcome. A browser with no login is sent to sign in and back here, a POST included: nothing
+ * was ended, and the person submits again.
  */
 export async function handleAccount(request: Request, services: Services, requestId: string): Promise<Response> {
 	if (request.method === 'POST' && !sameOrigin(request, services.config)) {
 		return authFailurePage({ ...INSTALLATION_PRESENTATION, locale: chooseLocale(requestLocales(request)) }, { kind: 'cross_origin' }, 403)
 	}
 	const login = await currentLogin(request, services)
+	const { searchParams } = new URL(request.url)
+	const presentation = await presentationFor(services, searchParams.get('app'), { request, locale: login?.principal.locale ?? null })
 	if (login === null) {
-		const back = new URL(ACCOUNT_PATH, services.config.issuer).toString()
-		return new Response(null, {
-			status: request.method === 'POST' ? 303 : 302,
-			headers: redirectHeaders(`/auth/login?redirect=${encodeURIComponent(back)}`),
-		})
+		return new Response(null, { status: request.method === 'POST' ? 303 : 302, headers: redirectHeaders(signInBack(services, presentation)) })
 	}
 	if (request.method === 'GET') {
-		const notice = new URL(request.url).searchParams.get(NOTICE_PARAM)
-		return accountPage(request, services, login, NOTICES.find((known) => known === notice) ?? null)
+		const notice = searchParams.get(NOTICE_PARAM)
+		return accountPage(services, login, presentation, NOTICES.find((known) => known === notice) ?? null)
 	}
-	const form = await readForm(request)
-	const id = form?.get('grant') ?? ''
-	return accountRedirect(await revokeOwn(services, login, id, requestId) ? 'revoked' : 'already_ended')
+	const form = await readForm(request) ?? new URLSearchParams()
+	const ended = await endOwnSignIns(services, login, form, requestId)
+	switch (ended) {
+		case 'none':
+			return accountRedirect(await revokeOwn(services, login, form.get('grant') ?? '', requestId) ? 'revoked' : 'already_ended', presentation.app)
+		case 'self':
+			return signedOutAnswer(request, services, new URL(signInBack(services, presentation), services.config.issuer).toString(), presentation)
+		default:
+			return accountRedirect(ended, presentation.app)
+	}
+}
+
+/** The page's own address for the application a link named, with an outcome when a form had one. */
+export function accountAddress(app: string | null, notice?: AccountNotice): string {
+	const query = new URLSearchParams()
+	if (app !== null) query.set('app', app)
+	if (notice !== undefined) query.set(NOTICE_PARAM, notice)
+	const text = query.toString()
+	return text === '' ? ACCOUNT_PATH : `${ACCOUNT_PATH}?${text}`
+}
+
+/** Where the page's passkey forms post, which leads back to the page as that link named it. */
+export function passkeysAddress(app: string | null): string {
+	return app === null ? PASSKEYS_PATH : `${PASSKEYS_PATH}?${new URLSearchParams({ app })}`
+}
+
+/** IAM's sign-in, back to this page; for an application, in the language the page would speak. */
+function signInBack(services: Services, presentation: AppPresentation): string {
+	const query = new URLSearchParams({ redirect: new URL(accountAddress(presentation.app), services.config.issuer).toString() })
+	if (presentation.app !== null) query.set(LOCALE_PARAM, presentation.locale)
+	return `/auth/login?${query}`
+}
+
+const SECTIONS = ['passkeys', 'sign-ins', 'connections'] as const
+
+/** The section an outcome concerns, where its redirect lands and where it shows. */
+function noticeSection(notice: AccountNotice): (typeof SECTIONS)[number] {
+	if (notice.startsWith('passkey_')) return 'passkeys'
+	return notice.startsWith('sign') ? 'sign-ins' : 'connections'
 }
 
 /** Back to the account page with an outcome, as a 303, so a reload of the page submits nothing again. */
-export function accountRedirect(notice: AccountNotice): Response {
-	const section = notice.startsWith('passkey_') ? '#passkeys' : '#connections'
-	return new Response(null, { status: 303, headers: redirectHeaders(`${ACCOUNT_PATH}?${NOTICE_PARAM}=${notice}${section}`) })
+export function accountRedirect(notice: AccountNotice, app: string | null = null): Response {
+	return new Response(null, { status: 303, headers: redirectHeaders(`${accountAddress(app, notice)}#${noticeSection(notice)}`) })
 }
 
 /** Revoke `id` when it is a live grant of the signed-in person; any other id, another person's included, changes nothing. */
@@ -97,8 +134,9 @@ async function revokeOwn(services: Services, login: CurrentLogin, id: string, re
 	return services.repositories.oauth.revokeOwnGrant(grant.id, login.principal.id, unixNow(), record)
 }
 
-async function accountPage(request: Request, services: Services, login: CurrentLogin, notice: Notice | null): Promise<Response> {
-	const locale = chooseLocale({ person: parseLocale(login.principal.locale), ...requestLocales(request) })
+async function accountPage(services: Services, login: CurrentLogin, presentation: AppPresentation, notice: Notice | null): Promise<Response> {
+	const { locale } = presentation
+	const action = accountAddress(presentation.app)
 	const catalog = catalogFor(locale)
 	const text = catalog.pages.account
 	const rows = await services.repositories.oauth.listLiveForPrincipal(login.principal.id, unixNow(), ACCOUNT_GRANTS_SHOWN + 1)
@@ -107,26 +145,33 @@ async function accountPage(request: Request, services: Services, login: CurrentL
 	const renewed = await services.repositories.oauth.lastRenewed(shown.map((grant) => grant.id))
 	const held = await services.repositories.passkeys.list(login.principal.id)
 	const passkeyLabels = new Map(held.map((passkey) => [passkey.credential_id, passkey.label]))
-	// Each outcome shows in the section it concerns, where its redirect lands.
-	const status = (section: 'passkeys' | 'connections') =>
-		notice === null || notice.startsWith('passkey_') !== (section === 'passkeys')
+	const status = (section: (typeof SECTIONS)[number]) =>
+		notice === null || noticeSection(notice) !== section
 			? ''
 			: `<p role="status" class="notice${REFUSALS.has(notice) ? ' error' : ''}">${escapeHtml(noticeText(catalog, notice))}</p>`
 	const grants = shown.map((grant) => describeGrant(catalog, grant, names.get(grant.app) ?? grant.app, renewed.get(grant.id) ?? null, passkeyLabels))
+	const signIns = await signInsSection(services, login, { catalog, presentation, action, status: status('sign-ins') })
+	const landing = landingUrl(presentation)
+	const back = landing === null
+		? ''
+		: `<p><a href="${escapeHtml(landing)}">${escapeHtml(catalog.pages.signIns.back(presentation.displayName))}</a></p>`
 	return htmlPage({
 		locale,
-		brand: await installationBrand(services),
+		brand: presentation.brand,
 		title: text.title,
 		layout: 'workspace',
 		content: `<div class="page-head"><h1>${escapeHtml(text.title)}</h1>
-		<p class="subtitle">${escapeHtml(catalog.pages.chooseAccount.signedInAs)} <strong>${escapeHtml(login.principal.label)}</strong>.</p></div>
+		<p class="subtitle">${escapeHtml(catalog.pages.chooseAccount.signedInAs)} <strong>${escapeHtml(login.principal.label)}</strong>.</p>${back}</div>
 		<nav class="section-nav" aria-label="${escapeHtml(text.onThisPage)}"><a href="#passkeys">${
 			escapeHtml(catalog.pages.passkeys.title)
-		} <span class="count">${held.length}</span></a><a href="#connections">${escapeHtml(text.connectionsTitle)} <span class="count">${
+		} <span class="count">${held.length}</span></a><a href="#sign-ins">${
+			escapeHtml(catalog.pages.signIns.title)
+		} <span class="count">${signIns.count}</span></a><a href="#connections">${escapeHtml(text.connectionsTitle)} <span class="count">${
 			rows.length > ACCOUNT_GRANTS_SHOWN ? `${ACCOUNT_GRANTS_SHOWN}+` : shown.length
 		}</span></a></nav>
-		${passkeysSection(held, catalog, status('passkeys'))}
-		${grantsSection(catalog, grants, rows.length > ACCOUNT_GRANTS_SHOWN, status('connections'))}
+		${passkeysSection(held, catalog, status('passkeys'), passkeysAddress(presentation.app))}
+		${signIns.html}
+		${grantsSection(catalog, grants, rows.length > ACCOUNT_GRANTS_SHOWN, status('connections'), action)}
 		${revokeDialog(text)}`,
 		script: CONFIRM_SCRIPT,
 	})
@@ -172,6 +217,12 @@ function noticeText(catalog: Catalog, notice: Notice): string {
 			return passkeys.limitNotice
 		case 'passkey_label':
 			return passkeys.labelNotice
+		case 'signed_out':
+			return catalog.pages.signIns.ended
+		case 'signed_out_elsewhere':
+			return catalog.pages.signIns.endedElsewhere
+		case 'sign_in_ended':
+			return catalog.pages.signIns.alreadyEnded
 	}
 }
 
@@ -247,7 +298,7 @@ function cliPresets(tokens: readonly string[]): { preset: ControlCliPreset; app:
  * The grants, one group of rows per application they reach, in the order of each group's newest grant. A row leads with
  * what tells two similar grants apart (when each was allowed, last active and ends) and folds the endpoints away.
  */
-function grantsSection(catalog: Catalog, grants: readonly GrantView[], more: boolean, status: string): string {
+function grantsSection(catalog: Catalog, grants: readonly GrantView[], more: boolean, status: string, action: string): string {
 	const text = catalog.pages.account
 	// Keyed by application id: two applications may share a name.
 	const groups = new Map<string, { reaches: string; views: GrantView[] }>()
@@ -266,7 +317,7 @@ function grantsSection(catalog: Catalog, grants: readonly GrantView[], more: boo
 		}</span></th></tr></thead>${
 			[...groups.values()].map(({ reaches, views }) =>
 				`<tbody><tr><th colspan="5" scope="rowgroup">${escapeHtml(reaches)} <span class="count">${views.length}</span></th></tr>${
-					views.map((view) => grantRow(catalog, view)).join('')
+					views.map((view) => grantRow(catalog, view, action)).join('')
 				}</tbody>`
 			).join('')
 		}</table>`
@@ -278,7 +329,7 @@ function grantsSection(catalog: Catalog, grants: readonly GrantView[], more: boo
 		${table}${more ? `<p>${escapeHtml(text.more(ACCOUNT_GRANTS_SHOWN))}</p>` : ''}</div></section>`
 }
 
-function grantRow(catalog: Catalog, view: GrantView): string {
+function grantRow(catalog: Catalog, view: GrantView, action: string): string {
 	const text = catalog.pages.account
 	const { grant } = view
 	const allowed = utc(grant.created_at)
@@ -298,7 +349,7 @@ function grantRow(catalog: Catalog, view: GrantView): string {
 		<td class="when" data-label="${escapeHtml(text.allowed)}">${allowed}</td>
 		<td class="when" data-label="${escapeHtml(text.lastActive)}">${escapeHtml(lastActive)}</td>
 		<td class="when" data-label="${escapeHtml(text.ends)}">${utc(grant.expires_at)}</td>
-		<td class="act"><form method="post" action="${ACCOUNT_PATH}" data-confirm="${
+		<td class="act"><form method="post" action="${escapeHtml(action)}" data-confirm="${
 		escapeHtml(text.revokeConfirm(view.holder, view.reaches))
 	}" data-confirm-detail="${escapeHtml(`${text.allowed}: ${allowed}\n${text.lastActive}: ${lastActive}`)}">
 		<input type="hidden" name="grant" value="${escapeHtml(grant.id)}"><button type="submit" class="danger small" aria-label="${
@@ -322,7 +373,7 @@ function confirmation(text: Catalog['pages']['account'], grant: OAuthGrantRow, p
  * The passkeys section, first on the page because registering one is what most people come for: the person's passkeys,
  * each with its removal (whose own page asks a passkey check first), and the form that adds one.
  */
-function passkeysSection(held: readonly PasskeyRow[], catalog: Catalog, status: string): string {
+function passkeysSection(held: readonly PasskeyRow[], catalog: Catalog, status: string, action: string): string {
 	const text = catalog.pages.passkeys
 	const list = held.length === 0
 		? `<p>${escapeHtml(text.none)}</p>`
@@ -337,7 +388,9 @@ function passkeysSection(held: readonly PasskeyRow[], catalog: Catalog, status: 
 				}</td><td class="when" data-label="${escapeHtml(text.lastUsed)}">${
 					passkey.last_used_at === null ? escapeHtml(text.neverUsed) : utc(passkey.last_used_at)
 				}</td>
-				<td class="act"><form method="post" action="${PASSKEYS_PATH}"><input type="hidden" name="step" value="remove"><input type="hidden" name="passkey" value="${
+				<td class="act"><form method="post" action="${
+					escapeHtml(action)
+				}"><input type="hidden" name="step" value="remove"><input type="hidden" name="passkey" value="${
 					escapeHtml(passkey.id)
 				}"><button type="submit" class="danger small" aria-label="${escapeHtml(text.removeLabel(passkey.label))}">${
 					escapeHtml(text.remove)
@@ -350,7 +403,7 @@ function passkeysSection(held: readonly PasskeyRow[], catalog: Catalog, status: 
 		<p>${escapeHtml(text.text)}</p>
 		${list}
 		<h3 class="subhead">${escapeHtml(text.addTitle)}</h3>
-		<form class="inline-form" method="post" action="${PASSKEYS_PATH}"><input type="hidden" name="step" value="add">
+		<form class="inline-form" method="post" action="${escapeHtml(action)}"><input type="hidden" name="step" value="add">
 		<label for="passkey-label">${escapeHtml(text.label)}
 		<input id="passkey-label" name="label" required maxlength="${MAX_PASSKEY_LABEL_LENGTH}" autocomplete="off" aria-describedby="passkey-label-hint"></label>
 		<button type="submit">${escapeHtml(text.add)}</button>
@@ -364,9 +417,4 @@ function consoleLabel(grant: OAuthGrantRow): string | null {
 		return CONTROL_CLI_RESOURCES.filter((entry) => entry.path === path).map((entry) => entry.label)
 	})
 	return labels.length === 0 ? null : labels.join(', ')
-}
-
-/** A Unix time as `YYYY-MM-DD HH:MM UTC`: one form in every language, and no clock of the reader's to guess. */
-function utc(seconds: number): string {
-	return `${new Date(seconds * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`
 }

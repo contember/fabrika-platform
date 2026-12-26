@@ -421,6 +421,52 @@ describe('the engine', () => {
 	})
 })
 
+describe("a read of the framework's own beside an invocation's transaction", () => {
+	test('runs outside a transaction that is not open, which then opens after it, and inside an open one', async () => {
+		const invocation = new InvocationTransaction(database, true)
+		const steps: string[] = []
+		const gate = Promise.withResolvers<void>()
+		const outside = invocation.read(async (using) => {
+			expect(using).toBeUndefined()
+			await gate.promise
+			steps.push('read')
+		})
+		const opened = invocation.session().then((own) => {
+			steps.push('opened')
+			return own
+		})
+		// Started after the transaction was asked for, so it waits for it rather than take a connection beside it.
+		const inside = invocation.read((using) => Promise.resolve(using))
+		await Bun.sleep(5)
+		expect(steps).toEqual([])
+		gate.resolve()
+		await outside
+		expect(await inside).toBe(await opened)
+		expect(steps).toEqual(['read', 'opened'])
+		await invocation.commit()
+		expect(await invocation.read((using) => Promise.resolve(using))).toBeUndefined()
+	})
+
+	test('that fails lets the transaction open, and an invocation that ends meanwhile gives its connection back', async () => {
+		const failing = new InvocationTransaction(database, true)
+		const failed = failing.read(() => Promise.reject(new Error('read failed')))
+		const opened = failing.session()
+		await expect(failed).rejects.toThrow('read failed')
+		await opened
+		await failing.rollback()
+		expect(failing.released).toBe(true)
+
+		const ending = new InvocationTransaction(database, true)
+		const gate = Promise.withResolvers<void>()
+		const outside = ending.read(() => gate.promise)
+		const late = ending.session()
+		const ended = ending.rollback()
+		gate.resolve()
+		await Promise.all([outside, late, ended])
+		expect(ending.released).toBe(true)
+	})
+})
+
 describe('an invocation encloses its work in the transaction on SQLite', () => {
 	const insertItem = (into: Session, id: string) => runFixedStatement(into, "insert into items (id, org, title) values (?1, 'o1', ?1)", [id])
 	const ids = () => storage.sql.exec('select id from items order by id').toArray().map((row) => row['id'])

@@ -88,7 +88,7 @@ that person resets the password.
 
 Principal activation becomes independent of OIDC linkage. Sessions record their authentication method. Replacing or disabling a password revokes password-origin sessions while preserving valid OIDC-origin sessions in a hybrid installation. An OIDC sign-in that names another mailbox for a known subject does what a move over SCIM does ([ADR-0091](0091-the-identity-provider-provisions-users-over-scim.md) §2): it ends the person's other sessions, spends their password actions and switches password login off. Grants and that sign-in stay. An administrator whose old and new address are both named in `IAM_BOOTSTRAP_ADMINS` keeps the password, the way in while the provider is down.
 
-An external principal ([ADR-0051](0051-external-principals.md)), a person from outside the organization, authenticates by password only. OIDC never claims an external principal's row and never creates one: an IdP that presents its mailbox is refused with the fixed reason `oidc_external_principal`, and the human-admission allowlist's bypass for an already-known principal admits only an internal one. Only an installation administrator's audited promotion makes it internal, after which OIDC may claim it; the promotion ends every session and pending password action issued while it was external. Hybrid linking of an internal principal is unchanged.
+An external principal ([ADR-0051](0051-external-principals.md)), a person from outside the organization, authenticates by password or, where the installation allows it, by an e-mailed link or code ([ADR-0102](0102-an-e-mail-signs-a-person-in.md)), a third independent method that is off by default and stands only beside one of these two. OIDC never claims an external principal's row and never creates one: an IdP that presents its mailbox is refused with the fixed reason `oidc_external_principal`, and the human-admission allowlist's bypass for an already-known principal admits only an internal one. Only an installation administrator's audited promotion makes it internal, after which OIDC may claim it; the promotion ends every session and pending password action issued while it was external. Hybrid linking of an internal principal is unchanged.
 
 An invitation may carry the first enrollment of the principal it creates. An application's invitation by e-mail to a
 membership role declared external, for a mailbox no principal holds, creates nothing when it is sent. When the
@@ -102,7 +102,9 @@ principal, a disabled one or one whose password is disabled included; such a mai
 to sign out or use another browser profile, so the new account never replaces a session unnoticed. It needs
 password authentication and e-mail to be enabled, and IAM never creates a mailbox the organization names (a bootstrap
 admin, or one the human-admission allowlist names by address or domain; `*` names nobody) this way: the invitation is
-refused when it is sent.
+refused when it is sent. Where the installation lets people sign in by e-mail
+([ADR-0102](0102-an-e-mail-signs-a-person-in.md)), the same invitation creates the principal with that method's permission
+in place of a password, and asks for none.
 
 The existing bootstrap-admin email list grants authorization only after identity is proven, and never to an external principal. When mail is available, control of a configured bootstrap address may complete the first password enrollment. Without mail, the existing provisioning bearer authorizes the first explicit enrollment; there is no persistent bootstrap password.
 

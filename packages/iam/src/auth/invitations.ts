@@ -11,10 +11,12 @@ import { parseLocale, rememberLocaleCookie } from '../person-locale'
 import type { RequestClient } from '../repositories/audit'
 import type { Services } from '../services'
 import { methodNotAllowed, readForm, redirectHeaders, sameOrigin, stringValue } from './http'
+import { acceptanceRefusedPage, acceptedLanding } from './invitation-acceptance'
 import type { AuthEnv } from './oidc-flight'
 import { currentSession, issueSession } from './sessions'
 
-const tokenSchema = z.string().max(512).regex(/^[A-Za-z0-9_-]{32,}$/)
+/** The shape of an invitation link's token. */
+export const invitationTokenSchema = z.string().max(512).regex(/^[A-Za-z0-9_-]{32,}$/)
 
 /**
  * `GET|POST /auth/invitations/accept`. The emailed link opens the GET page; its fragment carries the
@@ -30,6 +32,8 @@ const tokenSchema = z.string().max(512).regex(/^[A-Za-z0-9_-]{32,}$/)
  *
  * The link's `?app=` picks the page's language; an accepted invitation lands on its own application's
  * registered origin, where the application's proxy signs the browser in through the normal handoff.
+ *
+ * Where people sign in by mail, `handleInvitationByMail` answers this path instead.
  */
 export async function handleInvitation(
 	request: Request,
@@ -50,17 +54,16 @@ export async function handleInvitation(
 		return authFailurePage(linked, { kind: 'cross_origin' }, 403)
 	}
 	const form = await readForm(request)
-	const token = tokenSchema.safeParse(stringValue(form?.get('token') ?? null))
-	const invalid = () => invitationOutcomePage({ presentation: linked, title: (t) => t.invalidTitle, text: (t) => t.invalidText, status: 400 })
+	const token = invitationTokenSchema.safeParse(stringValue(form?.get('token') ?? null))
 	if (!token.success) {
-		return invalid()
+		return acceptanceRefusedPage(linked, 'invalid')
 	}
 	const offer = await invitationOffer(services, token.data)
 	if (offer.kind === 'invalid') {
-		return invalid()
+		return acceptanceRefusedPage(linked, 'invalid')
 	}
 	if (offer.kind === 'not_allowed') {
-		return invitationOutcomePage({ presentation: linked, title: (t) => t.unavailableTitle, text: (t) => t.inviterCannotGrant, status: 403 })
+		return acceptanceRefusedPage(linked, 'not_allowed')
 	}
 	if (offer.kind === 'create') {
 		// The new account would replace the browser's session silently, and the application would keep the old identity.
@@ -96,13 +99,8 @@ export async function handleInvitation(
 	const session = await currentSession(request, services)
 	if (session === null) {
 		if (offer.kind === 'no_account') {
-			// A sign-in form would be a dead end: no principal holds the mailbox and no sign-in here creates one.
-			return invitationOutcomePage({
-				presentation: await presentationFor(services, offer.invitation.app, { request, brand: linked.brand, locale: offer.invitation.locale }),
-				title: (t) => t.noAccountTitle,
-				text: (t) => t.noAccountText(offer.invitation.email),
-				status: 403,
-			})
+			const { app, locale } = offer.invitation
+			return noAccountPage(await presentationFor(services, app, { request, brand: linked.brand, locale }), offer.invitation)
 		}
 		// The invitation's own language beats the link's, as on every other page of this flow.
 		return signInFirst(services, withPersonLocale(linked, parseLocale(offer.invitation.locale)))
@@ -113,31 +111,10 @@ export async function handleInvitation(
 	}
 	const outcome = await acceptInvitation(services, principal, token.data, requestId)
 	if (!outcome.ok) {
-		switch (outcome.reason) {
-			case 'invalid':
-				return invalid()
-			case 'wrong_principal':
-				return invitationOutcomePage({ presentation: linked, title: (t) => t.wrongAddressTitle, text: (t) => t.wrongAddressText, status: 403 })
-			case 'not_eligible':
-				return invitationOutcomePage({ presentation: linked, title: (t) => t.unavailableTitle, text: (t) => t.roleNotEligible, status: 403 })
-			case 'not_allowed':
-				return invitationOutcomePage({ presentation: linked, title: (t) => t.unavailableTitle, text: (t) => t.inviterCannotGrant, status: 403 })
-		}
+		return acceptanceRefusedPage(linked, outcome.reason)
 	}
-	const { invitation } = outcome
-	const presentation = await presentationFor(services, invitation.app, { request, brand: linked.brand, locale: invitation.locale ?? principal.locale })
-	const landing = landingUrl(presentation)
-	if (landing !== null) {
-		return new Response(null, { status: 302, headers: redirectHeaders(landing) })
-	}
-	const role = await services.repositories.appSchema.getRole(invitation.app, invitation.role_key)
-	return invitationOutcomePage({
-		presentation,
-		title: (t) => t.acceptedTitle,
-		text: (t) =>
-			t.acceptedText({ role: role?.name ?? invitation.role_key, scope: invitation.scope_type, appName: presentation.displayName ?? invitation.app }),
-		status: 200,
-	})
+	const landing = await acceptedLanding(services, request, outcome.invitation, { locale: principal.locale, brand: linked.brand })
+	return 'page' in landing ? landing.page : new Response(null, { status: 302, headers: redirectHeaders(landing.location) })
 }
 
 /**
@@ -175,7 +152,7 @@ async function createAndAccept(
 	}
 	const outcome = await acceptCreatingPrincipal(services, invitation, await services.passwordHasher.hash(policy.password), input.requestId)
 	if (!outcome.ok) {
-		return creationRefused(services, presentation, outcome.reason)
+		return outcome.reason === 'sign_in' ? signInFirst(services, presentation) : acceptanceRefusedPage(presentation, outcome.reason)
 	}
 	return issueSession(request, services, env, ctx, {
 		principalId: outcome.principal.id,
@@ -188,21 +165,9 @@ async function createAndAccept(
 	})
 }
 
-function creationRefused(
-	services: Services,
-	presentation: AppPresentation,
-	reason: 'invalid' | 'not_allowed' | 'not_eligible' | 'sign_in',
-): Response {
-	switch (reason) {
-		case 'invalid':
-			return invitationOutcomePage({ presentation, title: (t) => t.invalidTitle, text: (t) => t.invalidText, status: 400 })
-		case 'not_allowed':
-			return invitationOutcomePage({ presentation, title: (t) => t.unavailableTitle, text: (t) => t.inviterCannotGrant, status: 403 })
-		case 'not_eligible':
-			return invitationOutcomePage({ presentation, title: (t) => t.unavailableTitle, text: (t) => t.roleNotEligible, status: 403 })
-		case 'sign_in':
-			return signInFirst(services, presentation)
-	}
+/** No principal holds the mailbox and no sign-in here creates one, so a sign-in form would be a dead end. */
+export function noAccountPage(presentation: AppPresentation, invitation: InvitationRow): Response {
+	return invitationOutcomePage({ presentation, title: (t) => t.noAccountTitle, text: (t) => t.noAccountText(invitation.email), status: 403 })
 }
 
 /**
@@ -213,7 +178,7 @@ function creationRefused(
  * and that page speaks it too, unless the application's own language cookie names another. IAM's own sign-in carries
  * it as `?locale=`. It picks words only.
  */
-function signInFirst(services: Services, presentation: AppPresentation): Response {
+export function signInFirst(services: Services, presentation: AppPresentation): Response {
 	const locale = presentation.personLocale
 	const landing = landingUrl(presentation)
 	const response = invitationOutcomePage({

@@ -717,7 +717,7 @@ export function kitMembership(artifact: ContractArtifact, callers: DirectoryCall
 		const problem = manageProblem(heldPermsOf(caller, input), input.scope) ?? roleProblem(caller, heldPermsOf(caller, input), input.scope, input.role)
 		if (problem !== null) return problem
 		if ('principalId' in input.member) {
-			if (input.invitation !== undefined) return invalid('a label, a message, a locale and a resend go with an invitation by address')
+			if (input.invitation !== undefined) return invalid('a name, a label, a message, a locale and a resend go with an invitation by address')
 			const { principalId } = input.member
 			const target = callers.all().find(({ caller: candidate }) => candidate.id === principalId && candidate.kind === 'human')?.caller
 			if (target === undefined) return NOT_FOUND

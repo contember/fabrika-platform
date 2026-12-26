@@ -58,14 +58,16 @@ export const vocabulary = defineVocabulary({
   language. It picks words only and is never a credential. Without `displayName` the sign-in and password pages and mails name no application, and an invitation
   names it by its id (`tasks@prod`). The approver sees each change.
 - `mail` beside them words IAM's e-mails in the application's own way: per message (`invitation`, `enrollment`,
-  `reset`) and language, a one-line `subject` and a plain `text` with `{{name}}` placeholders, for example
+  `reset`, `signIn`) and language, a one-line `subject` and a plain `text` with `{{name}}` placeholders, for example
   `mail: { reset: { cs: { subject: 'Nové heslo do {{displayName}}', text: 'Heslo si nastavíte zde:\n{{actionUrl}}' } } }`.
   The text must hold `{{actionUrl}}`, the one-time link IAM builds, and the subject must not. Leave only a space or a
   line break on each side of it, no bracket and no full stop. Name no other address, in the subject and the HTML's words
   either: only `{{appUrl}}`, with a path after it if you need one, and an e-mail address. Without `html` IAM writes
   the HTML part itself. Every message fills
   `{{displayName}}`, `{{recipient}}`, `{{actionUrl}}`, `{{appUrl}}` and `{{expiry}}`; an invitation also `{{inviterLabel}}`,
-  `{{companyLabel}}` and `{{message}}`. Another placeholder is refused. A message or language without a template is IAM's
+  `{{companyLabel}}` and `{{message}}`. Another placeholder is refused. `signIn`, the message of an installation that
+  signs people in by e-mail, is the exception: its `text` is an introduction of at most 1000 characters, IAM writes the
+  link and the code below it, and it fills `{{displayName}}` alone, without `html`. A message or language without a template is IAM's
   own wording.
 - An `html` beside `subject` and `text` is the message's own HTML body, in a closed subset: `<p>`, `<br>`, `<strong>`,
   `<b>`, `<em>`, `<i>`, `<u>`, `<span>`, `<div>`, `<h1>`–`<h3>`, `<ul>`, `<ol>`, `<li>`, `<blockquote>`, `<hr>` and
