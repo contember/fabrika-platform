@@ -112,6 +112,7 @@ import type {
 	DataOperationResolution,
 	DataOperationRow,
 	DataOperationStep,
+	ImportProgress,
 	ImportRefusal,
 	OperationFilesFrom,
 	RehearsalBasis,
@@ -120,7 +121,7 @@ import type {
 	RestoreRow,
 	RunRow,
 } from './db'
-import { recoveryResolution } from './db'
+import { readImportProgress, recoveryResolution } from './db'
 import { acquireLease, type Lease, type LeaseClock, runLeaseKey } from './lease'
 import type { OpsKey } from './ops-key'
 
@@ -2779,9 +2780,10 @@ class OperationDriver {
 	/**
 	 * Load a dump into the clone (ADR-0070 §6): the original's backup, holding `parts` parts, or a dump whose manifest
 	 * Control verified, every step naming its `digest`: an import's upload (ADR-0099), whose `begin` asks what the
-	 * migrations wrote, held to `guard` before any part loads, or a restored backup. Fenced `inspect` at the record's generation. Every step is replayed from `begin`, which the importer
-	 * resumes from its marker, and a loaded part or a set link answers its receipt again. A `begin` refused as `not_fresh`
-	 * after a `complete` whose answer was lost is answered by the completion receipt.
+	 * migrations wrote, held to `guard` before any part loads, or a restored backup. Fenced `inspect` at the record's
+	 * generation. Each answered step is recorded on the restore, and an interrupted import goes on from the step it had not
+	 * answered, which the importer repeats. One with nothing recorded, also one an older Control drove, starts at `begin`,
+	 * whose `not_fresh` after a `complete` with a lost answer is answered by the completion receipt.
 	 */
 	private async importClone(
 		row: DataOperationRow,
@@ -2800,36 +2802,56 @@ class OperationDriver {
 			if (completed.value.step !== 'complete' || completed.value.source.dump !== source.dump) return invalidAnswer()
 			return { kind: 'ok', value: null }
 		}
-		const guard = verified?.guard
-		const begun = await this.importStep({ ...scope, step: 'begin', ...(guard === undefined ? {} : { seeded: true }) })
-		if (begun.kind === 'failed' && begun.code === 'not_fresh') {
-			const completed = await complete()
-			// No completion receipt: the clone holds tables an import did not load, which is `begin`'s refusal.
-			return completed.kind === 'failed' && completed.code === 'no_import' ? begun : completed
+		const record = async (progress: ImportProgress): Promise<ImportProgress> => {
+			this.lease.assertWritten(await this.deps.repositories.restores.imported(restore.operation_id, progress, this.lease.fence()))
+			return progress
 		}
-		if (begun.kind !== 'ok') return begun
-		if (begun.value.step !== 'begin' || (parts !== null && begun.value.parts !== parts)) return invalidAnswer()
-		const refused = guard?.(begun.value.seeded) ?? null
-		if (refused !== null) return { kind: 'failed', code: refused.code, refusal: refused }
-		const deferred: number[] = []
-		for (let part = 1; part <= begun.value.parts; part++) {
+		let progress = readImportProgress(restore)
+		if (progress === null) {
+			const guard = verified?.guard
+			const begun = await this.importStep({ ...scope, step: 'begin', ...(guard === undefined ? {} : { seeded: true }) })
+			if (begun.kind === 'failed' && begun.code === 'not_fresh') {
+				const completed = await complete()
+				// No completion receipt: the clone holds tables an import did not load, which is `begin`'s refusal.
+				return completed.kind === 'failed' && completed.code === 'no_import' ? begun : completed
+			}
+			if (begun.kind !== 'ok') return begun
+			if (begun.value.step !== 'begin' || (parts !== null && begun.value.parts !== parts)) return invalidAnswer()
+			const refused = guard?.(begun.value.seeded) ?? null
+			if (refused !== null) return { kind: 'failed', code: refused.code, refusal: refused }
+			progress = await record({ step: 'part', parts: begun.value.parts, part: 0, deferred: [], cursor: null })
+		}
+		while (progress.step === 'part') {
+			const part = progress.part + 1
+			if (part > progress.parts) {
+				progress = await record({ ...progress, step: 'link', part: 0 })
+				break
+			}
 			const loaded = await this.importStep({ ...scope, step: 'part', part })
 			if (loaded.kind !== 'ok') return loaded
 			if (loaded.value.step !== 'part' || loaded.value.part !== part) return invalidAnswer()
-			if (loaded.value.deferred > 0) deferred.push(part)
+			progress = await record({ ...progress, part, deferred: loaded.value.deferred > 0 ? [...progress.deferred, part] : progress.deferred })
 		}
-		for (const part of deferred) {
+		while (progress.step === 'link') {
+			const linkedTo = progress.part
+			const part = progress.deferred.find((deferred) => deferred > linkedTo)
+			if (part === undefined) {
+				progress = await record({ ...progress, step: 'verify' })
+				break
+			}
 			const linked = await this.importStep({ ...scope, step: 'link', part })
 			if (linked.kind !== 'ok') return linked
 			if (linked.value.step !== 'link' || linked.value.part !== part) return invalidAnswer()
+			progress = await record({ ...progress, part })
 		}
-		let cursor: OpsImportVerifyAck['next'] = null
-		do {
+		while (progress.step === 'verify') {
+			const cursor = progress.cursor === null ? null : recordedVerify(progress.cursor).next
 			const verified = await this.importStep({ ...scope, step: 'verify', cursor })
 			if (verified.kind !== 'ok') return verified
 			if (verified.value.step !== 'verify') return invalidAnswer()
-			cursor = verified.value.next
-		} while (cursor !== null)
+			const step = verified.value.next === null ? 'complete' : 'verify'
+			progress = await record({ ...progress, step, cursor: JSON.stringify(verified.value) })
+		}
 		return await complete()
 	}
 
@@ -4283,7 +4305,7 @@ function recordedPart(row: BackupPartRow): OpsExportPartAck {
 
 function recordedVerify(text: string): OpsImportVerifyAck {
 	const ack = parseOpsImportVerifyAck(parseRecorded(text))
-	if (ack === null) throw new Error("a recorded rehearsal's verify answer does not parse")
+	if (ack === null) throw new Error('a recorded verify answer does not parse')
 	return ack
 }
 

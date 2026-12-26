@@ -17,11 +17,9 @@ import {
 	OPS_STALE_STATUS,
 	type OpsDataRefusal,
 	type OpsDumpCursor,
-	type OpsDumpPageRow,
 	type OpsDumpSchemaEntry,
 	type OpsDumpTable,
 	type OpsDumpTablePlan,
-	opsDumpValueBinding,
 	type OpsExportBegin,
 	type OpsExportComplete,
 	type OpsExportPart,
@@ -34,7 +32,6 @@ import {
 	parseOpsExportCompleteAck,
 	parseOpsExportPartAck,
 	planOpsDump,
-	readOpsDumpPage,
 	sha256Hex,
 } from '@fabrika/auth-core'
 import type { SqliteValue } from '@fabrika/db/sqlite'
@@ -42,6 +39,7 @@ import { crc32, deflateRawSync } from 'node:zlib'
 import appPackage from '../../package.json' with { type: 'json' }
 import { jsonResponse } from '../errors.js'
 import { method } from './bindings.js'
+import { readRows, rowBounds } from './dump-page.js'
 import { describeDumpSchema, importInProgress } from './import.js'
 import type { MaintenanceBarrier } from './maintenance.js'
 import type { OpsTarget } from './ops.js'
@@ -360,11 +358,6 @@ interface Collected {
 	readonly breaker: string | null
 }
 
-/** `JSON.stringify` adds at most this to a value's text: the quotes, the tag and the separator. */
-const VALUE_OVERHEAD = 8
-/** A value that is no text or blob is at most this long: `-1.7976931348623157e+308`, `-9223372036854775808`, `null`. */
-const SCALAR_BYTES = 32
-
 /**
  * Reads whole rows of `tables`, from the cursor's position in the first, while the part holds at most
  * `OPS_DUMP_PART_MAX_ROWS` rows and its lines at most `OPS_DUMP_PART_MAX_RAW_BYTES`. A page first asks how long each
@@ -410,43 +403,6 @@ function collect(storage: Storage, tables: readonly OpsDumpTablePlan[], start: O
 		}
 	}
 	return { items, breaker: null }
-}
-
-/** The keyset condition: the rowid after the cursor's, written back as the integer it was read as. */
-function keysetCondition(table: OpsDumpTablePlan, after: string | null): { readonly sql: string; readonly bindings: SqliteValue[] } {
-	if (after === null) {
-		return { sql: '', bindings: [] }
-	}
-	const binding = opsDumpValueBinding({ type: 'integer', value: after })
-	if (typeof binding.param !== 'string') {
-		throw new Error('a rowid binds as its decimal text')
-	}
-	return { sql: `WHERE ${quoted(table.keyset)} > ${binding.sql}`, bindings: [binding.param] }
-}
-
-/** For each of the next rows of a page, at most how many bytes its line takes. */
-function rowBounds(storage: Storage, table: OpsDumpTablePlan, after: string | null): number[] {
-	const sizes = table.columns.map((column) => {
-		const c = quoted(column)
-		return `CASE typeof(${c}) WHEN 'text' THEN 2 * length(CAST(${c} AS BLOB)) WHEN 'blob' THEN 2 * length(${c}) ELSE ${SCALAR_BYTES} END`
-	})
-	const fixed = `{"table":"${table.name}","row":[]}\n`.length + (table.columns.length + 1) * VALUE_OVERHEAD + SCALAR_BYTES
-	const condition = keysetCondition(table, after)
-	const query = `SELECT ${[String(fixed), ...sizes].join(' + ')} AS bound FROM ${source(table)} ${condition.sql}
-		ORDER BY ${quoted(table.keyset)} LIMIT ${OPS_DUMP_PAGE_ROWS}`
-	return storage.sql.exec(query, ...condition.bindings).toArray().map((row) => {
-		const bound = row['bound']
-		if (typeof bound !== 'number') {
-			throw new Error("a row's bound reads as a number")
-		}
-		return bound
-	})
-}
-
-/** The next `limit` rows: each its rowid as decimal text, then the rowid and every column through the wire's projection. */
-function readRows(storage: Storage, table: OpsDumpTablePlan, after: string | null, limit: number): OpsDumpPageRow[] {
-	const condition = keysetCondition(table, after)
-	return readOpsDumpPage((query) => storage.sql.exec(query, ...condition.bindings).toArray(), table, condition.sql, limit)
 }
 
 /** The tables a part finished, with their counts and hashes, and the cursor where the next part starts. */
@@ -634,13 +590,4 @@ function holdsTable(storage: Storage, name: string): boolean {
  */
 function dumpState(storage: Storage, frozenSince: number): string {
 	return sha256Hex(JSON.stringify([frozenSince, schemaEntries(storage), migrationLedger(storage), bundleDigests(storage)]))
-}
-
-/** A table as a query reads it: qualified, so no common table expression of the query shadows it. */
-function source(table: OpsDumpTablePlan): string {
-	return `main.${quoted(table.name)}`
-}
-
-function quoted(name: string): string {
-	return `"${name.replaceAll('"', '""')}"`
 }
