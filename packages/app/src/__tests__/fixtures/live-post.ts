@@ -58,6 +58,9 @@ export const tables = defineTables(vocabulary, columns)({
 })
 
 const app = defineApp(vocabulary, tables)
+/** For how long the answer of `soon` may be told of: long enough for a write on a slow machine. */
+export const SOON_MS = 1_500
+
 const Room = z.strictObject({ room: z.string() })
 const Titles = z.strictObject({ titles: z.array(z.string()) })
 const Title = z.strictObject({ title: z.string() })
@@ -84,7 +87,7 @@ const letters = app.group({ callers: ['human'] }, (r) => ({
 		.handle(async ({ ctx }) => titled(await ctx.sql(Title)`select worth as title from stamps where room_id = ${ctx.target.value}`)),
 	/** Its answer is over by then, whoever asks. */
 	soon: r.query({ input: Room, output: Titles, access: reads }).handle(async ({ ctx }) => {
-		ctx.live.until(new Date(Date.now() + 200))
+		ctx.live.until(new Date(Date.now() + SOON_MS))
 		return titled((await ctx.db.target.letters.list()).items)
 	}),
 	sheet: r.query({

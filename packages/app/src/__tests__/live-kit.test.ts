@@ -9,7 +9,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { runFixedStatement, sessionOf } from '../../../db/src/database'
 import { askedBy, LiveAudit, type LiveKitParts, LiveNames, RecordingLive } from '../testing/live'
 import { keys } from './fixtures/live-pages'
-import { clock, contract, FILLED, postDatabases, tables } from './fixtures/live-post'
+import { clock, contract, FILLED, postDatabases, SOON_MS, tables } from './fixtures/live-post'
 
 const { sqlite, postgres, close } = await postDatabases('live-kit.test.ts')
 afterAll(close)
@@ -73,12 +73,12 @@ function suite(name: string, database: Database | null): void {
 				const { kit, ann, anns, bobs } = start()
 				const page = kit.live(ann)
 				await page.watch(anns.soon, { room: 'a' })
-				await Bun.sleep(250)
+				await Bun.sleep(SOON_MS + 50)
 				await bobs.add({ room: 'a', title: 'late', state: 'out' })
 				await page.quiet()
 				await page.watch(anns.soon, { room: 'a' })
 				await bobs.add({ room: 'a', title: 'in time', state: 'out' })
-				await Bun.sleep(250)
+				await Bun.sleep(SOON_MS + 50)
 				await expect(page.quiet()).rejects.toThrow("'api.letters.soon' changed")
 			})
 
