@@ -528,12 +528,14 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 				const world = await mailWorld(engine)
 				const call = await administration(world)
 				const person = await world.person()
-				// Another writer holds the person until the mail is spent.
+				// Another writer holds the person until the mail is spent and its session waits in line behind the disabling (the
+				// ungranted tuple lock). Let go any sooner, the session could come first, and one opened before the disabling stays.
 				const holding = world.db.batch([
 					world.db.prepare('SELECT id FROM principals WHERE id = ? FOR NO KEY UPDATE').bind(person.id),
 					world.db.prepare(`DO $$ BEGIN
 						FOR i IN 1..500 LOOP
-							EXIT WHEN EXISTS (SELECT 1 FROM email_sign_in_attempts WHERE principal_id = '${person.id}' AND consumed_at IS NOT NULL);
+							EXIT WHEN EXISTS (SELECT 1 FROM email_sign_in_attempts WHERE principal_id = '${person.id}' AND consumed_at IS NOT NULL)
+								AND EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'tuple' AND relation = 'principals'::regclass AND NOT granted);
 							PERFORM pg_sleep(0.02);
 						END LOOP;
 					END $$`),
