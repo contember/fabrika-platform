@@ -180,7 +180,8 @@ for (const [name, engineOf, available] of engines) {
 				email: (await repositories.principals.getPrincipalById(id))?.email,
 				password: (await repositories.passwords.getAccount(id))?.state,
 				credential: (await repositories.passwords.getCredential(id)) !== null,
-				reset: (await repositories.passwords.inspectActionToken(await hashToken(`reset-${address}`), 'reset')) !== null,
+				reset: (await db.prepare('SELECT consumed_at FROM password_action_tokens WHERE token_hash = ?').bind(await hashToken(`reset-${address}`))
+					.first<{ consumed_at: number | null }>())?.consumed_at === null,
 				grants: (await repositories.grants.getActiveGrants(id)).length,
 			})
 			const refreshes = async () => {
@@ -235,8 +236,18 @@ for (const [name, engineOf, available] of engines) {
 			const p = await person()
 			p.provider.email = p.moved
 			const first = await signIn(p.iam)
-			await p.engine.repositories.principals.refreshUserLabel(p.id, p.moved)
+			await p.engine.repositories.principals.refreshUserLabel(p.id, p.moved.toUpperCase(), {
+				requestId: 'second',
+				principalId: p.id,
+				principalLabel: p.id,
+				app: 'propustka',
+				action: 'iam.principal.refresh',
+				resourceType: 'principal',
+				resourceId: p.id,
+				metadata: {},
+			})
 			expect(await p.live(first)).toBe(true)
+			expect(await p.refreshes()).toHaveLength(2)
 		})
 
 		test('an administrator named in the settings signs in with a password again only after a new enrollment', async () => {

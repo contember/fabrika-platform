@@ -127,7 +127,7 @@ export async function saveUser(services: Services, actor: ScimActor, record: Sci
 	const statements = [
 		...principals.lockStatements(record.id),
 		...audit.writer.changed(
-			[...(moving ? mailboxMoveChanges(record.id, mailbox) : []), moved.change, scim.linkChange(record.id, attributesOf(next), now)],
+			[...mailboxMoveChanges(record.id, mailbox), moved.change, scim.linkChange(record.id, attributesOf(next), now)],
 			scimEvent(actor, record.id, 'iam.scim.user.update', { linked: record.linked_at === null || record.deleted_at !== null, mailboxMoved: moving }),
 		).statements,
 		moved.claim,

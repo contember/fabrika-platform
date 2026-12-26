@@ -447,7 +447,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   provider first.
   On Postgres every transaction that writes more than one of a principal's rows among `principals`, `password_accounts`,
   `password_credentials`, `password_action_tokens` and `sessions` locks the principal row first
-  (`principalLockStatements`): `promoteToInternal`, `upsertCredential` (enrollment and login rehash), `disableCredential`,
+  (`principalLockStatements`): `promoteToInternal`, `refreshUserLabel`, `upsertCredential` (enrollment and login rehash), `disableCredential`,
   `completeAction` and action-token issuance. They wait at one row and never hold each other's; a new such writer must
   start there too. So does every write that removes a grant: its first statement moves `principals.grant_revision`
   on (`grantRemovalStatement`, `repositories/grants.ts`) — the admin `grants.revoke`, a membership revoke, a delegated

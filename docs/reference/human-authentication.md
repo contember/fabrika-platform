@@ -338,9 +338,11 @@ sessions remain active.
 
 When the identity provider names another address for a person, at an OIDC sign-in
 or over SCIM, IAM ends their other sessions and their open enrollment and reset
-links, and sets the password state to `disabled`. Grants stay, and so does the
-sign-in that brought the address. Another spelling of the same address changes
-only the label. An administrator can issue a new enrollment.
+links, and switches a `pending` or `enabled` password state to `disabled`. Grants
+stay, and so does the sign-in that brought the address. Another spelling of the
+same address changes only the label. An address another person holds moves
+nothing: a sign-in goes on under the old one, and a SCIM write is refused. An
+administrator can issue a new enrollment.
 
 An operator lists and revokes a principal's sessions from the Access plane
 (`sessions.list` / `sessions.revoke` / `sessions.revokeAll`). Revoking an IAM session
@@ -797,8 +799,8 @@ path is used for later manual enrollment. Fabrika does not store or print a
 bootstrap password.
 
 A bootstrap administrator whose address the identity provider changes loses the password like anyone else
-([Per-user state](#per-user-state)). Recovery does not start a new one, so another installation administrator or the
-provisioning key issues the enrollment. List the new address in `IAM_BOOTSTRAP_ADMINS` as well: the authority follows
+([Per-user state](#per-user-state)). Recovery does not start an enrollment for a `disabled` password, so an installation
+administrator (that person too, while signed in) or the provisioning key issues one. List the new address in `IAM_BOOTSTRAP_ADMINS` as well: the authority follows
 the address.
 
 ## First machine caller
