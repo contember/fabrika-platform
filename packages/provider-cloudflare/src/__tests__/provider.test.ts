@@ -2161,6 +2161,8 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 	test('an application sets no limit of its own, not even during a restore', async () => {
 		const raised = config({ resources: () => withRawOptions(appWorker(), { limits: { cpu_ms: 300_000 } }) })
 		await expect(deploy(rec, raised)).rejects.toThrow('sets `limits` the platform did not write')
+		const restoring = deploy(rec, raised, { contract: notesArtifact, framework: '0.9.0-dev.113', verifiesDump: true })
+		await expect(restoring).rejects.toThrow('sets `limits`, which an app may not configure')
 	})
 
 	test("the object carries the installation's file retention as a plain var; an older pin's stateless Worker does not", async () => {

@@ -731,6 +731,10 @@ const withApplicationRuntime = (
 			)
 		}
 	}
+	// The bounds refuse it on any other deploy; here the platform's own value would hide it from them.
+	if (runtime.cpuMs !== undefined && application.options.limits !== undefined) {
+		throw new Error(`cloudflare: application Worker \`${application.options.name}\` sets \`limits\`, which an app may not configure`)
+	}
 	// Where the files bucket lies, so a new object is created beside the bucket it reads at every cold start.
 	const objectLocation = run.filesLocation ?? run.locationHint
 	const objectJurisdiction = run.approved?.objectJurisdiction
