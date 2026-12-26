@@ -5,7 +5,7 @@
 import { sha256Hex } from '@fabrika/auth-core'
 import { readContractSource } from '@fabrika/check/contract'
 import { describe, expect, test } from 'bun:test'
-import { relationFields, relationGrantsRefusal } from '../approval/enforcement'
+import { enforcedFields, enforcementRefusal } from '../approval/enforcement'
 import { readAccessSnapshot, SnapshotRefused } from '../approval/read'
 import type { AccessSnapshot } from '../approval/snapshot'
 import { classifyAccess } from './helpers/access'
@@ -328,8 +328,8 @@ describe('a condition that reads the rows naming a row a path reaches', () => {
 		expect(lines(none, later)).toEqual([{ effect: 'narrows', line: '`notes.write` holds a row of `notes` only under its condition' }])
 		const changed = conditioned({ 'notes.write': { workspace_id: { some: { notes: { title: { eq: 'locked' } } } } } })
 		expect(classifyAccess(later, changed).outcome).toBe('widening')
-		expect(later.contract === null ? [] : relationFields(later.contract)).toContain('when of table notes')
-		expect(relationGrantsRefusal(later.contract, '0.9.0-dev.12')).toContain('4 relation grant fields')
+		expect(later.contract === null ? [] : enforcedFields(later.contract)).toContain('when of table notes')
+		expect(enforcementRefusal(later.contract, '0.9.0-dev.12')).toContain('declares 4 fields')
 	})
 })
 
@@ -355,7 +355,7 @@ describe("a relation's condition on the row its source names", () => {
 			line: 'Table `note_members` relation `member` is conferred only by a row its condition holds',
 		}])
 		expect(classifyAccess(titled, sourced({ 'note_id.title': { eq: 'open' } })).outcome).toBe('widening')
-		expect(titled.contract === null ? [] : relationFields(titled.contract)).toContain('confers of table note_members')
+		expect(titled.contract === null ? [] : enforcedFields(titled.contract)).toContain('confers of table note_members')
 	})
 })
 
@@ -392,12 +392,12 @@ describe("a relation's condition on the table it reads", () => {
 
 	test('publishes only to a release from its own floor, which the refusal names', () => {
 		const contract = titled.contract
-		expect(relationGrantsRefusal(contract, '0.9.0-dev.13')).toContain('relationWhen of table notes')
-		expect(relationGrantsRefusal(contract, '0.9.0-dev.13')).toContain('enforces from 0.9.0-dev.14')
-		expect(relationGrantsRefusal(contract, '0.9.0-dev.12')).toContain('enforces from 0.9.0-dev.14')
-		expect(relationGrantsRefusal(contract, '0.9.0-dev.12')).toContain('relation member')
-		expect(relationGrantsRefusal(contract, '0.9.0-dev.14')).toBeNull()
-		expect(relationGrantsRefusal(open.contract, '0.9.0-dev.13')).toBeNull()
+		expect(enforcementRefusal(contract, '0.9.0-dev.13')).toContain('relationWhen of table notes')
+		expect(enforcementRefusal(contract, '0.9.0-dev.13')).toContain('enforces from 0.9.0-dev.14')
+		expect(enforcementRefusal(contract, '0.9.0-dev.12')).toContain('enforces from 0.9.0-dev.14')
+		expect(enforcementRefusal(contract, '0.9.0-dev.12')).toContain('relation member')
+		expect(enforcementRefusal(contract, '0.9.0-dev.14')).toBeNull()
+		expect(enforcementRefusal(open.contract, '0.9.0-dev.13')).toBeNull()
 	})
 })
 
@@ -443,9 +443,9 @@ describe("a table's access view in the approval diff", () => {
 			line: 'Relation `member` reaches the rows of `notes` that view `shared_notes` lists for the caller in `principal_id`',
 			review: 'closer',
 		})
-		expect(relationFields(contract)).toContain('access of table notes')
-		expect(relationGrantsRefusal(contract, '0.9.0-dev.13')).toContain('enforces from 0.9.0-dev.14')
-		expect(relationGrantsRefusal(contract, '0.9.0-dev.14')).toBeNull()
+		expect(enforcedFields(contract)).toContain('access of table notes')
+		expect(enforcementRefusal(contract, '0.9.0-dev.13')).toContain('enforces from 0.9.0-dev.14')
+		expect(enforcementRefusal(contract, '0.9.0-dev.14')).toBeNull()
 	})
 
 	test("an access entry over a view already deployed shows the view's SQL again", async () => {
@@ -484,20 +484,20 @@ describe("a table's access view in the approval diff", () => {
 describe('publication refuses relation grants an older release would not enforce', () => {
 	test('a release before the first that enforces them is refused, naming the fields', () => {
 		const contract = readContractSource(files())
-		expect(relationGrantsRefusal(contract, '0.8.4')).toContain('relation member, via of role editor, confers of table note_members')
-		expect(relationGrantsRefusal(contract, undefined)).toContain('an older release')
-		expect(relationGrantsRefusal(contract, '0.9.0')).toBeNull()
-		expect(relationGrantsRefusal(plain.contract, '0.8.4')).toBeNull()
+		expect(enforcementRefusal(contract, '0.8.4')).toContain('relation member, via of role editor, confers of table note_members')
+		expect(enforcementRefusal(contract, undefined)).toContain('an older release')
+		expect(enforcementRefusal(contract, '0.9.0')).toBeNull()
+		expect(enforcementRefusal(plain.contract, '0.8.4')).toBeNull()
 	})
 
 	test('a prerelease of the enforcing version counts by its precedence, never as that version', () => {
 		const contract = readContractSource(files())
-		expect(relationGrantsRefusal(contract, '0.9.0-dev.11')).toContain('enforces from 0.9.0-dev.13')
-		expect(relationGrantsRefusal(contract, '0.9.0-dev.12')).toContain('enforces from 0.9.0-dev.13')
-		expect(relationGrantsRefusal(contract, '0.9.0-cloudflare.3')).toContain('enforces from 0.9.0-dev.13')
-		expect(relationGrantsRefusal(contract, '0.9.0-dev.13')).toBeNull()
-		expect(relationGrantsRefusal(contract, '0.9.0-dev.100')).toBeNull()
-		expect(relationGrantsRefusal(contract, '0.9.1-dev.0')).toBeNull()
+		expect(enforcementRefusal(contract, '0.9.0-dev.11')).toContain('enforces from 0.9.0-dev.13')
+		expect(enforcementRefusal(contract, '0.9.0-dev.12')).toContain('enforces from 0.9.0-dev.13')
+		expect(enforcementRefusal(contract, '0.9.0-cloudflare.3')).toContain('enforces from 0.9.0-dev.13')
+		expect(enforcementRefusal(contract, '0.9.0-dev.13')).toBeNull()
+		expect(enforcementRefusal(contract, '0.9.0-dev.100')).toBeNull()
+		expect(enforcementRefusal(contract, '0.9.1-dev.0')).toBeNull()
 	})
 })
 

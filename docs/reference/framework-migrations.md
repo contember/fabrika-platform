@@ -279,6 +279,12 @@ pin, then mark the action. The deploy that marks an action which was an ordinary
 takes it out of the application's policies, and lists them, once its migrations succeeded; a role that grants it must name it under `via` first. An
 application that marks none sees no change.
 
+A procedure declared `session: 'live'` ([ADR-0104](../decisions/0104-an-endpoint-may-need-a-live-browser-session.md))
+needs `0.9.0-dev.115` or later, and an IAM, a proxy and a Control of the same release or later: upgrade the platform, then
+raise the pin, then declare the field. An older proxy refuses the manifest of the deploy, and Control refuses the deploy under
+an older IAM, or while IAM does not answer; the running version serves on. From the first deploy a person's own `px_` key is
+refused there, so move a script that calls it to another procedure first. An application that declares none sees no change.
+
 A webhook's `bind`, `unbind` and `setSecret` now refuse a `Ref` held through a relation, a member reveal or a secondary
 path (`conditional_binding`): bind with a `Ref` an IAM grant holds.
 

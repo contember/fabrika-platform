@@ -12,7 +12,9 @@ export {
 	type EndpointAccessKit,
 	endpointAccessKit,
 	type EndpointAccessOptions,
+	type KeyOutcome,
 	type LeakOutcome,
+	type LiveSessionCases,
 	type ReachOutcome,
 	type SweepOutcome,
 } from './endpoint-access'
