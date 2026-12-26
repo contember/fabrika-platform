@@ -20,6 +20,14 @@ CREATE TABLE projects (
 	name TEXT NOT NULL,
 	version INTEGER NOT NULL
 );
+CREATE TABLE attachments (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL REFERENCES projects (id),
+	file uuid NOT NULL REFERENCES fabrika_files (id),
+	-- Judged at COMMIT, so a request that names a missing project here fails there and not at its insert.
+	filed_under TEXT REFERENCES projects (id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX attachments_file ON attachments (file);
 CREATE TABLE passes (
 	id TEXT PRIMARY KEY,
 	project_id TEXT NOT NULL REFERENCES projects (id),

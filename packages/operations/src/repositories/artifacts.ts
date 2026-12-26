@@ -37,7 +37,6 @@ export class ArtifactsRepository {
 		finishedAt?: number
 		observedAt: number
 	}): Promise<ReleaseRow> {
-		const now = this.now()
 		const row = await this.db
 			.prepare(`INSERT INTO releases
 				(id, source_id, run_id, commit_sha, state, created_at, finished_at, release_name, artifact_state, updated_at)
@@ -71,7 +70,8 @@ export class ArtifactsRepository {
 				input.runId,
 				input.commitSha,
 				input.state,
-				now,
+				// The reporter's time, not the arrival: a report delivered late keeps the release's place in the order.
+				input.observedAt,
 				input.finishedAt ?? null,
 				input.releaseName,
 				input.artifactState,

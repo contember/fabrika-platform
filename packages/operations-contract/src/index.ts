@@ -85,8 +85,6 @@ export type {
 	IssueMutation,
 	IssueMutationDecision,
 	IssueStatus,
-	Occurrence,
-	OccurrenceTransition,
 	PriorIssueState,
 	RawEventFrame,
 	SourceContext,

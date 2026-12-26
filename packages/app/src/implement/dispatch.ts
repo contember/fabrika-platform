@@ -71,7 +71,7 @@ import {
 	UnauthorizedError,
 } from '../errors'
 import type { RequestExecutionContext } from '../fetch'
-import { FileWork, type StoredFileKinds, storedFilesHandle } from '../files/kinds'
+import { type FileStateRead, FileWork, type StoredFileKinds, storedFilesHandle } from '../files/kinds'
 import { FileDownload, fileResponse, withFileTreatment } from '../files/treatment'
 import { ClockWatch } from '../live/clocks'
 import type { LiveCaller } from '../live/hub'
@@ -890,7 +890,7 @@ export class ContractRuntime {
 				// Before the answer opens a file's stream: a failed write then has nothing to cancel.
 				await this.#recordKicks(invocation, kicks)
 				const answer = keyed === null || ran.identity === null || invocation === null
-					? await this.#answerOf(served, ran.result, request, work, carried)
+					? await this.#answerOf(served, ran.result, request, work, carried, (run) => invocation === null ? run(undefined) : invocation.read(run))
 					: await recorded(
 						keyed,
 						await invocation.frameworkSite('a request receipt').session(),
@@ -967,10 +967,11 @@ export class ContractRuntime {
 		request: Request,
 		work: FileWork,
 		carried: ReadonlySet<string>,
+		read: FileStateRead,
 	): Promise<Response | FileDownload> {
 		const output = served.row.output
 		if (output !== null && isFileShape(output)) {
-			return await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result)
+			return await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result, read)
 		}
 		const file = output !== null && isAttachmentShape(output) ? output : null
 		if (file !== null) {
@@ -1022,7 +1023,12 @@ export class ContractRuntime {
 
 	/** `ctx.files` of a staged-kit site: `put` and `open` of the stored files, bound to the invocation and the request's work. */
 	#files(endpoint: string, invocation: Invocation, kind: DataKind, work: FileWork): object {
-		return storedFilesHandle(this.#parts.fileKinds, work, { where: `'${endpoint}'`, check: invocation.fileCheck(), writes: kind !== 'query' })
+		return storedFilesHandle(this.#parts.fileKinds, work, {
+			where: `'${endpoint}'`,
+			check: invocation.fileCheck(),
+			writes: kind !== 'query',
+			read: (run) => invocation.read(run),
+		})
 	}
 
 	/** The handles the caller's row is read through: the invocation's, declaring nothing an application handle reaches. */
@@ -1730,12 +1736,12 @@ export class ContractRuntime {
 	}
 
 	/**
-	 * The Web Push inbox (ADR-0088 §4–§7): the worker names its subscription, and gets the caller's notifications written
-	 * after its cursor, at most `PUSH_INBOX_LIMITS.rows`, of which only those the caller may read now. A row about an
+	 * The Web Push inbox (ADR-0088 §4–§7): the worker names its subscription, and gets the caller's notifications this
+	 * subscription has not read, at most `PUSH_INBOX_LIMITS.rows`, of which only those the caller may read now. A row about an
 	 * object takes the `on` check of an endpoint of its action on it (`#onRef`: grants on the object and its containers,
 	 * relations, reveals, paths); an application-wide row takes the action as a global grant; an action the contract no
-	 * longer declares reads nothing. The cursor moves past every row read, shown or not, so a row the caller lost stays
-	 * unread. `more` counts the caller's rows after the new cursor, unchecked: a count for the worker's summary, never
+	 * longer declares reads nothing. Every row read counts as read, shown or not, so a row the caller lost is not
+	 * read again. `more` counts the caller's other unread rows, unchecked: a count for the worker's summary, never
 	 * text. A subscription of another principal is deleted and answered as not the caller's, and so is one the table
 	 * does not hold. One transaction under the token's subject.
 	 */
@@ -1764,18 +1770,15 @@ export class ContractRuntime {
 				let answer: PushInboxAnswer = { mine: false, notifications: [], more: 0 }
 				if (subscription !== null) {
 					const now = Date.now()
-					const unseen = await framework.notifications.unseen(session, principal, subscription.cursor, now, PUSH_INBOX_LIMITS.rows)
+					const unread = await framework.notifications.unread(session, principal, subscription, now, PUSH_INBOX_LIMITS.rows)
 					const shown: PushInboxAnswer['notifications'][number][] = []
-					for (const notification of unseen) {
+					for (const notification of unread) {
 						if (await runInRequest(frame, () => this.#mayRead(caller, notification.about, frame))) {
 							shown.push({ id: notification.id, title: notification.title, body: notification.body, path: notification.path })
 						}
 					}
-					const last = unseen.at(-1)?.id ?? subscription.cursor
-					if (last !== null && last !== subscription.cursor) {
-						await framework.push.advance(session, principal, endpoint, last)
-					}
-					answer = { mine: true, notifications: shown, more: await framework.notifications.countAfter(session, principal, last, now) }
+					await framework.notifications.markRead(session, subscription, unread.map((notification) => notification.id))
+					answer = { mine: true, notifications: shown, more: await framework.notifications.countUnread(session, principal, subscription, now) }
 				}
 				frame.end()
 				const response = jsonResponse(answer, 200)
@@ -1791,7 +1794,7 @@ export class ContractRuntime {
 
 	/**
 	 * Whether the caller may read a notification about `about` now: the check an endpoint of its action makes. Any
-	 * failure but "not found" fails the whole read, so the cursor stays and every later push answers 500 until the row
+	 * failure but "not found" fails the whole read, so nothing counts as read and every later push answers 500 until the row
 	 * expires. `ctx.notify` keeps that from happening under the contract it ran under: it writes only a declared action
 	 * and dimension, and locates a key of a dimension a table owns in the writer's transaction, so a value Postgres cannot
 	 * cast fails the writer, not here. A row lives seven days, though, and a later deploy within them that gives a
@@ -1942,6 +1945,7 @@ export class ContractRuntime {
 								where,
 								check: boundTo(frame, () => false, 'ctx.files'),
 								writes: served.site.kind !== 'query',
+								read: (run) => invocation.read(run),
 							}),
 							...this.#terminals(authority.token, request.headers.get(REQUEST_ID_HEADER) ?? frame.id),
 							kick: kicks.kick,
@@ -1960,7 +1964,7 @@ export class ContractRuntime {
 				await this.#recordKicks(invocation, kicks)
 				const output = served.row.output
 				const answer = output !== null && isFileShape(output)
-					? await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result)
+					? await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result, (run) => invocation.read(run))
 					: outputResponse(served.row, approvedOutput(served.row, served.output), result, request, carried)
 				outcome = 'committing'
 				await commitAnswer(invocation, handlerTime, answer)
@@ -2105,6 +2109,7 @@ export class ContractRuntime {
 									where: `webhook '${served.webhook}'`,
 									check: boundTo(frame, () => false, 'ctx.files'),
 									writes: true,
+									read: (run) => invocation === null ? run(undefined) : invocation.read(run),
 								}),
 								...this.#signing(`webhook '${served.webhook}'`, site?.signs ?? []),
 								kick: kicks.kick,
