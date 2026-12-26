@@ -91,6 +91,8 @@ const desk = app.group({ callers: ['human'] }, (r) => ({
 		.handle(async ({ ctx }) => ({ name: (await ctx.db.target.get()).name })),
 }))
 
+/** How many times `uploadAndAnswer` got past its insert. */
+let written = 0
 const attached = z.strictObject({ project: z.string().min(1), id: z.string().min(1) })
 const files = app.group({ callers: ['human'] }, (r) => ({
 	upload: r.mutation({
@@ -120,6 +122,23 @@ const files = app.group({ callers: ['human'] }, (r) => ({
 			await ctx.db.target.attachments.insert({ file: input.file })
 			return { size: (await ctx.files.open(input.file)).size }
 		}),
+	/** Answers the file it just wrote into a column. With `filedUnder` a project that does not exist, its commit fails. */
+	uploadAndAnswer: r.mutation({
+		input: z.strictObject({ project: z.string().min(1), filedUnder: z.string().min(1).optional(), file: file('documents') }),
+		output: file('documents'),
+		access: { action: 'projects.rename', on: 'project', from: 'project' },
+	})
+		.handle(async ({ input, ctx }) => {
+			await ctx.db.target.attachments.insert({ file: input.file, ...(input.filedUnder === undefined ? {} : { filed_under: input.filedUnder }) })
+			written++
+			return input.file
+		}),
+	attachments: r.query({
+		input: z.strictObject({ project: z.string().min(1) }),
+		output: Ids,
+		access: { action: 'projects.read', on: 'project', from: 'project' },
+	})
+		.handle(async ({ ctx }) => ({ ids: (await ctx.db.target.attachments.list()).items.map((row) => row.id) })),
 	/** Starts a file's read and the first statement at once: neither waits for a connection the other holds. */
 	openBeside: r.mutation({
 		input: z.strictObject({ project: z.string().min(1), file: file('documents') }),
@@ -255,13 +274,16 @@ function start(database: Database, revealHandlerErrors: (where: string, error: u
 		return { status: response.status, headers: [...response.headers], text: await response.text() }
 	}
 	const inbox = (as: Person, body: unknown, path: 'subscription' | 'inbox') => call(as, `/__fabrika/push/${path}`, json(body))
-	const upload = (procedure: string) => {
+	const uploading = (input: Record<string, string> = {}): RequestInit => {
 		const form = new FormData()
-		form.append('input', JSON.stringify({ project: 'p1' }))
+		form.append('input', JSON.stringify({ project: 'p1', ...input }))
 		form.append('file', new File([PDF], 'brief.pdf', { type: 'application/pdf' }))
-		return call('lead', `/api/files.${procedure}`, { method: 'POST', body: form })
+		return { method: 'POST', body: form }
 	}
-	return { kit, layer, call, rpc, whole, inbox, upload }
+	const upload = (procedure: string) => call('lead', `/api/files.${procedure}`, uploading())
+	/** An upload answered with a file: the answer as sent, its bytes unread. */
+	const uploadForFile = (input?: Record<string, string>) => kit.browser(lead)('/api/files.uploadAndAnswer', uploading(input))
+	return { kit, layer, call, rpc, whole, inbox, upload, uploadForFile }
 }
 
 interface Answer {
@@ -378,6 +400,24 @@ for (const driver of drivers) {
 			expect(await world.upload('plainUploadAndRead')).toEqual(ok({ size: PDF.byteLength }))
 			// The file is still pending: no column references it yet.
 			expect(await world.upload('openBeside')).toEqual(ok({ name: 'one', refused: 'file_not_ready' }))
+		})
+
+		test('a mutation answers the file it just wrote', async () => {
+			const answer = await once(() => world.uploadForFile())
+			expect(answer.status).toBe(200)
+			expect(answer.headers.get('Content-Type')).toBe('application/pdf')
+			expect(await answer.bytes()).toEqual(PDF)
+		})
+
+		test('a mutation whose commit fails answers a 500 and nothing of the file it just wrote', async () => {
+			const before = await world.rpc('lead', 'files.attachments', { project: 'p1' })
+			written = 0
+			const answer = await once(() => world.uploadForFile({ filedUnder: 'missing' }))
+			expect(answer.status).toBe(500)
+			// The handler had its insert and returned: what failed is the commit.
+			expect(written).toBe(1)
+			expect(await answer.json()).toEqual({ error: { type: 'internal', message: 'Internal error' } })
+			expect(await world.rpc('lead', 'files.attachments', { project: 'p1' })).toEqual(before)
 		})
 
 		test("a job's transaction opens the files it reads", async () => {

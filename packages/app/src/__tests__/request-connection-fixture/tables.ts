@@ -7,7 +7,7 @@ export interface DB {
 	teams: { id: string }
 	team_members: { id: string; team_id: string; principal_id: string }
 	projects: { id: string; name: string; version: number }
-	attachments: { id: string; project_id: string; file: string }
+	attachments: { id: string; project_id: string; file: string; filed_under: string | null }
 	passes: { id: string; project_id: string; principal_id: string; valid_until: string }
 	active_passes: { project_id: string | null; principal_id: string | null }
 	tasks: { id: string; project_id: string; team_id: string | null; title: string; version: number }
@@ -19,8 +19,11 @@ const columns: TypedColumnList<DB, 'active_passes'> = {
 	team_members: { columns: ['id', 'team_id', 'principal_id'], foreignKeys: [{ columns: ['team_id'], table: 'teams', references: ['id'] }] },
 	projects: { columns: ['id', 'name', 'version'], foreignKeys: [] },
 	attachments: {
-		columns: ['id', 'project_id', 'file'],
-		foreignKeys: [{ columns: ['project_id'], table: 'projects', references: ['id'] }],
+		columns: ['id', 'project_id', 'file', 'filed_under'],
+		foreignKeys: [
+			{ columns: ['project_id'], table: 'projects', references: ['id'] },
+			{ columns: ['filed_under'], table: 'projects', references: ['id'] },
+		],
 	},
 	passes: {
 		columns: ['id', 'project_id', 'principal_id', 'valid_until'],
@@ -48,7 +51,7 @@ export const tables = defineTables(vocabulary, columns)({
 	attachments: {
 		scope: { child: 'projects' },
 		actions: { read: 'projects.read', insert: 'projects.rename' },
-		insert: ['file'],
+		insert: ['file', 'filed_under'],
 		files: { file: 'documents' },
 	},
 	passes: { scope: { child: 'projects' }, actions: { read: 'projects.read' } },

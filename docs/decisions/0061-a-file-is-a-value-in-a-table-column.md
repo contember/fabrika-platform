@@ -130,8 +130,8 @@ none. A reference from another top-level scope is then refused.
   answers 409 `file_not_ready`, a `rejected` one 409 `file_rejected`, and a reference whose file the sweep has deleted
   since the read answers 404. The framework applies these from the reference's status; the handler writes no check. It
   reads the status in the transaction the request holds, so a file the request itself just wrote into a column is `live`
-  to it, unless its kind scans. Only the mark that sends a replaced object back to the scan takes a connection of its
-  own: a refused request rolls back, and the mark has to stay
+  to it, unless its kind scans. When the status is read in an open transaction, only the mark that sends a replaced
+  object back to the scan takes a connection of its own: a refused request rolls back, and the mark has to stay
   ([backlog 339](../backlog/339-a-replaced-file-is-marked-on-a-second-connection-beside-the-request.md)).
 - A file output compiles to a **file-response profile** in its manifest row and in the row's endpoint digest:
   `response: 'file'`, or `response: 'inline-file'` when its kind is `inline: true`. The proxy and the application apply
