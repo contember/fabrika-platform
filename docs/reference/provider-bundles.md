@@ -44,6 +44,8 @@ The control plane receives one `ControlProvider`. Every provider implements
 
 - `normalizeRegistration` to validate and canonicalize its target and artifact;
   absent means control stores the registration as submitted;
+- `targetRefusal` to refuse a target that names what belongs to another application, asked at each save; absent means
+  a target names nothing two applications could share;
 - `resolveSource` to resolve a requested source revision before deployment;
 - `source: { binding: 'connection' }` to accept a private-source binding — a `(connectionId,
   installationId)` pair — which Control then passes as `sourceBinding` to `resolveSource` and `deploy`;
@@ -886,6 +888,25 @@ its own records. One gap remains: a custom state namespace is the operator's cho
 name a KV namespace another application already created and binds. The new application's first deploy then reads the
 records planted there, and the check above refuses the other application only once Control records the namespace. Pick
 a custom state namespace that no KV namespace of the account has yet.
+
+An environment keeps its state only in a namespace of its own application. Control refuses to save an environment, and
+to deploy it before its source is cloned, when the state namespace it uses is the default `<app>-state` of another
+registered application, one that an environment of another application names, or one of the platform's own. An
+application with an environment keeps its default, and one that names it is refused; so an application without an
+environment gets none while another one names its default, whatever it names itself. The environments of one application
+may name the same namespace, because oblaka keeps the state in it by environment. The refusal does not say which
+application it is. The deploy counts only applications that have a Cloudflare environment, and neither counts a deleted
+application, whose state remains in the account: do not name the default of one.
+
+An installation in which an environment already names the default of another registered application, or a namespace that
+another application names, keeps running it, and its next deploy or save is refused. The operator step: when an
+environment names another application's default, that environment moves, even if the state in it is its own; otherwise
+decide which one moves. Create a KV namespace, copy the state of the moving environment to it (the key is the
+environment's name, with the installation's prefix), and save its title without the prefix as the environment's
+`stateNamespace`. When both applications deployed an environment of that name, the key holds the entries of both: keep
+only those of the moving application under `resources`. Without the copy the environment starts there without a record:
+its next deploy keeps the Workers and the resources that its own Workers bind, as after a lost state (above), and cannot
+redeploy a KV namespace.
 
 An application that declares a KV namespace whose title ends in `-state` stops deploying once its installation runs a release with this check; the refusal
 names the title. The operator step: rename the resource in its `fabrika.config.ts` (for example `session-state` to
