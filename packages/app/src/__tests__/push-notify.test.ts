@@ -37,8 +37,9 @@ describe('the validation of ctx.notify', () => {
 		record: async (_session, notification) => {
 			written.push(notification)
 		},
-		unseen: async () => [],
-		countAfter: async () => 0,
+		unread: async () => [],
+		markRead: async () => {},
+		countUnread: async () => 0,
 	}
 	let checks = 0
 	const site = {

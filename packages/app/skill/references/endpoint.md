@@ -703,6 +703,23 @@ list different pages. The approver sees the change like any other access change.
   may also declare `'any'` (`references/public-intake.md`).
 - **Test it** with `testKit(app, { crossOrigins: ['https://partner.example'] })` and a request carrying that `Origin`.
 
+## A step only a signed-in person takes: `session: 'live'`
+
+`callers: ['human']` admits a person's own `px_` key too, so a script may call the procedure as that person. For a step a
+person decides at a browser (sending in their name, approving a price, giving someone access), write `session: 'live'`
+beside `input` and `access`. A key then gets 403 `session_required`, and so does a session asserted at a terminal.
+
+- **Only in a group with `callers: ['human']`.** Not on a public, link or export procedure, and not with
+  `admission: { origins: 'listed' }`. An agent or a machine that needs the same work gets a procedure of its own.
+- **`ctx.session.id`** names the session, in these handlers only. It is the same for as long as that session lives and
+  another one on every device: store it with a one-time value, and show the value only when the asking request has the
+  same id. On a mismatch answer `NotFoundError` and let the page offer the step again. It is not a credential, but the
+  page has no use for it, so leave it out of the output.
+- It is no permission: the access form still decides. It is no proof that a person sits there: an agent that drives a
+  signed-in browser passes. Do not promise more in the UI.
+- **Test it** with the kit's default caller, who is signed in, and with `testCaller(grants, { via: 'key' })`, who is
+  refused. The leak sweep (`references/tests.md`) asks every such procedure with a key by itself.
+
 ## The HTTP shape: `http`
 
 A procedure is `POST <prefix>/<group>.<procedure>` with a JSON body by default. `http: { method?, query?, body?,
