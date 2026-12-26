@@ -9,9 +9,10 @@ import { join } from 'node:path'
 import { D1Database, type GeneratedConfig, KVNamespace, Queue, R2Bucket, Worker, Workflow } from 'oblaka-iac'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { createCloudflareDeployer, defineApp, generateWranglerConfigs } from '..'
-import { assertHeldGeneration, assertObjectJurisdiction } from '../application-jurisdiction'
+import { assertHeldGeneration } from '../application-jurisdiction'
 import type { DataJurisdictionInForce, JurisdictionException } from '../data-jurisdiction'
 import { OBJECT_JURISDICTION_SINCE } from '../jurisdiction-gate'
+import { assertObjectJurisdiction } from '../jurisdiction-guard'
 import { type FakeCloudflareAccount, fakeCloudflareApi } from './helpers/cloudflare-api'
 
 const DAY_MS = 86_400_000

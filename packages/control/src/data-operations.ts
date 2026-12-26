@@ -610,6 +610,14 @@ export async function recordedFilesLocation(
 	return (await deps.repositories.applicationObjects.get(target.appId, target.env))?.files_location ?? null
 }
 
+/** The jurisdiction Control records the environment's objects in (ADR-0113); `null` while none is recorded. */
+export async function recordedObjectJurisdiction(
+	deps: { repositories: Pick<ControlRepositories, 'applicationObjects'> },
+	target: OpsTarget,
+): Promise<string | null> {
+	return (await deps.repositories.applicationObjects.get(target.appId, target.env))?.jurisdiction ?? null
+}
+
 /** How often one step repeats a request whose answer was lost, under the same generation. */
 const ATTEMPTS = 3
 /** One request's bound: a transition drains for 25 s plus a job's 60 s abort grace before it answers. */

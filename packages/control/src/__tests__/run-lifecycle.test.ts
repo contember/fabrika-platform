@@ -35,6 +35,7 @@ import { OperationsReleaseRepository } from '../db'
 import type { Env } from '../env'
 import { SourceDescriptorMismatch } from '../github/source/failure'
 import type { IamSchemaPort } from '../iam-schema'
+import { LEASE_TTL_MS, type LeaseFence, runLeaseKey } from '../lease'
 import { opsKeyPurpose, VaultOpsKeys } from '../ops-key'
 import { reconcileProviderRuns } from '../provider-reconcile'
 import { cancelDeploy, type DeployJobMessage, executeDeploy, parseProviderEnvelope, type RunDeps, type RunOutcome } from '../run-lifecycle'
@@ -1026,6 +1027,64 @@ describe('provider-neutral run lifecycle', () => {
 		expect(run.external_run_id).toBe('memory-run-1')
 		expect(run.log_key).toBe(`runs/${runId}/logs.ndjson`)
 		expect(await heldLeases(db)).toEqual([])
+	})
+
+	test("records where an environment's objects are before the deploy that may create them, and hands every later one the same", async () => {
+		const { db } = createHarness()
+		const inputs: ProviderDeployInput[] = []
+		const recorded = async () => (await db.applicationObjects.get('app', 'prod'))?.jurisdiction ?? null
+		const recordedAtDeploy: (string | null)[] = []
+		const answers: (string | null)[] = [null, 'eu', 'eu']
+		let asked = 0
+		const provider: ControlProvider = {
+			...makeProvider(inputs, { state: 'failed', exitCode: 1 }),
+			objectJurisdiction: () => Promise.resolve(answers[asked++] ?? null),
+		}
+		const deploy = provider.deploy
+		provider.deploy = async (input) => {
+			recordedAtDeploy.push(await recorded())
+			return deploy(input)
+		}
+		const deps = makeDeps(db, provider)
+		// None: nothing recorded, and the next deploy asks again. A dry run records nothing either.
+		await executeDeploy(deps, { runId: await seedRun(db) })
+		await executeDeploy(deps, { runId: await createNextRun(db), dryRun: true })
+		expect(await recorded()).toBeNull()
+		await executeDeploy(deps, { runId: await createNextRun(db) })
+		await executeDeploy(deps, { runId: await createNextRun(db) })
+		expect(inputs.map((input) => input.objectJurisdiction)).toEqual([undefined, 'eu', 'eu', 'eu'])
+		expect(recordedAtDeploy).toEqual([null, null, 'eu', 'eu'])
+		expect(asked).toBe(3)
+		expect(await db.applicationObjects.get('app', 'prod')).toMatchObject({
+			serving: 'application',
+			listed: 'application,rehearsal',
+			files_location: null,
+		})
+	})
+
+	test('a provider that cannot tell where the objects are stops the deploy', async () => {
+		const { db } = createHarness()
+		const inputs: ProviderDeployInput[] = []
+		const provider: ControlProvider = {
+			...makeProvider(inputs, { state: 'succeeded' }),
+			objectJurisdiction: () => Promise.reject(new Error('cannot tell')),
+		}
+		const runId = await seedRun(db)
+		await executeDeploy(makeDeps(db, provider), { runId }).catch(() => {})
+		expect((await requireRun(db, runId)).status).toBe('failed')
+		expect(inputs).toEqual([])
+	})
+
+	test("the recorded jurisdiction never changes, and only the lease's holder records one", async () => {
+		const { db } = createHarness()
+		await seedRun(db)
+		const fence: LeaseFence = { holder: 'the-run', nowMs: Date.now() }
+		expect(await makeFakeLock(db).acquire(runLeaseKey('app', 'prod'), fence.holder, LEASE_TTL_MS)).toBe(true)
+		const record = (jurisdiction: string, by = fence) => db.applicationObjects.recordJurisdiction('app', 'prod', jurisdiction, by)
+		expect(await record('eu', { ...fence, holder: 'another' })).toBe(false)
+		expect(await db.applicationObjects.get('app', 'prod')).toBeNull()
+		expect([await record('eu'), await record('eu'), await record('us')]).toEqual([true, true, false])
+		expect((await db.applicationObjects.get('app', 'prod'))?.jurisdiction).toBe('eu')
 	})
 
 	test('deploys the stored registration unchanged when the provider does not normalize registrations', async () => {

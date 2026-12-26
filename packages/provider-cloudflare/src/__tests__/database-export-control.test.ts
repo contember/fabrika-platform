@@ -60,6 +60,20 @@ describe('createCloudflareDatabaseExports', () => {
 		])
 	})
 
+	test('names the jurisdiction of the objects and of the files bucket, each as the Worker is bound', async () => {
+		const variable = { type: 'plain_text', name: 'FABRIKA_APPLICATION_JURISDICTION', text: 'eu' }
+		const files = { type: 'r2_bucket', name: 'FABRIKA_FILES', bucket_name: 'prod-notes-files' }
+		const started = async (bindings: unknown[]) => {
+			const { exports, jobs } = world([APPLICATION, ...bindings])
+			await exports.start(input, signal)
+			return [jobs[0]?.objectJurisdiction, jobs[0]?.bucketJurisdiction]
+		}
+		expect(await started([variable, { ...files, jurisdiction: 'eu' }])).toEqual(['eu', 'eu'])
+		expect(await started([variable, files])).toEqual(['eu', undefined])
+		expect(await started([{ ...files, jurisdiction: 'eu' }])).toEqual([undefined, 'eu'])
+		await expect(started([{ ...files, jurisdiction: 'mars' }])).rejects.toThrow()
+	})
+
 	test('starts nothing for a Worker without exactly one such namespace', async () => {
 		for (const bindings of [[], [APPLICATION, APPLICATION], [{ ...APPLICATION, namespace_id: undefined }]]) {
 			const { exports, jobs } = world(bindings)

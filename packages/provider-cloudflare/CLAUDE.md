@@ -571,6 +571,12 @@ this one import.
   bucket's location (`filesLocation`, else the hint) goes on the application Worker as the plain var
   `FABRIKA_APPLICATION_LOCATION_HINT` on every object-runtime release (an older framework ignores it), and `@fabrika/app` passes it on `get(id, { locationHint })`; a deploy
   without it drops the var with the version's vars.
+- **Control's side of the data jurisdiction** is `CloudflareControlOptions.dataJurisdiction`: absent, no request and no job
+  changes; `jurisdiction: null` is an ended setting, whose stores stay inside and are still looked for there. `buildJob`
+  sends a deployment only its own exceptions (`exceptionsFor`) and refuses before the clone what the deployer would
+  (`assertObjectJurisdiction`, shared through the oblaka-free `src/jurisdiction-guard.ts`). `src/object-jurisdiction.ts`
+  answers where an unrecorded environment's objects are, and throws when it cannot tell. R2 shows a bucket only to a
+  request that names its jurisdiction: code that finds one by name asks each of `WorkerSecretsOptions.bucketJurisdictions`.
 - **An application deploy is held to the installation's data jurisdiction** (ADR-0113, `src/application-jurisdiction.ts`).
   Control sends it in the strict approved access (`dataJurisdiction`, and `objectJurisdiction` as it recorded it), never
   at the job's top level, which an older runner reads loosely. `heldWorker` asks for every store inside unless an exception

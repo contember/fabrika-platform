@@ -195,7 +195,7 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 			const name = decodeURIComponent(bucket[1] ?? '')
 			return Promise.resolve(
 				buckets.includes(name)
-					? answer({ name, creation_date: '2026-01-01T00:00:00Z' })
+					? answer({ name, creation_date: '2026-01-01T00:00:00Z', location: 'EEUR' })
 					: Response.json({ success: false, errors: [{ code: 10006, message: 'The specified bucket does not exist.' }], result: null }, { status: 404 }),
 			)
 		}
