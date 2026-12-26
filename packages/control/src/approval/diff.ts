@@ -62,6 +62,7 @@ import {
 	type TableActionArtifact,
 	tableActions,
 	type TablePolicyArtifact,
+	type TupleShape,
 	type WebhookScheme,
 } from '@fabrika/auth-core'
 import {
@@ -1948,12 +1949,7 @@ function coreChanges(site: SchemaSite, from: SchemaShape, to: SchemaShape): Line
 			...schemaChanges({ ...site, path: `${site.path}[value]` }, from.value, to.value),
 		])
 	}
-	if (from.type === 'tuple' && to.type === 'tuple' && from.items.length === to.items.length && (from.rest === null) === (to.rest === null)) {
-		return countedAsWidening(label, 'tuple', [
-			...from.items.flatMap((item, index) => schemaChanges({ ...site, path: `${site.path}[${index}]` }, item, to.items[index] ?? null)),
-			...schemaChanges({ ...site, path: `${site.path}[rest]` }, from.rest, to.rest),
-		])
-	}
+	if (from.type === 'tuple' && to.type === 'tuple') return countedAsWidening(label, 'tuple', tupleChanges(site, from, to))
 	return shapeChange(label, from, to)
 }
 
@@ -1970,33 +1966,52 @@ function optionsOf(shape: SchemaShape): readonly SchemaShape[] {
 	return shape.type === 'union' ? shape.options : [shape]
 }
 
+/** Two tuples, position by position, then the values admitted after the last one. */
+function tupleChanges(site: SchemaSite, from: TupleShape, to: TupleShape): Line[] {
+	const label = siteLabel(site)
+	const at = (position: string): SchemaSite => ({ ...site, path: `${site.path}[${position}]` })
+	const shared = Math.min(from.items.length, to.items.length)
+	const rest = from.rest !== null && to.rest !== null
+		? schemaChanges(at('rest'), from.rest, to.rest)
+		: from.rest !== null
+		? [narrowing(`${label} no longer admits further items ${shapeText(from.rest)}`)]
+		: to.rest !== null
+		? [widening(`${label} admits any number of further items ${shapeText(to.rest)}`)]
+		: []
+	return [
+		...from.items.slice(0, shared).flatMap((item, index) => schemaChanges(at(`${index}`), item, to.items[index] ?? null)),
+		...from.items.slice(shared).map((item, index) => narrowing(`${label} loses item \`[${shared + index}]\` ${shapeText(item)}`)),
+		...to.items.slice(shared).map((item, index) => widening(`${label} gains item \`[${shared + index}]\` ${shapeText(item)}`)),
+		...rest,
+	]
+}
+
 /**
- * Two unions, option by option: an option is the same one when it is equal, or else when it has the same type and the
- * same literal fields (a discriminated union's `kind`). Any other is a removed or a new option.
+ * Two unions, option by option: an option is the same one when it is equal, else when it has the same type and literal
+ * fields (a discriminated union's `kind`), else the next one left of its type. Any other is a removed or a new option.
  */
 function optionChanges(site: SchemaSite, from: readonly SchemaShape[], to: readonly SchemaShape[]): Line[] {
 	const pairs = new Map<number, number>()
-	for (const identity of [canonicalJson, optionIdentity]) {
+	const taken = new Set<number>()
+	for (const identity of [canonicalJson, optionIdentity, (option: SchemaShape) => unwrapped(option).core.type]) {
 		for (const [index, option] of from.entries()) {
 			if (pairs.has(index)) continue
-			const taken = new Set(pairs.values())
 			const match = to.findIndex((candidate, at) => !taken.has(at) && identity(candidate) === identity(option))
-			if (match !== -1) pairs.set(index, match)
+			if (match === -1) continue
+			pairs.set(index, match)
+			taken.add(match)
 		}
 	}
 	const label = siteLabel(site)
-	const kept = new Set(pairs.values())
 	const order = from.flatMap((_, index) => pairs.get(index) ?? [])
 	return [
 		...from.flatMap((option, index) => {
 			const match = pairs.get(index)
 			return match === undefined
-				? [narrowing(`${label} loses option \`${optionName(option, index)}\`: ${shapeWords(option)}`)]
-				: schemaChanges({ ...site, path: `${site.path}${optionName(option, index)}` }, option, to[match] ?? null)
+				? [narrowing(`${label} loses option \`${optionName(from, index)}\` ${shapeText(option)}`)]
+				: schemaChanges({ ...site, path: `${site.path}${optionName(from, index)}` }, option, to[match] ?? null)
 		}),
-		...to.flatMap((option, index) =>
-			kept.has(index) ? [] : [widening(`${label} gains option \`${optionName(option, index)}\`: ${shapeWords(option)}`)]
-		),
+		...to.flatMap((option, index) => taken.has(index) ? [] : [widening(`${label} gains option \`${optionName(to, index)}\` ${shapeText(option)}`)]),
 		...(order.some((match, index) => match < (order[index - 1] ?? 0)) ? [widening(`${label} tries its options in another order`)] : []),
 	]
 }
@@ -2015,49 +2030,63 @@ function optionIdentity(option: SchemaShape): string {
 	return canonicalJson([unwrapped(option).core.type, ...literalFields(option)])
 }
 
-/** `(kind: "a")`, or `(option 2)` by its position when no literal names it. */
-function optionName(option: SchemaShape, index: number): string {
-	const literals = literalFields(option)
-	return `(${literals.length === 0 ? `option ${index + 1}` : literals.join(', ')})`
+/** `(kind: "a")`; `(option 2)` by its position when no literal names it, and `(option 2, kind: "a")` when another shares them. */
+function optionName(options: readonly SchemaShape[], index: number): string {
+	const names = options.map((option) => literalFields(option).join(', '))
+	const name = names[index] ?? ''
+	const unique = name !== '' && names.filter((other) => other === name).length === 1
+	return `(${unique ? name : [`option ${index + 1}`, ...(name === '' ? [] : [name])].join(', ')})`
 }
 
-/** A value of one kind that becomes another, each in words. */
+/** A value of one kind that becomes another, both in the notation of `typeText`, without their bounds and patterns. */
 function shapeChange(label: string, from: SchemaShape | null, to: SchemaShape | null): Line[] {
-	return [widening(`${label} changes from ${from === null ? 'none' : shapeWords(from)} to ${to === null ? 'none' : shapeWords(to)}`)]
+	const [before, after] = [from, to].map((shape) => shape === null ? 'none' : typeText(shape))
+	return [widening(`${label} changes from ${shownPair(before ?? '', after ?? '', SHAPE_MAX)}`)]
 }
 
-function shapeWords(shape: SchemaShape): string {
+/** The longest text of one whole shape on a line; a longer one ends in `…`. */
+const SHAPE_MAX = 400
+
+function shapeText(shape: SchemaShape): string {
+	return shown(typeText(shape), 0, SHAPE_MAX)
+}
+
+/** A schema as a TypeScript-like type, with every field at any depth: `{ id: uuid, tags?: string[] }`. */
+function typeText(shape: SchemaShape): string {
 	switch (shape.type) {
 		case 'string':
-			return shape.format === null ? 'a string' : `a string (${shape.format})`
+			return shape.format ?? 'string'
 		case 'number':
-			return shape.int ? 'an integer' : 'a number'
+			return shape.int ? 'integer' : 'number'
 		case 'boolean':
-			return 'a boolean'
 		case 'null':
-			return 'null'
+			return shape.type
 		case 'literal':
-			return shownValue(canonicalJson(shape.value))
+			return canonicalJson(shape.value)
 		case 'enum':
-			return `one of ${listOf(shape.values, 'no value')}`
+			return `(${shape.values.map((value) => canonicalJson(value)).join(' | ')})`
 		case 'array':
-			return `a list (each item ${shapeWords(shape.items)})`
+			return `${typeText(shape.items)}[]`
 		case 'tuple':
-			return `a tuple of ${shape.items.length}${shape.rest === null ? '' : ' or more'} (${shape.items.map(shapeWords).join(', ')})`
+			return `[${[...shape.items.map(typeText), ...(shape.rest === null ? [] : [`...${typeText(shape.rest)}[]`])].join(', ')}]`
 		case 'record':
-			return `a record (each value ${shapeWords(shape.value)})`
-		case 'object':
-			return `an object with ${listOf(union(Object.keys(shape.fields), []), 'no field')}`
+			return `{ [${typeText(shape.key)}]: ${typeText(shape.value)} }`
+		case 'object': {
+			const fields = [...record(shape.fields)].map(([field, value]) =>
+				value.type === 'optional' ? `${field}?: ${typeText(value.inner)}` : `${field}: ${typeText(value)}`
+			)
+			return fields.length === 0 ? '{}' : `{ ${fields.join(', ')} }`
+		}
 		case 'optional':
-			return `${shapeWords(shape.inner)} or nothing`
+			return `(${typeText(shape.inner)} | undefined)`
 		case 'nullable':
-			return `${shapeWords(shape.inner)} or null`
+			return `(${typeText(shape.inner)} | null)`
 		case 'union':
-			return `a union of ${shape.options.length} options`
+			return `(${shape.options.map(typeText).join(' | ')})`
 		case 'token':
-			return `a signed token of purpose \`${shape.purpose}\``
+			return `signedToken(${canonicalJson(shape.purpose)})`
 		case 'file':
-			return storedFileName(shape)
+			return `file(${canonicalJson(shape.kind)})`
 	}
 }
 
@@ -3268,10 +3297,7 @@ function compatibilityChange(name: string, before: MountCompatibility | undefine
 function valueChange(subject: string, before: unknown, after: unknown): Line[] {
 	const from = canonicalJson(before)
 	const to = canonicalJson(after)
-	if (from === to) return []
-	let same = 0
-	while (same < from.length && from[same] === to[same]) same++
-	return [widening(`${subject} changes from ${shown(from, same)} to ${shown(to, same)}`)]
+	return from === to ? [] : [widening(`${subject} changes from ${shownPair(from, to, SHOWN_MAX)}`)]
 }
 
 /** A larger or removed limit widens; a smaller one narrows. `null` is no limit. */
@@ -3285,12 +3311,19 @@ const SHOWN_MAX = 120
 /** How much of what both values share stays before the first difference of a cut value. */
 const SHOWN_BEFORE = 40
 
-/** A long value is cut around `from`, where it first differs from the value it is shown beside. */
-function shown(json: string, from = 0): string {
-	if (json.length <= SHOWN_MAX) return `\`${json}\``
-	const start = Math.max(0, from - SHOWN_BEFORE)
-	const end = start + SHOWN_MAX
-	return `\`${start > 0 ? '…' : ''}${json.slice(start, end)}${end < json.length ? '…' : ''}\``
+/** `\`a\` to \`b\``: two different texts, each longer one cut around where they first differ. */
+function shownPair(before: string, after: string, max: number): string {
+	let same = 0
+	while (same < before.length && before[same] === after[same]) same++
+	return `${shown(before, same, max)} to ${shown(after, same, max)}`
+}
+
+/** A text longer than `max` is cut to that length around `at`, the start by default. */
+function shown(text: string, at = 0, max = SHOWN_MAX): string {
+	if (text.length <= max) return `\`${text}\``
+	const start = Math.max(0, at - SHOWN_BEFORE)
+	const end = start + max
+	return `\`${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}\``
 }
 
 function bytes(value: number | null): string {
