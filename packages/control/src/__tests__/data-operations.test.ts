@@ -909,6 +909,49 @@ describe('data RPC', () => {
 		])
 	})
 
+	test('data.environments names the environments whose data the caller reads, by the rule of data.view, and nothing of any other', async () => {
+		const f = fixture()
+		await f.repositories.registry.createApp({ id: 'crm', repoUrl: 'github.com/acme/crm' })
+		await f.repositories.registry.createApp({ id: 'payroll', repoUrl: 'github.com/acme/payroll' })
+		await f.repositories.registry.createApp({ id: 'bare', repoUrl: 'github.com/acme/bare' })
+		const every = [['crm', 'prod'], ['crm', 'stage'], ['payroll', 'audit'], ['payroll', 'prod']].map(([appId = '', env = '']) => ({ appId, env }))
+		for (const { appId, env } of [...every].reverse()) {
+			await f.repositories.registry.upsertAppEnv(providerEnvironment(appId, env, { domain: `${env}.${appId}.example.com` }))
+		}
+		const at = (type: string, value: string, action = 'data.read') => ({ action, scope: { type, value } })
+		const callers: { auth: AuthContext; reads: typeof every }[] = [
+			{ auth: authWithActions(['data.read']), reads: every },
+			{ auth: authWithActions(['data.*']), reads: every },
+			{ auth: authWithPermissions([at('app', 'crm')]), reads: every.filter(({ appId }) => appId === 'crm') },
+			{ auth: authWithPermissions([at('environment', 'prod')]), reads: every.filter(({ env }) => env === 'prod') },
+			{
+				auth: authWithPermissions([at('app', 'crm'), at('environment', 'audit')]),
+				reads: every.filter(({ appId, env }) => appId === 'crm' || env === 'audit'),
+			},
+			// A grant at names that do not exist, and every action beside `data.read`, one of them at the app.
+			{ auth: authWithPermissions([at('app', 'missing'), at('app', 'bare')]), reads: [] },
+			{
+				auth: authWithPermissions([
+					...['data.manage', 'data.content.read', 'app.manage', 'deploy.read'].map((action) => ({ action, scope: null })),
+					at('app', 'crm', 'data.manage'),
+				]),
+				reads: [],
+			},
+			{ auth: authWithActions([]), reads: [] },
+		]
+		for (const { auth, reads } of callers) {
+			// The exact answer: application and environment names, and no other field, count or hint of what was left out.
+			expect(await f.call(auth, 'data.environments', undefined)).toEqual({ status: 200, body: { items: reads } })
+			for (const target of every) {
+				const viewed = (await f.call(auth, 'data.view', target)).status
+				expect({ ...target, viewed }).toEqual({
+					...target,
+					viewed: reads.some(({ appId, env }) => appId === target.appId && env === target.env) ? 200 : 404,
+				})
+			}
+		}
+	})
+
 	test('a metadata answer that carries content is refused, never passed on', async () => {
 		const f = fixture()
 		await f.seed()

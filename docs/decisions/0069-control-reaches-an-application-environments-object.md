@@ -114,11 +114,11 @@ channel, in memory, and is off again after an eviction. It needs no variable.
 
 Control authorizes three actions, each scoped by application and environment unless stated:
 
-| Action              | Allows                                                                                        |
-| ------------------- | --------------------------------------------------------------------------------------------- |
-| `data.read`         | the projection: sizes, counts, state, the backup list                                         |
-| `data.content.read` | row contents, exports and backup downloads of every tenant, content fields. Global grant only |
-| `data.manage`       | maintenance transitions, backups, restores, and recovery of an interrupted operation          |
+| Action              | Allows                                                                                             |
+| ------------------- | -------------------------------------------------------------------------------------------------- |
+| `data.read`         | the projection: sizes, counts, state, the backup list; the names of the environments it is held at |
+| `data.content.read` | row contents, exports and backup downloads of every tenant, content fields. Global grant only      |
+| `data.manage`       | maintenance transitions, backups, restores, and recovery of an interrupted operation               |
 
 **Invariant: content is for the installation's operators.** `data.content.read` is checked as a global grant, like
 `mail.content.read`, so an application owner's grant scoped to the application never carries it.

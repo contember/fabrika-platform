@@ -46,7 +46,7 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   `iamAdministrationScope` of its permissions says whether of the installation or of some applications' people,
   ADR-0058) and `appPeople.apps`. `mayOpen` gives each rail page the rule its LOADER needs, so a page in the rail loads: the
   overview and Fleet need `app.manage`, `namespace.manage` and `deploy.read` globally (what Control asks for `fleet.list`), Applications `app.manage` globally,
-  Deploy runs `deploy.read` in any scope, Operations `operations.read` in any scope, Access's Users any IAM administration, every other Access page (External applications included) and
+  Deploy runs `deploy.read` in any scope, Data `data.read` in any scope, Operations `operations.read` in any scope, Access's Users any IAM administration, every other Access page (External applications included) and
   Settings → Branding, Passwords and Provisioning the installation's, Settings → Provider backups `namespace.manage` globally, and Settings itself any one of its tiles. The root layout drops the rest,
   answers a hidden page reached by URL with "not available", and shows the no-access page when nothing is left. A
   part no service answered is `null` and reads as usable, so an outage still shows its own page. Controls use
@@ -112,7 +112,9 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   'operator'`), and the Data tab reads Control's `operator_database` refusal (`OPERATOR_DATABASE_REFUSAL`) as its own
   state, which says where the data is and what the platform does not do there, never the no-channel advice. The Data tab is
   `/apps/:id/data/:env`; a data reader without `app.manage` gets it without the frame, and the old
-  `/apps/:id/environments/:env/data` redirects to it. The Access tab is `/apps/:id/access/:env`, and `/apps/:id/access`
+  `/apps/:id/environments/:env/data` redirects to it. Such a reader finds it through Data (`/data`, `routes/data.tsx`),
+  the names Control's `data.environments` answers; the rail shows Data only to a caller who cannot open the overview
+  (`visibleNav`): whoever can reaches data through it and the applications. The Access tab is `/apps/:id/access/:env`, and `/apps/:id/access`
   opens prod, else the first environment. Its roles show how many hold each one (`lib/role-holders.ts`) to an IAM
   administration that manages the environment or a caller who administers its people: one `appPeople.holders` read per environment
   opened, which IAM records.

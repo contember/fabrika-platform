@@ -416,6 +416,11 @@ export interface ControlRpcContract {
 	 * `data.content.read` as a global grant only; every denial is the 404 of an absent environment.
 	 */
 	data: {
+		/**
+		 * The environments whose data the caller may read, by name only: those `data.view` admits them to. A caller
+		 * without `data.read` anywhere is answered none.
+		 */
+		environments: RpcProcedure<void, ListResponse<DataEnvironmentDto>>
 		operations: {
 			list: RpcProcedure<DataOperationListInput, CursorList<DataOperationDto>>
 			get: RpcProcedure<{ operationId: string }, DataOperationDto>
@@ -502,6 +507,12 @@ export type DataOperationStep =
 	| 'copy'
 	| 'confirm'
 	| 'seal'
+
+/** One environment whose data the caller may read: its names, and nothing of its state (`data.environments`). */
+export interface DataEnvironmentDto {
+	readonly appId: string
+	readonly env: string
+}
 
 export type DataOperationState = 'running' | 'succeeded' | 'failed'
 
