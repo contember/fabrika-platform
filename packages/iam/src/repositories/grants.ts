@@ -2,6 +2,7 @@ import { type SqlDatabase, type SqlQueryResult, type SqlStatement, uuidv7 } from
 import { z } from 'zod'
 import { type AuditEventInput, AuditWriter, type SqlChange, type SqlDialect } from './audit'
 import type { GrantRequestRow } from './grant-requests'
+import { ordinaryActionsGuard, ordinaryActionsStatements, RefusedWriteError, relationOnlyRefusal, schemaLock } from './ordinary-actions'
 import { boundKey, queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** A grant written for a workload principal: its authority is its declared actions, never a grant. */
@@ -13,7 +14,7 @@ export class WorkloadGrantError extends Error {
 }
 
 /** A grant an external principal may not hold: its authority is only roles its application declares external. */
-export class ExternalGrantError extends Error {
+export class ExternalGrantError extends RefusedWriteError {
 	override readonly name = 'ExternalGrantError'
 	constructor() {
 		super('an external principal holds only a role its application declares external')
@@ -48,6 +49,9 @@ export function grantRemovalStatement(db: SqlDatabase, target: { principalId: st
 		: db.prepare('UPDATE principals SET grant_revision = grant_revision + 1 WHERE id = (SELECT principal_id FROM grants WHERE id = ?)')
 			.bind(target.grantId)
 }
+
+/** The order in which a transaction that locks the rows of several principals takes them, so two of them never wait for each other. */
+export const byPrincipal = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0)
 
 /** The read behind `GrantRepository.getActiveGrantsForApp`, for the principal `principal` yields at `now`. */
 export function activeGrantsQuery(principal: SqlQuery, app: string, includeCrossApp: boolean, now: number): SqlQuery {
@@ -228,39 +232,42 @@ export class GrantRepository {
 	 * action-pattern set, JSON-encoded here) — the caller MUST supply exactly one; the
 	 * DB CHECK rejects both/neither. `scopeType`/`scopeValue` are both-or-neither (both
 	 * null = global). The handler validates which is set; this layer just persists it.
-	 * `audit` is the change's record, written in the same batch. Throws `ExternalGrantError`, writing
-	 * nothing, for a grant the principal may not hold (ADR-0051).
+	 * `audit` is the change's record, written in the same batch. Throws a `RefusedWriteError`, writing
+	 * nothing, for a grant the principal may not hold (ADR-0051) and for actions its application holds through a relation only.
 	 */
 	async createGrant(input: CreateGrantInput, audit?: (grantId: string) => AuditEventInput): Promise<GrantRow> {
 		await this.refuseWorkload(input.principalId)
 		const id = uuidv7()
-		const [created] = await this.writer.run<GrantRow>([this.grantChange(id, input, '')], audit?.(id))
+		const [created] = await this.writer.run<GrantRow>([this.grantChange(id, input, '')], audit?.(id), schemaLock(this.db, this.writer.dialect, input))
 		if (created === undefined) {
-			// The insert carries the eligibility condition, so the only way it writes nothing is an ineligible grant.
-			throw new ExternalGrantError()
+			// The insert carries both conditions, so the only way it writes nothing is a refused grant.
+			throw await this.refusal(input) ?? new Error('a grant insert wrote nothing')
 		}
 		return created
 	}
 
 	/**
 	 * Create a grant of several values of one dimension: one row per value, sharing `scope_set` (ADR-0085), all written or
-	 * none, with ONE record. A duplicate role grant fails the unique index and throws, rolling the batch back. Throws
-	 * `ExternalGrantError`, writing nothing, for a grant the principal may not hold.
+	 * none, with ONE record. A duplicate role grant fails the unique index and throws, rolling the batch back. Throws as
+	 * `createGrant` does, writing nothing, for a refused grant.
 	 */
 	async createGrantSet(input: CreateGrantSetInput, audit: (grantId: string) => AuditEventInput): Promise<GrantRow[]> {
 		await this.refuseWorkload(input.principalId)
 		const id = uuidv7()
 		const change = this.writer.changed(this.grantSetChanges(id, input), audit(id))
-		await this.db.batch(change.statements)
+		await this.db.batch([...schemaLock(this.db, this.writer.dialect, input), ...change.statements])
 		const written = await this.getGrantSet(id)
 		if (written === null) {
-			// Every insert carries the eligibility condition, which is the same for each value.
-			throw new ExternalGrantError()
+			// Every insert carries the same conditions for each value.
+			throw await this.refusal(input) ?? new Error('a grant insert wrote nothing')
 		}
 		return written.rows
 	}
 
-	/** The INSERTs of a grant's rows with a caller-generated grant id, for a batch that also writes its principal and record. */
+	/**
+	 * The INSERTs of a grant's rows with a caller-generated grant id, for a `commit` that also writes its principal and
+	 * record, and that names the inline actions, so it writes all of them or none.
+	 */
 	grantSetStatements(id: string, input: CreateGrantSetInput): SqlStatement[] {
 		return this.grantSetChanges(id, input).map((change) => this.db.prepare(change.sql).bind(...change.binds))
 	}
@@ -280,8 +287,8 @@ export class GrantRepository {
 	/**
 	 * Replace the rows of the grant `read` names with `input`, keeping its id, in one transaction with ONE record: null
 	 * when the principal's grants changed since the read (its grant revision moved). Moves the revision first, because an
-	 * edit can remove authority. A duplicate role grant fails the unique index and throws; a grant the principal may not
-	 * hold throws `ExternalGrantError`; both roll the batch back.
+	 * edit can remove authority. A duplicate role grant fails the unique index and throws; a refused grant throws a
+	 * `RefusedWriteError`; both roll the batch back.
 	 */
 	async replaceGrantSet(read: GrantSetRead, input: CreateGrantSetInput, audit: AuditEventInput): Promise<GrantRow[] | null> {
 		const [first] = read.rows
@@ -296,26 +303,23 @@ export class GrantRepository {
 			.prepare(`DELETE FROM grants WHERE (id = ? OR scope_set = ?) AND ${guard.sql}`)
 			.bind(id, id, ...guard.binds)
 		const insert = this.writer.changed(this.grantSetChanges(id, input, guard), audit)
-		// The old rows are gone and no new one was written: only the eligibility condition refuses that, so roll back.
+		// The old rows are gone and no new one was written: only a refused grant does that, so roll back.
 		const rollback = this.db
 			.prepare(`INSERT INTO contract_apps (app, created_at) SELECT ?, NULL
 				WHERE ${guard.sql} AND NOT EXISTS (SELECT 1 FROM grants WHERE id = ? OR scope_set = ?)`)
 			.bind(`grant-set:${id}`, ...guard.binds, id, id)
+		const leading = [
+			grantRemovalStatement(this.db, { principalId: first.principal_id }),
+			removal,
+			...schemaLock(this.db, this.writer.dialect, input),
+		]
 		let results: SqlQueryResult<GrantRow>[]
 		try {
-			results = await this.db.batch<GrantRow>([
-				grantRemovalStatement(this.db, { principalId: first.principal_id }),
-				removal,
-				...insert.statements,
-				rollback,
-			])
+			results = await this.db.batch<GrantRow>([...leading, ...insert.statements, rollback])
 		} catch (cause) {
-			if (!(await this.isEligibleGrant({ principalId: first.principal_id, app: input.app ?? null, roleKey: input.roleKey ?? null }))) {
-				throw new ExternalGrantError()
-			}
-			throw cause
+			throw await this.refusal({ ...input, principalId: first.principal_id }) ?? cause
 		}
-		if (insert.rows(results, 2).length === 0) return null
+		if (insert.rows(results, leading.length).length === 0) return null
 		return (await this.getGrantSet(id))?.rows ?? null
 	}
 
@@ -332,6 +336,11 @@ export class GrantRepository {
 	/** Whether `principalId` may hold this grant: it is internal, or the role is one its app declares external. */
 	async isEligibleGrant(input: { principalId: string; app?: string | null; roleKey?: string | null }): Promise<boolean> {
 		return (await this.db.prepare(`SELECT 1 AS eligible WHERE ${eligibleGrantSql('sqlite')}`).bind(...eligibleGrantBinds(input)).first()) !== null
+	}
+
+	/** Which condition of `grantChange` refuses `input` as things stand; null when none does. */
+	private async refusal(input: Pick<CreateGrantInput, 'principalId' | 'app' | 'roleKey' | 'permissions'>): Promise<RefusedWriteError | null> {
+		return await this.isEligibleGrant(input) ? await relationOnlyRefusal(this.db, input) : new ExternalGrantError()
 	}
 
 	/** Whether `principalId` is a job's, a webhook's or a connector's principal, which holds no grant. */
@@ -414,11 +423,13 @@ export class GrantRepository {
 			[{ sql: `DELETE FROM grants WHERE id = ? AND ${guard.sql} RETURNING id`, binds: [grant.id, ...guard.binds] }],
 			audit,
 		)
-		const locks = [
-			...(own ? [] : this.administratorLock(authority)),
-			grantRemovalStatement(this.db, { principalId: grant.principal_id }),
-			...this.revisionLock(authority),
-		]
+		const removed = grantRemovalStatement(this.db, { principalId: grant.principal_id })
+		const principals = own
+			? [removed]
+			: byPrincipal(grant.principal_id, authority.administratorId) < 0
+			? [removed, ...this.administratorLock(authority)]
+			: [...this.administratorLock(authority), removed]
+		const locks = [...principals, ...this.revisionLock(authority)]
 		return removal.rows(await this.db.batch([...locks, ...removal.statements]), locks.length).length > 0
 	}
 
@@ -432,7 +443,7 @@ export class GrantRepository {
 	 * On Postgres a delegated change takes the principal rows first, as every writer of a principal's rows starts: the
 	 * administrator's `FOR SHARE` (a disable or a grant removal waits, or the change reads the committed one), and a
 	 * removed grant's principal by its revision's increment, which takes the administrator's own row when the grant is
-	 * theirs. Then the app's revision row `FOR SHARE`: a reconcile's increment, its first statement, waits, or the change
+	 * theirs, the two in the order `byPrincipal`. Then the app's revision row `FOR SHARE`: a reconcile's increment, its first statement, waits, or the change
 	 * reads the new revision. SQLite and D1 run one writer at a time and need no lock.
 	 */
 	private administratorLock(authority: DelegatedAuthority): SqlStatement[] {
@@ -455,16 +466,15 @@ export class GrantRepository {
 		}
 	}
 
-	/** The INSERT of one grant with a caller-generated id, for a batch that also writes its principal and record. */
-	grantStatement(id: string, input: CreateGrantInput, onConflict: string = ''): SqlStatement {
-		const insert = this.grantChange(id, input, onConflict)
-		return this.db.prepare(insert.sql).bind(...insert.binds)
-	}
-
+	/**
+	 * The INSERT of one row, under the conditions no grant is written without: the principal may hold it
+	 * (`eligibleGrantSql`), and none of its inline actions is held through a relation only (`ordinaryActionsGuard`).
+	 */
 	private grantChange(id: string, input: CreateGrantInput, onConflict: string, guard?: { sql: string; binds: (string | number)[] }): SqlChange {
+		const ordinary = ordinaryActionsGuard(input)
 		return {
 			sql: `INSERT INTO grants (id, principal_id, app, role_key, permissions, scope_type, scope_value, scope_set, granted_by, expires_at, created_at)
-				SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${eligibleGrantSql(this.writer.dialect)}${
+				SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${eligibleGrantSql(this.writer.dialect)} AND ${ordinary.sql}${
 				guard === undefined ? '' : ` AND ${guard.sql}`
 			} ${onConflict} RETURNING *`,
 			binds: [
@@ -480,6 +490,7 @@ export class GrantRepository {
 				input.expiresAt ?? null,
 				input.createdAt ?? unixNow(),
 				...eligibleGrantBinds(input),
+				...ordinary.binds,
 				...(guard?.binds ?? []),
 			],
 		}
@@ -492,8 +503,8 @@ export class GrantRepository {
 	 * removes, as the approver's checks read it; an edit applies only while the principal's grants are as read. A grant of
 	 * several values is written, replaced or removed whole (ADR-0085). `claimed` false: decided or lapsed meanwhile.
 	 * `changed` null with `claimed`: the change wrote nothing (a role grant already held, a grant gone or edited since).
-	 * A value of a new set the principal already holds the role in fails the unique index, and a replacement the principal
-	 * may not hold throws `ExternalGrantError`; both roll the approval back and leave the request open.
+	 * A value of a new set the principal already holds the role in fails the unique index, and a refused replacement throws
+	 * a `RefusedWriteError`; both roll the approval back and leave the request open.
 	 */
 	async applyRequest(
 		request: GrantRequestRow,
@@ -569,7 +580,7 @@ export class GrantRepository {
 				grantedBy: first.granted_by,
 				createdAt: Math.min(...current.rows.map((row) => row.created_at)),
 			}, unchanged)
-			// The old rows are gone and no new one was written: only the eligibility condition refuses that, so roll back.
+			// The old rows are gone and no new one was written: only a refused grant does that, so roll back.
 			trailing.push(
 				this.db
 					.prepare(`INSERT INTO contract_apps (app, created_at) SELECT ?, NULL
@@ -583,6 +594,8 @@ export class GrantRepository {
 				binds: [grantId, grantId, request.app, request.principal_id, ...guard.binds],
 			}]
 		}
+		// Rolls the approval back, so the request stays open and its approver is told why. A revocation stores nothing.
+		if (request.kind !== 'revoke') leading.push(...ordinaryActionsStatements(this.db, this.writer.dialect, input))
 		const claimAt = leading.indexOf(claim)
 		const audited = this.writer.changed(changes, audit(grantId))
 		// A claim whose change wrote nothing (no record) closes the request `failed` in the same transaction.
@@ -594,10 +607,7 @@ export class GrantRepository {
 		try {
 			results = await this.db.batch<GrantRow>([...leading, ...audited.statements, ...trailing, failed])
 		} catch (cause) {
-			if (!(await this.isEligibleGrant({ principalId: request.principal_id, app: request.app, roleKey: request.role_key }))) {
-				throw new ExternalGrantError()
-			}
-			throw cause
+			throw request.kind === 'revoke' ? cause : await this.refusal(input) ?? cause
 		}
 		const claimed = (results[claimAt]?.results.length ?? 0) > 0
 		return { claimed, changed: audited.rows(results, leading.length)[0] ?? null }

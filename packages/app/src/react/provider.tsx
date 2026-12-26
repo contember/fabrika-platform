@@ -63,6 +63,15 @@ export class CallerSource {
 		void this.#load()
 	}
 
+	/**
+	 * Asks for a caller the last read did not bring: one failure would hide what they may do until a reload, and the next
+	 * document to come would count as another person's. `again` asks also when the sign-in was missing, as
+	 * `QueryStore.refresh` does.
+	 */
+	async refresh(again: boolean): Promise<void> {
+		if (this.state.status === 'error' && (again || this.state.error.kind !== 'unauthenticated')) await this.#load()
+	}
+
 	async #load(): Promise<void> {
 		const read = ++this.#reads
 		const learned = this.#person.begins()
@@ -183,6 +192,7 @@ function fabrika(clients: readonly object[], spa: string, fetch: RpcFetch): Fabr
 		},
 		drop: (key) => store.drop(key),
 		whose: () => caller.whose(),
+		named: (again) => caller.refresh(again),
 	})
 	return {
 		store,

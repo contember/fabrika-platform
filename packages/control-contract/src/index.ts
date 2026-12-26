@@ -1,5 +1,11 @@
 import type { EndpointKind, EndpointMethod } from '@fabrika/auth-core'
-import type { JsonValue, ProviderEnvelope } from '@fabrika/provider-contract'
+import type {
+	JsonValue,
+	ProviderDataJurisdictionReport,
+	ProviderEnvelope,
+	ProviderJurisdictionException,
+	ProviderJurisdictionSetting,
+} from '@fabrika/provider-contract'
 import { z } from 'zod'
 import type { ApprovalPlanCoverageDto } from './approval-plans.js'
 import type { ApprovalCategory, ApprovalPolicy, ApprovalSettings, ReviewReason, StepUpMode } from './approval-policy.js'
@@ -326,8 +332,9 @@ export interface AppDto {
 	githubInstallationId: number | null
 	/**
 	 * The IAM principal to ask about the application; null while nobody is named, absent from a Control released before
-	 * it. It grants nothing, no check reads it, and Control does not look the id up. `apps.get` answers it to a person only
-	 * and a builder's receipt never holds it: a released builder parses both strictly.
+	 * it. It grants nothing, no check reads it, and Control does not look the id up. `apps.get` answers it to a person and
+	 * to an OAuth client acting for one, never to a service or builder key, and a builder's receipt never holds it: a released builder parses
+	 * both strictly. Every other answer holds it for any caller who manages the application.
 	 */
 	ownerId?: string | null
 	createdAt: number
@@ -463,7 +470,7 @@ export interface FleetEnvironmentDto {
 	/** The run whose snapshot is the environment's active access; null until a run publishes one. */
 	published: FleetRunDto | null
 	/**
-	 * The newest run that deployed the environment, which need not be the published one; it may have failed at a later step.
+	 * The run that deployed the environment last, which need not be the published one; it may have failed at a later step.
 	 * Null also for a recreated environment that only its deleted predecessor's runs deployed.
 	 */
 	lastRelease: FleetRunDto | null
@@ -555,6 +562,8 @@ export interface AccessMapEndpointDto {
 export interface AccessMapActionDto {
 	action: string
 	description: string
+	/** `relation` when no grant gives it, an administrator's included (ADR-0103). Absent otherwise, and from an older Control. */
+	held?: 'relation'
 	/** The endpoints whose requirement names it and that a person or a script calls, by path. */
 	endpoints: AccessMapEndpointDto[]
 	/** What it does to people: `manage the members of each org`, `list the application's members`. */
@@ -825,6 +834,23 @@ export interface ProviderBackupsResponse {
 	readonly provider: string
 	readonly readAt: string
 	readonly stores: readonly ProviderBackupStoreDto[] | null
+}
+
+/** `dataJurisdiction.read`: null `report` when the installation's provider cannot tell where its data lies (ADR-0113). */
+export interface DataJurisdictionResponse {
+	readonly provider: string
+	readonly readAt: string
+	readonly report: ProviderDataJurisdictionReport | null
+}
+
+/** `dataJurisdiction.setting`: null `setting` when the provider keeps none. */
+export interface DataJurisdictionSettingResponse {
+	readonly setting: ProviderJurisdictionSetting | null
+}
+
+/** One exception from the data jurisdiction that a deploy of the application's `env` may rely on. */
+export interface ApplicationJurisdictionException extends ProviderJurisdictionException {
+	readonly env: string
 }
 
 /**
@@ -1292,6 +1318,7 @@ export type {
 	DataBackupState,
 	DataBackupTableRows,
 	DataDumpInput,
+	DataEnvironmentDto,
 	DataImportUploadDto,
 	DataOperationDto,
 	DataOperationKind,

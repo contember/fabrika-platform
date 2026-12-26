@@ -4,28 +4,38 @@ This repository verifies every pull request and `main` push. Version tags reuse 
 
 ## Repository CI
 
-`.github/workflows/ci.yml` has four independent gates:
+`.github/workflows/ci.yml` has six independent gates:
 
 1. **Quality** installs the frozen Bun lockfile, checks formatting and lint, typechecks every workspace package and the release tool, and verifies generated Zerops artifacts.
 2. **Backend tests** run the complete Bun suite against PostgreSQL 18, the major Zerops runs; the nightly scheduled run of `main` runs it once per supported major (17, the local stack's, and 18). A release tag runs only 18, so a red nightly run does not stop it: check the latest nightly run before tagging. Each run has an authenticated SeaweedFS 4.42 `mini` instance. Startup creates `fabrika-test`; readiness checks its filer directory. Telemetry and implicit bucket creation are disabled. `FABRIKA_TEST_POSTGRES_URL` and every required `FABRIKA_TEST_S3_*` value are present, so opt-in integration suites cannot become skips.
 3. **Deployable builds** build the unified dashboard and the Bun proxy executable. The proxy build uses a committed empty manifest, proving the binary and a fail-closed generated Caddy configuration without relying on local deployment state.
 4. **Release artifacts** stage, pack, install, import, and dry-run-publish every public package at a disposable prerelease version.
+5. **Images** build the proxy's, the platform services' and the Cloudflare runner's image from the commit and check what each holds.
+6. **OpenTofu** checks the AWS and Google Cloud modules against what the providers render. The ruleset of `main` does not require this one, so look at it before a merge.
 
-The workflow is also callable by `.github/workflows/release.yml`. A tag cannot reach its publish job until all four gates pass.
+Two more jobs run only in the nightly run of `main`, or in one started by hand with `gh workflow run ci.yml`, so they hold no pull request and no tag:
 
-### The same gates locally
+- **ClamAV** runs the file scan's suites against a real `clamscan` with refreshed signatures (`bun run test:clamscan`), and fails when one of their tests skips.
+- **The local stack** runs `local:up` and `local:smoke`. A failure prints the end of each container's log.
 
-`bun run check:ci` (`scripts/check-ci.ts`) runs every `run` step of `ci.yml`: the frozen install once, then CI's jobs at once, as CI's runners run them, each job's steps in `ci.yml`'s order, each job stopping at its first failing step. Several suites write scratch files into the source tree, which the quality steps and the release pack walk (dprint and oxlint read dot-directories too), so those two run first, beside the three image jobs, which build from `git archive HEAD`. When both have ended, the test matrix, the builds (the typecheck and the dashboard's build both rewrite the dashboard's generated routes) and the rest of the release-artifact job, which reads the tarballs and committed manifests and tsconfigs but no scratch files, start. Every job runs to its end, so one run prints the output of each failed step and names them all; a step's output is printed only when it fails. The jobs beside the test matrix run at a lower CPU priority (`nice -n 10`): the suites have 5 s timeouts, and the other jobs take only the CPU the tests leave.
+The workflow is also callable by `.github/workflows/release.yml`. A tag cannot reach its publish job until all of them pass.
 
-- **Test matrix.** CI's test job runs once per PostgreSQL major of the gate (18) and shard: `bun run test:unit --shard=<n>/4 --timings=test-timings.json`, and in each shard one part of `bun run test:isolated` (builder in 1, Lopata in 2, agent interfaces and DOM in 3, examples and the postgres.js run in 4); shard 3 also runs `bun run test:pooler`, the lease and Hyperdrive suites through PgBouncer in transaction mode, which is not part of `bun run test` because it needs docker. `bun run test` runs both parts unsharded.
-- **Shard balance.** `--timings` makes bun split the main suite's files by their measured duration instead of their count. `test-timings.json` is committed and nothing regenerates it on its own: `bun run test:timings` runs the main suite in the four shards, as many at once as `check:ci` runs them, each against throwaway PostgreSQL and SeaweedFS containers, and rewrites it from what each shard measured (about 5 minutes on 4 vCPU). Run it when a shard runs much longer than the others, and commit the result. A file it does not list still runs; bun places it without a measured time. The isolated suites are placed by hand in `ci.yml` and `scripts/check-ci.ts`, the longest in a shard of its own; `scripts/__tests__/check-ci.test.ts` fails when a part of `test:isolated` runs in no shard of the matrix, in every shard or in two steps.
-- **PostgreSQL.** When `FABRIKA_TEST_POSTGRES_URL` is unset and docker answers, each job of the matrix gets a throwaway `postgres:<major>-alpine` container on a random loopback port, removed after its run, and the jobs run concurrently, one per CPU the process may use (`availableParallelism`, which honours its CPU affinity: four on a 4-vCPU lease, two on a 2-vCPU one), with their output captured. A job waits on its PostgreSQL, which runs outside the lease, for much of its time. A set `FABRIKA_TEST_POSTGRES_URL` replaces the majors, and the shards then run against it one at a time.
-- **S3.** When `FABRIKA_TEST_S3_ENDPOINT` is unset and docker answers, each job gets the same SeaweedFS `mini` instance as CI on a random loopback port, with every `FABRIKA_TEST_S3_*` value set. Otherwise the environment's own values are used as they are, by one job at a time.
-- **Release artifacts** need npm on `PATH`, as CI gets it from `setup-node`.
-- **Duration.** Every CI job ends under its 10-minute `timeout-minutes`, because each job has a runner of its own. `check:ci` runs all of them on one machine. On a 4-vCPU lease (2 cores with their SMT siblings), the four test jobs at once, it took 391 s as the median of three runs (387 to 443 s), using 0.61 of the four CPUs, and its memory peaked at 5.8 GB, page cache included; with two test jobs at once it took 645 to 704 s. The test matrix is the longest lane: one shard of the main suite and its isolated suite. No test ran past its 5 s timeout with four jobs at once. The shards share one checkout, so a suite's scratch directory never goes where another suite reads the tree: in `examples/zerops-app`, which the local stack's fixture walk reads, it takes the `*.local` name the example's `.gitignore` and that walk skip. To run the suite against PostgreSQL 17 as the nightly run does, point `FABRIKA_TEST_POSTGRES_URL` at a `postgres:17-alpine` container started with `-c fsync=off -c full_page_writes=off -c synchronous_commit=off`; the shards then run one at a time, so the run takes well over 10 minutes.
-- **A known failure under load.** `packages/builder/daemon/test/canvas-custody.test.ts` can fail locally with `Canvas compilation failed` while other jobs keep the CPU busy. The cause is a race in Bun's bundler, not in the change under test: `Bun.build`, called again in a long-lived process, can resolve against a stale cached listing of a directory and report a file written there since as `Could not resolve`. CI is not affected, because each of its jobs has a runner of its own. Until the guarded canvas compilation works around the race, rerun `bun run test:builder` alone to confirm such a failure.
+Nothing is published before the full CI of its commit is green:
 
-Whatever it could not run — a backend without docker, the matrix replaced by a given database, the release-artifact steps without npm — it lists under `SKIPPED` at the end, with the duration of every step that ran. `scripts/__tests__/check-ci.test.ts` fails when its steps, the shards, the PostgreSQL majors, the images or the S3 values drift from `ci.yml`.
+- **npm, the example mirror and the canvas-share worker** are jobs of `release.yml` behind its `verify` job, which runs `ci.yml` against the tagged commit. `canvas-share-deploy-prod.yml`, the worker's deploy by hand, runs `ci.yml` first too. `scripts/__tests__/publish-gate.test.ts` fails when a job of any other workflow does not wait for `ci.yml`.
+- **The release tag** is what an installation's upgrade checks out, so it is made by `bun run release:tag` ([Cutting a release](#cutting-a-release)), which refuses a commit whose source has another version, or whose newest push run of `ci.yml` did not succeed. For a plain `git push` of a tag, the repository's ruleset on `v*` tags, which nobody bypasses, requires the CI jobs only, not the source version: GitHub refuses the tag while a job the ruleset names is missing, running or red on its commit. The ruleset lists the jobs by name, so adding or renaming a job of `ci.yml` means updating it.
+- **Images** are not published here: each installation builds its own from the tag.
+
+### Before a push
+
+`bun run check:local` (`scripts/check-local.ts`) runs the frozen install, then two lanes at once: `ci.yml`'s quality job followed by its build job, and the release pack. Each lane stops at its first failing step and prints that step's output. The pack needs npm on `PATH`. `scripts/__tests__/check-local.test.ts` fails when its steps drift from `ci.yml`.
+
+Everything else runs only in CI: the test matrix, the isolated suites, the image jobs, the release smoke and publish dry run, and the OpenTofu checks. Locally, run the test files a change touches. A failure of the rest shows on the pull request, or on `main` after a push that had none, about 8 minutes later.
+
+- **Test matrix.** CI's test job runs once per PostgreSQL major of the gate (18) and shard: `bun run test:unit --shard=<n>/4 --timings=test-timings.json`, and in each shard one part of `bun run test:isolated` (builder in 1, Lopata in 2, agent interfaces, DOM and the postgres.js run in 3, examples in 4); shard 3 also runs `bun run test:pooler`, the lease and Hyperdrive suites through PgBouncer in transaction mode, which is not part of `bun run test` because it needs docker. `bun run test` runs both parts unsharded.
+- **Shard balance.** `--timings` makes bun split the main suite's files by their measured duration instead of their count. `test-timings.json` is committed and nothing regenerates it on its own: `bun run test:timings` runs the main suite in the four shards, one per CPU the process may use, each against throwaway PostgreSQL and SeaweedFS containers (`scripts/test-backends.ts`), and rewrites it from what each shard measured (about 5 minutes on 4 vCPU). Run it when a shard runs much longer than the others, and commit the result. A file it does not list still runs; bun places it without a measured time. The isolated suites are placed by hand in `ci.yml`, the longest in a shard of its own; `scripts/__tests__/test-backends.test.ts` fails when a part of `test:isolated`, or `test:pooler`, runs in no shard of the matrix, in every shard or in two steps.
+- **PostgreSQL 17.** To run one suite as the nightly run does, point `FABRIKA_TEST_POSTGRES_URL` at a `postgres:17-alpine` container started with `-c fsync=off -c full_page_writes=off -c synchronous_commit=off`.
+- **A known failure under load.** `packages/builder/daemon/test/canvas-custody.test.ts` can fail locally with `Canvas compilation failed` while other work keeps the CPU busy. The cause is a race in Bun's bundler, not in the change under test: `Bun.build`, called again in a long-lived process, can resolve against a stale cached listing of a directory and report a file written there since as `Could not resolve`. Until the guarded canvas compilation works around the race, rerun `bun run test:builder` alone to confirm such a failure.
 
 ## Public package contract
 
@@ -99,9 +109,9 @@ A diagnostic that the ported release reports is fixed at its cause in the same c
 
 ## Cutting a release
 
-1. On an up-to-date `main`, run `bun run release:bump --tag=v1.2.3`, review the diff, and run `bun run format` and `bun run check:ci`.
+1. On an up-to-date `main`, run `bun run release:bump --tag=v1.2.3`, review the diff, and run `bun run format` and `bun run check:local`.
 2. Commit the result as `chore: release v1.2.3` and land it on `main`.
-3. Tag that commit `v1.2.3` and push the tag. `.github/workflows/release.yml` verifies, validates, packs, smokes, publishes and runs the registry smoke.
+3. Wait until the CI run of that push is green, then run `bun run release:tag --tag=v1.2.3 <commit>`. After a pull request, `<commit>` is its merge commit: the push run of `main` is that commit's, and the release commit itself has none. The command refuses a commit whose CI is running, red, cancelled or missing, tags it and pushes the tag. `.github/workflows/release.yml` verifies, validates, packs, smokes, publishes and runs the registry smoke.
 4. Upgrade an installation only once that run is green, so the release is on npm. Do not upgrade an installation to a tag whose publish failed ([Deployment boundary](#deployment-boundary)).
 5. Roll it out to a staging installation first, and to production only once the staging smoke test passes ([Rolling a release out](#rolling-a-release-out)).
 
@@ -172,10 +182,22 @@ An installation whose applications choose Postgres adds **Hyperdrive Edit** to i
 ([Cloudflare platform](cloudflare-platform.md#hyperdrive)); the upgrade changes no generated file or variable of
 an environment on SQLite.
 
-The upgrade refuses nothing that deployed before it: an application on SQLite keeps its plan, its Worker and its
-declarations (ADR-0062). On Postgres a contract may not declare `database: 'owned'`, which the checker, Control and the
+The upgrade reserves two names, and the release's notes must say so: `FABRIKA_SUSPENDED` on every provider, and
+`FABRIKA_DATABASE` on Cloudflare. An application that has a variable, a secret or a Cloudflare binding of its own under
+one of them keeps running, and its next deploy is refused until that name is changed. Nothing else that deployed
+before is refused: an application on SQLite keeps its plan, its Worker and its declarations (ADR-0062). On Postgres a contract may not declare `database: 'owned'`, which the checker, Control and the
 deploy refuse there only. A local deploy, which runs the release the application itself pins, also refuses
 `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`.
+
+### Requests with an `Upgrade` header
+
+From the release after `v0.9.0-dev.113`, the proxy answers 400 `upgrade_not_allowed` to a request with an `Upgrade`
+header anywhere but at an application's live connection
+([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)). Whatever release an application
+pins, it starts when the proxy in front of it is replaced. The installation services get it with the platform upgrade, an
+application on Zerops when its namespace is re-pinned, and one on Cloudflare at the next deploy of its environment
+([Deployment namespaces](deployment-namespaces.md)). A browser sends the header only to open a WebSocket, so pages are
+not affected. An HTTP client that offers `h2c` over plain HTTP is: switch the offer off.
 
 ## Cutting a hotfix
 
@@ -191,10 +213,11 @@ It works in a temporary git worktree of the same repository, so the caller's che
 2. cherry-picks each commit with `-x`, in the given order;
 3. runs `bun install --frozen-lockfile` and the `release:bump` of the `--from` source, not of the caller's checkout;
 4. commits the result as `chore: release v1.2.4`;
-5. runs `release:validate` of that source;
-6. creates the annotated tag `v1.2.4`, then removes the worktree.
+5. runs `release:validate` of that source, then removes the worktree.
 
-Without `--push` it prints the push command, `git push origin hotfix/v1.2.4 v1.2.4`; with `--push` it runs it. The tag push starts `release.yml`, whose `verify` job runs the full CI against the tagged commit before anything is published. The command runs no tests of its own.
+Without `--push` it prints the push command, `git push origin hotfix/v1.2.4`; with `--push` it runs it. CI runs on every push to a `hotfix/**` branch. Once that run is green, `bun run release:tag --tag=v1.2.4 hotfix/v1.2.4` tags the commit and pushes the tag, which starts `release.yml`. When the run is red, commit the fix on that branch, push it and tag the new head. The command runs no tests of its own.
+
+A `--from` older than this rule has a `ci.yml` that does not run on `hotfix/**` and a worker deploy that does not wait for CI. Pass the commit that introduced both, `ci: publish nothing before the full CI of its commit is green`, as the first `<commit>`. It applies from v0.9.0-dev.99 on; on an older base, 0.8 included, it conflicts, so back-port its workflow changes first and pass that commit. A base whose `ci.yml` lacks a job the tag ruleset requires needs that job as well.
 
 It refuses a `--from` that is not a local tag, a `--tag` that does not move past it, a `--tag` that reaches a publish floor of the caller's checkout that `--from` is below (the hotfix lacks that floor's enforcement, so Control would publish its fields to an application that ignores them; take a version below the floor, such as `0.9.0-dev.12.1`), and a tag or branch that already exists. When a commit does not apply, the bump leaves an untracked file, or the validation fails, it removes the worktree and the branch, so a re-run starts clean. A commit that conflicts needs a back-port: make it on a branch off the `--from` tag and pass that commit instead.
 
@@ -260,8 +283,8 @@ A channel branch must contain the release tooling that knows channels (`RELEASE_
 To cut the next release of a channel:
 
 1. Merge `main` into `channel/<name>` (a merge, so the branch keeps the tags it published).
-2. Run `bun run release:bump --tag=v0.9.0-cloudflare.2`, then `bun run format` and `bun run check:ci`. A merge of `main` brings `main`'s source version back into the conflicting manifests; the bump overwrites them.
-3. Commit the result as `chore: release v0.9.0-cloudflare.2`, push the branch, tag that commit and push the tag.
+2. Run `bun run release:bump --tag=v0.9.0-cloudflare.2`, then `bun run format` and `bun run check:local`. A merge of `main` brings `main`'s source version back into the conflicting manifests; the bump overwrites them.
+3. Commit the result as `chore: release v0.9.0-cloudflare.2`, push the branch, and once its CI run is green run `bun run release:tag --tag=v0.9.0-cloudflare.2 <commit>`.
 
 A channel hotfix ([Cutting a hotfix](#cutting-a-hotfix)) leaves its release commit and tag on `hotfix/<tag>`, not on `channel/<name>`. The channel branch keeps its source version, so its next release must take a version past the hotfix.
 
@@ -341,7 +364,10 @@ require separate operator-owned acceptance evidence.
 
 A Zerops installation rolls forward with one command: `fabrika platform upgrade --provider=zerops --to=<tag>` verifies the tag exists on this repository, writes `fabrika.ref` in the sidecar checkout, rewrites the sidecar workflow when it differs from the one the running CLI generates, commits and pushes both, prints the workflow run URL and watches the run to its end. The sidecar builds `iam` and `operations` concurrently, then `proxy`, then `control`.
 
-A Cloudflare installation has no `platform upgrade`: the operator bumps `fabrika.ref` in the per-account repository and pushes it. That push does not rewrite the sidecar workflow. Re-running `fabrika platform init --provider=cloudflare <account>` with the same flags does: it rewrites the CLI-owned `platform.yml`, `README.md` and `.gitignore` to the ones the running CLI generates, keeps `fabrika.ref`, and dispatches the workflow. Run it with the CLI of the release the pin names.
+A Cloudflare installation has no `platform upgrade`: the operator bumps `fabrika.ref` in the per-account repository and pushes it. That push does not rewrite the sidecar workflow. Re-running `fabrika platform init --provider=cloudflare <account>` with the same flags does: it rewrites the CLI-owned `platform.yml`, `README.md` and `.gitignore` to the ones the running CLI generates, keeps `fabrika.ref`, and dispatches the workflow. Run it with the CLI of the release the pin names, and mind two things, because it writes every secret and variable it takes to the GitHub Environment again:
+
+- **Run it where the installer env file is** (`init` prints its path when it starts). `init` stops with nothing written when the Environment holds a key that neither this file nor the run's own environment names: a new key would replace the one in use, and what the old one encrypted could not be read again ([Static provider bundles](provider-bundles.md#installation-commands), [Rotating keys](key-rotation.md)).
+- **Pass each value as it is now, not as it was at the install.** `--admins` in particular writes both lists of bootstrap administrators, also when they were emptied since.
 
 The command-line client's device grant ([`cli-device-grant.md`](cli-device-grant.md)) reaches an existing Cloudflare
 installation in two steps:

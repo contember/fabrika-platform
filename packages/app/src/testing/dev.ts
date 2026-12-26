@@ -7,11 +7,13 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AnyContract, DimensionOf } from '../contract/define'
 import type { ContractImplementation } from '../implement/implement'
 import { mailKeyPrefix } from '../jobs/mail'
+import type { JobRunResult } from '../jobs/runner'
+import { type CronSchedule, isDueAt, isEveryMinute, parseCron } from '../jobs/schedule'
 import { BunLive, type LiveSocketData } from '../live/bun'
 import { readLiveKeys } from '../live/grant'
 import type { PersonTestCaller, TestCaller } from './caller'
 import { passingChallenge, TURNSTILE_TEST_TOKEN } from './challenge'
-import { bootTestKit, type TestKit, type TestKitOptions } from './kit'
+import { bootTestKit, compiledOnce, type KickedRuns, type TestKit, type TestKitOptions } from './kit'
 import type { SentInvitation, TestMembership } from './membership'
 
 /** Someone the author clicks through the application as: a person the seed made with `dev.testCaller`. */
@@ -95,8 +97,25 @@ export interface DevOutside {
  */
 export type DevSeed<C extends AnyContract> = (dev: TestKit<C>, outside: DevOutside) => Promise<DevSeedResult<C>> | DevSeedResult<C>
 
+/** A `c.cron` job of the contract and its schedule, for `fabrika app dev` to run it on. */
+export interface DevCronJob {
+	readonly name: string
+	/** The schedule is due in every minute. */
+	readonly everyMinute: boolean
+	/** Whether the schedule is due in the UTC minute that holds `at`. */
+	isDueAt(at: Date): boolean
+	/**
+	 * One run, as `kit.runJob` runs it, except that it waits for no kicked run, as a schedule does not: it is `skipped`
+	 * while another run holds its lease. It ends early, as `stopped`, when `signal` aborts.
+	 */
+	run(signal: AbortSignal): Promise<JobRunResult>
+}
+
 export interface DevKit<C extends AnyContract> {
 	readonly kit: TestKit<C>
+	/** The contract's cron jobs; the framework's own file jobs are not among them. */
+	cronJobs(): readonly DevCronJob[]
+	readonly kicked: KickedRuns
 	/** The person `value` is when this kit made it; `undefined` for any other value. */
 	personOf(value: unknown): PersonTestCaller | undefined
 	/** The roles a caller of this kit holds now: its grants, with what the application assigned and revoked through IAM. */
@@ -134,8 +153,8 @@ const isPerson = (caller: TestCaller): caller is PersonTestCaller => caller.kind
  * (`TURNSTILE_TEST_TOKEN`) at every call; any other token is single use, as deployed.
  */
 export function devKit<C extends AnyContract>(app: ContractImplementation<C>, options: Omit<TestKitOptions, 'membership'> = {}): DevKit<C> {
-	const hub = app.contract.vocabulary.realtime === true ? devHub() : null
-	const { kit, standIn, callerOf } = bootTestKit(app, { challengeFetch: passingChallenge, ...options }, {
+	const hub = app.contract.vocabulary.realtime === true ? devHub(compiledOnce(app).contract.digest) : null
+	const { kit, standIn, callerOf, runScheduledJob, kicked } = bootTestKit(app, { challengeFetch: passingChallenge, ...options }, {
 		repeatableChallengeToken: TURNSTILE_TEST_TOKEN,
 		...(hub === null ? {} : { live: hub.port, liveKeys: hub.keys }),
 	})
@@ -144,6 +163,17 @@ export function devKit<C extends AnyContract>(app: ContractImplementation<C>, op
 	}
 	return Object.freeze({
 		kit,
+		kicked,
+		cronJobs: () =>
+			Object.entries(kit.artifact.jobs).map(([name, job]): DevCronJob => {
+				const schedule = scheduleOf(name, job.schedule)
+				return {
+					name,
+					everyMinute: isEveryMinute(schedule),
+					isDueAt: (at) => isDueAt(schedule, at),
+					run: (signal) => runScheduledJob(name, { signal, quietSkip: true }),
+				}
+			}),
 		personOf(value: unknown): PersonTestCaller | undefined {
 			const caller = callerOf(value)
 			return caller !== undefined && isPerson(caller) ? caller : undefined
@@ -159,11 +189,19 @@ export function devKit<C extends AnyContract>(app: ContractImplementation<C>, op
 	})
 }
 
+function scheduleOf(job: string, expression: string): CronSchedule {
+	const schedule = parseCron(expression)
+	if (schedule === null) {
+		throw new Error(`job '${job}' has a schedule boot refuses`)
+	}
+	return schedule
+}
+
 /** The hub of one server on one machine: a key that lives as long as it does, and no other process to hear. */
-function devHub(): { readonly port: BunLive; readonly keys: string; readonly live: DevLive } {
+function devHub(contract: string): { readonly port: BunLive; readonly keys: string; readonly live: DevLive } {
 	const text = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')
 	const problems: string[] = []
-	const keys = readLiveKeys(text, problems)
+	const keys = readLiveKeys(text, contract, problems)
 	if (keys === null) throw new Error(problems.join('; '))
 	// The kit and its proxy answer copies of the request, and only the server's own becomes a socket.
 	const held = new AsyncLocalStorage<Request>()

@@ -1,5 +1,7 @@
 import { type DeviceAuthorizationConsent, MAX_KEY_LIFETIME_SECONDS, type StartDeviceAuthorizationInput } from '@fabrika/auth-core'
 import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
+import type { SqlDialect } from './audit'
+import { ordinaryActionsGuard, relationOnlyRefusal, schemaLock } from './ordinary-actions'
 import { unixNow } from './sql'
 
 export interface DeviceAuthorizationRow {
@@ -36,15 +38,20 @@ const internalApprover = (approver: string): string =>
 	`NOT EXISTS (SELECT 1 FROM principals ap WHERE ap.id = ${approver} AND ap.affiliation = 'external')`
 
 export class DeviceAuthorizationRepository {
-	constructor(protected readonly db: SqlDatabase) {}
+	constructor(
+		protected readonly db: SqlDatabase,
+		private readonly dialect: SqlDialect = 'sqlite',
+	) {}
 
+	/** Store an attempt. Throws `RelationOnlyActionError` for actions its application now holds through a relation only. */
 	async start(input: StartDeviceAuthorizationInput): Promise<{ attemptId: string; expiresAt: number; pollIntervalSeconds: 3 }> {
 		const attemptId = uuidv7()
 		const now = unixNow()
 		const expiresAt = now + 600
-		await this.db.prepare(`INSERT INTO device_authorizations
+		const ordinary = ordinaryActionsGuard(input)
+		const insert = this.db.prepare(`INSERT INTO device_authorizations
 			(id, app, label, permissions, key_lifetime_seconds, redemption_challenge, approval_challenge, expires_at, next_poll_at, status, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`).bind(
+			SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ? WHERE ${ordinary.sql} RETURNING id`).bind(
 			attemptId,
 			input.app,
 			input.label,
@@ -55,7 +62,10 @@ export class DeviceAuthorizationRepository {
 			expiresAt,
 			now,
 			now,
-		).run()
+			...ordinary.binds,
+		)
+		const results = await this.db.batch<{ id: string }>([...schemaLock(this.db, this.dialect, input), insert])
+		if (results.at(-1)?.results.length !== 1) throw await relationOnlyRefusal(this.db, input) ?? new Error('a device attempt was not stored')
 		return { attemptId, expiresAt, pollIntervalSeconds: 3 }
 	}
 
@@ -98,11 +108,21 @@ export class DeviceAuthorizationRepository {
 		const now = unixNow()
 		// Every insert depends on this batch's fresh claim, including the final RETURNING witness.
 		const results = await this.db.batch<DeviceAuthorizationRow>([
-			// The grant below is raw SQL, so the contract rule (no wildcard) is part of the claim itself.
+			// On Postgres the app's revision row first: a reconcile that is under way is waited for, and the claim reads its schema.
+			...(this.dialect === 'postgres'
+				? [
+					this.db.prepare(`SELECT revision FROM app_schema_revisions
+					WHERE app = (SELECT app FROM device_authorizations WHERE id = ?) FOR SHARE`).bind(input.attemptId),
+				]
+				: []),
+			// The grant below is raw SQL, so the contract rules (no wildcard, no action held through a relation only) are part of
+			// the claim itself.
 			this.db.prepare(`UPDATE device_authorizations SET claim_id = ?
 				WHERE id = ? AND consent_id = ? AND status = 'approved' AND claim_id IS NULL
 				AND expires_at > ? AND key_expires_at > ?
 				AND NOT (permissions LIKE '%*%' AND EXISTS (SELECT 1 FROM contract_apps c WHERE c.app = device_authorizations.app))
+				AND NOT EXISTS (SELECT 1 FROM app_actions a WHERE a.app = device_authorizations.app AND a.held = 'relation'
+					AND replace(device_authorizations.permissions, '"' || a.action || '"', '') <> device_authorizations.permissions)
 				AND ${internalApprover('device_authorizations.approver_id')}`)
 				.bind(claimId, input.attemptId, input.consentId, now, now),
 			this.db.prepare(`INSERT INTO principals (id, type, label, created_at)

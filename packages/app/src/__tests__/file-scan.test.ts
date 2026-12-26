@@ -572,6 +572,7 @@ describe.skipIf(!hasPostgres)('a scan that does not complete with a clean verdic
 				['scanner_failed', 1],
 				['timeout', 2],
 				['scanner_killed', 2],
+				['temporary_files_failed', 2],
 			] as const
 		) {
 			scanner.next = () => Promise.resolve({ ok: false, failure })
@@ -699,9 +700,14 @@ describe.skipIf(!hasPostgres)('a scan that does not complete with a clean verdic
 		expect(await statusOf(last)).toBe('rejected')
 	})
 
-	test('a file whose scan is always killed keeps its object, is never rejected, and does not hold back the next upload', async () => {
-		const heavy = await uploaded(app, await seedNote(), 'takes all the memory')
-		const killed: BatchOverride = () => Promise.resolve({ ok: false, failure: 'scanner_killed' })
+	test.each(
+		[
+			['is always killed', 'scanner_killed'],
+			['always runs out of room for its temporary files', 'temporary_files_failed'],
+		] as const,
+	)('a file whose scan %s keeps its object, is never rejected, and does not hold back the next upload', async (_, failure) => {
+		const heavy = await uploaded(app, await seedNote(), 'takes all the memory or disk')
+		const killed: BatchOverride = () => Promise.resolve({ ok: false, failure })
 		for (let pass = 0; pass <= SCAN_LIMITS.maxAttempts; pass++) {
 			scanner.next = killed
 			await scanPass(app)
@@ -715,7 +721,7 @@ describe.skipIf(!hasPostgres)('a scan that does not complete with a clean verdic
 		const normal = await uploaded(app, await seedNote(), CLEAN_PDF, 'application/pdf')
 		await scanPass(app)
 		expect(await statusOf(normal)).toBe('live')
-		// With memory enough it is scanned like any other.
+		// With room enough it is scanned like any other.
 		await dueNow()
 		await scanPass(app)
 		expect(await statusOf(heavy)).toBe('live')

@@ -3,6 +3,7 @@ import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { PolicyEditor } from '../../components/app-detail/ApprovalsSection'
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
 import { Icon } from '../../components/Icon'
+import { reloadable } from '../../components/Reloadable'
 import { EmptyState } from '../../components/Table'
 import { mayDo } from '../../lib/console-access'
 import { useConsoleAccess } from '../../lib/console-caller'
@@ -13,7 +14,7 @@ export default createPage()
 	.params({ id: 'string', env: 'string' })
 	.loader(({ params }) => loadAppFrame(params.id))
 	.route('/apps/:id/approvals/:env/edit')
-	.render(({ data, params, invalidate }) => {
+	.render(reloadable(({ data, params, invalidate }) => {
 		const { app, envs } = data
 		const states = useEnvironmentStates(envs)
 		const access = useConsoleAccess()
@@ -49,4 +50,4 @@ export default createPage()
 					)}
 			</AppFrame>
 		)
-	})
+	}))

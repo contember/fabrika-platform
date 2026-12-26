@@ -4,6 +4,7 @@ import { ConfirmDialog } from '../../../components/ConfirmDialog'
 import { DecisionFailureNotice, StepUpHint } from '../../../components/DecisionFailureNotice'
 import { Icon } from '../../../components/Icon'
 import { PasskeyCheckPrompt } from '../../../components/PasskeyCheckPrompt'
+import { reloadable } from '../../../components/Reloadable'
 import { Chip, Status } from '../../../components/Status'
 import { Table } from '../../../components/Table'
 import { api, type ApprovalPlanDto, type ApprovalPlanEntryDto } from '../../../lib/api'
@@ -26,7 +27,7 @@ export default createPage()
 		return { plan, me: session.principal?.id ?? null }
 	})
 	.route('/approvals/plans/:id')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const { plan } = data
 		const now = Math.floor(Date.now() / 1000)
 		return (
@@ -68,7 +69,7 @@ export default createPage()
 				{plan.state === 'approved' && activeEntries(plan) > 0 && <PlanRevoke plan={plan} onDone={invalidate} />}
 			</>
 		)
-	})
+	}))
 
 const REQUESTER_VIA: Record<ApprovalPlanDto['requester']['credential'], string> = {
 	oauth: 'through an agent',

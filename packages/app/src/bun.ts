@@ -6,7 +6,7 @@
 // entrypoint.
 
 import { HttpIamMembership, HttpIamTerminals } from '@fabrika/auth'
-import { FABRIKA_LIVE_KEYS } from '@fabrika/auth-core'
+import { FABRIKA_CONTRACT_DIGEST, FABRIKA_LIVE_KEYS } from '@fabrika/auth-core'
 import type { Database } from '@fabrika/db'
 import { isScopedDatabase, type Session } from '@fabrika/db/framework'
 import type { PostgresChannel, PostgresChannelOptions, PostgresOptions } from '@fabrika/db/postgres'
@@ -355,7 +355,7 @@ function processShare(app: ContractImplementation, data: DataLayerOpeners, envir
 	const { framework } = environment
 	const connections = databaseConnections(framework[DATABASE_CONNECTIONS])
 	// `boot` reads the same value and reports what is wrong with it.
-	const keys = app.contract.vocabulary.realtime === true ? readLiveKeys(framework[FABRIKA_LIVE_KEYS], []) : null
+	const keys = app.contract.vocabulary.realtime === true ? readLiveKeys(framework[FABRIKA_LIVE_KEYS], framework[FABRIKA_CONTRACT_DIGEST], []) : null
 	if (keys === null || connections === null) return { environment, live: undefined, connections }
 	const release = framework['FABRIKA_RELEASE']?.trim() || null
 	const url = isScopedDatabase(app.database) ? framework[RUNTIME_DATABASE_URL] : undefined

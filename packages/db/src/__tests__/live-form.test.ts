@@ -21,8 +21,8 @@ describe('the form of the live triggers', () => {
 		expect({ form: liveStanding(live).split('.')[0], triggers: made.map((of) => sha256Hex(canonicalJson(of))) }).toEqual({
 			form: '!1',
 			triggers: [
-				'2f9abcb1173cc3caf305925044cd6b893dc079c4b9118ed655c20bcd44ad3326',
-				'2d943b26e7950863cbf31dc24f9c694355416e61bbe3c26e7c9659b3f135c33e',
+				'12f120a81613bfaa2c0acfdcf2ad2ed445bef2e39311a5e4bb3f34de83e9b9c4',
+				'889ed9d4bed233ee88a3f613b1285ee393eaeab8ebdc0eb55148fd29f7b09997',
 			],
 		})
 	})

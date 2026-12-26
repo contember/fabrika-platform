@@ -4,7 +4,7 @@
 
 import type { LiveAccessArtifact, LiveStreamArtifact } from '@fabrika/auth-core'
 import { runFixedStatement, type Session } from './database'
-import { QueryRefusedError } from './errors'
+import { DatabaseError, QueryRefusedError } from './errors'
 import { EVERYWHERE, type LiveTables, topicNode, topicOf } from './live-tables'
 import { conditionSql, LIVE_GAINED, LIVE_LOST, LIVE_MARK, LIVE_MARKS, LIVE_TOPIC_BYTES, markedKey, markedRowSql, quoted } from './live-triggers'
 
@@ -96,11 +96,27 @@ export function toldOf(tables: LiveTables, written: readonly string[]): Told {
 		})),
 		// `LIVE_EVERYBODY` leads to nobody, and neither does what another release wrote by a relation that this one lacks.
 		lost: lost.every((name) => name.startsWith('#') || [...paths.keys()].some((path) => name.startsWith(path)))
-			? accessOf(paths, lost)
+			? lostBy(accessOf(paths, lost))
 			: async () => null,
 		gained: accessOf(paths, gained),
 	}
 }
+
+/**
+ * A key that the column does not take any more, as one retyped since, leads to nobody, and an end that cannot be looked up
+ * would hold back every change until somebody deleted its row. So it ends everybody's access.
+ */
+const lostBy = (access: ChangedAccess | null): ChangedAccess<null> | null =>
+	access && (async (session) => {
+		try {
+			return await access(session)
+		} catch (error) {
+			if (error instanceof DatabaseError && error.sqlState?.startsWith(DATA_EXCEPTION) === true) return null
+			throw error
+		}
+	})
+/** The class of what Postgres says of a value it cannot take. */
+const DATA_EXCEPTION = '22'
 
 /** The people `named` says: `#<principal>`, or `<table>.<key>.<column>=<value>` for the row that holds the id of one. */
 function accessOf(paths: ReadonlyMap<string, NonNullable<LiveAccessArtifact['through']>>, named: readonly string[]): ChangedAccess | null {

@@ -384,6 +384,11 @@ function dropTriggers(target: SqliteMigrationTarget): void {
 	if (standing.length === 0) return
 	for (const { name } of standing) target.exec(`DROP TRIGGER "${String(name).replaceAll('"', '""')}"`)
 	markStanding(target, LIVE_NONE_STAND)
+	endEveryAccess(target)
+}
+
+/** Writes down that everybody's access may have ended, by something that no trigger saw. */
+export function endEveryAccess(target: SqliteMigrationTarget): void {
 	target.exec(`INSERT INTO ${LIVE_CHANGES_TABLE} (topic, at) VALUES (?, ?) ON CONFLICT DO NOTHING`, LIVE_EVERYBODY, Date.now())
 }
 

@@ -2,6 +2,7 @@ import { createPage, Link, useNavigate } from '@buzola/router'
 import { useEffect, useMemo, useState } from 'react'
 import { CopyField } from '../../access/components/CopyField'
 import { Icon } from '../../components/Icon'
+import { reloadable } from '../../components/Reloadable'
 import { SearchField } from '../../components/SearchField'
 import { Chip } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
@@ -59,7 +60,7 @@ export default createPage()
 		return { installation, namespaces: namespaces.items, appIds: new Set(apps.items.map((app) => app.id)), repositories }
 	})
 	.route('/apps/new')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const provider = formProvider(data.installation.provider)
 		const [picked, setPicked] = useState<PickedRepository | null>(null)
 		const connections = data.repositories.kind === 'read' ? data.repositories.connections : []
@@ -96,7 +97,7 @@ export default createPage()
 					)}
 			</>
 		)
-	})
+	}))
 
 function RepositoryPicker({ read, onPick }: { read: RepositoriesRead; onPick: (repository: PickedRepository) => void }) {
 	const [query, setQuery] = useState('')

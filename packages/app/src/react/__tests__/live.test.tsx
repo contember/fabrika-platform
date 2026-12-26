@@ -174,6 +174,24 @@ test('the first read of the caller document names no signal, and the ones after 
 	expect(signals).toEqual([false, true])
 })
 
+test('a caller that a failed read did not bring is named by the next one, and nobody else comes for it', async () => {
+	const answers = [() => new Response(null, { status: 503 }), () => new Response(null, { status: 401 })]
+	let read = 0
+	const caller = new CallerSource('/__fabrika-me.json', async () => {
+		read++
+		return answers.shift()?.() ?? Response.json({ label: 'Ann', email: 'ann@example.com', actions: { app: [], scopes: [] } })
+	})
+	caller.start()
+	await settle()
+	// Who is signed out is asked for once somebody signed in.
+	await caller.refresh(false)
+	await caller.refresh(false)
+	expect([read, caller.state.status]).toEqual([2, 'error'])
+	await caller.refresh(true)
+	await caller.refresh(true)
+	expect([read, caller.state.status, await caller.whose()]).toEqual([3, 'ready', 'same'])
+})
+
 describe('the provider and the live connection', () => {
 	test('a mount that names it connects, and what a page shows is read again behind it when the page comes back', async () => {
 		const { state, fetch } = application('socket')
@@ -477,6 +495,23 @@ describe('the provider and the live connection', () => {
 		hold = true
 		await Socket.opened[0]?.closes(LIVE_CLOSE.removed)
 		expect(page.notes()?.textContent).toBe('loading: nothing for nobody')
+		await page.unmount()
+	})
+
+	test('a caller that a failed read did not bring is asked for again with the next round', async () => {
+		const world = application('socket')
+		let broken = false
+		const page = await open(async (input, init) => {
+			if (broken && String(input).endsWith('/__fabrika-me.json')) return new Response(null, { status: 503 })
+			return await world.fetch(input, init)
+		})
+		await Socket.opened[0]?.hello()
+		broken = true
+		await Socket.opened[0]?.says({ type: 'access' })
+		expect(page.notes()?.textContent).toBe('success: First for nobody')
+		broken = false
+		await comesBack()
+		expect(page.notes()?.textContent).toBe('success: First for Ann')
 		await page.unmount()
 	})
 

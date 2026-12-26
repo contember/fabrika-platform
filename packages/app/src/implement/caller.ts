@@ -1,5 +1,6 @@
 // The caller's row (`ctx.caller`), read once per request before the handler, in the invocation's transaction: no row,
-// or a row a refusal of the declaration meets, is a 403 and the handler never runs.
+// or a row a refusal of the declaration meets, is a 403 and the handler never runs. The dispatcher reads it after it
+// decided the access form (`admitted`), whose refusal it answers before.
 
 import type { DataHandles } from '@fabrika/db/framework'
 import { type CallerDeclaration, callerRefusal } from '../contract/caller'

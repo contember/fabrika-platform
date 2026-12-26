@@ -24,13 +24,15 @@ import { compileContract } from '../contract/compile'
 import { LiveAnswers, LiveQuery, type LiveReport } from '../implement/live-query'
 import { LIVE_CONNECTION_HEADER, LIVE_LIMITS, LIVE_NO_CONNECTION, liveTicketSchema } from '../live/protocol'
 import { gainTopic } from '../live/telling'
-import { bootTestKit } from '../testing/kit'
-import { Environment, KEY, keys } from './fixtures/live-environment'
+import { bootTestKit, kitContractDigest } from '../testing/kit'
+import { Environment, KEY, keysUnder } from './fixtures/live-environment'
 
 interface DB {
 	rooms: { id: string; name: string }
 	members: { id: string; room_id: string; who: string; until: Date | null }
 	letters: { id: string; room_id: string; title: string; state: string }
+	/** Scanned papers of a room. */
+	papers: { id: string; room_id: string; file: string }
 	/** Whoever is a member of a room, a view of `members`. */
 	clerks: { id: string; room_id: string; who: string }
 }
@@ -40,6 +42,7 @@ const columns: TypedColumnList<DB> = {
 	rooms: { columns: ['id', 'name'], foreignKeys: [] },
 	members: { columns: ['id', 'room_id', 'who', 'until'], timestamps: ['until'], ...inRoom },
 	letters: { columns: ['id', 'room_id', 'title', 'state'], ...inRoom },
+	papers: { columns: ['id', 'room_id', 'file'], ...inRoom },
 	clerks: { columns: ['id', 'room_id', 'who'], foreignKeys: [], view: true },
 }
 
@@ -66,6 +69,7 @@ const policies = {
 		insert: ['title', 'state'],
 		live: { published: { when: { state: { eq: 'out' } }, columns: ['title'] } },
 	},
+	papers: { scope: { child: 'rooms' }, actions: { ...reads, insert: 'letters.write' }, insert: ['file'], files: { file: 'papers' } },
 	clerks: { scope: { child: 'rooms' }, actions: reads },
 } as const
 const tables = defineTables(vocabulary, columns)(policies)
@@ -88,6 +92,13 @@ const letters = app.group({ callers: ['human', 'agent'] }, (r) => ({
 		ctx.live.nodes('room', ['a'])
 		return titled((await ctx.db.within.letters.list({ where: [['room_id', '=', 'a']] })).items)
 	}),
+	picked: r.query({ input: z.strictObject({ rooms: z.array(z.string()) }), output: Titles, access: everywhere })
+		.handle(async ({ input: { rooms }, ctx }) => {
+			ctx.live.nodes('room', rooms)
+			return titled((await ctx.db.within.letters.list({ where: [['room_id', 'in', rooms]] })).items)
+		}),
+	papers: r.query({ input: Room, output: Titles, access: ofRoom })
+		.handle(async ({ ctx }) => titled((await ctx.db.target.papers.list()).items.map(({ file }) => ({ title: file.status })))),
 	soon: r.query({ input: Room, output: Titles, access: ofRoom }).handle(async ({ ctx }) => {
 		ctx.live.until(new Date(Date.now() + 120_000))
 		ctx.live.until(new Date(Date.now() + 60_000))
@@ -153,6 +164,13 @@ const letters = app.group({ callers: ['human', 'agent'] }, (r) => ({
 			ctx.live.until(new Date())
 			return (await ctx.db.within.letters.list()).items.map(({ title }) => ({ title }))
 		}),
+	/** It says what one of the two tables it reads is. */
+	half: r.query({ input: Room, output: Titles, access: ofRoom, unscoped: { letters: 'read', members: 'read' }, live: { reads: ['letters'] } })
+		.handle(async ({ ctx }) => {
+			const theirs = await ctx.db.unscoped.members.list({ where: [['room_id', '=', 'a']] })
+			const { items } = await ctx.db.unscoped.letters.list({ where: [['room_id', '=', 'a']] })
+			return titled([...items, ...theirs.items.map(({ who }) => ({ title: who }))])
+		}),
 	staff: r.query({ input: Room, output: Titles, access: ofRoom })
 		.handle(async ({ ctx }) => titled((await ctx.members.list()).map(({ principalId }) => ({ title: principalId })))),
 	idle: r.query({ input: Room, output: Titles, access: ofRoom }).handle(() => ({ titles: [] })),
@@ -169,7 +187,13 @@ const letters = app.group({ callers: ['human', 'agent'] }, (r) => ({
 			return {}
 		}),
 }))
-const contract = app.contract((c) => ({ web: c.spa('/', { dir: 'dist/web', access: { member: true } }), api: c.rpc('/api', { letters }) }))
+const contract = app.contract((c) => ({
+	web: c.spa('/', { dir: 'dist/web', access: { member: true } }),
+	api: c.rpc('/api', { letters }),
+	files: { papers: c.files({ maxBytes: 1_000, types: ['text/plain'], scan: true }) },
+}))
+/** The keys of an application that serves it. */
+const keys = keysUnder(kitContractDigest(compileContract(contract, tables)))
 
 /** The same tables where every person's own row is one of a view. */
 const byView = (() => {
@@ -201,6 +225,7 @@ const before = (() => {
 		rooms: { scope: { dimension: 'room' }, actions: reads },
 		members: { scope: { child: 'rooms' }, actions: reads, confers: { works: { principal: 'who', expires: 'until' } } },
 		letters: { scope: { child: 'rooms' }, actions: { ...reads, insert: 'letters.write' }, insert: ['title', 'state'] },
+		papers: policies.papers,
 		clerks: policies.clerks,
 	})
 	const old = defineApp(plain, plainTables)
@@ -212,16 +237,17 @@ const before = (() => {
 	})
 })()
 
-const migration = (strict: string, time: string) => `
+const migration = (strict: string, time: string, file: string) => `
 CREATE TABLE rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL)${strict};
 CREATE TABLE members (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), who TEXT NOT NULL, until ${time})${strict};
 CREATE TABLE letters (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), title TEXT NOT NULL, state TEXT NOT NULL)${strict};
+CREATE TABLE papers (id TEXT PRIMARY KEY, room_id TEXT NOT NULL REFERENCES rooms (id), file ${file} NOT NULL REFERENCES fabrika_files (id))${strict};
 CREATE VIEW clerks AS SELECT id, room_id, who FROM members;
 `
 const directory = mkdtempSync(join(tmpdir(), 'fabrika-live-answer-'))
-for (const [name, strict, time] of [['sqlite', ' STRICT', 'TEXT'], ['postgres', '', 'TIMESTAMPTZ']] as const) {
+for (const [name, strict, time, file] of [['sqlite', ' STRICT', 'TEXT', 'TEXT'], ['postgres', '', 'TIMESTAMPTZ', 'UUID']] as const) {
 	mkdirSync(join(directory, name))
-	writeFileSync(join(directory, name, '20261225120000_rooms.sql'), migration(strict, time))
+	writeFileSync(join(directory, name, '20261225120000_rooms.sql'), migration(strict, time, file))
 }
 const live = contractLiveTables(compileContract(contract, tables))
 const label = 'live-answer.test.ts'
@@ -278,7 +304,7 @@ function suite(name: string, database: Database | null): void {
 			})
 		}
 		const start = () => {
-			const environment = new Environment()
+			const environment = new Environment(undefined, keys)
 			const { kit } = bootTestKit(serve(contract, { database: scoped(tables) }), { database }, { live: environment.port(), liveKeys: KEY })
 			const person = (id: string) => kit.browser(kit.testCaller([{ role: 'clerk' }], { id }))
 			return { environment, kit, ann: person('ann'), person }
@@ -362,6 +388,58 @@ function suite(name: string, database: Database | null): void {
 			expect(stranger.heard().filter(({ type }) => type === 'changed')).toEqual([])
 		})
 
+		test('a deploy that changes nothing but who may read ends every grant of the release before it', async () => {
+			const { environment, kit, ann } = start()
+			const page = environment.page('ann', [])
+			const { ticket } = await ask(ann, 'all')
+			// It writes no migration and the same triggers stand, so nobody's access ends, and the hub remembers what it knew.
+			const artifact = compileContract(contract, tables)
+			const roles = Object.fromEntries(Object.entries(artifact.roles).filter(([role]) => role !== 'clerk'))
+			const narrower = { ...artifact, roles }
+			expect(liveStanding(contractLiveTables(narrower))).toBe(liveStanding(live))
+			environment.restart(keysUnder(kitContractDigest(narrower)))
+			environment.show(page, ticket?.grant ?? '')
+			expect(page.heard()).toEqual([{ type: 'stale', grants: [ticket?.grant ?? ''] }])
+			await ann('/api/letters.add', { method: 'POST', body: JSON.stringify({ room: 'a', title: 'new' }), headers: jsonBody })
+			await kit.drain()
+			expect(page.heard()).toEqual([])
+		})
+
+		test('an id the database does not know says the same as one the caller may not read', async () => {
+			const { ann } = start()
+			const picked = async (...rooms: readonly string[]) => {
+				const { ticket, grant } = await ask(ann, 'picked', { rooms })
+				return { ticket: Object.keys(ticket ?? {}).sort(), topics: [...grant?.topics ?? []].sort() }
+			}
+			expect(await picked('a', 'b')).toEqual({ ticket: ['for', 'grant'], topics: told('ann', 'letters@room/a', 'letters@room/b') })
+			const some = { ticket: ['for', 'grant', 'poll'], topics: told('ann', 'letters@room/a') }
+			expect([await picked('a', 'c'), await picked('a', 'nowhere')]).toEqual([some, some])
+			const none = { ticket: ['for', 'grant', 'poll'], topics: told('ann') }
+			expect([await picked('c'), await picked('nowhere')]).toEqual([none, none])
+			// Nor does it say how many of them there are.
+			const many = Array.from({ length: 600 }, (_, index) => `nowhere${index}`)
+			expect(await picked('a', ...many)).toEqual(none)
+		})
+
+		test('an answer with a file that waits for its scan asks by the clock, until there is a verdict', async () => {
+			const { ann } = start()
+			const file = '01900000-0000-7000-8000-000000000001'
+			await run(`insert into fabrika_files (id, kind, status, object_key, size, sha256, content_type, name, created_at)
+				values ('${file}', 'papers', 'quarantined', 'papers/${file}', 3, '${'a'.repeat(64)}', 'text/plain', 'a.txt', 'ann', '${
+				new Date().toISOString()
+			}')`)
+			await run(`insert into papers values ('p1', 'a', '${file}')`)
+			try {
+				expect(await ask(ann, 'papers', { room: 'a' })).toMatchObject({ titles: ['quarantined'], ticket: { poll: true } })
+				await run(`update fabrika_files set status = 'live'`)
+				const { titles, ticket } = await ask(ann, 'papers', { room: 'a' })
+				expect([titles, ticket?.poll]).toEqual([['live'], undefined])
+			} finally {
+				await run('delete from papers')
+				await run('delete from fabrika_files')
+			}
+		})
+
 		test('somebody else on the way there changes nothing', async () => {
 			const { kit, ann } = start()
 			// An agent of hers holds no connection; an answer that is no success tells nothing.
@@ -421,6 +499,10 @@ function suite(name: string, database: Database | null): void {
 			const said = await ask(ann, 'said', { room: 'a' })
 			expect([said.titles, said.ticket?.poll]).toEqual([['first'], undefined])
 			expect([...said.grant?.topics ?? []].sort()).toEqual(told('ann', 'letters@room/a'))
+			// What it says of one table says nothing of another.
+			const half = await ask(ann, 'half', { room: 'a' })
+			expect([half.titles, half.ticket?.poll]).toEqual([['ann', 'first'], true])
+			expect([...half.grant?.topics ?? []].sort()).toEqual(told('ann', 'letters@room/a'))
 			// Whom IAM gave a room hears of it as well.
 			const host = kit.browser(kit.testCaller([{ role: 'host', scope: kit.scope('room', 'c') }], { id: 'host' }))
 			expect(await ask(host, 'named')).toMatchObject({
@@ -623,7 +705,7 @@ test('a database that does not answer the question fails no query', async () => 
 		const query = new LiveQuery('letters', new Set(['room']), () => {})
 		query.read('letters', null)
 		const reader = { principal: 'ann', external: false, validUntil: Date.now() + 60_000 }
-		return answers.ticket({ id: 'api.letters.of', declared: null, outside: false, caller: null }, query, false, reader)
+		return answers.ticket({ id: 'api.letters.of', declared: null, outside: false, service: false, caller: null }, query, false, reader)
 	}
 	const log = spyOn(console, 'error').mockImplementation(() => {})
 	try {
@@ -639,6 +721,59 @@ test('a database that does not answer the question fails no query', async () => 
 	} finally {
 		log.mockRestore()
 	}
+})
+
+test('nor does one that takes its time: the answer is there already', async () => {
+	const waits = () => new Promise<never>(() => {})
+	let asked = 0
+	const answers = new LiveAnswers({
+		keys,
+		standing: 'mine',
+		data: { direct: () => sessionOf({ database: sqlite.database }), live: waits },
+		changes: { ...liveChanges(), stoodSince: async () => ++asked > 0 },
+		report: null,
+	})
+	const answered = async () => {
+		const began = Date.now()
+		const query = new LiveQuery('letters', new Set(['room']), () => {})
+		const endpoint = { id: 'api.letters.of', declared: null, outside: false, service: false, caller: null }
+		const ticket = await answers.ticket(endpoint, query, false, { principal: 'ann', external: false, validUntil: began + 60_000 })
+		return { ticket, took: Date.now() - began }
+	}
+	const log = spyOn(console, 'error').mockImplementation(() => {})
+	try {
+		const first = await answered()
+		expect([first.ticket, first.took >= 1_900]).toEqual([{ poll: true }, true])
+		// The next one does not ask behind it for a lock that is still held.
+		expect([(await answered()).ticket, asked]).toEqual([{ poll: true }, 1])
+	} finally {
+		log.mockRestore()
+	}
+})
+
+test('another application is asked by the clock whatever a query says it reads, a service unless it says so', async () => {
+	const gaps = async (outside: boolean, service: boolean, declared: { readonly reads: readonly string[] } | null) => {
+		let seen: LiveReport | null = null
+		const answers = new LiveAnswers({
+			keys,
+			standing: 'mine',
+			data: { direct: () => sessionOf({ database: sqlite.database }), live: async () => ({ topics: [], gaps: [], endsAt: null }) },
+			changes: { ...liveChanges(), stoodSince: async () => true },
+			report: (report) => void (seen = report),
+		})
+		const reader = { principal: 'ann', external: false, validUntil: Date.now() + 60_000 }
+		const { poll } = await answers.ticket(
+			{ id: 'api.letters.of', declared, outside, service, caller: null },
+			new LiveQuery('letters', new Set(['room']), () => {}),
+			false,
+			reader,
+		)
+		expect(seen).toMatchObject({ gaps: poll === true ? [{ gap: 'outside' }] : [] })
+		return poll ?? false
+	}
+	const reads = { reads: ['letters'] }
+	expect([await gaps(true, false, null), await gaps(true, false, reads)]).toEqual([true, true])
+	expect([await gaps(false, true, null), await gaps(false, true, reads)]).toEqual([true, false])
 })
 
 const numbered = (first: number, last: number, row: string): string =>

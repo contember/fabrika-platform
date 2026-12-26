@@ -2,6 +2,7 @@ import type { Scope } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 
 import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange } from './audit'
+import { batchOfOrdinaryActions } from './ordinary-actions'
 import { queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** What a new credential carries: its secret's hash, its binding and its inline grants. */
@@ -84,11 +85,17 @@ export class CredentialRepository {
 
 	/**
 	 * Insert a credential + its inline grant rows (if any) in one batch, with `audit` when given. Only the hash is
-	 * stored. `principalId` null = an anonymous (frozen-grant) credential; non-null = principal-bound.
+	 * stored. `principalId` null = an anonymous (frozen-grant) credential; non-null = principal-bound. Throws
+	 * `RelationOnlyActionError`, writing nothing, when its application now holds a granted action through a relation only.
 	 */
 	async createCredential(input: CreateCredentialInput, audit?: (credentialId: string) => AuditEventInput): Promise<string> {
 		const id = uuidv7()
-		await this.db.batch([...this.credentialStatements(id, input), ...(audit === undefined ? [] : [auditEventStatement(this.db, audit(id))])])
+		await batchOfOrdinaryActions(
+			this.db,
+			this.writer.dialect,
+			{ app: input.app, permissions: input.grants.map((grant) => grant.action) },
+			[...this.credentialStatements(id, input), ...(audit === undefined ? [] : [auditEventStatement(this.db, audit(id))])],
+		)
 		return id
 	}
 
@@ -96,7 +103,7 @@ export class CredentialRepository {
 	 * The INSERTs of one credential with a caller-generated id and its inline grants, for a batch with its record. A
 	 * credential not bound to its issuer (a service key, a standalone key) holds authority of its own, so an external
 	 * issuer, whose authority is only its live external roles, writes none (ADR-0051): the guard's NOT NULL violation
-	 * rolls the batch back, behind `issueKey`'s refusal.
+	 * rolls the batch back, behind `issueKey`'s refusal. One with inline grants goes into a `commit` that names them.
 	 */
 	credentialStatements(id: string, input: CreateCredentialInput): SqlStatement[] {
 		const independent = (input.principalId ?? null) !== input.issuedBy

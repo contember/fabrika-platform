@@ -52,7 +52,7 @@ interface Reading {
 	readonly at: number
 }
 
-const keys = new LiveKeys([Buffer.alloc(32, 5)])
+const keys = new LiveKeys([Buffer.alloc(32, 5)], '')
 
 /** What a key reads: its topics, and what else its answer says. */
 interface Query {

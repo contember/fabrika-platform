@@ -6,7 +6,7 @@
 import { uuidv7 } from '@fabrika/platform'
 import type { OperationNode } from 'kysely'
 import { AndNode, BinaryOperationNode, OperatorNode, ValueNode } from 'kysely'
-import { refScope, type RelationSources } from './authority'
+import type { RelationSources } from './authority'
 import {
 	defineLazy,
 	freeze,
@@ -34,7 +34,7 @@ import {
 	type SelectState,
 	type TableShape,
 } from './description'
-import { CapabilityError, NotFoundError, type QueryRefusal, QueryRefusedError } from './errors'
+import { CapabilityError, DatabaseError, NotFoundError, type QueryRefusal, QueryRefusedError } from './errors'
 import { answerFiles, type FileBinding } from './file-columns'
 import { databaseNow } from './job-leases'
 import { rearmClaim } from './job-wakes'
@@ -106,6 +106,7 @@ import {
 	reachedBy,
 	reachPredicate,
 	readValues,
+	refRows,
 	removeRow,
 	rowColumnsOf,
 	type Runner,
@@ -113,7 +114,6 @@ import {
 	scopedApplicationRead,
 	scopeTerms,
 	selectOne,
-	selfLinks,
 	type TableContext,
 	updateRow,
 	updatingRef,
@@ -237,11 +237,11 @@ export function dataAccess(parts: DataLayerParts): DataAccess {
 			return sqlTag(
 				site,
 				database.dialect === 'postgres' ? { dialect: 'postgres', schema: database.schema ?? '' } : { dialect: 'sqlite' },
-				(capability, table, use) => {
+				(capability, table, use, mode) => {
 					if (!hasOwn(parts.models, table)) {
 						throw new QueryRefusedError('unknown_table', `ctx.sql.scope: ${table} is not a table of src/db/tables.ts`)
 					}
-					const terms = scopeTerms(parts.contextOf(table), capability, use)
+					const terms = scopeTerms(parts.contextOf(table), capability, use, mode)
 					const grant = resolved(parts, capability)
 					site.reads?.held(grant)
 					site.reads?.read(table, grant, true)
@@ -286,8 +286,9 @@ function reading<A extends unknown[], R>(
 			note()
 			return answer
 		} catch (error) {
-			// A row that is not there is an answer too, which its coming changes. Any other refusal read nothing.
-			if (error instanceof NotFoundError) note()
+			// A row that is not there is an answer too, which its coming changes, and so is what a handler makes of a database
+			// that did not answer. What the layer refused read nothing.
+			if (error instanceof NotFoundError || error instanceof DatabaseError) note()
 			throw error
 		}
 	})
@@ -426,11 +427,6 @@ function unownedTarget(site: DataSite, dimension: string): Record<string, unknow
 	return { get: refuse, getForUpdate: refuse, update: refuse, remove: refuse }
 }
 
-/** The predicate of the target object, over the whole chain its `Ref` carries. */
-function targetPredicate(context: TableContext, grant: RefGrant): OperationNode {
-	return refScope(context, context.model, selfLinks(context.model), grant, new Date())
-}
-
 function targetRow(
 	context: TableContext,
 	site: DataSite,
@@ -442,11 +438,11 @@ function targetRow(
 	const onOnly = (operation: string) => `${operation} acts on one object: declare access with on`
 	const get = reading(site, context, capability, async () => {
 		const grant = namedRef(context, capability, dimension)
-		return selectOne(context, run, targetPredicate(context, grant), visibleFor(context.model, grant.action), soleReach(grant.action))
+		return selectOne(context, run, refRows(context, grant), visibleFor(context.model, grant.action), soleReach(grant.action))
 	})
 	const lock = bound(site, async () => {
 		const grant = namedRef(context, capability, dimension)
-		const scope = targetPredicate(context, grant)
+		const scope = refRows(context, grant)
 		const node = lockedSelectNode(context.model.name, visibleFor(context.model, grant.action), scope, context.model.dates)
 		const session = await run.read()
 		const rows = await session.run(node, {
@@ -475,7 +471,7 @@ function targetRow(
 		? writing(site, 'update', async (values: unknown, ...options: unknown[]) => {
 			const grant = updatingRef(context, capability, dimension)
 			const changes = readValues(values, updatableBy(context.model, grant.action), 'update', context.model)
-			return updateRow(context, run, { scope: targetPredicate(context, grant) }, changes, versionArgument(context, options))
+			return updateRow(context, run, { scope: refRows(context, grant) }, changes, versionArgument(context, options))
 		})
 		: refused(site, 'row_address', onOnly('update'))
 	const remove = form === 'on'
@@ -494,11 +490,11 @@ function childRows(context: TableContext, site: DataSite, run: Runner, capabilit
 	return freeze({
 		list: reading(site, context, capability, async (options?: unknown) => {
 			const grant = namedRef(context, capability, parent)
-			return listRows(context, run, parentPredicate(context, grant), visibleFor(context.model, grant.action), options, [key], soleReach(grant.action))
+			return listRows(context, run, refRows(context, grant), visibleFor(context.model, grant.action), options, [key], soleReach(grant.action))
 		}),
 		all: reading(site, context, capability, async (options?: unknown) => {
 			const grant = namedRef(context, capability, parent)
-			return allRows(context, run, parentPredicate(context, grant), visibleFor(context.model, grant.action), options, [key], soleReach(grant.action))
+			return allRows(context, run, refRows(context, grant), visibleFor(context.model, grant.action), options, [key], soleReach(grant.action))
 		}),
 		get: reading(site, context, capability, async (id: unknown) => {
 			const grant = namedRef(context, capability, parent)
@@ -531,13 +527,27 @@ function containedRows(context: TableContext, site: DataSite, run: Runner, capab
 	return freeze({
 		list: reading(site, context, capability, async (options?: unknown) => {
 			const grant = namedRef(context, capability, dimension)
-			const scope = refScope(context, context.model, context.model.chain, grant, new Date())
-			return listRows(context, run, scope, visibleFor(context.model, grant.action), options, [keyOf(context.model)], soleReach(grant.action))
+			return listRows(
+				context,
+				run,
+				refRows(context, grant),
+				visibleFor(context.model, grant.action),
+				options,
+				[keyOf(context.model)],
+				soleReach(grant.action),
+			)
 		}),
 		all: reading(site, context, capability, async (options?: unknown) => {
 			const grant = namedRef(context, capability, dimension)
-			const scope = refScope(context, context.model, context.model.chain, grant, new Date())
-			return allRows(context, run, scope, visibleFor(context.model, grant.action), options, [keyOf(context.model)], soleReach(grant.action))
+			return allRows(
+				context,
+				run,
+				refRows(context, grant),
+				visibleFor(context.model, grant.action),
+				options,
+				[keyOf(context.model)],
+				soleReach(grant.action),
+			)
 		}),
 		insert: writing(
 			site,

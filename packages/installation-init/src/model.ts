@@ -15,6 +15,7 @@ import type { InstallationSecrets } from './secrets'
 import {
 	IAM_OAUTH_CONFIG_VARIABLE,
 	IAM_OIDC_CLIENT_SECRET_VARIABLE,
+	IAM_OIDC_REQUIRED_CLAIMS_VARIABLE,
 	OPERATIONS_OAUTH_RESOURCE_VARIABLE,
 	type PlatformService,
 } from './service-environment'
@@ -35,10 +36,11 @@ export type PlatformBucket = 'runLogs' | 'operationsBlobs'
 export type GeneratedSecret = keyof InstallationSecrets
 
 /**
- * When a variable is written at all: always, or only when the installation uses what it configures. `provider-option`
+ * When a variable is written at all: always, or only when the installation uses what it configures. `oidc-claims` is
+ * OIDC whose operator names the claims a sign-in must carry. `provider-option`
  * is a provider's own variable written only when the operator gives that provider's option.
  */
-export type VariableCondition = 'oidc' | 'email' | 'oauth' | 'provider-option'
+export type VariableCondition = 'oidc' | 'oidc-claims' | 'email' | 'oauth' | 'provider-option'
 
 /**
  * One variable a service reads, by kind (ADR-0092):
@@ -189,6 +191,7 @@ export const platformInstallationModel = (input: PlatformInstallationModelInput)
 					bringUp('OIDC_ISSUER', { when: 'oidc' }),
 					bringUp('OIDC_CLIENT_ID', { when: 'oidc' }),
 					bringUp(IAM_OIDC_CLIENT_SECRET_VARIABLE, { sensitive: true, when: 'oidc' }),
+					bringUp(IAM_OIDC_REQUIRED_CLAIMS_VARIABLE, { when: 'oidc-claims' }),
 					generated('FABRIKA_IAM_SIGNING_KEYS', 'signingKeys'),
 					generated('FABRIKA_IAM_RPC_KEY', 'rpcKey'),
 					generated('FABRIKA_IAM_PROXY_KEY', 'proxyKey'),

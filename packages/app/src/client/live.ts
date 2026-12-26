@@ -103,6 +103,11 @@ export interface LiveQueries {
 	 * person comes back, and before each round of a page without a connection.
 	 */
 	whose?(): Promise<WhosePage>
+	/**
+	 * Learns the person whom no read of the caller document named yet, with each round of the clock while nothing says that
+	 * the page may be another person's. `again` where somebody signed in since.
+	 */
+	named?(again: boolean): Promise<void>
 }
 
 export interface LivePorts {
@@ -199,6 +204,8 @@ class Run {
 	#status = OFF
 	#link: Link | null = null
 	#failures = 0
+	/** How many times in a row the hub refused the page as one whose access ended, without a hello between. */
+	#removals = 0
 	#parked: Parked | null = null
 	/** The hub said hello before, so the next hello is after a gap. */
 	#greeted = false
@@ -337,6 +344,8 @@ class Run {
 		}
 		const signedIn = this.#signedIn
 		this.#signedIn = false
+		// Whose page this is stays open where nobody answered; then only `whose` may say it.
+		if (!this.#doubt) void this.queries.named?.(again || signedIn)
 		const heardAt = this.#link?.heardAt ?? at
 		const asked = new Set<string>()
 		const [told, underWay] = [new Set<string>(), new Set<string>()]
@@ -511,6 +520,7 @@ class Run {
 				const signedIn = this.#parked === 'signed-out'
 				const gap = this.#greeted
 				this.#parked = null
+				this.#removals = 0
 				this.#greeted = true
 				if (frame.version !== null && this.#release !== null && frame.version !== this.#release) this.#newVersion = true
 				// An external person is not told that something changed while they were away. The hub tells anybody else what did
@@ -610,9 +620,14 @@ class Run {
 			return
 		}
 		if (code === LIVE_CLOSE.removed) {
-			// Also before a hello: what the page shows may be from before the application took the access away.
-			this.#wipe()
-			this.#retry(TAKEN_BACK_MS + this.ports.random() * SOON_MS)
+			// Also before a hello: what the page shows may be from before the application took the access away. Refused again, as
+			// when the clocks differ by more, the page waits longer each time and only reads: it was emptied once, and every
+			// request was decided since.
+			if (this.#removals === 0) this.#wipe()
+			else void this.#read(false)
+			const longer = this.#removals === 0 ? 0 : WAITS_MS[this.#removals - 1] ?? LATER_MS
+			this.#removals++
+			this.#retry(TAKEN_BACK_MS + longer + this.ports.random() * SOON_MS)
 			this.#told()
 			return
 		}
