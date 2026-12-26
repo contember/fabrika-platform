@@ -62,7 +62,7 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [166](166-the-ui-kit-has-no-prop-or-token-for-common-layout-rules.md) — `DataTable`, `PageHeader` and `Checkbox` lack a prop, a wrapped column breaks inside words, and many layout rules read no token.
 - [167](167-a-mutations-mutate-is-new-every-render-and-the-screen-test-dom-empties-a-form.md) — `mutate` cannot drive an effect, and there is no `useQueries`.
 - [168](168-the-error-union-drops-the-refusals-type.md) — A failed challenge reads as any 400, and issue codes are dropped.
-- [169](169-app-dev-runs-no-cron-job-and-the-stand-in-iam-lists-no-invitation.md) — `app dev` runs cron jobs only from the seed or a `then` kick, and the stand-in IAM lists no open invitation.
+- [169](169-the-stand-in-iam-lists-no-invitation.md) — the stand-in IAM's `listMembers` lists no open invitation, under `app dev` and in the test kit.
 - [170](170-a-column-write-scoped-update-cannot-bump-the-version.md) — A raw UPDATE under a column's write action is refused when it also bumps `version`.
 - [172](172-a-list-of-values-cannot-show-each-values-last-sign-in.md) — A last sign-in per value needs one call per row and `members.manage`; needs a privacy decision.
 - [173](173-the-skills-test-recipes-leak-a-files-globals-and-render-outside-act.md) — The `fetch` stand-in recipe leaks under `--isolate`, and the screen example renders outside `act`.

@@ -6,9 +6,11 @@ import type { MemoryHandoff } from '@fabrika/email/memory'
 import type { AnyContract, DimensionOf } from '../contract/define'
 import type { ContractImplementation } from '../implement/implement'
 import { mailKeyPrefix } from '../jobs/mail'
+import type { JobRunResult } from '../jobs/runner'
+import { type CronSchedule, isDueAt, isEveryMinute, parseCron } from '../jobs/schedule'
 import type { PersonTestCaller, TestCaller } from './caller'
 import { passingChallenge, TURNSTILE_TEST_TOKEN } from './challenge'
-import { bootTestKit, type TestKit, type TestKitOptions } from './kit'
+import { bootTestKit, type KickedRuns, type TestKit, type TestKitOptions } from './kit'
 import type { SentInvitation, TestMembership } from './membership'
 
 /** Someone the author clicks through the application as: a person the seed made with `dev.testCaller`. */
@@ -92,8 +94,25 @@ export interface DevOutside {
  */
 export type DevSeed<C extends AnyContract> = (dev: TestKit<C>, outside: DevOutside) => Promise<DevSeedResult<C>> | DevSeedResult<C>
 
+/** A `c.cron` job of the contract and its schedule, for `fabrika app dev` to run it on. */
+export interface DevCronJob {
+	readonly name: string
+	/** The schedule is due in every minute. */
+	readonly everyMinute: boolean
+	/** Whether the schedule is due in the UTC minute that holds `at`. */
+	isDueAt(at: Date): boolean
+	/**
+	 * One run, as `kit.runJob` runs it, except that it waits for no kicked run, as a schedule does not: it is `skipped`
+	 * while another run holds its lease. It ends early, as `stopped`, when `signal` aborts.
+	 */
+	run(signal: AbortSignal): Promise<JobRunResult>
+}
+
 export interface DevKit<C extends AnyContract> {
 	readonly kit: TestKit<C>
+	/** The contract's cron jobs; the framework's own file jobs are not among them. */
+	cronJobs(): readonly DevCronJob[]
+	readonly kicked: KickedRuns
 	/** The person `value` is when this kit made it; `undefined` for any other value. */
 	personOf(value: unknown): PersonTestCaller | undefined
 	/** The roles a caller of this kit holds now: its grants, with what the application assigned and revoked through IAM. */
@@ -118,7 +137,7 @@ const isPerson = (caller: TestCaller): caller is PersonTestCaller => caller.kind
  * (`TURNSTILE_TEST_TOKEN`) at every call; any other token is single use, as deployed.
  */
 export function devKit<C extends AnyContract>(app: ContractImplementation<C>, options: Omit<TestKitOptions, 'membership'> = {}): DevKit<C> {
-	const { kit, standIn, callerOf } = bootTestKit(app, { challengeFetch: passingChallenge, ...options }, {
+	const { kit, standIn, callerOf, runScheduledJob, kicked } = bootTestKit(app, { challengeFetch: passingChallenge, ...options }, {
 		repeatableChallengeToken: TURNSTILE_TEST_TOKEN,
 	})
 	if (standIn === null) {
@@ -126,6 +145,17 @@ export function devKit<C extends AnyContract>(app: ContractImplementation<C>, op
 	}
 	return Object.freeze({
 		kit,
+		kicked,
+		cronJobs: () =>
+			Object.entries(kit.artifact.jobs).map(([name, job]): DevCronJob => {
+				const schedule = scheduleOf(name, job.schedule)
+				return {
+					name,
+					everyMinute: isEveryMinute(schedule),
+					isDueAt: (at) => isDueAt(schedule, at),
+					run: (signal) => runScheduledJob(name, { signal, quietSkip: true }),
+				}
+			}),
 		personOf(value: unknown): PersonTestCaller | undefined {
 			const caller = callerOf(value)
 			return caller !== undefined && isPerson(caller) ? caller : undefined
@@ -138,6 +168,14 @@ export function devKit<C extends AnyContract>(app: ContractImplementation<C>, op
 			return kit.mail.handoffs.map((handoff, index) => devMail(handoff, index + 1, prefix))
 		},
 	})
+}
+
+function scheduleOf(job: string, expression: string): CronSchedule {
+	const schedule = parseCron(expression)
+	if (schedule === null) {
+		throw new Error(`job '${job}' has a schedule boot refuses`)
+	}
+	return schedule
 }
 
 function devMail(handoff: MemoryHandoff, id: number, prefix: string): DevMail {

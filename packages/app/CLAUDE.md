@@ -53,6 +53,7 @@ bun test src/__tests__/multipart.test.ts        # the streaming multipart reader
 bun test src/__tests__/mutation-kick.test.ts    # a mutation's ctx.kick: a run after the commit, nothing on a refusal, stopKicks (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/claim-rearm.test.ts      # a claim re-arms its job from its own eligibility, on Postgres and under the Cloudflare alarm (Postgres half needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/test-kit-due-jobs.test.ts # kit.runDueJobs: wakes due within a window run once through the alarm's scheduler (SQLite; FABRIKA_TEST_POSTGRES_URL adds Postgres)
+bun test src/__tests__/dev-kit-cron.test.ts      # devKit's cronJobs: when each is due, a run beside a kicked one (SQLite)
 bun test src/__tests__/job-mail.test.ts         # ctx.mail: the kit's stand-in, prefixed keys, the installation's and the own transport, an installation without mail, fail-closed boot (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/jobs.test.ts             # the job runner: leases, fenced writes, retries (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/error-reports.test.ts    # what a report carries: scrubbing, frames, causes, caps; crash reports of both adapters

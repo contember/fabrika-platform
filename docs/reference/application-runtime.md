@@ -2366,7 +2366,14 @@ const api = createClient(contract, 'api', { fetch: kit.browser(editor) })
   language or IAM's own wording, with the dev accept route as its link and this server's address as `{{appUrl}}`. The
   page around it keeps the application's language and offers the row's accept (or continue-as) button, since a link
   inside the frame opens nothing. Every request the process sends to `https://outbox.invalid` (`DEV_OUTBOX_ORIGIN`, the dev outbox, for another outside service) is captured, answered
-  200 and listed in a section of its own. A `ctx.kick` starts its job; cron schedules do not run.
+  200 and listed in a section of its own. A `ctx.kick` starts its job.
+  Once the seed is done, the contract's cron jobs run in the UTC minute their schedules name (`devKit`'s `cronJobs()`,
+  `packages/cli/src/app-dev-cron.ts`), each run as `kit.runJob` runs it, but beside a kicked run instead of after it:
+  one run of a job at a time, two jobs at once, a due job waiting for a place until its minute ends, and no catching up
+  on minutes the machine slept through. `--cron=<job>`, repeatable, runs the named jobs only and `--no-cron` none. A stop
+  waits five seconds for running jobs, kicked ones too, and then aborts them (`JobRunOptions.signal`); the process ends
+  within six seconds. The framework's own file jobs do not
+  run.
   What the seed throws is printed with its stack, and so is what a request's 5xx or a job attempt threw
   (`BootOptions.revealHandlerErrors`), after the log line that names its code and reason. A seed module (`--seed`, or `dev/seed.ts`)
   default-exports a `DevSeed`: it gets the kit and `DevOutside`, whose `outbox()` reads the dev outbox and `mails()`

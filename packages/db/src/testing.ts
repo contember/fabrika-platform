@@ -82,6 +82,11 @@ export interface TestDatabaseOptions {
 	 * default. Once one file of a process gave up, every later one fails at once.
 	 */
 	readonly connectionWaitMs?: number
+	/**
+	 * How many connections the application's data layer may hold at once: 2 by default, as a test does one thing at a
+	 * time. More is for a server that runs jobs beside requests; Bun's pool opens them all at once.
+	 */
+	readonly runtimeConnections?: number
 }
 
 /**
@@ -187,10 +192,10 @@ export function openTestPostgres(options: PostgresOptions): Database {
 }
 
 /** The runtime role's database of a test database, through the driver `FABRIKA_TEST_POSTGRES_DRIVER` selects. */
-function openRuntimeDatabase(runtimeUrl: string, schema: string): Database {
+function openRuntimeDatabase(runtimeUrl: string, schema: string, max: number): Database {
 	const url = pooledTestUrl(runtimeUrl)
-	if (!testUsesPostgresJs()) return openPostgres({ url, schema, max: RUNTIME_CONNECTIONS })
-	const client = lazyPostgresJs(url, { max: RUNTIME_CONNECTIONS })
+	if (!testUsesPostgresJs()) return openPostgres({ url, schema, max })
+	const client = lazyPostgresJs(url, { max })
 	return openHyperdrive({ schema, client: () => client, end: () => client.end() })
 }
 
@@ -506,7 +511,10 @@ export async function testDatabase(options: TestDatabaseOptions): Promise<TestDa
 	const waitMs = options.connectionWaitMs ?? DEFAULT_CONNECTION_WAIT_MS
 	let opened: OpenedTestDatabase
 	try {
-		opened = await withConnectionCapacity(() => openTestDatabase(url, migrationsDirectory(options.migrations)), { waitMs })
+		opened = await withConnectionCapacity(
+			() => openTestDatabase(url, migrationsDirectory(options.migrations), options.runtimeConnections ?? RUNTIME_CONNECTIONS),
+			{ waitMs },
+		)
 	} catch (error) {
 		if (!(error instanceof ConnectionCapacityError)) throw error
 		// The next file of this run would wait as long again for the same full database.
@@ -724,7 +732,7 @@ interface OpenedTestDatabase extends TestConnections {
 	readonly catalog: readonly CatalogColumn[]
 }
 
-/** The runtime role's connections of a test database: a job's fenced write and its cancellation each need one. */
+/** The runtime role's connections of a test's database: a job's fenced write and its cancellation each need one. */
 const RUNTIME_CONNECTIONS = 2
 
 /**
@@ -734,7 +742,7 @@ const RUNTIME_CONNECTIONS = 2
 export const TEST_DATABASE_CONNECTIONS = 2 + RUNTIME_CONNECTIONS
 
 /** A fresh family of the database `home`. */
-function testFamily(url: string, directory: string, home: string): TestFamily {
+function testFamily(url: string, directory: string, home: string, runtimeConnections: number): TestFamily {
 	const appId = `test-${home}-${randomHex()}${randomHex()}`
 	const schema = applicationSchema(appId)
 	const runtimeUrl = applicationRuntimeUrl(url, appId)
@@ -750,7 +758,7 @@ function testFamily(url: string, directory: string, home: string): TestFamily {
 		// The seeder's writes fire the application's triggers, which name its tables without the schema: it connects with the
 		// schema as its search_path, as the data layer and the migration runner do, so a trigger resolves names as at runtime.
 		seeder: new SQL({ url: runtimeUrl, adapter: 'postgres', max: 1, prepare: false, connection: { search_path: schema } }),
-		database: openRuntimeDatabase(runtimeUrl, schema),
+		database: openRuntimeDatabase(runtimeUrl, schema, runtimeConnections),
 	}
 }
 
@@ -759,7 +767,7 @@ function testFamily(url: string, directory: string, home: string): TestFamily {
  * meets a pool that cannot connect: a refused connection there would read as a failed case. Whatever fails, nothing it
  * opened stays open.
  */
-async function openTestDatabase(url: string, directory: string): Promise<OpenedTestDatabase> {
+async function openTestDatabase(url: string, directory: string, runtimeConnections: number): Promise<OpenedTestDatabase> {
 	const admin = new SQL({ url, adapter: 'postgres', max: 1, prepare: false })
 	let lock: ReservedSQL | undefined
 	let home: string
@@ -767,7 +775,7 @@ async function openTestDatabase(url: string, directory: string): Promise<OpenedT
 	try {
 		lock = await admin.reserve()
 		home = await databaseId(lock)
-		connections = { ...testFamily(url, directory, home), admin, lock }
+		connections = { ...testFamily(url, directory, home, runtimeConnections), admin, lock }
 	} catch (error) {
 		lock?.release()
 		await admin.close()

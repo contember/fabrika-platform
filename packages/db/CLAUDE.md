@@ -385,7 +385,8 @@ by type.
   cleanup step even when one throws. `FABRIKA_TEST_POSTGRES_URL` is a provisioning credential: it must be able to
   create roles (a superuser, or `CREATEROLE` with `CREATE` on the database). A family the kit cannot administer (another provisioner's) is left to its creator.
 - **A test database holds at most `TEST_DATABASE_CONNECTIONS` (4) and never fails a case for want of one** (ADR-0043).
-  One provisioning connection holds the lock and reads the CHECK constraints, the seeder has one, the runtime role two;
+  One provisioning connection holds the lock and reads the CHECK constraints, the seeder has one, the runtime role two
+  (`runtimeConnections` lets a server that runs jobs beside requests, `fabrika app dev`, have more);
   migrating, reading the catalog and the drop borrow one more each, one at a time. `openTestDatabase` opens the first
   connection of every pool before the first case (`openFirstConnection`): Bun's pool then makes a statement wait for
   an open connection when the database refuses another. A refusal while it opens (SQLSTATE 53300) closes everything it
