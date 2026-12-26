@@ -3,6 +3,7 @@ import type { GrantRequestDto } from '@fabrika/iam-contract'
 import { Fragment, type ReactNode, useCallback, useEffect, useState } from 'react'
 import { ApprovalPlansSection } from '../../components/ApprovalPlansSection'
 import { GrantRequests } from '../../components/GrantRequests'
+import { reloadable } from '../../components/Reloadable'
 import { ReviewLink } from '../../components/ReviewLink'
 import { Chip, RunStatus, Status } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
@@ -43,7 +44,7 @@ export default createPage()
 		}
 	})
 	.route('/approvals')
-	.render(({ data, invalidate }) => <ApprovalsPage {...data} refresh={invalidate} />)
+	.render(reloadable(({ data, invalidate }) => <ApprovalsPage {...data} refresh={invalidate} />))
 
 /**
  * The page holds the grant requests itself: one decided in place leaves the list, and the tally, the section count and

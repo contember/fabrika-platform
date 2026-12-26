@@ -166,8 +166,12 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   (`tests/browser/operations-outage-isolation.test.ts`). A failed code chunk is no outage: both screens reload the
   page once for it (`useChunkRetry`, `lib/chunk-retry.ts`).
 - **An error screen's Retry button is `location.reload()`**, which the router leaves to the browser since 0.0.17
-  (`dom/retry-buttons.test.tsx`). `@buzola/router` stays at 0.0.30 until the pages handle `reloadError`: from 0.0.31 a
-  failed `invalidate` keeps the old data without a word, so a page that polls on its data would stop polling.
+  (`dom/retry-buttons.test.tsx`).
+- **A failed reload keeps the page** (the router's `reloadError`), with the unsaved input in it. Every page with a loader
+  renders through `reloadable` (`components/Reloadable.tsx`), which says so and offers another try; a test holds each page
+  to it. A failed reload leaves the same data, so an effect that polls on the data also depends on `useReload()`, and stops once
+  the reload was refused (403, 404)
+  (`dom/failed-reload.test.tsx`).
 - **The Access rail is five items and stays five: Overview · Users · Credentials · Permissions · Audit.** Each answers
   a different question: what is the state of access, who are the people, what gets in without a person, what does a
   grant mean, what happened. External applications, set once, is a Settings tile. It was seven pages that cut the same

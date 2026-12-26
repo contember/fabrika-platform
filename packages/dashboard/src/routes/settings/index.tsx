@@ -1,6 +1,7 @@
 import { createPage, Link } from '@buzola/router'
 import { useEffect, useState } from 'react'
 import { api as iam } from '../../access/lib/api'
+import { reloadable } from '../../components/Reloadable'
 import { type Lamp, Status } from '../../components/Status'
 import { api } from '../../lib/api'
 import { visibleSettings } from '../../lib/console-access'
@@ -68,7 +69,7 @@ export default createPage()
 		return { groups: visibleSettings(await consoleSession()) }
 	})
 	.route('/settings')
-	.render(({ data }) => (
+	.render(reloadable(({ data }) => (
 		<>
 			<div className="page-head">
 				<h1>Settings</h1>
@@ -85,7 +86,7 @@ export default createPage()
 				</section>
 			))}
 		</>
-	))
+	)))
 
 function SettingsTile({ page }: { page: SettingsPage }) {
 	const state = useTileState(page.to)

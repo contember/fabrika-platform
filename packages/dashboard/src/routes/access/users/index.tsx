@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { api } from '../../../access/lib/api'
 import { Icon } from '../../../components/Icon'
 import { QuerySearch } from '../../../components/QuerySearch'
+import { reloadable } from '../../../components/Reloadable'
 import { Chip, PrincipalStatus } from '../../../components/Status'
 import { EmptyState, Table } from '../../../components/Table'
 import { When } from '../../../components/When'
@@ -42,7 +43,7 @@ export default createPage()
 		return { users: principals.items }
 	})
 	.route('/access/users')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const [status, setStatus] = useState('')
 		const [query, setQuery] = useState('')
 		const [showDisabled, setShowDisabled] = useState(false)
@@ -139,4 +140,4 @@ export default createPage()
 				</Table>
 			</>
 		)
-	})
+	}))

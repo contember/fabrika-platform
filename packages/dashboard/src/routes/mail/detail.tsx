@@ -3,6 +3,7 @@ import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { useState } from 'react'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
+import { reloadable } from '../../components/Reloadable'
 import { Chip } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import { api, type MailContentDto, type MailMessageContentDto, type MailMessageDetailDto } from '../../lib/api'
@@ -20,7 +21,7 @@ export default createPage()
 	.params({ id: 'string' })
 	.loader(async ({ params }) => ({ message: await api.mail.messages.get({ id: params.id }) }))
 	.route('/mail/:id')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const { message } = data
 		const access = useConsoleAccess()
 		const manages = access === null || holdsGlobally(access, CONTROL_ACTIONS.MAIL_MANAGE)
@@ -75,7 +76,7 @@ export default createPage()
 				{manages && message.requeueable && <Requeue message={message} onDone={invalidate} />}
 			</>
 		)
-	})
+	}))
 
 /** What the recipient sees, or why the page does not show it. */
 export function MailContent({ content, sender }: { content: MailContentDto; sender: string }) {

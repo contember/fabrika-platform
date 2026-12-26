@@ -15,6 +15,7 @@ import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { DecisionFailureNotice, StepUpHint } from '../../components/DecisionFailureNotice'
 import { Icon, type IconName } from '../../components/Icon'
 import { PasskeyCheckPrompt } from '../../components/PasskeyCheckPrompt'
+import { reloadable } from '../../components/Reloadable'
 import { SearchField } from '../../components/SearchField'
 import { Chip, RunStatus, Status } from '../../components/Status'
 import { Table } from '../../components/Table'
@@ -58,7 +59,7 @@ export default createPage()
 		return { approval, me: session.principal?.id ?? null }
 	})
 	.route('/approvals/:id')
-	.render(({ data, invalidate }) => <ApprovalPage approval={data.approval} me={data.me} onDecided={invalidate} />)
+	.render(reloadable(({ data, invalidate }) => <ApprovalPage approval={data.approval} me={data.me} onDecided={invalidate} />))
 
 /**
  * The page answers "what do I do here" first: while the run waits, the decision plate stands under the head, and the
