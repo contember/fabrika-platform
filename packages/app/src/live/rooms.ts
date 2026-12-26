@@ -165,7 +165,8 @@ export class Rooms {
 		this.#spoke.set(connection.id, now)
 		if (frame.type === 'page') {
 			socket.keep({ ...connection, visible: frame.visible, hidden: frame.hidden === true ? true : undefined })
-			if (!isKnown(connection) || (connection.hidden === true) !== (frame.hidden === true)) {
+			// An external person is not among those online.
+			if (!connection.external && (!isKnown(connection) || (connection.hidden === true) !== (frame.hidden === true))) {
 				if (frame.hidden === true) this.#left.delete(connection.principal)
 				this.#changed.add(ONLINE_ROOM)
 			}

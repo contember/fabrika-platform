@@ -313,9 +313,12 @@ class Run {
 		this.#link?.socket.send(text)
 	}
 
-	/** Tells the hub, where it wants to know, whether the person looks at the page, and whether the others may see them. */
+	/**
+	 * Tells the hub, where it wants to know, whether the person looks at the page, and whether the others may see them. One
+	 * that did not greet the page yet is told once it does.
+	 */
 	seen(): void {
-		if (this.#looks) this.say(JSON.stringify({ type: 'page', visible: this.#visible, ...(this.hides() ? { hidden: true } : {}) }))
+		if (this.#looks && this.#link !== null && this.#link.id !== null) this.say(JSON.stringify({ type: 'page', visible: this.#visible, ...(this.hides() ? { hidden: true } : {}) }))
 	}
 
 	/** When the hub was last heard, by the page's clock. */
