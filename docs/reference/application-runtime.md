@@ -1574,7 +1574,7 @@ get: r.query({
 - **The key of a repeat.** The proxy takes `idempotency_key` out of the input and sends `Idempotency-Key: mcp-<digest>` of
   the grant, the tool and the key. A request that comes no other way than before keeps the key it sent.
 - **What a call answers.** The answer as `structuredContent` and the same JSON as text. A tool that does not exist and one
-  outside the grant are both `-32602`, `unknown tool`. A 4xx of the application is a result with `isError`: its error's
+  outside the grant are both `-32602`, `unknown tool`, and a grant that is no longer valid is a 401 whatever the name. A 4xx of the application is a result with `isError`: its error's
   type and message, or the fields its input schema refused and what is wrong with each by the schema's code, never its
   message: one the application wrote may repeat the refused value. A 5xx, a redirect or no answer is `unavailable`, and a
   mutation's says that the change may have been made. A procedure that answered nothing (an optional output) is a result
@@ -1583,6 +1583,8 @@ get: r.query({
   either size the tool's error says to ask for less. A message over 1 MiB is a 413. A grant sends at most 120 requests
   and 30 mutations a minute, counted in the memory of each proxy instance, so a proxy of several instances lets more
   through; over it the answer is a 429 with `Retry-After`.
+- **The proxy's log.** A refused call is a `deny` line as the same request sent directly is, with the method and path of the
+  procedure, the tool, the grant and the reason, which the client is not told. A 429 is a line of its own.
 - **In a test**, `kit.fetch` of `/mcp` with the token of `kit.agentGrant` is answered by the same service.
 - **The approval** shows a new tool as a widening with its whole description, the names and texts of its input and the
   origins and services it calls, a changed one as a line that widens nothing, and a removed one as a narrowing. A new tool

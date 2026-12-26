@@ -71,7 +71,7 @@ import {
 	transportPolicy,
 } from './headers'
 import type { DelegationIssuer, IamGateway } from './iam'
-import { type LogFields, type ProxyLogger, redactPath, silentLogger } from './log'
+import { type LogFields, type ProxyLogger, redactPath, requestFields, silentLogger } from './log'
 import { formatOAuthBearerChallenge, isApplicationEntry, type ManifestEndpointRow, type ProxyApp, type ProxyManifest } from './manifest'
 import { createMcpService, type ForwardToUpstream, MCP_SERVICE_PATH, servesMcp } from './mcp'
 import { admitsAgent, AGENT_METADATA_PATH, findOAuthMetadata, OAUTH_METADATA_VERIFY_PATH, oauthMetadataResponse } from './oauth'
@@ -150,7 +150,7 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 		logger,
 		now: config.now ?? (() => Math.floor(Date.now() / 1000)),
 		allowed: allowHeaders,
-		refuse: (denial, app, forwarded) => denied(logger, requestFields(app, forwarded), denial, { asPage: false, brand }),
+		refuse: (denial, fields) => denied(logger, fields, denial, { asPage: false, brand }),
 	})
 
 	return async (request: Request): Promise<Response> => {
@@ -293,16 +293,6 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 		} catch {
 			return BASE_HEADER_POLICY
 		}
-	}
-}
-
-function requestFields(app: ProxyApp, forwarded: ForwardedRequest): LogFields {
-	return {
-		requestId: forwarded.requestId,
-		app: app.id,
-		host: forwarded.url.host,
-		method: forwarded.method,
-		path: redactPath(forwarded.url.pathname),
 	}
 }
 
