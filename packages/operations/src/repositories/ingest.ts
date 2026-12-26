@@ -65,7 +65,14 @@ export abstract class ErrorIngestRepository {
 					SELECT CASE
 						WHEN issue.status = 'resolved'
 							AND (issue.resolved_in_release IS NULL
-								OR (occurrence.release IS NOT NULL AND occurrence.release <> issue.resolved_in_release))
+								OR EXISTS (
+									SELECT 1 FROM releases seen
+									JOIN releases resolved ON resolved.source_id = seen.source_id
+									WHERE seen.source_id = occurrence.source_id
+										AND seen.release_name = occurrence.release
+										AND resolved.release_name = issue.resolved_in_release
+										AND seen.created_at > resolved.created_at
+								))
 							THEN 'regressed'
 						WHEN issue.status = 'ignored'
 							AND (
