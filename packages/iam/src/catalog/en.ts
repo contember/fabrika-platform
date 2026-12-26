@@ -101,6 +101,11 @@ export const en: Catalog = {
 				}
 			},
 		},
+		wrongAccount: {
+			title: 'Sign in with your company account',
+			text: 'This account belongs to no organization that may sign in here.',
+			another: 'Choose another account',
+		},
 		invalidLink: {
 			title: 'Link unavailable',
 			text: 'This link is invalid, expired, or already used.',

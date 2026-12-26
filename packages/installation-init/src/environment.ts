@@ -103,6 +103,24 @@ export async function environmentVariables(
 }
 
 /**
+ * The names of the secrets an Environment holds; GitHub never gives the values back. A missing repository or Environment
+ * holds none. Any other failure throws: a caller that took it for an empty list would replace keys in use.
+ */
+export async function environmentSecretNames(repo: string, environment: string, gh: GhAttempt = attempt): Promise<readonly string[]> {
+	const path = `repos/${repo}/environments/${environment}/secrets`
+	const result = await gh({ command: 'gh', args: ['api', '--paginate', path, '--jq', '.secrets[].name'], cwd: ANCHOR })
+	if (result.exitCode !== 0) {
+		const status = ghHttpStatus(result)
+		if (status === 404) return []
+		throw new Error(
+			`\`gh api ${path}\` failed (${status === undefined ? `exit code ${result.exitCode}` : `HTTP ${status}`}). `
+				+ `It reads which secrets the Environment holds, and needs a \`gh\` login that administers ${repo}.`,
+		)
+	}
+	return result.stdout.split('\n').map((name) => name.trim()).filter((name) => name !== '')
+}
+
+/**
  * Idempotent create, carrying the deployment-branch policy MERGED over whatever protection rules the
  * environment already has — a PUT replaces the whole object, so a reviewer or wait timer the operator
  * added by hand would otherwise be dropped by the next `init`. A plan that does not offer protection

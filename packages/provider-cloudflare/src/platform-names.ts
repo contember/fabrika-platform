@@ -125,6 +125,9 @@ export const parseNamePrefix = (raw: string | undefined): string => {
 /** The env oblaka provisions an environment into: the installation's prefix before it. `local` is never prefixed. */
 export const remoteEnvironment = (namePrefix: string, env: string): string => env === 'local' ? env : `${namePrefix}${env}`
 
+/** The name of an application's container before oblaka's environment prefix. */
+export const serviceContainerName = (appId: string): string => `${appId}-service`
+
 /** oblaka's default state namespace of an application is `<namePrefix><app id>-state` (`provider.ts`). */
 export const STATE_NAMESPACE_SUFFIX = '-state'
 

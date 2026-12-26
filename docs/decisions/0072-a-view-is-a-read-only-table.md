@@ -56,8 +56,9 @@ a scope over them is as sound as that SQL.
    equalities. On a child view's statement it admits no other reach but `true`: no equality, value list or relation
    row over the view's own columns, except the view's own access term ([ADR-0076](0076-an-access-view-decides-the-rows-a-relation-reaches.md)): `V.<key> in (select A.<row> from A
    where …)` for an access view the view declares, in the union beside the parent subquery. The subquery counts apart from the nesting bound of the parent's predicate, so a
-   view's scope nests at most one deeper than its parent's. `ctx.sql.scope` renders no
-   `Ref` or `Within` of a child view: its fragment holds column tests only, and no column of the view places a row.
+   view's scope nests at most one deeper than its parent's. `ctx.sql.scope` renders a
+   `Ref` or `Within` of a child view as that same subquery, for a read on a site that declares `sql: 'read'`; a writing
+   site is refused it, since no column of the view places a row.
 5. **Writes are refused at the type level and at run time.** The policy types allow only `actions.read`, `appRead`,
    `appCount`, column `read` actions and, on a child view, `when`; `insert`, `update`, `version`, `createdBy`, `queue`, `files` and
    column `write` are refused by the one parse, so the static reader refuses them from source. Its handles' `insert`,

@@ -1,6 +1,7 @@
 // The order the platform is brought up and upgraded in, and what stops a run before it changes anything. Azure, the
 // vaults and DNS are in memory; every effect is recorded in the order it happened.
 
+import type { InstallationAuthentication } from '@fabrika/installation-init'
 import { describe, expect, test } from 'bun:test'
 import { armResourcePath, AzureError } from '../azure/arm'
 import type { BoundHost, JobExecution } from '../azure/container-apps'
@@ -11,7 +12,7 @@ import type { AzureCoordinates } from '../installation/coordinates'
 import { DEPLOYER_ACTIONS } from '../installation/deployer'
 import type { AzureGroupTemplate } from '../installation/group-template'
 import { azureProxyCertificateName } from '../installation/platform-proxy'
-import { AZURE_RECORD_SECRET } from '../installation/record'
+import { AZURE_RECORD_SECRET, parseAzureRecord } from '../installation/record'
 import { runAzurePlatform } from '../installation/run'
 import { armError, FAKE_SCOPE, fakeArm } from './helpers/fake-arm'
 
@@ -226,6 +227,39 @@ describe('an install', () => {
 		expect(await registered(INSTALL)).toEqual(['fabrika-proxy with 3 bound', 'register vozka', 'register propustka'])
 		expect(azure.lines.at(-1)).toContain('`platform admin --provider=azure`')
 		expect(await registered({ kind: 'upgrade' })).toEqual(['fabrika-proxy with 3 bound', 'register vozka', 'register propustka'])
+	})
+
+	test('that stopped before its services goes on, and takes away the claims a sign-in must carry only when told to', async () => {
+		const azure = subscription()
+		const oidc = { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'the-oidc-secret' }
+		const named = { passwordEnabled: false, oidc: { ...oidc, requiredClaims: '{"hd":"example.com"}' } } as const
+		const install = (authentication: InstallationAuthentication, removesRequiredClaims = false): AzurePlatformOperation => ({
+			...INSTALL,
+			bringUp: { authentication, email: { kind: 'none' } },
+			removesRequiredClaims,
+		})
+		const stopping = { images: () => Promise.reject(new Error('the build failed')) }
+		expect(await failure(azure.run(install(named), stopping))).toBe('the build failed')
+		expect(azure.events).toEqual(['record'])
+		const approve = () => Promise.reject(new Error('the operator was asked'))
+		expect(await failure(azure.run(install({ passwordEnabled: false, oidc }), { approve }))).toContain('--remove-oidc-required-claims')
+		expect(azure.events).toEqual([])
+		const recordKey = `fabrikaprod-setup/${AZURE_RECORD_SECRET}`
+		const claims = async (operation: AzurePlatformOperation) => {
+			expect(await failure(azure.run(operation, stopping))).toBe('the build failed')
+			return parseAzureRecord(azure.secrets.get(recordKey)?.value ?? '').bringUp.iam.values['OIDC_REQUIRED_CLAIMS']
+		}
+		expect(await claims(install(named))).toBe('{"hd":"example.com"}')
+		const requiring = azure.secrets.get(recordKey)
+		expect(await claims(install({ passwordEnabled: false, oidc }, true))).toBeUndefined()
+		// Claims written into the record while the question stands count too.
+		const edited = () => {
+			if (requiring !== undefined) azure.secrets.set(recordKey, requiring)
+			return Promise.resolve(true)
+		}
+		expect(await failure(azure.run(install({ passwordEnabled: false, oidc }), { approve: edited }))).toContain('--remove-oidc-required-claims')
+		expect(azure.events).toEqual([])
+		expect(azure.secrets.get(recordKey)).toBe(requiring)
 	})
 
 	test('stops before anything is written or built while a DNS record is missing, and names every one', async () => {

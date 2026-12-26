@@ -1,6 +1,7 @@
 import { createPage } from '@buzola/router'
 import { KeyGrantForm } from '../../../../access/components/KeyGrantForm'
 import { api } from '../../../../access/lib/api'
+import { reloadable } from '../../../../components/Reloadable'
 
 /** Add one grant to an API key, with the composer provisioning uses. The key keeps its secret. */
 export default createPage()
@@ -13,4 +14,4 @@ export default createPage()
 		return { apiKey, apps: apps.items }
 	})
 	.route('/access/credentials/keys/:id/grants/new')
-	.render(({ data }) => <KeyGrantForm key={data.apiKey.principalId} apiKey={data.apiKey} apps={data.apps} />)
+	.render(reloadable(({ data }) => <KeyGrantForm key={data.apiKey.principalId} apiKey={data.apiKey} apps={data.apps} />))

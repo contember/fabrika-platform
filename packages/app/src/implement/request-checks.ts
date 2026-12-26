@@ -3,6 +3,7 @@
 // Worker's static answers run the same ones.
 
 import {
+	type AccessTokenClaims,
 	agentScopeAdmits,
 	type Caller as CallerKind,
 	type ContractArtifact,
@@ -36,6 +37,8 @@ export interface Caller {
 	readonly token: string
 	/** The mount and chain a share-link token is bound to. */
 	readonly link: LinkTokenClaims | null
+	/** The verified token's claims, whose times and affiliation a live connection keeps (ADR-0105). */
+	readonly claims: AccessTokenClaims
 }
 
 /** What verifies the token the proxy injected: IAM's keys, the audience every token must carry, and the actions it may name. */
@@ -175,6 +178,7 @@ export async function authorize(verification: CallerVerification, row: Credentia
 		perms,
 		token,
 		link: verified.claims.link ?? null,
+		claims: verified.claims,
 	}
 }
 

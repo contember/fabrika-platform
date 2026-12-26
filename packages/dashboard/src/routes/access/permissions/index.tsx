@@ -7,6 +7,7 @@ import { api } from '../../../access/lib/api'
 import { appOptionLabel } from '../../../access/lib/app-names'
 import { ConfirmDialog } from '../../../components/ConfirmDialog'
 import { Icon } from '../../../components/Icon'
+import { reloadable } from '../../../components/Reloadable'
 import { EmptyState, Table } from '../../../components/Table'
 import { ApiError } from '../../../lib/api'
 import { fmtDate } from '../../../lib/format'
@@ -59,7 +60,7 @@ export default createPage()
 		return { apps: apps.items, app, roles: roles.items, policies: policies.items, schema }
 	})
 	.route('/access/permissions')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const navigate = useNavigate()
 		// `/roles` already returns the custom ones, but flat and read-only. Drop them and render the
 		// policy rows instead, which carry what it takes to edit them.
@@ -228,7 +229,7 @@ export default createPage()
 					)}
 			</>
 		)
-	})
+	}))
 
 function PolicyRow({ app, policy, actions, onDone }: { app: string; policy: PolicyDto; actions: AppSchemaDto['actions']; onDone: () => void }) {
 	const [editing, setEditing] = useState(false)

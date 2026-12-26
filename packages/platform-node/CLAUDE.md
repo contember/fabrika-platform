@@ -133,8 +133,39 @@ Read this before moving a service onto this driver.
   role's effective ones. The migration lock wait is bounded (`advisoryLockTimeoutMs`): any role may take it. Never
   apply an application's plan as the provisioning credential and never fall back to it: a credential that cannot
   create roles, a schema the migration role does not own, and a widened role are refused. Passwords are HMAC-derived from the provisioning
-  password and sent only as SCRAM verifiers; never put a derived password in SQL text. `apply(db)` grants nothing and
-  exists for the runner's own tests. `dropApplicationDatabase` is for throwaway test databases.
+  password and sent only as SCRAM verifiers; never put a derived password in SQL text. The derivation (`postgresRoleUrl`,
+  `applicationRuntimeUrl`, `applicationRuntimeCredential`) is platform protocol: the Cloudflare deployer hands the
+  runtime role's derived password to Hyperdrive, so changing it breaks every installed application's connection. Each
+  migrate resets both roles' session defaults, the role-wide ones and those for this database (which override them),
+  and gives the runtime role exactly one, `search_path` = its schema, in the same transaction as the reset: through
+  Hyperdrive, which documents no startup parameters, the role's default is the only `search_path` the data layer gets.
+  `apply(db)` grants nothing and exists for the runner's own tests. `dropApplicationDatabase` is for throwaway test databases.
+- **The environment marker** (`PostgresRoleProvisioningOptions.environment`, `environmentMarker`): the schema is per
+  application, so two environments on one database would share it. A caller that names its environment
+  gets `<installation>/<app>@<environment>` as the schema's comment, written by the owner in the transaction that creates
+  the schema and compared on every later provisioning, before either role is touched: a different comment is refused,
+  and so is an unmarked existing schema when `first` is set. A caller without one (Zerops today) neither checks nor
+  writes it. `provisionApplicationDatabase` (`application-postgres-provisioning.ts`) is the deployer's entry point: it
+  reads the bundle's `*.sql` as data (no link followed, regular files only), always passes the marker, and with
+  `runtimePassword: 'keep'` never changes the password of a runtime slot that may log in. In `keep` mode it reads
+  everything that may refuse first (marker, roles used elsewhere, the provisioning role's ADMIN on them, which slot logs
+  in with the derived password) and answers the slot to hand the pooler: the current one, or on a rotated credential
+  the other slot, set to the new derived password before the migration role is reset; a password changed in the
+  database, a disabled login or an unfinished or overtaken rotation is `refused`, having applied and changed nothing.
+  `pooledRole` is the slot the pooler itself says it holds: never taken for the free one, and refused while it is
+  `NOLOGIN`. Without it the role comments decide, which miss a move no deploy recorded. A slot the pooler is about to
+  move to carries `fabrika-prepared` until the move is recorded. `runtimeRole` in the answer is the slot's name in the
+  database; name a role by it, never by `runtime.user`, which is what a client logs in as.
+  `retireApplicationStandby` ends the other slot's login (`NOLOGIN`, no password) only in a later deploy than the one
+  that moved the pooler: it records the move as `fabrika-pooler-since:<ms>` on the active slot's comment and retires once
+  that record is `RETIRE_STANDBY_AFTER_MS` old and no session of the other slot started after it. The ADMIN check runs
+  on Postgres 16 and later only (before 16 a CREATEROLE role alters any role that is not a superuser).
+- **An environment's roles** (`environmentDatabaseRoles(appId, roleScope)`, `PostgresApplicationMigrationsConfig.roleScope`):
+  roles belong to the cluster, so the deployer's entry point names them after the environment, `mig_<id>_<hash>` and
+  two runtime slots `dml_<id>_<hash>`/`dm2_<id>_<hash>` (`ApplicationDatabaseRoles.standby`, granted alike; hash over the application id and the scope, the Cloudflare `<prefix><env>`), never the
+  application's `app_`/`run_` family; the schema stays `app_<id>`. With a marker, `inspectSchemaAndRoles` refuses a role
+  that owns objects or holds privileges in another database (`pg_shdepend`) before either role changes. Zerops passes no
+  scope and keeps its family.
 - **`@fabrika/platform-node/sql` is runtime-neutral.** `sql.ts` reaches only `migration-sql.ts`, `sqlite-sql.ts` (`lexSqlite`, SQLite's lexical rules for
   `ctx.sql` and the checker),
   `sql-names.ts`, `pg-catalog-names.ts`, `migration-classify.ts`, `application-schema.ts` (`applicationDatabaseSchema`,

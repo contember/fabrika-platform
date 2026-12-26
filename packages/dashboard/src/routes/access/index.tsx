@@ -7,6 +7,7 @@ import { auditActionLabel, resourceTypeLabel } from '../../access/lib/audit-labe
 import { shareLinkState } from '../../access/lib/format'
 import { Icon } from '../../components/Icon'
 import { Reading } from '../../components/Reading'
+import { reloadable } from '../../components/Reloadable'
 import { Chip, principalLamp, Status, StatusLamp } from '../../components/Status'
 import { EmptyState } from '../../components/Table'
 import { Expires } from '../../components/When'
@@ -44,7 +45,7 @@ export default createPage()
 		return { users: users.items, apiKeys: apiKeys.items, shareLinks: shareLinks.items, audit, actors }
 	})
 	.route('/access')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const { users, apiKeys, shareLinks, audit } = data
 		const now = Math.floor(Date.now() / 1000)
 		const names = useAppNames()
@@ -316,7 +317,7 @@ export default createPage()
 				</div>
 			</>
 		)
-	})
+	}))
 
 /** An invited user's label IS their email, so the second line has to say something else. */
 function secondaryIdentity(user: PrincipalListItem): string {

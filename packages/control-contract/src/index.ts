@@ -1,5 +1,11 @@
 import type { EndpointKind, EndpointMethod } from '@fabrika/auth-core'
-import type { JsonValue, ProviderEnvelope } from '@fabrika/provider-contract'
+import type {
+	JsonValue,
+	ProviderDataJurisdictionReport,
+	ProviderEnvelope,
+	ProviderJurisdictionException,
+	ProviderJurisdictionSetting,
+} from '@fabrika/provider-contract'
 import { z } from 'zod'
 import type { ApprovalPlanCoverageDto } from './approval-plans.js'
 import type { ApprovalCategory, ApprovalPolicy, ApprovalSettings, ReviewReason, StepUpMode } from './approval-policy.js'
@@ -326,8 +332,9 @@ export interface AppDto {
 	githubInstallationId: number | null
 	/**
 	 * The IAM principal to ask about the application; null while nobody is named, absent from a Control released before
-	 * it. It grants nothing, no check reads it, and Control does not look the id up. `apps.get` answers it to a person only
-	 * and a builder's receipt never holds it: a released builder parses both strictly.
+	 * it. It grants nothing, no check reads it, and Control does not look the id up. `apps.get` answers it to a person and
+	 * to an OAuth client acting for one, never to a service or builder key, and a builder's receipt never holds it: a released builder parses
+	 * both strictly. Every other answer holds it for any caller who manages the application.
 	 */
 	ownerId?: string | null
 	createdAt: number
@@ -357,6 +364,13 @@ export interface UpdateAppRequest extends AppOptionalFields {
 export const APP_ENV_KINDS = ['standard', 'dev'] as const
 
 export type AppEnvKind = (typeof APP_ENV_KINDS)[number]
+
+/**
+ * The error type of a data operation, a data read or a suspension Control refuses because the environment keeps its data
+ * in Postgres through Hyperdrive (`AppEnvDto.storage`): no ops channel reaches it, and its cluster is its operator's.
+ * Answered with 409; the message says what to do instead, so a client that does not know this type still shows it.
+ */
+export const OPERATOR_DATABASE_REFUSAL = 'operator_database'
 
 export interface AppEnvDto {
 	appId: string
@@ -404,6 +418,13 @@ export interface AppEnvDto {
 	 * and from a Control released before it.
 	 */
 	suspendedAt?: number
+	/**
+	 * Where the published snapshot keeps the environment's data, when not in its provider's default storage: `postgres`
+	 * for an application on Postgres through Hyperdrive on Cloudflare. Its data lives in the operator's cluster, so
+	 * Control serves no data view, maintenance, backup, restore, import, files relocation or suspension of it. Absent
+	 * otherwise, while nothing is published, and from a Control released before this field.
+	 */
+	storage?: 'postgres'
 	namespaceId: string | null
 	provider: string
 	target: ProviderEnvelopeDto
@@ -449,7 +470,7 @@ export interface FleetEnvironmentDto {
 	/** The run whose snapshot is the environment's active access; null until a run publishes one. */
 	published: FleetRunDto | null
 	/**
-	 * The newest run that deployed the environment, which need not be the published one; it may have failed at a later step.
+	 * The run that deployed the environment last, which need not be the published one; it may have failed at a later step.
 	 * Null also for a recreated environment that only its deleted predecessor's runs deployed.
 	 */
 	lastRelease: FleetRunDto | null
@@ -458,14 +479,21 @@ export interface FleetEnvironmentDto {
 	 * one that a Control from before this field published.
 	 */
 	framework: { release: string; standing: FrameworkStanding } | null
+	/**
+	 * Where the published snapshot keeps the environment's data, when not in its provider's default storage: `postgres`
+	 * for an application on Postgres through Hyperdrive on Cloudflare, whose backups are its cluster operator's. Absent
+	 * otherwise, while nothing is published, and from a Control released before this field.
+	 */
+	storage?: 'postgres'
 	/** The environment's sandboxes; null for one that is not `dev`. */
 	sandboxes: FleetSandboxesDto | null
 	/** The workspaces not abandoned that author the environment, and when the oldest was created. */
 	workspaces: { open: number; oldestCreatedAt: number | null }
 	/**
 	 * The platform's own backups: absent for a caller without a global `data.read`, null where the provider's data is not
-	 * Control's to back up. `daily`: the daily schedule covers the environment, which has a domain, a published run and no
-	 * opt-out. It stays true for a published contract with no data to back up, which this list does not read.
+	 * Control's to back up, and for an environment on `storage: 'postgres'`, whose cluster operator backs it up. `daily`: the
+	 * daily schedule covers the environment, which has a domain, a published run and no opt-out. It stays true for a published
+	 * contract with no data to back up, which this list does not read.
 	 */
 	backup?: { lastSucceededAt: number | null; daily: boolean } | null
 }
@@ -806,6 +834,23 @@ export interface ProviderBackupsResponse {
 	readonly provider: string
 	readonly readAt: string
 	readonly stores: readonly ProviderBackupStoreDto[] | null
+}
+
+/** `dataJurisdiction.read`: null `report` when the installation's provider cannot tell where its data lies (ADR-0113). */
+export interface DataJurisdictionResponse {
+	readonly provider: string
+	readonly readAt: string
+	readonly report: ProviderDataJurisdictionReport | null
+}
+
+/** `dataJurisdiction.setting`: null `setting` when the provider keeps none. */
+export interface DataJurisdictionSettingResponse {
+	readonly setting: ProviderJurisdictionSetting | null
+}
+
+/** One exception from the data jurisdiction that a deploy of the application's `env` may rely on. */
+export interface ApplicationJurisdictionException extends ProviderJurisdictionException {
+	readonly env: string
 }
 
 /**
@@ -1253,6 +1298,7 @@ export type {
 	GitHubSourceConnectionRpcContract,
 	NamespaceIdInput,
 	OkResponse,
+	ProviderRemovalLines,
 	PullRequestAccessInput,
 	PutAppEnvironmentInput,
 	PutAppSecretInput,
@@ -1272,6 +1318,7 @@ export type {
 	DataBackupState,
 	DataBackupTableRows,
 	DataDumpInput,
+	DataEnvironmentDto,
 	DataImportUploadDto,
 	DataOperationDto,
 	DataOperationKind,

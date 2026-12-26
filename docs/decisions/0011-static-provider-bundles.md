@@ -59,6 +59,7 @@ collaborators at the same construction point.
 - `cancel()`, `reconcile()` — optional. For deploys that outlive one invocation.
 - `normalizeRegistration()` — optional. Validates and canonicalizes provider data at
   registration; absent means the stored data is used as is.
+- `targetRefusal()` — optional. Refuses a target that names what belongs to another application.
 - `declaredVariables()` — optional. `undefined` means "cannot know".
 - Capability objects — optional: `secrets` (provider-managed secret storage), `namespaces`
   (ADR-0014), and the provider's source mode (how private GitHub sources reach it, ADR-0029).

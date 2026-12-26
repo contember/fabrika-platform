@@ -183,6 +183,14 @@ describe('the preflight, decided before any credential', () => {
 		expect(iam.mintTokenCalls + iam.mintFromKeyCalls + iam.jwksCalls).toBe(0)
 	})
 
+	test('one that asks for an upgrade is refused, like the request it announces (ADR-0105)', async () => {
+		const { verify } = service({})
+		const asked = preflight('/api/me', PARTNER)
+		const response = await verify(verifyRequest({ ...asked, headers: { ...asked.headers, Connection: 'Upgrade', Upgrade: 'websocket' } }))
+		expect(response.status).toBe(400)
+		expect(response.headers.get(PREFLIGHT_HEADER)).toBeNull()
+	})
+
 	test('an origin the environment does not list is refused', async () => {
 		const { verify } = service({})
 		expectRefusedPreflight(await verify(verifyRequest(preflight('/api/me', STRANGER))))
