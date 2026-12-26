@@ -57,7 +57,10 @@ describe("the composition's mail transport", () => {
 
 	test("IAM's composition boots with that environment and picks the relay's sender", async () => {
 		const strings = Object.fromEntries(
-			Object.entries(compose.services.iam.environment).flatMap(([name, value]) => typeof value === 'string' ? [[name, value]] : []),
+			// Docker Compose fills `${NAME:-default}` from the shell; here nothing sets it.
+			Object.entries(compose.services.iam.environment).flatMap(([name, value]) =>
+				typeof value === 'string' ? [[name, value.replaceAll(/\$\{\w+:-([^}]*)\}/g, '$1')]] : []
+			),
 		)
 		const runtime = await createRuntime({
 			...strings,

@@ -460,7 +460,7 @@ export function parseAwsInstallArgs(argv: readonly string[], env: Env): AwsInsta
 		named: { ...named, ...(sesIdentity === undefined ? {} : { sesIdentity }) },
 		hosts,
 		certificates,
-		bringUp: { authentication: readInstallationAuthentication(argv, env), email },
+		bringUp: { authentication: readInstallationAuthentication(argv, env, email), email },
 	}
 }
 
