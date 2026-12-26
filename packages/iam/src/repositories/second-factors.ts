@@ -1,7 +1,7 @@
 import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
 import type { SealedValue } from '../data-key'
 import { type AuditEventInput, AuditWriter, guardedInsert } from './audit'
-import { principalLockStatements } from './principals'
+import { endWaitingSignIns, principalLockStatements } from './principals'
 import { unixNow } from './sql'
 
 /** A row of `second_factors` (migration 0032): one TOTP authenticator per principal, its secret sealed. */
@@ -187,16 +187,16 @@ export class SecondFactorRepository {
 
 	/**
 	 * Remove the principal's authenticator and recovery codes, with one record, so its next sign-in asks for no second
-	 * factor and it may enrol again. False when it had neither, and nothing is recorded.
+	 * factor and it may enrol again; one that waits for a code now ends. False when it had neither, and nothing is
+	 * recorded.
 	 */
 	async reset(principalId: string, audit: AuditEventInput): Promise<boolean> {
-		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [principalId] })
 		const removal = this.writer.changed([
 			{ sql: 'DELETE FROM second_factor_recovery_codes WHERE principal_id = ? RETURNING code_hash', binds: [principalId] },
 			{ sql: 'DELETE FROM second_factors WHERE principal_id = ? RETURNING principal_id', binds: [principalId] },
 		], audit)
-		const results = await this.db.batch([...lock, ...removal.statements])
+		const results = await this.db.batch([endWaitingSignIns(this.db, principalId), ...removal.statements])
 		// The record is written when either delete removed a row; the answer says whether an authenticator was removed.
-		return removal.rows(results, lock.length).length > 0
+		return removal.rows(results, 1).length > 0
 	}
 }

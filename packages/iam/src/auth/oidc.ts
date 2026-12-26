@@ -145,6 +145,7 @@ export async function handleCallback(
 
 	return issueSession(request, services, env, ctx, {
 		principalId: resolved.principal.id,
+		signInRevision: resolved.principal.sign_in_revision,
 		idpSub: identity.sub,
 		email: identity.email,
 		redirect: safeRedirect(flight.redirect ?? null, services.config),

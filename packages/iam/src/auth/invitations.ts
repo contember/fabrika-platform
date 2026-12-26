@@ -179,6 +179,7 @@ async function createAndAccept(
 	}
 	return issueSession(request, services, env, ctx, {
 		principalId: outcome.principal.id,
+		signInRevision: outcome.principal.sign_in_revision,
 		email: outcome.principal.email,
 		authenticationMethod: 'password',
 		redirect: landingUrl(presentation),

@@ -123,8 +123,10 @@ export async function saveUser(services: Services, actor: ScimActor, record: Sci
 	}
 	const now = unixNow()
 	const moved = principals.changeMailbox(record.id, next.email)
+	// Both writes below that end the person's sessions end the sign-ins that wait for a code too, whatever the row holds by now.
+	const endsSignIns = moving || next.active !== current.active
 	const statements = [
-		...principals.lockStatements(record.id),
+		...(endsSignIns ? [principals.endWaitingSignInsStatement(record.id)] : principals.lockStatements(record.id)),
 		...audit.writer.changed(
 			[moved.change, scim.linkChange(record.id, attributesOf(next), now), ...(moving ? mailboxMoveChanges(services, record.id, now) : [])],
 			scimEvent(actor, record.id, 'iam.scim.user.update', { linked: record.linked_at === null || record.deleted_at !== null, mailboxMoved: moving }),

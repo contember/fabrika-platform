@@ -570,8 +570,13 @@ for (const [name, engineOf, available] of engines) {
 			expect(renamed.status).toBe(200)
 			expect(await mints(iam.engine, kept)).toMatchObject({ session: { ok: true }, key: { ok: true } })
 
+			const revision = async () => (await iam.engine.repositories.principals.getPrincipalById(userId))?.sign_in_revision ?? -1
+			const before = await revision()
 			const moved = await iam.scim('PATCH', `/Users/${userId}`, entraPatchMultiValued('fay.other@testuser.com'))
 			expect(moved.status).toBe(200)
+			// A sign-in that waits for its code ends with the sessions; the rename above left it alone.
+			expect(before).toBe(0)
+			expect(await revision()).toBeGreaterThan(before)
 			expect(await json(moved)).toMatchObject({ active: true })
 			expect(await mints(iam.engine, kept)).toMatchObject({ session: { ok: false, reason: 'invalid_session' } })
 			const account = await iam.engine.db.prepare('SELECT state FROM password_accounts WHERE principal_id = ?').bind(userId).first<{ state: string }>()
@@ -609,6 +614,12 @@ for (const [name, engineOf, available] of engines) {
 				session: { ok: false, reason: 'invalid_session' },
 				key: { ok: false, reason: 'invalid_key' },
 			})
+
+			// The same enabling, written over a person enabled meanwhile, ends the sign-ins that wait for a code with the sessions.
+			const revision = async () => (await iam.engine.repositories.principals.getPrincipalById(userId))?.sign_in_revision ?? -1
+			const waiting = await revision()
+			await saveUser(services, { tokenId: 'tok', requestId: 'r' }, written, { ...stateOf(written), active: true })
+			expect(await revision()).toBeGreaterThan(waiting)
 
 			// Nor does a write that read the person inactive disable them after a concurrent enabling.
 			const enabledAgain = await saveUser(services, { tokenId: 'tok', requestId: 'r' }, written, { ...stateOf(written), displayName: 'Later' })

@@ -2,7 +2,7 @@ import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { normalizeEmailIdentity } from './email-identity'
 import type { StoredPasswordHash } from './password-crypto'
 import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange } from './repositories/audit'
-import { principalLockStatements, type PrincipalRow } from './repositories/principals'
+import { endWaitingSignIns, principalLockStatements, type PrincipalRow } from './repositories/principals'
 
 export type PasswordActionPurpose = 'enrollment' | 'reset'
 export type PasswordAccountState = 'disabled' | 'pending' | 'enabled'
@@ -199,7 +199,7 @@ export class PasswordRepository {
 					password_hash = excluded.password_hash,
 					updated_at = excluded.updated_at`)
 				.bind(principalId, password.algorithm, password.parameters, password.salt, password.passwordHash, now, now),
-			this.db.prepare(`UPDATE principals SET activated_at = COALESCE(activated_at, ?)
+			this.db.prepare(`UPDATE principals SET activated_at = COALESCE(activated_at, ?), sign_in_revision = sign_in_revision + 1
 				WHERE id = ? AND type = 'user'`).bind(now, principalId),
 			this.revokePasswordSessionsStatement(principalId, now),
 			...(audit === undefined ? [] : [auditEventStatement(this.db, audit)]),
@@ -237,7 +237,7 @@ export class PasswordRepository {
 	async disableCredential(principalId: string, audit?: AuditEventInput): Promise<void> {
 		const now = unixNow()
 		await this.db.batch([
-			...principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [principalId] }),
+			endWaitingSignIns(this.db, principalId),
 			this.db.prepare(`INSERT INTO password_accounts (principal_id, state, created_at, updated_at)
 				VALUES (?, 'disabled', ?, ?)
 				ON CONFLICT (principal_id) DO UPDATE SET state = 'disabled', updated_at = excluded.updated_at`)
@@ -338,13 +338,14 @@ export class PasswordRepository {
 
 	/**
 	 * Consume an action token and replace the credential as one race-safe transaction, with `audit` written exactly when
-	 * this call consumed the token.
+	 * this call consumed the token. `signInRevision` is the one this transaction left (`endWaitingSignIns`): the sign-in the
+	 * action opens may wait for a code, and a read after the commit would miss a change made in between.
 	 */
 	async completeAction(input: {
 		tokenHash: string
 		purpose: PasswordActionPurpose
 		password: StoredPasswordHash
-	}, audit?: AuditEventInput): Promise<{ principalId: string } | null> {
+	}, audit?: AuditEventInput): Promise<{ principalId: string; signInRevision: number } | null> {
 		const now = unixNow()
 		const consumptionId = uuidv7()
 		const consume: SqlChange = {
@@ -367,7 +368,7 @@ export class PasswordRepository {
 			sql: 'SELECT principal_id FROM password_action_tokens WHERE token_hash = ?',
 			binds: [input.tokenHash],
 		})
-		const results = await this.db.batch<PasswordActionTokenRow>([
+		const results = await this.db.batch<PasswordActionTokenRow & Pick<PrincipalRow, 'sign_in_revision'>>([
 			...lock,
 			...consumed.statements,
 			this.db.prepare(`INSERT INTO password_accounts (principal_id, state, created_at, updated_at)
@@ -384,15 +385,17 @@ export class PasswordRepository {
 					password_hash = excluded.password_hash,
 					updated_at = excluded.updated_at`)
 				.bind(input.password.algorithm, input.password.parameters, input.password.salt, input.password.passwordHash, now, now, consumptionId),
-			this.db.prepare(`UPDATE principals SET activated_at = COALESCE(activated_at, ?)
+			this.db.prepare(`UPDATE principals SET activated_at = COALESCE(activated_at, ?), sign_in_revision = sign_in_revision + 1
 				WHERE id = (SELECT principal_id FROM password_action_tokens WHERE consumption_id = ?)
-					AND type = 'user'`).bind(now, consumptionId),
+					AND type = 'user' RETURNING sign_in_revision`).bind(now, consumptionId),
 			this.db.prepare(`UPDATE sessions SET revoked_at = ?
 				WHERE principal_id = (SELECT principal_id FROM password_action_tokens WHERE consumption_id = ?)
 					AND authentication_method = 'password' AND revoked_at IS NULL`).bind(now, consumptionId),
 		])
 		const principalId = consumed.rows(results, lock.length)[0]?.principal_id
-		return principalId === undefined ? null : { principalId }
+		// The principal's update follows the account's and the credential's.
+		const signInRevision = results[lock.length + consumed.statements.length + 2]?.results[0]?.sign_in_revision
+		return principalId === undefined || signInRevision === undefined ? null : { principalId, signInRevision }
 	}
 
 	async getLoginThrottle(loginKeyHash: string): Promise<PasswordLoginThrottleRow | null> {

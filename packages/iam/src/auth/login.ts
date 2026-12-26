@@ -169,6 +169,7 @@ async function handleLocalLogin(
 	}
 	return issueSession(request, services, env, ctx, {
 		principalId: resolved.principal.id,
+		signInRevision: resolved.principal.sign_in_revision,
 		idpSub: LOCAL_DEV_ADMIN_ID,
 		email: LOCAL_DEV_ADMIN_EMAIL,
 		// The bypass's own method, so the session dies with the flag rather than passing as an OIDC login.

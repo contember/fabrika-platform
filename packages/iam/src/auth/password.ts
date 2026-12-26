@@ -217,6 +217,7 @@ export async function handlePasswordLogin(
 		// Only a recorded login earns a device cookie: `issueSession` sets it on its 302, after the second factor if any.
 		return issueSession(request, services, env, ctx, {
 			principalId: lookup.principal.id,
+			signInRevision: lookup.principal.sign_in_revision,
 			email: lookup.principal.email,
 			authenticationMethod: 'password',
 			redirect,
@@ -398,6 +399,7 @@ export async function handlePasswordAction(
 	// session issued here makes silent.
 	return issueSession(request, services, env, ctx, {
 		principalId: completedPrincipal.id,
+		signInRevision: completed.signInRevision,
 		email: completedPrincipal.email,
 		authenticationMethod: 'password',
 		redirect: landingUrl(presentation),

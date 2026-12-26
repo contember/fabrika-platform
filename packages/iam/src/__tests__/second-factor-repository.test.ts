@@ -18,7 +18,7 @@ if (!hasPostgres) {
 let postgres: PostgresFixture | null = null
 
 beforeAll(async () => {
-	if (hasPostgres) postgres = await createPostgres('iam_second_factor')
+	if (hasPostgres) postgres = await createPostgres('iam_second_factor', { max: 4 })
 })
 
 afterAll(async () => {
@@ -63,6 +63,58 @@ const engines: { name: string; repositories: () => IamRepositories; skip: boolea
 
 for (const engine of engines) {
 	describe.skipIf(engine.skip)(`second factors (${engine.name})`, () => {
+		test('a sign-in that waited opens a logged session only while nothing ended it, also when both happen at once', async () => {
+			const repositories = engine.repositories()
+			seq += 1
+			const { id } = await repositories.principals.inviteUser(`waiting-${seq}@example.com`, undefined, undefined, 'external')
+			const revision = async () => (await repositories.principals.getPrincipalById(id))?.sign_in_revision ?? -1
+			const open = (signInRevision: number, name: string) =>
+				repositories.sessions.createWaitingSession(signInRevision, {
+					tokenHash: `waiting-${seq}-${name}`,
+					principalId: id,
+					authenticationMethod: 'password',
+					expiresAt: Math.floor(Date.now() / 1000) + 600,
+				}, { requestId: `waiting-${seq}-${name}`, app: 'propustka', kind: 'authenticate', principalId: id, decision: 'allow' })
+			const logged = async () => (await repositories.audit.listAuthLog({ principalId: id, limit: 100 })).length
+
+			const seen = await revision()
+			expect(await open(seen, 'first')).not.toBeNull()
+			expect(await open(seen, 'second')).not.toBeNull()
+			expect(await repositories.sessions.revokeSessionsForPrincipal(id)).toBe(2)
+			expect(await open(seen, 'late')).toBeNull()
+			expect(await logged()).toBe(2)
+
+			const password = { algorithm: 'test', parameters: '{}', salt: 'salt', passwordHash: 'hash' }
+			const changes: (() => Promise<unknown>)[] = [
+				() => repositories.passwords.upsertCredential(id, password),
+				() => repositories.passwords.disableCredential(id),
+				() => repositories.secondFactors.reset(id, event(id, 'iam.second_factor.reset')),
+				async () => {
+					await repositories.passwords.enableEnrollment(id)
+					const tokenHash = `waiting-${seq}-reset`
+					await repositories.passwords.issueActionToken({ principalId: id, purpose: 'reset', tokenHash, expiresAt: Math.floor(Date.now() / 1000) + 600 })
+					const completed = await repositories.passwords.completeAction({ tokenHash, purpose: 'reset', password })
+					expect(completed).toEqual({ principalId: id, signInRevision: await revision() })
+				},
+				async () => expect(await repositories.principals.promoteToInternal(id)).toBe(true),
+				async () => {
+					await repositories.principals.disablePrincipal(id)
+					await repositories.principals.enablePrincipal(id)
+				},
+			]
+			for (const [index, change] of changes.entries()) {
+				const before = await revision()
+				await change()
+				expect(await open(before, `change-${index}`)).toBeNull()
+				expect(await open(await revision(), `after-${index}`)).not.toBeNull()
+			}
+			for (let round = 0; round < 20; round++) {
+				const held = await revision()
+				await Promise.all([open(held, `race-${round}`), repositories.sessions.revokeSessionsForPrincipal(id)])
+				expect(await repositories.sessions.countUnrevokedSessions(id)).toBe(0)
+			}
+		})
+
 		test('a confirmation writes its codes and record only once, and a reset removes both with one record', async () => {
 			const repositories = engine.repositories()
 			seq += 1

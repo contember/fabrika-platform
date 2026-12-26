@@ -2,6 +2,7 @@ import { REVOCATION_FEED_WINDOW_SECONDS } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 
 import { type AuditEventInput, AuditWriter, type AuthLogInput, authLogStatement, guardedInsert, type SqlChange, type SqlGuard } from './audit'
+import { endWaitingSignIns, principalLockStatements } from './principals'
 import { queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** The logout row of a session: its principal comes from the session itself. */
@@ -130,6 +131,22 @@ export class SessionRepository {
 	}
 
 	/**
+	 * `createSession` for a login that waited for its second factor, while the principal's sign-ins are still at the
+	 * revision its first factor saw (`endWaitingSignIns`). Null otherwise, and nothing is written. On Postgres both sides
+	 * start at the principal row, so a change that comes first refuses this, and one that comes after finds the session.
+	 */
+	async createWaitingSession(signInRevision: number, input: NewSession, log: AuthLogInput): Promise<string | null> {
+		const id = uuidv7()
+		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [input.principalId] })
+		const unchanged: SqlGuard = {
+			sql: 'SELECT 1 FROM principals WHERE id = ? AND disabled_at IS NULL AND sign_in_revision = ?',
+			binds: [input.principalId, signInRevision],
+		}
+		const results = await this.db.batch([...lock, ...this.createSessionStatements(id, input, log, unchanged)])
+		return (results[lock.length]?.results.length ?? 0) > 0 ? id : null
+	}
+
+	/**
 	 * The statements that create session `id` with its `auth_log` row, for a use case that composes them into its own
 	 * batch. With `guard`, they write only when the guard finds its row: after a change earlier in that batch that must
 	 * have happened first.
@@ -176,7 +193,7 @@ export class SessionRepository {
 			throw new Error('A guarded session is a login, not a sign-in to an app')
 		}
 		return [
-			this.db.prepare(session.sql).bind(...session.binds),
+			this.db.prepare(`${session.sql} RETURNING id`).bind(...session.binds),
 			...signIn,
 			...(log === undefined ? [] : [authLogStatement(this.db, log, guard)]),
 		]
@@ -356,14 +373,18 @@ export class SessionRepository {
 	}
 
 	/**
-	 * Revoke every live session a principal holds. Returns how many rows this call revoked; `audit` is written only when
-	 * that is at least one.
+	 * Revoke every live session a principal holds and end its waiting sign-ins. Returns how many rows this call revoked;
+	 * `audit` is written only when that is at least one.
 	 */
 	async revokeSessionsForPrincipal(principalId: string, audit?: AuditEventInput): Promise<number> {
-		return (await this.writer.run([this.revokeSessionsForPrincipalChange(principalId)], audit)).length
+		const revoked = this.writer.changed([this.revokeSessionsForPrincipalChange(principalId)], audit)
+		return revoked.rows(await this.db.batch([endWaitingSignIns(this.db, principalId), ...revoked.statements]), 1).length
 	}
 
-	/** The revocation of every live session of a principal, as a change an audited deprovisioning groups with others. */
+	/**
+	 * The revocation of every live session of a principal, as a change an audited deprovisioning groups with others. The
+	 * same transaction ends its waiting sign-ins: with the disabling, or with `endWaitingSignIns` as its first statement.
+	 */
 	revokeSessionsForPrincipalChange(principalId: string): SqlChange {
 		return { sql: 'UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL RETURNING id', binds: [unixNow(), principalId] }
 	}
