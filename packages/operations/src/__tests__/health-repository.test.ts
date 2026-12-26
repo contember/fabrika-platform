@@ -109,15 +109,22 @@ describe('health repository', () => {
 		const transition: HealthTransition = {
 			id: 'transition-a',
 			sourceId: 'source-a',
-			checkId: 'check-a',
+			checkId: null,
 			kind: 'failed_check',
 			from: 'degraded',
 			to: 'failed',
 			at: 1_000,
 		}
+		const record = (id: string) =>
+			health.recordTelemetryObservation({
+				id,
+				sourceId: 'source-a',
+				evaluated: { state: 'failed', observedAt: 1_000, observation: { observedAt: 1_000, deadLetters: 1 } },
+				transition,
+			})
 
-		expect(await health.enqueueTransitionAlerts(transition)).toEqual({ enqueued: 2, deferredEmail: 1 })
-		expect(await health.enqueueTransitionAlerts(transition)).toEqual({ enqueued: 0, deferredEmail: 1 })
+		expect(await record('observation-a')).toEqual({ enqueued: 2, deferredEmail: 1 })
+		expect(await record('observation-b')).toEqual({ enqueued: 0, deferredEmail: 1 })
 		const keys = harness.sqlite.query<{ dedup_key: string }, []>(
 			'SELECT dedup_key FROM notification_outbox ORDER BY dedup_key',
 		).all().map((row) => row.dedup_key)

@@ -210,6 +210,35 @@ describe('the IAM Bun runtime environment', () => {
 		)
 	})
 
+	test('maps signing in by mail, and refuses the boot with it on and no transport, or with a bad value', async () => {
+		const source = {
+			...base,
+			FABRIKA_IAM_DATABASE_URL: DATABASE_URL,
+			FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'true',
+			FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone',
+			FABRIKA_IAM_EMAIL_SESSION_DAYS: '30',
+		}
+		const provider = { FABRIKA_EMAIL_PROVIDER: 'resend', FABRIKA_EMAIL_FROM: 'auth@example.com', FABRIKA_EMAIL_RESEND_API_KEY: 'private-resend-key' }
+		const runtime = await createRuntime({ ...source, ...provider })
+		try {
+			expect(buildServices(runtime.env).config.authentication.email).toEqual({ enabled: true, audience: 'everyone', sessionSeconds: 30 * 86_400 })
+		} finally {
+			await runtime.shutdown()
+		}
+		await expect(createRuntime(source)).rejects.toThrow('FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED needs an e-mail transport')
+		await expect(createRuntime({ ...source, FABRIKA_EMAIL_PROVIDER: 'none' })).rejects.toThrow(
+			'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED needs an e-mail transport',
+		)
+		await expect(createRuntime({ ...source, ...provider, FABRIKA_IAM_EMAIL_SESSION_DAYS: '0' })).rejects.toThrow('FABRIKA_IAM_EMAIL_SESSION_DAYS')
+
+		const off = await createRuntime({ ...base, FABRIKA_IAM_DATABASE_URL: DATABASE_URL })
+		try {
+			expect(buildServices(off.env).config.authentication.email.enabled).toBe(false)
+		} finally {
+			await off.shutdown()
+		}
+	})
+
 	test('maps the OIDC session cap, and a value outside 1 to 720 hours refuses the boot', async () => {
 		const runtime = await createRuntime({ ...base, FABRIKA_IAM_DATABASE_URL: DATABASE_URL, FABRIKA_IAM_OIDC_SESSION_HOURS: '8' })
 		try {

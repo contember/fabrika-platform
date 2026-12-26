@@ -296,8 +296,8 @@ manifest that still declares `gates`.
 
 - `contractProxyTable(artifact)` (`@fabrika/proxy-core/manifest`) emits every endpoint row's
   rules — kind, method, path, callers, requirement, admission and, only where declared, its cross-origin form
-  (`crossOrigin`), its file-response profile (`response: 'file'`, or `'inline-file'` for an inline kind) and its
-  `cache` — with its delegation and
+  (`crossOrigin`), its file-response profile (`response: 'file'`, or `'inline-file'` for an inline kind), its
+  `cache` and the live session it needs (`session: 'live'`) — with its delegation and
   `requirementDigest`, the reserved prefixes, and the contract digest as `snapshot`. A field absent unless declared
   keeps the digest of every row without it, and an older proxy's strict parser refuses a row that carries one. The
   proxy selects one endpoint per request with `planEndpoint` and decides there
@@ -693,8 +693,8 @@ names the same fix at runtime.
 - **`insert(values, { onConflict: { columns, do } })`** writes idempotently on every insert handle: `columns` name a
   unique index the migrations create (the checker's `on-conflict-index` verifies it), `'nothing'` needs the insert
   action and writes nothing on a conflict, and `'update'` also needs the update action and updates the table's update
-  columns in the same transaction, within the insert's own containment. It answers whether the row was inserted
-  (`{ inserted }`).
+  columns in the same transaction, within the insert's own containment and under the conditions of an update of that
+  row, relations included. A stored row outside them is a 409. It answers whether the row was inserted (`{ inserted }`).
 
 - **A capability reads its own target.** A `Ref` of any action the table names reads its row and the rows of its
   subtree; every column that declares a read action other than exactly the capability's is left out of the
@@ -776,8 +776,9 @@ names the same fix at runtime.
 - **`fromRow(Schema, row)`** (`@fabrika/app`) turns a row into an output object: snake_case columns become the
   schema's camelCase fields, a `Date` its ISO text, an undeclared column is dropped, and the schema parses the rest,
   so a literal-string field the row types as text is checked.
-- **A statement the database refuses** throws `DatabaseError` with its SQLSTATE only: the driver's message and detail,
-  which can quote the failing row and its hidden columns, never leave the data layer.
+- **A statement the database refuses** throws `DatabaseError` with its SQLSTATE: the Postgres driver's message and detail,
+  which can quote the failing row and its hidden columns, never leave the data layer. On SQLite the error also carries
+  SQLite's result code (`sqliteCode`) and, where it quotes no value, its message (`sqliteMessage`).
 - **Errors come from `@fabrika/app`** (`ConflictError`, `NotFoundError`, `BadRequestError`). `@fabrika/db`'s own
   `ConflictError` and `NotFoundError` stay internal and answer 409 and 404 by name, and its `QueryRefusedError`
   `list_cursor` answers 400 `list_cursor`.
@@ -915,7 +916,9 @@ deal_attachments: {
   order mark and white space, so a feed in another encoding is refused. The name is cut at 255
   code points and loses its control characters. A `scan: true` kind refuses an empty file (400 `empty`). `put` exists
   in a mutation, a job, a public mutation and a webhook, never in a query; it works inside a transaction too, and its
-  connection counts against the pool. A job puts a large file before its transaction, so the upload holds no row lock.
+  connection counts against the pool: a handler that puts after its first statement, or under a declared `caller`, whose
+  row opened the transaction, holds two connections while the file's rows are written. A job puts a large file before
+  its transaction, so the upload holds no row lock.
   After a known rollback the request deletes what it staged and nothing claimed; after an uncertain outcome (a lost
   commit answer, a crash) it deletes nothing, and the sweep decides.
 - **Writing a column.** A file column takes exactly four values: an incoming file of this request's input, a file a
@@ -939,7 +942,11 @@ deal_attachments: {
   returns the reference, never a `Response`, and a file of another kind is a 500. Every byte consumer (a file answer,
   `open`, a mail attachment) reads only a reference the request holds and may read, and only a `live` file, by its
   scanned object version: a `pending` or `quarantined` file is 409 `file_not_ready`, a `rejected` one 409
-  `file_rejected`, and one the sweep deleted since the read 404. Downloads always go through the application: there
+  `file_rejected`, and one the sweep deleted since the read 404. The state is read in the transaction the request holds,
+  or in a job's `ctx.transaction` through `tx.files`, so a file it just wrote into a column is `live` to it already,
+  unless its kind scans. A job's `ctx.files` and the attachments of its `ctx.mail` read on a connection of their own,
+  like its `ctx.db`: inside `ctx.transaction` that is a second one.
+  Downloads always go through the application: there
   are no presigned URLs.
 - **The file treatment** is on every answer of a row with the file-response profile (`response: 'file'` or
   `'inline-file'`), its denials
@@ -1148,6 +1155,20 @@ request the schema cannot express); an IAM that cannot be asked is 503.
   only links it issued. The job is app-wide for that mount: the link is bound to one object,
   the job is not. A webhook issues nothing. The `url` is a path: the job prepends the
   application's public origin from its own configuration before it e-mails the link.
+- **Signing a person out** ([ADR-0104](../decisions/0104-an-endpoint-may-need-a-live-browser-session.md) §6). A mutation
+  with `session: 'live'` that declares `signsOut: 'self'` gets `ctx.signOuts.start()`; one that declares
+  `signsOut: 'members'`, under the vocabulary's `members.signOut` held `app: true`, gets `start({ principalId })` for a
+  person holding a role of the application (404 for anybody else). IAM ends every session of the person in the
+  installation and the agents working for them; their own keys stay. `start` records the request in
+  `fabrika_sign_outs` with the handler's transaction, waits two seconds for IAM and answers
+  `{ requestId, state: 'confirmed', confirmedAt }` or `{ requestId, state: 'pending' }`; a refusal is thrown. A cron job
+  that declares `signsOut: 'finish'`, which such a contract must have, gets `ctx.signOuts.finish(requestId)`: the
+  same two answers or `{ state: 'refused', reason }` (`not_allowed`, `not_a_member`, `expired` after seven days,
+  `unknown_request`). A decided request answers what was decided and ends nothing again, and one asked before a later
+  sign-out of the same person answers that one's time. The contract refuses such a job where no mutation starts a
+  sign-out. `confirmedAt` is unix seconds by IAM's clock; the proxy may serve a token it holds for up to 30 seconds longer. After a timeout the job
+  finds out what IAM did: the request may have been carried out and only its answer lost. On Cloudflare the two seconds
+  are spent inside the object's transaction, so the environment waits with the person who clicked.
 - **A terminal** ([ADR-0067](../decisions/0067-a-terminal-signs-a-person-in-on-an-application-s-word.md)). A
   vocabulary that declares `terminal: { identify: '/path' }` names its identification page: an absolute path that a
   public SPA mount serves, where IAM sends an enrolled terminal's browser with `?identification=<id>`. Its RPC and
@@ -2435,6 +2456,10 @@ const api = createClient(contract, 'api', { fetch: kit.browser(editor) })
   tokens the kit signs for it, are its credential at the stand-in's link operations, as at IAM's: its declared actions
   app-wide, its declared `issues` mount only, and only links it issued; so a job's `ctx.links` works in a plain kit and
   under `fabrika app dev`.
+- The stand-in ends a person's sessions as IAM does: after `ctx.signOuts` confirmed, every caller the test made for that
+  person before it is signed out (401), a new `testCaller` of the same id is a new sign-in, and their `via: 'key'` caller
+  goes on. `kit.signOuts.unreachable()` makes IAM miss the requests, `loseAnswers(n)` makes it carry the next `n` out and
+  lose the answers, `heal()` brings it back. A kit with a `membership` of its own has none of it.
 - `kit.fetch` takes a request as it reaches the proxy; `kit.browser(caller?)` adds
   what a page of the application sends: `Sec-Fetch-Site: same-origin` and, unless the
   request's credentials are `omit`, the caller's session cookie. Both refuse a host
@@ -2478,6 +2503,9 @@ Everything it cannot check is a hint printed after the run, never a failure: an 
 seeder cannot write, an own answer that is a refusal or a 5xx, a query whose answer changes between two asks by itself,
 an endpoint that declares `unscoped`. `options.inputs` lays fields over an endpoint's sample and `options.seeds` gives
 the addressed row's state.
+
+The same call asks every procedure that declares `session: 'live'` with the own key of a person who holds its actions, and
+fails unless the answer is 403 `session_required`. This case has no hint: the refusal comes before the input is read.
 
 An application's Postgres-backed test opens a test database with `@fabrika/db/testing`'s `testDatabase`: a fresh
 schema `app_test_<database>_<hex>` that the real migration runner fills with the framework's tables and then `db/migrations/`, as
@@ -2616,6 +2644,24 @@ covers. `parsePageCaller` (`@fabrika/app/client`) reads it. It is information fo
 never a check: every endpoint decides again. A public SPA answers it 401, because the proxy
 forwards no token to an anonymous kind. The test kit serves it for a test caller, whose
 `email` is `<kind>-<n>@<app>.test` or the `email` option, lower-cased.
+
+### A procedure only a live session reaches
+
+`session: 'live'` on a query or a mutation of a group whose one caller is `human`
+([ADR-0104](../decisions/0104-an-endpoint-may-need-a-live-browser-session.md)) admits a person signed in to a browser at
+IAM and nobody else. The proxy refuses the person's own `px_` key and a session asserted at a terminal with 403
+`session_required`, right after the caller kind; `request-checks.ts` repeats it over the token (`liveSession` of
+`@fabrika/auth-core`), so an application behind an older proxy refuses the key too. The contract build refuses the field
+beside another caller, on a public, link or export procedure, on a `defineContract` one, and with
+`admission.origins` other than `'same-origin'`.
+
+The handler has `ctx.session: { id }`, the token's `sid`: the application's own session at IAM. It is stable for as long as
+that session lives and another one on every device. It is an id, never a credential, so it may be stored to compare a
+later request with ("show the value only where it was asked for"). A browser that lost the application's cookie gets a new
+session from IAM's sign-in, so treat a mismatch as "ask again", not as an attack. No other handler has `ctx.session`.
+
+It proves the session of a person who signed in, not that a person sits at the browser: an agent that drives the browser
+passes.
 
 ## Installing an SPA as an application
 

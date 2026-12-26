@@ -79,6 +79,8 @@ describe('happy path', () => {
 		const { gateway, recorded } = gatewayReturning(200, { ok: true, session: 'px_child', returnUrl: 'https://app.test/private', expiresAt: 99 })
 		const result = await gateway.exchangeAuthCode({ app: 'a', code: 'handoff', verifier: 'verifier', requestId: 'r' })
 		expect(result).toEqual({ ok: true, session: 'px_child', returnUrl: 'https://app.test/private', expiresAt: 99 })
+		const short = gatewayReturning(200, { ok: true, session: 'px_child', returnUrl: 'https://app.test/private', expiresAt: 99, ephemeral: true })
+		expect(await short.gateway.exchangeAuthCode({ app: 'a', code: 'handoff', verifier: 'verifier', requestId: 'r' })).toMatchObject({ ephemeral: true })
 		expect(recorded[0]?.url).toBe('https://iam.test/auth/mint/exchange')
 		expect(recorded[0]?.method).toBe('POST')
 		// `packages/iam/src/rpc-http.ts` decodes exactly these four fields; anything else is a 400 there.

@@ -25,6 +25,61 @@ export interface PageText {
 		readonly singleSignOn: string
 		readonly invalidCredentials: string
 	}
+	/** Signing in with an e-mailed link or code (ADR-0102). None of these words says whether an address is known. */
+	readonly emailSignIn: {
+		readonly submit: string
+		/** The box that makes the sign-in short and leaves nothing on the computer. */
+		readonly notMyComputer: string
+		readonly otherAddress: string
+		readonly invalidAddress: string
+		readonly sentTitle: string
+		readonly sentText: string
+		readonly codeLabel: string
+		readonly codeSubmit: string
+		readonly resend: string
+		/** A wrong code and one too many alike; the link still works. */
+		readonly refusedCode: string
+		/** The link's page until its script has read the token. */
+		readonly openText: string
+		readonly openSubmit: string
+		/** Without a script the page cannot read the link. */
+		readonly openNoScript: string
+		/** Followed by the address that signs in. */
+		readonly confirmAs: string
+		readonly confirmSubmit: string
+		/** This browser is signed in already, as the same person or as another one, and the new sign-in takes the place of that one. */
+		readonly endsOwnLogin: string
+		readonly endsLoginOf: (label: string) => string
+		/** A link opened in another browser than the one that asked; `from` is that browser, or null when unknown. */
+		readonly requested: (from: string | null, minutesAgo: number) => string
+		/** Followed by the code. */
+		readonly otherBrowser: string
+		readonly invalidTitle: string
+		readonly invalidText: string
+		readonly requestNew: string
+	}
+	/** An invitation where people sign in by mail (ADR-0102): one button enters, and nobody chooses a password. */
+	readonly enterInvitation: {
+		/** The link's page until its script has read the token. */
+		readonly openText: string
+		readonly openNoScript: string
+		readonly title: (appName: string | null) => string
+		/** Greets the person by the name the inviting application gave; `company` is the invitation's label. */
+		readonly greeting: (input: { readonly name: string | null; readonly company: string | null; readonly appName: string | null }) => string
+		readonly enterAs: (address: string) => string
+		readonly enter: string
+		readonly haveAccountTitle: string
+		readonly haveAccountText: (address: string) => string
+		readonly usedTitle: string
+		readonly usedText: string
+		readonly endedText: string
+		readonly otherAccountText: (address: string) => string
+		readonly signOutAndContinue: string
+		/** The person is signed in, and accepting did not work for a passing reason. */
+		readonly notAcceptedTitle: string
+		readonly notAcceptedText: string
+		readonly goOn: string
+	}
 	/** A handoff a browser already signed in here may continue, or end to sign in with another account. */
 	readonly chooseAccount: {
 		readonly title: (appName: string | null) => string
@@ -164,6 +219,29 @@ export interface PageText {
 		readonly revokeTitle: string
 		readonly revokeConfirm: (holder: string, reaches: string) => string
 		readonly cancel: string
+	}
+	/** The person's own sign-ins on their account page, and ending them. */
+	readonly signIns: {
+		readonly title: string
+		readonly text: string
+		readonly device: string
+		/** A sign-in from before browsers were recorded, or from an unknown one. */
+		readonly unknownDevice: string
+		readonly thisDevice: string
+		readonly signedIn: string
+		readonly lastVisit: string
+		/** A visit so many days ago, by the calendar; `date` is that day. */
+		readonly visited: (daysAgo: number, date: string) => string
+		readonly notRecorded: string
+		readonly signOut: string
+		readonly signOutLabel: (device: string, signedIn: string) => string
+		readonly signOutElsewhere: string
+		readonly signOutEverywhere: string
+		readonly ended: string
+		readonly endedElsewhere: string
+		readonly alreadyEnded: string
+		readonly more: (shown: number) => string
+		readonly back: (appName: string | null) => string
 	}
 	/**
 	 * A person's passkeys (WebAuthn), on IAM's own pages: the section of the account page, the pages that add and remove

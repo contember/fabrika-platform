@@ -155,7 +155,11 @@ describe("each platform task's parameters", () => {
 		await writeAwsParameters({
 			...input(secrets, lines),
 			bringUp: {
-				authentication: { passwordEnabled: false, oidc: { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret-value' } },
+				authentication: {
+					passwordEnabled: false,
+					oidc: { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret-value' },
+					emailSignIn: { audience: 'everyone' },
+				},
 				email: {
 					kind: 'provider',
 					variables: new Map([['FABRIKA_EMAIL_PROVIDER', 'smtp'], ['FABRIKA_EMAIL_FROM', 'noreply@example.com']]),
@@ -170,6 +174,8 @@ describe("each platform task's parameters", () => {
 			'fabrika',
 			'oidc-secret-value',
 		])
+		expect([at('iam', 'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED'), at('iam', 'FABRIKA_IAM_EMAIL_SIGN_IN_FOR')]).toEqual(['true', 'everyone'])
+		expect(at('control', 'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED')).toBeUndefined()
 		for (const task of ['iam', 'control']) expect(at(task, 'FABRIKA_EMAIL_FROM')).toBe('noreply@example.com')
 		expect(at('operations', 'FABRIKA_EMAIL_FROM')).toBeUndefined()
 		expect(lines.join('\n')).not.toContain('oidc-secret-value')
