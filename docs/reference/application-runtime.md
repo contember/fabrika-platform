@@ -693,8 +693,8 @@ names the same fix at runtime.
 - **`insert(values, { onConflict: { columns, do } })`** writes idempotently on every insert handle: `columns` name a
   unique index the migrations create (the checker's `on-conflict-index` verifies it), `'nothing'` needs the insert
   action and writes nothing on a conflict, and `'update'` also needs the update action and updates the table's update
-  columns in the same transaction, within the insert's own containment. It answers whether the row was inserted
-  (`{ inserted }`).
+  columns in the same transaction, within the insert's own containment and under the conditions of an update of that
+  row, relations included. A stored row outside them is a 409. It answers whether the row was inserted (`{ inserted }`).
 
 - **A capability reads its own target.** A `Ref` of any action the table names reads its row and the rows of its
   subtree; every column that declares a read action other than exactly the capability's is left out of the

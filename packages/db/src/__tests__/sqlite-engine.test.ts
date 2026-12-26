@@ -1,6 +1,7 @@
 // The SQLite engine of the data layer over a bun:sqlite stand-in for a Durable Object's storage: its transactions,
 // its forms of LIKE, of the lock modifiers and of bound values, and its constraint errors. workerd itself is not here.
 
+import { Database as BunDatabase } from 'bun:sqlite'
 import { beforeEach, describe, expect, test } from 'bun:test'
 import {
 	BinaryOperationNode,
@@ -217,6 +218,32 @@ describe("workerd's limit of a pattern", () => {
 		).toArray()
 		expect(row).toEqual([{ a: 1, b: 1, c: 0, d: null, e: 1, f: 1, g: 0 }])
 	})
+
+	test('a number matches as in a database without the limit: a whole REAL, a large integer, either side', () => {
+		const native = new BunDatabase(':memory:')
+		const values = [
+			'5',
+			'5.0',
+			'-0.5',
+			'1e300',
+			'9007199254740993',
+			'-9223372036854775808',
+			"'5.0'",
+			"'5'",
+			"'5.%'",
+			"'9007199254740993'",
+			"x'35'",
+			'null',
+		]
+		for (const text of values) {
+			for (const pattern of values) {
+				for (const operator of ['like', 'not like', 'glob']) {
+					const sql = `select ${text} ${operator} ${pattern} as matched`
+					expect({ sql, rows: storage.sql.exec(sql).toArray() }).toEqual({ sql, rows: native.query<{ matched: number | null }, []>(sql).all() })
+				}
+			}
+		}
+	})
 })
 
 describe('locks', () => {
@@ -301,6 +328,24 @@ describe('errors', () => {
 		expect(await refusal("select json_extract('{}', ?)", [SECRET])).toMatchObject({ sqliteCode: 'SQLITE_ERROR', sqliteMessage: null })
 	})
 
+	test("a trigger's own message is left out, whatever it starts with", async () => {
+		const triggered = new BunDatabase(':memory:')
+		triggered.run('create table notes (title text)')
+		triggered.run("create trigger refuse before insert on notes begin select raise(abort, 'CHECK constraint failed: ' || new.title); end")
+		session = sessionOf({ database: openSqlite(bunSqliteStorage(triggered)) })
+		expect(await refusal('insert into notes (title) values (?)', [SECRET])).toMatchObject({
+			sqliteCode: 'SQLITE_CONSTRAINT_TRIGGER',
+			sqliteMessage: null,
+		})
+	})
+
+	test('a COMMIT refused for a deferred foreign key carries the SQLSTATE, code and message', async () => {
+		storage.sql.exec('create table notes (id text primary key, item text references items (id) deferrable initially deferred)')
+		const refused = await failure(session.transaction((tx) => runFixedStatement(tx, "insert into notes (id, item) values ('n1', 'missing')", [])))
+		expect(refused).toBeInstanceOf(DatabaseError)
+		expect(refused).toMatchObject({ sqlState: '23503', sqliteCode: 'SQLITE_CONSTRAINT_FOREIGNKEY', sqliteMessage: 'FOREIGN KEY constraint failed' })
+	})
+
 	test("the code and message are read from workerd's text, whichever form it has", async () => {
 		const thrown = async (message: string): Promise<unknown> => {
 			const inner = bunSqliteStorage()
@@ -316,7 +361,7 @@ describe('errors', () => {
 			return await failure(runFixedStatement(sessionOf({ database: failing }), 'select 1', []))
 		}
 		const unique = 'UNIQUE constraint failed: items.title'
-		expect(await thrown(`${unique}: SQLITE_CONSTRAINT`)).toMatchObject({ sqlState: '23505', sqliteCode: 'SQLITE_CONSTRAINT', sqliteMessage: unique })
+		expect(await thrown(`${unique}: SQLITE_CONSTRAINT`)).toMatchObject({ sqlState: '23505', sqliteCode: 'SQLITE_CONSTRAINT', sqliteMessage: null })
 		expect(await thrown(`${unique}: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)`)).toMatchObject({
 			sqlState: '23505',
 			sqliteCode: 'SQLITE_CONSTRAINT_UNIQUE',

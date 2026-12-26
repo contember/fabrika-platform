@@ -206,6 +206,9 @@ const VALUELESS_MESSAGES: readonly RegExp[] = Object.freeze([
 	/^(?:malformed JSON|datatype mismatch|integer overflow|string or blob too big|too many SQL variables|too many columns in result set|too many terms in compound SELECT|database or disk is full|interrupted|out of memory)$/,
 ])
 
+/** A trigger's own `RAISE` text, which may hold a row value whatever it starts with; without the extended code nothing tells it apart. */
+const TRIGGER_CODES: readonly string[] = Object.freeze(['SQLITE_CONSTRAINT_TRIGGER', 'SQLITE_CONSTRAINT'])
+
 /** What workerd ends a message with: ` at offset 7: SQLITE_ERROR`, or `: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)`. */
 const WORKERD_CODE = /(?: at offset \d+)?: (SQLITE_[A-Z_]+)(?: \(extended: (SQLITE_[A-Z_]+)\))?$/
 /** The `code` of bun:sqlite's `SQLiteError`. */
@@ -222,7 +225,7 @@ function sqliteFailure(error: Error): SqliteFailure | undefined {
 	const message = suffix === null ? error.message : error.message.slice(0, suffix.index)
 	return {
 		code,
-		message: VALUELESS_MESSAGES.some((known) => known.test(message)) ? message : null,
+		message: !TRIGGER_CODES.includes(code) && VALUELESS_MESSAGES.some((known) => known.test(message)) ? message : null,
 		...(message === PATTERN_TOO_LONG ? { hint: `a Durable Object takes a LIKE or GLOB pattern of at most ${MAX_PATTERN_BYTES} bytes in UTF-8` } : {}),
 	}
 }
@@ -327,7 +330,23 @@ class SqliteDialect implements Dialect {
 export function openSqlite(storage: SqliteStorage): Database {
 	const kysely = new Kysely<LooseDB>({ dialect: new SqliteDialect(storage, false) })
 	const reads = new Kysely<LooseDB>({ dialect: new SqliteDialect(storage, true) })
-	const transaction: TransactionRunner = (options, body) => options.readOnly ? body(reads) : storage.transaction(() => body(kysely))
+	const transaction: TransactionRunner = async (options, body) => {
+		if (options.readOnly) return body(reads)
+		let failure: { readonly error: unknown } | undefined
+		try {
+			return await storage.transaction(async () => {
+				try {
+					return await body(kysely)
+				} catch (error) {
+					failure = { error }
+					throw error
+				}
+			})
+		} catch (error) {
+			// The body's own error passes through; any other is the COMMIT's, as a deferred foreign key's.
+			throw failure !== undefined && failure.error === error ? error : sqliteError(error)
+		}
+	}
 	return Database.fromEngine({ dialect: 'sqlite', kysely, compiler: sqliteCompiler, transaction, reads })
 }
 // Application modules load after this one: a replaced opener would receive the object's storage.

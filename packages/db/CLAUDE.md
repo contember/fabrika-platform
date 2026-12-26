@@ -203,7 +203,7 @@ pass a recording one); `Database.fromEngine` takes another engine (`openSqlite`)
 - **A SQLite failure is a `DatabaseError` with a SQLSTATE or none** (`sqliteError`): a constraint message maps to
   `23505` (unique, primary key), `23503` (foreign key), `23514` (check) or `23502` (not null). Callers compare SQLSTATEs
   as on Postgres. It also carries SQLite's result code (`sqliteCode`) and message (`sqliteMessage`); the message only when
-  `VALUELESS_MESSAGES` lists it, since any other can quote a bound value (`bad JSON path: '…'`). Add a message there only
+  `VALUELESS_MESSAGES` lists it, since any other can quote a bound value (`bad JSON path: '…'`), and never for a trigger's own text (`TRIGGER_CODES`). Add a message there only
   when it names at most a table, a column or a type.
 - **The one `as` of the package** is in `sqlite.ts`'s connection: the cursor's untyped rows become Kysely's
   `QueryResult<R>` rows, which is what Bun.SQL's `any` rows do on Postgres. Add no other.
@@ -506,7 +506,7 @@ by type.
   a column with its own read action is answered, and readable, only when that action is the claim's own.
 - **An insert's `onConflict` writes in SQL only `DO NOTHING`** (`insertOnConflict` in `store.ts`). `'update'` is a
   second statement in the same transaction: the table's update columns, by the conflict columns, within the insert's own
-  containment and what holds its `Ref` (`relationGate`, `relationWhen` included, as an update's), by a capability that also holds the update action. A conflicting row out of that reach is a 409.
+  containment and what holds its `Ref` (`relationGate`, `relationWhen` included, as an update's), by a capability that also holds the update action. A conflicting row out of that reach is a 409; a `Ref` held only through what reaches no row of the table is `unenforceable` on a conflict, as on an update.
 - **Mutations answer `{ id, version }` (and `move` the new chain), never row data.** A capability reads its row only
   through a handle's own-target read (`orm.ts`, `visibleFor`): a `Ref` of any action the table names gets the row
   without every column that declares a read action other than exactly its own, the same columns `RowFor` omits from
