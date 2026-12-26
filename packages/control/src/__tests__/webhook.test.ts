@@ -116,6 +116,24 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 		expect(queue.sent).toEqual([{ runId: body.triggered[0]! }])
 	})
 
+	test('a push reaches an app registered in another letter case', async () => {
+		const harness = createHarness()
+		await seedRegistry(harness, 'https://github.com/Acme/App.git')
+		const queue = makeQueue()
+		const request = await pushWebhookRequest({
+			ref: 'refs/heads/deploy/prod',
+			cloneUrl: 'https://github.com/acme/app.git',
+			after: 'sha-1',
+			installationId: 42,
+			secret: SECRET,
+		})
+
+		const response = await handleWebhook(request, { repositories: harness.db, verifier, queue, connectionId: CONNECTION_ID })
+
+		expect(response.status).toBe(200)
+		expect(queue.sent).toHaveLength(1)
+	})
+
 	test('a bad signature is rejected (401) and creates no run', async () => {
 		const harness = createHarness()
 		const { db } = harness
@@ -461,6 +479,7 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 			action: string
 			repoUrl?: string
 			installationId?: number | null
+			head?: string
 			fork?: boolean
 			baseChanged?: boolean
 			secret?: string
@@ -470,7 +489,7 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 				action: options.action,
 				number: 7,
 				pull_request: {
-					head: { sha: HEAD, repo: { id: options.fork === true ? 2 : 1 } },
+					head: { sha: options.head ?? HEAD, repo: { id: options.fork === true ? 2 : 1 } },
 					base: { ref: 'main' },
 				},
 				repository: { id: 1, clone_url: options.repoUrl ?? 'https://github.com/acme/app.git' },
@@ -541,6 +560,21 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 			expect((await handleWebhook(await pullRequestRequest({ action: 'closed', installationId: 43 }), deps)).status).toBe(204)
 			expect(await remembered()).toHaveLength(1)
 			expect((await handleWebhook(await pullRequestRequest({ action: 'closed' }), deps)).status).toBe(204)
+			expect(await remembered()).toEqual([])
+		})
+
+		test("an open pull request is found and forgotten whatever the letter case of its repository's URL", async () => {
+			const { harness, queue, deps } = await seeded()
+			const remembered = () => harness.db.openPullRequests.newest(CONNECTION_ID, 'github.com/Acme/App', 10)
+
+			expect((await handleWebhook(await pullRequestRequest({ action: 'opened', repoUrl: 'https://github.com/ACME/app.git' }), deps)).status).toBe(202)
+			expect(queue.sent).toEqual([job])
+			expect(await remembered()).toMatchObject([{ pull_number: 7, head_sha: HEAD }])
+			const moved = 'b'.repeat(40)
+			expect((await handleWebhook(await pullRequestRequest({ action: 'synchronize', head: moved }), deps)).status).toBe(202)
+			expect(await remembered()).toMatchObject([{ pull_number: 7, head_sha: moved, repo_url: 'github.com/acme/app' }])
+			expect(await remembered()).toHaveLength(1)
+			expect((await handleWebhook(await pullRequestRequest({ action: 'closed', repoUrl: 'https://github.com/ACME/App.git' }), deps)).status).toBe(204)
 			expect(await remembered()).toEqual([])
 		})
 

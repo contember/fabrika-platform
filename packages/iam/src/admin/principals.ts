@@ -1,6 +1,7 @@
 import {
 	type CursorList,
 	ERASE_AFTER_DISABLED_SECONDS,
+	IAM_FEATURES,
 	type InviteRequest,
 	type ListPrincipalsInput,
 	type MeDto,
@@ -40,6 +41,7 @@ export function me(c: AdminContext): MeDto {
 		type: c.admin.type,
 		label: c.admin.label ?? c.admin.id,
 		permissions: c.admin.permissions,
+		features: IAM_FEATURES,
 	}
 	return me
 }

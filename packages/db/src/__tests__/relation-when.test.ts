@@ -44,7 +44,8 @@ create table tasks (
 	status text not null,
 	title text not null,
 	category_id text references categories (id),
-	unique (id, project_id)
+	unique (id, project_id),
+	unique (project_id, title)
 );
 create table task_assignees (
 	id text not null primary key,
@@ -298,6 +299,40 @@ function suite(dialect: 'sqlite' | 'postgres', open: () => Promise<Backend>, clo
 			await expect(into(['member'], 'closed', 'closed')).rejects.toThrow(ConflictError)
 			expect(await into([], 'closed', 'closed by grant')).toMatchObject({ id: expect.any(String) })
 			expect(await titles()).toEqual(['closed by grant', 'four', 'hidden', 'one', 'opened', 'two'])
+		})
+
+		test('an insert that updates on a conflict judges the stored row through the relation, as an update does', async () => {
+			const upserting = scoped(
+				defineTables(vocabulary, columns)({
+					...others,
+					tasks: {
+						...taskPolicy,
+						actions: { read: 'tasks.read', insert: 'tasks.write', update: 'tasks.write' },
+						update: ['category_id'],
+						relationWhen: { member: { 'tasks.write': isOpen } },
+					},
+				}),
+			)
+			release()
+			const binding = bindScopedDatabaseProvisionally(upserting, { database: backend.database, capabilities: alice })
+			release = () => binding.release()
+			data = dataAccessOf(upserting)
+			const upsert = (relations: readonly string[], title: string) =>
+				invoke('mutation', (db) =>
+					call(db.target(alice.ref('project', 'tasks.write', 'p1', {}, relations), 'on'), 'tasks.insert', {
+						status: 'open',
+						title,
+						category_id: 'c-private',
+					}, { onConflict: { columns: ['project_id', 'title'], do: 'update' } }))
+			const category = async (id: string) => (await backend.rows(`select category_id from tasks where id = '${id}'`))[0]?.['category_id']
+
+			expect(await upsert(['member'], 'one')).toMatchObject({ id: 'k1', inserted: false })
+			await expect(upsert(['member'], 'two')).rejects.toThrow('does not reach')
+			expect(await category('k2')).toBe('c-public')
+			expect(await upsert(['member'], 'new')).toMatchObject({ inserted: true })
+			// An IAM grant at the project is not narrowed by the member's condition.
+			expect(await upsert([], 'two')).toMatchObject({ id: 'k2', inserted: false })
+			expect(await category('k2')).toBe('c-private')
 		})
 
 		test('an insert whose row fails a narrowed relation stands only on what held its destination before the write', async () => {
