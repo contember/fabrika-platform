@@ -1,6 +1,7 @@
 import { AGENT_WRITE_GATES, type AgentWriteGate, CREDENTIALS_MODES, type CredentialsMode } from '@fabrika/iam-contract'
 import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
 import { type AuditEventInput, AuditWriter } from './audit'
+import { ordinaryActionsGuard, relationOnlyRefusal, schemaLock } from './ordinary-actions'
 
 /**
  * One requested grant change at an application whose console grants wait for approval (ADR-0083). Nothing that resolves
@@ -146,30 +147,41 @@ export class GrantRequestRepository {
 		return (row === null ? null : storedGates(row).agentWrite) ?? 'refuse'
 	}
 
+	/**
+	 * Record a requested change. Throws `RelationOnlyActionError` for actions its application now holds through a relation
+	 * only; a revocation lists the actions it takes away, so nothing refuses it.
+	 */
 	async create(input: CreateGrantRequestInput, audit: (requestId: string) => AuditEventInput): Promise<GrantRequestRow> {
 		const id = uuidv7()
-		const [created] = await this.writer.run<GrantRequestRow>([{
-			sql: `INSERT INTO grant_requests (id, app, kind, principal_id, grant_id, role_key, permissions, scope_type, scope_value,
+		const stores = input.kind === 'revoke' ? {} : input
+		const ordinary = ordinaryActionsGuard(stores)
+		const [created] = await this.writer.run<GrantRequestRow>(
+			[{
+				sql: `INSERT INTO grant_requests (id, app, kind, principal_id, grant_id, role_key, permissions, scope_type, scope_value,
 					scope_values, grant_expires_at, requested_by, requested_at, expires_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-			binds: [
-				id,
-				input.app,
-				input.kind,
-				input.principalId,
-				input.grantId,
-				input.roleKey,
-				input.permissions === null ? null : JSON.stringify(input.permissions),
-				input.scopeType,
-				input.scopeValues?.[0] ?? null,
-				input.scopeValues !== null && input.scopeValues.length > 1 ? JSON.stringify(input.scopeValues) : null,
-				input.grantExpiresAt,
-				input.requestedBy,
-				input.requestedAt,
-				input.expiresAt,
-			],
-		}], audit(id))
-		if (created === undefined) throw new Error('a grant request insert returned no row')
+				SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${ordinary.sql} RETURNING *`,
+				binds: [
+					id,
+					input.app,
+					input.kind,
+					input.principalId,
+					input.grantId,
+					input.roleKey,
+					input.permissions === null ? null : JSON.stringify(input.permissions),
+					input.scopeType,
+					input.scopeValues?.[0] ?? null,
+					input.scopeValues !== null && input.scopeValues.length > 1 ? JSON.stringify(input.scopeValues) : null,
+					input.grantExpiresAt,
+					input.requestedBy,
+					input.requestedAt,
+					input.expiresAt,
+					...ordinary.binds,
+				],
+			}],
+			audit(id),
+			schemaLock(this.db, this.writer.dialect, stores),
+		)
+		if (created === undefined) throw await relationOnlyRefusal(this.db, stores) ?? new Error('a grant request insert returned no row')
 		return created
 	}
 

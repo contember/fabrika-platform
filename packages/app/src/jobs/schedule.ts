@@ -102,6 +102,13 @@ export function isDueAt(schedule: CronSchedule, at: Date): boolean {
 	return schedule.minutes.has(at.getUTCMinutes()) && schedule.hours.has(at.getUTCHours()) && dayMatches(schedule, at)
 }
 
+/** Whether the schedule is due in every minute, however it is written. */
+export function isEveryMinute(schedule: CronSchedule): boolean {
+	const { minutes, hours, daysOfMonth, months, daysOfWeek, eitherDay } = schedule
+	const [anyDate, anyWeekday] = [daysOfMonth.size === 31, daysOfWeek.size === 7]
+	return minutes.size === 60 && hours.size === 24 && months.size === 12 && (eitherDay ? anyDate || anyWeekday : anyDate && anyWeekday)
+}
+
 const descending = (values: ReadonlySet<number>): number[] => [...values].sort((left, right) => right - left)
 
 /** The latest `count` due minutes at or before `at`, newest first; fewer when the schedule is that rare. */

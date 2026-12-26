@@ -15,6 +15,8 @@ function toAuditEventDto(row: AuditEventRow): AuditEventDto {
 		principalId: row.principal_id,
 		principalLabel: row.principal_label,
 		credentialId: row.credential_id,
+		actorId: row.actor_id,
+		actorLabel: row.actor_label,
 		app: row.app,
 		action: row.action,
 		resourceType: row.resource_type,

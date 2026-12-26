@@ -662,6 +662,13 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 			['CREATE UNIQUE INDEX notes_email ON notes (email)', 'could not create unique index "notes_email" (SQLSTATE 23505)'],
 			// Here the message itself quotes the row's value.
 			['ALTER TABLE notes ALTER COLUMN email TYPE INTEGER USING email::integer', 'invalid input syntax for type integer: "…" (SQLSTATE 22P02)'],
+			// A cast to a name, and a parser of the value, quote it under the SQLSTATE of a mistyped name and of a syntax error.
+			['UPDATE notes SET email = email::regclass::text', 'relation "…" does not exist (SQLSTATE 42P01)'],
+			["ALTER TABLE notes ALTER COLUMN email TYPE tsquery USING to_tsquery('simple', 'a ' || email)", 'syntax error in tsquery: "…" (SQLSTATE 42601)'],
+			// A name the migration itself says is no value: the author needs it.
+			['ALTER TABLE note ADD COLUMN extra TEXT', 'relation "note" does not exist (SQLSTATE 42P01)'],
+			['ALTER TABLE notes DROP COLUMN missing', 'column "missing" of relation "notes" does not exist (SQLSTATE 42703)'],
+			['CREATE INDEX notes_email ON notes email', 'syntax error at or near "email" (SQLSTATE 42601)'],
 		]
 		for (const [sql, server] of causes) {
 			await writeFile(join(directory, failing), `${sql};\n`)

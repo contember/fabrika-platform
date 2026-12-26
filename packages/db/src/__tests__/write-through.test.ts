@@ -479,7 +479,7 @@ function suite(dialect: 'sqlite' | 'postgres', open: () => Promise<Backend>, clo
 				const raw = () => sql(z.strictObject({}))`update tasks set team_id = ${'t1'} where id = ${'k3'}`
 				await expect(raw()).rejects.toThrow("'tasks' at line 1 hands out access")
 				const scope = () => sql.scope(task('tasks.read', 'k1', 'p1', atTeam('t1')), 'tasks')
-				expect(scope).toThrow('cannot render a relation, a member reveal, a secondary path or a condition')
+				expect(scope).toThrow("a secondary path, a view's parent or a condition only for a read on a site that declares sql: 'read'")
 			} finally {
 				await transaction.rollback()
 			}

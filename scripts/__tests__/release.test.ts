@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { readAppAgentSkill, renderAgentsFile } from '../../packages/app/src/agent-skill'
+import { OBJECT_JURISDICTION_SINCE } from '../../packages/provider-cloudflare/src/jurisdiction-gate'
 import { LIVE_SINCE } from '../../packages/provider-cloudflare/src/live-gate'
 import { POSTGRES_DATABASE_SINCE, STORAGE_FIELD_SINCE } from '../../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../../packages/provider-cloudflare/src/service-gate'
@@ -11,6 +12,7 @@ import {
 	assertBumpForward,
 	assertLiveGate,
 	assertMigrationBookmarkGate,
+	assertObjectJurisdictionGate,
 	assertPackedImports,
 	assertPostgresGate,
 	assertServicesGate,
@@ -30,6 +32,7 @@ import {
 	localVersion,
 	MIGRATING_BOOT_MARKERS,
 	missingMigratingBoot,
+	OBJECT_JURISDICTION_MARKERS,
 	packageGraph,
 	packageInfo,
 	packedFiles,
@@ -336,6 +339,22 @@ describe('the services gate (ADR-0097)', () => {
 			`the services gate ${gate} names a release already tagged without the private service's classes`,
 		)
 		await expect(assert('0.9.0-dev.90', withClasses, withClasses)).resolves.toBeUndefined()
+	})
+})
+
+describe('the object jurisdiction gate (ADR-0113)', () => {
+	const gate = OBJECT_JURISDICTION_SINCE
+	const assert = (version: string, source: SourceReader) =>
+		assertObjectJurisdictionGate({ tag: `v${version}`, version, gate, source, gateSource: null })
+
+	test("this checkout's framework keeps its objects in the jurisdiction, and a release at the gate without it is refused", async () => {
+		const root = join(import.meta.dir, '..', '..')
+		await expect(assert(gate, (path) => Bun.file(join(root, path)).text())).resolves.toBeUndefined()
+		for (const missing of OBJECT_JURISDICTION_MARKERS) {
+			const without: SourceReader = async (path) => (await Bun.file(join(root, path)).text()).replaceAll(missing.text, '')
+			await expect(assert(gate, without)).rejects.toThrow(`is at or above the object jurisdiction gate ${gate}`)
+			await expect(assert('0.9.0-dev.112', without)).resolves.toBeUndefined()
+		}
 	})
 })
 

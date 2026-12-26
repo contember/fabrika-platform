@@ -46,6 +46,33 @@ export const FABRIKA_APPLICATION_OBJECTS = 'FABRIKA_APPLICATION_OBJECTS'
 export const FABRIKA_APPLICATION_LOCATION_HINT = 'FABRIKA_APPLICATION_LOCATION_HINT'
 
 /**
+ * The data jurisdiction every Durable Object of the environment lies in on Cloudflare (`parseApplicationJurisdiction`,
+ * ADR-0113): `eu`, or `none`. A platform that knows no jurisdiction writes nothing, which reads as `none`.
+ */
+export const FABRIKA_APPLICATION_JURISDICTION = 'FABRIKA_APPLICATION_JURISDICTION'
+
+/** The value for objects in no jurisdiction. */
+export const NO_APPLICATION_JURISDICTION = 'none'
+
+/** The jurisdictions this release can keep an environment's objects in. */
+export const APPLICATION_JURISDICTIONS = ['eu'] as const
+
+export type ApplicationJurisdiction = (typeof APPLICATION_JURISDICTIONS)[number]
+
+/**
+ * `FABRIKA_APPLICATION_JURISDICTION`, or `null` for none. Any other value throws, unlike a location hint: ignoring it
+ * would open another object, with an empty database, outside the jurisdiction.
+ */
+export function parseApplicationJurisdiction(value: unknown): ApplicationJurisdiction | null {
+	if (value === undefined || value === NO_APPLICATION_JURISDICTION) return null
+	const known = APPLICATION_JURISDICTIONS.find((jurisdiction) => jurisdiction === value)
+	if (known === undefined) {
+		throw new Error(`${FABRIKA_APPLICATION_JURISDICTION} names no jurisdiction this framework release knows; upgrade the application's framework`)
+	}
+	return known
+}
+
+/**
  * Set on the Worker of an application environment that Control took offline where its object's maintenance cannot (on
  * Cloudflare, an environment on Postgres through Hyperdrive, ADR-0065 §10): the Worker answers every request but its
  * static files 503 and its job object runs nothing. Control writes it as `SUSPENDED_VALUE`; a deploy writes it again
@@ -153,6 +180,7 @@ export const FRAMEWORK_VARIABLE_NAMES = [
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
 	FABRIKA_APPLICATION_LOCATION_HINT,
+	FABRIKA_APPLICATION_JURISDICTION,
 	FABRIKA_FILE_RETENTION_DAYS,
 	FABRIKA_SUSPENDED,
 ] as const

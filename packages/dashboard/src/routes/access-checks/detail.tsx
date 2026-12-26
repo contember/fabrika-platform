@@ -1,6 +1,7 @@
 import { createPage, Link } from '@buzola/router'
 import { approvalView, CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { Icon } from '../../components/Icon'
+import { reloadable } from '../../components/Reloadable'
 import { Chip, type Lamp, Status } from '../../components/Status'
 import { Words } from '../../components/Words'
 import { api, type PullRequestAccessDto, type PullRequestAccessResultDto } from '../../lib/api'
@@ -23,7 +24,7 @@ export default createPage()
 		return { check, managesApp: access === null || holdsAtApp(access, CONTROL_ACTIONS.APP_MANAGE, params.id) }
 	})
 	.route('/access-checks/:id/:env/:sha')
-	.render(({ data }) => <AccessCheckView check={data.check} managesApp={data.managesApp} />)
+	.render(reloadable(({ data }) => <AccessCheckView check={data.check} managesApp={data.managesApp} />))
 
 export function AccessCheckView({ check, managesApp }: { check: PullRequestAccessDto; managesApp: boolean }) {
 	const { result } = check

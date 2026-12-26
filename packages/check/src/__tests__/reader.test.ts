@@ -121,6 +121,21 @@ export const contract = defineServiceContract('vozka', (s) => ({ mcp: s.oauth('/
 		])
 	})
 
+	test("an action held through a relation only is read as { label, held: 'relation' }, and any other form is refused at its value", () => {
+		const declared = (written: string) =>
+			application(
+				edited("'notes.write': 'Write notes'", `'notes.write': 'Write notes', 'notes.own': ${written}`)
+					.replace("health: c.health('/healthz'),", "health: c.health('/healthz'),\n\tjobs: { tidy: c.cron('0 3 * * *', { actions: ['notes.own'] }) },"),
+			)
+		const artifact = readContractSource(declared("{ label: 'Read own notes', held: 'relation' }"))
+		expect(artifact.relationActions).toEqual(['notes.own'])
+		expect(artifact.actions['notes.own']).toBe('Read own notes')
+		expect(refusal(declared("{ label: 'Read own notes', held: 'grant' }"))).toEqual(["fabrika.contract.ts:8:117 contract held is 'grant'"])
+		expect(refusal(declared("{ label: 'Read own notes' }"))).toHaveLength(1)
+		expect(refusal(declared("{ held: 'relation' }"))).toHaveLength(1)
+		expect(refusal(declared("{ label: 'Read own notes', held: 'relation', admin: true }"))).toHaveLength(1)
+	})
+
 	test('notifications: true is read with the service worker and subscription rows (ADR-0088); false is refused at its value', () => {
 		const artifact = readContractSource(application(edited("app: 'notes',", "app: 'notes',\n\tnotifications: true,")))
 		expect(artifact.notifications).toBe(true)

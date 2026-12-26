@@ -28,7 +28,7 @@ import { type ReactNode, useState } from 'react'
 import { z } from 'zod/v4'
 import { DEAL_STAGES, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_DEAL } from '../../src/schemas'
 import { type Activity, api, type Deal, type Member, type Task } from '../api'
-import { dateTime, day, isClosed, money, nextStage, orNull, orOmitted, type Stage, stageLabel, stageOf, stageTone, text } from '../format'
+import { dateTime, day, isClosed, money, nextStage, orNull, orOmitted, type Stage, stageLabel, stageTone, text } from '../format'
 import { href } from '../routes'
 import { describe, Loaded, useReport } from './common'
 
@@ -43,7 +43,7 @@ const EditDealForm = z.object({
 
 function EditDeal({ deal, open, onClose }: { readonly deal: Deal; readonly open: boolean; readonly onClose: () => void }) {
 	const edit = useMutation(api.deals.edit)
-	const form = useForm(EditDealForm, { title: deal.title, value: String(deal.value), source: deal.source ?? '' })
+	const form = useForm(EditDealForm, { title: deal.title, value: String(deal.value), source: deal.source ?? '' }, { version: deal.version })
 	const report = useReport()
 	const close = () => {
 		edit.reset()
@@ -57,7 +57,7 @@ function EditDeal({ deal, open, onClose }: { readonly deal: Deal; readonly open:
 			error={edit.error === null ? null : describe(edit.error)}
 			onClose={close}
 			onSubmit={async (values) => {
-				const outcome = await edit.mutate({ id: deal.id, ...values, expectVersion: deal.version })
+				const outcome = await edit.mutate({ id: deal.id, ...values, expectVersion: form.version })
 				if (!outcome.ok) return
 				report(outcome, 'Deal saved')
 				close()
@@ -76,10 +76,14 @@ function EditDeal({ deal, open, onClose }: { readonly deal: Deal; readonly open:
 	)
 }
 
+const StageForm = z.object({ stage: z.enum(DEAL_STAGES) })
+const OwnerForm = z.object({ owner: z.string() })
+
 function StageControl({ deal }: { readonly deal: Deal }) {
 	const move = useMutation(api.deals.move)
 	const reopen = useMutation(api.deals.reopen)
 	const report = useReport()
+	const form = useForm(StageForm, { stage: nextStage(deal.stage) ?? deal.stage }, { version: deal.version })
 	if (isClosed(deal.stage)) {
 		return (
 			<Button onClick={async () => report(await reopen.mutate({ id: deal.id, expectVersion: deal.version }), 'Deal reopened')} loading={reopen.pending}>
@@ -87,17 +91,19 @@ function StageControl({ deal }: { readonly deal: Deal }) {
 			</Button>
 		)
 	}
-	const submit = async (form: FormData) => {
-		const stage = stageOf(text(form, 'stage'))
-		if (stage !== null) report(await move.mutate({ id: deal.id, stage, expectVersion: deal.version }), `Moved to ${stageLabel(stage)}`)
+	const submit = async () => {
+		const checked = await form.check()
+		if (!checked.ok) return
+		const { stage } = checked.value
+		report(await move.mutate({ id: deal.id, stage, expectVersion: form.version }), `Moved to ${stageLabel(stage)}`)
+		// Refused or not, the next choice is made over the deal as it is now.
+		form.reset()
 	}
 	return (
-		<Form key={deal.version} onSubmit={(form) => void submit(form)} aria-label="Move deal">
+		<Form onSubmit={() => void submit()} aria-label="Move deal">
 			<div className="crm-inline-form">
-				<Field label="Move to" name="stage">
+				<Field label="Move to" {...form.field('stage')}>
 					<Select
-						name="stage"
-						defaultValue={nextStage(deal.stage) ?? deal.stage}
 						options={DEAL_STAGES.filter((stage) => stage !== deal.stage).map((stage) => ({ value: stage, label: stageLabel(stage) }))}
 					/>
 				</Field>
@@ -110,17 +116,18 @@ function StageControl({ deal }: { readonly deal: Deal }) {
 function OwnerControl({ deal, members }: { readonly deal: Deal; readonly members: readonly Member[] }) {
 	const assign = useMutation(api.deals.assign)
 	const report = useReport()
-	const submit = async (form: FormData) => {
-		const owner = members.find((member) => member.principalId === text(form, 'owner'))
-		if (owner !== undefined) {
-			report(await assign.mutate({ id: deal.id, newOwner: owner.principalId, expectVersion: deal.version }), `${owner.label} owns it now`)
-		}
+	const form = useForm(OwnerForm, { owner: deal.owner }, { version: deal.version })
+	const submit = async () => {
+		const owner = members.find((member) => member.principalId === form.values.owner)
+		if (owner === undefined) return
+		report(await assign.mutate({ id: deal.id, newOwner: owner.principalId, expectVersion: form.version }), `${owner.label} owns it now`)
+		form.reset()
 	}
 	return (
-		<Form key={deal.version} onSubmit={(form) => void submit(form)} aria-label="Assign owner">
+		<Form onSubmit={() => void submit()} aria-label="Assign owner">
 			<div className="crm-inline-form">
-				<Field label="New owner" name="owner">
-					<Select name="owner" defaultValue={deal.owner} options={memberOptions(members)} />
+				<Field label="New owner" {...form.field('owner')}>
+					<Select options={memberOptions(members)} />
 				</Field>
 				<Button type="submit" loading={assign.pending}>Assign</Button>
 			</div>

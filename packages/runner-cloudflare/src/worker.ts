@@ -39,7 +39,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 // A module function, not a method: workerd's RPC reaches every method of an entrypoint, private ones included.
 const runContainer = async (env: Env, runId: string): Promise<DurableObjectStub<RunnerContainer>> =>
-	env.RUNNER.get(await runnerInstanceId(env.RUNNER, env.FABRIKA_RUNNER_KEY, runId))
+	env.RUNNER.get(await runnerInstanceId(env.RUNNER, env.FABRIKA_RUNNER_KEY, runId, env.FABRIKA_DATA_JURISDICTION))
 
 export class VozkaRunner extends WorkerEntrypoint<Env> {
 	/**

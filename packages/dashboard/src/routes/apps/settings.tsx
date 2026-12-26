@@ -7,6 +7,7 @@ import { hasRemovalReport, type RemovalOutcome, RemovalReport } from '../../comp
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
+import { reloadable } from '../../components/Reloadable'
 import { api, ApiError, type AppEnvDto, type DeploymentNamespaceDto } from '../../lib/api'
 import { fmtDate } from '../../lib/format'
 import { consoleSession } from '../../lib/session'
@@ -29,7 +30,7 @@ export default createPage()
 		return { ...frame, namespaces, deployed, providerId: installation.provider, viewer: session.principal, readsPeople: session.iam !== false }
 	})
 	.route('/apps/:id/settings')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const { app, envs, deployed, namespaces, providerId, viewer, readsPeople } = data
 		const states = useEnvironmentStates(envs)
 		const [confirming, setConfirming] = useState(false)
@@ -91,7 +92,7 @@ export default createPage()
 				)}
 			</AppFrame>
 		)
-	})
+	}))
 
 /** A deleted application's page, once Control answered what the provider deleted and left for it. */
 export function AppDeleted({ appId, outcome }: { appId: string; outcome: RemovalOutcome }) {

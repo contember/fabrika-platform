@@ -167,6 +167,7 @@ import {
 	WEBHOOK_LIMITS,
 } from './defaults'
 import { ContractError, Problems } from './problems'
+import { relationActionProblems } from './relation-actions'
 import { TOKEN_MAX_DAYS } from './token'
 import { hmacSchemeSchema, WEBHOOK_SCHEME_ALLOWED, webhookSchemeSchema } from './webhook-scheme'
 
@@ -254,6 +255,7 @@ class ArtifactBuilder {
 			this.#problem('app', `'${contract.app}' is not an application id (allowed: ${APP_ID.source})`)
 		}
 		const actions = this.#actions()
+		const relationActions = [...new Set(contract.relationActions ?? [])].sort()
 		const dimensions = this.#dimensions()
 		const relations = this.#relations()
 		const roles = this.#roles()
@@ -311,6 +313,7 @@ class ArtifactBuilder {
 			app: contract.app,
 			dimensions,
 			actions,
+			...(relationActions.length === 0 ? {} : { relationActions }),
 			roles,
 			...(Object.keys(relations).length === 0 ? {} : { relations }),
 			mounts,
@@ -336,6 +339,9 @@ class ArtifactBuilder {
 			...(owned ? { database: 'owned' } : {}),
 			...(Object.keys(this.#procedureRules).length === 0 ? {} : { procedures: this.#procedureRules }),
 			...(Object.keys(tokens).length === 0 ? {} : { tokens }),
+		}
+		for (const { where, problem } of relationActionProblems(artifact)) {
+			this.#problem(where, problem)
 		}
 		if (owned) {
 			this.#checkOwnedDatabase(artifact)

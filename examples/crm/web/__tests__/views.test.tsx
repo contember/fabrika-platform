@@ -126,14 +126,27 @@ if (postgres !== null) {
 			if (form === null) throw new Error('no edit form')
 			fill(form, 'title', 'Mine wins')
 			await press(button('Save'))
-			// The conflict refetches the deal, and the form starts over from its current version.
 			const title = () => {
-				const control = form.querySelector('[name="title"]')
+				const control = document.querySelector('form[aria-label="Edit deal"] [name="title"]')
 				return control instanceof HTMLInputElement ? control.value : null
 			}
-			await until(() => form.querySelector('[role="alert"]') !== null && title() === 'Printers, third floor', 'the conflict')
+			// The conflict refetches the deal. What was typed stays, and saving it again is refused again.
+			await until(
+				() => form.querySelector('[role="alert"]') !== null && document.querySelector('h1')?.textContent === 'Printers, third floor',
+				'the conflict',
+			)
+			expect(form.querySelector('[role="alert"]')?.textContent).toContain('Someone changed it meanwhile')
+			expect(title()).toBe('Mine wins')
+			await press(button('Save'))
+			await until(() => button('Save')?.disabled === false, 'the second answer')
 			expect(form.querySelector('[role="alert"]')?.textContent).toContain('Someone changed it meanwhile')
 			expect((await managerApi.deals.get({ id: seeded.id })).title).toBe('Printers, third floor')
+			await press(button('Cancel'))
+			await until(() => title() === null, 'the dialog to close')
+			await press(button('Edit'))
+			await until(() => title() === 'Printers, third floor', 'the current deal')
+			await press(button('Save'))
+			await until(() => title() === null, 'the save')
 		})
 
 		test('an address that names no screen says so', async () => {

@@ -807,6 +807,8 @@ describe('onboarding + registry CRUD', () => {
 			reservedHosts: [],
 			provider: deps.provider,
 			auth: deps.auth,
+			// A person in the console: with `prod` absent, which starts protected, nobody else changes the source.
+			admission: { request: new Request('https://control.test/rpc') },
 			signal: new AbortController().signal,
 			commits: {
 				...memoryCommits(),

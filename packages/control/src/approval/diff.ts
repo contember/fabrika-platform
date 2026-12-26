@@ -320,10 +320,13 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		changes.add(subjectOf('dimension', name), ...opaqueRootChange(name, baseline, candidate))
 	}
 	compareKeyed(changes, 'action', record(baseline.actions), record(candidate.actions), {
-		added: (name) => `New action \`${name}\``,
+		added: (name) => `New action \`${name}\`${candidate.relationActions?.includes(name) === true ? ', held through a relation only' : ''}`,
 		removed: (name) => `Action \`${name}\` is removed`,
 		changed: () => [],
 	})
+	for (const [name, line] of heldChanges(baseline, candidate)) {
+		changes.add(subjectOf('action', name), ...ruled('action.held', [line]))
+	}
 	compareKeyed(changes, 'role', record(baseline.roles), record(candidate.roles), {
 		added: (name, role) => `New role \`${name}\` with ${listOf(role.grants, 'no actions')}`,
 		removed: (name) => `Role \`${name}\` is removed`,
@@ -365,6 +368,15 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 			...ruled('job.time-limit', timeLimitChange(`Job \`${name}\``, from.timeoutMs, to.timeoutMs)),
 		],
 	})
+	for (const [name, action] of relationOnlyHolds(candidate)) {
+		if (relationOnlyHolds(baseline).some(([job, held]) => job === name && held === action)) continue
+		changes.add(
+			subjectOf('job', name),
+			...ruled('job.relation-action', [
+				widening(`Job \`${name}\` holds the relation-only action \`${action}\`: it runs without a person, so it reaches the rows of everyone`),
+			]),
+		)
+	}
 	compareKeyed(changes, 'export', record(baseline.exports), record(candidate.exports), {
 		added: (name, declaration) => `New export \`${name}\` for ${listOf(declaration.consumers, 'no consumers')}${ownedExport(candidate)}`,
 		removed: (name) => `Export \`${name}\` is removed`,
@@ -1197,8 +1209,8 @@ function compareFileAdoptions(changes: Changes, baseline: AccessSnapshot, candid
 /**
  * The statements of a new or changed migration file that delete or overwrite stored data, or that are not known to keep
  * every stored value, each its own line: access is unchanged, but no later deploy brings the data back, so a person approves it on a
- * protected environment and the platform backs the data up before it runs. A file the baseline holds unchanged has run
- * already.
+ * protected environment, and the platform backs an environment that holds data up, or records a restore point, before it
+ * runs. A file the baseline holds unchanged has run already.
  */
 function compareDataLoss(changes: Changes, baseline: AccessSnapshot, candidate: AccessSnapshot): void {
 	// On Postgres through Hyperdrive no platform backup runs first (ADR-0065 §10): the line says whose backups there are.
@@ -2070,6 +2082,31 @@ function roleChanges(name: string, from: RoleArtifact, to: RoleArtifact): RuledL
 		),
 		...external,
 	]
+}
+
+/**
+ * The actions of both contracts that change how they are held (ADR-0103). One no longer held through a relation only is
+ * one more action of every administrator of the application, and any role, grant or key may carry it.
+ */
+function heldChanges(baseline: ContractArtifact, candidate: ContractArtifact): [action: string, line: Line][] {
+	const before = baseline.relationActions ?? []
+	const after = candidate.relationActions ?? []
+	return Object.keys(candidate.actions).filter((action) => Object.hasOwn(baseline.actions, action)).flatMap((action): [string, Line][] => {
+		if (before.includes(action) === after.includes(action)) return []
+		const line = after.includes(action)
+			? narrowing(`Action \`${action}\` is held through a relation only: IAM takes it from every grant, policy and key that names it`)
+			: widening(
+				`Action \`${action}\` is no longer held through a relation only: the application's administrators hold it, and a grant may give it to anyone`,
+			)
+		return [[action, line]]
+	})
+}
+
+/** Each job of `contract` with an action held through a relation only: the only holder that needs no row (ADR-0103). */
+function relationOnlyHolds(contract: ContractArtifact): [job: string, action: string][] {
+	return Object.entries(contract.jobs).flatMap(([job, { actions }]) =>
+		actions.filter((action) => contract.relationActions?.includes(action)).map((action): [string, string] => [job, action])
+	)
 }
 
 /** A relation a role holds actions through: each action held where a row names the holder widens, as a grant does. */

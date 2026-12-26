@@ -2,15 +2,7 @@
 // entrypoint, the SPA's Workers Assets and the owners' proxy Workers.
 
 import { DecodedIamMembership, DecodedIamTerminals } from '@fabrika/auth'
-import {
-	FABRIKA_APPLICATION_LOCATION_HINT,
-	FABRIKA_PROXY_SECRET,
-	type IamMembershipRpc,
-	type IamTerminalRpc,
-	type Jwks,
-	type MintFromKeyResult,
-	parseApplicationLocationHint,
-} from '@fabrika/auth-core'
+import { FABRIKA_PROXY_SECRET, type IamMembershipRpc, type IamTerminalRpc, type Jwks, type MintFromKeyResult } from '@fabrika/auth-core'
 import { parseJwks } from '@fabrika/jwks'
 import { z } from 'zod/v4'
 import { BootError } from '../implement/boot.js'
@@ -39,32 +31,6 @@ export function proxySecretOf(env: Readonly<Record<string, unknown>>): string {
 		throw new Error(`${FABRIKA_PROXY_SECRET} is not set; the application's Worker forwards nothing to its object without it`)
 	}
 	return secret
-}
-
-/** The object `name` of the namespace bound as `binding`, as a fetch. */
-export function boundObject(env: Readonly<Record<string, unknown>>, binding: string, name: string): (request: Request) => Promise<Response> {
-	const namespace = env[binding]
-	const idFromName = method(namespace, 'idFromName')
-	const get = method(namespace, 'get')
-	if (idFromName === null || get === null) {
-		throw new Error(`the ${binding} binding is missing; the provider binds the application's Durable Objects to its Worker`)
-	}
-	// Cloudflare places an object near its first caller unless told; the hint counts only when the object is created.
-	const locationHint = parseApplicationLocationHint(env[FABRIKA_APPLICATION_LOCATION_HINT])
-	const id = idFromName(name)
-	const stub: unknown = locationHint === null ? get(id) : get(id, { locationHint })
-	// Read, not tested with `in`: a stub answers `fetch` without owning the property.
-	const fetchObject: unknown = typeof stub === 'object' && stub !== null ? Reflect.get(stub, 'fetch') : undefined
-	if (typeof fetchObject !== 'function') {
-		throw new Error(`the ${binding} binding answered no object`)
-	}
-	return async (request) => {
-		const response: unknown = await Reflect.apply(fetchObject, stub, [request])
-		if (!(response instanceof Response)) {
-			throw new Error("the application's object answered something that is not a Response")
-		}
-		return response
-	}
 }
 
 export function bindingKeySource(binding: unknown): IamKeySource {

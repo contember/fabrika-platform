@@ -4,6 +4,7 @@ import { useRef, useState } from 'react'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
 import { LogView } from '../../components/LogView'
+import { reloadable } from '../../components/Reloadable'
 import { Chip, RunStatus } from '../../components/Status'
 import { api, ApiError, type AppEnvDto, type createControlClient, type RunDto } from '../../lib/api'
 import { mayDo, opensApplications } from '../../lib/console-access'
@@ -23,7 +24,7 @@ export default createPage()
 		return { run, appEnv }
 	})
 	.route('/runs/:id')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const { run, appEnv } = data
 		const access = useConsoleAccess()
 
@@ -96,7 +97,7 @@ export default createPage()
 				</section>
 			</>
 		)
-	})
+	}))
 
 /** A run failed because a newer one of its environment was approved or succeeded first (ADR-0050 §6). */
 export function SupersededNotice({ supersededBy }: { supersededBy: string }) {

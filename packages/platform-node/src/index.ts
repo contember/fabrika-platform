@@ -61,6 +61,7 @@ export {
 	RETIRE_ACTIVITY_WINDOW_MS,
 	type StandbyRetirement,
 } from './application-postgres-roles'
+export { loginSuffix } from './managed-postgres'
 
 export { applicationDatabaseSchema } from './application-schema'
 export { FileSystemAssetServer, type FileSystemAssetServerOptions } from './asset-server-fs'

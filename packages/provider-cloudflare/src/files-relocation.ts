@@ -15,6 +15,7 @@ import {
 } from '@fabrika/provider-contract'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import type { DataJurisdiction } from './data-jurisdiction'
 import { filesBucketRemote, R2_BUCKET_NAME } from './files-bucket'
 import { remoteEnvironment } from './platform-names'
 import { isLocationHint, type LocationHint } from './runner-protocol'
@@ -23,6 +24,8 @@ import { applicationScript, CF_API, cloudflareResult, scriptUrl, type WorkerSecr
 export interface CloudflareFilesRelocationOptions extends WorkerSecretsOptions {
 	/** The installation's R2 location hint (`FABRIKA_CLOUDFLARE_LOCATION_HINT`); undefined when it names none. */
 	readonly locationHint: LocationHint | undefined
+	/** The installation's data jurisdiction in force: no bucket is then created by a hint, which lies outside (ADR-0113). */
+	readonly dataJurisdiction?: DataJurisdiction | undefined
 }
 
 // R2's single-request upload limit, which its limits page applies to a copy into a part; a live probe must confirm CopyObject's own before this is raised.
@@ -115,7 +118,26 @@ function assertBucket(bucket: string): void {
 /** The S3 client of one account; the credentials are derived once, on the first request. */
 export function createR2S3Client(options: WorkerSecretsOptions): R2S3Client {
 	let credentials: SigningCredentials | null = null
-	const origin = () => `https://${options.accountId}.r2.cloudflarestorage.com`
+	const origins = new Map<string, string>()
+	/** The host that serves `bucket`: R2 has one for each jurisdiction, and each reaches only its own buckets. */
+	const originOf = async (bucket: string, signal: AbortSignal): Promise<string> => {
+		const outside = `https://${options.accountId}.r2.cloudflarestorage.com`
+		const within = (jurisdiction: DataJurisdiction) => `https://${options.accountId}.${jurisdiction}.r2.cloudflarestorage.com`
+		if (options.bucketJurisdiction !== undefined) return within(options.bucketJurisdiction)
+		const jurisdictions = options.bucketJurisdictions ?? []
+		if (jurisdictions.length === 0) return outside
+		const known = origins.get(bucket)
+		if (known !== undefined) return known
+		const url = `${CF_API}/accounts/${encodeURIComponent(options.accountId)}/r2/buckets/${encodeURIComponent(bucket)}`
+		for (const jurisdiction of [null, ...jurisdictions]) {
+			const init = { method: 'GET', nullOn: 404, bucketJurisdiction: jurisdiction, signal }
+			if (await cloudflareResult(options, `reading the R2 bucket ${bucket}`, url, init) === null) continue
+			const origin = jurisdiction === null ? outside : within(jurisdiction)
+			origins.set(bucket, origin)
+			return origin
+		}
+		return outside
+	}
 	const presignObject = async (
 		presign: typeof presignGet,
 		bucket: string,
@@ -127,7 +149,8 @@ export function createR2S3Client(options: WorkerSecretsOptions): R2S3Client {
 		assertBucket(bucket)
 		assertSignableKey(key)
 		credentials ??= await deriveCredentials(options, signal)
-		return await presign({ origin: origin(), path: `/${bucket}/${key}` }, credentials, { region: 'auto', service: 's3' }, new Date(), expiresInSeconds)
+		const origin = await originOf(bucket, signal)
+		return await presign({ origin, path: `/${bucket}/${key}` }, credentials, { region: 'auto', service: 's3' }, new Date(), expiresInSeconds)
 	}
 	return {
 		async presignPut(bucket, key, expiresInSeconds, signal) {
@@ -141,10 +164,11 @@ export function createR2S3Client(options: WorkerSecretsOptions): R2S3Client {
 			assertBucket(request.bucket)
 			if (request.key !== undefined) assertSignableKey(request.key)
 			credentials ??= await deriveCredentials(options, signal)
+			const origin = await originOf(request.bucket, signal)
 			const signed = await signRequest(
 				{
 					method: request.method,
-					origin: origin(),
+					origin,
 					path: request.key === undefined ? `/${request.bucket}` : `/${request.bucket}/${request.key}`,
 					...(request.query === undefined ? {} : { query: request.query }),
 					...(request.headers === undefined ? {} : { headers: request.headers }),
@@ -247,6 +271,7 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 		fetch: relocation.fetch,
 		...(relocation.namePrefix === undefined ? {} : { namePrefix: relocation.namePrefix }),
 		refusesForGood: true,
+		...(relocation.bucketJurisdictions === undefined ? {} : { bucketJurisdictions: relocation.bucketJurisdictions }),
 	}
 	const remoteEnv = (env: string): string => remoteEnvironment(relocation.namePrefix ?? '', env)
 	const s3 = createR2S3Client(options)
@@ -254,7 +279,8 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 		`${CF_API}/accounts/${encodeURIComponent(options.accountId)}/r2/buckets${bucket === undefined ? '' : `/${encodeURIComponent(bucket)}`}`
 
 	return {
-		locationHint: relocation.locationHint ?? null,
+		// A relocation goes to the hint, so an installation with a jurisdiction starts none.
+		locationHint: relocation.dataJurisdiction === undefined ? relocation.locationHint ?? null : null,
 		refusal(object) {
 			if (object.size > R2_MAX_COPY_BYTES) return 'too_large'
 			return signableKey(object.key) ? null : 'unaddressable'
@@ -267,15 +293,27 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 
 		async location(bucket, signal) {
 			assertBucket(bucket)
-			const result = await cloudflareResult(options, `reading the R2 bucket ${bucket}`, bucketUrl(bucket), { method: 'GET', nullOn: 404, signal })
-			if (result === null) return null
-			const parsed = bucketSchema.safeParse(result)
-			if (!parsed.success) throw new Error(`cloudflare: reading the R2 bucket ${bucket}: no location reported`)
-			return parsed.data.location.toLowerCase()
+			for (const jurisdiction of [null, ...(options.bucketJurisdictions ?? [])]) {
+				const init = { method: 'GET', nullOn: 404, bucketJurisdiction: jurisdiction, signal }
+				const result = await cloudflareResult(options, `reading the R2 bucket ${bucket}`, bucketUrl(bucket), init)
+				if (result === null) continue
+				const parsed = bucketSchema.safeParse(result)
+				if (!parsed.success) throw new Error(`cloudflare: reading the R2 bucket ${bucket}: no location reported`)
+				return parsed.data.location.toLowerCase()
+			}
+			return null
 		},
 
 		async create(bucket, location, signal) {
 			assertBucket(bucket)
+			if (relocation.dataJurisdiction !== undefined) {
+				// Refused for good, as a 403 of the storage: a relocation started before the setting must fail, not wait.
+				throw new ProviderFilesRefusedError(
+					`cloudflare: ${bucket} would be created outside this installation's data jurisdiction \`${relocation.dataJurisdiction}\``,
+					403,
+					null,
+				)
+			}
 			if (!isLocationHint(location)) throw new Error(`cloudflare: ${JSON.stringify(location.slice(0, 20))} is not an R2 location hint`)
 			// 409: the bucket exists, and stays where it is.
 			await cloudflareResult(options, `creating the R2 bucket ${bucket}`, bucketUrl(), {

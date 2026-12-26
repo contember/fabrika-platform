@@ -53,6 +53,18 @@ const api = app.group({ callers: ['human'] }, (r) => ({
 		access: { action: 'projects.read', over: 'project' },
 	})
 		.handle(async ({ ctx }) => ({ ids: (await ctx.db.within.projects.list()).items.map((row) => row.id).sort() })),
+	/** The tasks that name one of the caller's teams, listed and in the application's own SQL. */
+	teamTasks: r.query({
+		input: z.strictObject({}),
+		output: z.strictObject({ listed: z.array(z.string()), selected: z.array(z.string()) }),
+		access: { action: 'tasks.read', over: 'team' },
+		sql: 'read',
+	})
+		.handle(async ({ ctx }) => ({
+			listed: (await ctx.db.within.tasks.list()).items.map((row) => row.id).sort(),
+			selected: (await ctx.sql(z.strictObject({ id: z.string() }))`select t.id from tasks t
+				where ${ctx.sql.scope(ctx.within, 'tasks', { alias: 't' })} order by t.id`).map((row) => row.id),
+		})),
 	add: r.mutation({
 		input: z.strictObject({ project: z.string().min(1), team: z.string().min(1), title: z.string().min(1) }),
 		output: z.strictObject({ id: z.string() }),
@@ -122,6 +134,12 @@ describe('a write path through boot', () => {
 		expect(await writer.retitle({ id: 'k1', title: 'renamed' })).toEqual({ done: true })
 		await expect(writer.retitle({ id: 'k2', title: 'x' })).rejects.toMatchObject({ httpStatus: 404 })
 		expect(await reader.task({ id: 'k1' })).toEqual({ title: 'renamed' })
+	})
+
+	test('ctx.sql.scope reads the tasks that name a team of the caller, by a grant there and by a relation, as ctx.db does', async () => {
+		expect(await callerOf([atTeam('tasks.read', 't1')]).teamTasks({})).toEqual({ listed: ['k1'], selected: ['k1'] })
+		expect(await callerOf([{ role: 'member' }]).teamTasks({})).toEqual({ listed: ['k1'], selected: ['k1'] })
+		expect(await callerOf([{ role: 'member' }], 'user:outsider').teamTasks({})).toEqual({ listed: [], selected: [] })
 	})
 
 	test("a member of the task's team acts on the task, and through the reveal renames its project", async () => {
