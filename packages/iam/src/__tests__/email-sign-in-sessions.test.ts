@@ -650,7 +650,7 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			expect(await world.rows('SELECT id FROM sessions WHERE principal_id = ? AND revoked_at IS NULL', person.id)).toEqual([])
 		})
 
-		test('a mailbox the identity provider moves ends what the old one opened, and nothing else', async () => {
+		test('a mailbox the identity provider moves ends what the old one opened, and the other sessions', async () => {
 			const world = await mailWorld(engine, { mail: { audience: 'everyone' } })
 			const { principals, sessions } = world.repositories
 			const person = await world.person('internal')
@@ -687,8 +687,36 @@ for (const engine of mailEngines('email-sign-in-sessions.test.ts')) {
 			await permit()
 			expect(await visit(world.services, session)).toBe(false)
 			expect(setCookie(await other.open(waiting.token), SESSION_COOKIE)).toBeNull()
-			expect(await world.value('SELECT revoked_at FROM sessions WHERE id = ?', byProvider)).toBeNull()
+			expect(await world.value('SELECT revoked_at FROM sessions WHERE id = ?', byProvider)).not.toBeNull()
 			expect(await world.rows("SELECT action FROM audit_events WHERE resource_id = ? AND action = 'iam.principal.refresh'", person.id)).toHaveLength(3)
+		})
+
+		test('an administrator named by both addresses keeps the password when their mailbox moves, and nothing of this method', async () => {
+			const world = await mailWorld(engine, { mail: { audience: 'everyone' } })
+			const { principals, passwords } = world.repositories
+			const person = await world.person('internal')
+			const moved = `moved-${person.id}@example.test`
+			await world.db.prepare('UPDATE principals SET external_id = ?, email_sign_in_at = 1 WHERE id = ?').bind(`sub-${person.id}`, person.id).run()
+			await passwords.enableEnrollment(person.id)
+			await passwords.upsertCredential(person.id, { algorithm: 'test', parameters: '{}', salt: 'salt', passwordHash: 'hash' })
+			const browser = world.browser()
+			await browser.ask(person.email)
+			await browser.open(readMail(world.outbox.to(person.email).at(-1)).token)
+			const { session } = await browser.enter()
+			const other = world.browser()
+			await other.ask(person.email)
+			const waiting = readMail(world.outbox.to(person.email).at(-1))
+
+			await resolveUserPrincipal(principals, `sub-${person.id}`, moved, 'request', { ip: null, userAgent: null }, new Set([person.email, moved]))
+
+			expect((await passwords.getAccount(person.id))?.state).toBe('enabled')
+			expect(await passwords.getCredential(person.id)).not.toBeNull()
+			expect(await world.value('SELECT email_sign_in_at FROM principals WHERE id = ?', person.id)).toBeNull()
+			expect(await visit(world.services, session)).toBe(false)
+			// Permitted again under the old address, so only the end of the mail itself keeps it closed.
+			await principals.refreshUserLabel(person.id, person.email)
+			await world.db.prepare('UPDATE principals SET email_sign_in_at = 1 WHERE id = ?').bind(person.id).run()
+			expect(setCookie(await other.open(waiting.token), SESSION_COOKIE)).toBeNull()
 		})
 
 		test('a mailbox the identity provider names and another principal holds ends what the present one opened, once, or fails', async () => {
