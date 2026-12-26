@@ -24,6 +24,7 @@ import {
 	type ContractArtifact,
 	contractDigest,
 	DEFAULT_APPLICATION_OBJECT,
+	FABRIKA_APPLICATION_JURISDICTION,
 	FABRIKA_APPLICATION_LOCATION_HINT,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
@@ -53,8 +54,18 @@ import { constants } from 'node:fs'
 import { mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path'
 import { DurableObject, type GeneratedConfig, R2Bucket, ServiceReference, VersionMetadata, Worker } from 'oblaka-iac'
+import {
+	askedIn,
+	assertHeldGeneration,
+	assertHeldResources,
+	assertObjectJurisdiction,
+	heldWorker,
+	type JurisdictionGuard,
+	type JurisdictionReport,
+} from './application-jurisdiction'
 import { assertLiteralAssets } from './assets'
 import { type CloudflareAppConfig, type CloudflarePostgresDatabase, configDatabase } from './authoring'
+import { assertObjectsKept } from './bound-objects'
 import {
 	type ApplicationRuntime,
 	assertDeclaredBuckets,
@@ -115,7 +126,7 @@ import { awaitQueuesListed } from './queue-visibility'
 import { assertResourcesOwned } from './resource-ownership'
 import { CHECKOUT_INSTALL_ARGS, isWorkerName, type LocationHint, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
 import { defaultReconcileSchema } from './schema'
-import { serviceContainerName, ServiceObjectBinding, serviceRuntime } from './service-container'
+import { serviceContainerName, ServiceObjectBinding, type ServiceRuntime, serviceRuntime } from './service-container'
 import { assertServiceClassKept, assertServiceContainerOwned, deleteOwnServiceContainer, type ServiceContainerTarget } from './service-ownership'
 import { type AssetMount, assetMounts, SPA_ASSETS, SPA_ASSETS_DIRECTORY, stageSpaAssets } from './spa-assets'
 import { postgresServerDirectories, THROWAWAY_POSTGRES_MAJOR, type ThrowawayPostgresOptions, withThrowawayPostgres } from './throwaway-postgres'
@@ -206,6 +217,7 @@ type ApplicationTarget = Pick<
 	| 'vars'
 	| 'secrets'
 	| 'applicationObjects'
+	| 'approved'
 >
 
 /** The bindings the platform writes into a contract application's Worker (ADR-0065). */
@@ -304,8 +316,11 @@ const runFilesBucket = (run: ApplicationTarget): string => {
 /** The files bucket the application Worker binds; a relocated one is created at the location it was moved to. */
 const filesBucketBinding = (run: ApplicationTarget): R2Bucket => {
 	const locationHint = run.filesLocation ?? run.locationHint
+	// An environment created in a jurisdiction has its bucket there too, also after the installation's setting ended.
+	const jurisdiction = run.approved?.objectJurisdiction
 	return new R2Bucket({
 		name: filesBucketName(run.appId, run.filesLocation ?? null),
+		...(jurisdiction === undefined ? {} : { jurisdiction }),
 		...(locationHint === undefined ? {} : { locationHint }),
 	})
 }
@@ -332,13 +347,19 @@ const applicationRuntime = (
 	alarms: boolean,
 	version: boolean,
 	services: boolean,
+	guard: JurisdictionGuard | null,
 ): ApplicationRuntime => ({
 	filesBucket: runFilesBucket(run),
 	crons: needsMinuteTick(contract) ? [alarms ? repairTick(run) : MINUTE_TICK] : [],
 	entry,
 	version,
-	service: services ? serviceRuntime(contract, remoteName(runRemoteEnv(run), serviceContainerName(run.appId))) : null,
+	service: services ? applicationService(run, contract, guard) : null,
 })
+
+const applicationService = (run: ApplicationTarget, contract: ContractArtifact, guard: JurisdictionGuard | null): ServiceRuntime => {
+	const container = remoteName(runRemoteEnv(run), serviceContainerName(run.appId))
+	return serviceRuntime(contract, container, guard === null ? null : askedIn(guard, `container:${container}`))
+}
 
 /** Where the check step works: the application directory, beside its config and contract, and the config it reads. */
 export interface CheckTarget {
@@ -710,9 +731,14 @@ const withApplicationRuntime = (
 	}
 	// Where the files bucket lies, so a new object is created beside the bucket it reads at every cold start.
 	const objectLocation = run.filesLocation ?? run.locationHint
+	const objectJurisdiction = run.approved?.objectJurisdiction
 	const vars = {
 		...(ops ? objectVariables(run.applicationObjects ?? DEFAULT_OBJECTS) : {}),
-		...(objectLocation === undefined ? {} : { [FABRIKA_APPLICATION_LOCATION_HINT]: objectLocation }),
+		...(objectJurisdiction !== undefined
+			? { [FABRIKA_APPLICATION_JURISDICTION]: objectJurisdiction }
+			: objectLocation === undefined
+			? {}
+			: { [FABRIKA_APPLICATION_LOCATION_HINT]: objectLocation }),
 		...(run.fileRetentionDays === undefined ? {} : { [FABRIKA_FILE_RETENTION_DAYS]: String(run.fileRetentionDays) }),
 	}
 	const configured = new Worker({
@@ -932,6 +958,14 @@ const replaceApplicationWorker = (worker: Worker, replacement: Worker): Worker =
 	})
 }
 
+/** Every Worker of the graph held to the data jurisdiction: the platform's proxy and the application it binds. */
+const heldGraph = (worker: Worker, remoteEnv: string, guard: JurisdictionGuard): Worker => {
+	const child = worker.options.bindings?.['APP']
+	const held = heldWorker(worker, remoteEnv, guard)
+	if (!(child instanceof Worker)) return held
+	return new Worker({ ...held.options, bindings: { ...held.options.bindings, APP: heldGraph(child, remoteEnv, guard) } })
+}
+
 const databaseOwnerDir = (worker: Worker, binding: string, rootDir: string): string => {
 	const parts = binding.split('.')
 	let current = worker
@@ -963,6 +997,8 @@ interface StepEnv {
 	readonly platformIam: PlatformIamTarget | undefined
 	readonly reconcileSchema: SchemaReconciler
 	readonly bounds: DeploymentBounds
+	/** The installation's data jurisdiction (ADR-0113), or null when it states none. */
+	readonly guard: JurisdictionGuard | null
 	/** The secrets the config's own Worker's version is uploaded with (`versionSecrets`): never written after its deploy. */
 	readonly versionSecrets: Readonly<Record<string, string>>
 	/** What the check step checks: an application deploy Control approved; null for a local or a platform deploy. */
@@ -1162,6 +1198,7 @@ const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: stri
 			const named = [...new Set(env.references.map((reference) => reference.remote))].join(', ')
 			run.log(`  [dry-run] would check that none of ${named}, which it binds by name, belongs to another installation`)
 		}
+		if (env.guard !== null) run.log(`  [dry-run] would check that every store it binds lies in \`${env.guard.setting.jurisdiction}\``)
 		return
 	}
 	assertRunning(run.signal)
@@ -1169,12 +1206,22 @@ const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: stri
 	const issuer = managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? ''
 	const state = { namespace: stateNamespace, env: runRemoteEnv(run) }
 	const marked = await assertWorkersOwned(api, issuer, scripts, state, run.signal)
+	assertObjectsKept(marked, run.approved?.objectJurisdiction)
 	await assertNoForeignReferences(env.foreignReads, env.references, scripts, bounds)
 	// The files bucket the platform gives a contract application is named by Control's pointer, which records it, and a
 	// relocated one Control created itself. An application without a contract has none, so its own bucket of that name is checked.
 	const filesBucket = `r2_bucket:${filesBucketName(run.appId, run.filesLocation ?? null)}`
 	const platformOwned = new Set(bounds.application === null ? [] : [filesBucket])
 	await assertResourcesOwned(api, { resources: env.resources, state, marked, platformOwned }, run.signal)
+	if (env.guard === null) return
+	const queues = env.references.flatMap((reference) => reference.kind === 'queue' ? [reference.remote] : [])
+	const container = bounds.application?.service?.container == null ? null : serviceTarget(env).container
+	tell(env, await assertHeldResources(api, { guard: env.guard, resources: env.resources, queues, container, state }, run.signal))
+}
+
+const tell = ({ run, notices }: Pick<StepEnv, 'run' | 'notices'>, report: JurisdictionReport): void => {
+	for (const line of report.lines) run.log(`  ${line}`)
+	notices.push(...report.notices)
 }
 
 /**
@@ -1250,6 +1297,7 @@ const assertDeployable = async (
 	const { run, worker, dir } = env
 	const configs = env.generatedConfigs
 	assertGeneratedConfigs(configs, env.bounds)
+	if (env.guard !== null) assertHeldGeneration(configs, env.resources, env.guard)
 	if (env.platformResources === 'refuse') assertDeclaredBuckets(configs, env.resources)
 	if (env.platformResources === 'refuse' && !run.dryRun) {
 		assertRunning(run.signal)
@@ -1708,6 +1756,16 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	if (database !== null && contract?.database === 'owned') {
 		throw new Error('cloudflare: the contract owns its database (`database: owned`), which an application on Postgres through Hyperdrive cannot run')
 	}
+	const guard: JurisdictionGuard | null = run.approved?.dataJurisdiction === undefined
+		? null
+		: { setting: run.approved.dataJurisdiction, now: new Date() }
+	const placedObjects = assertObjectJurisdiction({
+		guard,
+		self: { app: run.appId, env: run.env },
+		recorded: run.approved?.objectJurisdiction,
+		release: framework,
+		postgres: database !== null,
+	})
 	// A private service is not served beside Postgres (ADR-0065 §10).
 	const [service] = Object.keys(contract?.services ?? {})
 	if (database !== null && service !== undefined) {
@@ -1743,7 +1801,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		? null
 		: { name: hyperdriveConfigName(namePrefixOf(run), { app: run.appId, env: run.env }), hyperdrive: { id: null } }
 	const runtime = platformResources === 'refuse' && contract !== null && objectRuntime
-		? { ...applicationRuntime(run, contract, entry, alarms, version, services), database: databaseRuntime }
+		? { ...applicationRuntime(run, contract, entry, alarms, version, services, guard), database: databaseRuntime }
 		: null
 	const managed = withManagedEnvironment(loaded.config, proxied, run, contractEnvironment(run.managedEnvironment, served))
 	const identified = platformResources === 'refuse'
@@ -1754,7 +1812,8 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const mounts = runtime !== null && contract !== null ? assetMounts(contract) : []
 	const spaAssets = mounts.length > 0 && applicationWorker(connected).options.assets === undefined ? { mounts, root: loaded.cwd } : null
 	const composed = runtime === null ? connected : withApplicationRuntime(connected, run, runtime, opsRelease, spaAssets !== null)
-	const worker = platformResources === 'refuse' ? withObservability(withoutProcessEnvironment(composed), run.traceSampling) : composed
+	const observed = platformResources === 'refuse' ? withObservability(withoutProcessEnvironment(composed), run.traceSampling) : composed
+	const worker = guard === null ? observed : heldGraph(observed, runRemoteEnv(run), guard)
 	if (database !== null) {
 		// Refused before any step, as a declared secret without a value is (`assertDeclaredSecrets`).
 		if (!run.dryRun && (run.databaseProvisioningUrl === undefined || run.databaseProvisioningUrl === '')) {
@@ -1797,6 +1856,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	assertStateNamespace(baseStateNamespace(loaded.config, run), platformResources)
 	const generation = await generateWranglerConfigs(worker, runRemoteEnv(run))
 	assertGeneration(generation, bounds)
+	const heldGeneration = guard === null ? null : assertHeldGeneration(generation.configs, generation.resources, guard)
 	const env: StepEnv = {
 		config: loaded.config,
 		schema,
@@ -1809,6 +1869,7 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		platformIam: options.platformIam,
 		reconcileSchema: options.reconcileSchema ?? defaultReconcileSchema,
 		bounds,
+		guard,
 		versionSecrets: versionSecrets(managed.secrets, loaded.config, run),
 		// A local deploy and fabrika's own components are not checked: only a run Control approved names a checker. A
 		// prebuilt application was checked in the build sandbox, which ran the same checks.
@@ -1844,6 +1905,8 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 		notices: [],
 		generatedConfigs: [],
 	}
+	tell(env, placedObjects)
+	if (heldGeneration !== null) tell(env, heldGeneration)
 	const result = await runSteps(buildPlan(loaded.config, worker, env.checks, env.database !== null), run, (step) => runStep(step, env))
 	return { appId: run.appId, env: run.env, ...result, ...(env.notices.length === 0 ? {} : { notices: [...env.notices] }) }
 }
@@ -1968,6 +2031,6 @@ export const composeLocalApplication = (options: LocalApplicationOptions): Worke
 			'composeLocalApplication: the contract serves SPA files; stage them first with `await stageLocalAssets(contract, <application root>)` and pass its result as `assets`',
 		)
 	}
-	const runtime = applicationRuntime(target, contract, null, true, false, true)
+	const runtime = applicationRuntime(target, contract, null, true, false, true, null)
 	return withManifestVariable(withApplicationRuntime(connected, target, runtime, false, spaAssets))
 }

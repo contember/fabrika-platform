@@ -6,6 +6,7 @@ import ts from 'typescript-platform'
 import { z } from 'zod'
 import { type AppAgentSkill, readAppAgentSkill, renderAgentsFile } from '../packages/app/src/agent-skill'
 import { PUBLISH_FLOORS } from '../packages/control/src/approval/floors'
+import { OBJECT_JURISDICTION_SINCE } from '../packages/provider-cloudflare/src/jurisdiction-gate'
 import { MIGRATION_BOOKMARK_SINCE } from '../packages/provider-cloudflare/src/migration-bookmark-gate'
 import { POSTGRES_DATABASE_SINCE, STORAGE_FIELD_SINCE } from '../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../packages/provider-cloudflare/src/service-gate'
@@ -322,6 +323,13 @@ export const SERVICE_CLASS_MARKERS: readonly { readonly path: string; readonly t
 	{ path: 'packages/app/src/build.ts', text: 'export const { FabrikaService, FabrikaServiceEgress } = serviceClasses(approvedContract)' },
 ]
 
+/** What the framework source holds when it keeps its Durable Objects in the jurisdiction the platform names (ADR-0113). */
+export const OBJECT_JURISDICTION_MARKERS: readonly { readonly path: string; readonly text: string }[] = [
+	{ path: 'packages/app/src/cloudflare/worker.ts', text: 'inJurisdiction(env, binding, CLOUDFLARE_APPLICATION_BINDING)' },
+	{ path: 'packages/app/src/cloudflare/service.ts', text: 'inJurisdiction(' },
+	{ path: 'packages/app/src/cloudflare/application.ts', text: 'assertObjectJurisdiction(' },
+]
+
 /**
  * What the framework source holds when it ships the Postgres runtime on Cloudflare (ADR-0065 §10): the published
  * `@fabrika/app/cloudflare-postgres` entry and the job object it exports. From the gate the deploy binds `FABRIKA_DATABASE` instead of running on the object's
@@ -424,6 +432,18 @@ export const assertMigrationBookmarkGate = (input: GateInput): Promise<void> =>
 export const assertServicesGate = (input: GateInput): Promise<void> =>
 	assertReleaseGate(
 		{ name: 'services gate', constant: 'SERVICES_SINCE', what: "the private service's classes", markers: SERVICE_CLASS_MARKERS },
+		input,
+	)
+
+/** From this gate the deploy trusts a release to open its objects in the jurisdiction, never other ones outside (ADR-0113). */
+export const assertObjectJurisdictionGate = (input: GateInput): Promise<void> =>
+	assertReleaseGate(
+		{
+			name: 'object jurisdiction gate',
+			constant: 'OBJECT_JURISDICTION_SINCE',
+			what: 'the objects of a jurisdiction',
+			markers: OBJECT_JURISDICTION_MARKERS,
+		},
 		input,
 	)
 
@@ -1782,6 +1802,13 @@ const main = async (): Promise<void> => {
 			gate: SERVICES_SINCE,
 			source: checkoutSource,
 			gateSource: options.version === SERVICES_SINCE ? null : await gateTagSource(SERVICES_SINCE),
+		})
+		await assertObjectJurisdictionGate({
+			tag: options.tag,
+			version: options.version,
+			gate: OBJECT_JURISDICTION_SINCE,
+			source: checkoutSource,
+			gateSource: options.version === OBJECT_JURISDICTION_SINCE ? null : await gateTagSource(OBJECT_JURISDICTION_SINCE),
 		})
 		await assertStorageFieldGate({
 			tag: options.tag,

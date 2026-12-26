@@ -461,6 +461,11 @@ describe('the deploy of a build', () => {
 			rebuildApplicationWorker(manifest({ KV: { type: 'resource', kind: 'kv_namespace', options: { name: 'kv', id: 'another-namespace' } } }), '/w')
 		)
 			.toThrow('describes binding `KV` with options its resource does not take')
+		for (const kind of ['d1_database', 'r2_bucket', 'queue', 'workflow'] as const) {
+			const options = { name: 'x', jurisdiction: 'us', ...(kind === 'workflow' ? { className: 'Flow' } : {}) }
+			expect(() => rebuildApplicationWorker(manifest({ X: { type: 'resource', kind, options } }), '/w'))
+				.toThrow('describes binding `X` with options its resource does not take')
+		}
 		const rebuilt = rebuildApplicationWorker(
 			manifest({
 				DB: { type: 'resource', kind: 'd1_database', options: { name: 'db', migrationsDir: 'migrations/DB' } },
