@@ -144,6 +144,9 @@ An access view has no policy of its own, so no store or handle of the data layer
 entry that names a view with a policy. The view maps principals and nodes to rows, so reading it directly would show the
 caller who else reaches what.
 
+The view must have no side effect. The framework may read it for a request that is then refused, also for a person whom
+the caller's row refuses (ADR-0079), and outside the request's transaction, so what a function in it writes is kept.
+
 A `ctx.sql` site can still name the view, as it can any view without a policy (ADR-0072 item 2). That read is raw SQL:
 a declared deviation that the approval diff shows, reviewed as off-road code.
 
