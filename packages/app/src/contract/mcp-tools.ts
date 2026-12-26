@@ -108,6 +108,12 @@ function wireProblems(tool: McpToolArtifact, row: EndpointRow, artifact: Contrac
 	if (row.source.kind !== 'mount' || (row.kind !== 'query' && row.kind !== 'mutation')) {
 		return ['is no procedure an agent calls (allowed: a query or a mutation of a group with callers)']
 	}
+	// Before the callers: such a procedure admits people alone, so advice to admit an agent would end at the next refusal.
+	if (row.session === 'live') {
+		return [
+			"declares session: 'live', and an agent never comes with the session of a browser, so no agent could call the tool (allowed: a procedure without session)",
+		]
+	}
 	if (!row.callers.includes(AGENT_CALLER)) {
 		return [`its group does not admit '${AGENT_CALLER}' callers, so no agent could call the tool (allowed: callers: ['human', '${AGENT_CALLER}'])`]
 	}

@@ -10,6 +10,7 @@ import { IAM_APP } from '../admin/router'
 import { credentialsRefusal, issuedKeysReach } from '../credentials-gate'
 import { normalizeEmailIdentity } from '../email-identity'
 import type { AuditEventInput, SqlChange } from '../repositories/audit'
+import { mailboxMoveChanges } from '../repositories/mailbox-move'
 import type { ScimUserAttributes, ScimUserRecord } from '../repositories/scim'
 import { unixNow } from '../repositories/sql'
 import type { Services } from '../services'
@@ -126,7 +127,7 @@ export async function saveUser(services: Services, actor: ScimActor, record: Sci
 	const statements = [
 		...principals.lockStatements(record.id),
 		...audit.writer.changed(
-			[moved.change, scim.linkChange(record.id, attributesOf(next), now), ...(moving ? mailboxMoveChanges(services, record.id, now) : [])],
+			[...mailboxMoveChanges(record.id, mailbox), moved.change, scim.linkChange(record.id, attributesOf(next), now)],
 			scimEvent(actor, record.id, 'iam.scim.user.update', { linked: record.linked_at === null || record.deleted_at !== null, mailboxMoved: moving }),
 		).statements,
 		moved.claim,
@@ -191,20 +192,6 @@ function accessChanges(services: Services, principalId: string, now: number): Sq
 		credentials.revokeCredentialsForPrincipalChange(principalId),
 		oauth.revokeGrantsForPrincipalChange(principalId, now),
 		principals.consumePasswordActionsChange(principalId),
-	]
-}
-
-/**
- * A moved mailbox ends the person's sessions, spends their password actions and switches password login off: the
- * provider vouches for the new address, not for whoever reads it, so a password reset sent there must not open the
- * account. Single sign-on, which matches the person by subject first, is unaffected.
- */
-function mailboxMoveChanges(services: Services, principalId: string, now: number): SqlChange[] {
-	const { sessions, principals, passwords } = services.repositories
-	return [
-		sessions.revokeSessionsForPrincipalChange(principalId),
-		principals.consumePasswordActionsChange(principalId),
-		...passwords.disableLoginChanges(principalId, now),
 	]
 }
 

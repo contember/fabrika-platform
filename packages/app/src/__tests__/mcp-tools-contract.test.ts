@@ -302,6 +302,22 @@ describe('a tool the build refuses, by the name of its procedure', () => {
 		expect(takes(z.string().regex(/^a\u200b/))).toEqual([])
 	})
 
+	test("a procedure that needs a person's live session, whichever callers its group admits", () => {
+		const live = (callers: ['human'] | ['human', 'agent']) =>
+			problemsOf(() =>
+				compiled(app.group({ callers: untyped<['human', 'agent']>(callers) }, (r) => ({
+					// The types refuse each field beside the callers of the other one.
+					read: r.query({ output: Id, access: read, ...untyped<object>({ session: 'live', mcp: tool }) }).handle(() => ({ id: 'x' })),
+				})))
+			)
+		expect(live(['human'])).toEqual([
+			`${at}: declares session: 'live', and an agent never comes with the session of a browser, so no agent could call the tool (allowed: a procedure without session)`,
+		])
+		expect(live(['human', 'agent'])).toEqual([
+			expect.stringContaining("declares session: 'live', and its group admits agent too, which no session signs in"),
+		])
+	})
+
 	test('a query that issues share links, whose tool would say that it only reads', () => {
 		const contract = app.contract((c) => ({
 			shared: app.link('/shared', {

@@ -221,14 +221,11 @@ describe('alert semantics', () => {
 		await consumeDeliveries(env, Array.from({ length: 3 }, (_, index) => newIssue('source-a', `older-${index}`, now)))
 
 		now += 60_000
-		await new SqliteHealthRepository(harness.db, () => now).enqueueTransitionAlerts({
-			id: 'transition-1',
+		await new SqliteHealthRepository(harness.db, () => now).recordTelemetryObservation({
+			id: 'observation-1',
 			sourceId: 'source-b',
-			checkId: null,
-			kind: 'failed_check',
-			from: 'healthy',
-			to: 'failed',
-			at: now,
+			evaluated: { state: 'failed', observedAt: now, observation: { observedAt: now, deadLetters: 1 } },
+			transition: { id: 'transition-1', sourceId: 'source-b', checkId: null, kind: 'failed_check', from: 'healthy', to: 'failed', at: now },
 		})
 
 		const claimed = await harness.repositories.alerts.claimNotifications({ limit: 1, leaseMs: 60_000 })

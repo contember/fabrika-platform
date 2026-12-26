@@ -842,6 +842,7 @@ export class ContractRuntime {
 							principal: caller.principal,
 							// Only a group that lists `agent` has `ctx.agent`, so its handler tells the person from the person's agent.
 							...(served.row.callers.includes(AGENT_CALLER) ? { agent: caller.agent } : {}),
+							...(served.row.session === undefined ? {} : { session: caller.session }),
 							requestId: frame.id,
 							signal,
 							client: requestClient(request, this.#parts.clientVouched),
