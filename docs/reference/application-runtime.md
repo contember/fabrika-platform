@@ -2228,6 +2228,18 @@ const shared = createClient(contract, 'shared', { key }) // POST /s/api/<procedu
 - Only declared procedures exist, the input is typed by the input schema, and the
   answer is parsed with the output schema; an answer it refuses is an `RpcError` of
   type `invalid-response`, never a value.
+- **A page older than the server.** A page left open across a deploy parses the new release's answers with the output
+  schemas it was built with. A field they do not declare is left out, at any depth: in a nested object, an array item,
+  a record's value, the branch a discriminator names, under `optional` and `nullable`. It is in no value and in no
+  error. A missing field, another type, an unknown enum value, an unknown discriminator and an unknown key of a record
+  keyed by an enum are still `invalid-response`. The server stays strict: it answers only what its contract declares and
+  refuses an input field it does not know, and the contract and its digest are the same.
+- **A plain `z.union` in such an answer.** Nothing is left out in it, at any depth below it, so an answer with an
+  undeclared field there is refused. The wire does not tell a field added to one branch from a new branch, or from a new
+  enum value of another one: `{ id, status: '<new value>' }` would read as a branch `{ id }`. Write a union of objects
+  as `z.discriminatedUnion`; the same branches have the same digest either way. Where the page's schema has one object
+  and no union, a branch the server's contract put beside it reads as that object with undeclared fields. Add a field or
+  a procedure instead, or declare the union in one release and answer its new branch in the second.
 - `key` sends a `px_` key as `Authorization: Bearer` and no cookie. A link mount's
   client needs it: the share key is the caller. In a browser, a client with a key
   refuses a `baseUrl` of another origin. Without a key the request is same-origin and
