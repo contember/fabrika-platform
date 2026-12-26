@@ -808,6 +808,33 @@ for (const backend of backends) {
 				expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { id, kind: 'restore' } })
 			})
 
+			test('a dump that starts again every other pass, and never records a part, does not count as progress', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				let begun = false
+				let refused = false
+				f.fake.fault = (sent) => {
+					if (sent.op !== 'export') return undefined
+					if (sent.step === 'part' || refused) return 'down'
+					if (begun) {
+						begun = false
+						refused = true
+						return { refused: 'ledger_mismatch' }
+					}
+					begun = true
+					return undefined
+				}
+				let passes = 0
+				for (; passes < 30 && (await f.operations())[0]?.kind === 'restore'; passes++) {
+					refused = false
+					await f.drive(id)
+				}
+				expect(passes).toBeLessThan(20)
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'succeeded' }, { id, error_code: NO_PROGRESS_CODE }])
+				expect(f.mode('application')?.mode).toBe('open')
+			})
+
 			test('a pass that died once the original was open leaves the same reason to the next one', async () => {
 				const f = await open()
 				await f.deployFirst()

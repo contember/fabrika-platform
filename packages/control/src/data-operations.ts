@@ -4034,7 +4034,8 @@ class OperationDriver {
 		const progress = sha256Hex(JSON.stringify([
 			current.id,
 			operation.step,
-			[backup.upload_id !== null, parts.length, backup.parts, backup.rehearsal_step, backup.rehearsal_cursor],
+			// Whether the dump ever began: starting it again gives it another id than the backup's own.
+			[backup.upload_id !== null || backup.dump_id !== backup.id, parts.length, backup.parts, backup.rehearsal_step, backup.rehearsal_cursor],
 			[parts.filter((part) => part.deferred !== null).length, parts.filter((part) => part.linked === 1).length],
 			[restore.import_step, restore.import_part, restore.import_cursor],
 		]))
