@@ -118,6 +118,7 @@ import { declaresPublicEgress, installationHosts } from './egress-hosts'
 import { anonymousSourceRefusal, ownerConnectionBinding } from './github/connections/owner-source'
 import type { CommitSource } from './github/source/commit-files'
 import { SourceDescriptorMismatch, type SourceDescriptorMismatchDetail } from './github/source/failure'
+import { assertIamServes, type IamFeaturesPort } from './iam-features'
 import { narrowingOf } from './iam-narrowing'
 import { holdsRelationActions, type IamSchemaPort, isIamUnavailable, writeIamSchema } from './iam-schema'
 import type { InstallationBrandSource } from './installation-brand'
@@ -192,6 +193,8 @@ export interface RunDeps {
 	iamIssuer?: string
 	/** Where a succeeded run's approved IAM schema is written (ADR-0011); absent when the installation names no IAM issuer. */
 	iamSchema?: IamSchemaPort
+	/** What that IAM does, read before a version that needs it is published; absent without an issuer or a provisioning key. */
+	iamFeatures?: IamFeaturesPort
 	/**
 	 * Imports the approving GitHub reviews of a deploy's range as plans (ADR-0050 §5); absent without a vault, a commit
 	 * source, an IAM issuer or a provisioning key, and then no review counts.
@@ -1168,6 +1171,8 @@ async function deployUnder(
 					// Before the candidate publishes: a published snapshot is what the proxy and IAM serve, so a run refused after
 					// publication would already have changed the environment's access.
 					assertProvisioningSecretKept(access, row.env, await resolveVars(deps.repositories.registry, app.id, row.env))
+					// A published snapshot is what the next proxy table serves, so an IAM that cannot is refused before it.
+					await assertIamServes(deps.iamFeatures, access.contract, invocation.work.signal)
 					// Publishing is what routes a member, so it is refused like a registry write that would take a sibling's host.
 					await assertNamespaceHostsFree(deps, row.namespace_id, await publishedRouting(deps.repositories, row, access, sandbox))
 					if (deps.provider.validateAccess === undefined) return

@@ -66,7 +66,8 @@ get: r.query({
 - Whether a tool only reads follows from the procedure's kind. A mutation may say `destructive` and `idempotent`; without
   them it counts as destructive and not repeatable.
 - The build refuses what no tool call could carry or answer: a file, an attachment, a redirect, a urlencoded body, a query
-  beside the body, share links that a query issues, which its tool would call reading. It refuses two tools of one name, more than 64 tools, and more than 256 KiB of names, descriptions and
+  beside the body, share links that a query issues, which its tool would call reading. A procedure with `session: 'live'`
+  (ADR-0104) is refused too, because an agent has no session of a browser. It refuses two tools of one name, more than 64 tools, and more than 256 KiB of names, descriptions and
   schemas, because the proxy holds them.
 - A description is 1 to 1,024 characters. Neither it nor a name, a value or a check of the derived schemas holds an
   invisible character. A person approves the texts a model reads, so both read the same texts.

@@ -717,6 +717,7 @@ export function bootTestKit<C extends AnyContract>(
 			perms: Object.freeze(resolveGrants<AnyContract>(app.contract, grants)),
 			key: via === 'key' ? `${API_KEY_PREFIX}test_${credential}` : null,
 			cookie: via === 'session' ? `${SESSION_COOKIE}=${credential}` : null,
+			session: via === 'session' ? crypto.randomUUID() : null,
 		}
 		const link = callerOptions.link
 		const caller: TestCaller = kind === 'link'
@@ -823,8 +824,10 @@ export function bootTestKit<C extends AnyContract>(
 			...(caller.link === null ? {} : { link: { mount: caller.link.mount, chain: [...caller.link.chain] } }),
 			label: caller.label,
 			...(caller.email === null ? {} : { email: caller.email }),
+			// As `mintToken` signs a session's token; a person's key and an agent's grant carry no session.
+			...(agent !== undefined || typeof caller.session !== 'string' ? {} : { session: true, sessionId: caller.session }),
 			...(caller.kind === 'human' ? { affiliation: caller.affiliation } : {}),
-			...(terminal === null ? {} : { session: true, terminal: { id: terminal.id, label: terminal.label } }),
+			...(terminal === null ? {} : { terminal: { id: terminal.id, label: terminal.label } }),
 			permissions,
 			issuedAt: now,
 			expiresAt: Math.min(now + TOKEN_TTL_SECONDS, agent?.notAfter ?? Number.POSITIVE_INFINITY),
@@ -956,6 +959,7 @@ export function bootTestKit<C extends AnyContract>(
 			),
 			key,
 			cookie: null,
+			session: null,
 			kind: 'link',
 			app: null,
 			label: null,
