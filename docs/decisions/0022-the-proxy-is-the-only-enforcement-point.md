@@ -467,7 +467,9 @@ webhook's name, a public procedure's endpoint id, a relay's `<mount>.relay` (a `
 [ADR-0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)), or for `app` the consuming
 application's id. `callerOf` maps `app` to `app:<workload>` and `job`, `webhook` and `public` to no caller;
 `callerAdmittedAt` admits `app:<id>` only under `/__fabrika/connect/`. The caller `machine` refuses a workload token too, and neither `@fabrika/auth` nor
-IAM's management and membership operations accept one, with one exception: a **job** that the approved contract
+IAM's management and membership operations accept one, with two exceptions, both for a **job**: one that the approved
+contract declares `signsOut: 'finish'` calls `signOut` for a request a person of its application made
+([ADR-0104](0104-an-endpoint-may-need-a-live-browser-session.md) §6), and one that it
 declares `issues: '<link mount>'` calls `issueLink` for that mount and `revokeLink` for a link it issued. The schema
 reconcile records the mount with the job (`AppSchema.workloads[].issues`, from the approved artifact); IAM reads that
 declaration at every call and refuses a job without it, another mount, another application, and every webhook,

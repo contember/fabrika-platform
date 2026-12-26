@@ -60,12 +60,17 @@ const OPEN = 'consumed_at IS NULL AND expires_at > created_at AND expires_at > ?
 /** How long after it is spent an attempt may still open its login: a second factor's form lasts five minutes, by any server's clock. */
 const UNDER_WAY_SECONDS = 15 * 60
 
-/** The end of the attempts of `whose`, a condition on `email_sign_in_attempts`: the open ones, and the spent ones whose login may be on its way. */
-export function endAttemptsChange(whose: SqlChange): SqlChange {
+/**
+ * The end of the attempts of `whose`, a condition on `email_sign_in_attempts`: the open ones, and the spent ones whose
+ * login may be on its way. With `guard`, only when the guard finds its row.
+ */
+export function endAttemptsChange(whose: SqlChange, guard?: SqlGuard): SqlChange {
 	return {
 		sql: `UPDATE email_sign_in_attempts SET expires_at = created_at
-			WHERE ${whose.sql} AND expires_at > created_at AND (consumed_at IS NULL OR consumed_at > ?) RETURNING id`,
-		binds: [...whose.binds, unixNow() - UNDER_WAY_SECONDS],
+			WHERE ${whose.sql} AND expires_at > created_at AND (consumed_at IS NULL OR consumed_at > ?)${
+			guard === undefined ? '' : ` AND EXISTS (${guard.sql})`
+		} RETURNING id`,
+		binds: [...whose.binds, unixNow() - UNDER_WAY_SECONDS, ...guard?.binds ?? []],
 	}
 }
 
@@ -73,8 +78,8 @@ export function endAttemptsChange(whose: SqlChange): SqlChange {
  * The end of every attempt of a person. `emailHash` is their address', so a request that has not named its person yet ends
  * too, and its mail is never sent; null for a person without one.
  */
-export function endPersonAttemptsChange(principalId: string, emailHash: string | null): SqlChange {
-	return endAttemptsChange({ sql: '(principal_id = ? OR (principal_id IS NULL AND email_hash = ?))', binds: [principalId, emailHash] })
+export function endPersonAttemptsChange(principalId: string, emailHash: string | null, guard?: SqlGuard): SqlChange {
+	return endAttemptsChange({ sql: '(principal_id = ? OR (principal_id IS NULL AND email_hash = ?))', binds: [principalId, emailHash] }, guard)
 }
 
 /** Finds a row while nothing has ended the attempt `id`, spent or not, for the statements that open its login. */
