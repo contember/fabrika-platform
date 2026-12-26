@@ -1,5 +1,6 @@
 import { createPage, Link } from '@buzola/router'
 import { Icon } from '../../components/Icon'
+import { reloadable } from '../../components/Reloadable'
 import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { Status } from '../../components/Status'
 import { Table } from '../../components/Table'
@@ -12,7 +13,7 @@ import { isoSeconds } from '../../lib/provider-backups'
 export default createPage()
 	.loader(async () => ({ answer: await api.dataJurisdiction.read() }))
 	.route('/settings/jurisdiction')
-	.render(({ data }) => (
+	.render(reloadable(({ data }) => (
 		<>
 			<div className="page-head">
 				<SettingsBackLink />
@@ -24,7 +25,7 @@ export default createPage()
 			</div>
 			<DataJurisdictionView answer={data.answer} />
 		</>
-	))
+	)))
 
 export function DataJurisdictionView({ answer: { provider, report } }: { answer: DataJurisdictionResponse }) {
 	if (report === null) {
