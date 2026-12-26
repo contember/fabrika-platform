@@ -298,7 +298,10 @@ export type LoginRefusal =
 	| 'email_code_invalid'
 	| 'email_code_throttled'
 	| 'email_link_invalid'
-	/** The person was signed out everywhere, or lost the method, between their link or code and the login it opens. */
+	/**
+	 * The person was signed out everywhere, or lost the method, between their link or code and the login it opens; or the
+	 * account changed in the moment their second factor was accepted (`endWaitingSignIns`).
+	 */
 	| 'email_sign_in_ended'
 	/** Written after the answer, which is the same page either way (ADR-0102): over a limit, or the mail did not go out. */
 	| 'email_start_throttled'

@@ -302,9 +302,10 @@ method, the one the page is open in first:
   so a sign-in from before that was recorded says so.
 
 The person signs out one, all the others, or all of them. Each ends its application sessions and the command-line and agent
-connections approved under it. "All the others" and "everywhere" also end the sign-in mails already sent. The page names
-nobody else's sign-ins, and a post with an id that is none of the person's live ones, another person's included, answers
-that the sign-in had already ended. The page shows at most 50; "all the others" ends the ones it does not show too.
+connections approved under it. "All the others" and "everywhere" also end the sign-in mails already sent and every sign-in
+that waits for its second factor. The page names nobody else's sign-ins, and a post with an id that is none of the
+person's live ones, another person's included, answers that the sign-in had already ended. The page shows at most 50; "all
+the others" ends the ones it does not show too.
 
 An application links the page with its own id (`/auth/account?app=<app>`): the page then speaks the person's language, else
 the application's, and offers a way back to it.

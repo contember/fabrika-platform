@@ -156,13 +156,14 @@ not the account exists.
 
 **IAM decides, once per request.** The framework writes the request to its own table in the handler's transaction: whose
 sessions, who asked and when. Then it asks IAM (`signOut` on the membership transport) under that request's id. IAM ends
-the sessions and the open sign-ins by mail, records the id and writes the audit row in one batch, and answers the time
-it did so, which is never before the sessions ended. The same id asked again answers the same time and ends nothing. So
-a repeat that arrives after the person signed in again leaves the new session alone. So does another request that comes
-late: where a job asks and the person was signed out this way at or after the time it was asked, by any application, IAM
-answers that time, ends nothing and writes no audit row. A click is not judged so. IAM sees it itself, and the session
-it comes from opened after whatever ended the ones before. The time a job's request was asked is by the application's
-clock: one that runs a minute behind lets a sign-out of the minute before answer for the request.
+the sessions, the open sign-ins by mail and the sign-ins that wait for a second factor, records the id and writes the
+audit row in one batch, and answers the time it did so, which is never before the sessions ended. The same id asked again
+answers the same time and ends nothing. So a repeat that arrives after the person signed in again leaves the new session
+alone. So does another request that comes late: where a job asks and the person was signed out this way at or after the
+time it was asked, by any application, IAM answers that time, ends nothing and writes no audit row. A click is not judged
+so. IAM sees it itself, and the session it comes from opened after whatever ended the ones before. The time a job's
+request was asked is by the application's clock: one that runs a minute behind lets a sign-out of the minute before answer
+for the request.
 
 Two limits stand against a loop. A request lives a week. And one application signs the same person out at most ten times an
 hour other than on that person's own click: for somebody else, or through its job, also where the job says the person asked

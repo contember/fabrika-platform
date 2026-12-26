@@ -469,7 +469,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   provider first.
   On Postgres every transaction that writes more than one of a principal's rows among `principals`, `password_accounts`,
   `password_credentials`, `password_action_tokens` and `sessions` locks the principal row first
-  (`principalLockStatements`): `promoteToInternal`, `refreshUserLabel`, `upsertCredential` (enrollment and login rehash), `disableCredential`,
+  (`principalLockStatements`): `promoteToInternal`, `refreshUserLabel`, `upsertCredential` (enrollment and login rehash),
   `completeAction` and action-token issuance. They wait at one row and never hold each other's; a new such writer must
   start there too. `disableCredential`, `secondFactors.reset`, `revokeSessionsForPrincipal` and `revokeOtherSessions` start
   with `endWaitingSignIns`, whose update takes the same lock. So does every write that removes a grant: its first statement moves `principals.grant_revision`
@@ -1045,8 +1045,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   count it returns. `open` ends the earlier attempts of the same browser and of no other. A change that takes a person's
   sign-ins away groups `endForPrincipalChange` with its own (`openMailSignIns`) in a transaction that starts with the
   principal's lock. It ends an attempt just spent too, because its login may wait for a second factor or be on its way:
-  `createMailSession` takes the same lock and opens a session only while the attempt stands. The row holds hashes only;
-  the code is derived (`Signer.emailCode`), not stored. Maintenance deletes a row a day after it ended.
+  `createMailSession`, and `createWaitingSession` after a code, take the same lock and open a session only while the
+  attempt stands. The row holds hashes only; the code is derived (`Signer.emailCode`), not stored. Maintenance deletes a
+  row a day after it ended.
 - **AN APPLICATION'S `signIn` WORDING IS AN INTRODUCTION; THE LINK, THE CODE AND THEIR ADVICE ARE IAM'S** (ADR-0102,
   `mailTemplateProblems` and `iamMessageTemplate` in `@fabrika/auth-core`). It fills `{{displayName}}` alone and holds
   no address, and IAM asks again once the name is in it (`filledWordsNameAddress`): with one, the message is IAM's alone. A new
