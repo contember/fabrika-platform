@@ -29,7 +29,7 @@ const settingsSchema = z.object({ bindings: z.array(z.unknown()) }).passthrough(
 const objectNamespacesSchema = z.array(
 	z.object({ name: z.string(), script: z.string().nullish(), class: z.string().nullish() }).passthrough(),
 )
-const databasesSchema = z.array(z.object({ name: z.string() }).passthrough())
+const databasesSchema = z.array(z.object({ uuid: z.string(), name: z.string() }).passthrough())
 const bucketsSchema = z.object({ buckets: z.array(z.object({ name: z.string() }).passthrough()) }).passthrough()
 const bucketsInfoSchema = z.object({ cursor: z.string().optional(), per_page: z.number().int().min(1).optional() }).passthrough()
 
@@ -48,9 +48,9 @@ export interface EnvironmentRemainsInput {
  * proxy, a resource its oblaka state records whatever its name, and a Durable Object namespace, R2 bucket, D1 database, KV namespace,
  * queue or Hyperdrive config under `<prefix><env>-<app>`. A name of another registered deployment is skipped: the deploy's bounds refuse it.
  *
- * The application's config may author its Worker's name, which Control does not know, and the deploy takes over any Worker
- * of that name the installation deployed, whatever application it was. So an application database in this env under a name
- * no other registered deployment holds counts too.
+ * The application's config may author its Worker's name, which Control does not know, and the deploy takes over a Worker
+ * of that name that a deleted environment of the application left, or that names no application yet
+ * (`worker-ownership.ts`). So an application database in this env under a name no other registered deployment holds counts too.
  */
 export async function environmentRemains(options: WorkerSecretsOptions, input: EnvironmentRemainsInput, signal: AbortSignal): Promise<string | null> {
 	const { self, installation } = input
@@ -79,9 +79,11 @@ export async function environmentRemains(options: WorkerSecretsOptions, input: E
 	if (reachable !== undefined) {
 		return `the application database of the Worker \`${reachable}\`, which another application may use: this deploy could run on it if its config names that Worker`
 	}
-	const bucket = own(await bucketNames(options, prefix, signal))
-	if (bucket !== undefined) return `the R2 bucket \`${bucket}\``
-	const database = own(await databaseNames(options, signal))
+	for (const jurisdiction of [null, ...(options.bucketJurisdictions ?? [])]) {
+		const bucket = own(await accountBuckets(options, prefix, jurisdiction, signal))
+		if (bucket !== undefined) return `the R2 bucket \`${bucket}\``
+	}
+	const database = own((await accountDatabases(options, signal)).map(({ name }) => name))
 	if (database !== undefined) return `the D1 database \`${database}\``
 	const namespace = own((await kvNamespaces(options, 'listing the KV namespaces', signal)).map(({ title }) => title))
 	if (namespace !== undefined) return `the KV namespace \`${namespace}\``
@@ -155,24 +157,32 @@ async function objectNamespaces(
 	return namespaces.data.map((item) => ({ holder: item.script ?? item.name, application: (item.class ?? APPLICATION_CLASS) === APPLICATION_CLASS }))
 }
 
-async function databaseNames(options: WorkerSecretsOptions, signal: AbortSignal): Promise<readonly string[]> {
+export async function accountDatabases(
+	options: WorkerSecretsOptions,
+	signal: AbortSignal,
+): Promise<readonly { readonly uuid: string; readonly name: string }[]> {
 	const what = 'listing the D1 databases'
 	const databases = databasesSchema.safeParse(await cloudflareList(options, what, `${accountUrl(options)}/d1/database`, signal))
 	if (!databases.success) throw new Error(`cloudflare: ${what}: unexpected response`)
-	return databases.data.map(({ name }) => name)
+	return databases.data
 }
 
-/** The buckets whose name contains `prefix`. The list pages by a cursor, which it leaves out of the last page. */
-async function bucketNames(options: WorkerSecretsOptions, prefix: string, signal: AbortSignal): Promise<readonly string[]> {
+/** The buckets of one jurisdiction, or in none, whose name contains `prefix`. The list pages by a cursor, which it leaves out of the last page. */
+export async function accountBuckets(
+	options: WorkerSecretsOptions,
+	prefix: string,
+	jurisdiction: string | null,
+	signal: AbortSignal,
+): Promise<readonly string[]> {
 	const what = 'listing the R2 buckets'
 	const names: string[] = []
 	let cursor: string | undefined
 	do {
 		const url = new URL(`${accountUrl(options)}/r2/buckets`)
-		url.searchParams.set('name_contains', prefix)
+		if (prefix !== '') url.searchParams.set('name_contains', prefix)
 		url.searchParams.set('per_page', String(BUCKETS_PER_PAGE))
 		if (cursor !== undefined) url.searchParams.set('cursor', cursor)
-		const envelope = await cloudflareEnvelope(options, what, url.toString(), { method: 'GET', signal })
+		const envelope = await cloudflareEnvelope(options, what, url.toString(), { method: 'GET', bucketJurisdiction: jurisdiction, signal })
 		const page = bucketsSchema.safeParse(envelope?.result)
 		const info = bucketsInfoSchema.safeParse(envelope?.result_info ?? {})
 		if (!page.success || !info.success) throw new Error(`cloudflare: ${what}: unexpected response`)

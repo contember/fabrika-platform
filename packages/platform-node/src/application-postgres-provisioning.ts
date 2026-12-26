@@ -17,6 +17,7 @@ import {
 	withActiveRuntime,
 } from './application-postgres-roles'
 import type { LiveTriggersStep } from './live-triggers'
+import { loginSuffix } from './managed-postgres'
 import { PostgresMigrationError } from './postgres-migration-error'
 import type { PostgresMigration } from './postgres-migrations'
 import { PostgresDatabase } from './sql-postgres'
@@ -203,10 +204,12 @@ export function provisioningTls(provisioningUrl: string, secret: string): Provis
 /**
  * Opens every connection of a provisioning: the provisioning role's, the migration role's and the runtime role's login
  * check, each `max: 1`, with the provisioning URL's TLS (`provisioningTls`, which refuses here, before any connection).
- * The derived role URLs keep the provisioning URL's host and query, so one mode holds for all of them.
+ * The derived role URLs keep the provisioning URL's host and query, so one mode holds for all of them. A URL whose login
+ * no derived role could follow (`loginSuffix`) is refused here too.
  */
 export function provisioningConnector(provisioningUrl: string, secret: string): (url: string) => PostgresDatabase {
 	const tls = provisioningTls(provisioningUrl, secret)
+	loginSuffix(new URL(provisioningUrl), `the provisioning credential in \`${secret}\``)
 	return (url) => PostgresDatabase.connect(url, tls === null ? { max: 1 } : { max: 1, tls })
 }
 

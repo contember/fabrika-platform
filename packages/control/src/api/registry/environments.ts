@@ -27,6 +27,7 @@ import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertDomainAvailable } from './domain-ownership'
 import { removeFromProvider, runLeaseFence } from './provider-removal'
 import {
+	assertTargetFree,
 	normalizeRegistration,
 	preparationFailure,
 	prepareRegistration,
@@ -91,6 +92,7 @@ export async function putAppEnvUseCase(
 		const changed = { ...existing, domain: input.domain ?? null }
 		await assertNamespaceHostsFree(c, namespace?.id ?? null, await namespaceMemberRouting(c.repositories, changed, input.artifact))
 	}
+	await assertTargetFree(c, requested.app, env, input)
 	// Before the provider prepares anything, so an environment IAM could not be told of leaves nothing behind.
 	if (existing === null) await writeNewEnvironmentGates(c, appId, env)
 	const preparation = c.provider.namespaces?.prepareRegistration
@@ -216,6 +218,7 @@ export async function admitNewAppEnvPut(
 	registrationResourceClaims(c.provider, requested)
 	// Pure on every provider; one that prepares instead decodes the artifact in its claims above.
 	if (c.provider.namespaces?.prepareRegistration === undefined) normalizeRegistration(c.provider, requested.app, requested.environment)
+	await assertTargetFree(c, requested.app, env, input)
 }
 
 /**
@@ -402,7 +405,7 @@ async function assertDevEnvironment(
 	if (other !== undefined) fail(409, `app ${app.id} already has the dev environment ${other.env}`)
 }
 
-const toProviderApp = (row: AppRow): ProviderApp => ({
+export const toProviderApp = (row: AppRow): ProviderApp => ({
 	id: row.id,
 	source: {
 		repoUrl: row.repo_url,

@@ -1,6 +1,15 @@
 import { describe, expect, test } from 'bun:test'
-import { isActionAllowed, matchAction, narrowPermissions, permits, scopedValues, uniquePermissions } from '../permissions'
-import type { PermissionEntry, Scope } from '../types'
+import {
+	directRelationActions,
+	isActionAllowed,
+	matchAction,
+	narrowPermissions,
+	permits,
+	scopedValues,
+	uniquePermissions,
+	withoutDirectRelationActions,
+} from '../permissions'
+import { type PermissionEntry, RELATION_SCOPE_TYPE, relationInsideScope, type Scope } from '../types'
 
 describe('matchAction', () => {
 	test('exact match', () => {
@@ -221,5 +230,34 @@ describe('narrowPermissions', () => {
 		}])
 		expect(narrowPermissions(live, [{ action: 'deploy.run', scope: { type: 'app', value: 'beta' } }])).toEqual([])
 		expect(narrowPermissions(live, [{ action: 'admin.*' }])).toEqual([])
+	})
+})
+
+describe('actions held through a relation only', () => {
+	const HELD = ['mail.read', 'mail.write']
+	const CATALOG = ['mail.read', 'mail.write', 'mail.send', 'work.read']
+	const entry = (action: string, scope: Scope | null = null): PermissionEntry => ({ action, scope, source: 'grant' })
+	const anywhere = entry('mail.read', { type: RELATION_SCOPE_TYPE, value: 'owner' })
+	const inside = entry('mail.read', relationInsideScope({ relation: 'owner', dimension: 'project', node: 'p1' }))
+
+	test('a relation entry holds none directly; a global, a scoped and a pattern entry do', () => {
+		expect(directRelationActions([anywhere, inside, entry('work.read')], HELD)).toEqual([])
+		expect(directRelationActions([entry('mail.read')], HELD)).toEqual(['mail.read'])
+		expect(directRelationActions([entry('mail.write', { type: 'mailbox', value: 'm1' })], HELD)).toEqual(['mail.write'])
+		expect(directRelationActions([entry('mail.*')], HELD)).toEqual(HELD)
+		expect(directRelationActions([entry('*')], HELD)).toEqual(HELD)
+	})
+
+	test('leaves entries as they are when none holds one directly', () => {
+		const entries = [anywhere, inside, entry('work.read'), entry('work.*')]
+		expect(withoutDirectRelationActions(entries, HELD, CATALOG)).toBe(entries)
+		const all = [entry('*'), entry('mail.read')]
+		expect(withoutDirectRelationActions(all, [], CATALOG)).toBe(all)
+	})
+
+	test('drops an exact entry and turns a pattern into the other actions it covers, in its scope', () => {
+		const p1 = { type: 'project', value: 'p1' }
+		expect(withoutDirectRelationActions([entry('mail.read'), entry('mail.*', p1), anywhere], HELD, CATALOG)).toEqual([entry('mail.send', p1), anywhere])
+		expect(withoutDirectRelationActions([entry('*')], HELD, CATALOG)).toEqual([entry('mail.send'), entry('work.read')])
 	})
 })

@@ -33,7 +33,7 @@ import { uuidv7 } from '@fabrika/platform'
 import type { ControlProvider, JsonValue } from '@fabrika/provider-contract'
 import { isProxyHost } from '@fabrika/proxy-core/manifest'
 import { z } from 'zod'
-import { requireDataEnvironment, setBackupScheduleUseCase } from './api/backup-schedule'
+import { listDataEnvironmentsUseCase, requireDataEnvironment, setBackupScheduleUseCase } from './api/backup-schedule'
 import { createBuilderConnectionReceipt, getBuilderConnectionReceipt } from './api/builder-connections'
 import {
 	approveBuilderPairing,
@@ -45,6 +45,7 @@ import {
 } from './api/builder-pairing'
 import { dataDumpUseCase } from './api/data-dump'
 import { dataImportUploadUseCase } from './api/data-import'
+import { applicationExceptionsUseCase, dataJurisdictionSettingUseCase, readDataJurisdictionUseCase } from './api/data-jurisdiction'
 import { failUnavailable, refuseOperatorDatabase } from './api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from './api/data-operations'
 import { fail } from './api/domain'
@@ -593,6 +594,17 @@ export function createControlRpcRouter(
 		providerBackups: rpc.procedure.require(CONTROL_ACTIONS.NAMESPACE_MANAGE).query(({ ctx }) =>
 			controlCall(() => listProviderBackupsUseCase(namespaceContext(ctx)))
 		),
+		dataJurisdiction: rpc.router({
+			setting: rpc.procedure.require(CONTROL_ACTIONS.NAMESPACE_MANAGE).query(({ ctx }) =>
+				controlCall(() => dataJurisdictionSettingUseCase(namespaceContext(ctx)))
+			),
+			read: rpc.procedure.require(CONTROL_ACTIONS.NAMESPACE_MANAGE).query(({ ctx }) =>
+				controlCall(() => readDataJurisdictionUseCase(namespaceContext(ctx)))
+			),
+			exceptions: rpc.procedure.input(appId).require(CONTROL_ACTIONS.DEPLOY_READ, ({ appId }) => appScope(appId)).query(({ ctx, input }) =>
+				controlCall(() => applicationExceptionsUseCase(namespaceContext(ctx), input.appId))
+			),
+		}),
 		namespaces: rpc.router({
 			list: rpc.procedure.require(CONTROL_ACTIONS.NAMESPACE_MANAGE).query(({ ctx }) => controlCall(() => listNamespacesUseCase(namespaceContext(ctx)))),
 			get: rpc.procedure.input(namespaceId).require(CONTROL_ACTIONS.NAMESPACE_MANAGE).query(({ ctx, input }) =>
@@ -728,6 +740,7 @@ export function createControlRpcRouter(
 		// An application environment's data (ADR-0069 §2): `data.read` and `data.manage` at the coordinates, hidden as 404
 		// like runs; `data.content.read` as a global grant only.
 		data: rpc.router({
+			environments: rpc.procedure.query(({ ctx }) => controlCall(() => listDataEnvironmentsUseCase(dataContext(ctx)))),
 			operations: rpc.router({
 				list: rpc.procedure.input(dataOperationListInputSchema).query(({ ctx, input }) =>
 					controlCall(() => listDataOperationsUseCase(dataContext(ctx), input))

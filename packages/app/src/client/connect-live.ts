@@ -24,8 +24,8 @@ export interface PageConnection {
 
 /**
  * Keeps what the page shows up to date, the way the mount's browser config says: `refresh` runs every 15 s while the page
- * is visible, and `wipe` once the person's access ended. A mount without `realtime` serves no such way, and the status
- * stays `off`; so it does outside a browser.
+ * is visible, also while one that takes longer than a minute still runs, and `wipe` once the person's access ended. A
+ * mount without `realtime` serves no such way, and the status stays `off`; so it does outside a browser.
  */
 export function connectLive(options: ConnectLiveOptions): PageConnection {
 	const client = new LiveClient({

@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod/v4'
+import { runFixedStatement, sessionOf } from '../database'
 import { TEST_DATABASE_CONNECTIONS, testDatabase } from '../testing'
 import { migration } from './fixtures/schema'
 import { tables } from './fixtures/tables'
@@ -84,6 +85,27 @@ describe.skipIf(!hasPostgres)("a test database's connections", () => {
 		expect(await connectionsOf(opened.schema)).toBeLessThanOrEqual(TEST_DATABASE_CONNECTIONS - 1)
 		await opened.close()
 		expect(await connectionsOf(opened.schema)).toBe(0)
+	})
+
+	test("are the seeder's and as many of the runtime role as `runtimeConnections` allows", async () => {
+		const opened = await testDatabase({ migrations, label: 'connections.test.ts', runtimeConnections: 5 })
+		if (opened === null) throw new Error('a test database was expected')
+		try {
+			// More statements at once than connections: the ones without wait, whether the pool opens its own early or late.
+			const session = sessionOf({ database: opened.database })
+			let going = true
+			const statements = Promise.all(Array.from({ length: 8 }, () => runFixedStatement(session, 'SELECT pg_sleep(1)', [])))
+				.finally(() => (going = false))
+			let most = 0
+			while (going) {
+				most = Math.max(most, await connectionsOf(opened.schema))
+				await Bun.sleep(20)
+			}
+			await statements
+			expect(most).toBe(6)
+		} finally {
+			await opened.close()
+		}
 	})
 
 	test('wait for a slot while the database is at its limit, and open once one is free', async () => {

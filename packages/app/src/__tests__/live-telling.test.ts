@@ -881,6 +881,27 @@ test('whoever asks waits for the round that takes its row, and not for those tha
 	await Promise.all(more)
 }, 60_000)
 
+test('a row that is written all the time keeps nobody who wrote it for longer than a round may take', async () => {
+	let writing = true
+	const others: Promise<void>[] = []
+	const { change } = telling(async () => {
+		// Marked anew before the round is over, so it is never seen as asked about.
+		if (writing) others.push(change('busy'))
+		await Bun.sleep(5)
+		return []
+	})
+	const mine = change('busy').then(() => 'over')
+	expect(await Promise.race([mine, Bun.sleep(500)])).toBeUndefined()
+	setSystemTime(Date.now() + 31_000)
+	try {
+		expect(await Promise.race([mine, Bun.sleep(5_000)])).toBe('over')
+	} finally {
+		writing = false
+		setSystemTime()
+	}
+	await Promise.all(others)
+}, 20_000)
+
 test('a row that two pages changed is news to both, and one that one page changed says so', async () => {
 	const [asked, first] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
 	const { hub, change } = telling(async (rows) => {

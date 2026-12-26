@@ -23,7 +23,7 @@ import { isScopedDatabase, type LeaseFence, type Session } from '@fabrika/db/fra
 import { type SqliteLiveTrigger, sqliteLiveTriggers } from '@fabrika/db/live-triggers'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
 import { openSqlite, type SqliteCursor, type SqliteStorage } from '@fabrika/db/sqlite'
-import type { SqliteMigrationBundle, SqliteMigrationTarget } from '@fabrika/db/sqlite-migrate'
+import { endEveryAccess, type SqliteMigrationBundle, type SqliteMigrationTarget } from '@fabrika/db/sqlite-migrate'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { timingSafeEqual } from 'node:crypto'
 import type { RequestExecutionContext } from '../fetch.js'
@@ -48,6 +48,7 @@ import {
 	instanceKeySource,
 } from './bindings.js'
 import { importInProgress } from './import.js'
+import { assertObjectJurisdiction } from './jurisdiction.js'
 import { bindingLive } from './live.js'
 import { type BarrierEvent, MaintenanceBarrier, r2MaintenanceStore } from './maintenance.js'
 import {
@@ -107,6 +108,9 @@ const DAY_MS = 86_400_000
  * object, and the one ordinary traffic reaches may since have changed. Outside the SQLite, so no dump carries it.
  */
 export const OBJECT_NAME_KEY = 'fabrika:object'
+
+/** The object's KV key that holds the maintenance generation it last opened at (`#opened`), rewound with its rows. */
+const OPENED_KEY = 'fabrika:opened'
 /** A repair tick's time: the Worker's `scheduledTime`, digits only. */
 const TICK_TIME = /^\d{1,16}$/
 
@@ -612,6 +616,8 @@ export class FabrikaApplication {
 	#failedBoots = 0
 	/** When an event may boot again after a failed boot; until then every request answers the failure. */
 	#retryAt = 0
+	/** The generation this instance found or left under `OPENED_KEY`. */
+	#openedAt: number | null = null
 	/** Whether this instance ran the scheduler's startup repair, which its first open event does. */
 	#repaired = false
 	/** IAM's key set as this instance's events ask for it, created at its first use: never another instance's. */
@@ -623,6 +629,7 @@ export class FabrikaApplication {
 	readonly #clock: JobClock
 
 	constructor(state: ApplicationState, env: Readonly<Record<string, unknown>>) {
+		assertObjectJurisdiction(env, state)
 		this.#state = trackedState(state)
 		this.#env = env
 		this.#setup = registered
@@ -689,6 +696,7 @@ export class FabrikaApplication {
 			}
 			throw outcome.failure
 		}
+		this.#opened(outcome.booted, barrier)
 		const event = barrier.event()
 		return await objectScope.run(
 			{ storage: this.#state.storage, event, keys: () => this.#keySource() },
@@ -929,6 +937,28 @@ export class FabrikaApplication {
 		return outcome
 	}
 
+	/**
+	 * Before the first event of each time the object is open. A restore and an import happen while it is not, and neither
+	 * leaves the generation it is opened at in its storage: a restore rewinds the KV with the rows, an import fills another
+	 * object. Whoever has access may then be anybody else and no trigger says so, while the hub, an object of its own,
+	 * remembers the time before. So everybody's access ends once (ADR-0106), as by a migration; also after a maintenance that
+	 * changed nothing, where each open page connects once more.
+	 */
+	#opened(booted: Booted, barrier: MaintenanceBarrier): void {
+		const { generation } = barrier.view()
+		const { storage } = this.#state
+		const { kv } = storage
+		if (barrier.mode !== 'open' || generation === null || booted.triggers.length === 0 || kv === undefined) return
+		if (this.#openedAt === generation) return
+		if (kv.get(OPENED_KEY) !== generation) {
+			storage.transactionSync(() => {
+				endEveryAccess(migrationTarget(storage))
+				kv.put(OPENED_KEY, generation)
+			})
+		}
+		this.#openedAt = generation
+	}
+
 	#serve(booted: Booted, request: Request): Promise<Response> {
 		const scheduler = booted.app.jobs.scheduler
 		const tick = request.headers.get(TICK_HEADER)
@@ -983,6 +1013,7 @@ export class FabrikaApplication {
 			if (booted === null) {
 				return
 			}
+			this.#opened(outcome.booted, barrier)
 			const admitted = barrier
 			const event = admitted.event()
 			await objectScope.run(

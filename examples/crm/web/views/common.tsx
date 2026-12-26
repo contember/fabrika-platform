@@ -14,7 +14,9 @@ export function describe(error: FabrikaError): FormErrorLike {
 		case 'not-found':
 			return { message: 'It is gone, or it is not in an org of yours.' }
 		case 'conflict':
-			return { message: `Someone changed it meanwhile (${error.message}). Check the current version and try again.` }
+			return {
+				message: `Someone changed it meanwhile (${error.message}), so nothing was saved. Keep what you need of your text, then open the form again.`,
+			}
 		case 'unauthenticated':
 			return { message: 'Your session ended. Sign in again.' }
 		case 'validation':

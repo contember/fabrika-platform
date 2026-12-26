@@ -14,6 +14,7 @@ const containerApplicationSchema = z.object({
 	id: z.string().min(1),
 	name: z.string(),
 	durable_objects: z.object({ namespace_id: z.string() }).passthrough().optional(),
+	constraints: z.object({ jurisdiction: z.string().nullish() }).passthrough().nullish(),
 }).passthrough()
 const namespaceSchema = z.object({ id: z.string().min(1), script: z.string().nullish(), class: z.string().nullish() }).passthrough()
 const serviceSchema = z.object({
@@ -27,7 +28,7 @@ export interface ServiceContainerTarget {
 }
 
 /** The container applications of the account named `name`; the list filters by name, and each is checked again. */
-async function containerApplications(
+export async function containerApplications(
 	options: WorkerSecretsOptions,
 	name: string,
 	signal: AbortSignal,

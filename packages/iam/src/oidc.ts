@@ -6,15 +6,16 @@
  *
  *   1. `authorizationUrl()` — where the browser logs in (authorization-code + PKCE + state).
  *   2. `exchangeCode()`     — swap the returned code (+ PKCE verifier) for an id_token.
- *   3. `verifyIdToken()`    — verify it (signature via the discovered JWKS, issuer, audience) and
- *                             read `sub` + `email`.
+ *   3. `verifyIdToken()`    — verify it (signature via the discovered JWKS, issuer, audience, the
+ *                             claims the installation requires) and read `sub` + `email`.
  *
  * The discovery document and the JWKS resolver are injectable (the same seam `JwtValidator` uses),
  * so tests run the real protocol logic against a local key with no network. The HTTP route wiring
  * (cookies, redirects) lives in the `auth` handlers; this module is the protocol.
  */
 
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose'
+import type { OidcRequiredClaims } from '@fabrika/auth-core'
+import { createRemoteJWKSet, type JWTPayload, jwtVerify, type JWTVerifyGetKey } from 'jose'
 import { z } from 'zod'
 
 const tokenResponseSchema = z.object({ id_token: z.string() })
@@ -60,6 +61,8 @@ export interface OidcConfig {
 	scopes: string
 	/** Reject a login whose `email_verified` is not true. Default true; an IdP that omits the claim needs false. */
 	requireVerifiedEmail: boolean
+	/** Claims the verified id_token must carry, each equal to one of its values (`OIDC_REQUIRED_CLAIMS`); empty for none. */
+	requiredClaims: OidcRequiredClaims
 }
 
 /** The verified upstream identity we resolve a principal from. */
@@ -68,6 +71,13 @@ export interface OidcIdentity {
 	sub: string
 	email: string
 }
+
+/** What an id_token proved: an identity, or why it is refused. `claim_mismatch` is a valid token of another organization. */
+export type IdTokenVerification =
+	| { readonly ok: true; readonly identity: OidcIdentity }
+	| { readonly ok: false; readonly reason: 'invalid' | 'claim_mismatch' }
+
+const INVALID: IdTokenVerification = { ok: false, reason: 'invalid' }
 
 /** The subset of the OIDC discovery document IAM needs. */
 export interface OidcMetadata {
@@ -123,6 +133,11 @@ export class OidcClient {
 		private readonly deps: OidcDeps = {},
 	) {}
 
+	/** The claims every id_token must carry (`OIDC_REQUIRED_CLAIMS`); empty for none. */
+	get requiredClaims(): OidcRequiredClaims {
+		return this.config.requiredClaims
+	}
+
 	/**
 	 * Where to send the browser to log in. `state` is the CSRF token; `codeChallenge` is the PKCE S256; `chooseAccount`
 	 * asks the provider which account, not to sign its current session in again.
@@ -139,6 +154,10 @@ export class OidcClient {
 		url.searchParams.set('code_challenge_method', 'S256')
 		const prompt = params.chooseAccount === true ? accountChoicePrompt(meta.promptValuesSupported) : null
 		if (prompt !== null) url.searchParams.set('prompt', prompt)
+		// Google's `hd` parameter offers the accounts of one organization. A hint for the person only: the check is
+		// `verifyIdToken`'s, on the token.
+		const [hostedDomain, ...others] = this.config.requiredClaims.get(HOSTED_DOMAIN_CLAIM) ?? []
+		if (hostedDomain !== undefined && others.length === 0) url.searchParams.set(HOSTED_DOMAIN_CLAIM, hostedDomain)
 		return url.toString()
 	}
 
@@ -177,16 +196,16 @@ export class OidcClient {
 
 	/**
 	 * Verify an id_token (signature against the discovered JWKS, issuer, audience) and extract the
-	 * identity. Honors `requireVerifiedEmail`. Returns null on any problem — never throws.
+	 * identity. Honors `requireVerifiedEmail` and `requiredClaims`. Answers why it refuses — never throws.
 	 */
-	async verifyIdToken(idToken: string): Promise<OidcIdentity | null> {
+	async verifyIdToken(idToken: string): Promise<IdTokenVerification> {
 		let meta: OidcMetadata
 		try {
 			meta = await this.metadata()
 		} catch {
-			return null
+			return INVALID
 		}
-		let payload: unknown
+		let payload: JWTPayload
 		try {
 			const result = await jwtVerify(idToken, this.jwksResolver(meta), {
 				issuer: meta.issuer,
@@ -194,18 +213,21 @@ export class OidcClient {
 			})
 			payload = result.payload
 		} catch {
-			return null
+			return INVALID
 		}
 		const identity = identitySchema.safeParse(payload)
 		if (!identity.success) {
-			return null
+			return INVALID
 		}
 		const { sub, email, email_verified: verified } = identity.data
 		// require=true → must be explicitly verified; require=false → only an EXPLICIT false is refused.
 		if (this.config.requireVerifiedEmail ? verified !== true : verified === false) {
-			return null
+			return INVALID
 		}
-		return { sub, email }
+		if (!carriesClaims(payload, this.config.requiredClaims)) {
+			return { ok: false, reason: 'claim_mismatch' }
+		}
+		return { ok: true, identity: { sub, email } }
 	}
 
 	private scopes(): string {
@@ -252,6 +274,17 @@ export class OidcClient {
 		}
 		return resolver
 	}
+}
+
+/** Google's claim of the organization an account belongs to, and the parameter that offers only its accounts. */
+const HOSTED_DOMAIN_CLAIM = 'hd'
+
+/** Whether every required claim is a string equal to one of its values. Compared exactly: a list, a number or another case is none. */
+function carriesClaims(payload: JWTPayload, required: OidcRequiredClaims): boolean {
+	return [...required].every(([claim, allowed]) => {
+		const value = payload[claim]
+		return typeof value === 'string' && allowed.includes(value)
+	})
 }
 
 /**

@@ -1,6 +1,13 @@
 import { isStructuralError } from '@fabrika/app'
 import { type AppEnvDto, type RegisterAppRequest, type RegisterAppResponse, waitingCategories } from '@fabrika/control-contract'
-import type { ControlProvider, ProviderApp, ProviderDeploymentNamespace, ProviderEnvironment, ProviderRegistration } from '@fabrika/provider-contract'
+import type {
+	ControlProvider,
+	ProviderApp,
+	ProviderDeploymentNamespace,
+	ProviderEnvelope,
+	ProviderEnvironment,
+	ProviderRegistration,
+} from '@fabrika/provider-contract'
 import { snapshotAccessMap } from '../../approval/access-map'
 import { appEnvPolicy, appEnvSettings } from '../../approval/categories'
 import { snapshotDeviations } from '../../approval/diff'
@@ -94,6 +101,7 @@ export async function registerAppUseCase(c: RegistryUseCaseContext, input: Regis
 		providerTargetJson: JSON.stringify(registration.environment.target),
 		providerArtifactJson: JSON.stringify(registration.environment.artifact),
 	}
+	await assertTargetFree(c, providerApp, env, input)
 	await writeNewEnvironmentGates(c, registration.app.id, registration.environment.env)
 	let app: AppRow
 	let appEnv: AppEnvRow
@@ -183,6 +191,28 @@ export async function prepareRegistration(
 		|| !sameNamespaceCoordinates(prepared.environment.namespace, requested.environment.namespace, c.provider.id)
 	) throw new Error('provider returned a prepared registration for different coordinates')
 	return normalizeRegistration(c.provider, prepared.app, prepared.environment)
+}
+
+/**
+ * Refuse a target that names what belongs to another application (`ControlProvider.targetRefusal`). It writes nothing and
+ * calls no provider effect; the deploy asks again, which decides a race between two saves.
+ */
+export async function assertTargetFree(
+	c: Pick<RegistryUseCaseContext, 'repositories' | 'provider'>,
+	app: ProviderApp,
+	env: string,
+	input: { readonly target: ProviderEnvelope; readonly artifact: ProviderEnvelope },
+): Promise<void> {
+	if (c.provider.targetRefusal === undefined) return
+	const { target } = normalizeRegistration(c.provider, app, { appId: app.id, env, target: input.target, artifact: input.artifact }).environment
+	const registered = (await c.repositories.registry.listAppEnvsByProvider(c.provider.id)).map((row) => ({
+		appId: row.app_id,
+		env: row.env,
+		target: parseStoredEnvelope(row.provider_target_json, `target for ${row.app_id}/${row.env}`),
+	}))
+	const applications = (await c.repositories.registry.listApps()).map(({ id }) => id)
+	const refusal = c.provider.targetRefusal({ appId: app.id, target, registered, applications })
+	if (refusal !== null) fail(409, refusal)
 }
 
 export function normalizeRegistration(provider: ControlProvider, app: ProviderApp, environment: ProviderEnvironment): ProviderRegistration {

@@ -21,8 +21,9 @@ import {
 	type RevokeKeyResult,
 } from '@fabrika/auth-core'
 import { uuidv7 } from '@fabrika/platform'
+import { relationActionsProblem } from './contract-rules'
 import { credentialsRefusal } from './credentials-gate'
-import type { AuditEventInput, CredentialGrantRow } from './db'
+import { type AuditEventInput, type CredentialGrantRow, RefusedWriteError } from './db'
 import { issuerAuthority } from './delegation'
 import { unixNow } from './repositories/sql'
 import { generateToken, hashToken } from './secret'
@@ -122,7 +123,9 @@ export function keyExpiryProblem(expiresAt: number, now: number): string | null 
 
 /**
  * Why a requested action may not go on a key, or null when every one may. A key lists EXACT catalog
- * actions: a wildcard would also cover actions the app declares later, or never declares at all.
+ * actions: a wildcard would also cover actions the app declares later, or never declares at all. One held through a
+ * relation only goes on no key, not even to narrow one bound to a person: that person's key carries it through the
+ * relation (ADR-0103).
  */
 async function actionProblem(services: Services, app: string, actions: string[]): Promise<string | null> {
 	const wildcard = actions.find((action) => action.includes('*'))
@@ -131,7 +134,7 @@ async function actionProblem(services: Services, app: string, actions: string[])
 	}
 	const catalog = new Set(await services.repositories.appSchema.listActionCatalog(app))
 	const unknown = actions.find((action) => !catalog.has(action))
-	return unknown === undefined ? null : `unknown action: ${unknown}`
+	return unknown === undefined ? await relationActionsProblem(services.repositories.appSchema, app, actions) : `unknown action: ${unknown}`
 }
 
 // ── issueKey ──────────────────────────────────────────────────────────────────
@@ -147,6 +150,22 @@ async function actionProblem(services: Services, app: string, actions: string[])
  * `MAX_KEY_LIFETIME_SECONDS`.
  */
 export async function issueKey(services: Services, input: IssueKeyInput, issuer: Issuer, app: string, record?: IssueRecord): Promise<IssueOutcome> {
+	try {
+		return await issueCheckedKey(services, input, issuer, app, record)
+	} catch (cause) {
+		// A schema reconciled between the check of the actions and the write, which carries the rule itself (ADR-0103).
+		if (cause instanceof RefusedWriteError) return refused(cause.message)
+		throw cause
+	}
+}
+
+async function issueCheckedKey(
+	services: Services,
+	input: IssueKeyInput,
+	issuer: Issuer,
+	app: string,
+	record: IssueRecord | undefined,
+): Promise<IssueOutcome> {
 	// Every mode: a self-bound key is a standing copy of a 300-second token, a service key a new
 	// principal, a share link frozen authority — none of them may outlive the bound (SEC-7).
 	const expiryProblem = keyExpiryProblem(input.expiresAt, unixNow())
@@ -191,12 +210,12 @@ export async function issueKey(services: Services, input: IssueKeyInput, issuer:
 		// The principal, its grant, its key and the record are one transaction: no half-issued service survives.
 		await audit.commit([
 			principals.createServiceStatement(principalId, svc.label),
-			grantRepository.grantStatement(uuidv7(), {
+			...grantRepository.grantSetStatements(uuidv7(), {
 				principalId,
 				app,
 				permissions: svc.permissions,
 				scopeType: svc.scope?.type ?? null,
-				scopeValue: svc.scope?.value ?? null,
+				scopeValues: svc.scope == null ? null : [svc.scope.value],
 				grantedBy: issuer.id,
 				expiresAt,
 			}),
@@ -210,7 +229,7 @@ export async function issueKey(services: Services, input: IssueKeyInput, issuer:
 				grants: [],
 			}),
 			...(record === undefined ? [] : [audit.eventStatement(record({ credentialId: id, principalId }))]),
-		])
+		], { app, permissions: svc.permissions })
 		return { result: { ok: true, token, id, principalId }, auditLabel: svc.label }
 	}
 

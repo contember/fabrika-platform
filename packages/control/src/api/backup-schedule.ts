@@ -1,5 +1,11 @@
 import type { AuthContext } from '@fabrika/auth'
-import { CONTROL_ACTIONS, type DataBackupScheduleDto, type SetDataBackupScheduleInput } from '@fabrika/control-contract'
+import {
+	CONTROL_ACTIONS,
+	type DataBackupScheduleDto,
+	type DataEnvironmentDto,
+	type ListResponse,
+	type SetDataBackupScheduleInput,
+} from '@fabrika/control-contract'
 import { toBackupScheduleDto } from '../backups'
 import type { ControlRepositories } from '../db'
 import { refuseOperatorDatabase } from './data-operation-result'
@@ -10,6 +16,16 @@ import { canAtCoordinates, runActor } from './runs'
 export interface DataEnvironmentContext {
 	readonly repositories: ControlRepositories
 	readonly auth: AuthContext
+}
+
+/** The environments `requireDataEnvironment` admits the caller to with `data.read`; names only, so any other one stays unknown. */
+export async function listDataEnvironmentsUseCase(c: DataEnvironmentContext): Promise<ListResponse<DataEnvironmentDto>> {
+	const rows = await c.repositories.registry.listAppEnvNames()
+	return {
+		items: rows
+			.filter((row) => canAtCoordinates(c.auth, CONTROL_ACTIONS.DATA_READ, row.app_id, row.env))
+			.map((row) => ({ appId: row.app_id, env: row.env })),
+	}
 }
 
 /** An environment the caller may act on with `action`; any other, existing or not, is the same 404. */

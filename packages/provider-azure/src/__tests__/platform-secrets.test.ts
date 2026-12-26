@@ -34,7 +34,7 @@ const CHOICES = { environment: 'production', hosts: HOSTS, mcp: false }
 const ADMIN_PASSWORD = `Admin${'0'.repeat(40)}`
 const AUTHENTICATION: InstallationAuthentication = {
 	passwordEnabled: false,
-	oidc: { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'the-oidc-secret' },
+	oidc: { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'the-oidc-secret', requiredClaims: '{"hd":"example.com"}' },
 }
 const EMAIL: InstallationEmail = {
 	kind: 'provider',
@@ -154,6 +154,7 @@ describe('an install', () => {
 			FABRIKA_IAM_PASSWORD_ENABLED: 'false',
 			OIDC_ISSUER: 'https://login.example.com',
 			OIDC_CLIENT_ID: 'fabrika',
+			OIDC_REQUIRED_CLAIMS: '{"hd":"example.com"}',
 		})
 		expect(record.bringUp.control).toEqual({ values: {}, secrets: ['FABRIKA_EMAIL_PROVIDER', 'FABRIKA_EMAIL_FROM', 'RESEND_API_KEY'] })
 	})
@@ -207,6 +208,24 @@ describe('an upgrade', () => {
 		expect(written.variables.iam.secretVersions.get('OIDC_CLIENT_SECRET')).toBe(version)
 		expect(written.variables.control.values.get('FABRIKA_CONTROL_DOMAIN')).toBe('fabrika.apps.example.com')
 		expect((await readAzureRecord(vaults.vault('fabrikaprod-setup')))?.hosts).toEqual(hosts)
+	})
+
+	test('hands IAM the claims a sign-in must carry that the operator wrote into the record', async () => {
+		const vaults = memoryVaults()
+		const { oidc } = AUTHENTICATION
+		await install(vaults, {
+			bringUp: {
+				authentication: { passwordEnabled: false, oidc: { issuer: oidc.issuer, clientId: oidc.clientId, clientSecret: oidc.clientSecret } },
+				email: EMAIL,
+			},
+		})
+		const record = await readAzureRecord(vaults.vault('fabrikaprod-setup'))
+		if (record === null) throw new Error('no record')
+		expect(record.bringUp.iam.values).not.toHaveProperty('OIDC_REQUIRED_CLAIMS')
+		const { iam } = record.bringUp
+		const changed = { ...iam, values: { ...iam.values, OIDC_REQUIRED_CLAIMS: '{"hd":"example.org"}' } }
+		const { written } = await run(vaults, { record: { ...record, bringUp: { ...record.bringUp, iam: changed } } })
+		expect(written.variables.iam.values.get('OIDC_REQUIRED_CLAIMS')).toBe('{"hd":"example.org"}')
 	})
 
 	test("never makes a lost secret anew, IAM's data key included", async () => {

@@ -1,6 +1,7 @@
 // What a person's token an agent holds (`act`, ADR-0090) reaches at IAM itself, on both engines: a `read` scope makes
 // no membership, scope or link change and obtains no delegation grant; an agent's link revocation is held to its own
-// entries; `audit` records the agent from the verified token; and no administration path accepts the token.
+// entries; `audit` and IAM's own records of member and link changes name the agent from the verified token; and no
+// administration path accepts the token.
 // Postgres runs when FABRIKA_TEST_POSTGRES_URL is set and skips cleanly otherwise.
 
 import {
@@ -17,6 +18,7 @@ import { unusedDatabase } from '@fabrika/platform/testing'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { handleAdmin, resolveAdmin } from '../admin/router'
 import { createPostgresIamRepositories, type IamRepositories } from '../db'
+import { prop } from '../json'
 import { assignMember, createScope, findMember, issueLink, listMembers, requestDelegation, revokeLink, revokeMember } from '../membership'
 import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
 import { resolvePermissionsAt } from '../resolve'
@@ -27,6 +29,7 @@ import { CONSOLE_APP, createHarness, TEST_SIGNING_ENV, TEST_SIGNING_KEYS } from 
 import {
 	APP,
 	CALLER_ENV,
+	CapturingEmail,
 	CREATE_ENDPOINT,
 	INVITE_ENDPOINT,
 	type MembershipFixture,
@@ -208,6 +211,61 @@ for (const engine of engines) {
 			expect(byAgent).toMatchObject({ app: APP, actor_id: `oauth:${GRANT_ID}`, actor_label: 'release bot' })
 			const [byPerson] = await f.repositories.audit.listAuditEvents({ requestId: personRequest, limit: 5 })
 			expect(byPerson).toMatchObject({ app: APP, actor_id: null, actor_label: null })
+		})
+
+		test('a member or link change names the agent beside the person, in the console too, and one the person makes names none', async () => {
+			const f = await membershipFixture(engine.repositories(), { email: new CapturingEmail() })
+			const member = await f.person(`actor-member-${crypto.randomUUID()}`)
+
+			/** Every change an application makes for its caller, each with a new credential, as the proxy hands them out. */
+			async function changes(owner: Person, credential: () => Promise<string>): Promise<unknown[]> {
+				await f.repositories.grants.createRoleGrantUnlessHeld({ principalId: owner.id, app: APP, roleKey: 'starter' })
+				const delegated = async (endpoint: string) => {
+					const own = call(await credential())
+					const delegation = await requestDelegation(f.services, CALLER_ENV, f.ctx, { ...own, endpoint })
+					if (!delegation.ok) throw new Error(`no delegation: ${delegation.reason}`)
+					return { ...own, delegation: delegation.grant }
+				}
+				const created = await createScope(f.services, CALLER_ENV, f.ctx, { ...(await delegated(CREATE_ENDPOINT)), dimension: 'workspace' })
+				if (!created.ok) throw new Error(`no workspace: ${created.reason}`)
+				const { scope } = created
+				const assign = async (role: string, target: { principalId: string } | { email: string }) =>
+					assignMember(f.services, CALLER_ENV, f.ctx, { ...(await delegated(INVITE_ENDPOINT)), scope, role, member: target })
+				const revoke = async (target: { principalId: string; role?: string } | { invitationId: string }) =>
+					revokeMember(f.services, CALLER_ENV, f.ctx, { ...(await delegated(INVITE_ENDPOINT)), scope, member: target })
+
+				expect(await assign('editor', { principalId: member.id })).toMatchObject({ ok: true })
+				expect(await assign('manager', { principalId: member.id })).toMatchObject({ ok: true })
+				expect(await revoke({ principalId: member.id, role: 'editor' })).toEqual({ ok: true })
+				const invited = await assign('editor', { email: `actor-invited-${crypto.randomUUID()}@example.test` })
+				if (!invited.ok || !('invited' in invited)) throw new Error('no invitation')
+				expect(await revoke({ invitationId: invited.invited.invitationId })).toEqual({ ok: true })
+				const chain = [{ type: 'note', value: 'n3' }, scope]
+				const link = await issueLink(f.services, CALLER_ENV, f.ctx, { ...call(await credential()), mount: 'shared', chain, days: 1 })
+				if (!link.ok) throw new Error(`no link: ${link.reason}`)
+				expect(await revokeLink(f.services, CALLER_ENV, f.ctx, { ...call(await credential()), id: link.id })).toEqual({ ok: true })
+
+				const listed: unknown = await (await f.adminRpc('audit.list', { principalId: owner.id, limit: 50 })).json()
+				const items = prop(prop(listed, 'result'), 'items')
+				if (!Array.isArray(items)) throw new Error('no audit items')
+				return items.reverse().map((item) => [prop(item, 'action'), prop(item, 'principalId'), prop(item, 'actorId'), prop(item, 'actorLabel')])
+			}
+
+			const actions = [
+				'iam.scope.create',
+				'iam.member.assign',
+				'iam.member.assign',
+				'iam.member.revoke',
+				'iam.member.invite',
+				'iam.member.uninvite',
+				'iam.link.issue',
+				'iam.link.revoke',
+			]
+			const byAgent = await f.person(`actor-agent-${crypto.randomUUID()}`)
+			expect(await changes(byAgent, () => agentToken(f, byAgent, 'write', null)))
+				.toEqual(actions.map((action) => [action, byAgent.id, `oauth:${GRANT_ID}`, 'release bot']))
+			const byPerson = await f.person(`actor-person-${crypto.randomUUID()}`)
+			expect(await changes(byPerson, () => byPerson.token())).toEqual(actions.map((action) => [action, byPerson.id, null, null]))
 		})
 
 		test('no administration path accepts it, at a console audience either', async () => {

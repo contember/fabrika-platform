@@ -12,8 +12,8 @@ start.
 **Never applied, and not yet checked in CI.** The module was written where no OpenTofu could run, so it has no lock
 file and CI's `tofu` job does not run it. Its parity test (`src/tofu/__tests__/tofu.live.test.ts`) runs only where
 `FABRIKA_TEST_TOFU_BIN` names a tofu binary. Before the first live Azure installation: `tofu init` to write and commit
-`installation/.terraform.lock.hcl`, the parity test green, and the `tofu` job in `.github/workflows/ci.yml` and
-`scripts/check-ci.ts` extended to this package.
+`installation/.terraform.lock.hcl`, the parity test green, and the `tofu` job in `.github/workflows/ci.yml`
+extended to this package.
 
 OpenTofu `1.13.2` (`.opentofu-version`), the `hashicorp/azurerm` provider at exactly `5.16.0`.
 

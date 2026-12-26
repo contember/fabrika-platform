@@ -4,6 +4,7 @@
 import {
 	AGENT_CALLER,
 	APP_CALLER_PREFIX,
+	type AppActionDef,
 	type AppDelegationDef,
 	type AppLinkMountDef,
 	type AppSchema,
@@ -24,17 +25,21 @@ import {
 
 /**
  * The IAM vocabulary of a contract application, marked `contract` so IAM refuses every wildcard written for it: the
- * dimensions as scopes with their container, creator role and members actions; the actions; the roles, a membership
- * role with its scope and the roles that may assign it; the link mounts; the delegations; the workloads; the locale,
- * display name and e-mail wording IAM names the application with; and its terminal identification page. Every artifact
- * dimension is a scope, a file collection's `file:<name>` included, because access to a file is checked there.
+ * dimensions as scopes with their container, creator role and members actions; the actions a grant may name, and apart
+ * from them those held through a relation only; the roles, a membership role with its scope and the roles that may assign
+ * it; the link mounts; the delegations; the workloads; the locale, display name and e-mail wording IAM names the
+ * application with; and its terminal identification page. Every artifact dimension is a scope, a file collection's
+ * `file:<name>` included, because access to a file is checked there.
  */
 export function schemaFromContract(artifact: ContractArtifact): AppSchema {
+	const relationOnly = new Set(artifact.relationActions ?? [])
 	return {
 		scopes: Object.entries(artifact.dimensions).sort(([a], [b]) => byCodeUnit(a, b)).map(([type, dimension]) =>
 			scopeDef(type, dimension, directoryLookups(artifact, type), artifact.endpoints)
 		),
-		actions: Object.entries(artifact.actions).sort(([a], [b]) => byCodeUnit(a, b)).map(([action, description]) => ({ action, description })),
+		actions: actionDefs(artifact, (action) => !relationOnly.has(action)),
+		// Absent unless declared, so every other application's schema stays as it was (ADR-0062).
+		...(relationOnly.size === 0 ? {} : { relationActions: actionDefs(artifact, (action) => relationOnly.has(action)) }),
 		roles: Object.fromEntries(Object.entries(artifact.roles).map(([key, role]) => [key, roleDef(key, role)])),
 		contract: true,
 		links: Object.fromEntries(Object.entries(artifact.mounts).flatMap(([name, mount]) => (mount.kind === 'link' ? [[name, linkDef(mount)]] : []))),
@@ -75,6 +80,11 @@ function workloadsOf(artifact: ContractArtifact): AppWorkloadDef[] {
 	}
 	const apps = [...consumers].map(([name, actions]): AppWorkloadDef => ({ kind: 'app', name, actions: [...actions].sort(byCodeUnit) }))
 	return [...own, ...apps].sort((a, b) => byCodeUnit(`${a.kind}:${a.name}`, `${b.kind}:${b.name}`))
+}
+
+function actionDefs(artifact: ContractArtifact, include: (action: string) => boolean): AppActionDef[] {
+	return Object.entries(artifact.actions).filter(([action]) => include(action)).sort(([a], [b]) => byCodeUnit(a, b))
+		.map(([action, description]) => ({ action, description }))
 }
 
 /** Key order differs between the two producers of an artifact; the schema must not. */

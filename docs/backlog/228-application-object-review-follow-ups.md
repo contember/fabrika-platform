@@ -46,7 +46,7 @@ statement and a `PRAGMA` before anything runs, so these gaps are defence in dept
    Refuse state-changing PRAGMAs there.
 8. The bun:sqlite double diverges from workerd's gates in two ways:
    - it lets an unrelated reader see another invocation's uncommitted write, because the read path skips the
-     async transaction queue;
+     async transaction queue; `fabrika app dev` runs cron jobs beside requests, so a page there can read such a row;
    - its `rowsWritten`, taken from `total_changes()`, misses schema writes.
 
 **Generated entry (`packages/provider-cloudflare`).**

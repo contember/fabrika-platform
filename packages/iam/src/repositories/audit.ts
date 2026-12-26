@@ -1,5 +1,6 @@
 import { type SqlDatabase, type SqlQueryResult, type SqlStatement, uuidv7 } from '@fabrika/platform'
 
+import { batchOfOrdinaryActions, type StoredActions } from './ordinary-actions'
 import { unixNow } from './sql'
 
 export interface AuditEventRow {
@@ -108,6 +109,11 @@ export function auditLabelOf(
 	principal: { readonly id: string; readonly type: 'user' | 'service' | undefined; readonly label: string | null },
 ): string {
 	return principal.type === 'service' ? principal.label ?? principal.id : principal.id
+}
+
+/** The actor columns of a record made through a device grant a person approved (ADR-0090); none when the person acted themselves. */
+export function agentActor(agent: { readonly grant: string; readonly label?: string } | null): Pick<AuditEventInput, 'actorId' | 'actorLabel'> {
+	return agent === null ? {} : { actorId: `oauth:${agent.grant}`, actorLabel: agent.label ?? null }
 }
 
 /** A write that ends in `RETURNING`, as SQL text and its bound values, so an `AuditWriter` can wrap it. */
@@ -257,15 +263,15 @@ export class AuditWriter {
 		}
 	}
 
-	/** Run one audited group as its own batch and answer the rows its last change returned. */
-	async run<T>(changes: readonly SqlChange[], event: AuditEventInput | undefined): Promise<T[]> {
+	/** Run one audited group as its own batch, after `leading`, and answer the rows its last change returned. */
+	async run<T>(changes: readonly SqlChange[], event: AuditEventInput | undefined, leading: readonly SqlStatement[] = []): Promise<T[]> {
 		const change = this.changed(changes, event)
 		const [only, ...more] = change.statements
 		// One statement is atomic alone, and a Postgres transaction would hold a pooled connection for nothing.
-		if (only !== undefined && more.length === 0) {
+		if (only !== undefined && more.length === 0 && leading.length === 0) {
 			return change.rows([await only.all<T>()])
 		}
-		return change.rows(await this.db.batch<T>(change.statements))
+		return change.rows(await this.db.batch<T>([...leading, ...change.statements]), leading.length)
 	}
 }
 
@@ -339,10 +345,12 @@ export class AuditRepository {
 
 	/**
 	 * Run a change of several repositories and its audit rows as ONE batch, in order. Every statement must come from
-	 * the database this repository holds; a composition root builds all repositories over one.
+	 * the database this repository holds; a composition root builds all repositories over one. A batch that stores a list
+	 * of actions names them in `actions`, and throws `RelationOnlyActionError`, writing nothing, when the application now
+	 * holds one through a relation only.
 	 */
-	commit<T = Record<string, unknown>>(statements: SqlStatement[]): Promise<SqlQueryResult<T>[]> {
-		return this.db.batch<T>(statements)
+	commit<T = Record<string, unknown>>(statements: SqlStatement[], actions?: StoredActions): Promise<SqlQueryResult<T>[]> {
+		return actions === undefined ? this.db.batch<T>(statements) : batchOfOrdinaryActions<T>(this.db, this.writer.dialect, actions, statements)
 	}
 
 	/** The statement form of `writeAuthLog`, for a use case that composes a `commit`. */

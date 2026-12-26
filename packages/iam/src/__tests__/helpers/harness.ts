@@ -247,6 +247,7 @@ export function makeServicesFor(repositories: IamRepositories, options: MakeServ
 				redirectUri: `${issuer}/auth/callback`,
 				scopes: '',
 				requireVerifiedEmail: true,
+				requiredClaims: new Map(),
 			},
 			{ metadata: HARNESS_OIDC_METADATA },
 		),

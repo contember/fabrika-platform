@@ -46,7 +46,12 @@ export interface ExchangeDeviceAuthorizationInput extends DeviceAuthorizationPro
 export type ExchangeDeviceAuthorizationResult =
 	| { ok: true; token: string; receipt: DeviceAuthorizationReceipt }
 	| { ok: false; reason: 'already_issued'; receipt: DeviceAuthorizationReceipt }
-	| { ok: false; reason: 'invalid_attempt' | 'pending' | DeviceAuthorizationTerminalStatus | 'consent_mismatch' }
+	| {
+		ok: false
+		reason: 'invalid_attempt' | 'pending' | DeviceAuthorizationTerminalStatus | 'consent_mismatch'
+		/** As `DeviceAuthorizationFailure.problem`, where the application's schema took the authority. */
+		problem?: string
+	}
 export interface DeviceAuthorizationCaller {
 	app: string
 	credential: string
@@ -74,6 +79,8 @@ export interface ListOwnDeviceAuthorizationsInput extends DeviceAuthorizationCal
 export interface DeviceAuthorizationFailure {
 	ok: false
 	reason: 'invalid_attempt' | 'not_allowed' | 'invalid_input' | 'expired' | 'conflict' | 'authority_lost'
+	/** Why no key may carry the actions, in words for a person; only where they, and not the caller, are refused. */
+	problem?: string
 }
 export type InspectDeviceAuthorizationResult = { ok: true; request: DeviceAuthorizationRequest } | DeviceAuthorizationFailure
 export type ApproveDeviceAuthorizationResult = { ok: true; consent: DeviceAuthorizationConsent } | DeviceAuthorizationFailure
@@ -84,6 +91,8 @@ export type ListOwnDeviceAuthorizationsResult =
 export type StartDeviceAuthorizationResult = { ok: true } & DeviceAuthorizationStarted | {
 	ok: false
 	reason: 'invalid_input' | 'not_allowed' | 'rate_limited'
+	/** As `DeviceAuthorizationFailure.problem`. */
+	problem?: string
 }
 export type PollDeviceAuthorizationResult = { ok: true } & DeviceAuthorizationStatus | { ok: false; reason: 'invalid_attempt' | 'slow_down' }
 export type CancelDeviceAuthorizationResult = { ok: true } | { ok: false; reason: 'invalid_attempt' | 'already_issued' }
@@ -228,7 +237,7 @@ export function parseExchangeDeviceAuthorizationResult(value: unknown): Exchange
 		return text(token, 200) && token.startsWith('px_') ? { ok, token, receipt } : null
 	}
 	return ok === false && (terminal(reason) || reason === 'invalid_attempt' || reason === 'pending' || reason === 'consent_mismatch')
-		? { ok, reason }
+		? { ok, reason, ...problemOf(value) }
 		: null
 }
 export function parseStartDeviceAuthorizationResult(value: unknown): StartDeviceAuthorizationResult | null {
@@ -238,8 +247,12 @@ export function parseStartDeviceAuthorizationResult(value: unknown): StartDevice
 	}
 	const reason = prop(value, 'reason')
 	return prop(value, 'ok') === false && (reason === 'invalid_input' || reason === 'not_allowed' || reason === 'rate_limited')
-		? { ok: false, reason }
+		? { ok: false, reason, ...problemOf(value) }
 		: null
+}
+function problemOf(value: unknown): { problem?: string } {
+	const problem = prop(value, 'problem')
+	return text(problem, 1000) ? { problem } : {}
 }
 export function parsePollDeviceAuthorizationResult(value: unknown): PollDeviceAuthorizationResult | null {
 	if (prop(value, 'ok') === true) {
@@ -259,7 +272,7 @@ function failure(value: unknown): DeviceAuthorizationFailure | null {
 	return prop(value, 'ok') === false
 			&& (reason === 'invalid_attempt' || reason === 'not_allowed' || reason === 'invalid_input' || reason === 'expired' || reason === 'conflict'
 				|| reason === 'authority_lost')
-		? { ok: false, reason }
+		? { ok: false, reason, ...problemOf(value) }
 		: null
 }
 export function parseInspectDeviceAuthorizationResult(value: unknown): InspectDeviceAuthorizationResult | null {

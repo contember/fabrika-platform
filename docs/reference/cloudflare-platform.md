@@ -25,6 +25,43 @@ it to fact without a probe.
 
 - **No interactive transaction.** D1 runs single statements and atomic `batch()` calls; `BEGIN` is not accepted. The
   platform's own services (IAM, Control, Operations) are written for that ([portability surface](portability-surface.md)).
+- **A migration file is applied whole or not at all.** A failing one "will be rolled back, and the previous successful
+  migration will remain applied" (Cloudflare's documentation of `wrangler d1 migrations apply`). Probed on a local D1
+  (wrangler 4.170.0, 2026-12): IAM's `0059_sessions_method.sql` with a failing statement near its end left every row,
+  index and the migration ledger as they were, and the unbroken file then applied. _Not verified live._
+- **A compound `SELECT` holds few terms.** Probed on the same local D1: five `SELECT`s joined by `UNION ALL` run and six are refused, so
+  a comparison over several tables runs one query per table.
+
+### Rehearse a table rebuild on a copy of IAM's D1
+
+SQLite cannot change a constraint, so a migration that needs one changed rebuilds the table, and every table that
+references it (`0023_terminals.sql`, `0059_sessions_method.sql`). The tests compare every row over invented data. On an
+installation with data worth keeping, run the file on a copy of the real one before the release that brings it:
+
+1. Outside working hours, `wrangler d1 export <iam database> --remote --output <file>`. The file holds people's addresses
+   and token hashes: keep it in an encrypted folder and delete it, and the copy, when the rehearsal is over.
+   Until the export ends IAM signs nobody in and issues no token, because a running export blocks every other request of
+   its database ([Cloudflare documentation](https://developers.cloudflare.com/d1/best-practices/import-export-data/)).
+2. `wrangler d1 create iam-rehearsal`, then `wrangler d1 execute iam-rehearsal --remote --file <file>`.
+3. Write down the row count and a hash of the ordered rows of each table the file drops, one query per table, and the
+   indexes (`SELECT name, sql FROM sqlite_master WHERE type = 'index'`).
+4. In a configuration of its own that names `iam-rehearsal` and the release's `packages/iam/migrations`, break the copied
+   file with a failing statement in its middle and run `wrangler d1 migrations apply iam-rehearsal --remote`. The counts and
+   hashes must be those of step 3.
+5. Run it again with the file as released. The rows must match in every column the table had before, every index of step 3
+   must be there with the same `sql` (the release's files may add others), and `PRAGMA foreign_key_check` must be empty.
+6. Before the real run, note the bookmark from `wrangler d1 time-travel info <iam database>` and the time. Upgrade outside
+   working hours. Then `PRAGMA foreign_key_check` must be empty, every index of step 3 there, and no table whose name ends in
+   `_kept` or `_rebuilt` left. A browser that was signed in before must still be, and a new sign-in with each method the
+   installation enables must work. The totals move with every sign-in, so compare only the rows from before the run
+   (`created_at` before the noted time). A sign-in opened while the file ran may be lost.
+7. **Missing rows are no reason to restore the database.** These tables hold sign-ins: whoever lost one signs in again, and
+   approves their command line or agent again. `wrangler d1 time-travel restore <iam database> --bookmark=<bookmark>` takes
+   back everything written since the bookmark, revocations included: a session that signed out works again, a person
+   disabled since is enabled, a withdrawn permission and a revoked key are back. It is for a database IAM cannot run on.
+   Before it, export `audit_events`, because the restore takes the record back too. Right after it, end every sign-in
+   (`UPDATE sessions SET revoked_at = unixepoch() WHERE revoked_at IS NULL`, and the same for `oauth_grants`) and repeat
+   every change of access that export shows since the bookmark.
 
 ## A Durable Object's SQLite
 
@@ -152,8 +189,11 @@ PostgreSQL 18 cluster with 25 connection slots.
   set in Control for the environment. It is the direct connection, not a pooler's (PgBouncer, a provider's "pooled"
   endpoint), of a role with `CREATEROLE` or a superuser. Only the runner's own code connects with it: it creates the
   environment's migration and runtime roles, applies the migrations, and derives each role's password from it. Control
-  refuses a run of an environment that also has a variable of that name, and the runner refuses such a job before the
-  build: variables reach the build sandbox. A value that is no `postgres://` URL, or whose password holds a `%` that
+  refuses a run of an environment that also has a variable of that name, and the runner refuses such a job, or one with
+  a variable that holds the URL or its password under another name, before the build: variables reach the build sandbox.
+  An environment's first preview has no published config, so no secret is named yet: there the runner compares the
+  variables with every secret that is a Postgres URL with a password a deploy accepts, and a variable that holds
+  the URL while no secret does is not found. A value that is no `postgres://` URL, or whose password holds a `%` that
   starts no escape, is refused as unreadable. Two more rules on its value, each refused before the database is reached, by
   the secret's name and never its value:
   - **TLS.** Its `sslmode` is `require`, `verify-ca` or `verify-full` (with `sslrootcert` naming the CA for the last
@@ -167,6 +207,14 @@ PostgreSQL 18 cluster with 25 connection slots.
     guessed offline from any one derived password; below 16 characters the check that keeps it out of the Worker's
     variables (`holdsProvisioningCredential`) would not catch it inside a longer value either. Give the provisioning
     role a long random password. Zerops generates its own and checks none.
+
+  **PlanetScale** routes a connection by its login, `<role>.<branch id>`: the provisioning URL is the branch's direct
+  connection (port 5432, not the pooler's 6432) with the login its console shows, and each derived role logs in with the
+  same suffix (`loginSuffix`, `packages/platform-node/src/managed-postgres.ts`), as does the user of the Hyperdrive
+  config. SQL, `pg_roles` and the statements a deploy prints for the operator use the role's bare name. A URL of the
+  pooler's port, of a replica or without the branch id is refused before Cloudflare or the database is reached.
+  `sslmode=verify-full&sslrootcert=system`, as the console writes it, checks the server against the system's CAs. Its proxy
+  ends TLS, so `pg_stat_ssl` reads false there though the connection is encrypted; it refuses one that is not.
 - **Connection slots** on the server: at least 15 for Hyperdrive per environment, and some for the deploy. Set the
   config's limit after the first deploy (Hyperdrive's origin connection limit, under "Hyperdrive" below).
 - **The account token** the installation deploys with needs the permission **Hyperdrive Edit** beside its Workers and
@@ -232,8 +280,10 @@ use, drop after the last release that reads it.
 **When a migration fails.** The run names the file, the server's message and its SQLSTATE (`Postgres migration
 app/<file> failed: column "email" of relation "notes" contains null values (SQLSTATE 23502)`), as `fabrika db migrate`
 does (`postgresFailureText`, `packages/platform-node`). It leaves out what quotes a row: the server's `DETAIL`
-(`Key (email)=(…) is duplicated.`) and the value inside a data exception's message (`invalid input syntax for type
-integer: "…"`). Look those up in the database. An error of the driver itself, such as a refused connection, is withheld,
+(`Key (email)=(…) is duplicated.`), and what the message itself puts in quotes (`invalid input syntax for type
+integer: "…"`, or `relation "…" does not exist` where a migration casts a value to `regclass`). A quoted name stays when
+the migration's own text holds it, or when the server reports it as the constraint, column or table of the error. Look the rest up in the database. What a
+migration raises itself (`RAISE`) is reported in its own words, less what it quotes: put no value into them. An error of the driver itself, such as a refused connection, is withheld,
 because it may contain the provisioning URL. The failed file is rolled back whole; the files before it stay applied.
 
 **When a run is cancelled during the migrations.** The file that is running finishes and is recorded, no further one
@@ -399,7 +449,7 @@ under the environment's run lease and with no run of it still running, so no dep
 config it deletes, and it holds the lease until the registry delete has committed (the delete takes the lease over), so
 no deploy starts between the two and recreates Workers and a config for an environment Control no longer knows. The config goes only once neither the application Worker
 `<prefix><env>-<app>` nor its proxy `<prefix><env>-<app>-proxy` exists, nor any other Worker of the same env that binds
-the config: an application with its own `resources` names its Worker itself, and the delete finds it by its Durable
+the config: an application with its own `resources` names its Worker itself (`<app>` or `<app>-…`), and the delete finds it by its Durable
 Object namespace, as `environmentRemains` does, and by its binding of this config. While one exists, the delete is refused with 409,
 nothing is deleted, and the message names each Worker that exists with its `wrangler delete --name …`. Delete them, then
 delete the environment again. This is the order every environment's removal follows (the resources at the provider
@@ -433,6 +483,11 @@ have uploaded a version before the failure, and that version may hold rows. A ru
 commit's `database` strands nothing: the environment takes the database of its next commit, in either direction. After
 any other failure, delete the environment and create it again, or deploy the change to a new one. A suspended environment
 keeps its database too, because each database is taken offline its own way: resume it first.
+
+**Its Worker's name.** A config that writes its own `resources` names the application Worker `<app>` or `<app>-…`, in
+lower-case letters, digits and `-`, at most 63 characters with the environment before it; a deploy refuses any other
+name on Postgres. Control finds the Worker to switch off through the proxy and writes only to a
+name of the application's own, so an environment under another name could not be taken offline, nor brought back.
 
 **Taking it offline.** "Take offline" (`apps.environments.suspend`) cannot close the environment's object, which runs
 only the jobs, so Control switches the Worker instead (`packages/provider-cloudflare/src/suspension.ts`). Under the

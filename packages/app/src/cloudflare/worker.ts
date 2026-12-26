@@ -6,7 +6,8 @@ import { type ApplicationObjects, FABRIKA_APPLICATION_OBJECT, FABRIKA_APPLICATIO
 import { bootStatics, type WorkerSelection, workerSelection } from '../implement/boot.js'
 import type { StaticRuntime } from '../implement/statics.js'
 import { applicationEnvironment } from './application.js'
-import { bindingAssets, bindingKeySource, boundObject } from './bindings.js'
+import { bindingAssets, bindingKeySource } from './bindings.js'
+import { boundObject } from './bound-object.js'
 import { CLOUDFLARE_APPLICATION_BINDING, CLOUDFLARE_ASSETS_BINDING } from './names.js'
 
 /**
