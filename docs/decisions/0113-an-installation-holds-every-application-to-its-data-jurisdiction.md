@@ -135,13 +135,18 @@ configuration is refused.
    covers `FabrikaApplication`, `FabrikaService`, the jobs object of a Postgres application and the runner's own object.
 4. **After the deploy, from outside the application.** Place 3 runs in the application's bundle, so the platform does
    not take its word. Cloudflare's API
-   [lists the objects](https://developers.cloudflare.com/api/resources/durable_objects/) of the application's namespace,
-   each with whether it holds data (seen in live answers), and an id
+   [lists the objects](https://developers.cloudflare.com/api/resources/durable_objects/) of each Durable Object namespace of the application's Worker,
+   each with whether it holds data, and an id
    [carries its jurisdiction](https://developers.cloudflare.com/durable-objects/api/id/#jurisdiction), which a Worker
    reads with `idFromString(id).jurisdiction` without waking the object. A Worker of the platform's classifies every
    listed id, whatever its name. An object that holds data outside, and is neither excepted nor recorded as left behind by
    a move, marks the environment as violating and refuses its next deploy. A read that fails is "unknown" and is
    repeated, not counted as a violation.
+
+When the setting is turned on, an environment may already hold more objects than the serving one: the rehearsal's and
+the originals of earlier side restores. One exception for the environment's objects (`durable_object:<app>@<env>`)
+covers those that existed when the report first listed them. An object found later needs its own, by the id the report
+names (`durable_object:<app>@<env>/<id>`), so a deploy that repairs the code creating them can pass.
 
 The first three stop a mistake before it happens. The fourth finds what got past them, after the fact.
 
@@ -168,8 +173,9 @@ may miss recent writes.
 - **An older runner** drops job fields it does not know. The jurisdiction therefore travels in the approved access,
   which is parsed strictly, so an older runner refuses the job. `isolatedBuild` travels there for the same reason.
 - **Local development** has no jurisdictions: workerd answers "Jurisdiction restrictions are not implemented" (tried
-  with 1.20261129.1). The local composition never sets it, tests use a double, and the proof is a deploy to a real test
-  installation.
+  with 1.20261129.1). A run on the developer's machine therefore always says `none`, written by the local
+  composition (`composeLocalApplication`), also for an application in its own repository. With `none` the framework
+  never calls `jurisdiction()`. Tests use a double, and the proof is a deploy to a real test installation.
 
 ### 4. Other providers
 
@@ -206,8 +212,8 @@ Nothing moves by itself. An upgrade never moves data, and each move is one opera
   database are gone. Until then the console shows what remains. Deleting is a separate, confirmed step. Emptying an old
   object for good is new work: today a side restore leaves the original in `inspect` for ever.
 - A D1 database can be restored to any point of the past
-  [30 days on the paid plan](https://developers.cloudflare.com/d1/reference/time-travel/). Whether that covers a deleted database was not found
-  in the documentation.
+  [30 days on the paid plan](https://developers.cloudflare.com/d1/reference/time-travel/). A deleted one can be
+  [restored for 7 days](https://developers.cloudflare.com/api/d1/methods/undelete/).
 - Cloudflare can restore an object to any point of the past
   [30 days](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api).
   Whether that history survives emptying the object is not documented and was not tried, so a move counts as finished
