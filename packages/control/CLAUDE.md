@@ -822,6 +822,11 @@ other environment, before the provider prepares anything, and the write maps a r
   `copy`s; present and equal by `sameObject` (the relocation's comparison), it counts copied unwritten; otherwise it
   fails `files_target_exists`. Progress is recorded after each key. A refusal for good fails `files_refused`; every
   failure there fails the operation's backup (`failedBackup`) and leaves the environment open (`REOPENED_CODES`).
+- **An environment's objects stay in the jurisdiction they were created in** (ADR-0113). `placeObjects`
+  (`run-lifecycle.ts`) sends `app_env_application_objects.jurisdiction` with every deploy; while it is null it asks the
+  provider (`ControlProvider.objectJurisdiction`) and records the answer under the lease before the deploy runs
+  (`recordJurisdiction`, never overwritten; a dry run records nothing). Never derive it from the setting: another
+  jurisdiction means other, empty objects.
 - **A files bucket relocation is a `relocate` data operation (`startRelocation`, `data.start` kind `relocate`;
   ADR-0070 §12).** It needs the provider's `filesRelocation` (`DataOperationDeps.files`, composed in the RPC, the
   approval kind and both crons) and is recorded and driven as a restore is, its progress in `app_env_relocations`

@@ -196,6 +196,11 @@ export interface ProviderDeployInput {
 	 */
 	readonly filesLocation?: string
 	/**
+	 * The jurisdiction the environment's objects were created in, as Control records it from `objectJurisdiction`
+	 * (ADR-0113): the deploy keeps reaching them there. Absent, none.
+	 */
+	readonly objectJurisdiction?: string
+	/**
 	 * Present when the deploy brings migration files with a `dataLoss` statement of any kind, which may change stored data, and that the version running does not hold
 	 * (ADR-0050): the provider backs up the application's database, and waits until the backup is stored, before any
 	 * version that can run them starts. A backup that fails or does not finish fails the run with nothing deployed. Where
@@ -1156,6 +1161,12 @@ export interface ControlProvider {
 	 * deploy run. Absent means the provider cannot confirm it, and the deploy is refused.
 	 */
 	environmentRemains?(input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal }): Promise<string | null>
+	/**
+	 * The jurisdiction the environment's objects are in, or that its first deploy creates them in; null for none. It throws
+	 * when it cannot tell. Control asks before a deploy until an answer names one, records it, and hands it to every later
+	 * deploy as `ProviderDeployInput.objectJurisdiction`. Absent means the provider's installation states no jurisdiction.
+	 */
+	objectJurisdiction?(input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal }): Promise<string | null>
 	/**
 	 * Deletes what the provider wrote for the environment that holds no data and carries a credential the environment's
 	 * code reaches its operator's database with (Cloudflare: the Hyperdrive config of an environment on Postgres), and

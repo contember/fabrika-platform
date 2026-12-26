@@ -400,7 +400,9 @@ export class Runner {
 			await mkdir(this.buildDir, { mode: 0o700 })
 			for (const sub of ['home', 'tmp', 'out']) await mkdir(`${this.buildDir}/${sub}`, { mode: 0o700 })
 			if (this.job.approvedAccess !== undefined) {
-				await writeFile(`${this.buildDir}/access.json`, JSON.stringify(this.job.approvedAccess), { encoding: 'utf8', flag: 'wx' })
+				// The exceptions name people and stores, and the checkout's code reads this file; the build needs none of it.
+				const { dataJurisdiction: _setting, ...access } = this.job.approvedAccess
+				await writeFile(`${this.buildDir}/access.json`, JSON.stringify(access), { encoding: 'utf8', flag: 'wx' })
 			}
 			await writeFile(`${this.buildDir}/values.json`, JSON.stringify(buildValuesOf(this.job)), { encoding: 'utf8', flag: 'wx' })
 			await this.env.sandbox.own([this.checkoutDir, this.buildDir])

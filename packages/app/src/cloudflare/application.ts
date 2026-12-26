@@ -47,6 +47,7 @@ import {
 	instanceKeySource,
 } from './bindings.js'
 import { importInProgress } from './import.js'
+import { assertObjectJurisdiction } from './jurisdiction.js'
 import { type BarrierEvent, MaintenanceBarrier, r2MaintenanceStore } from './maintenance.js'
 import {
 	markBooted,
@@ -615,6 +616,7 @@ export class FabrikaApplication {
 	readonly #clock: JobClock
 
 	constructor(state: ApplicationState, env: Readonly<Record<string, unknown>>) {
+		assertObjectJurisdiction(env, state)
 		this.#state = trackedState(state)
 		this.#env = env
 		this.#setup = registered

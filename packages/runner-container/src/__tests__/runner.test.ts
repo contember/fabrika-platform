@@ -1311,6 +1311,16 @@ describe('build sandbox', () => {
 			secrets: { API_KEY: 'secret-value-1' },
 			vars: { PUBLIC_URL: 'https://stage.example.com' },
 			managedEnvironment: { FABRIKA_IAM_ISSUER: 'https://iam.example.com', FABRIKA_PROXY_SECRET: 'proxy-secret-value' },
+			approvedAccess: {
+				kind: 'contract',
+				contract: notesArtifact,
+				contractDigest: contractDigest(notesArtifact),
+				objectJurisdiction: 'eu',
+				dataJurisdiction: {
+					jurisdiction: 'eu',
+					exceptions: [{ resource: 'workers-logs', reason: 'agreed', by: 'a named person', until: '2027-01-31' }],
+				},
+			},
 		})
 		const runner: Runner = new Runner(
 			job,
@@ -1354,7 +1364,8 @@ describe('build sandbox', () => {
 		// The build reads the vars and the public managed values; the deploy's values file does not exist yet.
 		expect(valuesFileDuringBuild).toBe(false)
 		expect(buildValues).toEqual({ vars: { PUBLIC_URL: 'https://stage.example.com' }, managed: { FABRIKA_IAM_ISSUER: 'https://iam.example.com' } })
-		expect(buildAccess).toEqual(JSON.parse(JSON.stringify(job.approvedAccess)))
+		const { dataJurisdiction: _setting, ...access } = job.approvedAccess ?? {}
+		expect(buildAccess).toEqual(JSON.parse(JSON.stringify(access)))
 		const sandboxed = JSON.stringify(calls)
 		for (const value of ['tok-abcdef', 'acc-123456', 'secret-value-1', 'proxy-secret-value']) expect(sandboxed).not.toContain(value)
 	})

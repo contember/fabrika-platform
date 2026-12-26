@@ -10,6 +10,7 @@ import {
 } from '@fabrika/auth-core'
 import { FRAMEWORK_RELEASE_PATTERN } from '@fabrika/provider-contract'
 import { z } from 'zod'
+import { DATA_JURISDICTIONS, type DataJurisdiction, type DataJurisdictionInForce, dataJurisdictionInForceSchema } from './data-jurisdiction'
 import { isNamePrefix } from './platform-names'
 import { holdsProvisioningCredential, mayBeProvisioningUrl } from './provisioning-credential'
 
@@ -192,6 +193,13 @@ export interface RunnerApprovedAccess {
 	 * from the job's secrets alone.
 	 */
 	readonly provisioningSecret?: string
+	/**
+	 * The installation's data jurisdiction (ADR-0113), with the exceptions that may name this deployment. Absent without one.
+	 * A runner older than the field refuses the job, since this object is strict, rather than create storage outside.
+	 */
+	readonly dataJurisdiction?: DataJurisdictionInForce
+	/** The jurisdiction the environment's objects were created in, as Control records it; absent for none. */
+	readonly objectJurisdiction?: DataJurisdiction
 }
 
 export const runnerApprovedAccessSchema = z.object({
@@ -204,6 +212,8 @@ export const runnerApprovedAccessSchema = z.object({
 	namePrefix: z.string().min(1).refine(isNamePrefix).optional(),
 	storage: z.literal('postgres').optional(),
 	provisioningSecret: z.string().regex(PROVISIONING_SECRET_NAME).optional(),
+	dataJurisdiction: dataJurisdictionInForceSchema.optional(),
+	objectJurisdiction: z.enum(DATA_JURISDICTIONS).optional(),
 })
 	.strict()
 	.transform((access, context): RunnerApprovedAccess => {
@@ -222,6 +232,8 @@ export const runnerApprovedAccessSchema = z.object({
 			...(access.namePrefix === undefined ? {} : { namePrefix: access.namePrefix }),
 			...(access.storage === undefined ? {} : { storage: access.storage }),
 			...(access.provisioningSecret === undefined ? {} : { provisioningSecret: access.provisioningSecret }),
+			...(access.dataJurisdiction === undefined ? {} : { dataJurisdiction: access.dataJurisdiction }),
+			...(access.objectJurisdiction === undefined ? {} : { objectJurisdiction: access.objectJurisdiction }),
 		}
 	})
 

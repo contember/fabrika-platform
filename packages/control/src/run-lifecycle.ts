@@ -79,6 +79,7 @@ import {
 	pendingMigrations,
 	recordedFilesLocation,
 	recordedMaintenance,
+	recordedObjectJurisdiction,
 	recordedObjects,
 	runningBackup,
 	startMigration,
@@ -606,6 +607,26 @@ const assertProvisioningSecretKept = (access: ProviderApprovedAccess | undefined
 			`environment \`${env}\` has a variable \`${name}\`, the name its database's provisioning URL is read from (\`database.provisioningSecret\`): the URL is a credential, and variables reach the build; delete the variable and set \`${name}\` as a secret`,
 		)
 	}
+}
+
+/**
+ * The jurisdiction a deploy keeps the environment's objects in (ADR-0113): the recorded one, else the provider's answer,
+ * recorded before the deploy that may create them, so a deploy that fails halfway leaves the next one the same objects.
+ */
+async function placeObjects(
+	deps: RunDeps,
+	environment: ProviderEnvironment,
+	dryRun: boolean,
+	invocation: RunInvocation,
+): Promise<string | null> {
+	const { appId, env } = environment
+	const recorded = await recordedObjectJurisdiction(deps, { appId, env })
+	if (recorded !== null) return recorded
+	const placed = await deps.provider.objectJurisdiction?.({ environment, signal: invocation.work.signal }) ?? null
+	if (placed !== null && !dryRun) {
+		await invocation.write((fence) => deps.repositories.applicationObjects.recordJurisdiction(appId, env, placed, fence))
+	}
+	return placed
 }
 
 /** The row reached a terminal state before this invocation's write: nothing is left for it to do. */
@@ -1396,6 +1417,7 @@ async function deployUnder(
 		const filesLocation = pointer.filesLocation !== undefined
 			? pointer.filesLocation
 			: await recordedFilesLocation(deps, { appId: app.id, env: appEnv.env })
+		const objectJurisdiction = sandbox === null ? await placeObjects(deps, registration.environment, dryRun, invocation) : null
 		const deployRun = async (): Promise<DeployStatus> => {
 			let outcome: ProviderDeployOutcome
 			try {
@@ -1437,6 +1459,7 @@ async function deployUnder(
 					managedEnvironment: handed,
 					applicationObjects: objects,
 					...(filesLocation === null ? {} : { filesLocation }),
+					...(objectJurisdiction === null ? {} : { objectJurisdiction }),
 					...(backupBeforeMigrations === null ? {} : { backupBeforeMigrations }),
 					// The replaced version of a relocation's deploy must stop binding the old bucket at once.
 					...(reverting === null && !relocationDeploy ? {} : { rollback: true }),

@@ -5,6 +5,7 @@
 
 import { isRefusalForGood, ProviderFilesRefusedError, type ProviderManagedCredentialsInput } from '@fabrika/provider-contract'
 import { z } from 'zod'
+import type { DataJurisdiction } from './data-jurisdiction'
 import { remoteEnvironment } from './platform-names'
 import { isWorkerName } from './runner-protocol'
 
@@ -24,6 +25,13 @@ export interface WorkerSecretsOptions {
 	 * it (the files relocation's requests, ADR-0070 §12); otherwise every failure is a plain error.
 	 */
 	readonly refusesForGood?: true
+	/**
+	 * The jurisdictions the installation's buckets may lie in beside none (ADR-0113). R2 shows only those of the one it is
+	 * asked for, so a caller that finds a bucket by name asks each. Absent on an installation that never stated one.
+	 */
+	readonly bucketJurisdictions?: readonly DataJurisdiction[]
+	/** The jurisdiction the caller already knows its bucket lies in: nothing is looked up. */
+	readonly bucketJurisdiction?: DataJurisdiction
 }
 
 /** The binding the platform's proxy Worker reaches its application Worker through (`createCloudflareProxyWorker`). */
@@ -103,6 +111,20 @@ export async function findApplicationScript(
 	return settings === null ? null : applicationBoundBy(settings, names)
 }
 
+/**
+ * The Worker the environment's proxy binds as `APP`, whatever its config named it, or null when the account holds no
+ * proxy. For reading only: a write goes to `applicationScript`, whose name is the environment's own.
+ */
+export async function findBoundApplication(
+	options: WorkerSecretsOptions,
+	environment: { readonly appId: string; readonly env: string },
+	signal: AbortSignal,
+): Promise<string | null> {
+	const { proxy } = environmentScripts(options, environment)
+	const settings = await findSettings(options, proxy, signal)
+	return settings === null ? null : boundApplication(settings, proxy)
+}
+
 interface EnvironmentScripts {
 	/** The name every Worker of the environment is, or starts with. */
 	readonly own: string
@@ -114,7 +136,7 @@ const environmentScripts = (options: WorkerSecretsOptions, environment: { readon
 	return { own: `${env}-${environment.appId}`, proxy: proxyScriptName(environment.appId, env) }
 }
 
-function applicationBoundBy(proxySettings: WorkerSettings, { own, proxy }: EnvironmentScripts): string {
+function boundApplication(proxySettings: WorkerSettings, proxy: string): string {
 	const application = proxySettings.bindings
 		.map((binding) => serviceBindingSchema.safeParse(binding))
 		.flatMap((parsed) => parsed.success && parsed.data.name === APPLICATION_BINDING ? [parsed.data.service] : [])
@@ -122,6 +144,11 @@ function applicationBoundBy(proxySettings: WorkerSettings, { own, proxy }: Envir
 	if (application.length !== 1 || script === undefined) {
 		throw new Error(`cloudflare: the proxy Worker ${proxy} binds no single application Worker as ${APPLICATION_BINDING}; deploy the environment`)
 	}
+	return script
+}
+
+function applicationBoundBy(proxySettings: WorkerSettings, { own, proxy }: EnvironmentScripts): string {
+	const script = boundApplication(proxySettings, proxy)
 	if (!isWorkerName(script) || script === proxy || (script !== own && !script.startsWith(`${own}-`))) {
 		throw new Error(`cloudflare: the proxy Worker ${proxy} binds ${APPLICATION_BINDING} to a Worker outside ${own}; deploy the environment`)
 	}
@@ -176,6 +203,7 @@ export async function cloudflareResult(
 		readonly nullOn?: number
 		readonly nullOnCode?: number
 		readonly codesOnly?: true
+		readonly bucketJurisdiction?: string | null
 		readonly signal: AbortSignal
 	},
 ): Promise<unknown> {
@@ -244,6 +272,8 @@ export async function cloudflareEnvelope(
 		 * suspension, an environment's removal) carries no text of the provider's.
 		 */
 		readonly codesOnly?: true
+		/** R2 keeps the buckets of each jurisdiction apart: without it a request sees only those in none. */
+		readonly bucketJurisdiction?: string | null
 		readonly signal: AbortSignal
 	},
 ): Promise<z.infer<typeof envelopeSchema> | null> {
@@ -252,6 +282,7 @@ export async function cloudflareEnvelope(
 		headers: {
 			authorization: `Bearer ${options.apiToken}`,
 			...(init.json === undefined ? {} : { 'content-type': 'application/json' }),
+			...(init.bucketJurisdiction === undefined || init.bucketJurisdiction === null ? {} : { 'cf-r2-jurisdiction': init.bucketJurisdiction }),
 		},
 		...(init.body === undefined ? {} : { body: init.body }),
 		...(init.json === undefined ? {} : { body: JSON.stringify(init.json) }),
