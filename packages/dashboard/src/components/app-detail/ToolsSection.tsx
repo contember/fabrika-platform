@@ -1,7 +1,8 @@
+import { Link } from '@buzola/router'
 import { CONTROL_ACTIONS, type EnvironmentMcpMode } from '@fabrika/control-contract'
 import { useState } from 'react'
 import { surfaceNotes } from '../../lib/access-changes'
-import { api, type AppEnvDto } from '../../lib/api'
+import { api, type AppEnvDto, type DeploymentNamespaceDto } from '../../lib/api'
 import { holdsGlobally } from '../../lib/console-access'
 import { useConsoleAccess } from '../../lib/console-caller'
 import { ConfirmDialog } from '../ConfirmDialog'
@@ -10,9 +11,10 @@ import { Words } from '../Words'
 /**
  * Whether an environment serves its application's MCP tools (ADR-0109), and to whom. The application declares them and
  * its approval admits them; this is the installation's own decision, because a tool's answer reaches a model it does not
- * run. Absent for an application without a tool whose environment serves none.
+ * run. Absent for an application without a tool whose environment serves none. `namespace` is the one that routes the
+ * environment, `null` where none does or the caller may not read it.
  */
-export function ToolsSection({ env, onDone }: { env: AppEnvDto; onDone: () => void }) {
+export function ToolsSection({ env, namespace, onDone }: { env: AppEnvDto; namespace: DeploymentNamespaceDto | null; onDone: () => void }) {
 	const access = useConsoleAccess()
 	const [confirming, setConfirming] = useState<EnvironmentMcpMode | null>(null)
 	const [warning, setWarning] = useState<string | null>(null)
@@ -23,6 +25,7 @@ export function ToolsSection({ env, onDone }: { env: AppEnvDto; onDone: () => vo
 	// The address people sign in at, which an agent signs in at too. A `dev` environment has one for each workspace instead.
 	const origin = env.kind === 'dev' ? null : env.publicOrigin
 	const next: EnvironmentMcpMode = mode === 'off' ? 'cli' : 'off'
+	const proxyServesNone = namespace?.servesTools === false
 
 	async function set(mcp: EnvironmentMcpMode) {
 		try {
@@ -39,7 +42,7 @@ export function ToolsSection({ env, onDone }: { env: AppEnvDto; onDone: () => vo
 			<div className="section-head">
 				<h2>Tools for AI agents</h2>
 				<span className="spacer" />
-				{decides && (
+				{decides && !(proxyServesNone && next === 'cli') && (
 					<button type="button" className="small" onClick={() => setConfirming(next)}>
 						{next === 'cli' ? 'Serve tools' : 'Stop serving tools'}
 						<span className="sr-only">{` on ${env.env}`}</span>
@@ -62,9 +65,11 @@ export function ToolsSection({ env, onDone }: { env: AppEnvDto; onDone: () => vo
 						</>
 					)}
 				{/* Without a namespace proxy the setting is part of what a deploy publishes, and Control does not know what the last one had. */}
-				{env.namespaceId === null && ` A change takes effect with the next deploy of ${env.env}; until then what the last deploy published applies.`}
+				{env.namespaceId === null
+					&& ` A change takes effect with a deploy of ${env.env} started after it; until then what the last deploy published applies.`}
 				{!decides && ' A person with access.approve for the whole installation changes this.'}
 			</p>
+			{namespace !== null && <ProxyNote env={env.env} mode={mode} namespace={namespace} />}
 			{warning !== null && <p className="error-text" role="alert">{warning}</p>}
 			{tools.length > 0 && (
 				<ul className="tool-list">
@@ -89,8 +94,27 @@ export function ToolsSection({ env, onDone }: { env: AppEnvDto; onDone: () => vo
 	)
 }
 
+/** What keeps the namespace proxy from serving what the setting says: its release, or a change it has not taken. */
+function ProxyNote({ env, mode, namespace }: { env: string; mode: EnvironmentMcpMode; namespace: DeploymentNamespaceDto }) {
+	const link = <Link to="namespaces/detail" params={{ id: namespace.id }}>{namespace.id}</Link>
+	if (namespace.servesTools === false) {
+		return (
+			<p className="section-note">
+				The proxy of {link} is of a release that serves no tools{mode === 'off' ? '' : `, so ${env} serves none`}. Pin the namespace to a newer one first.
+			</p>
+		)
+	}
+	if (namespace.state === 'ready') return null
+	return (
+		<p className="section-note" role="status">
+			The proxy of {link} has not taken the last change: the namespace is{' '}
+			{namespace.state}. Until it is ready, the proxy may serve what it served before.
+		</p>
+	)
+}
+
 /** What the change does and when, read before it happens. */
-export function ToolsConsequences({ env, mcp }: { env: Pick<AppEnvDto, 'env' | 'namespaceId'>; mcp: EnvironmentMcpMode }) {
+export function ToolsConsequences({ env, mcp }: { env: Pick<AppEnvDto, 'env' | 'namespaceId' | 'protected'>; mcp: EnvironmentMcpMode }) {
 	return (
 		<>
 			{mcp === 'cli'
@@ -100,6 +124,11 @@ export function ToolsConsequences({ env, mcp }: { env: Pick<AppEnvDto, 'env' | '
 							What a tool answers goes to the AI model the person's agent uses. This installation does not run that model and does not know which one it is.
 						</p>
 						<p>Each person still approves their own agent, and it gets no more than they may see.</p>
+						<p>
+							{env.protected
+								? `A later version may add tools or change them. ${env.env} is protected, so a person approves each such change first, unless its approval rules let it through.`
+								: `A later version may add tools or change them without asking: ${env.env} is not protected.`}
+						</p>
 					</>
 				)
 				: (
@@ -109,7 +138,7 @@ export function ToolsConsequences({ env, mcp }: { env: Pick<AppEnvDto, 'env' | '
 				)}
 			<p>
 				{env.namespaceId === null
-					? `The change takes effect with the next deploy of ${env.env}.`
+					? `The change takes effect with a deploy of ${env.env} started after it. One that is under way may still publish the setting as it is now.`
 					: 'The change takes effect once the updated proxy runs, in a few minutes.'}
 			</p>
 		</>

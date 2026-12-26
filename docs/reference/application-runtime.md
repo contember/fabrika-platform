@@ -1569,8 +1569,8 @@ get: r.query({
   application's Access page: `apps.environments.setMcp` with `access.approve` for the whole installation, `off` or `cli` (the
   agents people approve for the command line), `app.env.mcp` in the audit log. No key, agent or approver of one application
   sets it, and a deploy keeps it. Off is the default, and `/mcp` of an application that declares a tool then answers 404, to
-  a valid token too. Behind a namespace proxy the change republishes it; on Cloudflare the environment's next deploy
-  carries it ([deployment namespaces](deployment-namespaces.md)). The proxies of AWS, Azure and GCP serve no tools yet, and
+  a valid token too. Behind a namespace proxy the change republishes it; on Cloudflare a deploy started after
+  it carries it ([deployment namespaces](deployment-namespaces.md)). The proxies of AWS, Azure and GCP serve no tools yet, and
   turning them on there is a 409. A local run (`composeLocalApplication`, `testKit`) always serves them.
 - **A call.** `POST /mcp` of the application's host is stateless Streamable HTTP in protocol versions `2025-11-25` and
   `2026-07-28`, one JSON-RPC message in a request, with an agent's token as the bearer. The proxy answers it. A tool's

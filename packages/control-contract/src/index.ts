@@ -706,6 +706,8 @@ export interface DeploymentNamespaceDto {
 	 * the target that update was moving to. Retrying `namespaces.update` with it finishes the update.
 	 */
 	unconfirmedTarget?: ProviderEnvelopeDto
+	/** Whether the namespace's proxy can serve MCP tools (ADR-0109); in the list alone, and absent from an older Control. */
+	servesTools?: boolean
 	createdAt: number
 }
 

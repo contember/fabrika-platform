@@ -859,11 +859,24 @@ export async function republishAllNamespacesUseCase(c: NamespaceUseCaseContext):
 	return { namespaceIds: rows.filter((row) => row.state === 'provisioning' || row.state === 'ready').map((row) => row.id) }
 }
 
+/** Whether the namespace's proxy can serve MCP tools (ADR-0109): what `apps.environments.setMcp` asks before it writes. */
+function servesTools(provider: ControlProvider, row: DeploymentNamespaceRow): boolean {
+	const { namespaces } = provider
+	if (namespaces?.assertServesTools === undefined) return false
+	try {
+		namespaces.assertServesTools(toProviderNamespace(row))
+		return true
+	} catch (cause) {
+		if (cause instanceof ProviderNamespaceError) return false
+		throw cause
+	}
+}
+
 export async function listNamespacesUseCase(c: NamespaceUseCaseContext): Promise<DeploymentNamespaceListResponse> {
 	const rows = await c.repositories.registry.listDeploymentNamespaces()
 	const operator = c.provider.namespaces?.operator
 	return {
-		items: rows.filter((row) => row.provider === c.provider.id).map(toNamespaceDto),
+		items: rows.filter((row) => row.provider === c.provider.id).map((row) => ({ ...toNamespaceDto(row), servesTools: servesTools(c.provider, row) })),
 		operator: operator === undefined
 			? null
 			: { presets: operator.presets, ...(operator.publicAccess === undefined ? {} : { publicAccess: operator.publicAccess }) },

@@ -9,6 +9,7 @@ import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/a
 import { reloadable } from '../../components/Reloadable'
 import { EmptyState } from '../../components/Table'
 import { api } from '../../lib/api'
+import { refusedAsNone } from '../../lib/namespaces'
 import { readRoleHolders, roleHoldersTarget } from '../../lib/role-holders'
 import { readSelfAdmin } from '../../lib/self-admin'
 import { consoleSession } from '../../lib/session'
@@ -21,18 +22,22 @@ export default createPage()
 		const envs = frame.envs.map((env) => env.env)
 		// One IAM read per environment opened, which IAM records.
 		const counted = roleHoldersTarget({ appId: params.id, env: params.env, envs, iam: session.iam, peopleApps })
-		const publishedRunId = frame.envs.find((env) => env.env === params.env)?.publishedRunId ?? null
-		const [selfAdmin, holders, published] = await Promise.all([
+		const opened = frame.envs.find((env) => env.env === params.env)
+		const publishedRunId = opened?.publishedRunId ?? null
+		const namespaceId = opened?.namespaceId ?? null
+		const [selfAdmin, holders, published, namespaces] = await Promise.all([
 			readSelfAdmin(params.id, envs, session),
 			counted === null ? null : readRoleHolders(counted),
 			// Names the deploy by its commit; a caller who may not read runs gets the link alone.
 			publishedRunId === null ? null : api.runs.get({ runId: publishedRunId }).catch(() => null),
+			// Whether the proxy that serves the environment's MCP tools has taken the setting.
+			namespaceId === null ? [] : api.namespaces.list().then((response) => response.items, refusedAsNone),
 		])
-		return { ...frame, selfAdmin, peopleApps, holders, published }
+		return { ...frame, selfAdmin, peopleApps, holders, published, namespace: namespaces.find((namespace) => namespace.id === namespaceId) ?? null }
 	})
 	.route('/apps/:id/access/:env')
 	.render(reloadable(({ data, params, invalidate }) => {
-		const { app, envs, selfAdmin, peopleApps, holders, published } = data
+		const { app, envs, selfAdmin, peopleApps, holders, published, namespace } = data
 		const states = useEnvironmentStates(envs)
 		const env = envs.find((candidate) => candidate.env === params.env)
 		return (
@@ -59,7 +64,7 @@ export default createPage()
 					: (
 						<>
 							<SurfaceSection env={env} published={published?.id === env.publishedRunId ? published : null} />
-							<ToolsSection key={env.env} env={env} onDone={invalidate} />
+							<ToolsSection key={env.env} env={env} namespace={namespace} onDone={invalidate} />
 							<AccessMapSection env={env} people={peopleApps.includes(appEnvironmentId(env.appId, env.env))} holders={holders} />
 							<DeviationsSection env={env} />
 						</>

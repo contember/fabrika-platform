@@ -4,16 +4,21 @@
 
 import type { AuthContext, DomainEvent } from '@fabrika/auth'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
-import { type ControlProvider, ProviderNamespaceError, type ProviderNamespaceMember } from '@fabrika/provider-contract'
+import { uuidv7 } from '@fabrika/platform'
+import { type ControlProvider, type ProviderDeployInput, ProviderNamespaceError, type ProviderNamespaceMember } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
 import { republishNamespace } from '../api/namespaces'
-import { providerEnvironment as deployedEnvironment } from '../run-lifecycle'
+import { executeDeploy, providerEnvironment as deployedEnvironment } from '../run-lifecycle'
+import { VaultSecretResolver } from '../secret-resolver'
 import type { ControlRpcDeps } from '../services'
+import { memoryCommits } from './helpers/commits'
 import { createHarness } from './helpers/harness'
-import { makeFakeLock } from './helpers/lock'
+import { kitFiles, NOTES_MIGRATION } from './helpers/kit-contract'
+import { fixtureProtect, makeFakeLock } from './helpers/lock'
 import { fakeControlProvider, providerEnvironment, TEST_PROVIDER_ID } from './helpers/provider'
 import { rpcRequest, rpcResult } from './helpers/rpc'
+import { noRunLogs } from './helpers/run-logs'
 
 const TARGET = { appId: 'notes', env: 'prod' }
 
@@ -189,6 +194,55 @@ describe('who an environment serves its MCP tools to', () => {
 		expect(await deployedEnvironment(w.deps.repositories, await row())).not.toHaveProperty('mcp')
 		expect((await set(w.deps, 'cli')).status).toBe(200)
 		expect((await deployedEnvironment(w.deps.repositories, await row())).mcp).toBe('cli')
+	})
+
+	test('the list of namespaces says which proxies can serve tools', async () => {
+		for (const [serves, expected] of [[true, true], [false, false], ['absent', false]] as const) {
+			const w = await world(serves)
+			const manager: AuthContext = { ...w.deps.auth, can: () => true }
+			const response = await rpcResult(rpcRequest('namespaces.list', undefined), { ...w.deps, auth: manager }, { consoleOrigin: 'https://control.test' })
+			expect(await response.json()).toMatchObject({ items: [{ id: 'apps-prod', servesTools: expected }] })
+		}
+	})
+
+	test('a deploy under way publishes the setting as its approval found it, not as the run began', async () => {
+		for (const [before, meanwhile, published] of [['cli', 'off', undefined], ['off', 'cli', 'cli']] as const) {
+			const { db } = createHarness()
+			await db.registry.createApp({ id: TARGET.appId, repoUrl: 'github.com/acme/notes' })
+			await db.registry.upsertAppEnv(providerEnvironment(TARGET.appId, TARGET.env, { domain: 'notes.example.com' }))
+			await fixtureProtect(db.registry, makeFakeLock(db), TARGET, false)
+			const turn = async (mcp: 'off' | 'cli') => {
+				const row = await db.registry.getAppEnv(TARGET.appId, TARGET.env)
+				if (row === null || await db.registry.setAppEnvMcp(row, mcp) === null) throw new Error('the setting was not stored')
+			}
+			await turn(before)
+			const inputs: ProviderDeployInput[] = []
+			const files = { ...kitFiles(), [`db/migrations/${NOTES_MIGRATION.name}`]: NOTES_MIGRATION.sql }
+			const provider: ControlProvider = {
+				...fakeControlProvider,
+				applicationRoot: () => '',
+				resolveSource: async () => {
+					await turn(meanwhile)
+					return { commitSha: 'c'.repeat(40) }
+				},
+				deploy: (input) => {
+					inputs.push(input)
+					return Promise.resolve({ state: 'succeeded' })
+				},
+			}
+			const runId = uuidv7()
+			await db.runs.createRun({ id: runId, ...TARGET, ref: 'refs/heads/main', trigger: 'manual', actor: 'user:test' })
+			const outcome = await executeDeploy({
+				repositories: db,
+				provider,
+				secrets: new VaultSecretResolver({}),
+				lock: makeFakeLock(db),
+				queue: { send: () => Promise.resolve() },
+				logs: noRunLogs,
+				commits: { ...memoryCommits(), open: (input) => memoryCommits(files).open(input) },
+			}, { runId })
+			expect([outcome.status, inputs.map(({ environment }) => environment.mcp)]).toEqual(['succeeded', [published]])
+		}
 	})
 
 	test('saving the environment again keeps the setting, and one created anew under its name starts with none', async () => {

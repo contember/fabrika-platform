@@ -50,7 +50,7 @@ afterAll(() => fetching.mockRestore())
 /** Serves the tools through the dialog; how often the page read the environment again. */
 async function serve(): Promise<{ readonly page: HTMLElement; readonly reads: () => number }> {
 	let reads = 0
-	mounted = await mount(<ToolsSection env={ENVIRONMENT} onDone={() => reads++} />)
+	mounted = await mount(<ToolsSection env={ENVIRONMENT} namespace={null} onDone={() => reads++} />)
 	await click(byText(document.body, 'button', 'Serve tools on prod', HTMLButtonElement))
 	await click(byText(document.body, 'button', 'Serve tools', HTMLButtonElement))
 	await act(async () => {

@@ -1,8 +1,10 @@
+import { buildRouteTree, createMemoryNavigationAdapter, Router } from '@buzola/router'
+import { BuzolaProvider } from '@buzola/router/react'
 import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ToolsConsequences, ToolsSection } from '../components/app-detail/ToolsSection'
-import type { AppEnvDto, SurfaceEndpointDto } from '../lib/api'
+import type { AppEnvDto, DeploymentNamespaceDto, SurfaceEndpointDto } from '../lib/api'
 import { ConsoleAccessContext } from '../lib/console-caller'
 
 const TOOL = 'callable by agents as the tool `list_notes`, which only reads'
@@ -40,10 +42,34 @@ const environment = (surface: SurfaceEndpointDto[], mcp?: 'off' | 'cli'): AppEnv
 })
 
 /** The section as a person who holds `actions` globally, and `scoped` at the application alone, reads it. */
-const section = (env: AppEnvDto, actions: readonly string[], scoped: readonly string[] = []): string =>
-	renderToStaticMarkup(createElement(ConsoleAccessContext.Provider, {
+const section = (
+	env: AppEnvDto,
+	actions: readonly string[],
+	scoped: readonly string[] = [],
+	namespace: DeploymentNamespaceDto | null = null,
+): string => {
+	const router = new Router({
+		routes: buildRouteTree([{ path: '/', component: () => null, isIndex: true }]),
+		adapter: createMemoryNavigationAdapter(),
+		pageRegistry: { 'namespaces/detail': '/namespaces/:id' },
+	})
+	return renderToStaticMarkup(createElement(ConsoleAccessContext.Provider, {
 		value: { principal: { id: 'p', label: 'eva@example.test' }, global: actions, scopes: [{ type: 'app', value: 'notes', actions: scoped }] },
-	}, createElement(ToolsSection, { env, onDone: () => {} })))
+	}, createElement(BuzolaProvider, { router }, createElement(ToolsSection, { env, namespace, onDone: () => {} }))))
+}
+
+const placement = (state: DeploymentNamespaceDto['state'], servesTools: boolean): DeploymentNamespaceDto => ({
+	id: 'apps-prod',
+	env: 'prod',
+	provider: 'zerops',
+	exclusiveAppId: null,
+	target: { provider: 'zerops', version: 1, payload: {} },
+	state,
+	lastError: null,
+	lastErrorCode: null,
+	servesTools,
+	createdAt: 0,
+})
 
 describe('the MCP tools of an environment in the console', () => {
 	test('an application without a tool shows nothing, unless its environment is still set to serve them', () => {
@@ -67,9 +93,29 @@ describe('the MCP tools of an environment in the console', () => {
 	test('says that a deploy applies the setting where no namespace proxy does, whichever it is', () => {
 		for (const mcp of ['off', 'cli'] as const) {
 			expect(section({ ...environment([LIST], mcp), namespaceId: null }, ['access.approve'])).toContain(
-				'A change takes effect with the next deploy of prod; until then what the last deploy published applies.',
+				'A change takes effect with a deploy of prod started after it; until then what the last deploy published applies.',
 			)
 		}
+	})
+
+	test('says that the proxy has not taken the last change while its namespace is not ready, and links it', () => {
+		for (const mcp of ['off', 'cli'] as const) {
+			for (const state of ['pending', 'provisioning', 'failed'] as const) {
+				const waiting = section(environment([LIST], mcp), ['access.approve'], [], placement(state, true))
+				expect(waiting).toContain(`</a> has not taken the last change: the namespace is ${state}.`)
+				expect(waiting).toContain('href="/namespaces/apps-prod"')
+			}
+			expect(section(environment([LIST], mcp), ['access.approve'], [], placement('ready', true))).not.toContain('has not taken')
+		}
+	})
+
+	test('a proxy of an older release gets no button to serve tools, and one set to serve them says that it serves none', () => {
+		const off = section(environment([LIST], 'off'), ['access.approve'], [], placement('ready', false))
+		expect(off).not.toContain('<button')
+		expect(off).toContain('is of a release that serves no tools. Pin the namespace to a newer one first.')
+		const on = section(environment([LIST], 'cli'), ['access.approve'], [], placement('ready', false))
+		expect(on).toContain('Stop serving tools')
+		expect(on).toContain('is of a release that serves no tools, so prod serves none.')
 	})
 
 	test('an environment without a public origin names no address, because no agent can sign in at its domain', () => {
@@ -93,10 +139,12 @@ describe('the MCP tools of an environment in the console', () => {
 	})
 
 	test('the confirmation says who gets the answers and when the change takes effect', () => {
-		const words = (mcp: 'off' | 'cli', namespaceId: string | null) =>
-			renderToStaticMarkup(createElement(ToolsConsequences, { env: { env: 'prod', namespaceId }, mcp }))
+		const words = (mcp: 'off' | 'cli', namespaceId: string | null, isProtected = true) =>
+			renderToStaticMarkup(createElement(ToolsConsequences, { env: { env: 'prod', namespaceId, protected: isProtected }, mcp }))
 		expect(words('cli', 'apps-prod')).toContain('goes to the AI model the person&#x27;s agent uses')
 		expect(words('cli', 'apps-prod')).toContain('once the updated proxy runs')
-		expect(words('off', null)).toContain('with the next deploy of prod')
+		expect(words('off', null)).toContain('with a deploy of prod started after it. One that is under way')
+		expect(words('cli', null)).toContain('prod is protected, so a person approves each such change first')
+		expect(words('cli', null, false)).toContain('A later version may add tools or change them without asking')
 	})
 })

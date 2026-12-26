@@ -171,8 +171,9 @@ These are additive changes of the protocol ([ADR-0062](0062-a-platform-release-s
   migration (`0072_app_env_mcp`) writes `off`, and a Control that does not know a stored value reads it as `off`.
 - An older proxy refuses a manifest with an unknown field, so Control sends the tools only to a proxy that reads them. On
   Zerops the pinned proxy source says so (`FABRIKA_PROXY_MANIFEST_MCP`); an older pin serves none and refuses the setting,
-  naming the command that moves it. On Cloudflare the proxy Worker is built at each deploy, so an environment serves its
-  tools from the next one. AWS, Azure and GCP have no such mark yet and serve none
+  naming the command that moves it. On Cloudflare the proxy Worker is built at each deploy, so a
+  change applies from a deploy that starts after it. A deploy under way reads the setting again when its access is
+  approved, and publishes what it says then. AWS, Azure and GCP have no such mark yet and serve none
   ([backlog 345](../backlog/345-mcp-tools-behind-the-aws-azure-and-gcp-proxies.md)).
 - An older console shows the new lines of an approval as text, as it does every line.
 - IAM keeps the mark of an action, and what a grant was given and refused by name, in columns that are empty after the
@@ -192,7 +193,9 @@ These are additive changes of the protocol ([ADR-0062](0062-a-platform-release-s
 ## Consequences
 
 - An application needs no bridge and no second list. The approval of its access is the approval of its tools.
-- Three people have to agree before data leaves. Turning tools on takes longer than one flag would, on purpose.
+- Three people have to agree before data leaves. In a protected environment that holds for every later tool and every
+  change of one too, unless its approval policy lets the category `off-road` through (§6). In an unprotected one a push
+  is enough once the tools are on, and the dialog that turns them on says so. Turning tools on takes longer than one flag would, on purpose.
 - A tool is as good as the procedure behind it. A procedure made for a screen may answer more than a model needs; the
   author then writes one for the agent.
 - An answer that holds text of outsiders costs a second call after a mutation.
