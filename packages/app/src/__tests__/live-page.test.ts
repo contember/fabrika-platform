@@ -9,9 +9,10 @@ import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { runFixedStatement, sessionOf } from '../../../db/src/database'
 import { LiveClient } from '../client/live'
 import { RpcError } from '../client/transport'
+import { compileContract } from '../contract/compile'
 import type { PersonTestCaller } from '../testing/caller'
-import { bootTestKit } from '../testing/kit'
-import { Environment, KEY } from './fixtures/live-environment'
+import { bootTestKit, kitContractDigest } from '../testing/kit'
+import { Environment, KEY, keysUnder } from './fixtures/live-environment'
 import { contract, FILLED, postDatabases, tables } from './fixtures/live-post'
 
 const { sqlite, postgres, close } = await postDatabases('live-page.test.ts')
@@ -39,7 +40,7 @@ function suite(name: string, database: Database | null): void {
 		})
 
 		const start = () => {
-			const environment = new Environment()
+			const environment = new Environment(undefined, keysUnder(kitContractDigest(compileContract(contract, tables))))
 			const { kit } = bootTestKit(serve(contract, { database: scoped(tables) }), { database }, { live: environment.port(), liveKeys: KEY })
 			const client = (person: PersonTestCaller) => createClient(contract, 'api', { fetch: kit.browser(person) }).letters
 			const bob = client(kit.testCaller([{ role: 'clerk' }], { id: 'bob' }))
