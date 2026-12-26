@@ -93,11 +93,12 @@ export function useQuery<I, O extends Schema>(
 			? { status: 'loading', data: undefined, error: null, fetching, refetch }
 			: { status: 'success', data, error: null, fetching, refetch }
 	}, [snapshot, procedure, refetch])
-	const previous = useRef<SchemaOutput<O> | undefined>(undefined)
+	const previous = useRef<{ readonly data: SchemaOutput<O>; readonly wipes: number } | null>(null)
+	const wipes = fabrika.store.wipes
 	useEffect(() => {
-		if (state.status === 'success') previous.current = state.data
-	}, [state])
-	const kept = previous.current
+		if (state.status === 'success') previous.current = { data: state.data, wipes }
+	}, [state, wipes])
+	const kept = previous.current?.wipes === wipes ? previous.current.data : undefined
 	if (options.keepPrevious === true && state.status === 'loading' && kept !== undefined) {
 		return { status: 'success', data: kept, error: null, fetching: true, refetch }
 	}

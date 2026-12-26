@@ -198,17 +198,22 @@ src/
     caller.ts         parsePageCaller: the caller document an SPA mount serves at <prefix>/__fabrika-me.json
     locale.ts         rememberSignInLocale: the language the next sign-in its proxy starts speaks (ADR-0077)
     rpc.ts            createRpcClient: the client of the { method, input } wire protocol (exported from the root)
-    error-reporting.ts  the page's uncaught errors as Sentry error events to the DSN of <prefix>/__fabrika-config.json
+    browser-config.ts   withPageConfig: <prefix>/__fabrika-config.json as the page reads it (not exported)
+    error-reporting.ts  the page's uncaught errors as Sentry error events to the DSN of that file
+                      (not exported; FabrikaProvider starts it)
+    live.ts           LiveClient: the page's live connection and its 15 s clock (ADR-0105), over ports that a test replaces
                       (not exported; FabrikaProvider starts it)
     transport.ts      RpcError, the login bounce, reading the { result } / { error } envelope or a file
   react/              @fabrika/app/react — browser-safe; React is an optional peer dependency (ADR-0052)
     provider.tsx      FabrikaProvider: the clients by mount, the cache, the caller document, the page's error reporting
-                      (reportErrors); a procedure's input checked first
+                      (reportErrors) and its live connection (live); a procedure's input checked first
     hooks.ts          useQuery (keepPrevious: an offset list), useInfiniteQuery, useMutation, useAction, useDownload, useFetchFile,
                       useInvalidate, skip
     testing.ts        @fabrika/app/react/testing: installDom (happy-dom over Bun's web platform, no navigation),
                       type, controlByLabel, waitForText; happy-dom's registrator is an optional peer dependency
-    store.ts          the cache without React: entries by procedure and input, pages, sequence numbers, invalidation
+    live.ts           useLiveStatus
+    store.ts          the cache without React: entries by procedure and input, pages, sequence numbers, invalidation,
+                      refresh (behind the view, for the clock) and wipe (nothing read stays)
     errors.ts         FabrikaError: the union every refusal maps to; fieldError
     caller.tsx        useCaller and <Can> over the caller document
     types.ts          ProcedureInput, ProcedureResult, PagedProcedure: the types read off a client procedure

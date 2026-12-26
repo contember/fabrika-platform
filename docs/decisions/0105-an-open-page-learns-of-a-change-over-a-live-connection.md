@@ -154,6 +154,7 @@ in 30 days:
 | ------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------- |
 | Renewals: one Worker request each                                         | 1.44 million (160 an hour per connection)    | $0.43                                       |
 | Requests to objects: the hub, the application's own (on SQLite), an alarm | 3.5 million                                  | $0.53                                       |
+| Reads by the clock, until answers carry grants: one request each          | 2.16 million for each query a page shows     | $0.65                                       |
 | Rows written by `setAlarm`                                                | 0.6 million                                  | $0.60, all of it included (50 million)      |
 | Duration of the hub                                                       | a few milliseconds a call, under 10 000 GB-s | $0.13, all of it included (400 000 GB-s)    |
 
@@ -252,6 +253,22 @@ whether the environment has the keys. A public page is told nothing, since its v
 A page that cannot connect refreshes its visible queries every 15 s and when its window comes back, and keeps trying. A
 blocked WebSocket, a provider without a hub and an older platform all end there. An application is never wrong without
 the connection, only slower.
+
+**Until answers carry grants, a connected page keeps the same 15 s clock**, because nothing else tells it of a change. The
+connection brings it the end of an access within the 70 s above, and the news that another release is deployed; a page
+that has none does not learn of a release. That clock is what costs most: 240 requests an hour for each query a page
+shows while somebody looks at it, whether anything changed or not. A page whose contract has no `realtime` reads nothing
+by it. All it does more than before is to ask again for its browser config when that read failed.
+
+**A page that learns that its access ended drops everything it read**, also what no view shows, and asks again for what a
+view does. It learns that from a refused renewal, from a renewal of a connection that is no longer its own, as after
+another person signed in, and from the hub's `removed`, after which it waits out the margin of the clocks before it
+connects again. Refused as `removed` again, without a connection between, as when the clocks differ by more than that
+margin, it reads and waits longer each time: emptied each time, it would show nothing for as long as they differ. A
+request without an answer is none of these: a page keeps what it shows through a network that fails, and beside a refusal
+that says nothing of the person, as of an input that a new release takes no more. Only a refusal of the person, or a row
+that is gone, takes away what a query showed. A person who has more than 20 pages open keeps the ones they look at: a page whose
+place was taken comes back for it when it is looked at.
 
 ## Consequences
 

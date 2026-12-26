@@ -2,14 +2,8 @@
 // an Operations DSN, sends every uncaught error and unhandled rejection of the page to that ingest as one Sentry error
 // event. Operations ingests error events only, so nothing else of the page leaves it.
 
-import { z } from 'zod/v4'
+import { pageConfigOf } from './browser-config'
 import type { RpcFetch } from './transport'
-
-const BrowserConfigSchema = z.object({
-	dsn: z.string().nullable(),
-	release: z.string().nullable(),
-	environment: z.string().nullable(),
-})
 
 /** One stack frame in Sentry's shape, the file a script URL. */
 export interface BrowserFrame {
@@ -64,10 +58,10 @@ export function envelopeUrlOf(dsn: string): string | null {
 
 /** The reporting target the browser config names, or `null` when it names no usable DSN. */
 export function reportingTargetOf(config: unknown): ReportingTarget | null {
-	const parsed = BrowserConfigSchema.safeParse(config)
-	if (!parsed.success || parsed.data.dsn === null) return null
-	const envelopeUrl = envelopeUrlOf(parsed.data.dsn)
-	return envelopeUrl === null ? null : { envelopeUrl, release: parsed.data.release, environment: parsed.data.environment }
+	const parsed = pageConfigOf(config)
+	if (parsed === null || parsed.dsn === null) return null
+	const envelopeUrl = envelopeUrlOf(parsed.dsn)
+	return envelopeUrl === null ? null : { envelopeUrl, release: parsed.release, environment: parsed.environment }
 }
 
 const cut = (text: string): string => text.length <= MAX_TEXT ? text : `${text.slice(0, MAX_TEXT)}…`
@@ -191,19 +185,4 @@ export function installErrorReporting(page: ReportingPage, target: ReportingTarg
 		page.removeEventListener('error', onError)
 		page.removeEventListener('unhandledrejection', onRejection)
 	}
-}
-
-/**
- * Read the browser config at `configUrl` and install reporting when it names a DSN; answers the uninstall, or `null`
- * when nothing was installed. A missing, refused or unreadable config (local development, a test) installs nothing.
- */
-export async function startErrorReporting(configUrl: string, fetch: RpcFetch, page: ReportingPage): Promise<(() => void) | null> {
-	let target: ReportingTarget | null
-	try {
-		const response = await fetch(configUrl, { credentials: 'same-origin' })
-		target = response.ok ? reportingTargetOf(await response.json()) : null
-	} catch {
-		return null
-	}
-	return target === null ? null : installErrorReporting(page, target, fetch)
 }

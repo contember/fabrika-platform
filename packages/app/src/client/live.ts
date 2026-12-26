@@ -1,0 +1,487 @@
+// The page's one live connection (ADR-0105), without React: when it connects, what it answers the hub and what it tells
+// the page's queries. The hub keeps the clock of the renewals; the page only answers, because a hidden one runs its
+// timers once a minute. No answer carries a grant yet, so the visible queries are read by the clock whether or not the
+// connection is open; what the connection brings is the end of an access, within the minute.
+
+import { LIVE_RENEW_PATH, LIVE_SOCKET_PATH } from '@fabrika/auth-core'
+import { LIVE_CLOSE, LIVE_LIMITS, LIVE_PING, LIVE_PONG, LIVE_PROTOCOL, LIVE_PROTOCOL_PARAM, parseServerFrame } from '../live/protocol'
+import type { PageConfig } from './browser-config'
+import type { RpcFetch } from './transport'
+
+/**
+ * How the page learns that something it shows changed. `live`: the connection is open. `connecting`: it is being opened.
+ * `polling`: there is none, and the visible queries are read every 15 s. `offline`: the browser has no network. `off`:
+ * the page learns of nothing by itself, because its contract has no `realtime`, its visitor is not signed in, or the
+ * session is over.
+ */
+export type LiveState = 'live' | 'connecting' | 'polling' | 'offline' | 'off'
+
+export interface LiveStatus {
+	readonly state: LiveState
+	/** What the page shows is no older than this (ms since the epoch); `null` until its queries were read again once. */
+	readonly syncedAt: number | null
+	/** The application was deployed since this page loaded, so a reload brings another version of it. */
+	readonly newVersion: boolean
+	/** The open connection's id, for `ctx.live.close(person, { connection })`; `null` while none is open. */
+	readonly connection: string | null
+}
+
+export const POLL_MS = 15_000
+/** The first try after a connection is at a random moment within this, so the pages a deploy dropped do not all come at once. */
+const SOON_MS = 3_000
+/** The wait after the first, second and third failure in a row, and after every later one. */
+const WAITS_MS: readonly number[] = [5_000, 15_000, 30_000]
+const LATER_MS = 60_000
+/** From this failure on the page says that it polls. */
+const FAILURES_TO_POLL = 3
+/** A connection that lasted this long was no failure. */
+const STEADY_MS = 30_000
+/** How long the hub may take to say hello. */
+const HELLO_MS = 10_000
+/** How long it may take to answer a ping when the page comes back to a connection that may be dead. */
+const ANSWER_MS = 5_000
+/** The hub speaks at least once in this time, to ask for a renewal; a connection that says nothing is gone. */
+const SILENCE_MS = LIVE_LIMITS.admittedMs + 10_000
+/** A round of reads that a sign-in redirect left open does not stop the next one for ever. */
+const ROUND_MS = 60_000
+
+export interface LiveSocketEvents {
+	open(): void
+	message(text: string): void
+	close(code: number): void
+}
+
+export interface LiveSocket {
+	send(text: string): void
+	close(): void
+}
+
+/** The page the connection belongs to: `window` in a browser. */
+export interface LivePage {
+	online(): boolean
+	visible(): boolean
+	/** Calls `changed` when either may have changed, with `true` when the browser brought the whole page back. */
+	listen(changed: (restored: boolean) => void): () => void
+}
+
+export interface LiveClock {
+	now(): number
+	/** Runs once after `ms`, unless the answered function is called before. */
+	after(ms: number, run: () => void): () => void
+}
+
+/** What the page shows, as the connection may touch it. */
+export interface LiveQueries {
+	/**
+	 * Reads what the page shows again, behind the view; true when all of it was answered. `again` reads also what a
+	 * missing sign-in refused.
+	 */
+	refresh(again: boolean): Promise<boolean>
+	/** Drops everything the page read, and asks again for what it shows. */
+	wipe(): void
+}
+
+export interface LivePorts {
+	readonly fetch: RpcFetch
+	readonly connect: (path: string, events: LiveSocketEvents) => LiveSocket
+	readonly page: LivePage
+	readonly clock: LiveClock
+	readonly random: () => number
+}
+
+interface Link {
+	readonly socket: LiveSocket
+	/** The hub's id of it, from its hello. */
+	id: string | null
+	openedAt: number
+	heardAt: number
+	renewing: boolean
+	/** Ends the wait for the hub's next word. */
+	heard: () => void
+}
+
+/** Why the page does not simply try again. */
+type Parked = 'signed-out' | 'superseded' | 'outdated'
+
+const OFF: LiveStatus = Object.freeze({ state: 'off', syncedAt: null, newVersion: false, connection: null })
+const NOTHING = (): void => {}
+
+export class LiveClient {
+	status: LiveStatus = OFF
+	readonly #listeners = new Set<() => void>()
+	/** One `start`, until it is stopped: an answer that comes to an older one is dropped. */
+	#run: Run | null = null
+
+	constructor(private readonly queries: LiveQueries) {}
+
+	subscribe(listener: () => void): () => void {
+		this.#listeners.add(listener)
+		return () => this.#listeners.delete(listener)
+	}
+
+	/** Learns of changes the way `config` says, until the answered function is called. */
+	start(config: Pick<PageConfig, 'live' | 'release'>, ports: LivePorts): () => void {
+		if (config.live === undefined) return NOTHING
+		this.#run?.stop()
+		const run = new Run(config.live, config.release, ports, this.queries, (status) => {
+			this.status = status
+			for (const listener of [...this.#listeners]) listener()
+		})
+		this.#run = run
+		run.begin()
+		return () => {
+			if (this.#run !== run) return
+			this.#run = null
+			run.stop()
+		}
+	}
+}
+
+class Run {
+	#stopped = false
+	#status = OFF
+	#link: Link | null = null
+	#failures = 0
+	/** How many times in a row the hub refused the page as one whose access ended, without a hello between. */
+	#removals = 0
+	#parked: Parked | null = null
+	/** The hub said hello before, so the next hello is after a gap. */
+	#greeted = false
+	#newVersion = false
+	#syncedAt: number | null = null
+	#roundAt: number | null = null
+	#online: boolean
+	#visible: boolean
+	#cancelRetry = NOTHING
+	#cancelTick = NOTHING
+	#unlisten = NOTHING
+
+	constructor(
+		private readonly mode: 'socket' | 'poll',
+		private readonly release: string | null,
+		private readonly ports: LivePorts,
+		private readonly queries: LiveQueries,
+		private readonly publish: (status: LiveStatus) => void,
+	) {
+		this.#online = ports.page.online()
+		this.#visible = ports.page.visible()
+	}
+
+	begin(): void {
+		this.#unlisten = this.ports.page.listen((restored) => this.#pageChanged(restored))
+		this.#tickLater()
+		this.#connect()
+		this.#told()
+	}
+
+	stop(): void {
+		this.#stopped = true
+		this.#unlisten()
+		this.#cancelTick()
+		this.#cancelRetry()
+		const link = this.#link
+		this.#link = null
+		link?.heard()
+		link?.socket.close()
+		this.publish(OFF)
+	}
+
+	#told(): void {
+		if (this.#stopped) return
+		const next: LiveStatus = {
+			state: this.#state(),
+			syncedAt: this.#syncedAt,
+			newVersion: this.#newVersion,
+			connection: this.#link?.id ?? null,
+		}
+		const { state, syncedAt, newVersion, connection } = this.#status
+		if (state === next.state && syncedAt === next.syncedAt && newVersion === next.newVersion && connection === next.connection) return
+		this.#status = Object.freeze(next)
+		this.publish(this.#status)
+	}
+
+	#state(): LiveState {
+		if (!this.#online) return 'offline'
+		if (this.#parked === 'signed-out') return 'off'
+		if (this.#link !== null && this.#link.id !== null) return 'live'
+		return this.mode === 'poll' || this.#parked !== null || this.#failures >= FAILURES_TO_POLL ? 'polling' : 'connecting'
+	}
+
+	// The clock of the visible queries.
+
+	#tickLater(): void {
+		this.#cancelTick = this.ports.clock.after(POLL_MS, () => {
+			this.#tickLater()
+			const link = this.#link
+			if (link !== null && link.id !== null && this.ports.clock.now() - link.heardAt > SILENCE_MS) this.#lost(link)
+			void this.#read(false)
+		})
+	}
+
+	async #read(again: boolean): Promise<void> {
+		const now = this.ports.clock.now()
+		if (!this.#visible || !this.#online || (this.#roundAt !== null && now - this.#roundAt < ROUND_MS)) return
+		this.#roundAt = now
+		const whole = await this.queries.refresh(again)
+		if (this.#roundAt !== now) return
+		this.#roundAt = null
+		if (whole) this.#syncedAt = now
+		this.#told()
+	}
+
+	// The page.
+
+	#pageChanged(restored: boolean): void {
+		const online = this.ports.page.online()
+		const visible = this.ports.page.visible()
+		const back = restored || (online && !this.#online) || (visible && !this.#visible)
+		this.#online = online
+		this.#visible = visible
+		if (back && online) {
+			void this.#read(true)
+			const link = this.#link
+			// A connection may have died while the page slept, and the browser does not always know.
+			if (link === null) this.#connect()
+			else if (link.id !== null) this.#ask(link)
+		}
+		this.#told()
+	}
+
+	/** Asks the hub for a word, and gives the connection up when none comes. */
+	#ask(link: Link): void {
+		link.heard()
+		link.heard = this.ports.clock.after(ANSWER_MS, () => this.#lost(link))
+		link.socket.send(LIVE_PING)
+	}
+
+	// The connection.
+
+	#connect(): void {
+		this.#cancelRetry()
+		this.#cancelRetry = NOTHING
+		if (this.#stopped || this.mode === 'poll' || this.#link !== null || !this.#online || this.#parked === 'outdated') return
+		// A person with too many pages open keeps the ones they look at.
+		if (this.#parked !== null && !this.#visible) return
+		if (this.#parked === 'superseded') this.#parked = null
+		const now = this.ports.clock.now()
+		let link: Link | null = null
+		const mine = (act: (own: Link) => void) => (): void => {
+			if (link !== null && link === this.#link) act(link)
+		}
+		let socket: LiveSocket
+		try {
+			socket = this.ports.connect(`${LIVE_SOCKET_PATH}?${LIVE_PROTOCOL_PARAM}=${LIVE_PROTOCOL}`, {
+				// Spoken at once: the runtime may otherwise hold back the hub's close until its object leaves memory.
+				open: mine((own) => own.socket.send(LIVE_PING)),
+				message: (text) => mine((own) => this.#heard(own, text))(),
+				close: (code) => mine((own) => this.#closed(own, code))(),
+			})
+		} catch {
+			void this.#unreached()
+			return
+		}
+		link = { socket, id: null, openedAt: now, heardAt: now, renewing: false, heard: this.ports.clock.after(HELLO_MS, mine((own) => this.#lost(own))) }
+		this.#link = link
+	}
+
+	#retry(ms: number): void {
+		this.#cancelRetry()
+		this.#cancelRetry = this.ports.clock.after(ms, () => {
+			this.#connect()
+			this.#told()
+		})
+	}
+
+	#retryByFailures(): void {
+		const wait = this.#failures === 0 ? null : WAITS_MS[this.#failures - 1] ?? LATER_MS
+		this.#retry(wait === null ? this.ports.random() * SOON_MS : wait * (0.75 + this.ports.random() / 2))
+		this.#told()
+	}
+
+	#heard(link: Link, text: string): void {
+		link.heardAt = this.ports.clock.now()
+		if (link.id !== null) link.heard()
+		if (text === LIVE_PONG) return
+		const parsed = parseServerFrame(text)
+		if (parsed.kind !== 'frame') return
+		const frame = parsed.frame
+		switch (frame.type) {
+			case 'hello': {
+				link.heard()
+				link.id = frame.connection
+				const signedIn = this.#parked === 'signed-out'
+				const gap = this.#greeted
+				this.#parked = null
+				this.#removals = 0
+				this.#greeted = true
+				if (frame.version !== null && this.release !== null && frame.version !== this.release) this.#newVersion = true
+				// Nobody tells this page what changed while it had no connection.
+				if (signedIn || gap) void this.#read(signedIn)
+				break
+			}
+			case 'renew':
+				void this.#renew(link)
+				break
+			case 'access':
+				this.queries.wipe()
+				break
+			case 'reset':
+				void this.#read(false)
+				break
+			default:
+				// What a grant brings; this page presents none.
+				break
+		}
+		this.#told()
+	}
+
+	async #renew(link: Link): Promise<void> {
+		if (link.renewing || link.id === null) return
+		link.renewing = true
+		const answer = await this.#renewal(link.id)
+		link.renewing = false
+		if (link !== this.#link) return
+		if (answer === 'refused') this.#signedOut()
+		else if (answer === 'gone') {
+			// Over, or no longer this person's, as after another sign-in in the same browser.
+			this.queries.wipe()
+			this.#lost(link)
+		}
+	}
+
+	/** The one request a connection lives on, which the proxy decides as it decides any other of the page. */
+	async #renewal(connection: string): Promise<'renewed' | 'refused' | 'gone' | 'unanswered'> {
+		try {
+			const response = await this.ports.fetch(LIVE_RENEW_PATH, {
+				method: 'POST',
+				credentials: 'same-origin',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				body: JSON.stringify({ connection }),
+				signal: AbortSignal.timeout(HELLO_MS),
+			})
+			void response.body?.cancel().catch(NOTHING)
+			if (response.ok) return 'renewed'
+			if (response.status === 401 || response.status === 403) return 'refused'
+			return response.status === 404 ? 'gone' : 'unanswered'
+		} catch {
+			return 'unanswered'
+		}
+	}
+
+	/** Gives up a connection that the browser still holds. */
+	#lost(link: Link): void {
+		if (link !== this.#link) return
+		this.#closed(link, 1006)
+		link.socket.close()
+	}
+
+	#closed(link: Link, code: number): void {
+		link.heard()
+		this.#link = null
+		if (code === LIVE_CLOSE.version) {
+			this.#parked = 'outdated'
+			this.#newVersion = true
+			this.#told()
+			return
+		}
+		if (code === LIVE_CLOSE.superseded) {
+			// Its place is for the page the person looks at: this one asks for it when they come back to it.
+			this.#parked = 'superseded'
+			this.#told()
+			return
+		}
+		if (code === LIVE_CLOSE.removed) {
+			// Also before a hello: what the page shows may be from before the application took the access away. The hub takes
+			// nobody back until the difference of two clocks is over. Refused again, as when the clocks differ by more, the page
+			// waits longer each time and only reads: it was emptied once, and every request was decided since.
+			if (this.#removals === 0) this.queries.wipe()
+			else void this.#read(false)
+			const longer = this.#removals === 0 ? 0 : WAITS_MS[this.#removals - 1] ?? LATER_MS
+			this.#removals++
+			this.#retry(LIVE_LIMITS.clocksMs + longer + this.ports.random() * SOON_MS)
+			this.#told()
+			return
+		}
+		if (link.id === null) {
+			void this.#unreached()
+			return
+		}
+		this.#failures = this.ports.clock.now() - link.openedAt >= STEADY_MS ? 0 : this.#failures + 1
+		this.#retryByFailures()
+	}
+
+	/** No hello came. A browser does not say why a handshake failed, so the page asks the proxy with a request. */
+	async #unreached(): Promise<void> {
+		const answer = await this.#renewal('none')
+		if (this.#stopped || this.#link !== null) return
+		if (answer === 'refused') {
+			this.#signedOut()
+			return
+		}
+		this.#failures++
+		this.#retryByFailures()
+	}
+
+	/** The proxy admits this page no more: nothing it read stays, and what it shows is asked for again, which offers the sign-in. */
+	#signedOut(): void {
+		const link = this.#link
+		this.#link = null
+		link?.heard()
+		link?.socket.close()
+		if (this.#parked !== 'signed-out') {
+			this.#parked = 'signed-out'
+			this.queries.wipe()
+		}
+		this.#retry(LATER_MS)
+		this.#told()
+	}
+}
+
+/** The ports of a browser's page. */
+export function browserPorts(page: Window, fetch: RpcFetch): LivePorts {
+	return {
+		fetch,
+		random: Math.random,
+		clock: {
+			now: Date.now,
+			after(ms, run) {
+				const timer = setTimeout(run, ms)
+				return () => clearTimeout(timer)
+			},
+		},
+		page: {
+			online: () => page.navigator.onLine,
+			visible: () => page.document.visibilityState !== 'hidden',
+			listen(changed) {
+				const any = (): void => changed(false)
+				const shown = (event: PageTransitionEvent): void => changed(event.persisted)
+				page.addEventListener('online', any)
+				page.addEventListener('offline', any)
+				page.addEventListener('pageshow', shown)
+				page.document.addEventListener('visibilitychange', any)
+				return () => {
+					page.removeEventListener('online', any)
+					page.removeEventListener('offline', any)
+					page.removeEventListener('pageshow', shown)
+					page.document.removeEventListener('visibilitychange', any)
+				}
+			},
+		},
+		connect(path, events) {
+			const url = new URL(path, page.location.href)
+			url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:'
+			const socket = new WebSocket(url)
+			socket.addEventListener('open', () => events.open())
+			socket.addEventListener('message', (event) => {
+				if (typeof event.data === 'string') events.message(event.data)
+			})
+			socket.addEventListener('close', (event) => events.close(event.code))
+			return {
+				send(text) {
+					if (socket.readyState === WebSocket.OPEN) socket.send(text)
+				},
+				close: () => socket.close(),
+			}
+		},
+	}
+}

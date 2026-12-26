@@ -1488,6 +1488,22 @@ process's connections. While a process does not hear the others it serves no liv
 `live_line_down`, or `live_line_stuck` when its client could not be closed and it therefore opens no other. Its pages
 refresh by the clock until then.
 
+### In the page
+
+`<prefix>/__fabrika-config.json` of such a mount carries `live`: `"socket"` where the environment runs a hub, `"poll"`
+where it does not (AWS, Azure, Google Cloud, a database with too few connections, an older deploy). `FabrikaProvider`
+(`src/client/live.ts`) then:
+
+- reads the queries the page shows again every 15 s while it is visible, and at once when it becomes visible or the
+  network returns. A view changes only when the answer does;
+- with `"socket"`, holds one connection. The hub asks it to renew, and the page answers with a request to the proxy.
+  Refused, it drops everything it read and asks again, which offers the sign-in. Closed by the application, it does the
+  same and connects again after the 5 s above. A connection that fails is tried again within 3 s, then after about 5, 15,
+  30 and 60 s, and once it is back the page reads at once; a WebSocket that a network blocks leaves the page with the
+  clock;
+- answers `useLiveStatus()`: the state, when the page last read all it shows, whether a newer release is deployed, and
+  the connection's id.
+
 ## Repeated requests
 
 A mutation whose request carries `Idempotency-Key` is answered from a receipt when it is repeated
@@ -2646,13 +2662,14 @@ Every SPA mount of a contract application (`c.spa`, member or public) serves
 `<prefix>/__fabrika-config.json` with these three values, `{ "dsn": …, "release": …, "environment": … }`
 (`null` when unset), and under `public` (present only when there is one) the public values the contract names: each
 public procedure challenge's `siteKey` on every SPA mount, and the variables the mount lists in
-`c.spa(prefix, { browserConfig: […] })` on that mount only, by variable name. Nothing else of the environment reaches it. A named variable
+`c.spa(prefix, { browserConfig: […] })` on that mount only, by variable name. A signed-in mount of a contract with
+`realtime` adds `live` ([above](#in-the-page)). Nothing else of the environment reaches it. A named variable
 that is not set refuses the boot, and the contract refuses a variable that is both a challenge's
 secret and public; a member SPA's answer needs a
 member's session like every file of its mount.
 
 `FabrikaProvider` (`@fabrika/app/react`, `src/client/error-reporting.ts`) reads that file
-when it mounts. With a DSN, it sends every uncaught error and unhandled rejection of the
+when it mounts, and again after a while when no answer came. With a DSN, it sends every uncaught error and unhandled rejection of the
 page to the ingest as one Sentry error event: the exception's type, message and stack
 frames, the release, the environment, and the page's address without its query and
 fragment. It sends a simple request (the DSN's key in the query, a `text/plain` body), so
