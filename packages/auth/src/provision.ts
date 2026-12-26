@@ -20,7 +20,7 @@
 // absent from the body; origin='custom' policies are never touched. Re-running is safe, and so is
 // re-sending the same return-origin set.
 
-import type { AppSchema } from '@fabrika/auth-core'
+import { type AppSchema, SCHEMA_BEFORE_PUBLISH_PARAMETER } from '@fabrika/auth-core'
 import { z } from 'zod'
 
 const adminErrorSchema = z.object({
@@ -49,6 +49,12 @@ export interface ReconcileSchemaOptions {
 	 * `/admin/*` accepts only a bearer and refuses a credential-less call in every environment.
 	 */
 	adminKey?: string
+	/**
+	 * The write goes ahead of a version's publish, with what the version takes away: IAM keeps the app's workload and
+	 * membership transport keys that `schema` does not need, since the version to come may. The whole schema follows
+	 * without it and takes away what is needed no more.
+	 */
+	beforePublish?: boolean
 	/** Cancels the in-flight request when schema reconciliation belongs to a deploy lifecycle. */
 	signal?: AbortSignal
 }
@@ -76,7 +82,7 @@ function errorMessage(value: unknown): string | null {
  * `ReconcileSchemaError` on a non-2xx response, or `Error` on a half-set service token.
  */
 export async function reconcileSchema(options: ReconcileSchemaOptions): Promise<void> {
-	const { url, app, schema, returnOrigins, adminKey, signal } = options
+	const { url, app, schema, returnOrigins, adminKey, beforePublish, signal } = options
 
 	if (returnOrigins !== undefined && returnOrigins.length === 0) {
 		throw new Error('reconcileSchema: returnOrigins must not be empty — omit it to leave the registry untouched')
@@ -90,7 +96,8 @@ export async function reconcileSchema(options: ReconcileSchemaOptions): Promise<
 	// Trim a trailing slash so `${base}${path}` never doubles up.
 	const base = url.replace(/\/+$/, '')
 	const schemaPath = `/admin/apps/${encodeURIComponent(app)}/schema`
-	const response = await fetch(`${base}${schemaPath}`, {
+	const query = beforePublish === true ? `?${SCHEMA_BEFORE_PUBLISH_PARAMETER}=1` : ''
+	const response = await fetch(`${base}${schemaPath}${query}`, {
 		method: 'PUT',
 		headers,
 		body: JSON.stringify(schema),

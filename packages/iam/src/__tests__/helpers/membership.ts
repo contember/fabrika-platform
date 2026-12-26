@@ -190,7 +190,8 @@ export interface MembershipFixture {
 	/** A workload key, issued as Control issues it (`workloads.issueKey`). */
 	workload(kind: WorkloadKind, name: string): Promise<Workload>
 	/** Reconcile `schema` as a deploy does, for `APP` unless another app id is named. */
-	putSchema(schema: AppSchema, app?: string): Promise<Response>
+	/** Written as a deploy writes it: whole, or with `beforePublish` ahead of its version's publish. */
+	putSchema(schema: AppSchema, app?: string, options?: { readonly beforePublish?: boolean }): Promise<Response>
 }
 
 export async function membershipFixture(
@@ -210,9 +211,9 @@ export async function membershipFixture(
 	await repositories.grants.createGrant({ principalId: admin.id, roleKey: 'admin' })
 	const adminBearer = await adminTokenFor(repositories, admin.id, { issuer: ORIGIN })
 
-	const putSchema = (schema: AppSchema, app: string = APP): Promise<Response> =>
+	const putSchema = (schema: AppSchema, app: string = APP, options: { readonly beforePublish?: boolean } = {}): Promise<Response> =>
 		handleAdmin(
-			new Request(`${ORIGIN}/admin/apps/${encodeURIComponent(app)}/schema`, {
+			new Request(`${ORIGIN}/admin/apps/${encodeURIComponent(app)}/schema${options.beforePublish === true ? '?beforePublish=1' : ''}`, {
 				method: 'PUT',
 				headers: { authorization: `Bearer ${adminBearer}`, 'content-type': 'application/json' },
 				body: JSON.stringify(schema),

@@ -9,6 +9,7 @@
 import { APPLICATION_SERVER_MAX_HEADER_BYTES, FRAMEWORK_RELEASE_PATTERN, releaseAtLeast } from '@fabrika/auth-core'
 import { CONTRACT_APP_ID_PATTERN } from './contract/app-id.js'
 import { FILE_SCAN_JOB, FILE_SCAN_SCHEDULE, FILE_SWEEP_JOB, FILE_SWEEP_SCHEDULE } from './files/job-names.js'
+import { MEMBER_CHANGES_JOB, MEMBER_CHANGES_SCHEDULE } from './jobs/job-names.js'
 
 export { CONTRACT_APP_ID_PATTERN } from './contract/app-id.js'
 
@@ -184,6 +185,8 @@ export interface ContractRecipeInput {
 	readonly files: boolean
 	/** A file collection scans its uploads: the scan pass is scheduled. */
 	readonly scan: boolean
+	/** A job declares `memberChanges`: the reading of whose access changed is scheduled. Absent, none does. */
+	readonly memberChanges?: boolean
 }
 
 /** One build step: a command run in the source root, or a generated file written there, line by line. */
@@ -385,6 +388,7 @@ export function contractRecipe(input: ContractRecipeInput): ContractRecipe {
 			...input.jobs.map((job) => ({ schedule: job.schedule, command: `${FABRIKA_BIN} job run ${job.name}` })),
 			...(input.files ? [{ schedule: FILE_SWEEP_SCHEDULE, command: `${FABRIKA_BIN} job run ${FILE_SWEEP_JOB}` }] : []),
 			...(input.scan ? [{ schedule: FILE_SCAN_SCHEDULE, command: `${FABRIKA_BIN} job run ${FILE_SCAN_JOB}` }] : []),
+			...(input.memberChanges === true ? [{ schedule: MEMBER_CHANGES_SCHEDULE, command: `${FABRIKA_BIN} job run ${MEMBER_CHANGES_JOB}` }] : []),
 		],
 	}
 }

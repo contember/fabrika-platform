@@ -214,6 +214,48 @@ that says so): it records an outbox row and kicks the job (below). `references/p
   where `mayRetry` holds. Catch it per row instead, as the outbox below does.
 - Never log a message, its address or its key: log the row's id and the error's `code`.
 
+## Who lost access: `memberChanges`
+
+IAM shuts a person out by itself: a disabled person, or one without a role, gets no token. What the application holds for
+that person stays until the application removes it: a connected account, a provider's token, a delegation, assigned work.
+One cron job of the contract declares `memberChanges: true` and does it:
+
+```text
+export const offboard = app.cron('17 3 * * *', { actions: ['accounts.manage'], memberChanges: true })
+	.handle(async ({ ctx }) => {
+		for (;;) {
+			const changes = await ctx.memberChanges.pending({ limit: 50 })
+			for (const change of changes) {
+				await ctx.transaction(async (tx) => {
+					if (!(await tx.memberChanges.done(change))) return
+					if (change.state !== 'active') await disconnect(tx, change.principalId)
+				})
+			}
+			if (changes.length < 50) return
+		}
+	})
+```
+
+- The framework asks IAM once a minute and starts the job as soon as a change waits, so the job hears within about two
+  minutes. Its own schedule is the retry after a failure: give it one that runs at least daily.
+- `change` is `{ principalId, state, changedAt }`, where the person stands now: `active` (access came back), `no_access` (no role
+  here), `disabled`, `erased` (IAM knows the person no more). There is no name and no address: match your own rows by the
+  principal id. Somebody who left and came back within the minute is no change.
+- **Call `tx.memberChanges.done(change)` first in the transaction that does the work, and skip the work when it is
+  `false`**: the person changed again meanwhile, and the newer change is read next. A thrown error undoes the mark with the
+  work, and the change comes again.
+- A change may come twice, so work outside the database bears repeating. Never call a provider inside the transaction:
+  mark the account for removal there, and let the job call the provider and delete the row after it.
+- A departure can be a mistake or a pause: a role taken by accident, an account disabled for a leave. Before the job
+  destroys what nobody can restore, ask the human for a grace period: record the day, act once it passed, and clear it when
+  an `active` change arrives.
+- The first run after the deploy handles nobody: everyone is recorded as they stand. `pending({ limit, includeInitial: true })`
+  also answers those people, for a one-time cleanup of the past, which the human asks for.
+- Test it with `kit.disable(person)`, `kit.enable(person)`, `kit.revokeRoles(person)` and `kit.erase(person)`: run
+  `kit.runJob(MEMBER_CHANGES_JOB)` (`@fabrika/app/implement`) once before the change, and again after it. The second run
+  starts your job.
+- The declaration is reach the approver sees. Without it `ctx.memberChanges` is a type error that names it.
+
 ## Queue tables: `queue` and `claim`
 
 A table whose rows are work declares `queue: { attempts: '<column>', due: '<column>', maxAttempts? }` and a `version`

@@ -38,6 +38,8 @@ export interface SiteDeclaration {
 	readonly connect: readonly string[]
 	readonly issues: string | null
 	readonly mailer: JobMailer | null
+	/** Whether the job reads the changes of people's access (`ctx.memberChanges`). */
+	readonly memberChanges: boolean
 	/** The cron jobs `ctx.kick` may name. */
 	readonly kicks: readonly string[]
 	/** The webhook whose bindings `ctx.webhooks` creates and removes. */
@@ -90,6 +92,7 @@ export const NO_DECLARATION: SiteDeclaration = Object.freeze({
 	connect: Object.freeze([]),
 	issues: null,
 	mailer: null,
+	memberChanges: false,
 	kicks: Object.freeze([]),
 	binds: null,
 	signs: Object.freeze([]),
@@ -169,6 +172,10 @@ export function parseDeclaration(where: string, declared: unknown, kind: DataKin
 	if (mailerField !== undefined && mailer === null) {
 		problems.push(`${where}: mailer is not 'installation' or 'own'`)
 	}
+	const memberChanges = ownField(declared, 'memberChanges')
+	if (memberChanges !== undefined && memberChanges !== true) {
+		problems.push(`${where}: memberChanges is not true`)
+	}
 	const kicksField = ownField(declared, 'kicks')
 	const kicks = Array.isArray(kicksField) ? kicksField.filter((name): name is string => typeof name === 'string') : []
 	if (kicksField !== undefined && (!Array.isArray(kicksField) || kicks.length !== kicksField.length)) {
@@ -200,6 +207,7 @@ export function parseDeclaration(where: string, declared: unknown, kind: DataKin
 		connect: Object.freeze(connectors),
 		issues: typeof issues === 'string' ? issues : null,
 		mailer,
+		memberChanges: memberChanges === true,
 		kicks: Object.freeze([...new Set(kicks)].sort()),
 		binds: typeof binds === 'string' ? binds : null,
 		signs: Object.freeze([...new Set(signs)].sort()),
@@ -278,6 +286,7 @@ export function approvedReach(site: string, artifact: ContractArtifact): SiteDec
 			connect: Object.freeze([...reach.connect]),
 			issues: reach.issues,
 			mailer: reach.mailer ?? null,
+			memberChanges: reach.memberChanges === true,
 			kicks: Object.freeze([...(reach.kicks ?? [])]),
 			binds: reach.binds ?? null,
 			signs: Object.freeze([...(reach.signs ?? [])]),
@@ -301,6 +310,7 @@ function describeDeclaration(declaration: SiteDeclaration): string {
 		connect: [...declaration.connect].sort(),
 		issues: declaration.issues,
 		...(declaration.mailer === null ? {} : { mailer: declaration.mailer }),
+		...(declaration.memberChanges ? { memberChanges: true } : {}),
 		...(declaration.kicks.length === 0 ? {} : { kicks: declaration.kicks }),
 		...(declaration.binds === null ? {} : { binds: declaration.binds }),
 		...(declaration.signs.length === 0 ? {} : { signs: declaration.signs }),
@@ -568,7 +578,8 @@ function kickAt(site: string, options: unknown): Date | undefined {
 	return new Date(at.getTime())
 }
 
-const kickKey = (job: string, due: Date): string => `kick:${job}:${Math.floor(due.getTime() / 1_000)}`
+/** A kick's wake key: one pending wake per job and due second. */
+export const kickKey = (job: string, due: Date): string => `kick:${job}:${Math.floor(due.getTime() / 1_000)}`
 
 /**
  * `ctx.kick` of one invocation: it names only a declared job, and records it; the site writes each kick's wake in its

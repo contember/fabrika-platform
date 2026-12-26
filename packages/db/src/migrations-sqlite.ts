@@ -20,6 +20,8 @@ import {
 	JOB_SCHEDULE_TABLE,
 	JOB_WAKES_TABLE,
 	LIST_CURSOR_KEY_TABLE,
+	MEMBER_CURSOR_TABLE,
+	MEMBER_STATES_TABLE,
 	NOTIFICATIONS_TABLE,
 	PUSH_SUBSCRIPTIONS_TABLE,
 	REQUEST_RECEIPTS_TABLE,
@@ -251,6 +253,34 @@ CREATE TABLE ${NOTIFICATIONS_TABLE} (
 ) STRICT;
 CREATE INDEX ${NOTIFICATIONS_TABLE}_principal ON ${NOTIFICATIONS_TABLE} (principal, id);
 CREATE INDEX ${NOTIFICATIONS_TABLE}_created_at ON ${NOTIFICATIONS_TABLE} (created_at);
+`,
+	}),
+	Object.freeze({
+		name: '0013_member_changes.sql',
+		sql: `-- Where each person's access to the application stands, and which changes the job that declares memberChanges has still
+-- to handle (ADR-0111); see the Postgres bundle's 0019.
+CREATE TABLE ${MEMBER_STATES_TABLE} (
+	principal_id TEXT PRIMARY KEY,
+	state TEXT NOT NULL,
+	changed_at INTEGER NOT NULL,
+	source_at INTEGER,
+	initial INTEGER NOT NULL,
+	handled_at INTEGER,
+	CONSTRAINT ${MEMBER_STATES_TABLE}_state CHECK (state IN ('active', 'no_access', 'disabled', 'erased')),
+	CONSTRAINT ${MEMBER_STATES_TABLE}_initial CHECK (initial = 0 OR (initial = 1 AND handled_at IS NOT NULL))
+) STRICT;
+CREATE INDEX ${MEMBER_STATES_TABLE}_waiting ON ${MEMBER_STATES_TABLE} (changed_at, principal_id) WHERE handled_at IS NULL;
+-- How far the reading got: one row (see the Postgres bundle's 0019).
+CREATE TABLE ${MEMBER_CURSOR_TABLE} (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	started_at INTEGER NOT NULL,
+	since INTEGER,
+	listed_at INTEGER,
+	agreed_at INTEGER,
+	answered_at INTEGER,
+	reported_at INTEGER,
+	kicked_at INTEGER
+) STRICT;
 `,
 	}),
 ])

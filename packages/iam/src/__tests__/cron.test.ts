@@ -43,6 +43,7 @@ const SWEPT_TABLES = [
 	'membership_invitations',
 	'terminal_identifications',
 	'passkey_challenges',
+	'app_access_changes',
 ] as const
 
 function counts(sqlite: Database): Record<string, number> {
@@ -265,6 +266,11 @@ async function seedBothSides(h: Harness): Promise<string> {
 		await h.repositories.passkeys.issueChallenge({ principalId: principal, kind: 'assertion', challenge: 'c', binding, now: NOW - 300, expiresAt }, 10)
 	}
 
+	// app_access_changes: an erased person's row goes 30 days after the erasure; a living person's stays, however old.
+	for (const [id, changedAt] of [['erased-old', NOW - 31 * DAY], ['erased-recent', NOW - 29 * DAY], [principal, NOW - 400 * DAY]] as const) {
+		h.sqlite.run(`INSERT INTO app_access_changes (app, principal_id, changed_at) VALUES ('notes@prod', ?, ?)`, [id, changedAt])
+	}
+
 	return principal
 }
 
@@ -298,6 +304,7 @@ describe('runIamMaintenance', () => {
 			membership_invitations: 2,
 			terminal_identifications: 2,
 			passkey_challenges: 2,
+			app_access_changes: 3,
 		})
 
 		const settled: Promise<unknown>[] = []
@@ -323,6 +330,7 @@ describe('runIamMaintenance', () => {
 			membership_invitations: 1,
 			terminal_identifications: 1,
 			passkey_challenges: 1,
+			app_access_changes: 2,
 		})
 	})
 
@@ -352,6 +360,7 @@ describe('runIamMaintenance', () => {
 			membership_invitations: 1,
 			terminal_identifications: 1,
 			passkey_challenges: 1,
+			app_access_changes: 2,
 		})
 	})
 })

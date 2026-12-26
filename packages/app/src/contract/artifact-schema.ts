@@ -642,6 +642,7 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			issues: nullableName,
 			then: name.optional(),
 			mailer: z.enum(JOB_MAILERS).optional(),
+			memberChanges: z.literal(true).optional(),
 			actions: actions.nonempty().optional(),
 			kicks: z.array(name).nonempty().optional(),
 			binds: name.optional(),
@@ -652,6 +653,12 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 				.refine((certificates) => Object.keys(certificates).length > 0, 'an empty clientCertificates is absent')
 				.optional(),
 		})).superRefine((declared, context) => {
+			const readers = Object.entries(declared).filter(([, reach]) => reach.memberChanges === true).map(([site]) => site)
+			for (const [index, site] of readers.entries()) {
+				if (index > 0 || !site.startsWith(JOB_SITE_PREFIX)) {
+					context.addIssue({ code: 'custom', path: [site, 'memberChanges'], message: 'memberChanges belongs to one cron job, keyed by job:<name>' })
+				}
+			}
 			for (const [site, reach] of Object.entries(declared)) {
 				for (const [origin, variables] of Object.entries(reach.clientCertificates ?? {})) {
 					const problem = clientCertificateProblem(reach.egress, origin, variables)
@@ -841,7 +848,8 @@ function relayIssues(
 		issue(`relay '${name}' declares its workload actions under '${site}'`, ['declared', site])
 	} else if (
 		reach.sql !== null || Object.keys(reach.unscoped).length > 0 || reach.connect.length > 0 || reach.issues !== null || reach.then !== undefined
-		|| reach.mailer !== undefined || reach.kicks !== undefined || reach.binds !== undefined || reach.signs !== undefined || reach.services !== undefined
+		|| reach.mailer !== undefined || reach.memberChanges !== undefined || reach.kicks !== undefined || reach.binds !== undefined
+		|| reach.signs !== undefined || reach.services !== undefined
 		|| reach.egress === PUBLIC_EGRESS
 	) {
 		issue(`relay '${name}' declares only its actions and its egress`, ['declared', site])

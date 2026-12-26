@@ -1,4 +1,4 @@
-// A mutation's `kicks: ['<job>']` and a cron job's `mailer` in the static reader: Control reads both from source into
+// A mutation's `kicks: ['<job>']` and a cron job's `mailer` and `memberChanges` in the static reader: Control reads each from source into
 // the same artifact the evaluated modules compile to, and the reader refuses a kick of no job, or of a job that is not
 // a cron job, as `compileContract` does.
 
@@ -20,6 +20,9 @@ const JOBS = `import { app } from './app-kit'
 
 export const close = app.cron('0 3 * * *', { actions: ['crm.read', 'deals.write'], mailer: 'installation' })
 	.handle(async () => {})
+
+export const offboard = app.cron('17 3 * * *', { actions: ['crm.read'], memberChanges: true })
+	.handle(async () => {})
 `
 
 const kicksSource = (kicked: string): string =>
@@ -40,7 +43,7 @@ import { companies } from './src/companies/endpoints'
 import { deals } from './src/deals/endpoints'
 import { pipeline } from './src/exports'
 import { github } from './src/hooks'
-import { close } from './src/jobs'
+import { close, offboard } from './src/jobs'
 import { kicks } from './src/kicks/endpoints'
 import { shared } from './src/shared'
 
@@ -49,7 +52,7 @@ export const contract = app.contract((c) => ({
 	shared,
 	github,
 	health: c.health('/healthz'),
-	jobs: { close },
+	jobs: { close, offboard },
 	exports: { pipeline },
 }))
 `
@@ -64,6 +67,8 @@ const source = (kicked: string): Map<string, string> =>
 
 const close = app.cron('0 3 * * *', { actions: ['crm.read', 'deals.write'], mailer: 'installation' }).handle(async () => {})
 
+const offboard = app.cron('17 3 * * *', { actions: ['crm.read'], memberChanges: true }).handle(async () => {})
+
 const kicks = app.group({ callers: ['human'] }, (r) => ({
 	touch: r.mutation({ input: ById, output: ById, access: { action: 'deals.write', on: 'deal', from: 'id' }, kicks: ['close'] })
 		.handle(({ ctx }) => {
@@ -77,23 +82,24 @@ const evaluated = app.contract((c) => ({
 	shared,
 	github,
 	health: c.health('/healthz'),
-	jobs: { close },
+	jobs: { close, offboard },
 	exports: { pipeline },
 }))
 
-describe("a mutation's kicks and a job's mailer in the static reader", () => {
+describe("a mutation's kicks and a job's mailer and memberChanges in the static reader", () => {
 	test('read into the same artifact as the evaluated contract, each under its site', () => {
 		const read = readContractSource(source("'close'"))
 		const compiled = compileContract(evaluated, tables)
 		expect(read.declared?.['api.kicks.touch']).toEqual({ sql: null, unscoped: {}, connect: [], issues: null, kicks: ['close'] })
 		expect(read.declared?.['job:close']).toEqual({ sql: null, unscoped: {}, connect: [], issues: null, mailer: 'installation' })
+		expect(read.declared?.['job:offboard']).toEqual({ sql: null, unscoped: {}, connect: [], issues: null, memberChanges: true })
 		expect(read.declared).toEqual(compiled.declared)
 		expect(canonicalArtifactJson(read)).toBe(canonicalArtifactJson(compiled))
 	})
 
 	test('refuses a kick of a job the contract does not declare', () => {
 		expect(() => readContractSource(source("'clsoe'"))).toThrow(
-			"procedure 'api.kicks.touch': kicks 'clsoe' is not a job of the contract (jobs: close) — did you mean 'close'?",
+			"procedure 'api.kicks.touch': kicks 'clsoe' is not a job of the contract (jobs: close, offboard) — did you mean 'close'?",
 		)
 	})
 

@@ -21,10 +21,12 @@ export type Narrowing =
  * and every action nothing kept still names. A field `after` changes rather than removes keeps `before`'s value, as
  * anything the comparison cannot show to narrow counts as a widening.
  *
- * Every workload, link mount, delegation, member declaration and terminal page of `before` stays, whatever `after` says:
- * IAM revokes a dropped workload's or mount's keys and deletes the membership transport key with the last of them, which
- * no later write restores, so a deploy that fails after this write would leave the running version without them. Each of
- * them grants only actions the roles and keys carry, so the window until the whole write is the one before this change.
+ * Every workload, link mount, delegation, member declaration and terminal page of `before` stays, whatever `after` says,
+ * and so does which job reads the changes of people's access (`memberChanges`): IAM revokes a dropped mount's links,
+ * which no later write restores, and serves nothing under a declaration it does not hold, so a deploy that fails after
+ * this write would leave the running version without them. Each of them grants only actions the roles and keys carry, or
+ * tells the application of its own people, so the window until the whole write is the one before this change. The keys of a
+ * workload and of the membership transport IAM takes away with the whole schema only (`beforePublish`).
  */
 export function narrowingOf(before: AppSchema, after: AppSchema): Narrowing {
 	// A kept delegation that creates values of a dimension needs its creator role.

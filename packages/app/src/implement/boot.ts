@@ -16,9 +16,10 @@ import {
 	endpointMembers,
 	type EndpointRow,
 	FABRIKA_PUSH_KEYS,
-	type IamMembershipRpc,
+	type IamMembershipTransport,
 	type IamTerminalRpc,
 	isLoopbackHost,
+	memberChangesJob,
 	planEndpoint,
 	relaySite,
 } from '@fabrika/auth-core'
@@ -58,6 +59,7 @@ import type { RequestExecutionContext } from '../fetch'
 import { FILE_SWEEP_JOB, FILE_SWEEP_SCHEDULE, FILE_SWEEP_TIMEOUT_MS, storedFileKinds } from '../files/kinds'
 import { FILE_SCAN_JOB, FILE_SCAN_SCHEDULE, type FileScanner, SCAN_LIMITS } from '../files/scan'
 import { type MailStandIn, resolveMailTransports } from '../jobs/mail'
+import { MEMBER_CHANGES_JOB, MEMBER_CHANGES_LIMITS, MEMBER_CHANGES_SCHEDULE, readMemberChanges } from '../jobs/member-changes'
 import {
 	logReporter,
 	type OperationsReporter,
@@ -66,7 +68,7 @@ import {
 	operationsSettings,
 	type ReportSource,
 } from '../jobs/report'
-import { bindJobs, type ContractJobs, type ProcessSchedule } from '../jobs/runner'
+import { bindJobs, type ContractJobs, type FrameworkJob, type ProcessSchedule } from '../jobs/runner'
 import { environmentScrubber } from '../jobs/scrub'
 import { hasShape } from './approved'
 import { type BrowserConfig, browserConfigs } from './browser-config'
@@ -162,7 +164,7 @@ export interface BootOptions {
 	 * IAM's membership operations: the IAM binding on Cloudflare, `HttpIamRpc` elsewhere. Without it, a contract that
 	 * creates scopes, manages members or issues share links does not boot.
 	 */
-	readonly membership?: IamMembershipRpc
+	readonly membership?: IamMembershipTransport
 	/**
 	 * IAM's identification operations at a terminal (ADR-0067): the IAM binding on Cloudflare, `HttpIamTerminals`
 	 * elsewhere. Without it, a contract that declares a terminal does not boot.
@@ -345,6 +347,40 @@ function approvedArtifact(text: string, framework: Readonly<Record<string, strin
 	}
 	checkContractDigest(framework, canonicalArtifactDigest(artifact), problems)
 	return artifact
+}
+
+/**
+ * The framework's job that reads whose access changed (ADR-0111), for the job that declares `memberChanges`; `null` for a
+ * contract without one, which then asks IAM nothing. A missing database or key is reported where every job's is.
+ */
+function memberChangesReading(
+	artifact: ContractArtifact,
+	iam: IamMembership | null,
+	credentials: ReadonlyMap<string, WorkloadCredential>,
+	data: DataAccess | null,
+	tables: FrameworkTables | null,
+	problems: string[],
+): FrameworkJob | null {
+	const job = memberChangesJob(artifact)
+	if (job === null) {
+		return null
+	}
+	if (iam === null) {
+		problems.push(
+			`job '${job}' declares memberChanges, and the runtime adapter supplies no IAM membership transport (the IAM binding on Cloudflare; FABRIKA_IAM_RPC_URL and FABRIKA_IAM_RPC_KEY on Bun)`,
+		)
+		return null
+	}
+	const credential = credentials.get(workloadSite('job', job))
+	if (credential === undefined || data === null || tables === null) {
+		return null
+	}
+	return {
+		name: MEMBER_CHANGES_JOB,
+		schedule: MEMBER_CHANGES_SCHEDULE,
+		timeoutMs: MEMBER_CHANGES_LIMITS.timeoutMs,
+		run: (reporter, signal) => readMemberChanges({ job, credential, iam, data, tables }, reporter, signal),
+	}
 }
 
 /** What an application's SQLite database (a Durable Object's, ADR-0065) cannot serve: a scanning file kind. */
@@ -1377,6 +1413,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		locate: (dimension: string, key: string, using: Session) =>
 			database === null || !owned.has(dimension) ? null : database.locate(dimension, key, using),
 	})
+	const memberChanges = memberChangesReading(artifact, membership, workloads, bound?.data ?? null, framework, problems)
 	const jobs = bindJobs({
 		artifact,
 		handlers,
@@ -1389,8 +1426,9 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		mint: issuer.mint,
 		data: bound?.data ?? null,
 		fileKinds,
-		frameworkJobs: fileKinds === null ? [] : [
-			...(fileKinds.scans
+		frameworkJobs: [
+			...(memberChanges === null ? [] : [memberChanges]),
+			...(fileKinds?.scans === true
 				? [{
 					name: FILE_SCAN_JOB,
 					schedule: FILE_SCAN_SCHEDULE,
@@ -1398,12 +1436,12 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 					run: (reporter: OperationsReporter, signal: AbortSignal) => fileKinds.scanPass(options.scanner ?? null, reporter, signal),
 				}]
 				: []),
-			{
+			...(fileKinds === null ? [] : [{
 				name: FILE_SWEEP_JOB,
 				schedule: FILE_SWEEP_SCHEDULE,
 				timeoutMs: FILE_SWEEP_TIMEOUT_MS,
-				run: (_reporter, signal) => fileKinds.sweep(signal),
-			},
+				run: (_reporter: OperationsReporter, signal: AbortSignal) => fileKinds.sweep(signal),
+			}]),
 		],
 		membership,
 		capabilities: issuer.authority,

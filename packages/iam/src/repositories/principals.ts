@@ -1,8 +1,9 @@
 import type { PrincipalAffiliation } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { normalizeEmailIdentity } from '../email-identity'
+import { accessChange } from './access-changes'
 import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange, type SqlDialect } from './audit'
-import { firstRow, unixNow } from './sql'
+import { firstRow, queryStatement, unixNow } from './sql'
 
 export interface PrincipalRow {
 	id: string
@@ -301,22 +302,32 @@ export class PrincipalRepository {
 
 	/** Disable a principal. Returns whether this call disabled it; `audit` is written only then. */
 	disablePrincipal(id: string, audit?: AuditEventInput): Promise<boolean> {
-		return this.guardedUpdate(this.disablePrincipalChange(id), audit)
+		return this.lockedUpdate(id, this.disablePrincipalChanges(id), audit)
 	}
 
-	/** The disabling of a principal, as a change an audited revocation groups with others. */
-	disablePrincipalChange(id: string): SqlChange {
-		return { sql: 'UPDATE principals SET disabled_at = ? WHERE id = ? AND disabled_at IS NULL RETURNING id', binds: [unixNow(), id] }
+	/**
+	 * The disabling of a principal after its record at every application it is a person of, as the last changes an audited
+	 * group composes. The group follows `lockStatements`: the record then exists exactly when the disabling does.
+	 */
+	disablePrincipalChanges(id: string): SqlChange[] {
+		const now = unixNow()
+		return [
+			accessChange({ person: id, when: { sql: 'p.disabled_at IS NULL', binds: [] } }, now),
+			{ sql: 'UPDATE principals SET disabled_at = ? WHERE id = ? AND disabled_at IS NULL RETURNING id', binds: [now, id] },
+		]
 	}
 
 	/** Enable a principal. Returns whether this call enabled it; `audit` is written only then. */
 	enablePrincipal(id: string, audit?: AuditEventInput): Promise<boolean> {
-		return this.guardedUpdate(this.enablePrincipalChange(id), audit)
+		return this.lockedUpdate(id, this.enablePrincipalChanges(id), audit)
 	}
 
-	/** The enabling of a principal, as a change an audited group composes. */
-	enablePrincipalChange(id: string): SqlChange {
-		return { sql: 'UPDATE principals SET disabled_at = NULL WHERE id = ? AND disabled_at IS NOT NULL RETURNING id', binds: [id] }
+	/** The enabling of a principal after its record, composed as `disablePrincipalChanges` is. */
+	enablePrincipalChanges(id: string): SqlChange[] {
+		return [
+			accessChange({ person: id, when: { sql: 'p.disabled_at IS NOT NULL', binds: [] } }),
+			{ sql: 'UPDATE principals SET disabled_at = NULL WHERE id = ? AND disabled_at IS NOT NULL RETURNING id', binds: [id] },
+		]
 	}
 
 	/** Spend every pending password action of a principal: a deprovisioned person completes no reset or enrollment. */
@@ -406,7 +417,9 @@ export class PrincipalRepository {
 	 *   label becomes its id; the rows stay, and the schema's `ON DELETE SET NULL` unlinks them;
 	 * - pending grant requests about it are deleted (the table has no foreign key), because none can be approved any more;
 	 * - the delete cascades to its own sessions, credentials, grants, passwords, passkeys, second factors, OAuth grants
-	 *   and device authorizations, identity links, and the membership invitations it sent.
+	 *   and device authorizations, identity links, and the membership invitations it sent;
+	 * - each application it was a person of keeps its id and the time in `app_access_changes` for 30 days (ADR-0111), so an
+	 *   application that asks learns that it is gone.
 	 *
 	 * On Postgres the principal row is locked first (`principalLockStatements`), so the guard holds for every statement.
 	 */
@@ -416,6 +429,8 @@ export class PrincipalRepository {
 		const guard = [id, disabledBefore]
 		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [id] })
 		const detach = [
+			// Its grants and sign-ins go with it, so the record has to name its applications before.
+			queryStatement(this.db, accessChange({ person: id, when: { sql: erasable, binds: guard } }, now)),
 			this.db.prepare(`UPDATE grants SET granted_by = NULL WHERE granted_by = ? AND ${erasable}`).bind(id, ...guard),
 			// A key it issued for someone else is revoked, not orphaned: a key with no issuer resolves as self-issued, with no
 			// issuer cap, so nulling the issuer alone would bring back to life a key its disabled issuer had stopped. A workload's
@@ -449,13 +464,18 @@ export class PrincipalRepository {
 		return erasure.rows(results, lock.length + detach.length).length > 0
 	}
 
-	private async guardedUpdate(update: SqlChange, audit: AuditEventInput | undefined): Promise<boolean> {
-		return (await this.writer.run([update], audit)).length > 0
+	/** Run `changes` of one principal after its lock; whether the last of them changed it. */
+	private async lockedUpdate(id: string, changes: readonly SqlChange[], audit: AuditEventInput | undefined): Promise<boolean> {
+		const lock = this.lockStatements(id)
+		const update = this.writer.changed(changes, audit)
+		return update.rows(await this.db.batch([...lock, ...update.statements]), lock.length).length > 0
 	}
 
 	/** Hard-delete a principal (cancels an unclaimed invite; cascades grants). */
 	async deletePrincipal(id: string): Promise<boolean> {
-		const result = await this.db.prepare('DELETE FROM principals WHERE id = ?').bind(id).run()
-		return (result.meta.changes ?? 0) > 0
+		return this.lockedUpdate(id, [
+			accessChange({ person: id, when: { sql: 'p.id = ?', binds: [id] } }),
+			{ sql: 'DELETE FROM principals WHERE id = ? RETURNING id', binds: [id] },
+		], undefined)
 	}
 }

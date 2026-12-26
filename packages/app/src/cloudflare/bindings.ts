@@ -2,7 +2,7 @@
 // entrypoint, the SPA's Workers Assets and the owners' proxy Workers.
 
 import { DecodedIamMembership, DecodedIamTerminals } from '@fabrika/auth'
-import type { IamMembershipRpc, IamTerminalRpc, Jwks, MintFromKeyResult } from '@fabrika/auth-core'
+import type { IamMembershipTransport, IamTerminalRpc, Jwks, MintFromKeyResult } from '@fabrika/auth-core'
 import { parseJwks } from '@fabrika/jwks'
 import { z } from 'zod/v4'
 import { BootError } from '../implement/boot.js'
@@ -93,7 +93,7 @@ export function instanceKeySource(source: IamKeySource): InstanceKeySource {
  * IAM's membership operations on the `IAM` binding (`PropustkaApplication`), every answer decoded like the HTTP
  * transport's. A binding without them is no membership transport, and `boot` refuses a contract that needs one.
  */
-export function bindingMembership(binding: unknown): IamMembershipRpc | undefined {
+export function bindingMembership(binding: unknown): IamMembershipTransport | undefined {
 	const methods = ['requestDelegation', 'createScope', 'assignMember', 'revokeMember', 'listMembers', 'issueLink', 'revokeLink'] as const
 	if (!methods.every((name) => method(binding, name) !== null)) {
 		return undefined

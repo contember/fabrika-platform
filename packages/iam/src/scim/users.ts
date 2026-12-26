@@ -173,14 +173,14 @@ function activityStatements(services: Services, actor: ScimActor, principalId: s
 		return audit.writer.changed(deprovisionChanges(services, principalId, now), scimEvent(actor, principalId, 'iam.principal.disable')).statements
 	}
 	return audit.writer.changed(
-		[principals.enablePrincipalChange(principalId), ...accessChanges(services, principalId, now)],
+		[...principals.enablePrincipalChanges(principalId), ...accessChanges(services, principalId, now)],
 		scimEvent(actor, principalId, 'iam.principal.enable'),
 	).statements
 }
 
 /** Everything that lets the person in, ended, and the principal disabled. Independent changes: one Postgres snapshot. */
 function deprovisionChanges(services: Services, principalId: string, now: number): SqlChange[] {
-	return [...accessChanges(services, principalId, now), services.repositories.principals.disablePrincipalChange(principalId)]
+	return [...accessChanges(services, principalId, now), ...services.repositories.principals.disablePrincipalChanges(principalId)]
 }
 
 /** Every session, own `px_` key and OAuth grant of the person ended, and every pending password action spent. */

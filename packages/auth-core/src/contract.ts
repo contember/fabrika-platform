@@ -935,6 +935,12 @@ export interface ServiceArtifact {
 /** `job:<name>`: a job's key in `ContractArtifact.declared`; an endpoint is keyed by its id. */
 export const JOB_SITE_PREFIX = 'job:'
 
+/** The cron job that reads the changes of people's access (`memberChanges: true`), at most one; `null` without one. */
+export function memberChangesJob(artifact: Pick<ContractArtifact, 'declared'>): string | null {
+	const site = Object.entries(artifact.declared ?? {}).find(([, reach]) => reach.memberChanges === true)?.[0]
+	return site === undefined || !site.startsWith(JOB_SITE_PREFIX) ? null : site.slice(JOB_SITE_PREFIX.length)
+}
+
 /**
  * What one site declares beyond its capability: `ctx.sql` in a mode, tables it reaches unscoped and in which mode, the
  * imports it calls, the link mount it issues. A review signal for the approver, never an enforcement decision.
@@ -955,6 +961,11 @@ export interface DeclaredReach {
 	readonly kicks?: readonly string[]
 	/** The mail transport this job reaches: the installation's or its own; absent unless declared. */
 	readonly mailer?: JobMailer
+	/**
+	 * This job learns who loses or regains access to the application (`ctx.memberChanges`), by principal id alone; one
+	 * job of a contract at most. Absent unless declared, so the digest stays.
+	 */
+	readonly memberChanges?: true
 	/**
 	 * The webhook whose bindings this mutation creates and removes (`ctx.webhooks('<name>')`), seeing each new binding's
 	 * secret once. Absent unless declared, so the digest stays.

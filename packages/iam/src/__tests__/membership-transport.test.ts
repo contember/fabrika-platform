@@ -232,6 +232,45 @@ describe('the membership transport', () => {
 		expect(admin.status).toBe(401)
 	})
 
+	test("a job hears of its application's people over that application's key alone (ADR-0111)", async () => {
+		const t = await transport()
+		const workloads: AppSchema['workloads'] = [{ kind: 'job', name: 'personAccess', actions: [], memberChanges: true }]
+		expect((await t.f.putSchema({ ...NOTES_SCHEMA, workloads })).status).toBe(200)
+		const member = await t.f.person('member')
+		await t.f.repositories.grants.createRoleGrantUnlessHeld({ principalId: member.id, app: APP, roleKey: 'staff' })
+		const job = await t.f.workload('job', 'personAccess')
+		const request = { app: APP, credential: await job.token(), requestId: 'job-1', since: null }
+		const { key } = await t.issue()
+		const answered = await t.client(key).memberChanges(request)
+		expect(answered).toMatchObject({ ok: true, changes: [{ principalId: member.id, state: 'active', changedAt: expect.any(Number) }], next: null })
+		// The same job's token over another application's key: that key pins the other application.
+		const other = await t.issue('billing@prod')
+		expect(await t.client(other.key).memberChanges(request)).toEqual({ ok: false, reason: 'not_allowed' })
+		expect(await t.client(other.key).memberChanges({ ...request, app: 'billing@prod' })).toEqual({ ok: false, reason: 'invalid_token' })
+	})
+
+	test('an application whose only use of the transport is that job keeps its key', async () => {
+		const t = await transport()
+		const { key } = await t.issue()
+		const { links: _links, delegations: _delegations, ...rest } = NOTES_SCHEMA
+		const only = withoutMembers(rest)
+		const workloads: AppSchema['workloads'] = [{ kind: 'job', name: 'personAccess', actions: [], memberChanges: true }]
+		expect((await t.f.putSchema({ ...only, workloads })).status).toBe(200)
+		const request = { app: APP, credential: await (await t.f.workload('job', 'personAccess')).token(), requestId: 'job-2', since: null }
+		expect(await t.client(key).memberChanges(request)).toMatchObject({ ok: true })
+		// Another job takes the declaration over: it was never without one, so the key stays.
+		const moved: AppSchema['workloads'] = [
+			{ kind: 'job', name: 'personAccess', actions: [] },
+			{ kind: 'job', name: 'cleanup', actions: [], memberChanges: true },
+		]
+		expect((await t.f.putSchema({ ...only, workloads: moved })).status).toBe(200)
+		expect(await t.client(key).memberChanges(request)).toEqual({ ok: false, reason: 'not_allowed' })
+		const cleanup = { ...request, credential: await (await t.f.workload('job', 'cleanup')).token() }
+		expect(await t.client(key).memberChanges(cleanup)).toMatchObject({ ok: true })
+		expect((await t.f.putSchema({ ...only, workloads: [{ kind: 'job', name: 'personAccess', actions: [] }] })).status).toBe(200)
+		await expect(t.client(key).memberChanges(request)).rejects.toBeInstanceOf(IamTransportError)
+	})
+
 	test('is not mounted unless the composition mounts it', async () => {
 		const t = await transport({ mounted: false })
 		const { key } = await t.issue()
@@ -329,6 +368,42 @@ describe('membershipKeys.issue', () => {
 		expect(await list()).toEqual({ ok: false, reason: 'not_allowed' })
 		expect((await t.f.putSchema(withoutMembers(rest))).status).toBe(200)
 		await expect(list()).rejects.toBeInstanceOf(IamTransportError)
+	})
+
+	test('a key issued for the first version that uses the transport outlives what is written before that version runs', async () => {
+		const t = await transport()
+		const { links: _links, delegations: _delegations, ...rest } = NOTES_SCHEMA
+		const none = withoutMembers(rest)
+		expect((await t.f.putSchema(none)).status).toBe(200)
+		const { key } = await t.issue()
+		// What a deploy writes ahead of its publish: the running schema with a role the new version narrows.
+		const narrowed = { ...none, roles: Object.fromEntries(Object.entries(none.roles).slice(1)) }
+		expect((await t.f.putSchema(narrowed, APP, { beforePublish: true })).status).toBe(200)
+		const workloads: AppSchema['workloads'] = [{ kind: 'job', name: 'personAccess', actions: [], memberChanges: true }]
+		expect((await t.f.putSchema({ ...none, workloads })).status).toBe(200)
+		const request = { app: APP, credential: await (await t.f.workload('job', 'personAccess')).token(), requestId: 'job-3', since: null }
+		expect(await t.client(key).memberChanges(request)).toMatchObject({ ok: true })
+		// Dropping the last use still deletes it.
+		expect((await t.f.putSchema(none)).status).toBe(200)
+		await expect(t.client(key).memberChanges(request)).rejects.toBeInstanceOf(IamTransportError)
+	})
+
+	test('a key issued for a version that never ran goes with the next whole schema that needs none', async () => {
+		const t = await transport()
+		const owner = await t.f.person('owner')
+		const { links: _links, delegations: _delegations, ...rest } = NOTES_SCHEMA
+		const none = withoutMembers(rest)
+		expect((await t.f.putSchema(none)).status).toBe(200)
+		const { key } = await t.issue()
+		const answers = async () =>
+			t.client(key).listMembers({ ...(await caller(owner)), scope: { type: 'workspace', value: 'w' } }).then(() => true, () => false)
+		// The deploy the key was issued for fails after what it writes ahead, and the next version needs no transport either.
+		for (const _deploy of ['the failed one', 'the next one']) {
+			expect((await t.f.putSchema(none, APP, { beforePublish: true })).status).toBe(200)
+			expect(await answers()).toBe(true)
+		}
+		expect((await t.f.putSchema(none)).status).toBe(200)
+		expect(await answers()).toBe(false)
 	})
 
 	test("a member lists its value's members through the key with no delegation grant; a non-member is refused", async () => {

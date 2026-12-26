@@ -345,14 +345,16 @@ fails if that stops being true — it is the guard, not documentation of one.
   rule 6, `src/membership-http.ts`, mounted by the Bun composition only). The bearer is the environment's membership
   transport key (`membership_transport_keys`, hash only, no `credentials` row, so no `px_` path finds it and it mints
   nothing); a call whose `app` is not the key's is `not_allowed` before the operation runs. It serves `createScope`,
-  `assignMember`, `revokeMember`, `listMembers`, `listAppMembers`, `findMember`, `issueLink` and `revokeLink`, never `requestDelegation`: only the
+  `assignMember`, `revokeMember`, `listMembers`, `listAppMembers`, `findMember`, `issueLink`, `revokeLink` and `memberChanges`, never `requestDelegation`: only the
   proxy obtains a grant. The caller is still the token in the body. `membershipKeys.issue` (admin RPC) issues a key
   for an `<app>@<env>` id only, ≤30 days, numbered after every earlier key of the id
   (`membership_transport_key_counters`), and deletes only a key numbered below `keep` or issued on top of one below it
-  (none without a known `keep`), so a concurrent issuer's key that may be recorded survives; a reconcile that leaves the
-  app no delegated endpoint, no link mount, no dimension that lists its members, no people of its own
-  (`app_members`) and no terminal (`app_terminals`) deletes its keys in the same batch (the schema holds no
-  per-endpoint list fact, so a members-declaring dimension keeps the key).
+  (none without a known `keep`), so a concurrent issuer's key that may be recorded survives; a reconcile that takes away
+  the app's last delegated endpoint, link mount, dimension that lists its members, people of its own (`app_members`),
+  terminal (`app_terminals`) and job that declares `memberChanges` deletes its keys in the same batch (the schema holds
+  no per-endpoint list fact, so a members-declaring dimension keeps the key). One of an app that had none of them
+  deletes nothing (`dropTransportKeysStatement`): Control issues the key of a first version that uses the transport
+  before it writes what that version narrows.
 - **`workloads.issueKey` REVOKES ONLY A KEY NO RECORD CAN NAME ANY MORE, never by a clock.** It creates the principal on
   first use and issues a key of at most 30 days under the workload's next number (`workload_principals.key_seq`,
   incremented in the issuing batch, so issuances of one workload take turns on that row; `0055_workload_key_sequence.sql`).
@@ -451,6 +453,18 @@ fails if that stops being true — it is the guard, not documentation of one.
   start there too. So does every write that removes a grant: its first statement moves `principals.grant_revision`
   on (`grantRemovalStatement`, `repositories/grants.ts`) — the admin `grants.revoke`, a membership revoke, a delegated
   revoke and every repository delete. The one exception, an API key's revoke, disables the principal in the same statement.
+- **EVERY WRITE THAT ENDS OR RETURNS A PERSON'S ACCESS RUNS `accessChange` FIRST, IN ITS TRANSACTION** (ADR-0111,
+  `repositories/access-changes.ts`, migration 0067). It is the one writer of `app_access_changes` (per application and
+  person, the last time a grant was removed, a role withdrawn, or the person disabled, enabled or erased), and it reads
+  what the write after it changes. `access-writers.test.ts` reads the sources and fails for a statement on `grants`,
+  `roles` or `principals` that is neither beside `accessChange` nor listed there with the reason it changes nobody's
+  access. On Postgres the locks go principal, schema revision, these rows, the rest. Grants given and grants that expire
+  write no row: the reader finds them by `created_at` and `expires_at`. A write that gives a grant an OLDER `created_at`
+  (an edit) names whom it gives access (`givenAt`), and one that declares a role names the grants it revives (`return`):
+  no reader's window would find them. An erased person's rows go after 30 days (`pruneErased`).
+- **`memberChanges` ANSWERS ONE JOB ABOUT ITS OWN APPLICATION'S PEOPLE** (`src/member-changes.ts`): the job whose
+  reconciled declaration has it (`app_workloads.member_changes`), pinned to the transport's application. It names who holds or held a
+  grant naming the application, or signed in to it, by id and state; about anyone else it says nothing.
 - **A GRANT OF SEVERAL SCOPE VALUES IS ONE ROW PER VALUE** (ADR-0085, `repositories/grants.ts`). The rows share
   `grants.scope_set`, the grant's id; a grant of one value, and every grant before migration 0036, has none. Every
   reader of grants (resolution, membership, assigners, the unique indexes, deadlines) reads one value per row and

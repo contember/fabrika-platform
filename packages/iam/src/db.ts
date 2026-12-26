@@ -1,5 +1,6 @@
 import type { SqlDatabase } from '@fabrika/platform'
 import { PasswordRepository } from './password-db'
+import { AccessChangeRepository } from './repositories/access-changes'
 import { AppSchemaRepository } from './repositories/app-schema'
 import { AuditRepository, AuditWriter, type SqlDialect } from './repositories/audit'
 import { InstallationBrandRepository } from './repositories/brand'
@@ -24,6 +25,7 @@ import { SessionRepository } from './repositories/sessions'
 import { TerminalRepository } from './repositories/terminals'
 import { WorkloadRepository } from './repositories/workloads'
 
+export { AccessChangeRepository } from './repositories/access-changes'
 export {
 	type AppActionRow,
 	type AppMembersRow,
@@ -103,7 +105,7 @@ export {
 	TerminalRepository,
 	type TerminalRow,
 } from './repositories/terminals'
-export { type AppWorkloadRow, type WorkloadPrincipalRow, WorkloadRepository } from './repositories/workloads'
+export { type AppWorkloadRow, type WorkloadDeclaration, type WorkloadPrincipalRow, WorkloadRepository } from './repositories/workloads'
 
 /** IAM persistence capabilities selected together by a runtime composition root. */
 export interface IamRepositories {
@@ -131,6 +133,7 @@ export interface IamRepositories {
 	githubAccounts: GitHubAccountRepository
 	scim: ScimRepository
 	revocations: RevocationRepository
+	accessChanges: AccessChangeRepository
 }
 
 /**
@@ -172,6 +175,7 @@ export function createIamRepositories(
 		githubAccounts: replacements.githubAccounts ?? new GitHubAccountRepository(db, writer),
 		scim: replacements.scim ?? new ScimRepository(db, writer),
 		revocations: replacements.revocations ?? new RevocationRepository(db),
+		accessChanges: replacements.accessChanges ?? new AccessChangeRepository(db),
 	}
 }
 

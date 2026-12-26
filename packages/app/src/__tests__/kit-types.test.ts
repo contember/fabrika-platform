@@ -70,6 +70,8 @@ const EXPECTED: Readonly<Record<string, string>> = {
 	'70-relay-verify-without-issuers.ts': "declare the token's issuer on the relay: issuers: { <name>: { issuer: 'https://…', jwks: 'https://…' } }",
 	'71-relay-verify-of-an-undeclared-issuer.ts': "Property 'edge' does not exist on type",
 	'72-relay-verify-without-audience.ts': "Property 'audience' is missing in type '{}' but required in type 'RelayVerifyOptions'",
+	'80-member-changes-without-declaration.ts': 'declare memberChanges: true on this job to learn who loses access to the application',
+	'81-member-change-marked-outside-its-transaction.ts': "Property 'done' does not exist on type 'PendingMemberChanges'",
 }
 
 /**

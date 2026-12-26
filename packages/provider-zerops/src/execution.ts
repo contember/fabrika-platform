@@ -11,6 +11,7 @@ import {
 	FABRIKA_SOURCE_MAP_UPLOAD,
 	FABRIKA_SOURCE_MAP_UPLOAD_KEY,
 	type FrameworkVariableName,
+	memberChangesJob,
 	releaseFrom,
 } from '@fabrika/auth-core'
 import type { OperationsAssetRoot, OperationsSourceMapBuildUpload } from '@fabrika/operations-contract/releases'
@@ -93,6 +94,8 @@ export interface ZeropsContractRun {
 	readonly files?: true
 	/** Present when a file collection scans its uploads: the build installs ClamAV and the crontab runs the scan. */
 	readonly scan?: true
+	/** Present when a job declares `memberChanges`: the crontab reads whose access changed every minute (ADR-0111). */
+	readonly memberChanges?: true
 	/** Present when the contract declares `database: 'owned'`: the application's own commands run (ADR-0098 rule 8). */
 	readonly owned?: true
 }
@@ -166,6 +169,7 @@ export function zeropsContractRun(artifact: ContractArtifact, digest: string): Z
 		jobs: Object.entries(artifact.jobs).map(([name, job]) => ({ name, schedule: job.schedule })).sort(byName),
 		...(Object.keys(artifact.files).length > 0 || fileKinds.length > 0 ? { files: true } : {}),
 		...([...Object.values(artifact.files), ...fileKinds].some((declared) => declared.scan === true) ? { scan: true } : {}),
+		...(memberChangesJob(artifact) === null ? {} : { memberChanges: true }),
 		...(artifact.database === 'owned' ? { owned: true } : {}),
 	}
 }
@@ -347,6 +351,7 @@ const recipeOf = (execution: ZeropsLockedExecution, schemaChecks: ZeropsSchemaCh
 		jobs: execution.contract.jobs,
 		files: execution.contract.files === true,
 		scan: execution.contract.scan === true,
+		memberChanges: execution.contract.memberChanges === true,
 	})
 
 /** The generated build commands, in order; the authored SPA commands run before all of them. */

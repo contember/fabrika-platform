@@ -353,6 +353,7 @@ const contractRunSchema = z.object({
 	jobs: z.array(z.object({ name: z.string().regex(CONTRACT_JOB_NAME_PATTERN), schedule: z.string().regex(CRON_SCHEDULE_PATTERN) }).strict()),
 	files: z.literal(true).optional(),
 	scan: z.literal(true).optional(),
+	memberChanges: z.literal(true).optional(),
 	owned: z.literal(true).optional(),
 }).strict()
 

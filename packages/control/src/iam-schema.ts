@@ -13,6 +13,8 @@ export interface IamSchemaPort {
 		readonly schema: AppSchema
 		/** Replaces IAM's registry for the application; absent leaves it alone, and it is never empty. */
 		readonly returnOrigins?: readonly string[]
+		/** The write goes ahead of the version's publish: IAM keeps the keys issued for that version (`reconcileSchema`). */
+		readonly beforePublish?: boolean
 		readonly signal: AbortSignal
 	}): Promise<void>
 }
@@ -25,6 +27,7 @@ export const iamAdminSchema = (options: { readonly origin: string; readonly prov
 			app: input.app,
 			schema: input.schema,
 			...(input.returnOrigins === undefined ? {} : { returnOrigins: input.returnOrigins }),
+			...(input.beforePublish === undefined ? {} : { beforePublish: input.beforePublish }),
 			...(options.provisioningKey === undefined ? {} : { adminKey: options.provisioningKey }),
 			signal: input.signal,
 		}),

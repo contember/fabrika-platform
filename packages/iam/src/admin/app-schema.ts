@@ -6,6 +6,7 @@ import {
 	type DimensionValueSource,
 	LOCALES,
 	type RoleDef,
+	SCHEMA_BEFORE_PUBLISH_PARAMETER,
 } from '@fabrika/auth-core'
 
 import {
@@ -123,6 +124,8 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 		return error(400, appSchemaError(parsed.error.issues))
 	}
 	const schema = parsed.data
+	// Beside the schema and not in it: an IAM that does not know the flag ignores it.
+	const beforePublish = new URL(c.request.url).searchParams.get(SCHEMA_BEFORE_PUBLISH_PARAMETER) === '1'
 	// A role's holders, keys among them, gain what the role gains at once. Whether this vocabulary widens a key is not
 	// judged: a machine caller other than the provisioning key, which every deploy reconciles with, is refused wherever
 	// the application's `credentials` mode is not `off` (ADR-0083 §8).
@@ -218,6 +221,7 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 			members: schema.members === undefined ? null : { ...schema.members, directory: schema.directory ?? null },
 			terminal: schema.terminal ?? null,
 			agentCallers: schema.agentCallers === true,
+			beforePublish,
 		},
 		adminEvent(c, {
 			action: 'iam.app.schema.reconcile',
@@ -237,6 +241,7 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 				members: schema.members ?? null,
 				terminal: schema.terminal ?? null,
 				agentCallers: schema.agentCallers === true,
+				...(beforePublish ? { beforePublish } : {}),
 			},
 		}),
 	)

@@ -401,6 +401,19 @@ describe('a contract application is refused at compile time', () => {
 		expect(zeropsContractRun(unscanned, contractDigest(unscanned))).not.toHaveProperty('scan')
 	})
 
+	test('reads who lost access every minute for the job that declares it, and keeps the run facts of any other contract', async () => {
+		const reading: ContractArtifact = {
+			...notesArtifact,
+			declared: { ...notesArtifact.declared, 'job:digest': { sql: null, unscoped: {}, connect: [], issues: null, memberChanges: true } },
+		}
+		expect(zeropsContractRun(reading, contractDigest(reading)).memberChanges).toBe(true)
+		expect(zeropsContractRun(notesArtifact, contractDigest(notesArtifact))).not.toHaveProperty('memberChanges')
+		const manifest = await compile(contractApp({ zeropsSetup: 'notesapi', contract: reading }))
+		expect(JSON.stringify(render(manifest)['run'])).toContain('fabrika job run fabrika-member-changes')
+		expect(zeropsArtifactCodec.decode(zeropsArtifactCodec.encode(manifest))).toEqual(manifest)
+		expect(JSON.stringify(render(await compile(contractApp({ zeropsSetup: 'notesapi' }))))).not.toContain('fabrika-member-changes')
+	})
+
 	test('without a health endpoint for the readiness check', () => {
 		const withoutHealth: ContractArtifact = { ...notesArtifact, endpoints: notesArtifact.endpoints.filter((row) => row.kind !== 'health') }
 		expect(() => zeropsContractRun(withoutHealth, contractDigest(withoutHealth))).toThrow("c.health('/healthz')")

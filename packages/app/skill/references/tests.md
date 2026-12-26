@@ -232,6 +232,10 @@ if (postgres !== null) {
 - `kit.runJob('<job>')` runs a cron job once and answers `{ status: 'succeeded', attempts }`. A job's `ctx.links`
   reaches the kit's stand-in IAM under the job's own key, so a job that declares `issues` issues and revokes links in a
   plain `testKit` and under `fabrika app dev`, as IAM allows it: for its declared mount only.
+- `kit.disable(person)`, `kit.enable(person)`, `kit.revokeRoles(person)` and `kit.erase(person)` change a person's
+  access as an administrator does in IAM, from its next request on. `kit.runJob(MEMBER_CHANGES_JOB)`
+  (`@fabrika/app/implement`) then reads the change and starts the job that declares `memberChanges`; run it once before
+  the change, since the first reading only records who is there (`references/jobs.md`).
 - A mutation that kicks (`kicks`, `ctx.kick`) starts its job in the background of the call. `kit.drain()` waits for
   those runs, and `kit.runJob` first waits for them. The kicked
   run may start at once, so arm a fault before the call, never between the call and the run.

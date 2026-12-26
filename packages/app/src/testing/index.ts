@@ -3,7 +3,7 @@
 import { refuseInProduction } from '@fabrika/db/production'
 
 refuseInProduction('@fabrika/app/testing')
-export type { IamMembershipRpc } from '@fabrika/auth-core'
+export type { IamMembershipRpc, IamMembershipTransport } from '@fabrika/auth-core'
 export { type MemoryEmail, MemoryEmailSender, type MemoryHandoff } from '@fabrika/email/memory'
 export type { FileScanner } from '../files/scan'
 export type { ChallengeFetch } from '../implement/challenge'

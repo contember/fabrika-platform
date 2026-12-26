@@ -191,7 +191,7 @@ const FRAMEWORK_TABLE_PREFIX = 'fabrika_'
 /** The most origins one site calls: a site that reaches more is an integration hub, which a connector import serves. */
 const MAX_EGRESS_ORIGINS = 16
 const DECLARED_ALLOWED =
-	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }, services: ['<service>']"
+	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', memberChanges: true (one cron job), kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }, services: ['<service>']"
 const CSP_FIELDS = ['connectSrc', 'imgSrc', 'frameAncestors', 'scriptSrc', 'frameSrc', 'styleSrc', 'fontSrc', 'camera', 'wasm']
 /** An environment variable an application reads; a challenge names its secret by one. */
 const APPLICATION_VARIABLE = /^[A-Z][A-Z0-9_]*$/
@@ -217,6 +217,8 @@ class ArtifactBuilder {
 	readonly #endpoints: EndpointRow[] = []
 	readonly #reservedPrefixes: string[] = []
 	readonly #declared: Record<string, DeclaredReach> = {}
+	/** The job that declares `memberChanges`, as a problem names it. */
+	#memberChangesJob: string | null = null
 	/** Each procedure of the staged kit's rules, by endpoint id. */
 	readonly #procedureRules: Record<string, ProcedureArtifact> = {}
 	/** Whether any site is the staged kit's, whose reach is only what it declares; `defineContract`'s sites are not. */
@@ -2734,6 +2736,7 @@ class ArtifactBuilder {
 			}
 		}
 		const mailer = this.#mailer(where, value['mailer'], place)
+		const memberChanges = this.#readsMemberChanges(where, value['memberChanges'], place)
 		const kicks = this.#kicks(where, value['kicks'], place)
 		const binds = this.#binds(where, value['binds'], place)
 		const signs = this.#signs(where, value['signs'], place)
@@ -2750,6 +2753,7 @@ class ArtifactBuilder {
 				? this.#jobIssues(where, value['issues'], place.actions)
 				: null,
 			...(mailer === undefined ? {} : { mailer }),
+			...(memberChanges ? { memberChanges } : {}),
 			...(workload === null || workload.length === 0 ? {} : { actions: workload }),
 			...(kicks.length === 0 ? {} : { kicks }),
 			...(binds === undefined ? {} : { binds }),
@@ -2766,7 +2770,8 @@ class ArtifactBuilder {
 		}
 		if (
 			reach.sql !== null || Object.keys(reach.unscoped).length > 0 || reach.connect.length > 0 || reach.issues !== null
-			|| reach.mailer !== undefined || reach.actions !== undefined || reach.kicks !== undefined || reach.binds !== undefined
+			|| reach.mailer !== undefined || reach.memberChanges !== undefined || reach.actions !== undefined || reach.kicks !== undefined
+			|| reach.binds !== undefined
 			|| reach.signs !== undefined || reach.egress !== undefined || reach.clientCertificates !== undefined || reach.services !== undefined
 		) {
 			this.#declared[site] = reach
@@ -3311,6 +3316,27 @@ class ArtifactBuilder {
 			this.#problem(where, `mailer ${JSON.stringify(value)} is not a transport (allowed: mailer: 'installation' or 'own')`)
 		}
 		return mailer
+	}
+
+	/** Whether this job reads the changes of people's access; one job at most, as each change is handled once. */
+	#readsMemberChanges(where: string, value: unknown, place: DeclaringSite): boolean {
+		if (value === undefined) {
+			return false
+		}
+		if (place.kind !== 'job') {
+			this.#problem(where, 'declares memberChanges, which only a cron job declares')
+			return false
+		}
+		if (value !== true) {
+			this.#problem(where, `memberChanges ${JSON.stringify(value)} is not a declaration (allowed: memberChanges: true, or leave it out)`)
+			return false
+		}
+		if (this.#memberChangesJob !== null) {
+			this.#problem(where, `declares memberChanges, which ${this.#memberChangesJob} already declares: one job handles every change once`)
+			return false
+		}
+		this.#memberChangesJob = where
+		return true
 	}
 
 	/** `connect` calls another application on behalf of a person, so only an RPC endpoint declares it. */

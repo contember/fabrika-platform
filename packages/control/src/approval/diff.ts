@@ -961,6 +961,7 @@ function reachSteps(from: DeclaredReach, to: DeclaredReach): RuledLine[] {
 		changes.push(...ruled('reach.issues', issues))
 	}
 	changes.push(...ruled('reach.mailer', mailerChange(from.mailer, to.mailer)))
+	changes.push(...ruled('reach.member-changes', memberChangesChange(from.memberChanges === true, to.memberChanges === true)))
 	changes.push(...ruled('reach.public-egress', publicEgressChange(from.egress, to.egress)))
 	return changes
 }
@@ -988,6 +989,12 @@ function mailerChange(from: JobMailer | undefined, to: JobMailer | undefined): L
 	if (to === 'installation') return [closer('off-road', "sends e-mail through the installation's mail transport")]
 	if (from === undefined) return [widening('sends e-mail through its own transport')]
 	return [narrowing("sends e-mail through its own transport, no longer the installation's")]
+}
+
+/** The job hears about the application's own people only, by principal id: no name, no address, no other application. */
+function memberChangesChange(from: boolean, to: boolean): Line[] {
+	if (from === to) return []
+	return [to ? widening("learns who loses or regains access to the application, by the person's id") : narrowing('no longer learns who loses access')]
 }
 
 /** A kick starts a job the contract already schedules, so it widens nothing, like a form's `then`. */

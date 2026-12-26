@@ -318,6 +318,12 @@ bytes, or `null` on a reference that may not read the file and for a file migrat
 none. A test double that builds a `FileRef`
 literal adds `sha256: null` (or a hex digest); the types refuse it without one.
 
+From the release after `0.9.0-dev.112`, one cron job may declare `memberChanges: true` and hears who lost or regained
+access to the application ([Who lost access](application-runtime.md#who-lost-access)). It needs both the application's
+pin and the installation at that release or newer: an older Control refuses the contract at its artifact schema, and an
+older IAM answers nothing, so the job waits. The release's framework migration adds two tables to every application's
+database, which stay empty without the declaration.
+
 ## 0.7 → 0.8
 
 0.8 changed no 0.7 form: it added the ALTCHA challenge provider. Raise the pin; nothing else changes. To move a public

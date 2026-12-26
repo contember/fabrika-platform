@@ -332,6 +332,38 @@ describe('parseContractArtifact', () => {
 	})
 })
 
+describe('parseContractArtifact of a kit contract whose job reads the changes of access', () => {
+	const kit = defineApp(kitVocabulary, kitTables)
+	const contract = kit.contract((c) => ({
+		api: c.rpc('/api', {
+			deals: kit.group({ callers: ['human'] }, (r) => ({
+				touch: r.mutation({ input: ById, output: ById, access: { action: 'deals.write', on: 'deal', from: 'id' }, kicks: ['offboard'] })
+					.handle(({ ctx }) => ({ id: ctx.target.value })),
+			})),
+		}),
+		jobs: { offboard: kit.cron('17 3 * * *', { actions: ['crm.read'], memberChanges: true }).handle(async () => {}) },
+	}))
+	const artifact = compileContract(contract, kitTables)
+	const declared = artifact.declared ?? {}
+	const job = declared['job:offboard']
+	const endpoint = declared['api.deals.touch']
+
+	test('reads the declaration back unchanged, under its job', () => {
+		expect(job).toEqual({ sql: null, unscoped: {}, connect: [], issues: null, memberChanges: true })
+		const json: unknown = JSON.parse(JSON.stringify(artifact))
+		expect(parseContractArtifact(json)).toEqual(artifact)
+	})
+
+	test('refuses it off a cron job, on a second job, and as anything but true', () => {
+		if (job === undefined || endpoint === undefined) throw new Error('the contract changed')
+		const parsed = (changed: object) => () => parseContractArtifact({ ...artifact, declared: { ...declared, ...changed } })
+		expect(parsed({ 'api.deals.touch': { ...endpoint, memberChanges: true }, 'job:offboard': { ...job, memberChanges: undefined } }))
+			.toThrow('memberChanges belongs to one cron job')
+		expect(parsed({ 'job:second': job })).toThrow('memberChanges belongs to one cron job')
+		expect(parsed({ 'job:offboard': { ...job, memberChanges: false } })).toThrow()
+	})
+})
+
 describe('parseContractArtifact of a kit contract that kicks and mails', () => {
 	const kit = defineApp(kitVocabulary, kitTables)
 	const contract = kit.contract((c) => ({

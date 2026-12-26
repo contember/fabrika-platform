@@ -119,11 +119,24 @@ export type KitOf<V, Ix, Imp extends KitImports, Tk extends TokenPurposes = Reco
 	}
 	: never
 
-export type CronOptions<Acts, S, U, Is, Ix extends AnyDbIndex, M = never, Ks = never, Sg = never, Purposes extends string = never, Sv = never> =
+export type CronOptions<
+	Acts,
+	S,
+	U,
+	Is,
+	Ix extends AnyDbIndex,
+	M = never,
+	Ks = never,
+	Sg = never,
+	Purposes extends string = never,
+	Sv = never,
+	Mc = never,
+> =
 	& Owned<'kind' | 'schedule'>
 	& { readonly actions: Acts; readonly limits?: JobLimitsOption; readonly retries?: number }
 	& DeclaredFields<S, U, never, Is, Ix>
 	& MailerField<M>
+	& MemberChangesField<Mc>
 	& KicksField<Ks>
 	& SignsField<Sg, Purposes>
 	& JobEgressField
@@ -137,6 +150,17 @@ type MailerField<M> =
 	}
 	& ([M] extends [never] ? unknown : { readonly mailer: M })
 
+/** Whether a job reads the changes of people's access, inferred like `mailer`. */
+type MemberChangesField<Mc> =
+	& {
+		/**
+		 * `true`: the job reads who lost or regained access to the application (`ctx.memberChanges.pending`) and marks each
+		 * change handled (`tx.memberChanges.done`). One job of a contract at most; the framework kicks it when a change arrived.
+		 */
+		readonly memberChanges?: Mc
+	}
+	& ([Mc] extends [never] ? unknown : { readonly memberChanges: Mc })
+
 /** A cron job of the kit, handled. */
 export interface KitCronJob<Acts extends string, D> extends CronJob<Acts> {
 	readonly declared: D
@@ -146,7 +170,7 @@ export interface KitCronJob<Acts extends string, D> extends CronJob<Acts> {
 export interface CronBuilder<
 	K extends KitTypes,
 	Acts extends string,
-	D extends Declared<SqlMode, unknown, never, string, JobMailer>,
+	D extends Declared<SqlMode, unknown, never, string, JobMailer, true>,
 	Ks = never,
 	Sg = never,
 	Sv = never,
@@ -344,10 +368,11 @@ export interface App<K extends KitTypes> {
 		const Ks extends readonly string[] = never,
 		const Sg extends readonly string[] = never,
 		const Sv extends readonly string[] = never,
+		const Mc extends true = never,
 	>(
 		schedule: string,
-		options: CronOptions<Acts, S, U, Is, K['index'], M, Ks, Sg, keyof K['tokens'] & string, Sv>,
-	): CronBuilder<K, Acts[number], Declared<S, U, never, Is, M>, Ks, Sg, Sv>
+		options: CronOptions<Acts, S, U, Is, K['index'], M, Ks, Sg, keyof K['tokens'] & string, Sv, Mc>,
+	): CronBuilder<K, Acts[number], Declared<S, U, never, Is, M, Mc>, Ks, Sg, Sv>
 	/**
 	 * A webhook whose deliveries `scheme` verifies, bound per value of `boundTo` or once for the application (`'app'`);
 	 * the contract mounts it by name.

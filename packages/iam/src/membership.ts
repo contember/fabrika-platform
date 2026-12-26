@@ -63,6 +63,7 @@ import {
 	type PrincipalRow,
 	principalStatus,
 	type RoleRow,
+	type WorkloadDeclaration,
 } from './db'
 import { issuerAuthority } from './delegation'
 import type { Env, RequestContext } from './env'
@@ -201,19 +202,12 @@ async function resolveLinkOperationCaller(services: Services, env: CallerEnv, in
 		)
 		return member.ok ? { ...member, job: null } : member
 	}
-	const principal = await services.repositories.principals.getPrincipalById(caller.id)
-	if (principal === null) {
-		return { ok: false, reason: 'unknown_principal' }
+	const job = await declaredJob(services, caller.id, verifiedApp)
+	if (!job.ok) {
+		return job
 	}
-	if (principalStatus(principal) === 'disabled') {
-		return { ok: false, reason: 'disabled' }
-	}
-	const workload = await services.repositories.workloads.getByPrincipal(principal.id)
-	if (workload === null || workload.kind !== 'job' || workload.app !== verifiedApp) {
-		return NOT_ALLOWED
-	}
-	const declaration = await services.repositories.workloads.declaration(workload.app, 'job', workload.name)
-	if (declaration === null || declaration.issues === null) {
+	const { principal, name, declaration } = job
+	if (declaration.issues === null) {
 		return NOT_ALLOWED
 	}
 	const permissions = caller.permissions.filter((entry) => entry.scope === null && declaration.actions.includes(entry.action))
@@ -226,8 +220,32 @@ async function resolveLinkOperationCaller(services: Services, env: CallerEnv, in
 			app: verifiedApp,
 			agent: false,
 		},
-		job: { name: workload.name, issues: declaration.issues, actions: declaration.actions },
+		job: { name, issues: declaration.issues, actions: declaration.actions },
 	}
+}
+
+/**
+ * The job of `verifiedApp` that `principalId` is, with what the application's schema declares for it now: a job of
+ * another application, one no longer declared, or no job at all is not allowed.
+ */
+export async function declaredJob(
+	services: Services,
+	principalId: string,
+	verifiedApp: string,
+): Promise<{ ok: true; principal: PrincipalRow; name: string; declaration: WorkloadDeclaration } | MembershipFailure> {
+	const principal = await services.repositories.principals.getPrincipalById(principalId)
+	if (principal === null) {
+		return { ok: false, reason: 'unknown_principal' }
+	}
+	if (principalStatus(principal) === 'disabled') {
+		return { ok: false, reason: 'disabled' }
+	}
+	const workload = await services.repositories.workloads.getByPrincipal(principal.id)
+	if (workload === null || workload.kind !== 'job' || workload.app !== verifiedApp) {
+		return NOT_ALLOWED
+	}
+	const declaration = await services.repositories.workloads.declaration(workload.app, 'job', workload.name)
+	return declaration === null ? NOT_ALLOWED : { ok: true, principal, name: workload.name, declaration }
 }
 
 /**

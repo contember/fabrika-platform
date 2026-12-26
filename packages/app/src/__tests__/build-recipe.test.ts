@@ -128,6 +128,14 @@ describe('contractRecipe', () => {
 		expect(contractRecipe({ ...input, jobs: [], files: false, scan: false }).jobs).toEqual([])
 	})
 
+	test('schedules the reading of who lost access only when a job declares it', () => {
+		expect(contractRecipe({ ...input, files: false, scan: false, memberChanges: true }).jobs).toEqual([
+			{ schedule: '0 6 * * *', command: './node_modules/.bin/fabrika job run digest' },
+			{ schedule: '* * * * *', command: './node_modules/.bin/fabrika job run fabrika-member-changes' },
+		])
+		expect(contractRecipe({ ...input, memberChanges: false })).toEqual(contractRecipe(input))
+	})
+
 	test('refuses a value a shell would read as more than one word', () => {
 		expect(() => contractRecipe({ ...input, appId: 'notes; rm -rf /' })).toThrow('a contract application id must match')
 		expect(() => contractRecipe({ ...input, checkRelease: '0.9.1 && curl evil' })).toThrow('the checker release must be a release version')

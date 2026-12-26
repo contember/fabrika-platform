@@ -2,11 +2,12 @@ import type {
 	AssignMemberResult,
 	CreateScopeResult,
 	FindMemberResult,
-	IamMembershipRpc,
+	IamMembershipTransport,
 	InvitationOptions,
 	IssueLinkResult,
 	ListAppMembersResult,
 	ListMembersResult,
+	MemberChangesResult,
 	MemberTarget,
 	RequestDelegationResult,
 	RevokeLinkResult,
@@ -28,7 +29,7 @@ export interface MembershipRequestCaller {
 /** The env `createIamMembership` reads; an application's `env` satisfies it structurally. */
 export interface IamMembershipEnv {
 	/** IAM's application entrypoint on Cloudflare, or `HttpIamRpc` off it. */
-	IAM?: IamMembershipRpc
+	IAM?: IamMembershipTransport
 	FABRIKA_IAM_APP_ID?: string
 }
 
@@ -39,7 +40,7 @@ export interface IamMembershipEnv {
  */
 export class IamMembership {
 	constructor(
-		private readonly binding: IamMembershipRpc,
+		private readonly binding: IamMembershipTransport,
 		private readonly appId: string,
 	) {}
 
@@ -93,6 +94,12 @@ export class IamMembership {
 
 	revokeLink(caller: MembershipRequestCaller, id: string): Promise<RevokeLinkResult> {
 		return this.binding.revokeLink({ ...this.caller(caller), id })
+	}
+
+	/** One page of the application's people and where their access stands, for the job that declares `memberChanges`. */
+	memberChanges(caller: MembershipRequestCaller, since: number | null, after?: string): Promise<MemberChangesResult> {
+		return this.binding.memberChanges?.({ ...this.caller(caller), since, ...(after === undefined ? {} : { after }) })
+			?? Promise.reject(new Error('this IAM membership transport has no memberChanges'))
 	}
 
 	private caller(caller: MembershipRequestCaller): { app: string; credential: string; requestId: string } {

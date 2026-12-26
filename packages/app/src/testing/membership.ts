@@ -1,5 +1,5 @@
 // The test kit's stand-in for IAM's membership transport, which every kit boots with unless a test passes its own. It
-// answers a member directory (`ctx.members.list()` and `get()`) from the kit's callers, as IAM answers it from its
+// answers a member directory (`ctx.members.list()` and `get()`) and who lost access from the kit's callers, as IAM answers it from its
 // grants, and the writes under IAM's rules for the caller's grants: the delegation grant, `members.manage`,
 // `assignableBy`, the role's actions, a link mount's `issuedBy`, the last creator and IAM's input bounds; and its answers
 // to an invitation: the open one again, a resend's new lifetime, an organization's mailbox refused for an external role.
@@ -22,6 +22,7 @@ import {
 	endpointDelegation,
 	type FindMemberInput,
 	type FindMemberResult,
+	type IamMemberChangesRpc,
 	type IamMembershipRpc,
 	iamMessageTemplate,
 	type InvitationAcceptance,
@@ -39,7 +40,11 @@ import {
 	matchAction,
 	MAX_APP_MEMBERS_PAGE,
 	MAX_LINK_CHAIN_LENGTH,
+	MAX_MEMBER_CHANGES_PAGE,
 	MAX_MEMBERSHIP_SCOPE_PART_LENGTH,
+	type MemberAccess,
+	type MemberChangesInput,
+	type MemberChangesResult,
 	type MemberItem,
 	type MembershipCaller,
 	type MembershipFailure,
@@ -80,11 +85,12 @@ export interface DirectoryCallers {
 	all(): readonly { readonly caller: TestCaller; readonly memberships: readonly TestMembership[] }[]
 }
 
-/** A job's principal, as IAM holds it to its declaration: its actions app-wide, and the one link mount it issues. */
+/** A job's principal, as IAM holds it to its declaration: its actions app-wide, the one link mount it issues, and whether it reads who lost access. */
 export interface KitJobCaller {
 	readonly id: string
 	readonly actions: readonly string[]
 	readonly issues: string | null
+	readonly memberChanges: boolean
 }
 
 /** A job's workload key (`expiresAt: null`) or a token the kit signed for it. */
@@ -117,7 +123,7 @@ export interface AcceptedInvitation {
 }
 
 export interface KitMembership {
-	readonly rpc: IamMembershipRpc
+	readonly rpc: IamMembershipRpc & IamMemberChangesRpc
 	/** Every write it allowed, in order. */
 	readonly asked: readonly AskedWrite[]
 	/** The permissions IAM signs for `caller` now: the test's grants, with the roles this stand-in assigned or revoked. */
@@ -139,6 +145,16 @@ export interface KitMembership {
 	linkOfKey(key: string): IssuedLinkKey | undefined
 	/** The roles `caller` holds now: the test's grants, with the ones this stand-in assigned or revoked. */
 	membershipsOf(caller: TestCaller): readonly TestMembership[]
+	/** Whether an administrator disabled `caller`, in the test's options or by `setDisabled`. */
+	isDisabled(caller: TestCaller): boolean
+	/** An administrator disables or enables `caller`, as IAM's console and its SCIM do. */
+	setDisabled(caller: TestCaller, disabled: boolean): void
+	/** `caller` loses every grant it holds at the application. */
+	revokeAll(caller: TestCaller): void
+	/** `caller` is erased: IAM knows it no more, and nothing of it but that. */
+	erase(caller: TestCaller): void
+	/** Whether `erase` erased `caller`. */
+	isErased(caller: TestCaller): boolean
 	/** Every invitation it opened, the seeded ones included, in the order they were first opened. */
 	invitations(): readonly SentInvitation[]
 	/**
@@ -436,9 +452,16 @@ function membershipChanges(artifact: ContractArtifact, callers: DirectoryCallers
 	const added = new Map<string, { readonly principalId: string; readonly role: string; readonly scope: Scope }>()
 	const removed = new Set<string>()
 	const touched = new Set<string>()
+	/** Whose given grants are all gone, a global role's and a single action's included; what the stand-in assigns later counts. */
+	const stripped = new Set<string>()
+	/** When each principal's access last changed (unix seconds): it only grows, so two changes in one second differ, as they mostly do in IAM. */
+	const changedAt = new Map<string, number>()
+	const mark = (principalId: string): void => {
+		changedAt.set(principalId, Math.max(now(), (changedAt.get(principalId) ?? 0) + 1))
+	}
 	const rolesOf = (principalId: string, scope: Scope): string[] => {
 		const held = [
-			...rolesIn(artifact, membershipsOf(callers, principalId), scope),
+			...(stripped.has(principalId) ? [] : rolesIn(artifact, membershipsOf(callers, principalId), scope)),
 			...[...added.values()].filter((grant) => grant.principalId === principalId && sameScope(grant.scope, scope)).map((grant) => grant.role),
 		]
 		return [...new Set(held)].filter((role) => !removed.has(key(principalId, role, scope)))
@@ -446,7 +469,9 @@ function membershipChanges(artifact: ContractArtifact, callers: DirectoryCallers
 	/** Every role `principalId` holds now: the test's grants it was not revoked, and the ones the stand-in assigned. */
 	const heldBy = (principalId: string, given: readonly TestMembership[]): readonly TestMembership[] => {
 		if (!touched.has(principalId)) return given
-		const kept = given.filter((held) => held.scope === null || !removed.has(key(principalId, held.role, held.scope)))
+		const kept = stripped.has(principalId)
+			? []
+			: given.filter((held) => held.scope === null || !removed.has(key(principalId, held.role, held.scope)))
 		const gained = [...added.entries()].filter(([entry, grant]) =>
 			grant.principalId === principalId && !removed.has(entry)
 			&& !kept.some((held) => held.role === grant.role && held.scope !== null && sameScope(held.scope, grant.scope))
@@ -458,16 +483,29 @@ function membershipChanges(artifact: ContractArtifact, callers: DirectoryCallers
 		rolesOf,
 		heldBy,
 		touched: (principalId: string): boolean => touched.has(principalId),
+		stripped: (principalId: string): boolean => stripped.has(principalId),
+		changedAt: (principalId: string): number | null => changedAt.get(principalId) ?? null,
+		mark,
 		othersHold: (principalId: string, role: string, scope: Scope): boolean =>
 			principals().some((other) => other !== principalId && rolesOf(other, scope).includes(role)),
 		assign(principalId: string, role: string, scope: Scope): void {
+			mark(principalId)
 			touched.add(principalId)
 			removed.delete(key(principalId, role, scope))
 			added.set(key(principalId, role, scope), { principalId, role, scope })
 		},
 		revoke(principalId: string, role: string, scope: Scope): void {
+			mark(principalId)
 			touched.add(principalId)
 			removed.add(key(principalId, role, scope))
+		},
+		revokeAll(principalId: string): void {
+			mark(principalId)
+			touched.add(principalId)
+			stripped.add(principalId)
+			for (const [entry, grant] of added) {
+				if (grant.principalId === principalId) added.delete(entry)
+			}
 		},
 	}
 }
@@ -512,11 +550,26 @@ export function kitMembership(artifact: ContractArtifact, callers: DirectoryCall
 	const links = new Map<string, KitLink>()
 	/** The language each mailbox's person keeps, as IAM keeps `principals.locale`: from an accepted invitation that named one. */
 	const personLocales = new Map<string, Locale>()
+	/** Whom an administrator disabled or enabled again after the test made it. */
+	const disabled = new Map<string, boolean>()
+	const erased = new Set<string>()
+	/** `caller` as IAM holds it now. */
+	const current = (caller: TestCaller): TestCaller => {
+		const changed = disabled.get(caller.id)
+		return changed === undefined || changed === caller.disabled ? caller : Object.freeze({ ...caller, disabled: changed })
+	}
 	const live: DirectoryCallers = {
-		byCredential: (app, credential) => callers.byCredential(app, credential),
+		byCredential: (app, credential) => {
+			const caller = callers.byCredential(app, credential)
+			return caller === undefined || erased.has(caller.id) ? undefined : current(caller)
+		},
 		jobByCredential: (app, credential) => callers.jobByCredential(app, credential),
 		agentOf: (app, credential) => callers.agentOf(app, credential),
-		all: () => callers.all().map(({ caller, memberships }) => ({ caller, memberships: changes.heldBy(caller.id, memberships) })),
+		all: () =>
+			callers.all().filter(({ caller }) => !erased.has(caller.id)).map(({ caller, memberships }) => ({
+				caller: current(caller),
+				memberships: changes.heldBy(caller.id, memberships),
+			})),
 	}
 
 	/**
@@ -540,11 +593,11 @@ export function kitMembership(artifact: ContractArtifact, callers: DirectoryCall
 	/** The test's permissions of `caller`, less one entry for each action of a role it lost, plus those of each role it gained. */
 	const ownPermsOf = (caller: TestCaller): readonly PermissionEntry[] => {
 		if (!changes.touched(caller.id)) return caller.perms
-		const given = membershipsOf(callers, caller.id)
+		const given = changes.stripped(caller.id) ? [] : membershipsOf(callers, caller.id)
 		const held = changes.heldBy(caller.id, given)
 		const sameMembership = (left: TestMembership) => (right: TestMembership) =>
 			left.role === right.role && (left.scope === null ? right.scope === null : right.scope !== null && sameScope(left.scope, right.scope))
-		const perms = [...caller.perms]
+		const perms = changes.stripped(caller.id) ? [] : [...caller.perms]
 		for (const lost of given.filter((membership) => !held.some(sameMembership(membership)))) {
 			for (const entry of roleEntries(artifact, lost)) {
 				const at = perms.findIndex((candidate) => samePermission(candidate, entry))
@@ -873,7 +926,34 @@ export function kitMembership(artifact: ContractArtifact, callers: DirectoryCall
 		return { ok: true }
 	}
 
-	const rpc: IamMembershipRpc = {
+	/**
+	 * Every person of the application and where its access stands, as IAM answers the job that declares `memberChanges`: one
+	 * that holds or held a grant, or signed in. It answers everyone whatever `since` asks, which IAM may too.
+	 */
+	const memberChanges = (input: MemberChangesInput): MemberChangesResult => {
+		const job = input.credential === null ? undefined : callers.jobByCredential(input.app, input.credential)
+		if (job === undefined) return { ok: false, reason: input.credential === null ? 'missing_token' : 'invalid_token' }
+		if (!job.memberChanges) return NOT_ALLOWED
+		const limit = input.limit ?? MAX_MEMBER_CHANGES_PAGE
+		if (!Number.isInteger(limit) || limit < 1 || limit > MAX_MEMBER_CHANGES_PAGE) return invalid(`a page holds 1 to ${MAX_MEMBER_CHANGES_PAGE} people`)
+		const asked = now()
+		const people = new Map<string, MemberAccess>()
+		for (const { caller, memberships } of callers.all()) {
+			const changedAt = changes.changedAt(caller.id)
+			if (caller.kind !== 'human' || (memberships.length === 0 && caller.perms.length === 0 && caller.lastSignInAt === null && changedAt === null)) {
+				continue
+			}
+			const holds = changes.heldBy(caller.id, memberships).length > 0 || ownPermsOf(caller).length > 0
+			const state = erased.has(caller.id) ? 'erased' : current(caller).disabled ? 'disabled' : holds ? 'active' : 'no_access'
+			people.set(caller.id, { principalId: caller.id, state, changedAt })
+		}
+		const after = input.after ?? ''
+		const rest = [...people.values()].filter(({ principalId }) => principalId > after).sort((a, b) => (a.principalId < b.principalId ? -1 : 1))
+		const page = rest.slice(0, limit)
+		return { ok: true, now: asked, changes: page, next: rest.length > limit ? (page.at(-1)?.principalId ?? null) : null }
+	}
+
+	const rpc: IamMembershipRpc & IamMemberChangesRpc = {
 		listMembers: (input) => Promise.resolve(listMembers(artifact, live, (caller) => heldPermsOf(caller, input), input)),
 		listAppMembers: (input) => Promise.resolve(listAppMembers(artifact, live, (caller) => heldPermsOf(caller, input), input)),
 		findMember: (input) => Promise.resolve(findMember(artifact, live, (caller) => heldPermsOf(caller, input), input)),
@@ -883,6 +963,7 @@ export function kitMembership(artifact: ContractArtifact, callers: DirectoryCall
 		revokeMember: (input) => Promise.resolve(revokeMember(input)),
 		issueLink: (input) => Promise.resolve(issueLink(input)),
 		revokeLink: (input) => Promise.resolve(revokeLink(input)),
+		memberChanges: (input) => Promise.resolve(memberChanges(input)),
 	}
 	const seedInvitation = (scope: Scope, role: string, email: string): string => {
 		const address = invitedAddress(email)
@@ -945,7 +1026,7 @@ export function kitMembership(artifact: ContractArtifact, callers: DirectoryCall
 		}
 		// As IAM: the inviter's authority now, its live roles and permissions, not what it held when it invited.
 		const inviter = invitation.inviter === null ? undefined : callers.all().find(({ caller }) => caller.id === invitation.inviter)?.caller
-		const authority = inviter === undefined || inviter.disabled
+		const authority = inviter === undefined || erased.has(inviter.id) || current(inviter).disabled
 			? NOT_ALLOWED
 			: (manageProblem(permsOf(inviter), invitation.scope) ?? roleProblem(inviter, permsOf(inviter), invitation.scope, invitation.role))
 		if (authority !== null) {
@@ -971,6 +1052,17 @@ export function kitMembership(artifact: ContractArtifact, callers: DirectoryCall
 		seedLink,
 		linkOfKey,
 		membershipsOf: (caller: TestCaller) => changes.heldBy(caller.id, membershipsOf(callers, caller.id)),
+		isDisabled: (caller: TestCaller) => current(caller).disabled,
+		setDisabled(caller: TestCaller, value: boolean): void {
+			disabled.set(caller.id, value)
+			changes.mark(caller.id)
+		},
+		revokeAll: (caller: TestCaller) => changes.revokeAll(caller.id),
+		erase(caller: TestCaller): void {
+			erased.add(caller.id)
+			changes.mark(caller.id)
+		},
+		isErased: (caller: TestCaller) => erased.has(caller.id),
 		invitations: invitationsSent,
 		invitationMail,
 	})

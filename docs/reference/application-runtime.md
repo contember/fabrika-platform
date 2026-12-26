@@ -363,13 +363,13 @@ framework's tables), when a challenge's secret or site key variable is not set, 
 purposes and `FABRIKA_TOKEN_KEYS` is not set ([Signed tokens](#signed-tokens)), when `FABRIKA_APP_ORIGIN` is not an
 origin, when a job, a webhook or a public procedure has no workload key or the adapter supplies no token exchange,
 when an SPA or a link mount has no asset server,
-when an endpoint asks IAM for a scope, a membership change or a share link and the
+when an endpoint asks IAM for a scope, a membership change or a share link, or a job declares `memberChanges`, and the
 adapter supplies no membership transport, or when a handler is missing or undeclared.
 The membership transport is IAM's application entrypoint on the `IAM` binding on
 Cloudflare, and `HttpIamMembership` on Bun: `POST <FABRIKA_IAM_RPC_URL>/membership/<method>`
 with `FABRIKA_IAM_RPC_KEY` as the bearer. On Zerops Control issues that key per
-application environment while the approved contract has an endpoint with a delegation
-or a share-link mount, and the provider writes both variables (IAM's public origin and
+application environment while the approved contract has an endpoint with a delegation,
+a share-link mount or a job that declares `memberChanges`, and the provider writes both variables (IAM's public origin and
 the key); an application may not set either. The key pins the application id and adds
 no authority: each operation still acts as the caller's token, and scope creation and
 membership changes spend the proxy's delegation grant (a share link needs none, as on
@@ -2009,6 +2009,41 @@ no job. `mailer: 'own'` sends through the application's own sender.
   default) for every mailer job; boot then reads neither `FABRIKA_EMAIL_*` nor `mail` (below). `mail: 'none'` passes
   `'none'` instead, an installation without a transport.
 
+### Who lost access
+
+One cron job of a kit contract may declare `memberChanges: true` and hears whose access to the application ended or came
+back ([ADR-0111](../decisions/0111-an-application-asks-iam-who-lost-access.md)). IAM mints no token from the moment an
+administrator disables a person or takes its last role; what the application holds for the person (a connected account, a
+stored token, assigned work) is the application's to clean up, and this job does it.
+
+- `ctx.memberChanges.pending({ limit?, includeInitial? })` answers the changes that wait for the job, oldest first: at most
+  `limit` (50 by default, up to 500), each `{ principalId, state, changedAt }`. `state` is where the person stands now:
+  `active`, `no_access` (no role or action at this application), `disabled` or `erased` (IAM knows it no more). A person who left
+  and came back between two readings is no change. The change names the person by its principal id only.
+- `tx.memberChanges.done(change)` marks it handled, inside the `ctx.transaction` that does the work, so both commit or
+  neither does. It answers `false` and marks nothing when the person changed again since `change` was read, or the change
+  was already marked: skip the work then. Work outside the database (a token revoked at a provider) bears repeating, since
+  a crash before the commit delivers the change again.
+- The framework's own job, `MEMBER_CHANGES_JOB` (`fabrika-member-changes`, every minute), asks IAM with the declaring job's
+  token over the membership transport, stores what changed in `fabrika_member_states` and kicks the declaring job. So a
+  change reaches the job within about two minutes. It runs in the crontab on Zerops, in the serving process on a Bun host
+  whose provider schedules none, and on the object's alarm on Cloudflare.
+- Nothing is lost while either side is down. The reading resumes from where the last complete one began
+  (`fabrika_member_cursor`), a page and the job's kick commit together, and once a day everyone is read. Operations hears
+  when IAM has not answered in full for 15 minutes, then hourly, and when the daily list leaves out more people than it
+  names: that list is believed only once the last believed one is 30 days old, as long as IAM names an erased person. After
+  a gap longer than that it hears as well (`MemberChangesGap`): who was given access and erased in it is named by nobody
+  any more, and `ctx.memberChanges` does not tell of it. The administrator compares the people the application keeps
+  data for with the people IAM lists, and removes the data of whoever IAM does not know. A failing job keeps its change
+  waiting and is not started again by the reading: its own schedule is its retry, so give it one, daily at least.
+- The first reading starts no work: it records everyone as they stand, except whoever left after the first question (or in
+  the two minutes before it, as the clocks may differ). `includeInitial: true` also answers those people,
+  until the job marks them.
+- IAM answers only the job that declares it, and only about people who hold or held a grant naming this application or
+  signed in to it. A role at every application is not one of this application's, so its holder is `no_access` here.
+- The declaration is reach (`ContractArtifact.declared['job:<name>'].memberChanges`): a widening in the approval diff. A
+  `defineContract` contract cannot declare it. An application without it asks nothing, and its two tables stay empty.
+
 ## Connectors
 
 An application reads another's data through a connector: the owner exports queries, the consumer imports
@@ -2132,6 +2167,7 @@ reviewed too (`diff.ts:292`).
 | Another application is called only through a declared import                                                                                                                                                                                                                                  | types, runtime, review       | `connect: ['<import>']`                                                                               | `packages/app/src/contract/context.ts:310`; "calls connector `…`" `diff.ts:258`                                                                                                                                          |
 | A share link is issued only from a site that declares its mount                                                                                                                                                                                                                               | types, runtime, review       | `issues: '<link mount>'`                                                                              | `packages/app/src/contract/context.ts:297`; "issues share links of mount `…`" `diff.ts:262`                                                                                                                              |
 | An endpoint sends no e-mail; a job sends only through the transport it declares, under a key prefixed per installation and application environment                                                                                                                                            | types, boot, runtime, review | `mailer: 'installation' \| 'own'` (a cron job)                                                        | `packages/app/src/contract/context.ts:414`; `packages/app/src/jobs/runner.ts:747`, `mail.ts:37`; "sends e-mail through the installation's mail transport" `diff.ts:278`                                                  |
+| Only the one cron job that declares it learns whose access changed, and only about the application's own people                                                                                                                                                                               | types, boot, IAM, review     | `memberChanges: true` (a cron job)                                                                    |                                                                                                                                                                                                                          |
 | A public procedure's handler holds only its declared actions, on application tables: an insert reads nothing back, a read needs the table's read action, an update or a remove needs an id a verified signed token carries; no role holds a public action                                     | types, runtime, review       | none                                                                                                  | `packages/db/src/orm-types.ts` (`PublicApplicationRows`); `packages/app/src/implement/dispatch.ts` (`#publicInvocation`); `packages/auth/src/app-schema.ts` (an app schema whose role grants a public action is refused) |
 | A public procedure's file body is challenged, budgeted, and admitted only from an origin its row admits; its files are scanned before any byte is served                                                                                                                                      | build, proxy, runtime        | none                                                                                                  | `packages/app/src/contract/build.ts`; `packages/proxy-core/src/authorize.ts` (`admitFormOrigin`); `packages/app/src/files/kinds.ts`                                                                                      |
 | A stored file is served, opened or written into a column only through a reference the request holds and may read, of the column's kind, and served only when `live`                                                                                                                           | types, runtime               | `sql: 'write'` (a statement can write any file id)                                                    | `packages/db/src/file-columns.ts`; `packages/app/src/files/kinds.ts`                                                                                                                                                     |
@@ -2310,6 +2346,10 @@ const api = createClient(contract, 'api', { fetch: kit.browser(editor) })
   `kit.fetch`. `kit.drain()` waits for them without running a job, and each method of the endpoint access
   kit drains before it answers, so no test closes the database under a kicked run. `FILE_SCAN_JOB` runs the scan of
   `scan: true` file kinds with the kit's `scanner`, and `FILE_SWEEP_JOB` the sweep of stored files.
+- `kit.disable(person)`, `kit.enable(person)`, `kit.revokeRoles(person)` and `kit.erase(person)` are an administrator's
+  changes in IAM: the person's next request is answered as IAM would answer it, and `kit.runJob(MEMBER_CHANGES_JOB)` reads
+  the change and runs the job that declares `memberChanges`. The first such run records the kit's people and starts no work,
+  so run it once before the change. A kit given its own `membership` has no such person and throws.
 - A failed request or job names its code and reason only, as in production. `options.revealHandlerErrors` (a
   `HandlerErrorSink`, the one `fabrika app dev` passes) also receives what a request's 5xx or a job attempt threw,
   whole: a handler's own error, or a framework failure with the message its log line withholds. A sink that throws

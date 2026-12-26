@@ -35,7 +35,10 @@ interface World {
 	readonly logs: Map<string, string>
 	contract: string
 	/** What IAM holds for `notes@stage`, and every write it was asked for, with how many deploys had started then. */
-	readonly iam: { held: AppSchema | null; writes: Array<{ schema: AppSchema; deploysBefore: number; republishedBefore: number }> }
+	readonly iam: {
+		held: AppSchema | null
+		writes: Array<{ schema: AppSchema; beforePublish: boolean; deploysBefore: number; republishedBefore: number }>
+	}
 	/** What IAM answers the next write; it takes it otherwise. */
 	refuse: Array<Error | null>
 }
@@ -48,7 +51,12 @@ function world(): World {
 function iam(w: World): IamSchemaPort {
 	return {
 		apply: (input) => {
-			w.iam.writes.push({ schema: input.schema, deploysBefore: w.deploys.length, republishedBefore: w.republished.length })
+			w.iam.writes.push({
+				schema: input.schema,
+				beforePublish: input.beforePublish === true,
+				deploysBefore: w.deploys.length,
+				republishedBefore: w.republished.length,
+			})
 			const refusal = w.refuse.shift() ?? null
 			if (refusal !== null) return Promise.reject(refusal)
 			w.iam.held = input.schema
@@ -184,11 +192,12 @@ describe('a deploy that narrows access', () => {
 
 		expect(w.iam.writes).toHaveLength(2)
 		const [narrowing, whole] = w.iam.writes
-		expect(narrowing).toMatchObject({ deploysBefore: 0, republishedBefore: 0 })
+		// IAM keeps the keys this deploy already issued for the version to come, and drops what the whole schema does not need.
+		expect(narrowing).toMatchObject({ beforePublish: true, deploysBefore: 0, republishedBefore: 0 })
 		expect(grantsOf(narrowing?.schema, 'owner')).toEqual(['notes.read', 'notes.write'])
 		// The widening waits for the version that needs it.
 		expect(grantsOf(narrowing?.schema, 'editor')).toEqual(['notes.read', 'notes.write'])
-		expect(whole).toMatchObject({ deploysBefore: 1, republishedBefore: 1 })
+		expect(whole).toMatchObject({ beforePublish: false, deploysBefore: 1, republishedBefore: 1 })
 		expect(grantsOf(whole?.schema, 'editor')).toContain('notes.delete')
 		expect(w.iam.held).toEqual(w.deploys[0]?.environment.access?.schema ?? null)
 	})
@@ -352,6 +361,27 @@ describe('narrowingOf', () => {
 		if (narrowing.kind !== 'narrowing') throw new Error(`expected a narrowing, got ${narrowing.kind}`)
 		expect(narrowing.schema.workloads).toEqual(issuing.workloads)
 		expect(narrowing.schema.roles.reader?.permissions).toEqual([])
+	})
+
+	test("who reads who lost access stays as it runs until the whole schema: IAM would refuse the running version's question", () => {
+		const jobs = (...declaring: readonly string[]): AppSchema => ({
+			...base,
+			workloads: ['offboard', 'cleanup'].map((name) => ({
+				kind: 'job',
+				name,
+				actions: ['notes.read'],
+				...(declaring.includes(name) ? { memberChanges: true as const } : {}),
+			})),
+		})
+		const reading = jobs('offboard')
+		expect(narrowingOf(reading, jobs())).toEqual({ kind: 'none' })
+		expect(narrowingOf(reading, jobs('cleanup'))).toEqual({ kind: 'none' })
+		expect(narrowingOf(reading, { ...base, workloads: [] })).toEqual({ kind: 'none' })
+		expect(narrowingOf(jobs(), reading)).toEqual({ kind: 'none' })
+		// A role that narrows beside it still goes ahead, and the declaration with it as it was.
+		const narrowing = narrowingOf(reading, { ...jobs('cleanup'), roles: {} })
+		if (narrowing.kind !== 'narrowing') throw new Error(`expected a narrowing, got ${narrowing.kind}`)
+		expect(narrowing.schema.workloads).toEqual(reading.workloads)
 	})
 
 	test('an unchanged schema narrows nothing, an empty assigner list included', () => {
