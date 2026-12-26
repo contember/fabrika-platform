@@ -1,5 +1,11 @@
 import type { EndpointKind, EndpointMethod } from '@fabrika/auth-core'
-import type { JsonValue, ProviderDataJurisdictionReport, ProviderEnvelope, ProviderJurisdictionException } from '@fabrika/provider-contract'
+import type {
+	JsonValue,
+	ProviderDataJurisdictionReport,
+	ProviderEnvelope,
+	ProviderJurisdictionException,
+	ProviderJurisdictionSetting,
+} from '@fabrika/provider-contract'
 import { z } from 'zod'
 import type { ApprovalPlanCoverageDto } from './approval-plans.js'
 import type { ApprovalCategory, ApprovalPolicy, ApprovalSettings, ReviewReason, StepUpMode } from './approval-policy.js'
@@ -833,6 +839,11 @@ export interface DataJurisdictionResponse {
 	readonly provider: string
 	readonly readAt: string
 	readonly report: ProviderDataJurisdictionReport | null
+}
+
+/** `dataJurisdiction.setting`: null `setting` when the provider keeps none. */
+export interface DataJurisdictionSettingResponse {
+	readonly setting: ProviderJurisdictionSetting | null
 }
 
 /** One exception from the data jurisdiction that a deploy of the application's `env` may rely on. */

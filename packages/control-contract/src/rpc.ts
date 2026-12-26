@@ -51,6 +51,7 @@ import type {
 	CursorList,
 	DataDumpDto,
 	DataJurisdictionResponse,
+	DataJurisdictionSettingResponse,
 	DeploymentNamespaceDetailDto,
 	DeploymentNamespaceListResponse,
 	FleetDto,
@@ -340,6 +341,8 @@ export interface ControlRpcContract {
 	providerBackups: RpcProcedure<void, ProviderBackupsResponse>
 	/** The installation's data jurisdiction (ADR-0113). */
 	dataJurisdiction: {
+		/** The setting and its exceptions alone, with no read of the provider; `namespace.manage`. */
+		setting: RpcProcedure<void, DataJurisdictionSettingResponse>
 		/** The setting, its exceptions, and where the provider says every store lies; `namespace.manage`, read live on every call. */
 		read: RpcProcedure<void, DataJurisdictionResponse>
 		/** The exceptions the application's environments may rely on; `deploy.read` at the application. */

@@ -1,11 +1,14 @@
 import type { ApplicationJurisdictionException } from '../../lib/api'
 import { exceptionWording } from '../../lib/jurisdiction'
+import type { OverviewRead } from '../../lib/overview'
 import { Icon } from '../Icon'
 import { Status } from '../Status'
 import { Table } from '../Table'
 
 /** The exceptions from the data jurisdiction the application's environments rely on; nothing without one. */
-export function JurisdictionExceptionsSection({ exceptions }: { exceptions: readonly ApplicationJurisdictionException[] }) {
+export function JurisdictionExceptionsSection({ read }: { read: OverviewRead<readonly ApplicationJurisdictionException[]> }) {
+	if (read.problem === 'unavailable') return <p className="muted small">The exceptions from the data jurisdiction could not be read.</p>
+	const exceptions = read.data ?? []
 	if (exceptions.length === 0) return null
 	return (
 		<section>

@@ -28,7 +28,13 @@ const ANSWER: DataJurisdictionResponse = {
 
 const run = async (answer: DataJurisdictionResponse, argv: readonly string[] = []): Promise<string> => {
 	const printed: string[] = []
-	const client = { dataJurisdiction: { read: () => Promise.resolve(answer), exceptions: () => Promise.resolve({ items: [] }) } }
+	const client = {
+		dataJurisdiction: {
+			read: () => Promise.resolve(answer),
+			setting: () => Promise.resolve({ setting: null }),
+			exceptions: () => Promise.resolve({ items: [] }),
+		},
+	}
 	await runJurisdictionCli(argv, {}, { client, print: (text) => printed.push(text) })
 	return printed.join('\n')
 }

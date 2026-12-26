@@ -94,10 +94,26 @@ describe('where the data of an installation lies', () => {
 		expect(placed(report)['r2_bucket:prod-notes-files']).toBe('notes@prod none refused')
 	})
 
+	test('a queue the Worker only consumes or dead-letters into is listed, whatever its name', async () => {
+		const queues = [
+			{ queue_name: 'prod-inbox', consumers: ['prod-notes'], deadLetterQueue: 'prod-inbox-dead' },
+			{ queue_name: 'prod-inbox-dead' },
+			{ queue_name: 'prod-other' },
+		]
+		const rows = placed(await provider({ ...ACCOUNT, queues }, eu()).read({ now: NOW, signal }))
+		expect(rows).toMatchObject({ 'queue:prod-inbox': 'notes@prod none refused', 'queue:prod-inbox-dead': 'notes@prod none refused' })
+		expect(rows).not.toHaveProperty('queue:prod-other')
+	})
+
+	test('of two databases of one name the one outside counts', async () => {
+		const d1 = [{ uuid: 'inside', name: 'prod-notes' }, { uuid: 'outside', name: 'prod-notes' }]
+		const report = await provider({ ...ACCOUNT, d1, jurisdictions: { 'd1_database:inside': 'eu' } }, eu()).read({ now: NOW, signal })
+		expect(placed(report)['d1_database:prod-notes']).toBe('notes@prod none refused')
+	})
+
 	test('what Cloudflare does not answer is unreadable, never outside, and the rest is still read', async () => {
-		const api = fakeCloudflareApi(ACCOUNT)
-		const failing = (match: (path: string) => boolean): CloudflareApiFetch => (url, init) =>
-			match(new URL(url).pathname) ? Promise.resolve(new Response('upstream', { status: 502 })) : api(url, init)
+		const failing = (match: (path: string) => boolean, account = ACCOUNT): CloudflareApiFetch => (url, init) =>
+			match(new URL(url).pathname) ? Promise.resolve(new Response('upstream', { status: 502 })) : fakeCloudflareApi(account)(url, init)
 		const buckets = placed(await provider(ACCOUNT, eu(), failing((path) => path.endsWith('/r2/buckets'))).read({ now: NOW, signal }))
 		expect(buckets).toMatchObject({
 			r2_bucket: 'installation unreadable -',
@@ -105,6 +121,14 @@ describe('where the data of an installation lies', () => {
 			'd1_database:prod-fabrika-control': 'installation eu held',
 		})
 		const worker = placed(await provider(ACCOUNT, eu(), failing((path) => path.endsWith('/settings'))).read({ now: NOW, signal }))
+		const workerBindings = { ...ACCOUNT.workerBindings, 'prod-notes': [{ type: 'kv_namespace', name: 'CACHE', namespace_id: 'kv-0' }] }
+		const bound = { ...ACCOUNT, workerBindings }
+		const partly = failing((path) => path.endsWith('/kv/namespaces') || path.endsWith('/containers/applications'), bound)
+		expect(placed(await provider(bound, eu(exception('kv_namespace:prod-notes-cache')), partly).read({ now: NOW, signal }))).toMatchObject({
+			'kv_namespace:kv-0': 'notes@prod unreadable -',
+			'container:prod-notes-service': 'notes@prod unreadable -',
+			'r2_bucket:prod-notes-files-eu': 'notes@prod eu held',
+		})
 		expect(worker).toMatchObject({ 'worker:notes@prod': 'notes@prod unreadable -', 'r2_bucket:prod-notes-files-eu': 'notes@prod eu held' })
 	})
 
@@ -114,6 +138,8 @@ describe('where the data of an installation lies', () => {
 			exception('durable_object:notes@prod', '2027-01-05'),
 			exception('r2_bucket:prod-notes-admin-files'),
 			exception('workers-logs'),
+			exception('d1_database:prod-fabrika-iam'),
+			exception('container:prod-fabrika-deploy-runner'),
 		)
 		const own = await provider({}, setting).exceptions({ environment: { app: 'notes', env: 'prod' }, now: NOW, signal })
 		expect(own.map(({ resource, state }) => [resource, state])).toEqual([

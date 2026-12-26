@@ -7,19 +7,13 @@ import type { AppEnvironment } from '@fabrika/auth-core'
 import type { ProviderDataJurisdictionReport, ProviderJurisdictionException, ProviderPlacedResource } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { boundObjectJurisdiction } from './bound-objects'
-import {
-	DATA_JURISDICTIONS,
-	type DataJurisdictionInForce,
-	type DataJurisdictionSetting,
-	exceptionState,
-	judgeJurisdiction,
-} from './data-jurisdiction'
+import { type DataJurisdictionInForce, type DataJurisdictionSetting, exceptionState, judgeJurisdiction } from './data-jurisdiction'
 import { accountBuckets, accountDatabases } from './environment-remains'
 import { kvNamespaces } from './oblaka-state'
 import { applicationPrefix, isUnderPrefix, type PlatformNames, platformNamesOf, serviceContainerName } from './platform-names'
-import { accountQueues } from './resource-ownership'
+import { accountQueues, deadLetteringScripts, queueScripts } from './resource-ownership'
 import { containerApplications } from './service-ownership'
-import { storeLocator } from './store-locator'
+import { BUCKET_JURISDICTIONS, storeLocator } from './store-locator'
 import { findBoundApplication, readSettings, type WorkerSecretsOptions } from './worker-secrets'
 
 /** Requests to Cloudflare at a time: a Worker holds six connections open. */
@@ -41,7 +35,7 @@ interface Row {
 	readonly read: () => Promise<string | null>
 }
 
-const notHeld = (): Error => new Error('the account lists no such resource')
+const NOT_LISTED = 'the account lists no such resource'
 
 const reasonOf = (error: unknown): string => error instanceof Error ? error.message : 'the read failed'
 
@@ -54,12 +48,18 @@ const platformOf = (iamService: string | undefined): { readonly env: string; rea
 	return null
 }
 
-const platformStores = ({ env, names }: { readonly env: string; readonly names: PlatformNames }): ReadonlySet<string> =>
-	new Set([
+/** Every store and the container of Fabrika's own components, as an exception names each; none when IAM's name tells nothing. */
+export const platformResources = (iamService: string | undefined): ReadonlySet<string> => {
+	const platform = platformOf(iamService)
+	if (platform === null) return new Set()
+	const { env, names } = platform
+	return new Set([
+		`container:${env}-${names.runnerContainer}`,
 		...[names.controlDatabase, names.iamDatabase, names.operationsDatabase].map((name) => `d1_database:${env}-${name}`),
 		...[names.runLogs, names.mailContent, names.operationsPayloads].map((name) => `r2_bucket:${env}-${name}`),
 		...[names.deployQueue, names.mailQueue, names.operationsIngest, names.operationsIngestDlq].map((name) => `queue:${env}-${name}`),
 	])
+}
 
 const bindingSchema = z.object({
 	type: z.string(),
@@ -96,7 +96,7 @@ export async function jurisdictionReport(
 	const held = inForce(setting)
 	const namePrefix = options.namePrefix ?? ''
 	const platform = platformOf(iamService)
-	const platformOwned = platform === null ? new Set<string>() : platformStores(platform)
+	const platformOwned = platformResources(iamService)
 	const rows = new Map<string, Row>()
 	const failed: ProviderPlacedResource[] = []
 	const add = (row: Row): void => {
@@ -114,10 +114,12 @@ export async function jurisdictionReport(
 			.filter((deployment) => isUnderPrefix(remote, applicationPrefix(namePrefix, deployment)))
 			.sort((a, b) => applicationPrefix(namePrefix, b).length - applicationPrefix(namePrefix, a).length)[0]
 	}
+	const unlisted = new Set<string>()
 	const listed = async <T>(kind: string, list: () => Promise<readonly T[]>): Promise<readonly T[]> => {
 		try {
 			return await list()
 		} catch (error) {
+			unlisted.add(kind)
 			fail(null, kind, error)
 			return []
 		}
@@ -128,7 +130,7 @@ export async function jurisdictionReport(
 		listed('d1_database', () => accountDatabases(options, signal)),
 		listed('r2_bucket', async () => {
 			const found: { readonly name: string; readonly jurisdiction: string | null }[] = []
-			for (const jurisdiction of [null, ...DATA_JURISDICTIONS]) {
+			for (const jurisdiction of BUCKET_JURISDICTIONS) {
 				found.push(...(await accountBuckets(options, '', jurisdiction, signal)).map((name) => ({ name, jurisdiction })))
 			}
 			return found
@@ -139,19 +141,24 @@ export async function jurisdictionReport(
 	const locate = storeLocator(options, new Map(databases.map(({ uuid }) => [`d1_database:${uuid}`, { id: uuid }])), signal)
 	const located = async (kind: string, remote: string, declared: string | null): Promise<string | null> => {
 		const found = await locate(kind, remote, declared)
-		if (found === null) throw notHeld()
+		if (found === null) throw new Error(NOT_LISTED)
 		return found.jurisdiction
 	}
-	const database = ({ uuid, name }: { readonly uuid: string; readonly name: string }) => ({
+	const unreadable = (resource: string, reason: string) => ({ resource, read: () => Promise.reject(new Error(reason)) })
+	const missing = (kind: string): string => unlisted.has(kind) ? 'the list of its kind could not be read' : NOT_LISTED
+	// Two of one name are one row, and the one outside is the one to say.
+	const database = (name: string) => ({
 		resource: `d1_database:${name}`,
-		read: () => located('d1_database', name, uuid),
+		read: async () => {
+			const places = await Promise.all(databases.filter((item) => item.name === name).map(({ uuid }) => located('d1_database', name, uuid)))
+			return places.includes(null) ? null : places[0] ?? null
+		},
 	})
 	const bucket = (name: string) => ({
 		resource: `r2_bucket:${name}`,
-		// Two of one name may lie in two jurisdictions; the one outside is the one to say.
 		read: async () => {
 			const found = buckets.filter((item) => item.name === name)
-			if (found.length === 0) throw notHeld()
+			if (found.length === 0) throw new Error(missing('r2_bucket'))
 			return found.some((item) => item.jurisdiction === null) ? null : found[0]?.jurisdiction ?? null
 		},
 	})
@@ -159,7 +166,7 @@ export async function jurisdictionReport(
 	const placeless = (resource: string) => ({ resource, read: () => Promise.resolve(null) })
 	for (
 		const store of [
-			...databases.map(database),
+			...databases.map(({ name }) => database(name)),
 			...buckets.map(({ name }) => bucket(name)),
 			...queues.map(({ queue_name }) => queue(queue_name)),
 			...namespaces.map(({ title }) => placeless(`kv_namespace:${title}`)),
@@ -169,22 +176,17 @@ export async function jurisdictionReport(
 		if (environment !== undefined) add({ environment, ...store })
 	}
 
-	const container = async (name: string): Promise<Pick<Row, 'resource' | 'read'> | null> => {
-		const [application] = await containerApplications(options, name, signal)
-		return application === undefined
-			? null
-			: { resource: `container:${name}`, read: () => Promise.resolve(application.constraints?.jurisdiction ?? null) }
-	}
-	if (platform === null) fail(null, 'platform', new Error('Control does not know the names of its own components'))
-	else {
-		const name = `${platform.env}-${platform.names.runnerContainer}`
+	const container = async (environment: AppEnvironment | null, name: string): Promise<void> => {
 		try {
-			const found = await container(name)
-			if (found !== null) add({ environment: null, ...found })
+			const [application] = await containerApplications(options, name, signal)
+			if (application === undefined) return
+			add({ environment, resource: `container:${name}`, read: () => Promise.resolve(application.constraints?.jurisdiction ?? null) })
 		} catch (error) {
-			fail(null, `container:${name}`, error)
+			fail(environment, `container:${name}`, error)
 		}
 	}
+	if (platform === null) fail(null, 'platform', new Error('Control does not know the names of its own components'))
+	else await container(null, `${platform.env}-${platform.names.runnerContainer}`)
 
 	// Then what each application's Worker binds, for its objects and for a store under a name of another's.
 	const bound = await mapped(installation, async (environment): Promise<Row[]> => {
@@ -193,27 +195,31 @@ export async function jurisdictionReport(
 			const script = await findBoundApplication(options, { appId: environment.app, env: environment.env }, signal)
 			if (script === null) return []
 			const { bindings } = await readSettings(options, script, signal)
-			const service = await container(applicationPrefix(namePrefix, { app: serviceContainerName(environment.app), env: environment.env }))
+			await container(environment, applicationPrefix(namePrefix, { app: serviceContainerName(environment.app), env: environment.env }))
 			const stores = bindings.flatMap((item): Pick<Row, 'resource' | 'read'>[] => {
 				const parsed = bindingSchema.safeParse(item)
-				if (!parsed.success) return []
+				if (!parsed.success) return [unreadable(`worker:${id}`, 'a binding could not be read')]
 				const binding = parsed.data
+				const unnamed = (kind: string) => [unreadable(`${kind}:${binding.name}`, 'its binding does not name it')]
 				switch (binding.type) {
 					case 'd1': {
 						const uuid = binding.database_id ?? binding.id
 						const known = databases.find((item) => item.uuid === uuid)
-						return [known === undefined ? { resource: `d1_database:${uuid ?? binding.name}`, read: () => Promise.reject(notHeld()) } : database(known)]
+						return [known === undefined ? unreadable(`d1_database:${uuid ?? binding.name}`, missing('d1_database')) : database(known.name)]
 					}
 					case 'r2_bucket':
-						return binding.bucket_name === undefined ? [] : [bucket(binding.bucket_name)]
+						return binding.bucket_name === undefined ? unnamed('r2_bucket') : [bucket(binding.bucket_name)]
 					case 'queue':
-						return binding.queue_name === undefined ? [] : [queue(binding.queue_name)]
+						return binding.queue_name === undefined ? unnamed('queue') : [queue(binding.queue_name)]
 					case 'workflow': {
 						const name = binding.workflow_name
-						return name === undefined ? [] : [{ resource: `workflow:${name}`, read: () => located('workflow', name, null) }]
+						return name === undefined ? unnamed('workflow') : [{ resource: `workflow:${name}`, read: () => located('workflow', name, null) }]
 					}
-					case 'kv_namespace':
-						return [placeless(`kv_namespace:${namespaces.find((item) => item.id === binding.namespace_id)?.title ?? binding.name}`)]
+					case 'kv_namespace': {
+						const known = namespaces.find((item) => item.id === binding.namespace_id)
+						const { namespace_id: namespace = binding.name } = binding
+						return [known === undefined ? unreadable(`kv_namespace:${namespace}`, missing('kv_namespace')) : placeless(`kv_namespace:${known.title}`)]
+					}
 					case 'hyperdrive':
 						return [placeless(`postgres:${id}`)]
 					case 'durable_object_namespace':
@@ -224,7 +230,9 @@ export async function jurisdictionReport(
 						return []
 				}
 			})
-			return [...stores, ...(service === null ? [] : [service])].map((store) => ({ environment, ...store }))
+			// A queue the Worker only consumes, or only dead-letters into, is on no binding.
+			const consumed = queues.filter((item) => queueScripts(item).has(script) || deadLetteringScripts(queues, item.queue_name).has(script))
+			return [...stores, ...consumed.map((item) => queue(item.queue_name))].map((store) => ({ environment, ...store }))
 		} catch (error) {
 			fail(environment, `worker:${id}`, error)
 			return []

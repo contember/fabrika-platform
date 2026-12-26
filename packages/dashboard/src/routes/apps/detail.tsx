@@ -77,7 +77,7 @@ export default createPage()
 		return {
 			...frame,
 			runs,
-			exceptions: exceptions.data ?? [],
+			exceptions,
 			waiting: approvals.data?.items.filter((approval) => approval.run.appId === params.id) ?? [],
 			perEnv: new Map(perEnv.map((entry) => [entry.env, entry])),
 			errors: new Map(errors),
@@ -138,7 +138,7 @@ export default createPage()
 						))}
 					</Table>
 				</section>
-				<JurisdictionExceptionsSection exceptions={data.exceptions} />
+				<JurisdictionExceptionsSection read={data.exceptions} />
 				{waiting.length > 0 && <WaitingApprovals waiting={waiting} />}
 				{runs.data !== null && <RecentRunsSection appId={app.id} runs={runs.data.items} />}
 			</AppFrame>

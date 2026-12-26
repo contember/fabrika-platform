@@ -153,6 +153,7 @@ function NotPromised() {
 				<h2>What this does not cover</h2>
 			</div>
 			<ul>
+				<li>Stores left behind by an environment that is no longer registered: they are not listed here.</li>
 				<li>Processing: requests are served from the data centre nearest the visitor.</li>
 				<li>Ids of Durable Objects, which Cloudflare logs outside for billing and debugging.</li>
 				<li>Code, secrets and static files, which are deployed worldwide.</li>

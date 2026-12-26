@@ -15,7 +15,8 @@ and last day, and one row for every store under the installation's names:
 <verdict> <resource> <jurisdiction> <app@env>.
 
 The verdict is \`held\`, \`excepted\`, \`outside\` or \`unreadable\`; \`-\` while no jurisdiction is in force. \`unreadable\`
-means Cloudflare did not answer, never that the store lies outside. The command changes nothing. It reads every store
+means Cloudflare did not answer, never that the store lies outside. Stores left behind by an environment that is no
+longer registered are not listed. The command changes nothing. It reads every store
 live through FABRIKA_CONTROL_KEY, which needs \`namespace.manage\` granted globally.
 `
 

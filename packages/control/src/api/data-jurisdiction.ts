@@ -1,7 +1,12 @@
 // Where the installation's data lies (ADR-0113): the provider reads it, Control answers the console and the command line.
 // Nothing is stored; every call reads the provider live.
 
-import type { ApplicationJurisdictionException, DataJurisdictionResponse, ListResponse } from '@fabrika/control-contract'
+import type {
+	ApplicationJurisdictionException,
+	DataJurisdictionResponse,
+	DataJurisdictionSettingResponse,
+	ListResponse,
+} from '@fabrika/control-contract'
 import type { ControlProvider } from '@fabrika/provider-contract'
 import type { ControlRepositories } from '../db'
 import { fail } from './domain'
@@ -14,6 +19,10 @@ export interface DataJurisdictionContext {
 	readonly provider: ControlProvider
 	readonly signal: AbortSignal
 	readonly now?: () => Date
+}
+
+export async function dataJurisdictionSettingUseCase(c: DataJurisdictionContext): Promise<DataJurisdictionSettingResponse> {
+	return { setting: c.provider.dataJurisdiction?.setting(c.now?.() ?? new Date()) ?? null }
 }
 
 export async function readDataJurisdictionUseCase(c: DataJurisdictionContext): Promise<DataJurisdictionResponse> {

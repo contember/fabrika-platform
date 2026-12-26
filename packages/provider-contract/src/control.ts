@@ -1009,17 +1009,23 @@ export interface ProviderPlacedResource {
 	readonly judgement: 'held' | 'excepted' | 'refused' | null
 }
 
-export interface ProviderDataJurisdictionReport {
+/** What the installation states. */
+export interface ProviderJurisdictionSetting {
 	/** The jurisdiction in force; null when the installation states none, or ended it. */
 	readonly jurisdiction: string | null
 	readonly exceptions: readonly ProviderJurisdictionException[]
+}
+
+export interface ProviderDataJurisdictionReport extends ProviderJurisdictionSetting {
 	readonly resources: readonly ProviderPlacedResource[]
 }
 
 export interface ProviderDataJurisdiction {
+	/** Reads nothing from the provider. */
+	setting(now: Date): ProviderJurisdictionSetting
 	/** Reads every resource live. What cannot be read is reported so, never as outside. */
 	read(input: { readonly now: Date; readonly signal: AbortSignal }): Promise<ProviderDataJurisdictionReport>
-	/** The setting's exceptions one environment's deploys may rely on; none while no jurisdiction is in force. */
+	/** The setting's exceptions one environment's deploys may rely on, those of the platform's own stores left out; none while no jurisdiction is in force. */
 	exceptions(input: {
 		readonly environment: AppEnvironment
 		readonly now: Date

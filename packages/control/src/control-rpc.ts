@@ -45,7 +45,7 @@ import {
 } from './api/builder-pairing'
 import { dataDumpUseCase } from './api/data-dump'
 import { dataImportUploadUseCase } from './api/data-import'
-import { applicationExceptionsUseCase, readDataJurisdictionUseCase } from './api/data-jurisdiction'
+import { applicationExceptionsUseCase, dataJurisdictionSettingUseCase, readDataJurisdictionUseCase } from './api/data-jurisdiction'
 import { failUnavailable, refuseOperatorDatabase } from './api/data-operation-result'
 import { type DataUseCaseContext, recoverDataOperationUseCase, startDataOperationUseCase } from './api/data-operations'
 import { fail } from './api/domain'
@@ -595,6 +595,9 @@ export function createControlRpcRouter(
 			controlCall(() => listProviderBackupsUseCase(namespaceContext(ctx)))
 		),
 		dataJurisdiction: rpc.router({
+			setting: rpc.procedure.require(CONTROL_ACTIONS.NAMESPACE_MANAGE).query(({ ctx }) =>
+				controlCall(() => dataJurisdictionSettingUseCase(namespaceContext(ctx)))
+			),
 			read: rpc.procedure.require(CONTROL_ACTIONS.NAMESPACE_MANAGE).query(({ ctx }) =>
 				controlCall(() => readDataJurisdictionUseCase(namespaceContext(ctx)))
 			),

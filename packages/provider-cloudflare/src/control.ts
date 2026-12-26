@@ -58,7 +58,7 @@ import { environmentRemains } from './environment-remains'
 import { removeEnvironment } from './environment-removal'
 import { createCloudflareFilesRelocation } from './files-relocation'
 import { assertObjectJurisdiction, exceptionsFor } from './jurisdiction-guard'
-import { jurisdictionReport, reportedExceptions } from './jurisdiction-report'
+import { jurisdictionReport, platformResources, reportedExceptions } from './jurisdiction-report'
 import { environmentObjectJurisdiction } from './object-jurisdiction'
 import { isNamePrefix, PLATFORM_RESOURCE_NAMES, STATE_NAMESPACE_SUFFIX } from './platform-names'
 import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
@@ -716,6 +716,10 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 		return environmentRemains(cloudflareApi(options), { self, stateNamespace: target.stateNamespace, installation }, signal)
 	},
 	dataJurisdiction: {
+		setting: (now) => ({
+			jurisdiction: jurisdictionInForce(options)?.jurisdiction ?? null,
+			exceptions: reportedExceptions(options.dataJurisdiction ?? { exceptions: [] }, now),
+		}),
 		read: async ({ now, signal }) => {
 			const installation = await options.installationApps?.(signal) ?? []
 			const { dataJurisdiction: setting, iamService } = options
@@ -727,7 +731,9 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 			const setting = jurisdictionInForce(options)
 			if (setting === undefined) return []
 			const installation = await options.installationApps?.(signal) ?? []
-			return reportedExceptions(exceptionsFor(setting, { self, installation, namePrefix: options.namePrefix ?? '' }), now)
+			const own = exceptionsFor(setting, { self, installation, namePrefix: options.namePrefix ?? '' })
+			const platform = platformResources(options.iamService)
+			return reportedExceptions({ exceptions: own.exceptions.filter(({ resource }) => !platform.has(resource)) }, now)
 		},
 	},
 	...(options.dataJurisdiction === undefined ? {} : { objectJurisdiction: objectJurisdictionOf(options, options.dataJurisdiction.jurisdiction) }),

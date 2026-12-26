@@ -2,7 +2,7 @@
 // file only names the judgement and orders the rows.
 
 import type { Lamp } from '../components/Status'
-import type { DataJurisdictionResponse } from './api'
+import type { DataJurisdictionResponse, DataJurisdictionSettingResponse } from './api'
 
 export type JurisdictionReport = NonNullable<DataJurisdictionResponse['report']>
 export type PlacedResource = JurisdictionReport['resources'][number]
@@ -40,20 +40,15 @@ export const exceptionWording = (
 	}
 }
 
-/** The Settings tile's one line. */
-export function jurisdictionSummary({ report }: DataJurisdictionResponse): { lamp: Lamp; text: string } {
-	if (report === null) return { lamp: 'idle', text: 'Not reported by the provider' }
-	if (report.jurisdiction === null) return { lamp: 'idle', text: 'None stated' }
-	const name = report.jurisdiction.toUpperCase()
-	const count = (placement: Placement) => report.resources.filter((resource) => placementOf(resource) === placement).length
-	const outside = count('outside')
-	const ended = report.exceptions.filter(({ state }) => state === 'ended').length
-	const unknown = count('unreadable')
-	if (outside > 0) return { lamp: 'stop', text: `${name} · ${outside} outside` }
-	if (ended > 0) return { lamp: 'stop', text: `${name} · ${ended} ended ${ended === 1 ? 'exception' : 'exceptions'}` }
-	if (unknown > 0) return { lamp: 'wait', text: `${name} · ${unknown} unknown` }
-	if (report.exceptions.length > 0) {
-		return { lamp: 'wait', text: `${name} · ${report.exceptions.length} ${report.exceptions.length === 1 ? 'exception' : 'exceptions'}` }
-	}
-	return { lamp: 'ok', text: `${name} · everything inside` }
+/** The Settings tile's one line: the setting alone, since where the data lies takes a request per store. */
+export function jurisdictionSummary({ setting }: DataJurisdictionSettingResponse): { lamp: Lamp; text: string } {
+	if (setting === null) return { lamp: 'idle', text: 'Not reported by the provider' }
+	if (setting.jurisdiction === null) return { lamp: 'idle', text: 'None stated' }
+	const name = setting.jurisdiction.toUpperCase()
+	const counted = (count: number) => `${count} ${count === 1 ? 'exception' : 'exceptions'}`
+	const ended = setting.exceptions.filter(({ state }) => state === 'ended').length
+	const ending = setting.exceptions.filter(({ state }) => state === 'endsSoon').length
+	if (ended > 0) return { lamp: 'stop', text: `${name} · ${counted(ended)} ended` }
+	if (ending > 0) return { lamp: 'wait', text: `${name} · ${counted(ending)} ending soon` }
+	return { lamp: 'ok', text: setting.exceptions.length === 0 ? `${name} · no exceptions` : `${name} · ${counted(setting.exceptions.length)}` }
 }

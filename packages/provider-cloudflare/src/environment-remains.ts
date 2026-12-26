@@ -179,7 +179,7 @@ export async function accountBuckets(
 	let cursor: string | undefined
 	do {
 		const url = new URL(`${accountUrl(options)}/r2/buckets`)
-		url.searchParams.set('name_contains', prefix)
+		if (prefix !== '') url.searchParams.set('name_contains', prefix)
 		url.searchParams.set('per_page', String(BUCKETS_PER_PAGE))
 		if (cursor !== undefined) url.searchParams.set('cursor', cursor)
 		const envelope = await cloudflareEnvelope(options, what, url.toString(), { method: 'GET', bucketJurisdiction: jurisdiction, signal })

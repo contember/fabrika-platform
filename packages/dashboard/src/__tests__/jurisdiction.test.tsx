@@ -48,12 +48,14 @@ const render = (node: ReactNode): string => {
 }
 
 describe('the data jurisdiction view', () => {
-	test('the tile names what lies outside before anything else, and an unread store is not outside', () => {
-		expect(jurisdictionSummary(answer({ resources: [HELD, FILES, UNKNOWN] }))).toEqual({ lamp: 'stop', text: 'EU · 1 outside' })
-		expect(jurisdictionSummary(answer({ resources: [HELD, UNKNOWN] }))).toEqual({ lamp: 'wait', text: 'EU · 1 unknown' })
-		expect(jurisdictionSummary(answer({ exceptions: [{ ...EXCEPTION, state: 'ended' }] }))).toEqual({ lamp: 'stop', text: 'EU · 1 ended exception' })
-		expect(jurisdictionSummary(answer({ resources: [HELD] }))).toEqual({ lamp: 'ok', text: 'EU · everything inside' })
-		expect(jurisdictionSummary(answer({ jurisdiction: null }))).toEqual({ lamp: 'idle', text: 'None stated' })
+	test('the tile says the setting and the exception that asks for a person first, and claims nothing of the stores', () => {
+		const tile = (jurisdiction: string | null, ...states: JurisdictionReport['exceptions'][number]['state'][]) =>
+			jurisdictionSummary({ setting: { jurisdiction, exceptions: states.map((state) => ({ ...EXCEPTION, state })) } })
+		expect(tile('eu', 'inForce', 'endsSoon', 'ended')).toEqual({ lamp: 'stop', text: 'EU · 1 exception ended' })
+		expect(tile('eu', 'inForce', 'endsSoon')).toEqual({ lamp: 'wait', text: 'EU · 1 exception ending soon' })
+		expect(tile('eu', 'inForce', 'inForce')).toEqual({ lamp: 'ok', text: 'EU · 2 exceptions' })
+		expect(tile(null)).toEqual({ lamp: 'idle', text: 'None stated' })
+		expect(jurisdictionSummary({ setting: null })).toEqual({ lamp: 'idle', text: 'Not reported by the provider' })
 	})
 
 	test('lists each store with its place, the outside one first, the exceptions and what is not covered', () => {
@@ -73,7 +75,8 @@ describe('the data jurisdiction view', () => {
 	})
 
 	test('an application shows its exceptions, and no section without one', () => {
-		expect(render(<JurisdictionExceptionsSection exceptions={[{ env: 'prod', ...EXCEPTION }]} />)).toContain('workers-logs')
-		expect(render(<JurisdictionExceptionsSection exceptions={[]} />)).toBe('')
+		expect(render(<JurisdictionExceptionsSection read={{ data: [{ env: 'prod', ...EXCEPTION }], problem: null }} />)).toContain('workers-logs')
+		expect(render(<JurisdictionExceptionsSection read={{ data: [], problem: null }} />)).toBe('')
+		expect(render(<JurisdictionExceptionsSection read={{ data: null, problem: 'unavailable' }} />)).toContain('could not be read')
 	})
 })

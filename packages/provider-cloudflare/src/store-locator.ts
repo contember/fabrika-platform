@@ -11,7 +11,7 @@ const databasesSchema = z.array(z.object({ uuid: z.string(), name: z.string() })
 const namedSchema = z.object({ name: z.string() }).passthrough()
 
 /** Where buckets are looked for, none first: a bucket there may hold data that one of the same name inside would hide. */
-const BUCKET_JURISDICTIONS = [null, 'eu', 'us'] as const
+export const BUCKET_JURISDICTIONS = [null, 'eu', 'us'] as const
 
 /** Where Cloudflare says a store lies; null when the account holds none of that name. */
 type Located = { readonly jurisdiction: string | null } | null
