@@ -21,6 +21,15 @@ const Grant = z.strictObject({ allowed: z.boolean() })
 const WiderBearer = z.strictObject({ token: z.string(), path: z.optional(z.string()) })
 const Forwarded = z.strictObject({ status: z.int() })
 
+/** What a relay's first step answers: the session's context, or a refusal. */
+const Session = { tenant: z.string(), resources: z.array(z.strictObject({ id: z.uuid(), name: z.string() })).max(200) }
+const Refused = z.strictObject({ ok: z.literal(false) })
+const Opened = z.union([z.strictObject({ ok: z.literal(true), context: z.strictObject(Session) }), Refused])
+const OpenedVerified = z.union([
+	z.strictObject({ ok: z.literal(true), context: z.strictObject({ ...Session, verifiedIds: z.array(z.uuid()) }) }),
+	Refused,
+])
+
 type Method = 'DELETE' | 'GET' | 'PATCH' | 'POST' | 'PUT'
 type Action = 'crm.read' | 'crm.write'
 
@@ -87,6 +96,17 @@ function groupSnapshot(): AccessSnapshot {
 		relay: r.mutation({ output: Grant, access: { public: true }, actions: ['crm.read'] }).handle(() => ({ allowed: true })),
 	}))
 	const contract = app.contract((c) => ({ api: c.rpc('/api', { ok }), upstream: c.rpc('/upstream', upstream) }))
+	return { version: 1, contract: compileContract(contract, tables), migrations: [], checker: '0.0.0' }
+}
+
+/** A relay whose step `open` answers a union, with or without the context field `verifiedIds`. */
+function sessionSnapshot(verified: boolean): AccessSnapshot {
+	const refuse = () => ({ ok: false as const })
+	const open = verified
+		? app.step({ input: Bearer, output: OpenedVerified }).handle(refuse)
+		: app.step({ input: Bearer, output: Opened }).handle(refuse)
+	const gateway = app.relay('/gateway', { methods: ['GET'], actions: ['crm.read'], steps: { open } }).handle(answer)
+	const contract = app.contract((c) => ({ api: c.rpc('/api', { ok }), gateway }))
 	return { version: 1, contract: compileContract(contract, tables), migrations: [], checker: '0.0.0' }
 }
 
@@ -179,6 +199,18 @@ describe('a relay in the approval diff', () => {
 		expect(classifyAccess(snapshot({}), snapshot({ widerInput: true, authorizeMs: 20_000 })).changes).toEqual([
 			{ effect: 'widens', line: 'Relay `upstream` step `authorize` input gains field `path`' },
 			{ effect: 'widens', line: 'Relay `upstream` step `authorize` time limit changes from 10 s to 20 s' },
+		])
+	})
+
+	test('a field removed or added deep in a union a step answers is named, and both widen', () => {
+		expect(classifyAccess(sessionSnapshot(true), sessionSnapshot(false)).changes).toEqual([
+			{
+				effect: 'widens',
+				line: 'Relay `gateway` step `open` output `(ok: true).context` loses field `verifiedIds` (any change inside a union counts as widening)',
+			},
+		])
+		expect(classifyAccess(sessionSnapshot(false), sessionSnapshot(true)).changes).toEqual([
+			{ effect: 'widens', line: 'Relay `gateway` step `open` output `(ok: true).context` gains field `verifiedIds`' },
 		])
 	})
 
