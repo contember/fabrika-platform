@@ -22,6 +22,12 @@ export interface FakeCloudflareAccount {
 	 */
 	readonly d1?: ReadonlyArray<{ readonly uuid: string; readonly name: string }>
 	readonly r2?: readonly string[]
+	/** Buckets in `eu` beside one of the same name in `r2`. */
+	readonly r2Twins?: readonly string[]
+	/** The workflows of the account by name; absent, none. */
+	readonly workflows?: readonly string[]
+	/** The jurisdiction of a database, bucket, queue or workflow, by `<kind>:<name>` (a database also by its uuid); one not named is in none. */
+	readonly jurisdictions?: Readonly<Record<string, string>>
 	readonly queues?: ReadonlyArray<
 		{
 			readonly queue_name: string
@@ -143,10 +149,35 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 			const name = parsed.searchParams.get('name') ?? ''
 			return Promise.resolve(answer((account.d1 ?? []).filter((database) => database.name.includes(name))))
 		}
+		const database = /^\/accounts\/[^/]+\/d1\/database\/([^/]+)$/.exec(path)
+		if (database !== null) {
+			const found = (account.d1 ?? []).find((item) => item.uuid === decodeURIComponent(database[1] ?? ''))
+			if (found !== undefined) {
+				return Promise.resolve(
+					answer({
+						...found,
+						jurisdiction: account.jurisdictions?.[`d1_database:${found.uuid}`] ?? account.jurisdictions?.[`d1_database:${found.name}`] ?? null,
+					}),
+				)
+			}
+		}
+		const workflow = /^\/accounts\/[^/]+\/workflows\/([^/]+)$/.exec(path)
+		if (workflow !== null) {
+			const name = decodeURIComponent(workflow[1] ?? '')
+			return Promise.resolve(
+				(account.workflows ?? []).includes(name)
+					? answer({ name, jurisdiction: account.jurisdictions?.[`workflow:${name}`] ?? null })
+					: Response.json({ success: false, errors: [{ code: 10200, message: 'workflow.not_found' }], result: null }, { status: 404 }),
+			)
+		}
+		// R2 answers only the buckets of the jurisdiction the header names, or those in none.
+		const asked = new Headers(init.headers).get('cf-r2-jurisdiction')
+		const buckets = (account.r2 ?? []).filter((name) => (account.jurisdictions?.[`r2_bucket:${name}`] ?? null) === asked)
+			.concat(asked === 'eu' ? account.r2Twins ?? [] : [])
 		if (/^\/accounts\/[^/]+\/r2\/buckets$/.test(path)) {
 			// Paged as R2 pages it: a cursor in `result_info` until the last page, which has none.
 			const contains = parsed.searchParams.get('name_contains') ?? ''
-			const names = (account.r2 ?? []).filter((name) => name.includes(contains))
+			const names = buckets.filter((name) => name.includes(contains))
 			const start = Number(parsed.searchParams.get('cursor') ?? '0')
 			const end = start + (account.r2PerPage ?? Number(parsed.searchParams.get('per_page') ?? '20'))
 			return Promise.resolve(
@@ -163,9 +194,16 @@ export function fakeCloudflareApi(account: FakeCloudflareAccount = {}): Cloudfla
 		if (bucket !== null) {
 			const name = decodeURIComponent(bucket[1] ?? '')
 			return Promise.resolve(
-				(account.r2 ?? []).includes(name)
+				buckets.includes(name)
 					? answer({ name, creation_date: '2026-01-01T00:00:00Z' })
 					: Response.json({ success: false, errors: [{ code: 10006, message: 'The specified bucket does not exist.' }], result: null }, { status: 404 }),
+			)
+		}
+		const queue = /^\/accounts\/[^/]+\/queues\/q-([^/]+)$/.exec(path)
+		if (queue !== null) {
+			const name = decodeURIComponent(queue[1] ?? '')
+			return Promise.resolve(
+				answer({ queue_id: `q-${name}`, queue_name: name, jurisdiction: account.jurisdictions?.[`queue:${name}`] ?? null }),
 			)
 		}
 		const lookedUp = parsed.searchParams.get('name')

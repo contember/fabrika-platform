@@ -571,6 +571,15 @@ this one import.
   bucket's location (`filesLocation`, else the hint) goes on the application Worker as the plain var
   `FABRIKA_APPLICATION_LOCATION_HINT` on every object-runtime release (an older framework ignores it), and `@fabrika/app` passes it on `get(id, { locationHint })`; a deploy
   without it drops the var with the version's vars.
+- **An application deploy is held to the installation's data jurisdiction** (ADR-0113, `src/application-jurisdiction.ts`).
+  Control sends it in the strict approved access (`dataJurisdiction`, and `objectJurisdiction` as it recorded it), never
+  at the job's top level, which an older runner reads loosely. `heldWorker` asks for every store inside unless an exception
+  in force names it, `assertHeldGeneration` checks the generated configs like the bounds do, twice, and
+  `assertHeldResources` reads where every existing store lies, those the state records and the files bucket included, which
+  `assertResourcesOwned` skips. A new kind of storage is added to all three. A bucket of one name is looked for outside
+  first: one inside would hide it. `assertObjectJurisdiction` refuses a release below `OBJECT_JURISDICTION_SINCE`
+  (`src/jurisdiction-gate.ts`) for objects recorded in a jurisdiction, whatever the setting says now. The build sandbox
+  never gets the exceptions: they name people and stores.
 - **The file retention takes the same path** (`FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`, `parseFileRetention`): whole
   days from 30 to 365, unset the default 60, anything else fails the Control stage. Control always sends it
   (`CloudflareRunnerJob.fileRetentionDays`), and `withApplicationRuntime` writes it as the plain var

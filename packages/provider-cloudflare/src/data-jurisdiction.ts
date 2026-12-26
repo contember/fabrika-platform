@@ -25,6 +25,12 @@ export interface JurisdictionException {
 	readonly until: string
 }
 
+/** A jurisdiction in force, as a deploy gets it. */
+export interface DataJurisdictionInForce {
+	readonly jurisdiction: DataJurisdiction
+	readonly exceptions: readonly JurisdictionException[]
+}
+
 /** What the file states; `jurisdiction: null` ends one that was set. */
 export interface DataJurisdictionSetting {
 	readonly jurisdiction: DataJurisdiction | null
@@ -72,27 +78,30 @@ const isDay = (value: string): boolean => {
 
 const written = z.string().trim().min(1, 'must not be empty').regex(/^\P{Cc}*$/u, 'must be one line')
 
+const exceptionsSchema = z.array(
+	z.object({
+		resource: z.string().refine(isExceptionResource, 'names no resource the platform knows'),
+		reason: written,
+		by: written,
+		until: z.string().refine(isDay, 'must be a day such as 2027-01-31'),
+	}).strict(),
+).superRefine((exceptions, context) => {
+	const seen = new Set<string>()
+	for (const [index, { resource }] of exceptions.entries()) {
+		if (seen.has(resource)) {
+			context.addIssue({ code: z.ZodIssueCode.custom, path: [index, 'resource'], message: `repeats ${resource}` })
+		}
+		seen.add(resource)
+	}
+})
+
 const settingSchema = z.object({
 	jurisdiction: z.enum(DATA_JURISDICTIONS).nullable(),
-	exceptions: z.array(
-		z.object({
-			resource: z.string().refine(isExceptionResource, 'names no resource the platform knows'),
-			reason: written,
-			by: written,
-			until: z.string().refine(isDay, 'must be a day such as 2027-01-31'),
-		}).strict(),
-	).default([]),
-})
-	.strict()
-	.superRefine(({ exceptions }, context) => {
-		const seen = new Set<string>()
-		for (const [index, { resource }] of exceptions.entries()) {
-			if (seen.has(resource)) {
-				context.addIssue({ code: z.ZodIssueCode.custom, path: ['exceptions', index, 'resource'], message: `repeats ${resource}` })
-			}
-			seen.add(resource)
-		}
-	})
+	exceptions: exceptionsSchema.default([]),
+}).strict()
+
+/** `DataJurisdictionInForce` as a deploy job carries it. */
+export const dataJurisdictionInForceSchema = z.object({ jurisdiction: z.enum(DATA_JURISDICTIONS), exceptions: exceptionsSchema }).strict()
 
 /** Every object key in `value`, a repeated one once: `JSON.parse` keeps the last. */
 const keyCount = (value: unknown): number => {
@@ -133,7 +142,7 @@ const place = (actual: string | null): string => actual === null ? 'in no jurisd
  * object by id only when the caller asks for the environment's name.
  */
 export const judgeJurisdiction = (
-	setting: { readonly jurisdiction: DataJurisdiction; readonly exceptions: readonly JurisdictionException[] },
+	setting: DataJurisdictionInForce,
 	resource: string,
 	actual: string | null,
 	now: Date,

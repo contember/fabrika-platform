@@ -176,6 +176,7 @@ export async function cloudflareResult(
 		readonly nullOn?: number
 		readonly nullOnCode?: number
 		readonly codesOnly?: true
+		readonly bucketJurisdiction?: string | null
 		readonly signal: AbortSignal
 	},
 ): Promise<unknown> {
@@ -244,6 +245,8 @@ export async function cloudflareEnvelope(
 		 * suspension, an environment's removal) carries no text of the provider's.
 		 */
 		readonly codesOnly?: true
+		/** R2 keeps the buckets of each jurisdiction apart: without it a request sees only those in none. */
+		readonly bucketJurisdiction?: string | null
 		readonly signal: AbortSignal
 	},
 ): Promise<z.infer<typeof envelopeSchema> | null> {
@@ -252,6 +255,7 @@ export async function cloudflareEnvelope(
 		headers: {
 			authorization: `Bearer ${options.apiToken}`,
 			...(init.json === undefined ? {} : { 'content-type': 'application/json' }),
+			...(init.bucketJurisdiction === undefined || init.bucketJurisdiction === null ? {} : { 'cf-r2-jurisdiction': init.bucketJurisdiction }),
 		},
 		...(init.body === undefined ? {} : { body: init.body }),
 		...(init.json === undefined ? {} : { body: JSON.stringify(init.json) }),

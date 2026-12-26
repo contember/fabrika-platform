@@ -955,6 +955,24 @@ release that does not read the var ignores it. An unknown value fails the Contro
 variable up after `init` is re-run (the workflow passes it); new environments get the hint on their first deploy after
 the Control stage that follows.
 
+**An installation with a data jurisdiction** ([ADR-0113](../decisions/0113-an-installation-holds-every-application-to-its-data-jurisdiction.md))
+holds every application deploy to it. Control sends the jurisdiction, the exceptions that may name the deployment, and
+the jurisdiction its objects were created in, inside the approved access, so an older runner refuses the job. The deployer
+then asks for every D1 database, R2 bucket, queue, workflow and container inside, writes
+`FABRIKA_APPLICATION_JURISDICTION` instead of the location hint, and turns traces off, and logs too without the
+exception `workers-logs`. It refuses the deploy, before anything is created:
+
+- when a store it binds, or a queue it only names, lies elsewhere without an exception in force, or cannot be read;
+- when an exception names a store that does not exist (it would be created outside) or that already lies inside;
+- when a KV namespace or a Postgres database has no exception, since neither has a jurisdiction Fabrika can read;
+- when the environment's objects are recorded in no jurisdiction and have no exception;
+- when the objects are in a jurisdiction and the application's framework is older than `OBJECT_JURISDICTION_SINCE`. This
+  one holds for a rollback too, and after the setting ended: that release would open other, empty objects.
+
+An exception ends with its `until` day (UTC), and from 30 days before it every deploy ends with a notice. The refusal names the
+resource as the exception has to: `r2_bucket:prod-notes-files`. An installation without the setting asks for nothing and
+reads nothing more.
+
 `FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`, another variable of the GitHub Environment, is how many days a deleted
 application file's bytes outlive its row: a whole number from 30 to 365, 60 when unset. Control carries it as a Worker
 var and sends it with every application deploy, which writes it on the application Worker as the plain var
