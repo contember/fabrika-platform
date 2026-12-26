@@ -8,7 +8,7 @@ import type { ProviderDatabaseExportInput, ProviderDatabaseExportStatus } from '
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { suspendAppEnvUseCase } from '../api/registry/suspension'
-import { BACKUP_FAILING_REPORT_S, BACKUP_INTERVAL_S, BACKUP_RETRY_S, type BackupScheduleDeps, runBackupSchedule } from '../backups'
+import { BACKUP_FAILING_REPORT_S, BACKUP_INTERVAL_S, BACKUP_RETRY_S, type BackupScheduleDeps, inPassOrder, runBackupSchedule } from '../backups'
 import {
 	BACKUP_FAILED_CODE,
 	BACKUP_SUPERSEDED_CODE,
@@ -22,7 +22,7 @@ import {
 	startMaintenance,
 	startRecovery,
 } from '../data-operations'
-import { type ControlRepositories, createControlRepositories } from '../db'
+import { type ControlRepositories, createControlRepositories, type DataOperationRow } from '../db'
 import { acquireLease, runLeaseKey } from '../lease'
 import { createHarness } from './helpers/harness'
 import { allowAllAuth } from './helpers/iam'
@@ -199,9 +199,24 @@ for (const backend of backends) {
 					return new Response(null)
 				},
 			}
+			/** Records a running restore of `env` whose driver is gone. */
+			const restoring = async (env: string, step: 'list' | 'restrict', targetMode: 'open' | 'read-only') => {
+				const lease = await acquireLease(deps.lock, runLeaseKey(APP, env))
+				if (lease === null) throw new Error('the lease is held')
+				const id = uuidv7()
+				const generation = await b.repositories.dataOperations.allocateGeneration(APP, env)
+				const restore = { at: '2027-01-15T07:00:00.000Z', original: 'application', clone: `application-${id}` }
+				const operation = await b.repositories.dataOperations.create(
+					{ id, appId: APP, env, kind: 'restore', step, targetMode, generation, actor: 'user:test', restore },
+					lease.fence(),
+				)
+				await lease.release()
+				if (operation === null) throw new Error('the restore was not recorded')
+				return operation
+			}
 			const pass = () => runBackupSchedule(deps)
 			const backups = async (env = ENV) => [...(await b.repositories.backups.listForEnvironment(APP, env, { limit: 50 }))]
-			return { b, fake, exports, events, deps, environment, pass, backups }
+			return { b, fake, exports, events, deps, environment, restoring, pass, backups }
 		}
 
 		const ingestConfig = async (b: Backend): Promise<void> => {
@@ -383,6 +398,96 @@ for (const backend of backends) {
 			expect(await w.pass()).toMatchObject({ failed: 1, started: 1 })
 			const [first, second] = [await w.backups(ENV), await w.backups('staging')]
 			expect([...first, ...second].map((backup) => backup.error_code).sort()).toEqual(['export_not_started', null])
+		})
+
+		test("a restore that takes a whole pass holds up neither another environment's backup nor its failure report", async () => {
+			const w = await world()
+			await ingestConfig(w.b)
+			await w.environment('stage')
+			await w.b.db.prepare('UPDATE app_envs SET created_at = ? WHERE app_id = ?').bind(T0, APP).run()
+			await w.restoring('stage', 'restrict', 'read-only')
+			let asked = 0
+			w.fake.fault = (sent) => {
+				if (sent.env === 'prod') return 'down'
+				asked++
+				seconds += 4 * 60 + 1
+				return 'down'
+			}
+			for (const end = T0 + 40 * HOUR; seconds < end; seconds += 59) await w.pass()
+			expect(asked).toBeGreaterThan(100)
+			// The environment is reported once its missing backup is 36 hours old, in the first pass of each hour.
+			expect(w.events[0]).toContain('the backups of crm/prod cannot start; it has no good backup')
+
+			w.fake.fault = (sent) => {
+				if (sent.env === 'stage') seconds += 4 * 60 + 1
+				return sent.env === 'stage' ? 'down' : undefined
+			}
+			w.exports.outcome = { state: 'succeeded' }
+			for (let pass = 0; pass < 4; pass++) await w.pass()
+			expect(await w.backups()).toMatchObject([{ state: 'succeeded', rehearsal: 'passed' }])
+		})
+
+		test('beside a restore, an environment that hangs does not take the turn of the next one, and the backups send nothing past their share', async () => {
+			const w = await world()
+			await w.environment('aaa')
+			await w.environment('stage')
+			await w.restoring('stage', 'restrict', 'read-only')
+			w.exports.outcome = { state: 'succeeded' }
+			const asked = { aaa: 0, stage: 0 }
+			let lastSent = 0
+			w.fake.fault = (sent) => {
+				// In a pass that begins with the backups, whose slot is even.
+				if (sent.env !== 'stage' && Math.floor(seconds / PASS) % 2 === 0) lastSent = Math.max(lastSent, seconds % PASS)
+				if (sent.env === 'aaa') {
+					asked.aaa++
+					seconds += 2 * 60
+					return 'down'
+				}
+				if (sent.env === 'stage') {
+					asked.stage++
+					seconds += 4 * 60 + 1
+					return 'down'
+				}
+				if (sent.op === 'import') seconds += 50
+				return undefined
+			}
+			let passes = 0
+			for (; passes < 40 && (await w.backups())[0]?.state !== 'succeeded'; passes++) {
+				seconds = (Math.floor(seconds / PASS) + 1) * PASS
+				await w.pass()
+			}
+			expect(await w.backups()).toMatchObject([{ state: 'succeeded', rehearsal: 'passed' }])
+			expect(asked.aaa).toBeGreaterThan(1)
+			expect(asked.stage).toBeGreaterThanOrEqual(passes / 2)
+			// A minute of the running backups, whose last request takes 50 seconds, and then the due ones.
+			expect(lastSent).toBeLessThan(2 * 60)
+		})
+
+		test('an environment closed to its users is carried on before one that serves, and one environment keeps the order of its operations', async () => {
+			const w = await world()
+			await w.environment('stage')
+			await w.environment('eu')
+			const serving = await w.restoring('stage', 'list', 'open')
+			const closed = await w.restoring('eu', 'restrict', 'read-only')
+			const sent: string[] = []
+			w.fake.fault = (request) => {
+				if (request.env !== ENV) sent.push(request.env)
+				return 'down'
+			}
+			await w.pass()
+			expect(sent[0]).toBe('eu')
+
+			// The serving environment's two in order, behind both of the closed one, whose own first one serves again.
+			const later = { ...serving, id: uuidv7() }
+			const listing = { ...serving, id: uuidv7(), env: closed.env }
+			const order = (running: readonly DataOperationRow[]) => inPassOrder(running).map((operation) => operation.id)
+			expect(order([serving, listing, later, closed])).toEqual([listing.id, closed.id, serving.id, later.id])
+			// Until its last step a restore refuses its users something, also where it is to end `open`.
+			const last: readonly DataOperationRow['step'][] = ['serve', 'revert', 'open']
+			for (const step of last) {
+				const ending: DataOperationRow = { ...closed, target_mode: 'open', step }
+				expect(order([serving, ending])).toEqual([ending.id, serving.id])
+			}
 		})
 
 		test('an environment whose backup cannot start is reported hourly, unless a person closed it', async () => {

@@ -27,7 +27,7 @@ import { DATA_IMPORT_SINCE } from '../approval/floors'
 import type { RequestExecutionContext } from '../approval/requests/kind'
 import { startDataOperationKind } from '../approval/requests/kinds/data'
 import { approvedSnapshot } from '../approval/snapshot'
-import { runBackupSchedule } from '../backups'
+import { BACKUP_PASS_MS, runBackupSchedule } from '../backups'
 import { IMPORT_UPLOAD_WINDOW_MS, importDumpKeys } from '../data-import'
 import {
 	advanceDataOperation,
@@ -261,6 +261,9 @@ const backends: { name: string; skip: boolean; open(): Promise<Backend> }[] = [
  * running, fail after the new version went live, or refuse it before accepting it.
  */
 type Verdict = 'succeeded' | 'failed' | 'failed_live' | 'not_accepted'
+
+/** How often Control's maintenance pass runs. */
+const PASS_EVERY_MS = 5 * 60 * 1000
 
 for (const backend of backends) {
 	describe.skipIf(backend.skip)(`a side restore (${backend.name})`, () => {
@@ -602,6 +605,100 @@ for (const backend of backends) {
 			expect(await f.operations()).toMatchObject([{ id, state: 'running', step: 'list' }])
 			await f.locks.release(runLeaseKey(APP, ENV), 'someone-else')
 			expect(await pass()).toMatchObject({ resumed: 1, succeeded: 1 })
+		})
+
+		test('a restore that needs several passes ends, and dumps no part again, also one longer than a pass', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			let ms = NOW * 1000
+			const times = new Map<string, number>()
+			f.fake.fault = (sent) => {
+				ms += 500
+				if (sent.op !== 'export' && sent.op !== 'import') return undefined
+				// What reads or writes rows takes long; a part the importer holds is answered from its receipt.
+				if (sent.part === undefined) {
+					if (sent.op === 'import' && sent.step === 'verify') ms += 50_000
+					return undefined
+				}
+				const request = `${sent.op} ${sent.op === 'import' ? `${sent.object} ` : ''}${sent.step} ${sent.part}`
+				const before = times.get(request) ?? 0
+				times.set(request, before + 1)
+				if (sent.op === 'export' && sent.part === 2) ms += BACKUP_PASS_MS
+				else if (sent.op === 'export' || before === 0) ms += 50_000
+				return undefined
+			}
+			const pass = () =>
+				runBackupSchedule({
+					...f.deps(),
+					clock: () => ms,
+					wait: (waited) => {
+						ms += waited
+						return Promise.resolve()
+					},
+					repositories: f.b.repositories,
+					provider: f.provider,
+				})
+			let passes = 0
+			for (; passes < 60 && (await f.operations())[0]?.state === 'running'; passes++) await pass()
+			expect(passes).toBeGreaterThan(4)
+			expect((await f.operations()).find((operation) => operation.id === id)).toMatchObject({ state: 'succeeded' })
+			expect(f.mode(restoreClone(id))?.mode).toBe('open')
+			// Each of the two backups, the freeze's and the original's after the rewind, sends a part once and rehearses it once.
+			const backups = [
+				'export part 1',
+				'export part 2',
+				'export part 3',
+				...['part 1', 'part 2', 'part 3', 'link 2'].map((step) => `import rehearsal ${step}`),
+			]
+			expect([...times].filter(([request]) => !request.includes(restoreClone(id)))).toEqual(backups.map((request) => [request, 2]))
+		})
+
+		test('a restore whose verification needs most of a pass ends while the start of another backup hangs in every pass', async () => {
+			const f = await open()
+			await f.deployFirst()
+			await f.b.repositories.registry.upsertAppEnv(providerEnvironment(APP, 'aaa', { domain: 'aaa.crm.example.com' }))
+			for (const column of ['published_run_id', 'published_snapshot_json']) {
+				await f.b.db.prepare(`UPDATE app_envs SET ${column} = (SELECT ${column} FROM app_envs WHERE env = ?) WHERE env = 'aaa'`).bind(ENV).run()
+			}
+			const id = await f.start()
+			let ms = NOW * 1000
+			let hung = 0
+			let lastSent = 0
+			f.fake.fault = (sent) => {
+				ms += 500
+				if (sent.env === 'aaa') {
+					hung++
+					ms += 120_000
+					return 'down'
+				}
+				// In a pass that begins with the backups, whose slot is even.
+				if (Math.floor(ms / PASS_EVERY_MS) % 2 === 0) lastSent = Math.max(lastSent, ms % PASS_EVERY_MS)
+				if (sent.op === 'import' && sent.step === 'verify') ms += 90_000
+				return undefined
+			}
+			const never = () => Promise.reject(new Error('no backup starts'))
+			let passes = 0
+			for (; passes < 30 && (await f.operations())[0]?.state === 'running'; passes++) {
+				ms = (Math.floor(ms / PASS_EVERY_MS) + 1) * PASS_EVERY_MS
+				await runBackupSchedule({
+					...f.deps(),
+					now: () => Math.floor(ms / 1000),
+					clock: () => ms,
+					wait: (waited) => {
+						ms += waited
+						return Promise.resolve()
+					},
+					repositories: f.b.repositories,
+					provider: f.provider,
+					databaseExports: { start: never, status: never, stop: never, partsKey: () => 'parts.json' },
+				})
+			}
+			expect(hung).toBeGreaterThan(1)
+			// So a request of two minutes, the longest, ends before the next pass, which would find the environment busy.
+			expect(lastSent).toBeGreaterThan(2 * 60_000)
+			expect(lastSent).toBeLessThanOrEqual(3 * 60_000 + 1_000)
+			expect((await f.operations()).find((operation) => operation.id === id)).toMatchObject({ state: 'succeeded' })
 		})
 
 		test('a recovery that resumes a restore is only recorded, and the pass drives it with the restore under it to the end', async () => {
