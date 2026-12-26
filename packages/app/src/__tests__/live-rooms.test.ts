@@ -420,6 +420,11 @@ describe('the way in', () => {
 			const { principal, external } = page.connection()
 			return other.admit({ principal, external, startedAt: hub.now(), until: hub.now() + 9_000, room: hub.roomOf('thread'), name: 'thread' })
 		}],
+		['decided under another contract', (hub, page) => {
+			const { principal, external } = page.connection()
+			const given = { principal, external, startedAt: hub.now(), until: hub.now() + 9_000, room: hub.roomOf('thread'), name: 'thread' }
+			return anotherContract.admit(given)
+		}],
 		[
 			'made of a grant of what changed',
 			(hub) => keys.sign({ principal: 'ann', external: false, startedAt: hub.now(), until: hub.now() + 9_000, topics: [] }),

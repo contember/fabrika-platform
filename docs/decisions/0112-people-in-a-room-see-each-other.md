@@ -51,9 +51,10 @@ online: { action: 'people.list' },
 - The answer is a grant in the body, for this room and this person: a minute at most, and no longer than the token or
   the row that gives the person the access. It is encrypted under a key of its own purpose, so it is no grant of ADR-0106
   and says nothing to whoever reads it. The page sends it over its connection (`join`) and asks for the next one before it ends.
-- `online` is a global grant of its action, and never for an external person.
+- `online` is a global grant of its action, so none that is held through a relation only, and never for an external person.
 - The hub takes a grant only for the person and the affiliation of the connection, and only one decided later than the last
-  end of that person's access by the difference that two clocks may have. When a grant runs out the hub puts the page out.
+  end of that person's access by the difference that two clocks may have. It takes none decided under another contract, as
+  ADR-0106 has it for the grants of a query. When a grant runs out the hub puts the page out.
 
 ### What is kept
 
