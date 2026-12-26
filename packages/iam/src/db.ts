@@ -22,6 +22,7 @@ import { RevocationRepository } from './repositories/revocations'
 import { ScimRepository } from './repositories/scim'
 import { SecondFactorRepository } from './repositories/second-factors'
 import { SessionRepository } from './repositories/sessions'
+import { SignOutRepository } from './repositories/sign-outs'
 import { TerminalRepository } from './repositories/terminals'
 import { WorkloadRepository } from './repositories/workloads'
 
@@ -99,6 +100,7 @@ export {
 	sessionTerminal,
 	type SignedInSessionRow,
 } from './repositories/sessions'
+export { type AppSignOutRow, SignOutRepository } from './repositories/sign-outs'
 export {
 	DEFAULT_TERMINAL_SESSION_TTL_SECONDS,
 	MAX_TERMINAL_SESSION_TTL_SECONDS,
@@ -108,7 +110,7 @@ export {
 	TerminalRepository,
 	type TerminalRow,
 } from './repositories/terminals'
-export { type AppWorkloadRow, type WorkloadPrincipalRow, WorkloadRepository } from './repositories/workloads'
+export { type AppWorkloadRow, type WorkloadDeclaration, type WorkloadPrincipalRow, WorkloadRepository } from './repositories/workloads'
 
 /** IAM persistence capabilities selected together by a runtime composition root. */
 export interface IamRepositories {
@@ -137,6 +139,7 @@ export interface IamRepositories {
 	githubAccounts: GitHubAccountRepository
 	scim: ScimRepository
 	revocations: RevocationRepository
+	signOuts: SignOutRepository
 }
 
 /**
@@ -179,6 +182,7 @@ export function createIamRepositories(
 		githubAccounts: replacements.githubAccounts ?? new GitHubAccountRepository(db, writer),
 		scim: replacements.scim ?? new ScimRepository(db, writer),
 		revocations: replacements.revocations ?? new RevocationRepository(db),
+		signOuts: replacements.signOuts ?? new SignOutRepository(db, writer),
 	}
 }
 

@@ -275,6 +275,7 @@ src/
     statics.ts        the SPA and link mounts' answers, shared by dispatch and the Worker (answerStatic, ADR-0065 §9)
     capability.ts     Ref, Within, createCapabilityIssuer (a mint and its CapabilityAuthority)
     membership.ts     creates, ctx.members and ctx.links: requests to IAM through IamMembership
+    sign-outs.ts      ctx.signOuts: a mutation's request to end a person's sessions, and the job that finishes it
     terminals.ts      ctx.terminals: the identifications at a terminal (ADR-0067), asked of IAM with the request's credential
     anonymous.ts      the bounded body read, the share bootstrap
     client-address.ts a public procedure's client bucket (`X-Fabrika-Client-Ip` only)
@@ -882,6 +883,12 @@ vocabulary (`packages/db/CLAUDE.md`).
   same, so change them together. A `Ref` passed to IAM must be this request's, for the
   endpoint's own dimension and action. A webhook gets neither; a job gets `ctx.links` only as Jobs says. A directory
   does not need the transport to boot: without one only its `list()` and `get()` calls answer 503.
+- **`ctx.signOuts` ends sessions once per request** (ADR-0104 §6, `implement/sign-outs.ts`). `start` writes the framework's row
+  (`@fabrika/db`'s `sign-out-requests.ts`) in the invocation's transaction and asks IAM with the caller's token for two
+  seconds; anything but an answer is `pending`. `finish` reads whom the request names from that row, never from the job's
+  code, asks with the job's token and settles the row under the job's fence. The rules over `signsOut` are one module,
+  `contract/sign-outs.ts`, asked by `build.ts` and `artifact-schema.ts` alike: `session: 'live'`, the action of
+  `members.signOut`, a job that finishes, and no such job where nothing starts. `packages/check`'s reader and `boot.ts` (no membership transport) follow it.
 - **A link procedure re-reads the object's chain on every request** and answers 404 when
   it differs from the chain the key was issued for, so a link stops working once its
   object moves. It admits only a key of its own mount.

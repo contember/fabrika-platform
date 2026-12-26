@@ -11,6 +11,8 @@ import {
 	JOB_MAILERS,
 	type JobMailer,
 	PUBLIC_EGRESS,
+	SIGN_OUT_REACHES,
+	type SignOutReach,
 } from '@fabrika/auth-core'
 import {
 	type DataAccess,
@@ -50,6 +52,8 @@ export interface SiteDeclaration {
 	readonly clientCertificates: Readonly<Record<string, ClientCertificateVariables>>
 	/** The private services `ctx.services` reaches (ADR-0097). */
 	readonly services: readonly string[]
+	/** What `ctx.signOuts` may do about ending a person's sessions (ADR-0104 §6). */
+	readonly signsOut: SignOutReach | null
 }
 
 /** A public procedure's reach: the texts the verified signed tokens of its request carry, which name the rows it changes. */
@@ -96,6 +100,7 @@ export const NO_DECLARATION: SiteDeclaration = Object.freeze({
 	egress: Object.freeze([]),
 	clientCertificates: Object.freeze({}),
 	services: Object.freeze([]),
+	signsOut: null,
 })
 
 function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -194,6 +199,11 @@ export function parseDeclaration(where: string, declared: unknown, kind: DataKin
 	if (servicesField !== undefined && (!Array.isArray(servicesField) || services.length !== servicesField.length)) {
 		problems.push(`${where}: services is not a list of service names`)
 	}
+	const signsOutField = ownField(declared, 'signsOut')
+	const signsOut = SIGN_OUT_REACHES.find((reach) => reach === signsOutField) ?? null
+	if (signsOutField !== undefined && signsOut === null) {
+		problems.push(`${where}: signsOut is not one of ${SIGN_OUT_REACHES.join(', ')}`)
+	}
 	return Object.freeze({
 		sql: sql === 'read' || sql === 'write' ? sql : null,
 		unscoped: Object.freeze(unscoped),
@@ -206,6 +216,7 @@ export function parseDeclaration(where: string, declared: unknown, kind: DataKin
 		egress,
 		clientCertificates: parseClientCertificates(where, ownField(declared, 'clientCertificates'), problems),
 		services: Object.freeze([...new Set(services)].sort()),
+		signsOut,
 	})
 }
 
@@ -286,6 +297,7 @@ export function approvedReach(site: string, artifact: ContractArtifact): SiteDec
 				Object.fromEntries(Object.entries(reach.clientCertificates ?? {}).map(([origin, variables]) => [origin, Object.freeze({ ...variables })])),
 			),
 			services: Object.freeze([...(reach.services ?? [])]),
+			signsOut: reach.signsOut ?? null,
 		})
 }
 
@@ -313,6 +325,7 @@ function describeDeclaration(declaration: SiteDeclaration): string {
 					.map(([origin, variables]) => [origin, CLIENT_CERTIFICATE_FIELDS.map((field) => variables[field] ?? null)]),
 			}),
 		...(declaration.services.length === 0 ? {} : { services: declaration.services }),
+		...(declaration.signsOut === null ? {} : { signsOut: declaration.signsOut }),
 	})
 }
 

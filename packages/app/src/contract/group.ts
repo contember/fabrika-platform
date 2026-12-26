@@ -20,6 +20,7 @@ import type {
 	PublicContext,
 	ServicesContext,
 	SessionContext,
+	SignOutsContext,
 	SqlMode,
 	TokensContext,
 	WebhooksContext,
@@ -93,6 +94,7 @@ type OneLiteral<Is> = string extends Is ? Unavailable<"issues names one link mou
 type NoKick = {
 	readonly kicks?: Unavailable<'a query kicks no job: declare kicks on a mutation'>
 	readonly binds?: Unavailable<'a query binds no webhook: declare binds on a mutation'>
+	readonly signsOut?: Unavailable<'a query signs nobody out: declare signsOut on a mutation'>
 }
 
 /** `binds` names one webhook, as a literal. */
@@ -193,6 +195,23 @@ export type SessionField<Caller extends RpcCaller, Acc, Se> = [Acc] extends [Pub
 	: [Exclude<Caller, 'human'>] extends [never] ? { readonly session?: Se } & ([Se] extends [never] ? unknown : { readonly session: Se })
 	: { readonly session?: Unavailable<"a live session belongs to a group only people call: app.group({ callers: ['human'] }, …)"> }
 
+/**
+ * `signsOut` (ADR-0104 §6): a mutation with `session: 'live'` ends its caller's own sessions in the whole installation
+ * (`'self'`), or another of the application's people's (`'members'`), under `access: { action: <members.signOut>, app: true }`.
+ * Inferred from the optional field and then required, like a declared field.
+ */
+export type SignsOutField<K extends KitTypes, Acc, Se, So> =
+	& { readonly signsOut?: So }
+	& ([So] extends [never] ? unknown : { readonly signsOut: So & NoInfer<SignsOutCheck<K, Acc, Se, So>> })
+
+type SignsOutCheck<K extends KitTypes, Acc, Se, So> = [Se] extends [never]
+	? Unavailable<"signing a person out needs session: 'live' on the same mutation: a key never does">
+	: [So] extends ['members']
+		? K['members'] extends { readonly signOut: infer A extends string } ? Acc extends { readonly action: A; readonly app: true } ? unknown
+			: Unavailable<`signing another person out needs access: { action: '${A}', app: true }`>
+		: Unavailable<"the vocabulary names no action that signs another person out: members: { manage, list, signOut: '<action>' }">
+	: unknown
+
 /** A procedure's bounds: its body in bytes (64 KiB by default, at most 1 MiB) and its handler's time (10 s, at most 60 s). */
 export interface LimitsOption {
 	readonly maxBytes?: number
@@ -224,13 +243,15 @@ export type ProcedureContext<
 	Co = never,
 	Sv = never,
 	Se = never,
+	So = never,
 > =
 	& ([Acc] extends [PublicAccess] ? PublicContext<K, Kind, Acts[number]>
 		:
 			& EndpointContext<K, Caller, Kind, CheckedAccess<Acc>, D>
 			& WebhooksContext<Bs>
 			& CallerContext<K['caller'], Caller, Co>
-			& SessionContext<Se>)
+			& SessionContext<Se>
+			& SignOutsContext<So>)
 	& ServicesContext<Sv>
 	& KickContext<Ks>
 	& TokensContext<K, Sg>
@@ -385,6 +406,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		const Co extends false = never,
 		const Sv extends readonly string[] = never,
 		const Se extends 'live' = never,
+		const So extends 'self' | 'members' = never,
 	>(
 		def:
 			& EndpointDef<I, O, Acc, S, U, Cn, Is, K['index']>
@@ -396,6 +418,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 			& EgressField
 			& ServicesField<Sv, Acc>
 			& SessionField<Caller, Acc, Se>
+			& SignsOutField<K, Acc, Se, So>
 			& CallerOptOutField<K['caller'], [Acc] extends [PublicAccess] ? true : false, Co>,
 	): EndpointBuilder<
 		'mutation',
@@ -403,7 +426,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		O,
 		Acc,
 		Declared<S, U, Cn, Is>,
-		ProcedureContext<K, Caller, 'mutation', Acc, Acts, Declared<S, U, Cn, Is>, Ks, Bs, Sg, Co, Sv, Se>,
+		ProcedureContext<K, Caller, 'mutation', Acc, Acts, Declared<S, U, Cn, Is>, Ks, Bs, Sg, Co, Sv, Se, So>,
 		QueryArgs<Q, K['tokens']>,
 		K['tokens']
 	>
