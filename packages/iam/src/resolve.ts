@@ -234,7 +234,7 @@ export type ResolveUserResult =
 export interface UserPrincipalStore {
 	getUserByExternalId(sub: string): Promise<PrincipalRow | null>
 	getUserByEmail(email: string): Promise<PrincipalRow | null>
-	refreshUserLabel(id: string, email: string, audit?: AuditEventInput, keepsPassword?: boolean): Promise<void>
+	refreshUserLabel(id: string, email: string, audit?: AuditEventInput, passwordStaysFrom?: string | null): Promise<void>
 	claimInvitedUser(id: string, sub: string, label: string, audit?: AuditEventInput): Promise<PrincipalRow | null>
 	createUser(sub: string, email: string, audit?: (principalId: string) => AuditEventInput): Promise<PrincipalRow>
 }
@@ -297,8 +297,8 @@ export async function resolveUserPrincipal(
 		if (bySub.email !== mailbox || bySub.label !== email) {
 			try {
 				const mailboxMoved = bySub.email !== mailbox
-				const keepsPassword = bootstrapAdmins.has(mailbox) && bySub.email !== null && bootstrapAdmins.has(bySub.email)
-				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, client, bySub.id, 'iam.principal.refresh', { mailboxMoved }), keepsPassword)
+				const passwordStaysFrom = bootstrapAdmins.has(mailbox) && bySub.email !== null && bootstrapAdmins.has(bySub.email) ? bySub.email : null
+				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, client, bySub.id, 'iam.principal.refresh', { mailboxMoved }), passwordStaysFrom)
 			} catch (err) {
 				// Non-fatal: the new token email may collide with another principal's
 				// unique-email row. This user is already a known principal by sub, so a

@@ -1,6 +1,7 @@
 // A person whose identity provider names another mailbox at a sign-in keeps their access and that sign-in, and loses what a
-// move over SCIM ends too (ADR-0091): the other sessions, the pending password actions and the password login. End to end
-// through the OIDC callback, on SQLite and on Postgres when `FABRIKA_TEST_POSTGRES_URL` is set; `scim.test.ts` holds SCIM's.
+// move over SCIM ends too (ADR-0091): the other sessions, the pending password actions and the password login, which
+// an administrator named by both addresses keeps. End to end through the OIDC callback, on SQLite and on Postgres when
+// `FABRIKA_TEST_POSTGRES_URL` is set; `scim.test.ts` holds SCIM's.
 
 import { SESSION_COOKIE } from '@fabrika/auth-core'
 import type { SqlDatabase } from '@fabrika/platform'
@@ -235,13 +236,22 @@ for (const [name, engineOf, available] of engines) {
 
 		test('an administrator named by both addresses keeps the password, and loses the other sessions and the open reset', async () => {
 			const p = await person({ named: ['old', 'new'] })
-			p.provider.email = p.moved
+			p.provider.email = p.moved.toUpperCase()
 			const current = await signIn(p.iam)
 			expect(await p.state()).toEqual({ email: p.moved, password: 'enabled', credential: true, reset: false, grants: 1 })
 			expect(await p.live(p.session)).toBe(false)
 			expect(await p.live(current)).toBe(true)
 			expect(await post(p.iam, '/auth/login', { email: p.moved, password: PASSWORD })).not.toBeNull()
 			expect(await p.refreshes()).toEqual([{ mailboxMoved: true }])
+		})
+
+		test('the password stays only when the stored mailbox is the one the sign-in read', async () => {
+			const p = await person()
+			const { principals, passwords } = p.engine.repositories
+			await principals.refreshUserLabel(p.id, `elsewhere-${p.address}`)
+			await passwords.upsertCredential(p.id, await hasher.hash(PASSWORD))
+			await principals.refreshUserLabel(p.id, p.moved, undefined, p.address)
+			expect(await p.state()).toMatchObject({ email: p.moved, password: 'disabled', credential: false })
 		})
 
 		for (const only of ['old', 'new']) {

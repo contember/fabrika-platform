@@ -338,7 +338,8 @@ sessions remain active.
 
 When the identity provider names another address for a person, at an OIDC sign-in
 or over SCIM, IAM ends their other sessions and their open enrollment and reset
-links, and switches a `pending` or `enabled` password state to `disabled`. Grants
+links, and switches a `pending` or `enabled` password state to `disabled`, except
+for [an administrator named by both addresses](#first-administrator). Grants
 stay, and so does the sign-in that brought the address. Another spelling of the
 same address changes only the label. An address another person holds moves
 nothing: a sign-in goes on under the old one, and a SCIM write is refused. An
@@ -799,7 +800,8 @@ path is used for later manual enrollment. Fabrika does not store or print a
 bootstrap password.
 
 When the identity provider changes an administrator's address and both the old and the new one are named here, the
-password stays, unlike for everyone else ([Per-user state](#per-user-state)); the sessions and the open links end.
+password stays, unlike for everyone else ([Per-user state](#per-user-state)); the other sessions and the open links end.
+So name the new address before the provider changes it: the authority follows the address too.
 
 ## First machine caller
 

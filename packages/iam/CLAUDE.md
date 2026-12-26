@@ -141,7 +141,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   Postgres's is full Unicode, so `LOWER(email) = LOWER(?)` used to make the BACKEND decide whether two
   addresses were one person. `principal_email_claims` is the second lock over the same rule and moves
   with a principal whose address changes. A move to another mailbox, at an OIDC sign-in (`refreshUserLabel`) and over SCIM
-  alike, ends what `mailboxMoveChanges` (`src/repositories/mailbox-move.ts`) names; between two bootstrap mailboxes the password stays. A user's token carries `principals.email` as its `email` claim
+  alike, ends what `mailboxMoveChanges` (`src/repositories/mailbox-move.ts`) names; at a sign-in that moves between two bootstrap mailboxes the password stays. A user's token carries `principals.email` as its `email` claim
   (`mailboxClaim` in `src/tokens.ts`, on a session's and a user key's token alike), which an application reads as
   `ctx.principal.email` and mails; never put `label` there.
 - **The OIDC flight cookie is signed AND `__Host-`** (`__Host-fabrika_oidc`; `Signer.signInternal`, audience
