@@ -6,7 +6,7 @@
 // - A subscription is recorded only under its own principal: an endpoint whose row (or unexpired tombstone) names
 //   another principal is `taken`, never rebound.
 // - A replacement (a key rotation, a `pushsubscriptionchange`) names the old endpoint, and is accepted only when the
-//   old endpoint's row or tombstone names the caller; the old row goes, its cursor moves to the new one.
+//   old endpoint's row or tombstone names the caller; the old row goes, its cursor and what it read move to the new one.
 // - A push service's 404 or 410 turns the row into a tombstone (`retire`): the principal and the endpoint only, kept
 //   `tombstoneRetentionMs`, which answers nothing but a replacement's question.
 // - A principal holds at most `perPrincipal` live subscriptions: a record past it drops the oldest.
@@ -18,7 +18,8 @@
 import { runFixedStatement, type Session } from './database'
 import { QueryRefusedError } from './errors'
 import type { DialectTexts } from './job-leases'
-import { PUSH_SUBSCRIPTIONS_TABLE } from './migrations'
+import { NOTIFICATION_READS_TABLE, PUSH_SUBSCRIPTIONS_TABLE } from './migrations'
+import type { NotificationReader } from './notifications'
 
 export const PUSH_SUBSCRIPTION_LIMITS = Object.freeze({
 	/** Live subscriptions one principal holds; the next record drops the oldest. */
@@ -41,8 +42,8 @@ export interface PushSubscriptionKeys {
 /** Whose a browser's endpoint is, as the caller may learn it: its own live row, another principal's, or none (a tombstone included). */
 export type PushBinding = 'mine' | 'other' | 'unknown'
 
-/** The caller's live subscription and the newest notification the inbox answered for it, or `null` when it is not theirs. */
-export type PushInboxSubscription = { readonly cursor: string | null } | null
+/** The caller's live subscription as the inbox reads for it, or `null` when it is not theirs. */
+export type PushInboxSubscription = NotificationReader | null
 
 /** `recorded`, or why not: the endpoint is bound to another principal, or the replaced endpoint is not the caller's. */
 export type PushRecordOutcome = 'recorded' | 'taken' | 'not_replaceable'
@@ -66,12 +67,10 @@ export interface PushSubscriptions {
 		now: number,
 	): Promise<PushRecordOutcome>
 	/**
-	 * What the inbox reads `endpoint` as for `principal`: the caller's live subscription and its cursor, or none. A live row
+	 * What the inbox reads `endpoint` as for `principal`: the caller's live subscription, or none. A live row
 	 * of another principal is deleted here (§7): the browser it wakes is someone else's now, and stops waking for them.
 	 */
 	inbox(session: Session, principal: string, endpoint: string): Promise<PushInboxSubscription>
-	/** Moves the cursor of `principal`'s live `endpoint` forward to `cursor`, never back. */
-	advance(session: Session, principal: string, endpoint: string, cursor: string): Promise<void>
 	/** Removes `principal`'s own row (or tombstone) of `endpoint`; `false` when it has none. */
 	remove(session: Session, principal: string, endpoint: string): Promise<boolean>
 	/** The push service called `endpoint` gone: its live row becomes a tombstone at `now`. `false` when it had none. */
@@ -79,6 +78,7 @@ export interface PushSubscriptions {
 }
 
 const T = PUSH_SUBSCRIPTIONS_TABLE
+const R = NOTIFICATION_READS_TABLE
 
 /** Tombstones one write prunes at most; every record prunes, so expired ones never outgrow the live ones. */
 const PRUNE_BATCH = 32
@@ -96,8 +96,16 @@ const SQL_PRUNE: DialectTexts = {
 // The old row is replaceable only when it, or its tombstone within the retention, is the caller's; its cursor moves on.
 // Locked until the transaction ends, so the sender cannot retire it between this read and its delete.
 const SQL_REPLACED: DialectTexts = {
-	postgres: `select cursor from ${T} where endpoint = $1 and principal = $2 and (gone_at is null or gone_at >= $3::bigint) for update`,
-	sqlite: `select cursor from ${T} where endpoint = ?1 and principal = ?2 and (gone_at is null or gone_at >= ?3)`,
+	postgres: `select id::text as id, cursor from ${T} where endpoint = $1 and principal = $2 and (gone_at is null or gone_at >= $3::bigint) for update`,
+	sqlite: `select id, cursor from ${T} where endpoint = ?1 and principal = ?2 and (gone_at is null or gone_at >= ?3)`,
+}
+
+// Before the old row goes, which takes its reads with it. The new endpoint's row may be one the caller had already.
+const SQL_KEEP_READS: DialectTexts = {
+	postgres: `insert into ${R} (subscription_id, notification_id)
+select $2::uuid, notification_id from ${R} where subscription_id = $1::uuid on conflict do nothing`,
+	sqlite: `insert into ${R} (subscription_id, notification_id)
+select ?2, notification_id from ${R} where subscription_id = ?1 on conflict do nothing`,
 }
 
 // After the new row is written: the old one, read and locked above, goes.
@@ -121,7 +129,7 @@ on conflict (endpoint) do update set
 	recorded_at = excluded.recorded_at,
 	gone_at = null
 where ${T}.principal = excluded.principal or ${T}.gone_at < $9::bigint
-returning endpoint`,
+returning id::text as id`,
 	sqlite: `insert into ${T} (id, principal, endpoint, p256dh, auth, vapid_key, cursor, recorded_at)
 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
 on conflict (endpoint) do update set
@@ -134,7 +142,7 @@ on conflict (endpoint) do update set
 	recorded_at = excluded.recorded_at,
 	gone_at = null
 where ${T}.principal = excluded.principal or ${T}.gone_at < ?9
-returning endpoint`,
+returning id`,
 }
 
 const SQL_TRIM: DialectTexts = {
@@ -152,18 +160,13 @@ const SQL_BINDING: DialectTexts = {
 }
 
 const SQL_INBOX: DialectTexts = {
-	postgres: `select principal, cursor from ${T} where endpoint = $1 and gone_at is null for update`,
-	sqlite: `select principal, cursor from ${T} where endpoint = ?1 and gone_at is null`,
+	postgres: `select id::text as id, principal, cursor from ${T} where endpoint = $1 and gone_at is null for update`,
+	sqlite: `select id, principal, cursor from ${T} where endpoint = ?1 and gone_at is null`,
 }
 
 const SQL_DROP_OTHER: DialectTexts = {
 	postgres: `delete from ${T} where endpoint = $1 and principal <> $2 and gone_at is null`,
 	sqlite: `delete from ${T} where endpoint = ?1 and principal <> ?2 and gone_at is null`,
-}
-
-const SQL_ADVANCE: DialectTexts = {
-	postgres: `update ${T} set cursor = $3 where endpoint = $1 and principal = $2 and gone_at is null and (cursor is null or cursor::uuid < $3::uuid)`,
-	sqlite: `update ${T} set cursor = ?3 where endpoint = ?1 and principal = ?2 and gone_at is null and (cursor is null or cursor < ?3)`,
 }
 
 const SQL_REMOVE: DialectTexts = {
@@ -192,6 +195,18 @@ function nullableText(row: unknown, column: string): string | null {
 		return value
 	}
 	throw new QueryRefusedError('unexpected_row', `${T}.${column} came back as ${typeof value}`)
+}
+
+function text(row: unknown, column: string): string {
+	const value = nullableText(row, column)
+	if (value === null) {
+		throw new QueryRefusedError('unexpected_row', `${T}.${column} came back null`)
+	}
+	return value
+}
+
+function readerOf(row: unknown): NotificationReader {
+	return { id: text(row, 'id'), since: nullableText(row, 'cursor') }
 }
 
 function epochMs(value: number, what: string): number {
@@ -227,14 +242,14 @@ export function pushSubscriptions(): PushSubscriptions {
 				}
 				await runFixedStatement(transaction, SQL_PRUNE[dialect], [cutoff])
 				// Nothing but the prune is written before both checks pass, so no outcome but `recorded` changes a row.
-				let cursor: string | null = null
+				let old: NotificationReader | null = null
 				const replacing = replace !== null && replace !== subscription.endpoint ? replace : null
 				if (replacing !== null) {
 					const [replaced] = await runFixedStatement(transaction, SQL_REPLACED[dialect], [replacing, principal, cutoff])
 					if (replaced === undefined) {
 						return 'not_replaceable'
 					}
-					cursor = nullableText(replaced, 'cursor')
+					old = readerOf(replaced)
 				}
 				const written = await runFixedStatement(transaction, SQL_UPSERT[dialect], [
 					id,
@@ -244,8 +259,8 @@ export function pushSubscriptions(): PushSubscriptions {
 					subscription.auth,
 					subscription.vapidKey,
 					// A new subscription reads only what is written after it: its id is a UUIDv7 made now. A replacement
-					// carries the old cursor, so a key rotation or a changed subscription neither replays nor skips.
-					cursor ?? id,
+					// carries the old cursor and reads, so a key rotation or a changed subscription neither replays nor skips.
+					old?.since ?? id,
 					now,
 					cutoff,
 				])
@@ -253,6 +268,9 @@ export function pushSubscriptions(): PushSubscriptions {
 					return 'taken'
 				}
 				if (replacing !== null) {
+					if (old !== null) {
+						await runFixedStatement(transaction, SQL_KEEP_READS[dialect], [old.id, text(written[0], 'id')])
+					}
 					await runFixedStatement(transaction, SQL_DROP_REPLACED[dialect], [replacing, principal])
 				}
 				await runFixedStatement(transaction, SQL_TRIM[dialect], [principal])
@@ -269,11 +287,7 @@ export function pushSubscriptions(): PushSubscriptions {
 				await runFixedStatement(session, SQL_DROP_OTHER[session.dialect], [endpoint, principal])
 				return null
 			}
-			return { cursor: nullableText(row, 'cursor') }
-		},
-
-		async advance(session: Session, principal: string, endpoint: string, cursor: string): Promise<void> {
-			await runFixedStatement(session, SQL_ADVANCE[session.dialect], [endpoint, principal, cursor])
+			return readerOf(row)
 		},
 
 		async remove(session: Session, principal: string, endpoint: string): Promise<boolean> {

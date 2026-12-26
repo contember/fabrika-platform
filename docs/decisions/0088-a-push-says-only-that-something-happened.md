@@ -114,7 +114,7 @@ as it decides any request. Then:
   the fixed notice, "<application>: open to see what is new", in the stored locale, whose click opens the start URL.
   Section 5 makes this rare, and it is still a notification, so the permission stays. The fixed notice always carries
   one `tag` and no `renotify`, so each one replaces the last instead of stacking: a session that expired while
-  notifications keep coming (the cursor does not move on a 401) shows one notice, not one per push.
+  notifications keep coming (a 401 reads nothing) shows one notice, not one per push.
 - **200 saying the subscription is not the caller's** (section 7): the worker unsubscribes the browser and shows the
   fixed notice.
 - **401** (no session): the worker closes every notification of the application it showed (`getNotifications()`, then
@@ -124,8 +124,10 @@ as it decides any request. Then:
 
 ### 5. A push is sent only when there is something to see
 
-Each subscription row keeps a cursor: the newest notification the inbox answered for it. The sending job sends only to
-a subscription whose person has a notification newer than its cursor, and the inbox moves the cursor when it answers.
+The inbox records each notification it answered for a subscription (`fabrika_notification_reads`), and a subscription
+row keeps the id its reading starts after. The sending job sends only to a subscription whose person has a notification
+after that id which the subscription has not read. A position in the ids alone would not do: an id is made before its
+transaction commits, so a notification can appear after a newer one was read, and would then never be shown.
 Pushes to one subscription carry one `Topic`, so a push service holding several undelivered pushes delivers the last
 one. A burst of `ctx.notify` for one person therefore becomes one push per device, and one inbox read shows them all.
 
@@ -153,7 +155,7 @@ once.
 ### 7. A subscription is bound to the person who recorded it, and a terminal records none
 
 A subscription row holds the caller's principal id (from the verified token, never from the body), the endpoint, the
-subscription's keys, the VAPID key it was made for, and its cursor. At most 10 per person: an eleventh replaces the
+subscription's keys, the VAPID key it was made for, and where its reading starts. At most 10 per person: an eleventh replaces the
 oldest. A push service's 404 or 410 deletes the row and leaves a tombstone of it (the principal and the old endpoint)
 for 30 days, so a replacement the page posts later for a subscription the browser changed (section 3) still finds
 whose it was. A tombstone sends nothing and answers nothing else.
@@ -280,7 +282,7 @@ because the sender kept signing it with its retired key (section 9). The page po
   declaration.
 - **Send to every subscription of the person on every notification.** Simpler, and wrong under fact 2: a coalesced run,
   an inbox already read or another person's subscription would push with nothing to show, and Safari would revoke the
-  permission. The per-subscription cursor and the principal check send only where there is something to see.
+  permission. The reads of each subscription and the principal check send only where there is something to see.
 - **`about` as the sender's capability** (the previous draft). The inbox would check the reader for the sender's
   action, and the two usually differ: a customer submits an order (`orders.submit`), staff read it (`orders.read`), and
   staff would get only the fixed notice. Authors would then grant senders the reader's action just to make

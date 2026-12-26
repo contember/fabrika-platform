@@ -1,6 +1,6 @@
 // The Web Push inbox (ADR-0088 §4–§7): the worker names its subscription and gets the caller's notifications written
-// after its cursor, only those the caller may read now, through the production proxy decision and the dispatcher. The
-// cursor moves past every row read; another person's subscription is deleted and answered as not the caller's. On
+// after its cursor, only those the caller may read now, through the production proxy decision and the dispatcher.
+// Every row read counts as read; another person's subscription is deleted and answered as not the caller's. On
 // SQLite, the Durable Object's storage. Nothing here sends a push, and nothing writes a notification but the test.
 
 import { compileContract, parseContractArtifact } from '@fabrika/app/contract'
@@ -122,7 +122,7 @@ describe('the inbox through the proxy and the dispatcher', () => {
 			: null
 	}
 
-	test('answers only what the caller may read now, and the cursor moves past every row it read', async () => {
+	test('answers only what the caller may read now, and every row it read counts as read', async () => {
 		await post(kit, alice(), '/__fabrika/push/subscription', record('alice'))
 		await notify('alice', 'in w1', W1)
 		await notify('alice', 'in w2', W2)
