@@ -84,6 +84,10 @@ describe('the arguments', () => {
 			bringUp: { authentication: { passwordEnabled: false, oidc: { clientId: 'fabrika', clientSecret: 'the-oidc-secret' } } },
 		})
 		expect(operation).not.toHaveProperty('databaseAdminPassword')
+		const removal = '--remove-oidc-required-claims'
+		expect(parseAzurePlatformArgs('install', [...INSTALL, removal], {}).operation).toMatchObject({ kind: 'install', removesRequiredClaims: true })
+		expect(() => parseAzurePlatformArgs('install', [...INSTALL, `${removal}=yes`], {})).toThrow(`\`${removal}\` is not an argument`)
+		expect(() => parseAzurePlatformArgs('upgrade', [...BOTH, removal], {})).toThrow('is not an argument of this command')
 	})
 
 	test('an upgrade names MCP authoring or nothing, and refuses what it would not change', () => {

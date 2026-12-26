@@ -9,8 +9,11 @@
 //   (`ldd`, `caddy validate`).
 // - The image is then started with no secrets (placeholders for what the auth service refuses to boot without). Caddy's
 //   health listener must answer, and so must the auth service on its loopback port: `start.sh`, both processes and the
-//   unprivileged user work together. The container and the image are removed afterwards, also when SIGINT or SIGTERM
-//   interrupts the check (a Ctrl-C in `check:ci` reaches every process of its group, this one included).
+//   unprivileged user work together.
+// - The image's own Caddy then runs the proxy's live suites, which skip everywhere else. They come from the working tree,
+//   not the commit, and run on the host, so a host that is not linux/amd64 runs none.
+// - The container and the image are removed afterwards, also when SIGINT or SIGTERM interrupts the check (a Ctrl-C
+//   reaches every process of its group, this one included).
 
 import { contractDigest } from '@fabrika/auth-core'
 import type { Subprocess } from 'bun'
@@ -38,6 +41,9 @@ const AUTH_PORT = 9000
  */
 const PLACEHOLDER_ENV: readonly string[] = ['FABRIKA_IAM_ISSUER=https://iam.example.com', 'FABRIKA_IAM_KEY=check-only']
 
+/** The suites that prove the generated chain in a running Caddy. */
+const LIVE_SUITES = new Bun.Glob('packages/proxy/src/__tests__/caddy*.live.test.ts')
+
 /** The commands in flight: an interrupt ends them before it cleans up, so an interrupted `docker run` cannot outlive the removal. */
 const inFlight = new Set<Subprocess>()
 /** Set by SIGINT or SIGTERM: the check is being cleaned up, and its failure is no failure to report. */
@@ -50,10 +56,10 @@ function track<Child extends Subprocess>(child: Child): Child {
 }
 
 /** Runs a command at the repository root with its output shown, and fails on a non-zero exit. */
-async function run(command: readonly string[], cwd: string = ROOT): Promise<void> {
+async function run(command: readonly string[], env: Record<string, string> = {}): Promise<void> {
 	// A step between two commands would otherwise start the next one, `docker run` included, after the cleanup.
 	if (interrupted) throw new Error('interrupted')
-	const child = track(Bun.spawn([...command], { cwd, stdout: 'inherit', stderr: 'inherit' }))
+	const child = track(Bun.spawn([...command], { cwd: ROOT, env: { ...process.env, ...env }, stdout: 'inherit', stderr: 'inherit' }))
 	const code = await child.exited
 	if (code !== 0) throw new Error(`${command.slice(0, 2).join(' ')} exited ${code}`)
 }
@@ -159,6 +165,14 @@ async function main(): Promise<void> {
 			throw new Error(`the proxy image's auth service did not answer on 127.0.0.1:${AUTH_PORT}`)
 		}
 		console.info(`proxy image: built for linux/amd64; Caddy serves its health route on :${HEALTH_PORT} and the auth service answers on :${AUTH_PORT}`)
+
+		if (process.platform !== 'linux' || process.arch !== 'x64') {
+			console.warn("proxy image: the live suites did not run: the image's Caddy needs a linux/amd64 host")
+			return
+		}
+		const caddy = join(context, 'caddy')
+		await run(['docker', 'cp', `${CONTAINER}:/app/caddy`, caddy])
+		await run([process.execPath, 'scripts/test-live.ts', ...LIVE_SUITES.scanSync({ cwd: ROOT })], { FABRIKA_TEST_CADDY_BIN: caddy })
 	} finally {
 		await cleanUp(context)
 	}

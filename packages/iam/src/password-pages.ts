@@ -10,44 +10,57 @@ import { SELECT_ACCOUNT_PROMPT } from './oidc'
 import { PASSWORD_MAX_CODE_POINTS, type PasswordProblem } from './password-policy'
 import { MAX_TERMINAL_LABEL_LENGTH } from './terminals'
 
-export function loginPage(input: {
+/** Where a sign-in continues, whichever way the person proves who they are. */
+interface SignInDestination {
 	readonly presentation: AppPresentation
 	/** An address on IAM's own origin, or a handoff's destination; null lands on the installation's landing. */
 	readonly redirect: string | null
-	readonly oidcEnabled: boolean
-	readonly forgotEnabled: boolean
 	/** After a sign-out: the single sign-on link asks the IdP which account (`selectsAccount`). */
 	readonly selectAccount?: boolean
 	/** The app this login is a handoff for (ADR-0022); absent for a plain IAM login. */
 	readonly app?: string
 	readonly handoffState?: string
 	readonly handoffChallenge?: string
-	/**
-	 * The ORIGIN off IAM the submission answers its 302 with: the handoff destination's, or the console's
-	 * for a login with no return address. Chromium applies `form-action` to the REDIRECT a submission
-	 * answers with, not only to the action, so `'self'` alone silently blocks the 302 to
-	 * `<app>/__fabrika/auth/callback` — the login succeeds, a code is issued and spent, and the browser
-	 * never leaves this page. Measured in Chromium 149. The value is a REGISTERED return origin, never
-	 * the request's, so widening the directive cannot widen where a browser may be sent.
-	 */
-	readonly redirectOrigin?: string
-	readonly invalidCredentials?: boolean
-}): Response {
-	const text = catalogFor(input.presentation.locale).pages
-	// `app` rides both continuations so a form post and an SSO detour end in the same handoff. It is
-	// re-validated against the registered origins on the way back in — the form is never trusted.
+}
+
+/**
+ * The single sign-on link of a sign-in. Its handoff is re-validated against the registered origins on the way back in:
+ * a link is never trusted.
+ */
+function oidcStartUrl(input: SignInDestination): string {
 	const appQueryPart = input.app === undefined
 		? ''
 		: `&app=${encodeURIComponent(input.app)}&state=${encodeURIComponent(input.handoffState ?? '')}&code_challenge=${
 			encodeURIComponent(input.handoffChallenge ?? '')
 		}`
+	return `/auth/oidc/start?redirect=${encodeURIComponent(input.redirect ?? '')}${appQueryPart}${localeQuery(input.presentation).replace('?', '&')}${
+		input.selectAccount === true ? `&prompt=${SELECT_ACCOUNT_PROMPT}` : ''
+	}`
+}
+
+export function loginPage(
+	input: SignInDestination & {
+		readonly oidcEnabled: boolean
+		readonly forgotEnabled: boolean
+		/**
+		 * The ORIGIN off IAM the submission answers its 302 with: the handoff destination's, or the console's
+		 * for a login with no return address. Chromium applies `form-action` to the REDIRECT a submission
+		 * answers with, not only to the action, so `'self'` alone silently blocks the 302 to
+		 * `<app>/__fabrika/auth/callback` — the login succeeds, a code is issued and spent, and the browser
+		 * never leaves this page. Measured in Chromium 149. The value is a REGISTERED return origin, never
+		 * the request's, so widening the directive cannot widen where a browser may be sent.
+		 */
+		readonly redirectOrigin?: string
+		readonly invalidCredentials?: boolean
+	},
+): Response {
+	const text = catalogFor(input.presentation.locale).pages
+	// The handoff rides both continuations so a form post and an SSO detour end in the same one.
+	const oidcUrl = oidcStartUrl(input)
 	// The reader's own language rides both too, so a refused password and a refused SSO start keep speaking it.
 	const locale = localeQuery(input.presentation)
 	// So does the account choice after a sign-out: a refused password keeps it for the single sign-on link.
 	const prompt = input.selectAccount === true ? `prompt=${SELECT_ACCOUNT_PROMPT}` : ''
-	const oidcUrl = `/auth/oidc/start?redirect=${encodeURIComponent(input.redirect ?? '')}${appQueryPart}${locale.replace('?', '&')}${
-		prompt === '' ? '' : `&${prompt}`
-	}`
 	const action = `/auth/login${locale}${prompt === '' ? '' : `${locale === '' ? '?' : '&'}${prompt}`}`
 	const title = text.signIn.title(input.presentation.displayName)
 	return htmlPage({
@@ -266,6 +279,20 @@ export function authFailurePage(presentation: AppPresentation, failure: AuthFail
 		title: text.title,
 		content: `<h1>${escapeHtml(text.title)}</h1><p>${escapeHtml(text.text(failure))}</p>`,
 		status,
+	})
+}
+
+/** An account the installation's required claims refuse (`OIDC_REQUIRED_CLAIMS`): the same sign-in, with another account. */
+export function wrongAccountPage(input: Omit<SignInDestination, 'selectAccount'>): Response {
+	const text = catalogFor(input.presentation.locale).pages.wrongAccount
+	return htmlPage({
+		locale: input.presentation.locale,
+		brand: input.presentation.brand,
+		title: text.title,
+		content: `<h1>${escapeHtml(text.title)}</h1><p>${escapeHtml(text.text)}</p><p><a class="button" href="${
+			escapeHtml(oidcStartUrl({ ...input, selectAccount: true }))
+		}">${escapeHtml(text.another)}</a></p>`,
+		status: 403,
 	})
 }
 

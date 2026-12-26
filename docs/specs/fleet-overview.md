@@ -47,7 +47,7 @@ and does not take the page down (the `overviewRead` pattern, `packages/dashboard
 | ---------------- | --------------------------------------------------------------------------------------------- | ---------- |
 | Application, env | `apps`, `app_envs` (kind, protected, authoring, domain)                                       | Control    |
 | Owner            | new `apps.owner_id`; the label is resolved from IAM like audit actors                         | Control    |
-| Last release     | the newest succeeded run of the environment: time, commit, actor                              | Control    |
+| Last release     | the run that deployed the environment last: time, commit, actor                               | Control    |
 | Framework        | `framework` of the published snapshot, against `PLATFORM_WINDOW`                              | Control    |
 | Dev sandboxes    | per `dev` environment: count by state, parked count, oldest `activity_at`                     | Control    |
 | Workspaces       | open workspaces (no `abandoned_at`) and the oldest one's age                                  | Control    |
@@ -294,7 +294,7 @@ Slices 1–4 differ from the design above where the code had moved since it was 
   published after the migration (a rolling upgrade, a rollback), until the next publication.
 - **A fourth standing, refused**: a release the platform deploys no more, whose next deploy is refused already.
 - **Unused** also needs the environment to be older than the 90 days, and is not claimed while IAM did not answer.
-- **`published` beside `lastRelease`**: the published run and the newest one that deployed may differ. A run that
+- **`published` beside `lastRelease`**: the published run and the one that deployed last may differ. A run that
   deployed and failed at a later step counts as a release, since it serves.
 - **`sourceSummaries` leaves out the latest release**: nothing on the page reads it.
 - **No `retired` field yet**: it comes with slice 5.

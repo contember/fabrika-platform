@@ -25,20 +25,20 @@
     "examples/app": {
       "name": "fabrika-example-app",
       "dependencies": {
-        "@fabrika/app": "0.9.0-dev.112",
-        "@fabrika/db": "0.9.0-dev.112",
-        "@fabrika/provider-cloudflare": "0.9.0-dev.112",
+        "@fabrika/app": "0.9.0-dev.113",
+        "@fabrika/db": "0.9.0-dev.113",
+        "@fabrika/provider-cloudflare": "0.9.0-dev.113",
         "kysely": "0.29.6",
         "zod": "^3.25.76",
       },
       "devDependencies": {
         "@cloudflare/workers-types": "^4.20260702.1",
-        "@fabrika/check": "0.9.0-dev.112",
-        "@fabrika/cli": "0.9.0-dev.112",
-        "@fabrika/platform": "0.9.0-dev.112",
+        "@fabrika/check": "0.9.0-dev.113",
+        "@fabrika/cli": "0.9.0-dev.113",
+        "@fabrika/platform": "0.9.0-dev.113",
         "@types/bun": "^1.4.3",
         "lopata": "^0.30.1",
-        "oblaka-iac": "^0.0.23",
+        "oblaka-iac": "^0.0.24",
         "typescript": "^5.9.3",
         "wrangler": "^4.170.0",
       },
@@ -46,20 +46,20 @@
     "examples/crm": {
       "name": "fabrika-example-crm",
       "dependencies": {
-        "@fabrika/app": "0.9.0-dev.112",
-        "@fabrika/db": "0.9.0-dev.112",
-        "@fabrika/provider-zerops": "0.9.0-dev.112",
-        "@fabrika/proxy-core": "0.9.0-dev.112",
-        "@fabrika/ui": "0.9.0-dev.112",
+        "@fabrika/app": "0.9.0-dev.113",
+        "@fabrika/db": "0.9.0-dev.113",
+        "@fabrika/provider-zerops": "0.9.0-dev.113",
+        "@fabrika/proxy-core": "0.9.0-dev.113",
+        "@fabrika/ui": "0.9.0-dev.113",
         "kysely": "0.29.6",
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
         "zod": "^3.25.76",
       },
       "devDependencies": {
-        "@fabrika/check": "0.9.0-dev.112",
-        "@fabrika/cli": "0.9.0-dev.112",
-        "@fabrika/platform": "0.9.0-dev.112",
+        "@fabrika/check": "0.9.0-dev.113",
+        "@fabrika/cli": "0.9.0-dev.113",
+        "@fabrika/platform": "0.9.0-dev.113",
         "@happy-dom/global-registrator": "^20.11.2",
         "@types/bun": "^1.4.3",
         "@types/react": "^19.0.0",
@@ -70,20 +70,20 @@
     "examples/zerops-app": {
       "name": "fabrika-example-zerops",
       "dependencies": {
-        "@fabrika/app": "0.9.0-dev.112",
-        "@fabrika/db": "0.9.0-dev.112",
-        "@fabrika/provider-zerops": "0.9.0-dev.112",
-        "@fabrika/proxy-core": "0.9.0-dev.112",
-        "@fabrika/ui": "0.9.0-dev.112",
+        "@fabrika/app": "0.9.0-dev.113",
+        "@fabrika/db": "0.9.0-dev.113",
+        "@fabrika/provider-zerops": "0.9.0-dev.113",
+        "@fabrika/proxy-core": "0.9.0-dev.113",
+        "@fabrika/ui": "0.9.0-dev.113",
         "kysely": "0.29.6",
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
         "zod": "^3.25.76",
       },
       "devDependencies": {
-        "@fabrika/check": "0.9.0-dev.112",
-        "@fabrika/cli": "0.9.0-dev.112",
-        "@fabrika/platform": "0.9.0-dev.112",
+        "@fabrika/check": "0.9.0-dev.113",
+        "@fabrika/cli": "0.9.0-dev.113",
+        "@fabrika/platform": "0.9.0-dev.113",
         "@happy-dom/global-registrator": "^20.11.2",
         "@types/bun": "^1.4.3",
         "@types/react": "^19.0.0",
@@ -93,7 +93,7 @@
     },
     "packages/agent-canvas": {
       "name": "agent-canvas",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "bin": {
         "agent-canvas": "./bin/agent-canvas.js",
       },
@@ -115,7 +115,7 @@
     },
     "packages/annotations": {
       "name": "@fabrika/annotations",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "zod": "^3.25.76",
       },
@@ -138,7 +138,7 @@
     },
     "packages/app": {
       "name": "@fabrika/app",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/auth": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
@@ -150,6 +150,7 @@
         "@fabrika/proxy-core": "workspace:*",
         "altcha-lib": "2.6.0",
         "jose": "^5.9.0",
+        "postgres": "3.4.11",
       },
       "devDependencies": {
         "@fabrika/check": "workspace:*",
@@ -178,7 +179,7 @@
     },
     "packages/auth": {
       "name": "@fabrika/auth",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/jwks": "workspace:*",
@@ -191,18 +192,18 @@
     },
     "packages/auth-core": {
       "name": "@fabrika/auth-core",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
     },
     "packages/aws-signing": {
       "name": "@fabrika/aws-signing",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "devDependencies": {
         "@types/bun": "^1.4.3",
       },
     },
     "packages/builder": {
       "name": "@fabrika/builder",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/annotations": "workspace:*",
         "@fabrika/app": "workspace:*",
@@ -225,7 +226,7 @@
     },
     "packages/canvas-kernel": {
       "name": "@fabrika/canvas-kernel",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/annotations": "workspace:*",
         "@fabrika/daemon-kit": "workspace:*",
@@ -250,7 +251,7 @@
     },
     "packages/canvas-share": {
       "name": "@fabrika/canvas-share",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "agent-canvas": "workspace:*",
         "zod": "^3.25.76",
@@ -258,13 +259,13 @@
       "devDependencies": {
         "@cloudflare/workers-types": "^4.20260702.1",
         "lopata": "^0.21.0",
-        "oblaka-iac": "^0.0.23",
+        "oblaka-iac": "^0.0.24",
         "wrangler": "^4.24.0",
       },
     },
     "packages/check": {
       "name": "@fabrika/check",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "bin": {
         "fabrika-check": "./src/cli.ts",
         "fabrika-source-maps": "./src/source-maps-cli.ts",
@@ -285,7 +286,7 @@
     },
     "packages/cli": {
       "name": "@fabrika/cli",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "bin": {
         "fabrika": "./src/index.ts",
       },
@@ -325,7 +326,7 @@
     },
     "packages/control": {
       "name": "@fabrika/control",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/app-0.4": "npm:@fabrika/app@0.4.8",
@@ -375,13 +376,13 @@
         "@types/bun": "^1.4.3",
         "jose": "^5.9.0",
         "lopata": "^0.21.0",
-        "oblaka-iac": "^0.0.23",
+        "oblaka-iac": "^0.0.24",
         "wrangler": "^4.24.0",
       },
     },
     "packages/control-contract": {
       "name": "@fabrika/control-contract",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
@@ -393,16 +394,16 @@
     },
     "packages/daemon-kit": {
       "name": "@fabrika/daemon-kit",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "devDependencies": {
         "@types/bun": "^1.4.3",
       },
     },
     "packages/dashboard": {
       "name": "@fabrika/dashboard",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
-        "@buzola/router": "^0.0.30",
+        "@buzola/router": "^0.0.32",
         "@fabrika/app": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/control-contract": "workspace:*",
@@ -418,8 +419,8 @@
       },
       "devDependencies": {
         "@axe-core/playwright": "^4.14.1",
-        "@buzola/codegen": "^0.0.30",
-        "@buzola/vite-plugin": "^0.0.30",
+        "@buzola/codegen": "^0.0.32",
+        "@buzola/vite-plugin": "^0.0.32",
         "@types/react": "^19.0.0",
         "@types/react-dom": "^19.0.0",
         "@vitejs/plugin-react": "^5.0.0",
@@ -430,7 +431,7 @@
     },
     "packages/db": {
       "name": "@fabrika/db",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/platform": "workspace:*",
@@ -442,12 +443,13 @@
       "devDependencies": {
         "@fabrika/check": "workspace:*",
         "@types/bun": "^1.4.3",
+        "postgres": "3.4.11",
         "typescript-platform": "npm:typescript@5.9.3",
       },
     },
     "packages/email": {
       "name": "@fabrika/email",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/aws-signing": "workspace:*",
         "zod": "^3.25.76",
@@ -458,7 +460,7 @@
     },
     "packages/github-app": {
       "name": "@fabrika/github-app",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "zod": "^3.25.76",
       },
@@ -468,7 +470,7 @@
     },
     "packages/iam": {
       "name": "@fabrika/iam",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/auth": "workspace:*",
@@ -493,13 +495,13 @@
         "@fabrika/db": "workspace:*",
         "@types/bun": "^1.4.3",
         "lopata": "^0.21.0",
-        "oblaka-iac": "^0.0.23",
+        "oblaka-iac": "^0.0.24",
         "wrangler": "^4.24.0",
       },
     },
     "packages/iam-contract": {
       "name": "@fabrika/iam-contract",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
@@ -508,7 +510,7 @@
     },
     "packages/installation-init": {
       "name": "@fabrika/installation-init",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/auth": "workspace:*",
@@ -524,7 +526,7 @@
     },
     "packages/jwks": {
       "name": "@fabrika/jwks",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/auth-core": "workspace:*",
         "jose": "^5.9.0",
@@ -533,7 +535,7 @@
     },
     "packages/kubernetes": {
       "name": "@fabrika/kubernetes",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "zod": "^3.25.76",
       },
@@ -574,7 +576,7 @@
     },
     "packages/operations": {
       "name": "@fabrika/operations",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/auth": "workspace:*",
@@ -593,13 +595,13 @@
         "@fabrika/proxy-core": "workspace:*",
         "@types/bun": "^1.4.3",
         "jose": "^5.9.0",
-        "oblaka-iac": "^0.0.23",
+        "oblaka-iac": "^0.0.24",
         "wrangler": "^4.24.0",
       },
     },
     "packages/operations-contract": {
       "name": "@fabrika/operations-contract",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "zod": "^3.25.76",
@@ -607,7 +609,7 @@
     },
     "packages/platform": {
       "name": "@fabrika/platform",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "devDependencies": {
         "@types/bun": "^1.4.3",
       },
@@ -633,7 +635,7 @@
     },
     "packages/platform-node": {
       "name": "@fabrika/platform-node",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/aws-signing": "workspace:*",
         "@fabrika/platform": "workspace:*",
@@ -644,7 +646,7 @@
     },
     "packages/provider-aws": {
       "name": "@fabrika/provider-aws",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/auth": "workspace:*",
@@ -665,7 +667,7 @@
     },
     "packages/provider-azure": {
       "name": "@fabrika/provider-azure",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
@@ -682,20 +684,22 @@
     },
     "packages/provider-cloudflare": {
       "name": "@fabrika/provider-cloudflare",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/auth": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/aws-signing": "workspace:*",
         "@fabrika/check": "workspace:*",
+        "@fabrika/db": "workspace:*",
         "@fabrika/email": "workspace:*",
         "@fabrika/iam-contract": "workspace:*",
         "@fabrika/installation-init": "workspace:*",
+        "@fabrika/platform-node": "workspace:*",
         "@fabrika/provider-contract": "workspace:*",
         "@fabrika/proxy-core": "workspace:*",
         "ignore": "^5.3.2",
-        "oblaka-iac": "^0.0.23",
+        "oblaka-iac": "^0.0.24",
         "zod": "^3.25.76",
       },
       "devDependencies": {
@@ -706,7 +710,7 @@
     },
     "packages/provider-contract": {
       "name": "@fabrika/provider-contract",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/proxy-core": "workspace:*",
@@ -717,7 +721,7 @@
     },
     "packages/provider-gcp": {
       "name": "@fabrika/provider-gcp",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
@@ -735,7 +739,7 @@
     },
     "packages/provider-zerops": {
       "name": "@fabrika/provider-zerops",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/auth": "workspace:*",
@@ -755,7 +759,7 @@
     },
     "packages/proxy": {
       "name": "@fabrika/proxy",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/proxy-core": "workspace:*",
@@ -767,7 +771,7 @@
     },
     "packages/proxy-core": {
       "name": "@fabrika/proxy-core",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/auth-core": "workspace:*",
         "@fabrika/jwks": "workspace:*",
@@ -781,7 +785,7 @@
     },
     "packages/runner-cloudflare": {
       "name": "@fabrika/runner-cloudflare",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@cloudflare/containers": "^0.0.30",
         "@fabrika/control-contract": "workspace:*",
@@ -791,13 +795,13 @@
       "devDependencies": {
         "@cloudflare/workers-types": "^4.20260702.1",
         "@types/bun": "^1.4.3",
-        "oblaka-iac": "^0.0.23",
+        "oblaka-iac": "^0.0.24",
         "wrangler": "4.170.0",
       },
     },
     "packages/runner-container": {
       "name": "@fabrika/runner-container",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "dependencies": {
         "@fabrika/app": "workspace:*",
         "@fabrika/auth-core": "workspace:*",
@@ -813,7 +817,7 @@
     },
     "packages/ui": {
       "name": "@fabrika/ui",
-      "version": "0.9.0-dev.112",
+      "version": "0.9.0-dev.113",
       "devDependencies": {
         "@happy-dom/global-registrator": "^20.11.2",
         "@types/bun": "^1.4.3",
@@ -874,11 +878,11 @@
 
     "@babel/types": ["@babel/types@8.0.6", "", { "dependencies": { "@babel/helper-string-parser": "^8.0.6", "@babel/helper-validator-identifier": "^8.0.6" } }, "sha512-c+xgSWboV2pdwXP67BUWDVRHi2BO5Q3KwxyFVs7taVTY+fsK47/L51ZXQoV9rozHJDNHvJ4v4WEsI/IlxV2l2A=="],
 
-    "@buzola/codegen": ["@buzola/codegen@0.0.30", "", { "dependencies": { "@buzola/router": "^0.0.30" }, "bin": { "buzola": "dist/cli.js" } }, "sha512-MiIZR52iLqD91lXPSTkttMai+pOlxvOEZ79d4Ku29uObD31DTYiqtWdFg21MZLiq4p2Wo5DU2I1DxHEWJ5OFOg=="],
+    "@buzola/codegen": ["@buzola/codegen@0.0.32", "", { "dependencies": { "@buzola/router": "^0.0.32" }, "bin": { "buzola": "dist/cli.js" } }, "sha512-Z2E0cV6FVsyQCoyi206/exTkbaQa/uN0U4qDAKPwehhCkst8ToEghwvFOQh6kMh12+4skZ/z+5gwCjzeDofi1Q=="],
 
-    "@buzola/router": ["@buzola/router@0.0.30", "", { "peerDependencies": { "react": "^19.0.0" } }, "sha512-eYgg0e2yVNS14EwEburlcb7GuspjYAwtwgLifT59uF/Tc7Qc97sdPGZpiEReoLAyflqHFc8ZF2u/QJ7oTROLJQ=="],
+    "@buzola/router": ["@buzola/router@0.0.32", "", { "peerDependencies": { "react": "^19.0.0" } }, "sha512-soChe28JohLpSMoPcmWE6F4f4K4Fh1MfRYVsDcDT2YAB3m3cDPZERgQQO/oP7wIPQGmePabS16aTXdjtYxEjmw=="],
 
-    "@buzola/vite-plugin": ["@buzola/vite-plugin@0.0.30", "", { "dependencies": { "@buzola/codegen": "^0.0.30", "@buzola/router": "^0.0.30" } }, "sha512-SHw9i6QNHBQLlsnWQga+I+2zhg9TeJ6WtZTMCdpNy3AjjJlnprNE87yHJGJbMmlqhCATC670PxVClI7NNFEKsg=="],
+    "@buzola/vite-plugin": ["@buzola/vite-plugin@0.0.32", "", { "dependencies": { "@buzola/codegen": "^0.0.32", "@buzola/router": "^0.0.32" } }, "sha512-sMFyLoxH5ieUzmp/IOqKQkl2xyxZg8rIlge3S2+Aqx4PnA6oFZ2lS0OQRtZXg5fVZ1dTln9LiTaFwsLOJg4h5A=="],
 
     "@cloudflare/containers": ["@cloudflare/containers@0.0.30", "", {}, "sha512-i148xBgmyn/pje82ZIyuTr/Ae0BT/YWwa1/GTJcw6DxEjUHAzZLaBCiX446U9OeuJ2rBh/L/9FIzxX5iYNt1AQ=="],
 
@@ -1662,7 +1666,7 @@
 
     "node-releases": ["node-releases@2.0.51", "", {}, "sha512-wRNIrw4DmVLKQlbgOMdkMx27Wrpzes2hh5Jtbi2bjPd+4wJstWIqP5A+lscnqbm0xxmT5Bpg8Lec5ItEBwx6BQ=="],
 
-    "oblaka-iac": ["oblaka-iac@0.0.23", "", { "dependencies": { "@cloudflare/workers-utils": "^0.54.1", "jsonc-parser": "^3.3.1" }, "peerDependencies": { "typescript": "^5" }, "bin": { "oblaka": "src/commands/run.ts" } }, "sha512-JJGD30gFVySfL0a/T09tiVLWiRzMC5IHcjcL8BgPXNXmq70jiGI/aRqlraUR41b6+Bowx97iRsK6cba75mDaBQ=="],
+    "oblaka-iac": ["oblaka-iac@0.0.24", "", { "dependencies": { "@cloudflare/workers-utils": "^0.54.1", "jsonc-parser": "^3.3.1" }, "peerDependencies": { "typescript": "^5" }, "bin": { "oblaka": "src/commands/run.ts" } }, "sha512-03w1opnoK3ym8v2h/XrYWYYaJ9zqVRiwtw77uPHl3xJxzWTAp1C77wDh+grnrpEmcrntzQqGvPLzWERK9JtIuA=="],
 
     "oxlint": ["oxlint@1.89.0", "", { "optionalDependencies": { "@oxlint/binding-android-arm-eabi": "1.89.0", "@oxlint/binding-android-arm64": "1.89.0", "@oxlint/binding-darwin-arm64": "1.89.0", "@oxlint/binding-darwin-x64": "1.89.0", "@oxlint/binding-freebsd-x64": "1.89.0", "@oxlint/binding-linux-arm-gnueabihf": "1.89.0", "@oxlint/binding-linux-arm-musleabihf": "1.89.0", "@oxlint/binding-linux-arm64-gnu": "1.89.0", "@oxlint/binding-linux-arm64-musl": "1.89.0", "@oxlint/binding-linux-ppc64-gnu": "1.89.0", "@oxlint/binding-linux-riscv64-gnu": "1.89.0", "@oxlint/binding-linux-riscv64-musl": "1.89.0", "@oxlint/binding-linux-s390x-gnu": "1.89.0", "@oxlint/binding-linux-x64-gnu": "1.89.0", "@oxlint/binding-linux-x64-musl": "1.89.0", "@oxlint/binding-openharmony-arm64": "1.89.0", "@oxlint/binding-win32-arm64-msvc": "1.89.0", "@oxlint/binding-win32-ia32-msvc": "1.89.0", "@oxlint/binding-win32-x64-msvc": "1.89.0" }, "peerDependencies": { "oxlint-tsgolint": ">=7.0.2003", "vite-plus": "*" }, "optionalPeers": ["oxlint-tsgolint", "vite-plus"], "bin": { "oxlint": "bin/oxlint" } }, "sha512-a25hkfo61okGPvJz432fRIPoxlKtNnOVy9w4rzrmGgNm4iVTPwpSQlmdqNWnp6p9QyyPVfAZRgnf5XvSBZFk/A=="],
 
@@ -1679,6 +1683,8 @@
     "playwright-core": ["playwright-core@1.62.1", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-wPYSwEBJY9GHraISXqyqtx0na0LpO3XEX7jNDhntbex7tzUS7kLnZsOlFruFJB4Hi/rhDMjXGqHewDZ68nYZVw=="],
 
     "postcss": ["postcss@8.5.24", "", { "dependencies": { "nanoid": "^3.3.16", "picocolors": "^1.1.1", "source-map-js": "^1.2.1" } }, "sha512-8RyVklq0owXUTa4xlpzu4l9AaVKIdQvAcOHZWaMh98HgySsUtxRVf/chRe3dsSLqb6i40BzGRzEUddRaI+9TSw=="],
+
+    "postgres": ["postgres@3.4.11", "", {}, "sha512-Nq+91BoO4YpEuINyPO+Vq61gyZSqLnhYxxlmTM4yFnJNljC8awbwLlIfUyWlLFLb05Vkx3pPfv6FSvCu/CA2CA=="],
 
     "preact": ["preact@10.29.8", "", { "peerDependencies": { "preact-render-to-string": ">=5" }, "optionalPeers": ["preact-render-to-string"] }, "sha512-ej2aVZ+vZ8WO7tvlQWRM9N63A0KzF9q4mWJfDUHgYaIofWY9hu74QdnQrjoPMmZi2/nZ5gN0bJCQF49xQqx09Q=="],
 
@@ -1990,7 +1996,7 @@
 
     "cloudflare/@types/node": ["@types/node@18.19.130", "", { "dependencies": { "undici-types": "~5.26.4" } }, "sha512-GRaXQx6jGfL8sKfaIDD6OupbIHBr9jv7Jnaml9tB7l4v068PAOXqfcujMMo5PhbIs6ggR1XODELqahT2R8v0fg=="],
 
-    "fabrika-example-app/oblaka-iac": ["oblaka-iac@0.0.23", "", { "dependencies": { "@cloudflare/workers-utils": "^0.54.1", "jsonc-parser": "^3.3.1" }, "peerDependencies": { "typescript": "^5" }, "bin": { "oblaka": "src/commands/run.ts" } }, "sha512-JJGD30gFVySfL0a/T09tiVLWiRzMC5IHcjcL8BgPXNXmq70jiGI/aRqlraUR41b6+Bowx97iRsK6cba75mDaBQ=="],
+    "fabrika-example-app/oblaka-iac": ["oblaka-iac@0.0.24", "", { "dependencies": { "@cloudflare/workers-utils": "^0.54.1", "jsonc-parser": "^3.3.1" }, "peerDependencies": { "typescript": "^5" }, "bin": { "oblaka": "src/commands/run.ts" } }, "sha512-03w1opnoK3ym8v2h/XrYWYYaJ9zqVRiwtw77uPHl3xJxzWTAp1C77wDh+grnrpEmcrntzQqGvPLzWERK9JtIuA=="],
 
     "fabrika-example-app/typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 

@@ -20,7 +20,13 @@ import { deployCloudflareBundle } from '../command'
 import { buildCloudflareBundle, parseBuildValues } from '../isolated-build'
 import { openPrebuiltApplication, rebuildApplicationWorker, RecordedBinding } from '../isolated-deploy'
 import { createCloudflareDeployer } from '../provider'
-import { APPROVED_ACCESS_FILE_ENV, buildValuesOf, DEPLOY_VALUES_FILE_ENV, type RunnerApprovedAccess } from '../runner-protocol'
+import {
+	APPROVED_ACCESS_FILE_ENV,
+	buildValuesOf,
+	DEPLOY_VALUES_FILE_ENV,
+	provisioningSecretRefusal,
+	type RunnerApprovedAccess,
+} from '../runner-protocol'
 import { fakeCloudflareApi } from './helpers/cloudflare-api'
 
 // The two halves of an isolated deploy (ADR-0086): the build runs the checkout's config and bundles it; the deploy
@@ -455,6 +461,11 @@ describe('the deploy of a build', () => {
 			rebuildApplicationWorker(manifest({ KV: { type: 'resource', kind: 'kv_namespace', options: { name: 'kv', id: 'another-namespace' } } }), '/w')
 		)
 			.toThrow('describes binding `KV` with options its resource does not take')
+		for (const kind of ['d1_database', 'r2_bucket', 'queue', 'workflow'] as const) {
+			const options = { name: 'x', jurisdiction: 'us', ...(kind === 'workflow' ? { className: 'Flow' } : {}) }
+			expect(() => rebuildApplicationWorker(manifest({ X: { type: 'resource', kind, options } }), '/w'))
+				.toThrow('describes binding `X` with options its resource does not take')
+		}
 		const rebuilt = rebuildApplicationWorker(
 			manifest({
 				DB: { type: 'resource', kind: 'd1_database', options: { name: 'db', migrationsDir: 'migrations/DB' } },
@@ -688,5 +699,50 @@ describe('build values', () => {
 		expect(Object.hasOwn(parsed.vars, '__proto__')).toBe(true)
 		expect(parsed.managed).toEqual({ FABRIKA_IAM_ISSUER: 'https://iam' })
 		expect(() => parseBuildValues('{"vars":{"A":1},"managed":{}}')).toThrow('a value under `vars` that is not text')
+	})
+
+	test("never carry a var named like a Postgres job's provisioning secret, and such a job is refused", () => {
+		const approvedAccess = { storage: 'postgres' as const, provisioningSecret: 'NOTES_DB' }
+		const vars = { NOTES_DB: 'postgres://owner:pw@db/notes', PUBLIC_URL: 'u' }
+		expect(buildValuesOf({ vars, approvedAccess }).vars).toEqual({ PUBLIC_URL: 'u' })
+		expect(provisioningSecretRefusal({ vars, approvedAccess })).toContain('the environment has a variable `NOTES_DB`')
+		expect(provisioningSecretRefusal({ vars: { PUBLIC_URL: 'u' }, approvedAccess })).toBeNull()
+		// Fail closed on a Postgres job without the name, and on a name without Postgres.
+		expect(provisioningSecretRefusal({ approvedAccess: { storage: 'postgres' } })).toContain('names no provisioning secret')
+		expect(provisioningSecretRefusal({ approvedAccess: { provisioningSecret: 'NOTES_DB' } })).toContain('without a Postgres database')
+		expect(provisioningSecretRefusal({ vars })).toBeNull()
+	})
+
+	test('a Postgres job whose variable holds the provisioning URL or its password under another name is refused, naming no value', () => {
+		const approvedAccess = { storage: 'postgres' as const, provisioningSecret: 'NOTES_DB' }
+		const url = 'postgres://owner:p%40ssword-of-twenty-chars@db.example.com/notes'
+		const refusalOf = (value: string, secrets: Record<string, string> = { NOTES_DB: url }) =>
+			provisioningSecretRefusal({ vars: { PUBLIC_URL: 'u', REPORTS_DB: value }, secrets, approvedAccess })
+		for (const value of [url, `${url}?sslmode=require`, 'p%40ssword-of-twenty-chars', 'p@ssword-of-twenty-chars']) {
+			const refusal = refusalOf(value)
+			expect(refusal).toContain("the environment's variable `REPORTS_DB` holds")
+			expect(refusal).toContain('`NOTES_DB`')
+			expect(refusal).not.toContain('twenty-chars')
+		}
+		expect(refusalOf('postgres://reader:another@db.example.com/reports')).toBeNull()
+		// A dry run may come without the secret: there is nothing to compare, and nothing to leak.
+		expect(refusalOf(url, {})).toBeNull()
+	})
+
+	test('the first preview of an environment, which has nothing approved to name the secret, compares every secret that may be the URL', () => {
+		const url = 'postgresql://owner:p%40ssword-of-twenty-chars@db.example.com/notes'
+		const refusalOf = (value: string, secret = url) =>
+			provisioningSecretRefusal({ vars: { PUBLIC_URL: 'u', REPORTS_DB: value }, secrets: { MAIL_KEY: 'k', NOTES_DB: secret } })
+		for (const value of [url, 'p@ssword-of-twenty-chars']) {
+			const refusal = refusalOf(value)
+			expect(refusal).toContain("the environment's variable `REPORTS_DB` holds")
+			expect(refusal).toContain('`NOTES_DB`')
+			expect(refusal).not.toContain('twenty-chars')
+		}
+		expect(refusalOf('postgres://reader:another@db.example.com/reports')).toBeNull()
+		// No provisioning URL: another service's key, which the operator may keep twice, and a password too short for one.
+		expect(refusalOf('sk-0123456789abcdef', 'sk-0123456789abcdef')).toBeNull()
+		expect(refusalOf('local-development', 'postgres://notes:local-development@db.example.com/notes')).toBeNull()
+		expect(refusalOf('postgres://notes@db.example.com/notes', 'postgres://notes@db.example.com/notes')).toBeNull()
 	})
 })

@@ -49,6 +49,7 @@ import {
 	JOB_SITE_PREFIX,
 	type JobArtifact,
 	type JobMailer,
+	LIVE_PREFIX,
 	type Locale,
 	LOCALES,
 	type MailTemplate,
@@ -145,6 +146,7 @@ import {
 	joinPath,
 	JSON_ADMISSION,
 	LINK_API_SEGMENT,
+	LIVE_ROWS,
 	PROCEDURE_LIMITS,
 	procedurePath,
 	PUBLIC_MUTATION_RATE,
@@ -308,6 +310,7 @@ class ArtifactBuilder {
 		const people = this.#people()
 		const terminal = this.#terminal()
 		const notifications = this.#notifications()
+		const realtime = this.#realtime(tables)
 		const owned = this.#database()
 		const artifact: ContractArtifact = {
 			format: CONTRACT_FORMAT,
@@ -336,6 +339,7 @@ class ArtifactBuilder {
 			...people,
 			...(terminal === null ? {} : { terminal }),
 			...(notifications ? { notifications: true } : {}),
+			...(realtime ? { realtime: true } : {}),
 			...(owned ? { database: 'owned' } : {}),
 			...(Object.keys(this.#procedureRules).length === 0 ? {} : { procedures: this.#procedureRules }),
 			...(Object.keys(tokens).length === 0 ? {} : { tokens }),
@@ -490,6 +494,29 @@ class ArtifactBuilder {
 			timeoutMs: PROCEDURE_LIMITS.timeoutMs,
 		}
 		this.#reserve(PUSH_PREFIX)
+		return true
+	}
+
+	/**
+	 * `realtime: true` (ADR-0105) gives the contract the rows of the live connection under the reserved prefix. A page of a
+	 * signed-in person opens it, about changes of the application's tables, so a contract without either declares nothing.
+	 */
+	#realtime(tables: ContractArtifact['tables']): boolean {
+		const declared = this.#contract.realtime
+		if (declared === undefined) return false
+		if (declared !== true) {
+			this.#problem('realtime', `${JSON.stringify(declared) ?? 'a value'} is not true (allowed: realtime: true)`)
+			return false
+		}
+		if (!this.#endpoints.some((row) => row.kind === 'spa') || Object.keys(tables).length === 0) {
+			this.#problem(
+				'realtime',
+				'realtime_needs_spa: an open page learns of changes of a table, so the contract mounts an spa for signed-in people (c.spa with an access) and has tables of its own (src/db/tables.ts)',
+			)
+			return false
+		}
+		for (const row of LIVE_ROWS) this.#row(row)
+		this.#reserve(LIVE_PREFIX)
 		return true
 	}
 

@@ -2,6 +2,7 @@ import {
 	type AccessTokenClaims,
 	accessTokenPayload,
 	DEFAULT_TOKEN_TTL_SECONDS,
+	isExternalPerson,
 	MAX_ACCESS_TOKEN_BYTES,
 	MAX_APPLICATION_TOKEN_BYTES,
 	parseAccessClaims,
@@ -9,7 +10,7 @@ import {
 	satisfies,
 } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
-import { createLocalJWKSet, jwtVerify } from 'jose'
+import { createLocalJWKSet, decodeJwt, jwtVerify } from 'jose'
 import { hashToken } from '../secret'
 import { getSigner } from '../signing'
 import { mintFromKey, mintToken } from '../tokens'
@@ -469,6 +470,39 @@ describe('a person holding the built-in admin at a contract application with 300
 		if (claims === null) throw new Error('expected access claims')
 		expect(permits(claims.perms, 'orders.row150.edit')).toBe(false)
 		expect(ACTIONS.filter((action) => !permits(claims.perms, action))).toEqual([PUBLIC_ACTION, 'orders.row150.edit'])
+	})
+})
+
+describe("a user token carries the person's affiliation (ADR-0105)", () => {
+	test('from a session and from their own key, internal and external', async () => {
+		for (const affiliation of ['internal', 'external'] as const) {
+			const h = createHarness()
+			const person = await h.repositories.principals.inviteUser(`${affiliation}@b.cz`, affiliation, undefined, affiliation)
+			const key = `px_${affiliation}-key`
+			await h.repositories.credentials.createCredential({ tokenHash: await hashToken(key), principalId: person.id, issuedBy: person.id, grants: [] })
+			const services = h.makeServices({ issuer: 'https://iam.test' })
+			for (
+				const { result } of [
+					await mintToken(services, ENV, { app: 'example-app', session: await h.signSession(person.id), requestId: 'r' }),
+					await mintFromKey(services, ENV, { app: 'example-app', key, requestId: 'r' }),
+				]
+			) {
+				const claims = result.ok ? parseAccessClaims(decodeJwt(result.token)) : null
+				expect([claims?.ptype, claims?.aff]).toEqual(['user', affiliation])
+			}
+		}
+	})
+
+	test("a service's token has none, and is not an external person's", async () => {
+		const h = createHarness()
+		const issuer = seedUser(h.sqlite, { sub: 'g-issuer', email: 'issuer@b.cz' })
+		const machine = seedService(h.sqlite, { commonName: 'ci' })
+		await h.repositories.credentials.createCredential({ tokenHash: await hashToken('px_ci'), principalId: machine, issuedBy: issuer, grants: [] })
+		const { result } = await mintFromKey(h.makeServices({ issuer: 'https://iam.test' }), ENV, { app: 'example-app', key: 'px_ci', requestId: 'r' })
+		const claims = result.ok ? parseAccessClaims(decodeJwt(result.token)) : null
+		expect(claims?.ptype).toBe('service')
+		expect(claims?.aff).toBeUndefined()
+		expect(claims !== null && isExternalPerson(claims)).toBe(false)
 	})
 })
 

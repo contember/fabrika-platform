@@ -9,7 +9,7 @@
 // The URL is a credential: it is never logged.
 
 import type { TypedColumnList } from '@fabrika/db'
-import { openPostgres } from '@fabrika/db/postgres'
+import { openTestPostgres } from '@fabrika/db/testing'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import type { ColumnType } from 'kysely'
@@ -296,12 +296,21 @@ function suite(dialect: 'sqlite' | 'postgres', open: () => Promise<Backend>, clo
 				.toThrow(QueryRefusedError)
 		})
 
-		test('ctx.sql.scope refuses a Ref held through a member reveal: its fragment would leave the revealing row out', async () => {
+		test('ctx.sql.scope renders a Ref held through a member reveal for a read, with its revealing row; a site that writes does not', async () => {
 			const transaction = data.invocation(true)
-			const sql = data.sql({ mode: 'read', check() {}, session: () => transaction.session(), fail: () => transaction.fail() })
+			const site = (mode: 'read' | 'write') => data.sql({ mode, check() {}, session: () => transaction.session(), fail: () => transaction.fail() })
+			const read = async (id: string, revealing: readonly ContainerGrant[]) => {
+				const sql = site('read')
+				const own = sql.scope(project('projects.read', id, revealing), 'docs')
+				return (await sql(z.strictObject({ id: z.string() }))`select id from docs where ${own} order by id`).map((row) => row.id)
+			}
 			try {
-				const scope = () => sql.scope(project('projects.read', 'p1', atTasks('t1')), 'docs')
-				expect(scope).toThrow('cannot render a relation, a member reveal, a secondary path or a condition')
+				expect(await read('p1', atTasks('t1'))).toEqual(['d1'])
+				// The same rows as ctx.db: a closed task and a task of another project reveal nothing.
+				expect(await read('p2', atTasks('t2'))).toEqual([])
+				expect(await read('p1', atTasks('t3'))).toEqual([])
+				const written = () => site('write').scope(project('projects.read', 'p1', atTasks('t1')), 'docs')
+				expect(written).toThrow("only for a read on a site that declares sql: 'read', and projects.read reaches docs through one: use ctx.db")
 			} finally {
 				await transaction.rollback()
 			}
@@ -329,7 +338,7 @@ suite('postgres', async () => {
 		await sql.unsafe(`create schema ${schema}`)
 		await sql.unsafe(`set search_path to ${schema}; ${migration}`)
 	})
-	const database = openPostgres({ url: url ?? '', schema, max: 2 })
+	const database = openTestPostgres({ url: url ?? '', schema, max: 2 })
 	postgres = database
 	return {
 		database,

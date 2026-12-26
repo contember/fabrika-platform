@@ -9,7 +9,7 @@ import { unixNow } from './repositories/sql'
 import { authorityDeadline, resolveAuthorityAt } from './resolve'
 import type { Services } from './services'
 import { getSigner, verifyResourceAccessToken } from './signing'
-import { boundedToken, mailboxClaim, proxyMintedBound, signAccessToken } from './tokens'
+import { affiliationClaim, boundedToken, mailboxClaim, proxyMintedBound, signAccessToken } from './tokens'
 
 type MintEnv = Pick<Env, 'FABRIKA_IAM_SIGNING_KEYS' | 'ENVIRONMENT'>
 
@@ -69,6 +69,7 @@ export async function mintFromGrant(services: Services, env: MintEnv, input: Min
 			type: principal.type,
 			label: principal.label,
 			...mailboxClaim(principal),
+			...affiliationClaim(principal),
 			permissions,
 			issuedAt: now,
 			expiresAt,

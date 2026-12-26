@@ -41,6 +41,7 @@ import type {
 	AdoptDeploymentNamespaceRequest,
 	AppDto,
 	AppEnvDto,
+	ApplicationJurisdictionException,
 	ApprovalDto,
 	AppSecretDto,
 	AppVarDto,
@@ -49,6 +50,8 @@ import type {
 	CreateDeploymentNamespaceRequest,
 	CursorList,
 	DataDumpDto,
+	DataJurisdictionResponse,
+	DataJurisdictionSettingResponse,
 	DeploymentNamespaceDetailDto,
 	DeploymentNamespaceListResponse,
 	FleetDto,
@@ -156,15 +159,25 @@ export interface OkResponse {
  * A deleted environment, and the resource names it released first: per namespace, each confirmed gone at the provider.
  * Empty when it held none; absent from an older Control.
  */
-export interface DeleteAppEnvResponse extends OkResponse {
+export interface DeleteAppEnvResponse extends OkResponse, ProviderRemovalLines {
 	readonly released?: readonly { readonly namespaceId: string; readonly resourceKeys: readonly string[] }[]
 	/** Present when the delete committed but Control could not record some of its audit entries; it names log references. */
 	readonly warning?: string
 }
 
-export interface DeleteAppResponse extends OkResponse {
+export interface DeleteAppResponse extends OkResponse, ProviderRemovalLines {
 	/** Present when the delete committed but Control could not record some of its audit entries; it names log references. */
 	readonly warning?: string
+}
+
+/**
+ * What the provider deleted of a deleted environment before the delete, and what it left as the operator's, each named
+ * for a person with how to remove it (Cloudflare: a Postgres environment's Hyperdrive config, and its database's schema
+ * and roles). Absent when there is nothing to name, and from an older Control.
+ */
+export interface ProviderRemovalLines {
+	readonly removed?: readonly string[]
+	readonly kept?: readonly string[]
 }
 
 export interface NamespaceIdInput {
@@ -326,6 +339,15 @@ export interface ControlRpcContract {
 	 * does not back up; `namespace.manage`, read live on every call.
 	 */
 	providerBackups: RpcProcedure<void, ProviderBackupsResponse>
+	/** The installation's data jurisdiction (ADR-0113). */
+	dataJurisdiction: {
+		/** The setting and its exceptions alone, with no read of the provider; `namespace.manage`. */
+		setting: RpcProcedure<void, DataJurisdictionSettingResponse>
+		/** The setting, its exceptions, and where the provider says every store lies; `namespace.manage`, read live on every call. */
+		read: RpcProcedure<void, DataJurisdictionResponse>
+		/** The exceptions the application's environments may rely on; `deploy.read` at the application. */
+		exceptions: RpcProcedure<AppIdInput, ListResponse<ApplicationJurisdictionException>>
+	}
 	runs: {
 		list: RpcProcedure<RunListInput, CursorList<RunDto>>
 		/** Per app environment, its newest finished run when that run failed: a later finished run supersedes a failure. */
@@ -406,6 +428,11 @@ export interface ControlRpcContract {
 	 * `data.content.read` as a global grant only; every denial is the 404 of an absent environment.
 	 */
 	data: {
+		/**
+		 * The environments whose data the caller may read, by name only: those `data.view` admits them to. A caller
+		 * without `data.read` anywhere is answered none.
+		 */
+		environments: RpcProcedure<void, ListResponse<DataEnvironmentDto>>
 		operations: {
 			list: RpcProcedure<DataOperationListInput, CursorList<DataOperationDto>>
 			get: RpcProcedure<{ operationId: string }, DataOperationDto>
@@ -492,6 +519,12 @@ export type DataOperationStep =
 	| 'copy'
 	| 'confirm'
 	| 'seal'
+
+/** One environment whose data the caller may read: its names, and nothing of its state (`data.environments`). */
+export interface DataEnvironmentDto {
+	readonly appId: string
+	readonly env: string
+}
 
 export type DataOperationState = 'running' | 'succeeded' | 'failed'
 

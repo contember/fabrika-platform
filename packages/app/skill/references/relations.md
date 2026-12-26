@@ -11,7 +11,7 @@ more, and the approver sees each as a widening. A `when` only narrows; removing 
 `@fabrika/app` `0.9.0-dev.13` or later, and a `relationWhen` `0.9.0-dev.14` or later: Control refuses to publish them for
 an application pinned to an earlier release. A relation held inside the node of a scoped grant needs `0.9.0-dev.14`;
 an earlier release holds nothing through it. A table's `access` needs `0.9.0-dev.14` or later, and an action held through
-a relation only `0.9.0-dev.113` or later, which Control checks the same way.
+a relation only `0.9.0-dev.114` or later, which Control checks the same way.
 
 ## The vocabulary: a relation and a role's `via`
 
@@ -372,7 +372,7 @@ one is refused and names the column: add a migration that sets it `NOT NULL`, th
   it. Whoever inserts a row naming a team must hold every listed action at that team (a grant there or above it, a
   relation row there, or a member-revealing row), or the insert answers 409; so must the container's writer for the actions its rows' paths list.
   A job or a webhook holds nothing there. A `Ref` held through the path never moves a row, the table is never written
-  `unscoped` or by `ctx.sql`, and `ctx.sql.scope` refuses such a `Ref`.
+  `unscoped` or by `ctx.sql`.
 - `reveals: { <relation>: { to, actions, when? } }` on a table the relation reaches: such a row also gives the
   relation `actions` (those its roles name in `via`) at its ancestor node in `to` while `when` admits the row: an
   assignee of an open task reads its project. A reveal matched through `readThrough` on a table with an insert needs
@@ -381,7 +381,6 @@ one is refused and names the column: add a migration that sets it `NOT NULL`, th
   ancestor in `to` too, while `when` admits the row: an `over` list reads through it, and an `on` or `in` endpoint of a
   listed action gets a `Ref` of the ancestor, writes included. A member of an open task renames its project; once the
   task closes, the next statement answers 404. Such a row is never written unscoped or by `ctx.sql`, and never moves.
-  `ctx.sql.scope` refuses a `Ref` held this way: read it through `ctx.db`.
 - `memberReveals` may also be keyed by a dimension the table reads through: `memberReveals: { team: { to: 'project',
   actions: ['projects.read'], assign: {} } }` on tasks that name a team in `readThrough.team`: a grant at that team
   reads the project of each open task naming it. A link row (a child of the task naming a team) reveals its task the

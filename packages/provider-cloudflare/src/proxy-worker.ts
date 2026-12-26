@@ -16,7 +16,6 @@ import {
 	consoleLogger,
 	createVerifyService,
 	DEFAULT_VERIFY_PATH,
-	DELEGATION_HEADER,
 	ENDPOINT_HEADER,
 	errorAnswer,
 	type ErrorPageStatus,
@@ -29,6 +28,7 @@ import {
 	MemoryTokenCache,
 	OAUTH_METADATA_VERIFY_PATH,
 	PREFLIGHT_HEADER,
+	PROXY_ASSERTED_HEADERS,
 	PROXY_TOKEN_HEADER,
 	REQUEST_ID_HEADER,
 	stripFabrikaCookies,
@@ -273,9 +273,6 @@ function selectsDownload(app: ProxyApp, endpoint: string | null): boolean {
 	const id = parseEndpointHeader(endpoint)?.id
 	return app.endpoints.some((row) => row.kind === 'download' && row.id === id)
 }
-
-/** What only the decision may assert to the app; each is copied from an allow, the way Caddy's `copy_headers` does. */
-const PROXY_ASSERTED_HEADERS = [PROXY_TOKEN_HEADER, REQUEST_ID_HEADER, ENDPOINT_HEADER, DELEGATION_HEADER]
 
 /** Delete every header only this hop may assert, so nothing downstream can read a caller's version. */
 function stripClientAsserted(headers: Headers): void {

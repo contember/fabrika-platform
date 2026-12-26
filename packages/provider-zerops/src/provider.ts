@@ -800,9 +800,10 @@ export const raiseMinRam = async (env: MinRamRaise, service: ZeropsService, host
 /**
  * Sizes the connections each process of the application opens (`zeropsProcessConnections`) from its database's
  * `max_connections`, which follows the database's minimum RAM, and the deploy service's maximum container count. When
- * that leaves a process fewer than `MIN_PROCESS_CONNECTIONS`, it raises the minimum RAM of the application's own
- * database to the smallest step that does not (`zeropsDatabaseMinRam`). A `cheap` namespace's shared database is the
- * namespace's to size, so it is never raised: each process then gets the minimum, and the run log says it may not fit.
+ * that leaves a process fewer than it needs, it raises the minimum RAM of the application's own database to the smallest
+ * step that does not (`zeropsDatabaseMinRam`). A `cheap` namespace's shared database is the namespace's to size, so it is
+ * never raised: a live line is then given up first, whose pages refresh by the clock, and each process gets at least
+ * `MIN_PROCESS_CONNECTIONS`. The run log says so, and when even that may not fit.
  */
 const sizeDatabase = async (env: StepEnv): Promise<void> => {
 	const { run, zerops, log, signal, dryRun, attempt } = env
@@ -826,6 +827,7 @@ const sizeDatabase = async (env: StepEnv): Promise<void> => {
 	const demand: ZeropsDatabaseDemand = {
 		maxContainers: deploy.currentAutoscaling?.horizontal.maxContainerCount ?? ZEROPS_MAX_CONTAINERS,
 		jobs: zeropsJobProcesses(locked),
+		realtime: locked.contract.realtime === true,
 	}
 	const service = await zerops.api.findService({ projectId: run.target.projectId, hostname: database.hostname, signal })
 	if (service === null) throw new Error(`zerops: the database ${database.hostname} does not exist, so its connections cannot be sized`)
@@ -834,6 +836,12 @@ const sizeDatabase = async (env: StepEnv): Promise<void> => {
 	let ram = service.currentAutoscaling?.vertical.minResource.memoryGBytes ?? ZEROPS_POSTGRES_MIN_RAM_GB
 	const holders = `${demand.maxContainers} container(s) of ${deployHostname}, twice while a deploy replaces them, and ${demand.jobs} job process(es)`
 	let connections = zeropsProcessConnections(zeropsPostgresMaxConnections(ram, profile), demand)
+	if (connections === null && database.shared && demand.realtime === true) {
+		connections = zeropsProcessConnections(zeropsPostgresMaxConnections(ram, profile), { ...demand, realtime: false })
+		log(
+			`  [warn] ${database.hostname} at ${ram} GB has no connections for live lines, so pages refresh by the clock; the namespace shares it, so raise its profile`,
+		)
+	}
 	if (connections === null && database.shared) {
 		connections = MIN_PROCESS_CONNECTIONS
 		log(`  [warn] ${database.hostname} at ${ram} GB has too few connections for ${holders}; the namespace shares it, so raise its profile`)
