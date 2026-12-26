@@ -20,7 +20,7 @@ import { type BlobStore, type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabri
 import { checkoutRelativeDirectory } from '@fabrika/provider-cloudflare/runner'
 import { type ControlProvider, type ProviderDumpUploads, ProviderFilesRefusedError, type ProviderFilesRelocation } from '@fabrika/provider-contract'
 import { Database } from 'bun:sqlite'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DATA_IMPORT_SINCE } from '../approval/floors'
@@ -792,6 +792,36 @@ for (const backend of backends) {
 				}
 				f.fake.fault = () => undefined
 				expect(await f.drive(id)).toMatchObject({ operation: { kind: 'recovery', state: 'succeeded' } })
+			})
+
+			test('a dump that begins only in the last pass allowed goes on', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				let down = 'begin'
+				f.fake.fault = (sent) => sent.op === 'export' && sent.step === down ? 'down' : undefined
+				for (let pass = 0; pass < 12; pass++) await f.drive(id)
+				down = 'part'
+				await f.drive(id)
+				expect(await f.restoreRow()).toMatchObject({ stalled_passes: 12 })
+				f.fake.fault = () => undefined
+				expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { id, kind: 'restore' } })
+			})
+
+			test('a pass that died once the original was open leaves the same reason to the next one', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				f.fake.fault = (sent) => verifiesClone(sent, clone) ? 'down' : undefined
+				for (let pass = 0; pass <= 12; pass++) await f.drive(id)
+				const died = spyOn(f.b.repositories.dataOperations, 'fail').mockImplementationOnce(() => Promise.reject(new Crash()))
+				await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+				died.mockRestore()
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'running', step: 'open' }, { id, state: 'running' }])
+				expect(f.mode('application')?.mode).toBe('open')
+				await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'succeeded' }, { id, state: 'failed', error_code: NO_PROGRESS_CODE }])
 			})
 
 			test('a restore that gets one answer in each pass never comes near the limit', async () => {

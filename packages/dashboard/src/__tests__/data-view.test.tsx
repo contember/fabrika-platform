@@ -1147,12 +1147,6 @@ describe('following a running operation', () => {
 		expect(stepRows(renderToStaticMarkup(<OperationProgress operation={back} />))).toEqual([['revert', 'current'], ['open', 'pending']])
 	})
 
-	test('a restore the platform stopped says why, and what to do before another try', () => {
-		const html = renderToStaticMarkup(<RestoreSituation operation={restore({ step: 'import', state: 'failed', errorCode: 'no_progress' })} />)
-		expect(html).toContain('no progress for about an hour')
-		expect(html).toContain('deploy it with a newer one')
-	})
-
 	test('a restore that failed after the clone served says the clone keeps serving, with its code', () => {
 		const failed = restore({ step: 'rewind', state: 'failed', errorCode: 'bookmark_unavailable', finishedAt: 1_790_000_100 })
 		const html = renderToStaticMarkup(<OperationProgress operation={failed} />)

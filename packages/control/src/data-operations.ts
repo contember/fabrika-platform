@@ -405,7 +405,7 @@ export const HOLDS_ROWS_CODE = 'holds_rows'
 export const PASS_ACTOR = 'schedule'
 /** The maintenance pass opened the original of a restore that recorded no progress over `NO_PROGRESS_PASSES`. */
 export const NO_PROGRESS_CODE = 'no_progress'
-/** A pass runs every five minutes and records each answered step, so this is about an hour without a single answer. */
+/** A pass runs every five minutes, so this is about an hour in which a restore recorded nothing new. */
 export const NO_PROGRESS_PASSES = 12
 /** The steps of a restore that work on data while the original is frozen and before the clone serves or opens. */
 const FROZEN_STEPS: ReadonlySet<DataOperationStep> = new Set(['backup', 'verify', 'import'])
@@ -1336,6 +1336,11 @@ async function unsettledPointerMove(deps: { repositories: RecoveryRecords }, tar
 	return later && !own ? null : move
 }
 
+/** The code of what `recovery` opened past: the maintenance pass starts one by itself only for a restore without progress. */
+function openedPastCode(recovery: DataOperationRow): string {
+	return recovery.actor === PASS_ACTOR ? NO_PROGRESS_CODE : 'recovered_open'
+}
+
 /** An operation other than a migration that the rewind gate refused, which records no link to the migration under it. */
 function gateRefused(operation: DataOperationRow): boolean {
 	return operation.kind !== 'migrate' && operation.state === 'failed' && REWIND_GATE_CODES.has(operation.error_code)
@@ -1977,7 +1982,7 @@ class OperationDriver {
 				const published = await this.publish(row, 'open')
 				if (published.kind === 'refused') return await this.failed(row, published.code)
 				if (published.kind !== 'acked') return { kind: 'done', result: published.kind }
-				await this.retireChain(row, 'recovered_open')
+				await this.retireChain(row, openedPastCode(row))
 				// Only a refused seal lets a recovery open with a refusal recorded: it fails once open on the new bucket.
 				if (published.row.files_refusal_status !== null) return await this.failed(published.row, SEAL_REFUSED_CODE)
 				await this.finish(published.row)
@@ -2723,7 +2728,7 @@ class OperationDriver {
 	/** The recovery records `objects` as the pointer in the batch that moves it to `open`, then retires the chain. */
 	private async settleRecovery(row: DataOperationRow, objects: { readonly serving: string; readonly listed: readonly string[] }): Promise<Step> {
 		const settled = await this.advance(row, { step: 'open', targetMode: 'open', objects })
-		await this.retireChain(settled, row.actor === PASS_ACTOR ? NO_PROGRESS_CODE : 'recovered_open')
+		await this.retireChain(settled, openedPastCode(settled))
 		await this.finish(settled)
 		return { kind: 'done', result: 'succeeded' }
 	}
@@ -4029,7 +4034,7 @@ class OperationDriver {
 		const progress = sha256Hex(JSON.stringify([
 			current.id,
 			operation.step,
-			[parts.length, backup.parts, backup.rehearsal_step, backup.rehearsal_cursor],
+			[backup.upload_id !== null, parts.length, backup.parts, backup.rehearsal_step, backup.rehearsal_cursor],
 			[parts.filter((part) => part.deferred !== null).length, parts.filter((part) => part.linked === 1).length],
 			[restore.import_step, restore.import_part, restore.import_cursor],
 		]))
