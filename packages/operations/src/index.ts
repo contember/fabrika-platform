@@ -59,15 +59,7 @@ export type { IngestAuthResult, ParsedEnvelope, ParsedEventEnvelope } from './in
 export { OperationsMaintenance, WebhookNotificationSender } from './maintenance.js'
 export type { NotificationFetch, NotificationSender, OperationsLogger, OperationsMaintenanceOptions } from './maintenance.js'
 export type { OperationsOperatorOptions, OperationsPrincipalDirectory } from './operator-api.js'
-export {
-	applyIssueMutation,
-	decideOccurrenceTransition,
-	evaluateSpike,
-	logicalAssetPath,
-	parseEventDetail,
-	resolveFrames,
-	sourceMapKey,
-} from './operator.js'
+export { applyIssueMutation, evaluateSpike, logicalAssetPath, parseEventDetail, resolveFrames, sourceMapKey } from './operator.js'
 export type { ObjectReader, SpikeDecision, SpikeInput } from './operator.js'
 export {
 	archiveDeadEvent,

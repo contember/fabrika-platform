@@ -57,6 +57,7 @@ function notesOf(contract: ContractArtifact, roots: ReadonlySet<string>, row: En
 	for (const dimension of assertedValues(row)) {
 		if (roots.has(dimension)) note('opaque-root', `takes any \`${dimension}\` value under an application-wide grant: an opaque root, unchecked`)
 	}
+	if (row.session !== undefined) note('guards', 'needs a signed-in browser session, not a personal key')
 	if (row.crossOrigin !== undefined) note('cross-origin', `callable from ${crossOriginReach(row.crossOrigin)}`)
 	const file = attachmentName(row)
 	if (file !== null) note('answers-file', `answers ${file}`)

@@ -305,7 +305,9 @@ for (const engine of engines) {
 			if (!exchanged.ok) throw new Error(`refused: ${exchanged.reason}`)
 			const claims = parseAccessClaims(decodeJwt(exchanged.token))
 			expect(claims?.aud).toBe(a.app)
-			expect(claims?.session).toBeUndefined()
+			// An agent is no session of its person (ADR-0104), although the grant was approved in one.
+			expect(claims).not.toHaveProperty('session')
+			expect(claims).not.toHaveProperty('sid')
 			expect(claims?.aff).toBe('internal')
 			expect(claims?.act).toEqual({
 				sub: AGENT_CLIENT_ID,
