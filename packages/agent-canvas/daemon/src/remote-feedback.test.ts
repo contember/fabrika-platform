@@ -5,7 +5,7 @@
  */
 
 import { SessionManager } from '@fabrika/canvas-kernel/server'
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -170,6 +170,13 @@ describe('startRemoteFeedbackPoller', () => {
 		expect(sm.getRemoteFeedback(sessionId, 1).map((e) => e.id)).toEqual(['fb-old', 'fb-first', 'fb-late'])
 		// The cursor is past the old entry, and not past those another one may still precede.
 		expect(sm.getShares(sessionId)[0]?.lastFeedbackAt).toBe(listed[0]?.submittedAt)
+
+		// Minutes later it passes them too, and nothing is announced again.
+		setSystemTime(Date.now() + 6 * 60_000)
+		await poll()
+		setSystemTime()
+		expect(announced).toHaveLength(2)
+		expect(sm.getShares(sessionId)[0]?.lastFeedbackAt).toBe(listed[1]?.submittedAt)
 
 		sm.remove(sessionId)
 	})
