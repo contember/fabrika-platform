@@ -216,9 +216,11 @@ const RESULT_CODE = /^SQLITE_[A-Z_]+$/
 
 /** SQLite's code and message out of the driver's error, or undefined when it names no result code. */
 function sqliteFailure(error: Error): SqliteFailure | undefined {
-	const suffix = WORKERD_CODE.exec(error.message)
 	const own: unknown = Reflect.get(error, 'code')
-	const code = suffix?.[2] ?? suffix?.[1] ?? (typeof own === 'string' && RESULT_CODE.test(own) ? own : undefined)
+	const driverCode = typeof own === 'string' && RESULT_CODE.test(own) ? own : undefined
+	// A driver that names the code writes none into the message, so an ending like it is a trigger's own text.
+	const suffix = driverCode === undefined ? WORKERD_CODE.exec(error.message) : null
+	const code = driverCode ?? suffix?.[2] ?? suffix?.[1]
 	if (code === undefined) {
 		return undefined
 	}

@@ -333,10 +333,13 @@ describe('errors', () => {
 		triggered.run('create table notes (title text)')
 		triggered.run("create trigger refuse before insert on notes begin select raise(abort, 'CHECK constraint failed: ' || new.title); end")
 		session = sessionOf({ database: openSqlite(bunSqliteStorage(triggered)) })
-		expect(await refusal('insert into notes (title) values (?)', [SECRET])).toMatchObject({
-			sqliteCode: 'SQLITE_CONSTRAINT_TRIGGER',
-			sqliteMessage: null,
-		})
+		// Also one that ends as workerd writes a code.
+		for (const title of [SECRET, `${SECRET}: SQLITE_CONSTRAINT_CHECK`]) {
+			expect(await refusal('insert into notes (title) values (?)', [title])).toMatchObject({
+				sqliteCode: 'SQLITE_CONSTRAINT_TRIGGER',
+				sqliteMessage: null,
+			})
+		}
 	})
 
 	test('a COMMIT refused for a deferred foreign key carries the SQLSTATE, code and message', async () => {
