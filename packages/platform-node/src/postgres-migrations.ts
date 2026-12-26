@@ -420,7 +420,14 @@ function classifyApplicationPlan(
 			`Application migration ${file.name} line ${refused.line}: ${refused.reason} is not allowed; an application migration may not leave its schema, its transaction or the platform (ADR-0017)`,
 		)
 	}
-	return new Map(files.map((file, index) => [file.identity, migrationManifest(classified.files.slice(0, index + 1))]))
+	// What the database holds once a file ran: a file the plan puts later, such as every one of the application's after a new
+	// one of the framework, may have run before it.
+	const standing = (index: number) =>
+		classified.files.filter((_, at) => {
+			const identity = files[at]?.identity
+			return at <= index || (identity !== undefined && applied.has(identity))
+		})
+	return new Map(files.map((file, index) => [file.identity, migrationManifest(standing(index))]))
 }
 
 /** SHA-256 of the file's text, hex. */
