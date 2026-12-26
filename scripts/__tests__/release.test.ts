@@ -297,11 +297,11 @@ describe('the live gate (ADR-0105)', () => {
 			await expect(assert(gate, partial)).rejects.toThrow(`${dropped.path}: ${dropped.text}`)
 		}
 		await expect(assert('1.0.0', holding(LIVE_CLASS_MARKERS))).resolves.toBeUndefined()
-		await expect(assert('0.9.0-dev.113', holding([]))).resolves.toBeUndefined()
+		await expect(assert('0.9.0-dev.114', holding([]))).resolves.toBeUndefined()
 	})
 
 	test('a gate that names a release already tagged without them is refused', async () => {
-		await expect(assert('0.9.0-dev.113', holding(LIVE_CLASS_MARKERS), holding([]))).rejects.toThrow(
+		await expect(assert('0.9.0-dev.114', holding(LIVE_CLASS_MARKERS), holding([]))).rejects.toThrow(
 			`the live gate ${gate} names a release already tagged without the live connections' class`,
 		)
 	})

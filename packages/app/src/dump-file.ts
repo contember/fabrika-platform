@@ -11,7 +11,6 @@ import {
 	foldOpsTableHash,
 	OPS_DUMP_KEY,
 	OPS_DUMP_MAX_PARTS,
-	OPS_DUMP_PAGE_ROWS,
 	OPS_DUMP_PART_MAX_RAW_BYTES,
 	OPS_DUMP_PART_MAX_ROWS,
 	OPS_DUMP_PART_SIZE,
@@ -33,8 +32,9 @@ import { FILES_TABLE } from '@fabrika/db/migrations'
 import type { SqliteCursor, SqliteStorage, SqliteValue } from '@fabrika/db/sqlite'
 import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { unlink } from 'node:fs/promises'
+import { readPage } from './cloudflare/dump-page.js'
 import { fileExportStep } from './cloudflare/export.js'
-import { gunzipWithin, insertRow, readPage } from './cloudflare/import.js'
+import { gunzipWithin, insertRow } from './cloudflare/import.js'
 
 /** A dump of a file: its manifest, consistent, and its data, the bytes `data.ndjson.gz` holds. */
 export interface DumpedFile {
@@ -456,13 +456,12 @@ function verifyTable(storage: SqliteStorage, table: OpsDumpTablePlan, listed: re
 	let after: string | null = null
 	for (;;) {
 		const page = readPage(storage, table, after)
-		rows += page.length
-		hash = foldOpsTableHash(hash, page.map((row) => encodeOpsDumpRow(row)))
-		const last = page.at(-1)?.[0]
-		if (page.length < OPS_DUMP_PAGE_ROWS || last === undefined || last === null || last.type !== 'integer') {
+		rows += page.rows.length
+		hash = foldOpsTableHash(hash, page.rows.map((row) => encodeOpsDumpRow(row.values)))
+		if (page.last) {
 			break
 		}
-		after = last.value
+		after = page.rows.at(-1)?.rowid ?? after
 	}
 	const expected = listed.find((entry) => entry.name === table.name)
 	if (expected === undefined || expected.rows !== rows || expected.hash !== hash) {
