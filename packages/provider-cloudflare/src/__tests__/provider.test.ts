@@ -272,6 +272,7 @@ const deploy = (
 		readonly applicationObjects?: ApplicationObjects
 		/** Where a relocation moved the files bucket, as Control records it; none by default. */
 		readonly filesLocation?: LocationHint
+		readonly verifiesDump?: true
 		/** Cloudflare's API; by default every hostname is free in a zone of the account. */
 		readonly cloudflareApi?: CloudflareApiFetch
 		/** The installation's resource-name prefix, as Control names it; none by default. */
@@ -339,6 +340,7 @@ const deploy = (
 		...(options.fileRetentionDays === undefined ? {} : { fileRetentionDays: options.fileRetentionDays }),
 		...(options.applicationObjects === undefined ? {} : { applicationObjects: options.applicationObjects }),
 		...(options.filesLocation === undefined ? {} : { filesLocation: options.filesLocation }),
+		...(options.verifiesDump === undefined ? {} : { verifiesDump: true }),
 		dryRun: options.dryRun ?? false,
 		signal: options.signal ?? new AbortController().signal,
 		log: (line) => {
@@ -2140,6 +2142,27 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		rec.provisions.length = 0
 		await deploy(rec, config(), { contract: notesArtifact })
 		expect((await generatedConfig('stage-demo')).vars ?? {}).not.toHaveProperty('FABRIKA_APPLICATION_LOCATION_HINT')
+	})
+
+	test("a restore's deploy raises the CPU limit of a release that verifies by rows alone; the next deploy names no limit (ADR-0070 §9)", async () => {
+		const limits = async (options: { readonly framework: string; readonly verifiesDump?: true }) => {
+			rec.provisions.length = 0
+			await deploy(rec, config(), { contract: notesArtifact, ...options })
+			return (await generatedConfig('stage-demo')).limits
+		}
+		expect(await limits({ framework: '0.9.0-dev.113', verifiesDump: true })).toEqual({ cpu_ms: 120_000 })
+		expect((await generatedConfig('stage-demo-proxy')).limits).toBeUndefined()
+		expect(await limits({ framework: '0.9.0-dev.113' })).toBeUndefined()
+		expect(await limits({ framework: '0.9.0-dev.114', verifiesDump: true })).toBeUndefined()
+		// A release without the data operations has no restore to verify.
+		expect(await limits({ framework: '0.8.1', verifiesDump: true })).toBeUndefined()
+	})
+
+	test('an application sets no limit of its own, not even during a restore', async () => {
+		const raised = config({ resources: () => withRawOptions(appWorker(), { limits: { cpu_ms: 300_000 } }) })
+		await expect(deploy(rec, raised)).rejects.toThrow('sets `limits` the platform did not write')
+		const restoring = deploy(rec, raised, { contract: notesArtifact, framework: '0.9.0-dev.113', verifiesDump: true })
+		await expect(restoring).rejects.toThrow('sets `limits`, which an app may not configure')
 	})
 
 	test("the object carries the installation's file retention as a plain var; an older pin's stateless Worker does not", async () => {

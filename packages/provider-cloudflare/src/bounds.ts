@@ -105,6 +105,8 @@ export interface ApplicationRuntime {
 	 * `FABRIKA_DATABASE` and runs with Smart Placement. Absent or null on the object's SQLite, where it carries neither.
 	 */
 	readonly database?: DatabaseRuntime | null
+	/** The CPU time the Worker's requests get, in milliseconds. Absent, the config names no limit: Cloudflare's default holds. */
+	readonly cpuMs?: number
 }
 
 /** The Hyperdrive config the application Worker of a Postgres environment binds. */
@@ -177,6 +179,8 @@ const CONFIG_KEYS: ReadonlySet<string> = new Set([
 	// Only as the platform writes them into a Postgres environment's application Worker (`assertDatabaseRuntime`).
 	'hyperdrive',
 	'placement',
+	// Only as the platform writes them while a restore runs (`assertLimits`).
+	'limits',
 ])
 
 /** The platform proxy's config also carries the `define` that bakes its manifest into the bundle. */
@@ -807,6 +811,14 @@ const assertDatabaseRuntime = (worker: string, config: WranglerConfig, database:
 	}
 }
 
+/** An application sets no limit of its own, so the next deploy that writes none returns the Worker to Cloudflare's default. */
+const assertLimits = (worker: string, limits: unknown, cpuMs: number | undefined): void => {
+	if (limits === undefined && cpuMs === undefined) return
+	const keys = typeof limits === 'object' && limits !== null ? Object.keys(limits) : []
+	if (cpuMs !== undefined && keys.length === 1 && field(limits, 'cpu_ms') === cpuMs) return
+	throw new Error(`cloudflare: Worker \`${worker}\` sets \`limits\` the platform did not write; an app may not configure them`)
+}
+
 const isPlatformProxy = (generated: GeneratedConfig, bounds: DeploymentBounds): boolean =>
 	bounds.proxy !== null && generated.config.name === bounds.proxy && resolve(bounds.cwd, generated.path) === PROXY_CONFIG_PATH
 
@@ -847,6 +859,7 @@ export const assertGeneratedConfigs = (configs: readonly GeneratedConfig[], boun
 		assertProcessEnvironmentClosed(worker, config.compatibility_flags)
 		if (isPlatformProxy(generated, bounds)) {
 			assertDatabaseRuntime(worker, config, null)
+			assertLimits(worker, config.limits, undefined)
 			assertVersionMetadata(worker, config.version_metadata, false)
 			assertRoutedHere(worker, config, bounds)
 			assertFrameworkVariables(worker, config.vars, bounds.frameworkVariables.proxy ?? {})
@@ -860,6 +873,7 @@ export const assertGeneratedConfigs = (configs: readonly GeneratedConfig[], boun
 		assertFrameworkVariables(worker, config.vars, bounds.frameworkVariables.application)
 		assertVersionMetadata(worker, config.version_metadata, bounds.application?.version ?? false)
 		assertDatabaseRuntime(worker, config, bounds.application?.database ?? null)
+		assertLimits(worker, config.limits, bounds.application?.cpuMs)
 		if (bounds.application === null) continue
 		assertApplicationRuntime(worker, config, bounds.application)
 		if (bounds.application.entry !== null) {

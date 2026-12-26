@@ -1,7 +1,9 @@
 import { reconcileSchema } from '@fabrika/auth'
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import {
+	AUTH_METHODS_SYNTAX,
 	describeArgument,
+	EMAIL_SIGN_IN_HELP,
 	info as consoleInfo,
 	ok as consoleOk,
 	step as consoleStep,
@@ -107,6 +109,7 @@ IAM and control, a second HA PostgreSQL and bucket for Operations, two container
 Authentication is PASSWORD ONLY unless \`--auth-methods\` says otherwise; no administrator exists yet when this
 finishes. With OIDC, register \`https://<iam host>/auth/callback\` at the identity provider once the install
 prints the host; to turn it on for an existing installation, see \`platform guide\`.
+${EMAIL_SIGN_IN_HELP}
 
 Options (a flag beats the environment variable beside it):
 
@@ -124,8 +127,9 @@ Options (a flag beats the environment variable beside it):
   --email-provider=<name>           FABRIKA_EMAIL_PROVIDER          default none; or one of: ${EMAIL_PROVIDERS}
   --email-from=<address>            FABRIKA_EMAIL_FROM              the sender, required with a provider
   --email-from-name=<name>          FABRIKA_EMAIL_FROM_NAME         the sender's display name, optional
-  --auth-methods=<oidc|password|oidc,password>                      default password; or FABRIKA_IAM_OIDC_ENABLED
-                                                                    + FABRIKA_IAM_PASSWORD_ENABLED, both true/false
+  --auth-methods=<${AUTH_METHODS_SYNTAX}>             default password; or FABRIKA_IAM_OIDC_ENABLED
+                                                                    + FABRIKA_IAM_PASSWORD_ENABLED, both true/false,
+                                                                    and FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED for email
   --oidc-issuer=<url>               FABRIKA_IAM_OIDC_ISSUER         required with oidc
   --oidc-client-id=<id>             FABRIKA_IAM_OIDC_CLIENT_ID      required with oidc
   ${UNATTENDED_FLAG}                                                             answer every confirmation yes —

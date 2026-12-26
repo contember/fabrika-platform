@@ -33,6 +33,7 @@ export {
 } from './notes-agent-change'
 export { followNotesDeploy } from './notes-follow'
 export { createPasswordPerson, issuePasswordLink, type NotesPrincipal, type PasswordPerson, readNotesPrincipal } from './password-person'
+export { LOCAL_NOTES_IAM_APP_ID } from './prepare'
 
 const FIXTURES_FILE = resolve(STATE_DIR, 'browser-fixtures.json')
 const IDENTITIES_DIR = resolve(STATE_DIR, 'browser-identities')
@@ -83,6 +84,15 @@ export async function resetBrowserStack(): Promise<void> {
 
 export async function stopBrowserStack(options: { volumes?: boolean } = {}): Promise<void> {
 	await compose(['down', ...(options.volumes ? ['--volumes'] : []), '--remove-orphans'], { browser: true })
+}
+
+/** Recreate IAM with signing in by e-mail on or off (ADR-0102). A scenario that turns it on turns it off again. */
+export async function setEmailSignIn(enabled: boolean): Promise<void> {
+	await compose(['up', '--detach', '--wait', '--no-deps', 'iam'], {
+		browser: true,
+		showOutput: false,
+		env: { FABRIKA_LOCAL_EMAIL_SIGN_IN: String(enabled) },
+	})
 }
 
 async function seedBrowserFixtures(): Promise<void> {
