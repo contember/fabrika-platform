@@ -776,8 +776,9 @@ names the same fix at runtime.
 - **`fromRow(Schema, row)`** (`@fabrika/app`) turns a row into an output object: snake_case columns become the
   schema's camelCase fields, a `Date` its ISO text, an undeclared column is dropped, and the schema parses the rest,
   so a literal-string field the row types as text is checked.
-- **A statement the database refuses** throws `DatabaseError` with its SQLSTATE only: the driver's message and detail,
-  which can quote the failing row and its hidden columns, never leave the data layer.
+- **A statement the database refuses** throws `DatabaseError` with its SQLSTATE: the Postgres driver's message and detail,
+  which can quote the failing row and its hidden columns, never leave the data layer. On SQLite the error also carries
+  SQLite's result code (`sqliteCode`) and, where it quotes no value, its message (`sqliteMessage`).
 - **Errors come from `@fabrika/app`** (`ConflictError`, `NotFoundError`, `BadRequestError`). `@fabrika/db`'s own
   `ConflictError` and `NotFoundError` stay internal and answer 409 and 404 by name, and its `QueryRefusedError`
   `list_cursor` answers 400 `list_cursor`.
