@@ -3,6 +3,7 @@ import type { EmailSignInPolicyDto } from '@fabrika/iam-contract'
 import { useState } from 'react'
 import { api as iam } from '../../access/lib/api'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
+import { reloadable } from '../../components/Reloadable'
 import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { Status } from '../../components/Status'
 
@@ -13,7 +14,7 @@ import { Status } from '../../components/Status'
 export default createPage()
 	.loader(async () => ({ current: await iam.emailSignIn.get() }))
 	.route('/settings/email-sign-in')
-	.render(({ data, invalidate }) => (
+	.render(reloadable(({ data, invalidate }) => (
 		<>
 			<div className="page-head">
 				<SettingsBackLink />
@@ -22,7 +23,7 @@ export default createPage()
 			</div>
 			<EmailSignInOverview current={data.current} onChanged={invalidate} />
 		</>
-	))
+	)))
 
 const people = (count: number, kind = ''): string => `${count} ${kind}${count === 1 ? 'person' : 'people'}`
 
