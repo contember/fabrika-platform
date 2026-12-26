@@ -50,6 +50,12 @@ export async function verifyDelivery(scheme: WebhookScheme, delivery: SignedDeli
 	return await sameText(bearerToken(authorization), secret)
 }
 
+/** The event's id where the scheme signs one, so two events with the same body are two deliveries; else `null`. */
+export function signedDeliveryId(scheme: WebhookScheme, headers: Headers): string | null {
+	if (scheme === 'standard-webhooks') return headers.get('webhook-id')
+	return typeof scheme === 'object' && 'hmac' in scheme && scheme.hmac.id !== undefined ? headers.get(scheme.hmac.id) : null
+}
+
 /** GitHub's `X-Hub-Signature-256: sha256=<hex>`, an HMAC-SHA256 of the body. */
 const GITHUB: HmacScheme = { header: 'X-Hub-Signature-256', algorithm: 'sha256', encoding: 'hex', prefix: 'sha256=', signed: 'body' }
 

@@ -74,6 +74,7 @@ export {
 	type DevSandboxState,
 } from './db/dev-sandboxes'
 export { type FleetEnvironmentRow, FleetRepository, type FleetSandboxesRow, type FleetWorkspacesRow } from './db/fleet'
+export { LiveKeyRepository, type LiveKeyRow } from './db/live-keys'
 export {
 	FINAL_MAIL_MESSAGE_STATES,
 	hasMailContent,

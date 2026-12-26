@@ -23,6 +23,8 @@ import {
 	readEnv,
 	readInstallationAuthentication,
 	readInstallationEmail,
+	readRequiredClaimsRemoval,
+	REMOVE_OIDC_REQUIRED_CLAIMS_FLAG,
 	requiredSetting,
 	setting,
 	UNATTENDED_FLAG,
@@ -107,13 +109,15 @@ function readOperation(kind: AzurePlatformOperation['kind'], argv: readonly stri
 			mcp: mcp ?? false,
 		},
 		bringUp: { authentication: readInstallationAuthentication(argv, env), email: readEmail(argv, env) },
+		...readRequiredClaimsRemoval(argv, env),
 		...(databaseAdminPassword === undefined ? {} : { databaseAdminPassword }),
 	}
 }
 
 /** The arguments and environment of `install` or `upgrade`. */
 export function parseAzurePlatformArgs(kind: AzurePlatformOperation['kind'], argv: readonly string[], env: CommandEnv): AzurePlatformOptions {
-	checkAzureArguments(argv, kind === 'install' ? INSTALL_FLAGS : UPGRADE_FLAGS)
+	const install = kind === 'install'
+	checkAzureArguments(argv, install ? INSTALL_FLAGS : UPGRADE_FLAGS, install ? [UNATTENDED_FLAG, REMOVE_OIDC_REQUIRED_CLAIMS_FLAG] : [UNATTENDED_FLAG])
 	const baseImage = checkAzureBaseImage(required(argv, env, AZURE_BASE_IMAGE_OPTION))
 	return {
 		coordinatesFile: required(argv, env, AZURE_COORDINATES_OPTION),

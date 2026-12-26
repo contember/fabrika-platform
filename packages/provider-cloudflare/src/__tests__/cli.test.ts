@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { failedDeployOutcome } from '../cli'
+import { deployResultBlock, failedDeployOutcome } from '../cli'
 import type { CloudflareDeployResult } from '../provider'
 import { RUNNER_OUTCOME_FILE_ENV } from '../runner-protocol'
 
@@ -83,6 +83,19 @@ describe('fabrika-cloudflare-executor', () => {
 		expect(failedDeployOutcome(result([{ id: 'provision-resources', status: 'succeeded' }, { id: 'deploy-worker', status: 'failed' }]))).toEqual({
 			untouched: false,
 		})
+	})
+
+	test('a run that succeeded with something left for the operator ends with it on stderr, after the steps', () => {
+		const block = deployResultBlock({
+			appId: 'a',
+			env: 'stage',
+			status: 'succeeded',
+			steps: [{ id: 'retire-database-role', status: 'succeeded' }],
+			notices: ['rotation pending: dml_x still logs in'],
+		})
+		expect(block.stdout).toEqual(['\na → stage: succeeded', '  ✓ retire-database-role — succeeded'])
+		expect(block.stderr).toEqual(['\nNeeds attention (1):', '  ! rotation pending: dml_x still logs in'])
+		expect(deployResultBlock({ appId: 'a', env: 'stage', status: 'succeeded', steps: [] }).stderr).toEqual([])
 	})
 
 	test('exits 1 without deploying when the environment is missing', () => {

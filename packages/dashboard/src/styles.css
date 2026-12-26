@@ -4406,6 +4406,16 @@ td.row-actions > * + * {
 	color: var(--ink-4);
 }
 
+/* After the page, not above it, so nothing moves under the hands of a person who types; it sticks to the window's edge. */
+.reload-notice {
+	position: sticky;
+	bottom: var(--s-4);
+	z-index: 10;
+	align-items: center;
+	margin-top: var(--s-4);
+	background: linear-gradient(var(--wash-run), var(--wash-run)), var(--floor);
+}
+
 .notice-bad {
 	border-color: color-mix(in srgb, var(--lamp-stop) 30%, transparent);
 	background: var(--wash-stop);

@@ -121,6 +121,20 @@ describe('a database export job', () => {
 		expect(log.join('\n')).not.toContain('the-token')
 	})
 
+	test('reads an object and writes a bucket in the jurisdiction the job names', async () => {
+		const files = await databaseFiles(() => {})
+		const { deps } = cloudflare(exportZip({ ...files, 'BOOKMARK.txt': BOOKMARK }))
+		const urls: URL[] = []
+		const fetch = (url: string, init?: RequestInit): Promise<Response> => {
+			urls.push(new URL(url))
+			return deps.fetch(url, init)
+		}
+		expect(await runDatabaseExport({ ...job, objectJurisdiction: 'eu', bucketJurisdiction: 'eu' }, { ...deps, fetch })).toEqual({ state: 'succeeded' })
+		expect(urls.find((url) => url.pathname.endsWith('/export'))?.searchParams.get('jurisdiction')).toBe('eu')
+		const stores = urls.map((url) => url.host).filter((host) => host.endsWith('r2.cloudflarestorage.com'))
+		expect([...new Set(stores)]).toEqual(['abc123.eu.r2.cloudflarestorage.com'])
+	})
+
 	test('an incomplete export fails and writes nothing', async () => {
 		const files = await databaseFiles(() => {})
 		const { deps, stored, parts } = cloudflare(exportZip({ ...files, 'INCOMPLETE.txt': 'the WAL is too large' }))

@@ -306,6 +306,7 @@ for (const engine of engines) {
 			const claims = parseAccessClaims(decodeJwt(exchanged.token))
 			expect(claims?.aud).toBe(a.app)
 			expect(claims?.session).toBeUndefined()
+			expect(claims?.aff).toBe('internal')
 			expect(claims?.act).toEqual({
 				sub: AGENT_CLIENT_ID,
 				grant: grantId,

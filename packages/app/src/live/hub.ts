@@ -1,0 +1,462 @@
+// The hub of an environment's live connections (ADR-0105). It knows no provider: an adapter gives it the sockets, a
+// change log, a wake-up and a clock. It never sends content, only that a topic changed, and only to a connection that
+// presented a grant for it. What a connection is lives with its socket (`HubSocket.keep`), so a hub that slept and lost
+// its memory still knows whom it serves.
+
+import { ClockWatch } from './clocks'
+import type { LiveKeys } from './grant'
+import { type ChangeLog, type LoggedChange, randomId } from './log'
+import { LIVE_CLOSE, LIVE_LIMITS, LIVE_PROTOCOL, LIVE_TOPIC, parseClientFrame, type ServerFrame } from './protocol'
+
+/** Whom the proxy admitted, as the token of the handshake or of a renewal says. */
+export interface LiveCaller {
+	readonly principal: string
+	readonly external: boolean
+	/** When the proxy decided them, in epoch milliseconds: an end asked for since then is about them too. */
+	readonly askedAt: number
+	/** Epoch milliseconds of the token's `exp`: no request is admitted with it any longer, and neither is a connection. */
+	readonly validUntil: number
+}
+
+/** One connection, small enough to be kept beside its socket while the hub sleeps. */
+export interface LiveConnection {
+	readonly principal: string
+	readonly external: boolean
+	readonly id: string
+	/** When the proxy decided its handshake. */
+	readonly openedAt: number
+	/** `LiveCaller.askedAt` of the decision it lives on. */
+	readonly askedAt: number
+	/** When the hub next asks it to renew. */
+	readonly renewAt: number
+	/** From when on it is told nothing: unless it is renewed, and never past the token it was admitted with. */
+	readonly endsAt: number
+	readonly held: readonly HeldGrant[]
+}
+
+/** Topics a connection's grants cover, in groups of the same times; each topic is in one group. */
+export interface HeldGrant {
+	/** The page was told of every change of these topics since then. */
+	readonly from: number
+	/** When the last grant that covers them ends. */
+	readonly until: number
+	readonly topics: readonly string[]
+}
+
+export interface HubSocket {
+	/** Whether nobody closed it yet, neither the hub nor the page. */
+	readonly open: boolean
+	connection(): LiveConnection
+	keep(connection: LiveConnection): void
+	/** Neither throws on a socket that is going away. */
+	send(text: string): void
+	close(code: number, reason: string): void
+}
+
+export interface HubPorts {
+	/** The open sockets, of one person or all. */
+	sockets(principal?: string): readonly HubSocket[]
+	/** The open socket of a connection. */
+	socket(connection: string): HubSocket | null
+	readonly log: ChangeLog
+	/** Calls `tick` at `at` or earlier; an earlier wake-up asked for before stays. */
+	wake(at: number): void
+	/** The environment's: they read a grant, and hide from a page what its cursor says. */
+	readonly keys: Pick<LiveKeys, 'read' | 'hide' | 'reveal'>
+	now(): number
+	/** The deployed release, which a page compares with its own. */
+	readonly release: string | null
+}
+
+/** Whose connections the application ends: every one of the person, or only the named one if it is theirs. */
+export interface LiveEnd {
+	readonly principal: string
+	readonly connection?: string | undefined
+}
+
+export interface LiveChange {
+	/** Names of the change itself, so telling it twice is telling it once. */
+	readonly ids: readonly string[]
+	/** `LiveKeys.published` of what changed, never the names. */
+	readonly topics: readonly string[]
+	/** The connection whose request made the change. */
+	readonly origin: string | null
+}
+
+/**
+ * Everything one call does happens at one time, the one it began at: a grant or a connection that ends while a message is
+ * being handled may still be told what that message says, which is never more than that something changed.
+ */
+export class LiveHub {
+	readonly #ports: HubPorts
+	/** When the frames of the last second came, by connection. A hub that slept had none. */
+	readonly #rate = new Map<string, readonly number[]>()
+	readonly #clocks = new ClockWatch()
+
+	constructor(ports: HubPorts) {
+		this.#ports = ports
+	}
+
+	/** A person the proxy admitted. `accept` takes the socket, with the connection it carries from now on. */
+	open(caller: LiveCaller, protocol: string | null, accept: (connection: LiveConnection) => HubSocket): void {
+		const now = this.#ports.now()
+		const others = this.#ports.sockets(caller.principal).filter((socket) => !this.#ended(socket, now))
+			.sort((a, b) => a.connection().openedAt - b.connection().openedAt)
+		const { principal, external, askedAt } = caller
+		const connection: LiveConnection = { principal, external, id: randomId(), openedAt: Math.min(now, askedAt), ...admission(caller, now), held: [] }
+		const socket = accept(connection)
+		if (protocol !== String(LIVE_PROTOCOL)) {
+			socket.close(LIVE_CLOSE.version, 'reload the page')
+			return
+		}
+		// It may have been decided on what the application took away since, and overtaken by the end on its way.
+		if (isBefore(askedAt, this.#ports.log.endedAt(principal))) {
+			socket.close(LIVE_CLOSE.removed, 'removed')
+			return
+		}
+		// On its way for longer than the decision holds: it takes nobody's place.
+		if (this.#ended(socket, now)) return
+		for (const superseded of others.slice(0, Math.max(0, others.length + 1 - LIVE_LIMITS.connectionsPerPerson))) {
+			this.#end(superseded, LIVE_CLOSE.superseded, 'too many connections')
+		}
+		this.#tell(socket, now, {
+			type: 'hello',
+			v: LIVE_PROTOCOL,
+			epoch: this.#ports.log.epoch,
+			connection: connection.id,
+			version: this.#ports.release,
+			...this.#cursor(connection, now),
+		})
+		this.#ports.wake(deadline(connection))
+	}
+
+	message(socket: HubSocket, data: unknown): void {
+		const now = this.#ports.now()
+		if (typeof data !== 'string' || Buffer.byteLength(data) > LIVE_LIMITS.frameBytes || !this.#admits(socket.connection().id, now)) {
+			this.#end(socket, LIVE_CLOSE.protocol, 'protocol')
+			return
+		}
+		const parsed = parseClientFrame(data)
+		if (parsed.kind === 'malformed') {
+			this.#end(socket, LIVE_CLOSE.protocol, 'protocol')
+			return
+		}
+		if (parsed.kind === 'unknown' || this.#ended(socket, now)) return
+		const { frame } = parsed
+		switch (frame.type) {
+			case 'sub':
+				this.#subscribe(socket, frame.grants, now)
+				return
+			case 'unsub':
+				this.#unsubscribe(socket, new Set(frame.topics))
+				return
+			case 'resume':
+				this.#resume(socket, frame.epoch, frame.cursor, frame.grants, now)
+				return
+		}
+	}
+
+	/** The proxy decided this person again; `false` when the connection is not theirs, or not here. */
+	renew(id: string, caller: LiveCaller): boolean {
+		const now = this.#ports.now()
+		const socket = this.#ports.socket(id)
+		if (socket === null || socket.connection().principal !== caller.principal || this.#ended(socket, now)) return false
+		const before = socket.connection()
+		// Told twice, or overtaken on its way by the one the connection lives on: it says nothing new, so it adds no time.
+		if (caller.askedAt <= before.askedAt) return true
+		const { external } = caller
+		const after: LiveConnection = { ...before, external, ...admission(caller, now), held: before.external === external ? before.held : [] }
+		socket.keep(after)
+		if (this.#ended(socket, now)) return false
+		if (before.external !== after.external) this.#tell(socket, now, { type: 'access' })
+		// What the page need not be told again if it has to come back.
+		else if (!after.external) this.#tell(socket, now, { type: 'cursor', cursor: this.#place(now) })
+		this.#ports.wake(deadline(after))
+		return true
+	}
+
+	/**
+	 * The application ended these at `at`, after it had taken the access away. What the proxy admitted later is about what
+	 * the person may do since, so an end that comes late, or twice, leaves it alone. A renewal decided later does not save a
+	 * connection: what it was granted may be from before. `at` counts as it was said, also when it is later than now: cut to
+	 * when it arrives, the same end told twice would be two.
+	 */
+	remove(ends: readonly LiveEnd[], at: number): void {
+		const now = this.#ports.now()
+		this.#clocks.compare('the process that ended live connections', at, now)
+		for (const { principal, connection } of ends) {
+			if (connection === undefined) this.#ports.log.end(principal, at, now)
+			for (const socket of this.#ports.sockets(principal)) {
+				const { id, openedAt } = socket.connection()
+				if (connection === undefined ? isBefore(openedAt, at) : id === connection) this.#end(socket, LIVE_CLOSE.removed, 'removed')
+			}
+		}
+	}
+
+	publish(change: LiveChange): void {
+		// A name that slipped through here would reach every page that listens.
+		if (!change.topics.every((topic) => LIVE_TOPIC.test(topic))) throw new Error('a topic is published by its fingerprint')
+		const now = this.#ports.now()
+		const topics = new Set(change.topics)
+		const logged = this.#ports.log.append(change.ids, [...topics], now)
+		if (logged === null) return
+		for (const socket of this.#ports.sockets()) {
+			const connection = socket.connection()
+			const heard = connection.held.filter((group) => group.until > now).flatMap((group) => group.topics.filter((topic) => topics.has(topic)))
+			if (heard.length === 0) continue
+			this.#tell(socket, now, {
+				type: 'changed',
+				topics: heard,
+				...(connection.external ? {} : { cursor: this.#place(now, logged.cursor) }),
+				...(change.origin === connection.id ? { origin: connection.id } : {}),
+			})
+		}
+	}
+
+	/** Changes may have been missed: every page connects again, and finds out from the new log's epoch. */
+	restart(): void {
+		for (const socket of this.#ports.sockets()) this.#end(socket, LIVE_CLOSE.restart, 'restart')
+	}
+
+	/** The socket is gone. */
+	closed(id: string): void {
+		this.#rate.delete(id)
+	}
+
+	/** What is due: connections and grants that end, and connections that are to renew. */
+	tick(): void {
+		const now = this.#ports.now()
+		for (const socket of this.#ports.sockets()) {
+			if (this.#ended(socket, now)) continue
+			this.#expire(socket, now)
+			// What is due within a second is due now, so a hub of many connections wakes once a second at most.
+			if (socket.connection().renewAt <= now + 1_000) {
+				socket.keep({ ...socket.connection(), renewAt: now + LIVE_LIMITS.renewAgainMs })
+				this.#tell(socket, now, { type: 'renew' })
+			}
+			this.#ports.wake(deadline(socket.connection()))
+		}
+	}
+
+	/** Lets go of what the grants that ended by `now` covered. */
+	#expire(socket: HubSocket, now: number): void {
+		const connection = socket.connection()
+		const topics = connection.held.filter((group) => group.until <= now).flatMap((group) => group.topics)
+		if (topics.length === 0) return
+		socket.keep({ ...connection, held: connection.held.filter((group) => group.until > now) })
+		this.#tell(socket, now, { type: 'expired', topics })
+	}
+
+	/** The page's `sub`: what changed while the queries of these grants were being read is told at once. */
+	#subscribe(socket: HubSocket, grants: readonly string[], now: number): void {
+		this.#catchUp(socket, this.#take(socket, grants, null, now), now)
+	}
+
+	#unsubscribe(socket: HubSocket, topics: ReadonlySet<string>): void {
+		const connection = socket.connection()
+		const held = connection.held
+			.map((group) => ({ ...group, topics: group.topics.filter((topic) => !topics.has(topic)) }))
+			.filter((group) => group.topics.length > 0)
+		socket.keep({ ...connection, held })
+	}
+
+	/**
+	 * A page that came back. An external person's page reads everything again on its own, so this answers it nothing about
+	 * the gap: that there was a change they may not see is not theirs to know.
+	 */
+	#resume(socket: HubSocket, epoch: string, cursor: string, grants: readonly string[], now: number): void {
+		const { external } = socket.connection()
+		const gap = external ? null : this.#since(epoch, cursor, now)
+		const missed = this.#take(socket, grants, gap, now)
+		if (!external && gap === null) this.#tell(socket, now, { type: 'reset', cursor: this.#place(now) })
+		else if (!this.#catchUp(socket, missed, now) && !external) this.#tell(socket, now, { type: 'cursor', cursor: this.#place(now) })
+	}
+
+	/**
+	 * What came after `cursor`, or `null` when that cannot be told. Told by the time that passed: whether the log still knows
+	 * the place would depend on what changed since, which may be nothing the page is to know of.
+	 */
+	#since(epoch: string, cursor: string, now: number): readonly LoggedChange[] | null {
+		const { log, keys } = this.#ports
+		const [at, place] = keys.reveal(cursor)?.split(' ') ?? []
+		if (place === undefined || epoch !== log.epoch || Number(at) <= now - LIVE_LIMITS.changesMs) return null
+		return log.after(place, now)
+	}
+
+	/** Tells of `topics`; whether there was anything to tell. */
+	#catchUp(socket: HubSocket, topics: ReadonlySet<string>, now: number): boolean {
+		if (topics.size === 0) return false
+		this.#tell(socket, now, { type: 'changed', topics: [...topics], ...this.#cursor(socket.connection(), now) })
+		return true
+	}
+
+	/**
+	 * Adds what the grants cover to the connection, and answers the topics of theirs that changed since they were read
+	 * without the page being told: on this connection, because a grant it holds covered them already, or on the one it
+	 * lost, which told it everything but `gap`. The history is read once for all of them, and the log bounds it.
+	 */
+	#take(socket: HubSocket, texts: readonly string[], gap: readonly LoggedChange[] | null, now: number): ReadonlySet<string> {
+		const { log } = this.#ports
+		// What ended takes no room from what comes.
+		this.#expire(socket, now)
+		const { principal, external } = socket.connection()
+		const endedAt = log.endedAt(principal)
+		const reach = gap === null ? Math.max(log.reach(now), now - LIVE_LIMITS.changesMs) : Number.NEGATIVE_INFINITY
+		const taken: { readonly text: string; readonly from: number; readonly until: number; readonly topics: readonly string[] }[] = []
+		const stale: string[] = []
+		for (const text of texts) {
+			const grant = this.#ports.keys.read(text)
+			const from = (grant?.startedAt ?? now) - LIVE_LIMITS.clocksMs
+			// Read before the application took something away from its person, it may cover what they lost.
+			const own = grant !== null && grant.principal === principal && grant.external === external && !isBefore(grant.startedAt, endedAt)
+			if (own && grant.until > now && from > reach) taken.push({ text, from, until: grant.until, topics: grant.topics })
+			else stale.push(text)
+		}
+		// Closed meanwhile: what a connection held is not to come back.
+		if (!socket.open) return new Set()
+
+		const changedAt = new Map(taken.flatMap(({ topics }) => topics.map((topic): [string, number[]] => [topic, []])))
+		const history = gap ?? (taken.length === 0 ? [] : log.since(Math.min(...taken.map(({ from }) => from))))
+		for (const { at, topics } of history) for (const topic of topics) changedAt.get(topic)?.push(at)
+
+		const missed = new Set<string>()
+		const full: string[] = []
+		const holds = new Holds(socket.connection().held)
+		for (const { text, from, until, topics } of taken) {
+			const before = topics.map((topic) => [topic, holds.get(topic)] as const)
+			for (const [topic, held] of before) holds.set(topic, { from: Math.min(from, held?.from ?? from), until: Math.max(until, held?.until ?? until) })
+			if (!holds.fits) {
+				for (const [topic, held] of before) holds.set(topic, held)
+				full.push(text)
+				continue
+			}
+			for (const [topic, held] of before) {
+				/** Since when the page is told of it already. */
+				const told = held?.from ?? Number.POSITIVE_INFINITY
+				if (from < told && changedAt.get(topic)?.some((at) => at >= from && at < told) === true) missed.add(topic)
+			}
+		}
+		socket.keep({ ...socket.connection(), held: holds.groups() })
+		this.#refuse(socket, 'stale', stale, now)
+		this.#refuse(socket, 'full', full, now)
+		this.#ports.wake(deadline(socket.connection()))
+		return missed
+	}
+
+	/** Names grants back to the page, in as many frames as they need. */
+	#refuse(socket: HubSocket, type: 'stale' | 'full', grants: readonly string[], now: number): void {
+		let part: string[] = []
+		let length = 0
+		for (const [index, grant] of grants.entries()) {
+			part.push(grant)
+			length += grant.length
+			const next = grants[index + 1]
+			if (next !== undefined && length + next.length <= LIVE_LIMITS.frameBytes / 2) continue
+			this.#tell(socket, now, { type, grants: part })
+			part = []
+			length = 0
+		}
+	}
+
+	/** The one way a frame leaves: a connection that is closed or past its end is told nothing. */
+	#tell(socket: HubSocket, now: number, frame: ServerFrame): void {
+		if (socket.open && !this.#ended(socket, now)) socket.send(JSON.stringify(frame))
+	}
+
+	#cursor(connection: LiveConnection, now: number): { readonly cursor?: string } {
+		return connection.external ? {} : { cursor: this.#place(now) }
+	}
+
+	/** Where the log is, for a page to come back with. Hidden: one that stays the same says that nobody did anything. */
+	#place(now: number, at: string = this.#ports.log.head()): string {
+		return this.#ports.keys.hide(`${now} ${at}`)
+	}
+
+	/** Closes a connection that is past its time. Asked before every frame, because the wake-up that ends it may be late. */
+	#ended(socket: HubSocket, now: number): boolean {
+		if (now < socket.connection().endsAt) return false
+		this.#end(socket, LIVE_CLOSE.expired, 'not renewed')
+		return true
+	}
+
+	#end(socket: HubSocket, code: number, reason: string): void {
+		this.#rate.delete(socket.connection().id)
+		socket.close(code, reason)
+	}
+
+	#admits(id: string, now: number): boolean {
+		const recent = [...(this.#rate.get(id) ?? []).filter((at) => at > now - 1_000), now]
+		this.#rate.set(id, recent)
+		return recent.length <= LIVE_LIMITS.framesPerSecond
+	}
+}
+
+/**
+ * Whether what was decided or read at `at` may be from before the end at `endedAt`. Two machines tell the two times, so
+ * what is close counts as before: ended once too often, a page connects again, and the proxy decides it anew.
+ */
+function isBefore(at: number, endedAt: number | null): boolean {
+	return endedAt !== null && at <= endedAt + LIVE_LIMITS.clocksMs
+}
+
+/** When something about the connection ends next. */
+function deadline(connection: LiveConnection): number {
+	return Math.min(connection.renewAt, connection.endsAt, ...connection.held.map((group) => group.until))
+}
+
+/** How long an admission lasts from its decision, however late it arrives, and when the next one is to be asked for. */
+function admission({ askedAt, validUntil }: LiveCaller, now: number): Pick<LiveConnection, 'askedAt' | 'renewAt' | 'endsAt'> {
+	const { least, most } = LIVE_LIMITS.renewBeforeMs
+	const endsAt = Math.min(Math.min(now, askedAt) + LIVE_LIMITS.admittedMs, validUntil)
+	// A token about to end is replaced by one that may be as short, so there is a pause between two renewals at least.
+	return { askedAt, renewAt: Math.max(now + LIVE_LIMITS.renewAgainMs, endsAt - least - Math.random() * (most - least)), endsAt }
+}
+
+type Times = Omit<HeldGrant, 'topics'>
+
+/** The topics of a connection while grants are added to it, and in how many groups of the same times they are. */
+class Holds {
+	readonly #topics = new Map<string, Times>()
+	readonly #groups = new Map<string, number>()
+
+	constructor(held: readonly HeldGrant[]) {
+		for (const { from, until, topics } of held) for (const topic of topics) this.set(topic, { from, until })
+	}
+
+	get(topic: string): Times | undefined {
+		return this.#topics.get(topic)
+	}
+
+	set(topic: string, times: Times | undefined): void {
+		const before = this.#topics.get(topic)
+		if (before !== undefined) this.#count(before, -1)
+		if (times === undefined) {
+			this.#topics.delete(topic)
+			return
+		}
+		this.#topics.set(topic, times)
+		this.#count(times, 1)
+	}
+
+	get fits(): boolean {
+		return this.#topics.size <= LIVE_LIMITS.topicsPerConnection && this.#groups.size <= LIVE_LIMITS.grantsPerConnection
+	}
+
+	groups(): readonly HeldGrant[] {
+		const groups = new Map<string, HeldGrant & { readonly topics: string[] }>()
+		for (const [topic, times] of this.#topics) {
+			const group = groups.get(keyOf(times))
+			if (group === undefined) groups.set(keyOf(times), { ...times, topics: [topic] })
+			else group.topics.push(topic)
+		}
+		return [...groups.values()]
+	}
+
+	#count(times: Times, change: number): void {
+		const count = (this.#groups.get(keyOf(times)) ?? 0) + change
+		if (count === 0) this.#groups.delete(keyOf(times))
+		else this.#groups.set(keyOf(times), count)
+	}
+}
+
+const keyOf = ({ from, until }: Times): string => `${from} ${until}`

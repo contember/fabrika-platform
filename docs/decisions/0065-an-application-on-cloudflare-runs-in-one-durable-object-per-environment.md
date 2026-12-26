@@ -1,11 +1,11 @@
 ---
 id: 0065
-title: An application on Cloudflare runs in one Durable Object per environment, over its SQLite
+title: An application on Cloudflare runs in one Durable Object per environment, over its SQLite or Postgres through Hyperdrive
 status: proposed
 date: 2026-10-22
 ---
 
-# 0065 — An application on Cloudflare runs in one Durable Object per environment, over its SQLite
+# 0065 — An application on Cloudflare runs in one Durable Object per environment, over its SQLite or Postgres through Hyperdrive
 
 ## Context
 
@@ -22,8 +22,10 @@ interactive transaction: one that stays open across the handler's awaits and rol
 The databases Cloudflare offers a Worker:
 
 - **D1** runs statements and atomic batches. It has no `BEGIN`, so no interactive transaction.
-- **Hyperdrive** reaches a Postgres outside Cloudflare. The data layer would stay one dialect, but every installation
-  would run a database on another cloud, and every statement would cross to it.
+- **Hyperdrive** reaches a Postgres outside Cloudflare, pooled per transaction. The data layer stays one dialect and
+  keeps Postgres's roles, row locks and throughput, but the installation's operator runs the database on another
+  cloud, and every statement crosses to it. Some applications already have such a database, or need more than one
+  object's thread, Postgres's own tooling, or `database`-level isolation between roles.
 - **A Durable Object's SQLite** runs in the object's own thread, next to its code. `ctx.storage.transaction(async)`
   is an interactive transaction: it rolls back across awaits, including a `fetch`, and the object serves no other
   event while it is open. Measured on a live account (2026-10): `BEGIN` in `sql.exec` is refused; a 10 s transaction
@@ -33,11 +35,16 @@ The databases Cloudflare offers a Worker:
 A Durable Object does not move, and placement cannot put a Worker next to one. A request that crosses from the Worker
 to the object for every statement pays that latency per statement, and cannot hold a transaction across the calls.
 
+A Worker can be placed near the database it calls (Smart Placement), and a Hyperdrive connection keeps a Postgres
+transaction open across a handler's awaits, so an application on Postgres keeps every promise above without the
+object.
+
 ## Decision
 
 **On Cloudflare, an application environment runs in one Durable Object, which boots the application and owns its
 SQLite database. The Worker serves the SPA and link mounts' files and runs relay handlers itself (§9), and forwards
-every other request to it.**
+every other request to it. An application that states `database: { kind: 'postgres', … }` in its config runs instead
+in its Worker over Postgres through Hyperdrive, and its object only runs the jobs (§10).**
 
 1. **One object per `<app>@<env>`.** The application's Worker exports the object class; its `fetch` forwards every
    request but a static or a relay one (§9) to the object named by the environment, and its `scheduled` handler forwards the repair tick (§5). The object
@@ -162,6 +169,89 @@ every other request to it.**
    `X-Fabrika-Tick`, so only its own call carries it, and the object honours it only after the proxy secret. The
    maintenance barrier admits a step as a write. A step runs within the object's handler limit (at most 25 s).
 
+10. **An application may choose Postgres through Hyperdrive.** The author writes
+    `database: { kind: 'postgres', provisioningSecret: '<SECRET>' }` in `defineApp`, with string literals. The
+    environment's operator supplies the Postgres cluster: the secret, set in Control per environment, holds the direct
+    (not pooled) URL of a role that may create roles. SQLite stays the default, an environment's database never changes
+    once a run of it deployed, and nothing changes for an application that does not choose Postgres. Control's record of
+    runs decides that, not the publication, which precedes the provider: an environment whose every deploy failed may
+    still change its database, so a first deploy on a platform that could not read the choice does not strand it. What
+    such a deploy left in the earlier store stays there
+    ([Cloudflare platform](../reference/cloudflare-platform.md#hyperdrive)).
+    - **Control reads the choice statically** from the root `fabrika.config.ts` and records `storage: 'postgres'` in the
+      access snapshot; the field is not the contract's `database: 'owned'`, which is refused beside it
+      ([ADR-0098](0098-an-application-on-a-foreign-runtime-owns-its-database.md) rule 8). The approval page says that the environment's
+      backups are its operator's, and a data-changing migration on a protected environment waits for a person, as on
+      Zerops.
+    - **The deployer provisions, never the checkout.** The isolated build copies `db/migrations/*.sql` and the
+      framework's migrations at the application's release into the bundle as data, and asks the application's CLI for
+      the `cloudflare-postgres` entry (`fabrika app build --database=postgres`). The step `provision-database`, between
+      `provision-resources` and `deploy-worker`, runs those migrations from the runner's own code over the provisioning
+      URL ([ADR-0086](0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md) holds), creates the schema
+      `app_<id>` and the environment's own migration and runtime roles, sets the runtime role's default `search_path` to
+      the schema, and writes the Hyperdrive config `<prefix><env>-<app>-database` over the runtime role with caching
+      disabled, read back before any Worker binds it. The runtime role's password derives from the provisioning
+      credential, so an ordinary deploy rewrites the config with the password the role already has. The runtime role
+      has two slots granted alike, so a changed credential is a rotation: the deploy reads which slot the config holds
+      from the config itself, sets the other to the new derived password and moves the config to it; a later deploy ends the old slot's login (before
+      its migrations, or in `retire-database-role`) once the database records that the config has held the new slot
+      for 15 minutes and no session of the old one, whenever it started, is busy or was active in the last 15 minutes. That never
+      fails a deploy, nor waits for its Worker: a retirement it cannot make now is a warning the next deploy retries,
+      and until it is made every run ends with a notice that says when a deploy makes it and the statement that makes
+      it by hand. Until then both slots log in, and the config never holds a password its role lacks. A credential
+      changed again before that retires the old slot first once the record qualifies, and otherwise waits for it. The
+      provisioning needs Postgres 15 or later. A slot whose password was changed in the database, a disabled login (both slots, or the one the config holds, which
+      no credential turns back on), a slot disabled between its preparation and the config's move to it, or
+      a rotation overtaken by another credential with no record of the earlier one is refused before any migration or
+      password write. The provisioning URL is read from a secret only and
+      reaches no log, the sandbox, the checkout or the Worker; a variable of its name is refused by Control and the
+      runner, and its value is refused under any other secret or variable, a variable before the build gets it.
+    - **The build checks the schema on a throwaway PostgreSQL 18.** `fabrika db codegen --verify` reads a live database,
+      and the environment's URL never enters the build. So the build's check step creates an empty cluster in a private
+      temporary directory, behind a random password and a unix socket alone, migrates it from scratch with the
+      application's `fabrika db migrate`, verifies the committed schema types on it, and stops and removes it, also after a
+      failure or an abort. It runs as the build user, without network (ADR-0086 holds), and matches what the Zerops build
+      does ([ADR-0043](0043-validate-and-render-one-zerops-descriptor-meaning.md)). A migration that does not apply to an empty
+      database fails the build under its own name, before the environment's database is touched. The runner image carries the
+      server binaries; a build on a machine without them fails and says what to install, and never skips the check.
+    - **One environment per schema, roles per environment.** `COMMENT ON SCHEMA app_<id>` carries
+      `<installation>/<app>@<env>`, written when the schema is created and compared on every deploy. A foreign marker,
+      or an unmarked schema on a first deploy, fails closed, so two environments, or two installations, never share a
+      schema: each environment needs a database of its own. Roles belong to the cluster, so they are the environment's:
+      `mig_<id>_<hash>` and the runtime slots `dml_<id>_<hash>` and `dm2_<id>_<hash>`, the hash over the application and the remote environment
+      `<prefix><env>`. Environments in separate databases of one cluster share no role and no password; a role of the
+      environment that is used in another database (the same remote environment elsewhere) is refused before it
+      changes. The marker names the installation by its IAM issuer's host; the operator rewrites it after that domain
+      changes ([Cloudflare platform](../reference/cloudflare-platform.md#hyperdrive)).
+    - **The Worker serves, the object schedules.** The platform binds `FABRIKA_DATABASE` (the Hyperdrive config) and
+      Smart Placement; an authored `hyperdrive` or `placement` is refused. Each request gets a postgres.js client of its
+      own (at most 3 connections, unprepared), which ends after its `waitUntil` work; the schema is the runtime role's
+      default `search_path`, checked on the isolate's first connection. A client that lost a connection in use is not
+      used again: its later statements fail at once with SQLSTATE `08006`, and the next event opens its own client, the
+      alarm that retries a failed job attempt (§5) included; in-process retries of a job run share the run's client, so
+      after a loss they fail at once and the job's next run takes the work. The object (`FabrikaJobObject`, bound as
+      `FabrikaApplication` under the same `v0001` class) stores nothing: its alarm is lowered by a wake notice from the
+      Worker and re-armed at most 60 s ahead while the contract has a job, and it takes leases and runs due jobs over
+      Postgres, as Bun's timer does (§5). Relays run in the Worker; a private service is refused on Postgres.
+    - **No ops channel.** The environment has no ops row, no maintenance barrier, no Data Studio, export, import,
+      backup or restore by the platform: the cluster is the operator's, and Control answers those operations a 409 of
+      type `operator_database`.
+    - **Suspension is a switch on the Worker.** Closing the object would stop only the jobs, so "Take offline" writes
+      `FABRIKA_SUSPENDED` as a binding of a new version of the application Worker, deploys it again with an immediate
+      Durable Object code update, and reports the environment offline once Cloudflare serves that version alone at 100%
+      with the binding. The Worker then answers everything but its static files 503 and the job object runs nothing,
+      as the SQLite object does in `closed`; a deploy of the suspended environment writes the binding again, and
+      `resume` removes it. Control writes only to a Worker under the application's own name, so a deploy refuses an
+      authored application Worker named otherwise than `<app>` or `<app>-…`; an environment under another name could
+      not be taken offline. It touches no database role: cutting the data off too is the operator's `NOLOGIN` on the
+      slot the config holds, which a deploy then refuses until that slot logs in again. It is an availability state of the environment's own runtime, like the maintenance barrier,
+      and decides nothing about who: the proxy's enforcement decision is untouched (ADR-0022). The Worker reads it from
+      `POSTGRES_DATABASE_SINCE`, the release Postgres starts at, so every Postgres environment honours it.
+    - **The release gate.** The deploy and Control refuse a Postgres environment whose application pins a release below
+      `POSTGRES_DATABASE_SINCE` (`packages/provider-cloudflare/src/postgres-gate.ts`), whose entry would run on the
+      object's SQLite beside an empty database; `release:validate` refuses a gate that names a release tagged without
+      the `@fabrika/app/cloudflare-postgres` runtime.
+
 ## Consequences
 
 - The paved road runs on Cloudflare: `ctx.db`, jobs, kicks, webhooks, public procedures, relays, files and signed
@@ -197,12 +287,31 @@ every other request to it.**
   ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)). On its first deploy at 0.9 the provider adds
   the object class, its migration and the bucket.
 
+- An environment on Postgres through Hyperdrive (§10) runs in its Worker, near its database, at the throughput the
+  operator's cluster gives. It pays a network round trip per statement, and its operator runs and backs up the
+  cluster. A local deploy refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or `pipeline.vars`, because it reads
+  declared values from its own environment, where that name holds the operator's token.
+- The Postgres road rolls out in two releases: the first parses the snapshot's `storage` without writing it, so a
+  Control rolled back from the second still reads what it wrote, and refuses to publish or deploy a Postgres
+  environment, so the rollback never moves one onto an empty SQLite; the second ships the runtime and names itself in
+  the gate. A platform upgrade alone changes nothing for an environment on SQLite. Removing a Postgres environment
+  deletes its Hyperdrive config once its Workers are gone and leaves the database, its schema and roles to the operator,
+  naming them; platform backups for such an environment are a backlog item. Rotating the provisioning credential is a deploy, with no downtime; an environment provisioned before the second
+  runtime slot existed gets it, unable to log in, on its next deploy.
+
 ## Alternatives considered
 
 - **D1 with batches.** Loses the interactive transaction the framework promises; every handler would have to be a
   single batch, which `getForUpdate`, fenced jobs and validated output cannot be.
-- **Hyperdrive to an external Postgres.** Keeps one dialect, but needs a database outside Cloudflare and a network
-  hop per statement; deferred, not rejected, for applications that already run a Postgres.
+- **Hyperdrive to an external Postgres for every application.** Keeps one dialect, but needs a database outside
+  Cloudflare and a network hop per statement for every installation. It is the opt-in of §10, not the default.
+- **The application's own `fabrika db migrate` in the runner, with the provisioning URL.** It would run checkout code
+  beside a credential, which ADR-0086 forbids; the deployer runs the migrations as data instead.
+- **The schema check in the deploy, over the provisioning URL.** The migrated database is right there, but the check
+  runs the application's own CLI, so it would put checkout code beside the credential, as above, and a stale schema would
+  be found only after the environment's database was migrated.
+- **A schema per application, shared by its environments.** Cheaper for an operator with one cluster, but a stage
+  migration would change production's data; the schema marker refuses it.
 - **The Worker handles the request and calls the object per domain operation.** Fewer round trips than per
   statement, but no transaction spans two calls, so the handler's transaction cannot be the object's.
 - **An `ASSETS` binding the application declares, which the checker or the deploy requires.** It cannot serve two

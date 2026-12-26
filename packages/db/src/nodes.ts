@@ -358,6 +358,17 @@ export function locateNode(table: string, columns: readonly string[], scope: Ope
 	return Object.freeze(node)
 }
 
+/** `select T.<name> from T where <scope>`: the least read of a table under a scope. */
+export function selectionNode(table: string, name: string, scope: OperationNode): SelectQueryNode {
+	const node: SelectQueryNode = {
+		kind: 'SelectQueryNode',
+		from: FromNode.create([TableNode.create(table)]),
+		selections: [selection(table, name)],
+		where: scopedWhere(undefined, scope),
+	}
+	return Object.freeze(node)
+}
+
 /** `select T.<name> from T where <scope> group by T.<name>`: each value of `name` the scoped rows hold, once. */
 export function valuesNode(table: string, name: string, scope: OperationNode): SelectQueryNode {
 	const node: SelectQueryNode = {

@@ -28,6 +28,7 @@ describe('@fabrika/platform-node/sql', () => {
 		expect([...graph.keys()].map((file) => file.slice(SOURCE.length + 1)).sort()).toEqual([
 			'application-schema.ts',
 			'file-table-ddl.ts',
+			'managed-postgres.ts',
 			'migration-classify.ts',
 			'migration-sql.ts',
 			'pg-catalog-names.ts',

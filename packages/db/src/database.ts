@@ -1,4 +1,14 @@
-import { CompiledQuery, createQueryId, type Dialect, Kysely, PostgresQueryCompiler, type QueryCompiler, type RootOperationNode } from 'kysely'
+import {
+	CompiledQuery,
+	createQueryId,
+	type Dialect,
+	Kysely,
+	type OperationNode,
+	PostgresQueryCompiler,
+	type QueryCompiler,
+	RawNode,
+	type RootOperationNode,
+} from 'kysely'
 import { databaseError, QueryRefusedError } from './errors'
 import { assertAllowedTree, type GuardContext } from './guard'
 import { isPlainIdentifier } from './identifier'
@@ -575,6 +585,11 @@ export function runFixedStatement(session: Session, text: string, parameters: re
 
 /** A bound parameter of an application's own statement (`sql.ts`), after its value was encoded for the driver. */
 export type SqlParameter = string | number | boolean | bigint | null
+
+/** A predicate alone, as `database`'s compiler writes it inside a guarded tree. `scope-text.ts` guards it first. */
+export function compilePredicate(database: Database, predicate: OperationNode): CompiledQuery {
+	return engineOf(database).compiler.compileQuery(RawNode.createWithChildren([predicate]), createQueryId())
+}
 
 /**
  * One `ctx.sql` statement, whose text `sql.ts` classified and whose values are bound parameters only. It runs through the

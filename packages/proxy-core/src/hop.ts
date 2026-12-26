@@ -5,9 +5,8 @@ import { FABRIKA_HOP_HEADERS } from '@fabrika/auth-core'
 import { uuidv7 } from '@fabrika/platform'
 import {
 	CLIENT_ADDRESS_HEADER,
-	DELEGATION_HEADER,
-	ENDPOINT_HEADER,
 	FORWARD_AUTHORIZATION_HEADER,
+	PROXY_ASSERTED_HEADERS,
 	PROXY_TOKEN_HEADER,
 	REQUEST_ID_HEADER,
 	UNTRUSTED_FORWARD_HEADERS,
@@ -21,9 +20,6 @@ import { stripFabrikaCookies } from './handoff'
 export function newRequestId(): string {
 	return uuidv7()
 }
-
-/** What only the decision may assert to the upstream; each is copied from an allow, the way Caddy's `copy_headers` does. */
-const PROXY_ASSERTED_HEADERS = [PROXY_TOKEN_HEADER, REQUEST_ID_HEADER, ENDPOINT_HEADER, DELEGATION_HEADER]
 
 /** Delete every header only the proxy may assert, so nothing downstream can read a caller's version. */
 export function stripClientAsserted(headers: Headers): void {
@@ -47,6 +43,7 @@ export function upstreamHeaders(request: Headers, { decision, clientAddress, app
 	stripClientAsserted(headers)
 	stripFabrikaCookies(headers)
 	if (clientAddress !== null && clientAddress !== '') headers.set(CLIENT_ADDRESS_HEADER, clientAddress)
+	// Each is copied from the allow, the way Caddy's `copy_headers` does.
 	for (const header of PROXY_ASSERTED_HEADERS) {
 		const value = decision.get(header)
 		if (value !== null && value !== '') headers.set(header, value)

@@ -1,6 +1,6 @@
 ---
 name: fabrika-app
-version: 0.9.0-dev.112
+version: 0.9.0-dev.113
 description: >
   How to write and change a Fabrika application: src/vocabulary.ts, db/migrations/, src/db/tables.ts, the
   slices' endpoints.ts with their handlers, fabrika.contract.ts, jobs, files, webhooks, share links, connectors,
@@ -303,7 +303,8 @@ bunx fabrika-check .                                        # once, after tsc; r
 ```
 
 **On Cloudflare** (`fabrika.config.ts` imports `defineApp` from `@fabrika/provider-cloudflare`, as
-`references/app-setup.md` shows) the application runs in one Durable Object over SQLite. Its `db/migrations/*.sql` are SQLite (`references/table-and-migration.md`), and the
+`references/app-setup.md` shows) the application runs in one Durable Object over SQLite, unless its config chooses
+Postgres (**Cloudflare on Postgres**, below). Its `db/migrations/*.sql` are SQLite (`references/table-and-migration.md`), and the
 object applies them when it boots, so there is no `migrate` and no command needs a database URL or `FABRIKA_APP_ID`.
 The tests run on `@fabrika/db/testing-sqlite` (`references/tests.md`), in memory, and never skip. A handler holds the
 object's transaction, so its `limits.timeoutMs` is at most 25 s; a relay's handler holds none, because the Worker runs it
@@ -327,6 +328,37 @@ bunx fabrika db new <slug>                                  # a new SQLite migra
 bunx fabrika db codegen                                     # applies the migrations in memory; writes src/db/schema.generated.ts
 bun test --isolate                                          # no database URL; then tsc and fabrika-check as above
 ```
+
+**Cloudflare on Postgres.** An application on Cloudflare may keep its data in a Postgres database its operator runs,
+reached through Cloudflare Hyperdrive, instead of its object's SQLite. Choose it only when the human asks for it, and
+before the first deploy: an environment keeps the storage it was first published with, and the platform never moves
+data between the two.
+
+- It is one property of the root `fabrika.config.ts`, written as a static literal (no spread, no computed key, no
+  `process.env`, no other key): `defineApp({ id: 'tasks', database: { kind: 'postgres', provisioningSecret:
+  'TASKS_DATABASE_URL' } })`. The name is upper-case letters, digits and `_`, not `FABRIKA_*`, and stays out of
+  `pipeline.secrets` and `pipeline.vars`: the application never reads it (`cloudflare-database` names a form the static
+  read cannot settle).
+- The human sets that secret in Control for each environment, as a secret and never a variable: the direct connection
+  URL (no pooler) of a role that may create roles, with `sslmode=require`, `verify-ca` or `verify-full` and a password
+  of at least 20 characters. Each environment needs a database of its own; environments of one application may share a
+  cluster and the credential, never a database. Changing that credential later is a rotation the next deploy carries
+  out with no downtime; nothing in the application changes.
+- `@fabrika/app` is pinned at `0.9.0-dev.113` (`POSTGRES_DATABASE_SINCE`) or later; the deploy refuses an older pin.
+- Migrations, tests and codegen are Postgres, as on Zerops: the commands at the top of this section, Postgres
+  migrations (`references/table-and-migration.md`), `@fabrika/db/testing` with `FABRIKA_TEST_POSTGRES_URL`. The deploy
+  migrates each environment's database itself, with roles and a schema marker of its own, so `fabrika db migrate`
+  takes only a loopback database: never point `FABRIKA_APP_DATABASE_URL` at an environment's database. Before that, the
+  build migrates an empty throwaway PostgreSQL from scratch and checks the committed schema types on it: a migration that
+  does not apply there, or a stale `src/db/schema.generated.ts`, fails the deploy before anything is changed.
+- The migrations run before the new Worker deploys, so a deploy that fails after them leaves the previous Worker on
+  the migrated schema: keep each migration compatible with the running release, as on Zerops.
+- What stays from Cloudflare: no `scan: true`, the 25 s handler and job segment limits, relays. A private service is
+  refused. The Worker serves each request, so the held-call hint does not apply.
+- What the platform does not do there: no platform backups, Data Studio, maintenance, restore, import or files bucket
+  move. "Take offline" works: the Worker then answers 503 to everything but its static files and runs no job. A migration that changes data still waits for a person on a
+  protected environment, but only the operator's own backups stand behind it: say so to the human before such a
+  migration.
 
 A generated file changes only through its command (`codegen`); running it is the loop, not an edit.
 
@@ -372,8 +404,8 @@ conditions, `readThrough`, `reveals` and `memberReveals`).
 
 ## Not built yet
 
-- On Cloudflare, where the application runs in one Durable Object over its SQLite and its `db/migrations/*.sql` are
-  SQLite, a file kind with `scan: true` is refused. Everything else on the road runs there.
+- On Cloudflare, over its Durable Object's SQLite or on Postgres through Hyperdrive, a file kind with `scan: true` is
+  refused. Everything else on the road runs there, but a private service on Postgres.
 - Jobs are cron only and app-wide: no `ctx.jobs.enqueue`, no job per scope. A `ctx.kick` starts a run of its job, now
   or at `{ at }`; it carries nothing, and the job finds its work in a queue table with `claim`. A list write is off the road (`sql`).
 - A read across tables (a join, a filter over a related table, an aggregate over several) is off the road (`sql`).

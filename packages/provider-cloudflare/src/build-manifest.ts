@@ -2,6 +2,7 @@
 // writes this manifest beside the bundle; the deploy reads it as data and never imports anything the build produced.
 // Oblaka-free, so the runner's own entry can read the layout.
 
+import { isProvisioningSecretName } from '@fabrika/auth-core'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -20,6 +21,14 @@ export const BUILD_MIGRATIONS_DIR = 'migrations'
 export const BUILD_STAGED_DIR = 'fabrika'
 /** The checkout's source maps, at their path below the worker directory, for the upload to Operations. */
 export const BUILD_SOURCE_MAPS_DIR = 'sourcemaps'
+/**
+ * Beside the application directory, never in it: a Postgres environment's migrations as data (ADR-0086), the
+ * application's `db/migrations/*.sql` at `postgres/app` and the framework's own at its pinned release at
+ * `postgres/framework`. The deploy's own code applies them (`provision-database`); no checkout code runs there.
+ */
+export const BUILD_POSTGRES_DIR = 'postgres'
+export const BUILD_POSTGRES_APP_DIR = 'app'
+export const BUILD_POSTGRES_FRAMEWORK_DIR = 'framework'
 
 /** Larger than any manifest a real graph produces; the schema bounds every list in it as well. */
 export const MAX_BUILD_MANIFEST_BYTES = 4 * 1024 * 1024
@@ -29,10 +38,32 @@ export const MAX_BUILD_MANIFEST_BYTES = 4 * 1024 * 1024
  * there may be a file wrangler or a runtime reads on its own (`.env`, `wrangler.jsonc`, `package.json`, `bunfig.toml`).
  */
 const LAYOUT: Readonly<Record<string, ReadonlySet<string>>> = {
-	'': new Set([BUILD_MANIFEST_FILE, BUILD_APP_DIR, BUILD_SOURCE_MAPS_DIR]),
+	'': new Set([BUILD_MANIFEST_FILE, BUILD_APP_DIR, BUILD_SOURCE_MAPS_DIR, BUILD_POSTGRES_DIR]),
 	[BUILD_APP_DIR]: new Set([BUILD_BUNDLE_DIR, BUILD_ASSETS_DIR, BUILD_MIGRATIONS_DIR, BUILD_STAGED_DIR]),
 	[`${BUILD_APP_DIR}/${BUILD_STAGED_DIR}`]: new Set(['assets']),
+	[BUILD_POSTGRES_DIR]: new Set([BUILD_POSTGRES_APP_DIR, BUILD_POSTGRES_FRAMEWORK_DIR]),
 }
+
+/** A migration's file name in a bundle: one path segment ending in `.sql`. */
+const MIGRATION_FILE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,250}\.sql$/
+
+/** Whether `name` may name a migration file of the bundle. */
+export const isBuildMigrationFile = (name: string): boolean => MIGRATION_FILE.test(name)
+
+const migrationFiles = z.array(z.string().regex(MIGRATION_FILE)).max(10_000)
+
+/**
+ * The environment's Postgres database, as the config declares it and the build copied its migrations: the secret that
+ * holds the provisioning URL (never a value), and the file names of each copied bundle, in order. The deploy applies
+ * exactly these files and refuses a directory that holds any other.
+ */
+const buildDatabaseSchema = z.object({
+	kind: z.literal('postgres'),
+	provisioningSecret: z.string().refine(isProvisioningSecretName),
+	migrations: z.object({ app: migrationFiles, framework: migrationFiles }).strict(),
+}).strict()
+
+export type BuildDatabase = z.infer<typeof buildDatabaseSchema>
 
 /** A binding name as a Worker reads it, and as it becomes one path segment under `migrations/`. */
 const BINDING_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
@@ -95,6 +126,8 @@ export const buildManifestSchema = z.object({
 	}).strict(),
 	/** The build left out a source map over Operations' limits. */
 	sourceMapsIncomplete: z.boolean().optional(),
+	/** A Postgres environment's database (`BUILD_POSTGRES_DIR`); absent on the object's SQLite. */
+	database: buildDatabaseSchema.optional(),
 }).strict()
 
 export type BuildManifest = z.infer<typeof buildManifestSchema>

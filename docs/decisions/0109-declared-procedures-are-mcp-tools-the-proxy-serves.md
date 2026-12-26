@@ -66,10 +66,12 @@ get: r.query({
 - Whether a tool only reads follows from the procedure's kind. A mutation may say `destructive` and `idempotent`; without
   them it counts as destructive and not repeatable.
 - The build refuses what no tool call could carry or answer: a file, an attachment, a redirect, a urlencoded body, a query
-  beside the body. It refuses two tools of one name, more than 64 tools, and more than 256 KiB of names, descriptions and
+  beside the body, share links that a query issues, which its tool would call reading. It refuses two tools of one name, more than 64 tools, and more than 256 KiB of names, descriptions and
   schemas, because the proxy holds them.
-- A description is 1 to 1,024 characters and holds no invisible one. A person approves the text a model reads, so both
-  read the same text.
+- A description is 1 to 1,024 characters. Neither it nor a name, a value or a check of the derived schemas holds an
+  invisible character. A person approves the texts a model reads, so both read the same texts.
+- The limit on their size holds in the build alone. A later release may derive longer schemas from the same contract, and a
+  stored one must stay readable.
 - The artifact lists the tools in `mcpTools`, by endpoint id, present only when there is one. The endpoint rows do not
   change. A contract without a tool keeps its artifact and its digest.
 - The tool's schemas are derived from the procedure's own. A client may validate with them, and a value it refuses never
@@ -130,9 +132,19 @@ caller's key. So the same key of another agent, or for another tool, is another 
 
 ### 6. The approval shows what a model will read
 
-A new tool widens the access. Its line holds the name, whether it changes data, the fields it labels and the whole
-description. A changed description, name or label is a line that widens nothing. A removed tool narrows. The environment's
-surface names the tool of each endpoint, and a plan entry covers a tool only as it was approved.
+A new tool widens the access. Its line holds the name, whether it changes data, the names and texts of its input (an
+enum's values, a pattern, a prefix), the origins and private services it calls, the fields it labels and the whole
+description. `destructive` and `idempotent` stand there as the author's word, because nothing checks them. The names of the
+answer's fields are not in the line; the endpoint's own lines show the output when it changes.
+
+A changed name, description, hint, label, or name or text of the input is a line that widens nothing. A removed tool
+narrows. The environment's surface names the tool of each endpoint, and a plan entry covers a tool only as it was approved.
+
+**A new tool and each of those changes need closer review, for the reason `off-road`**
+([ADR-0083](0083-an-environment-chooses-what-waits-for-approval.md)): data leaves the application for a party outside it, as
+through an origin a site calls. So a protected environment waits with them for an approved plan or a person, unless it lets
+the category through, and tools that are already on cannot be rewritten by a deploy nobody read. The category is one every
+Control knows, so one that is rolled back reads the stored lines and the environment's choice as they are, and still waits.
 
 ### 7. The rollout
 

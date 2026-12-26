@@ -1,6 +1,6 @@
 // The framework's own writes against a REAL Postgres: the webhook tables of `@fabrika/db/migrations`. Skips cleanly when FABRIKA_TEST_POSTGRES_URL is unset (see postgres.test.ts).
 
-import { openPostgres } from '@fabrika/db/postgres'
+import { openTestPostgres } from '@fabrika/db/testing'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Database } from '../database'
@@ -42,7 +42,7 @@ beforeAll(async () => {
 		const framework = FRAMEWORK_MIGRATIONS.map((file) => file.sql).join('\n')
 		await sql.unsafe(`set search_path to ${schema}; ${framework} ${migration}`)
 	})
-	database = openPostgres({ url: url ?? '', schema, max: 4 })
+	database = openTestPostgres({ url: url ?? '', schema, max: 4 })
 	layer = connected(tables, { database, capabilities: new TestAuthority('user:alice') }).database
 	framework = frameworkTablesOf(layer)
 })
@@ -110,7 +110,10 @@ describe.skipIf(!hasPostgres)('the framework tables on Postgres', () => {
 		expect(await framework.webhooks.claimDelivery('b3', 'd1', 10, 1000, 0)).not.toBeNull()
 		const [claim] = claims
 		if (claim === undefined) throw new Error('no claim')
+		expect(await framework.webhooks.deliveryCompleted('b2', 'd1')).toBe(false)
 		expect(await complete(claim)).toBe(true)
+		expect(await framework.webhooks.deliveryCompleted('b2', 'd1')).toBe(true)
+		expect(await framework.webhooks.deliveryCompleted('b3', 'd1')).toBe(false)
 		// Completed: not even a copy that comes after the lease would have ended runs it again.
 		expect(await framework.webhooks.claimDelivery('b2', 'd1', 5000, 1000, 0)).toBeNull()
 	})

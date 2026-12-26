@@ -1,6 +1,7 @@
 import { createPage, Link } from '@buzola/router'
 import type { OperationsAlertKind } from '@fabrika/operations-contract/operator-api'
 import { useState } from 'react'
+import { reloadable } from '../../../components/Reloadable'
 import { fmtAgo, fmtStamp } from '../../../lib/format'
 import { operationsClient } from '../../../operations/client'
 
@@ -25,7 +26,7 @@ export default createPage()
 		return { source: source.source, alerts }
 	})
 	.route('/operations/sources/:sourceId/alerts')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const security = data.alerts.security
 		const kinds = security === null ? APPLICATION_ALERT_KINDS : INSTALLATION_ALERT_KINDS
 		const [threshold, setThreshold] = useState(String(data.alerts.spike?.threshold ?? 20))
@@ -371,7 +372,7 @@ export default createPage()
 				</section>
 			</>
 		)
-	})
+	}))
 
 function readKind(kinds: OperationsAlertKind[], value: string): OperationsAlertKind {
 	return kinds.find((kind) => kind === value) ?? kinds[0] ?? 'new_issue'

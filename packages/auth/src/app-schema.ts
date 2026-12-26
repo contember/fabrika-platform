@@ -8,7 +8,7 @@ import {
 	isOwnWorkloadName,
 	isReservedScopeType,
 	LOCALES,
-	mailTemplateProblems,
+	mailTemplateFormProblems,
 	type MessageKind,
 	terminalIdentifyProblem,
 	WORKLOAD_NAME,
@@ -269,12 +269,12 @@ const appSchemaShape = z.object({
 	agentCallers: z.boolean().optional(),
 })
 
-/** One message's templates by language, each refused with the same rule the contract build applies. */
+/** One message's templates by language, each held to its form; IAM words the message itself for one it does not send. */
 function mailLocales(kind: MessageKind) {
 	const template = z.object({ subject: z.string(), text: z.string(), html: z.string().optional() }).strict()
 	return z.record(z.enum(LOCALES), template).superRefine((templates, ctx) => {
 		for (const [locale, value] of Object.entries(templates)) {
-			for (const problem of mailTemplateProblems(kind, value)) {
+			for (const problem of mailTemplateFormProblems(kind, value)) {
 				ctx.addIssue({ code: 'custom', path: [locale], message: `mail.${kind}.${locale}: ${problem}` })
 			}
 		}

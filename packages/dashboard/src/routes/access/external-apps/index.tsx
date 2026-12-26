@@ -2,6 +2,7 @@ import { createPage, Link } from '@buzola/router'
 import type { ExternalAppDto, OAuthClientDto } from '@fabrika/iam-contract'
 import { api } from '../../../access/lib/api'
 import { Icon } from '../../../components/Icon'
+import { reloadable } from '../../../components/Reloadable'
 import { SettingsBackLink } from '../../../components/SettingsBackLink'
 import { Chip } from '../../../components/Status'
 import { EmptyState, Table } from '../../../components/Table'
@@ -17,7 +18,7 @@ export default createPage()
 		return { apps: apps.items, authoring: clients.items.filter((client) => client.externalApp === null) }
 	})
 	.route('/access/external-apps')
-	.render(({ data }) => (
+	.render(reloadable(({ data }) => (
 		<>
 			<div className="page-head">
 				<SettingsBackLink />
@@ -81,7 +82,7 @@ export default createPage()
 				</Table>
 			</section>
 		</>
-	))
+	)))
 
 function ExternalAppRow({ app }: { app: ExternalAppDto }) {
 	return (

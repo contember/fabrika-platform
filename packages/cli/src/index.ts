@@ -2,9 +2,18 @@
 
 import { CONTRACT_FILE, type EntryRuntime, writeGeneratedEntry } from '@fabrika/app/build'
 import { authoredAppProvider } from '@fabrika/provider-contract'
-import { type AppCli, appCliFromModule, type NamespaceCli } from '@fabrika/provider-contract/app-cli'
-import { installationCliFromModule, isInstallationCommand, supportsInstallationCommand } from '@fabrika/provider-contract/installation'
+import { type AppCli, appCliFromModule, type AppEntryRuntime, type NamespaceCli, requestedAppBuildDatabase } from '@fabrika/provider-contract/app-cli'
+import {
+	DATA_JURISDICTION_FILE,
+	dataJurisdictionFile,
+	installationCliFromModule,
+	isInstallationCommand,
+	supportsInstallationCommand,
+} from '@fabrika/provider-contract/installation'
+import { lstatSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
+import cliPackage from '../package.json' with { type: 'json' }
+import { settleTarget } from './config-database.js'
 import { ApprovalPendingError, CONTROL_USAGE, registerCompiledManifest, runControlCli } from './control.js'
 
 const USAGE = `fabrika — application platform CLI
@@ -17,9 +26,10 @@ Usage:
   fabrika platform deploy --provider=<cloudflare|zerops> [provider options]
   fabrika platform admin --provider=<cloudflare|zerops> --email=<address> [provider options]
   fabrika platform upgrade --provider=zerops --to=<tag> [<installation>] [--sidecar=<path>|<owner>/<name>]
+  fabrika platform jurisdiction [--url=<console origin>] [--json]
   fabrika app deploy [--provider=cloudflare] --env=<env> [--config=<path>] [--dry-run]
   fabrika app build [--provider=zerops] --env=<env> [--config=<path>] [--output=<path>]
-  fabrika app build --provider=cloudflare [--config=<path>]
+  fabrika app build --provider=cloudflare [--config=<path>] [--database=postgres]
   fabrika app dev [--port=<n>] [--host=<loopback address>]
   fabrika app register [--provider=zerops] --env=<env> --app=<id> --repo=<url> [--config=<path>]
                        [--domain=<host>] [--public-origin=<url>] [--trigger-ref=<ref>]
@@ -41,7 +51,10 @@ For app commands, the provider is read from the config returned by the selected 
 An explicit --provider is required only when no app config is available.
 
 \`app build\` first writes fabrika/entry.generated.ts for a contract application (one with fabrika.contract.ts next
-to its config); on Cloudflare that is all it does.
+to its config); on Cloudflare that is all it does. A Cloudflare application whose config chooses Postgres through
+Hyperdrive (\`database: { kind: 'postgres', … }\`) is built only with --database=postgres, which the platform's deployer
+passes when it composed the environment's database; without it the build refuses rather than ship an entry with no
+database.
 
 \`app dev\` serves a contract application through its test kit on a loopback port, to click through its screens.
 Run \`fabrika app dev --help\` for its surface.
@@ -200,6 +213,14 @@ const runPlatform = async (parsed: ParsedCommand): Promise<void> => {
 	if (!supportsInstallationCommand(installation, parsed.command)) {
 		throw new Error(`${installation.provider} installation does not support \`platform ${parsed.command}\`\n\n${installation.usage}`)
 	}
+	if (installation.holdsDataJurisdiction !== true) {
+		const file = dataJurisdictionFile(process.env)
+		if (file !== undefined && (file.named || lstatSync(file.path, { throwIfNoEntry: false }) !== undefined)) {
+			throw new Error(
+				`${installation.provider}: this installation states a data jurisdiction in ${DATA_JURISDICTION_FILE}, and the provider cannot hold it to one yet`,
+			)
+		}
+	}
 	await installation.run(parsed.command, parsed.rest)
 }
 
@@ -212,6 +233,33 @@ const runAppRegister = async (parsed: ParsedCommand): Promise<void> => {
 		if (cli.registrationManifest === undefined) throw unsupported(provider, 'app register')
 		return { provider, text: await cli.registrationManifest({ config, env }) }
 	})
+}
+
+/**
+ * The entry runtime of the build: the provider's, except a Cloudflare application on Postgres through Hyperdrive, whose
+ * entry is written only when the deployer asked for it with `--database=postgres` (the handshake: a deployer that does not
+ * pass it composed no database). The database is read from the config as Control approved it, statically, and checked
+ * against the loaded config.
+ */
+const entryRuntimeAt = async (argv: readonly string[], runtime: AppEntryRuntime): Promise<EntryRuntime> => {
+	const requested = requestedAppBuildDatabase(argv)
+	if (runtime !== 'cloudflare') {
+		if (requested !== undefined) throw new Error('app build: --database chooses the database of an application on Cloudflare only')
+		return runtime
+	}
+	const config = configPath(argv)
+	const settled = await settleTarget(process.cwd(), 'always', config)
+	if ('refusal' in settled) throw new Error(`app build: ${settled.refusal}`)
+	const postgres = settled.target.cloudflare && settled.target.dialect === 'postgres'
+	if (requested === 'postgres' && !postgres) {
+		throw new Error(`app build --database=postgres: ${config} chooses no Postgres database; the application runs on its Durable Object's SQLite`)
+	}
+	if (postgres && requested !== 'postgres') {
+		throw new Error(
+			`app build: ${config} keeps the application's data in Postgres through Hyperdrive, and the deploy did not ask for --database=postgres: the platform deploying it composes no database. Upgrade the platform to release ${cliPackage.version} or later, or remove \`database\` from the config`,
+		)
+	}
+	return postgres ? 'cloudflare-postgres' : 'cloudflare'
 }
 
 /** A contract application gets its generated entrypoint before the provider builds it. False when it is none. */
@@ -239,7 +287,8 @@ const runApp = async (parsed: ParsedCommand): Promise<void> => {
 	const command = `app ${parsed.command ?? '(missing)'}`
 	const cli = await providerAppCli(provider, `fabrika ${command}`)
 	if (parsed.command === 'build' && cli.build !== undefined) {
-		await cli.build(parsed.rest, { contract: await writeContractEntry(parsed.rest, cli.entryRuntime) })
+		const runtime = await entryRuntimeAt(parsed.rest, cli.entryRuntime)
+		await cli.build(parsed.rest, { contract: await writeContractEntry(parsed.rest, runtime) })
 		return
 	}
 	if (parsed.command === 'deploy' && cli.deploy !== undefined) {
@@ -279,6 +328,11 @@ export const runCli = async (argv: readonly string[]): Promise<void> => {
 	}
 	if (parsed.help && parsed.area === 'control') {
 		console.info(CONTROL_USAGE)
+		return
+	}
+	if (parsed.help && parsed.area === 'platform' && parsed.command === 'jurisdiction') {
+		const { JURISDICTION_USAGE } = await import('./jurisdiction.js')
+		console.info(JURISDICTION_USAGE)
 		return
 	}
 	if (parsed.help && parsed.area === 'env') {
@@ -333,6 +387,11 @@ export const runCli = async (argv: readonly string[]): Promise<void> => {
 	}
 	if (parsed.help || parsed.area === undefined) {
 		console.info(USAGE)
+		return
+	}
+	if (parsed.area === 'platform' && parsed.command === 'jurisdiction') {
+		const { runJurisdictionCli } = await import('./jurisdiction.js')
+		await runJurisdictionCli(parsed.rest)
 		return
 	}
 	if (parsed.area === 'platform') {

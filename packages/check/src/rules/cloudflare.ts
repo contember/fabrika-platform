@@ -1,7 +1,8 @@
 import { CLOUDFLARE_MAX_JOB_SEGMENT_MS } from '@fabrika/app/contract'
 import { type ContractArtifact, type DeclaredEgress, PUBLIC_EGRESS } from '@fabrika/auth-core'
+import type { ApplicationDialect } from '../dialect'
 import type { Finding } from '../finding'
-import { CONTRACT_FILE } from '../layout'
+import { CONFIG_FILE, CONTRACT_FILE } from '../layout'
 
 const at = (rule: 'cloudflare-scan' | 'cloudflare-job-segment', message: string, allowed: string): Finding => ({
 	file: CONTRACT_FILE,
@@ -22,13 +23,44 @@ const outsideCalls = (
 	...(reach.services ?? []).map((name) => `service ${name}`),
 ]
 
+const DATABASE_ALLOWED =
+	"database: { kind: 'postgres', provisioningSecret: '<SECRET>' } in defineApp's argument (an object literal, directly or through a const, with string literals), or no database (the Durable Object's SQLite)"
+
+/** A `database` in `fabrika.config.ts` that the static read cannot settle: Control could not tell which database the application runs on. */
+export const cloudflareDatabaseRefusal = (message: string): Finding => ({
+	file: CONFIG_FILE,
+	line: 1,
+	column: 1,
+	severity: 'refusal',
+	rule: 'cloudflare-database',
+	message,
+	allowed: DATABASE_ALLOWED,
+})
+
+/**
+ * A contract that owns its database (ADR-0098) beside `database: { kind: 'postgres' }` in the config: the platform
+ * migrates the Postgres it binds through Hyperdrive, and runs no application's own database chain (rule 8).
+ */
+export const cloudflareOwnedDatabaseRefusal = (): Finding => ({
+	file: CONTRACT_FILE,
+	line: 1,
+	column: 1,
+	severity: 'refusal',
+	rule: 'cloudflare-database',
+	message:
+		"the contract owns its database (database: 'owned'), and the application runs on the Postgres the platform migrates through Hyperdrive: Cloudflare runs no application's own database chain (ADR-0098 rule 8)",
+	allowed:
+		"no database: 'owned' in the contract of an application on Postgres through Hyperdrive; an application that owns its database deploys to Zerops",
+})
+
 /**
  * What an application on Cloudflare cannot declare (ADR-0065): a file kind that scans, because no scanner runs there; a
- * job longer than one segment, because the object runs it inside an alarm or a request. And a hint for a mutation that
- * declares an outside call: the object runs one transaction at a time, and the mutation holds it while the call waits
- * (backlog 216 item 7).
+ * job longer than one segment, because the job's object runs it inside an alarm or a request, on either database. And,
+ * on the Durable Object's SQLite only, a hint for a mutation that declares an outside call: the object runs one
+ * transaction at a time, and the mutation holds it while the call waits (backlog 216 item 7). On Postgres the Worker
+ * serves the request and holds no object's transaction.
  */
-export const checkCloudflareContract = (artifact: ContractArtifact): Finding[] => [
+export const checkCloudflareContract = (artifact: ContractArtifact, dialect: ApplicationDialect = 'sqlite'): Finding[] => [
 	...Object.entries(artifact.fileKinds ?? {}).filter(([, kind]) => kind.scan === true).map(([name]) =>
 		at(
 			'cloudflare-scan',
@@ -43,7 +75,7 @@ export const checkCloudflareContract = (artifact: ContractArtifact): Finding[] =
 			`limits.timeoutMs at most ${CLOUDFLARE_MAX_JOB_SEGMENT_MS} for ${name}: claim a bounded batch per run, and the next run takes the rest; a Workflow for one longer run is planned (backlog 230)`,
 		)
 	),
-	...artifact.endpoints.filter((endpoint) => endpoint.kind === 'mutation').flatMap((endpoint): Finding[] => {
+	...artifact.endpoints.filter((endpoint) => dialect === 'sqlite' && endpoint.kind === 'mutation').flatMap((endpoint): Finding[] => {
 		const reach = artifact.declared?.[endpoint.id]
 		const calls = reach === undefined ? [] : outsideCalls(reach)
 		if (calls.length === 0) return []

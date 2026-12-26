@@ -6,6 +6,8 @@ import { lstat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { type Definition, deploy as oblakaDeploy, type DeployResult as OblakaDeployResult } from 'oblaka-iac'
 import { type CloudflareAppConfig, isCloudflareAppConfig } from './authoring'
+import type { MigrationFile } from './postgres-bundle'
+import type { DatabaseProvisioner } from './provision-database'
 import { RUNNER_OUTCOME_FILE_ENV, type RunnerOutcomeFile } from './runner-protocol'
 import type { CloudflareApiFetch } from './worker-secrets'
 
@@ -66,6 +68,12 @@ export interface CloudflareCollaborators {
 	readonly writeOutcome: OutcomeWriter
 	/** Cloudflare's API, read before a Custom Domain deploys (`assertCustomDomainsOwned`). */
 	readonly cloudflareApi: CloudflareApiFetch
+	/** What provisions a Postgres environment's database (`provision-database`); `platformDatabaseProvisioner` when absent. */
+	readonly databaseProvisioner?: DatabaseProvisioner
+	/** The framework's Postgres migrations at the application's release, for a local deploy; `readFrameworkPostgresMigrations` when absent. */
+	readonly frameworkMigrations?: (appDir: string) => Promise<readonly MigrationFile[]>
+	/** Where the check of a Postgres application's schema looks for PostgreSQL's server binaries; `postgresServerDirectories()` when absent. */
+	readonly postgresServerDirectories?: readonly string[]
 }
 
 export const loadCloudflareConfig = async (cwd: string, configPath: string): Promise<LoadedCloudflareConfig & { readonly absolutePath: string }> => {

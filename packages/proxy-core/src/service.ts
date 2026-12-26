@@ -25,19 +25,21 @@ import {
 	answersFile,
 	AUTH_CALLBACK_PATH,
 	compileEndpointTable,
+	DECIDED_AT_HEADER,
 	DELEGATION_HEADER,
 	ENDPOINT_HEADER,
 	HANDOFF_COOKIE_TTL_SECONDS,
 	type IamGrantRpc,
 	type IamRevocationRpc,
 	isCanonicalPath,
+	isLivePath,
 	MCP_PATH,
 	planEndpoint,
 	SESSION_COOKIE,
 	splitRequestTarget,
 } from '@fabrika/auth-core'
 import { uuidv7 } from '@fabrika/platform'
-import { Authorizer, type AuthorizerOptions, type Decision, type DenyReason, type ForwardedRequest, type ResolvedApp } from './authorize'
+import { asksUpgrade, Authorizer, type AuthorizerOptions, type Decision, type DenyReason, type ForwardedRequest, type ResolvedApp } from './authorize'
 import type { InstallationBrand } from './brand'
 import type { TokenCache } from './cache'
 import {
@@ -191,6 +193,13 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 				return withPolicy(answer, policies.get(resolved.app.id) ?? BASE_HEADER_POLICY)
 			}
 
+			// The live connection's row alone takes one, and the authorizer checks it there: no address the proxy answers itself does.
+			if (asksUpgrade(forwarded) && !isLivePath(forwarded.url.pathname)) {
+				const fields = { requestId, app: resolved.app.id, host: forwarded.url.host, path: redactPath(forwarded.url.pathname) }
+				const answer = denied(logger, fields, { outcome: 'deny', status: 400, reason: 'upgrade_not_allowed' }, { asPage, brand })
+				return withPolicy(answer, policies.get(resolved.app.id) ?? BASE_HEADER_POLICY)
+			}
+
 			// Where the proxy serves `/mcp` the application never does, whichever way the request came.
 			if (toTools || (servesMcp(resolved.app) && forwarded.url.pathname === MCP_PATH)) {
 				const answer = toTools && servesMcp(resolved.app)
@@ -218,6 +227,8 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 			// The sign-out and the account switch are answered here for the same reason: a browser whose session is gone, or
 			// whose account the endpoint refuses, must still reach them.
 			const isCallback = forwarded.url.pathname === AUTH_CALLBACK_PATH
+			// Before anything is asked: a decision holds from when it began.
+			const decidedAt = Date.now()
 			const decision = isCallback
 				? await authorizer.authorizeCallback(resolved, forwarded)
 				: forwarded.url.pathname === AUTH_SIGNOUT_PATH
@@ -228,7 +239,11 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 			const fields = requestFields(resolved.app, forwarded)
 			if (decision.outcome === 'allow') {
 				// No line per allowed request: it would be most of a busy app's log volume; deny, login and handoff still log.
-				return new Response(null, { status: 204, headers: allowHeaders(decision, requestId) })
+				const headers = allowHeaders(decision, requestId)
+				if (isLivePath(forwarded.url.pathname)) {
+					headers.set(DECIDED_AT_HEADER, String(decidedAt))
+				}
+				return new Response(null, { status: 204, headers })
 			}
 			const policy = policies.get(resolved.app.id) ?? BASE_HEADER_POLICY
 			if (decision.outcome === 'preflight') {
@@ -485,6 +500,7 @@ const DENY_TEXT: Record<Extract<Decision, { outcome: 'deny' }>['status'], string
 	400: 'bad request',
 	401: 'unauthorized',
 	403: 'forbidden',
+	426: 'upgrade required',
 	503: 'unavailable',
 }
 

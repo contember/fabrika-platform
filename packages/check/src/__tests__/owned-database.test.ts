@@ -125,6 +125,23 @@ describe('the checker of an owned application', () => {
 		])
 	})
 
+	test('is refused on Cloudflare beside Postgres through Hyperdrive, and passes there without it as before (ADR-0098 rule 8)', async () => {
+		const config = (database: string): string =>
+			`import { defineApp } from '@fabrika/provider-cloudflare'\n\nexport default defineApp({ id: 'catalog'${database} })\n`
+		const postgres = await check({
+			...application,
+			'fabrika.config.ts': config(", database: { kind: 'postgres', provisioningSecret: 'CATALOG_DB' }"),
+		})
+		expect(postgres.map((finding) => `${finding.rule} ${finding.file}`)).toEqual(['cloudflare-database fabrika.contract.ts'])
+		// The checker runs at the platform's release, so a refusal here would stop an application its upgrade never touched.
+		expect(await check({ ...application, 'fabrika.config.ts': config('') })).toEqual([])
+		const zerops = {
+			...application,
+			'fabrika.config.ts': "import { defineApp } from '@fabrika/provider-zerops'\n\nexport default defineApp({ id: 'catalog' })\n",
+		}
+		expect(await check(zerops)).toEqual([])
+	})
+
 	test('an unowned application with the same module is held to them', async () => {
 		const unowned = { ...application, 'fabrika.contract.ts': OWNED_CONTRACT.replace("\tdatabase: 'owned',\n", '') }
 		const rules = new Set((await check(unowned)).map((finding) => finding.rule))

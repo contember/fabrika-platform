@@ -17,6 +17,7 @@
  */
 
 import { AUTH_CODE_TTL_SECONDS, type ExchangeAuthCodeInput, type ExchangeAuthCodeResult } from '@fabrika/auth-core'
+import { sessionUsable } from './auth'
 import { principalStatus, type SessionTerminal, sessionTerminal } from './db'
 import { pkceChallenge, randomToken } from './oidc'
 import { normalizeOrigin } from './origin'
@@ -113,6 +114,10 @@ export async function exchangeAuthCode(services: Services, input: ExchangeAuthCo
 	const parent = await services.repositories.sessions.getActiveSessionById(consumed.parent_session_id)
 	if (parent === null) {
 		return { result: { ok: false, reason: 'invalid_code' }, principalId: null, terminal: null }
+	}
+	// So must its method be: one the installation switched off, or one only a later release knows, opens nothing.
+	if (!sessionUsable(parent, services.config, now)) {
+		return { result: { ok: false, reason: 'invalid_code' }, principalId: parent.principal_id, terminal: null }
 	}
 	const terminal = sessionTerminal(parent)
 	// A login asserted at a terminal reaches only the application that asserted it (ADR-0067 §4).

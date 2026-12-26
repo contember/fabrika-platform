@@ -1,6 +1,6 @@
 import { OAUTH_CLI_CLIENT_ID, type PermissionEntry, type PrincipalType } from '@fabrika/auth-core'
 import { credentialsRefusal, type KeyChange, type KeyIssuer, type KeyReach } from '../credentials-gate'
-import { type AuditEventInput, auditLabelOf, type RequestClient } from '../db'
+import { agentActor, type AuditEventInput, auditLabelOf, type RequestClient } from '../db'
 import { type RequestContext } from '../env'
 import { type Services } from '../services'
 import { type Administration } from './user-admin'
@@ -81,7 +81,7 @@ export function adminEvent(
 
 /** The actor of a record made through the command-line client's `admin` device grant: the grant, as an agent's is. */
 export function adminActor(admin: { grant?: string }): Pick<AuditEventInput, 'actorId' | 'actorLabel'> {
-	return admin.grant === undefined ? {} : { actorId: `oauth:${admin.grant}`, actorLabel: OAUTH_CLI_CLIENT_ID }
+	return agentActor(admin.grant === undefined ? null : { grant: admin.grant, label: OAUTH_CLI_CLIENT_ID })
 }
 
 /** The admin as a key's issuer: a person only in a signed-in session's console token, never behind a key. */

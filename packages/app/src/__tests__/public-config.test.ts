@@ -6,13 +6,16 @@
 
 import { compileContract, ContractError, defineApp } from '@fabrika/app/contract'
 import { serve } from '@fabrika/app/implement'
+import { FABRIKA_LIVE_KEYS } from '@fabrika/auth-core'
 import { scoped } from '@fabrika/db'
 import { testDatabase } from '@fabrika/db/testing'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { z } from 'zod/v4'
 import { BootError } from '../implement/boot'
+import { browserConfigs } from '../implement/browser-config'
 import { bootApp, environment, frameworkEnvFor, grant, send, token } from './fixtures/implement/harness'
+import { liveTables, liveVocabulary } from './fixtures/live-app'
 import { app } from './public-fixture/src/app-kit'
 import { tables } from './public-fixture/src/db/tables'
 import { vocabulary } from './public-fixture/src/vocabulary'
@@ -103,6 +106,24 @@ describe('the public values of an SPA mount', () => {
 		expect(site.body).toEqual({ dsn: null, release: null, environment: null, public: { SIGNUP_URL: VALUES.SIGNUP_URL, GREETING_PREFIX: ' Hello ' } })
 		const hr = await send(served, '/hr/__fabrika-config.json', { token: await token('user', [grant('intake.read')], APP_ID) })
 		expect(hr.body).toEqual({ dsn: null, release: null, environment: null })
+	})
+
+	test('a page of a signed-in person learns how it hears of changes, by whether the environment runs a hub (ADR-0105)', () => {
+		const both = defineApp(liveVocabulary, liveTables).contract((c) => ({
+			site: c.spa('/', { dir: 'dist/site', access: { public: true } }),
+			hr: c.spa('/hr', { dir: 'dist/hr', access: { member: true } }),
+		}))
+		const configs = (framework: Readonly<Record<string, string>>) => {
+			const problems: string[] = []
+			const served = browserConfigs(compileContract(both, liveTables), { framework, application: {} }, { dsn: null, release: null }, problems)
+			expect(problems).toEqual([])
+			return Object.fromEntries(served)
+		}
+		const reporting = { dsn: null, release: null, environment: null }
+		// The public page is told nothing: its visitor may open no connection.
+		expect(configs({})).toEqual({ site: reporting, hr: { ...reporting, live: 'poll' } })
+		const keys = Buffer.alloc(32, 7).toString('base64url')
+		expect(configs({ [FABRIKA_LIVE_KEYS]: keys })).toEqual({ site: reporting, hr: { ...reporting, live: 'socket' } })
 	})
 
 	test('a declared variable that is not set refuses the boot', () => {

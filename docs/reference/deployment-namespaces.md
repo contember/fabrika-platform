@@ -240,7 +240,10 @@ provider resource inside one namespace. Its key is
 An operator removes an application environment from a namespace in this order:
 
 1. Delete its resources at the provider (for Zerops, the services, or the whole
-   project of an exclusive namespace). Fabrika deletes none.
+   project of an exclusive namespace). Fabrika deletes none, with one exception:
+   on Cloudflare the delete removes a Postgres environment's Hyperdrive config
+   once its Workers are gone, and refuses with **409** while one exists
+   ([cloudflare-platform.md](./cloudflare-platform.md)).
 2. Delete the environment (`apps.environments.delete`: the console's Delete
    environment, or `fabrika control apps environments delete --app=<id> --env=<name>`,
    which prints each released name) or its application (`apps.delete`, in the

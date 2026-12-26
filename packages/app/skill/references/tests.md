@@ -128,7 +128,8 @@ if (postgres !== null) {
   `<label> skipped: set FABRIKA_TEST_POSTGRES_URL to run the Postgres-backed tests`, and the file registers no test.
   A skip proves nothing. To confirm a file ran, run it alone (`bun test --isolate src/tasks`) and check that the pass
   count is its number of tests, or set `FABRIKA_TEST_POSTGRES_REQUIRED=1`: a missing URL then fails the file.
-- On Cloudflare import `testDatabase` from `@fabrika/db/testing-sqlite` instead, with the same options: it migrates a
+- On Cloudflare over SQLite import `testDatabase` from `@fabrika/db/testing-sqlite` instead (on Postgres through
+  Hyperdrive keep `@fabrika/db/testing`), with the same options: it migrates a
   fresh in-memory SQLite database as the Durable Object does, needs no URL and never answers `null`. A process migrates
   once and starts each later database as a copy; `testDatabaseTemplate({ migrations, label, seed })` keeps a migrated
   and seeded database that `testDatabase({ migrations, label, template })` starts as a copy of.

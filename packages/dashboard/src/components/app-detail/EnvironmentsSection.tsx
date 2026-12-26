@@ -6,6 +6,7 @@ import { ConfirmDialog } from '../ConfirmDialog'
 import { Icon } from '../Icon'
 import { EmptyState, Table } from '../Table'
 import { EnvironmentForm } from './EnvironmentForm'
+import { hasRemovalReport, type RemovalOutcome, RemovalReport } from './RemovalReport'
 
 export function EnvironmentsSection(
 	{ appId, envs, deployed, namespaces, providerId, onDone }: {
@@ -21,6 +22,7 @@ export function EnvironmentsSection(
 ) {
 	const provider = formProvider(providerId)
 	const [adding, setAdding] = useState(false)
+	const [removal, setRemoval] = useState<{ readonly env: string; readonly outcome: RemovalOutcome } | null>(null)
 	const addButton = useRef<HTMLButtonElement>(null)
 
 	function closeAdd() {
@@ -41,6 +43,16 @@ export function EnvironmentsSection(
 				)}
 			</div>
 			<p className="section-note">Where each environment runs, what deploys it, and which other websites may call it.</p>
+			{removal !== null && hasRemovalReport(removal.outcome) && (
+				<RemovalReport
+					subject={
+						<>
+							environment <strong>{removal.env}</strong>
+						</>
+					}
+					outcome={removal.outcome}
+				/>
+			)}
 			<div className="environment-table">
 				<Table
 					colSpan={6}
@@ -58,7 +70,15 @@ export function EnvironmentsSection(
 					}
 				>
 					{envs.map((env) => (
-						<EnvironmentRow key={env.env} appId={appId} env={env} deployed={deployed.get(env.env) ?? null} namespaces={namespaces} onDone={onDone} />
+						<EnvironmentRow
+							key={env.env}
+							appId={appId}
+							env={env}
+							deployed={deployed.get(env.env) ?? null}
+							namespaces={namespaces}
+							onRemoved={(outcome) => setRemoval({ env: env.env, outcome })}
+							onDone={onDone}
+						/>
 					))}
 				</Table>
 			</div>
@@ -91,11 +111,13 @@ export function EnvironmentsSection(
 }
 
 function EnvironmentRow(
-	{ appId, env, deployed, namespaces, onDone }: {
+	{ appId, env, deployed, namespaces, onRemoved, onDone }: {
 		appId: string
 		env: AppEnvDto
 		deployed: boolean | null
 		namespaces: DeploymentNamespaceDto[]
+		/** Control's answer to the delete, which the section shows once the row is gone. */
+		onRemoved: (outcome: RemovalOutcome) => void
 		onDone: () => void
 	},
 ) {
@@ -110,7 +132,7 @@ function EnvironmentRow(
 	}
 
 	async function remove() {
-		await api.apps.environments.delete({ appId, env: env.env })
+		onRemoved(await api.apps.environments.delete({ appId, env: env.env }))
 		onDone()
 	}
 
@@ -220,8 +242,12 @@ function EnvironmentRow(
  * What deleting an environment removes and what it leaves, read before it happens. A namespace proxy routes only the
  * environments the registry lists, so a routed one stops being served at its domain.
  */
-export function DeleteEnvironmentConsequences({ appId, env }: { appId: string; env: Pick<AppEnvDto, 'env' | 'domain' | 'namespaceId'> }) {
+export function DeleteEnvironmentConsequences(
+	{ appId, env }: { appId: string; env: Pick<AppEnvDto, 'env' | 'domain' | 'namespaceId'> & Partial<Pick<AppEnvDto, 'provider' | 'storage'>> },
+) {
 	const routed = env.namespaceId !== null
+	// On Cloudflare the delete removes a Postgres environment's Hyperdrive config, and waits until its Workers are gone.
+	const hyperdrive = env.provider === 'cloudflare' && env.storage === 'postgres'
 	return (
 		<>
 			<p>
@@ -241,6 +267,12 @@ export function DeleteEnvironmentConsequences({ appId, env }: { appId: string; e
 				<li>its settings here: domain, deploy trigger and placement, so a push no longer deploys {env.env};</li>
 				<li>the keys and credentials the platform handed it;</li>
 				<li>its list of backups (the backup files stay in storage).</li>
+				{hyperdrive && (
+					<li>
+						its Hyperdrive config, which holds its database password. Delete its Workers in Cloudflare first: until they are gone, the delete is refused and
+						changes nothing.
+					</li>
+				)}
 			</ul>
 			<p>Stays:</p>
 			<ul>
