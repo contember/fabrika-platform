@@ -111,7 +111,7 @@ describe('the access map', () => {
 
 describe('publication', () => {
 	test('refuses the field to a framework release that does not know it, and names the first that does', () => {
-		for (const pinned of ['0.9.0-dev.14', '0.9.0-dev.112', '0.8.4', undefined]) {
+		for (const pinned of ['0.9.0-dev.14', '0.9.0-dev.112', '0.9.0-dev.113', '0.8.4', undefined]) {
 			expect(enforcementRefusal(guarded.contract, pinned)).toContain(
 				'declares 2 fields an earlier release would not enforce (session of endpoint api.mail.reveal, session of endpoint api.mail.revealed)',
 			)

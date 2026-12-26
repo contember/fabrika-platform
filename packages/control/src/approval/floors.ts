@@ -35,7 +35,7 @@ export const RELATION_ACTIONS_SINCE: Release = { text: '0.9.0-dev.114', major: 0
  * The first framework release that refuses a request without a browser session at an endpoint declared `session: 'live'`
  * (ADR-0104). An earlier one does not know the field, and its handler would find no `ctx.session`.
  */
-export const LIVE_SESSION_SINCE: Release = { text: '0.9.0-dev.113', major: 0, minor: 9, patch: 0 }
+export const LIVE_SESSION_SINCE: Release = { text: '0.9.0-dev.114', major: 0, minor: 9, patch: 0 }
 
 /** Every publish floor, in ascending order. */
 export const PUBLISH_FLOORS: readonly Release[] = [
