@@ -24,6 +24,7 @@ import { builtinEmailProviders } from '@fabrika/email/providers'
 import { createBackgroundTasks, PostgresDatabase } from '@fabrika/platform-node'
 import { parseDataKeys } from '../data-key'
 import { createPostgresIamRepositories } from '../db'
+import { emailSignInConfig, type EmailSignInVariables } from '../email-sign-in-config'
 import type { Env, RequestContext } from '../env'
 import { parseOAuthConfig, withIamAdminResource } from '../oauth-config'
 import { parseOidcSessionSeconds } from '../oidc-session'
@@ -115,6 +116,12 @@ export async function createRuntime(source: Record<string, string | undefined> =
 	}
 	// Built once here as well as per request in `buildServices`, for the same readiness-probe reason as above.
 	emailSenderFromEnv(emailConfig, emailProviders)
+	const emailSignIn: EmailSignInVariables = {
+		enabled: source['FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED'],
+		audience: source['FABRIKA_IAM_EMAIL_SIGN_IN_FOR'],
+		sessionDays: source['FABRIKA_IAM_EMAIL_SESSION_DAYS'],
+	}
+	emailSignInConfig(emailSignIn, { otherMethod: true, transport: emailConfigured || overrides.emailSender !== undefined }, 'FABRIKA_IAM_')
 	const controlUrl = httpOrigin(source, 'FABRIKA_CONTROL_URL')
 
 	// Parsed here as well as per request in `buildServices`, for the same readiness-probe reason as above.
@@ -173,6 +180,9 @@ export async function createRuntime(source: Record<string, string | undefined> =
 		FABRIKA_IAM_DATA_KEY: source['FABRIKA_IAM_DATA_KEY'],
 		OIDC_ENABLED: String(oidcEnabled),
 		PASSWORD_ENABLED: String(passwordEnabled),
+		EMAIL_SIGN_IN_ENABLED: emailSignIn.enabled,
+		EMAIL_SIGN_IN_FOR: emailSignIn.audience,
+		EMAIL_SESSION_DAYS: emailSignIn.sessionDays,
 		OIDC_ISSUER: oidcIssuer,
 		OIDC_CLIENT_ID: oidcClientId,
 		OIDC_CLIENT_SECRET: oidcClientSecret,
