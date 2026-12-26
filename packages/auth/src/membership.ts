@@ -3,16 +3,20 @@ import type {
 	CreateScopeResult,
 	FindMemberResult,
 	IamMembershipRpc,
+	IamSignOutRpc,
 	InvitationOptions,
 	IssueLinkResult,
 	ListAppMembersResult,
 	ListMembersResult,
+	MembershipCaller,
 	MemberTarget,
 	RequestDelegationResult,
 	RevokeLinkResult,
 	RevokeMemberInput,
 	RevokeMemberResult,
 	Scope,
+	SignOutInput,
+	SignOutResult,
 } from '@fabrika/auth-core'
 
 /**
@@ -25,10 +29,13 @@ export interface MembershipRequestCaller {
 	readonly requestId: string
 }
 
+/** The transport to IAM: the membership operations, and the sign-outs where it knows them. */
+export type IamMembershipBinding = IamMembershipRpc & Partial<IamSignOutRpc>
+
 /** The env `createIamMembership` reads; an application's `env` satisfies it structurally. */
 export interface IamMembershipEnv {
 	/** IAM's application entrypoint on Cloudflare, or `HttpIamRpc` off it. */
-	IAM?: IamMembershipRpc
+	IAM?: IamMembershipBinding
 	FABRIKA_IAM_APP_ID?: string
 }
 
@@ -39,7 +46,7 @@ export interface IamMembershipEnv {
  */
 export class IamMembership {
 	constructor(
-		private readonly binding: IamMembershipRpc,
+		private readonly binding: IamMembershipBinding,
 		private readonly appId: string,
 	) {}
 
@@ -93,6 +100,20 @@ export class IamMembership {
 
 	revokeLink(caller: MembershipRequestCaller, id: string): Promise<RevokeLinkResult> {
 		return this.binding.revokeLink({ ...this.caller(caller), id })
+	}
+
+	/** Whether the transport knows the sign-outs of ADR-0104 §6; one that predates them does not. */
+	get signsOut(): boolean {
+		return this.binding.signOut !== undefined
+	}
+
+	/** Ends every session the person of `request` holds in the installation, once per request id. */
+	signOut(caller: MembershipRequestCaller, request: Omit<SignOutInput, keyof MembershipCaller>): Promise<SignOutResult> {
+		const { id, principalId, requestedBy, requestedAt } = request
+		if (this.binding.signOut === undefined) {
+			return Promise.reject(new Error('the IAM transport signs nobody out'))
+		}
+		return this.binding.signOut({ ...this.caller(caller), id, principalId, requestedBy, requestedAt })
 	}
 
 	private caller(caller: MembershipRequestCaller): { app: string; credential: string; requestId: string } {

@@ -51,7 +51,13 @@ export function schemaFromContract(artifact: ContractArtifact): AppSchema {
 		...(artifact.locale === undefined ? {} : { locale: artifact.locale }),
 		...(artifact.displayName === undefined ? {} : { displayName: artifact.displayName }),
 		...(artifact.mail === undefined ? {} : { mail: artifact.mail }),
-		...(artifact.members === undefined ? {} : { members: { manage: artifact.members.manage, list: artifact.members.list } }),
+		...(artifact.members === undefined ? {} : {
+			members: {
+				manage: artifact.members.manage,
+				list: artifact.members.list,
+				...(artifact.members.signOut === undefined ? {} : { signOut: artifact.members.signOut }),
+			},
+		}),
 		...(artifact.directory === 'labels' ? { directory: 'labels' } : {}),
 		...(artifact.terminal === undefined ? {} : { terminal: { identify: artifact.terminal.identify } }),
 		// Absent unless a group lists `agent`, so every other application's schema stays as it was (ADR-0062).
@@ -60,14 +66,20 @@ export function schemaFromContract(artifact: ContractArtifact): AppSchema {
 }
 
 /**
- * Every job, webhook and public procedure with its exact actions, a job with the link mount it declares it `issues`, and
- * every consumer of an export with the actions of the export rows it may call: what each workload key carries (ADR-0022
- * "Principal kinds").
+ * Every job, webhook and public procedure with its exact actions, a job with the link mount it declares it `issues` and
+ * whether it finishes sign-outs, and every consumer of an export with the actions of the export rows it may call: what
+ * each workload key carries (ADR-0022 "Principal kinds").
  */
 function workloadsOf(artifact: ContractArtifact): AppWorkloadDef[] {
 	const own = contractWorkloads(artifact).map((workload): AppWorkloadDef => {
-		const issues = workload.kind === 'job' ? (artifact.declared?.[`${JOB_SITE_PREFIX}${workload.name}`]?.issues ?? null) : null
-		return { kind: workload.kind, name: workload.name, actions: [...workload.actions], ...(issues === null ? {} : { issues }) }
+		const reach = workload.kind === 'job' ? artifact.declared?.[`${JOB_SITE_PREFIX}${workload.name}`] : undefined
+		return {
+			kind: workload.kind,
+			name: workload.name,
+			actions: [...workload.actions],
+			...(reach === undefined || reach.issues === null ? {} : { issues: reach.issues }),
+			...(reach?.signsOut === 'finish' ? { finishesSignOuts: true } : {}),
+		}
 	})
 	const consumers = new Map<string, Set<string>>()
 	for (const row of artifact.endpoints) {

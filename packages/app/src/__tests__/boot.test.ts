@@ -234,7 +234,7 @@ describe('what this version does not serve yet stops the boot', () => {
 		const app = implement(unserved, { database: noteDatabase(new Map()), deps: () => null, handlers })
 		const options = { environment: environment(frameworkEnvFor(app)), iam: keySource, assets: echoAssets }
 		expect(problemsOf(() => boot(app, options))).toEqual([
-			"'api.start' asks IAM to create a scope, manage members or issue a link, and the runtime adapter supplies no IAM membership transport (the IAM binding on Cloudflare; FABRIKA_IAM_RPC_URL and FABRIKA_IAM_RPC_KEY on Bun)",
+			"'api.start' asks IAM to create a scope, manage members, issue a link or sign a person out, and the runtime adapter supplies no IAM membership transport (the IAM binding on Cloudflare; FABRIKA_IAM_RPC_URL and FABRIKA_IAM_RPC_KEY on Bun)",
 		])
 		expect(() => boot(app, { ...options, membership: new RecordingMembership() })).not.toThrow()
 	})

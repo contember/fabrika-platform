@@ -113,6 +113,7 @@ function memberReach(contract: ContractArtifact, action: string): string[] {
 	return [
 		...(contract.members?.manage === action ? ["manage the application's members"] : []),
 		...(contract.members?.list === action ? ["list the application's members"] : []),
+		...(contract.members?.signOut === action ? ["sign the application's members out of the installation"] : []),
 		...dimensions.flatMap(([dimension, artifact]) => [
 			...(artifact.members?.manage === action ? [`manage the members of each ${dimension}`] : []),
 			...(artifact.members?.list === action ? [`list the members of each ${dimension}`] : []),
