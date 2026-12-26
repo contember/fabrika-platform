@@ -7,7 +7,8 @@ import {
 	type PrincipalType,
 	type TokenPrincipalType,
 } from '@fabrika/auth-core'
-import type { SignedInSessionRow } from './db'
+import type { PrincipalRow, SignedInSessionRow, SqlChange } from './db'
+import { emailAddressHash } from './email-identity'
 import type { Env } from './env'
 import { hashToken, timingSafeEqualHex } from './secret'
 import type { Config, Services } from './services'
@@ -34,7 +35,7 @@ export const LOCAL_DEV_ADMIN_EMAIL = 'admin@local.test'
  * here, so this stays a total function over the type: a method added later has to answer the question.
  */
 export function sessionUsable(
-	session: Pick<SignedInSessionRow, 'authentication_method' | 'expires_at' | 'signed_in_at'>,
+	session: SessionClock,
 	config: Pick<Config, 'authentication' | 'localDevLogin'>,
 	now: number,
 ): boolean {
@@ -43,6 +44,8 @@ export function sessionUsable(
 			return config.authentication.oidc.enabled && now < sessionEndsAt(session, config)
 		case 'password':
 			return config.authentication.password.enabled
+		case 'email':
+			return config.authentication.email.enabled && now < sessionEndsAt(session, config)
 		case 'local_dev':
 			return config.localDevLogin
 		// No person can enable this method for themselves; the session lookup already refuses a revoked terminal.
@@ -56,14 +59,50 @@ export function sessionUsable(
 	}
 }
 
-/** When a session ends by its own clock: its expiry, or earlier for an OIDC login, its sign-in plus the installation's cap. */
-export function sessionEndsAt(
-	session: Pick<SignedInSessionRow, 'authentication_method' | 'expires_at' | 'signed_in_at'>,
+/** What `sessionEndsAt` reads of a session. */
+type SessionClock = Pick<SignedInSessionRow, 'authentication_method' | 'created_at' | 'expires_at' | 'last_used_at' | 'signed_in_at'>
+
+/**
+ * When a session ends by its own clock: its expiry, or earlier where the installation shortened its method since. An OIDC
+ * login ends at its sign-in plus the cap; a mail sign-in ends the installation's days after its last recorded visit.
+ */
+export function sessionEndsAt(session: SessionClock, config: Pick<Config, 'authentication'>): number {
+	switch (session.authentication_method) {
+		case 'oidc':
+			return Math.min(session.expires_at, session.signed_in_at + config.authentication.oidc.sessionCapSeconds)
+		case 'email':
+			return Math.min(session.expires_at, (session.last_used_at ?? session.created_at) + config.authentication.email.sessionSeconds)
+		default:
+			return session.expires_at
+	}
+}
+
+/**
+ * May `principal` hold a session of its method now? A mail sign-in is a permission of the person's (`email_sign_in_at`) and
+ * of the installation's audience, so narrowing the method to external people ends an internal person's sessions at use
+ * (ADR-0102). Every other method answers in `sessionUsable` alone.
+ */
+export function sessionAllowed(
+	session: Pick<SignedInSessionRow, 'authentication_method'>,
+	principal: Pick<PrincipalRow, 'affiliation' | 'email_sign_in_at'>,
 	config: Pick<Config, 'authentication'>,
-): number {
-	return session.authentication_method === 'oidc'
-		? Math.min(session.expires_at, session.signed_in_at + config.authentication.oidc.sessionCapSeconds)
-		: session.expires_at
+): boolean {
+	return session.authentication_method !== 'email' || maySignInByEmail(principal, config)
+}
+
+/** The end of every open sign-in by mail of `principal`, to group with whatever takes their other sign-ins away (ADR-0102). */
+export async function openMailSignIns(services: Services, principal: Pick<PrincipalRow, 'id' | 'email'>): Promise<SqlChange> {
+	const emailHash = principal.email === null ? null : await emailAddressHash(principal.email)
+	return services.repositories.emailSignIn.endForPrincipalChange(principal.id, emailHash)
+}
+
+/** Whether the method is on for `principal`: switched on, for everyone or for a person of its audience, and permitted. */
+export function maySignInByEmail(
+	principal: Pick<PrincipalRow, 'affiliation' | 'email_sign_in_at'>,
+	config: Pick<Config, 'authentication'>,
+): boolean {
+	const { enabled, audience } = config.authentication.email
+	return enabled && principal.email_sign_in_at !== null && (audience === 'everyone' || principal.affiliation === 'external')
 }
 
 /**

@@ -2,12 +2,13 @@
 // HTML body, with `{{name}}` placeholders from a closed set. IAM fills them, escapes every value and puts in the action
 // link; without an HTML body it builds the HTML part itself. The HTML body is a closed subset (`mailHtmlTokens`): text
 // structure only, and a link only to `{{actionUrl}}`, `{{appUrl}}` or a `mailto:` address. The words hold to the same
-// addresses, and the action link stands on its own in them. The contract build, the static reader and IAM's renderer apply
+// addresses, and the action link stands on its own in them. A `signIn` template is a subject and an introduction: IAM writes
+// the link, the code and what to know about them itself. The contract build, the static reader and IAM's renderer apply
 // `mailTemplateProblems`; what reads a published contract, IAM's schema parser included, `mailTemplateFormProblems`.
 
 import type { Locale } from './locale'
 
-export const MESSAGE_KINDS = ['invitation', 'enrollment', 'reset'] as const
+export const MESSAGE_KINDS = ['invitation', 'enrollment', 'reset', 'signIn'] as const
 
 export type MessageKind = (typeof MESSAGE_KINDS)[number]
 
@@ -20,6 +21,8 @@ export const MAIL_PLACEHOLDERS = {
 	invitation: ['displayName', 'recipient', 'inviterLabel', 'companyLabel', 'message', 'actionUrl', 'appUrl', 'expiry'],
 	enrollment: ['displayName', 'recipient', 'actionUrl', 'appUrl', 'expiry'],
 	reset: ['displayName', 'recipient', 'actionUrl', 'appUrl', 'expiry'],
+	/** The introduction before IAM's own block with the link and the code (ADR-0102). */
+	signIn: ['displayName'],
 } as const satisfies { readonly [K in MessageKind]: readonly string[] }
 
 export type MailPlaceholder<K extends MessageKind> = (typeof MAIL_PLACEHOLDERS)[K][number]
@@ -27,8 +30,9 @@ export type MailPlaceholder<K extends MessageKind> = (typeof MAIL_PLACEHOLDERS)[
 /** One message in one language: the subject line, the plain-text body and, optionally, the HTML body. */
 export interface MailTemplate {
 	readonly subject: string
+	/** The body; of a `signIn` message only what stands before IAM's block. */
 	readonly text: string
-	/** A body in the closed HTML subset of `mailHtmlTokens`; absent, IAM builds the HTML part from `text`. */
+	/** A body in the closed HTML subset of `mailHtmlTokens`; absent, IAM builds the HTML part from `text`. A `signIn` message takes none. */
 	readonly html?: string
 }
 
@@ -38,6 +42,8 @@ export type MailTemplates = { readonly [K in MessageKind]?: { readonly [L in Loc
 export const MAX_MAIL_SUBJECT_LENGTH = 200
 export const MAX_MAIL_TEXT_BYTES = 8 * 1024
 export const MAX_MAIL_HTML_BYTES = 16 * 1024
+/** The longest introduction of a `signIn` message, in code points: the link and the code stand below it. */
+export const MAX_SIGN_IN_INTRODUCTION_LENGTH = 1_000
 
 const PLACEHOLDER = /\{\{([^{}]*)\}\}/g
 
@@ -75,9 +81,21 @@ export function mailTemplateFormProblems(kind: MessageKind, template: MailTempla
 	if (/\p{Cc}/u.test(subject)) problems.push('the subject is not one line: it contains a line break or a control character')
 	if (new TextEncoder().encode(text).length > MAX_MAIL_TEXT_BYTES) problems.push(`the text is longer than ${MAX_MAIL_TEXT_BYTES} bytes`)
 	problems.push(...placeholderProblems(kind, 'the subject', subject), ...placeholderProblems(kind, 'the text', text))
+	if (kind === 'signIn') return [...problems, ...introductionProblems(template)]
 	if (subject.includes('{{actionUrl}}')) problems.push('the subject names {{actionUrl}}: the one-time link belongs in the text, never in a header')
 	if (!text.includes('{{actionUrl}}')) problems.push('the text has no {{actionUrl}}: IAM puts the one-time link there')
 	if (template.html !== undefined) problems.push(...htmlProblems(kind, template.html))
+	return problems
+}
+
+/** The form of a `signIn` template: an introduction to the message, which IAM lays out itself. */
+function introductionProblems({ text, html }: MailTemplate): string[] {
+	const problems: string[] = []
+	if (html !== undefined) problems.push('the HTML has no place in this message: IAM lays it out itself')
+	if (text.trim() === '') problems.push('the text is empty: it introduces the message')
+	if (Array.from(text).length > MAX_SIGN_IN_INTRODUCTION_LENGTH) {
+		problems.push(`the text is longer than ${MAX_SIGN_IN_INTRODUCTION_LENGTH} characters: the link and the code stand below it`)
+	}
 	return problems
 }
 
@@ -234,10 +252,20 @@ const MAILBOX = /^[^\p{L}\p{N}]*(?:mailto:|e-?mail:)?[\p{L}\p{N}._%+-]+@(?:[\p{L
 const HOST = /[^\s.]\.\p{L}[\p{L}\p{M}]|\d{1,3}(?:\.\d{1,3}){3}/u
 
 function foreignAddressProblems(part: string, words: string): string[] {
-	const word = words.replaceAll(INVISIBLE, NOTHING).normalize('NFKC').replaceAll('。', '.').split(/[\s,;]+/).find(namesAddress)
+	const word = foreignAddress(words)
 	if (word === undefined) return []
 	const shown = word.replaceAll(NOTHING, '').replaceAll(MARKERS, '…').slice(0, 40)
 	return [`${part} names an address of its own, ${shown}: write {{appUrl}} or an e-mail address, and a space after each full stop`]
+}
+
+/** Whether words with their values already in them name an address: a value may be one, or make one with the words around it. */
+export function filledWordsNameAddress(text: string): boolean {
+	return foreignAddress(text) !== undefined
+}
+
+/** The first of the marked `words` that is an address other than a mailbox. */
+function foreignAddress(words: string): string | undefined {
+	return words.replaceAll(INVISIBLE, NOTHING).normalize('NFKC').replaceAll('。', '.').split(/[\s,;]+/).find(namesAddress)
 }
 
 /** Whether one word is an address, with its values empty or a few letters. */

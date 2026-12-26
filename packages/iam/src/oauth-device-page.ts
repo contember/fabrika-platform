@@ -491,7 +491,7 @@ async function confirmWithPasskey(
 				[ASKED_FIELD, decision.asked],
 				['challengeId', issued.challengeId],
 			],
-			back: false,
+			back: null,
 		})
 	}
 	const assertion = form === null ? null : assertionSchema.safeParse({ challengeId, credential: credentialField(form) })

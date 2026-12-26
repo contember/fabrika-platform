@@ -2,6 +2,8 @@ import { REVOCATION_FEED_WINDOW_SECONDS } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 
 import { type AuditEventInput, AuditWriter, type AuthLogInput, authLogStatement, guardedInsert, type SqlChange, type SqlGuard } from './audit'
+import { standingAttempt } from './email-sign-in'
+import { principalLockStatements } from './principals'
 import { queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** The logout row of a session: its principal comes from the session itself. */
@@ -13,7 +15,7 @@ export type LogoutLogInput = Pick<AuthLogInput, 'requestId' | 'app' | 'reason' |
  * `terminal_assertion` is an application's word about who stands at an enrolled terminal (ADR-0067). The column's CHECK
  * names no list, so a new method needs a value here and an answer in `sessionUsable`, and no migration.
  */
-export type AuthenticationMethod = 'oidc' | 'password' | 'local_dev' | 'terminal_assertion'
+export type AuthenticationMethod = 'oidc' | 'password' | 'email' | 'local_dev' | 'terminal_assertion'
 
 /** A browser session row (the `sessions` table). Only the cookie's hash is stored, never plaintext. */
 export interface SessionRow {
@@ -36,7 +38,7 @@ export interface SessionRow {
 	asserted_by: string | null
 	/** The terminal's generation the login was asserted in; the session is valid only while it is still the terminal's. */
 	terminal_generation: number | null
-	/** When an application last asked for a token of the session, at most once a day; NULL when none did since the sign-in. */
+	/** When an application last asked for a token of the session, written at most once a day; NULL in its first day. */
 	last_used_at: number | null
 	/** The browser's family and system, and the country its request came from where the platform knows it. */
 	client_label: string | null
@@ -45,9 +47,11 @@ export interface SessionRow {
 	ephemeral: number
 }
 
-/** A session as a lookup returns it: with the time its login signed in, the parent's for a child session. */
+/** A session as a lookup returns it: with the times of its login, the parent's for a child session. */
 export interface SignedInSessionRow extends SessionRow {
 	signed_in_at: number
+	/** The login's last recorded visit, its sign-in before the first one. */
+	visited_at: number
 }
 
 export interface ListedSessionRow extends SignedInSessionRow {
@@ -76,6 +80,12 @@ export function sessionTerminal(row: Pick<SessionRow, 'terminal_id' | 'asserted_
 	return row.terminal_id === null || row.asserted_by === null ? null : { terminalId: row.terminal_id, assertedBy: row.asserted_by }
 }
 
+/** The login a new one takes the place of, by its cookie's hash, with the `logout` row its end writes. */
+export interface ReplacedLogin {
+	readonly tokenHash: string
+	readonly log: LogoutLogInput
+}
+
 /** A session to create. */
 export interface NewSession {
 	tokenHash: string
@@ -92,10 +102,15 @@ export interface NewSession {
 	terminal?: SessionTerminal | null
 	/** The terminal's generation the login was asserted in, which a child copies; required with `terminal`. */
 	terminalGeneration?: number | null
+	/** A sign-in on somebody else's computer (ADR-0102), which a child copies: it never moves its end. */
+	ephemeral?: boolean
+	/** The browser and the country a login came from, for the person's own list of sign-ins; an app session has none. */
+	clientLabel?: string | null
+	clientCountry?: string | null
 }
 
 /** Methods with no upstream subject: the row CHECK pairs every other method with an `idp_sub`. */
-const SUBJECTLESS_METHODS: readonly AuthenticationMethod[] = ['password', 'terminal_assertion']
+const SUBJECTLESS_METHODS: readonly AuthenticationMethod[] = ['password', 'email', 'terminal_assertion']
 
 /**
  * The validity clause over `t`, the terminal of the session or of its parent: a session on no terminal passes, and one
@@ -104,19 +119,29 @@ const SUBJECTLESS_METHODS: readonly AuthenticationMethod[] = ['password', 'termi
 const TERMINAL_ENROLLED = `AND (COALESCE(s.terminal_id, p.terminal_id) IS NULL
 	OR (t.principal_id IS NOT NULL AND t.revoked_at IS NULL AND t.generation = COALESCE(s.terminal_generation, p.terminal_generation)))`
 
-/** When the login of `s` signed in: its parent's creation for a child session (`p`), its own for a login. */
-const SIGNED_IN_AT = 'COALESCE(p.created_at, s.created_at) AS signed_in_at'
+/** When the login of `s` signed in and was last visited: its parent's times for a child session (`p`), its own for a login. */
+const LOGIN_TIMES = `COALESCE(p.created_at, s.created_at) AS signed_in_at,
+	COALESCE(p.last_used_at, p.created_at, s.last_used_at, s.created_at) AS visited_at`
 
 /** The read behind `SessionRepository.getActiveSessionByHash`: the session while it is valid at `now`. */
 export function activeSessionQuery(tokenHash: string, now: number): SqlQuery {
 	return {
-		sql: `SELECT s.*, ${SIGNED_IN_AT} FROM sessions s
+		sql: `SELECT s.*, ${LOGIN_TIMES} FROM sessions s
 			LEFT JOIN sessions p ON p.id = s.parent_session_id
 			LEFT JOIN terminals t ON t.principal_id = COALESCE(s.terminal_id, p.terminal_id)
 			WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?
 				AND (s.parent_session_id IS NULL OR (p.revoked_at IS NULL AND p.expires_at > ?))
 				${TERMINAL_ENROLLED}`,
 		binds: [tokenHash, now, now],
+	}
+}
+
+/** The end of the session with this cookie, unless it has ended; with `guard`, only when the guard finds its row. */
+function revocation(tokenHash: string, now: number, guard?: SqlGuard): SqlChange {
+	return {
+		sql: `UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL${guard === undefined ? '' : ` AND EXISTS (${guard.sql})`}
+			RETURNING id, principal_id, terminal_id, asserted_by`,
+		binds: [now, tokenHash, ...guard?.binds ?? []],
 	}
 }
 
@@ -129,12 +154,34 @@ export class SessionRepository {
 	/**
 	 * Create a session. Only the hash of the opaque cookie value is stored; returns the new id. A login passes its
 	 * `auth_log` row, written in the same batch: a session nobody logged is never opened. A child session is a sign-in to
-	 * its app, which the batch records as the principal's last one there (`app_sign_ins`).
+	 * its app, which the batch records as the principal's last one there (`app_sign_ins`). `replaced` ends in it too, so
+	 * the browser has the one or the other whatever fails.
 	 */
-	async createSession(input: NewSession, log?: AuthLogInput): Promise<string> {
+	async createSession(input: NewSession, log?: AuthLogInput, replaced?: ReplacedLogin): Promise<string> {
 		const id = uuidv7()
-		await this.db.batch(this.createSessionStatements(id, input, log))
+		await this.db.batch([
+			...(replaced === undefined ? [] : this.loggedLogout(replaced.tokenHash, replaced.log)),
+			...this.createSessionStatements(id, input, log),
+		])
 		return id
+	}
+
+	/**
+	 * `createSession` for the login a sign-in mail's attempt opens, while nothing has ended the attempt since it was spent:
+	 * the person signed out everywhere, or lost the method, meanwhile. Null then, and nothing is written. On Postgres both
+	 * sides start with the principal's lock, so the revocation comes either before this and ends the attempt, or after it and
+	 * ends the session; SQLite and D1 run one writer at a time.
+	 */
+	async createMailSession(attemptId: string, input: NewSession, log: AuthLogInput, replaced?: ReplacedLogin): Promise<string | null> {
+		const id = uuidv7()
+		const standing = standingAttempt(attemptId)
+		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [input.principalId] })
+		const results = await this.db.batch([
+			...lock,
+			...this.createSessionStatements(id, input, log, standing),
+			...(replaced === undefined ? [] : this.loggedLogout(replaced.tokenHash, replaced.log, standing)),
+		])
+		return (results[lock.length]?.results.length ?? 0) > 0 ? id : null
 	}
 
 	/**
@@ -155,8 +202,8 @@ export class SessionRepository {
 		const now = unixNow()
 		const session = guardedInsert(
 			`sessions (id, token_hash, principal_id, idp_sub, email, authentication_method, expires_at, created_at, app, parent_session_id,
-				terminal_id, asserted_by, terminal_generation)`,
-			'?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?',
+				terminal_id, asserted_by, terminal_generation, ephemeral, client_label, client_country)`,
+			'?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?',
 			[
 				id,
 				input.tokenHash,
@@ -171,6 +218,9 @@ export class SessionRepository {
 				terminal?.terminalId ?? null,
 				terminal?.assertedBy ?? null,
 				terminalGeneration,
+				input.ephemeral === true ? 1 : 0,
+				input.clientLabel ?? null,
+				input.clientCountry ?? null,
 			],
 			guard,
 		)
@@ -184,7 +234,7 @@ export class SessionRepository {
 			throw new Error('A guarded session is a login, not a sign-in to an app')
 		}
 		return [
-			this.db.prepare(session.sql).bind(...session.binds),
+			this.db.prepare(`${session.sql} RETURNING id`).bind(...session.binds),
 			...signIn,
 			...(log === undefined ? [] : [authLogStatement(this.db, log, guard)]),
 		]
@@ -213,7 +263,7 @@ export class SessionRepository {
 	async getActiveSessionById(id: string): Promise<SignedInSessionRow | null> {
 		const now = unixNow()
 		return this.db
-			.prepare(`SELECT s.*, ${SIGNED_IN_AT} FROM sessions s
+			.prepare(`SELECT s.*, ${LOGIN_TIMES} FROM sessions s
 				LEFT JOIN sessions p ON p.id = s.parent_session_id
 				LEFT JOIN terminals t ON t.principal_id = COALESCE(s.terminal_id, p.terminal_id)
 				WHERE s.id = ? AND s.revoked_at IS NULL AND s.expires_at > ?
@@ -236,40 +286,105 @@ export class SessionRepository {
 	}
 
 	/**
+	 * Record a visit on the sessions `ids`, an app session and the login it came from, and move the end of a mail sign-in's
+	 * to `expiresAt` (ADR-0102); any other session keeps its end, and so does a sign-in on somebody else's computer. Each
+	 * row decides for itself in the statement that writes: its last visit (its creation, before the first one) is not after
+	 * `usedBefore`, or it moves and its end is not after `endsBefore`. So visits at once write once, and a row that ended
+	 * stays ended. Returns how many rows it wrote.
+	 */
+	async recordVisit(
+		input: { ids: readonly string[]; expiresAt: number; usedBefore: number; endsBefore: number; now: number },
+	): Promise<number> {
+		const moves = "authentication_method = 'email' AND ephemeral = 0"
+		const result = await this.db
+			.prepare(`UPDATE sessions SET last_used_at = ?, expires_at = CASE WHEN ${moves} THEN ? ELSE expires_at END
+				WHERE id IN (${input.ids.map(() => '?').join(', ')}) AND revoked_at IS NULL AND expires_at > ?
+					AND (COALESCE(last_used_at, created_at) <= ? OR (${moves} AND expires_at <= ?))`)
+			.bind(input.now, input.expiresAt, ...input.ids, input.now, input.usedBefore, input.endsBefore)
+			.run()
+		return result.meta.changes
+	}
+
+	/**
+	 * A person's sign-ins that have not ended, `currentId` first and then by the last visit: the logins at IAM, not the app
+	 * sessions under them. The caller asks the installation's own rules of each (`sessionUsable`, `sessionAllowed`).
+	 */
+	async listLiveSignIns(
+		principalId: string,
+		currentId: string,
+		page: { readonly limit: number; readonly offset: number },
+	): Promise<SignedInSessionRow[]> {
+		const { results } = await this.db
+			.prepare(`SELECT s.*, s.created_at AS signed_in_at, COALESCE(s.last_used_at, s.created_at) AS visited_at
+				FROM sessions s LEFT JOIN terminals t ON t.principal_id = s.terminal_id
+				WHERE s.principal_id = ? AND s.app IS NULL AND s.revoked_at IS NULL AND s.expires_at > ?
+					AND (s.terminal_id IS NULL OR (t.principal_id IS NOT NULL AND t.revoked_at IS NULL AND t.generation = s.terminal_generation))
+				ORDER BY CASE WHEN s.id = ? THEN 0 ELSE 1 END, visited_at DESC, s.id DESC LIMIT ? OFFSET ?`)
+			.bind(principalId, unixNow(), currentId, page.limit, page.offset)
+			.all<SignedInSessionRow>()
+		return results
+	}
+
+	/** Whether `id` is a sign-in of the person at all, ended or not; an app session is none. */
+	async isOwnSignIn(id: string, principalId: string): Promise<boolean> {
+		const row = await this.db
+			.prepare('SELECT id FROM sessions WHERE id = ? AND principal_id = ? AND app IS NULL')
+			.bind(id, principalId)
+			.first<{ id: string }>()
+		return row !== null
+	}
+
+	/**
+	 * Revoke every live session of a person but the sign-in `keptId` and the app sessions under it, together with `ending`.
+	 * Returns how many this call revoked; `audit` is written only when it revoked any. The principal row is locked first, as
+	 * in `revokeSessionsForPrincipal`.
+	 */
+	async revokeOtherSessions(principalId: string, keptId: string, audit: AuditEventInput, ending: readonly SqlChange[]): Promise<number> {
+		const revoke: SqlChange = {
+			sql: `UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL AND id <> ?
+				AND (parent_session_id IS NULL OR parent_session_id <> ?) RETURNING id`,
+			binds: [unixNow(), principalId, keptId, keptId],
+		}
+		return await this.endSessions(principalId, [...ending, revoke], audit)
+	}
+
+	/**
 	 * Revoke a session by the cookie's hash (logout). Idempotent — already-revoked → false. A logout passes its
 	 * `auth_log` row, written in the same transaction and only for the session this call ended, with that session's
 	 * principal: one statement on Postgres, `changes()` right after the revocation on SQLite (see `AuditWriter`).
 	 */
 	async revokeSessionByHash(tokenHash: string, log?: LogoutLogInput): Promise<boolean> {
-		const now = unixNow()
-		const revoke: SqlChange = {
-			sql: 'UPDATE sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL RETURNING id, principal_id, terminal_id, asserted_by',
-			binds: [now, tokenHash],
-		}
 		if (log === undefined) {
-			return (await this.writer.run([revoke], undefined)).length > 0
+			return (await this.writer.run([revocation(tokenHash, unixNow())], undefined)).length > 0
 		}
+		const [revoked] = await this.db.batch(this.loggedLogout(tokenHash, log))
+		return (revoked?.results.length ?? 0) > 0
+	}
+
+	/** The statements of a logout with its row, for one batch. The first answers with the session they ended, if any. */
+	private loggedLogout(tokenHash: string, log: LogoutLogInput, guard?: SqlGuard): SqlStatement[] {
+		const now = unixNow()
+		const revoke = revocation(tokenHash, now, guard)
 		const values = [log.requestId, log.app, log.reason ?? null, now, log.client?.ip ?? null, log.client?.userAgent ?? null]
 		const columns =
 			'(request_id, app, kind, principal_id, credential_id, decision, reason, privileged, created_at, client_ip, user_agent, terminal_id, asserted_by)'
 		if (this.writer.dialect === 'postgres') {
-			const { results } = await this.db
-				.prepare(`WITH changed AS (${revoke.sql}), logged AS (
-					INSERT INTO auth_log ${columns} SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, ?, ?, terminal_id, asserted_by FROM changed
-				) SELECT id FROM changed`)
-				.bind(...revoke.binds, ...values)
-				.all()
-			return results.length > 0
+			return [
+				this.db
+					.prepare(`WITH changed AS (${revoke.sql}), logged AS (
+						INSERT INTO auth_log ${columns} SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, ?, ?, terminal_id, asserted_by FROM changed
+					) SELECT id FROM changed`)
+					.bind(...revoke.binds, ...values),
+			]
 		}
-		const [revoked] = await this.db.batch([
+		return [
 			this.db.prepare(revoke.sql).bind(...revoke.binds),
 			this.db
 				.prepare(`INSERT INTO auth_log ${columns}
 					SELECT ?, ?, 'logout', principal_id, NULL, 'allow', ?, 0, ?, ?, ?, terminal_id, asserted_by FROM sessions
 					WHERE token_hash = ? AND changes() > 0`)
 				.bind(...values, tokenHash),
-		])
-		return (revoked?.results.length ?? 0) > 0
+		]
 	}
 
 	/**
@@ -292,7 +407,7 @@ export class SessionRepository {
 		const where = options.before === undefined ? '' : ' AND s.id < ?'
 		const bindings = options.before === undefined ? [principalId, options.limit] : [principalId, options.before, options.limit]
 		const { results } = await this.db
-			.prepare(`SELECT s.*, ${SIGNED_IN_AT}, p.expires_at AS parent_expires_at, p.revoked_at AS parent_revoked_at FROM sessions s
+			.prepare(`SELECT s.*, ${LOGIN_TIMES}, p.expires_at AS parent_expires_at, p.revoked_at AS parent_revoked_at FROM sessions s
 				LEFT JOIN sessions p ON p.id = s.parent_session_id
 				WHERE s.principal_id = ?${where}${options.signInsOnly ? ' AND s.parent_session_id IS NULL' : ''} ORDER BY s.id DESC LIMIT ?`)
 			.bind(...bindings)
@@ -302,7 +417,7 @@ export class SessionRepository {
 
 	async listChildren(parentIds: string[]): Promise<ListedSessionRow[]> {
 		if (parentIds.length === 0) return []
-		const { results } = await this.db.prepare(`SELECT s.*, ${SIGNED_IN_AT}, p.expires_at AS parent_expires_at, p.revoked_at AS parent_revoked_at
+		const { results } = await this.db.prepare(`SELECT s.*, ${LOGIN_TIMES}, p.expires_at AS parent_expires_at, p.revoked_at AS parent_revoked_at
 			FROM sessions s JOIN sessions p ON p.id = s.parent_session_id
 			WHERE s.parent_session_id IN (${parentIds.map(() => '?').join(', ')}) ORDER BY s.id DESC`).bind(...parentIds).all<ListedSessionRow>()
 		return results
@@ -364,11 +479,19 @@ export class SessionRepository {
 	}
 
 	/**
-	 * Revoke every live session a principal holds. Returns how many rows this call revoked; `audit` is written only when
-	 * that is at least one.
+	 * Revoke every live session a principal holds, together with `ending`: what else would sign them in again. Returns how
+	 * many sessions this call revoked; `audit` is written only when it changed anything. On Postgres the principal row is
+	 * locked first, so a login by mail that is being opened is either seen here or refused (`createMailSession`).
 	 */
-	async revokeSessionsForPrincipal(principalId: string, audit?: AuditEventInput): Promise<number> {
-		return (await this.writer.run([this.revokeSessionsForPrincipalChange(principalId)], audit)).length
+	async revokeSessionsForPrincipal(principalId: string, audit?: AuditEventInput, ending: readonly SqlChange[] = []): Promise<number> {
+		return await this.endSessions(principalId, [...ending, this.revokeSessionsForPrincipalChange(principalId)], audit)
+	}
+
+	/** Run `changes` under the lock of the principal; the rows of the last one count. */
+	private async endSessions(principalId: string, changes: readonly SqlChange[], audit: AuditEventInput | undefined): Promise<number> {
+		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [principalId] })
+		const ended = this.writer.changed(changes, audit)
+		return ended.rows(await this.db.batch([...lock, ...ended.statements]), lock.length).length
 	}
 
 	/** The revocation of every live session of a principal, as a change an audited deprovisioning groups with others. */
