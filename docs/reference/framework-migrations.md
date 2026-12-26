@@ -193,6 +193,12 @@ first deploy on that release creates the class (`v0003`) for every application, 
 `realtime`. Cloudflare refuses a later script without the class, so from then on the application cannot lower its pin
 below that release: the deploy refuses it before any upload and names the release it needs.
 
+From the same release a page whose contract declares `realtime` reads its rows again on its own, so a row may change under
+an open form. Before you declare it, pass the row's version to each form that edits one, `useForm(schema, initial,
+{ version: row.version })`, send `form.version` as `expectVersion`, and take away every `key` made of a version. An edited
+form then keeps its text and its save ends in a conflict. Without the version it starts over when the row changes, as
+before.
+
 `EndpointBuilder` (`@fabrika/app/contract`), an endpoint before `.handle`, is invariant in each of its type parameters.
 On 0.8 a builder was assignable to some builders of other type arguments, for example one with a wider procedure type
 or declaration; a variable or parameter typed that way is now a type error. Let such a variable's type be inferred.

@@ -142,6 +142,8 @@ class Run {
 	#status = OFF
 	#link: Link | null = null
 	#failures = 0
+	/** How many times in a row the hub refused the page as one whose access ended, without a hello between. */
+	#removals = 0
 	#parked: Parked | null = null
 	/** The hub said hello before, so the next hello is after a gap. */
 	#greeted = false
@@ -310,6 +312,7 @@ class Run {
 				const signedIn = this.#parked === 'signed-out'
 				const gap = this.#greeted
 				this.#parked = null
+				this.#removals = 0
 				this.#greeted = true
 				if (frame.version !== null && this.release !== null && frame.version !== this.release) this.#newVersion = true
 				// Nobody tells this page what changed while it had no connection.
@@ -389,9 +392,13 @@ class Run {
 		}
 		if (code === LIVE_CLOSE.removed) {
 			// Also before a hello: what the page shows may be from before the application took the access away. The hub takes
-			// nobody back until the difference of two clocks is over.
-			this.queries.wipe()
-			this.#retry(LIVE_LIMITS.clocksMs + this.ports.random() * SOON_MS)
+			// nobody back until the difference of two clocks is over. Refused again, as when the clocks differ by more, the page
+			// waits longer each time and only reads: it was emptied once, and every request was decided since.
+			if (this.#removals === 0) this.queries.wipe()
+			else void this.#read(false)
+			const longer = this.#removals === 0 ? 0 : WAITS_MS[this.#removals - 1] ?? LATER_MS
+			this.#removals++
+			this.#retry(LIVE_LIMITS.clocksMs + longer + this.ports.random() * SOON_MS)
 			this.#told()
 			return
 		}
