@@ -583,6 +583,8 @@ other environment, before the provider prepares anything, and the write maps a r
   until it ends or `DATA_OPERATION_WAIT_S` (20 minutes, below the stale-run sweep) passes since the run was created; a
   waited run's log says how long it waited. A running restore, recovery or migration still refuses at once. `data.read` and `data.manage` are checked at the coordinates, `data.content.read` as a global grant only,
   and every denial is the 404 of an absent environment; `data.view` refuses an answer that carries content.
+  `data.environments` lists, by name only, the environments that same check admits the caller to with `data.read`; a
+  caller without it anywhere is answered none, not refused.
   An object whose release does not serve `state` or `migrate` answers 501 `{refused:'not_implemented'}`; the operation
   fails `not_served` at once instead of staying running, `recordedMaintenance` skips it, and deploys stay open.
 - **A daily backup is a `backup` data operation the maintenance pass starts and drives (`src/backups.ts`, ADR-0070

@@ -1293,6 +1293,7 @@ export type {
 	DataBackupState,
 	DataBackupTableRows,
 	DataDumpInput,
+	DataEnvironmentDto,
 	DataImportUploadDto,
 	DataOperationDto,
 	DataOperationKind,
