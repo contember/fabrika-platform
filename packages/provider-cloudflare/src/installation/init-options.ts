@@ -21,6 +21,7 @@ import {
 	readEnv,
 	readFlag,
 	readInstallationEmail,
+	readRequiredClaims,
 	refuseFlags,
 	requiredSetting,
 	setting,
@@ -29,11 +30,14 @@ import {
 	UNATTENDED_FLAG,
 } from '@fabrika/installation-init'
 import { z } from 'zod'
+import { DATA_JURISDICTIONS, type DataJurisdiction, isDataJurisdiction } from '../data-jurisdiction'
 import { cloudflareEmailProviders } from '../email'
 import { NAME_PREFIX_ENV, parseNamePrefix } from '../platform-names'
 
 /** The flag beside `NAME_PREFIX_ENV`. */
 export const NAME_PREFIX_FLAG = '--name-prefix'
+
+const DATA_JURISDICTION_FLAG = '--data-jurisdiction'
 
 /**
  * Placeholder OIDC — the client id an operator gets by naming none, to bring the base up BEFORE wiring
@@ -74,11 +78,18 @@ export interface InitInput {
 	readonly namePrefix: string
 	/** Absent when OIDC login is not enabled. */
 	readonly oidc?: OidcInput
+	/**
+	 * The claims every OIDC sign-in's id_token must carry, as the Environment stores them. Environment only; absent for
+	 * none. Read with OIDC off as well: IAM reads the Environment's value then too, and refuses one it cannot read.
+	 */
+	readonly requiredClaims?: string
 	readonly passwordEnabled: boolean
 	/** IAM's mail transport; the provider's variables come from the environment only. */
 	readonly email: InstallationEmail
 	/** First-admin emails for the escape hatch, admitted to both control and IAM. */
 	readonly bootstrapAdmins: readonly string[]
+	/** `--data-jurisdiction`: the jurisdiction `data-jurisdiction.json` states (ADR-0113); absent, init leaves the file alone. */
+	readonly dataJurisdiction?: DataJurisdiction
 	/** `--yes`: answer every confirmation yes. */
 	readonly unattended: boolean
 }
@@ -95,6 +106,7 @@ const FLAGS = [
 	'--oidc-client-id',
 	'--human-email-domains',
 	NAME_PREFIX_FLAG,
+	DATA_JURISDICTION_FLAG,
 	...EMAIL_FLAGS,
 	CHECKOUT_FLAG,
 ] as const
@@ -204,6 +216,12 @@ const readOidc = (argv: readonly string[], env: CommandEnv): OidcInput => {
 	return { issuer, clientId, clientSecret, humanEmailDomains }
 }
 
+const readDataJurisdiction = (argv: readonly string[]): DataJurisdiction | undefined => {
+	const value = readFlag(argv, DATA_JURISDICTION_FLAG)
+	if (value === undefined || isDataJurisdiction(value)) return value
+	throw new Error(`${DATA_JURISDICTION_FLAG} must be one of ${DATA_JURISDICTIONS.join(', ')}`)
+}
+
 const readRepo = (argv: readonly string[], account: string): string => {
 	const repo = readFlag(argv, '--repo')
 	if (repo === undefined) {
@@ -227,6 +245,10 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 	if (!methods.oidcEnabled) {
 		refuseFlags(argv, ['--oidc-issuer', '--oidc-client-id', '--human-email-domains'], 'OIDC is not among the IAM authentication methods')
 	}
+	// Checked here, so a value Operations would refuse stops the run before it writes anything.
+	const operationsSyncKey = readEnv(env, 'OPERATIONS_SYNC_KEY')
+	if (operationsSyncKey !== undefined && operationsSyncKey.length < 32) throw new Error('OPERATIONS_SYNC_KEY must be at least 32 characters.')
+	const dataJurisdiction = readDataJurisdiction(argv)
 	return {
 		account,
 		apiToken: credential(env, 'CLOUDFLARE_API_TOKEN', "the Cloudflare account API token; it also becomes the control plane's runtime token"),
@@ -247,7 +269,9 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 		),
 		unattended: argv.includes(UNATTENDED_FLAG),
 		...(methods.oidcEnabled ? { oidc: readOidc(argv, env) } : {}),
+		...readRequiredClaims(env),
 		...(accountId === undefined ? {} : { accountId }),
+		...(dataJurisdiction === undefined ? {} : { dataJurisdiction }),
 	}
 }
 
@@ -278,6 +302,7 @@ export const rerunCommand = (input: InitInput, accountId: string): string =>
 			`--operations-host=${input.hosts.operations}`,
 			`--iam-host=${input.hosts.iam}`,
 			...(input.namePrefix === '' ? [] : [`${NAME_PREFIX_FLAG}=${input.namePrefix}`]),
+			...(input.dataJurisdiction === undefined ? [] : [`${DATA_JURISDICTION_FLAG}=${input.dataJurisdiction}`]),
 			`--auth-methods=${[...(input.oidc === undefined ? [] : ['oidc']), ...(input.passwordEnabled ? ['password'] : [])].join(',')}`,
 			...(input.oidc === undefined ? [] : [
 				`--oidc-issuer=${input.oidc.issuer}`,

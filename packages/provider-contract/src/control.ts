@@ -1,4 +1,4 @@
-import type { ApplicationObjects, AppSchema, ContractArtifact, ManagedEnvironment } from '@fabrika/auth-core'
+import type { AppEnvironment, ApplicationObjects, AppSchema, ContractArtifact, ManagedEnvironment } from '@fabrika/auth-core'
 import type { InstallationBrand } from '@fabrika/proxy-core/brand'
 import type { JsonValue, ProviderEnvelope } from './json'
 
@@ -129,6 +129,13 @@ export interface ProviderRegistrationInput {
 	readonly environment: ProviderEnvironment
 }
 
+/** A deployment of the provider in Control's registry, with the target it is stored with. */
+export interface ProviderRegisteredDeployment {
+	readonly appId: string
+	readonly env: string
+	readonly target: ProviderEnvelope
+}
+
 /** Canonical registration returned after provider-owned validation and normalization. */
 export type ProviderRegistration = ProviderRegistrationInput
 
@@ -195,6 +202,11 @@ export interface ProviderDeployInput {
 	 * provider without `filesRelocation` ignores it.
 	 */
 	readonly filesLocation?: string
+	/**
+	 * The jurisdiction the environment's objects were created in, as Control records it from `objectJurisdiction`
+	 * (ADR-0113): the deploy keeps reaching them there. Absent, none.
+	 */
+	readonly objectJurisdiction?: string
 	/**
 	 * Present when the deploy brings migration files with a `dataLoss` statement of any kind, which may change stored data, and that the version running does not hold
 	 * (ADR-0050): the provider backs up the application's database, and waits until the backup is stored, before any
@@ -976,6 +988,51 @@ export interface ProviderDatabaseExports {
 /** Where a data store lives: beside the installation's own services, or in a deployment namespace. */
 export type ProviderDataStorePlacement = { readonly kind: 'installation' } | { readonly kind: 'namespace'; readonly namespaceId: string }
 
+/** One resource outside the jurisdiction a person accepted, until the end of the day `until` (UTC). */
+export interface ProviderJurisdictionException {
+	readonly resource: string
+	readonly reason: string
+	readonly by: string
+	readonly until: string
+	readonly state: 'inForce' | 'endsSoon' | 'ended'
+}
+
+/** One resource of the installation and where the provider says it lies. */
+export interface ProviderPlacedResource {
+	/** Null for the installation's own. */
+	readonly environment: AppEnvironment | null
+	/** `<kind>:<remote name>`, as an exception names it; a kind alone when its list could not be read. */
+	readonly resource: string
+	/** `jurisdiction` null: in none. `reason` is a short message that carries no credential. */
+	readonly place: { readonly state: 'read'; readonly jurisdiction: string | null } | { readonly state: 'unreadable'; readonly reason: string }
+	/** Null for an unreadable place, and while no jurisdiction is in force. */
+	readonly judgement: 'held' | 'excepted' | 'refused' | null
+}
+
+/** What the installation states. */
+export interface ProviderJurisdictionSetting {
+	/** The jurisdiction in force; null when the installation states none, or ended it. */
+	readonly jurisdiction: string | null
+	readonly exceptions: readonly ProviderJurisdictionException[]
+}
+
+export interface ProviderDataJurisdictionReport extends ProviderJurisdictionSetting {
+	readonly resources: readonly ProviderPlacedResource[]
+}
+
+export interface ProviderDataJurisdiction {
+	/** Reads nothing from the provider. */
+	setting(now: Date): ProviderJurisdictionSetting
+	/** Reads every resource live. What cannot be read is reported so, never as outside. */
+	read(input: { readonly now: Date; readonly signal: AbortSignal }): Promise<ProviderDataJurisdictionReport>
+	/** The setting's exceptions one environment's deploys may rely on, those of the platform's own stores left out; none while no jurisdiction is in force. */
+	exceptions(input: {
+		readonly environment: AppEnvironment
+		readonly now: Date
+		readonly signal: AbortSignal
+	}): Promise<readonly ProviderJurisdictionException[]>
+}
+
 /** What the provider's own backups hold of one data store, as read now. */
 export type ProviderDataStoreBackupState =
 	/** The provider backs nothing of this store up (object storage on Zerops). */
@@ -1085,6 +1142,19 @@ export interface ControlProvider {
 	readonly id: string
 	/** Absent means core stores the registration as submitted. */
 	normalizeRegistration?(input: ProviderRegistrationInput): ProviderRegistration
+	/**
+	 * Why an environment of `appId` may not have this normalized target, or null: it names what belongs to another
+	 * application. `registered` is every deployment of this provider, `applications` the id of every application, with or
+	 * without an environment. Pure. Control asks before it saves an environment
+	 * and refuses the save with the answer, so the answer does not say which application. Absent means a target names nothing
+	 * two applications could share.
+	 */
+	targetRefusal?(input: {
+		readonly appId: string
+		readonly target: ProviderEnvelope
+		readonly registered: readonly ProviderRegisteredDeployment[]
+		readonly applications: readonly string[]
+	}): string | null
 	resolveSource?(input: ProviderSourceResolutionInput): Promise<ProviderSourceResolution>
 	/**
 	 * The environment's artifact with the build descriptor a deploy's commit carries, validated as a registration is; it
@@ -1131,6 +1201,12 @@ export interface ControlProvider {
 	/** Absent means the provider runs no `dev` environment, and Control refuses one. */
 	readonly devSandboxes?: ProviderDevSandboxes
 	/**
+	 * Whether an environment at this approved access runs a hub of live connections (ADR-0105), so its deploy gets
+	 * `FABRIKA_LIVE_KEYS`. The release gate is the provider's. Absent means no environment of this provider does: a
+	 * contract that declares `realtime` deploys all the same, and its pages refresh by the clock.
+	 */
+	liveHub?(access: ProviderApprovedAccess): boolean
+	/**
 	 * Whether an environment at this approved access is served the ops channel through which Control reaches its object
 	 * (ADR-0069), so its deploy gets `FABRIKA_OPS_KEY_DIGESTS`. The release gate is the provider's, so core keeps no
 	 * release logic. Absent means no environment of this provider is.
@@ -1157,6 +1233,12 @@ export interface ControlProvider {
 	 */
 	environmentRemains?(input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal }): Promise<string | null>
 	/**
+	 * The jurisdiction the environment's objects are in, or that its first deploy creates them in; null for none. It throws
+	 * when it cannot tell. Control asks before a deploy until an answer names one, records it, and hands it to every later
+	 * deploy as `ProviderDeployInput.objectJurisdiction`. Absent means the provider's installation states no jurisdiction.
+	 */
+	objectJurisdiction?(input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal }): Promise<string | null>
+	/**
 	 * Deletes what the provider wrote for the environment that holds no data and carries a credential the environment's
 	 * code reaches its operator's database with (Cloudflare: the Hyperdrive config of an environment on Postgres), and
 	 * names what stays the operator's. Control calls it when an environment is deleted, after the delete's admission
@@ -1174,6 +1256,8 @@ export interface ControlProvider {
 	removeEnvironment?(
 		input: { readonly environment: ProviderEnvironment; readonly signal: AbortSignal; readonly check?: boolean },
 	): Promise<ProviderEnvironmentRemoval>
+	/** Where the installation's data lies (ADR-0113). Absent means the provider cannot tell, and the console says so. */
+	readonly dataJurisdiction?: ProviderDataJurisdiction
 	/** Absent means the provider reports none of its own backups, and the console says so. */
 	readonly backups?: ProviderBackups
 	/** Absent means no environment of this provider has a files bucket Control can move (ADR-0070 §12). */

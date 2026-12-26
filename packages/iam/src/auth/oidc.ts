@@ -7,12 +7,12 @@ import { resolveUserPrincipal } from '../resolve'
 import { type Services } from '../services'
 
 import { presentationFor } from '../app-presentation'
-import { authFailurePage } from '../password-pages'
+import { authFailurePage, wrongAccountPage } from '../password-pages'
 import { readCookie, serializeCookie } from './cookies'
 import type { AuthFailure } from './failure'
 import { type Handoff, handoffOf, handoffRedirectOr, readHandoff } from './handoff'
 import { redirectHeaders, safeRedirect } from './http'
-import { type AuthEnv, authFailureEndingFlight, decodeFlight, encodeFlight, OIDC_COOKIE, OIDC_TTL_SECONDS } from './oidc-flight'
+import { type AuthEnv, authFailureEndingFlight, decodeFlight, encodeFlight, endingFlight, OIDC_COOKIE, OIDC_TTL_SECONDS } from './oidc-flight'
 import { issueSession, type LoginRefusal, refuseLogin, selectsAccount } from './sessions'
 
 export async function handleOidcStart(request: Request, services: Services, env: AuthEnv): Promise<Response> {
@@ -87,8 +87,10 @@ export async function handleCallback(
 	// EVERY terminal outcome below consumes the flight. The cookie holds a live PKCE verifier and the
 	// state nonce; leaving it behind on a failure kept both replayable for the rest of their 600s.
 	// Every refusal is a refused login, logged before the answer.
+	const refuseWith = (reason: LoginRefusal, answer: () => Response): Promise<Response> =>
+		refuseLogin(services, request, { requestId, client, principalId: null, reason }, answer)
 	const refuse = (reason: LoginRefusal, failure: AuthFailure, status: number): Promise<Response> =>
-		refuseLogin(services, request, { requestId, client, principalId: null, reason }, () => authFailureEndingFlight(presentation, failure, status))
+		refuseWith(reason, () => authFailureEndingFlight(presentation, failure, status))
 
 	// CSRF: the state echoed by the IdP must match the one in the flight WE signed.
 	if (!code || !state || !flight || flight.state !== state) {
@@ -99,10 +101,19 @@ export async function handleCallback(
 	if (!idToken) {
 		return refuse('oidc_code_exchange_failed', { kind: 'oidc_exchange_failed' }, 502)
 	}
-	const identity = await services.oidc.verifyIdToken(idToken)
-	if (!identity) {
-		return refuse('oidc_invalid_id_token', { kind: 'oidc_invalid_id_token' }, 401)
+	const verified = await services.oidc.verifyIdToken(idToken)
+	if (!verified.ok) {
+		if (verified.reason === 'invalid') return refuse('oidc_invalid_id_token', { kind: 'oidc_invalid_id_token' }, 401)
+		// An account of another organization (`OIDC_REQUIRED_CLAIMS`): refused before anything asks who it is, so a known
+		// person and a bootstrap admin are too. The page offers the same sign-in with another account.
+		return refuseWith('oidc_claim_mismatch', () =>
+			endingFlight(wrongAccountPage({
+				presentation,
+				redirect: flight.redirect ?? null,
+				...(flight.app === undefined ? {} : { app: flight.app, handoffState: flight.handoffState, handoffChallenge: flight.handoffChallenge }),
+			})))
 	}
+	const { identity } = verified
 
 	// Admission: who may log in as a human. The central allowlist (`HUMAN_EMAIL_DOMAINS`/
 	// `HUMAN_EMAILS`, with a `*` entry meaning admit-all) gates SELF-PROVISIONING of a new identity.

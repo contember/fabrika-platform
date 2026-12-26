@@ -56,6 +56,7 @@
  */
 
 import { deployCloudflareConfig, NAME_PREFIX_ENV, parseNamePrefix } from '@fabrika/provider-cloudflare'
+import { installationDataJurisdiction } from '@fabrika/provider-cloudflare/installation'
 import { resolve } from 'node:path'
 
 const DRY_RUN = process.argv.includes('--dry-run')
@@ -126,6 +127,7 @@ async function main(): Promise<void> {
 	// migration history is preserved. (The runner path already runs with cwd = the worker dir.)
 	const cwd = resolve(import.meta.dir, '..')
 	process.chdir(cwd)
+	const dataJurisdiction = installationDataJurisdiction(process.env)
 	const result = await deployCloudflareConfig({
 		env,
 		configPath: resolve(cwd, 'fabrika.config.ts'),
@@ -135,6 +137,7 @@ async function main(): Promise<void> {
 		namePrefix: parseNamePrefix(process.env[NAME_PREFIX_ENV]),
 		// This IS the platform deploying itself; an application deploy through the runner never gets this.
 		platformResources: 'allow',
+		...(dataJurisdiction === undefined ? {} : { dataJurisdiction }),
 	})
 
 	console.log(`\n${result.appId} → ${result.env}: ${result.status}`)

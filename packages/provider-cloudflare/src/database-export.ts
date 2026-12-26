@@ -4,6 +4,7 @@
 
 import { isDigest, OPS_DUMP_KEY, parseApplicationObjectName } from '@fabrika/auth-core'
 import { z } from 'zod'
+import { DATA_JURISDICTIONS } from './data-jurisdiction'
 import { R2_BUCKET_NAME } from './files-bucket'
 
 export const DATABASE_EXPORT_PATH = '/export'
@@ -22,6 +23,9 @@ export const databaseExportJobSchema = z.object({
 	contractDigest: z.string().refine(isDigest),
 	/** The environment's files bucket. */
 	bucket: z.string().regex(R2_BUCKET_NAME),
+	/** Where the object and the bucket lie (ADR-0113); absent in none. An older runner refuses a job that names one. */
+	objectJurisdiction: z.enum(DATA_JURISDICTIONS).optional(),
+	bucketJurisdiction: z.enum(DATA_JURISDICTIONS).optional(),
 	apiToken: z.string().min(1),
 	/** Authenticates Control to the runner Worker, which strips it before the container hop. */
 	runnerKey: z.string().optional(),

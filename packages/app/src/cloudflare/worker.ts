@@ -4,10 +4,12 @@
 
 import {
 	type ApplicationObjects,
+	FABRIKA_APPLICATION_JURISDICTION,
 	FABRIKA_APPLICATION_LOCATION_HINT,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
 	FABRIKA_PROXY_SECRET,
+	parseApplicationJurisdiction,
 	parseApplicationLocationHint,
 	parseApplicationObjects,
 } from '@fabrika/auth-core'
@@ -15,6 +17,7 @@ import { bootStatics, type WorkerSelection, workerSelection } from '../implement
 import type { StaticRuntime } from '../implement/statics.js'
 import { applicationEnvironment } from './application.js'
 import { bindingAssets, bindingKeySource, method } from './bindings.js'
+import { inJurisdiction } from './jurisdiction.js'
 import { CLOUDFLARE_APPLICATION_BINDING, CLOUDFLARE_ASSETS_BINDING } from './names.js'
 
 /** The environment's proxy secret, which every request the Worker forwards to its object carries. */
@@ -42,14 +45,18 @@ export function applicationObjects(env: Readonly<Record<string, unknown>>): Appl
 
 /** The object `name` of the environment's namespace (`FABRIKA_APPLICATION`), as a fetch. */
 export function applicationObject(env: Readonly<Record<string, unknown>>, name: string): (request: Request) => Promise<Response> {
-	const namespace = env[CLOUDFLARE_APPLICATION_BINDING]
+	const binding = env[CLOUDFLARE_APPLICATION_BINDING]
+	const namespace = method(binding, 'get') === null ? null : inJurisdiction(env, binding, CLOUDFLARE_APPLICATION_BINDING)
 	const idFromName = method(namespace, 'idFromName')
 	const get = method(namespace, 'get')
 	if (idFromName === null || get === null) {
 		throw new Error(`the ${CLOUDFLARE_APPLICATION_BINDING} binding is missing; the provider binds the application's Durable Object to its Worker`)
 	}
-	// Cloudflare places an object near its first caller unless told; the hint counts only when the object is created.
-	const locationHint = parseApplicationLocationHint(env[FABRIKA_APPLICATION_LOCATION_HINT])
+	// Cloudflare places an object near its first caller unless told; the hint counts only when the object is created. A
+	// jurisdiction replaces it (ADR-0113): what Cloudflare does with a hint outside one is not documented.
+	const locationHint = parseApplicationJurisdiction(env[FABRIKA_APPLICATION_JURISDICTION]) === null
+		? parseApplicationLocationHint(env[FABRIKA_APPLICATION_LOCATION_HINT])
+		: null
 	const id = idFromName(name)
 	const stub: unknown = locationHint === null ? get(id) : get(id, { locationHint })
 	// Read, not tested with `in`: a stub answers `fetch` without owning the property.

@@ -2,12 +2,12 @@ import { describe, expect, test } from 'bun:test'
 import {
 	assertProvisioningCredentialKept,
 	findHyperdriveConfig,
-	holdsProvisioningCredential,
 	hyperdriveConfigName,
 	hyperdriveConfigUser,
 	type ProvisioningExposure,
 	writeHyperdriveConfig,
 } from '../database'
+import { holdsProvisioningCredential } from '../provisioning-credential'
 import type { CloudflareApiFetch } from '../worker-secrets'
 import { type FakeCloudflareAccount, fakeCloudflareApi } from './helpers/cloudflare-api'
 

@@ -3,7 +3,7 @@
 
 import { describe, expect, spyOn, test } from 'bun:test'
 import { operationsReporter, operationsTarget, reportEnvelope } from '../jobs/report'
-import { parseCron, periodAt, previousDue } from '../jobs/schedule'
+import { isEveryMinute, parseCron, periodAt, previousDue } from '../jobs/schedule'
 import { secretScrubber } from '../jobs/scrub'
 
 const utc = (text: string): Date => new Date(`${text}Z`)
@@ -43,6 +43,17 @@ describe('cron schedules', () => {
 		expect(periodAt(schedule('0 3 * * *'), utc('2026-10-09T12:00:00'))).toBe(24 * 3_600_000)
 		expect(periodAt(schedule('0 7 * * 1'), utc('2026-10-09T12:00:00'))).toBe(7 * 24 * 3_600_000)
 		expect(periodAt(schedule('0 0 30 2 *'), utc('2026-10-09T12:00:00'))).toBeNull()
+	})
+
+	test('every minute, however it is written, and nothing less', () => {
+		for (const expression of ['* * * * *', '*/1 * * * *', '0-59 0-23 1-31 1-12 0-6', '* * * * 1-7', '* * 1-31 * 1', '* * 1 * 0-6']) {
+			expect([expression, isEveryMinute(schedule(expression))]).toEqual([expression, true])
+		}
+		for (
+			const expression of ['*/2 * * * *', '1-59 * * * *', '* 1-23 * * *', '* * 1-30 * *', '* * * 2-12 *', '* * * * 1-5', '* * 1-30 * 1', '* * */1 * 1']
+		) {
+			expect([expression, isEveryMinute(schedule(expression))]).toEqual([expression, false])
+		}
 	})
 
 	test('anything but five fields of numbers, ranges, lists and steps does not parse', () => {

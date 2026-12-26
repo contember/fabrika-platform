@@ -2,7 +2,7 @@ import { isActionAllowed } from '@fabrika/auth-core'
 
 import { type AppInput, type CreatePolicyInput, type OkResponse, type PolicyDto, type UpdatePolicyInput } from '@fabrika/iam-contract'
 import { contractPatternsProblem } from '../contract-rules'
-import { type RoleRow } from '../db'
+import { RefusedWriteError, type RoleRow } from '../db'
 import { BUILTIN_ROLES } from '../roles'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
 import { knownApps, rolePermissions } from './grant-support'
@@ -63,6 +63,16 @@ async function parsePolicyBody(
 	return { ok: true, key, name, description, permissions }
 }
 
+/** A policy as written, or the 409 of one whose write met a schema reconciled after `parsePolicyBody` read the one before it. */
+async function stored(write: Promise<RoleRow>): Promise<PolicyDto> {
+	try {
+		return toPolicyDto(await write)
+	} catch (cause) {
+		if (cause instanceof RefusedWriteError) return fail(409, cause.message)
+		throw cause
+	}
+}
+
 /** Create a custom policy (origin='custom' role). Rejects a key that already exists. */
 export async function createPolicyUseCase(c: AdminContext, input: CreatePolicyInput): Promise<PolicyDto> {
 	const { app, policy: body } = input
@@ -82,7 +92,7 @@ export async function createPolicyUseCase(c: AdminContext, input: CreatePolicyIn
 	// A grant names a role by key alone, so a grant left naming a deleted role holds whatever is created under its key:
 	// a machine caller meets the application's `credentials` mode here as on an update (ADR-0083 §8).
 	await requireCredentialsMode(c, [{ app, scope: null }], 'role')
-	const row = await c.services.repositories.appSchema.upsertRole(
+	return stored(c.services.repositories.appSchema.upsertRole(
 		{ app, roleKey: key, name: parsed.name, description: parsed.description, permissions: parsed.permissions, origin: 'custom' },
 		adminEvent(c, {
 			action: 'iam.policy.create',
@@ -90,8 +100,7 @@ export async function createPolicyUseCase(c: AdminContext, input: CreatePolicyIn
 			resourceId: `${app}/${key}`,
 			metadata: { app, key, permissions: parsed.permissions },
 		}),
-	)
-	return toPolicyDto(row)
+	))
 }
 
 /** Update a custom policy. Rejects if the key is missing or is an origin='app' role. */
@@ -111,7 +120,7 @@ export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyIn
 	// The policy's holders, keys among them, gain what it gains at once. Whether this edit widens a key is not judged:
 	// a machine caller is refused wherever the application's `credentials` mode is not `off` (ADR-0083 §8).
 	await requireCredentialsMode(c, [{ app, scope: null }], 'role')
-	const row = await c.services.repositories.appSchema.upsertRole(
+	return stored(c.services.repositories.appSchema.upsertRole(
 		{ app, roleKey: key, name: parsed.name, description: parsed.description, permissions: parsed.permissions, origin: 'custom' },
 		adminEvent(c, {
 			action: 'iam.policy.update',
@@ -119,8 +128,7 @@ export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyIn
 			resourceId: `${app}/${key}`,
 			metadata: { app, key, permissions: parsed.permissions },
 		}),
-	)
-	return toPolicyDto(row)
+	))
 }
 
 /** Delete a custom policy. Refuses to delete an origin='app' (reconciled) role. */

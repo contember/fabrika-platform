@@ -1,13 +1,12 @@
 {
 	"name": "@fabrika/canvas-share",
-	"version": "0.9.0-dev.112",
+	"version": "0.9.0-dev.114",
 	"private": true,
 	"type": "module",
 	"scripts": {
 		"oblaka": "bunx oblaka oblaka.ts",
 		"dev": "bun run oblaka && wrangler dev --local",
 		"provision:prod": "oblaka oblaka.ts --env prod --remote --state-namespace agent-state-kv --config wrangler.prod.jsonc",
-		"deploy:prod": "wrangler deploy --config wrangler.prod.jsonc",
 		"typecheck": "tsrs --build tsconfig.build.json",
 		"test": "bun test"
 	},
@@ -18,7 +17,7 @@
 	"devDependencies": {
 		"@cloudflare/workers-types": "^4.20260702.1",
 		"lopata": "^0.21.0",
-		"oblaka-iac": "^0.0.23",
+		"oblaka-iac": "^0.0.24",
 		"wrangler": "^4.24.0"
 	}
 }

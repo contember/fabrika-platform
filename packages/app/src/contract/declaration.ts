@@ -8,6 +8,8 @@ export interface ContractDeclaration<S> {
 	readonly app: string
 	readonly dimensions: Readonly<Record<string, DimensionDeclaration>>
 	readonly actions: Readonly<Record<string, string>>
+	/** The names of the actions held through a relation only; absent without any. */
+	readonly relationActions?: readonly string[]
 	readonly roles: Readonly<Record<string, RoleDeclaration>>
 	/** The vocabulary's relations, by name; absent without any. */
 	readonly relations?: Readonly<Record<string, { readonly dimension: string }>>
@@ -34,6 +36,8 @@ export interface ContractDeclaration<S> {
 	readonly terminal?: { readonly identify: string }
 	/** `true`: the application notifies people through Web Push (ADR-0088); `buildArtifact` refuses another value. */
 	readonly notifications?: unknown
+	/** `true`: an open page learns of a change over a live connection (ADR-0105); `buildArtifact` refuses another value. */
+	readonly realtime?: unknown
 	/** `'owned'`: the application owns its database (ADR-0098); `buildArtifact` refuses another value. */
 	readonly database?: unknown
 }

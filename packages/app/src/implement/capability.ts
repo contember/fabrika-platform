@@ -35,6 +35,7 @@ export const CAPABILITY_REFUSALS = {
 	undeclared_binding: 'the site named a webhook it does not declare in binds',
 	undeclared_signs: 'the site signed a token of a purpose it does not declare in signs, or for longer than the purpose allows',
 	undeclared_egress: 'the site called an origin it does not declare in egress',
+	refused_live: 'ctx.live.close was handed no person, something beside a connection of theirs, or too many people',
 	undeclared_notify: 'the site notified a person, and the contract declares no notifications',
 	refused_notification: 'ctx.notify was handed a person, a title, a body, a path or what the notification is about that the inbox does not store',
 	refused_egress:
@@ -48,6 +49,7 @@ export const CAPABILITY_REFUSALS = {
 		'a webhook binding was handed a Ref held through a relation, a member reveal or a secondary path, which a binding would outlive',
 	missing_id: 'the job named an object without an id',
 	wrong_capability: 'an operation was handed a capability of another dimension or action than it needs',
+	relation_only: 'a capability of an action held through a relation only was minted without a relation, outside a job',
 } as const
 
 export type CapabilityRefusal = keyof typeof CAPABILITY_REFUSALS
@@ -563,9 +565,24 @@ export interface CapabilityIssuer {
  * A new issuer: its authority refuses every capability another issuer minted. Every `boot` makes one and binds its
  * data layer and its deps to the authority; a test that needs a capability no access check gave makes another, whose
  * capabilities reach only stores bound to that issuer's authority.
+ *
+ * `relationActions` are the contract's actions held through a relation only (ADR-0103). A capability of one reaches rows
+ * through a relation and nothing else: never every row, never a scope value or a container the caller holds a grant in.
+ * A job attempt's alone does, since it runs without a person a row could name. `authorize` keeps such an entry out of
+ * every caller, so a refusal here is a defect of the framework, not the caller's.
  */
-export function createCapabilityIssuer(): CapabilityIssuer {
+export function createCapabilityIssuer(relationActions: readonly string[] = []): CapabilityIssuer {
 	const issuer = freeze({})
+	const relationOnly = copyOf(relationActions)
+	/** Refuses a mint of `action` in work other than a job's unless `throughRelation`. */
+	const guard = (frame: RequestFrame, action: string, throughRelation: boolean): void => {
+		if (throughRelation || frame.fence !== null) return
+		for (let index = 0; index < relationOnly.length; index++) {
+			if (relationOnly[index] === action) {
+				throw new CapabilityRefusedError('relation_only', `'${action}' is held through a relation only, and this capability of it names none`)
+			}
+		}
+	}
 	const mint: CapabilityMint = freeze({
 		ref<D extends string, A extends string>(
 			frame: RequestFrame,
@@ -578,6 +595,7 @@ export function createCapabilityIssuer(): CapabilityIssuer {
 			revealing: readonly ContainerGrant[] = [],
 			paths: readonly ContainerGrant[] = [],
 		): Ref<D, A> {
+			guard(frame, action, relations.length > 0 && revealing.length === 0 && paths.length === 0)
 			return new Ref(MINT, issuer, frame, dimension, action, principal, id, chain, relations, revealing, paths)
 		},
 		within<D extends string, A extends string>(
@@ -591,15 +609,23 @@ export function createCapabilityIssuer(): CapabilityIssuer {
 			relations: readonly RelationHold[] = [],
 			revealing: readonly ContainerGrant[] = [],
 		): Within<D, A> {
+			guard(
+				frame,
+				action,
+				values !== 'all' && values.length === 0 && containers.length === 0 && contained.length === 0 && revealing.length === 0,
+			)
 			return new Within(MINT, issuer, frame, dimension, action, principal, values, containers, contained, relations, revealing)
 		},
 		app<A extends string>(frame: RequestFrame, action: A, principal: string): AppCapability<A> {
+			guard(frame, action, false)
 			return new AppCapability(MINT, issuer, frame, [action], principal, false)
 		},
 		anyOf<A extends string>(frame: RequestFrame, actions: readonly [A, ...A[]], principal: string): AppCapability<A> {
+			for (const action of actions) guard(frame, action, false)
 			return new AppCapability(MINT, issuer, frame, actions, principal, false)
 		},
 		publicApp<A extends string>(frame: RequestFrame, action: A, principal: string): AppCapability<A> {
+			guard(frame, action, false)
 			return new AppCapability(MINT, issuer, frame, [action], principal, true)
 		},
 	})

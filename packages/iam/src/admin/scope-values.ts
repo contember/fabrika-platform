@@ -15,6 +15,7 @@ import {
 } from '@fabrika/auth-core'
 import type { ListScopeValuesInput, ScopeValuesResult, ScopeValuesUnavailable } from '@fabrika/iam-contract'
 import { uuidv7 } from '@fabrika/platform'
+import { RefusedWriteError } from '../db'
 import { unixNow } from '../repositories/sql'
 import { resolvePermissionsAt } from '../resolve'
 import { generateToken, hashToken } from '../secret'
@@ -59,7 +60,7 @@ export async function listScopeValuesUseCase(
 	const credentialId = uuidv7()
 	const expiresAt = unixNow() + SCOPE_VALUE_KEY_TTL_SECONDS
 	const { credentials, audit } = c.services.repositories
-	await audit.commit([
+	const issued = [
 		...credentials.credentialStatements(credentialId, {
 			tokenHash: await hashToken(key),
 			label: `scope values: ${input.scopeType}`,
@@ -75,7 +76,14 @@ export async function listScopeValuesUseCase(
 			resourceId: credentialId,
 			metadata: { app: input.app, scopeType: input.scopeType, endpoint: source.endpoint, action: source.action, expiresAt },
 		})),
-	])
+	]
+	try {
+		await audit.commit(issued, { app: input.app, permissions: [source.action] })
+	} catch (cause) {
+		// The schema that named the source is gone since: the person holds its action through a relation only now.
+		if (cause instanceof RefusedWriteError) return unavailable('not_held')
+		throw cause
+	}
 	return await askSource(sourceFetch, target, key)
 }
 

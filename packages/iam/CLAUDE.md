@@ -957,6 +957,21 @@ fails if that stops being true — it is the guard, not documentation of one.
   assigner, gives a role only when it holds every action the role carries, its `via` actions included
   (`delegatedActions`), through a grant: `permits` reads no `~` entry, so an action held through a relation counts
   for none.
+- **AN ACTION HELD THROUGH A RELATION ONLY IS GIVEN BY NO GRANT** (ADR-0103, `app_actions.held = 'relation'`, migration
+  `0060_relation_actions`). Four locks, each enough alone: every write of a list of actions refuses it
+  (`relationActionsProblem` in `src/contract-rules.ts`, one sentence; `actionProblem` for a key); `computeAuthority` adds
+  an entry of it only with a `~` scope, whatever row it came from; `signAccessToken` refuses to sign one for anything but
+  a job and logs it; and `delegatedActions` asks no assigner for it. A schema can land between that check and the write, so
+  the write carries the rule too (`repositories/ordinary-actions.ts`; the device claim states it in its own SQL) and throws
+  `RelationOnlyActionError`, whose sentence every use case answers. A batch of several repositories names its actions in
+  `AuditRepository.commit`. On Postgres each takes the app's `app_schema_revisions` row first, which a reconcile moves before
+  it writes an action. A revocation lists the actions it takes away and carries no rule. `reconcileAppSchema` takes a newly
+  marked action out of the stored grants and policies in its own batch (`iam.grant.revoke`, reason
+  `action_relation_only`), locking their principals in the order `byPrincipal`, which every transaction that locks several
+  principals keeps; its guard fails the batch when a grant slipped in between the read and the write;
+  `?directHolds=keep` leaves them stored for a deploy that may still return to the version before it.
+  `relation-actions.test.ts` lists every statement and caller that writes a list of actions: a new one belongs there,
+  asks `relationActionsProblem` and carries the guard.
 - **Both migration sets must land the same OUTCOME.** `migrations/` (SQLite/D1) and
   `migrations-postgres/` state the same schema; `src/db.ts` runs against both with one dialect switch (how a guarded
   change writes its record, above), and
@@ -965,7 +980,20 @@ fails if that stops being true — it is the guard, not documentation of one.
   the history may be squashed when installations are reinstalled (ADR-0017). A migration that cannot
   state a correct outcome for existing rows REFUSES rather than guesses. Bun's `Database.exec()`
   swallows a step error and runs on, so a test that proves a refusal applies the file one statement at
-  a time, the way `wrangler d1 migrations apply` does.
+  a time, the way `wrangler d1 migrations apply` does (`migrationStatements`, `__tests__/helpers/migrations.ts`). A rebuild of a
+  table on SQLite drops it, and the drop cascades: a file that rebuilds `sessions` or `oauth_grants` keeps aside and
+  restores every table that references them, and `__tests__/sessions-method-migration.test.ts` finds those from the
+  schema. A new such table belongs in the next rebuild.
+- **THE DATABASE LISTS NO SIGN-IN METHODS; `sessionUsable` DOES** (ADR-0102, `src/auth.ts`). A new `AuthenticationMethod`
+  gets a value in the type and an answer there, which the compiler asks for, and no migration. A method it does not know,
+  which a later release left before a rollback, opens nothing. The `CHECK`s on `sessions` keep only the shape: `idp_sub`
+  exactly with `oidc` and `local_dev`, a terminal exactly with `terminal_assertion`.
+- **AN ATTEMPT TO SIGN IN BY MAIL IS SPENT BY ONE GUARDED UPDATE** (ADR-0102, `email_sign_in_attempts`,
+  `repositories/email-sign-in.ts`). The link and the code race for the same row in `consume`, which never spends an
+  attempt that names nobody. `spendCodeAttempt` counts a code before anybody compares it, so the caller decides by the
+  count it returns. `open` ends the earlier attempts of the same browser and of no other. A change that takes a person's
+  sign-ins away groups `endForPrincipalChange` with its own. The row holds hashes only; the code is derived, not stored.
+  Maintenance deletes a row a day after it ended.
 - **Never log a secret, a key, or an error object that may quote a connection string.** Log which
   surfaces are enabled, not what enabled them. `src/log.ts` (`logError`/`logWarn`) is the ONE place a
   caught value becomes a log line, and it emits only an `Error`'s own message — a driver error
@@ -975,6 +1003,15 @@ fails if that stops being true — it is the guard, not documentation of one.
   `OIDC_ISSUER`/`OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET` whenever the method is enabled. The Bun path
   always did; the Worker substituted empty strings and served a method that could only fail at the
   redirect. Refusing to boot beats booting misconfigured — so a local `wrangler dev` is password-only.
+- **`OIDC_REQUIRED_CLAIMS` IS CHECKED ON THE VERIFIED id_token, BEFORE ANYTHING ASKS WHO IT IS.** `verifyIdToken` answers
+  `claim_mismatch` for a missing, other or non-string claim, and the callback refuses it (`oidc_claim_mismatch`, 403,
+  `wrongAccountPage`) before the principal lookup, so no known person, invitation, bootstrap admin or allowlisted address
+  goes around it. Never compare the address, and never log a claim's value. `hd` on the authorization URL is a hint for
+  one required value and checks nothing. `parseOidcRequiredClaims` lives in `@fabrika/auth-core`, so the installers
+  refuse what IAM would refuse; it is parsed with OIDC off too. The second-factor cookie holds a digest
+  of the rule the token met (`claimRule`), and a changed rule ends the held sign-in as expired, so the five minutes of the
+  code form do not go around a rule set meanwhile. The deploy var is `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` on
+  Cloudflare; the Bun runtime reads the unprefixed name and refuses to start with the prefixed one.
 - **IAM IS THE OAUTH 2.1 AUTHORIZATION SERVER FOR MCP CLIENTS, AND ONLY FOR REGISTERED ONES (ADR-0049).**
   `OAUTH_CONFIG` (on Bun the deploy var `FABRIKA_IAM_OAUTH_CONFIG`; on Cloudflare computed by `fabrika.config.ts` from
   the console's origin and hosts, with the console's `/mcp` while `FABRIKA_PLATFORM_MCP_AUTHORING` is on, checked with `parseOAuthConfig` at deploy; unset = every OAuth path 404s, malformed
@@ -1070,8 +1107,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   `requestDelegation` and every membership, scope and link write (`memberCallerOf` with `writes`); reads stay open. An
   agent's `revokeLink` of its person's own link requires the token's entries to hold the mount's `issuedBy` on some value
   of the link's chain (`issuesOnChain`), as `issueLink` checks. No admin path accepts it (`resolveAdmin` requires a
-  session token). `IamRpc.audit` reads `act` from the verified token, never from the event, and writes
-  `audit_events.actor_id` (`oauth:<grant id>`) and `actor_label`.
+  session token). `IamRpc.audit` and every record of a member, scope or link change (`memberEvent`) read
+  `act` from the verified token, never from the event, and write `audit_events.actor_id` (`oauth:<grant id>`) and
+  `actor_label` (`agentActor`, which `adminActor` uses for the command-line client's grant too).
 - **A DEVICE GRANT IS EACH BUILT-IN CLIENT'S ONLY WAY TO A GRANT, AND IT IS BOUND TO THE SESSION THAT APPROVED IT** (RFC 8628,
   `oauth-device.ts`, `oauth-device-page.ts`, `oauth_device_authorizations`). `POST /oauth/device_authorization` takes
   `agent-cli` (above) or `fabrika-cli`, the latter with at least one scope and one to eight resources of one app (`resource` is the one parameter that may

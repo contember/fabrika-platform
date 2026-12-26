@@ -62,6 +62,7 @@ import {
 	type TableActionArtifact,
 	tableActions,
 	type TablePolicyArtifact,
+	type TupleShape,
 	type WebhookScheme,
 } from '@fabrika/auth-core'
 import {
@@ -282,6 +283,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	changes.add(application, ...peopleChanges(baseline, candidate))
 	changes.add(application, ...terminalChanges(baseline, candidate))
 	changes.add(application, ...notificationsChanges(baseline, candidate))
+	changes.add(application, ...realtimeChanges(baseline, candidate))
 	changes.add(application, ...databaseChanges(baseline, candidate))
 	const mountsShown = compareEndpoints(changes, baseline, candidate)
 	changes.add(
@@ -316,10 +318,13 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		changes.add(subjectOf('dimension', name), ...opaqueRootChange(name, baseline, candidate))
 	}
 	compareKeyed(changes, 'action', record(baseline.actions), record(candidate.actions), {
-		added: (name) => `New action \`${name}\``,
+		added: (name) => `New action \`${name}\`${candidate.relationActions?.includes(name) === true ? ', held through a relation only' : ''}`,
 		removed: (name) => `Action \`${name}\` is removed`,
 		changed: () => [],
 	})
+	for (const [name, line] of heldChanges(baseline, candidate)) {
+		changes.add(subjectOf('action', name), ...ruled('action.held', [line]))
+	}
 	compareKeyed(changes, 'role', record(baseline.roles), record(candidate.roles), {
 		added: (name, role) => `New role \`${name}\` with ${listOf(role.grants, 'no actions')}`,
 		removed: (name) => `Role \`${name}\` is removed`,
@@ -361,6 +366,15 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 			...ruled('job.time-limit', timeLimitChange(`Job \`${name}\``, from.timeoutMs, to.timeoutMs)),
 		],
 	})
+	for (const [name, action] of relationOnlyHolds(candidate)) {
+		if (relationOnlyHolds(baseline).some(([job, held]) => job === name && held === action)) continue
+		changes.add(
+			subjectOf('job', name),
+			...ruled('job.relation-action', [
+				widening(`Job \`${name}\` holds the relation-only action \`${action}\`: it runs without a person, so it reaches the rows of everyone`),
+			]),
+		)
+	}
 	compareKeyed(changes, 'export', record(baseline.exports), record(candidate.exports), {
 		added: (name, declaration) => `New export \`${name}\` for ${listOf(declaration.consumers, 'no consumers')}${ownedExport(candidate)}`,
 		removed: (name) => `Export \`${name}\` is removed`,
@@ -1193,8 +1207,8 @@ function compareFileAdoptions(changes: Changes, baseline: AccessSnapshot, candid
 /**
  * The statements of a new or changed migration file that delete or overwrite stored data, or that are not known to keep
  * every stored value, each its own line: access is unchanged, but no later deploy brings the data back, so a person approves it on a
- * protected environment and the platform backs the data up before it runs. A file the baseline holds unchanged has run
- * already.
+ * protected environment, and the platform backs an environment that holds data up, or records a restore point, before it
+ * runs. A file the baseline holds unchanged has run already.
  */
 function compareDataLoss(changes: Changes, baseline: AccessSnapshot, candidate: AccessSnapshot): void {
 	// On Postgres through Hyperdrive no platform backup runs first (ADR-0065 §10): the line says whose backups there are.
@@ -1875,7 +1889,7 @@ function itemsSite(site: SchemaSite): SchemaSite {
  */
 function schemaChanges(site: SchemaSite, from: SchemaShape | null, to: SchemaShape | null): Line[] {
 	if (canonicalJson(from) === canonicalJson(to)) return []
-	if (from === null || to === null) return valueChange(siteLabel(site), from, to)
+	if (from === null || to === null) return shapeChange(siteLabel(site), from, to)
 	const before = unwrapped(from)
 	const after = unwrapped(to)
 	const label = siteLabel(site)
@@ -1924,9 +1938,156 @@ function coreChanges(site: SchemaSite, from: SchemaShape, to: SchemaShape): Line
 			...schemaChanges(itemsSite(site), from.items, to.items),
 		]
 	}
-	// Every union change widens, a removed or reordered option too: the first option that accepts a value decides what
-	// projection keeps of it, so another option can pass on fields the old one stripped.
-	return valueChange(label, from, to)
+	if (from.type === 'union' || to.type === 'union') {
+		// The first option that accepts a value decides what projection keeps of it, so another option can pass on fields the
+		// old one stripped: a removed or reordered option widens too.
+		return countedAsWidening(label, 'union', optionChanges(site, optionsOf(from), optionsOf(to)))
+	}
+	if (from.type === 'record' && to.type === 'record') {
+		return countedAsWidening(label, 'record', [
+			...schemaChanges({ ...site, path: `${site.path}[key]` }, from.key, to.key),
+			...schemaChanges({ ...site, path: `${site.path}[value]` }, from.value, to.value),
+		])
+	}
+	if (from.type === 'tuple' && to.type === 'tuple') return countedAsWidening(label, 'tuple', tupleChanges(site, from, to))
+	return shapeChange(label, from, to)
+}
+
+/**
+ * The lines of a change inside a shape whose every change widens: each names its own path, and one that only takes
+ * something away says why it widens. A rewrite the comparison finds no difference in widens too.
+ */
+function countedAsWidening(label: string, shape: 'record' | 'tuple' | 'union', lines: readonly Line[]): Line[] {
+	if (lines.length === 0) return [widening(`${label} declares its ${shape} in another form`)]
+	return lines.map((change) => change.effect === 'widens' ? change : widening(`${change.line} (any change inside a ${shape} counts as widening)`))
+}
+
+function optionsOf(shape: SchemaShape): readonly SchemaShape[] {
+	return shape.type === 'union' ? shape.options : [shape]
+}
+
+/** Two tuples, position by position, then the values admitted after the last one. */
+function tupleChanges(site: SchemaSite, from: TupleShape, to: TupleShape): Line[] {
+	const label = siteLabel(site)
+	const at = (position: string): SchemaSite => ({ ...site, path: `${site.path}[${position}]` })
+	const shared = Math.min(from.items.length, to.items.length)
+	const rest = from.rest !== null && to.rest !== null
+		? schemaChanges(at('rest'), from.rest, to.rest)
+		: from.rest !== null
+		? [narrowing(`${label} no longer admits further items ${shapeText(from.rest)}`)]
+		: to.rest !== null
+		? [widening(`${label} admits any number of further items ${shapeText(to.rest)}`)]
+		: []
+	return [
+		...from.items.slice(0, shared).flatMap((item, index) => schemaChanges(at(`${index}`), item, to.items[index] ?? null)),
+		...from.items.slice(shared).map((item, index) => narrowing(`${label} loses item \`[${shared + index}]\` ${shapeText(item)}`)),
+		...to.items.slice(shared).map((item, index) => widening(`${label} gains item \`[${shared + index}]\` ${shapeText(item)}`)),
+		...rest,
+	]
+}
+
+/**
+ * Two unions, option by option: an option is the same one when it is equal, else when it has the same type and literal
+ * fields (a discriminated union's `kind`), else the next one left of its type. Any other is a removed or a new option.
+ */
+function optionChanges(site: SchemaSite, from: readonly SchemaShape[], to: readonly SchemaShape[]): Line[] {
+	const pairs = new Map<number, number>()
+	const taken = new Set<number>()
+	for (const identity of [canonicalJson, optionIdentity, (option: SchemaShape) => unwrapped(option).core.type]) {
+		for (const [index, option] of from.entries()) {
+			if (pairs.has(index)) continue
+			const match = to.findIndex((candidate, at) => !taken.has(at) && identity(candidate) === identity(option))
+			if (match === -1) continue
+			pairs.set(index, match)
+			taken.add(match)
+		}
+	}
+	const label = siteLabel(site)
+	const order = from.flatMap((_, index) => pairs.get(index) ?? [])
+	return [
+		...from.flatMap((option, index) => {
+			const match = pairs.get(index)
+			return match === undefined
+				? [narrowing(`${label} loses option \`${optionName(from, index)}\` ${shapeText(option)}`)]
+				: schemaChanges({ ...site, path: `${site.path}${optionName(from, index)}` }, option, to[match] ?? null)
+		}),
+		...to.flatMap((option, index) => taken.has(index) ? [] : [widening(`${label} gains option \`${optionName(to, index)}\` ${shapeText(option)}`)]),
+		...(order.some((match, index) => match < (order[index - 1] ?? 0)) ? [widening(`${label} tries its options in another order`)] : []),
+	]
+}
+
+/** The fields of an option that hold one literal each, as `kind: "a"`: what tells it from the other options. */
+function literalFields(option: SchemaShape): string[] {
+	const { core } = unwrapped(option)
+	if (core.type !== 'object') return []
+	return union(Object.keys(core.fields), []).flatMap((field) => {
+		const shape = core.fields[field]
+		return shape?.type === 'literal' ? [`${field}: ${canonicalJson(shape.value)}`] : []
+	})
+}
+
+function optionIdentity(option: SchemaShape): string {
+	return canonicalJson([unwrapped(option).core.type, ...literalFields(option)])
+}
+
+/** `(kind: "a")`; `(option 2)` by its position when no literal names it, and `(option 2, kind: "a")` when another shares them. */
+function optionName(options: readonly SchemaShape[], index: number): string {
+	const names = options.map((option) => literalFields(option).join(', '))
+	const name = names[index] ?? ''
+	const unique = name !== '' && names.filter((other) => other === name).length === 1
+	return `(${unique ? name : [`option ${index + 1}`, ...(name === '' ? [] : [name])].join(', ')})`
+}
+
+/** A value of one kind that becomes another, both in the notation of `typeText`, without their bounds and patterns. */
+function shapeChange(label: string, from: SchemaShape | null, to: SchemaShape | null): Line[] {
+	const [before, after] = [from, to].map((shape) => shape === null ? 'none' : typeText(shape))
+	return [widening(`${label} changes from ${shownPair(before ?? '', after ?? '', SHAPE_MAX)}`)]
+}
+
+/** The longest text of one whole shape on a line; a longer one ends in `…`. */
+const SHAPE_MAX = 400
+
+function shapeText(shape: SchemaShape): string {
+	return shown(typeText(shape), 0, SHAPE_MAX)
+}
+
+/** A schema as a TypeScript-like type, with every field at any depth: `{ id: uuid, tags?: string[] }`. */
+function typeText(shape: SchemaShape): string {
+	switch (shape.type) {
+		case 'string':
+			return shape.format ?? 'string'
+		case 'number':
+			return shape.int ? 'integer' : 'number'
+		case 'boolean':
+		case 'null':
+			return shape.type
+		case 'literal':
+			return canonicalJson(shape.value)
+		case 'enum':
+			return `(${shape.values.map((value) => canonicalJson(value)).join(' | ')})`
+		case 'array':
+			return `${typeText(shape.items)}[]`
+		case 'tuple':
+			return `[${[...shape.items.map(typeText), ...(shape.rest === null ? [] : [`...${typeText(shape.rest)}[]`])].join(', ')}]`
+		case 'record':
+			return `{ [${typeText(shape.key)}]: ${typeText(shape.value)} }`
+		case 'object': {
+			const fields = [...record(shape.fields)].map(([field, value]) =>
+				value.type === 'optional' ? `${field}?: ${typeText(value.inner)}` : `${field}: ${typeText(value)}`
+			)
+			return fields.length === 0 ? '{}' : `{ ${fields.join(', ')} }`
+		}
+		case 'optional':
+			return `(${typeText(shape.inner)} | undefined)`
+		case 'nullable':
+			return `(${typeText(shape.inner)} | null)`
+		case 'union':
+			return `(${shape.options.map(typeText).join(' | ')})`
+		case 'token':
+			return `signedToken(${canonicalJson(shape.purpose)})`
+		case 'file':
+			return `file(${canonicalJson(shape.kind)})`
+	}
 }
 
 function fieldChanges(site: SchemaSite, from: Readonly<Record<string, SchemaShape>>, to: Readonly<Record<string, SchemaShape>>): Line[] {
@@ -2066,6 +2227,31 @@ function roleChanges(name: string, from: RoleArtifact, to: RoleArtifact): RuledL
 		),
 		...external,
 	]
+}
+
+/**
+ * The actions of both contracts that change how they are held (ADR-0103). One no longer held through a relation only is
+ * one more action of every administrator of the application, and any role, grant or key may carry it.
+ */
+function heldChanges(baseline: ContractArtifact, candidate: ContractArtifact): [action: string, line: Line][] {
+	const before = baseline.relationActions ?? []
+	const after = candidate.relationActions ?? []
+	return Object.keys(candidate.actions).filter((action) => Object.hasOwn(baseline.actions, action)).flatMap((action): [string, Line][] => {
+		if (before.includes(action) === after.includes(action)) return []
+		const line = after.includes(action)
+			? narrowing(`Action \`${action}\` is held through a relation only: IAM takes it from every grant, policy and key that names it`)
+			: widening(
+				`Action \`${action}\` is no longer held through a relation only: the application's administrators hold it, and a grant may give it to anyone`,
+			)
+		return [[action, line]]
+	})
+}
+
+/** Each job of `contract` with an action held through a relation only: the only holder that needs no row (ADR-0103). */
+function relationOnlyHolds(contract: ContractArtifact): [job: string, action: string][] {
+	return Object.entries(contract.jobs).flatMap(([job, { actions }]) =>
+		actions.filter((action) => contract.relationActions?.includes(action)).map((action): [string, string] => [job, action])
+	)
 }
 
 /** A relation a role holds actions through: each action held where a row names the holder widens, as a grant does. */
@@ -2732,6 +2918,23 @@ function notificationsChanges(baseline: ContractArtifact, candidate: ContractArt
 }
 
 /**
+ * A live connection (ADR-0105): the declaration gives the application the framework's rows under `/__fabrika/live`. Its
+ * open pages hear that something they show changed, and read it again under the same access.
+ */
+function realtimeChanges(baseline: ContractArtifact, candidate: ContractArtifact): RuledLine[] {
+	const before = baseline.realtime === true
+	const after = candidate.realtime === true
+	if (before === after) return []
+	return ruled('application.realtime', [
+		after
+			? widening(
+				"A signed-in person's open page holds a live connection (`/__fabrika/live`) and hears when something it shows changed, never what",
+			)
+			: narrowing("People's open pages no longer hold a live connection"),
+	])
+}
+
+/**
  * `database: 'owned'` (ADR-0098 rule 3): the line that says, once, that the platform reads none of the application's data
  * layer, on the deploy that declares it and on the one that drops it. A step off the paved road either way.
  */
@@ -3094,7 +3297,7 @@ function compatibilityChange(name: string, before: MountCompatibility | undefine
 function valueChange(subject: string, before: unknown, after: unknown): Line[] {
 	const from = canonicalJson(before)
 	const to = canonicalJson(after)
-	return from === to ? [] : [widening(`${subject} changes from ${shown(from)} to ${shown(to)}`)]
+	return from === to ? [] : [widening(`${subject} changes from ${shownPair(from, to, SHOWN_MAX)}`)]
 }
 
 /** A larger or removed limit widens; a smaller one narrows. `null` is no limit. */
@@ -3105,9 +3308,22 @@ function limitChange(subject: string, before: number | null, after: number | nul
 }
 
 const SHOWN_MAX = 120
+/** How much of what both values share stays before the first difference of a cut value. */
+const SHOWN_BEFORE = 40
 
-function shown(json: string): string {
-	return `\`${json.length > SHOWN_MAX ? `${json.slice(0, SHOWN_MAX)}…` : json}\``
+/** `\`a\` to \`b\``: two different texts, each longer one cut around where they first differ. */
+function shownPair(before: string, after: string, max: number): string {
+	let same = 0
+	while (same < before.length && before[same] === after[same]) same++
+	return `${shown(before, same, max)} to ${shown(after, same, max)}`
+}
+
+/** A text longer than `max` is cut to that length around `at`, the start by default. */
+function shown(text: string, at = 0, max = SHOWN_MAX): string {
+	if (text.length <= max) return `\`${text}\``
+	const start = Math.max(0, at - SHOWN_BEFORE)
+	const end = start + max
+	return `\`${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}\``
 }
 
 function bytes(value: number | null): string {

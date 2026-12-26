@@ -8,6 +8,7 @@ import {
 	type ArrayShape,
 	type AttachmentShape,
 	BUILTIN_ROLE_KEYS,
+	canonicalJson,
 	clientCertificateProblem,
 	type ColumnTestArtifact,
 	type ConditionArtifact,
@@ -24,6 +25,7 @@ import {
 	isRelayPath,
 	JOB_MAILERS,
 	JOB_SITE_PREFIX,
+	LIVE_PREFIX,
 	LOCALES,
 	mailTemplateFormProblems,
 	MAX_ANY_OF,
@@ -63,6 +65,7 @@ import {
 	challengeRowId,
 	JOB_LIMITS,
 	joinPath,
+	LIVE_ROWS,
 	PROCEDURE_LIMITS,
 	PUSH_INBOX_LIMITS,
 	PUSH_INBOX_PATH,
@@ -77,6 +80,7 @@ import {
 	RELAY_LIMITS,
 	RELAY_STEP_NAME,
 } from './defaults'
+import { relationActionProblems } from './relation-actions'
 import { TOKEN_MAX_DAYS } from './token'
 import { webhookSchemeSchema } from './webhook-scheme'
 
@@ -251,6 +255,14 @@ function endpointRowOf(shape: z.ZodType<SchemaShape>): z.ZodType<EndpointRow> {
 	const output = outputShapeSchemaOf(shape)
 	const rowBase = rowBaseOf(shape, output)
 	return z.union([
+		// The framework's own rows; `superRefine` holds them to the one form `LIVE_ROWS` writes.
+		z.strictObject({
+			...rowBase,
+			source: z.strictObject({ kind: z.literal('live'), name }),
+			kind: z.enum(['live', 'mutation']),
+			callers: z.tuple([caller], caller),
+			requirement,
+		}),
 		z.strictObject({
 			...rowBase,
 			kind: z.enum(['query', 'mutation', 'spa', 'upload', 'download']),
@@ -540,6 +552,9 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			valuesFrom: z.string().min(1).optional(),
 		})),
 		actions: z.record(action, z.string()),
+		relationActions: actions.nonempty().refine((list) => list.every((entry, index) => index === 0 || (list[index - 1] ?? '') < entry), {
+			message: 'lists distinct actions, sorted',
+		}).optional(),
 		roles: z.record(
 			roleKey,
 			z.strictObject({
@@ -678,6 +693,7 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		terminal: z.strictObject({ identify: z.string().refine((path) => terminalIdentifyProblem(path) === null, 'not an identification path') })
 			.optional(),
 		notifications: z.literal(true).optional(),
+		realtime: z.literal(true).optional(),
 		database: z.literal('owned').optional(),
 		procedures: record(z.strictObject({
 			rate: z.strictObject({
@@ -693,6 +709,9 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		})).optional(),
 		tokens: record(z.strictObject({ claims: shape, maxDays: z.int().positive().max(TOKEN_MAX_DAYS) })).optional(),
 	}).superRefine((artifact, context) => {
+		for (const { where, problem } of relationActionProblems(artifact)) {
+			context.addIssue({ code: 'custom', path: ['relationActions'], message: `${where}: ${problem}` })
+		}
 		for (const row of artifact.endpoints) {
 			if (row.callers.some((caller) => caller === AGENT_CALLER)) {
 				const mount = row.source.kind === 'mount' ? artifact.mounts[row.source.name] : undefined
@@ -785,6 +804,17 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		}
 		if (pushRows.length > 0 && !artifact.reservedPrefixes.includes(PUSH_PREFIX)) {
 			context.addIssue({ code: 'custom', path: ['reservedPrefixes'], message: `a push row reserves ${PUSH_PREFIX}` })
+		}
+		const liveRows = artifact.endpoints.filter((row) => row.source.kind === 'live').sort((a, b) => (a.id < b.id ? -1 : 1))
+		if (canonicalJson(liveRows) !== canonicalJson(artifact.realtime === true ? LIVE_ROWS : [])) {
+			context.addIssue({
+				code: 'custom',
+				path: ['realtime'],
+				message: "declared realtime has exactly the live connection's rows, as the framework writes them",
+			})
+		}
+		if (artifact.realtime === true && !artifact.reservedPrefixes.includes(LIVE_PREFIX)) {
+			context.addIssue({ code: 'custom', path: ['reservedPrefixes'], message: `realtime reserves ${LIVE_PREFIX}` })
 		}
 		// A declared service is called by a site, and a site calls only a declared service (ADR-0097).
 		const called = new Set(Object.values(artifact.declared ?? {}).flatMap((reach) => reach.services ?? []))

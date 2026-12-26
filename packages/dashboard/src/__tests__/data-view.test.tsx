@@ -27,7 +27,7 @@ import {
 } from '../lib/environment-state'
 import { fmtDate, fmtStamp } from '../lib/format'
 import { workspaceGate } from '../routes/_layout'
-import {
+import environmentDataPage, {
 	ActionOutcome,
 	BackupsSection,
 	BootFailureMessage,
@@ -63,6 +63,7 @@ import {
 	StateSection,
 	StuckOperation,
 } from '../routes/apps/data'
+import dataPage, { EnvironmentList } from '../routes/data'
 import providerBackupsPage from '../routes/settings/backups'
 
 const view = (overrides: Partial<DataViewDto> = {}): DataViewDto => ({
@@ -192,7 +193,7 @@ function routed(element: ReactNode): string {
 	const router = new Router({
 		routes: buildRouteTree([{ path: '/', component: () => null, isIndex: true }]),
 		adapter: createMemoryNavigationAdapter(),
-		pageRegistry: { 'settings/backups': providerBackupsPage.route },
+		pageRegistry: { 'settings/backups': providerBackupsPage.route, data: dataPage.route, 'apps/data': environmentDataPage.route },
 	})
 	return renderToStaticMarkup(<BuzolaProvider router={router}>{element}</BuzolaProvider>)
 }
@@ -657,7 +658,7 @@ describe('a data reader reaches the page', () => {
 
 	test('the data reader gets no other application page, and a caller without data.read does not get the data view', () => {
 		const reader = consoleCaller(holding(['data.read']))
-		expect(workspaceGate(reader, '/apps/notes')).toEqual({ kind: 'no-access' })
+		expect(workspaceGate(reader, '/apps/notes')).toEqual({ kind: 'not-available' })
 		expect(workspaceGate(consoleCaller(holding(['data.read', 'deploy.read'])), '/apps/notes')).toEqual({ kind: 'not-available' })
 		expect(workspaceGate(consoleCaller(holding(['app.manage'])), DATA_PATH)).toEqual({ kind: 'not-available' })
 		expect(workspaceGate(consoleCaller(holding([])), DATA_PATH)).toEqual({ kind: 'no-access' })
@@ -680,9 +681,9 @@ describe('a data reader reaches the page', () => {
 		expect(workspaceGate(manager, DATA_PATH)).not.toEqual({ kind: 'page' })
 	})
 
-	test('the back link to the application shows only to an app.manage holder', () => {
+	test("a data reader's page names its application and leads back to their environments, not to the application", () => {
 		const page = (access: ConsoleAccessDto | null) =>
-			renderToStaticMarkup(
+			routed(
 				<ConsoleAccessContext.Provider value={access}>
 					<DataPage
 						appId="notes"
@@ -698,8 +699,20 @@ describe('a data reader reaches the page', () => {
 					/>
 				</ConsoleAccessContext.Provider>,
 			)
-		expect(page(holding(['data.read']))).not.toContain('back-link')
-		expect(page(holding([], { type: 'app', value: 'notes', actions: ['data.read'] }))).not.toContain('back-link')
+		for (const reader of [holding(['data.read']), holding([], { type: 'app', value: 'notes', actions: ['data.read'] })]) {
+			const html = page(reader)
+			expect(html).toContain('href="/data" class="back-link"')
+			expect(html).toContain('<span class="chip">notes</span>')
+			expect(html).not.toContain('href="/apps/notes"')
+		}
+	})
+
+	test('the Data page links each environment to its data, and says so when there is none', () => {
+		const html = routed(<EnvironmentList environments={[{ appId: 'crm', env: 'prod' }, { appId: 'notes', env: 'stage' }]} />)
+		expect([...html.matchAll(/href="([^"]+)"/g)].map(([, href]) => href)).toEqual(['/apps/crm/data/prod', '/apps/notes/data/stage'])
+		const none = routed(<EnvironmentList environments={[]} />)
+		expect(none).toContain('No environment to show')
+		expect(none).not.toContain('href=')
 	})
 })
 

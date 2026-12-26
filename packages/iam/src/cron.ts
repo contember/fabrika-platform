@@ -22,10 +22,12 @@ const DAY_SECONDS = 24 * 60 * 60
  */
 export const PASSWORD_TRANSIENT_RETENTION_SECONDS = 7 * 24 * 60 * 60 // 7 days
 export const INVITATION_RETENTION_SECONDS = 7 * 24 * 60 * 60 // 7 days past expiry
+/** An ended attempt still says where a new link goes, so an old mail opened the next day can ask for one. */
+export const EMAIL_SIGN_IN_RETENTION_SECONDS = DAY_SECONDS
 
 /**
  * Prune old auth-log rows, audit rows past an operator's retention, password action tokens, login throttles, spent handoff codes and delegation
- * grants, old invitations, dead sessions, ended terminal identifications and unanswered passkey challenges, clear the copies of requested keys whose secret no longer authenticates, record the passkeys
+ * grants, old invitations, dead sessions, ended terminal identifications, unanswered passkey challenges and ended attempts to sign in by mail, clear the copies of requested keys whose secret no longer authenticates, record the passkeys
  * migration 0047 removed, and re-wrap TOTP secrets under the first `FABRIKA_IAM_DATA_KEY`. Registered through `waitUntil`
  * because a Worker scheduled handler that returns before its writes settle is cut off; in a process the supervised promise
  * means a failure is logged rather than fatal.
@@ -53,6 +55,8 @@ export function runIamMaintenance(env: Env, ctx: RequestContext, now: number = D
 			services.repositories.terminals.pruneIdentifications(nowSeconds),
 			// Passkey challenges live five minutes and are single-use; this sweeps the ones nobody answered.
 			services.repositories.passkeys.pruneChallenges(nowSeconds),
+			// Attempts to sign in by mail live fifteen minutes and are single-use; each goes a day after it ended.
+			services.repositories.emailSignIn.prune(nowSeconds - EMAIL_SIGN_IN_RETENTION_SECONDS),
 			// IAM's copy of a requested key whose secret no longer authenticates: expired, or its credential revoked or rotated.
 			services.repositories.credentials.clearDeadRequestedKeys(nowSeconds),
 			// Passkeys migration 0047 removed: each gets its `iam.passkey.reset` record (reason `rp_moved`), then goes.

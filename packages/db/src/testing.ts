@@ -11,6 +11,7 @@ import {
 	definePostgresApplicationMigrations,
 	dropApplicationDatabase,
 	isConnectionCapacityError,
+	type PostgresApplicationMigrations,
 	withConnectionCapacity,
 } from '@fabrika/platform-node'
 import { type ReservedSQL, SQL } from 'bun'
@@ -81,6 +82,11 @@ export interface TestDatabaseOptions {
 	 * default. Once one file of a process gave up, every later one fails at once.
 	 */
 	readonly connectionWaitMs?: number
+	/**
+	 * How many connections the application's data layer may hold at once: 2 by default, as a test does one thing at a
+	 * time. More is for a server that runs jobs beside requests; Bun's pool opens them all at once.
+	 */
+	readonly runtimeConnections?: number
 }
 
 /**
@@ -186,10 +192,10 @@ export function openTestPostgres(options: PostgresOptions): Database {
 }
 
 /** The runtime role's database of a test database, through the driver `FABRIKA_TEST_POSTGRES_DRIVER` selects. */
-function openRuntimeDatabase(runtimeUrl: string, schema: string): Database {
+function openRuntimeDatabase(runtimeUrl: string, schema: string, max: number): Database {
 	const url = pooledTestUrl(runtimeUrl)
-	if (!testUsesPostgresJs()) return openPostgres({ url, schema, max: RUNTIME_CONNECTIONS })
-	const client = lazyPostgresJs(url, { max: RUNTIME_CONNECTIONS })
+	if (!testUsesPostgresJs()) return openPostgres({ url, schema, max })
+	const client = lazyPostgresJs(url, { max })
 	return openHyperdrive({ schema, client: () => client, end: () => client.end() })
 }
 
@@ -373,9 +379,14 @@ function seedLimit(error: unknown, table: string): SeedLimitError | undefined {
 	return undefined
 }
 
-/** The throwaway schemas, `app_test_<16 hex>`, and their roles `app_test_<16 hex>` and `run_test_<16 hex>`; nothing else is ever reclaimed. */
-const TEST_SCHEMA = /^app_test_[0-9a-f]{16}$/
-const TEST_ROLE = /^(?:app|run)_(test_[0-9a-f]{16})$/
+/**
+ * The throwaway schemas, `app_test_<8 hex>_<16 hex>`, and their roles `app_test_…` and `run_test_…`; nothing else is ever
+ * reclaimed. The first part is the OID of the database the family lives in: roles are the server's, the lock that holds
+ * a family is one database's, so only the name tells a run elsewhere whose a role is, from the moment the role exists.
+ * A family an earlier release named carries no OID, so its schema is what tells.
+ */
+const TEST_SCHEMA = /^app_test_(?:([0-9a-f]{8})_)?[0-9a-f]{16}$/
+const TEST_ROLE = /^(?:app|run)_(test_(?:[0-9a-f]{8}_)?[0-9a-f]{16})$/
 /**
  * Why an abandoned family is left alone: `DROP ROLE` of a role that still owns something in another database of the
  * cluster, and a family another provisioner created, which only it administers.
@@ -387,44 +398,78 @@ function schemaLockKey(schema: string): string {
 	return String(createHash('sha256').update(`fabrika-test-schema:${schema}`, 'utf8').digest().readUIntBE(0, 6) + 1)
 }
 
-/** `test-<16 hex>`, the application id whose schema is `app_test_<16 hex>`. */
+/** The application id whose schema is `schema`: `test-<8 hex>-<16 hex>`. */
 function testAppId(schema: string): string {
-	return `test-${schema.slice('app_test_'.length)}`
+	return schema.slice('app_'.length).replaceAll('_', '-')
 }
 
 const nameRows = z.array(z.object({ name: z.string() }))
+const foundRows = z.array(z.object({ kind: z.enum(['database', 'schema', 'role']), name: z.string() }))
+/** A database's OID as a family's name carries it: unlike its name, not reused until the server's counter wraps around. */
+const DATABASE_ID = `lpad(to_hex(oid::bigint), 8, '0')`
 const lockRows = z.array(z.object({ locked: z.boolean() }))
 
+/** The id of the database `sql` is connected to, which nobody can drop and create anew while it is. */
+async function databaseId(sql: ReservedSQL): Promise<string> {
+	const [row] = nameRows.parse(await sql.unsafe(`SELECT ${DATABASE_ID} AS name FROM pg_database WHERE datname = current_database()`))
+	if (row === undefined) throw new Error('the test database is not listed in pg_database')
+	return row.name
+}
+
 /**
- * Drops every throwaway schema and role family whose lock can be taken: its run ended without `close` (a crash, a
- * kill). A schema whose lock is held belongs to a live run, perhaps in another process, and is never touched. Roles are
- * the cluster's, so a family whose schema lives in another database, or that another provisioner created, is left to
- * whoever can drop it.
+ * Drops every throwaway schema and role family of this database, `home`, whose lock can be taken: its run ended without
+ * `close` (a crash, a kill). A family whose lock is held belongs to a live run, perhaps in another process, and is never
+ * touched. Neither is one of another database: its lock means nothing here, and its run may just have created the role.
+ * Of a family whose database is gone, which has no run, any database's run drops the roles; a schema of that name here is
+ * no throwaway one.
  */
-async function reclaimAbandonedSchemas(lock: ReservedSQL, url: string): Promise<void> {
-	const found = nameRows.parse(
+async function reclaimAbandonedSchemas(lock: ReservedSQL, url: string, home: string): Promise<void> {
+	// One statement, one snapshot: a role it lists was created in a database it lists, unless that one was dropped.
+	const found = foundRows.parse(
 		await lock.unsafe(
-			`SELECT nspname AS name FROM pg_namespace WHERE nspname LIKE 'app\\_test\\_%' UNION SELECT rolname FROM pg_roles WHERE rolname LIKE 'app\\_test\\_%' OR rolname LIKE 'run\\_test\\_%'`,
+			`SELECT 'database' AS kind, ${DATABASE_ID} AS name FROM pg_database
+			UNION ALL SELECT 'schema', nspname FROM pg_namespace WHERE nspname LIKE 'app\\_test\\_%'
+			UNION ALL SELECT 'role', rolname FROM pg_roles WHERE rolname LIKE 'app\\_test\\_%' OR rolname LIKE 'run\\_test\\_%'`,
 		),
 	)
-	const schemas = new Set<string>()
-	for (const { name } of found) {
-		const role = TEST_ROLE.exec(name)
-		const schema = role === null ? name : `app_${role[1]}`
-		if (TEST_SCHEMA.test(schema)) schemas.add(schema)
+	const databases = new Set<string>()
+	const here = new Set<string>()
+	const families = new Set<string>()
+	for (const { kind, name } of found) {
+		if (kind === 'database') databases.add(name)
+		if (kind === 'schema') here.add(name)
+		const family = kind === 'schema' ? name : kind === 'role' ? `app_${TEST_ROLE.exec(name)?.[1] ?? ''}` : ''
+		if (TEST_SCHEMA.test(family)) families.add(family)
 	}
-	for (const schema of schemas) {
+	for (const schema of families) {
+		const of = TEST_SCHEMA.exec(schema)?.[1]
+		const ours = of === undefined ? here.has(schema) : of === home
+		const orphaned = of !== undefined && !databases.has(of) && !here.has(schema)
+		if (!ours && !orphaned) continue
 		const key = schemaLockKey(schema)
 		const [taken] = lockRows.parse(await lock.unsafe('SELECT pg_try_advisory_lock($1::bigint) AS locked', [key]))
 		if (taken?.locked !== true) continue
 		try {
 			await dropApplicationDatabase(url, testAppId(schema))
 		} catch (error) {
-			if (!(error instanceof SQL.PostgresError && LEFT_TO_ITS_OWNER.has(error.errno))) throw error
+			if (!(error instanceof SQL.PostgresError)) throw error
+			// No lock spans the databases, so another database's run may have dropped the same roles meanwhile.
+			const dropped = of !== home && !(await familyExists(lock, schema))
+			if (!dropped && !LEFT_TO_ITS_OWNER.has(error.errno)) throw error
 		} finally {
 			await lock.unsafe('SELECT pg_advisory_unlock($1::bigint)', [key])
 		}
 	}
+}
+
+/** Whether anything of the family of `schema` is left: a role on the server, or the schema in this database. */
+async function familyExists(sql: ReservedSQL, schema: string): Promise<boolean> {
+	const { migration, runtime } = applicationDatabaseRoles(testAppId(schema))
+	const left = await sql.unsafe(
+		'SELECT rolname AS name FROM pg_roles WHERE rolname IN ($1, $2) UNION ALL SELECT nspname FROM pg_namespace WHERE nspname = $3',
+		[migration, runtime, schema],
+	)
+	return nameRows.parse(left).length > 0
 }
 
 /** Runs every step even when an earlier one throws, then throws what failed. */
@@ -466,7 +511,10 @@ export async function testDatabase(options: TestDatabaseOptions): Promise<TestDa
 	const waitMs = options.connectionWaitMs ?? DEFAULT_CONNECTION_WAIT_MS
 	let opened: OpenedTestDatabase
 	try {
-		opened = await withConnectionCapacity(() => openTestDatabase(url, migrationsDirectory(options.migrations)), { waitMs })
+		opened = await withConnectionCapacity(
+			() => openTestDatabase(url, migrationsDirectory(options.migrations), options.runtimeConnections ?? RUNTIME_CONNECTIONS),
+			{ waitMs },
+		)
 	} catch (error) {
 		if (!(error instanceof ConnectionCapacityError)) throw error
 		// The next file of this run would wait as long again for the same full database.
@@ -663,24 +711,28 @@ export async function testDatabase(options: TestDatabaseOptions): Promise<TestDa
 	}
 }
 
-/** The pools of one test database; `lock` is absent until its connection is reserved. */
-interface TestConnections {
+/** One test database's name, its migrations and the pools of its runtime role, none of them connected yet. */
+interface TestFamily {
 	readonly appId: string
 	readonly schema: string
-	readonly admin: SQL
-	readonly lock: ReservedSQL | undefined
+	readonly migrations: PostgresApplicationMigrations
 	readonly seeder: SQL
 	readonly database: Database
 }
 
-/** What `openTestDatabase` holds open for one test file. */
-interface OpenedTestDatabase extends TestConnections {
+/** The pools of one test database. */
+interface TestConnections extends TestFamily {
+	readonly admin: SQL
 	/** The provisioning credential's one connection: it holds the schema's lock and reads the CHECK constraints. */
 	readonly lock: ReservedSQL
+}
+
+/** What `openTestDatabase` holds open for one test file. */
+interface OpenedTestDatabase extends TestConnections {
 	readonly catalog: readonly CatalogColumn[]
 }
 
-/** The runtime role's connections of a test database: a job's fenced write and its cancellation each need one. */
+/** The runtime role's connections of a test's database: a job's fenced write and its cancellation each need one. */
 const RUNTIME_CONNECTIONS = 2
 
 /**
@@ -689,30 +741,49 @@ const RUNTIME_CONNECTIONS = 2
  */
 export const TEST_DATABASE_CONNECTIONS = 2 + RUNTIME_CONNECTIONS
 
+/** A fresh family of the database `home`. */
+function testFamily(url: string, directory: string, home: string, runtimeConnections: number): TestFamily {
+	const appId = `test-${home}-${randomHex()}${randomHex()}`
+	const schema = applicationSchema(appId)
+	const runtimeUrl = applicationRuntimeUrl(url, appId)
+	return {
+		appId,
+		schema,
+		// The framework's tables first, as `fabrika db migrate` applies them: a job's lease and a webhook's bindings live there.
+		migrations: definePostgresApplicationMigrations({
+			appId,
+			directory,
+			framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
+		}),
+		// The seeder's writes fire the application's triggers, which name its tables without the schema: it connects with the
+		// schema as its search_path, as the data layer and the migration runner do, so a trigger resolves names as at runtime.
+		seeder: new SQL({ url: runtimeUrl, adapter: 'postgres', max: 1, prepare: false, connection: { search_path: schema } }),
+		database: openRuntimeDatabase(runtimeUrl, schema, runtimeConnections),
+	}
+}
+
 /**
  * Creates, locks and migrates a fresh schema and opens the first connection of every pool the test file uses, so no case
  * meets a pool that cannot connect: a refused connection there would read as a failed case. Whatever fails, nothing it
  * opened stays open.
  */
-async function openTestDatabase(url: string, directory: string): Promise<OpenedTestDatabase> {
-	const appId = `test-${randomHex()}${randomHex()}`
-	const schema = applicationSchema(appId)
-	// The framework's tables first, as `fabrika db migrate` applies them: a job's lease and a webhook's bindings live there.
-	const migrations = definePostgresApplicationMigrations({
-		appId,
-		directory,
-		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
-	})
-	const runtimeUrl = applicationRuntimeUrl(url, appId)
+async function openTestDatabase(url: string, directory: string, runtimeConnections: number): Promise<OpenedTestDatabase> {
 	const admin = new SQL({ url, adapter: 'postgres', max: 1, prepare: false })
-	// The seeder's writes fire the application's triggers, which name its tables without the schema: it connects with the
-	// schema as its search_path, as the data layer and the migration runner do, so a trigger resolves names as at runtime.
-	const seeder = new SQL({ url: runtimeUrl, adapter: 'postgres', max: 1, prepare: false, connection: { search_path: schema } })
-	const database = openRuntimeDatabase(runtimeUrl, schema)
 	let lock: ReservedSQL | undefined
+	let home: string
+	let connections: TestConnections
 	try {
 		lock = await admin.reserve()
-		await reclaimAbandonedSchemas(lock, url)
+		home = await databaseId(lock)
+		connections = { ...testFamily(url, directory, home, runtimeConnections), admin, lock }
+	} catch (error) {
+		lock?.release()
+		await admin.close()
+		throw error
+	}
+	const { appId, schema, migrations, seeder, database } = connections
+	try {
+		await reclaimAbandonedSchemas(lock, url, home)
 		// Held for the schema's whole life, before the schema and its roles exist: a schema whose lock is free is abandoned.
 		await lock.unsafe('SELECT pg_advisory_lock($1::bigint)', [schemaLockKey(schema)])
 		await migrations.migrate(url)
@@ -723,11 +794,11 @@ async function openTestDatabase(url: string, directory: string): Promise<OpenedT
 		const catalog = await introspectSchema(url, schema, migrations.objects())
 		await seeder.unsafe('SELECT 1')
 		await openFirstConnection(database)
-		return { appId, schema, admin, lock, seeder, database, catalog }
+		return { ...connections, catalog }
 	} catch (error) {
 		// The roles, the schema and its ledger exist before a failing migration, so a failed start leaves them behind.
 		try {
-			await closeTestDatabase(url, { appId, schema, admin, lock, seeder, database }, (drop) => drop())
+			await closeTestDatabase(url, connections, (drop) => drop())
 		} catch (cleanupError) {
 			// A refused connection is retried with a fresh schema; the next run reclaims this one once its lock is free.
 			if (!isConnectionCapacityError(error)) throw cleanupError
@@ -740,7 +811,6 @@ async function openTestDatabase(url: string, directory: string): Promise<OpenedT
 function closeTestDatabase(url: string, connections: TestConnections, dropping: (drop: () => Promise<void>) => Promise<void>): Promise<void> {
 	const { appId, schema, admin, lock, seeder, database } = connections
 	const releaseLock = async (): Promise<void> => {
-		if (lock === undefined) return
 		try {
 			await lock.unsafe('SELECT pg_advisory_unlock($1::bigint)', [schemaLockKey(schema)])
 		} finally {

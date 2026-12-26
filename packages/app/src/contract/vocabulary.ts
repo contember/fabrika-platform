@@ -3,6 +3,8 @@
 // Browser-safe: plain data.
 
 import {
+	type ActionDef,
+	actionsOf,
 	type AppMembers,
 	type DimensionDef,
 	type Presentation,
@@ -16,8 +18,8 @@ import {
 
 /**
  * The vocabulary as `defineVocabulary` returned it, with its literal names, dimension definitions, the actions of its
- * people (`M`, `never` when it declares none), its terminal (`T`, `never` when it declares none) and whether it
- * notifies (`N`, `never` when it does not).
+ * people (`M`, `never` when it declares none), its terminal (`T`, `never` when it declares none), whether it
+ * notifies (`N`, `never` when it does not) and whether its pages learn of changes (`L`, `never` when they do not).
  */
 export interface AppVocabulary<
 	A extends string,
@@ -27,14 +29,16 @@ export interface AppVocabulary<
 	M extends AppMembers<A> = never,
 	T extends TerminalDeclaration = never,
 	N extends true = never,
+	L extends true = never,
 > extends Vocabulary<A, D, R> {
 	readonly dimensions: Dims & { readonly [K in D]: DimensionDef<A, D, R> }
 	readonly members?: M
 	readonly terminal?: T
 	readonly notifications?: N
+	readonly realtime?: L
 }
 
-export type AnyAppVocabulary = AppVocabulary<string, string, string, unknown, AppMembers<string>, TerminalDeclaration, true>
+export type AnyAppVocabulary = AppVocabulary<string, string, string, unknown, AppMembers<string>, TerminalDeclaration, true, true>
 
 /**
  * Declares the dimensions, actions and roles, and how IAM names the application (`locale`, `displayName`). `src/vocabulary.ts` exports it; `defineTables`, `defineApp` and the
@@ -48,24 +52,26 @@ export function defineVocabulary<
 	const M extends AppMembers<NoInfer<A>> = never,
 	const T extends TerminalDeclaration = never,
 	const N extends true = never,
+	const L extends true = never,
 >(
 	vocabulary: Presentation & {
 		readonly app: string
 		readonly dimensions: Dims & { readonly [K in D]: DimensionDef<NoInfer<A>, NoInfer<D>, NoInfer<R>> }
-		readonly actions: { readonly [K in A]: K extends `${string}*${string}` ? WildcardMessage : string }
+		readonly actions: { readonly [K in A]: K extends `${string}*${string}` ? WildcardMessage : ActionDef }
 		readonly roles: RoleDefs<NoInfer<A>, NoInfer<D>, R>
 		readonly relations?: { readonly [name: string]: RelationDef<NoInfer<D>> }
 		readonly members?: M
 		readonly directory?: 'labels'
 		readonly terminal?: T
 		readonly notifications?: N
+		readonly realtime?: L
 	},
-): AppVocabulary<A, D, R, Dims, M, T, N> {
+): AppVocabulary<A, D, R, Dims, M, T, N, L> {
 	const people = vocabulary.members
 	return {
 		app: vocabulary.app,
 		dimensions: vocabulary.dimensions,
-		actions: vocabulary.actions,
+		...actionsOf<A>(vocabulary),
 		roles: vocabulary.roles,
 		...(vocabulary.relations === undefined ? {} : { relations: vocabulary.relations }),
 		...presentationOf(vocabulary),
@@ -73,5 +79,6 @@ export function defineVocabulary<
 		...(vocabulary.directory === undefined ? {} : { directory: vocabulary.directory }),
 		...(vocabulary.terminal === undefined ? {} : { terminal: vocabulary.terminal }),
 		...(vocabulary.notifications === undefined ? {} : { notifications: vocabulary.notifications }),
+		...(vocabulary.realtime === undefined ? {} : { realtime: vocabulary.realtime }),
 	}
 }

@@ -3,6 +3,7 @@ import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { ApprovalsSection } from '../../components/app-detail/ApprovalsSection'
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
 import { WaitingApprovals } from '../../components/app/WaitingApprovals'
+import { reloadable } from '../../components/Reloadable'
 import { api } from '../../lib/api'
 import { mayDo } from '../../lib/console-access'
 import { overviewRead } from '../../lib/overview'
@@ -21,7 +22,7 @@ export default createPage()
 		return { ...frame, waiting: approvals.data?.items.filter((approval) => approval.run.appId === params.id) ?? null }
 	})
 	.route('/apps/:id/approvals')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const { app, envs, waiting } = data
 		const states = useEnvironmentStates(envs)
 		return (
@@ -30,4 +31,4 @@ export default createPage()
 				<ApprovalsSection appId={app.id} envs={envs} onDone={invalidate} />
 			</AppFrame>
 		)
-	})
+	}))

@@ -37,7 +37,7 @@ FABRIKA_TEST_POSTGRES_DRIVER=postgres-js bun test   # the same suites over postg
 | `conditions.ts`         | The structured row conditions of `when`, `confers`, `reveals` and `memberReveals`: the one parse, and a condition's value on an insert's own row; browser-safe.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `condition-nodes.ts`    | The predicate of a condition and the one subquery shape a scope predicate holds (Kysely nodes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `database.ts`           | `Database` over a `DatabaseEngine` of its dialect (`fromEngine`, `fromDialect`; no public query method), `Session` (the only path to it), `InvocationTransaction` (`enclose`), `runFixedStatement`, `applicationSchema`, `openFirstConnection`; no Bun.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `postgres.ts`           | `@fabrika/db/postgres`: `openPostgres`, the Postgres engine over Bun.SQL (`prepare: false`, the schema as `search_path`); the only runtime module that imports `bun`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `postgres.ts`           | `@fabrika/db/postgres`: `openPostgres`, the Postgres engine over Bun.SQL (`prepare: false`, the schema as `search_path`), and `openPostgresChannel`, `LISTEN` and `NOTIFY` between the processes on one database (ADR-0105); the only runtime module that imports `bun`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `hyperdrive.ts`         | `@fabrika/db/hyperdrive`: `openHyperdrive`, the Postgres engine over postgres.js as a Worker reaches Hyperdrive (unprepared, the schema the runtime role's default `search_path`, checked until one check passes), `HYPERDRIVE_CLIENT_OPTIONS`, `HYPERDRIVE_CLIENT_MAX`, the array decoding; imports neither `bun` nor `postgres`. `hyperdrive-connections.ts` beside it knows which connection closed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `sqlite.ts`             | `@fabrika/db/sqlite`: `openSqlite(storage)`, the engine over a Durable Object's `ctx.storage`; its frozen `SqliteCompiler`, the constraint errors as SQLSTATEs; Worker-safe.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `sqlite-bun.ts`         | `bunSqliteStorage`: a `bun:sqlite` database shaped like a Durable Object's storage (foreign keys on, `sql.exec` refusing transaction statements and, as workerd, more than 100 result columns or parameters, nested savepoints), for the tests and the SQLite kit; not a subpath. `execStatements` runs each statement of a text and answers the last one's rows, as `sql.exec` does; codegen applies migrations through it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -109,7 +109,7 @@ parse refuses `'any'` on any other operation and kind of table, and a vocabulary
 the types read it as `IndexedTable.readsAny`, with `actions.read` `never`.
 
 `@fabrika/db/testing` is the database half of the test kits:
-`testDatabase` migrates a fresh `app_test_<hex>` schema with its own role family through `@fabrika/platform-node`'s
+`testDatabase` migrates a fresh `app_test_<database OID>_<hex>` schema with its own role family through `@fabrika/platform-node`'s
 application runner (`migrate`, as the migration role: the framework's tables, then the application's, as
 `fabrika db migrate` applies them), connects and seeds as its runtime role, so every test of
 application code runs least-privileged, or answers `null` after the standard skip message; `seedWorlds` seeds one row of a table in each of two containment
@@ -218,7 +218,7 @@ pass a recording one); `Database.fromEngine` takes another engine (`openSqlite`)
 ## Postgres through Hyperdrive (`hyperdrive.ts`)
 
 On Cloudflare a Postgres application runs `openHyperdrive({ schema, client })` over the postgres.js client of the event
-that runs. It is dialect `postgres` like `openPostgres`, and must answer alike: `bun run test` (and so CI and `check:ci`)
+that runs. It is dialect `postgres` like `openPostgres`, and must answer alike: `bun run test` (and so CI)
 runs this package's suites and the app suites that drive jobs and the ORM through Postgres a second time with
 `FABRIKA_TEST_POSTGRES_DRIVER=postgres-js` (`test:postgres-js` in the root `package.json`); a new suite that exercises a
 Postgres path of the engine belongs in that list. `hyperdrive.test.ts` compares the two drivers' rows and parameters type
@@ -251,8 +251,8 @@ by type.
   reads both and nothing else of the error.
 - **A client that lost a connection in use is lost** (`hyperdrive-connections.ts`). postgres.js throws outside every
   promise when a statement, `ROLLBACK` included, follows a close, so the engine hears of each close through the client's
-  `debug` and `onclose` options, rejects what ran on the connection, what waited and every later reservation of that
-  client with a `DatabaseError` (`08006`), and never sends on, or releases, a closed connection. A transaction on another
+  `debug` and `onclose` options, rejects what ran on the connection, what waited (a connection that comes to it
+  after the close is given back) and every later reservation of that client with a `DatabaseError` (`08006`), and never sends on, or releases, a closed connection. A transaction on another
   connection of the client runs on, and the close of an idle connection loses nothing. postgres.js drops the server's
   own code for an ended session (`57P01`, `25P03`), which Bun.SQL reports. The next event opens its own client.
 - **Behind a pooler in transaction mode** (`bun run test:pooler`: PgBouncer in front of the test Postgres, the engine's
@@ -319,7 +319,7 @@ by type.
   parent row (`TableContext.through`, `viewScope`): `V.<column> in (select P.<key> from P where <P's predicate>)`, P's
   predicate built over P's context without P's `when` (none for a `Within` of `all`, so a row whose parent column
   names no parent row is still read by no capability), so a column the view's SQL fills never places a row; the guard
-  admits that subquery only with `GuardContext.through`, and `ctx.sql.scope` refuses a `Ref` or `Within` of one. A
+  admits that subquery only with `GuardContext.through`, and `ctx.sql.scope` renders it on a `'read'` site only. A
   child view's `when` narrows after the subquery; its paths start at the parent column as a foreign key no column list
   declares (`conditionRoot`). A view confers no relation and takes no `reveals`, `readThrough` or `memberReveals`. Every write is refused
   three times: the types (`Unavailable` handles, `ReadOnlyUnscoped`), the handle (`unscopedRows`), and the store's
@@ -377,12 +377,16 @@ by type.
   apply.
 - **A throwaway schema is held by its advisory lock for its whole life.** The lock (SHA-256 of
   `fabrika-test-schema:<name>`) is taken on a reserved connection before the schema and its roles exist. Each
-  `testDatabase` first drops every `app_test_*` schema and `app_test_*`/`run_test_*` role family whose lock it can
-  take, and never one whose lock is held. A failed migration drops the schema and the roles, and `close` runs every
+  `testDatabase` first drops every `app_test_*` schema and `app_test_*`/`run_test_*` role family of its database whose
+  lock it can take, and never one whose lock is held. An advisory lock is one database's and roles are the server's, so
+  the family's name carries the database's OID: a role of another database is left alone from the moment it exists, and
+  the roles of a database that is gone are any run's to drop, two of them at once included (`testing-reclaim.test.ts`). A family
+  named without an OID (an earlier release's) is dropped only where its schema is. A failed migration drops the schema and the roles, and `close` runs every
   cleanup step even when one throws. `FABRIKA_TEST_POSTGRES_URL` is a provisioning credential: it must be able to
   create roles (a superuser, or `CREATEROLE` with `CREATE` on the database). A family the kit cannot administer (another provisioner's) is left to its creator.
 - **A test database holds at most `TEST_DATABASE_CONNECTIONS` (4) and never fails a case for want of one** (ADR-0043).
-  One provisioning connection holds the lock and reads the CHECK constraints, the seeder has one, the runtime role two;
+  One provisioning connection holds the lock and reads the CHECK constraints, the seeder has one, the runtime role two
+  (`runtimeConnections` lets a server that runs jobs beside requests, `fabrika app dev`, have more);
   migrating, reading the catalog and the drop borrow one more each, one at a time. `openTestDatabase` opens the first
   connection of every pool before the first case (`openFirstConnection`): Bun's pool then makes a statement wait for
   an open connection when the database refuses another. A refusal while it opens (SQLSTATE 53300) closes everything it
@@ -397,7 +401,7 @@ by type.
   `stored-files.ts`); `store.ts` builds their implementations. `framework-tables.ts` reads a unique violation off
   `DatabaseError.sqlState`.
 - **A delivery key is recorded by its primary key.** The `delivery_id` column holds the key `@fabrika/app` derives
-  from the binding and the signed body, never an unsigned header. Two concurrent copies of one delivery insert the
+  from the binding, the body and the event id its scheme signs, never an unsigned header. Two concurrent copies of one delivery insert the
   same `(binding_id, delivery_id)`; exactly one succeeds and the other answers "already recorded". Never replace this
   with a read before the insert. `recordDelivery` first drops the binding's keys older than its retention bound.
 - **Every mutation of a job attempt is fenced by its lease** (`fencedWork` in `store.ts` → `fencedTransaction`). The
@@ -541,7 +545,12 @@ by type.
   renders `scopeTerms` (`store.ts`) for the use its author states (`ScopeUse`: `'read'` by default, `'update'`,
   `'delete'`), checked when the fragment is built: a `Ref`'s object column and every link of its chain (`linkValues`), a
   `Within`'s values and container grants as `ctx.db.within` matches them, `(true)` for `all`, `(false)` when empty, and
-  `(true)` for an `app` capability and for a scoped read of an application table. A write use needs the operation's own
+  `(true)` for an `app` capability and for a scoped read of an application table. A read held through more than those
+  columns, or under a `when`, on a `'read'` site is `scopeRows`: the predicate `ctx.db` lists by (`refRows`, `readRows`,
+  one builder for both), which `scopeText` (`scope-text.ts`) guards like a handle's statement, places on the author's
+  alias and compiles with the engine's own compiler, each table inside it named with its schema. It is built for each
+  statement with that statement's one clock. A `'write'` site is refused it: its statement names no table that hands out
+  access. A write use needs the operation's own
   action, or for `'update'` a column's own write action (`checkWriteTarget`), on a `'write'` site only, and an `app`
   capability writes application tables only, a `Ref` or `Within` never one. A read takes an action the handles read
   the table with: any action it names for a `Ref`, its read action for a `Within`, what `ctx.db.app` lists it for with
@@ -554,7 +563,7 @@ by type.
   patches passes for one, and the tag refuses a fragment of another site. Before it splices anything, the tag checks
   every interpolation's place in the original text (code level, not a literal, a quoted name, a dollar body or a
   comment). Then `classifySql` reads the whole statement. Never let any other object splice text.
-- **`Database` is frozen, the class and its prototype, and so are `openPostgres`, `openSqlite` and `openHyperdrive`.** Application
+- **`Database` is frozen, the class and its prototype, and so are `openPostgres`, `openPostgresChannel`, `openSqlite` and `openHyperdrive`.** Application
   modules load after them, and a replaced opener would receive the database URL or the object's storage;
   `@fabrika/app/bun` also takes `openPostgres` before it imports the application. Never add a writable static. `hardening.test.ts` is the witness; `@fabrika/check`'s
   `framework-write` refuses the write in source.
@@ -813,7 +822,7 @@ node the object's column stores (the statement compared it, so a `uuid` spelled 
   locked `FOR SHARE` does (`holdingRowLocked`); otherwise 409. No standing (a job, a webhook) is refused. A `Ref` held
   through a path never moves a row, from or to; a containment `Ref` may move one, since a move leaves the path column
   alone. A table with a path writer is never written unscoped or by `ctx.sql` (`TableContext.writers`), and
-  `ctx.sql.scope` refuses a path `Ref`. `holdsThrough` is the binding `on` and `in` mint through.
+  `ctx.sql.scope` renders a path `Ref` on a `'read'` site only. `holdsThrough` is the binding `on` and `in` mint through.
 - **`reveals`** makes a row a relation reaches reveal its ancestor node in `to` for the listed actions (those its
   roles name in `via`), while the reveal's `when` admits the row. A reveal matched through `readThrough` on a table with
   an insert needs `assign` (`self` to let the writer name a node where it holds the relation), because the writer picks

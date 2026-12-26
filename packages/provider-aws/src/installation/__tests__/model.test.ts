@@ -116,7 +116,10 @@ describe('AWS renders the installation model', () => {
 			state: platformState(),
 			environment: 'production',
 			bringUp: {
-				authentication: { passwordEnabled: true, oidc: { issuer: 'https://idp.example.com', clientId: 'c', clientSecret: 's' } },
+				authentication: {
+					passwordEnabled: true,
+					oidc: { issuer: 'https://idp.example.com', clientId: 'c', clientSecret: 's', requiredClaims: '{"hd":"example.com"}' },
+				},
 				email: { kind: 'provider', variables: mail, secretNames: new Set() },
 			},
 			manifest: { controlTableDigest: 'd'.repeat(64), oauthConfig: { resources: [], hosts: [] }, operationsOAuthResource: 'https://o.example.com/rpc' },

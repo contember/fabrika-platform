@@ -67,12 +67,12 @@ const engines: { name: string; repositories: () => IamRepositories; skip: boolea
 	},
 ]
 
-function reconcile(
+async function reconcile(
 	repositories: IamRepositories,
 	app: string,
 	options: { agentCallers: boolean; project?: boolean; actions?: readonly string[] },
 ): Promise<void> {
-	return repositories.appSchema.reconcileAppSchema({
+	await repositories.appSchema.reconcileAppSchema({
 		app,
 		scopes: options.project === false ? [] : [{ scopeType: 'project', label: 'Project', values: [{ value: 'a', label: 'Alpha' }] }],
 		actions: (options.actions ?? ACTIONS).map((action) => (action === 'task.read' ? { action, description: 'Read a task' } : { action })),
@@ -306,6 +306,7 @@ for (const engine of engines) {
 			const claims = parseAccessClaims(decodeJwt(exchanged.token))
 			expect(claims?.aud).toBe(a.app)
 			expect(claims?.session).toBeUndefined()
+			expect(claims?.aff).toBe('internal')
 			expect(claims?.act).toEqual({
 				sub: AGENT_CLIENT_ID,
 				grant: grantId,

@@ -34,6 +34,7 @@ import {
 	unknownOptions,
 	type WebhookMountDeclaration,
 } from './declaration'
+import { ContractError } from './problems'
 import type { TokenPurposes } from './token'
 
 export type Path = `/${string}`
@@ -146,13 +147,58 @@ export interface RelationDef<D extends string> {
 }
 
 export interface Vocabulary<A extends string, D extends string, R extends string>
-	extends Presentation, AppPeople<A>, AppTerminal, AppNotifications, AppDatabase
+	extends Presentation, AppPeople<A>, AppTerminal, AppNotifications, AppRealtime, AppDatabase, AppRelationActions
 {
 	readonly app: string
 	readonly dimensions: { readonly [K in D]: DimensionDef<A, D, R> }
 	readonly actions: { readonly [K in A]: string }
 	readonly roles: { readonly [K in R]: RoleDef<A, D, R> }
 	readonly relations?: { readonly [name: string]: RelationDef<D> }
+}
+
+/**
+ * An action held through a relation only (ADR-0103): a role gives it through `via`, so a person holds it where a row names
+ * them, and no direct grant carries it, the built-in `admin` included. A cron job may hold it, as its approval says.
+ */
+export interface RelationOnlyAction {
+	/** What IAM and the approval show for the action, as the plain text of any other action is. */
+	readonly label: string
+	readonly held: 'relation'
+}
+
+/** An action as the vocabulary writes it: its description, or `{ label, held: 'relation' }`. */
+export type ActionDef = string | RelationOnlyAction
+
+/** The names of the actions declared `held: 'relation'`, as `defineVocabulary` keeps them beside every action's text. */
+export interface AppRelationActions {
+	readonly relationActions?: readonly string[]
+}
+
+/** The actions an application writes, as the vocabulary keeps them: each one's text, and the names held through a relation only. */
+export function actionsOf<A extends string>(
+	vocabulary: AppRelationActions & { readonly actions: { readonly [K in A]: ActionDef } },
+): AppRelationActions & { readonly actions: { readonly [K in A]: string } } {
+	const texts: { [K in A]: ActionDef } = { ...vocabulary.actions }
+	const relationActions = [...(vocabulary.relationActions ?? [])]
+	for (const action in texts) {
+		const declared = texts[action]
+		if (typeof declared === 'string') continue
+		if (Object.keys(declared).sort().join() !== 'held,label' || typeof declared.label !== 'string' || declared.held !== 'relation') {
+			throw new ContractError([
+				`action '${action}': ${JSON.stringify(declared)} is no action (allowed: '<description>', or { label: '<description>', held: 'relation' })`,
+			])
+		}
+		texts[action] = declared.label
+		relationActions.push(action)
+	}
+	if (!areTexts(texts)) {
+		throw new ContractError(['actions: an action is its description, or { label, held }'])
+	}
+	return { actions: texts, ...(relationActions.length === 0 ? {} : { relationActions: relationActions.sort() }) }
+}
+
+function areTexts<A extends string>(actions: { readonly [K in A]: ActionDef }): actions is { readonly [K in A]: string } {
+	return Object.values(actions).every((action) => typeof action === 'string')
 }
 
 /** The actions that manage and list the application's own people. */
@@ -211,6 +257,19 @@ export interface AppNotifications {
 /** A vocabulary's notifications declaration, copied: it exists only when declared. */
 export function notificationsOf(vocabulary: AppNotifications): AppNotifications {
 	return vocabulary.notifications === undefined ? {} : { notifications: vocabulary.notifications }
+}
+
+/**
+ * `realtime: true`: an open page of the application learns that something it shows changed (ADR-0105). The framework then
+ * serves the rows of the live connection under `/__fabrika/live`. A reviewed declaration.
+ */
+export interface AppRealtime {
+	readonly realtime?: true
+}
+
+/** A vocabulary's realtime declaration, copied: it exists only when declared. */
+export function realtimeOf(vocabulary: AppRealtime): AppRealtime {
+	return vocabulary.realtime === undefined ? {} : { realtime: vocabulary.realtime }
 }
 
 /**
@@ -711,10 +770,10 @@ export function defineContract<
 	const Dims extends { readonly [K in D]: DimensionDef<NoInfer<A>, NoInfer<D>, NoInfer<R>> },
 	const S extends Surface,
 >(
-	vocabulary: Presentation & AppPeople<NoInfer<A>> & AppTerminal & AppNotifications & AppDatabase & {
+	vocabulary: Presentation & AppPeople<NoInfer<A>> & AppTerminal & AppNotifications & AppRealtime & AppDatabase & AppRelationActions & {
 		readonly app: string
 		readonly dimensions: Dims & { readonly [K in D]: DimensionDef<NoInfer<A>, NoInfer<D>, NoInfer<R>> }
-		readonly actions: { readonly [K in A]: K extends `${string}*${string}` ? WildcardMessage : string }
+		readonly actions: { readonly [K in A]: K extends `${string}*${string}` ? WildcardMessage : ActionDef }
 		readonly roles: RoleDefs<NoInfer<A>, NoInfer<D>, R>
 	},
 	surface: (c: Kit<A, D, CreatableDimension<Dims>>) => S,
@@ -723,12 +782,13 @@ export function defineContract<
 		vocabulary: {
 			app: vocabulary.app,
 			dimensions: vocabulary.dimensions,
-			actions: vocabulary.actions,
+			...actionsOf<A>(vocabulary),
 			roles: vocabulary.roles,
 			...presentationOf(vocabulary),
 			...peopleOf(vocabulary),
 			...terminalOf(vocabulary),
 			...notificationsOf(vocabulary),
+			...realtimeOf(vocabulary),
 			...databaseOf(vocabulary),
 		},
 		dimensions: vocabulary.dimensions,

@@ -347,7 +347,9 @@ in a launcher: handed `FABRIKA_APP_DATABASE_URL`, `serveContract` and `runContra
 run the same command again with `FABRIKA_APP_RUNTIME_DATABASE_URL` in its place, so the application's process never
 holds the provisioning credential. Each process opens at most `FABRIKA_APP_DATABASE_CONNECTIONS` connections (10
 without it), which a Zerops deploy sizes from the database's connection limit
-([ADR-0043](../decisions/0043-validate-and-render-one-zerops-descriptor-meaning.md));
+([ADR-0043](../decisions/0043-validate-and-render-one-zerops-descriptor-meaning.md)). With `realtime`, two of them are
+the live line's, and a process with fewer than four has no hub
+([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md));
 `boot` binds the layer to it and to its runtime's capability authority, once, and keeps the locator the
 bind answers; the application receives neither. Only an object `scoped` created is bound.
 Without a connection,
@@ -470,8 +472,8 @@ row alone. A file column with its own read action follows the column rule above.
 layer's `wrong_action` refusal answers 403 when the caller holds only some of the listed actions, because a holder of
 more might have been allowed; a caller holding every listed action gets a 500, since no caller could be allowed and the
 fault is the handler's code, and so is it outside `anyOf`. An insert under several
-held actions with a `when` that follows a foreign key is refused (`unenforceable`), `ctx.sql.scope` is refused when a
-held action has a `when`, and a claim or a join needs a capability of one action. The types allow an operation one
+held actions with a `when` that follows a foreign key is refused (`unenforceable`), `ctx.sql.scope` is refused on a
+`sql: 'write'` site when a held action has a `when`, and a claim or a join needs a capability of one action. The types allow an operation one
 listed action allows, and show a column with its own read actions only when every listed action is one of them and
 none has a `when` (every set of them a caller may hold then reads it at run time); otherwise they hide it; `ctx.app.action` is unavailable (read
 `ctx.app.actions` or `ctx.holds`), and at runtime it throws on a capability of several actions. An
@@ -505,7 +507,8 @@ Errors share one envelope, `{ error: { type, message, issues? } }`: 400, 401, 40
 with no metadata; the server log gets one short line without the error object.
 Every response carries the header policy of ADR-0022, and the proxy sets it again on the way out,
 replacing whatever the application sent (`@fabrika/proxy-core/headers` is the one definition). Both drop a
-report-only CSP, `Report-To`, `Reporting-Endpoints` and `NEL`; the proxy strips every header of a `1xx`.
+report-only CSP, `Report-To`, `Reporting-Endpoints` and `NEL`; the proxy strips every header of a `1xx`,
+except the handshake's own on the `101` of a live connection ([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)).
 
 ### On Cloudflare
 
@@ -786,7 +789,7 @@ loses them. It commits after the handler returned, its output passed validation 
 encoded; a throw, a refused output, a file over its limit, a cancelled request or a statement the database refused
 rolls it back, and nothing the handler wrote is kept. A request handler's `ctx.signal` aborts when the client leaves
 or the handler runs past its `limits.timeoutMs` (10 s by default, at most 60 s, counted from the last body byte); its
-transaction then cannot commit (`request_cancelled`). An endpoint calls no
+transaction then cannot commit (`request_cancelled`), except a webhook delivery's (below). An endpoint calls no
 outside service: it records an outbox row in its transaction and a job makes the call, because a call does not roll
 back. A call that is the request's whole purpose lives in a `{ member: true }` endpoint, which takes
 `ctx.signal`. No endpoint sends
@@ -802,7 +805,13 @@ work first and the external call after. `ctx.sql` (`sql: 'read' | 'write'`) runs
   `ctx.sql` has no scope predicate of its own: `${ctx.sql.scope(capability, table, { alias, use })}` interpolates the
   capability's whole predicate on that table, as the handles apply it — a `Ref`'s object and every link of its chain,
   a `Within`'s values, its container grants on their own columns, every row for `all`, none when empty, an `app`
-  capability's every row — with each value a bound parameter. `use` states what the statement does with the table:
+  capability's every row — with each value a bound parameter. A read held through more than the table's own columns (a
+  relation, an access view, a member reveal, a secondary path, a view's parent row) or under an action's `when` renders
+  the predicate `ctx.db` lists by: subqueries that name their tables with the schema, so no alias or CTE of the statement
+  stands in for one. All fragments of one statement judge an expiry by one clock. Only a `sql: 'read'` site renders such
+  a read; a `'write'` site is refused it (`unenforceable`), because its statement never names a table that hands out
+  access. A `Within` whose node a `memberReveals` row also reveals is not refused there and leaves the revealed rows
+  out. `use` states what the statement does with the table:
   `'read'` (the default), `'update'` or `'delete'`. `scope` checks it against the capability's action when the
   fragment is built, before anything is sent: a write use needs a `'write'` site and the operation's own action from
   the table's policy (for `'update'` a column's own write action too, as a handle's `update` takes one), and an `app`
@@ -842,7 +851,11 @@ work first and the external call after. `ctx.sql` (`sql: 'read' | 'write'`) runs
   handler's time limit plus 30 s); the handler's transaction completes the claim right before it commits. A handler
   that throws rolls its transaction back and gives the claim back, so the provider's redelivery runs it again from
   nothing. A claim whose lease passed without completion (a process that died before its commit) is taken over by the
-  next redelivery; a completion that a takeover fenced out commits nothing (`webhook_claim_lost`).
+  next redelivery, and one that arrives before gets 503 with `Retry-After`. A delivery commits also past its
+  `limits.timeoutMs` or after the sender left: a rollback would only make the provider send the same slow work again. Its
+  `ctx.signal` aborts on the time limit alone, and a handler that stops on it with work left throws. Two bounds stay: the
+  idle limit of a transaction (30 s), and the claim's lease, since a completion that a takeover fenced out commits
+  nothing (`webhook_claim_lost`).
 - **A job reads outside its transaction and writes inside it.** `ctx.db` of a job attempt reads, each statement on its
   own; every write and `tx.sql` runs in `ctx.transaction((tx) => …)`, fenced by the attempt's lease. An attempt
   retries, so its writes are idempotent. There is no `ctx.jobs.enqueue`: work for later is a row a run claims
@@ -993,7 +1006,11 @@ deal_attachments: {
     staged ones — counts a try: the file waits one minute, doubled per try up to an hour, is then scanned
     alone, and is rejected after five tries. Missing, damaged or stale (older than three days) signatures and a
     missing scanner count no try. Neither does a scanner that was killed (`scanner_killed`, usually for memory): its
-    files wait a minute, then an hour after each further kill, are scanned alone, and are never rejected for it.
+    files wait a minute, then an hour after each further kill, are scanned alone, and are never rejected for it. A
+    scan that could not write its temporary files, on a full disk for example (`temporary_files_failed`), is treated
+    the same way, because `clamscan` may then answer OK for files it did not read in full. The scan recognizes this by
+    ClamAV's error output. ClamAV reports nothing when it runs out of inodes in some parsers, so keep free inodes in
+    the application's temporary directory.
     Every outcome is reported to Operations under a fixed code.
   - **A byte consumer reads only the scanned version**: one conditional read (`If-Match` on the recorded
     ETag) answers the bytes, so a replaced object answers 409 without a byte, and the file is quarantined
@@ -1452,6 +1469,31 @@ A mutation (of an RPC, link or public procedure), a webhook or a cron job declar
   `declared[<site>].kicks`, absent unless declared. The approval shows a new edge; from a public procedure it widens
   with closer review, because anyone who calls it then decides when the job runs.
 
+## An open page that keeps up
+
+A contract with `realtime: true` in its vocabulary gives the pages of its signed-in SPAs a live connection
+([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)). It adds two rows under
+`/__fabrika/live`, decided by the proxy as every other row, and one key per environment, which Control keeps. A contract
+without it compiles to the artifact and the digest it had, and its sites have no `ctx.live`.
+
+The connection says that something changed, never what. It ends within 70 s of the session it lives on, and at once with
+`ctx.live.close(person, { connection }?)`, which every site that writes has and which takes effect with the commit:
+
+- It ends what the proxy admitted up to the commit, and nothing the person opened later, however late or often the hub is
+  told. Two machines tell the two times, so the 5 s after the commit count as before it: whoever may still come in gets a
+  connection again after that.
+- After the end of a connection or of what it was granted, the page hears at most that something changed, from a message
+  the hub began to handle before that end. After a `close` it hears nothing more.
+- When the hub cannot be told, the write stands, the log says `live_close_failed`, and the 70 s apply. They apply too when
+  the clock of the process that closes is too far behind the hub's. When it is far ahead, the person gets no connection
+  until then. The log says `live_clocks_apart` for a clock, also the proxy's, that is more than 30 s off.
+- A person holds at most 20 connections in one hub. One more closes the one the proxy admitted first.
+
+On Bun with Postgres the processes of an environment tell each other over one database client each, which holds two of the
+process's connections. While a process does not hear the others it serves no live connection and says why once:
+`live_line_down`, or `live_line_stuck` when its client could not be closed and it therefore opens no other. Its pages
+refresh by the clock until then.
+
 ## Repeated requests
 
 A mutation whose request carries `Idempotency-Key` is answered from a receipt when it is repeated
@@ -1537,10 +1579,12 @@ export const stripe = app.webhook('/hooks/stripe', {
 - **A delivery** is checked in order: the binding (404), the signature (401), for `github-sha256` the account its
   payload names (403), the input, parsed with its schema after every undeclared field is dropped (400), and the
   webhook's credential (503 when IAM refuses its key, cannot be asked, or signs a token without a declared action; a
-  delivery that cannot run is one the provider must redeliver). Then the delivery key, `sha256(bindingId ‖ raw body)`,
-  is claimed under a lease ([The staged kit's data handles](#the-staged-kits-data-handles-ctxdb)): a key the binding
-  completed in the last 30 days, or one another delivery holds, is answered 200 and not run again, whatever the
-  provider's unsigned delivery header says. The handler gets `ctx.delivery.key`, and `ctx.files` to put and open
+  delivery that cannot run is one the provider must redeliver). Then the delivery key is
+  claimed under a lease ([The staged kit's data handles](#the-staged-kits-data-handles-ctxdb)). It is the SHA-256 of the
+  binding id, the event's id where the scheme signs one (`standard-webhooks`, an `hmac` with `id`), and the raw body; under
+  any other scheme two events with the same body count as one. A key the binding completed in the last 30 days is
+  answered 200 and not run again, whatever the provider's unsigned delivery header says. A key another copy holds is
+  answered 503 with `Retry-After`: that copy may still fail, and a 200 would lose the event with it. The handler gets `ctx.delivery.key`, and `ctx.files` to put and open
   stored files. **It runs at least once**, so it writes idempotently: `insert(…, { onConflict })` needs no `sql`.
 - **Limits.** `limits.maxBytes` is 1 MiB by default and at most 48 MiB, so an inbound mail can carry its attachments
   for `ctx.files.put` (each within its kind's `maxBytes`); the body is read within the deadline it derives.
@@ -2233,6 +2277,18 @@ const shared = createClient(contract, 'shared', { key }) // POST /s/api/<procedu
 - Only declared procedures exist, the input is typed by the input schema, and the
   answer is parsed with the output schema; an answer it refuses is an `RpcError` of
   type `invalid-response`, never a value.
+- **A page older than the server.** A page left open across a deploy parses the new release's answers with the output
+  schemas it was built with. A field they do not declare is left out, at any depth: in a nested object, an array item,
+  a record's value, the branch a discriminator names, under `optional` and `nullable`. It is in no value and in no
+  error. A missing field, another type, an unknown enum value, an unknown discriminator and an unknown key of a record
+  keyed by an enum are still `invalid-response`. The server stays strict: it answers only what its contract declares and
+  refuses an input field it does not know, and the contract and its digest are the same.
+- **A plain `z.union` in such an answer.** Nothing is left out in it, at any depth below it, so an answer with an
+  undeclared field there is refused. The wire does not tell a field added to one branch from a new branch, or from a new
+  enum value of another one: `{ id, status: '<new value>' }` would read as a branch `{ id }`. Write a union of objects
+  as `z.discriminatedUnion`; the same branches have the same digest either way. Where the page's schema has one object
+  and no union, a branch the server's contract put beside it reads as that object with undeclared fields. Add a field or
+  a procedure instead, or declare the union in one release and answer its new branch in the second.
 - `key` sends a `px_` key as `Authorization: Bearer` and no cookie. A link mount's
   client needs it: the share key is the caller. In a browser, a client with a key
   refuses a `baseUrl` of another origin. Without a key the request is same-origin and
@@ -2344,7 +2400,14 @@ const api = createClient(contract, 'api', { fetch: kit.browser(editor) })
   language or IAM's own wording, with the dev accept route as its link and this server's address as `{{appUrl}}`. The
   page around it keeps the application's language and offers the row's accept (or continue-as) button, since a link
   inside the frame opens nothing. Every request the process sends to `https://outbox.invalid` (`DEV_OUTBOX_ORIGIN`, the dev outbox, for another outside service) is captured, answered
-  200 and listed in a section of its own. A `ctx.kick` starts its job; cron schedules do not run.
+  200 and listed in a section of its own. A `ctx.kick` starts its job.
+  Once the seed is done, the contract's cron jobs run in the UTC minute their schedules name (`devKit`'s `cronJobs()`,
+  `packages/cli/src/app-dev-cron.ts`), each run as `kit.runJob` runs it, but beside a kicked run instead of after it:
+  one run of a job at a time, two jobs at once, a due job waiting for a place until its minute ends, and no catching up
+  on minutes the machine slept through. `--cron=<job>`, repeatable, runs the named jobs only and `--no-cron` none. A stop
+  waits five seconds for running jobs, kicked ones too, and then aborts them (`JobRunOptions.signal`); the process ends
+  within six seconds. The framework's own file jobs do not
+  run.
   What the seed throws is printed with its stack, and so is what a request's 5xx or a job attempt threw
   (`BootOptions.revealHandlerErrors`), after the log line that names its code and reason. A seed module (`--seed`, or `dev/seed.ts`)
   default-exports a `DevSeed`: it gets the kit and `DevOutside`, whose `outbox()` reads the dev outbox and `mails()`
@@ -2407,7 +2470,7 @@ an endpoint that declares `unscoped`. `options.inputs` lays fields over an endpo
 the addressed row's state.
 
 An application's Postgres-backed test opens a test database with `@fabrika/db/testing`'s `testDatabase`: a fresh
-schema `app_test_<hex>` that the real migration runner fills with the framework's tables and then `db/migrations/`, as
+schema `app_test_<database>_<hex>` that the real migration runner fills with the framework's tables and then `db/migrations/`, as
 `fabrika db migrate` does. Without `FABRIKA_TEST_POSTGRES_URL` it prints the standard skip message and the file
 registers no test; `FABRIKA_TEST_POSTGRES_REQUIRED=1` turns that into a failure. The Zerops build runs the tests
 before any database: it counts those skip lines and reports `fabrika-tests: N Postgres-backed test files did not run`,
@@ -2416,7 +2479,10 @@ and no later step runs them.
 - **Throwaway schemas.** A schema is held by a session-level advisory lock derived from its
   name, taken before it exists and kept for its whole life. Every test database first drops
   the `app_test_*` schemas whose lock it can take (a run that crashed or was killed) and
-  never one whose lock is held (a live run, in any process). A schema is dropped again when
+  never one whose lock is held (a live run, in any process). The lock is one database's and
+  roles are the whole server's, so the name carries the database's OID: a run leaves the
+  roles of another database alone, unless that database is gone. Several working copies may
+  test on one server, each in a database of its own. A schema is dropped again when
   its migrations fail, and `close` runs every cleanup step. Every application plan refuses a
   migration that names `public`, an `app_…` or a `fabrika…` schema, quoted or not, so neither
   the test run nor `fabrika db migrate` can reach a live schema; names resolve through the

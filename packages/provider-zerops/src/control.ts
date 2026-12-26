@@ -553,6 +553,8 @@ export const createZeropsControlProvider = (options: ZeropsControlProviderOption
 			sleep: options.sleep ?? defaultSleep,
 		}),
 		devSandboxes,
+		// The application's Bun server is the hub (ADR-0105), at every release whose contract can declare `realtime`.
+		liveHub: () => true,
 		cancel: async (input): Promise<ProviderCancelOutcome> => {
 			input.signal.throwIfAborted()
 			// The deploy's own invocation stops a sandbox build on a cancel; nothing here holds the sandbox host's key.

@@ -6,6 +6,7 @@ import { UserSignIn } from '../../../access/components/user-detail/SignIn'
 import { api } from '../../../access/lib/api'
 import { actorIdsToResolve, resolveActors } from '../../../access/lib/audit-actors'
 import { Icon } from '../../../components/Icon'
+import { reloadable } from '../../../components/Reloadable'
 import { Chip, PrincipalStatus } from '../../../components/Status'
 import { fmtAgo, fmtDate, fmtStamp } from '../../../lib/format'
 
@@ -48,7 +49,7 @@ export default createPage()
 		return { principal, tab, activity, sessions, apps, secondFactor, passkeys: passkeys?.items ?? null, connections, audit, authLog, actors }
 	})
 	.route('/access/users/:id')
-	.render(({ data, params, invalidate }) => {
+	.render(reloadable(({ data, params, invalidate }) => {
 		const { principal, tab } = data
 		const lastSignIn = Math.max(0, ...principal.access.map((access) => access.lastSignInAt ?? 0))
 		return (
@@ -128,4 +129,4 @@ export default createPage()
 				{tab === 'account' && <UserAccount key={principal.id} principal={principal} onDone={invalidate} />}
 			</>
 		)
-	})
+	}))

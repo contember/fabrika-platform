@@ -45,6 +45,12 @@ export const ENDPOINT_HEADER = 'X-Fabrika-Endpoint'
 export const DELEGATION_HEADER = 'X-Fabrika-Delegation'
 
 /**
+ * Header carrying when the proxy decided the request, in epoch milliseconds, on the live connection's rows only
+ * (ADR-0105): a connection lives on that decision for a fixed time, however long the request was on its way.
+ */
+export const DECIDED_AT_HEADER = 'X-Fabrika-Decided-At'
+
+/**
  * Header carrying the proxy secret of one application environment (ADR-0022 rule 5), on Zerops only: a namespace is
  * one private network, so the application refuses a request that does not prove it came through the proxy. On
  * Cloudflare the service binding is the authenticated hop and this header is never set.
@@ -94,6 +100,7 @@ export const FABRIKA_HOP_HEADERS: readonly string[] = [
 	CLIENT_ADDRESS_HEADER,
 	ENDPOINT_HEADER,
 	DELEGATION_HEADER,
+	DECIDED_AT_HEADER,
 	PROXY_SECRET_HEADER,
 	RELAY_STEP_HEADER,
 ]

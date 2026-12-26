@@ -57,6 +57,7 @@ import {
 	type ApplicationRuntimeCredential,
 	dropApplicationDatabase,
 	environmentDatabaseRoles,
+	loginSuffix,
 	provisionApplicationDatabase,
 	type ProvisionApplicationDatabaseInput,
 	RETIRE_STANDBY_AFTER_MS,
@@ -77,7 +78,7 @@ import {
 	writeHyperdriveConfig,
 } from '../database'
 import { removeEnvironment } from '../environment-removal'
-import { MIN_PROVISIONING_PASSWORD_LENGTH } from '../provision-database'
+import { MIN_PROVISIONING_PASSWORD_LENGTH } from '../provisioning-credential'
 import { setWorkerSuspension } from '../suspension'
 import { CF_API, cloudflareResult, type WorkerSecretsOptions } from '../worker-secrets'
 import type { LiveWorkload } from './helpers/hyperdrive-live-iam'
@@ -411,7 +412,9 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 				console.info(
 					`hyperdrive.live: the provisioning role: CREATEROLE ${String(field(role, 'rolcreaterole'))}, superuser ${String(field(role, 'rolsuper'))}`,
 				)
-				expect(field(connection, 'ssl')).toBe(true)
+				// A service that routes by the login ends TLS at its proxy, so the server reports the proxy's own leg; the URL's
+				// `sslmode` still makes this client use TLS or fail.
+				if (loginSuffix(new URL(provisioningUrl)) === '') expect(field(connection, 'ssl')).toBe(true)
 				expect(field(role, 'rolcreaterole') === true || field(role, 'rolsuper') === true).toBe(true)
 			} finally {
 				await sql.close()
@@ -661,13 +664,15 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 			// Another CREATEROLE role, granted ADMIN on the environment's roles as an operator grants it: the new credential.
 			const roles = environmentDatabaseRoles(APP, ENVIRONMENT)
 			const rotated = new URL(provisioningUrl)
-			rotated.username = `hdliverot${RUN}`
+			const suffix = loginSuffix(rotated)
+			const rotatedName = `hdliverot${RUN}`
+			rotated.username = `${rotatedName}${suffix}`
 			rotated.password = Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, '0')).join('')
 			const grant = admin()
 			try {
-				await grant.unsafe(`create role ${rotated.username} login createrole password '${rotated.password}'`)
-				rotatedRole = rotated.username
-				await grant.unsafe(`grant ${roles.migration}, ${roles.runtime}, ${roles.standby} to ${rotated.username} with admin option`)
+				await grant.unsafe(`create role ${rotatedName} login createrole password '${rotated.password}'`)
+				rotatedRole = rotatedName
+				await grant.unsafe(`grant ${roles.migration}, ${roles.runtime}, ${roles.standby} to ${rotatedName} with admin option`)
 			} finally {
 				await grant.close()
 			}
@@ -678,7 +683,7 @@ describe.skipIf(live === null)('an application on Postgres through Hyperdrive, a
 				runtimePassword: 'keep',
 			})
 			if (moved.state !== 'provisioned') throw new Error(`hyperdrive.live: the rotation was refused (${moved.reason})`)
-			expect({ user: moved.runtime.user, rotated: moved.rotated }).toEqual({ user: roles.standby, rotated: true })
+			expect({ user: moved.runtime.user, rotated: moved.rotated }).toEqual({ user: `${roles.standby}${suffix}`, rotated: true })
 			// The Worker is probed across the PUT, the production wait and the retirement, a quarter second apart: a rotation
 			// without downtime fails none.
 			const failures: string[] = []

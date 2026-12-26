@@ -19,6 +19,7 @@ export {
 	fileTableScanReady,
 	legacyStatusCheckName,
 } from './file-table-ddl'
+export { loginSuffix } from './managed-postgres'
 export {
 	classifyMigration,
 	type ClassifyMigrationOptions,

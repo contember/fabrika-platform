@@ -1,4 +1,5 @@
 import { createPage, Link } from '@buzola/router'
+import { reloadable } from '../../components/Reloadable'
 import { Status } from '../../components/Status'
 import { needsMonitoringAttention } from '../../lib/health'
 import { operationsClient } from '../../operations/client'
@@ -15,7 +16,7 @@ export default createPage()
 	})
 	.route('/operations')
 	// Leads with what needs a person: open errors, then failing signals. Telemetry sources are set up under Settings.
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const unhealthy = data.health.sources.filter((source) => needsMonitoringAttention(source, data.loadedAt)).length
 		const hasSources = data.health.sources.some((source) => source.source.enabled)
 		return (
@@ -49,7 +50,7 @@ export default createPage()
 				</div>
 			</>
 		)
-	})
+	}))
 
 function Capability(
 	{ to, title, body, state, lamp }: {

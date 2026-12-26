@@ -11,6 +11,7 @@ import type { LeaseFence, Session } from '@fabrika/db/framework'
 import { timingSafeEqual } from 'node:crypto'
 import type { ContractWorker } from './cloudflare.js'
 import { ALARM_RETRY_MS, ALARM_SLACK_MS, type ImplementationLoader, runScheduled, TICK_HEADER } from './cloudflare/application.js'
+import { assertObjectJurisdiction } from './cloudflare/jurisdiction.js'
 import {
 	JOB_ATTEMPT_CONNECTIONS,
 	JOB_ATTEMPTS_PER_ALARM,
@@ -231,6 +232,7 @@ export class FabrikaJobObject {
 	#firing: { setSince: boolean } | null = null
 
 	constructor(state: JobObjectState, env: Readonly<Record<string, unknown>>) {
+		assertObjectJurisdiction(env, state)
 		this.#state = state
 		this.#env = env
 		this.#application = registeredPostgresApplication()

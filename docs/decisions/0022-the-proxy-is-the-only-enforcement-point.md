@@ -303,7 +303,9 @@ and the manifest parser refuses a row whose digest does not describe its rules. 
 `authorization` are absent unless declared, so every other row keeps its digest. Array order has no meaning. An
 application row's method is `GET` or `POST`; `PUT`, `PATCH` and `DELETE` exist only on a relay row
 ([ADR-0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)). The proxy makes one pass over one selected
-endpoint:
+endpoint. A WebSocket upgrade is admitted on the row of kind `live` alone and only from the application's own origin; the
+connection it opens lives on renewals this pass decides like any other request
+([ADR-0105](0105-an-open-page-learns-of-a-change-over-a-live-connection.md)):
 
 1. **Canonical path.** The raw path must have no empty segment, no `.` or `..`, no encoded `/` or `\`
    and no literal `\`. Otherwise the answer is 400. A request without a method is denied. A trailing
@@ -770,8 +772,9 @@ still refuses any `Authorization` header, as authorization.
   application's schema lists under `delegations`, to a user principal, and consumes it like a handoff
   code: once, before its binding to the caller, the endpoint and the request id is compared.
 - **Who assigns a membership role.** IAM lets a user assign or revoke a membership role in a value only when it holds
-  the dimension's `members.manage` there, every action of that role there, and a role that the role's `assignableBy`
-  names. `assignableBy` names membership roles of the same dimension, held in that value, or application-wide roles
+  the dimension's `members.manage` there, every action of that role there but one held through a relation only
+  ([ADR-0103](0103-an-action-may-be-held-through-a-relation-only.md)), which the role alone gives to nobody, and a role
+  that the role's `assignableBy` names. `assignableBy` names membership roles of the same dimension, held in that value, or application-wide roles
   (roles with no `member`), held in that value or globally. So a staff member with a global role invites into any
   value. The grant expires no later than the earliest expiry among the grants that authorize it (the assigning role,
   `members.manage` and every action of the role), whoever the target is, the assigner itself included; a scope's
@@ -785,7 +788,8 @@ still refuses any `Authorization` header, as authorization.
   or in a value. A user holding `manage` globally at the application grants and revokes the application's global roles
   through IAM's administration API (`appPeople.*` of `/admin/rpc`, reached through the console's gateway) without being
   an installation administrator: only roles the application declares with no `member`, never a built-in or a custom
-  policy, only a role whose every action that user holds globally there, and only to a person IAM already has (by
+  policy, only a role whose every action that user holds globally there (one held through a relation only excepted, as
+  above), and only to a person IAM already has (by
   address; inviting a person stays an IAM administrator's). Each change writes its `audit_events` row under the
   application, in the change's own transaction, and writes only under the authority its check read: the user still
   enabled, the user's grant revision and the application's schema revision unchanged, so a reconcile or the removal of
@@ -823,7 +827,9 @@ still refuses any `Authorization` header, as authorization.
   every write path, and resolves none: a pattern stored before the rule contributes nothing to its token, so no grant
   tracks the catalog beyond the approved revision. The built-in `admin` is the one role with a wildcard IAM writes
   there, and only for an internal user's grant at that application: it resolves to the application's declared
-  actions, those of its public procedures excepted, as named entries, never `*`. So the token still carries no action
+  actions, those of its public procedures and those held through a relation only excepted, as named entries, never `*`.
+  An action held through a relation only (ADR-0103) is refused on every one of these write paths, and a stored grant of
+  it resolves to nothing. So the token still carries no action
   the approved contract does not declare; what the grant tracks is the approved catalog, which is what an
   administrator of the application is. A service principal (a provisioned API key) is refused it, because such a key never
   grows with the catalog; a person's own key without inline grants carries the person's live set, this one included,
@@ -977,15 +983,15 @@ nothing. The surface serves no `requestDelegation`: only the proxy obtains a gra
   application environment. The bound (30 s, formerly 5 s) is the proxy's own constant: a proxy keeps the bound of its
   release until it is redeployed, and no protocol, variable or IAM state changes with it.
 - **A new row form needs a proxy that reads it.** A `public` row, a `capabilities` requirement, an `anyOf`
-  requirement, a file-response profile, a `cache` field, a webhook's `authorization: 'forward'` and a relay row (its
-  kind, its methods `PUT`, `PATCH` and `DELETE`, and its content type `*/*`) are each refused by an older proxy's strict parser, so a manifest that holds one never
+  requirement, a file-response profile, a `cache` field, a webhook's `authorization: 'forward'`, a relay row (its
+  kind, its methods `PUT`, `PATCH` and `DELETE`, and its content type `*/*`) and a `live` row are each refused by an older proxy's strict parser, so a manifest that holds one never
   reaches a proxy that would serve it without its rule. **Rollout:** a contract without them keeps every digest byte
   for byte. On Cloudflare the runner deploys the proxy Worker with the application. On Zerops Control refuses, before
   any effect, a deploy whose contract holds a row that no older release's proxy parses, while the namespace's proxy
   source is another than the one it deploys new placements from, and names the re-pin
   (`fabrika control namespaces update --namespace=<id> --proxy-source=current`). It judges each row with the strict
   row parser of 0.4.8, 0.5.5 and 0.6.0, the newest patch of each minor before 0.7 in the window
-  ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)), so the seven forms above are refused, and so
+  ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)), so the eight forms above are refused, and so
   is any later one, without a list to keep. 0.7.0's parser is not a judge: Control does not record a pin's release, and
   a form only 0.7 reads would then reach a namespace pinned to 0.4–0.6, whose parser refuses the whole manifest. A row
   one of the judges parses deploys: every row of a 0.4, 0.5 or 0.6 application, and every row of a 0.7 or 0.8 one that

@@ -102,6 +102,21 @@ reads none of that. A fragment it refused for its place (under an `OR`, in paren
 the approver's to review: keep each fragment a top-level conjunct of its WHERE or JOIN … ON. A write of a reference
 table is no longer refused by the tag; write none. `ctx.sql` now runs on Cloudflare too (step 3 below).
 
+From the release after `0.9.0-dev.113`, `ctx.sql.scope` on a `sql: 'read'` site answers the rows `ctx.db` lists for the
+same capability also where it was refused before: a capability held through a relation, a reveal or `readThrough`, a
+view, and an action with a `when`. A call that failed for some callers succeeds for them. A `Within` whose node a
+`memberReveals` row also reveals used to answer fewer rows than `ctx.db`, without an error; it now answers them all.
+A read fragment of an application table takes the table's read action, as `ctx.db.app` lists it. One under an action that
+only writes the table is refused with `wrong_action`, and is a type error on a `sql: 'read'` site. On a `sql: 'write'`
+site an action that updates or deletes the table still passes the types, for a fragment with that `use`, so look there
+for one without a `use`. Declare the endpoint under the table's read action. Nothing else in the application needs to
+change.
+
+From the release after `0.9.0-dev.113`, `fabrika app dev` runs the contract's cron jobs on their schedules while it
+serves ([Application runtime](application-runtime.md#testing-a-contract-application)). They run with the variables of your shell, under those of
+`dev/dev.env`, so a job that calls a real service now does so from your machine. Put stand-in values in `dev/dev.env` first, or start with `--no-cron`; a
+script that starts `app dev` for its own tests passes `--no-cron` too.
+
 A dimension, child or application table with a `version` column is versioned, and one with a `created_by` column has
 its writer stamped there, without `version: 'version'` or `createdBy: 'created_by'` in its policy. Those lines may go:
 the contract and its digest do not change. A table that has such a column without stating it changes at the pin raise:
@@ -149,7 +164,8 @@ An application on Cloudflare that raises its pin to 0.9:
    declares `schema: schemaFromContract(artifact)` deploys as before. Without `schema`, Control writes the approved
    contract's schema, as it already did. Without `resources`, `defineApp` names the application Worker `<app>`: an
    environment already deployed under another Worker name keeps `resources` and its name, because a Worker of a new
-   name binds a new Durable Object namespace, whose database starts empty. A local run takes its proxy and application
+   name binds a new Durable Object namespace, whose database starts empty. The deploy refuses that rename once the
+   environment runs in the object. A local run takes its proxy and application
    Worker from `composeLocalApplication` (`@fabrika/provider-cloudflare`) instead of composing them by hand. A contract
    with an SPA or link mount stages its files first, at the top of `oblaka.ts`, with
    `const assets = await stageLocalAssets(contract, import.meta.dir)`, and passes `assets` to `composeLocalApplication`.
@@ -246,6 +262,12 @@ pinned before `0.9.0-dev.14` ignores the entry. Review the scoped grants of each
 
 A table's `relationWhen` (a condition on what one relation reaches) needs `0.9.0-dev.14` or later: Control refuses to
 publish it for an application pinned to an earlier release, which would ignore it and reach more.
+
+An action declared `{ label, held: 'relation' }` ([ADR-0103](../decisions/0103-an-action-may-be-held-through-a-relation-only.md))
+needs `0.9.0-dev.114` or later, and an IAM and a Control of the same release or later: upgrade the platform, then raise the
+pin, then mark the action. The deploy that marks an action which was an ordinary one removes the stored grants of it and
+takes it out of the application's policies, and lists them, once its migrations succeeded; a role that grants it must name it under `via` first. An
+application that marks none sees no change.
 
 A webhook's `bind`, `unbind` and `setSecret` now refuse a `Ref` held through a relation, a member reveal or a secondary
 path (`conditional_binding`): bind with a `Ref` an IAM grant holds.

@@ -1,6 +1,7 @@
 // The static contract reader: every form it refuses, with its position, and the refusals it shares with the runtime.
 
 import { compileContract, ContractError, defineContract } from '@fabrika/app/contract'
+import type { TablePolicyArtifact } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
 import { CONTRACT_LIMITS, ContractSourceError, readContract, readContractSource, readTablesSource } from '../contract'
@@ -120,6 +121,21 @@ export const contract = defineServiceContract('vozka', (s) => ({ mcp: s.oauth('/
 		])
 	})
 
+	test("an action held through a relation only is read as { label, held: 'relation' }, and any other form is refused at its value", () => {
+		const declared = (written: string) =>
+			application(
+				edited("'notes.write': 'Write notes'", `'notes.write': 'Write notes', 'notes.own': ${written}`)
+					.replace("health: c.health('/healthz'),", "health: c.health('/healthz'),\n\tjobs: { tidy: c.cron('0 3 * * *', { actions: ['notes.own'] }) },"),
+			)
+		const artifact = readContractSource(declared("{ label: 'Read own notes', held: 'relation' }"))
+		expect(artifact.relationActions).toEqual(['notes.own'])
+		expect(artifact.actions['notes.own']).toBe('Read own notes')
+		expect(refusal(declared("{ label: 'Read own notes', held: 'grant' }"))).toEqual(["fabrika.contract.ts:8:117 contract held is 'grant'"])
+		expect(refusal(declared("{ label: 'Read own notes' }"))).toHaveLength(1)
+		expect(refusal(declared("{ held: 'relation' }"))).toHaveLength(1)
+		expect(refusal(declared("{ label: 'Read own notes', held: 'relation', admin: true }"))).toHaveLength(1)
+	})
+
 	test('notifications: true is read with the service worker and subscription rows (ADR-0088); false is refused at its value', () => {
 		const artifact = readContractSource(application(edited("app: 'notes',", "app: 'notes',\n\tnotifications: true,")))
 		expect(artifact.notifications).toBe(true)
@@ -131,6 +147,38 @@ export const contract = defineServiceContract('vozka', (s) => ({ mcp: s.oauth('/
 		expect(refusal(application(edited("app: 'notes',", "app: 'notes',\n\tnotifications: false,")))).toEqual([
 			'fabrika.contract.ts:7:17 contract notifications is false',
 		])
+	})
+
+	test('realtime: true is read with the rows of the live connection (ADR-0105); false is refused at its value', () => {
+		const page = edited(
+			"health: c.health('/healthz'),",
+			"health: c.health('/healthz'),\n\tapp: c.spa('/', { dir: 'dist/app', access: { member: true } }),",
+		)
+		const declared = application(edited("app: 'notes',", "app: 'notes',\n\trealtime: true,", page))
+		const tables: Readonly<Record<string, TablePolicyArtifact>> = {
+			notes: {
+				scope: { mode: 'dimension', dimension: 'note', key: 'id', container: { dimension: 'workspace', column: 'workspace_id' } },
+				actions: { read: 'notes.read', insert: null, update: null, delete: null },
+				insert: [],
+				update: [],
+				version: null,
+				createdBy: null,
+				columns: {},
+			},
+		}
+		const artifact = readContractSource(declared, tables)
+		expect(artifact.realtime).toBe(true)
+		expect(artifact.endpoints.filter((row) => row.source.kind === 'live').map((row) => row.id).sort()).toEqual([
+			'__fabrika.live.renew',
+			'__fabrika.live.socket',
+		])
+		expect(refusal(application(edited("app: 'notes',", "app: 'notes',\n\trealtime: false,")))).toEqual([
+			'fabrika.contract.ts:7:12 contract realtime is false',
+		])
+		expect('realtime' in readContractSource(application(page), tables)).toBe(false)
+		// There is nothing to hear of without a table, and nobody to hear of it without a page of a signed-in person.
+		expect(() => readContractSource(declared)).toThrow('realtime_needs_spa')
+		expect(() => readContractSource(application(edited("app: 'notes',", "app: 'notes',\n\trealtime: true,")), tables)).toThrow('realtime_needs_spa')
 	})
 
 	test('an e-mail template is refused at the string it is wrong in, and read when it is right', () => {
