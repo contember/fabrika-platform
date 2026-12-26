@@ -2029,9 +2029,10 @@ function plainOptions(value: unknown, allowed: NameSet, what: string): Readonly<
 
 /**
  * The rows an insert's conflict may update: those in the containment the insert stamped (its chain, or a top-level
- * object's own key), or every row of an application table. A conflicting row outside it is never written.
+ * object's own key) that its `Ref` holds as an update's does (`relationGate`), or every row of an application table. A
+ * conflicting row outside it is never written.
  */
-function insertedScope(context: TableContext, values: ReadonlyMap<string, Primitive | null>): OperationNode {
+function insertedScope(context: TableContext, values: ReadonlyMap<string, Primitive | null>, grant: RefGrant | undefined, now: Date): OperationNode {
 	const model = context.model
 	const columns: string[] = []
 	for (let index = 0; index < model.chain.length; index++) {
@@ -2049,12 +2050,14 @@ function insertedScope(context: TableContext, values: ReadonlyMap<string, Primit
 		}
 		terms[terms.length] = equals(model.name, name, value)
 	}
+	const gate = grant === undefined ? undefined : relationGate(context, model, grant, now)
+	if (gate !== undefined) terms[terms.length] = gate
 	return terms.length === 0 ? everything() : allOf(terms)
 }
 
 /**
  * `insert … on conflict (columns) do nothing`, and for `update` the conflicting row's update in the same transaction,
- * within the insert's own containment and the action's condition on the stored row. A row deleted between the two is
+ * within the insert's own containment, what holds its `Ref` and the action's condition, all judged on the stored row. A row deleted between the two is
  * inserted on the second try; a conflicting row the capability does not reach is a 409. Answers `{ id, version?, inserted: true }`, `{ id, version?, inserted:
  * false }` after an update, and `{ inserted: false }` when `nothing` wrote nothing.
  */
@@ -2064,6 +2067,7 @@ async function insertOnConflict(
 	transaction: Session,
 	given: ReadonlyMap<string, Primitive | null>,
 	conflict: OnConflict,
+	grant: RefGrant | undefined,
 ): Promise<Readonly<Record<string, unknown>>> {
 	const model = context.model
 	const values = boundValues(context, given)
@@ -2077,7 +2081,6 @@ async function insertOnConflict(
 		}
 		matches[matches.length] = equals(model.name, name, value)
 	}
-	const scope = conflict.mode === 'update' ? conditionedAny(model, conflict.actions, insertedScope(context, values), new Date()) : undefined
 	for (let attempt = 0; attempt < 2; attempt++) {
 		const node = insertNode(model.name, values, answer(context), conflict.columns)
 		const [row] = await transaction.run<Readonly<Record<string, unknown>>>(node, {
@@ -2089,9 +2092,11 @@ async function insertOnConflict(
 			await referenceInserted(context, run, transaction, values)
 			return { ...row, inserted: true }
 		}
-		if (scope === undefined) {
+		if (conflict.mode === 'nothing') {
 			return { inserted: false }
 		}
+		const now = new Date()
+		const scope = conditionedAny(model, conflict.actions, insertedScope(context, values, grant, now), now)
 		const where = scopedWhere(allOf(matches), scope)
 		const unchanged = updates.size === 0
 		const update = unchanged
@@ -2374,6 +2379,8 @@ export interface PreparedInsert {
 	readonly row: Map<string, Primitive | null>
 	/** The principal the insert acts for: the bound of a reveal through a secondary path is judged against it. */
 	readonly writer: string
+	/** The `Ref` the insert was given, which an update on a conflict is held through; none in an application table. */
+	readonly grant: RefGrant | undefined
 	readonly destination: RefGrant | undefined
 	readonly conflict: OnConflict | undefined
 	/** The insert action's condition when it follows a path: judged in the insert's transaction, on the rows it names. */
@@ -2409,13 +2416,13 @@ export function prepareDimensionInsert(context: TableContext, target: unknown, v
 		const judged = checkInserted(context, [grant.action], grant.principal, row)
 		// No destination to check again after the write, so a condition with a path holds nothing here.
 		narrowedDestination(context, grant, row, false)
-		return { row, writer: grant.principal, destination: undefined, conflict, judged, narrowed: [] }
+		return { row, writer: grant.principal, grant, destination: undefined, conflict, judged, narrowed: [] }
 	}
 	stampInsert(context, grant, row, scope.key, uuidv7())
 	stampChain(row, linkValues(context.model.name, context.model.chain, grant))
 	const judged = checkInserted(context, [grant.action], grant.principal, row)
 	const held = narrowedDestination(context, grant, row, true)
-	return { row, writer: grant.principal, destination: held.destination, conflict, judged, narrowed: held.narrowed }
+	return { row, writer: grant.principal, grant, destination: held.destination, conflict, judged, narrowed: held.narrowed }
 }
 
 /** An application table's insert, for an `app` capability of its insert action: a new key, no containment. */
@@ -2428,7 +2435,7 @@ export function prepareApplicationInsert(context: TableContext, capability: unkn
 	stampInsert(context, grant, row, keyOf(context.model), uuidv7())
 	const conflict = declared?.mode === 'update' ? upsertingActions(context.model, declared, row) : declared
 	const judged = checkInserted(context, conflict?.mode === 'update' ? conflict.actions : actions, grant.principal, row)
-	return { row, writer: grant.principal, destination: undefined, conflict, judged, narrowed: [] }
+	return { row, writer: grant.principal, grant: undefined, destination: undefined, conflict, judged, narrowed: [] }
 }
 
 /**
@@ -2473,7 +2480,7 @@ export function prepareChildInsert(context: TableContext, parent: unknown, value
 	stampChain(row, linkValues(context.model.name, context.model.chain, grant))
 	const judged = checkInserted(context, [grant.action], grant.principal, row)
 	const held = narrowedDestination(context, grant, row, true)
-	return { row, writer: grant.principal, destination: held.destination, conflict, judged, narrowed: held.narrowed }
+	return { row, writer: grant.principal, grant, destination: held.destination, conflict, judged, narrowed: held.narrowed }
 }
 
 const DAY_MS = 86_400_000
@@ -2798,7 +2805,7 @@ export function insertPrepared(context: TableContext, run: Runner, prepared: Pre
 		await checkRevealAssign(transaction, context, prepared.writer, prepared.row)
 		await checkMemberRevealAssign(transaction, context, prepared.writer, prepared.row)
 		await checkPathWriters(transaction, context, prepared.writer, prepared.row)
-		const written = await insertOnConflict(context, run, transaction, prepared.row, conflict)
+		const written = await insertOnConflict(context, run, transaction, prepared.row, conflict, prepared.grant)
 		// A conflict writes no new row: `nothing` reads none, and `update` is judged on the stored row.
 		if (written['inserted'] === true) {
 			await judgeInserted(transaction, context, prepared.judged, prepared.row.get(keyOf(context.model)))

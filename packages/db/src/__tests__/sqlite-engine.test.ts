@@ -1,6 +1,7 @@
 // The SQLite engine of the data layer over a bun:sqlite stand-in for a Durable Object's storage: its transactions,
 // its forms of LIKE, of the lock modifiers and of bound values, and its constraint errors. workerd itself is not here.
 
+import { Database as BunDatabase } from 'bun:sqlite'
 import { beforeEach, describe, expect, test } from 'bun:test'
 import {
 	BinaryOperationNode,
@@ -180,6 +181,71 @@ describe('like', () => {
 	})
 })
 
+describe("workerd's limit of a pattern", () => {
+	const refused = async (query: string, ...values: (string | null)[]): Promise<DatabaseError> => {
+		const error = await failure(runFixedStatement(session, query, values))
+		if (!(error instanceof DatabaseError)) throw new Error('expected a DatabaseError')
+		return error
+	}
+
+	test('a LIKE pattern of 50 bytes runs, one of 51 fails, and the error says why', async () => {
+		await insertItem(session, 'i1', 'one')
+		expect(await matching('ilike', 'x'.repeat(48))).toEqual([])
+		const error = await failure(matching('ilike', 'x'.repeat(49)))
+		expect(error).toBeInstanceOf(DatabaseError)
+		expect(error).toMatchObject({
+			sqlState: null,
+			sqliteCode: 'SQLITE_ERROR',
+			sqliteMessage: 'LIKE or GLOB pattern too complex',
+			message:
+				'the database refused the statement (SQLITE_ERROR: LIKE or GLOB pattern too complex; a Durable Object takes a LIKE or GLOB pattern of at most 50 bytes in UTF-8)',
+		})
+	})
+
+	test('it counts bytes, holds for every form of the operators, and for a pattern a statement builds', async () => {
+		const pattern = 'LIKE or GLOB pattern too complex'
+		await runFixedStatement(session, 'select 1 where ? like ?', ['a', 'é'.repeat(25)])
+		expect((await refused('select 1 where ? like ?', 'a', 'é'.repeat(26))).sqliteMessage).toBe(pattern)
+		expect((await refused("select 1 where ? not like ? escape '\\'", 'a', '%'.repeat(51))).sqliteMessage).toBe(pattern)
+		expect((await refused('select 1 where ? glob ?', 'a', '*'.repeat(51))).sqliteMessage).toBe(pattern)
+		expect((await refused("select 1 where ? like '%' || ? || '%'", 'a', 'x'.repeat(49))).sqliteMessage).toBe(pattern)
+		expect((await refused('select 1 where ? like ?', null, '%'.repeat(51))).sqliteMessage).toBe(pattern)
+	})
+
+	test('a shorter pattern matches as SQLite matches it', () => {
+		const row = storage.sql.exec(
+			"select 'abc' like 'A%' as a, 'a%c' like 'a\\%c' escape '\\' as b, 'abc' like 'a\\%c' escape '\\' as c, null like 'a' as d, 5 like '5' as e, 'abc' glob 'a*' as f, 'abc' glob 'A*' as g",
+		).toArray()
+		expect(row).toEqual([{ a: 1, b: 1, c: 0, d: null, e: 1, f: 1, g: 0 }])
+	})
+
+	test('a number matches as in a database without the limit: a whole REAL, a large integer, either side', () => {
+		const native = new BunDatabase(':memory:')
+		const values = [
+			'5',
+			'5.0',
+			'-0.5',
+			'1e300',
+			'9007199254740993',
+			'-9223372036854775808',
+			"'5.0'",
+			"'5'",
+			"'5.%'",
+			"'9007199254740993'",
+			"x'35'",
+			'null',
+		]
+		for (const text of values) {
+			for (const pattern of values) {
+				for (const operator of ['like', 'not like', 'glob']) {
+					const sql = `select ${text} ${operator} ${pattern} as matched`
+					expect({ sql, rows: storage.sql.exec(sql).toArray() }).toEqual({ sql, rows: native.query<{ matched: number | null }, []>(sql).all() })
+				}
+			}
+		}
+	})
+})
+
 describe('locks', () => {
 	test('a locked select runs without its lock modifier', async () => {
 		await insertItem(session, 'i1', 'one')
@@ -227,7 +293,7 @@ describe('binding', () => {
 	})
 })
 
-describe('constraint errors', () => {
+describe('errors', () => {
 	const SECRET = 'secret-row-value'
 
 	async function refusal(text: string, parameters: (string | null)[]): Promise<DatabaseError> {
@@ -236,11 +302,11 @@ describe('constraint errors', () => {
 			throw new Error('expected a DatabaseError')
 		}
 		expect(error.message).not.toContain(SECRET)
-		expect(error.message).not.toContain('items')
+		expect(error.sqliteMessage ?? '').not.toContain(SECRET)
 		return error
 	}
 
-	test('each constraint failure maps to its SQLSTATE, and the error names no row value', async () => {
+	test('a constraint failure maps to its SQLSTATE, and the error names no row value', async () => {
 		await runFixedStatement(session, "insert into items (id, org, title) values (?, 'o1', ?)", [SECRET, SECRET])
 		const insert = 'insert into items (id, org, title) values (?, ?, ?)'
 		expect((await refusal(insert, [SECRET, 'o1', 'other'])).sqlState).toBe('23505')
@@ -250,8 +316,66 @@ describe('constraint errors', () => {
 		expect((await refusal(insert, ['i5', 'o1', null])).sqlState).toBe('23502')
 	})
 
-	test('any other failure carries no SQLSTATE', async () => {
-		expect((await refusal(`select * from missing_${SECRET.replaceAll('-', '_')}`, [])).sqlState).toBeNull()
+	test("any other failure carries no SQLSTATE, only SQLite's code and message", async () => {
+		expect(await refusal('select * from missing', [])).toMatchObject({
+			sqlState: null,
+			sqliteCode: 'SQLITE_ERROR',
+			sqliteMessage: 'no such table: missing',
+		})
+	})
+
+	test('a message that may quote a value is left out, and the code stays', async () => {
+		expect(await refusal("select json_extract('{}', ?)", [SECRET])).toMatchObject({ sqliteCode: 'SQLITE_ERROR', sqliteMessage: null })
+	})
+
+	test("a trigger's own message is left out, whatever it starts with", async () => {
+		const triggered = new BunDatabase(':memory:')
+		triggered.run('create table notes (title text)')
+		triggered.run("create trigger refuse before insert on notes begin select raise(abort, 'CHECK constraint failed: ' || new.title); end")
+		session = sessionOf({ database: openSqlite(bunSqliteStorage(triggered)) })
+		// Also one that ends as workerd writes a code.
+		for (const title of [SECRET, `${SECRET}: SQLITE_CONSTRAINT_CHECK`]) {
+			expect(await refusal('insert into notes (title) values (?)', [title])).toMatchObject({
+				sqliteCode: 'SQLITE_CONSTRAINT_TRIGGER',
+				sqliteMessage: null,
+			})
+		}
+	})
+
+	test('a COMMIT refused for a deferred foreign key carries the SQLSTATE, code and message', async () => {
+		storage.sql.exec('create table notes (id text primary key, item text references items (id) deferrable initially deferred)')
+		const refused = await failure(session.transaction((tx) => runFixedStatement(tx, "insert into notes (id, item) values ('n1', 'missing')", [])))
+		expect(refused).toBeInstanceOf(DatabaseError)
+		expect(refused).toMatchObject({ sqlState: '23503', sqliteCode: 'SQLITE_CONSTRAINT_FOREIGNKEY', sqliteMessage: 'FOREIGN KEY constraint failed' })
+	})
+
+	test("the code and message are read from workerd's text, whichever form it has", async () => {
+		const thrown = async (message: string): Promise<unknown> => {
+			const inner = bunSqliteStorage()
+			const failing = openSqlite({
+				sql: {
+					exec: () => {
+						throw new Error(message)
+					},
+				},
+				transaction: (closure) => inner.transaction(closure),
+				transactionSync: (closure) => inner.transactionSync(closure),
+			})
+			return await failure(runFixedStatement(sessionOf({ database: failing }), 'select 1', []))
+		}
+		const unique = 'UNIQUE constraint failed: items.title'
+		expect(await thrown(`${unique}: SQLITE_CONSTRAINT`)).toMatchObject({ sqlState: '23505', sqliteCode: 'SQLITE_CONSTRAINT', sqliteMessage: null })
+		expect(await thrown(`${unique}: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)`)).toMatchObject({
+			sqlState: '23505',
+			sqliteCode: 'SQLITE_CONSTRAINT_UNIQUE',
+			sqliteMessage: unique,
+		})
+		expect(await thrown(`no such column: ${SECRET} at offset 7: SQLITE_ERROR`)).toMatchObject({ sqliteCode: 'SQLITE_ERROR', sqliteMessage: null })
+		expect(await thrown('the object was reset')).toMatchObject({
+			sqliteCode: null,
+			sqliteMessage: null,
+			message: 'the database could not run the statement',
+		})
 	})
 })
 

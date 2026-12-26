@@ -14,10 +14,12 @@ import {
 	endpointDirectory,
 	endpointMembers,
 	type EndpointMethod,
+	type EndpointRequirement,
 	parseAgentGrantScope,
 	type ProcedureChallenge,
 	type SchemaShape,
 	type Scope,
+	SESSION_REQUIRED,
 } from '@fabrika/auth-core'
 import type { Tables } from '@fabrika/db'
 import { tablePolicies } from '@fabrika/db/tables'
@@ -151,6 +153,19 @@ export interface EndpointAccessKit {
 	 */
 	anyone(endpoint: string, input: Readonly<Record<string, unknown>>): Promise<ReachOutcome>
 }
+
+/** The kit's case for a procedure that needs a live session, apart from `EndpointAccessKit`, so an own kit of that type stays one. */
+export interface LiveSessionCases {
+	/**
+	 * A `session: 'live'` procedure asked with the `px_` key of a person who holds its every action as a global grant, so
+	 * nothing but the missing session can refuse the request: `refused` only for the proxy's 403 `session_required`, which
+	 * is decided before the input is read.
+	 */
+	personalKey(endpoint: string): Promise<KeyOutcome>
+}
+
+/** What a person's own key got at a procedure that needs a live session: its refusal, or any other answer's status. */
+export type KeyOutcome = { readonly refused: true } | { readonly refused: false; readonly status: number }
 
 export interface EndpointAccessOptions {
 	/**
@@ -490,6 +505,20 @@ export const managerGrants = (
 	]
 }
 
+/** Every action a requirement asks for; any one of the contract's where being a member is enough. */
+function heldActions(requirement: EndpointRequirement, artifact: Pick<ContractArtifact, 'actions'>): readonly string[] {
+	switch (requirement.kind) {
+		case 'member':
+			return Object.keys(artifact.actions).slice(0, 1)
+		case 'action':
+			return [requirement.action]
+		case 'anyOf':
+			return requirement.actions
+		case 'capabilities':
+			return [...new Set(Object.values(requirement.capabilities).map((capability) => capability.action))]
+	}
+}
+
 /**
  * The endpoint access kit of `app`, whose data layer is `scoped(tables)`, over `postgres`. It boots `app` once, through the
  * test kit: a later kit of `app` in the same process (the next test file's) takes the application's layer over.
@@ -499,7 +528,7 @@ export function endpointAccessKit<DB, P>(
 	tables: Tables<DB, P>,
 	postgres: TestDatabase,
 	options: EndpointAccessOptions = {},
-): EndpointAccessKit {
+): EndpointAccessKit & LiveSessionCases {
 	// The objects of the files the cases seed live in memory; their rows are the application's own tables.
 	const objects = new MemoryFileObjects()
 	const { kit, standIn } = standInIamKit(servedDirectlyHeld(app), {
@@ -1148,7 +1177,7 @@ export function endpointAccessKit<DB, P>(
 	// The cases of one call: `removals` takes the removal of the application rows it seeds, which `drained` runs once
 	// the call and the runs it kicked are over. A list per call, so a concurrent case never removes the rows another
 	// was given; the cases of a file run one after another, since a row a required foreign key needed is shared.
-	const accessKitOf = (removals: (() => Promise<void>)[]): EndpointAccessKit => {
+	const accessKitOf = (removals: (() => Promise<void>)[]): EndpointAccessKit & LiveSessionCases => {
 		/** The pins of `endpoint`, whose seeded rows this call removes once it is over. */
 		const pinningOf = (endpoint: string): Pinning => ({ pins: options.pins?.[endpoint] ?? {}, removals })
 		/** No pins, and the removals of this call: for a scope a case seeds beside its endpoint's own. */
@@ -1318,6 +1347,20 @@ export function endpointAccessKit<DB, P>(
 				const { status } = await ask(row, rows.map((each) => ({ action: each.action, scope })), input, [])
 				return { status }
 			},
+			async personalKey(endpoint) {
+				const row = kit.artifact.endpoints.find((candidate) => candidate.id === endpoint)
+				if (row === undefined || row.requirement === null || row.session === undefined) {
+					throw new Error(`${endpoint} is not a procedure of the contract that declares session: 'live'`)
+				}
+				const caller = kit.testCaller(heldActions(row.requirement, kit.artifact).map((action) => ({ action })), { via: 'key' })
+				const response = await kit.fetch(row.path, {
+					method: row.method,
+					headers: { Authorization: `Bearer ${caller.key}`, ...(row.method === 'GET' ? {} : { 'Content-Type': 'application/json' }) },
+					...(row.method === 'GET' ? {} : { body: '{}' }),
+				})
+				const refused = errorType(await response.text()) === SESSION_REQUIRED && response.status === 403
+				return refused ? { refused } : { refused, status: response.status }
+			},
 			async anyone(endpoint, input) {
 				const row = kit.artifact.endpoints.find((candidate) => candidate.id === endpoint)
 				if (row?.kind !== 'public') {
@@ -1403,7 +1446,8 @@ export function endpointAccessKit<DB, P>(
 	// only then removes its application rows, which those runs may still read. Every step runs whatever failed before
 	// it, and the case's own error is thrown first.
 	const drained =
-		<A extends readonly unknown[], R>(method: (kit: EndpointAccessKit) => (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
+		<A extends readonly unknown[], R>(method: (kit: EndpointAccessKit & LiveSessionCases) => (...args: A) => Promise<R>) =>
+		async (...args: A): Promise<R> => {
 			const removals: (() => Promise<void>)[] = []
 			let outcome: { readonly ok: true; readonly value: R } | { readonly ok: false; readonly error: unknown }
 			try {
@@ -1459,6 +1503,7 @@ export function endpointAccessKit<DB, P>(
 		scoped: drained((cases) => cases.scoped),
 		global: drained((cases) => cases.global),
 		anyone: drained((cases) => cases.anyone),
+		personalKey: drained((cases) => cases.personalKey),
 		capability: drained((cases) => cases.capability),
 	})
 }

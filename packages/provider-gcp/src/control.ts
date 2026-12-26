@@ -47,6 +47,7 @@ import {
 import type { GoogleTokenSource } from '@fabrika/platform-node/google-identity'
 import {
 	abortableWait,
+	assertProxyReadsLiveSessions,
 	cancelRun,
 	type ControlProvider,
 	decodeEnvelope,
@@ -424,7 +425,9 @@ export function gcpControlProviderWith(options: GcpControlProviderOptions, build
 			checkTarget(environment)
 			gcpEnvironmentResources(environment.appId, environment.env)
 			// A placement of another installation never becomes the approved one either.
-			if (environment.namespace !== undefined) checkGcpNamespaceTarget(environment.namespace, installation)
+			if (environment.namespace === undefined) return
+			const { proxyCommitSha } = checkGcpNamespaceTarget(environment.namespace, installation)
+			assertProxyReadsLiveSessions(environment.namespace.id, access, { pinned: proxyCommitSha, current: proxySource.commitSha, repins: false })
 		},
 		resolveSource: async (input) => {
 			input.signal.throwIfAborted()

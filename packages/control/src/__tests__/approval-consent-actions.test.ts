@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { accessMap } from '../approval/access-map'
 import { classifyAccess as classifyWithFacts } from '../approval/diff'
-import { relationGrantsRefusal } from '../approval/enforcement'
+import { enforcementRefusal } from '../approval/enforcement'
 import { fragmentSource, planCoverage, plannedEntries, subjectFragmentHash } from '../approval/plans/coverage'
 import type { AccessSnapshot } from '../approval/snapshot'
 import { classifyAccess } from './helpers/access'
@@ -68,7 +68,7 @@ describe('the approval', () => {
 				.map(({ action }) => action)
 		expect(marked(asking)).toEqual(['work.write'])
 		expect(marked(ordinary)).toEqual([])
-		expect(relationGrantsRefusal(asking.contract, '0.8.4')).toBeNull()
+		expect(enforcementRefusal(asking.contract, '0.8.4')).toBeNull()
 	})
 })
 

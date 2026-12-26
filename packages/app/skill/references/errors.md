@@ -142,4 +142,8 @@ URL) from the message before it leaves. It cannot recognize personal data or a s
 A job attempt names its failure with the
 same codes and reasons: `fabrika job run` prints `job <name> failed after 1 attempt: query_refused: undeclared_reach`,
 its log line adds the text, and `kit.runJob` answers `{ status: 'failed', code, reason }`. A `DatabaseError` carries
-only the SQLSTATE: `23505` is a unique violation, `23503` a foreign key, `23502` a null in a `NOT NULL` column.
+the SQLSTATE in `sqlState`: `23505` is a unique violation, `23503` a foreign key, `23502` a null in a `NOT NULL` column.
+On Cloudflare it also carries SQLite's own code and message (`sqliteCode`, `sqliteMessage`), without a message that may
+quote a value. `LIKE or GLOB pattern too complex` there means a pattern over 50 bytes, wildcards included: a Durable
+Object takes no longer one, and the test database refuses it too. Limit the length of a search text, or compare with
+`instr(lower(column), lower(text)) > 0` in `ctx.sql`.

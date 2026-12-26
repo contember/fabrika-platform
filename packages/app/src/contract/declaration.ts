@@ -65,7 +65,7 @@ export interface BuilderFields {
 }
 
 export const BUILDER_FIELDS: Readonly<Record<Builder, BuilderFields>> = {
-	procedure: { options: ['input', 'output', 'access', 'actions', 'admission', 'limits', 'http'], owned: ['~kind', 'type'] },
+	procedure: { options: ['input', 'output', 'access', 'actions', 'admission', 'limits', 'http', 'session'], owned: ['~kind', 'type'] },
 	rpc: { options: ['callers'], owned: ['kind', 'prefix', 'procedures'] },
 	link: { options: ['spa', 'dimension', 'grants', 'issuedBy', 'maxDays', 'procedures'], owned: ['kind', 'prefix'] },
 	spa: { options: ['dir', 'access', 'browserConfig'], owned: ['kind', 'prefix'] },
@@ -245,6 +245,8 @@ export interface ProcedureDeclaration<S, Access = AccessDeclaration> extends Opt
 	readonly http?: unknown
 	/** `{ name, description, destructive?, idempotent? }`, as written; `buildArtifact` checks it (ADR-0109). */
 	readonly mcp?: unknown
+	/** `'live'`: only the session of a person signed in to a browser reaches it (ADR-0104); `buildArtifact` refuses another value. */
+	readonly session?: unknown
 	/** What a procedure of the staged kit declares off the paved road; a `defineContract` procedure has none. */
 	readonly declared?: unknown
 	/**
