@@ -438,6 +438,8 @@ export interface RuntimeParts {
 	readonly kick: (job: string) => Promise<void>
 	/** The contract's actions, sorted: what a caller document lists a pattern grant as. */
 	readonly actions: readonly string[]
+	/** Those held through a relation only, sorted: a token that carries one as a grant is refused by their endpoints. */
+	readonly relationActions: readonly string[]
 	/** The connections all public procedures of this instance hold at once, at most. */
 	readonly publicShare: InFlightShare
 	/** Whether the proxy's `X-Fabrika-Client-Ip` is the visitor's, so `ctx.client.ip` reads it. */
@@ -744,9 +746,9 @@ export class ContractRuntime {
 		}
 	}
 
-	/** What a static endpoint is served with: the same token check, files and actions as every other endpoint. */
+	/** What a static endpoint is served with: the same token check and files as every other endpoint. */
 	#staticParts(): StaticParts {
-		return { verification: this.#parts, assets: this.#parts.assets, actions: this.#parts.actions }
+		return { verification: this.#parts, assets: this.#parts.assets }
 	}
 
 	/** Token, caller kind, requirement, then admission. */

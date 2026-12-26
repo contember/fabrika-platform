@@ -32,6 +32,7 @@ export {
 	type AppScopeRow,
 	type DelegatedEndpointRow,
 	type LinkMountRow,
+	type RelationOnlyRemoval,
 	type RoleRow,
 } from './repositories/app-schema'
 export {
@@ -83,6 +84,7 @@ export {
 	OAuthRegistryRepository,
 	type RegistryEvents,
 } from './repositories/oauth-registry'
+export { RefusedWriteError, RelationOnlyActionError, type StoredActions } from './repositories/ordinary-actions'
 export { PasskeyRepository, type PasskeyRow } from './repositories/passkeys'
 export { PasswordPolicyRepository, type PasswordPolicyRow } from './repositories/password-policy'
 export { PrincipalRepository, type PrincipalRow, type PrincipalStatus, principalStatus } from './repositories/principals'
@@ -139,8 +141,8 @@ export interface IamRepositories {
 
 /**
  * The portable repository bundle. A composition root may replace one complete capability. `dialect` picks how a
- * guarded change writes its record (`AuditWriter`) and whether a mint prefetches its reads (`MintReadRepository`);
- * everything else is the same SQL on both engines. On D1 `mintToken` and `mintFromKey` read through
+ * guarded change writes its record (`AuditWriter`), whether a mint prefetches its reads (`MintReadRepository`) and which
+ * rows a write locks; everything else is the same SQL on both engines. On D1 `mintToken` and `mintFromKey` read through
  * `MintReadRepository`'s own SQL, so a replaced principals, grants, credentials, sessions, workloads, terminals or
  * app-schema capability is not consulted for what that batch carries: a root that replaces one replaces `mintReads` too.
  */
@@ -152,7 +154,7 @@ export function createIamRepositories(
 	const writer = new AuditWriter(db, dialect)
 	const appSchema = replacements.appSchema ?? new AppSchemaRepository(db, writer)
 	return {
-		device: replacements.device ?? new DeviceAuthorizationRepository(db),
+		device: replacements.device ?? new DeviceAuthorizationRepository(db, dialect),
 		principals: replacements.principals ?? new PrincipalRepository(db, writer),
 		grants: replacements.grants ?? new GrantRepository(db, writer),
 		grantRequests: replacements.grantRequests ?? new GrantRequestRepository(db, writer),

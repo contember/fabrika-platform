@@ -413,11 +413,32 @@ export interface RoleDto extends RoleDef {
  */
 export type PutAppSchemaRequest = AppSchema
 
+/** What a reconcile took from one grant or custom policy: actions the schema now holds through a relation only. */
+export interface RelationOnlyRemovalDto {
+	kind: 'grant' | 'policy'
+	/** The grant's id, or the policy's key. */
+	id: string
+	/** The grant's principal; null for a policy. */
+	principalId: string | null
+	/** The actions taken away. */
+	actions: string[]
+	/** What the grant or policy still names; a grant left naming nothing is deleted. */
+	left: string[]
+}
+
+/** PUT schema response: the reconciled vocabulary, and what it took from stored grants and policies, when anything. */
+export interface PutAppSchemaResponse extends AppSchemaDto {
+	relationOnlyRemovals?: RelationOnlyRemovalDto[]
+}
+
 /** GET schema response — the app's scopes, actions, and origin='app' roles. */
 export interface AppSchemaDto {
 	app: string
 	scopes: AppScopeDef[]
+	/** The actions a grant, a policy or a key may name. */
 	actions: AppActionDef[]
+	/** The actions held through a relation only, which a role gives under `via`; absent when the app declares none. */
+	relationActions?: AppActionDef[]
 	/** role_key -> def, origin='app' only (reconciled from code). */
 	roles: Record<string, RoleDef>
 	/** Share-link mounts; absent when the app declares none. */

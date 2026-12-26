@@ -1,9 +1,9 @@
 // Authority an artifact states that an older framework release would not enforce or run (ADR-0062): a relation, a
-// role's `via`, a table's `confers`, `when`, `relationWhen` or `access`. The reader of the current minor reads them from any release of
-// that minor, so a deploy of a release before the first one that enforces them is refused before anything publishes.
+// role's `via`, a table's `confers`, `when`, `relationWhen` or `access`, an action held through a relation only. The
+// reader of the current minor reads them from any release of that minor, so a deploy of a release before the first one that enforces them is refused before anything publishes.
 
 import type { ContractArtifact } from '@fabrika/auth-core'
-import { RELATION_GRANTS_SINCE, RELATION_WHEN_SINCE } from './floors'
+import { RELATION_ACTIONS_SINCE, RELATION_GRANTS_SINCE, RELATION_WHEN_SINCE } from './floors'
 import { comparePrecedence, FRAMEWORK_PACKAGE, parseRelease, type Release } from './readers'
 
 /** The fields of a contract one floor guards, as `field` or `field of name`. */
@@ -26,7 +26,12 @@ export function relationFloors(contract: ContractArtifact): FloorFields[] {
 		if (table.relationWhen !== undefined && Object.keys(table.relationWhen).length > 0) relationWhen.push(`relationWhen of table ${name}`)
 		if (table.access !== undefined && Object.keys(table.access).length > 0) relationWhen.push(`access of table ${name}`)
 	}
-	return [{ since: RELATION_GRANTS_SINCE, fields: grants }, { since: RELATION_WHEN_SINCE, fields: relationWhen }]
+	const relationOnly = (contract.relationActions ?? []).map((action) => `relation-only action ${action}`)
+	return [
+		{ since: RELATION_GRANTS_SINCE, fields: grants },
+		{ since: RELATION_WHEN_SINCE, fields: relationWhen },
+		{ since: RELATION_ACTIONS_SINCE, fields: relationOnly },
+	]
 }
 
 /** Every field of `contract` that some floor guards. */

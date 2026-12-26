@@ -44,6 +44,7 @@ import type { FileScanner, ScanVerdict } from '../files/scan'
 import { bytesAreOfType, SNIFF_BYTES } from '../files/sniff'
 import type { ApplicationEnvironment, ContractImplementation } from '../implement/implement'
 import type { TestCaller, TestGrant } from './caller'
+import { servedDirectlyHeld } from './direct-holds'
 import { standInIamKit } from './kit'
 import { scopeTypeOf } from './policy-isolation'
 import { sampleFile } from './sample-file'
@@ -489,7 +490,7 @@ export function endpointAccessKit<DB, P>(
 ): EndpointAccessKit {
 	// The objects of the files the cases seed live in memory; their rows are the application's own tables.
 	const objects = new MemoryFileObjects()
-	const { kit, standIn } = standInIamKit(app, {
+	const { kit, standIn } = standInIamKit(servedDirectlyHeld(app), {
 		database: postgres.database,
 		files: objects,
 		scanner: cleanScanner,

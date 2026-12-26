@@ -697,6 +697,14 @@ vocabulary (`packages/db/CLAUDE.md`).
   the Worker adapter's runtime per environment and a retried boot each have their own. Tests mint through an
   issuer of their own. Never export a runtime's mint, nor a handle on the running request beyond
   `isActiveRequest` (`capability-mint.test.ts`). The checker refuses an application import of `boot`.
+- **An action held through a relation only is refused twice when it arrives as a grant** (ADR-0103). `authorize`
+  (`request-checks.ts`) answers 403 `relation_only` before any read for an endpoint of the action, and hands every other
+  endpoint the token's entries without it, so read a caller's permissions from `Caller.perms`, never from the token again.
+  The mint has the same lock (`createCapabilityIssuer(relationActions)`): outside a job a capability of the action carries
+  a relation and no value, container, reveal or path. The contract refuses it in every place `relation-actions.ts` lists,
+  an application table among them, since a scoped endpoint reads every row of one with its own action. `testKit` keeps the
+  rule; the generated isolation cases boot `directlyHeld` of the contract (`testing/direct-holds.ts`), because each of
+  their callers holds one action in one scope.
 - **A capability's facts are frozen at mint, and every resolution is a fresh copy.**
   The chain is stored as frozen pairs, copied into a new `Map` through built-ins
   captured at load, and `resolve` returns a new frozen grant each time. Whoever
