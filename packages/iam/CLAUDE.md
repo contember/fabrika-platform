@@ -638,7 +638,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   and `createUser` refuses a bootstrap mailbox before any lookup (its principal may not exist yet). The mailbox stays in
   `principals.email`, the provider's other attributes in `scim_users`, never `principals.external_id`. A mailbox move
   revokes the sessions, spends the password actions and switches password login off in its own group
-  (`mailboxMoveChanges`): a reset mailed to the new address must not open the account. `active=false` and DELETE
+  (`mailboxMoveChanges`): a reset mailed to the new address must not open the account. A refused move leaves all of that
+  and ends signing in by mail alone (`saveUser`, `disableEmailSignIn`), as a sign-in does whose mailbox somebody else
+  holds (`resolveUserPrincipal`): the provider no longer vouches for the present address (ADR-0102). `active=false` and DELETE
   (`deprovisionChanges`) disable the principal and revoke its sessions, own `px_` keys and OAuth grants and spend its
   password actions in one audited group, after the principal lock. `active` is written only when it differs from what
   the write read (`activityStatements`); an enabling revokes the same set again and meets the `credentials` mode as a

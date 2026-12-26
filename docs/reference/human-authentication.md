@@ -173,13 +173,14 @@ password, and it is off by default.
 | `FABRIKA_IAM_EMAIL_SESSION_DAYS`    | `90`       | How long a session lasts after the person's last visit, 1 to 365 whole days.                               |
 
 They are set where `FABRIKA_IAM_OIDC_SESSION_HOURS` is (above): on Zerops as variables of the `iam` service, on
-Cloudflare as deploy variables of IAM's Worker. IAM reads them at boot, and a value it does not know fails the boot.
+Cloudflare as deploy variables of IAM's Worker, which an installation's generated workflow does not pass yet. IAM reads
+them at boot, and a value it does not know fails the boot.
 
 Turning the method on lets nobody in by itself. Each person needs a permission of their own
 (`principals.email_sign_in_at`), as with a password; no interface of IAM gives it yet. Turning it off, or narrowing it
 to external people, ends the sessions it opened at their next use; the permissions stay for when it is on again. A
-person loses the permission, with their sign-ins by mail and the messages still open, when the identity provider moves
-them to another mailbox and when they are promoted from external to internal.
+person loses the permission, with their sign-ins by mail and the messages still open, when the identity provider names
+another mailbox for them and when they are promoted from external to internal.
 
 ### What the person sees
 
@@ -230,7 +231,8 @@ limits of its own, and so does asking for a new message from a link that arrived
 close the link, and their page looks like the one after a wrong code. Refused codes count towards the unusual sign-in
 activity an administrator sees.
 
-Which clients IAM sees is the installation's `CLIENT_ADDRESS_HEADER`. Without it no limit of one client address applies.
+Which clients IAM sees is the installation's `CLIENT_ADDRESS_HEADER`. Without it no limit of one client address applies,
+so one client can use up the day's messages and codes of an address.
 
 ### How long it lasts
 
@@ -241,7 +243,9 @@ factor is asked for after the link and after the code.
 
 "Sign out everywhere", disabling the person and moving their mailbox also end the messages already sent, and a sign-in
 that still waits for its second factor. An identity provider moves the mailbox over SCIM, or at a sign-in that names
-another address; the permission then goes with the old one.
+another address; the permission then goes with the old one. It goes too, with the sign-ins by mail, when another account
+holds the new address: the person keeps the old one, SCIM is answered 409, and the audit log says `iam.email_sign_in.disable`
+with the cause `mailbox_move_refused`.
 
 ## Two-step sign-in for administrators
 

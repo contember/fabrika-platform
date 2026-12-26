@@ -102,8 +102,8 @@ whose sign-in is still asked for a second factor or on its way to its session.
   them on the attempt and sending the mail happen after the answer. A code for an attempt that names nobody is computed,
   compared and refused like a wrong one. A browser that already signed somebody in has IAM read that person first,
   whatever address is typed, so its answers say at most that the address is the one its sign-in page already offers.
-- The message says what the page does not: a person who may use the method gets the link and the code; an invited one
-  their invitation again; a known one who signs in another way is told which way, with no link; an unknown address and a
+- The message says what the page does not: a person who may use the method gets the link and the code; a known one who
+  signs in another way is told which way, with no link; an unknown address, even one with an open invitation, and a
   disabled person get nothing.
 
 ### The limits
@@ -117,7 +117,8 @@ the last day. So strangers who exhaust an address' limits do not lock its owner 
 a new one while they have such a link.
 
 An installation may not see its clients' addresses. All of them then share 300 requests in 15 minutes, and the counts of
-one client, for an address and for codes, do not exist.
+one client, for an address and for codes, do not exist: one client can use up an address' 20 messages for the day, and its
+20 codes.
 
 ### How long it lasts
 
@@ -127,7 +128,11 @@ one client, for an address and for codes, do not exist.
   it up to the 365 days: the row decides, not the cookie.
 - **It ends with the mailbox that opened it.** When the identity provider names another mailbox for a person, over SCIM
   or at a sign-in, the permission, the sessions of this method and the open messages end: they were for whoever reads
-  the old one.
+  the old one. They end too when IAM cannot give the person the new mailbox, because another principal holds it: a
+  sign-in goes on with the old address and SCIM answers 409, but the provider no longer vouches for that address. IAM
+  ends the three in a transaction of their own, with an audit record when any of them was there, and a sign-in or a SCIM
+  request that cannot write it fails. SCIM ends them for every refused write that names another mailbox, whatever
+  refused it: a provider often sends the address as the `userName` too, and then that collides first.
 - **It ends with a promotion.** Making an external person internal ([ADR-0051](0051-external-principals.md)) ends the
   same three, because an internal person may reach more. An administrator gives the permission anew where the method is
   on for everyone.
@@ -161,7 +166,8 @@ method this release does not know opens nothing.
   client address has 100 tries however many accounts there are, 1 in a million a day. Each guessed account gets 4
   messages a day it did not ask for, and the refusals count towards the sign-in signals, so a rise is visible. A
   confirmed second factor stops a guess that hits.
-- **Somebody with 4 client addresses can use up an address' messages for the day.** That keeps the owner out of browsers
+- **Somebody with 4 client addresses can use up an address' messages for the day**, and with one where IAM sees no client
+  addresses. That keeps the owner out of browsers
   that do not know them, unless they hold a link of the last day, and not out of the ones that do.
 - A person talked into reading their code to someone who asked for it signs that someone in; the message asks them never
   to, and the link's page says which browser asked and when.
@@ -186,8 +192,8 @@ An application's proxy from before this release does not know that a session end
 application's cookie of a "not my computer" sign-in for its 8 hours. An application may word the message (`signIn` in its
 `mail`) only once its installation's IAM runs this release: an older one refuses the kind it does not know.
 
-Switching the method on takes the new variables, which an installation's workflow passes after `platform init` runs
-again on Cloudflare, or which are set on the `iam` service elsewhere.
+Switching the method on takes the new variables. They are set on the `iam` service, and on Cloudflare they are deploy
+variables of IAM's Worker, which an installation's generated workflow does not pass yet.
 
 ## Alternatives considered
 
