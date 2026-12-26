@@ -9,6 +9,7 @@ import { approvedAccess, approvedSnapshot } from '../approval/snapshot'
 import { importDumpKeys, importUploadEnds } from '../data-import'
 import { recordedFilesLocation } from '../data-operations'
 import { requireDataEnvironment } from './backup-schedule'
+import { refuseOperatorDatabase } from './data-operation-result'
 import type { DataUseCaseContext } from './data-operations'
 import { fail } from './domain'
 
@@ -19,6 +20,7 @@ export async function dataImportUploadUseCase(
 	await requireDataEnvironment(c, CONTROL_ACTIONS.DATA_MANAGE, input.appId, input.env)
 	const appEnv = await c.repositories.registry.getAppEnv(input.appId, input.env)
 	if (appEnv === null) fail(404, 'app env not found')
+	await refuseOperatorDatabase(c.repositories, input.appId, input.env)
 	if (appEnv.protected === 1) fail(409, 'the environment is protected: no dump is imported into a protected environment')
 	const files = c.files
 	const uploads = c.dumpUploads

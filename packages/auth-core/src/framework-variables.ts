@@ -20,6 +20,12 @@ export const FABRIKA_TOKEN_KEYS = 'FABRIKA_TOKEN_KEYS'
  * sender still signs older subscriptions with. Written only for a contract that declares notifications.
  */
 export const FABRIKA_PUSH_KEYS = 'FABRIKA_PUSH_KEYS'
+/**
+ * The keys an environment signs with what an open page may hear about (ADR-0105): 32 random bytes each, base64url
+ * without padding, joined by `,`, the signing key first, then each retired key that grants still in use were signed
+ * with. Written only for a contract that declares realtime.
+ */
+export const FABRIKA_LIVE_KEYS = 'FABRIKA_LIVE_KEYS'
 /** The environment's canonical origin (`https://crm.example`), which `ctx.url` builds absolute links on. */
 export const FABRIKA_APP_ORIGIN = 'FABRIKA_APP_ORIGIN'
 /** The digests of the environment's ops keys, which the object checks Control's key against (`parseOpsKeyDigests`, ADR-0069). */
@@ -38,6 +44,52 @@ export const FABRIKA_APPLICATION_OBJECTS = 'FABRIKA_APPLICATION_OBJECTS'
  * whenever it asks for one of the environment's objects. Cloudflare applies it only when it creates the object.
  */
 export const FABRIKA_APPLICATION_LOCATION_HINT = 'FABRIKA_APPLICATION_LOCATION_HINT'
+
+/**
+ * The data jurisdiction every Durable Object of the environment lies in on Cloudflare (`parseApplicationJurisdiction`,
+ * ADR-0113): `eu`, or `none`. A platform that knows no jurisdiction writes nothing, which reads as `none`.
+ */
+export const FABRIKA_APPLICATION_JURISDICTION = 'FABRIKA_APPLICATION_JURISDICTION'
+
+/** The value for objects in no jurisdiction. */
+export const NO_APPLICATION_JURISDICTION = 'none'
+
+/** The jurisdictions this release can keep an environment's objects in. */
+export const APPLICATION_JURISDICTIONS = ['eu'] as const
+
+export type ApplicationJurisdiction = (typeof APPLICATION_JURISDICTIONS)[number]
+
+/**
+ * `FABRIKA_APPLICATION_JURISDICTION`, or `null` for none. Any other value throws, unlike a location hint: ignoring it
+ * would open another object, with an empty database, outside the jurisdiction.
+ */
+export function parseApplicationJurisdiction(value: unknown): ApplicationJurisdiction | null {
+	if (value === undefined || value === NO_APPLICATION_JURISDICTION) return null
+	const known = APPLICATION_JURISDICTIONS.find((jurisdiction) => jurisdiction === value)
+	if (known === undefined) {
+		throw new Error(`${FABRIKA_APPLICATION_JURISDICTION} names no jurisdiction this framework release knows; upgrade the application's framework`)
+	}
+	return known
+}
+
+/**
+ * Set on the Worker of an application environment that Control took offline where its object's maintenance cannot (on
+ * Cloudflare, an environment on Postgres through Hyperdrive, ADR-0065 §10): the Worker answers every request but its
+ * static files 503 and its job object runs nothing. Control writes it as `SUSPENDED_VALUE`; a deploy writes it again
+ * while the suspension is recorded, and removes it otherwise.
+ */
+export const FABRIKA_SUSPENDED = 'FABRIKA_SUSPENDED'
+
+/** The value Control writes under `FABRIKA_SUSPENDED`. */
+export const SUSPENDED_VALUE = '1'
+
+/**
+ * Whether the environment holds a suspension: any value but an absent or empty one, so a value this release does not
+ * know keeps the environment offline rather than serving it.
+ */
+export function isSuspended(value: unknown): boolean {
+	return typeof value === 'string' ? value.trim() !== '' : value !== undefined && value !== null
+}
 
 /** The location hints a Durable Object takes (`locationHint`), a superset of R2's. */
 export const APPLICATION_LOCATION_HINTS = ['wnam', 'enam', 'sam', 'weur', 'eeur', 'apac', 'oc', 'afr', 'me'] as const
@@ -121,13 +173,16 @@ export const FRAMEWORK_VARIABLE_NAMES = [
 	FABRIKA_SOURCE_MAP_UPLOAD_KEY,
 	FABRIKA_TOKEN_KEYS,
 	FABRIKA_PUSH_KEYS,
+	FABRIKA_LIVE_KEYS,
 	FABRIKA_APP_ORIGIN,
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_EGRESS_REFUSED_HOSTS,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
 	FABRIKA_APPLICATION_LOCATION_HINT,
+	FABRIKA_APPLICATION_JURISDICTION,
 	FABRIKA_FILE_RETENTION_DAYS,
+	FABRIKA_SUSPENDED,
 ] as const
 
 export type FrameworkVariableName = (typeof FRAMEWORK_VARIABLE_NAMES)[number]
@@ -267,4 +322,20 @@ const PLATFORM_TRANSPORT_VARIABLES: ReadonlySet<string> = new Set(
 /** Whether `name` carries a platform receiver's URL or key, as `platformTransportVariables` names them. */
 export function isPlatformTransportVariable(name: string): boolean {
 	return PLATFORM_TRANSPORT_VARIABLES.has(name)
+}
+
+/**
+ * The name of the application secret that holds a Postgres database's provisioning URL (`database.provisioningSecret` of
+ * a Cloudflare `defineApp`), as a stored access snapshot and a runner job carry it: upper case, digits and `_`, at most
+ * 128 characters. Both parse it with this pattern, so a name that fails it must never be written: see
+ * `isProvisioningSecretName`.
+ */
+export const PROVISIONING_SECRET_NAME = /^[A-Z][A-Z0-9_]{0,127}$/
+
+/**
+ * Whether `name` may name the provisioning secret: it matches `PROVISIONING_SECRET_NAME` and is not the framework's
+ * `FABRIKA_*`. The config, the static read and Control's snapshot refuse any other name before it is published.
+ */
+export function isProvisioningSecretName(name: string): boolean {
+	return PROVISIONING_SECRET_NAME.test(name) && !name.startsWith('FABRIKA_')
 }

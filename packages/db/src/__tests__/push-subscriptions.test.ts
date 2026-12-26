@@ -4,7 +4,7 @@
 // reaches only the caller's own row. SQLite always runs (a bun:sqlite stand-in for a Durable Object's storage); Postgres
 // skips cleanly when FABRIKA_TEST_POSTGRES_URL is unset.
 
-import { openPostgres } from '@fabrika/db/postgres'
+import { openTestPostgres } from '@fabrika/db/testing'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { type Database, type Session, sessionOf } from '../database'
@@ -217,7 +217,7 @@ describe('Postgres', () => {
 		if (!hasPostgres) return
 		const framework = FRAMEWORK_MIGRATIONS.map((file) => file.sql).join('\n')
 		await admin((sql) => sql.unsafe(`create schema ${schema}; set search_path to ${schema}; ${framework}`))
-		postgres = openPostgres({ url, schema, max: 4 })
+		postgres = openTestPostgres({ url, schema, max: 4 })
 	})
 	beforeEach(async () => {
 		if (!hasPostgres) return

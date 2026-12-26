@@ -107,6 +107,55 @@ describe('app build for a contract application', () => {
 		})
 	})
 
+	const POSTGRES_CONFIG =
+		"import { defineApp } from '@fabrika/provider-cloudflare'\n\nexport default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: 'NOTES_DB' } })\n"
+	const SQLITE_CONFIG = "import { defineApp } from '@fabrika/provider-cloudflare'\n\nexport default defineApp({ id: 'notes' })\n"
+
+	test('writes the Postgres entry on Cloudflare only when the deploy asks for it, and refuses otherwise', async () => {
+		await withRoot(true, async (config, root) => {
+			writeFileSync(config, POSTGRES_CONFIG)
+			await expect(runCli(['app', 'build', `--config=${config}`])).rejects.toThrow(
+				"keeps the application's data in Postgres through Hyperdrive, and the deploy did not ask for --database=postgres: the platform deploying it composes no database. Upgrade the platform to release",
+			)
+			expect(existsSync(join(root, 'fabrika'))).toBe(false)
+			await runCli(['app', 'build', `--config=${config}`, '--database=postgres'])
+			expect(readFileSync(join(root, 'fabrika', 'entry.generated.ts'), 'utf8')).toBe(generatedEntry('cloudflare-postgres'))
+		})
+	})
+
+	test('refuses --database=postgres for an application on its SQLite, and on Zerops, and a second or unknown value', async () => {
+		await withRoot(true, async (config, root) => {
+			writeFileSync(config, SQLITE_CONFIG)
+			await expect(runCli(['app', 'build', `--config=${config}`, '--database=postgres'])).rejects.toThrow(
+				"chooses no Postgres database; the application runs on its Durable Object's SQLite",
+			)
+			await expect(runCli(['app', 'build', `--config=${config}`, '--database=mysql'])).rejects.toThrow('--database=mysql: expected sqlite or postgres')
+			await expect(runCli(['app', 'build', `--config=${config}`, '--database=sqlite', '--database=postgres'])).rejects.toThrow(
+				'--database=: give it once',
+			)
+			expect(existsSync(join(root, 'fabrika'))).toBe(false)
+			// The SQLite entry stays what it was, asked for or not.
+			await runCli(['app', 'build', `--config=${config}`, '--database=sqlite'])
+			expect(readFileSync(join(root, 'fabrika', 'entry.generated.ts'), 'utf8')).toBe(generatedEntry('cloudflare'))
+		})
+		await expect(runCli(['app', 'build', '--env=prod', `--config=${zeropsConfig}`, '--database=postgres'])).rejects.toThrow(
+			'--database chooses the database of an application on Cloudflare only',
+		)
+	})
+
+	test('refuses a config whose loaded database the static read does not see', async () => {
+		await withRoot(true, async (config, root) => {
+			writeFileSync(
+				config,
+				"import { defineApp } from '@fabrika/provider-cloudflare'\n\nconst database = { kind: 'postgres' as const, provisioningSecret: 'NOTES_DB' }\nexport default defineApp({ id: 'notes', ...(true ? { database } : {}) })\n",
+			)
+			await expect(runCli(['app', 'build', `--config=${config}`, '--database=postgres'])).rejects.toThrow(
+				'names a `database` when it loads, and the static read that Control, the checker and the build share does not see it',
+			)
+			expect(existsSync(join(root, 'fabrika'))).toBe(false)
+		})
+	})
+
 	test('still refuses app build on Cloudflare for an application without a contract', async () => {
 		await withRoot(false, async (config, root) => {
 			await expect(runCli(['app', 'build', '--provider=cloudflare', `--config=${config}`])).rejects.toThrow(
@@ -170,6 +219,23 @@ describe('installation capabilities', () => {
 		await expect(runCli(['platform', 'upgrade', '--provider=cloudflare'])).rejects.toThrow(
 			'cloudflare installation does not support `platform upgrade`',
 		)
+	})
+
+	test('refuses every command of a provider that cannot hold the data jurisdiction the installation states', async () => {
+		const root = mkdtempSync(join(import.meta.dir, '.tmp-cli-'))
+		const before = process.env['GITHUB_WORKSPACE']
+		process.env['GITHUB_WORKSPACE'] = root
+		try {
+			const deploy = (provider: string) => runCli(['platform', 'deploy', `--provider=${provider}`, '--source-dir=fixture-checkout'])
+			await expect(deploy('zerops')).rejects.toThrow('FABRIKA_ZEROPS_PROJECT_ID')
+			writeFileSync(join(root, 'data-jurisdiction.json'), '{"jurisdiction":"eu"}')
+			await expect(deploy('zerops')).rejects.toThrow('zerops: this installation states a data jurisdiction in data-jurisdiction.json')
+			await expect(deploy('cloudflare')).rejects.toThrow('Missing --runner-config')
+		} finally {
+			if (before === undefined) delete process.env['GITHUB_WORKSPACE']
+			else process.env['GITHUB_WORKSPACE'] = before
+			rmSync(root, { recursive: true, force: true })
+		}
 	})
 
 	test('forwards a value-less provider flag verbatim, `--yes` included', async () => {

@@ -168,7 +168,7 @@ describe("a rollback deploy updates the application's Durable Object code at onc
 		])
 	})
 
-	test("a refused code update names Cloudflare's reason and never the token; the rollback still succeeds", async () => {
+	test("a refused code update names the status and Cloudflare's code, never its message or the token; the rollback still succeeds", async () => {
 		const api = cloudflare({
 			answer: (_url, method) =>
 				method === 'POST'
@@ -177,7 +177,7 @@ describe("a rollback deploy updates the application's Durable Object code at onc
 		})
 		expect(await api.deploy({ rollback: true })).toEqual({ state: 'succeeded' })
 		expect(api.logs).toEqual([
-			'rollback: the immediate Durable Object code update failed (cloudflare: deploying prod-notes with an immediate code update failed: 10000 Authentication error); the objects take the rollback up within 300 s',
+			'rollback: the immediate Durable Object code update failed (cloudflare: deploying prod-notes with an immediate code update failed (HTTP 403, Cloudflare error 10000)); the objects take the rollback up within 300 s',
 		])
 		expect(api.logs.join('\n')).not.toContain(TOKEN)
 	})

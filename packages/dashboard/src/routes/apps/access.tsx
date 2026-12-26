@@ -6,6 +6,7 @@ import { DeviationsSection } from '../../components/app-detail/DeviationsSection
 import { SurfaceSection } from '../../components/app-detail/SurfaceSection'
 import { ToolsSection } from '../../components/app-detail/ToolsSection'
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
+import { reloadable } from '../../components/Reloadable'
 import { EmptyState } from '../../components/Table'
 import { api } from '../../lib/api'
 import { readRoleHolders, roleHoldersTarget } from '../../lib/role-holders'
@@ -30,7 +31,7 @@ export default createPage()
 		return { ...frame, selfAdmin, peopleApps, holders, published }
 	})
 	.route('/apps/:id/access/:env')
-	.render(({ data, params, invalidate }) => {
+	.render(reloadable(({ data, params, invalidate }) => {
 		const { app, envs, selfAdmin, peopleApps, holders, published } = data
 		const states = useEnvironmentStates(envs)
 		const env = envs.find((candidate) => candidate.env === params.env)
@@ -66,4 +67,4 @@ export default createPage()
 				<AdminAccessSection state={selfAdmin} onDone={invalidate} />
 			</AppFrame>
 		)
-	})
+	}))

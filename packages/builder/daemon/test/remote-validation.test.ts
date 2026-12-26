@@ -21,6 +21,16 @@ test('remote projections keep exact identities, finite recursive JSON and forwar
 		requirement: null,
 		notes: [],
 	}
+	const live: SurfaceEndpointDto = {
+		id: '__fabrika.live.socket',
+		method: 'GET',
+		path: '/__fabrika/live/socket',
+		kind: 'live',
+		reach: 'human',
+		callers: ['human'],
+		requirement: 'who are members',
+		notes: [],
+	}
 	const envelope = { provider: 'zerops', version: 0, payload: { list: [null, true, 'x', 1.5] } }
 	const environment = {
 		appId: ' app ',
@@ -37,7 +47,7 @@ test('remote projections keep exact identities, finite recursive JSON and forwar
 		approvalSettings: PERMISSIVE_SETTINGS,
 		publishedRunId: null,
 		deviationSubjects: [{ subject: 'Endpoint `api.notes.summary`', steps: ['declares raw SQL (`read`)'] }],
-		surface: [health],
+		surface: [health, live],
 		namespaceId: null,
 		provider: 'zerops',
 		target: envelope,

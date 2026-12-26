@@ -572,7 +572,10 @@ describe('the hand-off', () => {
 		const clientSecret = 'oidc-client-secret-that-must-never-be-printed'
 
 		await fixture.run({
-			authentication: { passwordEnabled: false, oidc: { issuer: 'https://idp.example.com', clientId: 'fabrika-console', clientSecret } },
+			authentication: {
+				passwordEnabled: false,
+				oidc: { issuer: 'https://idp.example.com', clientId: 'fabrika-console', clientSecret, requiredClaims: '{"hd":"example.com"}' },
+			},
 		})
 
 		const iam = fixture.zerops.env('iam')
@@ -582,7 +585,8 @@ describe('the hand-off', () => {
 			iam.get('OIDC_ISSUER'),
 			iam.get('OIDC_CLIENT_ID'),
 			iam.get('OIDC_CLIENT_SECRET'),
-		]).toEqual(['true', 'false', 'https://idp.example.com', 'fabrika-console', clientSecret])
+			iam.get('OIDC_REQUIRED_CLAIMS'),
+		]).toEqual(['true', 'false', 'https://idp.example.com', 'fabrika-console', clientSecret, '{"hd":"example.com"}'])
 		expect([...fixture.zerops.sensitive('iam')].sort()).toEqual(
 			[...(GENERATED_SECRET_KEYS.get('iam') ?? []), ...derivedSecretKeys('iam'), 'OIDC_CLIENT_SECRET'].sort(),
 		)
@@ -985,6 +989,11 @@ describe('the argument surface', () => {
 			passwordEnabled: true,
 			oidc: { issuer: 'https://idp.example.com', clientId: 'fabrika-console', clientSecret: 'client-secret' },
 		})
+		const claims = '{"hd":"example.com"}'
+		expect(parsePlatformInstallArgs(oidc, { ...secret, FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: claims }).authentication.oidc?.requiredClaims).toBe(claims)
+		expect(() => parsePlatformInstallArgs(oidc, { ...secret, FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: 'example.com' })).toThrow(
+			'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS must be a JSON object',
+		)
 		expect(
 			parsePlatformInstallArgs([...base, '--auth-methods=oidc'], {
 				...secret,

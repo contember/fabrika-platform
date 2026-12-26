@@ -21,6 +21,7 @@ export const COUNTED_LOGIN_REFUSALS: Readonly<Record<LoginRefusal, 'account' | '
 	oidc_invalid_state: null,
 	oidc_code_exchange_failed: null,
 	oidc_invalid_id_token: null,
+	oidc_claim_mismatch: null,
 	oidc_not_admitted: null,
 	oidc_disabled: null,
 	oidc_unknown_principal: null,

@@ -389,6 +389,7 @@ function relationActionSuite(backend: () => Backend): void {
 				label: `eva-${seq}@example.test`,
 				ptype: 'user',
 				email: `eva-${seq}@example.test`,
+				aff: 'internal',
 				session: true,
 			}
 			const entry = { action: 'mail.read', scope: null, source: 'grant' }

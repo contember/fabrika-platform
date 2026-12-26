@@ -28,6 +28,29 @@ const projects = app.group({ callers: ['human'] }, (r) => ({
 		access: { action: 'projects.read', over: 'project' },
 	})
 		.handle(async ({ ctx }) => ({ ids: (await ctx.db.within.projects.list()).items.map((row) => row.id).sort() })),
+	/** The same projects in the application's own SQL: a search in one of them, and in every one the caller reads. */
+	search: r.query({
+		input: z.strictObject({ text: z.string() }),
+		output: z.strictObject({ ids: z.array(z.string()) }),
+		access: { action: 'projects.read', over: 'project' },
+		sql: 'read',
+	})
+		.handle(async ({ input, ctx }) => ({
+			ids: (await ctx.sql(ById)`select p.id from projects p
+				where p.name like ${`%${input.text}%`} and ${ctx.sql.scope(ctx.within, 'projects', { alias: 'p' })} order by p.id`).map((row) => row.id),
+		})),
+	members: r.query({
+		input: ById,
+		output: z.strictObject({ principals: z.array(z.string()) }),
+		access: { action: 'projects.read', on: 'project', from: 'id' },
+		sql: 'read',
+	})
+		.handle(async ({ ctx }) => {
+			const rows = await ctx.sql(z.strictObject({ principalId: z.string() }))`select m.principal_id from projects p
+				join project_members m on m.project_id = p.id
+				where ${ctx.sql.scope(ctx.target, 'projects', { alias: 'p' })} order by m.principal_id`
+			return { principals: rows.map((row) => row.principalId) }
+		}),
 	rename: r.mutation({
 		input: z.strictObject({ id: z.string().min(1), name: z.string().min(1) }),
 		output: Done,
@@ -114,6 +137,23 @@ describe('a relation grant through boot', () => {
 		await lead.unassign({ id: 'p1', member: id })
 		await expect(assistant.get({ id: 'p1' })).rejects.toMatchObject({ httpStatus: 404 })
 		expect(await assistant.list({})).toEqual({ ids: [] })
+	})
+
+	test('ctx.sql.scope reads what the role reaches through its member row, over every project and on one', async () => {
+		const { assistant, scopedAssistant, lead } = world()
+		expect(await assistant.search({ text: '' })).toEqual({ ids: [] })
+		const { id } = await lead.assign({ id: 'p1', principal: 'user:assistant', days: 7 })
+		await lead.assign({ id: 'p3', principal: 'user:assistant', days: 7 })
+		expect(await assistant.search({ text: '' })).toEqual(await assistant.list({}))
+		expect(await assistant.search({ text: '' })).toEqual({ ids: ['p1', 'p3'] })
+		expect(await assistant.search({ text: 'one' })).toEqual({ ids: ['p1'] })
+		expect(await assistant.members({ id: 'p1' })).toEqual({ principals: ['user:assistant'] })
+		await lead.unassign({ id: 'p1', member: id })
+		expect(await assistant.search({ text: '' })).toEqual({ ids: ['p3'] })
+		// A role scoped to p3 holds the relation there and nowhere else.
+		await lead.assign({ id: 'p1', principal: 'user:scoped', days: 7 })
+		await lead.assign({ id: 'p3', principal: 'user:scoped', days: 7 })
+		expect(await scopedAssistant.search({ text: '' })).toEqual({ ids: ['p3'] })
 	})
 
 	test("the action's condition holds a relation grant too: an archived project is read, never renamed", async () => {

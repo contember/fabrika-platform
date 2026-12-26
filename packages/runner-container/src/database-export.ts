@@ -4,7 +4,7 @@
 // Cloudflare cuts an export that is not read for 60 seconds, and buffers between it and the reader count as read. So the
 // body goes to disk as fast as it comes and nothing else happens meanwhile; the file is checked and converted afterwards.
 
-import type { DatabaseExportFailure } from '@fabrika/provider-cloudflare/runner'
+import type { DatabaseExportFailure, DatabaseExportJob } from '@fabrika/provider-cloudflare/runner'
 import { open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { type EntrySink, ExportArchive, ExportArchiveError } from './export-archive'
@@ -15,6 +15,8 @@ export interface DatabaseExportRequest {
 	readonly objectName: string
 	/** The export holds every write up to it and none after it. */
 	readonly bookmark: string
+	/** The jurisdiction the object is in; absent, none. */
+	readonly jurisdiction?: DatabaseExportJob['objectJurisdiction']
 	readonly apiToken: string
 }
 
@@ -104,7 +106,7 @@ async function openExport(request: DatabaseExportRequest, deps: DatabaseExportDe
 		`${API}/accounts/${encodeURIComponent(request.accountId)}/workers/durable_objects/namespaces/${encodeURIComponent(request.namespaceId)}/export`,
 	)
 	url.searchParams.set('durable_object_name', request.objectName)
-	url.searchParams.set('jurisdiction', 'none')
+	url.searchParams.set('jurisdiction', request.jurisdiction ?? 'none')
 	url.searchParams.set('bookmark', request.bookmark)
 	const deadline = deps.now() + EXPORT_WAIT_MS
 	let last = 'no answer'

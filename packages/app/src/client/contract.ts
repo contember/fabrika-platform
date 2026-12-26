@@ -1,12 +1,11 @@
 // The typed client of one contract mount: `api.notes.remove({ id })` POSTs the input to `/api/notes.remove`, the
 // path `compileContract` gives that procedure (`procedurePath`, a public procedure's own `http.path` included). Built
 // from the contract value, so it can call only declared procedures, and it checks each answer against the procedure's
-// output schema before handing it out. An input with a file field goes as `multipart/form-data`: its JSON first, then
-// each file. An attachment procedure and a procedure whose output is a file answer a file, which
+// output schema before handing it out (`answer.ts`). An input with a file field goes as `multipart/form-data`: its JSON
+// first, then each file. An attachment procedure and a procedure whose output is a file answer a file, which
 // `download(api.<procedure>, input)` fetches; a GET one also has `url`.
 
 import type { RpcCaller } from '@fabrika/auth-core'
-import { z } from 'zod/v4'
 import { type AttachmentBrand, attachmentOf } from '../contract/attachment'
 import type { Unavailable } from '../contract/context'
 import { isProcedure, type ProcedureTreeDeclaration, type ProcedureType, SURFACE_SECTIONS } from '../contract/declaration'
@@ -16,6 +15,7 @@ import type { AnyContract, InputSchema, Procedure, Schema, SchemaInput, SchemaOu
 import { type ClientInput, type FileBrand, fileOf } from '../contract/file'
 import type { Group, GroupInput } from '../contract/group'
 import { zodSchemaOf } from '../schema/data-schema'
+import { readAnswer } from './answer'
 import { type BounceConfig, type BounceOption, exchange, exchangeFile, resolveBounce, RpcError, type RpcFetch } from './transport'
 
 type SurfaceOf<C> = C extends { readonly surface: infer S } ? S : never
@@ -192,7 +192,7 @@ function caller(target: CallTarget, at: TreeAt, options: ClientOptions, bounce: 
 		const result = target.method === 'GET'
 			? await exchange(options.fetch ?? fetch, withParams(target.url, input), getRequestOf(options), bounce)
 			: await exchange(options.fetch ?? fetch, target.url, requestOf(options, input, callOptions), bounce)
-		const parsed = z.safeParse(zodSchemaOf(target.output), result)
+		const parsed = readAnswer(zodSchemaOf(target.output), result)
 		if (!parsed.success) {
 			throw new RpcError({ type: 'invalid-response', message: `'${target.id}' answered a value its output schema refuses`, httpStatus: 200 })
 		}

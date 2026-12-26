@@ -688,6 +688,24 @@ const cases: readonly RuleCase[] = [
 		},
 	},
 	{
+		rule: 'cloudflare-database',
+		bad: {
+			...cloudflareApplication("c.files({ types: ['image/png'], maxBytes: 1024 })"),
+			'fabrika.config.ts': CLOUDFLARE_CONFIG.replace(
+				'resources: () => []',
+				"resources: () => [], database: { kind: 'postgres', provisioningSecret: name() }",
+			),
+		},
+		expected: ['fabrika.config.ts:1:1'],
+		good: {
+			...cloudflareApplication("c.files({ types: ['image/png'], maxBytes: 1024 })"),
+			'fabrika.config.ts': CLOUDFLARE_CONFIG.replace(
+				'resources: () => []',
+				"resources: () => [], database: { kind: 'postgres', provisioningSecret: 'NOTES_DB' }",
+			),
+		},
+	},
+	{
 		rule: 'cloudflare-scan',
 		bad: cloudflareApplication("c.files({ types: ['image/png'], maxBytes: 1024, scan: true })"),
 		expected: ['fabrika.contract.ts:1:1'],

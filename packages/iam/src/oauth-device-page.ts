@@ -34,7 +34,24 @@ import { clearCookie, readCookie, serializeCookie } from './auth/cookies'
 import { readForm, redirectHeaders, sameOrigin } from './auth/http'
 import { ceremonyContext, ceremonyPage, credentialField } from './auth/passkey-pages'
 import { currentSession } from './auth/sessions'
-import { allNamed, ASKS_BY_NAME, denyButton, namedActions, namedBoxes, NOT_ALL_NAMED } from './consent-boxes'
+import {
+	actionWords,
+	allNamed,
+	ASKED_ACTIONS_CHANGED,
+	ASKED_FIELD,
+	type AskedActions,
+	askedActions,
+	askedField,
+	askedId,
+	ASKS_BY_NAME,
+	consentRuleFor,
+	denyButton,
+	namedBoxes,
+	NOT_ALL_NAMED,
+	NOTHING_ASKED,
+	sameAsked,
+	storedConsent,
+} from './consent-boxes'
 import { type PrincipalRow, principalStatus } from './db'
 import { escapeHtml } from './html'
 import { installationBrand } from './installation-brand'
@@ -134,6 +151,8 @@ export async function handleDevicePage(request: Request, services: Services, con
 	// An agent's grant is approved at the scope and the actions the page offered, never more than the request (ADR-0090 §2).
 	let scopes: string | undefined
 	let passkey: PasskeyConfirmation | undefined
+	const declaredActions = await services.repositories.appSchema.listAppActions(entry.attempt.app)
+	let consent: AskedActions
 	if (entry.attempt.client_id === AGENT_CLIENT_ID) {
 		const gate = await agentWriteGate(services, entry.attempt.app)
 		const offered = { scope: form?.get('scope') ?? null, actions: form?.getAll('action') ?? [] }
@@ -142,6 +161,11 @@ export async function handleDevicePage(request: Request, services: Services, con
 			return page(services, 'No action chosen', '<p>Allow at least one action, or deny the request. Open the link from your terminal again.</p>', 400)
 		}
 		if (chosen === null) return page(services, 'Not allowed', '<p>That scope cannot be approved for this request.</p>', 400)
+		// A mark that came while the page was open found its action checked in advance, which is no answer to it.
+		const shown = agentAsked(declaredActions, parseAgentGrantScope(asked.scopes)?.actions ?? null)
+		if (!await sameAsked(shown, form?.get(ASKED_FIELD))) return page(services, 'Not allowed', `<p>${ASKED_ACTIONS_CHANGED}</p>`, 409)
+		// A grant that lists its actions says it all; one that does not was given without every action that asks.
+		consent = chosen.actions === null ? shown : NOTHING_ASKED
 		scopes = JSON.stringify(agentGrantScopeTokens(chosen))
 		if (agentModeTakesPasskey(chosen.scope.mode, gate)) {
 			const confirmed = await confirmWithPasskey(services, signedIn.principal.id, form, {
@@ -149,14 +173,15 @@ export async function handleDevicePage(request: Request, services: Services, con
 				userCode: entry.userCode,
 				granted: chosen,
 				lifetime,
+				asked: await askedId(shown),
 			})
 			if (confirmed instanceof Response) return confirmed
 			passkey = confirmed
 		}
 	} else {
 		const resources = cliResources(config, entry.attempt, asked) ?? []
-		const named = await namedActions(services, entry.attempt.app, resources.flatMap((resource) => scopeCeiling(resource, asked.scopes) ?? []))
-		if (!await allNamed(named, (name) => form?.get(name))) return page(services, 'Not allowed', `<p>${NOT_ALL_NAMED}</p>`, 400)
+		consent = askedActions(declaredActions, resources.flatMap((resource) => scopeCeiling(resource, asked.scopes) ?? []))
+		if (!await allNamed(consent, (name) => form?.get(name))) return page(services, 'Not allowed', `<p>${NOT_ALL_NAMED}</p>`, 400)
 	}
 	// The grant stays bound to this IAM session and ends with it, an OIDC login's cap included.
 	const grantExpiresAt = Math.min(now + lifetime, sessionEnd)
@@ -166,6 +191,7 @@ export async function handleDevicePage(request: Request, services: Services, con
 			principalId: signedIn.principal.id,
 			sessionId: signedIn.session.id,
 			grantExpiresAt,
+			consent: storedConsent(consent),
 			...(scopes === undefined ? {} : { scopes }),
 			...(passkey === undefined ? {} : { passkey }),
 		},
@@ -286,7 +312,8 @@ async function consentPage(
 	if (request === null || resources === null) return notAvailable(services)
 	const authority = await resolveAuthorityAt(services, principal, attempt.app)
 	const declaredActions = await services.repositories.appSchema.listAppActions(attempt.app)
-	const rule = consentRuleOf(declaredActions)
+	const asked = askedActions(declaredActions, resources.flatMap((resource) => scopeCeiling(resource, request.scopes) ?? []))
+	const rule = consentRuleFor(consentRuleOf(declaredActions), asked.named.map((row) => row.action), [])
 	const sections = resources.map((resource) => {
 		const ceiling = scopeCeiling(resource, request.scopes) ?? []
 		const permissions = narrowToClientGrant(authority.permissions, ceiling, rule)
@@ -297,7 +324,6 @@ async function consentPage(
 			permissionsAndWithheld(permissions, withheld)
 		}`
 	})
-	const named = await namedActions(services, attempt.app, resources.flatMap((resource) => scopeCeiling(resource, request.scopes) ?? []))
 	const admin = resources.some((resource) => isIamAdminResource(services, resource.resource))
 	const unbounded = request.scopes.filter((token) =>
 		resources.some((resource) => !isIamAdminResource(services, resource.resource) && isUnbounded(resource, token))
@@ -322,7 +348,8 @@ async function consentPage(
 		${sections.join('')}
 		<form method="post" action="${OAUTH_DEVICE_PATH}">
 		<input type="hidden" name="user_code" value="${escapeHtml(formatUserCode(userCode))}">
-		${decisionFields(lifetimeBounds(services, attempt.client_id, request), sessionEnd, await namedBoxes(named))}</form>`,
+		${await askedField(asked)}
+		${decisionFields(lifetimeBounds(services, attempt.client_id, request), sessionEnd, namedBoxes(asked))}</form>`,
 	)
 }
 
@@ -440,7 +467,7 @@ async function confirmWithPasskey(
 	services: Services,
 	principalId: string,
 	form: URLSearchParams | null,
-	decision: { userCodeHash: string; userCode: string; granted: AgentGrantScope; lifetime: number },
+	decision: { userCodeHash: string; userCode: string; granted: AgentGrantScope; lifetime: number; asked: string },
 ): Promise<PasskeyConfirmation | Response> {
 	const rp = relyingParty(services.config)
 	const binding = await devicePasskeyBinding(decision.userCodeHash, decision.granted, decision.lifetime)
@@ -461,6 +488,7 @@ async function confirmWithPasskey(
 				['scope', agentScopeToken(decision.granted.scope)],
 				...(decision.granted.actions ?? []).map((action): [string, string] => ['action', action]),
 				['lifetime', String(decision.lifetime)],
+				[ASKED_FIELD, decision.asked],
 				['challengeId', issued.challengeId],
 			],
 			back: false,
@@ -561,8 +589,18 @@ async function agentConsentPage(
 		${requested.actions === null ? '' : actionChoices(declaredActions, requested.actions, permissions)}
 		<input type="hidden" name="user_code" value="${escapeHtml(formatUserCode(userCode))}">
 		<input type="hidden" name="scope" value="${escapeHtml(agentScopeToken(offered))}">
+		${await askedField(agentAsked(declaredActions, requested.actions))}
 		${decisionFields(lifetimeBounds(services, attempt.client_id, request), sessionEnd)}</form>`,
 	)
+}
+
+/**
+ * What an agent's page asks: of the actions a request lists, those that ask to be named, each unchecked. A request
+ * without a list names none and is given without them all.
+ */
+function agentAsked(declared: readonly AppActionRow[], requested: readonly string[] | null): AskedActions {
+	const asked = askedActions(declared, (requested ?? []).map((action) => ({ action })))
+	return requested === null ? asked : { named: asked.named, withheld: [] }
 }
 
 /**
@@ -589,10 +627,6 @@ function actionChoices(declared: readonly AppActionRow[], actions: readonly stri
 
 function fieldset(legend: string, choices: readonly string[]): string {
 	return `<fieldset><legend>${legend}</legend>${choices.join('')}</fieldset>`
-}
-
-function actionWords(action: string, description: string | null): string {
-	return `<code>${escapeHtml(action)}</code>${description === null ? '' : ` ${escapeHtml(description)}`}`
 }
 
 /** Of what the person holds, the actions the application wants named (ADR-0109), which a request that does not name them leaves out. */

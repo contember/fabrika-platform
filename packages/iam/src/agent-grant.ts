@@ -3,13 +3,14 @@
 
 import { AGENT_CLIENT_ID, DEFAULT_TOKEN_TTL_SECONDS, type MintFromGrantInput, type MintFromGrantResult, narrowToAgentGrant } from '@fabrika/auth-core'
 import { agentModeServed, agentWriteGate } from './agent-resource'
+import { grantConsentRule } from './consent-boxes'
 import type { Env } from './env'
 import { grantAuthority, grantResources } from './oauth'
 import { unixNow } from './repositories/sql'
 import { authorityDeadline, resolveAuthorityAt } from './resolve'
 import type { Services } from './services'
 import { getSigner, verifyResourceAccessToken } from './signing'
-import { boundedToken, mailboxClaim, proxyMintedBound, signAccessToken } from './tokens'
+import { affiliationClaim, boundedToken, mailboxClaim, proxyMintedBound, signAccessToken } from './tokens'
 
 type MintEnv = Pick<Env, 'FABRIKA_IAM_SIGNING_KEYS' | 'ENVIRONMENT'>
 
@@ -24,7 +25,8 @@ const INVALID_GRANT: MintFromGrantResult = { ok: false, reason: 'invalid_grant' 
 /**
  * Exchange the agent's resource token for the person's application token at `input.app`: the person's live permissions,
  * narrowed to the grant's scope value and actions when it names any, with `act`. An action the application asks to be named
- * (ADR-0109) is left out of a grant that names none, one given before the application asked included. The token, its grant, the approving login and the
+ * (ADR-0109) is left out of a grant that names none, one given before the application asked included, and one the grant was
+ * given without stays out when the application stops asking. The token, its grant, the approving login and the
  * person are checked again here, so a revocation, a sign-out or a disabled person ends the agent at its next exchange.
  */
 export async function mintFromGrant(services: Services, env: MintEnv, input: MintFromGrantInput): Promise<MintFromGrantOutcome> {
@@ -50,7 +52,7 @@ export async function mintFromGrant(services: Services, env: MintEnv, input: Min
 		return { result: { ok: false, reason: 'write_refused' }, principalId: claims.sub }
 	}
 	const live = await resolveAuthorityAt(services, authority.principal, grant.app)
-	const permissions = narrowToAgentGrant(live.permissions, granted, await services.repositories.appSchema.getConsentRule(grant.app))
+	const permissions = narrowToAgentGrant(live.permissions, granted, await grantConsentRule(services, grant))
 	// A revocation may have landed while authority was resolved; read the grant once more, as `mintForGrant` does.
 	const current = await services.repositories.oauth.grant(grant.id)
 	if (current === null || current.revoked_at !== null) return refused
@@ -70,6 +72,7 @@ export async function mintFromGrant(services: Services, env: MintEnv, input: Min
 			type: principal.type,
 			label: principal.label,
 			...mailboxClaim(principal),
+			...affiliationClaim(principal),
 			permissions,
 			issuedAt: now,
 			expiresAt,

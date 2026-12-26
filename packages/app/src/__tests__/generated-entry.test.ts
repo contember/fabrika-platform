@@ -6,6 +6,7 @@ import {
 	type EntryRuntime,
 	GENERATED_CONTRACT_FILE,
 	GENERATED_ENTRY_FILE,
+	GENERATED_MIGRATIONS_FILE,
 	generatedEntry,
 	writeGeneratedEntry,
 } from '@fabrika/app/build'
@@ -14,10 +15,15 @@ import { isContractImplementation } from '@fabrika/app/implement'
 import { canonicalArtifactDigest, contractDigest } from '@fabrika/auth-core'
 import { checkApplication, CONTRACT_FILE, GENERATED_ENTRY_FILE as CHECKED_ENTRY_FILE } from '@fabrika/check'
 import { describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 const fixtures = join(import.meta.dir, 'fixtures', 'implement')
+
+/** The digests of the Bun and SQLite entrypoints as v0.9.0-dev.110 writes them: the Postgres runtime changes neither. */
+const BUN_ENTRY_SHA256 = 'adb82cec884ccd53a4604364015e81cdc72bdb7503bb2ef65cb7742116100e98'
+const CLOUDFLARE_ENTRY_SHA256 = '8839b409f6dcb7cc21f4e1f22115e6fe5b9c6ae5441000519193ddf58a058a60'
 
 /** A kit application without tables, laid out as an application root, with the entrypoint for `runtime`. */
 function applicationFiles(runtime: EntryRuntime): Map<string, string> {
@@ -52,7 +58,7 @@ describe('the generated entrypoint', () => {
 		expect(BUILT_CONTRACT_FILE).toBe(CONTRACT_FILE)
 	})
 
-	const runtimes: readonly EntryRuntime[] = ['bun', 'cloudflare']
+	const runtimes: readonly EntryRuntime[] = ['bun', 'cloudflare', 'cloudflare-postgres']
 	for (const runtime of runtimes) {
 		test(`an application with the ${runtime} entrypoint has no finding`, async () => {
 			expect(await checkApplication({ root: fixtures, files: applicationFiles(runtime) })).toEqual([])
@@ -94,6 +100,28 @@ describe('the generated entrypoint', () => {
 			if (typeof text !== 'string' || !isContractImplementation(served)) throw new Error('the generated modules are not what the build writes')
 			expect(canonicalArtifactDigest(parseEncodedArtifact(JSON.parse(text)))).toBe(contractDigest(compileContract(served.contract, {})))
 		})
+	})
+
+	test('the Postgres entrypoint writes the compiled contract and no migrations module: the deploy applies db/migrations', async () => {
+		await withRoot(applicationFiles('cloudflare-postgres'), async (root) => {
+			const path = await writeGeneratedEntry(root, 'cloudflare-postgres')
+			expect(readFileSync(path, 'utf8')).toBe(generatedEntry('cloudflare-postgres'))
+			expect(existsSync(join(root, GENERATED_CONTRACT_FILE))).toBe(true)
+			expect(existsSync(join(root, GENERATED_MIGRATIONS_FILE))).toBe(false)
+		})
+	})
+
+	test('the Postgres entrypoint exports the job object under the class name the platform binds, and the service classes', () => {
+		const entry = generatedEntry('cloudflare-postgres')
+		expect(entry).toContain("export { FabrikaJobObject as FabrikaApplication } from '@fabrika/app/cloudflare-postgres'")
+		expect(entry).toContain('export const { FabrikaService, FabrikaServiceEgress } = serviceClasses(approvedContract)')
+		// The test kits refuse to load before the Worker is created, as in the SQLite entry.
+		expect(entry.indexOf('markProductionProcess()')).toBeLessThan(entry.indexOf('export default createPostgresContractWorker('))
+	})
+
+	test('the Bun and SQLite entrypoints are byte for byte what they were before the Postgres one', () => {
+		const digest = (runtime: EntryRuntime) => createHash('sha256').update(generatedEntry(runtime)).digest('hex')
+		expect({ bun: digest('bun'), cloudflare: digest('cloudflare') }).toEqual({ bun: BUN_ENTRY_SHA256, cloudflare: CLOUDFLARE_ENTRY_SHA256 })
 	})
 
 	test('a contract that does not compile fails the build', async () => {

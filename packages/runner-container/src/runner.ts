@@ -29,6 +29,7 @@ import {
 	LOCATION_HINT_ENV,
 	MCP_CLIENTS_ENV,
 	OPERATIONS_ORIGIN_ENV,
+	provisioningSecretRefusal,
 	readBuildManifest,
 	RUNNER_OUTCOME_FILE_ENV,
 	type RunnerIamReconcile,
@@ -37,7 +38,6 @@ import {
 	type RunnerStatus,
 	STATE_NAMESPACES_ENV,
 	TRACE_SAMPLING_ENV,
-	unservedJobStorage,
 } from '@fabrika/provider-cloudflare/runner'
 import { APPLICATION_CODE_UPDATE_DELAY_S } from '@fabrika/provider-contract'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -401,7 +401,9 @@ export class Runner {
 			await mkdir(this.buildDir, { mode: 0o700 })
 			for (const sub of ['home', 'tmp', 'out']) await mkdir(`${this.buildDir}/${sub}`, { mode: 0o700 })
 			if (this.job.approvedAccess !== undefined) {
-				await writeFile(`${this.buildDir}/access.json`, JSON.stringify(this.job.approvedAccess), { encoding: 'utf8', flag: 'wx' })
+				// The exceptions name people and stores, and the checkout's code reads this file; the build needs none of it.
+				const { dataJurisdiction: _setting, ...access } = this.job.approvedAccess
+				await writeFile(`${this.buildDir}/access.json`, JSON.stringify(access), { encoding: 'utf8', flag: 'wx' })
 			}
 			await writeFile(`${this.buildDir}/values.json`, JSON.stringify(buildValuesOf(this.job)), { encoding: 'utf8', flag: 'wx' })
 			await this.env.sandbox.own([this.checkoutDir, this.buildDir])
@@ -651,9 +653,9 @@ export class Runner {
 		if (containedPath(dir, this.job.configPath) === null) {
 			return this.refuse('configPath must be a relative path inside the checkout')
 		}
-		// Before the clone: this release would deploy a Postgres environment onto an empty SQLite.
-		const storage = unservedJobStorage(this.job)
-		if (storage !== null) return this.refuse(storage)
+		// Before the clone: a variable reaches the build sandbox, so none may carry the provisioning URL's name or value.
+		const database = provisioningSecretRefusal(this.job)
+		if (database !== null) return this.refuse(database)
 
 		if (!COMMIT_SHA.test(this.job.ref) && this.job.dryRun !== true) return this.refuse('non-dry ref must be a complete lowercase 40-hex commit SHA')
 		const expected = this.job.ref.toLowerCase()

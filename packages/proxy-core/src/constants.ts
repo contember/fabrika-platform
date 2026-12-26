@@ -3,7 +3,16 @@
  * (`caddy.ts` reads the same constants the service does), so a rename cannot desynchronise them.
  */
 
-export { CLIENT_ADDRESS_HEADER, DELEGATION_HEADER, ENDPOINT_HEADER, PROXY_TOKEN_HEADER, UNTRUSTED_FORWARD_HEADERS } from '@fabrika/auth-core'
+import { DECIDED_AT_HEADER, DELEGATION_HEADER, ENDPOINT_HEADER, PROXY_TOKEN_HEADER } from '@fabrika/auth-core'
+
+export {
+	CLIENT_ADDRESS_HEADER,
+	DECIDED_AT_HEADER,
+	DELEGATION_HEADER,
+	ENDPOINT_HEADER,
+	PROXY_TOKEN_HEADER,
+	UNTRUSTED_FORWARD_HEADERS,
+} from '@fabrika/auth-core'
 
 // ── What Caddy's `forward_auth` sends us ───────────────────────────────────────
 //
@@ -18,6 +27,18 @@ export const FORWARDED_PROTO_HEADER = 'X-Forwarded-Proto'
 
 /** Correlation id, when the edge supplies one; otherwise the proxy generates a UUIDv7. */
 export const REQUEST_ID_HEADER = 'X-Request-Id'
+
+/**
+ * What the decision asserts to the application, each copied from its allow where it is set. Every enforcement point
+ * deletes a client's own of these first.
+ */
+export const PROXY_ASSERTED_HEADERS: readonly string[] = [
+	PROXY_TOKEN_HEADER,
+	REQUEST_ID_HEADER,
+	ENDPOINT_HEADER,
+	DELEGATION_HEADER,
+	DECIDED_AT_HEADER,
+]
 
 /** The auth service's decision endpoint (Caddy's `uri` subdirective). */
 export const DEFAULT_VERIFY_PATH = '/verify'

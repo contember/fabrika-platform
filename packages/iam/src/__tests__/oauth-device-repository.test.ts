@@ -104,6 +104,8 @@ for (const engine of engines) {
 				agent_label: null,
 				passkey_confirmed_at: null,
 				passkey_credential_id: null,
+				named_actions: null,
+				withheld_actions: null,
 			}
 			const audit = {
 				requestId: 'request-device',

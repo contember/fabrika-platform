@@ -141,11 +141,14 @@ its domain's zone must be there too. It needs an IAM reachable across accounts f
 - Tests that reach the network fail when the container isolates the build's network.
 - A config that binds a container of its own, a Worker of its own or a binding with options that are not plain data
   cannot deploy; only the platform writes a service container (ADR-0097).
-- The runner image gains the build user, `iproute2`, and Bun and wrangler under `/opt/bun`. Upgrade: the installation's
-  workflow builds the image from `fabrika.ref` on every run, so the next platform deploy builds and deploys the new
-  runner before Control (the pair form). The job between Control and the runner is unchanged, generated files and
-  environment variables are unchanged, and resource names and the oblaka state namespace are the same, so an existing
-  installation converges with no step of its own.
+- The schema check of an application on Postgres needs a database, and gets a throwaway PostgreSQL 18 the build user
+  starts in the build's own directory on a unix socket, which needs no network and holds no credential of the
+  environment ([ADR-0065](0065-an-application-on-cloudflare-runs-in-one-durable-object-per-environment.md) §10).
+- The runner image gains the build user, `iproute2`, PostgreSQL 18's server binaries, and Bun and wrangler under
+  `/opt/bun`. Upgrade: the installation's workflow builds the image from `fabrika.ref` on every run, so the next platform
+  deploy builds and deploys the new runner before Control (the pair form). The job between Control and the runner is
+  unchanged, generated files and environment variables are unchanged, and resource names and the oblaka state namespace
+  are the same, so an existing installation converges with no step of its own.
 - On a live Cloudflare container the build gets a network namespace of its own (the runner logs `Build network: none`),
   the `setpriv` switch to the build user works, and an application deploys end to end from the bundle.
 

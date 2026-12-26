@@ -143,12 +143,22 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
 - **`/mcp` decides nothing** (`src/mcp.ts`, ADR-0109). `createMcpService` answers `POST /mcp` of an entry that carries
   `mcp`: a tool's call becomes an ordinary `ForwardedRequest` of its row and passes `Authorizer.authorize`, and the list
   shows the rows `callerRefusal` admits, the same function `decideRow` reads. Never check an action, a scope or a caller
-  there. A tool outside the grant and one that does not exist answer alike; any other denial refuses the whole HTTP
-  request, with its challenge, so a client signs in again. The call is composed from nothing (`bareCall`): of the client's
+  there. A tool outside the grant and one that does not exist answer alike, but the first is logged with the
+  tool, the composed request, the grant and the reason; any other denial refuses the whole HTTP request, with its
+  challenge, so a client signs in again, for a missing name too. `MCP_PROTOCOL_VERSIONS` names the versions served. The call is composed from nothing (`bareCall`): of the client's
   own headers it carries the credential, `User-Agent` and `Accept-Language`, and `upstreamHeaders` (`src/hop.ts`), which
   the Worker uses for every request, writes the rest. A composition gives `forward`, which sends the request and follows
   no redirect. The protocol library loads with the first call, so a proxy without a tool never runs it. A producer sends
   `mcp` only to a proxy that reads it: an older strict parser refuses the manifest.
+- **An `Upgrade` is admitted on the row of kind `live` alone** (ADR-0105, `admitUpgrade`), and only to `websocket`: any
+  on another row, an installation's, a preflight, and every address the proxy answers itself (sign-in, OAuth metadata, `/mcp`) included, is 400 `upgrade_not_allowed`;
+  the live row without one is 426 `upgrade_required`; and `Origin` must equal the entry's own (`cross_site`), because a
+  browser sends a handshake from any page with this host's cookies. All three come before a credential is read. **The
+  decision itself knows nothing of a connection**: the socket and its renewal (`isLivePath`) go through the token cache
+  and the revocation feed like any request, and the hub ends a connection that no renewal reached. Never add a rule of
+  how long a connection may live here; an allow of either row only says when it was decided (`X-Fabrika-Decided-At`). Only the refusal differs on those two paths: 401 and never a bounce to sign in,
+  and any `Authorization` header is one, before IAM is asked. The parser admits the row in one form only
+  (`proxyEndpointRowSchema`). `withResponseHeaders` must keep `webSocket` of a 101 when it copies an answer.
 - **A suspended entry serves nothing** (`ContractProxyApp.suspended`, only ever `true`). `createVerifyService` answers
   every request that selects it 503 (`suspended`), the callback and the sign-out included, before any credential is
   read or IAM is called. Older proxies' strict parsers refuse the key; a producer sends it only to a proxy that declares

@@ -42,9 +42,18 @@ describe('the approval', () => {
 		}])
 		expect(lines(asking, ordinary)).toEqual([{
 			effect: 'widens',
-			line: 'Action `work.write` no longer has to be allowed by name: every agent whose grant names no action holds it for its person',
+			line:
+				'Action `work.write` no longer has to be allowed by name: an agent whose grant names no action holds it for its person, unless the grant was given while the name was asked for',
 		}])
 		expect(lines(asking, asking)).toEqual([])
+	})
+
+	test('shows the new words of an action a person allows by name, and of no other', () => {
+		expect(lines(asking, snapshot("{ label: 'Change a task', consent: 'explicit' }"))).toEqual([{
+			effect: 'neutral',
+			line: 'Action `work.write`, which a person allows by name, is now labelled "Change a task", not "Change tasks"',
+		}])
+		expect(lines(ordinary, reworded)).toEqual([])
 	})
 
 	test('names it on a new action, and nothing of it for an application that asks for none', () => {

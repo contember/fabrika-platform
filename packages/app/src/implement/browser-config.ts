@@ -1,8 +1,9 @@
 // What an SPA mount answers at `<prefix>/__fabrika-config.json`: the browser's Operations settings (DSN, release and
-// environment) and the public values the contract names, and nothing else of the environment.
+// environment), how the page learns of changes, and the public values the contract names; nothing else of the environment.
 
-import type { ContractArtifact } from '@fabrika/auth-core'
+import { type ContractArtifact, FABRIKA_LIVE_KEYS } from '@fabrika/auth-core'
 import type { CapturedEnvironment } from './environment'
+import { isCredentialed } from './hop'
 
 export interface BrowserConfig {
 	/** The Operations ingest DSN (a public key), or `null` without one. */
@@ -11,8 +12,14 @@ export interface BrowserConfig {
 	/** `FABRIKA_ENVIRONMENT`, which the page's error reports carry, or `null` when unset. */
 	readonly environment: string | null
 	/**
+	 * How a page of a signed-in person learns that something it shows changed (ADR-0105): over a live connection, or, where
+	 * the environment runs no hub, by asking again by the clock. Absent for a contract without `realtime` and on a public
+	 * mount, whose visitor may open no connection.
+	 */
+	readonly live?: 'socket' | 'poll'
+	/**
 	 * Every public procedure challenge's site key, and the variables the mount lists in `public`, by variable name. Absent when
-	 * there is none, so the file of an application without them holds the three Operations values only.
+	 * there is none.
 	 */
 	readonly public?: Readonly<Record<string, string>>
 }
@@ -41,6 +48,8 @@ export function browserConfigs(
 		if (value === null) problems.push(`procedure '${id}' names its ${challenge.provider} site key in ${challenge.siteKey}, which is not set`)
 		else siteKeys[challenge.siteKey] = value
 	}
+	// The deploy writes the keys only where the environment runs a hub.
+	const learns = environment.framework[FABRIKA_LIVE_KEYS]?.trim() ? 'socket' : 'poll'
 	const configs = new Map<string, BrowserConfig>()
 	for (const [name, mount] of Object.entries(artifact.mounts)) {
 		if (mount.kind !== 'spa') continue
@@ -51,8 +60,16 @@ export function browserConfigs(
 			else own[variable] = value
 		}
 		const served = { ...siteKeys, ...own }
-		const reporting = { ...operations, environment: environment.framework['FABRIKA_ENVIRONMENT']?.trim() || null }
-		configs.set(name, Object.freeze(Object.keys(served).length === 0 ? reporting : { ...reporting, public: Object.freeze(served) }))
+		const signedIn = isCredentialed(artifact.endpoints.find((row) => row.id === name))
+		configs.set(
+			name,
+			Object.freeze({
+				...operations,
+				environment: environment.framework['FABRIKA_ENVIRONMENT']?.trim() || null,
+				...(artifact.realtime === true && signedIn ? { live: learns } : {}),
+				...(Object.keys(served).length === 0 ? {} : { public: Object.freeze(served) }),
+			}),
+		)
 	}
 	return configs
 }

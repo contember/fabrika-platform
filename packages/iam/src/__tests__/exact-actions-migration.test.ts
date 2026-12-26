@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { describe, expect, test } from 'bun:test'
-import { migrationFile, migrationsBefore } from './helpers/migrations'
+import { migrationsBefore, migrationStatements } from './helpers/migrations'
 
 // 0027 is the preflight for the end of wildcard resolution at a contract application: it refuses, before anything is
 // lost, while such an application holds a pattern. Applied one statement at a time, as `wrangler d1 migrations apply`
@@ -19,19 +19,8 @@ function upgrade(seed: (db: Database) => void): () => void {
 	db.run(`INSERT INTO contract_apps (app, created_at) VALUES ('crm@prod', ${T})`)
 	seed(db)
 	return () => {
-		for (const statement of statementsOf(migrationFile(FILE))) db.run(statement)
+		for (const statement of migrationStatements(FILE)) db.run(statement)
 	}
-}
-
-/** The file's statements, comments dropped. */
-function statementsOf(sql: string): string[] {
-	return sql
-		.split('\n')
-		.filter((line) => !line.startsWith('--'))
-		.join('\n')
-		.split(';')
-		.map((statement) => statement.trim())
-		.filter((statement) => statement !== '')
 }
 
 describe('0027: a contract application holds no wildcard before IAM stops resolving one', () => {

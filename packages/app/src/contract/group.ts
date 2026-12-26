@@ -15,6 +15,7 @@ import type {
 	KickContext,
 	KitTypes,
 	LinkContext,
+	LiveOf,
 	NotifyOf,
 	PublicContext,
 	ServicesContext,
@@ -218,6 +219,7 @@ export type ProcedureContext<
 	& KickContext<Ks>
 	& TokensContext<K, Sg>
 	& NotifyOf<K, Kind>
+	& LiveOf<K, Kind>
 
 /** A group without callers holds public procedures only; any other group may hold both. */
 export type GroupAccess<Caller extends RpcCaller, Acc> = [Caller] extends [never] ? PublicAccess : Acc | PublicAccess

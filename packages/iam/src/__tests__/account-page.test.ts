@@ -62,6 +62,8 @@ async function grant(
 			agent_label: null,
 			passkey_confirmed_at: null,
 			passkey_credential_id: null,
+			named_actions: null,
+			withheld_actions: null,
 			...values,
 		},
 		{ token_hash: await hashToken(randomToken(32)), redirect_uri: 'urn:device', challenge: '', expires_at: now + 60 },
@@ -250,6 +252,8 @@ for (const engine of engines) {
 					agent_label: label,
 					passkey_confirmed_at: at,
 					passkey_credential_id: credentialId,
+					named_actions: null,
+					withheld_actions: null,
 				})
 			await confirmed(passkey?.credential_id ?? 'none', 'held')
 			await confirmed('a-passkey-removed-earlier', 'removed')

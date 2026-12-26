@@ -29,6 +29,13 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
 				match: '/settings/backups',
 			},
 			{
+				to: 'settings/jurisdiction',
+				title: 'Data jurisdiction',
+				description: 'Where the data must lie, where it lies, and the exceptions',
+				icon: 'globe',
+				match: '/settings/jurisdiction',
+			},
+			{
 				to: 'settings/source',
 				title: 'Source connection',
 				description: 'The GitHub App that gives deploys access to repositories',

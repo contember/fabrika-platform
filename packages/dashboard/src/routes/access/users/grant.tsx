@@ -1,6 +1,7 @@
 import { createPage } from '@buzola/router'
 import { UserAccessForm } from '../../../access/components/user-detail/AccessForm'
 import { api } from '../../../access/lib/api'
+import { reloadable } from '../../../components/Reloadable'
 
 export default createPage()
 	.params({ id: 'string' })
@@ -9,4 +10,4 @@ export default createPage()
 		return { principal, apps: apps.items }
 	})
 	.route('/access/users/:id/grants/new')
-	.render(({ data }) => <UserAccessForm key={data.principal.id} principal={data.principal} apps={data.apps} />)
+	.render(reloadable(({ data }) => <UserAccessForm key={data.principal.id} principal={data.principal} apps={data.apps} />))

@@ -98,6 +98,7 @@ const VOCABULARY_SECTIONS = [
 	'directory',
 	'terminal',
 	'notifications',
+	'realtime',
 ] as const
 
 const ALLOWED_VALUE = 'object and array literals, strings, numbers, booleans, null, the c.* and z.* builders, and const imports of such values'

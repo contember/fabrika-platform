@@ -76,6 +76,12 @@ describe('downloadDatabaseExport', () => {
 		expect(calls[0]?.init).toEqual({ headers: { authorization: 'Bearer the-token' }, redirect: 'manual' })
 	})
 
+	test('asks for an object in a jurisdiction there: elsewhere the name is another object', async () => {
+		const { calls, deps } = answering(() => new Response(body(whole, 4096)))
+		await downloadDatabaseExport({ ...request, jurisdiction: 'eu' }, directory, deps)
+		expect(calls[0]?.url.searchParams.get('jurisdiction')).toBe('eu')
+	})
+
 	test('a body that ends cleanly at any earlier byte is a cut export and leaves no file', async () => {
 		for (let length = 0; length < whole.length; length += length > whole.length - 600 ? 1 : 997) {
 			const { deps } = answering(() => new Response(body(whole.subarray(0, length), 4096)))

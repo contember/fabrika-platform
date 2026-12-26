@@ -60,6 +60,13 @@ describe('a stored snapshot after applications without a contract are refused', 
 		expect(parseSnapshot(ARTIFACT_PUBLICATION)).toEqual({ version: 1, contract: null, migrations: MIGRATIONS, checker: '0.0.1' })
 	})
 
+	test('a publication whose e-mail wording IAM no longer sends stays readable, with the digest it was approved under', () => {
+		const contract: ContractArtifact = { ...notesArtifact, mail: { reset: { en: { subject: 'Reset', text: 'See other.example ({{actionUrl}})' } } } }
+		const active = approvedSnapshot(published(JSON.stringify({ version: 1, contract, migrations: MIGRATIONS, checker: '0.0.1' })))
+		expect(active.snapshot.contract).toEqual(contract)
+		expect(snapshotDigest(active.snapshot)).toBe(snapshotDigest({ version: 1, contract, migrations: MIGRATIONS, checker: '0.0.1' }))
+	})
+
 	test('a contract publication stored with `artifact: null` stays approved, with the same digest it was approved under', () => {
 		const stored = JSON.stringify({ version: 1, contract: notesArtifact, migrations: MIGRATIONS, checker: '0.0.1', artifact: null })
 		const active = approvedSnapshot(published(stored))

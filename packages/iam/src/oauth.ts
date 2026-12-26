@@ -7,6 +7,7 @@ import {
 	narrowToClientGrant,
 	OAUTH_CLI_CLIENT_ID,
 	parseAgentGrantScope,
+	parseJsonStringArray,
 	parseOAuthScopes,
 	type PermissionEntry,
 } from '@fabrika/auth-core'
@@ -29,6 +30,7 @@ import {
 import { uuidv7 } from '@fabrika/platform'
 import { agentScopeDeclared, applicationResource } from './agent-resource'
 import { sessionEndsAt, sessionUsable } from './auth'
+import { grantConsentRule } from './consent-boxes'
 import { type AuditEventInput, type OAuthGrantRow, type PrincipalRow, principalStatus, type SessionRow } from './db'
 import type { Env } from './env'
 import { parseJsonOrNull } from './json'
@@ -36,6 +38,7 @@ import { clientMetadata } from './oauth-client'
 import { registeredClient } from './oauth-clients'
 import type { ManagedOAuthClient, OAuthConfig } from './oauth-config'
 import { pkceChallenge } from './oidc'
+import type { StoredConsent } from './repositories/oauth'
 import { unixNow } from './repositories/sql'
 import { authorityDeadline, resolveAuthorityAt } from './resolve'
 import { generateToken, hashToken, timingSafeEqualHex } from './secret'
@@ -103,7 +106,14 @@ export type AuthorizationTarget = Pick<OAuthResourceDto, 'app' | 'resource'>
 /** Record the consent and return the plaintext authorization code — the only time it exists. */
 export async function grantAuthorization(
 	services: Services,
-	input: { request: OAuthAuthorizationRequest; resource: AuthorizationTarget; scopes: string[]; session: SessionRow; requestId: string },
+	input: {
+		request: OAuthAuthorizationRequest
+		resource: AuthorizationTarget
+		scopes: string[]
+		session: SessionRow
+		consent: StoredConsent
+		requestId: string
+	},
 ): Promise<string> {
 	const now = unixNow()
 	const code = generateToken()
@@ -122,6 +132,7 @@ export async function grantAuthorization(
 		agent_label: null,
 		passkey_confirmed_at: null,
 		passkey_credential_id: null,
+		...input.consent,
 	}
 	await services.repositories.oauth.createGrant(
 		grant,
@@ -139,7 +150,7 @@ export async function grantAuthorization(
 			action: 'iam.oauth.grant.create',
 			resourceType: 'oauth_grant',
 			resourceId: grant.id,
-			metadata: { ...grantRecord(grant), resource: input.resource.resource, scopes: input.scopes },
+			metadata: { ...grantRecord(grant), resource: input.resource.resource, scopes: input.scopes, ...namedRecord(grant) },
 		},
 	)
 	return code
@@ -363,7 +374,7 @@ export async function grantAuthority(
 		return { principal, scopes, permissions: [], expiresAt, identity: { roles: held.keys } }
 	}
 	const live = await resolveAuthorityAt(services, principal, grant.app)
-	const permissions = narrowToClientGrant(live.permissions, ceiling.permissions, await services.repositories.appSchema.getConsentRule(grant.app))
+	const permissions = narrowToClientGrant(live.permissions, ceiling.permissions, await grantConsentRule(services, grant))
 	// A refreshed token ends with its login too: an OIDC login issued before the cap stores a later expiry than its end.
 	const expiresAt = Math.min(authorityDeadline(live, permissions, now) ?? Number.POSITIVE_INFINITY, sessionEndsAt(session, services.config))
 	return { principal, scopes, permissions, expiresAt }
@@ -485,6 +496,11 @@ export function grantRevocation(
 		resourceId: grant.id,
 		metadata: { ...grantRecord(grant), reason },
 	}
+}
+
+/** The actions the person allowed a client by name (ADR-0109), in the record of a grant whose scopes alone do not say it. */
+export function namedRecord(grant: Pick<OAuthGrantRow, 'named_actions'>): { namedActions?: string[] } {
+	return grant.named_actions === null ? {} : { namedActions: parseJsonStringArray(grant.named_actions) }
 }
 
 /** What every record of a grant names: its client and app, the agent's label, the approving login and the expiry. */

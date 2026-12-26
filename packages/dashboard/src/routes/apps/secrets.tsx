@@ -3,6 +3,7 @@ import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { offersAllEnvironmentSecrets, SecretsSection } from '../../components/app-detail/SecretsSection'
 import { VariablesSection } from '../../components/app-detail/VariablesSection'
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
+import { reloadable } from '../../components/Reloadable'
 import { api } from '../../lib/api'
 import { holdsAtApp } from '../../lib/console-access'
 import { consoleSession } from '../../lib/session'
@@ -23,7 +24,7 @@ export default createPage()
 		return { ...frame, secrets, vars: vars.items, allEnvironmentSecrets: offersAllEnvironmentSecrets(installation) }
 	})
 	.route('/apps/:id/secrets')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const { app, envs, secrets, vars, allEnvironmentSecrets } = data
 		const states = useEnvironmentStates(envs)
 		return (
@@ -32,4 +33,4 @@ export default createPage()
 				<VariablesSection appId={app.id} vars={vars} envs={envs} onDone={invalidate} />
 			</AppFrame>
 		)
-	})
+	}))

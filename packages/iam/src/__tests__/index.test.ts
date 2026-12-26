@@ -296,6 +296,20 @@ describe('Propustka RPC entrypoint (TEST-4)', () => {
 		db.run("INSERT INTO app_actions (app, action, description) VALUES ('operations', 'report.read', NULL)")
 	})
 
+	test('scheduled() prunes past the retention, through waitUntil', async () => {
+		const now = Math.floor(Date.now() / 1000)
+		for (const [request, createdAt] of [['old', now - 40 * 86_400], ['recent', now - 86_400]] as const) {
+			db.run(`INSERT INTO auth_log (request_id, app, kind, decision, created_at) VALUES (?, 'operations', 'authenticate', 'allow', ?)`, [
+				request,
+				createdAt,
+			])
+		}
+		const ctx = makeCtx()
+		await makeEntrypoint(ctx, makeEnv(db)).scheduled({ cron: '0 3 * * *', scheduledTime: now * 1000, noRetry: () => {} })
+		await settle(ctx)
+		expect(db.query('SELECT request_id FROM auth_log').all()).toEqual([{ request_id: 'recent' }])
+	})
+
 	test('device management on the Worker binding matches the shared RPC implementation', async () => {
 		const ctx = makeCtx()
 		const env = makeEnv(db)
@@ -680,6 +694,13 @@ describe('the IAM Worker environment', () => {
 		const worker = makeEntrypoint(makeCtx(), { ...makeEnv(freshDb()), ISSUER: 'https://iam-abcd-3000.prg1.zerops.app' })
 
 		expect(() => worker.getJwks()).toThrow(/ENVIRONMENT=local is refused/)
+	})
+
+	test('refuses to serve under required claims it cannot read, or that name a claim it checks on its own', () => {
+		for (const raw of ['{hd: example.com}', '{}', '{"iss":"https://idp.test"}', '{"hd":[]}']) {
+			const worker = makeEntrypoint(makeCtx(), { ...makeEnv(freshDb()), OIDC_REQUIRED_CLAIMS: raw })
+			expect(() => worker.getJwks()).toThrow('OIDC_REQUIRED_CLAIMS')
+		}
 	})
 
 	test('still serves a genuinely local Worker — `wrangler dev` issues on localhost', async () => {

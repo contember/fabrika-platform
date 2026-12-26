@@ -1,5 +1,6 @@
 import { createPage, Link } from '@buzola/router'
 import { INSTALLATION_ENVIRONMENT, type OperationsSourceHealthDto } from '@fabrika/operations-contract/operator-api'
+import { reloadable } from '../../../components/Reloadable'
 import { type Lamp, Status } from '../../../components/Status'
 import { fmtDate } from '../../../lib/format'
 import { healthLamp, runtimeHealth } from '../../../lib/health'
@@ -64,7 +65,7 @@ export function sortedRows(sources: readonly OperationsSourceHealthDto[], now: n
 export default createPage()
 	.loader(async () => ({ health: await operationsClient.health(), loadedAt: Date.now() }))
 	.route('/operations/health')
-	.render(({ data }) => (
+	.render(reloadable(({ data }) => (
 		<>
 			<PageHead
 				title="Health and telemetry"
@@ -121,4 +122,4 @@ export default createPage()
 				</table>
 			</div>
 		</>
-	))
+	)))

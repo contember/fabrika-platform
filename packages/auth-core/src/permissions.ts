@@ -192,15 +192,11 @@ export function narrowPermissions(live: readonly PermissionEntry[], ceiling: rea
 }
 
 /**
- * `narrowPermissions` for the ceiling of a grant to a client: an action that asks to be named (`rule`) is held only under a
- * limit that names it, never under a pattern that covers it.
+ * `narrowPermissions` for the ceiling of a grant to a client, without the actions `rule` says must be named: the ceiling is
+ * today's configuration, so its naming one is not the person's. The caller takes out of `rule` those the person did name.
  */
 export function narrowToClientGrant(live: readonly PermissionEntry[], ceiling: readonly KeyGrant[], rule: ConsentRule): PermissionEntry[] {
-	if (rule.explicit.length === 0) return narrowPermissions(live, ceiling)
-	return uniquePermissions(ceiling.flatMap((limit) => {
-		const held = narrowPermissions(live, [limit])
-		return rule.catalog.includes(limit.action) ? held : withoutUnnamed(held, rule)
-	}))
+	return withoutUnnamed(narrowPermissions(live, ceiling), rule)
 }
 
 /** `null` is global; `undefined` means the two scopes do not overlap. */

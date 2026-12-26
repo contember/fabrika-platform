@@ -470,25 +470,29 @@ describe('a device grant', () => {
 	})
 
 	test('asks for each action the application wants named by a box of its own, and approves nothing without it', async () => {
-		const { f, started, poll, page } = await fixture()
+		const { f, harness, started, poll, page } = await fixture()
 		await f.repositories.appSchema.reconcileAppSchema({
 			app: 'control',
 			scopes: [],
-			actions: [{ action: 'source.workspace.read' }, { action: 'deploy.run', consent: 'explicit' }],
+			actions: [{ action: 'source.workspace.read' }, { action: 'deploy.run', description: 'Deploy an application', consent: 'explicit' }],
 			roles: [],
 			contract: true,
 		})
 		const codes = await started()
 		const html = await (await page({ user_code: codes.user_code })).text()
-		expect(html).toContain('<input type="checkbox" name="named:0" value="yes" required> <span><code>deploy.run</code>')
+		expect(html).toContain('<input type="checkbox" name="named:0" value="yes" required> <span><code>deploy.run</code> Deploy an application</span>')
 		expect(html).toContain('value="deny" formnovalidate')
 		const decision = { user_code: codes.user_code, decision: 'approve', lifetime: '3600' }
 		expect((await page(decision)).status).toBe(400)
 		expect(await errorOf(await poll(codes.device_code))).toBe('authorization_pending')
-		const named = /name="named" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? ''
-		expect((await page({ ...decision, named, 'named:0': 'yes' })).status).toBe(200)
+		const asked = /name="asked" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? ''
+		expect((await page({ ...decision, asked, 'named:0': 'yes' })).status).toBe(200)
 		const claims = parseAccessClaims(decodeJwt((await tokenBody(await poll(codes.device_code))).access_token))
 		expect(claims?.perms.map((entry) => entry.action).sort()).toEqual(['deploy.run', 'source.workspace.read'])
+		const grant = await f.repositories.oauth.grant(claims?.oauth?.grantId ?? '')
+		expect([grant?.named_actions, grant?.withheld_actions]).toEqual(['["deploy.run"]', null])
+		const recorded = harness.sqlite.query<{ metadata: string }, []>("SELECT metadata FROM audit_events WHERE action = 'iam.oauth.grant.create'").get()
+		expect(JSON.parse(recorded?.metadata ?? 'null')).toMatchObject({ namedActions: ['deploy.run'] })
 	})
 
 	test('says which action a scope covers by a pattern only, instead of saying the person does not hold it', async () => {

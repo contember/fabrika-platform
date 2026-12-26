@@ -55,14 +55,25 @@ const ICON: Readonly<Record<DeployStepResult['status'], string>> = {
 	skipped: '∅',
 }
 
-const printResult = (result: CloudflareDeployResult): void => {
-	console.log(`\n${result.appId} → ${result.env}: ${result.status}`)
+/**
+ * The block the executor prints when a deploy ends: the steps on stdout, then what needs the operator (`notices`) on
+ * stderr, which the console's run log marks, and last, where the eye lands when the run ends.
+ */
+export const deployResultBlock = (result: CloudflareDeployResult): { readonly stdout: readonly string[]; readonly stderr: readonly string[] } => {
+	const stdout = [`\n${result.appId} → ${result.env}: ${result.status}`]
 	for (const step of result.steps) {
-		console.log(`  ${ICON[step.status]} ${step.id} — ${step.status}${formatDuration(step)}`)
-		if (step.error !== undefined) {
-			console.log(`      ${step.error}`)
-		}
+		stdout.push(`  ${ICON[step.status]} ${step.id} — ${step.status}${formatDuration(step)}`)
+		if (step.error !== undefined) stdout.push(`      ${step.error}`)
 	}
+	const notices = result.notices ?? []
+	const stderr = notices.length === 0 ? [] : [`\nNeeds attention (${notices.length}):`, ...notices.map((notice) => `  ! ${notice}`)]
+	return { stdout, stderr }
+}
+
+const printResult = (result: CloudflareDeployResult): void => {
+	const block = deployResultBlock(result)
+	for (const line of block.stdout) console.log(line)
+	for (const line of block.stderr) console.error(line)
 }
 
 const requireSuccessful = (result: CloudflareDeployResult): void => {

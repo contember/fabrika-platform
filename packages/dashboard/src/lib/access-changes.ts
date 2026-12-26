@@ -110,6 +110,9 @@ export const SUBJECT_TITLES: Record<ChangeSubjectKind, string> = {
  */
 export function reviewReason(change: AccessChangeDto): string | null {
 	if (change.review !== 'closer') return null
+	if (change.rule === 'endpoint.tool') {
+		return "A model outside the installation reads these words and the tool's answers: read what the procedure answers."
+	}
 	switch (change.reason) {
 		case 'off-road':
 			return 'A step off the paved road: read the code behind it, not only this line.'

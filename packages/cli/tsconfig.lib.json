@@ -4,7 +4,8 @@
 		"../../tsconfig.solution.json"
 	],
 	"include": [
-		"src/**/*"
+		"src/**/*",
+		"package.json"
 	],
 	"exclude": [
 		"**/__tests__",
