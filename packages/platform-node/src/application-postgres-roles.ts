@@ -2,6 +2,7 @@ import type { SqlDatabase } from '@fabrika/platform'
 import { createHmac } from 'node:crypto'
 import { acquireMigrationLock } from './application-postgres-grants'
 import { RETIRE_ACTIVITY_WINDOW_MS } from './application-schema'
+import { loginSuffix } from './managed-postgres'
 import { PostgresMigrationError } from './postgres-migration-error'
 import { scramVerifier } from './scram'
 
@@ -69,10 +70,13 @@ function derivedPassword(provisioningPassword: string, role: string): string {
 
 export { scramVerifier }
 
-/** The URL `role` connects with: the provisioning URL's host, database and options, the role's name and derived password. */
+/**
+ * The URL `role` connects with: the provisioning URL's host, database and options, the role's login (its name, and on a
+ * service that routes by the login its `loginSuffix`) and its derived password.
+ */
 export function postgresRoleUrl(provisioningUrl: string, role: string): string {
 	const { url, password } = provisioningCredential(provisioningUrl)
-	url.username = role
+	url.username = `${role}${loginSuffix(url)}`
 	url.password = derivedPassword(password, role)
 	return url.toString()
 }

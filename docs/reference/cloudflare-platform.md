@@ -170,6 +170,14 @@ PostgreSQL 18 cluster with 25 connection slots.
     guessed offline from any one derived password; below 16 characters the check that keeps it out of the Worker's
     variables (`holdsProvisioningCredential`) would not catch it inside a longer value either. Give the provisioning
     role a long random password. Zerops generates its own and checks none.
+
+  **PlanetScale** routes a connection by its login, `<role>.<branch id>`: the provisioning URL is the branch's direct
+  connection (port 5432, not the pooler's 6432) with the login its console shows, and each derived role logs in with the
+  same suffix (`loginSuffix`, `packages/platform-node/src/managed-postgres.ts`), as does the user of the Hyperdrive
+  config. SQL, `pg_roles` and the statements a deploy prints for the operator use the role's bare name. A URL of the
+  pooler's port, of a replica or without the branch id is refused before Cloudflare or the database is reached.
+  `sslmode=verify-full&sslrootcert=system`, as the console writes it, checks the server against the system's CAs. Its proxy
+  ends TLS, so `pg_stat_ssl` reads false there though the connection is encrypted; it refuses one that is not.
 - **Connection slots** on the server: at least 15 for Hyperdrive per environment, and some for the deploy. Set the
   config's limit after the first deploy (Hyperdrive's origin connection limit, under "Hyperdrive" below).
 - **The account token** the installation deploys with needs the permission **Hyperdrive Edit** beside its Workers and

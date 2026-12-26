@@ -15,7 +15,7 @@ import type {
 	StandbyRetirement,
 	UnfinishedRotation,
 } from '@fabrika/platform-node'
-import { environmentDatabaseRoleNames, RETIRE_ACTIVITY_WINDOW_MS } from '@fabrika/platform-node/sql'
+import { environmentDatabaseRoleNames, loginSuffix, RETIRE_ACTIVITY_WINDOW_MS } from '@fabrika/platform-node/sql'
 import { findHyperdriveConfig, hyperdriveConfigUser, writeHyperdriveConfig } from './database'
 import { MIN_PROVISIONING_PASSWORD_LENGTH } from './provisioning-credential'
 import type { WorkerSecretsOptions } from './worker-secrets'
@@ -157,11 +157,12 @@ export interface ProvisionedDatabase {
 
 /**
  * The runtime slot of the environment, by its role's name, that a Hyperdrive config logs in as with `user`; null for no
- * user or one of another role. The one place that reads a role from a login user.
+ * user or one of another role. The one place that reads a role from a login user, which carries `suffix` after the
+ * role's name on a service that routes by it (`loginSuffix`); another suffix is another database's role.
  */
-const slotOfUser = async (input: ProvisionDatabaseInput, user: string | null): Promise<string | null> => {
+const slotOfUser = async (input: ProvisionDatabaseInput, user: string | null, suffix: string): Promise<string | null> => {
 	const { runtime, standby } = await environmentDatabaseRoleNames(input.appId, input.roleScope)
-	return user === runtime || user === standby ? user : null
+	return [runtime, standby].find((role) => user === `${role}${suffix}`) ?? null
 }
 
 /**
@@ -197,11 +198,12 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 		)
 	}
 	assertProvisioningPasswordStrength(url, secret)
+	const suffix = loginSuffix(new URL(url), `the provisioning credential in \`${secret}\``)
 	signal.throwIfAborted()
 	const existing = await findHyperdriveConfig(input.api, name, signal)
 	const user = existing === null ? null : await hyperdriveConfigUser(input.api, { id: existing, name }, signal)
 	// Null when Cloudflare names no user, or one that is no slot of the environment (a config edited by hand).
-	const held = await slotOfUser(input, user)
+	const held = await slotOfUser(input, user, suffix)
 	if (existing !== null && held === null) {
 		const said = user === null
 			? `Cloudflare does not say which role the Hyperdrive config ${name} logs in as`
