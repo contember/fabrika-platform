@@ -479,6 +479,7 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 			action: string
 			repoUrl?: string
 			installationId?: number | null
+			head?: string
 			fork?: boolean
 			baseChanged?: boolean
 			secret?: string
@@ -488,7 +489,7 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 				action: options.action,
 				number: 7,
 				pull_request: {
-					head: { sha: HEAD, repo: { id: options.fork === true ? 2 : 1 } },
+					head: { sha: options.head ?? HEAD, repo: { id: options.fork === true ? 2 : 1 } },
 					base: { ref: 'main' },
 				},
 				repository: { id: 1, clone_url: options.repoUrl ?? 'https://github.com/acme/app.git' },
@@ -569,7 +570,11 @@ describe('handleWebhook (HMAC + ref→env)', () => {
 			expect((await handleWebhook(await pullRequestRequest({ action: 'opened', repoUrl: 'https://github.com/ACME/app.git' }), deps)).status).toBe(202)
 			expect(queue.sent).toEqual([job])
 			expect(await remembered()).toMatchObject([{ pull_number: 7, head_sha: HEAD }])
-			expect((await handleWebhook(await pullRequestRequest({ action: 'closed' }), deps)).status).toBe(204)
+			const moved = 'b'.repeat(40)
+			expect((await handleWebhook(await pullRequestRequest({ action: 'synchronize', head: moved }), deps)).status).toBe(202)
+			expect(await remembered()).toMatchObject([{ pull_number: 7, head_sha: moved, repo_url: 'github.com/acme/app' }])
+			expect(await remembered()).toHaveLength(1)
+			expect((await handleWebhook(await pullRequestRequest({ action: 'closed', repoUrl: 'https://github.com/ACME/App.git' }), deps)).status).toBe(204)
 			expect(await remembered()).toEqual([])
 		})
 
