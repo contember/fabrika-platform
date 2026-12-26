@@ -241,7 +241,7 @@ describe('compileContract refuses what the types let through', () => {
 		Object.defineProperty(options, 'mcp', { value: { name: 'open_desk', description: 'Opens it.' }, enumerable: true })
 		const contract = defineContract(vocabulary, (c) => ({ api: c.rpc('/api', { callers: ['agent'] }, { open: c.query(options) }) }))
 		expect(compileProblems(contract)).toEqual([
-			"procedure 'api.open': 'mcp' is not an option of c.query and c.mutation (allowed: input, output, access, actions, admission, limits, http)",
+			"procedure 'api.open': 'mcp' is not an option of c.query and c.mutation (allowed: input, output, access, actions, admission, limits, http, session)",
 		])
 	})
 
