@@ -522,10 +522,13 @@ signed-in people (`access: { member: true }`) and tables. It is a change the app
 - A row changes under a form while the person types. `useForm` with the row's `version` keeps the text and ends the save in
   a conflict (above, at the forms); without it the text is gone within 15 s of somebody else's save.
 - `FabrikaProvider` does it by itself. `live={false}` turns it off for a page, as for a kiosk that asks on demand.
-- A page that reads through a store of its own, not through the hooks, starts the same with
-  `connectLive({ spa, refresh, wipe })` of `@fabrika/app/client`; it answers `{ status, subscribe, stop }`. `refresh`
-  reads again what the page shows and answers whether all of it was answered. `wipe` drops everything the page read and
-  asks again; an answer to a request from before it must not come back into the store. It replaces the store's own timer.
+- A page that reads through a store of its own, not through the hooks, starts the same with `connectLive({ spa, refresh,
+  wipe })` of `@fabrika/app/client`; it answers `{ status, subscribe, stop }`. `refresh` reads again what the page shows
+  and answers whether all of it was answered. `wipe` drops everything the page read and asks again; an answer to a
+  request from before it must not come back into the store. Two rounds of `refresh` overlap when one takes longer than a
+  minute, so number the reads of a query and drop an answer older than the one the store has. It replaces the store's
+  own timer. A form over a row of that store needs the row's `version` as any other (`useForm` above); one of the
+  application's own keeps the typed text and the version it began with when the row changes, and sends that version.
   Beside a `FabrikaProvider`, set `live={false}` there.
 
 ## A detail screen

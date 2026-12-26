@@ -1521,8 +1521,11 @@ live.stop()
 
 `refresh` reads what the page shows again and answers whether all of it was answered; a rejection counts as not. `wipe`
 drops everything the page read, because the person may read none of it any more, and asks again for what it shows; the
-store must also drop the answer to a request it sent before. What `wipe` throws is reported as an uncaught error, and the
-connection goes on. A page that has a `FabrikaProvider` too gives it `live={false}`, or it holds two connections.
+store must also drop the answer to a request it sent before. A round of `refresh` that takes longer than a minute does
+not hold back the next one, so an older answer may come after a newer one, and the store must keep the newer. The rows
+it hands to a form may change while somebody types: the form keeps its text and saves over the version it began with.
+What `wipe` throws is reported as an uncaught error, and the connection goes on. A page that has a `FabrikaProvider` too
+gives it `live={false}`, or it holds two connections.
 
 ## Repeated requests
 
