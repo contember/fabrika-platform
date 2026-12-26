@@ -1,13 +1,13 @@
 // The framework's side of `fabrika_notifications` (`@fabrika/db/migrations`, ADR-0088 §6): a notification written for
 // one principal, with what the recipient must hold to read it. Only `@fabrika/app` reaches it, through
-// `frameworkTablesOf`, in the invocation's own transaction. The inbox reads a principal's rows after a subscription's
-// cursor, oldest first; whether the caller may read each one is the framework's check, not this module's. A row lives
+// `frameworkTablesOf`, in the invocation's own transaction. The inbox reads a principal's rows that a subscription
+// has not read, oldest first, and records each one as read (`fabrika_notification_reads`); whether the caller may read each one is the framework's check, not this module's. A row lives
 // `retentionMs`: a read never answers an older one, and every write prunes a batch of them.
 
 import { runFixedStatement, type Session } from './database'
 import { QueryRefusedError } from './errors'
 import type { DialectTexts } from './job-leases'
-import { NOTIFICATIONS_TABLE } from './migrations'
+import { NOTIFICATION_READS_TABLE, NOTIFICATIONS_TABLE } from './migrations'
 
 export const NOTIFICATION_LIMITS = Object.freeze({
 	/** How long a notification is kept and answered: seven days. */
@@ -20,7 +20,7 @@ export type NotificationAbout =
 	| { readonly action: string; readonly dimension: null; readonly value: null }
 
 export interface StoredNotification {
-	/** A UUIDv7: its order is the order written. */
+	/** A UUIDv7 made when it is written: another transaction may commit an older one later. */
 	readonly id: string
 	readonly title: string
 	readonly body: string
@@ -34,16 +34,26 @@ export interface NewNotification extends StoredNotification {
 	readonly createdAt: number
 }
 
+/** Which rows a subscription reads: those written after `since` (all for `null`) that no read of it answered. */
+export interface NotificationReader {
+	/** The subscription's row id. */
+	readonly id: string
+	readonly since: string | null
+}
+
 export interface Notifications {
 	/** Writes `notification`, after pruning a batch of rows past the retention. */
 	record(session: Session, notification: NewNotification): Promise<void>
-	/** `principal`'s rows written after the notification `after` (all of them for `null`), within the retention at `now`, oldest first, at most `limit`. */
-	unseen(session: Session, principal: string, after: string | null, now: number, limit: number): Promise<readonly StoredNotification[]>
-	/** How many of `principal`'s rows within the retention at `now` were written after `after`. */
-	countAfter(session: Session, principal: string, after: string | null, now: number): Promise<number>
+	/** `principal`'s rows that `reader` has not read, within the retention at `now`, oldest first, at most `limit`. */
+	unread(session: Session, principal: string, reader: NotificationReader, now: number, limit: number): Promise<readonly StoredNotification[]>
+	/** Records that `reader` read the notifications `ids`. One that is being pruned is left out. */
+	markRead(session: Session, reader: NotificationReader, ids: readonly string[]): Promise<void>
+	/** How many of `principal`'s rows within the retention at `now` `reader` has not read. */
+	countUnread(session: Session, principal: string, reader: NotificationReader, now: number): Promise<number>
 }
 
 const N = NOTIFICATIONS_TABLE
+const R = NOTIFICATION_READS_TABLE
 
 /** Rows one write prunes at most. */
 const PRUNE_BATCH = 32
@@ -60,16 +70,32 @@ values ($1, $2, $3, $4, $5, $6, $7, $8, $9::bigint)`,
 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
 }
 
-const SQL_UNSEEN: DialectTexts = {
-	postgres: `select id::text as id, title, body, path, action, dimension, scope_value from ${N}
-where principal = $1 and ($2::uuid is null or id > $2::uuid) and created_at >= $3::bigint order by id limit $4::int`,
-	sqlite: `select id, title, body, path, action, dimension, scope_value from ${N}
-where principal = ?1 and (?2 is null or id > ?2) and created_at >= ?3 order by id limit ?4`,
+/** The unread rows of principal `$1` for the subscription `$2` that starts after `$3`, no older than `$4`. */
+const UNREAD: DialectTexts = {
+	postgres: `from ${N} n where n.principal = $1 and ($3::uuid is null or n.id > $3::uuid) and n.created_at >= $4::bigint
+	and not exists (select 1 from ${R} r where r.subscription_id = $2::uuid and r.notification_id = n.id)`,
+	sqlite: `from ${N} n where n.principal = ?1 and (?3 is null or n.id > ?3) and n.created_at >= ?4
+	and not exists (select 1 from ${R} r where r.subscription_id = ?2 and r.notification_id = n.id)`,
 }
 
-const SQL_COUNT: DialectTexts = {
-	postgres: `select count(*)::int as unseen from ${N} where principal = $1 and ($2::uuid is null or id > $2::uuid) and created_at >= $3::bigint`,
-	sqlite: `select count(*) as unseen from ${N} where principal = ?1 and (?2 is null or id > ?2) and created_at >= ?3`,
+const SQL_UNREAD: DialectTexts = {
+	postgres: `select n.id::text as id, n.title, n.body, n.path, n.action, n.dimension, n.scope_value ${UNREAD.postgres} order by n.id limit $5::int`,
+	sqlite: `select n.id, n.title, n.body, n.path, n.action, n.dimension, n.scope_value ${UNREAD.sqlite} order by n.id limit ?5`,
+}
+
+const SQL_COUNT_UNREAD: DialectTexts = {
+	postgres: `select count(*)::int as unread ${UNREAD.postgres}`,
+	sqlite: `select count(*) as unread ${UNREAD.sqlite}`,
+}
+
+// The lock keeps a row from being pruned before the reference to it commits; one already locked by a prune is skipped.
+const SQL_MARK_READ: DialectTexts = {
+	postgres: `insert into ${R} (subscription_id, notification_id)
+select $1::uuid, n.id from ${N} n where n.id in (select value::uuid from json_array_elements_text($2::json)) for key share of n skip locked
+on conflict do nothing`,
+	sqlite: `insert into ${R} (subscription_id, notification_id)
+select ?1, n.id from ${N} n where n.id in (select value from json_each(?2))
+on conflict do nothing`,
 }
 
 function isRow(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -130,19 +156,31 @@ export function notifications(): Notifications {
 			})
 		},
 
-		async unseen(session: Session, principal: string, after: string | null, now: number, limit: number): Promise<readonly StoredNotification[]> {
+		async unread(
+			session: Session,
+			principal: string,
+			reader: NotificationReader,
+			now: number,
+			limit: number,
+		): Promise<readonly StoredNotification[]> {
 			if (!Number.isSafeInteger(limit) || limit < 1) {
 				throw new QueryRefusedError('invalid_argument', 'a limit must be a whole number of at least 1')
 			}
-			const since = epochMs(now, 'now') - NOTIFICATION_LIMITS.retentionMs
-			const rows = await runFixedStatement(session, SQL_UNSEEN[session.dialect], [principal, after, since, limit])
+			const oldest = epochMs(now, 'now') - NOTIFICATION_LIMITS.retentionMs
+			const rows = await runFixedStatement(session, SQL_UNREAD[session.dialect], [principal, reader.id, reader.since, oldest, limit])
 			return rows.map(storedOf)
 		},
 
-		async countAfter(session: Session, principal: string, after: string | null, now: number): Promise<number> {
-			const since = epochMs(now, 'now') - NOTIFICATION_LIMITS.retentionMs
-			const [row] = await runFixedStatement(session, SQL_COUNT[session.dialect], [principal, after, since])
-			const counted = isRow(row) ? row['unseen'] : undefined
+		async markRead(session: Session, reader: NotificationReader, ids: readonly string[]): Promise<void> {
+			if (ids.length > 0) {
+				await runFixedStatement(session, SQL_MARK_READ[session.dialect], [reader.id, JSON.stringify(ids)])
+			}
+		},
+
+		async countUnread(session: Session, principal: string, reader: NotificationReader, now: number): Promise<number> {
+			const oldest = epochMs(now, 'now') - NOTIFICATION_LIMITS.retentionMs
+			const [row] = await runFixedStatement(session, SQL_COUNT_UNREAD[session.dialect], [principal, reader.id, reader.since, oldest])
+			const counted = isRow(row) ? row['unread'] : undefined
 			if (typeof counted !== 'number') {
 				throw new QueryRefusedError('unexpected_row', `${N} answered a count that is no number`)
 			}

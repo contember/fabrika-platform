@@ -232,7 +232,7 @@ describe('compileContract refuses what the types let through', () => {
 		Object.defineProperty(options, 'crossOrigin', { value: true, enumerable: true })
 		const contract = defineContract(vocabulary, (c) => ({ api: c.rpc('/api', { callers: ['human', 'machine'] }, { open: c.query(options) }) }))
 		expect(compileProblems(contract)).toEqual([
-			"procedure 'api.open': 'crossOrigin' is not an option of c.query and c.mutation (allowed: input, output, access, actions, admission, limits, http)",
+			"procedure 'api.open': 'crossOrigin' is not an option of c.query and c.mutation (allowed: input, output, access, actions, admission, limits, http, session)",
 		])
 	})
 

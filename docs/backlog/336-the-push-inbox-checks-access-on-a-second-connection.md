@@ -11,7 +11,7 @@ on another connection. As many reads at once as the pool has connections wait fo
 
 ## Problem
 
-`#pushInbox` (`packages/app/src/implement/dispatch.ts`) locks the subscription, reads the notifications after its cursor
+`#pushInbox` (`packages/app/src/implement/dispatch.ts`) locks the subscription, reads the notifications it has not read
 and asks `#mayRead` about each one. The check runs outside the transaction on purpose: the transaction may have waited
 for the lock, and in it Postgres answers `now()` with the time before the wait. An access view that compares a grant's end
 with `now()` would then still admit a grant that ended meanwhile, and the answer would carry the notification's text.
@@ -27,7 +27,7 @@ once the lock was not free at once, or check before the transaction and again on
 - One read finishes on a pool of a single connection, and twenty at once on two.
 - A grant that ends while the read waits for the subscription shows no text. The test for it exists:
   `request-connection.test.ts`.
-- An access check that fails keeps the cursor where it was, as now.
+- An access check that fails records nothing as read, as now.
 
 ## Touch points
 

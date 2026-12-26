@@ -75,24 +75,11 @@ export interface EventDetail {
 	rawEvent: string
 }
 
-export interface Occurrence {
-	release?: string
-	receivedAt: number
-}
-
 export interface PriorIssueState {
 	status: IssueStatus
 	resolvedInRelease: string | null
 	snoozeUntil: number | null
 	snoozeUntilCount: number | null
-}
-
-export interface OccurrenceTransition {
-	reopen: boolean
-	regression: boolean
-	at: number | null
-	release: string | null
-	activity: ActivityKind | null
 }
 
 export type IssueMutation =

@@ -184,6 +184,7 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [321](321-data-import-follow-ups.md): An import's upload is never deleted, the clone keeps the developer's framework bookkeeping, a link may outlive its window by seconds, and no test follows an import request to its execution.
 - [322](322-the-run-log-relay-has-no-size-cap.md): The runner Worker keeps and rewrites a run's whole log on each flush with no byte cap; a very chatty build could press its memory.
 - [336](336-the-push-inbox-checks-access-on-a-second-connection.md): A read of the push inbox holds its transaction while it checks each notification on another connection, so as many reads at once as the pool has connections wait for each other.
+- [347](347-removing-a-push-subscription-can-deadlock-with-a-prune.md): On Postgres, deleting a push subscription can deadlock with a transaction that writes several notifications while many are expired.
 - [337](337-a-list-reads-an-access-view-by-the-time-its-transaction-began.md): A list whose access view compares a grant's end with `now()` still answers its rows when the grant ended while the statement waited for a lock.
 - [323](323-the-console-offers-recovery-on-an-operation-the-pass-has-not-taken.md): A restore, and a recovery that resumes one, wait for the maintenance pass, yet the console shows them stuck with both recovery buttons at once.
 - [324](324-two-environments-can-name-one-files-bucket.md): A files bucket is `<env>-<app>-files`, so environments of two applications whose names join alike share one bucket.
