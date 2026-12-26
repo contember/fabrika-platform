@@ -198,3 +198,4 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [342](342-an-administrator-cannot-link-a-person-to-another-account-of-the-provider.md): a person whose account at the identity provider changed, but not their address, has to be erased and invited again; an administrator should be able to unlink the old account.
 - [340](340-a-writing-sites-scope-fragment-leaves-out-revealed-rows.md): On a `sql: 'write'` site, `ctx.sql.scope` leaves out the rows a member reveal reaches and does not say so; refusing it would break statements that run today.
 - [341](341-fabrika-check-does-not-warn-about-a-fragment-of-another-table.md): `fabrika check` could warn where a `ctx.sql.scope` fragment names a table and alias that its statement does not read.
+- [346](346-cut-the-value-a-failed-migration-names-without-quotes.md): the report of a failed Postgres migration prints a value that the server's message names without quotes.
