@@ -4,8 +4,9 @@
 
 import { oidcClaimRule } from '@fabrika/auth-core'
 import { z } from 'zod'
-import { installationConsole, presentationFor } from '../app-presentation'
+import { type AppPresentation, installationConsole, presentationFor } from '../app-presentation'
 import { normalizeOrigin } from '../handoff'
+import { logError } from '../log'
 import { type ChallengeProblem, secondFactorChallengePage } from '../second-factor-pages'
 import { hashToken } from '../secret'
 import type { Services } from '../services'
@@ -29,12 +30,20 @@ export interface PendingLogin {
 	readonly principalId: string
 	readonly idpSub: string | null
 	readonly email: string | null
-	readonly authenticationMethod: 'oidc' | 'password'
+	readonly authenticationMethod: 'oidc' | 'password' | 'email'
 	readonly redirect: string | null
 	readonly reason: string
 	readonly handoff: Handoff | null
-	/** A password login earns the known-device cookie once it is recorded. */
+	/** A password or an e-mail login earns the known-device cookie once it is recorded. */
 	readonly rememberDevice: boolean
+	/** An e-mail login on somebody else's computer (`LoginInput.ephemeral`). */
+	readonly ephemeral: boolean
+	/** The attempt an e-mail login spent (`LoginInput.attemptId`). */
+	readonly attemptId: string | null
+	/** The application the form speaks for when there is no handoff. */
+	readonly app: string | null
+	/** The invitation the login accepts once it is open (`LoginInput.invitationId`). */
+	readonly invitationId: string | null
 }
 
 /** A pending login as its cookie holds it. */
@@ -48,11 +57,16 @@ const pendingSchema = z.object({
 	sub: z.string().min(1),
 	idp: z.string().nullable(),
 	em: z.string().nullable(),
-	am: z.enum(['oidc', 'password']),
+	am: z.enum(['oidc', 'password', 'email']),
 	rd: z.string().nullable(),
 	rs: z.string(),
 	ho: handoffSchema.nullable(),
 	dv: z.boolean(),
+	// Absent from a cookie a release before e-mail sign-in signed.
+	ep: z.boolean().optional(),
+	at: z.string().nullable().optional(),
+	ap: z.string().nullable().optional(),
+	iv: z.string().nullable().optional(),
 	// Absent from a cookie signed before the rule existed, which met none.
 	cr: z.string().nullish(),
 })
@@ -63,7 +77,7 @@ export async function readPendingLogin(env: AuthEnv, request: Request): Promise<
 	if (raw === null || raw === '') return null
 	const parsed = pendingSchema.safeParse(await verifyInternal(await getSigner(env), raw, SECOND_FACTOR_AUDIENCE))
 	if (!parsed.success) return null
-	const { sub, idp, em, am, rd, rs, ho, dv, cr } = parsed.data
+	const { sub, idp, em, am, rd, rs, ho, dv, ep = false, at = null, ap = null, iv = null, cr } = parsed.data
 	return {
 		principalId: sub,
 		idpSub: idp,
@@ -73,6 +87,10 @@ export async function readPendingLogin(env: AuthEnv, request: Request): Promise<
 		reason: rs,
 		handoff: ho,
 		rememberDevice: dv,
+		ephemeral: ep,
+		attemptId: at,
+		app: ap,
+		invitationId: iv,
 		claimRule: cr ?? null,
 	}
 }
@@ -90,7 +108,13 @@ export async function claimRule(services: Services): Promise<string | null> {
  * Answer a first factor with the code form and the cookie that holds the pending login. An OIDC flight is spent here,
  * as on every other end of its callback.
  */
-export async function challengeSecondFactor(services: Services, env: AuthEnv, request: Request, pending: PendingLogin): Promise<Response> {
+export async function challengeSecondFactor(
+	services: Services,
+	env: AuthEnv,
+	request: Request,
+	pending: PendingLogin,
+	brand?: AppPresentation['brand'],
+): Promise<Response> {
 	const token = await (await getSigner(env)).signInternal(
 		{
 			sub: pending.principalId,
@@ -101,12 +125,16 @@ export async function challengeSecondFactor(services: Services, env: AuthEnv, re
 			rs: pending.reason,
 			ho: pending.handoff,
 			dv: pending.rememberDevice,
+			ep: pending.ephemeral,
+			at: pending.attemptId,
+			ap: pending.app,
+			iv: pending.invitationId,
 			cr: pending.authenticationMethod === 'oidc' ? await claimRule(services) : null,
 		},
 		SECOND_FACTOR_AUDIENCE,
 		SECOND_FACTOR_CHALLENGE_TTL_SECONDS,
 	)
-	const response = await challengePage(services, request, pending)
+	const response = await challengePage(services, request, pending, { brand })
 	response.headers.append(
 		'Set-Cookie',
 		serializeCookie(SECOND_FACTOR_COOKIE, token, {
@@ -125,10 +153,21 @@ export async function challengeSecondFactor(services: Services, env: AuthEnv, re
 
 /**
  * The code form for `pending`, again with `problem`. Its `form-action` admits the one origin the verified login lands
- * on: the handoff's registered origin, the IAM-chosen landing, or the console for a login with no destination.
+ * on: the handoff's registered origin, the IAM-chosen landing, or the console for a login with no destination. A mail
+ * sign-in has spoken the person's own language by now, and goes on in it; a language that cannot be read ends no login.
  */
-export async function challengePage(services: Services, request: Request, pending: PendingLogin, problem?: ChallengeProblem): Promise<Response> {
-	const presentation = await presentationFor(services, pending.handoff?.app ?? null, { request })
+export async function challengePage(
+	services: Services,
+	request: Request,
+	pending: PendingLogin,
+	{ problem, brand }: { readonly problem?: ChallengeProblem; readonly brand?: AppPresentation['brand'] | undefined } = {},
+): Promise<Response> {
+	const locale = pending.authenticationMethod === 'email' ? await personLocale(services, pending.principalId) : null
+	const presentation = await presentationFor(services, pending.handoff?.app ?? pending.app, {
+		request,
+		locale,
+		...(brand === undefined ? {} : { brand }),
+	})
 	const destination = pending.handoff?.returnUrl ?? pending.redirect ?? await installationConsole(services)
 	const origin = destination === null ? null : normalizeOrigin(destination)
 	return secondFactorChallengePage({
@@ -136,6 +175,15 @@ export async function challengePage(services: Services, request: Request, pendin
 		...(origin === null ? {} : { redirectOrigin: origin }),
 		...(problem === undefined ? {} : { problem }),
 	})
+}
+
+async function personLocale(services: Services, principalId: string): Promise<string | null> {
+	try {
+		return (await services.repositories.principals.getPrincipalById(principalId))?.locale ?? null
+	} catch (err) {
+		logError("the language of a second factor's page could not be read", err)
+		return null
+	}
 }
 
 /** The `Set-Cookie` that spends the challenge. */

@@ -61,6 +61,19 @@ describe('the handoff callback', () => {
 		expect(cookie(response, `${HANDOFF_COOKIE_PREFIX}${STATE}`)?.attributes).toContain('Max-Age=0')
 	})
 
+	test("a sign-in on somebody else's computer ends with the browser, and any other keeps its cookie until IAM's end", async () => {
+		const answer = { ok: true, session: 's', returnUrl: RETURN_URL, expiresAt: nowPlus(8 * 3600) } as const
+		const ending = await service(new FakeIam({ exchangeAuthCode: { ...answer, ephemeral: true } }))(callback('c'))
+		expect(cookie(ending)?.value).toBe('s')
+		expect(cookie(ending)?.attributes.some((attribute) => /^(max-age|expires)=/i.test(attribute))).toBe(false)
+		expect(cookie(ending)?.attributes).toEqual(expect.arrayContaining(['HttpOnly', 'Secure', 'SameSite=Lax', 'Path=/']))
+		// An IAM that says nothing about it, and what a proxy that does not know the field makes of one that does.
+		const kept = cookie(await service(new FakeIam({ exchangeAuthCode: answer }))(callback('c')))?.attributes.find((attribute) =>
+			attribute.startsWith('Max-Age=')
+		)
+		expect(Number(kept?.slice('Max-Age='.length))).toBeGreaterThan(8 * 3600 - 60)
+	})
+
 	test('the destination comes from IAM, never from the request', async () => {
 		const iam = new FakeIam({ exchangeAuthCode: { ok: true, session: 's', returnUrl: RETURN_URL, expiresAt: nowPlus(60) } })
 		const response = await service(iam)(

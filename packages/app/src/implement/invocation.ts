@@ -390,6 +390,11 @@ export class Invocation {
 		return { check: boundTo(this.#frame, () => transaction.ended, handle), session: () => transaction.session() }
 	}
 
+	/** Runs a read of the framework's own while the handler may be running: `InvocationTransaction.read`. */
+	read<T>(work: (using: Session | undefined) => Promise<T>): Promise<T> {
+		return this.#transaction.read(work)
+	}
+
 	/**
 	 * Runs `work`, from the handler to `commit`, in this invocation's transaction. On SQLite it encloses `work`, and a
 	 * hold past `@fabrika/db`'s report threshold reaches `held`, logged under `site`.

@@ -158,7 +158,7 @@ export async function mintedToken(services: Services, principal: PrincipalRow, a
 	const signer = await getSigner(TEST_SIGNING_ENV)
 	return signer.sign(accessTokenPayload(
 		buildAccessClaims({
-			iss: ORIGIN,
+			iss: services.config.issuer,
 			app,
 			subject: principal.id,
 			type: principal.type,

@@ -38,9 +38,10 @@ export interface MemberManagement<D extends string, A extends string, R extends 
 	list(ref: Ref<D, A>): Promise<MemberList>
 	/**
 	 * Gives `role` in the value: an existing principal gets the grant, an address an invitation. Repeating it answers the
-	 * same and sends nothing. For an address, `options` names the company (`label`, at most 200 characters on one line)
-	 * and a personal `message` (at most 1000 characters of plain text) the e-mail carries, and `resend` gives an open
-	 * invitation a new link and a new 7 days and sends it again; the old link stops working.
+	 * same and sends nothing. For an address, `options` names the person (`recipientName`, at most 100 characters on one
+	 * line, which the invitation's page greets them with), the company (`label`, at most 200 characters on one line) and a
+	 * personal `message` (at most 1000 characters of plain text) the e-mail carries, and `resend` gives an open invitation a
+	 * new link and a new 7 days and sends it again; the old link stops working.
 	 */
 	assign(ref: Ref<D, A>, member: MemberTarget, role: R, options?: InvitationOptions): Promise<AssignedMember>
 	/** Removes the member's roles there (only `role` when given), or cancels an invitation. Repeating it answers the same. */
@@ -292,6 +293,7 @@ export function memberManagement(request: MembershipRequest): MemberManagement<s
 function invitationOptionsOf(options: InvitationOptions | undefined): InvitationOptions | undefined {
 	if (options === undefined) return undefined
 	return {
+		...(options.recipientName === undefined ? {} : { recipientName: options.recipientName }),
 		...(options.label === undefined ? {} : { label: options.label }),
 		...(options.message === undefined ? {} : { message: options.message }),
 		...(options.resend === undefined ? {} : { resend: options.resend }),

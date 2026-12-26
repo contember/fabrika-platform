@@ -1605,7 +1605,12 @@ function jobMailOf(job: BoundJob, mailer: JobMailer, frame: RequestFrame, signal
 		}
 	}
 	// The attempt's holdings belong to its frame, so this work opens what `ctx.files.open` of the attempt opens.
-	const files = storedFilesHandle(context.fileKinds, new FileWork(frame, frame.id), { where: `job '${job.name}'`, check: assertLive, writes: false })
+	const files = storedFilesHandle(context.fileKinds, new FileWork(frame, frame.id), {
+		where: `job '${job.name}'`,
+		check: assertLive,
+		writes: false,
+		read: (run) => run(undefined),
+	})
 	return jobMail({ transport, keyPrefix: context.mail.keyPrefix, signal, assertLive, open: files.open })
 }
 
@@ -1631,11 +1636,11 @@ function kitJobContext(
 	const binding = kinds?.binding(work)
 	const reads = jobHandles(frame, data, site, principal, 'job', async () => data.direct(), () => false, tickMs, binding, holds)
 	const job = `job '${name}'`
-	const putAndOpen = (check: () => void) => storedFilesHandle(kinds, work, { where: job, check, writes: true })
 	return {
 		db: siteData(reads, (action) => reads.app(app(action))),
 		sql: site.sql === null ? undeclaredSql(job, 'job') : jobSqlOutsideTransaction(job),
-		files: putAndOpen(boundTo(frame, () => false, 'ctx.files')),
+		// Outside the transaction, like `ctx.db`: what it reads, each on a connection of its own.
+		files: storedFilesHandle(kinds, work, { where: job, check: boundTo(frame, () => false, 'ctx.files'), writes: true, read: (run) => run(undefined) }),
 		transaction: async <R>(body: (tx: object) => Promise<R>): Promise<R> => {
 			// Outside its attempt there is no lease to fence the transaction with, so it never opens.
 			boundTo(frame, () => false)()
@@ -1654,7 +1659,12 @@ function kitJobContext(
 							boundTo(frame, () => !open, 'tx.ref')()
 							return ref(action, dimension, id, session)
 						}
-						const files = storedFilesHandle(kinds, own, { where: job, check: boundTo(frame, () => !open, 'tx.files'), writes: true })
+						const files = storedFilesHandle(kinds, own, {
+							where: job,
+							check: boundTo(frame, () => !open, 'tx.files'),
+							writes: true,
+							read: (run) => run(session),
+						})
 						// In this transaction, fenced by the lease like every write of it: a lost lease writes no notification.
 						const notify = notifier(context.notify, {
 							site: job,
