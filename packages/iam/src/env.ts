@@ -142,6 +142,13 @@ export interface Env {
 	OIDC_SCOPES?: string
 	/** `'false'` to accept logins whose `email_verified` claim is absent (an IdP that omits it); else verified is required. */
 	OIDC_REQUIRE_VERIFIED_EMAIL?: string
+	/**
+	 * JSON object: the claims the provider's id_token must carry, each with its allowed value or values, such as
+	 * `{"hd":"example.com"}` for one Google organization (`parseOidcRequiredClaims`). Every OIDC sign-in must match, a
+	 * known person's and a bootstrap administrator's included. Unset requires none; a malformed value fails the boot.
+	 * Deploy var `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS`.
+	 */
+	OIDC_REQUIRED_CLAIMS?: string
 }
 
 /**

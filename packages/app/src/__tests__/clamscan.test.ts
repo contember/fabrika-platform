@@ -4,7 +4,8 @@
 // `clamscan`, or a wrapper running the `clamav/clamav` image with the batch directory mounted at its own path).
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { chmod, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { chmod, mkdtemp, readdir, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { clamscanArguments, clamscanScanner, clamscanVerdicts } from '../files/clamscan'
@@ -17,7 +18,7 @@ const clamscan = process.env[CLAMSCAN_VAR] ?? ''
 if (clamscan === '') {
 	console.warn(
 		`clamscan.test.ts skipped its real-ClamAV half: set ${CLAMSCAN_VAR} to a clamscan binary, or to a wrapper that runs`
-			+ ' `docker run --rm --network none -v "$dir:$dir:ro" --entrypoint clamscan clamav/clamav:1.4 "$@"` with $dir the directory of its last argument',
+			+ ' `docker run --rm --network none -v "$dir:$dir" --entrypoint clamscan clamav/clamav:1.4 "$@"` with $dir the directory of its last argument',
 	)
 }
 
@@ -78,6 +79,30 @@ describe("clamscan's answer", () => {
 
 	test('an error that names a file of the batch is not the signatures', () => {
 		expect(clamscanVerdicts(paths, 2, `WARNING: /tmp/x/${a}: Can't access file\n`, '')).toEqual({ ok: false, failure: 'scanner_failed' })
+	})
+
+	// What clamscan 1.4.7 printed on a full disk or without a temporary directory; every file held a signature.
+	test.each([
+		['a missing directory', 0, 'OK', "LibClamAV Error: Can't create temporary directory for scan: /tmp/20261225_191127-scantemp.37074379c4.\n"],
+		[
+			'a PDF stream on a full disk',
+			0,
+			'OK',
+			'LibClamAV Error: cli_writen: write error: No space left on device\nLibClamAV Error: pdf_decodestream_internal: failed to write decoded stream content to output file\n',
+		],
+		['an SVG on a full disk', 0, 'OK', 'LibClamAV Error: cli_writen: write error: No space left on device\n'],
+		['a script without inodes', 0, 'OK', 'LibClamAV Error: JS-Norm: cannot open output file for writing: /tmp/x/javascript\n'],
+		['an Office document on a full disk', 2, "Can't write to file ERROR", 'LibClamAV Error: cli_unzip: failed to write 8192 inflated bytes\n'],
+	])('failed temporary files leave no verdict and blame no file: %s', (_, exitCode, answer, stderr) => {
+		expect(clamscanVerdicts(paths, exitCode, `/tmp/x/${a}: ${answer}\n/tmp/x/${b}: OK\n`, stderr)).toEqual({
+			ok: false,
+			failure: 'temporary_files_failed',
+		})
+	})
+
+	test("a parser's complaint about a damaged file does not fail the batch", () => {
+		const stderr = 'LibClamAV Error: cli_pdf: after writing 512 bytes, got error "incorrect data check" inflating PDF stream in 4 0 obj\n'
+		expect(verdicts(clamscanVerdicts(paths, 0, `/tmp/x/${a}: OK\n`, stderr))).toEqual(new Map([[a, { kind: 'clean' }]]))
 	})
 
 	test('every limit alerts instead of passing a file it could not read in full, and stale signatures fail the run', () => {
@@ -176,6 +201,45 @@ describe('a clamscan run that does not complete gives no verdict', () => {
 		abort.abort()
 		expect(await scanner.scan([object(id(), CLEAN_PDF)], abort.signal)).toEqual({ ok: false, failure: 'timeout' })
 		expect(await Bun.file(marker).exists()).toBe(false)
+	})
+
+	test('clamscan works in the batch directory, and its OK counts for nothing once it could not make its temporary files', async () => {
+		// What clamscan 1.4.7 does: without a directory it can write to, it reads nothing, says so on stderr, answers OK and exits 0.
+		const body = (temporary: string): string =>
+			`temporary=${temporary}
+for argument; do case "$argument" in --tempdir=*) [ -n "$temporary" ] || temporary="\${argument#--tempdir=}";; esac; done
+for path; do case "$path" in /*)
+	if mkdir "$temporary/scantemp" 2>/dev/null; then echo "$path: Eicar-Test-Signature FOUND"; found=1; rmdir "$temporary/scantemp"
+	else echo "LibClamAV Error: Can't create temporary directory for scan: $temporary/scantemp." >&2; echo "$path: OK"; fi;;
+esac; done
+exit \${found:-0}`
+		const file = id()
+		const working = clamscanScanner({ binary: await standIn('works', body('')), directory: bin })
+		expect(verdicts(await working.scan([object(file, EICAR)], new AbortController().signal)))
+			.toEqual(new Map([[file, { kind: 'infected', signature: 'Eicar-Test-Signature' }]]))
+		const failing = clamscanScanner({ binary: await standIn('no-temporary', body(join(bin, 'absent'))), directory: bin })
+		expect(await failing.scan([object(id(), EICAR)], new AbortController().signal)).toEqual({ ok: false, failure: 'temporary_files_failed' })
+		expect(await leftovers(bin)).toEqual([])
+	})
+
+	test.skipIf(!existsSync('/dev/full'))('a disk that does not take a whole object fails the batch, and no cut file reaches clamscan', async () => {
+		const marker = join(bin, 'scanned')
+		const scanner = clamscanScanner({
+			binary: await standIn('agrees-always', `touch ${marker}; for path; do case "$path" in /*) echo "$path: OK";; esac; done`),
+			directory: bin,
+		})
+		const file = id()
+		const result = await scanner.scan([{
+			id: file,
+			open: async () => {
+				const batch = await leftovers(bin)
+				await symlink('/dev/full', join(bin, batch[0] ?? '', file))
+				return new Response(EICAR).body ?? new ReadableStream()
+			},
+		}], new AbortController().signal)
+		expect(result).toEqual({ ok: false, failure: 'temporary_files_failed' })
+		expect(await Bun.file(marker).exists()).toBe(false)
+		expect(await leftovers(bin)).toEqual([])
 	})
 
 	test('a run that floods its output is stopped', async () => {

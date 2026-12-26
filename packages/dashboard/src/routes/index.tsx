@@ -8,6 +8,7 @@ import { Attention, attentionItems } from '../components/overview/Attention'
 import { Trends } from '../components/overview/Trends'
 import { Welcome } from '../components/overview/Welcome'
 import { Reading } from '../components/Reading'
+import { reloadable } from '../components/Reloadable'
 import { Snapshot } from '../components/Snapshot'
 import { Status } from '../components/Status'
 import { mayOpen } from '../lib/console-access'
@@ -42,7 +43,7 @@ export default createPage()
 		return data
 	})
 	.route('/')
-	.render(({ data, invalidate }) => <Overview data={data} refresh={invalidate} />)
+	.render(reloadable(({ data, invalidate }) => <Overview data={data} refresh={invalidate} />))
 
 export function Overview({ data, refresh }: { data: OverviewData; refresh: () => void | Promise<unknown> }) {
 	useEffect(() => {

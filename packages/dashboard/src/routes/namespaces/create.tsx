@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { GateScreen } from '../../components/GateScreen'
 import { Icon } from '../../components/Icon'
 import { NamespaceSignature } from '../../components/NamespaceSignature'
+import { reloadable } from '../../components/Reloadable'
 import {
 	api,
 	ApiError,
@@ -20,7 +21,7 @@ export default createPage()
 		return { operator: namespaces.operator, apps: apps.items }
 	})
 	.route('/namespaces/new')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const navigate = useNavigate()
 		const firstPreset = data.operator?.presets[0]?.id ?? ''
 		const [id, setId] = useState('')
@@ -190,4 +191,4 @@ export default createPage()
 				)}
 			</>
 		)
-	})
+	}))

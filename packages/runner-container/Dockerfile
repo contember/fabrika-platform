@@ -65,6 +65,19 @@ RUN curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o /usr
 RUN node -p 'process.versions.openssl' | grep -Eq '^(3\.([5-9]|[1-9][0-9])|[4-9]|[1-9][0-9])\.' \
 	|| { echo "node is linked to OpenSSL $(node -p 'process.versions.openssl'); the runner needs 3.5 or later" >&2; exit 1; }
 
+# PostgreSQL 18's server binaries: the build of an application on Postgres checks its schema on a throwaway cluster it
+# creates in the build user's own directory (`throwaway-postgres.ts` of @fabrika/provider-cloudflare, ADR-0065 §10). The
+# major is the package's name; Ubuntu 24.04's own is 16. The binaries stay off PATH, in /usr/lib/postgresql/18/bin, where
+# the build looks for them. The repository is configured here like NodeSource's. Installing the package creates a cluster,
+# which nothing here uses.
+RUN curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/keyrings/pgdg.asc \
+	&& printf 'Types: deb\nURIs: https://apt.postgresql.org/pub/repos/apt\nSuites: noble-pgdg\nComponents: main\nSigned-By: /usr/share/keyrings/pgdg.asc\n' \
+		> /etc/apt/sources.list.d/pgdg.sources \
+	&& { apt-get update --error-on=any || { echo "apt-get update failed: an Ubuntu, NodeSource or PostgreSQL archive is unreachable or mid-sync" >&2; exit 1; }; } \
+	&& apt-get install -y --no-install-recommends postgresql-18 \
+	&& pg_dropcluster 18 main \
+	&& rm -rf /var/lib/apt/lists/*
+
 # bun — both the runner's own runtime and the tool that installs target apps. The exact release of
 # `.bun-version`, never the installer's default of the newest one: a newer Bun rewrites the lockfile.
 # Installed under /opt/bun, not /root/.bun: the build user runs it and must not be able to change it.

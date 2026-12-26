@@ -88,6 +88,13 @@ export interface PageText {
 		readonly title: string
 		readonly text: (failure: AuthFailure) => string
 	}
+	/** An account of another organization than the installation admits. */
+	readonly wrongAccount: {
+		readonly title: string
+		readonly text: string
+		/** The link that signs in again and lets the person choose the account. */
+		readonly another: string
+	}
 	readonly invalidLink: {
 		readonly title: string
 		readonly text: string

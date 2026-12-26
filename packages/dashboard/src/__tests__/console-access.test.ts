@@ -66,7 +66,7 @@ describe('the console shows what its caller may use', () => {
 			'Settings',
 		])
 		expect(tiles(caller({ global: EVERYTHING }, { iam: { kind: 'installation' } }))).toEqual([
-			'Delivery: Namespaces, Provider backups, Source connection',
+			'Delivery: Namespaces, Provider backups, Data jurisdiction, Source connection',
 			'Access: Branding, Password policy, Provisioning, External applications',
 			'Operations: Telemetry sources',
 		])
@@ -149,9 +149,38 @@ describe('the console shows what its caller may use', () => {
 		expect(workspaceGate(iamAdmin, '/settings/source')).toEqual({ kind: 'not-available' })
 	})
 
+	test('a data reader who cannot open the overview starts on Data; whoever opens the overview has no Data in the rail', () => {
+		const anywhere = [
+			caller({ global: ['data.read'] }),
+			caller({ scopes: [{ type: 'app', value: 'notes', actions: ['data.read'] }] }),
+			caller({ scopes: [{ type: 'environment', value: 'prod', actions: ['data.read'] }] }),
+		]
+		for (const reader of anywhere) {
+			expect(rail(reader)).toEqual(['Delivery: Data'])
+			expect(workspaceGate(reader, '/')).toEqual({ kind: 'redirect', to: 'data' })
+			expect(workspaceGate(reader, '/data')).toEqual({ kind: 'page' })
+		}
+		// Data is where a caller starts only when nothing else opens to them, wherever the rail lists it.
+		const starts: [string[], string][] = [[DEPLOY, 'runs'], [['operations.read'], 'operations'], [['namespace.manage'], 'settings']]
+		for (const [actions, start] of starts) {
+			for (const global of [actions, [...actions, 'data.read']]) {
+				expect(workspaceGate(caller({ global }), '/')).toEqual({ kind: 'redirect', to: start })
+			}
+		}
+		expect(rail(caller({ global: [...DEPLOY, 'data.read'] }))).toEqual(['Delivery: Deploy runs, Data'])
+
+		const admin = caller({ global: [...EVERYTHING, 'data.read'] })
+		expect(rail(admin)[1]).toBe('Delivery: Applications, Fleet, Deploy runs, Approvals, Mail')
+		expect(workspaceGate(admin, '/data')).toEqual({ kind: 'page' })
+
+		const manager = caller({ global: ['data.manage', 'data.content.read', 'deploy.read'] })
+		expect(rail(manager)).toEqual(['Delivery: Deploy runs'])
+		expect(workspaceGate(manager, '/data')).toEqual({ kind: 'not-available' })
+	})
+
 	test('a part nobody answered for is shown, so its own page reports the outage', () => {
 		const unknown: ConsoleCaller = { access: null, iam: null, administersPeople: null }
-		const pages: NavPage[] = ['index', 'apps', 'fleet', 'runs', 'mail', 'settings', 'access/users', 'operations', 'people']
+		const pages: NavPage[] = ['index', 'apps', 'fleet', 'runs', 'mail', 'data', 'settings', 'access/users', 'operations', 'people']
 		expect(pages.every((page) => mayOpen(unknown, page))).toBe(true)
 	})
 })

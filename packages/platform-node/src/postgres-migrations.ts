@@ -50,6 +50,8 @@ export interface PostgresApplicationMigrationSettings {
 	 * on every table but the ledger and verified, in one transaction under the migration lock; it never gets DDL.
 	 */
 	runtimeRole?: string
+	/** An environment's second runtime slot, granted and verified exactly as `runtimeRole`, after it (ADR-0065 §10). */
+	standbyRole?: string
 	/** How long the runner waits for the migration lock; any session may take an advisory lock, so the wait is bounded. */
 	advisoryLockTimeoutMs?: number
 }
@@ -154,7 +156,11 @@ export function postgresMigrationFilenames(identities: readonly string[], bundle
 export async function applyPostgresMigrations(
 	db: SqlDatabase,
 	input: PostgresMigrationPlan,
-	options: { now?: () => number } = {},
+	options: {
+		now?: () => number
+		/** Read before each file that is not applied yet. A file that has started finishes and is recorded. */
+		signal?: AbortSignal
+	} = {},
 ): Promise<string[]> {
 	const plan = definePostgresMigrationPlan(input)
 	await acquireMigrationLock(db, plan.lockKey, plan.application?.advisoryLockTimeoutMs, plan.application?.schema ?? plan.ledgerTable)
@@ -174,6 +180,7 @@ export async function applyPostgresMigrations(
 			for (const migration of bundle.migrations) {
 				const identity = postgresMigrationIdentity(bundle.name, migration.name)
 				if (applied.has(identity)) continue
+				options.signal?.throwIfAborted()
 				try {
 					await db.batch([
 						...applicationSettings(db, plan.application),
@@ -196,7 +203,7 @@ export async function applyPostgresMigrations(
 							}`,
 						)
 					}
-					throw new PostgresMigrationError(`Postgres migration ${identity} failed`, { cause: error })
+					throw new PostgresMigrationError(`Postgres migration ${identity} failed`, { cause: error, sql: migration.sql })
 				}
 				applied.set(identity, undefined)
 				fresh.push(identity)
@@ -205,6 +212,9 @@ export async function applyPostgresMigrations(
 		if (plan.application !== undefined) await checkDatabaseCode(db, plan, manifests)
 		if (plan.application?.runtimeRole !== undefined) {
 			await grantRuntimeRole(db, plan.application.schema, plan.ledgerTable, plan.application.runtimeRole)
+			if (plan.application.standbyRole !== undefined) {
+				await grantRuntimeRole(db, plan.application.schema, plan.ledgerTable, plan.application.standbyRole)
+			}
 		}
 	} catch (error) {
 		migrationFailed = true
@@ -289,6 +299,10 @@ function validateLedgerTable(plan: PostgresMigrationPlan): void {
 	if (!plan.ledgerTable.startsWith(prefix)) throw new Error(`Invalid migration ledger table: ${plan.ledgerTable} is not in ${application.schema}`)
 	validateIdentifier(plan.ledgerTable.slice(prefix.length), 'migration ledger table')
 	if (application.runtimeRole !== undefined) validateIdentifier(application.runtimeRole, 'runtime role')
+	if (application.standbyRole !== undefined) {
+		if (application.runtimeRole === undefined) throw new Error('Invalid standby role: no runtime role beside it')
+		validateIdentifier(application.standbyRole, 'standby role')
+	}
 	if (application.advisoryLockTimeoutMs !== undefined) validateTimeout(application.advisoryLockTimeoutMs, 'advisory lock timeout')
 	validateTimeout(application.lockTimeoutMs, 'lock timeout')
 	validateTimeout(application.statementTimeoutMs, 'statement timeout')
@@ -406,7 +420,14 @@ function classifyApplicationPlan(
 			`Application migration ${file.name} line ${refused.line}: ${refused.reason} is not allowed; an application migration may not leave its schema, its transaction or the platform (ADR-0017)`,
 		)
 	}
-	return new Map(files.map((file, index) => [file.identity, migrationManifest(classified.files.slice(0, index + 1))]))
+	// What the database holds once a file ran: a file the plan puts later, such as every one of the application's after a new
+	// one of the framework, may have run before it.
+	const standing = (index: number) =>
+		classified.files.filter((_, at) => {
+			const identity = files[at]?.identity
+			return at <= index || (identity !== undefined && applied.has(identity))
+		})
+	return new Map(files.map((file, index) => [file.identity, migrationManifest(standing(index))]))
 }
 
 /** SHA-256 of the file's text, hex. */

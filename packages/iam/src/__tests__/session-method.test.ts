@@ -98,6 +98,16 @@ describe('sessionUsable', () => {
 		if (session === null) throw new Error('no session')
 		expect(sessionUsable(session, config(true, true, true), session.created_at)).toBe(false)
 	})
+
+	test('answers false for a method this release does not know, whatever the installation allows', async () => {
+		const harness = createHarness()
+		const principalId = seedUser(harness.sqlite, { email: 'human@contember.com', sub: 'sub-1' })
+		await harness.signSession(principalId, { idpSub: null, authenticationMethod: 'password' })
+		harness.sqlite.run("UPDATE sessions SET authentication_method = 'later_method'")
+		const session = harness.sqlite.query<SignedInSessionRow, []>('SELECT *, created_at AS signed_in_at FROM sessions').get()
+		if (session === null) throw new Error('no session')
+		expect(sessionUsable(session, config(true, true, true), session.created_at)).toBe(false)
+	})
 })
 
 describe('a session whose method the installation has since disabled — SQLite', () => {

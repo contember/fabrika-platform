@@ -20,7 +20,7 @@ import {
 } from '../data-operations'
 import type { ControlRepositories } from '../db'
 import { type DataEnvironmentContext, requireDataEnvironment } from './backup-schedule'
-import { dataOperationResult, NO_DEPLOYS } from './data-operation-result'
+import { dataOperationResult, NO_DEPLOYS, refuseOperatorDatabase } from './data-operation-result'
 import { fail } from './domain'
 import { runActor } from './runs'
 
@@ -47,6 +47,7 @@ export interface DataUseCaseContext {
 
 export async function startDataOperationUseCase(c: DataUseCaseContext, input: StartDataOperationInput): Promise<DataOperationDto> {
 	await requireDataEnvironment(c, CONTROL_ACTIONS.DATA_MANAGE, input.appId, input.env)
+	await refuseOperatorDatabase(c.repositories, input.appId, input.env)
 	await requireSuspensionKept(c, input.appId, input.env, input.kind === 'maintenance' && input.mode === 'closed')
 	const held = c.held === undefined ? {} : { held: c.held }
 	if (input.kind === 'backup') {

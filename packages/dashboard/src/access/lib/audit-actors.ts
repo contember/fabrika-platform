@@ -53,8 +53,20 @@ export function credentialLabel(actor: Extract<AuditActor, { kind: 'credential' 
 	return actor.owner === null ? 'A credential without an owner' : `A key of ${actor.owner}`
 }
 
+/**
+ * What the principal acted through, null when it acted itself. An agent chooses its own name and nothing checks it, so
+ * the name is quoted, and isolated so that its characters cannot reorder the text around it. An IAM of an older release
+ * sends no `actorId` at all, hence `==`.
+ */
+export function auditAgent(event: AuditEventDto): string | null {
+	if (event.actorId == null) return null
+	return event.actorLabel === null ? 'an unnamed agent' : `“\u2068${event.actorLabel}\u2069”`
+}
+
 /** The same actor identity in a compact feed, without a separate link to the person. */
 export function auditActorLabel(event: AuditEventDto, resolved: ReadonlyMap<string, PrincipalListItem>): string {
 	const actor = auditActor(event, resolved)
-	return actor.kind === 'credential' ? credentialLabel(actor) : actor.label
+	const label = actor.kind === 'credential' ? credentialLabel(actor) : actor.label
+	const agent = auditAgent(event)
+	return agent === null ? label : `${label} via ${agent}`
 }

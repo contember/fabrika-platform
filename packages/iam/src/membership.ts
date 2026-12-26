@@ -9,6 +9,7 @@
  */
 
 import {
+	type AgentActClaims,
 	API_KEY_PREFIX,
 	type AppMemberItem,
 	type AssignMemberInput,
@@ -53,6 +54,7 @@ import { appQuery, presentationFor } from './app-presentation'
 import { type CallerResolution, resolveCaller, resolveLinkCaller } from './auth'
 import { contractGrantProblem, externalGrantProblem } from './contract-rules'
 import {
+	agentActor,
 	type AppMembersRow,
 	type AppScopeRow,
 	type AuditEventInput,
@@ -106,8 +108,8 @@ interface MemberCaller {
 	/** What the principal holds live and until when: what a grant it gives may not outlive (S8). */
 	readonly supports: readonly HeldEntry[]
 	readonly app: string
-	/** True when the caller is a person's token an agent holds (`act`, ADR-0090), false when the principal calls itself. */
-	readonly agent: boolean
+	/** The agent that holds the caller's token (`act`, ADR-0090), null when the principal calls itself. */
+	readonly agent: AgentActClaims | null
 }
 
 type CallerOutcome = { ok: true; caller: MemberCaller } | MembershipFailure
@@ -149,7 +151,7 @@ async function memberCallerOf(
 	if (operation.writes && caller.act !== undefined && caller.act.scope.mode !== 'write') {
 		return NOT_ALLOWED
 	}
-	const agent = caller.act !== undefined
+	const agent = caller.act ?? null
 	const principal = await services.repositories.principals.getPrincipalById(caller.id)
 	if (principal === null) {
 		return { ok: false, reason: 'unknown_principal' }
@@ -224,7 +226,7 @@ async function resolveLinkOperationCaller(services: Services, env: CallerEnv, in
 			permissions,
 			supports: permissions.map((entry) => ({ action: entry.action, scope: null, until: null })),
 			app: verifiedApp,
-			agent: false,
+			agent: null,
 		},
 		job: { name: workload.name, issues: declaration.issues, actions: declaration.actions },
 	}
@@ -335,7 +337,14 @@ function memberEvent(
 	requestId: string,
 	event: { action: string; resourceType: string; resourceId: string; metadata?: unknown },
 ): AuditEventInput {
-	return { requestId, principalId: caller.principal.id, principalLabel: auditLabelOf(caller.principal), app: caller.app, ...event }
+	return {
+		requestId,
+		principalId: caller.principal.id,
+		principalLabel: auditLabelOf(caller.principal),
+		app: caller.app,
+		...event,
+		...agentActor(caller.agent),
+	}
 }
 
 function scopeId(scope: Scope): string {
@@ -1222,7 +1231,7 @@ export async function revokeLink(services: Services, env: CallerEnv, ctx: Reques
 		if (credential.issued_by !== caller.principal.id || credential.link_mount !== job.issues) return NOT_ALLOWED
 	} else if (credential.issued_by === caller.principal.id) {
 		// An agent's token reaches only its own entries: it revokes the person's link only where it could issue one (ADR-0090 §4).
-		if (caller.agent && !await issuesOnChain(services, caller, credential.link_mount, credential.link_chain)) return NOT_ALLOWED
+		if (caller.agent !== null && !await issuesOnChain(services, caller, credential.link_mount, credential.link_chain)) return NOT_ALLOWED
 	} else {
 		let manager = false
 		for (const scope of parseStoredChain(credential.link_chain) ?? []) {

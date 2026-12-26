@@ -259,6 +259,7 @@ export type LoginRefusal =
 	| 'oidc_invalid_state'
 	| 'oidc_code_exchange_failed'
 	| 'oidc_invalid_id_token'
+	| 'oidc_claim_mismatch'
 	| 'oidc_not_admitted'
 	| 'oidc_disabled'
 	| 'oidc_unknown_principal'

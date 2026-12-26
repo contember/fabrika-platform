@@ -26,7 +26,7 @@ import { PAGE_STYLE, pageBody } from './page-style'
 export const FETCH_MODE_HEADER = 'Sec-Fetch-Mode'
 
 /** The statuses the proxy answers on its own. */
-export type ErrorPageStatus = 400 | 401 | 403 | 404 | 502 | 503 | 504
+export type ErrorPageStatus = 400 | 401 | 403 | 404 | 426 | 502 | 503 | 504
 
 /** The console's refresh glyph (`packages/dashboard/src/components/Icon.tsx`), drawn as its `Icon` draws it. */
 const REFRESH =
@@ -81,6 +81,11 @@ const STATUS_PAGES: Record<ErrorPageStatus, PageContent> = {
 	404: {
 		title: 'Nothing is served here',
 		detail: 'No application answers at this address. Check that it is spelled correctly.',
+	},
+	426: {
+		title: 'This address is not a page',
+		detail: 'The pages of the application connect to it themselves. There is nothing here to open.',
+		action: START_PAGE,
 	},
 	502: {
 		title: 'The application is not responding',

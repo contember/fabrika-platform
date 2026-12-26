@@ -955,6 +955,13 @@ describe('control apps environments', () => {
 		expect(captured.calls[0]?.body).toEqual({ method: 'apps.environments.delete', input: { appId: 'notes', env: 'stage' } })
 		expect(out).toBe('released\tapps-stage\tservice:notesapi\nreleased\tapps-stage\tservice:notesdb\ndeleted\tnotes\tstage')
 
+		// What the provider deleted and what it left, each a line of its own before the delete.
+		captureFetch({
+			result: { ok: true, released: [], removed: ['app env notes/stage: the config `c`'], kept: ['app env notes/stage: the schema `s`'] },
+		})
+		expect(await captureStdout(() => runControlCli('apps', ['environments', 'delete', '--app=notes', '--env=stage'], undefined, CONTROL_ENV)))
+			.toBe('removed\tapp env notes/stage: the config `c`\nkept\tapp env notes/stage: the schema `s`\ndeleted\tnotes\tstage')
+
 		// An environment that held no claim, or an older Control that answers none, prints only the delete.
 		captureFetch({ result: { ok: true } })
 		expect(await captureStdout(() => runControlCli('apps', ['environments', 'delete', '--app=notes', '--env=stage'], undefined, CONTROL_ENV)))
