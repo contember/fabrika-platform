@@ -2,7 +2,14 @@
 // entrypoint, the SPA's Workers Assets and the owners' proxy Workers.
 
 import { DecodedIamMembership, DecodedIamTerminals } from '@fabrika/auth'
-import { FABRIKA_PROXY_SECRET, type IamMembershipRpc, type IamTerminalRpc, type Jwks, type MintFromKeyResult } from '@fabrika/auth-core'
+import {
+	FABRIKA_PROXY_SECRET,
+	type IamMembershipRpc,
+	type IamSignOutRpc,
+	type IamTerminalRpc,
+	type Jwks,
+	type MintFromKeyResult,
+} from '@fabrika/auth-core'
 import { parseJwks } from '@fabrika/jwks'
 import { z } from 'zod/v4'
 import { BootError } from '../implement/boot.js'
@@ -100,9 +107,11 @@ export function instanceKeySource(source: IamKeySource): InstanceKeySource {
 
 /**
  * IAM's membership operations on the `IAM` binding (`PropustkaApplication`), every answer decoded like the HTTP
- * transport's. A binding without them is no membership transport, and `boot` refuses a contract that needs one.
+ * transport's. A binding without them is no membership transport, and `boot` refuses a contract that needs one. `signOut`
+ * is not asked for: a Workers binding answers any name with a stub, so what keeps such a contract from an IAM of an earlier
+ * release is Control, which publishes it only once IAM lists `sign-outs` among its features (ADR-0104 §6).
  */
-export function bindingMembership(binding: unknown): IamMembershipRpc | undefined {
+export function bindingMembership(binding: unknown): (IamMembershipRpc & IamSignOutRpc) | undefined {
 	const methods = ['requestDelegation', 'createScope', 'assignMember', 'revokeMember', 'listMembers', 'issueLink', 'revokeLink'] as const
 	if (!methods.every((name) => method(binding, name) !== null)) {
 		return undefined

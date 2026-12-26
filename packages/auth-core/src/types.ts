@@ -246,9 +246,10 @@ export interface AppSchema {
 	/**
 	 * The application's own people, every holder of one of its roles. A holder of `manage`, globally at the app, grants and
 	 * revokes the app's global roles in IAM's console within its own actions; a holder of `list`, globally, reads the
-	 * directory (`listAppMembers`). Absent, only an IAM administrator grants them and nobody lists them.
+	 * directory (`listAppMembers`). Absent, only an IAM administrator grants them and nobody lists them. A holder of
+	 * `signOut`, globally, may sign any of them out of the installation through the application (ADR-0104 §6).
 	 */
-	members?: { manage: string; list: string }
+	members?: { manage: string; list: string; signOut?: string }
 	/** `labels`: a holder of the app's `members.list` also sees each member's label. Absent, labels stay with `members.manage`. */
 	directory?: 'labels'
 	/** The app's identification page for a person at an enrolled terminal (ADR-0067); absent, no terminal lists it. */
@@ -273,6 +274,11 @@ export interface AppWorkloadDef {
 	 * mount's `issuedBy` and every grant, app-wide, so the job issues for any object of the mount's dimension.
 	 */
 	issues?: string
+	/**
+	 * A job only: it asks again for the sign-outs IAM did not answer (`signOut`). An application with no such job signs
+	 * nobody out, because a request IAM missed would never end.
+	 */
+	finishesSignOuts?: true
 }
 
 /**
