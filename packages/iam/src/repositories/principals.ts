@@ -2,6 +2,7 @@ import type { PrincipalAffiliation } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { normalizeEmailIdentity } from '../email-identity'
 import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange, type SqlDialect } from './audit'
+import { mailboxMoveChanges } from './mailbox-move'
 import { firstRow, unixNow } from './sql'
 
 export interface PrincipalRow {
@@ -54,7 +55,7 @@ export function principalStatus(row: PrincipalRow): PrincipalStatus {
  * On Postgres, the first statement of every transaction that writes more than one of a principal's rows among
  * `principals`, `password_accounts`, `password_credentials`, `password_action_tokens` and `sessions`: it takes the
  * principal row `FOR NO KEY UPDATE`, so every such writer waits at the same row before it locks anything else, and two
- * of them never hold each other's rows. The writers: `promoteToInternal`, and `PasswordRepository`'s `upsertCredential`,
+ * of them never hold each other's rows. The writers: `promoteToInternal`, `refreshUserLabel`, and `PasswordRepository`'s `upsertCredential`,
  * `disableCredential`, `completeAction` and action-token issuance. A new one must start here too. `FOR NO KEY UPDATE`
  * leaves a foreign-key check (an inserted session, token or grant) unblocked. `principalId` is SQL that yields the id,
  * with its binds. SQLite and D1 run one writer at a time and need none.
@@ -115,15 +116,13 @@ export class PrincipalRepository {
 	 * DISTINCT FROM/DOCUMENT/JSON); `IS DISTINCT FROM` is standard and valid in both (SQLite ≥ 3.39).
 	 *
 	 * The reservation moves WITH the mailbox: leaving a stale claim behind would let the next invite
-	 * of the new address create a second principal for the same human.
+	 * of the new address create a second principal for the same human. Another mailbox, not another spelling of it, also
+	 * ends what `mailboxMoveChanges` names, as a move over SCIM does.
 	 */
 	async refreshUserLabel(id: string, email: string, audit?: AuditEventInput): Promise<void> {
-		const mailbox = normalizeEmailIdentity(email)
-		const refresh: SqlChange = {
-			sql: 'UPDATE principals SET email = ?, label = ? WHERE id = ? AND (email IS DISTINCT FROM ? OR label IS DISTINCT FROM ?) RETURNING id',
-			binds: [mailbox, email, id, mailbox, email],
-		}
-		await this.db.batch([...this.writer.changed([refresh], audit).statements, this.claimMailboxStatement(mailbox, id)])
+		const { change, claim } = this.changeMailbox(id, email)
+		const refresh = this.writer.changed([...mailboxMoveChanges(id, normalizeEmailIdentity(email)), change], audit)
+		await this.db.batch([...this.lockStatements(id), ...refresh.statements, claim])
 	}
 
 	/**

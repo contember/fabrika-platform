@@ -240,8 +240,24 @@ export interface UserPrincipalStore {
 }
 
 /** The record of a change a login made to its own principal: by the principal, about it, with no email in it. */
-function loginEvent(requestId: string, client: RequestClient, principalId: string, action: string): AuditEventInput {
-	return { requestId, client, principalId, principalLabel: principalId, app: 'propustka', action, resourceType: 'principal', resourceId: principalId }
+function loginEvent(
+	requestId: string,
+	client: RequestClient,
+	principalId: string,
+	action: string,
+	metadata?: Record<string, unknown>,
+): AuditEventInput {
+	return {
+		requestId,
+		client,
+		principalId,
+		principalLabel: principalId,
+		app: 'propustka',
+		action,
+		resourceType: 'principal',
+		resourceId: principalId,
+		...(metadata === undefined ? {} : { metadata }),
+	}
 }
 
 /**
@@ -278,7 +294,8 @@ export async function resolveUserPrincipal(
 		}
 		if (bySub.email !== mailbox || bySub.label !== email) {
 			try {
-				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, client, bySub.id, 'iam.principal.refresh'))
+				const mailboxMoved = bySub.email !== mailbox
+				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, client, bySub.id, 'iam.principal.refresh', { mailboxMoved }))
 			} catch (err) {
 				// Non-fatal: the new token email may collide with another principal's
 				// unique-email row. This user is already a known principal by sub, so a

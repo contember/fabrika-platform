@@ -336,6 +336,12 @@ creation. Browser sessions record whether OIDC or password created them.
 Replacing or disabling a password revokes password sessions only; valid OIDC
 sessions remain active.
 
+When the identity provider names another address for a person, at an OIDC sign-in
+or over SCIM, IAM ends their other sessions and their open enrollment and reset
+links, and sets the password state to `disabled`. Grants stay, and so does the
+sign-in that brought the address. Another spelling of the same address changes
+only the label. An administrator can issue a new enrollment.
+
 An operator lists and revokes a principal's sessions from the Access plane
 (`sessions.list` / `sessions.revoke` / `sessions.revokeAll`). Revoking an IAM session
 also ends every app session derived from it, because a child session is valid only
@@ -789,6 +795,11 @@ Without email, the existing `FABRIKA_IAM_PROVISIONING_KEY` bearer calls the IAM
 admin RPC to invite the first user and issue a manual enrollment link. The same
 path is used for later manual enrollment. Fabrika does not store or print a
 bootstrap password.
+
+A bootstrap administrator whose address the identity provider changes loses the password like anyone else
+([Per-user state](#per-user-state)). Recovery does not start a new one, so another installation administrator or the
+provisioning key issues the enrollment. List the new address in `IAM_BOOTSTRAP_ADMINS` as well: the authority follows
+the address.
 
 ## First machine caller
 
