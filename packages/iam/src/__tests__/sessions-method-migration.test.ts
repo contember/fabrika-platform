@@ -104,8 +104,6 @@ async function seed(db: SqlDatabase): Promise<void> {
 			agent_label: agent ? 'Desk' : null,
 			passkey_confirmed_at: agent ? T + 2 : null,
 			passkey_credential_id: agent ? 'credential-1' : null,
-			named_actions: null,
-			withheld_actions: null,
 		})
 		await insert('oauth_codes', {
 			token_hash: `h-oauth-${n}`,
@@ -135,8 +133,6 @@ async function seed(db: SqlDatabase): Promise<void> {
 			agent_label: agent ? 'Desk' : null,
 			passkey_confirmed_at: agent ? T + 2 : null,
 			passkey_credential_id: agent ? 'credential-1' : null,
-			named_actions: null,
-			withheld_actions: null,
 			requested_lifetime_seconds: agent ? 3600 : null,
 		})
 	}
