@@ -591,6 +591,19 @@ for (const [name, engineOf, available] of engines) {
 			expect(JSON.parse(update?.metadata ?? '{}')).toMatchObject({ via: 'scim', mailboxMoved: true })
 		})
 
+		test('a write that read the mailbox before it moved elsewhere ends the sessions when it moves the mailbox back', async () => {
+			const iam = await fresh()
+			const userId = String(prop(await json(await iam.scim('POST', '/Users', entraCreateUser('hal@testuser.com', 'hal@testuser.com'))), 'id'))
+			const stale = await iam.engine.repositories.scim.getRecord(userId)
+			if (stale === null) throw new Error('no record')
+			await iam.engine.repositories.principals.refreshUserLabel(userId, 'hal.other@testuser.com')
+			const between = await accessOf(iam.engine, userId)
+			const services = makeServicesFor(iam.engine.repositories, { issuer: ORIGIN, environment: 'stage', bootstrapAdmins: new Set([ROOT]) })
+			const written = await saveUser(services, { tokenId: 'tok', requestId: 'r' }, stale, { ...stateOf(stale), displayName: 'Hal' })
+			expect(written).toMatchObject({ email: 'hal@testuser.com', display_name: 'Hal' })
+			expect(await mints(iam.engine, between)).toMatchObject({ session: { ok: false, reason: 'invalid_session' } })
+		})
+
 		test('a write that read the person active does not enable them after a concurrent active=false', async () => {
 			const iam = await fresh()
 			const userId = String(prop(await json(await iam.scim('POST', '/Users', entraCreateUser('gil@testuser.com', 'gil@testuser.com'))), 'id'))
