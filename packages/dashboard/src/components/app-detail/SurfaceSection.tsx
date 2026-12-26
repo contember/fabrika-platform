@@ -16,7 +16,7 @@ const REACH_LABELS: Record<SurfaceReach, string> = {
 }
 
 /** Notes that open an endpoint wider than its caller and requirement say; the rest stand in front of it. */
-const WIDENING_TOPICS: readonly SurfaceNoteTopic[] = ['opaque-root', 'cross-origin', 'answers-file', 'takes-files']
+const WIDENING_TOPICS: readonly SurfaceNoteTopic[] = ['opaque-root', 'cross-origin', 'answers-file', 'takes-files', 'tool']
 
 /** One endpoint's notes, split: what widens its exposure, and what stands in front of it without the framework's default limits. */
 export function endpointFacts(endpoint: SurfaceEndpointDto): { widens: ShownNote[]; inFront: ShownNote[]; defaultLimits: ShownNote | null } {

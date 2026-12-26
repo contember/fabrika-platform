@@ -5,6 +5,7 @@ import type { ArrayShape, NumberShape, SchemaShape, StringShape } from '@fabrika
 import { z } from 'zod/v4'
 import { type DataSchema, zodSchemaOf } from '../schema/data-schema'
 import { SchemaRefusal } from '../schema/replay'
+import { untrustedSourceOf } from '../schema/untrusted-mark'
 import { attachmentOf } from './attachment'
 import { fileOf } from './file'
 import type { Problems } from './problems'
@@ -182,6 +183,10 @@ function describeString(schema: z.core.$ZodString | z.core.$ZodStringFormat, whe
 		}
 	}
 	for (const check of checks) {
+		if (untrustedSourceOf(check) !== null) {
+			// The mark admits every string: only a tool's result reads it (`untrusted-marks.ts`).
+			continue
+		}
 		if (isLengthCheck(check)) {
 			const bounds = lengthBounds(check, { min: shape.minLength, max: shape.maxLength }, where, problems)
 			complete &&= bounds !== null

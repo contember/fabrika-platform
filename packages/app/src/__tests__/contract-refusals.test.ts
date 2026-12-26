@@ -236,6 +236,15 @@ describe('compileContract refuses what the types let through', () => {
 		])
 	})
 
+	test('mcp is no option of a procedure: only the staged kit declares a tool', () => {
+		const options = { output: Id, access: { member: true } } as const
+		Object.defineProperty(options, 'mcp', { value: { name: 'open_desk', description: 'Opens it.' }, enumerable: true })
+		const contract = defineContract(vocabulary, (c) => ({ api: c.rpc('/api', { callers: ['agent'] }, { open: c.query(options) }) }))
+		expect(compileProblems(contract)).toEqual([
+			"procedure 'api.open': 'mcp' is not an option of c.query and c.mutation (allowed: input, output, access, actions, admission, limits, http)",
+		])
+	})
+
 	test('the compiled artifact is parsed before it is returned', () => {
 		const reference: TablePolicyArtifact = {
 			scope: { mode: 'reference', reason: '' },

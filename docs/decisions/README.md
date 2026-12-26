@@ -127,3 +127,4 @@ a commit message suffices.
 | [0102](0102-an-e-mail-signs-a-person-in.md)                                                        | An e-mail signs a person in, with a link or a code, when an installation allows it                                       |
 | [0103](0103-an-action-may-be-held-through-a-relation-only.md)                                      | An action may be held through a relation only: no grant gives it, an administrator's included                            |
 | [0105](0105-an-open-page-learns-of-a-change-over-a-live-connection.md)                             | An open page learns of a change over a live connection (proposed)                                                        |
+| [0109](0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)                                 | An application's declared procedures are MCP tools the proxy serves; who decides what reaches a model (proposed)         |

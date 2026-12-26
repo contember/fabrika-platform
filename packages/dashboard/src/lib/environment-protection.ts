@@ -97,7 +97,8 @@ export const APPROVAL_CATEGORY_GROUPS: readonly { readonly title: string; readon
 			{
 				category: 'off-road',
 				label: 'Code outside the safe building blocks',
-				hint: 'raw or unscoped SQL, connectors, share-link issuing, a contract outside the staged kit, access views, database code',
+				hint:
+					'raw or unscoped SQL, connectors, share-link issuing, a contract outside the staged kit, access views, database code, a tool for agents and what a model reads of it',
 			},
 			{ category: 'anyone-calls', label: 'Actions anyone can start', hint: 'a public procedure, the actions it holds, a job it starts' },
 			{ category: 'get-mutation', label: 'A link that changes data when opened', hint: 'link scanners and previews may open it' },

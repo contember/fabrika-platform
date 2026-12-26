@@ -276,8 +276,12 @@ where the types refuse too (see below). Change the rule, `reader/value.ts` and `
   `files`; `app.group(options, (r) => ({ … }))` and `procedures` of `app.link(prefix, { … })` and `app.export({ … })`,
   whose parameter has `query` and `mutation`. The handler of `.handle(…)` is no exception: the slice removes it first,
   and a `.handle` the slice keeps (a named function, a builder that takes none) is refused.
-- **Declared fields** of a kit site (`sql`, `unscoped`, `connect`, `issues`) are plain literals; `buildArtifact`
+- **Declared fields** of a kit site (`sql`, `unscoped`, `connect`, `issues`, `mcp`) are plain literals; `buildArtifact`
   checks what each site may carry.
+- **`untrusted`** from `@fabrika/app/schema` (ADR-0109) is one call around a text, `untrusted(z.string().max(200),
+  'email')`: its first argument a schema or a const of one, its second a literal source. A method on the call is refused;
+  the checks go inside it, or on a const that holds it. The reader builds it as a replayed step, so its marks are the
+  runtime's.
 - **Schemas:** `z.<factory>(…)` then any number of `.<method>(…)`, each called; or a literal const of the module or
   an imported one, then methods (`Status.optional()`), which the reader applies to the schema the const holds and
   refuses on any other value.

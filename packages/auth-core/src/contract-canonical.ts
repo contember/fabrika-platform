@@ -106,6 +106,7 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 		...(artifact.tokens === undefined
 			? {}
 			: { tokens: mapValues(artifact.tokens, (purpose) => ({ claims: canonicalShape(purpose.claims), maxDays: purpose.maxDays })) }),
+		...(artifact.mcpTools === undefined ? {} : { mcpTools: artifact.mcpTools }),
 	}
 }
 

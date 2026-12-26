@@ -248,6 +248,28 @@ type HttpField<Q, Acc> = { readonly http?: HttpOption<Q & NoInfer<NotLoose<Q>>> 
  */
 export type OwnPathOption<Acc> = [Acc] extends [PublicAccess] ? { readonly path?: `/${string}` } : unknown
 
+/** A query as a tool an agent calls: the name and the description a model reads. */
+export interface McpQueryTool {
+	/** Lowercase letters, digits and `_`, such as `tasks_list`; one tool per name. */
+	readonly name: string
+	/** What the tool does and when to use it, at most 1024 characters. The approval of a deploy shows all of it. */
+	readonly description: string
+}
+
+/** A mutation as a tool. The two hints decide nothing: a client may ask its user before a destructive call. */
+export interface McpMutationTool extends McpQueryTool {
+	/** It may overwrite or remove what is there; `true` unless declared otherwise. */
+	readonly destructive?: boolean
+	/** Repeated with the same input it changes nothing more; `false` unless declared otherwise. */
+	readonly idempotent?: boolean
+}
+
+/** `mcp`: the procedure as a tool of the application's MCP server (ADR-0109), for a group that admits `agent`. */
+export type McpField<Caller extends RpcCaller, Acc, Tool> = [Acc] extends [PublicAccess]
+	? { readonly mcp?: Unavailable<'a public procedure is no tool: an agent calls as the person who approved it'> }
+	: 'agent' extends Caller ? { readonly mcp?: Tool }
+	: { readonly mcp?: Unavailable<"no agent calls this group: a tool needs callers: ['human', 'agent']"> }
+
 /** The last member of a union, in the order the compiler holds it. */
 type LastOf<U> = (U extends unknown ? (member: () => U) => void : never) extends (member: infer I) => void ? I extends () => infer L ? L : never
 	: never
@@ -340,6 +362,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 			& SignsField<Sg, keyof K['tokens'] & string>
 			& EgressField
 			& ServicesField<Sv, Acc>
+			& McpField<Caller, Acc, McpQueryTool>
 			& CallerOptOutField<K['caller'], [Acc] extends [PublicAccess] ? true : false, Co>,
 	): EndpointBuilder<
 		'query',
@@ -376,6 +399,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 			& SignsField<Sg, keyof K['tokens'] & string>
 			& EgressField
 			& ServicesField<Sv, Acc>
+			& McpField<Caller, Acc, McpMutationTool>
 			& CallerOptOutField<K['caller'], [Acc] extends [PublicAccess] ? true : false, Co>,
 	): EndpointBuilder<
 		'mutation',

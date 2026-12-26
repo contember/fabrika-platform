@@ -39,6 +39,7 @@ import {
 	JOB_SITE_PREFIX,
 	type JobMailer,
 	LOCALES,
+	type McpToolArtifact,
 	MESSAGE_KINDS,
 	type MountArtifact,
 	type MountCompatibility,
@@ -63,6 +64,7 @@ import {
 	tableActions,
 	type TablePolicyArtifact,
 	type TupleShape,
+	type UntrustedMarks,
 	type WebhookScheme,
 } from '@fabrika/auth-core'
 import {
@@ -466,6 +468,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	compareServices(changes, baseline.services ?? {}, candidate.services ?? {})
 	compareDeclared(changes, application, baseline.declared, candidate.declared, new Set([...relaySites(baseline), ...relaySites(candidate)]))
 	compareProcedures(changes, baseline, candidate)
+	compareTools(changes, baseline, candidate)
 	compareDirectories(changes, baseline, candidate)
 }
 
@@ -579,6 +582,173 @@ function compareProcedures(changes: Changes, baseline: ContractArtifact, candida
 		}
 		changes.add(subject, ...named(name, procedureChanges(name, from, rules)))
 	}
+}
+
+/**
+ * The procedures an agent calls as MCP tools (ADR-0109). Whoever holds the endpoint's action reaches the same data with
+ * or without the tool, but a tool hands its answers to the model of whichever client the person works in, so a new one
+ * widens. Its description is what that model reads, so the line holds all of it, never a shortened form.
+ *
+ * What leaves the application for somebody else's model is a step off the paved road, as an origin a site calls is
+ * (`egress`), so a new tool and every change of what a model reads of one need closer review, a change that widens nothing
+ * too: a protected environment waits for them. The reason stands on the stored line, which a Control released before the
+ * tools reads the same way.
+ *
+ * No line of a tool has `states`: a stored line outlives a rollback of Control, and the parser of the release before
+ * refuses a topic it does not know, with the whole list of approvals. The page tells by the rule instead.
+ */
+function compareTools(changes: Changes, baseline: ContractArtifact, candidate: ContractArtifact): void {
+	const before = baseline.mcpTools ?? {}
+	const after = candidate.mcpTools ?? {}
+	for (const id of union(Object.keys(before), Object.keys(after))) {
+		const from = Object.hasOwn(before, id) ? before[id] : undefined
+		const to = Object.hasOwn(after, id) ? after[id] : undefined
+		const name = `Endpoint \`${id}\``
+		const lines = to === undefined
+			? from === undefined ? [] : [narrowing(`${name} is no longer the tool \`${from.name}\` for agents`)]
+			: from === undefined
+			? [closer('off-road', `${name} becomes callable by agents as the tool \`${to.name}\`${toolPhrase(candidate, id, to)}`)]
+			: toolChanges(name, from, to, inputPhrase(baseline, id), inputPhrase(candidate, id))
+		changes.add(subjectOf('endpoint', id), ...named(name, ruled('endpoint.tool', lines)))
+	}
+}
+
+function toolChanges(name: string, from: McpToolArtifact, to: McpToolArtifact, inputBefore: string, inputAfter: string): Line[] {
+	const lines: string[] = []
+	if (from.name !== to.name) lines.push(`${name} is called by agents as the tool \`${to.name}\` instead of \`${from.name}\``)
+	if (from.description !== to.description) {
+		lines.push(`${name} describes its tool to a model as ${quoted(to.description)} instead of ${quoted(from.description)}`)
+	}
+	if (inputBefore !== inputAfter) lines.push(`${name} tells a model that its tool ${inputAfter}`)
+	if (hintPhrase(from) !== hintPhrase(to)) lines.push(`${name} says of its tool that it ${hintPhrase(to)}`)
+	if (untrustedPhrase(from.untrusted) !== untrustedPhrase(to.untrusted)) {
+		lines.push(`${name} ${untrustedPhrase(to.untrusted)} in its tool's results`)
+	}
+	return lines.map((line) => closer('off-road', line, 'neutral'))
+}
+
+/**
+ * `, which only reads and takes \`task\`. It is described to a model as "…"`, with the texts its results label and what it
+ * calls outside the application, which no hint says.
+ */
+export function toolPhrase(contract: ContractArtifact, id: string, tool: McpToolArtifact): string {
+	const reach = contract.declared?.[id]
+	const calls = [
+		...(reach?.egress === undefined ? [] : reach.egress === PUBLIC_EGRESS ? ['any public host'] : reach.egress.map((origin) => `\`${origin}\``)),
+		...(reach?.services ?? []).map((service) => `service \`${service}\``),
+	]
+	const parts = [
+		hintPhrase(tool),
+		inputPhrase(contract, id),
+		...(calls.length === 0 ? [] : [`calls ${andList(calls)}`]),
+		...(tool.untrusted === undefined ? [] : [untrustedPhrase(tool.untrusted)]),
+	]
+	return `, which ${parts.slice(0, -1).join(', ')}${parts.length > 2 ? ',' : ''} and ${parts.at(-1)}. It is described to a model as ${
+		quoted(tool.description)
+	}`
+}
+
+/**
+ * What the tool says it does to data. Nothing checks what a mutation says of itself, so the line gives it as its author's
+ * word. A client may ask its person before a destructive call; no hint decides anything.
+ */
+function hintPhrase(tool: McpToolArtifact): string {
+	if (tool.destructive === undefined) return 'only reads'
+	const said = [
+		...(tool.destructive ? [] : ['overwrites and removes nothing']),
+		...(tool.idempotent === true ? ['does the same again when repeated'] : []),
+	]
+	return `${tool.destructive ? 'may overwrite or remove data' : 'changes data'}${
+		said.length === 0 ? '' : ` (its author says that it ${said.join(' and ')})`
+	}`
+}
+
+/** `takes \`task\` and \`state\` (one of "done", "open")`: every name and text of the input that its author wrote and a model reads. */
+function inputPhrase(contract: ContractArtifact, id: string): string {
+	const input = contract.endpoints.find((row) => row.id === id)?.input ?? null
+	const places = new Map<string, Set<string>>()
+	if (input !== null) inputPlaces(input, '', places)
+	// In order of their paths, as the marks are.
+	const texts = [...places].sort(([a], [b]) => compareText(a, b)).map(([path, rules]) => {
+		const place = path === '' ? 'one value' : `\`${path}\``
+		return rules.size === 0 ? place : `${place} (${[...rules].join('; ')})`
+	})
+	return texts.length === 0 ? 'takes no input' : `takes ${andList(texts)}`
+}
+
+/** The texts the author wrote at each place of an input: a length, a range and a format are the platform's own words. */
+function inputPlaces(shape: SchemaShape, path: string, places: Map<string, Set<string>>): void {
+	const says = (...rules: readonly string[]) => {
+		const held = places.get(path) ?? new Set<string>()
+		for (const rule of rules) held.add(rule)
+		places.set(path, held)
+	}
+	switch (shape.type) {
+		case 'object':
+			for (const [name, field] of Object.entries(shape.fields)) inputPlaces(field, fieldPath(path, name), places)
+			if (path !== '' && Object.keys(shape.fields).length === 0) says()
+			return
+		case 'array':
+			return inputPlaces(shape.items, `${path}[]`, places)
+		case 'tuple':
+			shape.items.forEach((item, position) => inputPlaces(item, `${path}[${position}]`, places))
+			if (shape.rest !== null) inputPlaces(shape.rest, `${path}[${shape.items.length}...]`, places)
+			return
+		case 'record':
+			inputPlaces(shape.key, `${path}.<key>`, places)
+			return inputPlaces(shape.value, `${path}.*`, places)
+		case 'optional':
+		case 'nullable':
+			return inputPlaces(shape.inner, path, places)
+		case 'union':
+			for (const option of shape.options) inputPlaces(option, path, places)
+			return
+		case 'enum':
+			return says(`one of ${shape.values.map(quoted).join(', ')}`)
+		case 'literal':
+			return says(`one of ${quoted(shape.value)}`)
+		case 'string':
+			return says(
+				...(shape.pattern === null ? [] : [`matches ${quoted(shape.pattern)}`]),
+				...(shape.startsWith === null ? [] : [`starts with ${quoted(shape.startsWith)}`]),
+				...(shape.endsWith === null ? [] : [`ends with ${quoted(shape.endsWith)}`]),
+				...(shape.includes === null ? [] : [`contains ${quoted(shape.includes)}`]),
+			)
+		default:
+			return says()
+	}
+}
+
+/** A field's path under another; a name that is no identifier stands in brackets, so two paths never read alike. */
+function fieldPath(path: string, name: string): string {
+	if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return `${path}[${quoted(name)}]`
+	return path === '' ? name : `${path}.${name}`
+}
+
+function untrustedPhrase(marks: UntrustedMarks | undefined): string {
+	// In order of their paths: the order an output declares its fields in says nothing.
+	const places = marks === undefined ? [] : untrustedPlaces(marks, '').sort(compareText)
+	return places.length === 0 ? 'labels no text as written by outsiders' : `labels ${andList(places)} as written by outsiders`
+}
+
+/** `\`items[].brief\` (email)` for each marked text; the whole answer has no path. Two places never read alike. */
+function untrustedPlaces(marks: UntrustedMarks, path: string): string[] {
+	const elements = marks.elements ?? []
+	return [
+		...(marks.source === undefined ? [] : [`${path === '' ? 'its whole answer' : `\`${path}\``} (${marks.source})`]),
+		...Object.entries(marks.fields ?? {}).flatMap(([name, inner]) => untrustedPlaces(inner, fieldPath(path, name))),
+		...elements.flatMap((inner, position) => (inner === null ? [] : untrustedPlaces(inner, `${path}[${position}]`))),
+		...(marks.items === undefined ? [] : untrustedPlaces(marks.items, elements.length === 0 ? `${path}[]` : `${path}[${elements.length}...]`)),
+		...(marks.values === undefined ? [] : untrustedPlaces(marks.values, path === '' ? '*' : `${path}.*`)),
+	]
+}
+
+/**
+ * A text, or another literal, in full, its line breaks, quotes and backticks escaped, so it cannot pass for the words around it nor for a name
+ * the dashboard sets as code.
+ */
+function quoted(value: string | number | boolean | null): string {
+	return JSON.stringify(value).replaceAll('`', '\\`')
 }
 
 const BUCKETS = [

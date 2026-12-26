@@ -245,6 +245,8 @@ src/
     caller.ts         defineApp's `caller`: its types (ctx.caller, caller: false), parseCallerDeclaration, the refusal rules
     define.ts         defineContract, the c.* kit and every type an agent meets
     attachment.ts     attachment(): an output that answers a file of rows (the rows' array schema, marked)
+    untrusted-marks.ts  the marks of an output schema as a tree beside the tool, never in its shape
+    mcp-tools.ts      mcpToolProblems: what a tool may be; the build and the artifact parser ask it alike
     token.ts          token(Claims, { maxDays }) of defineApp's options, signedToken('<purpose>'), the claims types
     declaration.ts    the contract as plain data, generic over its schema type
     schema-shape.ts   a zod 4 schema of the subset → SchemaShape
@@ -260,6 +262,8 @@ src/
     builder.ts        z: the subset's factories, each returning the DataSchema node of its call, typed as zod's
     data-schema.ts    DataSchema, DataObject, DataEnum; zodOf / zodSchemaOf, the bounded cache of builds (BUILT_SCHEMAS)
     replay.ts         replayStep: one factory or method replayed against zod, the checker's refusals word for word
+    untrusted.ts      untrusted(schema, source): a text of outsiders, marked for a tool's result (ADR-0109); here, so src/schemas.ts may use it
+    untrusted-mark.ts   the mark itself: a zod check that checks nothing, so every later check carries it along
   implement/          @fabrika/app/implement — serving a contract (node:async_hooks)
     implement.ts      ContractImplementation; implement, the framework tests' handler tree (not exported)
     serve.ts          serve(contract, { database, deps }) and defineDeps: serving a kit contract
@@ -637,6 +641,11 @@ vocabulary (`packages/db/CLAUDE.md`).
   requirement and access form are authorization; same-origin and content type are
   admission. Neither is the proxy's enforcement decision; never reorder them so that admission or input
   parsing answers a caller the requirement refused.
+- **A mark of `untrusted()` is metadata beside a tool, never part of a shape** (ADR-0109). `SchemaShape` does not hold it,
+  so the rows, an export's description, the snapshots and every comparison of shapes stay as they were. It is read only
+  from the output of a procedure that declares `mcp`, into `ContractArtifact.mcpTools`. Both forms of a schema carry it: a
+  zod schema as a check that checks nothing, a `DataSchema` as a replayed step. `McpField` (`group.ts`) refuses `mcp` in
+  the types where no agent calls; `mcpToolProblems` is the check, because Control reads contracts nobody type-checked.
 - **`ctx.caller` is the caller's row, read by the framework before the handler** (ADR-0079). `defineApp`'s
   `caller: { table, principal, missing, refuse? }` (`contract/caller.ts`, parsed by `parseCallerDeclaration`) is kept
   beside the contract (`withCaller`, `handled.ts`), never in it, and a procedure's `caller: false` beside its site

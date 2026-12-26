@@ -1,7 +1,7 @@
 // `compileContract`: the evaluated contract → its declaration with every zod schema read as a `SchemaShape` →
 // `buildArtifact`. A reader of source produces the same declaration and calls `buildArtifact` itself.
 
-import type { ContractArtifact, SchemaShape, TablePolicyArtifact } from '@fabrika/auth-core'
+import type { ContractArtifact, SchemaShape, TablePolicyArtifact, UntrustedMarks } from '@fabrika/auth-core'
 import { isTables, tablePolicies, type Tables } from '@fabrika/db/tables'
 import { z } from 'zod/v4'
 import { DataSchema } from '../schema/data-schema'
@@ -23,6 +23,7 @@ import type { AnyContract, AnyMount, Schema, Surface } from './define'
 import { Problems } from './problems'
 import { redirectOf } from './redirect'
 import { describeSchema } from './schema-shape'
+import { untrustedMarks } from './untrusted-marks'
 
 /**
  * The normalized artifact of a contract and its table policies: what `defineTables` returned (`src/db/tables.ts`),
@@ -147,6 +148,7 @@ class SchemaReader {
 					input: node.input === null ? null : this.schema(`${at} input`, node.input),
 					...this.output(`${at} output`, node.output),
 					...(node.http === undefined ? {} : { http: this.http(`${at} http.query`, node.http) }),
+					...(node.mcp === undefined ? {} : this.marks(`${at} output`, node.output, node.type)),
 				}
 			} else {
 				described[name] = this.tree(where, node, path)
@@ -182,6 +184,12 @@ class SchemaReader {
 		}
 		const row = this.schema(`${where} row`, mark.row)
 		return { output: { type: 'array', items: row, minItems: null, maxItems: null }, attachment: mark.declaration }
+	}
+
+	/** Where a tool's output holds `untrusted()` texts; a schema outside the subset is `output`'s to refuse. */
+	marks(where: string, schema: Schema, kind: 'query' | 'mutation'): { readonly untrusted?: UntrustedMarks } {
+		const marks = untrustedMarks(schema, where, { kind, problems: this.#problems })
+		return marks === null ? {} : { untrusted: marks }
 	}
 
 	/** A failed schema leaves a placeholder; `describeContract` throws before anything reads it. */
