@@ -39,7 +39,34 @@ export interface RestoreRow {
 	arms: number
 	/** The code the operation fails with once the original is open again; `null` while nothing failed. */
 	failure: string | null
+	/** How far the import into the clone has come (`readImportProgress`); `null` until its `begin` was answered. */
+	import_step: ImportProgress['step'] | null
+	import_parts: number | null
+	import_part: number | null
+	/** Part numbers joined by `,`. */
+	import_deferred: string | null
+	import_cursor: string | null
 	created_at: number
+}
+
+/** Where an import into a clone goes on: every step before it was answered. */
+export interface ImportProgress {
+	readonly step: 'part' | 'link' | 'verify' | 'complete'
+	/** How many parts the dump has. */
+	readonly parts: number
+	/** The last part `step` finished; `0` before its first. */
+	readonly part: number
+	/** The loaded parts with deferred rows, in order, which the link pass takes. */
+	readonly deferred: readonly number[]
+	/** The last verification answer, as JSON; `null` before the first. */
+	readonly cursor: string | null
+}
+
+export function readImportProgress(row: RestoreRow): ImportProgress | null {
+	const { import_step: step, import_parts: parts, import_part: part, import_deferred: deferred, import_cursor: cursor } = row
+	if (step === null) return null
+	if (parts === null || part === null || deferred === null) throw new Error("a restore's recorded import progress is incomplete")
+	return { step, parts, part, deferred: deferred === '' ? [] : deferred.split(',').map(Number), cursor }
 }
 
 /** Which deploy of a restore a run belongs to: the listing, the pointer, or the pointer back to the original. */
@@ -166,6 +193,19 @@ export class RestoreRepository {
 		return await this.mutate(operationId, { sql: 'undo_bookmark = ?', values: [undo] }, { sql: 'arms > 0', values: [] }, fence)
 	}
 
+	/** Records how far the import into the clone has come, after the clone answered a step. */
+	async imported(operationId: string, progress: ImportProgress, fence: LeaseFence): Promise<boolean> {
+		return await this.mutate(
+			operationId,
+			{
+				sql: 'import_step = ?, import_parts = ?, import_part = ?, import_deferred = ?, import_cursor = ?',
+				values: [progress.step, progress.parts, progress.part, progress.deferred.join(','), progress.cursor],
+			},
+			{ sql: 'failure IS NULL', values: [] },
+			fence,
+		)
+	}
+
 	/** Records the code the operation fails with once the original is open again; the first one recorded stays. */
 	async failed(operationId: string, code: string, fence: LeaseFence): Promise<boolean> {
 		if (!CODE.test(code)) throw new Error('a restore failure is a code: lowercase snake_case, at most 64 characters')
@@ -189,5 +229,5 @@ export class RestoreRepository {
 
 interface Clause {
 	readonly sql: string
-	readonly values: readonly (string | number)[]
+	readonly values: readonly (string | number | null)[]
 }
