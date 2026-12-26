@@ -192,7 +192,7 @@ read-only migration phase. An application that stays on 0.8 keeps its stateless 
 names the release it read the application with, and the deployer gives that Worker no object, bucket, tick or proxy
 secret, and refuses its jobs, webhooks, public procedures, installation mail and token purposes as before.
 
-From the release after `0.9.0-dev.113`, the generated entry on Cloudflare also exports `FabrikaLiveObject`, the hub of
+From the release after `0.9.0-dev.114`, the generated entry on Cloudflare also exports `FabrikaLiveObject`, the hub of
 the live connections ([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)), and the
 first deploy on that release creates the class (`v0003`) for every application, whether or not its contract declares
 `realtime`. Cloudflare refuses a later script without the class, so from then on the application cannot lower its pin
