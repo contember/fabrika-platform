@@ -59,6 +59,7 @@ import {
 	peopleOf,
 	presentationOf,
 	type ProcedureTree,
+	realtimeOf,
 	type RelayIssuers,
 	type RelayMount,
 	type RelayStep,
@@ -103,7 +104,7 @@ type Owned<K extends string> = { readonly [P in K]?: never }
  * of the caller's row.
  */
 export type KitOf<V, Ix, Imp extends KitImports, Tk extends TokenPurposes = Record<never, never>, Cr extends string = never> = V extends
-	AppVocabulary<infer A, infer D, infer R, infer Dims, infer M, infer T, infer N> ? {
+	AppVocabulary<infer A, infer D, infer R, infer Dims, infer M, infer T, infer N, infer L> ? {
 		readonly action: A
 		readonly dimension: D
 		readonly creatable: CreatableDimension<Dims>
@@ -112,6 +113,7 @@ export type KitOf<V, Ix, Imp extends KitImports, Tk extends TokenPurposes = Reco
 		readonly members: M
 		readonly terminal: [T] extends [never] ? false : true
 		readonly notifications: [N] extends [never] ? false : true
+		readonly realtime: [L] extends [never] ? false : true
 		readonly index: Ix
 		readonly tables: Ix extends { readonly tables: infer T } ? keyof T & string : never
 		readonly imports: Imp
@@ -771,6 +773,7 @@ function runtimeApp(vocabulary: AnyAppVocabulary, options: KitOptions | undefine
 					...peopleOf(vocabulary),
 					...terminalOf(vocabulary),
 					...notificationsOf(vocabulary),
+					...realtimeOf(vocabulary),
 				},
 				dimensions: vocabulary.dimensions,
 				surface: declared,

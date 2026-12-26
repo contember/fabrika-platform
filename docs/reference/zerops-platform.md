@@ -1475,7 +1475,10 @@ listener, `scram-sha-256` with a random password), migrates it from scratch with
 is one command because each build command runs in its own shell. The cluster is outside the source root, so nothing of
 it is deployed. The application's own database may be an older major: the check needs only a server that runs its
 migrations. Its init command runs only `fabrika db migrate`, which on every run also refuses database code in the live
-schema that no migration declares, and its start script only starts the server.
+schema that no migration declares, and its start script only starts the server. That command applies the framework's
+migrations (the bundle `fabrika`) from the `@fabrika/db` in the application's own `node_modules`, which Control's
+approval does not classify; a Cloudflare environment on Postgres takes them from the same place
+([Cloudflare platform](cloudflare-platform.md#hyperdrive), backlog 330).
 
 Only a build whose every base is known to be Alpine 3.23 or later runs it there (`zeropsSchemaChecks`,
 `packages/provider-zerops/src/execution.ts`): today `alpine/bun@1.3`, the default, verified below, also named bare as
@@ -1832,7 +1835,7 @@ So a deploy sizes each process's connections in `size-database` (`packages/provi
 of `max_connections` at the database's minimum RAM, 7 are never the application's and 1 is one container's init
 commands (5 until 2026-11, while they ran the isolation tests; measured above); the rest is shared by twice the deploy
 service's maximum container count and one process per crontab job, at most 10 each, and handed over as
-`FABRIKA_APP_DATABASE_CONNECTIONS`. Below 2 each, it raises the application's own
+`FABRIKA_APP_DATABASE_CONNECTIONS`. Below 2 each (4 with live connections, whose line holds 2 of them), it raises the application's own
 database to the smallest step that gives 2 (the Notes example, 4 containers and 2 jobs: 0.25 → 1 GB; Zerops charges
 $0.75 per 0.25 GB and 30 days); a namespace's shared `postgres` is never raised. The test kit waits up to 60 s for a
 slot on SQLSTATE 53300 ([ADR-0043](../decisions/0043-validate-and-render-one-zerops-descriptor-meaning.md)).

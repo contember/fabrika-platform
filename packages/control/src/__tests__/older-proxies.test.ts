@@ -50,6 +50,35 @@ const relayRow = (method: RelayMethod): EndpointRow => ({
 	authorization: 'forward',
 })
 
+/** One of the rows a contract with `realtime` gets. */
+const LIVE_SOCKET: EndpointRow = {
+	id: '__fabrika.live.socket',
+	source: { kind: 'live', name: 'socket' },
+	kind: 'live',
+	method: 'GET',
+	path: '/__fabrika/live/socket',
+	callers: ['human'],
+	requirement: { kind: 'member' },
+	admission: null,
+	input: null,
+	output: null,
+}
+
+/** A procedure only a signed-in browser reaches: without `session` every older proxy parses it. */
+const LIVE_SESSION: EndpointRow = {
+	id: 'api.mail.send',
+	source: mount,
+	kind: 'mutation',
+	method: 'POST',
+	path: '/api/mail.send',
+	callers: ['human'],
+	requirement: { kind: 'member' },
+	admission: json,
+	input: empty,
+	output: empty,
+	session: 'live',
+}
+
 describe('the rows 0.7 added, for a namespace proxy pinned to an older source', () => {
 	test.each<[string, EndpointRow]>([
 		['a public procedure', {
@@ -145,6 +174,7 @@ describe('the rows 0.7 added, for a namespace proxy pinned to an older source', 
 			output: empty,
 			requirement: { kind: 'member' },
 		}],
+		['a procedure that needs a live session (ADR-0104)', LIVE_SESSION],
 		['a webhook that forwards its own Authorization to a basic or bearer verifier', {
 			id: 'billing',
 			source: { kind: 'mount', name: 'billing' },
@@ -158,10 +188,16 @@ describe('the rows 0.7 added, for a namespace proxy pinned to an older source', 
 			output: null,
 			authorization: 'forward',
 		}],
+		['the handshake of a live connection (ADR-0105)', LIVE_SOCKET],
 		['a relay row (ADR-0100)', relayRow('GET')],
 		['a relay row of a method only a relay serves (ADR-0100)', relayRow('PUT')],
 	])('refuses %s, which a namespace pinned to 0.4, 0.5 or 0.6 cannot parse', (_name, row) => {
 		expect(entriesNeedingCurrentProxy(access([row]), OLDER_PROXY_READERS)).toEqual([row.id])
+	})
+
+	test('deploys the same procedure once it needs no live session: the field alone is what an older proxy refuses', () => {
+		const { session: _session, ...plain } = LIVE_SESSION
+		expect(entriesNeedingCurrentProxy(access([plain]), OLDER_PROXY_READERS)).toEqual([])
 	})
 
 	test('deploys a GET mutation, whose row an older proxy parses and applies as this one does', () => {

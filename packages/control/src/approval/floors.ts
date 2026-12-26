@@ -29,13 +29,13 @@ export const DATA_IMPORT_SINCE: Release = { text: '0.9.0-dev.96', major: 0, mino
  * The first framework release that refuses a direct hold of an action held through a relation only (ADR-0103). An
  * earlier one does not know the field: it would build the contract without it, and IAM would grant the action to anyone.
  */
-export const RELATION_ACTIONS_SINCE: Release = { text: '0.9.0-dev.113', major: 0, minor: 9, patch: 0 }
+export const RELATION_ACTIONS_SINCE: Release = { text: '0.9.0-dev.114', major: 0, minor: 9, patch: 0 }
 
 /**
  * The first framework release that refuses a request without a browser session at an endpoint declared `session: 'live'`
  * (ADR-0104). An earlier one does not know the field, and its handler would find no `ctx.session`.
  */
-export const LIVE_SESSION_SINCE: Release = { text: '0.9.0-dev.113', major: 0, minor: 9, patch: 0 }
+export const LIVE_SESSION_SINCE: Release = { text: '0.9.0-dev.114', major: 0, minor: 9, patch: 0 }
 
 /**
  * The first framework release that knows `signsOut` and `members.signOut` (ADR-0104 §6). An earlier one builds the

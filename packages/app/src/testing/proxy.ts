@@ -1,7 +1,7 @@
 // The proxy in front of the test kit's application: production's decision, proxy-core's verify service over the
 // endpoint table `contractProxyTable` compiles from the contract, asked the way the Cloudflare proxy Worker asks it.
 
-import { DELEGATION_HEADER, ENDPOINT_HEADER, type IamGrantRpc, type IamRevocationRpc, rawRequestTarget } from '@fabrika/auth-core'
+import { type IamGrantRpc, type IamRevocationRpc, rawRequestTarget } from '@fabrika/auth-core'
 import {
 	APP_QUERY_PARAM,
 	createVerifyService,
@@ -14,8 +14,8 @@ import {
 	FORWARDED_URI_HEADER,
 	type IamGateway,
 	PREFLIGHT_HEADER,
+	PROXY_ASSERTED_HEADERS,
 	PROXY_TOKEN_HEADER,
-	REQUEST_ID_HEADER,
 	type TokenCache,
 } from '@fabrika/proxy-core'
 import { applyCrossOriginHeaders, crossOriginHeaders } from '@fabrika/proxy-core/headers'
@@ -65,8 +65,6 @@ export interface EndpointProxyOptions {
 	readonly crossOrigins?: readonly string[]
 }
 
-const ASSERTED_HEADERS = [PROXY_TOKEN_HEADER, REQUEST_ID_HEADER, ENDPOINT_HEADER, DELEGATION_HEADER]
-
 /** The production proxy: the verify service over the contract's endpoint table, asked the way an enforcement point asks it. */
 export function endpointProxy(options: EndpointProxyOptions): TestProxy {
 	const verify = createVerifyService({
@@ -106,7 +104,7 @@ export function endpointProxy(options: EndpointProxyOptions): TestProxy {
 		}
 		const allowOrigin = verification.headers.get('Access-Control-Allow-Origin')
 		const asserted = new Map<string, string>()
-		for (const header of ASSERTED_HEADERS) {
+		for (const header of PROXY_ASSERTED_HEADERS) {
 			const value = verification.headers.get(header)
 			if (value !== null && value !== '') {
 				asserted.set(header, value)

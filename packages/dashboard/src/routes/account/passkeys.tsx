@@ -1,4 +1,5 @@
 import { createPage } from '@buzola/router'
+import { reloadable } from '../../components/Reloadable'
 import { consoleSession } from '../../lib/session'
 
 /**
@@ -8,7 +9,7 @@ import { consoleSession } from '../../lib/session'
 export default createPage()
 	.loader(async () => ({ passkeysUrl: (await consoleSession()).passkeysUrl }))
 	.route('/account/passkeys')
-	.render(({ data }) => <Passkeys passkeysUrl={data.passkeysUrl} />)
+	.render(reloadable(({ data }) => <Passkeys passkeysUrl={data.passkeysUrl} />))
 
 export function Passkeys({ passkeysUrl }: { passkeysUrl: string | null }) {
 	return (

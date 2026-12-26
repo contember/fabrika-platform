@@ -342,6 +342,27 @@ describe('classifyAccess', () => {
 		expect(classifyAccess(terminal, kiosk).outcome).toBe('no-widening')
 	})
 
+	test('a live connection widens with its own line beside its two rows, and dropping it narrows (ADR-0105)', () => {
+		const live = snapshot(edited("app: 'notes',", "app: 'notes',\n\trealtime: true,"))
+		expect(live.contract?.realtime).toBe(true)
+		expect(classifyAccess(snapshot(), live)).toEqual({
+			outcome: 'widening',
+			changes: [
+				{
+					effect: 'widens',
+					line: "A signed-in person's open page holds a live connection (`/__fabrika/live`) and hears when something it shows changed, never what",
+				},
+				{ effect: 'widens', line: 'New endpoint `__fabrika.live.renew` (POST /__fabrika/live/renew) for human callers who are members' },
+				{ effect: 'widens', line: 'New endpoint `__fabrika.live.socket` (GET /__fabrika/live/socket) for human callers who are members' },
+				{ effect: 'narrows', line: 'Reserved prefix `/__fabrika/live` is added' },
+			],
+		})
+		expect(classifyAccess(live, snapshot()).changes).toContainEqual({
+			effect: 'narrows',
+			line: "People's open pages no longer hold a live connection",
+		})
+	})
+
 	test('the member directory an endpoint reads is recorded: an approval before it was recorded widens, labels for closer review', () => {
 		const members = "workspace: { creator: 'owner', members: { manage: 'notes.delete', list: 'notes.read' } }"
 		const listed = snapshot(edited("workspace: { creator: 'owner' }", members))

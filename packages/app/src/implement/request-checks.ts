@@ -3,6 +3,7 @@
 // Worker's static answers run the same ones.
 
 import {
+	type AccessTokenClaims,
 	agentScopeAdmits,
 	type Caller as CallerKind,
 	type ContractArtifact,
@@ -42,6 +43,8 @@ export interface Caller {
 	readonly link: LinkTokenClaims | null
 	/** The browser session a person called with (`liveSession`), or `null` for every other credential. */
 	readonly session: LiveSession | null
+	/** The verified token's claims, whose times and affiliation a live connection keeps (ADR-0105). */
+	readonly claims: AccessTokenClaims
 }
 
 /** What verifies the token the proxy injected: IAM's keys, the audience every token must carry, and the actions it may name. */
@@ -187,6 +190,7 @@ export async function authorize(verification: CallerVerification, row: Credentia
 		token,
 		link: verified.claims.link ?? null,
 		session: session === null ? null : Object.freeze({ id: session }),
+		claims: verified.claims,
 	}
 }
 

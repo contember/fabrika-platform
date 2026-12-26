@@ -12,7 +12,7 @@ import { z } from 'zod/v4'
 import { Database, type InvocationTransaction, runApplicationStatement, type Session } from '../database'
 import { CapabilityError, DatabaseError, QueryRefusedError, SqlRowError } from '../errors'
 import { bindScopedDatabase, type DataAccess, dataAccessOf, type DataSite } from '../framework'
-import { classifySql, type ScopeTerms, type SqlDatabase, type SqlMode, type SqlTag, sqlTag } from '../sql'
+import { classifySql, type ScopeRows, type ScopeTerms, type SqlDatabase, type SqlMode, type SqlTag, sqlTag } from '../sql'
 import { scoped } from '../store'
 import { type TestDatabase, testDatabase } from '../testing'
 import { TestAuthority } from './fixtures/authority'
@@ -375,7 +375,7 @@ describe("the static text on SQLite: SQLite's lexical rules, the hard rules, and
 })
 
 /** A tag whose scopes answer `terms` for every capability and table, over a session that is never reached. */
-function scopedTag(terms: ScopeTerms): { sql: SqlTag; sent: () => number } {
+function scopedTag(terms: ScopeTerms | ScopeRows): { sql: SqlTag; sent: () => number } {
 	let sent = 0
 	const mode: SqlMode = 'read'
 	const site = {
@@ -434,6 +434,27 @@ describe('ctx.sql.scope, before anything is sent', () => {
 			for (const statement of refused) await expect(statement()).rejects.toThrow('is not bound; interpolate a whole value')
 			expect(sent()).toBe(0)
 		}
+	})
+
+	test('a scope read as rows is built anew for each statement, and every fragment of one statement by one clock', async () => {
+		const built: { readonly alias: string; readonly now: Date }[] = []
+		const { sql } = scopedTag({
+			rows: (alias, now) => {
+				built.push({ alias, now })
+				return { parts: ['(true)'], values: [] }
+			},
+		})
+		const scopes = [sql.scope({}, 'notes', { alias: 'n' }), sql.scope({}, 'notes', { alias: 'm' })] as const
+		// `scope()` renders each once and drops it, so what cannot be said is refused there; no statement carries that text.
+		expect(built.map((one) => one.alias)).toEqual(['n', 'm'])
+		built.length = 0
+		const statement = () => sql(Row)`select n.id as v from notes n join notes m on m.id = n.id where ${scopes[0]} and ${scopes[1]}`
+		await expect(statement()).rejects.toThrow(REACHED)
+		await expect(statement()).rejects.toThrow(REACHED)
+		expect(built.map((one) => one.alias)).toEqual(['n', 'm', 'n', 'm'])
+		expect(built[1]?.now).toBe(built[0]?.now)
+		expect(built[3]?.now).toBe(built[2]?.now)
+		expect(built[2]?.now).not.toBe(built[0]?.now)
 	})
 
 	test("where a fragment stands in the statement is its author's and its approver's: no placement is policed", async () => {
@@ -529,14 +550,13 @@ describe('ctx.sql.scope of an app capability reaches what ctx.db.app reaches', (
 		)
 	})
 
-	test('an application table by any action its policy names, and by no other', async () => {
+	test('an application table by its read action, and by no other', async () => {
 		dialect.log.length = 0
 		await sql(z.object({}))`select s.id from settings s where ${sql.scope(authority.app('settings.read'), 'settings', { alias: 's' })}`
-		await sql(z.object({}))`select s.id from settings s where ${sql.scope(authority.app('settings.edit'), 'settings', { alias: 's' })}`
-		expect(dialect.log.map((statement) => statement.sql)).toEqual([
-			'select s.id from settings s where (true)',
-			'select s.id from settings s where (true)',
-		])
+		expect(dialect.log.map((statement) => statement.sql)).toEqual(['select s.id from settings s where (true)'])
+		expect(() => sql.scope(authority.app('settings.edit'), 'settings')).toThrow(
+			'read on settings requires settings.read; the capability holds settings.edit',
+		)
 		expect(() => sql.scope(authority.app('notes.read'), 'settings')).toThrow(
 			'an app capability of notes.read does not reach settings: settings does not name the action',
 		)
@@ -574,6 +594,8 @@ describe("ctx.sql.scope takes the operation its author states: a fragment marked
 		expect(() => sql.scope(authority.within('workspace', 'notes.read', ['w1']), 'notes', update)).toThrow(
 			'UPDATE of notes needs its update action notes.write; the capability holds notes.read',
 		)
+		// Without a `use` the fragment reads, on this site too: the types pass an action that updates the table here.
+		expect(() => sql.scope(authority.app('settings.edit'), 'settings')).toThrow('read on settings requires settings.read')
 		expect(() => sql.scope(authority.app('settings.read'), 'settings', update)).toThrow(
 			'UPDATE of settings needs its update action settings.edit; the capability holds settings.read',
 		)
@@ -922,7 +944,7 @@ describe.skipIf(opened === null)("ctx.sql.scope: the capability's whole predicat
 					row,
 				) => row.id)
 			expect(await settings('settings.read')).toEqual(['setting-1', 'setting-2'])
-			expect(await settings('settings.edit')).toEqual(['setting-1', 'setting-2'])
+			expect(() => work.sql.scope(alice.app('settings.edit'), 'settings')).toThrow('read on settings requires settings.read')
 			expect(() => work.sql.scope(alice.app('notes.read'), 'settings')).toThrow('settings does not name the action')
 			expect(() => work.sql.scope(alice.app('secrets.admin'), 'notes')).toThrow(
 				'ctx.db.app lists it for its read action notes.read or one of its appRead (notes.export) only',

@@ -1,5 +1,6 @@
 // `fabrika db` for an application on Cloudflare, whose `fabrika.config.ts` is `@fabrika/provider-cloudflare`'s: its
-// data layer is SQLite in its Durable Object (ADR-0065), so no command needs a database URL.
+// data layer is SQLite in its Durable Object (ADR-0065), so no command needs a database URL, unless its config chooses
+// Postgres through Hyperdrive.
 
 import { generateSqliteSchema } from '@fabrika/db/codegen-sqlite'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
@@ -100,6 +101,52 @@ describe('fabrika db on Cloudflare', () => {
 		// Without it, `fabrika.config.ts` is read: here a Zerops application, on Postgres.
 		expect(await failure(run(root, 'codegen', ['--verify']))).toBe('FABRIKA_APP_ID is required')
 		expect(await failure(run(root, 'codegen', ['--config=a.ts', '--config=b.ts']))).toStartWith('db: --config names one config file')
+	})
+
+	test('an application on Postgres through Hyperdrive is a Postgres application, as on Zerops', async () => {
+		const root = appRoot(
+			"import { defineApp } from '@fabrika/provider-cloudflare'\n\nexport default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: 'NOTES_DB' } })\n",
+		)
+		writeMigration(root, '20261022120000_notes.sql', NOTES)
+		expect(await failure(run(root, 'migrate'))).toBe('FABRIKA_APP_ID is required')
+		expect(await failure(run(root, 'codegen'))).toBe('FABRIKA_APP_ID is required')
+		expect(await failure(run(root, 'migrate', [], { FABRIKA_APP_ID: 'notes' }))).toBe('FABRIKA_APP_DATABASE_URL is required')
+	})
+
+	test("migrate refuses an environment's database: the deploy migrates it, with roles and a marker of its own", async () => {
+		const root = appRoot(
+			"import { defineApp } from '@fabrika/provider-cloudflare'\n\nexport default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: 'NOTES_DB' } })\n",
+		)
+		writeMigration(root, '20261022120000_notes.sql', NOTES)
+		const url = 'postgres://owner:s3cret-password-value@db.example.com:5432/notes?sslmode=require'
+		const refused = await failure(run(root, 'migrate', [], { FABRIKA_APP_ID: 'notes', FABRIKA_APP_DATABASE_URL: url }))
+		expect(refused).toStartWith('db migrate: this application runs on Postgres through Hyperdrive on Cloudflare')
+		expect(refused).toContain('DROP SCHEMA app_<id> CASCADE')
+		expect(refused).not.toContain('s3cret')
+		expect(refused).not.toContain('db.example.com')
+		expect(await failure(run(root, 'migrate', [], { FABRIKA_APP_ID: 'notes', FABRIKA_APP_DATABASE_URL: 'not a url' }))).toBe(
+			'db migrate: FABRIKA_APP_DATABASE_URL is not a connection URL',
+		)
+		// A loopback database passes the check and reaches the connection: here nothing listens on the port.
+		for (const host of ['localhost', '127.0.0.1', '[::1]']) {
+			const local = await failure(run(root, 'migrate', [], { FABRIKA_APP_ID: 'notes', FABRIKA_APP_DATABASE_URL: `postgres://p:p@${host}:1/notes` }))
+			expect(local).not.toStartWith('db migrate: this application')
+		}
+	})
+
+	test('a Zerops application may migrate any database it is given', async () => {
+		const root = appRoot(ZEROPS_CONFIG)
+		writeMigration(root, '20261022120000_notes.sql', NOTES)
+		const answer = await failure(run(root, 'migrate', [], { FABRIKA_APP_ID: 'notes', FABRIKA_APP_DATABASE_URL: 'postgres://p:p@db.invalid:1/notes' }))
+		expect(answer).not.toStartWith('db migrate: this application')
+	})
+
+	test('a database the static read cannot settle is refused, before any database is touched', async () => {
+		const root = appRoot(
+			"import { defineApp } from '@fabrika/provider-cloudflare'\n\nexport default defineApp({ id: 'notes', database: { kind: 'postgres', provisioningSecret: process.env.DB } })\n",
+		)
+		expect(await failure(run(root, 'migrate'))).toStartWith('db: fabrika.config.ts: ')
+		expect(await failure(run(root, 'codegen'))).toStartWith('db: fabrika.config.ts: ')
 	})
 
 	test('a Zerops application still needs the Postgres environment for migrate and codegen', async () => {

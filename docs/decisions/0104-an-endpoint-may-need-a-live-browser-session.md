@@ -99,7 +99,10 @@ deploy, also before publishing, while the namespace's proxy is pinned to an olde
 back later, the procedure refuses everybody instead of admitting a key.
 
 A proxy holds a session's token for up to five minutes. One minted before IAM was upgraded has no `sid`; the proxy asks IAM
-for a new one, once, when such a row meets it, so nobody is refused for the age of a cached token.
+for a new one when such a row meets it, so nobody is refused for the age of a cached token. An upgraded IAM is asked once,
+because the new token has the id. While IAM signs none (it was rolled back, or the id does not fit), every request to such a
+row asks again and is refused. The cached token serves the other rows until IAM answers: a new token replaces it, a refusal
+drops it, and an IAM that does not answer leaves it.
 
 ### 5. The test kit covers it
 
@@ -167,6 +170,10 @@ Nothing changes for an application that declares none of it: no column of its sc
 - It proves that the request carries the session of a person who signed in at IAM. **It does not prove that a person sits
   at the browser.** An agent that drives a signed-in browser passes, and so does a script with a stolen cookie. It closes
   keys, machines, agent grants and terminals.
+- **"Live" is what the proxy last heard from IAM, not a question on every request.** A session that ended still passes for at
+  most 30 s, the age of the revocation feed a cached token is served under (ADR-0022), and stops at once where the
+  sign-out went through the same proxy process. A token somebody hands to the application directly, past the proxy, is good
+  until it expires, at most 300 s after its mint.
 - A person who automates their own work with a key meets 403 at these procedures. That is the intent, and the application
   decides it by declaring the field, so the author should put it only where a person must decide.
 - The token grows by about 70 bytes. Where they do not fit under the bound of a request header, IAM signs the token as it

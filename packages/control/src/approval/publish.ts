@@ -184,7 +184,10 @@ export interface PublicationInput {
 	readonly app: { readonly id: string; readonly repo_url: string }
 	/** The repository-relative application root the provider executes from (`ControlProvider.applicationRoot`); null is invalid. */
 	readonly root: string | null
-	/** The dialect the application's migrations are classified in (`ControlProvider.applicationDialect`). */
+	/**
+	 * The provider's dialect (`ControlProvider.applicationDialect`). The snapshot's own storage overrides it when the read
+	 * classifies the migrations (`readAccessSnapshot`): Postgres through Hyperdrive on Cloudflare.
+	 */
 	readonly dialect: MigrationDialect
 	readonly commitSha: string
 	readonly sourceBinding?: { readonly connectionId: string; readonly installationId: number }
@@ -267,7 +270,7 @@ export async function publishRunSnapshot(
 		assertMountCompatibility(candidate, active, input.log)
 		assertDevLauncher(candidate, appEnv, input.log)
 		assertOwnedDatabaseUnprotected(candidate, appEnv, input.log)
-		assertStorageKept(candidate, published, appEnv, input.log)
+		await assertStorageKept(candidate, published, appEnv, deps.repositories.runs, input.log)
 		await assertMailCustody(deps.repositories.runs, run, candidate, published, input.log)
 		assertEnforced(candidate, input.log)
 		assertServicesServed(candidate, input.servesServices === true, input.log)
@@ -316,7 +319,7 @@ export async function publishRunSnapshot(
 		if (returning) input.log('access: a rollback deploy returns to the snapshot the environment ran before; it needs no new approval')
 		const expected = { generation: active.generation, protectionRevision: appEnv.protection_revision }
 		const used = coverage?.used() ?? []
-		const snapshot = { json: serializePublished(candidate), framework: candidate.framework ?? null }
+		const snapshot = { json: serializePublished(candidate), framework: candidate.framework ?? null, storage: candidate.storage ?? null }
 		if (await runs.publishRunSnapshot(run.id, expected, snapshot, invocation.fence(), used)) {
 			if (used.length > 0) {
 				input.log(`access: ${used.length} approved plan entr${used.length === 1 ? 'y' : 'ies'} covered what would have waited; consumed`)
@@ -441,6 +444,7 @@ async function readAtCommit(
 /** Where the author finds what the run log does not name: the checkout's text stays out of the log. */
 function refusalHint(error: SnapshotRefused): string {
 	// `fabrika db migrate` names them too, but only on Postgres: on Cloudflare the object migrates itself and it runs nothing.
+	if (error.code === 'config-unreadable') return '`fabrika-check` names the `database` of fabrika.config.ts it cannot read (rule cloudflare-database)'
 	return error.code === 'migrations-refused' || error.code === 'migrations-unreadable'
 		? '`fabrika-check` names each refused statement by file and line (rule migration-refused)'
 		: '`fabrika-check` names the problems'
@@ -502,7 +506,7 @@ function assertOwnedDatabaseUnprotected(candidate: AccessSnapshot, appEnv: AppEn
 	throw new OwnedDatabaseProtected()
 }
 
-/** The candidate keeps its data elsewhere than the environment's publication: refused before anything publishes, whoever approves. */
+/** The candidate keeps its data elsewhere than the environment's deployed version: refused before anything publishes, whoever approves. */
 export class StorageChangeRefused extends Error {
 	override readonly name = 'StorageChangeRefused'
 }
@@ -512,18 +516,64 @@ const storageName = (
 ): string => (storage === undefined ? "its provider's default storage" : `\`${storage}\` storage`)
 
 /**
- * An environment keeps the storage it was first published with (`AccessSnapshot.storage`): no deploy moves its data
+ * An environment keeps the storage a run of it may have served from (`AccessSnapshot.storage`): no deploy moves its data
  * between two stores, so a candidate that names another would start the application on an empty one. A Control older than
  * the release that reads a storage reads none from every commit, so this also stops a rolled-back Control from moving a
- * published environment back to its provider's default.
+ * deployed environment back to its provider's default.
+ *
+ * Control's record of runs decides (`mayHaveServed`), not the publication: a publication precedes the provider, so an
+ * environment whose every deploy stopped before it changed anything has published a storage it never served from, and
+ * refusing the change would leave it no commit to deploy (a first deploy on a platform that could not read the commit's
+ * storage). A run whose provider deploy succeeded counts even when a later step failed it, and so does a failed one that
+ * did not report that it changed nothing: its version may serve and hold rows.
+ *
+ * A suspended environment keeps its storage too: each storage is taken offline its own way, so a deploy onto the other
+ * one would serve while Control shows the environment offline.
+ *
+ * Null when the candidate keeps the storage, or nothing of the environment can have served yet. The pull request check and a
+ * plan refuse with the same words (`pull-request-check.ts`, `plans/read.ts`).
  */
-function assertStorageKept(candidate: AccessSnapshot, published: ActiveSnapshot, appEnv: AppEnvRow, log: (line: string) => void): void {
-	if (published.runId === null || published.snapshot.storage === candidate.storage) return
-	const refusal = `environment \`${appEnv.env}\` keeps its data in ${storageName(published.snapshot.storage)}, and this commit's snapshot names ${
+export async function storageChangeRefusal(
+	candidate: Pick<AccessSnapshot, 'storage'>,
+	published: ActiveSnapshot,
+	appEnv: Pick<AppEnvRow, 'app_id' | 'env' | 'created_at' | 'suspended_at'>,
+	runs: Pick<ControlRepositories['runs'], 'mayHaveServed'>,
+): Promise<string | null> {
+	if (!changesStorage(candidate, published)) return null
+	const change = `environment \`${appEnv.env}\` keeps its data in ${storageName(published.snapshot.storage)}, and this commit's snapshot names ${
 		storageName(candidate.storage)
-	}: an environment's storage never changes once published (a platform release that cannot read the commit's storage reads the provider's default; upgrade the platform), so deploy a change of storage to a new environment`
-	log(`access: ${refusal}`)
-	throw new StorageChangeRefused(refusal)
+	}`
+	if (!(await runs.mayHaveServed(appEnv))) {
+		return appEnv.suspended_at === null ? null : `${change}: a suspended environment keeps its storage; resume it first`
+	}
+	return `${change}: an environment's storage never changes once a run of it deployed, or failed without reporting that it changed nothing (a platform release that cannot read the commit's storage reads the provider's default; upgrade the platform), so deploy a change of storage to a new environment`
+}
+
+const changesStorage = (candidate: Pick<AccessSnapshot, 'storage'>, published: ActiveSnapshot): boolean =>
+	published.runId !== null && published.snapshot.storage !== candidate.storage
+
+/**
+ * Read under the run lease this publication holds, so no other run deploys between the check and the write. An admitted
+ * change says what it leaves behind: a failed deploy may have created something in the earlier storage before it stopped.
+ */
+async function assertStorageKept(
+	candidate: AccessSnapshot,
+	published: ActiveSnapshot,
+	appEnv: AppEnvRow,
+	runs: ControlRepositories['runs'],
+	log: (line: string) => void,
+): Promise<void> {
+	const refusal = await storageChangeRefusal(candidate, published, appEnv, runs)
+	if (refusal !== null) {
+		log(`access: ${refusal}`)
+		throw new StorageChangeRefused(refusal)
+	}
+	if (!changesStorage(candidate, published)) return
+	log(
+		`access: environment \`${appEnv.env}\` changes from ${storageName(published.snapshot.storage)} to ${
+			storageName(candidate.storage)
+		}, which it may because every deploy of it stopped before it changed anything; what a failed deploy already created for the earlier storage stays at the provider, neither moved nor deleted`,
+	)
 }
 
 /**

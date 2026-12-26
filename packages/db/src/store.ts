@@ -159,8 +159,9 @@ import {
 import { pushSubscriptions } from './push-subscriptions'
 import { frameworkSideOf, type ProvisionalBinding, register } from './registry'
 import { requestReceipts } from './request-receipts'
+import { NO_ROWS, scopeText } from './scope-text'
 import { signOutRequests } from './sign-out-requests'
-import type { ScopeTerms, ScopeTest, ScopeUse } from './sql'
+import type { ScopeRows, ScopeTerms, ScopeTest, ScopeUse, SqlMode } from './sql'
 import { storedFiles, storedFilesMetadata } from './stored-files'
 import { type TablePolicies, tablePolicies } from './tables'
 import { answerRows, dayInput, type RowColumns, storedTimestamp, timestampInput } from './temporal'
@@ -481,9 +482,14 @@ function withinCount(grant: WithinGrant): number {
  * the statement itself judges each row by the chain it carries now. Undefined for an empty `Within`: the caller
  * answers `[]` without a query.
  */
-function withinPredicate(context: TableContext, column: string, grant: WithinGrant, operation: Operation): OperationNode | undefined {
+function withinPredicate(
+	context: TableContext,
+	column: string,
+	grant: WithinGrant,
+	operation: Operation,
+	now: Date = new Date(),
+): OperationNode | undefined {
 	const model = context.model
-	const now = new Date()
 	if (grant.values === 'all') {
 		return conditioned(model, grant.action, 'all', now)
 	}
@@ -560,9 +566,8 @@ function addRelationTerms(context: TableContext, grant: WithinGrant, reads: bool
  * (values))` above it, the same for each container, then the relations' terms. A grant on a dimension inside the
  * Within's lies at no node the column holds, so it reaches no row here.
  */
-function secondaryPredicate(context: TableContext, paths: readonly SecondaryPath[], grant: WithinGrant): OperationNode | undefined {
+function secondaryPredicate(context: TableContext, paths: readonly SecondaryPath[], grant: WithinGrant, now: Date): OperationNode | undefined {
 	const model = context.model
-	const now = new Date()
 	if (grant.values === 'all') {
 		return conditioned(model, grant.action, 'all', now)
 	}
@@ -626,19 +631,45 @@ export function dimensionListPredicate(context: TableContext, capability: unknow
  * Rows of a child table that belong to the parent object the Ref names, over the whole chain; with `key`, the one row
  * of them it keys. The key's equality joins the chain's, so the action's condition narrows both.
  */
-export function parentPredicate(context: TableContext, grant: RefGrant, key?: string): OperationNode {
+export function parentPredicate(context: TableContext, grant: RefGrant, key?: string, now: Date = new Date()): OperationNode {
 	const row = key === undefined ? undefined : equals(context.model.name, childScope(context).key, key)
 	const through = context.through
 	if (through !== undefined) {
 		const parent = through.context
-		const now = new Date()
 		const narrowed = viewNarrowed(context.model, grant.relations, grant.action)
 		const reached = narrowed.length === 0
-			? refScope(parent, parent.model, selfLinks(parent.model), grant, now)
+			? refScope(parent, parent.model, linksFrom(parent.model, grant), grant, now)
 			: splitRefReach(context.model, parent, grant, narrowed, now)
 		return viewScope(context.model, through, grant.action, reached, now, row)
 	}
-	return refScope(context, context.model, context.model.chain, grant, new Date(), row)
+	return refScope(context, context.model, context.model.chain, grant, now, row)
+}
+
+/**
+ * Every row a `Ref` reads of the table: the object it names, the rows below it, or a contained table's. What
+ * `ctx.db.target` lists by and `ctx.sql.scope` renders.
+ */
+export function refRows(context: TableContext, grant: RefGrant, now: Date = new Date()): OperationNode {
+	return context.through === undefined
+		? refScope(context, context.model, linksFrom(context.model, grant), grant, now)
+		: parentPredicate(context, grant, undefined, now)
+}
+
+/** The links of `model`'s chain from the dimension the `Ref` names upwards. */
+function linksFrom(model: TableModel, grant: RefGrant): readonly Container[] {
+	const links = model.scope.mode === 'dimension' ? selfLinks(model) : model.chain
+	const reached: Container[] = []
+	for (let index = 0; index < links.length; index++) {
+		const link = links[index]
+		if (link !== undefined && (reached.length > 0 || link.dimension === grant.dimension)) reached[reached.length] = link
+	}
+	if (reached.length === 0) {
+		throw new CapabilityError(
+			'out_of_reach',
+			`a Ref of ${grant.dimension} does not reach ${model.name}: its containment chain does not hold ${grant.dimension}`,
+		)
+	}
+	return reached
 }
 
 /** Of `holds`, the relations a child view's `relationWhen` narrows for `action`: each reads the parent through a part of its own. */
@@ -658,7 +689,7 @@ function viewNarrowed(view: TableModel, holds: readonly RelationHold[], action: 
  */
 function splitRefReach(view: TableModel, parent: TableContext, grant: RefGrant, narrowed: readonly string[], now: Date): SplitReach {
 	const model = parent.model
-	const chain = linksPredicate(model.name, linkValues(model.name, selfLinks(model), grant))
+	const chain = linksPredicate(model.name, linkValues(model.name, linksFrom(model, grant), grant))
 	const paths = heldThrough(grant.action)
 	const others = holdsBesides(grant.relations, narrowed)
 	const rest: RefGrant = { ...grant, relations: others }
@@ -691,9 +722,9 @@ function throughParent(
 	context: TableContext,
 	through: ViewParent,
 	grant: WithinGrant,
-	reach: (parent: TableContext, grant: WithinGrant) => OperationNode | undefined,
+	reach: (parent: TableContext, grant: WithinGrant, now: Date) => OperationNode | undefined,
+	now: Date = new Date(),
 ): OperationNode | undefined {
-	const now = new Date()
 	if (grant.values === 'all') {
 		return viewScope(context.model, through, grant.action, 'all', now)
 	}
@@ -708,10 +739,10 @@ function throughParent(
 	}
 	const narrowed = viewNarrowed(context.model, grant.relations, grant.action)
 	if (narrowed.length === 0) {
-		const reached = reach(through.context, grant)
+		const reached = reach(through.context, grant, now)
 		return reached === undefined && own.length === 0 ? undefined : viewScope(context.model, through, grant.action, reached, now, undefined, own)
 	}
-	const rest = reach(through.context, { ...grant, relations: holdsBesides(grant.relations, narrowed) })
+	const rest = reach(through.context, { ...grant, relations: holdsBesides(grant.relations, narrowed) }, now)
 	const relations: { reached: OperationNode; condition: ConditionModel }[] = []
 	for (let index = 0; index < grant.relations.length; index++) {
 		const hold = grant.relations[index]
@@ -721,7 +752,7 @@ function throughParent(
 		const alone: WithinGrant | undefined = hold === undefined
 			? undefined
 			: { ...grant, values: [], containers: [], contained: [], revealing: [], relations: [hold] }
-		const reached = condition === undefined || alone === undefined ? undefined : reach(through.context, alone)
+		const reached = condition === undefined || alone === undefined ? undefined : reach(through.context, alone, now)
 		if (condition !== undefined && reached !== undefined) relations[relations.length] = { reached, condition }
 	}
 	if (rest === undefined && relations.length === 0 && own.length === 0) {
@@ -743,7 +774,7 @@ export function childListPredicate(context: TableContext, capability: unknown, o
 	checkGrant(context, grant, listDimension(scope.parent), operation)
 	if (context.through !== undefined) {
 		const column = scope.parent.container?.column ?? scope.parent.key
-		return throughParent(context, context.through, grant, (parent, part) => withinPredicate(parent, column, part, operation))
+		return throughParent(context, context.through, grant, (parent, part, now) => withinPredicate(parent, column, part, operation, now))
 	}
 	return withinPredicate(context, scope.parent.container?.column ?? scope.column, grant, operation)
 }
@@ -774,7 +805,7 @@ export function secondaryPathsOf(model: TableModel, dimension: string): readonly
  * `org` through their stamped `org_id`, as under one of `project` through `project_id`; a `Within` of a dimension the
  * table reaches through a secondary path, through that path's column.
  */
-export function reachPredicate(context: TableContext, capability: unknown): OperationNode | undefined {
+export function reachPredicate(context: TableContext, capability: unknown, now: Date = new Date()): OperationNode | undefined {
 	const grant = runtimeOf(context.connection).capabilities.resolve(capability)
 	const table = context.model.name
 	if (grant.kind !== 'within') {
@@ -788,18 +819,18 @@ export function reachPredicate(context: TableContext, capability: unknown): Oper
 		)
 	}
 	if (context.through !== undefined) {
-		return throughParent(context, context.through, grant, withinReach)
+		return throughParent(context, context.through, grant, withinReach, now)
 	}
-	return withinReach(context, grant)
+	return withinReach(context, grant, now)
 }
 
 /** A `Within`'s read of a table it reaches: through the column that places a row in its dimension, or its secondary paths. */
-function withinReach(context: TableContext, grant: WithinGrant): OperationNode | undefined {
+function withinReach(context: TableContext, grant: WithinGrant, now: Date): OperationNode | undefined {
 	const column = nodeColumnOf(context.model, grant.dimension)
 	if (column !== undefined) {
-		return withinPredicate(context, column, grant, 'read')
+		return withinPredicate(context, column, grant, 'read', now)
 	}
-	return secondaryPredicate(context, secondaryPathsOf(context.model, grant.dimension), grant)
+	return secondaryPredicate(context, secondaryPathsOf(context.model, grant.dimension), grant, now)
 }
 
 /**
@@ -855,7 +886,20 @@ function admitted(held: readonly string[], allowed: readonly string[]): string[]
 	return found
 }
 
-/** The first of `actions` the table narrows with a `when`: a fragment, which renders column tests only, cannot hold it. */
+/** `readRows` as text, built anew for each statement: the clock its conditions and relations are judged by is the statement's. */
+function scopeRows(context: TableContext, capability: unknown): ScopeRows {
+	const model = context.model
+	return freeze({
+		rows: (alias: string, now: Date) => {
+			const predicate = readRows(context, capability, now)
+			return predicate === undefined
+				? NO_ROWS
+				: scopeText(runtimeOf(context.connection).database, predicate, alias, keyOf(model), guard(context, 'SelectQueryNode', predicate))
+		},
+	})
+}
+
+/** The first of `actions` the table narrows with a `when`, which no column test of a fragment says. */
 function heldCondition(model: TableModel, actions: readonly string[]): string | undefined {
 	for (let index = 0; index < actions.length; index++) {
 		const action = actions[index]
@@ -867,16 +911,52 @@ function heldCondition(model: TableModel, actions: readonly string[]): string | 
 }
 
 /**
- * `ctx.sql.scope`'s predicate: what the handles of `capability` match in the table for `use`, as column tests. A
- * fragment that reads (`'read'`) needs an action the handles read the table with: any action it names for a `Ref`,
- * its read action for a `Within`, an action `ctx.db.app` lists it for with an `app` capability, and its read action
- * for a scoped site's read of an application table. A fragment its author marks `use: 'update'` or `'delete'` needs
- * that operation's own action, and an `app` capability writes application tables only. A `Ref` matches its object's
- * column and every link of the chain it carries; a `Within` matches like `ctx.db.within` (its values, each container
- * grant on its own column, or every row for `all`); an `app` capability, and a scoped read of an application table,
- * every row.
+ * Every row `capability` reads of the table, as `ctx.db` lists it: through `within`, `target` or `app`, by the kind of the
+ * capability. `undefined` is no row, an empty `Within`'s. `ctx.sql.scope` renders this where column tests do not say it.
  */
-export function scopeTerms(context: TableContext, capability: unknown, use: ScopeUse): ScopeTerms {
+function readRows(context: TableContext, capability: unknown, now: Date): OperationNode | undefined {
+	const grant = runtimeOf(context.connection).capabilities.resolve(capability)
+	const model = context.model
+	if (grant.kind === 'app') {
+		return (model.scope.mode === 'app' ? appListRead(context, capability, now) : appRecordRead(context, capability, 'rows', now)).predicate
+	}
+	if (model.scope.mode === 'app') {
+		return scopedApplicationRead(context, capability, 'all', now)
+	}
+	if (grant.kind === 'within') {
+		return reachPredicate(context, capability, now)
+	}
+	if (grant.kind !== 'ref') {
+		throw new CapabilityError('wrong_capability', `a read of ${model.name} needs a Ref, a Within or an app capability, got ${describeGrant(grant)}`)
+	}
+	if (!namesAction(model, grant.action)) {
+		throw new CapabilityError('wrong_action', `${model.name} does not name the action ${grant.action}: a Ref reads it with an action it names`)
+	}
+	return refRows(context, grant, now)
+}
+
+/** Whether `grant` reaches rows of the table by more than its columns' values: a relation, a member reveal, a path, a parent row. */
+function reachesBeyondColumns(context: TableContext, grant: RefGrant | WithinGrant): boolean {
+	if (grant.relations.length > 0 || context.through !== undefined) return true
+	if (grant.kind === 'ref') return grant.revealing.length > 0 || grant.paths.length > 0
+	return nodeColumnOf(context.model, grant.dimension) === undefined && secondaryPathsOf(context.model, grant.dimension).length > 0
+}
+
+/**
+ * What `ctx.sql.scope` renders: the rows the handles of `capability` match in the table for `use`. Column tests where
+ * they say it all: a `Ref` matches its object's column and every link of the chain it carries; a `Within` matches like
+ * `ctx.db.within` (its values, each container grant on its own column, or every row for `all`); an `app` capability, and
+ * a scoped read of an application table, every row. A read held through a relation, a member reveal, a secondary path, a
+ * view's parent or a `when` is `readRows`, the predicate `ctx.db` lists by, on a site that declares `sql: 'read'`. A
+ * site that writes is refused one: it never names a table that hands out access (ADR-0073), and `use` is its author's
+ * word. Only a `Within`'s member reveals are left out there without a refusal, so it reads fewer rows, never more.
+ *
+ * A fragment that reads needs an action the handles read the table with: any action it names for a `Ref`, its read
+ * action for a `Within`, an action `ctx.db.app` lists it for with an `app` capability, and its read action for a scoped
+ * site's read of an application table. A fragment its author marks `use: 'update'` or `'delete'` needs that operation's
+ * own action, and an `app` capability writes application tables only.
+ */
+export function scopeTerms(context: TableContext, capability: unknown, use: ScopeUse, mode: SqlMode): ScopeTerms | ScopeRows {
 	const grant = runtimeOf(context.connection).capabilities.resolve(capability)
 	const model = context.model
 	if (grant.kind === 'row') {
@@ -885,31 +965,27 @@ export function scopeTerms(context: TableContext, capability: unknown, use: Scop
 	if (use !== 'read') {
 		checkWriteTarget(context, grant, use)
 	}
-	// The fragment renders column tests only; a relation's, a member reveal's or a path's subquery, or an action's condition, would be left out.
-	const held = grant.kind !== 'app'
-		&& (grant.relations.length > 0 || (grant.kind === 'ref' && (grant.revealing.length > 0 || grant.paths.length > 0)))
 	// An `'any'` read is unconditioned: a `when` keyed by the action narrows only its writes.
 	const readsEvery = grant.kind === 'app' && use === 'read' && readsAny(context, grant)
 	const conditionedBy = readsEvery ? undefined : heldCondition(model, grantActions(grant))
-	if (held || conditionedBy !== undefined) {
-		throw new CapabilityError(
-			'unenforceable',
-			`ctx.sql.scope cannot render a relation, a member reveal, a secondary path or a condition of ${
-				conditionedBy ?? grantActions(grant).join(', ')
-			} on ${model.name}: read it through ctx.db`,
-		)
+	const beyond = grant.kind !== 'app' && reachesBeyondColumns(context, grant)
+	const revealed = grant.kind === 'within' && grant.revealing.length > 0
+	if (use === 'read' && mode === 'read' && (beyond || revealed || conditionedBy !== undefined)) {
+		return scopeRows(context, capability)
 	}
-	// Nor the subquery through the parent row, which alone places a child view's rows.
-	if (grant.kind !== 'app' && context.through !== undefined) {
+	if (beyond || conditionedBy !== undefined) {
 		throw new CapabilityError(
 			'unenforceable',
-			`ctx.sql.scope cannot render the read of the view ${model.name} through its parent: read it through ctx.db`,
+			`ctx.sql.scope renders a relation, a member reveal, a secondary path, a view's parent or a condition only for a read on a site that declares sql: 'read', and ${
+				conditionedBy ?? grantActions(grant).join(', ')
+			} reaches ${model.name} through one: use ctx.db`,
 		)
 	}
 	if (grant.kind === 'app') {
 		if (use === 'read' && !readsEvery) {
-			// The action is held as a global grant, so its scope is every row of a table it reaches.
-			checkAppReach(context, grant)
+			// The action is held as a global grant, so its scope is every row of a table it reads, as `ctx.db.app` lists it.
+			if (model.scope.mode === 'app') appGrant(context, capability, 'read')
+			else checkAppReach(context, grant)
 		}
 		return 'all'
 	}
@@ -918,26 +994,9 @@ export function scopeTerms(context: TableContext, capability: unknown, use: Scop
 		return 'all'
 	}
 	if (grant.kind === 'ref') {
-		const links = model.scope.mode === 'dimension' ? selfLinks(model) : model.chain
-		let start = -1
-		for (let index = 0; index < links.length && start === -1; index++) {
-			if (links[index]?.dimension === grant.dimension) start = index
-		}
-		if (start === -1) {
-			throw new CapabilityError(
-				'out_of_reach',
-				`a Ref of ${grant.dimension} does not reach ${model.name}: its containment chain does not hold ${grant.dimension}`,
-			)
-		}
+		const reached = linksFrom(model, grant)
 		if (use === 'read' && !namesAction(model, grant.action)) {
 			throw new CapabilityError('wrong_action', `${model.name} does not name the action ${grant.action}: a Ref reads it with an action it names`)
-		}
-		const reached: Container[] = []
-		for (let index = start; index < links.length; index++) {
-			const link = links[index]
-			if (link !== undefined) {
-				reached[reached.length] = link
-			}
 		}
 		const values = linkValues(model.name, reached, grant)
 		const tests: ScopeTest[] = []
@@ -1089,9 +1148,9 @@ function namedActions(model: TableModel, grant: AppGrant): readonly string[] {
 }
 
 /**
- * Refuses a table `ctx.db.app` does not list for the capability (`applicationTables` in `orm.ts`): it lists an
- * application table under any action the table names, and the rows of a dimension or child table under its read
- * action or an action of its `appRead`.
+ * Refuses a table the capability does not reach through `ctx.db.app` (`applicationTables` in `orm.ts`): an application
+ * table that names none of its actions (which of them allows an operation is `operationActions`), and the rows of a
+ * dimension or child table under another action than its read action or one of its `appRead`.
  */
 function checkAppReach(context: TableContext, grant: AppGrant): void {
 	const model = context.model
@@ -1119,7 +1178,7 @@ export interface AppRead {
  * Every row of a dimension or child table an `app` capability reads through `ctx.db.app`, for its actions that reach
  * `reach` (`recordReach`): each row within the condition of one of them, and the columns they read alone.
  */
-export function appRecordRead(context: TableContext, capability: unknown, reach: AppReach): AppRead {
+export function appRecordRead(context: TableContext, capability: unknown, reach: AppReach, now: Date = new Date()): AppRead {
 	const grant = runtimeOf(context.connection).capabilities.resolve(capability)
 	const model = context.model
 	if (grant.kind !== 'app') {
@@ -1132,7 +1191,7 @@ export function appRecordRead(context: TableContext, capability: unknown, reach:
 		throw new CapabilityError('table_kind', `${model.name} is not a dimension or child table`)
 	}
 	const actions = recordReach(context, grant, reach)
-	return { predicate: conditionedAny(model, actions, 'all', new Date()), reach: freeze({ actions, narrowed: true }) }
+	return { predicate: conditionedAny(model, actions, 'all', now), reach: freeze({ actions, narrowed: true }) }
 }
 
 /** `appRecordRead`'s rows. */
@@ -1214,20 +1273,20 @@ function readsAny(context: TableContext, grant: AppGrant): boolean {
  * The rows `held`, the read actions of an `app` capability, read of `context`'s table within `branch`: narrowed by their
  * conditions, any one admitting a row, unless the table is read with `'any'`.
  */
-function appReadPredicate(context: TableContext, held: AppOperation, branch: OperationNode | 'all'): OperationNode {
+function appReadPredicate(context: TableContext, held: AppOperation, branch: OperationNode | 'all', now: Date = new Date()): OperationNode {
 	if (context.model.scope.mode === 'app' && context.model.actions.readAny) {
 		return branch === 'all' ? ValueNode.createImmediate(true) : branch
 	}
-	return conditionedAny(context.model, held.actions, branch, new Date())
+	return conditionedAny(context.model, held.actions, branch, now)
 }
 
 /**
  * Every row a capability of an `app` endpoint reads in an application table, by the table's read actions it holds or
  * `'any'`, and the reach whose columns it answers.
  */
-export function appListRead(context: TableContext, capability: unknown): AppRead {
+export function appListRead(context: TableContext, capability: unknown, now: Date = new Date()): AppRead {
 	const held = appGrant(context, capability, 'read')
-	return { predicate: appReadPredicate(context, held, 'all'), reach: freeze({ actions: held.actions, narrowed: held.narrowed }) }
+	return { predicate: appReadPredicate(context, held, 'all', now), reach: freeze({ actions: held.actions, narrowed: held.narrowed }) }
 }
 
 /** `appListRead`'s rows. */
@@ -1239,7 +1298,12 @@ export function appListPredicate(context: TableContext, capability: unknown): Op
  * Every row of an application table, for a `Ref` or a `Within` of its read action: what `ctx.db.app` of an `on`, `in`
  * or `over` endpoint reads, read-only, as a reference table is read. The table's read action decides who reads it.
  */
-export function scopedApplicationRead(context: TableContext, capability: unknown, branch: OperationNode | 'all' = 'all'): OperationNode {
+export function scopedApplicationRead(
+	context: TableContext,
+	capability: unknown,
+	branch: OperationNode | 'all' = 'all',
+	now: Date = new Date(),
+): OperationNode {
 	const grant = runtimeOf(context.connection).capabilities.resolve(capability)
 	const model = context.model
 	if (model.scope.mode !== 'app') {
@@ -1261,7 +1325,7 @@ export function scopedApplicationRead(context: TableContext, capability: unknown
 			`a scoped site reads ${model.name} with its read action ${read.join(' or ')} only; the capability holds ${grant.action}`,
 		)
 	}
-	return conditioned(model, grant.action, branch, new Date())
+	return conditioned(model, grant.action, branch, now)
 }
 
 /** One row of an application table by its key, for an `app` capability of `operation`'s action. */

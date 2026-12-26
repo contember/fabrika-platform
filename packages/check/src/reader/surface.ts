@@ -232,6 +232,7 @@ class SurfaceReader {
 			'directory',
 			'terminal',
 			'notifications',
+			'realtime',
 			'relations',
 			...(form === 'surface' ? ['database'] : []),
 		])
@@ -245,6 +246,7 @@ class SurfaceReader {
 		const directory = fields.get('directory')
 		const terminal = fields.get('terminal')
 		const notifications = fields.get('notifications')
+		const realtime = fields.get('realtime')
 		const database = fields.get('database')
 		return {
 			app: text(fields.get('app'), value, 'app'),
@@ -262,7 +264,8 @@ class SurfaceReader {
 				}),
 			...(directory === undefined ? {} : { directory: directoryOf(directory, value) }),
 			...(terminal === undefined ? {} : { terminal: terminalOf(terminal) }),
-			...(notifications === undefined ? {} : { notifications: notificationsOf(notifications) }),
+			...(notifications === undefined ? {} : { notifications: onlyTrue(notifications, 'notifications') }),
+			...(realtime === undefined ? {} : { realtime: onlyTrue(realtime, 'realtime') }),
 			...(database === undefined ? {} : { database: databaseOf(database) }),
 			dimensions: this.#each(entries(fields.get('dimensions'), value, 'dimensions'), (name, dimension) => this.#dimension(name, dimension)),
 			...actionsOf({ actions: this.#each(entries(fields.get('actions'), value, 'actions'), actionOf) }),
@@ -1087,13 +1090,16 @@ function terminalOf(value: LiteralValue): TerminalDeclaration {
 	return { identify: path }
 }
 
-/** The vocabulary's `notifications: true` (ADR-0088); `false` and every other value are refused here, as the types refuse them. */
-function notificationsOf(value: LiteralValue): true {
+/**
+ * The vocabulary's `notifications: true` (ADR-0088) or `realtime: true` (ADR-0105); `false` and every other value are
+ * refused here, as the types refuse them.
+ */
+function onlyTrue(value: LiteralValue, field: 'notifications' | 'realtime'): true {
 	if (value.kind !== 'boolean' || !value.value) {
 		throw new Refused(
 			value.at,
-			`notifications is ${value.kind === 'boolean' ? 'false' : `a ${describeKind(value)}`}`,
-			'notifications: true, or no notifications field',
+			`${field} is ${value.kind === 'boolean' ? 'false' : `a ${describeKind(value)}`}`,
+			`${field}: true, or no ${field} field`,
 		)
 	}
 	return true

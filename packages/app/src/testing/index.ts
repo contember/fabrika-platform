@@ -26,6 +26,7 @@ export type {
 export { passingChallenge } from './challenge'
 export {
 	DEV_OUTBOX_ORIGIN,
+	type DevCronJob,
 	type DevKit,
 	devKit,
 	type DevLink,
@@ -39,6 +40,7 @@ export {
 } from './dev'
 export {
 	type JobName,
+	type KickedRuns,
 	TEST_ENVIRONMENT,
 	TEST_ISSUER,
 	TEST_PUSH_KEY,
@@ -49,6 +51,7 @@ export {
 	testKit,
 	type TestKitOptions,
 } from './kit'
+export type { TestLiveEnd } from './live'
 export type { SentInvitation, TestMembership, TestSignOuts } from './membership'
 export { statusOf } from './status'
 export type { TestIdentification, TestIdentificationState } from './terminals'

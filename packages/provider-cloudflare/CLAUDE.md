@@ -75,7 +75,8 @@ this one import.
   own value. Outside a runner they come from the environment. In a runner the checkout's `pipeline.build` runs in the
   build and gets the declared vars and the managed values that are not credentials (`buildValuesOf`), never a secret,
   never a managed credential, never an undeclared var. A local deploy's `pipeline.build` still gets the declared secrets
-  and vars and the managed values (`buildEnvironment`), never under a platform credential name.
+  and vars and the managed values (`buildEnvironment`), never under a platform credential name or the name of a Postgres
+  environment's provisioning secret, which it does not inherit either (`withheldFromBuild`).
 - **A contract application from framework 0.9 runs in its Durable Object; an older one keeps its stateless Worker**
   (ADR-0065, ADR-0062). The release gate is `runsInObject` (`src/contract-support.ts`), read from the release the
   application pins: `applicationRelease(ProviderEnvironment.access)` in `control.ts`, which also fills
@@ -147,6 +148,42 @@ this one import.
   `release:validate` refuses a release at or above that gate whose framework source lacks that boot.
   `servesServices` holds from `SERVICES_SINCE` (`0.9.0-dev.91`, in the import-free `src/service-gate.ts`), and
   `release:validate` likewise refuses a release at or above it whose framework source lacks the service classes.
+- **An application may keep its data in Postgres through Hyperdrive instead of its Durable Object's SQLite**
+  (`database: { kind: 'postgres', provisioningSecret }` in `defineApp`, `configDatabase` in `src/authoring.ts`; the
+  provisioning secret is the deploy's alone and is refused in `pipeline.secrets` or `pipeline.vars`). Control records
+  `storage: 'postgres'` in the access snapshot from the static read of the root `fabrika.config.ts`, and
+  `ProviderApprovedAccess.storage` carries it. `servesPostgresDatabase` holds from `POSTGRES_DATABASE_SINCE` (in the
+  import-free `src/postgres-gate.ts`). `validateAccess` (`validateStorage` in `src/control.ts`) refuses a Postgres access
+  below that gate, one whose environment deploys a config other than the root `fabrika.config.ts`, a storage other than
+  the published access's once a run deployed (Control's `storageChangeRefusal`), and a contract that owns its database on either
+  storage (ADR-0098 rule 8). On Postgres `opsChannel`, `dataOperations` and `migrationBookmark` answer false: the
+  environment has no ops channel, and its backups are its operator's.
+- **The deploy of a Postgres environment** (`src/provider.ts`, `src/database.ts`, `src/provision-database.ts`,
+  `src/postgres-bundle.ts`). `deploymentDatabase` reads the loaded config's `database` with `configDatabase` and refuses
+  one that disagrees with the approved `storage` in either direction, or below `servesPostgresDatabase`. An authored
+  application Worker named outside `<app>` or `<app>-…` is refused (`assertSwitchableName`): Control finds the Worker it
+  switches off through the proxy and writes only to that name (`applicationScript`). The build copies
+  `db/migrations/*.sql` to `postgres/app/` and the framework's migrations at the application's release to
+  `postgres/framework/` and asks the CLI with `appBuildDatabaseArgument('postgres')`. `provision-database` (between
+  `provision-resources` and `deploy-worker`) runs `provisionApplicationDatabase` from the runner's own code over the
+  provisioning URL (`CloudflareDeployRun.databaseProvisioningUrl`, read by the secret's name from the run's values),
+  with the marker `<IAM issuer host>/<app>@<env>` and the roles named after `<prefix><env>` (`roleScope`), then POSTs
+  or PUTs `<prefix><env>-<app>-database` over the runtime slot it chose (`dml_…` or `dm2_…`) with caching disabled and
+  reads it back. It first reads the slot the config holds from the config's `origin.user` (`slotOfUser`, the one place
+  that maps a login user to a role) and hands it on as `pooledRole`; a config that names none falls back to the records
+  in the database, and the log says so. A rotated credential moves the config to the other slot; `retire-database-role`, right after
+  `provision-database`, ends the login of the slot the config left only in a later deploy, once the database records
+  that the config has held the new slot for 15 minutes and no session of the old one started since. It never fails the
+  run (a warning, retried by the next deploy). A password changed in the database, a disabled login or an unfinished or overtaken
+  rotation is refused before any migration or write (`slotRefusal`). The secret's name is the one Control approved
+  (`RunnerApprovedAccess.provisioningSecret`; `deploySource` refuses another): the runner refuses a job with a variable of
+  that name or one that holds the URL or its password (`provisioningSecretRefusal`; a first preview names no secret, so
+  it compares every one that may be such a URL) and `buildValuesOf` never hands one to the build. `withApplicationRuntime` binds `FABRIKA_DATABASE` (`CLOUDFLARE_DATABASE_BINDING` of `@fabrika/app/build`) at
+  `PENDING_HYPERDRIVE_ID` and Smart Placement; the step writes the real id, and `deploy-worker` refuses a config still
+  pending. `assertProvisioningCredentialKept` refuses the URL or its password by value under another name; a private
+  service beside Postgres is refused (ADR-0065 §10). `assertNoAccountToken` refuses `CLOUDFLARE_API_TOKEN` in `pipeline.secrets` or
+  `pipeline.vars` on a local deploy only, which reads them from the operator's environment; an approved run keeps deploying (ADR-0062). `hyperdrive.live.test.ts` probes all of it on a real
+  account and cluster.
 - **From `servesOps` the platform composes Control's ops channel** (ADR-0069, `src/provider.ts`): `platformProxied`
   builds the proxy's table with `contractProxyTable(…, { ops: true })`, which adds the canonical ops row, and
   `withApplicationRuntime` writes `FABRIKA_APPLICATION_OBJECT` and `FABRIKA_APPLICATION_OBJECTS` as plain vars from the
@@ -254,7 +291,9 @@ this one import.
     `KVStateStorage` uses it verbatim. No name may be an application's oblaka state namespace either: the run's own
     (`DeploymentBounds.stateNamespace`), `<prefix><app>-state` of any application of the installation, or a custom
     one Control records for any Cloudflare deployment (`CloudflareRunnerJob.stateNamespaces` →
-    `DeploymentBounds.stateNamespaces`), because the state is the ownership record the guards below read. No KV
+    `DeploymentBounds.stateNamespaces`), because the state is the ownership record the guards below read. A deployment
+    keeps its state only in its own application's: `stateNamespaceRefusal` (`src/control.ts`) answers Control's save
+    (`targetRefusal`) and each deploy before the clone; environments of one application may share one. No KV
     namespace an application applies has a title ending in `-state` (`STATE_NAMESPACE_SUFFIX`): it would be the default
     state namespace of an application id not registered yet, whose first deploy would trust its records;
   - an application config has no `routes`, and `workers_dev` and `preview_urls` are `false`. Cloudflare turns
@@ -357,20 +396,25 @@ this one import.
   fails with 11009 on the taken name; the lookup lags behind a queue oblaka just created. A queue bound only by its raw
   name is left to wrangler. The lookup reads one page: its `result_info` counts the whole account, not the answer.
 - **`check` refuses what the Zerops build refuses, in its order, before any resource is touched** (`runChecks`,
-  `src/provider.ts`). Every command gets only `PATH`, `HOME` and `TMPDIR`. The application's tests run first
-  (`contractChecks` of `@fabrika/app/build`). For a release that pins the generated entry, what they may have left
-  behind is then redone: every `node_modules` from where the runner installed down to the application directory (each
+  `src/provider.ts`). Every command gets only `PATH`, `HOME` and `TMPDIR`, the schema check on Postgres two variables
+  more (below). The application's tests run first (`contractChecks` of `@fabrika/app/build`). For a release that pins the
+  generated entry, what they may have left behind is then redone: every `node_modules` from where the runner installed down to the application directory (each
   one the CLI is looked for in) is emptied, `bun install --frozen-lockfile` runs where the runner installed, the entry is
   regenerated, the platform tsconfig is written afresh (never through a file or link the tests left), then `tsc` at the
   platform TypeScript, `fabrika-check` at the checker release, and the application CLI's `SCHEMA_TYPES_CHECK` (only when
-  the contract declares a table). An older release keeps its authored `main`, and runs only
-  the tests and the checker, which reads no generated entry.
+  the contract declares a table). On Postgres that check needs a live database: `withThrowawayPostgres`
+  (`src/throwaway-postgres.ts`) creates a PostgreSQL 18 cluster on a unix socket in a private temporary directory, the
+  CLI's `db migrate` migrates it from scratch, and it is stopped and removed whatever happens (ADR-0065 §10). Only those
+  `fabrika db …` commands get a database, as `FABRIKA_APP_ID` and `FABRIKA_APP_DATABASE_URL`, and it is the throwaway one:
+  never give a command of the build the environment's URL, and never skip the check where the server binaries are
+  missing. An older release keeps its authored `main`, and runs only the tests and the checker, which reads no generated
+  entry.
   This guards against accidental leftovers, not a hostile test: Bun hardlinks installed files to its cache, so a test
   that edits an installed dependency in place edits the cache, and the frozen reinstall brings the edit back. In a
   runner the step runs in the build sandbox (ADR-0086), so a hostile test can defeat a check but reaches no credential.
   The sandbox may have no network: `build --fetch-tools` fetches TypeScript and the checker at their pinned releases
   into the build user's `bun x` cache while it still has network.
-  The error names the check (`tests`, `tsc`, `fabrika-check`, `schema types are stale`) and keeps
+  The error names the check (`tests`, `tsc`, `fabrika-check`, `fabrika db migrate`, `schema types are stale`) and keeps
   the last 2,000 characters of its output. A stale schema first runs the CLI's `SCHEMA_TYPES_WRITE` and logs the file it
   wrote as `printedSchemaTypes` (`printRegeneratedSchemaTypes`: the file removed before, read without following a link,
   at most 1 MiB), so an MCP author commits it
@@ -460,6 +504,10 @@ this one import.
   upload, so a first deploy that failed after `provision-resources` leaves a Worker only the state proves. A 404 is
   free. A Worker that carries another issuer is refused whatever the state says: installations without a prefix share
   one state namespace. Both marks are the installation's own records, never the name.
+  - A Worker of the installation is refused when its plain `FABRIKA_IAM_APP_ID` names another application, or another
+    registered environment of this one (`anotherApplication`). One without the id deploys and gets it.
+  - `assertApplicationWorkerKept` refuses a renamed application Worker while the Worker the deployed proxy fronts (`APP`)
+    holds the environment's data in its object: a namespace belongs to its script, so the new Worker would start empty.
 - **An application deploy binds no Worker or queue of another installation by name** (`src/foreign-references.ts`).
   With an empty prefix the bounds pass every name, so the deploy checks what its configs name without deploying it
   (`nameReferences` in `src/bounds.ts`; the run's own Workers and the installation's IAM left out), twice: on the
@@ -497,6 +545,11 @@ this one import.
   namespaces and queues under `<prefix><env>-<app>`, less another registered deployment's (`foreignApplication`, the
   bounds' own rule), and every `FabrikaApplication` namespace of the env that no other registered deployment is named
   after, because the config may author the Worker's name and the deploy adopts any marked Worker of it. A new kind of resource that stores data and outlives its Worker is added there.
+- **`removeEnvironment` deletes one thing: a Postgres environment's Hyperdrive config** (`src/environment-removal.ts`), once
+  neither the Worker nor its proxy exists, nor another Worker that binds the config (a config's own `resources` name it;
+  found through `objectHolders`, which `environmentRemains` shares) (`running` otherwise, which Control answers 409), never for an environment on
+  SQLite, never under another registered deployment's prefix. A 404 is no error and a 403 is a `kept` line, not a
+  refusal. The database's schema and roles are only named, with the statements that drop them (ADR-0065 §10).
 - **Proxy invocation logs stay disabled.** The reserved handoff callback carries a one-time code in
   its query string, and Cloudflare's automatic invocation metadata is outside the proxy's redaction
   layer. Structured application logs remain enabled and redact request queries.
@@ -524,6 +577,33 @@ this one import.
   bucket's location (`filesLocation`, else the hint) goes on the application Worker as the plain var
   `FABRIKA_APPLICATION_LOCATION_HINT` on every object-runtime release (an older framework ignores it), and `@fabrika/app` passes it on `get(id, { locationHint })`; a deploy
   without it drops the var with the version's vars.
+- **Control's side of the data jurisdiction** is `CloudflareControlOptions.dataJurisdiction`: absent, no request and no job
+  changes; `jurisdiction: null` is an ended setting, whose stores stay inside and are still looked for there. `buildJob`
+  sends a deployment only its own exceptions (`exceptionsFor`) and refuses before the clone what the deployer would
+  (`assertObjectJurisdiction`, shared through the oblaka-free `src/jurisdiction-guard.ts`). `src/object-jurisdiction.ts`
+  answers where an unrecorded environment's objects are, and throws when it cannot tell. R2 shows a bucket only to a
+  request that names its jurisdiction: code that finds one by name asks each of `WorkerSecretsOptions.bucketJurisdictions`.
+- **An application deploy is held to the installation's data jurisdiction** (ADR-0113, `src/application-jurisdiction.ts`).
+  Control sends it in the strict approved access (`dataJurisdiction`, and `objectJurisdiction` as it recorded it), never
+  at the job's top level, which an older runner reads loosely. `heldWorker` asks for every store inside unless an exception
+  in force names it, `assertHeldGeneration` checks the generated configs like the bounds do, twice, and
+  `assertHeldResources` reads where every existing store lies, those the state records and the files bucket included, which
+  `assertResourcesOwned` skips. A new kind of storage is added to all three. A bucket of one name is looked for outside
+  first: one inside would hide it. `assertObjectJurisdiction` refuses a release below `OBJECT_JURISDICTION_SINCE`
+  (`src/jurisdiction-gate.ts`) for objects recorded in a jurisdiction, whatever the setting says now. The build sandbox
+  never gets the exceptions: they name people and stores. `assertObjectsKept` (`src/bound-objects.ts`), setting or not,
+  refuses to replace a Worker whose objects lie elsewhere than the job says.
+- **Fabrika's own components are held by the same checks** (ADR-0113, `CloudflareDeployerOptions.dataJurisdiction`, `allow`
+  only). `installationDataJurisdiction` reads `data-jurisdiction.json` once per stage, from the root of the workflow's
+  checkout (`GITHUB_WORKSPACE`) or `FABRIKA_DATA_JURISDICTION_FILE`; never name a jurisdiction in a component's config.
+  `src/platform-jurisdiction.ts` adds what an application does not have: the plain variable `FABRIKA_DATA_JURISDICTION` on
+  every Worker (`none` once the file ends the setting), by which a later stage without the file refuses to replace it
+  (`assertSettingKept`), and the exception
+  `email:<provider>` for a configured transport. Without the file that one read of each Worker is all that is new. A
+  provider that cannot hold the setting leaves `holdsDataJurisdiction` out of its `installationCli`, and the CLI refuses it.
+- **`jurisdictionReport` (`src/jurisdiction-report.ts`) says where the data lies** (`ControlProvider.dataJurisdiction`): the
+  account's lists by the installation's names, then each application's bindings. It reads through `storeLocator`, as the
+  deploy's check does, and a read that fails is `unreadable`. A new kind of storage goes into both.
 - **The file retention takes the same path** (`FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`, `parseFileRetention`): whole
   days from 30 to 365, unset the default 60, anything else fails the Control stage. Control always sends it
   (`CloudflareRunnerJob.fileRetentionDays`), and `withApplicationRuntime` writes it as the plain var
@@ -585,8 +665,8 @@ the two forms are mutually exclusive. Each component deploys through `deployClou
   alone, so its closing notes name this command before the hatch closes (Control's and IAM's lists).
 - `init-options.ts` — `parseInitArgs`: every init input is a flag or the variable beside it (flag first; the
   variables are the Environment's own names), credentials from the environment only, `--yes` for unattended.
-- `init.ts` — the orchestrator: CF token → account/zones → IAM and email config → vault key → provisioning
-  key → runner key → scaffold repo → GitHub Environment → trigger. It creates no GitHub App: the operator
+- `init.ts` — the orchestrator: keys in use → CF token → account/zones → IAM and email config → scaffold repo →
+  generated keys → GitHub Environment → trigger. It creates no GitHub App: the operator
   connects GitHub from the console at **Settings → Source** after install (ADR-0029), as on Zerops.
 - `scaffold.ts` — which files `<org>/fabrika-platform` carries (`templates/`: `platform.yml`, `fabrika.ref`,
   `README.md`, `gitignore`) and the legacy two-ref migration that must stop a refresh.
@@ -610,11 +690,16 @@ Invariants:
   questions are the confirmations (`Confirmations`), which `--yes` answers. The env file is opened BEFORE
   the arguments are parsed, so a resumed run reads its earlier answers as environment variables. It saves
   `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, the two `FABRIKA_IAM_*_ENABLED` switches,
-  `FABRIKA_IAM_OIDC_ISSUER`/`_CLIENT_ID`/`_CLIENT_SECRET`, every `FABRIKA_EMAIL_*` the mail transport collected
+  `FABRIKA_IAM_OIDC_ISSUER`/`_CLIENT_ID`/`_CLIENT_SECRET`, `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` where given, every `FABRIKA_EMAIL_*` the mail transport collected
   (`readInstallationEmail`: the provider, the sender and the provider's own variables) and the generated keys. The hosts, the repository, the checkout and the admins are NOT saved; a re-run
   names them again (the rerun command init prints on a declined step carries them).
 - **Idempotent + resumable.** Every captured value persists to that file; a re-run reuses generated
   values (vault key, provisioning, runner and signing keys) instead of rolling them.
+- **`init` generates no key the Environment already holds.** `refuseToReplaceKeys` runs first, before any write, the env
+  file included: a key of `GENERATED_KEYS` that the Environment holds and the run does not name stops it, and so does a
+  secret list it cannot read. It compares names, since GitHub gives no value back: an env file with another key passes.
+  A new generated key joins that list. The generated keys are saved only after the scaffold, because a `gh` login that
+  cannot see the repository reads its Environment as missing; everything the operator gave is saved before it.
 - **No GitHub credential in the Environment.** Every GitHub App key lives in Control's vault; the
   Environment and the Worker secrets carry none.
 - **The provisioning key is a SEEDED `px_` key:** the CLI generates one opaque `px_` bearer

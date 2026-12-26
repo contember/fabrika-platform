@@ -804,7 +804,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   `mailTemplateProblems` refuses another one, a text without `{{actionUrl}}`, a subject that names `{{actionUrl}}` (the
   token never goes into a header), is not one line or has no words besides placeholders, and an `html` that
   `mailHtmlTokens` refuses or that has no `<a href="{{actionUrl}}">`, at the build, in the checker and at IAM's
-  reconcile, and `messageTemplateFor` checks a stored row again and falls back to the catalog for one it refuses, and
+  reconcile. The build and the checker also refuse words that join `{{actionUrl}}` to other characters or name an address
+  other than `{{appUrl}}` or a mailbox; the reconcile admits those (`mailTemplateFormProblems`, ADR-0062).
+  `messageTemplateFor` checks a stored row against the whole rule and falls back to the catalog for one it refuses, and
   for one that names `{{appUrl}}` while the app has no registered return origin (`landingUrl`). IAM builds the action
   URL; the text carries every value as is, the subject with control characters collapsed and cut to the sender's
   `MAX_EMAIL_SUBJECT_LENGTH`. Without `html` the HTML part is IAM's: the escaped text as paragraphs and the catalog's
@@ -985,7 +987,20 @@ fails if that stops being true — it is the guard, not documentation of one.
   the history may be squashed when installations are reinstalled (ADR-0017). A migration that cannot
   state a correct outcome for existing rows REFUSES rather than guesses. Bun's `Database.exec()`
   swallows a step error and runs on, so a test that proves a refusal applies the file one statement at
-  a time, the way `wrangler d1 migrations apply` does.
+  a time, the way `wrangler d1 migrations apply` does (`migrationStatements`, `__tests__/helpers/migrations.ts`). A rebuild of a
+  table on SQLite drops it, and the drop cascades: a file that rebuilds `sessions` or `oauth_grants` keeps aside and
+  restores every table that references them, and `__tests__/sessions-method-migration.test.ts` finds those from the
+  schema. A new such table belongs in the next rebuild.
+- **THE DATABASE LISTS NO SIGN-IN METHODS; `sessionUsable` DOES** (ADR-0102, `src/auth.ts`). A new `AuthenticationMethod`
+  gets a value in the type and an answer there, which the compiler asks for, and no migration. A method it does not know,
+  which a later release left before a rollback, opens nothing. The `CHECK`s on `sessions` keep only the shape: `idp_sub`
+  exactly with `oidc` and `local_dev`, a terminal exactly with `terminal_assertion`.
+- **AN ATTEMPT TO SIGN IN BY MAIL IS SPENT BY ONE GUARDED UPDATE** (ADR-0102, `email_sign_in_attempts`,
+  `repositories/email-sign-in.ts`). The link and the code race for the same row in `consume`, which never spends an
+  attempt that names nobody. `spendCodeAttempt` counts a code before anybody compares it, so the caller decides by the
+  count it returns. `open` ends the earlier attempts of the same browser and of no other. A change that takes a person's
+  sign-ins away groups `endForPrincipalChange` with its own. The row holds hashes only; the code is derived, not stored.
+  Maintenance deletes a row a day after it ended.
 - **Never log a secret, a key, or an error object that may quote a connection string.** Log which
   surfaces are enabled, not what enabled them. `src/log.ts` (`logError`/`logWarn`) is the ONE place a
   caught value becomes a log line, and it emits only an `Error`'s own message — a driver error
@@ -995,6 +1010,15 @@ fails if that stops being true — it is the guard, not documentation of one.
   `OIDC_ISSUER`/`OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET` whenever the method is enabled. The Bun path
   always did; the Worker substituted empty strings and served a method that could only fail at the
   redirect. Refusing to boot beats booting misconfigured — so a local `wrangler dev` is password-only.
+- **`OIDC_REQUIRED_CLAIMS` IS CHECKED ON THE VERIFIED id_token, BEFORE ANYTHING ASKS WHO IT IS.** `verifyIdToken` answers
+  `claim_mismatch` for a missing, other or non-string claim, and the callback refuses it (`oidc_claim_mismatch`, 403,
+  `wrongAccountPage`) before the principal lookup, so no known person, invitation, bootstrap admin or allowlisted address
+  goes around it. Never compare the address, and never log a claim's value. `hd` on the authorization URL is a hint for
+  one required value and checks nothing. `parseOidcRequiredClaims` lives in `@fabrika/auth-core`, so the installers
+  refuse what IAM would refuse; it is parsed with OIDC off too. The second-factor cookie holds a digest
+  of the rule the token met (`claimRule`), and a changed rule ends the held sign-in as expired, so the five minutes of the
+  code form do not go around a rule set meanwhile. The deploy var is `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` on
+  Cloudflare; the Bun runtime reads the unprefixed name and refuses to start with the prefixed one.
 - **IAM IS THE OAUTH 2.1 AUTHORIZATION SERVER FOR MCP CLIENTS, AND ONLY FOR REGISTERED ONES (ADR-0049).**
   `OAUTH_CONFIG` (on Bun the deploy var `FABRIKA_IAM_OAUTH_CONFIG`; on Cloudflare computed by `fabrika.config.ts` from
   the console's origin and hosts, with the console's `/mcp` while `FABRIKA_PLATFORM_MCP_AUTHORING` is on, checked with `parseOAuthConfig` at deploy; unset = every OAuth path 404s, malformed
@@ -1090,8 +1114,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   `requestDelegation` and every membership, scope and link write (`memberCallerOf` with `writes`); reads stay open. An
   agent's `revokeLink` of its person's own link requires the token's entries to hold the mount's `issuedBy` on some value
   of the link's chain (`issuesOnChain`), as `issueLink` checks. No admin path accepts it (`resolveAdmin` requires a
-  session token). `IamRpc.audit` reads `act` from the verified token, never from the event, and writes
-  `audit_events.actor_id` (`oauth:<grant id>`) and `actor_label`.
+  session token). `IamRpc.audit` and every record of a member, scope or link change (`memberEvent`) read
+  `act` from the verified token, never from the event, and write `audit_events.actor_id` (`oauth:<grant id>`) and
+  `actor_label` (`agentActor`, which `adminActor` uses for the command-line client's grant too).
 - **A DEVICE GRANT IS EACH BUILT-IN CLIENT'S ONLY WAY TO A GRANT, AND IT IS BOUND TO THE SESSION THAT APPROVED IT** (RFC 8628,
   `oauth-device.ts`, `oauth-device-page.ts`, `oauth_device_authorizations`). `POST /oauth/device_authorization` takes
   `agent-cli` (above) or `fabrika-cli`, the latter with at least one scope and one to eight resources of one app (`resource` is the one parameter that may

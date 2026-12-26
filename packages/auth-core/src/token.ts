@@ -27,7 +27,15 @@ import { numberField, prop, stringField } from './json'
 import { isNormalizedMailbox } from './membership'
 import { isOAuthClientId, isOAuthResourceUri, parseOAuthScopes } from './oauth'
 import type { ResolvedPrincipal } from './rpc'
-import { isWorkloadKind, type PermissionEntry, type PermissionSource, type Scope, type TokenPrincipalType, type WorkloadKind } from './types'
+import {
+	isWorkloadKind,
+	type PermissionEntry,
+	type PermissionSource,
+	type PrincipalAffiliation,
+	type Scope,
+	type TokenPrincipalType,
+	type WorkloadKind,
+} from './types'
 import { isOwnWorkloadName } from './workloads'
 
 // ── Names & knobs on the wire (both sides agree) ───────────────────────────────
@@ -127,6 +135,11 @@ export interface AccessTokenClaims {
 	 */
 	email?: string
 	/**
+	 * Only on a user token: IAM's `affiliation` of the person (ADR-0051, ADR-0105). Absent on a token of an IAM that does
+	 * not write it yet, so read it with `isExternalPerson`, which counts a missing claim as external.
+	 */
+	aff?: PrincipalAffiliation
+	/**
 	 * Present only on a principal token IAM minted from a signed-in session (`mintToken`). A token minted from a `px_`
 	 * key carries what the key's own grants narrow, so a check that resolves the person's permissions requires this.
 	 */
@@ -209,6 +222,15 @@ export function principalKind(claims: AccessTokenClaims): PrincipalKind | null {
 	return claims.link === undefined ? null : 'link'
 }
 
+/**
+ * Whether a person outside the operator's organization calls: the one place that reads `aff`. The person decides, never
+ * the address or the mount they came through, and a token without the claim counts as external, so a reader that
+ * restricts external people fails closed on a token of an older IAM.
+ */
+export function isExternalPerson(claims: Pick<AccessTokenClaims, 'ptype' | 'aff'>): boolean {
+	return claims.ptype === 'user' && claims.aff !== 'internal'
+}
+
 /** What an OAuth resource token adds: the signed app coordinate and the grant it was minted from. */
 export interface OAuthTokenClaims {
 	/** The app whose permissions `perms` are; `aud` names the resource URI instead. */
@@ -271,6 +293,8 @@ export interface AccessTokenParams {
 	label: string | null
 	/** A user principal's normalized mailbox; refused with any other `type`. */
 	email?: string
+	/** A user principal's affiliation; refused with any other `type`. */
+	affiliation?: PrincipalAffiliation
 	/** Minted from a signed-in session; refused on a token without `type` or of a workload. */
 	session?: true
 	/** The id of the session the token is minted from; requires a user `type` and `session`. */
@@ -370,8 +394,9 @@ function agentActPayload(act: AgentActClaims): AgentActPayload {
  * refuses a result still above it. A reader older than `gperms` reads a compact token without its global grants, which
  * denies more and never allows more, and receives one only where the entries layout would have been refused anyway, so
  * a platform release never changes a token an older framework release or a pinned proxy reads (ADR-0062). For the same
- * reason `sid` gives way first where a layout has no room for it: a token that fitted before the claim existed is signed
- * as it was, and only the endpoints that need the claim refuse its person (`liveSession`).
+ * reason `sid`, and then `aff` too, gives way where a layout has no room for it: a token that fitted before the claims
+ * existed is signed as it was. Without `sid` only the endpoints that need it refuse the person (`liveSession`); without
+ * `aff` the person counts as external (`isExternalPerson`).
  */
 export async function signAccessClaims(
 	claims: AccessTokenClaims,
@@ -380,7 +405,8 @@ export async function signAccessClaims(
 ): Promise<string> {
 	const layouts = claims.perms.some(isGlobalGrant) ? ['entries', 'compact'] as const : ['entries'] as const
 	const { sid, ...unnamed } = claims
-	const candidates = sid === undefined ? [claims] : [claims, unnamed]
+	const { aff, ...plain } = unnamed
+	const candidates = [claims, ...(sid === undefined ? [] : [unnamed]), ...(aff === undefined ? [] : [plain])]
 	let signed = ''
 	for (const layout of layouts) {
 		for (const candidate of candidates) {
@@ -421,6 +447,12 @@ export function buildAccessClaims(params: AccessTokenParams): AccessTokenClaims 
 			throw new Error('Only a user token carries a mailbox, and only a normalized one')
 		}
 		claims.email = params.email
+	}
+	if (params.affiliation !== undefined) {
+		if (params.type !== 'user') {
+			throw new Error('Only a user token carries an affiliation')
+		}
+		claims.aff = params.affiliation
 	}
 	if (params.session !== undefined) {
 		if (params.type === undefined || isWorkloadKind(params.type)) throw new Error("Only a person's or a service's token is minted from a session")
@@ -493,6 +525,10 @@ export function parseAccessClaims(payload: unknown): AccessTokenClaims | null {
 	if (email === undefined) {
 		return null
 	}
+	const aff = parseAffiliation(prop(payload, 'aff'), ptype)
+	if (aff === undefined) {
+		return null
+	}
 	const session = prop(payload, 'session')
 	if (session !== undefined && (session !== true || ptype === null || isWorkloadKind(ptype) || oauth !== null)) {
 		return null
@@ -518,6 +554,9 @@ export function parseAccessClaims(payload: unknown): AccessTokenClaims | null {
 	}
 	if (email !== null) {
 		claims.email = email
+	}
+	if (aff !== null) {
+		claims.aff = aff
 	}
 	if (session === true) {
 		claims.session = true
@@ -605,6 +644,14 @@ function parseEmail(value: unknown, ptype: TokenPrincipalType | null): string | 
 		return null
 	}
 	return ptype === 'user' && typeof value === 'string' && isNormalizedMailbox(value) ? value : undefined
+}
+
+/** Absent → null; a known affiliation on a user token → it; anything else → undefined. */
+function parseAffiliation(value: unknown, ptype: TokenPrincipalType | null): PrincipalAffiliation | null | undefined {
+	if (value === undefined) {
+		return null
+	}
+	return ptype === 'user' && (value === 'internal' || value === 'external') ? value : undefined
 }
 
 /** Both absent → null; `amr` naming the terminal method beside a well-formed `terminal` → it; anything else → undefined. */

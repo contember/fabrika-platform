@@ -87,6 +87,7 @@ export function describeContract(contract: AnyContract): ContractDeclaration<Sch
 		...(vocabulary.directory === undefined ? {} : { directory: vocabulary.directory }),
 		...(vocabulary.terminal === undefined ? {} : { terminal: { identify: vocabulary.terminal.identify } }),
 		...(vocabulary.notifications === undefined ? {} : { notifications: vocabulary.notifications }),
+		...(vocabulary.realtime === undefined ? {} : { realtime: vocabulary.realtime }),
 		...(vocabulary.database === undefined ? {} : { database: vocabulary.database }),
 	}
 }

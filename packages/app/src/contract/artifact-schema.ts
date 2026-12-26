@@ -8,6 +8,7 @@ import {
 	type ArrayShape,
 	type AttachmentShape,
 	BUILTIN_ROLE_KEYS,
+	canonicalJson,
 	clientCertificateProblem,
 	type ColumnTestArtifact,
 	type ConditionArtifact,
@@ -24,8 +25,9 @@ import {
 	isRelayPath,
 	JOB_MAILERS,
 	JOB_SITE_PREFIX,
+	LIVE_PREFIX,
 	LOCALES,
-	mailTemplateProblems,
+	mailTemplateFormProblems,
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
 	MAX_SERVICES,
@@ -65,6 +67,7 @@ import {
 	challengeRowId,
 	JOB_LIMITS,
 	joinPath,
+	LIVE_ROWS,
 	PROCEDURE_LIMITS,
 	PUSH_INBOX_LIMITS,
 	PUSH_INBOX_PATH,
@@ -255,6 +258,14 @@ function endpointRowOf(shape: z.ZodType<SchemaShape>): z.ZodType<EndpointRow> {
 	const output = outputShapeSchemaOf(shape)
 	const rowBase = rowBaseOf(shape, output)
 	return z.union([
+		// The framework's own rows; `superRefine` holds them to the one form `LIVE_ROWS` writes.
+		z.strictObject({
+			...rowBase,
+			source: z.strictObject({ kind: z.literal('live'), name }),
+			kind: z.enum(['live', 'mutation']),
+			callers: z.tuple([caller], caller),
+			requirement,
+		}),
 		z.strictObject({
 			...rowBase,
 			kind: z.enum(['query', 'mutation', 'spa', 'upload', 'download']),
@@ -690,6 +701,7 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		terminal: z.strictObject({ identify: z.string().refine((path) => terminalIdentifyProblem(path) === null, 'not an identification path') })
 			.optional(),
 		notifications: z.literal(true).optional(),
+		realtime: z.literal(true).optional(),
 		database: z.literal('owned').optional(),
 		procedures: record(z.strictObject({
 			rate: z.strictObject({
@@ -803,6 +815,17 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		}
 		if (pushRows.length > 0 && !artifact.reservedPrefixes.includes(PUSH_PREFIX)) {
 			context.addIssue({ code: 'custom', path: ['reservedPrefixes'], message: `a push row reserves ${PUSH_PREFIX}` })
+		}
+		const liveRows = artifact.endpoints.filter((row) => row.source.kind === 'live').sort((a, b) => (a.id < b.id ? -1 : 1))
+		if (canonicalJson(liveRows) !== canonicalJson(artifact.realtime === true ? LIVE_ROWS : [])) {
+			context.addIssue({
+				code: 'custom',
+				path: ['realtime'],
+				message: "declared realtime has exactly the live connection's rows, as the framework writes them",
+			})
+		}
+		if (artifact.realtime === true && !artifact.reservedPrefixes.includes(LIVE_PREFIX)) {
+			context.addIssue({ code: 'custom', path: ['reservedPrefixes'], message: `realtime reserves ${LIVE_PREFIX}` })
 		}
 		// A declared service is called by a site, and a site calls only a declared service (ADR-0097).
 		const called = new Set(Object.values(artifact.declared ?? {}).flatMap((reach) => reach.services ?? []))
@@ -930,7 +953,7 @@ export const contractArtifactSchema: z.ZodType<ContractArtifact> = artifactSchem
 
 function mailLocales(kind: MessageKind) {
 	const template = z.strictObject({ subject: z.string(), text: z.string(), html: z.string().optional() }).superRefine((value, context) => {
-		for (const message of mailTemplateProblems(kind, value)) context.addIssue({ code: 'custom', message })
+		for (const message of mailTemplateFormProblems(kind, value)) context.addIssue({ code: 'custom', message })
 	})
 	return z.partialRecord(z.enum(LOCALES), template)
 }

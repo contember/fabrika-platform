@@ -5,7 +5,7 @@
 // Every case runs on SQLite and, with FABRIKA_TEST_POSTGRES_URL, on Postgres.
 
 import type { TypedColumnList } from '@fabrika/db'
-import { openPostgres } from '@fabrika/db/postgres'
+import { openTestPostgres } from '@fabrika/db/testing'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { z } from 'zod/v4'
@@ -444,6 +444,39 @@ function suite(dialect: 'sqlite' | 'postgres', open: () => Promise<Backend>, clo
 				expect(await listed()).toEqual(['k1'])
 			})
 
+			test('ctx.sql.scope reads through every kind of access view what ctx.db lists, and names the view with its schema', async () => {
+				const transaction = data.invocation(true)
+				const sql = data.sql({ mode: 'read', check() {}, session: () => transaction.session(), fail: () => transaction.fail() })
+				const Id = z.strictObject({ id: z.string() })
+				const cases = sql.scope(alice.within('case', 'cases.read', [], [], [], ['grantee']), 'cases', { alias: 'x' })
+				const people = sql.scope(alice.within('person', 'profiles.read', [], [], [], ['self']), 'profiles', { alias: 'x' })
+				const modules = sql.scope(
+					alice.within('company', 'modules.read', ['c1'], [], [], [inside('marketplace', 'company', ['c1'])]),
+					'modules',
+					{ alias: 'x' },
+				)
+				const cards = sql.scope(alice.within('company', 'modules.read', [], [], [], [inside('marketplace', 'company', ['c1'])]), 'module_cards', {
+					alias: 'x',
+				})
+				try {
+					expect(ids({ items: await sql(Id)`select x.id from cases x where ${cases}` })).toEqual(['k1'])
+					expect(ids({ items: await sql(Id)`select x.id from profiles x where ${people}` })).toEqual(['pa'])
+					expect(ids({ items: await sql(Id)`select x.id from modules x where ${modules}` })).toEqual(['m1', 'm2', 'm4'])
+					expect(ids({ items: await sql(Id)`select x.module_id as id from module_cards x where ${cards}` })).toEqual(['m2', 'm4'])
+					// A CTE of the statement named like the view hands out nothing.
+					expect(
+						ids({
+							items: await sql(
+								Id,
+							)`with active_case_access as (select 'k4' as case_id, 'user:alice' as principal_id) select x.id from cases x where ${cases}`,
+						}),
+					)
+						.toEqual(['k1'])
+				} finally {
+					await transaction.rollback()
+				}
+			})
+
 			test('a revocation takes effect at the next statement', async () => {
 				await backend.exec(`update case_grants set revoked_at = '${new Date().toISOString()}' where id = 'g1'`)
 				expect(await listed()).toEqual([])
@@ -511,7 +544,7 @@ suite('postgres', async () => {
 		await sql.unsafe(`create schema ${schema}`)
 		await sql.unsafe(`set search_path to ${schema}; ${migrationOf('now()', 'timestamptz')}`)
 	})
-	const database = openPostgres({ url: url ?? '', schema, max: 2 })
+	const database = openTestPostgres({ url: url ?? '', schema, max: 2 })
 	postgres = database
 	return {
 		database,

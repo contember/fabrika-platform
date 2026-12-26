@@ -32,7 +32,7 @@ export const LOCAL_DEV_ADMIN_EMAIL = 'admin@local.test'
  * before the cap was lowered, and the app sessions derived from them.
  *
  * The bypass carries `local_dev` as its own method rather than an exemption
- * here, so this stays a total function over the enum: a method added later has to answer the question.
+ * here, so this stays a total function over the type: a method added later has to answer the question.
  */
 export function sessionUsable(
 	session: Pick<SignedInSessionRow, 'authentication_method' | 'expires_at' | 'signed_in_at'>,
@@ -49,6 +49,11 @@ export function sessionUsable(
 		// No person can enable this method for themselves; the session lookup already refuses a revoked terminal.
 		case 'terminal_assertion':
 			return true
+		// The database lists no methods (ADR-0102), so a row may carry one a later release opened before a rollback to this
+		// one: nothing here can tell whether the installation still allows it. `satisfies` makes a method of our own answer above.
+		default:
+			session.authentication_method satisfies never
+			return false
 	}
 }
 

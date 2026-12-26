@@ -24,13 +24,14 @@ bun run build         # generate caddy.json + compile the fabrika-proxy binary (
 bun run build:check   # the same against fixtures/empty.manifest.json
 bun test              # the Caddy config and env; the authorization truth tables live in proxy-core — keep them exhaustive
 FABRIKA_TEST_CADDY_BIN=./caddy bun test src/__tests__/caddy.live.test.ts   # the chain in a real caddy 2.10.2
-bun run --filter @fabrika/provider-aws proxy-image:check   # build `Dockerfile` as the AWS build does (committed tree + a manifest), start it once; needs docker
+bun run --filter @fabrika/provider-aws proxy-image:check   # build `Dockerfile` as the AWS build does (committed tree + a manifest), start it once, run the live suites on its Caddy; needs docker
 ```
 
 `Dockerfile` is the proxy's container image, as a namespace proxy on AWS is built. It lives here rather than in a
 provider because a namespace keeps its pinned proxy commit through a Control upgrade, and only the commit knows how its
 own proxy is built. Its build context is the commit's repository root with the manifest beside it at
-`proxy.manifest.json`. CI's `proxy-image` job builds and starts it on every change.
+`proxy.manifest.json`. CI's `proxy-image` job builds and starts it on every change, and runs the
+`caddy*.live.test.ts` suites on the image's own Caddy; there a skipped test fails (`scripts/test-live.ts`).
 
 ## Invariants
 
@@ -78,7 +79,7 @@ own proxy is built. Its build context is the commit's repository root with the m
   and an absent credential falls through to no other endpoint; a presented key is terminal (ADR-0022
   rule 3; the steps are in `../proxy-core/CLAUDE.md`).
 - **The endpoint and the delegation grant are proxy-asserted like the token.** Step 1 deletes a
-  client's `X-Fabrika-Endpoint` and `X-Fabrika-Delegation`; the 2xx branch copies them back from the
+  client's `X-Fabrika-Endpoint`, `X-Fabrika-Delegation` and `X-Fabrika-Decided-At`; the 2xx branch copies them back from the
   auth response. For a contract app, the caller's `px_` key never reaches the app, unless the auth response carries
   `X-Fabrika-Forward-Authorization: 1` (a `basic` or `bearer` webhook), which keeps `Authorization` unchanged. An allow
   without a token (an anonymous endpoint) deletes `Authorization`; one `vars` matcher ORs its keys, so the marker is a
@@ -128,7 +129,9 @@ own proxy is built. Its build context is the commit's repository root with the m
   Caddy's header matcher accepts a field when ANY value matches, so `image/png` + `text/html` would be
   inline. Both routes delete `REMOVED_RESPONSE_HEADERS` (report-only CSP and the reporting headers), and
   a deferred `status_code: [1]` handler clears every header of a 1xx, which `reverse_proxy` forwards
-  before its own operations (`Got1xxResponse`). A deferred handler earlier in the chain runs LATER, so
+  before its own operations (`Got1xxResponse`). A `101` is a 1xx too, so the row of kind `live` gets a route of its own
+  (`liveRoute`, ADR-0105) that clears 100, 102 and 103 only and puts the policy on the handshake; without such a row
+  the config has no such route. A deferred handler earlier in the chain runs LATER, so
   their order is code; `caddy.live.test.ts` proves each against a raw upstream.
   The `Connection` refusal and the unmatched-host 404 carry the policy as `static_response` headers; the
   auth service's denials carry the one `@fabrika/proxy-core` set. Caddy's own failures (a dial to the app or the

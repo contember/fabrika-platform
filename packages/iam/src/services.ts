@@ -1,4 +1,4 @@
-import { LOCAL_ENVIRONMENT, parseJsonStringArray, readEnvironmentName } from '@fabrika/auth-core'
+import { LOCAL_ENVIRONMENT, type OidcRequiredClaims, parseJsonStringArray, parseOidcRequiredClaims, readEnvironmentName } from '@fabrika/auth-core'
 import { type EmailSender, emailSenderFromEnv, readEmailTransportConfig } from '@fabrika/email'
 import { PASSWORD_MIN_LENGTH_FLOOR } from '@fabrika/iam-contract'
 import { uuidv7 } from '@fabrika/platform'
@@ -132,7 +132,9 @@ export function buildServices(env: Env): Services {
 	if (!oidcEnabled && !passwordEnabled) {
 		throw new Error('At least one authentication method must be enabled')
 	}
-	const oidc = oidcEnabled ? buildOidc(env) : null
+	// Read with OIDC off as well: a malformed value stops the start before somebody turns the method on.
+	const requiredClaims = parseOidcRequiredClaims(env.OIDC_REQUIRED_CLAIMS)
+	const oidc = oidcEnabled ? buildOidc(env, requiredClaims) : null
 	const adminAudiences = parseAdminAudiences(env.ADMIN_AUDIENCES)
 	return {
 		repositories: env.REPOSITORIES,
@@ -181,7 +183,7 @@ function required(name: string, value: string | undefined): string {
  * answers to one misconfiguration — the surviving one is the loud one, on the same reasoning as the
  * proxy's key check and the signing-key refusal: refusing to boot beats booting misconfigured.
  */
-function buildOidc(env: Env): OidcClient {
+function buildOidc(env: Env, requiredClaims: OidcRequiredClaims): OidcClient {
 	return new OidcClient({
 		issuer: required('OIDC_ISSUER', env.OIDC_ISSUER),
 		clientId: required('OIDC_CLIENT_ID', env.OIDC_CLIENT_ID),
@@ -189,6 +191,7 @@ function buildOidc(env: Env): OidcClient {
 		redirectUri: `${env.ISSUER}/auth/callback`,
 		scopes: env.OIDC_SCOPES ?? '',
 		requireVerifiedEmail: env.OIDC_REQUIRE_VERIFIED_EMAIL !== 'false',
+		requiredClaims,
 	})
 }
 

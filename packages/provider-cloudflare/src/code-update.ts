@@ -37,9 +37,34 @@ export async function updateObjectsNow(
 	environment: { readonly appId: string; readonly env: string },
 	signal: AbortSignal,
 ): Promise<string> {
-	const script = await applicationScript(options, environment, signal)
-	const url = `${scriptUrl(options, script)}/deployments`
-	const listed = deploymentsSchema.safeParse(await cloudflareResult(options, `reading the deployments of ${script}`, url, { method: 'GET', signal }))
+	return await deployServingNow(options, await applicationScript(options, environment, signal), signal)
+}
+
+/** `updateObjectsNow` of the Worker `script` by its remote name. */
+export async function deployServingNow(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<string> {
+	const serving = await servingVersion(options, script, signal)
+	await cloudflareResult(options, `deploying ${script} with an immediate code update`, deploymentsUrl(options, script), {
+		method: 'POST',
+		json: {
+			strategy: 'percentage',
+			versions: [{ version_id: serving, percentage: 100 }],
+			annotations: { 'workers/message': IMMEDIATE_UPDATE_MESSAGE },
+			code_update_strategy: { mode: 'immediate' },
+		},
+		codesOnly: true,
+		signal,
+	})
+	return serving
+}
+
+const deploymentsUrl = (options: WorkerSecretsOptions, script: string): string => `${scriptUrl(options, script)}/deployments`
+
+/** The one version that serves `script` at 100%, from its deployments; refuses a split, which the platform never deploys. */
+export async function servingVersion(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<string> {
+	const url = deploymentsUrl(options, script)
+	const listed = deploymentsSchema.safeParse(
+		await cloudflareResult(options, `reading the deployments of ${script}`, url, { method: 'GET', codesOnly: true, signal }),
+	)
 	if (!listed.success) throw new Error(`cloudflare: reading the deployments of ${script}: unexpected response`)
 	// The first deployment is the one serving traffic.
 	const versions = listed.data.deployments[0]?.versions ?? []
@@ -47,15 +72,5 @@ export async function updateObjectsNow(
 	if (versions.length !== 1 || serving === undefined || serving.percentage !== 100) {
 		throw new Error(`cloudflare: ${script} serves no single version at 100%`)
 	}
-	await cloudflareResult(options, `deploying ${script} with an immediate code update`, url, {
-		method: 'POST',
-		json: {
-			strategy: 'percentage',
-			versions: [{ version_id: serving.version_id, percentage: 100 }],
-			annotations: { 'workers/message': IMMEDIATE_UPDATE_MESSAGE },
-			code_update_strategy: { mode: 'immediate' },
-		},
-		signal,
-	})
 	return serving.version_id
 }

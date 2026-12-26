@@ -62,6 +62,8 @@ export interface KitTypes {
 	readonly terminal: boolean
 	/** Whether the vocabulary declares `notifications: true`, which gives a writing site `ctx.notify`. */
 	readonly notifications: boolean
+	/** Whether the vocabulary declares `realtime: true`, which gives a writing site `ctx.live`. */
+	readonly realtime: boolean
 	readonly index: AnyDbIndex
 	/** The table names of `src/db/tables.ts`. */
 	readonly tables: string
@@ -603,6 +605,22 @@ export type NoNotify = { readonly notify: Unavailable<'a query writes nothing, s
 /** `ctx.notify` by the site's kind: a mutation's, a query's refusal. */
 export type NotifyOf<K extends KitTypes, Kind> = Kind extends 'query' ? NoNotify : NotifyContext<K>
 
+/**
+ * `ctx.live` of a writing site in a vocabulary that declares `realtime`. `ctx.live.close(person)` ends every live
+ * connection of the person, a principal id (`ctx.principal.id`, a member's id from `ctx.members`), as soon as the site
+ * committed, and none on a rollback; with `{ connection }` only that one, if it is theirs. The pages drop what they
+ * show, and each asks the proxy whether it may come back. Without it a connection of somebody the application or IAM no
+ * longer admits ends by itself within 70 s. Where it cannot be sent, that is what ends it.
+ */
+export type LiveContext<K extends KitTypes> = K['realtime'] extends true
+	? { readonly live: { close(person: string, options?: { readonly connection: string }): void } }
+	: { readonly live: Unavailable<'the vocabulary declares no live connections: add realtime: true to defineVocabulary'> }
+
+/** `ctx.live` by the site's kind: a mutation's, a query's refusal. */
+export type LiveOf<K extends KitTypes, Kind> = Kind extends 'query'
+	? { readonly live: Unavailable<'a query writes nothing, so it takes no access away: close connections from a mutation'> }
+	: LiveContext<K>
+
 /** `ctx.tokens.sign('<purpose>', claims, { days })` of a site that declares `signs`: a token of one of those purposes. */
 export type TokensContext<K extends KitTypes, Sg> = [Sg] extends [never]
 	? { readonly tokens: Unavailable<"declare signs: ['<token purpose>'] on this site to sign its tokens"> }
@@ -650,6 +668,7 @@ export type LinkContext<
 		readonly db: DataOf<K['index'], EndpointData<K['index'], Kind, { readonly action: A; readonly on: LD; readonly from: string }, Of<D, 'unscoped'>>>
 	}
 	& NotifyOf<K, Kind>
+	& LiveOf<K, Kind>
 	& NoMail
 
 /** An export procedure runs read-only, for a consumer application: its capability and data, nothing that writes. */
@@ -659,6 +678,7 @@ export type ExportContext<K extends KitTypes, Acc, D extends Declared<'read', un
 	& SqlContext<Of<D, 'sql'>, K['index']>
 	& { readonly db: DataOf<K['index'], EndpointData<K['index'], 'query', Acc, Of<D, 'unscoped'>>> }
 	& { readonly notify: Unavailable<'an export only reads, so it notifies no one: notify from a mutation'> }
+	& LiveOf<K, 'query'>
 	& NoMail
 
 /**
@@ -692,6 +712,7 @@ export type JobTransaction<K extends KitTypes, A extends string, D extends Decla
 	& SqlContext<Of<D, 'sql'>, K['index']>
 	& FilesContext<K['index'], 'transaction'>
 	& NotifyContext<K>
+	& LiveContext<K>
 	& {
 		/**
 		 * `ctx.ref`, located in this transaction: an object it wrote is found before the commit, so the same transaction
@@ -722,6 +743,7 @@ export type JobKitContext<K extends KitTypes, A extends string, D extends Declar
 	& { readonly db: SiteData<K['index'], 'job', A, Of<D, 'unscoped'>> & WorkloadAppData<K['index'], 'job', A> }
 	& { readonly sql: Unavailable<'a job runs ctx.sql inside ctx.transaction((tx) => …), as tx.sql'> }
 	& { readonly notify: Unavailable<'a job notifies inside ctx.transaction((tx) => …), as tx.notify'> }
+	& { readonly live: Unavailable<'a job closes live connections inside ctx.transaction((tx) => …), as tx.live.close'> }
 	& FilesContext<K['index'], 'job'>
 	& JobLinksContext<K['dimension'], A, Of<D, 'issues'>>
 	& JobMailContext<Of<D, 'mailer'>>
@@ -754,6 +776,7 @@ export type WebhookKitContext<K extends KitTypes, B extends string, Acts extends
 		readonly files: StoredFilesHandle
 	}
 	& NotifyContext<K>
+	& LiveContext<K>
 	& NoMail
 
 type IndexOf<A> = A extends App<infer K> ? K['index'] : never

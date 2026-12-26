@@ -1313,6 +1313,11 @@ interface ClaimReleaseOptions {
 	readonly via?: 'app.env.delete' | 'app.delete'
 	/** The one write that releases the fence's claims (a delete included): the rows it released, or null when it did not apply. */
 	readonly write: (fence: ClaimReleaseFence) => Promise<readonly NamespaceResourceClaimRow[] | null>
+	/**
+	 * The run leases of `leased`, already held by the caller (a delete that asked the provider to remove the environments
+	 * first, `removeFromProvider`): used instead of taking them, and left to the caller to release.
+	 */
+	readonly runLeases?: readonly Lease[]
 }
 
 /**
@@ -1333,7 +1338,12 @@ export async function releaseGoneResourceClaims(
 	const named = leased.map((owner) => `app env ${owner.appId}/${owner.env}`)
 	// A run inside its provider deploy has released the namespace lease and may still create the services the claims
 	// name, so the environments' run leases come first (lock order app/env → namespace), and no run may be in flight.
-	const runLeases = await acquireEachLease(registry.namespaceLocks(), leased.map((owner) => runLeaseKey(owner.appId, owner.env)))
+	const keys = leased.map((owner) => runLeaseKey(owner.appId, owner.env))
+	const given = options.runLeases
+	if (given !== undefined && (given.length !== new Set(keys).size || !given.every((lease) => keys.includes(lease.key)))) {
+		throw new Error('the run leases handed to a claim release are not those of its environments')
+	}
+	const runLeases = given ?? await acquireEachLease(registry.namespaceLocks(), keys)
 	if (runLeases === null) fail(409, `another operation holds ${oneOf(named)}; retry when it finishes`)
 	try {
 		for (const [index, owner] of leased.entries()) {
@@ -1358,7 +1368,7 @@ export async function releaseGoneResourceClaims(
 		if (isLeaseLoss(cause)) fail(409, `${subject} lost a lease while its claims were checked; nothing was released, retry`)
 		throw cause
 	} finally {
-		await Promise.all(runLeases.map((lease) => lease.release()))
+		if (given === undefined) await Promise.all(runLeases.map((lease) => lease.release()))
 	}
 }
 

@@ -303,7 +303,9 @@ digest }`, and the manifest parser refuses a row whose digest does not describe 
 `authorization` and `session` are absent unless declared, so every other row keeps its digest. Array order has no meaning. An
 application row's method is `GET` or `POST`; `PUT`, `PATCH` and `DELETE` exist only on a relay row
 ([ADR-0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)). The proxy makes one pass over one selected
-endpoint:
+endpoint. A WebSocket upgrade is admitted on the row of kind `live` alone and only from the application's own origin; the
+connection it opens lives on renewals this pass decides like any other request
+([ADR-0105](0105-an-open-page-learns-of-a-change-over-a-live-connection.md)):
 
 1. **Canonical path.** The raw path must have no empty segment, no `.` or `..`, no encoded `/` or `\`
    and no literal `\`. Otherwise the answer is 400. A request without a method is denied. A trailing
@@ -987,15 +989,15 @@ nothing. The surface serves no `requestDelegation`: only the proxy obtains a gra
   application environment. The bound (30 s, formerly 5 s) is the proxy's own constant: a proxy keeps the bound of its
   release until it is redeployed, and no protocol, variable or IAM state changes with it.
 - **A new row form needs a proxy that reads it.** A `public` row, a `capabilities` requirement, an `anyOf`
-  requirement, a file-response profile, a `cache` field, a webhook's `authorization: 'forward'` and a relay row (its
-  kind, its methods `PUT`, `PATCH` and `DELETE`, and its content type `*/*`) are each refused by an older proxy's strict parser, so a manifest that holds one never
+  requirement, a file-response profile, a `cache` field, a webhook's `authorization: 'forward'`, a relay row (its
+  kind, its methods `PUT`, `PATCH` and `DELETE`, and its content type `*/*`) and a `live` row are each refused by an older proxy's strict parser, so a manifest that holds one never
   reaches a proxy that would serve it without its rule. **Rollout:** a contract without them keeps every digest byte
   for byte. On Cloudflare the runner deploys the proxy Worker with the application. On Zerops Control refuses, before
   any effect, a deploy whose contract holds a row that no older release's proxy parses, while the namespace's proxy
   source is another than the one it deploys new placements from, and names the re-pin
   (`fabrika control namespaces update --namespace=<id> --proxy-source=current`). It judges each row with the strict
   row parser of 0.4.8, 0.5.5 and 0.6.0, the newest patch of each minor before 0.7 in the window
-  ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)), so the seven forms above are refused, and so
+  ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)), so the eight forms above are refused, and so
   is any later one, without a list to keep. 0.7.0's parser is not a judge: Control does not record a pin's release, and
   a form only 0.7 reads would then reach a namespace pinned to 0.4–0.6, whose parser refuses the whole manifest. A row
   one of the judges parses deploys: every row of a 0.4, 0.5 or 0.6 application, and every row of a 0.7 or 0.8 one that

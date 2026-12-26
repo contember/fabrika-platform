@@ -59,7 +59,7 @@ In the order an operator meets them; each is done when its part of the reference
 ## Touch points
 
 `packages/provider-azure/` (`src/installation/`, a new `src/tofu/` and `tofu/`), `packages/platform-node/` (the
-Blob Storage store), `.github/workflows/ci.yml` and `scripts/check-ci.ts` (the `tofu` job),
+Blob Storage store), `.github/workflows/ci.yml` (the `tofu` job),
 `docs/reference/azure-platform.md`, ADR-0096.
 
 <!-- Origin: ../ideas/azure-provider.md -->

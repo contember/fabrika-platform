@@ -40,6 +40,7 @@ export type ScanFailure =
 	| 'signatures_stale'
 	| 'signatures_unusable'
 	| 'scanner_killed'
+	| 'temporary_files_failed'
 	| 'scanner_failed'
 	| 'timeout'
 	| 'output_overflow'
@@ -57,7 +58,7 @@ const INSTALLATION_FAILURES: ReadonlySet<ScanFailure> = new Set([
 
 function undecidedAfter(failure: ScanFailure): Undecided {
 	if (INSTALLATION_FAILURES.has(failure)) return 'leave'
-	return failure === 'scanner_killed' ? 'wait' : 'count'
+	return failure === 'scanner_killed' || failure === 'temporary_files_failed' ? 'wait' : 'count'
 }
 
 export type ScanBatchResult =
@@ -271,9 +272,9 @@ class ScanPass {
 	}
 
 	/**
-	 * After a scanner that was killed: too little memory, or one file that takes it all. The files are scanned alone from
-	 * then on, so that file holds back no other, after a minute the first time and an hour each time after. No kill
-	 * brings a file nearer to its rejection: the first only marks it as tried.
+	 * After a scanner that was killed or had no room for its temporary files: too little memory or disk, or one file that
+	 * takes it all. The files are scanned alone from then on, so that file holds back no other, after a minute the first
+	 * time and an hour each time after. Neither brings a file nearer to its rejection: the first only marks it as tried.
 	 */
 	async #waitUncounted(candidates: readonly Candidate[]): Promise<void> {
 		for (const { collection, file } of candidates) {

@@ -85,6 +85,7 @@ async function reset(): Promise<void> {
 			'oauth_clients',
 			'external_apps',
 			'oauth_registry',
+			'email_sign_in_attempts',
 		]
 	) {
 		await raw.prepare(`DELETE FROM ${table}`).run()
@@ -161,6 +162,8 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0055_workload_key_sequence.sql' },
 			{ bundle: 'iam', name: '0056_requested_key_jwe_cleared.sql' },
 			{ bundle: 'iam', name: '0057_membership_key_sequence.sql' },
+			{ bundle: 'iam', name: '0058_email_sign_in.sql' },
+			{ bundle: 'iam', name: '0059_sessions_method.sql' },
 			{ bundle: 'iam', name: '0060_relation_actions.sql' },
 			{ bundle: 'iam', name: '0065_sign_outs.sql' },
 		])
@@ -226,6 +229,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 				'passkey_challenges',
 				'passkeys_rp_moved',
 				'github_accounts',
+				'email_sign_in_attempts',
 			]
 		) {
 			expect(names).toContain(table)
@@ -401,9 +405,9 @@ describe.skipIf(!hasPostgres)('the Postgres schema — constraints', () => {
 		).rejects.toThrow()
 	})
 
-	test('the session method enum and its subject pairing admit the bypass, exactly as on SQLite', async () => {
-		// `local_dev` joins the arm that requires a subject, because the bypass records its fixed one; a
-		// row without it, or an unknown method, is refused.
+	test('a session pairs its method with a subject, exactly as on SQLite', async () => {
+		// `local_dev` joins `oidc` among the methods that require a subject, because the bypass records its fixed one. The
+		// column lists no methods, so one the schema does not know is admitted without a subject and refused with one.
 		await reset()
 		const p = await db.principals.createUser('local-dev-admin', 'dev@local.test')
 		await db.sessions.createSession({
@@ -421,7 +425,8 @@ describe.skipIf(!hasPostgres)('the Postgres schema — constraints', () => {
 					VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			).bind(tokenHash, tokenHash, p.id, idpSub, method, now(), now() + 3_600).run()
 		await expect(insert('h-no-subject', null, 'local_dev')).rejects.toThrow()
-		await expect(insert('h-bogus', 'local-dev-admin', 'bypass')).rejects.toThrow()
+		await expect(insert('h-later-subject', 'local-dev-admin', 'later_method')).rejects.toThrow()
+		await insert('h-later', null, 'later_method')
 	})
 
 	test('credential_grants cascade-delete with their credential', async () => {
