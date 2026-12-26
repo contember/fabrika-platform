@@ -132,6 +132,8 @@ describe.skipIf(!hasPostgres)('removing files from server code', () => {
 		expect(await kit.runJob(FILE_SWEEP_JOB)).toEqual({ status: 'succeeded', attempts: 1 })
 		expect(store.objects.size).toBe(4)
 		await pastGrace()
+		expect(await kit.runJob(FILE_SWEEP_JOB, { signal: AbortSignal.abort() })).toEqual({ status: 'skipped' })
+		expect(store.objects.size).toBe(4)
 		expect(await kit.runJob(FILE_SWEEP_JOB)).toEqual({ status: 'succeeded', attempts: 1 })
 		expect(store.objects.size).toBe(1)
 		expect([await filesOf('attachments'), await filesOf('documents')]).toEqual([1, 0])

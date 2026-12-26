@@ -347,7 +347,9 @@ in a launcher: handed `FABRIKA_APP_DATABASE_URL`, `serveContract` and `runContra
 run the same command again with `FABRIKA_APP_RUNTIME_DATABASE_URL` in its place, so the application's process never
 holds the provisioning credential. Each process opens at most `FABRIKA_APP_DATABASE_CONNECTIONS` connections (10
 without it), which a Zerops deploy sizes from the database's connection limit
-([ADR-0043](../decisions/0043-validate-and-render-one-zerops-descriptor-meaning.md));
+([ADR-0043](../decisions/0043-validate-and-render-one-zerops-descriptor-meaning.md)). With `realtime`, two of them are
+the live line's, and a process with fewer than four has no hub
+([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md));
 `boot` binds the layer to it and to its runtime's capability authority, once, and keeps the locator the
 bind answers; the application receives neither. Only an object `scoped` created is bound.
 Without a connection,
@@ -505,7 +507,8 @@ Errors share one envelope, `{ error: { type, message, issues? } }`: 400, 401, 40
 with no metadata; the server log gets one short line without the error object.
 Every response carries the header policy of ADR-0022, and the proxy sets it again on the way out,
 replacing whatever the application sent (`@fabrika/proxy-core/headers` is the one definition). Both drop a
-report-only CSP, `Report-To`, `Reporting-Endpoints` and `NEL`; the proxy strips every header of a `1xx`.
+report-only CSP, `Report-To`, `Reporting-Endpoints` and `NEL`; the proxy strips every header of a `1xx`,
+except the handshake's own on the `101` of a live connection ([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)).
 
 ### On Cloudflare
 
@@ -1460,6 +1463,31 @@ A mutation (of an RPC, link or public procedure), a webhook or a cron job declar
   `declared[<site>].kicks`, absent unless declared. The approval shows a new edge; from a public procedure it widens
   with closer review, because anyone who calls it then decides when the job runs.
 
+## An open page that keeps up
+
+A contract with `realtime: true` in its vocabulary gives the pages of its signed-in SPAs a live connection
+([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)). It adds two rows under
+`/__fabrika/live`, decided by the proxy as every other row, and one key per environment, which Control keeps. A contract
+without it compiles to the artifact and the digest it had, and its sites have no `ctx.live`.
+
+The connection says that something changed, never what. It ends within 70 s of the session it lives on, and at once with
+`ctx.live.close(person, { connection }?)`, which every site that writes has and which takes effect with the commit:
+
+- It ends what the proxy admitted up to the commit, and nothing the person opened later, however late or often the hub is
+  told. Two machines tell the two times, so the 5 s after the commit count as before it: whoever may still come in gets a
+  connection again after that.
+- After the end of a connection or of what it was granted, the page hears at most that something changed, from a message
+  the hub began to handle before that end. After a `close` it hears nothing more.
+- When the hub cannot be told, the write stands, the log says `live_close_failed`, and the 70 s apply. They apply too when
+  the clock of the process that closes is too far behind the hub's. When it is far ahead, the person gets no connection
+  until then. The log says `live_clocks_apart` for a clock, also the proxy's, that is more than 30 s off.
+- A person holds at most 20 connections in one hub. One more closes the one the proxy admitted first.
+
+On Bun with Postgres the processes of an environment tell each other over one database client each, which holds two of the
+process's connections. While a process does not hear the others it serves no live connection and says why once:
+`live_line_down`, or `live_line_stuck` when its client could not be closed and it therefore opens no other. Its pages
+refresh by the clock until then.
+
 ## Repeated requests
 
 A mutation whose request carries `Idempotency-Key` is answered from a receipt when it is repeated
@@ -2366,7 +2394,14 @@ const api = createClient(contract, 'api', { fetch: kit.browser(editor) })
   language or IAM's own wording, with the dev accept route as its link and this server's address as `{{appUrl}}`. The
   page around it keeps the application's language and offers the row's accept (or continue-as) button, since a link
   inside the frame opens nothing. Every request the process sends to `https://outbox.invalid` (`DEV_OUTBOX_ORIGIN`, the dev outbox, for another outside service) is captured, answered
-  200 and listed in a section of its own. A `ctx.kick` starts its job; cron schedules do not run.
+  200 and listed in a section of its own. A `ctx.kick` starts its job.
+  Once the seed is done, the contract's cron jobs run in the UTC minute their schedules name (`devKit`'s `cronJobs()`,
+  `packages/cli/src/app-dev-cron.ts`), each run as `kit.runJob` runs it, but beside a kicked run instead of after it:
+  one run of a job at a time, two jobs at once, a due job waiting for a place until its minute ends, and no catching up
+  on minutes the machine slept through. `--cron=<job>`, repeatable, runs the named jobs only and `--no-cron` none. A stop
+  waits five seconds for running jobs, kicked ones too, and then aborts them (`JobRunOptions.signal`); the process ends
+  within six seconds. The framework's own file jobs do not
+  run.
   What the seed throws is printed with its stack, and so is what a request's 5xx or a job attempt threw
   (`BootOptions.revealHandlerErrors`), after the log line that names its code and reason. A seed module (`--seed`, or `dev/seed.ts`)
   default-exports a `DevSeed`: it gets the kit and `DevOutside`, whose `outbox()` reads the dev outbox and `mails()`

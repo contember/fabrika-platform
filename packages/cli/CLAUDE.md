@@ -285,6 +285,12 @@ arguments and reports.
     failure such as a refused `ctx.sql`), after the log line that names its code and reason (`revealHandlerErrors`); a
     wrong answer names the entry's position, never what the seed wrote. Nothing else of the application's errors is
     printed.
+  - The cron schedules (`src/app-dev-cron.ts`, `app-dev-cron.test.ts`): `startCron` wakes at the start of each UTC minute
+    and runs the due jobs of `devKit`'s `cronJobs()` through the kit; it decides only when, never how a job runs. Its
+    `AppDevClock` is a test's to move (`AppDevOptions.clock`), so no test waits for a minute. A test that serves an
+    application passes `--no-cron` unless the schedules are what it tests: a job due meanwhile changes what it reads.
+    With schedules on, the process ends at most `STOP_LIMIT_MS` after its stop signal; a schema it could not drop by
+    then is dropped by the next test database's reclaim. Without them nothing cuts what still runs short.
   - The outside (`src/app-dev-outside.ts`): `dev/dev.env` (`NAME=value`, no `FABRIKA_*`) sets the application's
     variables over the environment's; the dev outbox replaces the process's `fetch` for `DEV_OUTBOX_ORIGIN`
     (`https://outbox.invalid`) only, keeps each request's method, path, content type and body (never a header), and
@@ -304,6 +310,9 @@ arguments and reports.
     same-origin script tag; the kit's CSP already admits it, so `app dev` changes no header the kit answers.
   - The UI (`src/app-dev-ui.ts`) is self-contained HTML, CSS and a shadow-DOM script, colored by `--fd-*` custom
     properties, light and dark. The picker answers its own strict CSP and runs no script.
+  - A contract with `realtime` gets its hub from `devKit` (`DevLive`), over this server's own sockets: `answer` keeps the
+    server's request at hand, since the kit answers a copy of it, and only the original becomes a socket
+    (`app-dev-live.test.ts`).
   - It refuses any host but loopback, answers 421 to a request whose `Host` is not its loopback name and port, and
     prints its address and the seed's counts only: no credential, link key or mailbox.
 

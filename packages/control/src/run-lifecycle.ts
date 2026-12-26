@@ -5,6 +5,7 @@ import {
 	FABRIKA_EGRESS_REFUSED_HOSTS,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
+	FABRIKA_LIVE_KEYS,
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_PROXY_SECRET,
 	FABRIKA_PUSH_KEYS,
@@ -120,6 +121,7 @@ import { narrowingOf } from './iam-narrowing'
 import { type IamSchemaPort, isIamUnavailable } from './iam-schema'
 import type { InstallationBrandSource } from './installation-brand'
 import { acquireLease, type Lease, LEASE_TTL_MS, type LeaseClock, type LeaseFence, namespaceLeaseKey, runLeaseKey } from './lease'
+import { declaresRealtime, type LiveKeysPort } from './live-keys'
 import {
 	type InstallationMail,
 	installationMailEnvironment,
@@ -218,6 +220,11 @@ export interface RunDeps {
 	 * declares notifications does not deploy.
 	 */
 	pushKeys?: PushKeysPort
+	/**
+	 * The keys of each environment's live connections, sealed in the vault (ADR-0105); absent without a vault, and then a
+	 * contract that declares them does not deploy to a provider that runs a hub.
+	 */
+	liveKeys?: LiveKeysPort
 	/** Each environment's ops key, sealed in the vault (ADR-0069); absent without a vault, and then a gated deploy fails. */
 	opsKeys?: OpsKeysPort
 	/**
@@ -1324,6 +1331,10 @@ async function deployUnder(
 		// Only an environment with a domain, at a release the provider serves the ops channel at, gets the digests (ADR-0069);
 		// `null` removes them after a downgrade.
 		const approvedAccess = registration.environment.access
+		// `null` where no hub runs, and the application then tells its pages to refresh by the clock (ADR-0105).
+		const liveHub = !dryRun && approvedAccess !== undefined && deps.provider.liveHub?.(approvedAccess) === true
+		const liveKeys = liveHub ? await reconcileLiveKeys(deps.liveKeys, app.id, appEnv.env, approvedContract) : null
+		managedEnvironment[FABRIKA_LIVE_KEYS] = liveKeys
 		// A suspension the provider's switch keeps (`ProviderSuspension`) survives the deploy: it writes the switch again, read
 		// under this run's lease, which the suspension takes too. An executor older than the name refuses the job instead of
 		// deploying the environment back online. `null` removes it from every other environment.
@@ -1401,6 +1412,7 @@ async function deployUnder(
 			managedEnvironment[FABRIKA_PROXY_SECRET] ?? '',
 			// The VAPID private keys (ADR-0088 §9): each pair whole, and each private scalar on its own.
 			...(pushKeys ?? '').split(',').flatMap((pair) => [pair, pair.split(':')[1] ?? '']),
+			...(liveKeys ?? '').split(','),
 			...Object.values(workloadKeys.variables),
 			membershipKey ?? '',
 			platformMailKey ?? '',
@@ -1972,6 +1984,22 @@ async function reconcilePushKeys(
 	}
 	if (declaresNotifications(contract)) {
 		throw new Error('the contract declares notifications, and this installation cannot keep their keys (it needs FABRIKA_CONTROL_VAULT_KEY)')
+	}
+	return null
+}
+
+/** The keys of the environment's live connections (ADR-0105); `null` for a contract without them. */
+async function reconcileLiveKeys(
+	keys: LiveKeysPort | undefined,
+	appId: string,
+	env: string,
+	contract: ContractArtifact | null,
+): Promise<string | null> {
+	if (keys !== undefined) {
+		return keys.reconcile(appId, env, contract)
+	}
+	if (declaresRealtime(contract)) {
+		throw new Error('the contract declares realtime, and this installation cannot keep its keys (it needs FABRIKA_CONTROL_VAULT_KEY)')
 	}
 	return null
 }

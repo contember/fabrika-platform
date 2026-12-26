@@ -116,7 +116,9 @@ errors; a returned field the output does not declare is dropped from the answer,
   takes only the object `app.contract` returned and refuses an endpoint, job or webhook without `.handle(…)`.
   `database` is `scoped(tables)` of `@fabrika/db`, or `null` for an application without tables; `deps` is
   `defineDeps(build)`, built at each boot from the application's own variables.
-- There is no slot for middleware, raw routes, `authenticate`, a custom server or a WebSocket upgrade.
+- There is no slot for middleware, raw routes, `authenticate`, a custom server or a WebSocket of the application's own:
+  the one connection a page holds is the framework's
+  ([ADR-0105](0105-an-open-page-learns-of-a-change-over-a-live-connection.md)).
   An application cannot add surface that the contract does not declare.
 - **The reader slices the handlers off.** Control, the checker and the SPA build (`@fabrika/check/bun-plugin`) read
   every shell module as its slice, so they never fetch, parse or run a module that only a handler imports. A

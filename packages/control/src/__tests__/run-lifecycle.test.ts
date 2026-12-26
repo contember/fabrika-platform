@@ -2,6 +2,7 @@ import { ReconcileSchemaError } from '@fabrika/auth'
 import {
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
+	FABRIKA_LIVE_KEYS,
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_PROXY_SECRET,
 	opsKeyDigest,
@@ -36,6 +37,7 @@ import type { Env } from '../env'
 import { SourceDescriptorMismatch } from '../github/source/failure'
 import type { IamSchemaPort } from '../iam-schema'
 import { LEASE_TTL_MS, type LeaseFence, runLeaseKey } from '../lease'
+import { VaultLiveKeys } from '../live-keys'
 import { opsKeyPurpose, VaultOpsKeys } from '../ops-key'
 import { reconcileProviderRuns } from '../provider-reconcile'
 import { cancelDeploy, type DeployJobMessage, executeDeploy, parseProviderEnvelope, type RunDeps, type RunOutcome } from '../run-lifecycle'
@@ -222,6 +224,60 @@ function makeDeps(
 	lock = makeFakeLock(db),
 ): RunDeps {
 	return { repositories: db, provider, secrets, lock, logs: noRunLogs, commits: contractCommits('app') }
+}
+
+/** The smallest application with live connections: one page of a signed-in person and one table. */
+const REALTIME_FILES = {
+	'fabrika.contract.ts': `import { app } from './src/app-kit'
+
+export const contract = app.contract((c) => ({
+	health: c.health('/healthz'),
+	app: c.spa('/', { dir: 'dist/app', access: { member: true } }),
+}))
+`,
+	'src/app-kit.ts': `import { defineApp } from '@fabrika/app/contract'
+import { tables } from './db/tables'
+import { vocabulary } from './vocabulary'
+
+export const app = defineApp(vocabulary, tables)
+`,
+	'src/vocabulary.ts': `import { defineVocabulary } from '@fabrika/app/contract'
+
+export const vocabulary = defineVocabulary({
+	app: 'app',
+	dimensions: { note: {} },
+	actions: { 'notes.read': 'Read notes' },
+	roles: { reader: { grants: ['notes.read'] } },
+	realtime: true,
+})
+`,
+	'src/db/schema.generated.ts': `import type { TypedColumnList } from '@fabrika/db'
+
+export interface NotesTable {
+	id: string
+	title: string
+}
+
+export interface DB {
+	notes: NotesTable
+}
+
+export const columns: TypedColumnList<DB> = {
+	'notes': {
+		columns: ['id', 'title'],
+		foreignKeys: [],
+		notNull: ['id', 'title'],
+	},
+}
+`,
+	'src/db/tables.ts': `import { defineTables } from '@fabrika/db/tables'
+import { vocabulary } from '../vocabulary'
+import { columns } from './schema.generated'
+
+export const tables = defineTables(vocabulary, columns)({
+	notes: { scope: { dimension: 'note' }, actions: { read: 'notes.read' } },
+})
+`,
 }
 
 /** A provider that accepts a deploy and leaves it in flight, for a later settlement to finish. */
@@ -1006,6 +1062,7 @@ describe('provider-neutral run lifecycle', () => {
 			FABRIKA_APP_ORIGIN: 'https://public.example.com',
 			FABRIKA_TOKEN_KEYS: null,
 			FABRIKA_PUSH_KEYS: null,
+			FABRIKA_LIVE_KEYS: null,
 			FABRIKA_OPS_KEY_DIGESTS: null,
 			FABRIKA_EGRESS_REFUSED_HOSTS: null,
 			FABRIKA_SUSPENDED: null,
@@ -1018,6 +1075,7 @@ describe('provider-neutral run lifecycle', () => {
 			'FABRIKA_IAM_RPC_KEY',
 			'FABRIKA_TOKEN_KEYS',
 			'FABRIKA_PUSH_KEYS',
+			'FABRIKA_LIVE_KEYS',
 		].sort())
 		expect(input.dryRun).toBe(true)
 
@@ -1264,6 +1322,7 @@ describe('provider-neutral run lifecycle', () => {
 			FABRIKA_APP_ORIGIN: 'https://public.example.com',
 			FABRIKA_TOKEN_KEYS: null,
 			FABRIKA_PUSH_KEYS: null,
+			FABRIKA_LIVE_KEYS: null,
 			FABRIKA_OPS_KEY_DIGESTS: null,
 			FABRIKA_EGRESS_REFUSED_HOSTS: null,
 			FABRIKA_SUSPENDED: null,
@@ -1299,6 +1358,7 @@ describe('provider-neutral run lifecycle', () => {
 			FABRIKA_APP_ORIGIN: 'https://public.example.com',
 			FABRIKA_TOKEN_KEYS: null,
 			FABRIKA_PUSH_KEYS: null,
+			FABRIKA_LIVE_KEYS: null,
 			FABRIKA_OPS_KEY_DIGESTS: null,
 			FABRIKA_EGRESS_REFUSED_HOSTS: null,
 			FABRIKA_SUSPENDED: null,
@@ -1388,6 +1448,64 @@ describe('provider-neutral run lifecycle', () => {
 		// A downgrade hands null, which removes the digests; the key stays for a later upgrade.
 		expect(await deploy(await createNextRun(db), false)).toBeNull()
 		expect(await db.opsKeys.list('app', 'prod')).toHaveLength(1)
+	})
+
+	test('hands the keys of live connections only for a contract that declares them, at a provider that runs a hub', async () => {
+		const { db } = createHarness()
+		const liveKeys = new VaultLiveKeys(db.liveKeys, () => Promise.resolve(vault))
+		const stored = memoryLogs()
+		let handed: ProviderDeployInput | undefined
+		const deploy = async (
+			runId: string,
+			{ realtime = true, hub, keys = true, dryRun = false }: {
+				realtime?: boolean
+				hub?: boolean
+				keys?: boolean
+				dryRun?: boolean
+			},
+		): Promise<string> => {
+			const inputs: ProviderDeployInput[] = []
+			const provider = makeProvider(inputs, { state: 'succeeded' })
+			const deps: RunDeps = {
+				...makeDeps(db, hub === undefined ? provider : { ...provider, liveHub: () => hub }),
+				...(keys ? { liveKeys } : {}),
+				commits: memoryCommits({
+					...REALTIME_FILES,
+					...(realtime ? {} : { 'src/vocabulary.ts': REALTIME_FILES['src/vocabulary.ts'].replace('\trealtime: true,\n', '') }),
+				}),
+				logs: stored.logs,
+			}
+			handed = undefined
+			const { status } = await executeDeploy(deps, dryRun ? { runId, dryRun } : { runId })
+			handed = inputs[0]
+			return status
+		}
+		const value = (): string | null | undefined => handed?.managedEnvironment[FABRIKA_LIVE_KEYS]?.value
+
+		// No hub at the provider, or none at this release, and a contract without the declaration: no key at all.
+		expect(await deploy(await seedRun(db), {})).toBe('succeeded')
+		expect(value()).toBeNull()
+		expect(await deploy(await createNextRun(db), { hub: false })).toBe('succeeded')
+		expect(value()).toBeNull()
+		expect(await deploy(await createNextRun(db), { hub: true, realtime: false })).toBe('succeeded')
+		expect(value()).toBeNull()
+		expect(await deploy(await createNextRun(db), { hub: true, dryRun: true })).toBe('succeeded')
+		expect(value()).toBeNull()
+		expect(await db.liveKeys.list('app', 'prod')).toEqual([])
+
+		expect(await deploy(await createNextRun(db), { hub: true })).toBe('succeeded')
+		const key = value() ?? ''
+		expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/)
+		expect(handed?.managedEnvironment[FABRIKA_LIVE_KEYS]?.credential).toBe(true)
+		expect(await deploy(await createNextRun(db), { hub: true })).toBe('succeeded')
+		expect(value()).toBe(key)
+
+		// Without a vault there is nowhere to keep a key, so the deploy stops before the provider is asked.
+		const refused = await createNextRun(db)
+		expect(await deploy(refused, { hub: true, keys: false })).toBe('failed')
+		expect(handed).toBeUndefined()
+		expect(stored.objects.get(`runs/${refused}/control.ndjson`)).toContain('the contract declares realtime')
+		expect(JSON.stringify([...stored.objects.values()])).not.toContain(key)
 	})
 
 	test('an environment without a domain has no ops channel, so its deploy issues no key', async () => {
