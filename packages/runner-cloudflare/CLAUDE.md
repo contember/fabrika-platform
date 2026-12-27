@@ -47,7 +47,7 @@ bun run bootstrap
   The durable outcome is `runs/<id>/status.json` in R2, carrying the IAM reconcile the executor compiled:
   the relay writes it, the `RunnerContainer` backstop writes it when a Control self-deploy aborted the
   relay, and `recoverRun` reads it back. Without one, `recoverRun` has the run's DO settle it itself
-  (`recoverDispatched`): fence a never-dispatched job, persist a terminal container status, or persist
+  (`recoverDispatched`): fence a never-dispatched job (`untouched` when `startDeploy` had reached this instance), persist a terminal container status, or persist
   failed past the deadline counted from the stored dispatch time — so recovery never depends on the
   backstop, whose thrown callbacks `@cloudflare/containers` drops (`backstopTick` reschedules instead).
   A malformed `status.json` reads as failed. The dry-run flag on a persisted status comes from the job

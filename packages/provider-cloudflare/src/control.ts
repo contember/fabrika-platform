@@ -283,6 +283,8 @@ export interface CloudflareCloneSource {
 export type CloudflareRunOutcome = ProviderTerminalOutcome & {
 	readonly iamReconcile?: RunnerIamReconcile
 	readonly dryRun?: boolean
+	/** Why a failed run ended, as the runner recorded it, safe to log. */
+	readonly error?: string
 }
 
 /** What the runner reports for a run after a control-plane restart: its persisted outcome, or still in flight. */
@@ -822,6 +824,8 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 			if (input.log === undefined) console.error(`run ${input.runId}: ${line}`)
 			else await input.log(line)
 		}
+		// The run's own log may have been lost with the runner, or never begun.
+		if (recovery.error !== undefined) await log(`the runner ended the run: ${recovery.error}`)
 		const outcome = await settleOutcome(input.environment.access, recovery, log)
 		if (outcome.state === 'succeeded' && recovery.dryRun !== true && input.rollback === true) {
 			await rollbackCodeUpdate(options, input.environment, outcome.codeUpdateDelaySeconds ?? APPLICATION_CODE_UPDATE_DELAY_S, input.signal, log)

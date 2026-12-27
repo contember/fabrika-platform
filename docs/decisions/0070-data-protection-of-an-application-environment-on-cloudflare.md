@@ -553,7 +553,8 @@ interrupted recovery, keeps the object that may hold writes, and only where traf
 accepted the pointer deploy, nothing showed the clone served no request, and `prepare` proves the pointer moved off the
 original (or `serve` recorded that it did). It does not wait for the clone's boot: once the clone is `open` and the
 original `inspect`, the environment is open on a broken deploy, which an ordinary deploy of a fixed version repairs.
-Only the rewind needs the boot answer. Otherwise the original, pointed back first. While a restore's deploy has no
+Only the rewind needs the boot answer. Otherwise the original, pointed back first; a recovery after a failed deploy back
+starts a new one. While a restore's deploy has no
 outcome, or an answer is unclear, the recovery waits.
 
 **Invariant: point-in-time recovery never touches the object of ordinary traffic, except to rewind a migration that
@@ -570,7 +571,7 @@ committed and never booted.** The object refuses `prepare` and `arm` as `serving
 | A chosen backup no longer describes its parts    | Refused at the start; found at step 4, it fails the import as above                                                                                                          |
 | A chosen backup's manifest is replaced           | Found by Control at step 4 (another digest), or by the importer at its own read (`digest_mismatch`): it fails the import as above                                            |
 | A chosen backup expires before step 4            | Found at step 4 before anything loads (`backup_expired`): it fails the import as above                                                                                       |
-| The pointer deploy fails                         | Not accepted: the original opens again, the clone `inspect`. Accepted: the confirmation decides                                                                              |
+| The pointer deploy fails                         | Not accepted, or reported as changing nothing: the original opens again, the clone `inspect`. Else the confirmation decides                                                  |
 | The clone does not boot after the pointer deploy | Traffic stays, nothing is rewound; an `open` recovery settles on the clone, a fixed deploy repairs it                                                                        |
 | Traffic did not move after the pointer deploy    | `prepare` is refused as `serving_object` past the deadline, the original `inspect` until then; the same deploy back, and the original opens                                  |
 | T lies outside the recovery window               | `prepare` is refused as `bookmark_unavailable`; the clone keeps serving; nothing is lost. A restore of a backup or an import names now as T, and goes on to the clone's boot |

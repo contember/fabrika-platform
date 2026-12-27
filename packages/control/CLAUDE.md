@@ -774,7 +774,7 @@ other environment, before the provider prepares anything, and the write maps a r
   runner that did not forward the pointer, `objects_not_deployed`, before anything is frozen), `restrict`/`backup`/
   `verify` as a backup, `import` into the clone (`inspect`; `importClone` records each answered step on the restore,
   `import_step` … `import_cursor`, migration `0072`, and the next pass goes on from it), `promote` (clone `open`, original `inspect`), `point` (the
-  pointer deploy; one no provider accepted reopens the original), `serve` (positive confirmation: `prepare` on the
+  pointer deploy; one no provider accepted, or `untouched`, reopens the original at once), `serve` (positive confirmation: `prepare` on the
   original is refused as `serving_object` while traffic still reaches it, asked again until the pointer deploy's
   end plus `NEW_VERSION_DEADLINE_S`, since the original's instance keeps the replaced version until the deferred code
   update; an `open` recovery reads it the same way; its bookmarks are recorded before any `arm`; then `migrate` on the
@@ -787,7 +787,7 @@ other environment, before the provider prepares anything, and the write maps a r
   `inspect`. A recovery with resolution `open`, also of an interrupted recovery (the chain resolves to the restore),
   keeps the object that may hold writes, where traffic goes: the clone once a provider accepted the pointer deploy,
   nothing showed the clone served no request, and `prepare` proves the pointer moved (or `serve` recorded that it did);
-  else the original, pointed back first. It settles with the clone `open` and the original `inspect` without the
+  else the original, pointed back first, by a new deploy when the one it named failed before this recovery. It settles with the clone `open` and the original `inspect` without the
   clone's boot, so a clone that never boots is a broken deploy an ordinary deploy repairs; only the rewind needs
   `serve`'s boot answer. A restore deploy without an outcome or an unclear answer leaves the recovery interrupted.
 - **A restore of a recorded backup is a side restore whose clone loads that backup (`data.start` kind `restore` with
