@@ -1097,44 +1097,48 @@ for (const backend of backends) {
 			expect(f.mode(restoreClone(id))?.mode).toBe('inspect')
 		})
 
-		test('a recovery after a failed deploy back starts a new one, once each, and opens the original when it succeeds', async () => {
-			const f = await open()
-			await f.deployFirst()
-			let broken = false
-			f.state.verdict = (objects) => {
-				if (objects?.object !== 'application') broken = true
-				return broken ? 'failed' : 'succeeded'
-			}
-			expect(await f.restore()).toMatchObject({ result: 'failed', operation: { step: 'revert', error_code: REVERT_FAILED_CODE } })
-			const id = (await f.operations())[0]?.id ?? ''
-			const clone = restoreClone(id)
-			const recover = async () => {
-				const target = await recoveryTarget(f.b, TARGET)
-				if (target === null) throw new Error('nothing to recover')
-				return await startRecovery(f.deps(), { ...TARGET, operationId: target.operation.id, resolution: 'open', actor: 'user:ops' })
-			}
-			const revertRun = async () => (await f.b.repositories.restores.get(id))?.revert_run_id
-			const runs = [await revertRun()]
-			// The deploys still fail: the recovery tries one of its own and leaves the environment closed, to be recovered again.
-			expect(await recover()).toMatchObject({ result: 'failed', operation: { error_code: REVERT_FAILED_CODE } })
-			runs.push(await revertRun())
-			expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual(['application', clone, 'application', 'application'])
-			expect(f.mode('application')?.mode).toBe('inspect')
+		for (const live of [false, true]) {
+			test(`a recovery after a failed deploy back starts a new one and opens the original when it succeeds: failed ${live ? 'after' : 'before'} it went live`, async () => {
+				const f = await open()
+				await f.deployFirst()
+				let broken = false
+				f.state.verdict = (objects) => {
+					if (objects?.object !== 'application') broken = true
+					return broken ? 'failed' : 'succeeded'
+				}
+				expect(await f.restore()).toMatchObject({ result: 'failed', operation: { step: 'revert', error_code: REVERT_FAILED_CODE } })
+				const id = (await f.operations())[0]?.id ?? ''
+				const clone = restoreClone(id)
+				const recover = async () => {
+					const target = await recoveryTarget(f.b, TARGET)
+					if (target === null) throw new Error('nothing to recover')
+					return await startRecovery(f.deps(), { ...TARGET, operationId: target.operation.id, resolution: 'open', actor: 'user:ops' })
+				}
+				const revertRun = async () => (await f.b.repositories.restores.get(id))?.revert_run_id
+				const runs = [await revertRun()]
+				// The provider deployed it, then a later step of the run failed, as an unavailable IAM does.
+				if (live) await f.b.db.prepare('UPDATE runs SET deployed_at = finished_at WHERE id = ?').bind(runs[0] ?? '').run()
+				// The deploys still fail: the recovery tries one of its own and leaves the environment closed, to be recovered again.
+				expect(await recover()).toMatchObject({ result: 'failed', operation: { error_code: REVERT_FAILED_CODE } })
+				runs.push(await revertRun())
+				expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual(['application', clone, 'application', 'application'])
+				expect(f.mode('application')?.mode).toBe('inspect')
 
-			f.state.verdict = () => 'succeeded'
-			expect(await recover()).toMatchObject({ result: 'succeeded' })
-			runs.push(await revertRun())
-			expect(new Set(runs).size).toBe(3)
-			expect(f.state.deploys).toHaveLength(5)
-			expect(f.fake.serving).toBe('application')
-			expect(await recordedObjects(f.b, TARGET)).toEqual({ object: 'application', objects: ['application', 'rehearsal', clone] })
-			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
-			expect(f.mode('application')?.mode).toBe('open')
-			expect(f.mode(clone)?.mode).toBe('inspect')
-			expect(await recoveryTarget(f.b, TARGET)).toBeNull()
-			expect(await executeDeploy(f.runDeps(), { runId: await f.run() })).toMatchObject({ status: 'succeeded' })
-			expect(f.fake.serving).toBe('application')
-		})
+				f.state.verdict = () => 'succeeded'
+				expect(await recover()).toMatchObject({ result: 'succeeded' })
+				runs.push(await revertRun())
+				expect(new Set(runs).size).toBe(3)
+				expect(f.state.deploys).toHaveLength(5)
+				expect(f.fake.serving).toBe('application')
+				expect(await recordedObjects(f.b, TARGET)).toEqual({ object: 'application', objects: ['application', 'rehearsal', clone] })
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				expect(f.mode('application')?.mode).toBe('open')
+				expect(f.mode(clone)?.mode).toBe('inspect')
+				expect(await recoveryTarget(f.b, TARGET)).toBeNull()
+				expect(await executeDeploy(f.runDeps(), { runId: await f.run() })).toMatchObject({ status: 'succeeded' })
+				expect(f.fake.serving).toBe('application')
+			})
+		}
 
 		for (const variant of ['failed', 'ignored'] as const) {
 			test(`a pointer deploy that left the original serving is refuted by prepare and pointed back before anything is armed: ${variant}`, async () => {

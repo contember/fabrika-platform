@@ -2698,9 +2698,8 @@ class OperationDriver {
 		}
 		const kept = { serving: restore.original, listed: objects.objects }
 		if (revert?.status !== 'succeeded' && (objects.object !== restore.original || pointAccepted)) {
-			// A deploy back that failed before this recovery is not read again: the recovery starts one of its own. One that went
-			// live stays named, or its success would read as a later deploy that settled the restore.
-			const replaces = revert?.status === 'failed' && revert.deployed_at === null && revert.id < row.id ? revert.id : null
+			// A deploy back that failed before this recovery is not read again: the recovery starts one of its own.
+			const replaces = revert?.status === 'failed' && revert.id < row.id ? revert.id : null
 			const deployed = await this.restoreDeploy(current, restore, 'revert', { object: kept.serving, objects: kept.listed }, replaces)
 			if (deployed === 'unsettled') return { kind: 'done', result: 'interrupted' }
 			if (deployed !== 'succeeded') return await this.failed(current, REVERT_FAILED_CODE)
