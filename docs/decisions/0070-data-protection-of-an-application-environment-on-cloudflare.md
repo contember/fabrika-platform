@@ -404,8 +404,9 @@ passed and flags one older than 30 days.
 - **A failed backup never falls back to `read-only`.** It is tried again an hour after it ended, at a new bookmark. From
   twelve hours after the first failure since the last good backup, which is then at least 36 hours old, each further
   attempt reports to the environment's own Operations as one issue (`BackupFailing`). A backup that cannot even start
-  leaves no record; it is reported hourly once the last good one is 36 hours old, unless a person closed the
-  environment. Until a backup succeeds, the 30-day
+  leaves no record; it is reported at most hourly once the last good one is 36 hours old, unless a person closed the
+  environment. While a restore, a relocation or a migration runs, every second pass begins with the backups, and the
+  environments take turns, so neither holds up the other. Until a backup succeeds, the 30-day
   point-in-time recovery Cloudflare keeps (§9) and the earlier backups cover the data. That history belongs to one
   object, so it starts again with the clone of each restore or import; the frozen original keeps what came before.
 - **By a person.** `data.start` with kind `backup` (`data.manage`, the console's "Back up now") records the same
