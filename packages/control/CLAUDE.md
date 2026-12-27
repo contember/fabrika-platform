@@ -581,7 +581,8 @@ other environment, before the provider prepares anything, and the write maps a r
   repeats the same generation and mode. A successor (`advanceDataOperation`, or a recovery's resumed operation) first
   publishes a generation above every reserved one in the recorded mode. `advanceDataOperation` drives only the
   environment's newest running operation, and a succeeding recovery retires every operation still running in the chain
-  it recovers, so the newest record is the object's mode. A 409 naming a higher generation is adopted once, behind a
+  it recovers, so the newest record is the object's mode. A pass that finds a restore's recorded progress unchanged over
+  `NO_PROGRESS_PASSES` with the original frozen starts the `open` recovery itself (`stalled`). A 409 naming a higher generation is adopted once, behind a
   fenced write; any other 409 fails the operation `stale_generation`. A lost lease stops it with no further write or
   request. `executeDeploy` refuses an environment whose recorded mode (`recordedMaintenance`) is not `open`; the only
   deploy of such an environment is `executeDeployUnderLease`, which runs under the operation's live lease and never
@@ -605,7 +606,7 @@ other environment, before the provider prepares anything, and the write maps a r
   steps `restrict` (`read-only`), `backup` (the export's steps), `open` at a new generation, then `verify`, the
   rehearsal into the object `rehearsal`. Every step and part is recorded fenced on the lease (`app_env_backups`,
   `app_env_backup_parts`), so a successor resumes where the record stops; a pass is bounded and leaves the rest to the
-  next. Either kind, taken while the environment's newest passed rehearsal, with no rehearsal after it that failed or
+  next. The other operations go before the backups; while any runs, every second pass gives the backups a share before them (`BACKUP_PASS_SHARE_MS`), so neither holds up the other. Either kind, taken while the environment's newest passed rehearsal, with no rehearsal after it that failed or
   began and did not pass, passed within `REHEARSAL_INTERVAL_S` (30 days) skips its own, whatever its dump holds: `rehearsal` stays `pending` (SQLite cannot widen its CHECK) and `rehearsal_basis` /
   `rehearsal_passed_at` name that rehearsal, which the DTO carries as `rehearsalBasis` and `rehearsalPassedAt`, beside
   `rehearsalStale` (ADR-0070 §7); the CLI and the console read a basis as skipped. Only a rehearsal that never began is skipped; a migration's and a restore's backups
@@ -773,7 +774,7 @@ other environment, before the provider prepares anything, and the write maps a r
   runner that did not forward the pointer, `objects_not_deployed`, before anything is frozen), `restrict`/`backup`/
   `verify` as a backup, `import` into the clone (`inspect`; `importClone` records each answered step on the restore,
   `import_step` … `import_cursor`, migration `0072`, and the next pass goes on from it), `promote` (clone `open`, original `inspect`), `point` (the
-  pointer deploy; one no provider accepted reopens the original), `serve` (positive confirmation: `prepare` on the
+  pointer deploy; one no provider accepted, or `untouched`, reopens the original at once), `serve` (positive confirmation: `prepare` on the
   original is refused as `serving_object` while traffic still reaches it, asked again until the pointer deploy's
   end plus `NEW_VERSION_DEADLINE_S`, since the original's instance keeps the replaced version until the deferred code
   update; an `open` recovery reads it the same way; its bookmarks are recorded before any `arm`; then `migrate` on the
@@ -786,7 +787,7 @@ other environment, before the provider prepares anything, and the write maps a r
   `inspect`. A recovery with resolution `open`, also of an interrupted recovery (the chain resolves to the restore),
   keeps the object that may hold writes, where traffic goes: the clone once a provider accepted the pointer deploy,
   nothing showed the clone served no request, and `prepare` proves the pointer moved (or `serve` recorded that it did);
-  else the original, pointed back first. It settles with the clone `open` and the original `inspect` without the
+  else the original, pointed back first, by a new deploy when the one it named failed before this recovery. It settles with the clone `open` and the original `inspect` without the
   clone's boot, so a clone that never boots is a broken deploy an ordinary deploy repairs; only the rewind needs
   `serve`'s boot answer. A restore deploy without an outcome or an unclear answer leaves the recovery interrupted.
 - **A restore of a recorded backup is a side restore whose clone loads that backup (`data.start` kind `restore` with

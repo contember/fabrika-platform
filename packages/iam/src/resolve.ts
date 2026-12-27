@@ -234,7 +234,8 @@ export type ResolveUserResult =
 export interface UserPrincipalStore {
 	getUserByExternalId(sub: string): Promise<PrincipalRow | null>
 	getUserByEmail(email: string): Promise<PrincipalRow | null>
-	refreshUserLabel(id: string, email: string, audit?: AuditEventInput, passwordStaysFrom?: string | null): Promise<void>
+	/** Returns the `sign_in_revision` the refresh left. */
+	refreshUserLabel(id: string, email: string, audit?: AuditEventInput, passwordStaysFrom?: string | null): Promise<number>
 	disableEmailSignIn(person: Pick<PrincipalRow, 'id' | 'email'>, audit?: AuditEventInput): Promise<void>
 	claimInvitedUser(id: string, sub: string, label: string, audit?: AuditEventInput): Promise<PrincipalRow | null>
 	createUser(sub: string, email: string, audit?: (principalId: string) => AuditEventInput): Promise<PrincipalRow>
@@ -303,7 +304,13 @@ export async function resolveUserPrincipal(
 			try {
 				const mailboxMoved = bySub.email !== mailbox
 				const passwordStaysFrom = bootstrapAdmins.has(mailbox) && bySub.email !== null && bootstrapAdmins.has(bySub.email) ? bySub.email : null
-				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, client, bySub.id, 'iam.principal.refresh', { mailboxMoved }), passwordStaysFrom)
+				const signInRevision = await db.refreshUserLabel(
+					bySub.id,
+					email,
+					loginEvent(requestId, client, bySub.id, 'iam.principal.refresh', { mailboxMoved }),
+					passwordStaysFrom,
+				)
+				return { ok: true, principal: { ...bySub, email: mailbox, label: email, sign_in_revision: signInRevision } }
 			} catch (err) {
 				// Nobody holds the new mailbox, so the move itself failed. It also ends what the old mailbox opened by e-mail
 				// (ADR-0102), so this login must not go on without it.
@@ -325,7 +332,7 @@ export async function resolveUserPrincipal(
 				return { ok: true, principal: bySub }
 			}
 		}
-		return { ok: true, principal: { ...bySub, email: mailbox, label: email } }
+		return { ok: true, principal: bySub }
 	}
 
 	// 2. Match the verified email.

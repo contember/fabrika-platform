@@ -358,8 +358,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   outlived its session is refused), for themselves or, holding `app_members.sign_out` globally, for a holder of any role
   of the application. A job asks only while `app_workloads.finishes_sign_outs` is set, and only for a request its
   application says a person made: IAM checks that person's authority as it is now. `SignOutRepository.confirm` records
-  the request, its audit row, the end of every session and of every open sign-in by mail in one batch, and a repeat of
-  the id answers the first time. A job's request asked at or before an earlier sign-out of the person answers that one's
+  the request, its audit row, the end of every session, of every open sign-in by mail and of every sign-in that waits for
+  its second factor in one batch, and a repeat of the id answers the first time. A job's request asked at or before an earlier sign-out of the person answers that one's
   time (`endedSince`), and what is not the person's own click counts towards `MAX_SIGN_OUTS_PER_HOUR`; both are judged
   in the batch, behind the person's row lock. Every way a person is signed in must resolve through a `sessions` row: a
   new one that does not has to end in that batch, as the attempts of ADR-0102 do.
@@ -469,9 +469,10 @@ fails if that stops being true — it is the guard, not documentation of one.
   provider first.
   On Postgres every transaction that writes more than one of a principal's rows among `principals`, `password_accounts`,
   `password_credentials`, `password_action_tokens` and `sessions` locks the principal row first
-  (`principalLockStatements`): `promoteToInternal`, `refreshUserLabel`, `upsertCredential` (enrollment and login rehash), `disableCredential`,
+  (`principalLockStatements`): `promoteToInternal`, `refreshUserLabel`, `upsertCredential` (enrollment and login rehash),
   `completeAction` and action-token issuance. They wait at one row and never hold each other's; a new such writer must
-  start there too. So does every write that removes a grant: its first statement moves `principals.grant_revision`
+  start there too. `disableCredential`, `secondFactors.reset`, `revokeSessionsForPrincipal` and `revokeOtherSessions` start
+  with `endWaitingSignIns`, whose update takes the same lock. So does every write that removes a grant: its first statement moves `principals.grant_revision`
   on (`grantRemovalStatement`, `repositories/grants.ts`) — the admin `grants.revoke`, a membership revoke, a delegated
   revoke and every repository delete. The one exception, an API key's revoke, disables the principal in the same statement.
 - **A GRANT OF SEVERAL SCOPE VALUES IS ONE ROW PER VALUE** (ADR-0085, `repositories/grants.ts`). The rows share
@@ -878,6 +879,14 @@ fails if that stops being true — it is the guard, not documentation of one.
   neither counted nor blocked, so knowing the password cannot lock the person out. A success clears it, and the
   attempt that starts a block records `iam.second_factor.throttle`. A TOTP step is accepted once (`last_step`), and
   so is a recovery code (stored as a hash bound to its principal).
+- **A LOGIN THAT WAITS FOR ITS CODE ENDS WITH THE ACCOUNT STATE IT BEGAN UNDER** (`principals.sign_in_revision`, migration
+  0068). The cookie holds the revision the first factor saw, and `createWaitingSession` writes the session only while the
+  principal is enabled and still at it, behind the principal lock; a mail sign-in's attempt must stand too. Whatever ends
+  all of a principal's sign-ins or all others, changes or disables its password, removes its second factor, disables or
+  promotes it, moves its mailbox, or enables it through SCIM, moves the revision on in the same transaction: with
+  `endWaitingSignIns`, or in its own update of the principal row, because one Postgres statement updates a row once. A new
+  change of that kind must do the same. The sign-in that moves the mailbox goes on under the revision `refreshUserLabel`
+  returns. A revision, not a time: IAM's timestamps are whole seconds, and a sign-out with no open session leaves no other trace.
 - **ONLY AN ADMINISTRATOR ENROLS, AND THE SECRET IS SEALED UNDER `FABRIKA_IAM_DATA_KEY`** (`src/data-key.ts`,
   `repositories/second-factors.ts`). Enrolment (`/auth/second-factor/enrol`) needs a current login whose principal
   `administersIam`. The secret is sealed with Control's vault construction (AES-256-GCM envelope), with the principal
@@ -1036,8 +1045,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   count it returns. `open` ends the earlier attempts of the same browser and of no other. A change that takes a person's
   sign-ins away groups `endForPrincipalChange` with its own (`openMailSignIns`) in a transaction that starts with the
   principal's lock. It ends an attempt just spent too, because its login may wait for a second factor or be on its way:
-  `createMailSession` takes the same lock and opens a session only while the attempt stands. The row holds hashes only;
-  the code is derived (`Signer.emailCode`), not stored. Maintenance deletes a row a day after it ended.
+  `createMailSession`, and `createWaitingSession` after a code, take the same lock and open a session only while the
+  attempt stands. The row holds hashes only; the code is derived (`Signer.emailCode`), not stored. Maintenance deletes a
+  row a day after it ended.
 - **AN APPLICATION'S `signIn` WORDING IS AN INTRODUCTION; THE LINK, THE CODE AND THEIR ADVICE ARE IAM'S** (ADR-0102,
   `mailTemplateProblems` and `iamMessageTemplate` in `@fabrika/auth-core`). It fills `{{displayName}}` alone and holds
   no address, and IAM asks again once the name is in it (`filledWordsNameAddress`): with one, the message is IAM's alone. A new

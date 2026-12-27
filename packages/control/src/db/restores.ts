@@ -46,6 +46,9 @@ export interface RestoreRow {
 	/** Part numbers joined by `,`. */
 	import_deferred: string | null
 	import_cursor: string | null
+	/** How many passes began while the recorded progress was the one `stalled_at` is the digest of. */
+	stalled_passes: number
+	stalled_at: string | null
 	created_at: number
 }
 
@@ -163,10 +166,11 @@ export class RestoreRepository {
 		return row !== null
 	}
 
-	/** Names the run of one of its deploys, once: a run already named stays. */
-	async nameRun(operationId: string, deploy: RestoreDeploy, runId: string, fence: LeaseFence): Promise<boolean> {
+	/** Names the run of one of its deploys, once: a run already named stays, unless it is the one named by `replaces`. */
+	async nameRun(operationId: string, deploy: RestoreDeploy, runId: string, replaces: string | null, fence: LeaseFence): Promise<boolean> {
 		const column = `${deploy}_run_id`
-		return await this.mutate(operationId, { sql: `${column} = ?`, values: [runId] }, { sql: `${column} IS NULL`, values: [] }, fence)
+		const named: Clause = replaces === null ? { sql: `${column} IS NULL`, values: [] } : { sql: `${column} = ?`, values: [replaces] }
+		return await this.mutate(operationId, { sql: `${column} = ?`, values: [runId] }, named, fence)
 	}
 
 	/** Records what `prepare` answered, once, before anything is armed. */
@@ -204,6 +208,14 @@ export class RestoreRepository {
 			{ sql: 'failure IS NULL', values: [] },
 			fence,
 		)
+	}
+
+	/** Counts the maintenance passes that began at the recorded progress `progress` is the digest of. */
+	async stalled(operationId: string, passes: number, progress: string, fence: LeaseFence): Promise<boolean> {
+		return await this.mutate(operationId, { sql: 'stalled_passes = ?, stalled_at = ?', values: [passes, progress] }, {
+			sql: 'target_bookmark IS NULL',
+			values: [],
+		}, fence)
 	}
 
 	/** Records the code the operation fails with once the original is open again; the first one recorded stays. */

@@ -2,7 +2,7 @@ import { MAX_SIGN_OUTS_PER_HOUR } from '@fabrika/auth-core'
 import type { SqlDatabase } from '@fabrika/platform'
 import type { AuditEventInput, AuditWriter, SqlChange, SqlGuard } from './audit'
 import { endPersonAttemptsChange } from './email-sign-in'
-import { principalLockStatements } from './principals'
+import { endWaitingSignIns, principalLockStatements } from './principals'
 
 const HOUR_SECONDS = 60 * 60
 
@@ -61,7 +61,7 @@ export class SignOutRepository {
 	 * handoff code each resolve through the session they came from, so none outlives it. The one approval that does is of a
 	 * command line's device authorization (`device_authorizations`): it is for a key, and keys stay. A sign-in by mail has
 	 * no session row until it opens one, so the person's open ones end here too; `emailHash` is their address'
-	 * (`emailAddressHash`).
+	 * (`emailAddressHash`). Neither has a sign-in that waits for its second factor (`endWaitingSignIns`).
 	 */
 	async confirm(request: AppSignOutRow, emailHash: string | null, audit: AuditEventInput): Promise<number | null> {
 		const { app, request_id, principal_id, requested_by, requested_at, confirmed_at, by_job } = request
@@ -95,6 +95,7 @@ export class SignOutRepository {
 		const results = await this.db.batch<{ request_id: string; confirmed_at: number }>([
 			...lock,
 			...recorded.statements,
+			endWaitingSignIns(this.db, principal_id, guard),
 			this.db.prepare(mails.sql).bind(...mails.binds),
 			this.db
 				.prepare(`UPDATE sessions SET revoked_at = ${later('CAST(? AS BIGINT)')}

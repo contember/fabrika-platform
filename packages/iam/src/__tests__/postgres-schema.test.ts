@@ -167,6 +167,7 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'iam', name: '0060_relation_actions.sql' },
 			{ bundle: 'iam', name: '0062_open_invitations_by_address.sql' },
 			{ bundle: 'iam', name: '0065_sign_outs.sql' },
+			{ bundle: 'iam', name: '0068_principal_sign_in_revision.sql' },
 		])
 	})
 
@@ -978,7 +979,7 @@ describe.skipIf(!hasPostgres)('password repository on Postgres', () => {
 				purpose: 'enrollment',
 				password: { algorithm: 'test', parameters: '{}', salt: 'salt', passwordHash: 'derived' },
 			}),
-		).toEqual({ principalId: principal.id })
+		).toMatchObject({ principalId: principal.id })
 		expect(
 			await db.passwords.completeAction({
 				tokenHash: 'postgres-action-token',
@@ -1018,10 +1019,12 @@ describe.skipIf(!hasPostgres)('password repository on Postgres', () => {
 		await raw.prepare('UPDATE principals SET activated_at = ? WHERE id = ?').bind(now() - 10, raced.id).run()
 		expect(await db.passwords.completeAction({ tokenHash: 'postgres-raced', purpose: 'enrollment', password })).toBeNull()
 		await db.passwords.issueActionToken({ principalId: raced.id, purpose: 'enrollment', tokenHash: 'postgres-hybrid', expiresAt: now() + 3_600 })
-		expect(await db.passwords.completeAction({ tokenHash: 'postgres-hybrid', purpose: 'enrollment', password })).toEqual({ principalId: raced.id })
+		expect(await db.passwords.completeAction({ tokenHash: 'postgres-hybrid', purpose: 'enrollment', password })).toMatchObject({
+			principalId: raced.id,
+		})
 
 		const fresh = await enrollment('fresh@example.com', 'postgres-fresh')
-		expect(await db.passwords.completeAction({ tokenHash: 'postgres-fresh', purpose: 'enrollment', password })).toEqual({ principalId: fresh.id })
+		expect(await db.passwords.completeAction({ tokenHash: 'postgres-fresh', purpose: 'enrollment', password })).toMatchObject({ principalId: fresh.id })
 	})
 
 	test('serializes concurrent action issuance and applies the throttle UPSERT', async () => {

@@ -90,13 +90,23 @@ export async function handleSecondFactor(
 			() => authFailurePage(readerFailure(), { kind: 'second_factor_expired' }, 400),
 		)
 	}
-	// `issueSession` asks again as it writes the session. Asked here too, a sign-in that was ended costs no recovery code.
+	// `issueSession` asks this and the revision again as it writes the session. Asked here too, a sign-in that was ended
+	// costs no recovery code.
 	if (pending.attemptId !== null && !await services.repositories.emailSignIn.stands(pending.attemptId)) {
 		return refuseLogin(
 			services,
 			request,
 			{ requestId, client, principalId: pending.principalId, reason: 'email_sign_in_ended' },
 			() => authFailurePage(readerFailure(), { kind: 'email_sign_in_ended' }, 400),
+		)
+	}
+	// An account whose sign-ins, password or second factor ended since the first factor (`endWaitingSignIns`).
+	if (principal.sign_in_revision !== pending.signInRevision) {
+		return refuseLogin(
+			services,
+			request,
+			{ requestId, client, principalId: pending.principalId, reason: 'second_factor_expired' },
+			() => authFailurePage(readerFailure(), { kind: 'second_factor_expired' }, 400),
 		)
 	}
 	const form = await readForm(request)
@@ -122,6 +132,7 @@ export async function handleSecondFactor(
 	await services.repositories.passwords.clearLoginFailures(await attemptKey(pending.principalId))
 	return issueSession(request, services, env, ctx, {
 		principalId: pending.principalId,
+		signInRevision: pending.signInRevision,
 		idpSub: pending.idpSub,
 		email: pending.email,
 		authenticationMethod: pending.authenticationMethod,

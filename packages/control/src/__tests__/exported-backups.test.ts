@@ -199,9 +199,23 @@ for (const backend of backends) {
 					return new Response(null)
 				},
 			}
+			/** Records a restore of `env` whose freeze its object never answered, and whose driver is gone. */
+			const restoring = async (env: string): Promise<void> => {
+				const lease = await acquireLease(deps.lock, runLeaseKey(APP, env))
+				if (lease === null) throw new Error('the lease is held')
+				const id = uuidv7()
+				const generation = await b.repositories.dataOperations.allocateGeneration(APP, env)
+				const restore = { at: '2027-01-15T07:00:00.000Z', original: 'application', clone: `application-${id}` }
+				const operation = await b.repositories.dataOperations.create(
+					{ id, appId: APP, env, kind: 'restore', step: 'restrict', targetMode: 'read-only', generation, actor: 'user:test', restore },
+					lease.fence(),
+				)
+				await lease.release()
+				if (operation === null) throw new Error('the restore was not recorded')
+			}
 			const pass = () => runBackupSchedule(deps)
 			const backups = async (env = ENV) => [...(await b.repositories.backups.listForEnvironment(APP, env, { limit: 50 }))]
-			return { b, fake, exports, events, deps, environment, pass, backups }
+			return { b, fake, exports, events, deps, environment, restoring, pass, backups }
 		}
 
 		const ingestConfig = async (b: Backend): Promise<void> => {
@@ -383,6 +397,105 @@ for (const backend of backends) {
 			expect(await w.pass()).toMatchObject({ failed: 1, started: 1 })
 			const [first, second] = [await w.backups(ENV), await w.backups('staging')]
 			expect([...first, ...second].map((backup) => backup.error_code).sort()).toEqual(['export_not_started', null])
+		})
+
+		test("a restore that takes a whole pass holds up neither another environment's backup nor its failure report", async () => {
+			const w = await world()
+			await ingestConfig(w.b)
+			await w.environment('stage')
+			await w.b.db.prepare('UPDATE app_envs SET created_at = ? WHERE app_id = ?').bind(T0, APP).run()
+			await w.restoring('stage')
+			let asked = 0
+			w.fake.fault = (sent) => {
+				if (sent.env === 'prod') return 'down'
+				asked++
+				seconds += 4 * 60 + 1
+				return 'down'
+			}
+			for (const end = T0 + 40 * HOUR; seconds < end; seconds += 59) await w.pass()
+			expect(asked).toBeGreaterThan(100)
+			// The environment is reported once its missing backup is 36 hours old, in the first pass of each hour.
+			expect(w.events[0]).toContain('the backups of crm/prod cannot start; it has no good backup')
+
+			w.fake.fault = (sent) => {
+				if (sent.env === 'stage') seconds += 4 * 60 + 1
+				return sent.env === 'stage' ? 'down' : undefined
+			}
+			w.exports.outcome = { state: 'succeeded' }
+			for (let pass = 0; pass < 4; pass++) await w.pass()
+			expect(await w.backups()).toMatchObject([{ state: 'succeeded', rehearsal: 'passed' }])
+		})
+
+		test('beside a restore, an environment that hangs does not take the turn of the next one, and the backups send nothing past their share', async () => {
+			const w = await world()
+			await w.environment('aaa')
+			await w.environment('stage')
+			await w.restoring('stage')
+			w.exports.outcome = { state: 'succeeded' }
+			let hung = 0
+			let lastSent = 0
+			const firstOf = new Map<number, string>()
+			w.fake.fault = (sent) => {
+				const slot = Math.floor(seconds / PASS)
+				if (!firstOf.has(slot)) firstOf.set(slot, sent.env)
+				// In a pass that begins with the backups, whose slot is even.
+				if (sent.env !== 'stage' && slot % 2 === 0) lastSent = Math.max(lastSent, seconds % PASS)
+				if (sent.env === 'aaa') {
+					hung++
+					seconds += 2 * 60
+					return 'down'
+				}
+				if (sent.env === 'stage') {
+					seconds += 4 * 60 + 1
+					return 'down'
+				}
+				if (sent.op === 'import') seconds += 50
+				return undefined
+			}
+			for (let passes = 0; passes < 40 && (await w.backups())[0]?.state !== 'succeeded'; passes++) {
+				seconds = (Math.floor(seconds / PASS) + 1) * PASS
+				await w.pass()
+			}
+			expect(await w.backups()).toMatchObject([{ state: 'succeeded', rehearsal: 'passed' }])
+			expect(hung).toBeGreaterThan(1)
+			// Every other pass is the restore's from its beginning.
+			const whole = [...firstOf].filter(([slot]) => slot % 2 === 1).map(([, env]) => env)
+			expect(whole.length).toBeGreaterThan(1)
+			expect(new Set(whole)).toEqual(new Set(['stage']))
+			// A minute of the running backups, whose last request takes 50 seconds, and then the due ones.
+			expect(lastSent).toBeLessThan(2 * 60)
+		})
+
+		test('beside a restore, a backup whose rehearsal hangs holds up neither another running one nor one that is due', async () => {
+			const w = await world()
+			w.exports.outcome = { state: 'succeeded' }
+			let hung = 0
+			w.fake.fault = (sent) => {
+				if (sent.env === 'stage') {
+					seconds += 4 * 60 + 1
+					return 'down'
+				}
+				if (!('object' in sent) || sent.object !== 'rehearsal') return undefined
+				if (sent.env === ENV) {
+					hung++
+					seconds += 2 * 60
+					return 'down'
+				}
+				seconds += 50
+				return undefined
+			}
+			const next = async () => {
+				seconds = (Math.floor(seconds / PASS) + 1) * PASS
+				await w.pass()
+			}
+			// The one that hangs is the oldest, so without the turns it is the first in every pass.
+			while (hung === 0) await next()
+			for (const env of ['eu', 'us', 'stage']) await w.environment(env)
+			await w.restoring('stage')
+			const states = async () => [...await w.backups('eu'), ...await w.backups('us')].map((backup) => backup.state)
+			for (let passes = 0; passes < 60 && (await states()).filter((state) => state === 'succeeded').length < 2; passes++) await next()
+			expect(await states()).toEqual(['succeeded', 'succeeded'])
+			expect(await w.backups()).toMatchObject([{ state: 'running' }])
 		})
 
 		test('an environment whose backup cannot start is reported hourly, unless a person closed it', async () => {

@@ -95,9 +95,12 @@ export class RunnerContainer extends Container<Env> {
 	}
 
 	private async settlementPorts(runId: string): Promise<RunSettlementPorts> {
+		// `startDeploy` stores it before it starts anything, so its absence means no start reached this instance.
+		const dryRun = z.boolean().safeParse(await this.ctx.storage.get(DRY_RUN)).data
 		return {
 			runId,
-			dryRun: z.boolean().safeParse(await this.ctx.storage.get(DRY_RUN)).data === true,
+			dryRun: dryRun === true,
+			received: dryRun !== undefined,
 			bucket: this.env.RUN_LOGS,
 			now: () => Date.now(),
 			containerStatus: async () => {

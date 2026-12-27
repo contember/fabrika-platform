@@ -202,3 +202,4 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [343](343-ctx-files-put-waits-for-a-second-connection-inside-a-transaction.md): `ctx.files.put` commits its row on a second connection, so as many handlers that `put` inside their transaction as the pool has connections wait for each other.
 - [344](344-the-unit-suite-does-not-get-through-in-one-process.md): `bun run test:unit` without shards fails after a file that moved the clock, or ends early with exit code 0 after a forgotten signal listener; a shard without its summary line should fail.
 - [346](346-cut-the-value-a-failed-migration-names-without-quotes.md): the report of a failed Postgres migration prints a value that the server's message names without quotes.
+- [348](348-loose-ends-of-the-data-jurisdiction.md): an exception by object id does nothing, and the console and the CLI leave out two limits on Cloudflare.

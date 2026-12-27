@@ -134,7 +134,7 @@ for (const engine of engines) {
 			expect(await finish(await waiting())).toBe(true)
 		})
 
-		test('a sign-in by password that waits for its second factor goes on: it holds nothing yet, and the code is still asked for', async () => {
+		test('a sign-in by password that waits for its second factor opens nothing, unless the call signed nobody out', async () => {
 			const keyring = new DataKeyring([crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))])
 			const { mail, member, ask } = await world(keyring)
 			const person = await member()
@@ -143,19 +143,31 @@ for (const engine of engines) {
 			await passwords.enableEnrollment(person.id)
 			const password = 'a long passphrase of words'
 			await passwords.upsertCredential(person.id, await mail.services.passwordHasher.hash(password))
-			const browser = mail.browser()
-			expect(setCookie(await browser.send('/auth/login', { email: person.email, password }), SECOND_FACTOR_COOKIE)).not.toBeNull()
-			expect(await ask({ principalId: person.id, requestedBy: person.id })).toMatchObject({ state: 'confirmed' })
-			expect(await signsIn(browser.send('/auth/second-factor', { code: await secondFactorCode(secret) }))).toBe(true)
+			const waiting = async (): Promise<Browser> => {
+				const browser = mail.browser()
+				expect(setCookie(await browser.send('/auth/login', { email: person.email, password }), SECOND_FACTOR_COOKIE)).not.toBeNull()
+				return browser
+			}
+			const finish = async (browser: Browser) => signsIn(browser.send('/auth/second-factor', { code: await secondFactorCode(secret) }))
+			const id = uuidv7()
+			const before = await waiting()
+			expect(await ask({ id, principalId: person.id, requestedBy: person.id })).toMatchObject({ state: 'confirmed' })
+			expect(await finish(before)).toBe(false)
+			// The same request asked again ended nothing that began since.
+			const since = await waiting()
+			expect(await ask({ id, principalId: person.id, requestedBy: person.id })).toMatchObject({ state: 'confirmed' })
+			expect(await finish(since)).toBe(true)
 		})
 
-		test('a call that signs nobody out leaves the mails asked for since: a refusal, a repeat, a late job, one over the hour', async () => {
+		test('a call that signs nobody out leaves the mails asked for since and what waits for a code: a refusal, a repeat, a late job, one over the hour', async () => {
 			const { mail, member, ask } = await world()
 			const person = await member()
 			const request = { id: uuidv7(), principalId: person.id, requestedBy: person.id, requestedAt: now() - 60 }
 			const first = await ask(request)
 			expect(first).toMatchObject({ state: 'confirmed' })
 			const { browser, token } = await mailed(mail, person)
+			const revision = async () => (await mail.repositories.principals.getPrincipalById(person.id))?.sign_in_revision
+			const signedOut = await revision()
 
 			const stranger = await member()
 			expect(await ask({ principalId: person.id, requestedBy: stranger.id })).toEqual({ ok: true, state: 'refused', reason: 'not_allowed' })
@@ -166,6 +178,7 @@ for (const engine of engines) {
 			if (recorded === null) throw new Error('the request was not recorded')
 			const audit = { requestId: 'test', principalId: person.id, principalLabel: 'test', app: APP, action: 'test.sign-out', resourceType: 'principal' }
 			expect(await mail.repositories.signOuts.confirm(recorded, await emailAddressHash(person.email), audit)).toBeNull()
+			expect(await revision()).toBe(signedOut)
 			expect(await signsIn(browser.open(token))).toBe(true)
 
 			const age = () => mail.db.prepare('UPDATE app_sign_outs SET confirmed_at = confirmed_at - 60 WHERE principal_id = ?').bind(person.id).run()
@@ -175,7 +188,9 @@ for (const engine of engines) {
 			}
 			await age()
 			const last = await mailed(mail, person)
+			const throttled = await revision()
 			expect(await ask({ principalId: person.id, requestedBy: person.id })).toEqual({ ok: true, state: 'pending' })
+			expect(await revision()).toBe(throttled)
 			expect(await signsIn(last.browser.open(last.token))).toBe(true)
 		})
 
