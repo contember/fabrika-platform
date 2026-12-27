@@ -73,6 +73,8 @@ export async function currentLogin(request: Request, services: Services): Promis
 /** A login a proven first factor opens. */
 export interface LoginInput {
 	principalId: string
+	/** `sign_in_revision` of the principal, as its first factor saw it. */
+	signInRevision: number
 	idpSub?: string | null
 	email?: string | null
 	authenticationMethod?: AuthenticationMethod
@@ -132,6 +134,7 @@ export async function issueSession(
 		if (required) {
 			return challengeSecondFactor(services, env, request, {
 				principalId: input.principalId,
+				signInRevision: input.signInRevision,
 				idpSub: input.idpSub ?? null,
 				email: input.email ?? null,
 				authenticationMethod: method,
@@ -180,22 +183,28 @@ export async function issueSession(
 			tokenHash: await hashToken(held),
 			log: { requestId: input.requestId, client: input.client, app: IAM_APP, reason: 'replaced_by_email_login' },
 		}
-		sessionId = input.attemptId == null
-			? await sessions.createSession(session, log, replaced)
-			: await sessions.createMailSession(input.attemptId, session, log, replaced)
+		const attemptId = input.attemptId ?? null
+		if (input.secondFactor === 'verified') {
+			sessionId = await sessions.createWaitingSession({ signInRevision: input.signInRevision, attemptId }, session, log, replaced)
+		} else if (attemptId !== null) {
+			sessionId = await sessions.createMailSession(attemptId, session, log, replaced)
+		} else {
+			sessionId = await sessions.createSession(session, log, replaced)
+		}
 	} catch (err) {
 		logError(`login could not be recorded for request '${input.requestId}'`, err)
 		return authFailurePage(await installationPresentation(services, { request }), { kind: 'login_unavailable' }, 503)
 	}
 	if (sessionId === null) {
+		const ended = input.attemptId == null ? 'second_factor_expired' : 'email_sign_in_ended'
 		return refuseLogin(
 			services,
 			request,
-			{ requestId: input.requestId, client: input.client, principalId: input.principalId, reason: 'email_sign_in_ended' },
+			{ requestId: input.requestId, client: input.client, principalId: input.principalId, reason: ended },
 			async () =>
 				authFailurePage(
 					await installationPresentation(services, { request, ...(input.brand === undefined ? {} : { brand: input.brand }) }),
-					{ kind: 'email_sign_in_ended' },
+					{ kind: ended },
 					400,
 				),
 		)
@@ -289,7 +298,10 @@ export type LoginRefusal =
 	| 'email_code_invalid'
 	| 'email_code_throttled'
 	| 'email_link_invalid'
-	/** The person was signed out everywhere, or lost the method, between their link or code and the login it opens. */
+	/**
+	 * The person was signed out everywhere, or lost the method, between their link or code and the login it opens; or the
+	 * account changed in the moment their second factor was accepted (`endWaitingSignIns`).
+	 */
 	| 'email_sign_in_ended'
 	/** Written after the answer, which is the same page either way (ADR-0102): over a limit, or the mail did not go out. */
 	| 'email_start_throttled'

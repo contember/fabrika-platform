@@ -504,6 +504,7 @@ async function signIn(
 	// The attempt's cookie stays for its fifteen minutes: the browser may wait for another mail, asked for meanwhile.
 	return issueSession(request, services, env, ctx, {
 		principalId: person.id,
+		signInRevision: person.sign_in_revision,
 		email: person.email,
 		authenticationMethod: 'email',
 		// The application's proxy then starts its own handoff, which a login moments old completes without a question. The

@@ -194,7 +194,7 @@ export class EmailSignInRepository {
 	 * The end of every attempt of a person, as a change that whatever takes their sign-ins away groups with its own: a mail
 	 * sent a minute before must not sign them back in, nor a link just used whose second factor is still asked for
 	 * (`endPersonAttemptsChange`). The transaction starts with the principal's lock (`principalLockStatements`), as the one
-	 * that opens a login does (`createMailSession`).
+	 * that opens a login does (`createMailSession`, and `createWaitingSession` after a code).
 	 */
 	endForPrincipalChange(principalId: string, emailHash: string | null): SqlChange {
 		return endPersonAttemptsChange(principalId, emailHash)

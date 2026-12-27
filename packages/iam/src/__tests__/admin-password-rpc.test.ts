@@ -681,7 +681,7 @@ describe("the lifetime of an administrator's enrollment link (ADR-0020)", () => 
 
 		expect(link.expiresAt).toBeGreaterThanOrEqual(before + HOUR)
 		expect(link.expiresAt).toBeLessThanOrEqual(nowSeconds() + HOUR)
-		expect(await complete(h, link.tokenHash)).toEqual({ principalId: user })
+		expect(await complete(h, link.tokenHash)).toMatchObject({ principalId: user })
 	})
 
 	test("a recovery request's enrollment lives one hour", async () => {
@@ -719,7 +719,7 @@ describe("the lifetime of an administrator's enrollment link (ADR-0020)", () => 
 
 		expect(await h.repositories.passwords.inspectActionToken(first.tokenHash, 'enrollment')).toBeNull()
 		expect(await complete(h, first.tokenHash)).toBeNull()
-		expect(await complete(h, second.tokenHash)).toEqual({ principalId: user })
+		expect(await complete(h, second.tokenHash)).toMatchObject({ principalId: user })
 		expect(await complete(h, second.tokenHash)).toBeNull()
 	})
 

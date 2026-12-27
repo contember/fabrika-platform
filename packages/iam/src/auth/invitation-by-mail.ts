@@ -119,6 +119,7 @@ async function enter(
 		if (outcome.ok) {
 			return issueSession(request, services, env, ctx, {
 				principalId: outcome.principal.id,
+				signInRevision: outcome.principal.sign_in_revision,
 				email: outcome.principal.email,
 				authenticationMethod: 'email',
 				redirect,
