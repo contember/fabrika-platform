@@ -46,6 +46,9 @@ export interface RestoreRow {
 	/** Part numbers joined by `,`. */
 	import_deferred: string | null
 	import_cursor: string | null
+	/** How many passes began while the recorded progress was the one `stalled_at` is the digest of. */
+	stalled_passes: number
+	stalled_at: string | null
 	created_at: number
 }
 
@@ -204,6 +207,14 @@ export class RestoreRepository {
 			{ sql: 'failure IS NULL', values: [] },
 			fence,
 		)
+	}
+
+	/** Counts the maintenance passes that began at the recorded progress `progress` is the digest of. */
+	async stalled(operationId: string, passes: number, progress: string, fence: LeaseFence): Promise<boolean> {
+		return await this.mutate(operationId, { sql: 'stalled_passes = ?, stalled_at = ?', values: [passes, progress] }, {
+			sql: 'target_bookmark IS NULL',
+			values: [],
+		}, fence)
 	}
 
 	/** Records the code the operation fails with once the original is open again; the first one recorded stays. */

@@ -51,6 +51,13 @@ It prints the data operation; `fabrika env operations <app> <env>` follows it. N
 person's approval on a protected environment, not for the restore itself. A restore that stops names its error code;
 `fabrika env recover` acts on it.
 
+A restore that records no progress for about an hour while the environment is read-only is stopped by the platform with
+`no_progress`: a recovery by `schedule` opens the original, with its data as it was, and the clone stays listed. The usual
+cause is an application on a framework before `0.9.0-dev.114`, whose verification of large rows does not fit a request's
+CPU time. Raise the framework, deploy, and start the restore again. To stop one sooner, run
+`fabrika env recover <app> <env> <operationId> open`; while a maintenance pass drives the restore Control answers it as
+busy, so repeat it.
+
 ## 2. Find the restore's backups
 
 ```bash

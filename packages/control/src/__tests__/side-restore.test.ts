@@ -20,7 +20,7 @@ import { type BlobStore, type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabri
 import { checkoutRelativeDirectory } from '@fabrika/provider-cloudflare/runner'
 import { type ControlProvider, type ProviderDumpUploads, ProviderFilesRefusedError, type ProviderFilesRelocation } from '@fabrika/provider-contract'
 import { Database } from 'bun:sqlite'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DATA_IMPORT_SINCE } from '../approval/floors'
@@ -45,6 +45,7 @@ import {
 	IMPORT_MISMATCH_CODE,
 	LIST_FAILED_CODE,
 	NEW_VERSION_DEADLINE_S,
+	NO_PROGRESS_CODE,
 	NO_SOURCE_FILES_CODE,
 	OBJECT_TOO_LARGE_CODE,
 	OBJECTS_NOT_DEPLOYED_CODE,
@@ -725,6 +726,200 @@ for (const backend of backends) {
 				expect(importSteps().slice(before)).toEqual([...rest])
 			})
 		}
+
+		describe('without progress', () => {
+			const verifiesClone = (sent: Sent, clone: string) => sent.op === 'import' && sent.object === clone && sent.step === 'verify'
+
+			for (const step of ['backup', 'verify', 'import'] as const) {
+				test(`a restore whose ${step} step is never answered is opened past, as a person's recovery would`, async () => {
+					const f = await open()
+					await f.deployFirst()
+					const id = await f.start()
+					const clone = restoreClone(id)
+					// Everything before it is answered, the first verification step too, which the next passes go on from.
+					let verified = 0
+					f.fake.fault = (sent) => {
+						const never = step === 'backup'
+							? sent.op === 'export' && sent.step === 'part'
+							: sent.op === 'import' && sent.object === (step === 'verify' ? 'rehearsal' : clone) && sent.step === 'verify' && verified++ > 0
+						return never ? 'down' : undefined
+					}
+					// The pass that reaches the step, then twelve that begin at it.
+					for (let pass = 0; pass <= 12; pass++) {
+						expect(await f.drive(id)).toMatchObject({ result: 'interrupted', operation: { id, state: 'running', step } })
+					}
+					expect(f.mode('application')?.mode).toBe('read-only')
+					const deploys = f.timeline().filter((request) => request.startsWith('deploy')).length
+					expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { kind: 'recovery', actor: 'schedule', target_mode: 'open' } })
+					expect(f.timeline().filter((request) => request.startsWith('deploy')).length).toBe(deploys)
+					expect(await f.operations()).toMatchObject([
+						{ kind: 'recovery', state: 'succeeded', recovers_operation_id: id },
+						{ id, state: 'failed', error_code: NO_PROGRESS_CODE },
+					])
+					expect(f.mode('application')?.mode).toBe('open')
+					expect(f.mode(clone)?.mode).toBe('inspect')
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+					expect(await recoveryTarget(f.b, TARGET)).toBeNull()
+					expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: 'application' })
+					// Nothing is stuck: another restore starts.
+					f.fake.fault = () => undefined
+					expect(await f.drive(await f.start())).toMatchObject({ result: 'succeeded' })
+				})
+			}
+
+			test('one answered step starts the count again, also when the pass that recorded it died', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				let last = false
+				let answered = false
+				f.fake.fault = (sent) => {
+					if (!verifiesClone(sent, clone)) return undefined
+					if (!last) return 'down'
+					if (answered) throw new Crash()
+					answered = true
+					return undefined
+				}
+				for (let pass = 0; pass < 12; pass++) await f.drive(id)
+				last = true
+				await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+				expect(await f.restoreRow()).toMatchObject({ stalled_passes: 12 })
+				last = false
+				for (let pass = 1; pass <= 12; pass++) {
+					expect(await f.drive(id)).toMatchObject({ result: 'interrupted', operation: { id } })
+					expect(await f.restoreRow()).toMatchObject({ stalled_passes: pass })
+				}
+				f.fake.fault = () => undefined
+				expect(await f.drive(id)).toMatchObject({ operation: { kind: 'recovery', state: 'succeeded' } })
+			})
+
+			test('a dump that begins only in the last pass allowed goes on', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				let down = 'begin'
+				f.fake.fault = (sent) => sent.op === 'export' && sent.step === down ? 'down' : undefined
+				for (let pass = 0; pass < 12; pass++) await f.drive(id)
+				down = 'part'
+				await f.drive(id)
+				expect(await f.restoreRow()).toMatchObject({ stalled_passes: 12 })
+				f.fake.fault = () => undefined
+				expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { id, kind: 'restore' } })
+			})
+
+			test('a dump that starts again every other pass, and never records a part, does not count as progress', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				let begun = false
+				let refused = false
+				f.fake.fault = (sent) => {
+					if (sent.op !== 'export') return undefined
+					if (sent.step === 'part' || refused) return 'down'
+					if (begun) {
+						begun = false
+						refused = true
+						return { refused: 'ledger_mismatch' }
+					}
+					begun = true
+					return undefined
+				}
+				let passes = 0
+				for (; passes < 30 && (await f.operations())[0]?.kind === 'restore'; passes++) {
+					refused = false
+					await f.drive(id)
+				}
+				expect(passes).toBeLessThan(20)
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'succeeded' }, { id, error_code: NO_PROGRESS_CODE }])
+				expect(f.mode('application')?.mode).toBe('open')
+			})
+
+			test('a pass that died once the original was open leaves the same reason to the next one', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				f.fake.fault = (sent) => verifiesClone(sent, clone) ? 'down' : undefined
+				for (let pass = 0; pass <= 12; pass++) await f.drive(id)
+				const died = spyOn(f.b.repositories.dataOperations, 'fail').mockImplementationOnce(() => Promise.reject(new Crash()))
+				await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+				died.mockRestore()
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'running', step: 'open' }, { id, state: 'running' }])
+				expect(f.mode('application')?.mode).toBe('open')
+				await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'succeeded' }, { id, state: 'failed', error_code: NO_PROGRESS_CODE }])
+			})
+
+			test('a restore that gets one answer in each pass never comes near the limit', async () => {
+				const f = await open()
+				await f.deployFirst()
+				f.fake.parts = 8
+				f.fake.deferred = new Set([2, 5])
+				const id = await f.start()
+				let answers = 0
+				// A resumed dump sends its `begin` again, which records nothing.
+				f.fake.fault = (sent) => {
+					if ((sent.op === 'export' || sent.op === 'import') && sent.step !== 'begin') answers++
+					return undefined
+				}
+				const counts: number[] = []
+				while ((await f.operations())[0]?.state === 'running' && counts.length < 100) {
+					answers = 0
+					await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider, passSpent: () => answers > 0 })
+					counts.push((await f.restoreRow())?.stalled_passes ?? 0)
+				}
+				expect(await f.operations()).toMatchObject([{ id, state: 'succeeded' }])
+				expect(counts.length).toBeGreaterThan(25)
+				expect(Math.max(...counts)).toBeLessThanOrEqual(1)
+			})
+
+			test('a restore a person resumed has its own hour, and is then opened past through the resumption', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				f.fake.fault = (sent) => verifiesClone(sent, clone) ? 'down' : undefined
+				for (let pass = 0; pass <= 12; pass++) await f.drive(id)
+				expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'resume', actor: 'user:ops' })).toMatchObject({ kind: 'started' })
+				const pass = async () => await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+				for (let passes = 0; passes < 12; passes++) await pass()
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'running', actor: 'user:ops' }, { id, state: 'running' }])
+				await pass()
+				expect(await f.operations()).toMatchObject([
+					{ kind: 'recovery', state: 'succeeded', actor: 'schedule' },
+					{ kind: 'recovery', state: 'failed', error_code: NO_PROGRESS_CODE },
+					{ id, state: 'failed', error_code: NO_PROGRESS_CODE },
+				])
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test('an original that does not answer its opening is opened by a later pass, with the same reason', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				f.fake.fault = (sent) => verifiesClone(sent, clone) ? 'down' : undefined
+				for (let pass = 0; pass <= 12; pass++) await f.drive(id)
+				f.fake.fault = () => 'down'
+				expect(await f.drive(id)).toMatchObject({ result: 'interrupted', operation: { kind: 'recovery', state: 'running' } })
+				f.fake.fault = () => undefined
+				await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'succeeded' }, { id, state: 'failed', error_code: NO_PROGRESS_CODE }])
+				expect(f.mode('application')?.mode).toBe('open')
+			})
+
+			test('a restore whose clone may already serve is left to a person', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				f.fake.fault = (sent) => sent.op !== 'export' && f.mode(clone)?.mode === 'open' && sent.object === clone ? 'down' : undefined
+				for (let pass = 0; pass < 20; pass++) await f.drive(id)
+				expect(await f.operations()).toMatchObject([{ id, kind: 'restore', state: 'running' }])
+				expect(await f.restoreRow()).toMatchObject({ stalled_passes: 0 })
+			})
+		})
 
 		test('a restore whose verification takes longer than a pass ends', async () => {
 			const f = await open()
