@@ -1043,6 +1043,34 @@ is re-run. Turning the setting on moves nothing, so the first stage that binds a
 that needs an exception. Push a change of the jurisdiction while no application deploy or database export runs: the runner looks
 for a run in the jurisdiction it holds now, so Control would record one in flight as failed although it may still finish.
 
+**Never take the platform of such an installation back below 0.9.0-dev.114**, the first release that knows the setting,
+also after the setting ended. An older one ignores the file and its workflow still passes: it creates new, empty buckets
+outside for the run logs, the copies of mail and the Operations payloads, and writes there from then on. Backups of
+applications in `eu` fail until the platform is back. Deploy no application on it. Where the run log bucket lies in `eu`,
+most deploys fail, but an environment without a succeeded deploy gets through. Where that bucket lies outside under an
+exception, every deploy may get through, and an application whose data is in `eu` then runs on a new, empty database
+outside.
+
+If it happened, these steps follow from the code and were not tried on an account:
+
+1. Start no deploy. Set `fabrika.ref` to 0.9.0-dev.114 or later again, with `data-jurisdiction.json` still in the
+   repository. The run refuses each bucket the older release created, one stage at a time.
+2. Look for a bucket of the same name in `eu` (`wrangler r2 bucket list --jurisdiction eu`; without the flag it lists the
+   ones outside). Only a bucket that exists in both places was created by the older release. One without a twin is the
+   original: never delete it. Copy every object of the one outside, under its key, into the one in `eu`, and check the
+   copy. Control's database already names these objects, and later deploys read some of them.
+3. Copy once more what is new, delete the bucket outside and run the workflow again at once: until it passes, the older
+   release may still write there, and what it writes after the copy is lost. An exception does not help, because the
+   deploy state records the bucket in `eu`.
+4. An application first deployed on the older release has only what lies outside. Keep its stores, and write exceptions for
+   its files bucket, for the environment's objects (`durable_object:<app>@<env>`) and for whatever else the refusal names.
+5. An application whose data was in `eu` and that was deployed on the older release anyway is refused, whatever the
+   exceptions say. No supported step brings it back yet: delete nothing of it.
+
+After the setting ended (`"jurisdiction": null`) the run refuses no bucket: it passes and binds the ones in `eu` again,
+and what the older release wrote stays outside. Run it first, then copy each bucket as in step 2 and delete the one
+outside. Step 4 then needs no exceptions, and step 5 holds.
+
 **Where the data lies** is shown in the console under **Settings → Data jurisdiction** and by
 `fabrika platform jurisdiction`: the setting, each exception with its reason, author and last day, and every D1 database,
 R2 bucket, queue and KV namespace under the installation's names, with what each application's Worker binds besides and
@@ -1054,7 +1082,8 @@ exceptions its environments rely on.
 
 The setting says where data is **stored**. It does not cover processing (requests are served from the data centre nearest
 the visitor), the ids of Durable Objects, which Cloudflare logs outside, code, secrets and static files, what an
-application sends elsewhere itself, or who may be compelled to hand data over.
+application sends elsewhere itself, or who may be compelled to hand data over. An application whose code goes around the
+framework can open a Durable Object outside, and Fabrika does not notice.
 
 An exception ends with its `until` day (UTC), and from 30 days before it every deploy ends with a notice. The refusal names the
 resource as the exception has to: `r2_bucket:prod-notes-files`. An installation without the setting asks for nothing and
