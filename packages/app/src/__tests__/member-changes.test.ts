@@ -9,10 +9,10 @@ import { BootError, type JobRunResult, MEMBER_CHANGES_JOB, type MemberChange, ty
 import { testKit } from '@fabrika/app/testing'
 import type { IamMembershipBinding } from '@fabrika/auth'
 import type { MemberAccess, MemberChangesInput, MemberChangesResult, MembershipFailure } from '@fabrika/auth-core'
-import { memberChangesJob } from '@fabrika/auth-core'
+import { memberChangesJob, OPS_IMPORT_BOOKKEEPING_TABLES } from '@fabrika/auth-core'
 import { applicationSchema, type Database, scoped } from '@fabrika/db'
 import { dataAccessOf, frameworkTablesOf } from '@fabrika/db/framework'
-import { FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
+import { FRAMEWORK_MIGRATIONS, MEMBER_CURSOR_TABLE, MEMBER_STATES_TABLE } from '@fabrika/db/migrations'
 import { openPostgres } from '@fabrika/db/postgres'
 import { testDatabase } from '@fabrika/db/testing-sqlite'
 import { SQL } from 'bun'
@@ -348,6 +348,16 @@ for (const driver of drivers) {
 			expect(iam.asked).toEqual([])
 			expect(await exec('select * from fabrika_member_states')).toEqual([])
 			expect(await exec('select * from fabrika_member_cursor')).toEqual([])
+		})
+
+		test('what the reading records is bookkeeping of the framework, so an application nobody used yet still takes an import', async () => {
+			const { iam, read } = scripted()
+			iam.add('ann')
+			await read()
+			for (const table of [MEMBER_CURSOR_TABLE, MEMBER_STATES_TABLE]) {
+				expect(await exec(`select 1 as one from ${table}`)).toHaveLength(1)
+				expect(OPS_IMPORT_BOOKKEEPING_TABLES).toContain(table)
+			}
 		})
 
 		test('the declaration needs the IAM transport, or the application does not boot', () => {
