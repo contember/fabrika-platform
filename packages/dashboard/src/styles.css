@@ -1704,10 +1704,10 @@ a.instrument:hover .instrument-value {
 	margin-block: 0 var(--s-section);
 }
 
-/* With "Waiting for you" leading, five tiles: one row on a laptop, three over two where that gets narrow. The columns
-   are as wide as their notes are long, so each note keeps to one line. */
+/* With "Waiting for you" leading, five tiles: one row of equal columns on a laptop, three over two where that gets
+   narrow. A long note wraps. */
 .ov-readings-five {
-	grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.13fr) minmax(0, 1.02fr) minmax(0, 0.87fr) minmax(0, 0.78fr);
+	grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 @media (max-width: 1280px) {
