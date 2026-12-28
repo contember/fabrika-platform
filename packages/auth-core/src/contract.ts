@@ -1187,6 +1187,64 @@ export interface TablePolicyArtifact {
 	 * A reader that ignores it reaches less, never more.
 	 */
 	readonly access?: Readonly<Record<string, AccessArtifact>>
+	/**
+	 * What an open page is told of the table's changes (ADR-0106). Absent without `realtime`, so the digest stays, and for
+	 * a table nobody is told of: a view, and one that declares `live: false`.
+	 */
+	readonly live?: LiveTableArtifact
+}
+
+/**
+ * What an open page is told of a change of a table (ADR-0106), and all its triggers are made of. A topic is a stream at a
+ * node: that a row there changed, as the stream carries it.
+ */
+export interface LiveTableArtifact {
+	/** The column that names a row; `null` for a reference table, which has none. */
+	readonly key: string | null
+	/** The nodes a row lies at, outermost first. A topic names a node by its own value and those of all above it. */
+	readonly nodes: readonly { readonly dimension: string; readonly column: string }[]
+	/** The column that holds a principal id: a row where it is filled is told to that person alone. */
+	readonly person: string | null
+	/** The version moves with every write: alone it is news only where none of `unless` changed. */
+	readonly version: { readonly column: string; readonly unless: readonly string[] } | null
+	readonly streams: readonly LiveStreamArtifact[]
+	/** How a row gives people access, and so whom a change of it takes something away from. Absent where it gives none. */
+	readonly access?: readonly LiveAccessArtifact[]
+}
+
+/**
+ * A row gives its person access while `when` admits it. A write after which it no longer does, or gives less, ends what the
+ * person holds open.
+ */
+export interface LiveAccessArtifact {
+	/** The column that holds the person's principal id, or, with `through`, the key of the row that does. */
+	readonly person: string
+	readonly through: { readonly table: string; readonly key: string; readonly column: string } | null
+	readonly when: ConditionArtifact | null
+	/** What the access is to: a change of one of them takes some of it away. */
+	readonly columns: readonly string[]
+	/**
+	 * What every answer to the person may be made of besides (`ctx.caller`): a change of one of them takes nothing away, and
+	 * the person's pages read again. Absent where there is none.
+	 */
+	readonly tells?: readonly string[]
+	/** When it ends by itself; an earlier end takes access away. */
+	readonly expires: string | null
+}
+
+/** The changes that everybody who holds one right learns of: of the rows it reads and the columns it reads in them. */
+export interface LiveStreamArtifact {
+	readonly name: string
+	/** The rows it carries, by their own columns; `null`: every row. */
+	readonly when: ConditionArtifact | null
+	readonly columns: readonly string[]
+	/**
+	 * `rows` carries that a row came, went, moved or changed. `published` the same of what the application shows of it,
+	 * where a new version alone is no news. `columns` only that one of them changed in a row that was there and stayed.
+	 */
+	readonly kind: 'rows' | 'published' | 'columns'
+	/** The view that says who reads the row now, whose `principal` alone is told; `null`: whoever hears the topic. */
+	readonly readers: { readonly view: string; readonly row: string; readonly principal: string } | null
 }
 
 /** An access view: its `row` column names the table's key; `principal` is compared to the caller, `member` to its nodes. */

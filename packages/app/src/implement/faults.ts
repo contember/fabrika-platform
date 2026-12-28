@@ -13,6 +13,7 @@ export const SERVER_FAULTS = {
 	push_key_missing: 'a subscription was to be recorded, and the environment holds no VAPID key to compare its key with',
 	live_unavailable:
 		'a page asked for a live connection, and this runtime has no hub, or one that does not hear its siblings; the page refreshes by the clock',
+	live_scope_too_wide: 'a query answered from more places than its page can be told of; narrow it by ctx.live.nodes or say live: false',
 	endpoint_decision_missing: "the request did not carry the proxy's endpoint decision",
 	endpoint_decision_mismatch: 'the proxy applied other rules than this version serves the endpoint with',
 	key_set_unavailable: 'the IAM key set could not be fetched; nothing was checked',

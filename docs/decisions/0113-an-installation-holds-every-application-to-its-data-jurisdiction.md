@@ -140,7 +140,8 @@ Three places. An application cannot ask for a jurisdiction, and one written in i
    object pointer and sends it with the deploy. It is one for the whole environment: only a move would need one per object. The framework asks for the object through `jurisdiction('eu')`, an unknown value throws,
    and the object refuses to start when its own
    [`ctx.id.jurisdiction`](https://developers.cloudflare.com/durable-objects/api/id/) is not the expected one. This
-   covers `FabrikaApplication`, `FabrikaService`, the jobs object of a Postgres application and the runner's own object.
+   covers `FabrikaApplication`, `FabrikaService`, `FabrikaLiveObject`, the jobs object of a Postgres application and the
+   runner's own object.
 
 One exception for the environment's objects (`durable_object:<app>@<env>`) covers all of them, the rehearsal's and the
 originals of earlier side restores included.

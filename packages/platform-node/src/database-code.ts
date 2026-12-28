@@ -3,6 +3,7 @@
 // transaction, before its commit, and `@fabrika/db`'s codegen runs it at every start. It refuses what escapes the
 // schema and any database object that no migration declares, such as one created at runtime.
 
+import { LIVE_OBJECT_PREFIX, LIVE_SEARCH_PATH } from './live-trigger-names'
 import type { DatabaseObject } from './migration-classify'
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/
@@ -29,12 +30,15 @@ const catalog = (table: string): string => `'pg_catalog.${table}'::pg_catalog.re
  * schema; and any dependency of an object of the schema on a type, function, relation, operator, operator class or
  * collation outside the schema and `pg_catalog`; a routine that shadows a `pg_catalog` name or has more than one
  * signature; a sequence other than an identity column's. Undeclared: a function, procedure or aggregate, operator,
- * trigger (a foreign key's excepted), rule, view, policy or domain that `declared` does not name. Every name is
- * qualified with `pg_catalog`, the query has no backslash, and the manifest is
- * hex text, so the session's `search_path` and `standard_conforming_strings` cannot change what it finds.
+ * trigger (a foreign key's excepted), rule, view, policy or domain that `declared` does not name. The live triggers and
+ * their functions are none of a migration: the step that installs them holds them to the contract. Theirs is the one `SET`
+ * clause that is no escape: it has them find everything in `pg_catalog`. Every name is qualified with
+ * `pg_catalog`, the query has no backslash, and the manifest is hex text, so the session's `search_path` and
+ * `standard_conforming_strings` cannot change what it finds.
  */
 export function databaseCodeQuery(schema: string, declared: readonly DatabaseObject[]): string {
 	if (!IDENTIFIER.test(schema)) throw new Error(`Invalid application schema: ${schema}`)
+	const migrated = (name: string): string => `pg_catalog.left(${name}::pg_catalog.text, ${LIVE_OBJECT_PREFIX.length}) <> '${LIVE_OBJECT_PREFIX}'`
 	// A constant, not a subquery, so the planner sizes each scan of the schema and does not reach for JIT.
 	const namespace = `'${schema}'::pg_catalog.regnamespace::pg_catalog.oid`
 	const trusted = `(SELECT oid FROM pg_catalog.pg_namespace WHERE nspname IN ('${schema}', 'pg_catalog'))`
@@ -48,7 +52,7 @@ export function databaseCodeQuery(schema: string, declared: readonly DatabaseObj
 WITH objects AS (
 	SELECT CASE p.prokind WHEN 'a' THEN 'aggregate ' WHEN 'p' THEN 'procedure ' ELSE 'function ' END || p.proname AS object
 	FROM pg_catalog.pg_proc p
-	WHERE p.pronamespace = ${namespace} AND NOT EXISTS (
+	WHERE p.pronamespace = ${namespace} AND ${migrated('p.proname')} AND NOT EXISTS (
 		SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = ${catalog('pg_proc')} AND d.objid = p.oid AND d.deptype = 'i'
 	)
 	UNION ALL
@@ -56,20 +60,20 @@ WITH objects AS (
 	UNION ALL
 	SELECT 'trigger ' || c.relname || '.' || t.tgname
 	FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
-	WHERE c.relnamespace = ${namespace} AND NOT t.tgisinternal
+	WHERE c.relnamespace = ${namespace} AND NOT t.tgisinternal AND ${migrated('t.tgname')}
 	UNION ALL
 	SELECT 'rule ' || c.relname || '.' || r.rulename
 	FROM pg_catalog.pg_rewrite r JOIN pg_catalog.pg_class c ON c.oid = r.ev_class
 	WHERE c.relnamespace = ${namespace} AND r.rulename <> '_RETURN'
 	UNION ALL
 	SELECT CASE c.relkind WHEN 'm' THEN 'materialized view ' ELSE 'view ' END || c.relname
-	FROM pg_catalog.pg_class c WHERE c.relnamespace = ${namespace} AND c.relkind IN ('v', 'm')
+	FROM pg_catalog.pg_class c WHERE c.relnamespace = ${namespace} AND c.relkind IN ('v', 'm') AND ${migrated('c.relname')}
 	UNION ALL
 	SELECT 'policy ' || c.relname || '.' || p.polname
 	FROM pg_catalog.pg_policy p JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
 	WHERE c.relnamespace = ${namespace}
 	UNION ALL
-	SELECT 'domain ' || t.typname FROM pg_catalog.pg_type t WHERE t.typnamespace = ${namespace} AND t.typtype = 'd'
+	SELECT 'domain ' || t.typname FROM pg_catalog.pg_type t WHERE t.typnamespace = ${namespace} AND t.typtype = 'd' AND ${migrated('t.typname')}
 ),
 dependents AS (
 	SELECT ${catalog('pg_class')} AS classid, c.oid AS objid,
@@ -108,7 +112,9 @@ violations AS (
 	SELECT 'function ' || p.proname || ' is SECURITY DEFINER' AS violation
 	FROM pg_catalog.pg_proc p WHERE p.pronamespace = ${namespace} AND p.prosecdef
 	UNION ALL
-	SELECT 'function ' || p.proname || ' has a SET clause' FROM pg_catalog.pg_proc p WHERE p.pronamespace = ${namespace} AND p.proconfig IS NOT NULL
+	SELECT 'function ' || p.proname || ' has a SET clause' FROM pg_catalog.pg_proc p
+	WHERE p.pronamespace = ${namespace} AND p.proconfig IS NOT NULL
+		AND (${migrated('p.proname')} OR p.proconfig <> ARRAY['search_path=${LIVE_SEARCH_PATH}'])
 	UNION ALL
 	SELECT 'function ' || p.proname || ' is in the language ' || l.lanname
 	FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid = p.prolang

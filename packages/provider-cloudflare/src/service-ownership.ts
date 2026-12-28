@@ -3,8 +3,9 @@
 // application deploy reads the account before any upload, and removes its own container once no service is declared
 // (ADR-0097 §7). Every read goes through the `cloudflareApi` collaborator, with no redirect followed.
 
-import { CLOUDFLARE_SERVICE_CLASS } from '@fabrika/app/build'
+import { CLOUDFLARE_LIVE_CLASS, CLOUDFLARE_SERVICE_CLASS } from '@fabrika/app/build'
 import { z } from 'zod'
+import { LIVE_SINCE } from './live-gate'
 import { accountUrl } from './oblaka-state'
 import { SERVICES_SINCE } from './service-gate'
 import { cloudflareList, cloudflareResult, type WorkerSecretsOptions } from './worker-secrets'
@@ -89,17 +90,26 @@ async function migrationTag(options: WorkerSecretsOptions, script: string, signa
 /** The number of a `vNNNN` tag the platform writes, or null for any other tag. */
 const tagNumber = (tag: string): number | null => /^v\d{4}$/.test(tag) ? Number(tag.slice(1)) : null
 
+/** The classes a release added to every application's Worker after `v0001`, in the order of their migrations. */
+const ADDED_CLASSES: readonly { readonly migration: number; readonly className: string; readonly since: string }[] = [
+	{ migration: 2, className: CLOUDFLARE_SERVICE_CLASS, since: SERVICES_SINCE },
+	{ migration: 3, className: CLOUDFLARE_LIVE_CLASS, since: LIVE_SINCE },
+]
+
 /**
- * The one-way door of the gate release (ADR-0097): a Worker that carries `v0002` has the `FabrikaService` class, which an
- * older generated entry does not export, and Cloudflare refuses a script that drops a class without a delete migration.
- * So a release below the gate is refused before any upload, naming the gate.
+ * The one-way door of a gate release (ADR-0097, ADR-0105): a Worker that carries `v0002` has the `FabrikaService` class,
+ * and one that carries `v0003` the `FabrikaLiveObject`, which an older generated entry does not export, and Cloudflare
+ * refuses a script that drops a class without a delete migration. So a release whose own last migration is `written` is
+ * refused before any upload when the Worker carries a later one, naming the release it needs.
  */
-export async function assertServiceClassKept(options: WorkerSecretsOptions, script: string, signal: AbortSignal): Promise<void> {
+export async function assertClassesKept(options: WorkerSecretsOptions, script: string, written: number, signal: AbortSignal): Promise<void> {
 	const tag = await migrationTag(options, script, signal)
 	const number = tag === null ? null : tagNumber(tag)
-	if (number === null || number < 2) return
+	if (number === null || number <= written) return
+	const added = ADDED_CLASSES.filter(({ migration }) => migration <= number).at(-1)
+	if (added === undefined) return
 	throw new Error(
-		`cloudflare: the Worker ${script} already carries the migration ${tag}, which creates ${CLOUDFLARE_SERVICE_CLASS}, so it deploys only on framework ${SERVICES_SINCE} or later; raise the application's framework pin`,
+		`cloudflare: the Worker ${script} already carries the migration ${tag}, which creates ${added.className}, so it deploys only on framework ${added.since} or later; raise the application's framework pin`,
 	)
 }
 

@@ -1,9 +1,11 @@
 // What a page may hear about (ADR-0105): a grant the application signs for one answer of one query, and the topics in
 // it as the hub sees them. Both are HMACs under the environment's `FABRIKA_LIVE_KEYS`, so the hub needs no database to
-// check a grant, and neither the hub nor the page learns the name of a table or an id.
+// check a grant, and neither the hub nor the page learns the name of a table or an id. A grant is signed under the
+// contract it was decided by as well: under another one the same person may read less.
 
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod/v4'
+import { unpackTopics } from './protocol'
 
 /** One answer's reach: whose it was, what it read, when it started reading, and until when it may be told of changes. */
 export interface LiveGrant {
@@ -19,7 +21,6 @@ export interface LiveGrant {
 /** 32 random bytes, base64url without padding. */
 const KEY = /^[A-Za-z0-9_-]{43}$/
 const TOPIC_BYTES = 8
-const TOPIC_LENGTH = 11
 const NONCE_BYTES = 12
 const TAG_BYTES = 16
 
@@ -27,23 +28,26 @@ const payloadSchema = z.object({ p: z.string(), x: z.boolean(), s: z.number(), u
 
 /**
  * The keys of `FABRIKA_LIVE_KEYS`, joined by `,`: the current one first, then each retired one that grants still in use
- * were signed with. `null` with a problem for a value that is not such a list.
+ * were signed with. `null` with a problem for a value that is not such a list. `contract` is the digest of the deployed one
+ * (`FABRIKA_CONTRACT_DIGEST`), which the application and its hub are both told.
  */
-export function readLiveKeys(value: string | undefined, problems: string[]): LiveKeys | null {
+export function readLiveKeys(value: string | undefined, contract: string | undefined, problems: string[]): LiveKeys | null {
 	const keys = value === undefined || value.trim() === '' ? [] : value.trim().split(',')
 	if (keys.length === 0) return null
 	if (!keys.every((key) => KEY.test(key)) || new Set(keys).size !== keys.length) {
 		problems.push('FABRIKA_LIVE_KEYS is not a list of 32-byte base64url keys, each key once')
 		return null
 	}
-	return new LiveKeys(keys.map((key) => Buffer.from(key, 'base64url')))
+	return new LiveKeys(keys.map((key) => Buffer.from(key, 'base64url')), contract?.trim() ?? '')
 }
 
 export class LiveKeys {
 	readonly #keys: readonly Buffer[]
+	readonly #contract: string
 
-	constructor(keys: readonly Buffer[]) {
+	constructor(keys: readonly Buffer[], contract: string) {
 		this.#keys = keys
+		this.#contract = contract
 	}
 
 	/** `names` as a grant signed now carries them. */
@@ -65,16 +69,19 @@ export class LiveKeys {
 			u: grant.until,
 			t: grant.topics.join(''),
 		})).toString('base64url')
-		return `${body}.${signature(this.#current(), body).toString('base64url')}`
+		return `${body}.${signature(this.#current(), this.#contract, body).toString('base64url')}`
 	}
 
-	/** The grant, or `null` for anything this environment did not sign. Who may use it, and until when, is the hub's. */
+	/**
+	 * The grant, or `null` for anything this environment did not sign under this contract: a deploy may take away what the
+	 * answer was decided by, and says of no person that it did. Who may use it, and until when, is the hub's.
+	 */
 	read(text: string): LiveGrant | null {
 		const [body, signed, ...rest] = text.split('.')
 		if (body === undefined || signed === undefined || rest.length > 0) return null
 		const presented = Buffer.from(signed, 'base64url')
 		const genuine = this.#keys.some((key) => {
-			const expected = signature(key, body)
+			const expected = signature(key, this.#contract, body)
 			return presented.length === expected.length && timingSafeEqual(presented, expected)
 		})
 		if (!genuine) return null
@@ -132,13 +139,6 @@ export class LiveKeys {
 	}
 }
 
-/** Topics as one string: each has the same length. */
-export function unpackTopics(packed: string): string[] {
-	const topics: string[] = []
-	for (let at = 0; at + TOPIC_LENGTH <= packed.length; at += TOPIC_LENGTH) topics.push(packed.slice(at, at + TOPIC_LENGTH))
-	return topics
-}
-
 function fingerprints(key: Buffer, names: Iterable<string>): string[] {
 	return [...names].map((name) => createHmac('sha256', key).update(`topic\0${name}`).digest().subarray(0, TOPIC_BYTES).toString('base64url'))
 }
@@ -154,6 +154,6 @@ function encrypted(key: Buffer, purpose: Purpose, text: string): string {
 	return Buffer.concat([nonce, cipher.update(text, 'utf8'), cipher.final(), cipher.getAuthTag()]).toString('base64url')
 }
 
-function signature(key: Buffer, body: string): Buffer {
-	return createHmac('sha256', key).update(`grant\0${body}`).digest()
+function signature(key: Buffer, contract: string, body: string): Buffer {
+	return createHmac('sha256', key).update(`grant\0${contract}\0${body}`).digest()
 }

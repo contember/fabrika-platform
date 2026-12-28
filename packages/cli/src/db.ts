@@ -1,9 +1,14 @@
 import { applicationMigrations as sqliteApplicationMigrations } from '@fabrika/app/build'
-import { type ApplicationTarget, CONFIG_FILE } from '@fabrika/check'
+import { type ApplicationTarget, CONFIG_FILE, readContractFiles } from '@fabrika/check'
+import { readContract, readContractSource } from '@fabrika/check/contract'
+import { applicationSchema } from '@fabrika/db'
 import { CodegenError, type GeneratedModule, generateSchema, leftOutText, SCHEMA_FILE } from '@fabrika/db/codegen'
 import { generateSqliteSchema } from '@fabrika/db/codegen-sqlite'
+import { postgresLiveTriggers } from '@fabrika/db/live-triggers'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
+import { contractLiveTables } from '@fabrika/db/tables'
+import { FABRIKA_RELEASE } from '@fabrika/operations-contract/releases'
 import {
 	APPLICATION_MIGRATION_BUNDLE,
 	ConnectionCapacityError,
@@ -11,6 +16,7 @@ import {
 	DEFAULT_MIGRATION_STATEMENT_TIMEOUT_MS,
 	definePostgresApplicationMigrations,
 	isLoopbackHost,
+	type LiveTriggersStep,
 	type PostgresApplicationMigrations,
 	postgresFailureText,
 	postgresMigrationResultMessage,
@@ -133,12 +139,40 @@ const reportable = (error: unknown): Error => {
 }
 
 /** The framework's tables, then the application's `db/migrations`, as `migrate` applies them and `codegen` checks them. */
-const applicationMigrations = (appId: string, cwd: string): PostgresApplicationMigrations =>
+const applicationMigrations = (appId: string, cwd: string, liveTriggers?: LiveTriggersStep): PostgresApplicationMigrations =>
 	definePostgresApplicationMigrations({
 		appId,
 		directory: join(cwd, MIGRATIONS_DIR),
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
+		...(liveTriggers === undefined ? {} : { liveTriggers }),
 	})
+
+/**
+ * The live triggers of the application's contract (ADR-0106), read from its source as the platform reads it. `undefined`
+ * where it cannot be read, which puts none in place: before `db codegen` the table policies may name a column the
+ * schema types do not have yet, and `fabrika-check` is what reports a contract. A release was checked when it was built, so
+ * there it is a fault, and a database with live triggers is not migrated: the migrations may take those of the release that
+ * serves with them.
+ */
+const contractLiveTriggers = (appId: string, deps: DbCommandDependencies): LiveTriggersStep | undefined => {
+	const log = (line: string): void => deps.write(`${line}\n`)
+	const release = (deps.source[FABRIKA_RELEASE] ?? '') !== ''
+	let live = false
+	try {
+		const files = readContractFiles(deps.cwd)
+		if (files === null) return release ? { functions: null, log } : undefined
+		live = readContract(files).vocabulary.realtime === true
+		const functions = live ? postgresLiveTriggers(applicationSchema(appId), contractLiveTables(readContractSource(files))) : []
+		return { functions, log }
+	} catch {
+		if (!live) return release ? { functions: null, log } : undefined
+		if (release) {
+			throw new Error('db migrate: the table policies of this release do not read, so its live triggers are not known; run fabrika-check')
+		}
+		log('db migrate: the table policies do not read, so the live triggers are not brought to the contract; run it again once fabrika-check passes')
+		return undefined
+	}
+}
 
 const migrate = async (argv: readonly string[], deps: DbCommandDependencies): Promise<void> => {
 	refuseArguments('migrate', argv)
@@ -148,7 +182,8 @@ const migrate = async (argv: readonly string[], deps: DbCommandDependencies): Pr
 			'db migrate: an application on Cloudflare migrates its own SQLite database when its Durable Object boots (ADR-0065); there is nothing to run',
 		)
 	}
-	const migrations = applicationMigrations(required(deps.source, 'FABRIKA_APP_ID'), deps.cwd)
+	const appId = required(deps.source, 'FABRIKA_APP_ID')
+	const migrations = applicationMigrations(appId, deps.cwd, contractLiveTriggers(appId, deps))
 	const url = required(deps.source, 'FABRIKA_APP_DATABASE_URL')
 	if (target.cloudflare) assertLocalDatabase(url)
 	const files = migrations.read()

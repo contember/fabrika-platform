@@ -128,7 +128,8 @@ database cannot tell both: the proxy has no access to it, and on Cloudflare the 
 application's. A margin is simpler than a clock of our own, and it errs to one side only. A connection ended without need
 opens again and the proxy decides it anew; one left open would be of a person without access. Its price is that somebody
 who is let in again, and every page of a process that just started, gets a connection only after those 5 s, and after
-the difference of the clocks. The same margin says which changes a query may have missed.
+the difference of the clocks. The same margin says which changes a query may have missed, and it covers the clock of a
+Worker, which stands still while the Worker computes.
 
 **Two bounds hold whatever the clocks say:**
 
@@ -153,14 +154,29 @@ in 30 days:
 | What                                                                      | How much                                     | At the price, before what the plan includes |
 | ------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------- |
 | Renewals: one Worker request each                                         | 1.44 million (160 an hour per connection)    | $0.43                                       |
-| Requests to objects: the hub, the application's own (on SQLite), an alarm | up to 4.3 million                            | $0.65                                       |
-| Rows written by `setAlarm`                                                | up to 1.5 million                            | $1.50, all of it included (50 million)      |
+| Requests to objects: the hub, the application's own (on SQLite), an alarm | 3.5 million                                  | $0.53                                       |
+| Reads by the clock, until answers carry grants: one request each          | 2.16 million for each query a page shows     | $0.65                                       |
+| Rows written by `setAlarm`                                                | 0.6 million                                  | $0.60, all of it included (50 million)      |
 | Duration of the hub                                                       | a few milliseconds a call, under 10 000 GB-s | $0.13, all of it included (400 000 GB-s)    |
 
-Beyond the plan that is about half a dollar a month. An object with hibernating sockets that waits for its next alarm is
-not billed for duration, whether it has left memory yet or not, so the short period keeps nothing awake that costs
-anything. Even if it did, 10 hours a day at 128 MB are 138 000 GB-s, still within the plan. Nobody connected means no
-alarm. IAM writes nothing for a connection, and answers one mint per session every 4.5 minutes, as for any page that is
+Thirty connections share most of their alarms: 68 an hour for each of them, counted by a test, where one connection
+alone needs 320. Beyond the plan that is about half a dollar a month. An object with hibernating sockets that waits for
+its next alarm is not billed for duration, whether it has left memory yet or not, so the short period keeps nothing awake
+that costs anything. Even if it did, 10 hours a day at 128 MB are 138 000 GB-s, still within the plan. Nobody connected
+means no alarm.
+
+What the hub remembers is rows in its object: a change writes 8 of them and reads 11, however many pages listen. A query
+that is subscribed reads the changes since it was read, about 30 rows for ten of them, and one subscription frame reads
+them once for all its grants. The most it can read is the whole log, 20 000 rows for 100 grants over 10 000 changes, in
+15 ms on local workerd. The plan includes 50 million rows written a month and 25 billion read.
+
+**It is meant for some hundred open pages that show the same thing.** Every page that shows what changed reads it again
+within 100 ms, and once a second while the changes go on: a hundred pages are a hundred requests in that time, a thousand
+are a thousand a second for as long as somebody writes. A read that got no answer is left to the clock of 15 s, so a server
+that has too much to do gets no more of it from the changes. For more pages than that the reads would have to be spread
+over a longer time, which nothing does yet.
+
+IAM writes nothing for a connection, and answers one mint per session every 4.5 minutes, as for any page that is
 being used. An application with a rule for its people reads their row with each renewal.
 
 ### Who is external
@@ -181,10 +197,15 @@ The connections of an environment end in one place, the hub: one module that kno
 and a clock by an adapter.
 
 - **On Cloudflare** it is a Durable Object of its own, one per environment, with hibernating sockets, so an open
-  connection costs nothing while nothing happens. Pings are answered without waking it. Its class and binding are created
-  for every application, as the private service's are (ADR-0097), because a conditional migration would renumber the ones
-  after it. The object of a SQLite application is not involved: it admits the handshake and its Worker opens the socket
-  at the hub, so a connection never keeps the object with the data awake.
+  connection costs nothing while nothing happens. Pings are answered without waking it. Its class (`FabrikaLiveObject`)
+  and binding are created for every application from the gate release on (`LIVE_SINCE`, a `releaseFrom` gate), as the
+  private service's are (ADR-0097), because a conditional migration would renumber the ones after it. An object nobody
+  calls is never created. The object of a SQLite application is not involved: it admits the handshake and its Worker
+  opens the socket at the hub, so a connection never keeps the object with the data awake. The hub answers only a call
+  with the environment's hop secret, which its own Worker holds. It lies in the environment's data jurisdiction, as the
+  application's other objects do (ADR-0113), because it keeps who was connected and when. Sockets survive a deploy here,
+  so an object that starts with another release than it last ran as sends its pages to connect again: only a new
+  connection tells a page the release. On Bun the process ends with the deploy, which does the same.
 - **On Bun** it runs in the serving process. Containers of one application tell each other of a change, a renewal and a
   removed person with `pg_notify`; an application on SQLite has one process and tells nobody. Any role that may connect
   to the database can listen and send there, so every message is sealed with the environment's key. The line takes two of
@@ -228,8 +249,10 @@ minutes. When it cannot tell, it says so and the page loads its visible queries 
 **What a page learns does not depend on changes it may not see.** Every frame with an id carries it encrypted anew, so a
 page cannot tell whether two of them name the same change, which would say that nobody did anything in between. Whether
 the hub still knows what a page missed is decided by how long it was away, never by what happened meanwhile. One thing
-remains: more than 10 000 changes or 100 000 topics within 10 minutes, whoever's they were, also end in reading again. An
-external person gets no id at all, and their page reads everything again when it comes back.
+remains: more than 10 000 changes or 100 000 topics within 10 minutes, whoever's they were, also end in reading again. A
+person from outside is the exception: they are not told that the hub forgot
+([ADR-0106](0106-a-change-is-told-only-to-whoever-reads-all-of-it.md)). An external person gets no id at all, and their
+page reads everything again when it comes back.
 
 ### When there is no connection
 
@@ -239,6 +262,29 @@ whether the environment has the keys. A public page is told nothing, since its v
 A page that cannot connect refreshes its visible queries every 15 s and when its window comes back, and keeps trying. A
 blocked WebSocket, a provider without a hub and an older platform all end there. An application is never wrong without
 the connection, only slower.
+
+**A connected page keeps the same 15 s clock for what no grant covers**, since nothing else tells it of such a change
+([ADR-0106](0106-a-change-is-told-only-to-whoever-reads-all-of-it.md)). The connection also brings it the end of an access
+within the 70 s above, and the news that another release is deployed; a page that has none does not learn of a release.
+That clock is what costs most: 240 requests an hour for each query that no grant covers, or for every query of a page
+without a connection, while somebody looks at it, whether anything changed or not. A page whose contract has no `realtime`
+reads nothing by it. All it does more than before is to ask again for its browser config when that read failed.
+
+**A page that learns that its access ended drops everything it read**, also what no view shows, and asks again for what
+a view does. It learns that from a refused renewal, from a renewal of a connection that is no longer its own, as after
+another person signed in, and from the hub's `removed`, after which it waits out the margin of the clocks before it
+connects again. Nobody renews anything for a page without a connection, so it asks for the caller document: once it has
+one again, before each round of the clock until then, and when its person comes back to it. That is one small request
+more every 15 s for a page that polls. Refused as `removed` again, without a connection between, as when the clocks
+differ by more than that margin, it reads and waits longer each time: emptied each time, it would show nothing for as
+long as they differ. A request without an answer is none of these: a page keeps what it shows through a network that
+fails, and beside a refusal that says nothing of the person, as of an input that a new release takes no more. Only a
+refusal of the person, or a row that is gone, takes away what a query showed. A person who has more than 20 pages open
+keeps the ones they look at: a page whose place was taken comes back for it when it is looked at.
+
+**An application whose page keeps what it read in a store of its own starts the same connection** with `connectLive` of
+`@fabrika/app/client`, and says how that store reads again and how it drops everything. When either happens is not its to
+decide. `FabrikaProvider` does the same for the queries of the hooks.
 
 ## Consequences
 
@@ -268,6 +314,11 @@ the connection, only slower.
    refuses every form it does not know.
 
 No variable, no generated installation file and no provider state changes with the first two.
+
+**On Cloudflare the gate release is a one-way door for every application that deploys it**, with `realtime` or without,
+as the services' one was: `v0003` creates `FabrikaLiveObject`, which an older generated entry does not export, and
+Cloudflare refuses a script that drops a class. The deployer refuses such a pin before any upload and names the release
+it needs. Rolling back within the releases that have the class is not affected.
 
 ## Alternatives considered
 

@@ -35,6 +35,7 @@ import {
 	sha256Hex,
 } from '@fabrika/auth-core'
 import type { SqliteValue } from '@fabrika/db/sqlite'
+import { LIVE_OBJECT_PREFIX } from '@fabrika/platform-node/sql'
 import { crc32, deflateRawSync } from 'node:zlib'
 import appPackage from '../../package.json' with { type: 'json' }
 import { jsonResponse } from '../errors.js'
@@ -550,14 +551,17 @@ function text(value: SqliteValue | undefined): string {
 
 const SCHEMA_TYPES: readonly OpsDumpSchemaEntry['type'][] = ['table', 'index', 'trigger', 'view']
 
-/** Every `sqlite_schema` entry with SQL of a dumped table, ordered by type and name, which no history changes. */
+/**
+ * Every `sqlite_schema` entry with SQL of a dumped table, ordered by type and name, which no history changes. A live
+ * trigger is left out: no migration makes it, and the boot after an import puts the contract's in place.
+ */
 function schemaEntries(storage: Storage): OpsDumpSchemaEntry[] {
 	const entries: OpsDumpSchemaEntry[] = []
 	for (const row of rowsOf(storage, 'SELECT type, name, tbl_name, sql FROM main.sqlite_schema WHERE sql IS NOT NULL')) {
 		const type = SCHEMA_TYPES.find((candidate) => candidate === row['type'])
 		const name = text(row['name'])
 		const table = text(row['tbl_name'])
-		if (type !== undefined && dumped(name) && dumped(table)) {
+		if (type !== undefined && dumped(name) && dumped(table) && !(type === 'trigger' && name.startsWith(LIVE_OBJECT_PREFIX))) {
 			entries.push({ type, name, table, sql: text(row['sql']) })
 		}
 	}

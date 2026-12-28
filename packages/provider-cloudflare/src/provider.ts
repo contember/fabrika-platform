@@ -3,6 +3,8 @@ import {
 	CLOUDFLARE_APPLICATION_CLASS,
 	CLOUDFLARE_DATABASE_BINDING,
 	CLOUDFLARE_FILES_BINDING,
+	CLOUDFLARE_LIVE_BINDING,
+	CLOUDFLARE_LIVE_CLASS,
 	CLOUDFLARE_SERVICE_BINDING,
 	CLOUDFLARE_VERSION_BINDING,
 	type ContractCheck,
@@ -32,6 +34,7 @@ import {
 	FABRIKA_FILE_RETENTION_DAYS,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
+	FABRIKA_LIVE_TRIGGERS,
 	FABRIKA_PROXY_SECRET,
 	isFrameworkVariableName,
 	isManagedCredential,
@@ -39,6 +42,8 @@ import {
 	OPS_REHEARSAL_OBJECT,
 	parseManagedEnvironment,
 } from '@fabrika/auth-core'
+import { liveStanding } from '@fabrika/db/live-triggers'
+import { contractLiveTables } from '@fabrika/db/tables'
 import {
 	APPLICATION_CODE_UPDATE_DELAY_S,
 	type DeployStepResult,
@@ -89,6 +94,7 @@ import {
 	recordsMigrationBookmark,
 	runsInObject,
 	servesAlarms,
+	servesLive,
 	servesOps,
 	servesPostgresDatabase,
 	servesRawSql,
@@ -123,7 +129,7 @@ import { assertResourcesOwned } from './resource-ownership'
 import { CHECKOUT_INSTALL_ARGS, isWorkerName, type LocationHint, type RunnerApprovedAccess, workerTraces } from './runner-protocol'
 import { defaultReconcileSchema } from './schema'
 import { ServiceObjectBinding, type ServiceRuntime, serviceRuntime } from './service-container'
-import { assertServiceClassKept, assertServiceContainerOwned, deleteOwnServiceContainer, type ServiceContainerTarget } from './service-ownership'
+import { assertClassesKept, assertServiceContainerOwned, deleteOwnServiceContainer, type ServiceContainerTarget } from './service-ownership'
 import { type AssetMount, assetMounts, SPA_ASSETS, SPA_ASSETS_DIRECTORY, stageSpaAssets } from './spa-assets'
 import { postgresServerDirectories, THROWAWAY_POSTGRES_MAJOR, type ThrowawayPostgresOptions, withThrowawayPostgres } from './throwaway-postgres'
 import { assertApplicationWorkerKept, assertWorkersOwned, type OwnScripts } from './worker-ownership'
@@ -221,6 +227,7 @@ const PLATFORM_BINDINGS: ReadonlySet<string> = new Set([
 	CLOUDFLARE_APPLICATION_BINDING,
 	CLOUDFLARE_FILES_BINDING,
 	CLOUDFLARE_SERVICE_BINDING,
+	CLOUDFLARE_LIVE_BINDING,
 	CLOUDFLARE_VERSION_BINDING,
 	CLOUDFLARE_DATABASE_BINDING,
 ])
@@ -344,12 +351,14 @@ const applicationRuntime = (
 	version: boolean,
 	services: boolean,
 	guard: JurisdictionGuard | null,
+	live: boolean,
 ): ApplicationRuntime => ({
 	filesBucket: runFilesBucket(run),
 	crons: needsMinuteTick(contract) ? [alarms ? repairTick(run) : MINUTE_TICK] : [],
 	entry,
 	version,
 	service: services ? applicationService(run, contract, guard) : null,
+	live,
 })
 
 const applicationService = (run: ApplicationTarget, contract: ContractArtifact, guard: JurisdictionGuard | null): ServiceRuntime => {
@@ -762,6 +771,8 @@ const withApplicationRuntime = (
 			[CLOUDFLARE_APPLICATION_BINDING]: new DurableObject({ name: `${run.appId}-application`, className: CLOUDFLARE_APPLICATION_CLASS }),
 			// Second, so oblaka numbers its migration `v0002` (ADR-0097 §5).
 			...(runtime.service === null ? {} : { [CLOUDFLARE_SERVICE_BINDING]: new ServiceObjectBinding(runtime.service) }),
+			// Third, so `v0003` (ADR-0105).
+			...(runtime.live ? { [CLOUDFLARE_LIVE_BINDING]: new DurableObject({ name: CLOUDFLARE_LIVE_CLASS, className: CLOUDFLARE_LIVE_CLASS }) } : {}),
 			...application.options.bindings,
 			[CLOUDFLARE_FILES_BINDING]: filesBucketBinding(run),
 			...(runtime.version ? { [CLOUDFLARE_VERSION_BINDING]: new VersionMetadata() } : {}),
@@ -878,11 +889,20 @@ interface ServedContract {
 
 /**
  * A contract application starts only as the contract it was deployed with (ADR-0022 rule 5), so the platform writes its
- * digest. Control never hands one: `parseManagedEnvironment` refuses the name.
+ * digest. Control never hands one: `parseManagedEnvironment` refuses the name. On Postgres (`provisions`) it writes which
+ * live triggers `provision-database` puts in place beside it, since the application's own release may make others of the
+ * same contract (ADR-0106).
  */
-const contractEnvironment = (managed: ProviderManagedEnvironment, served: ServedContract | null): ProviderManagedEnvironment => {
+const contractEnvironment = (managed: ProviderManagedEnvironment, served: ServedContract | null, provisions: boolean): ProviderManagedEnvironment => {
 	if (served === null) return managed
-	return { ...managed, [FABRIKA_CONTRACT_DIGEST]: { value: served.digest, credential: isManagedCredential(FABRIKA_CONTRACT_DIGEST) } }
+	const written = {
+		[FABRIKA_CONTRACT_DIGEST]: served.digest,
+		...(provisions && served.contract.realtime === true ? { [FABRIKA_LIVE_TRIGGERS]: liveStanding(contractLiveTables(served.contract)) } : {}),
+	}
+	return {
+		...managed,
+		...Object.fromEntries(Object.entries(written).map(([name, value]) => [name, { value, credential: isManagedCredential(name) }])),
+	}
 }
 
 /**
@@ -1050,6 +1070,7 @@ interface StepDatabase {
 	 */
 	readonly written: { runtimeRole: string | null; moved: boolean }
 	readonly migrations: DatabaseMigrations
+	readonly contract: ContractArtifact
 	/** The schema marker's installation: the host of the installation's IAM issuer, absent outside an installation. */
 	readonly installation: string | undefined
 }
@@ -1153,25 +1174,25 @@ const serviceTarget = (env: StepEnv): ServiceContainerTarget => ({
 })
 
 /**
- * Before any upload: a release below the services gate does not replace a Worker that already carries the service's
- * class, and a declared service takes no container application of its name that another namespace holds (ADR-0097 §7).
+ * Before any upload: a release below a gate does not replace a Worker that already carries the class the gate's release
+ * added, and a declared service takes no container application of its name that another namespace holds (ADR-0097 §7).
  */
-const assertServiceAccount = async (env: StepEnv): Promise<void> => {
+const assertAccountTakesRelease = async (env: StepEnv): Promise<void> => {
 	const { run, bounds } = env
 	const service = bounds.application?.service ?? null
+	const live = bounds.application?.live ?? false
 	const target = serviceTarget(env)
 	if (run.dryRun) {
-		run.log(
-			service !== null && service.container !== null
-				? `  [dry-run] would check that no other namespace holds the container application ${target.container}`
-				: `  [dry-run] would check that ${target.script} does not carry the private service's class already`,
-		)
+		if (!live) run.log(`  [dry-run] would check that ${target.script} does not already carry a class of a later release`)
+		if (service !== null && service.container !== null) {
+			run.log(`  [dry-run] would check that no other namespace holds the container application ${target.container}`)
+		}
 		return
 	}
 	assertRunning(run.signal)
 	const api = { accountId: env.credentials.accountId, apiToken: env.credentials.apiToken, fetch: env.cf.cloudflareApi }
-	if (service === null) await assertServiceClassKept(api, target.script, run.signal)
-	else if (service.container !== null) await assertServiceContainerOwned(api, target, run.signal)
+	if (!live) await assertClassesKept(api, target.script, service === null ? 1 : 2, run.signal)
+	if (service !== null && service.container !== null) await assertServiceContainerOwned(api, target, run.signal)
 }
 
 /**
@@ -1395,7 +1416,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 			// outside Fabrika, and no hostname another Worker or a DNS record holds.
 			if (env.platformResources === 'refuse') {
 				await assertOwnedWorkersAndResources(env, stateNamespace(config, run))
-				await assertServiceAccount(env)
+				await assertAccountTakesRelease(env)
 				await assertOwnedDomain(env)
 			} else {
 				await assertPlatformJurisdiction(env, stateNamespace(config, run))
@@ -1456,6 +1477,7 @@ const runStep = async (spec: CloudflareStep, env: StepEnv): Promise<void> => {
 				secret: database.declared.provisioningSecret,
 				provisioningUrl: run.databaseProvisioningUrl,
 				migrations: database.migrations,
+				contract: database.contract,
 				api: { accountId: credentials.accountId, apiToken: credentials.apiToken, fetch: cf.cloudflareApi },
 				provisioner: cf.databaseProvisioner ?? platformDatabaseProvisioner,
 				dryRun,
@@ -1847,17 +1869,18 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 	const version = release !== undefined && recordsMigrationBookmark(release)
 	const services = release !== undefined && servesServices(release)
 	const longVerify = run.verifiesDump === true && opsRelease && !sizesVerifySteps(release)
+	const live = release !== undefined && servesLive(release)
 	const databaseRuntime: DatabaseRuntime | null = database === null
 		? null
 		: { name: hyperdriveConfigName(namePrefixOf(run), { app: run.appId, env: run.env }), hyperdrive: { id: null } }
 	const runtime = platformResources === 'refuse' && contract !== null && objectRuntime
 		? {
-			...applicationRuntime(run, contract, entry, alarms, version, services, guard),
+			...applicationRuntime(run, contract, entry, alarms, version, services, guard, live),
 			database: databaseRuntime,
 			...(longVerify ? { cpuMs: VERIFY_CPU_MS } : {}),
 		}
 		: null
-	const managed = withManagedEnvironment(loaded.config, proxied, run, contractEnvironment(run.managedEnvironment, served))
+	const managed = withManagedEnvironment(loaded.config, proxied, run, contractEnvironment(run.managedEnvironment, served, database !== null))
 	const identified = platformResources === 'refuse'
 		? withIamIdentity(managed.worker, appEnvironmentId(run.appId, run.env), run.iamService)
 		: managed.worker
@@ -1950,13 +1973,14 @@ export const createCloudflareDeployer = (options: CloudflareDeployerOptions) => 
 			managedValue(run.managedEnvironment, FABRIKA_IAM_ISSUER) ?? '',
 			run.signal,
 		),
-		database: databaseRuntime === null || database === null
+		database: databaseRuntime === null || database === null || contract === null
 			? null
 			: {
 				declared: database,
 				runtime: databaseRuntime,
 				written: { runtimeRole: null, moved: false },
 				migrations: await databaseMigrations(options.prebuilt, loaded.cwd, cf),
+				contract,
 				installation: markerInstallation(run),
 			},
 		notices: [],
@@ -2069,7 +2093,7 @@ export const composeLocalApplication = (options: LocalApplicationOptions): Worke
 	const served: ServedContract = { contract, digest: contractDigest(contract) }
 	const proxied = platformProxied(config.resources({ env, ...domain }), served, target, false)
 	assertNoFrameworkVariables(config, applicationWorker(proxied), target)
-	const managed = withManagedEnvironment(config, proxied, target, contractEnvironment(target.managedEnvironment, served))
+	const managed = withManagedEnvironment(config, proxied, target, contractEnvironment(target.managedEnvironment, served, false))
 	const application = applicationWorker(managed.worker)
 	const withSecrets = replaceApplicationWorker(
 		managed.worker,
@@ -2089,6 +2113,6 @@ export const composeLocalApplication = (options: LocalApplicationOptions): Worke
 			'composeLocalApplication: the contract serves SPA files; stage them first with `await stageLocalAssets(contract, <application root>)` and pass its result as `assets`',
 		)
 	}
-	const runtime = applicationRuntime(target, contract, null, true, false, true, null)
+	const runtime = applicationRuntime(target, contract, null, true, false, true, null, true)
 	return withManifestVariable(withApplicationRuntime(connected, target, runtime, false, spaAssets))
 }

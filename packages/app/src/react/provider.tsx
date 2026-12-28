@@ -5,9 +5,11 @@
 
 import { createContext, type ReactNode, useContext, useEffect, useState } from 'react'
 import { z } from 'zod/v4'
-import { type PageCaller, parsePageCaller } from '../client/caller'
+import { type PageConfig, withPageConfig } from '../client/browser-config'
+import { type PageCaller, PagePerson, parsePageCaller, type WhosePage } from '../client/caller'
 import { attachmentAt, type ClientNode, clientNodeOf, type DownloadedFile, downloadFile } from '../client/contract'
-import { startErrorReporting } from '../client/error-reporting'
+import { installErrorReporting, reportingTargetOf } from '../client/error-reporting'
+import { browserPorts, LiveClient } from '../client/live'
 import { RpcError, type RpcFetch } from '../client/transport'
 import { BROWSER_CONFIG_FILE, joinPath, PAGE_CALLER_FILE } from '../contract/defaults'
 import { zodSchemaOf } from '../schema/data-schema'
@@ -19,31 +21,91 @@ export type CallerState =
 	| { readonly status: 'ready'; readonly caller: PageCaller }
 	| { readonly status: 'error'; readonly error: FabrikaError }
 
-/** The caller document, read once per provider when a view first asks for it. */
+/** How long the caller document may take. */
+const ANSWER_MS = 10_000
+
+/** What `PagePerson` learns from: `null` for a refusal, `undefined` for no answer. */
+function documentOf(state: CallerState): PageCaller | null | undefined {
+	if (state.status === 'ready') return state.caller
+	return state.status === 'error' && (state.error.kind === 'unauthenticated' || state.error.kind === 'forbidden') ? null : undefined
+}
+
+/**
+ * The caller document, read when a view first asks for it, and again when the page may be another person's
+ * (`client/live.ts`).
+ */
 export class CallerSource {
 	state: CallerState = { status: 'loading' }
 	#started = false
+	#reads = 0
 	readonly #listeners = new Set<() => void>()
+	readonly #person = new PagePerson()
 
 	constructor(private readonly url: string, private readonly fetch: RpcFetch) {}
 
 	subscribe(listener: () => void): () => void {
 		this.#listeners.add(listener)
-		if (!this.#started) {
-			this.#started = true
-			void this.#load()
-		}
+		this.start()
 		return () => this.#listeners.delete(listener)
 	}
 
+	/** Reads them, unless that began before. */
+	start(): void {
+		if (this.#started) return
+		this.#started = true
+		void this.#load()
+	}
+
+	/** Forgets the caller, and reads them again when a view asked for them before. */
+	wipe(): void {
+		if (!this.#started) return
+		this.#publish({ status: 'loading' })
+		void this.#load()
+	}
+
+	/**
+	 * Asks for a caller the last read did not bring: one failure would hide what they may do until a reload, and the next
+	 * document to come would count as another person's. `again` asks also when the sign-in was missing, as
+	 * `QueryStore.refresh` does.
+	 */
+	async refresh(again: boolean): Promise<void> {
+		if (this.state.status === 'error' && (again || this.state.error.kind !== 'unauthenticated')) await this.#load()
+	}
+
 	async #load(): Promise<void> {
-		this.state = await this.#read()
+		const read = ++this.#reads
+		const learned = this.#person.begins()
+		const state = await this.#read()
+		learned(documentOf(state))
+		if (read === this.#reads) this.#publish(state)
+	}
+
+	/**
+	 * Reads the caller again behind the view and answers whose the page is (`LiveQueries.whose`). Another person is shown
+	 * only once what the page holds of the one before is gone.
+	 */
+	async whose(): Promise<WhosePage> {
+		const read = this.#reads
+		const learned = this.#person.asks()
+		const state = await this.#read(AbortSignal.timeout(ANSWER_MS))
+		const whose = learned(documentOf(state))
+		if ((whose === 'same' || whose === 'signed in') && read === this.#reads) {
+			// An older read says nothing any more.
+			this.#reads++
+			if (JSON.stringify(state) !== JSON.stringify(this.state)) this.#publish(state)
+		}
+		return whose
+	}
+
+	#publish(state: CallerState): void {
+		this.state = state
 		for (const listener of [...this.#listeners]) listener()
 	}
 
-	async #read(): Promise<CallerState> {
+	/** The first read goes without a `signal`: the one of a test's DOM is none that the runtime's `Request` takes. */
+	async #read(signal?: AbortSignal): Promise<CallerState> {
 		try {
-			const response = await this.fetch(this.url, { credentials: 'same-origin' })
+			const response = await this.fetch(this.url, { credentials: 'same-origin', ...(signal === undefined ? {} : { signal }) })
 			if (!response.ok) {
 				return {
 					status: 'error',
@@ -60,6 +122,8 @@ export class CallerSource {
 export interface Fabrika {
 	readonly store: QueryStore
 	readonly caller: CallerSource
+	/** How the page learns of changes (ADR-0105); it does nothing until it is started. */
+	readonly live: LiveClient
 	/** The call of `procedure` on the provider's client of its mount. */
 	target(procedure: unknown, hook: string): ResolvedProcedure
 	/** The download of attachment `procedure` on the provider's client of its mount; `save: false` only fetches it. */
@@ -118,9 +182,22 @@ function fabrika(clients: readonly object[], spa: string, fetch: RpcFetch): Fabr
 		if (client === undefined) throw new Error(`${hook}: the FabrikaProvider holds no client of mount '${mount}'`)
 		return client
 	}
+	const store: QueryStore = new QueryStore(toFabrikaError, (key, more) => live.reading(key, more))
+	const caller = new CallerSource(joinPath(spa, PAGE_CALLER_FILE), fetch)
+	const live = new LiveClient({
+		refresh: (again, due) => store.refresh(again, due),
+		wipe() {
+			store.wipe()
+			caller.wipe()
+		},
+		drop: (key) => store.drop(key),
+		whose: () => caller.whose(),
+		named: (again) => caller.refresh(again),
+	})
 	return {
-		store: new QueryStore(toFabrikaError),
-		caller: new CallerSource(joinPath(spa, PAGE_CALLER_FILE), fetch),
+		store,
+		caller,
+		live,
 		attachment(procedure, hook, save = true) {
 			const at = attachmentAt(procedure)
 			if (at === null) throw new Error(`${hook} takes an attachment procedure of a client createClient or createGroupClient made`)
@@ -138,8 +215,8 @@ function fabrika(clients: readonly object[], spa: string, fetch: RpcFetch): Fabr
 			return {
 				id: idOf(node),
 				node,
-				run: async (input) => {
-					const answer: unknown = await Reflect.apply(call, undefined, [validated(node, input)])
+				run: async (input, options) => {
+					const answer: unknown = await Reflect.apply(call, undefined, [validated(node, input), options])
 					return answer
 				},
 			}
@@ -162,25 +239,42 @@ export interface FabrikaProviderProps {
 	 * serves at `<spa>/__fabrika-config.json`; `true` by default. Without a DSN nothing is reported.
 	 */
 	readonly reportErrors?: boolean
+	/**
+	 * Learn that something the page shows changed, as the same browser config says: over a live connection, and by reading
+	 * the visible queries every 15 s. Only a contract with `realtime` serves it. As `reportErrors` by default, so a page
+	 * that turned the reports off and wants it says `live`.
+	 */
+	readonly live?: boolean
 	readonly children?: ReactNode
 }
 
-export function FabrikaProvider({ clients, spa = '/', fetch: fetchGiven, reportErrors = true, children }: FabrikaProviderProps): ReactNode {
+export function FabrikaProvider(
+	{ clients, spa = '/', fetch: fetchGiven, reportErrors = true, live = reportErrors, children }: FabrikaProviderProps,
+): ReactNode {
 	const [send] = useState<RpcFetch>(() => fetchGiven ?? ((input, init) => fetch(input, init)))
-	const [value] = useState(() => fabrika(clients, spa, send))
+	const [value] = useState(() => {
+		const made = fabrika(clients, spa, send)
+		// The screens read before the config is here.
+		if (live && typeof window !== 'undefined' && clients.some((client) => clientNodeOf(client)?.realtime === true)) {
+			made.live.expect(browserPorts(window, send))
+		}
+		return made
+	})
 	useEffect(() => {
-		if (!reportErrors || typeof window === 'undefined') return
-		let stopped = false
-		let uninstall: (() => void) | null = null
-		void startErrorReporting(joinPath(spa, BROWSER_CONFIG_FILE), send, window).then((installed) => {
-			if (stopped) installed?.()
-			else uninstall = installed
+		if (!(reportErrors || live) || typeof window === 'undefined') return
+		const cancel = withPageConfig(joinPath(spa, BROWSER_CONFIG_FILE), send, (config: PageConfig) => {
+			const target = reportErrors ? reportingTargetOf(config) : null
+			const uninstall = target === null ? null : installErrorReporting(window, target, send)
+			if (live) value.live.start(config, browserPorts(window, send))
+			// Whose page it is to begin with.
+			if (live && config.live !== undefined) value.caller.start()
+			return () => uninstall?.()
 		})
 		return () => {
-			stopped = true
-			uninstall?.()
+			cancel()
+			value.live.stop()
 		}
-	}, [reportErrors, spa, send])
+	}, [reportErrors, live, spa, send, value])
 	return <FabrikaContext.Provider value={value}>{children}</FabrikaContext.Provider>
 }
 

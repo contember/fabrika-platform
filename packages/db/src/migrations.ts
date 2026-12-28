@@ -23,6 +23,7 @@ export const PUSH_SUBSCRIPTIONS_TABLE = 'fabrika_push_subscriptions'
 export const NOTIFICATIONS_TABLE = 'fabrika_notifications'
 export const NOTIFICATION_READS_TABLE = 'fabrika_notification_reads'
 export const SIGN_OUTS_TABLE = 'fabrika_sign_outs'
+export const LIVE_CHANGES_TABLE = 'fabrika_live_changes'
 /** The function an application's last adoption migration calls with the name of a file collection it adopted. */
 export const FILES_RELEASE_FUNCTION = 'fabrika_files_release'
 /**
@@ -410,6 +411,20 @@ CREATE TABLE ${SIGN_OUTS_TABLE} (
 	CONSTRAINT ${SIGN_OUTS_TABLE}_outcome CHECK (confirmed_at IS NULL OR refused IS NULL)
 );
 CREATE INDEX ${SIGN_OUTS_TABLE}_requested_at ON ${SIGN_OUTS_TABLE} (requested_at);
+`,
+	}),
+	Object.freeze({
+		name: '0019_live_changes.sql',
+		sql: `-- What a transaction changed, for the open pages (ADR-0106): each topic once, written by the triggers of a contract with
+-- realtime and deleted once the pages were told. Empty in any other application.
+CREATE TABLE ${LIVE_CHANGES_TABLE} (
+	tx XID8 NOT NULL,
+	topic TEXT COLLATE "C" NOT NULL,
+	at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+	PRIMARY KEY (tx, topic)
+);
+-- Whose access ended is looked for before every change that is told.
+CREATE INDEX ${LIVE_CHANGES_TABLE}_ends ON ${LIVE_CHANGES_TABLE} (tx) WHERE substr(topic, 1, 1) = '-';
 `,
 	}),
 ])

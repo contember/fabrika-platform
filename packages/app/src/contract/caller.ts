@@ -130,6 +130,11 @@ function refusalOf(rule: unknown): CallerRefusal | null {
 	return null
 }
 
+/** What of a person's row decides whether `callerRefusal` refuses them. */
+export const callerColumns = (declaration: CallerDeclaration): readonly string[] => [
+	...new Set((declaration.refuse ?? []).map(({ column }) => column)),
+]
+
 /** The message of the refusal the row meets, first match first, or `null` when it meets none. */
 export function callerRefusal(declaration: CallerDeclaration, row: Readonly<Record<string, unknown>>): string | null {
 	for (const rule of declaration.refuse ?? []) {

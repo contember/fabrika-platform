@@ -104,15 +104,20 @@ src/
   cloudflare/         what @fabrika/app/cloudflare runs (ADR-0065)
     application.ts    FabrikaApplication, the environment's one Durable Object: verifies the hop, migrates its SQLite,
                       boots the application once per isolate, serves requests, the alarm and the repair tick; registerApplication
+    bound-object.ts   a named object of a bound namespace, in the environment's jurisdiction and with its location hint
     bindings.ts       the bindings the object boots with, read structurally: IAM (keys, membership, workload tokens),
                       ASSETS (a mount's index for a path that names no file), FABRIKA_CONNECT_<IMPORT>
     r2-files.ts       r2FileObjectStore: the FileObjectStore port over the FABRIKA_FILES bucket (conditional puts,
                       multipart above R2_PART_BYTES, the etag as the version)
     names.ts          the class and binding names the provider shares: FabrikaApplication, FABRIKA_APPLICATION,
                       FABRIKA_FILES, ASSETS, FABRIKA_VERSION, FabrikaService, FABRIKA_SERVICE, FabrikaServiceEgress,
-                      FABRIKA_DATABASE (the Hyperdrive binding of an application on Postgres)
+                      FABRIKA_DATABASE (the Hyperdrive binding of an application on Postgres), FabrikaLiveObject,
+                      FABRIKA_LIVE
     worker.ts         what both Cloudflare Workers share: the proxy secret, the object's name and location hint, the
                       bundled artifact's statics
+    live.ts           the hub of the live connections (ADR-0105): FabrikaLiveObject, one per environment, with hibernating
+                      sockets and its log in its own SQLite; bindingLive, the port `boot` calls it through;
+                      withLiveSocket, which gives an admitted handshake its socket in the Worker
     postgres-runtime.ts  the Postgres Worker's and job object's shared half: the isolate's boot, one postgres.js
                       client per event (connectHyperdrive), the wake notice
   cloudflare-postgres.ts  @fabrika/app/cloudflare-postgres: createPostgresContractWorker (the Worker serves every
@@ -154,6 +159,7 @@ src/
     clocks.ts         ClockWatch: says in the log that a clock is far from this one's
     log.ts            what a page that comes back missed: ChangeLog, and MemoryChangeLog
     line.ts           LiveLine: what the processes of one environment tell each other, sealed, and whether it carries
+    telling.ts        LiveTeller: what a transaction wrote down, told to the hub after its commit, and what others left untold
     bun.ts            BunLive: the hub over the Bun server's own sockets
     port.ts           LivePort: what `boot` needs of a hub
   dump-file.ts        @fabrika/app/dump — dumpSqliteFile: a SQLite file's consistent dump under the object `import`,
@@ -190,20 +196,28 @@ src/
                       attachment procedure; ResultOf, InputOf
     answer.ts         readAnswer: an answer parsed with the page's own output schema, the fields it does not declare left out
     share.ts          shareKey: the key the share SPA's bootstrap kept
-    caller.ts         parsePageCaller: the caller document an SPA mount serves at <prefix>/__fabrika-me.json
+    caller.ts         parsePageCaller: the caller document an SPA mount serves at <prefix>/__fabrika-me.json; PagePerson:
+                      whether it names another person than before, who is shown nothing of theirs
     locale.ts         rememberSignInLocale: the language the next sign-in its proxy starts speaks (ADR-0077)
     rpc.ts            createRpcClient: the client of the { method, input } wire protocol (exported from the root)
-    error-reporting.ts  the page's uncaught errors as Sentry error events to the DSN of <prefix>/__fabrika-config.json
+    browser-config.ts   withPageConfig: <prefix>/__fabrika-config.json as the page reads it (not exported)
+    error-reporting.ts  the page's uncaught errors as Sentry error events to the DSN of that file
                       (not exported; FabrikaProvider starts it)
+    live.ts           LiveClient: the page's live connection and its 15 s clock (ADR-0105), over ports that a test replaces
+                      (not exported; FabrikaProvider and connectLive start it)
+    live-reads.ts     LiveReads: what the page shows, the grant of each answer, and which key a change has read again (ADR-0106)
+    connect-live.ts   connectLive: the same for a page with a store of its own, without React
     transport.ts      RpcError, the login bounce, reading the { result } / { error } envelope or a file
   react/              @fabrika/app/react — browser-safe; React is an optional peer dependency (ADR-0052)
     provider.tsx      FabrikaProvider: the clients by mount, the cache, the caller document, the page's error reporting
-                      (reportErrors); a procedure's input checked first
+                      (reportErrors) and its live connection (live); a procedure's input checked first
     hooks.ts          useQuery (keepPrevious: an offset list), useInfiniteQuery, useMutation, useAction, useDownload, useFetchFile,
                       useInvalidate, skip
     testing.ts        @fabrika/app/react/testing: installDom (happy-dom over Bun's web platform, no navigation),
                       type, controlByLabel, waitForText; happy-dom's registrator is an optional peer dependency
-    store.ts          the cache without React: entries by procedure and input, pages, sequence numbers, invalidation
+    live.ts           useLiveStatus
+    store.ts          the cache without React: entries by procedure and input, pages, sequence numbers, invalidation,
+                      refresh (behind the view, for the clock) and wipe (nothing read stays)
     errors.ts         FabrikaError: the union every refusal maps to; fieldError
     caller.tsx        useCaller and <Can> over the caller document
     types.ts          ProcedureInput, ProcedureResult, PagedProcedure: the types read off a client procedure
@@ -473,7 +487,8 @@ src/
   deleted and answered `mine: false`, as is one the table does not hold. A notifying contract does not boot without a
   `scoped(tables)` layer. The artifact parser admits exactly those three rows field for field, and only beside
   `notifications: true` and the reserved prefix. No authored path may lie under `/__fabrika`.
-- **`realtime: true` adds the rows of the live connection and nothing else** (ADR-0105, `LIVE_ROWS`): the handshake
+- **`realtime: true` adds the rows of the live connection and `tables.*.live`, what is told of each table (ADR-0106), and
+  nothing else** (ADR-0105, `LIVE_ROWS`). `contractDigest` leaves `live` out, as it is worked out of the policies. The handshake
   `GET /__fabrika/live/socket` (kind `live`) and `POST /__fabrika/live/renew`, both `human` with requirement `member`.
   It needs an SPA of signed-in people and tables. `boot` hands an admitted handshake to `BootOptions.live`; without one
   both rows are the 503 `live_unavailable` and pages refresh by the clock. **The hub sends that a topic changed, never
@@ -491,12 +506,40 @@ src/
   failure report. A grant's `from` says since when the page was told: a topic it already hears is not told again when its
   query is read anew.
 - **`ctx.live.close(person, { connection }?)` ends connections at once** (`implement/live-site.ts`), in every site that has
-  `ctx.notify`, a job's transaction included. It records; `send` tells the hub after the commit, in the background of a
-  request and beside a job, whose run ends after it and whose attempt does not count it, and never fails the site. A job in
-  a process of its own reaches the hubs over the line, which it only sends on. **The end carries the time after the
-  commit**, and the hub compares it with when the proxy decided the handshake (`isBefore`): what is not later by
+  `ctx.notify`, a job's transaction included. It records; `beforeCommit` writes a whole person down as `-#<person>`, so
+  that the teller treats it as any loss of access and it survives a hub that is away; `Invocation.commit` opens a
+  transaction for that where the site opened none. Only the end of one connection `send` tells the hub itself after the
+  commit, once. Neither fails the site, and a job's attempt does not count the time. A job in a process of its own reaches
+  the hubs over the line, which it only sends on. **The end carries the time after the commit**, and the hub compares it with when the proxy decided the handshake (`isBefore`): what is not later by
   `LIVE_LIMITS.clocksMs` ends or does not open, so neither the order nor a repetition of messages matters. Without
   `realtime` a site has no `ctx.live` at all. A test reads `kit.live.closed`.
+- **`kit.live(person)` and `kit.live.audit()`** (`testing/live.ts`) open no socket and no hub: a page there is a grant and
+  what `RecordingLive` was told since its read. `live-page.test.ts` runs the real client over the kit and the real hub.
+- **A query's answer brings its page a grant** (ADR-0106, `implement/live-query.ts`), and only a page that asks for one:
+  without `Fabrika-Connection` the answer is built as before, to the byte, which a test holds. `LiveQuery` is the
+  `ReadLog` of the site's handles; `LiveAnswers.ticket` runs after the transaction, on `data.direct()`, and nothing in it may
+  fail the query. **It signs nothing unless the release's own triggers have stood since before the query began**
+  (`LiveChanges.stoodSince`): a deploy ends everybody's access once, and what its later migrations take away nobody says. **A reason why something is not told names a table, so it goes to `liveReport` (the test kit) and the log,
+  never into the ticket.** `live` of a query stays beside its site (`withLive`, `handled.ts`), outside the artifact, since it
+  decides nothing that Control approves. Whatever a site may newly read outside its handles counts as `outside` in
+  `liveOfSite`, or its page is told that it hears of everything.
+- **A site tells what it wrote after its commit** (ADR-0106, `live/telling.ts`): `LiveSite.written` reads
+  `fabrika_live_changes` as the last statement of the transaction, `send` tells the hub fingerprints, deletes the rows and
+  then asks the views (`Telling.after`: one round at a time in a process, never again about what failed; whoever asks waits
+  for the round of its own rows alone, and a job's run not at all, only its process). Every new kind of site that commits must do both. **Whoever lost access is ended before anything is
+  published**, and the answer waits for that alone (`Telling.ended`, 2 s at most), never for `told`. `LiveChange.at` is
+  taken after the commit and before the views are asked: the hub tells nothing of a change to a person whose access ended
+  since, so never take it later. **`#publish` looks for ends right before the change, with nothing awaited in between, tells every
+  one, and rejects while one cannot be told. It tells nothing either while the triggers in the database are not those of
+  this release's deploy** (`standing`, from `FABRIKA_LIVE_TRIGGERS` where the platform put them in place), and says so
+  (`FailureReports.silent`) once that lasted ten minutes: never tell a change past it, add no exception, and keep no list of
+  them elsewhere. The promise is that nobody hears of a change whose look began after their access ended.
+  `live-rule.test.ts` puts everything that writes, tells and fails in random order and asks for it after every step; a new
+  way for access to end or a change to be told belongs into it. What the teller remembers only spares work: an isolate may
+  be gone after each request. What was not told is told by the
+  next commit or the next renewal (`rest`), each batch by itself, or the hub could not leave out the one it knows. A trigger's topic may
+  name a person, so nothing of it reaches a log. **`LivePort.publish` on Bun reaches the process's own pages over the line
+  too**, or a page would hear of a change before an end that was told first.
 - **The proxy reads the contract's endpoint table**, `contractProxyTable(artifact)` from
   `@fabrika/proxy-core/manifest`; nothing else describes an application to the proxy, and
   the strict manifest parser refuses any other form (ADR-0022 rule 3).
@@ -1544,7 +1587,8 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   reconciled from its own ledger rows (none `rolled_back`, all `committed`, else `diverged`, which only marks it).
   With files pending it puts a new record (id, the `FABRIKA_VERSION` binding's id or `null`, the bookmark, the files)
   by a conditional put, applies every pending file of both bundles in one `transactionSync` that ends in
-  `PRAGMA foreign_key_check` (`planSqliteMigrations`), puts the outcome, and puts `booted` before the first ordinary
+  `PRAGMA foreign_key_check` (`planSqliteMigrations`, which also brings the live triggers to the contract of the release that
+  boots; a boot where only those differ writes no record), puts the outcome, and puts `booted` before the first ordinary
   event. A failed first put migrates nothing (`record_unwritable`, 503 to traffic); any later put that fails or
   conflicts admits nothing, and the next event reads the record and the ledger again, so it never migrates twice.
   `migrate` acknowledges with the record, or answers the 422 `migration_failed`. A boot that fails elsewhere (the module,

@@ -10,7 +10,7 @@ import { LIVE_CLOSE, LIVE_LIMITS, parseServerFrame, type ServerFrame } from '../
 
 const T0 = 1_800_000_000_000
 const MINUTE = 60_000
-const keys = new LiveKeys([Buffer.alloc(32, 7)])
+const keys = new LiveKeys([Buffer.alloc(32, 7)], 'sha256:c')
 
 class Page implements HubSocket {
 	closed: number | null = null
@@ -61,6 +61,25 @@ const logs: Record<string, (at: number) => ChangeLog> = {
 		}, at)
 	},
 }
+
+test('a log of the release before `known_at` goes on, and takes what it knew as known when it was heard', () => {
+	const db = new Database(':memory:')
+	const run = (sql: string, ...binds: (string | number)[]) => {
+		const rows: unknown[] = db.query(sql).all(...binds)
+		return rows.map((row) => ({ ...(typeof row === 'object' ? row : {}) }))
+	}
+	const log = new SqlChangeLog(run, T0)
+	log.append(['c1'], ['a'], T0, T0)
+	run('ALTER TABLE live_changes DROP COLUMN known_at')
+	const next = new SqlChangeLog(run, T0 + 1)
+	expect(next.append(['c1'], ['a'], T0, T0 + 1)).toBeNull()
+	next.append(['c2'], ['b'], T0 + 2, T0 + 3)
+	expect(new SqlChangeLog(run, T0 + 4).since(T0)).toMatchObject([{ at: T0, knownAt: T0, topics: ['a'] }, {
+		at: T0 + 3,
+		knownAt: T0 + 2,
+		topics: ['b'],
+	}])
+})
 
 describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 	function setup() {
@@ -131,8 +150,8 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			log: () => log,
 			grant: (principal: string, names: string[], given: Partial<LiveGrant> = {}) =>
 				keys.sign({ principal, external: false, startedAt: now, until: now + 5 * MINUTE, topics: keys.topics(names), ...given }),
-			change: (names: string[], ids: string[] = [crypto.randomUUID()], origin: string | null = null) =>
-				hub.publish({ ids, topics: keys.published(names), origin }),
+			change: (names: string[], ids: string[] = [crypto.randomUUID()], origin: string | null = null, at = now) =>
+				hub.publish({ ids, topics: keys.published(names), at, origin }),
 			/** What happens whenever the hub reads a grant from now on. */
 			reads(happens: () => void) {
 				onRead = happens
@@ -183,7 +202,7 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 		s.send(eva, { type: 'sub', grants: [s.grant('eva', ['tasks@project:apollo'])] })
 		s.change(['tasks@project:apollo'], ['change-1'])
 		expect(s.wire.join('')).not.toMatch(/tasks|project|apollo|change-1/)
-		expect(() => s.hub().publish({ ids: ['x'], topics: ['tasks@project:apollo'], origin: null })).toThrow('fingerprint')
+		expect(() => s.hub().publish({ ids: ['x'], topics: ['tasks@project:apollo'], at: 0, origin: null })).toThrow('fingerprint')
 	})
 
 	test('a change told twice is heard once, and its origin only by the connection that made it', () => {
@@ -226,7 +245,7 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			s.grant('petr', ['tasks@1']),
 			s.grant('eva', ['tasks@1'], { until: s.now() }),
 			s.grant('eva', ['tasks@1'], { external: true }),
-			new LiveKeys([Buffer.alloc(32, 8)]).sign({
+			new LiveKeys([Buffer.alloc(32, 8)], 'sha256:c').sign({
 				principal: 'eva',
 				external: false,
 				startedAt: s.now(),
@@ -282,13 +301,15 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 	test('a grant older than the hub remembers is read again, not trusted', () => {
 		const s = setup()
 		s.pass(MINUTE)
-		const reading = s.grant('eva', ['tasks@1'])
+		const readings = [false, true].map((external) => s.grant('eva', ['tasks@1'], { external }))
 		s.pass(1000)
 		s.forget()
-		const eva = s.connect('eva')
-		eva.heard()
-		s.send(eva, { type: 'sub', grants: [reading] })
-		expect(eva.heard()).toEqual([{ type: 'stale', grants: [reading] }])
+		for (const [index, reading] of readings.entries()) {
+			const eva = s.connect('eva', index === 1)
+			eva.heard()
+			s.send(eva, { type: 'sub', grants: [reading] })
+			expect(eva.heard()).toEqual([{ type: 'stale', grants: [reading] }])
+		}
 	})
 
 	test('a hub that slept still tells the page what it was granted, and only that', () => {
@@ -301,6 +322,34 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 		s.change(['tasks@1'])
 		expect(changes(eva)).toHaveLength(1)
 		expect(petr.heard()).toEqual([])
+	})
+
+	test('a change known before the access of its reader ended reaches nothing they hold since, however late it comes', () => {
+		const s = setup()
+		s.connect('eva')
+		s.connect('petr')
+		const known = s.now()
+		s.stall(1_000)
+		s.hub().remove([{ principal: 'eva' }], s.now())
+		const ended = s.now()
+		s.pass(LIVE_LIMITS.clocksMs + 1)
+		const [eva, petr] = [s.connect('eva'), s.connect('petr')]
+		for (const [page, principal] of [[eva, 'eva'], [petr, 'petr']] as const) {
+			s.send(page, { type: 'sub', grants: [s.grant(principal, ['tasks@1', 'tasks@2', 'tasks@3'])] })
+			page.heard()
+		}
+		s.change(['tasks@1'], undefined, null, known)
+		s.change(['tasks@2'], undefined, null, ended)
+		expect([eva.heard(), changes(petr)]).toMatchObject([[], [{ topics: topicsOf(['tasks@1']) }, { topics: topicsOf(['tasks@2']) }]])
+		// Nor from what the hub remembers, by a grant older than the change's arrival or on coming back.
+		const read = s.grant('eva', ['tasks@1', 'tasks@4'])
+		s.pass(1_000)
+		s.change(['tasks@4'], undefined, null, known)
+		s.send(eva, { type: 'sub', grants: [read] })
+		expect(eva.heard()).toEqual([])
+		s.sleep()
+		s.change(['tasks@3'], undefined, null, ended + 1)
+		expect(changes(eva)).toMatchObject([{ topics: topicsOf(['tasks@3']) }])
 	})
 
 	describe('a page that comes back', () => {
@@ -442,7 +491,7 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			if (hello?.type !== 'hello') throw new Error('no hello')
 			const back = { type: 'resume', epoch: hello.epoch, cursor: hello.cursor ?? '', grants: [] }
 			const topics = Array.from({ length: LIVE_LIMITS.changedTopics / 10 }, (_, index) => String(index).padStart(11, '0'))
-			const large = () => s.hub().publish({ ids: [crypto.randomUUID()], topics, origin: null })
+			const large = () => s.hub().publish({ ids: [crypto.randomUUID()], topics, at: s.now(), origin: null })
 			for (let index = 0; index < 10; index++) large()
 			s.send(eva, back)
 			expect(eva.heard()).toMatchObject([{ type: 'cursor' }])
@@ -467,6 +516,26 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			expect(klara.heard()).toEqual([{ type: 'changed', topics: topicsOf(['tasks@public']) }])
 			expect(s.hub().renew(klara.id, s.caller('klara', true))).toBe(true)
 			expect(klara.heard()).toEqual([])
+		})
+
+		test('nor that others changed so much that the hub forgot what was before, and hears what it still knows', () => {
+			const s = setup()
+			s.pass(MINUTE)
+			const read = s.grant('klara', ['tasks@public'], { external: true })
+			const topics = Array.from({ length: LIVE_LIMITS.changedTopics }, (_, index) => String(index).padStart(11, '0'))
+			for (let index = 0; index < 2; index++) s.hub().publish({ ids: [crypto.randomUUID()], topics, at: s.now(), origin: null })
+			const [again, eva] = [s.connect('klara', true), s.connect('eva')]
+			for (const page of [again, eva]) page.heard()
+			s.send(again, { type: 'sub', grants: [read] })
+			expect(again.heard()).toEqual([])
+			const own = s.grant('eva', ['tasks@public'], { startedAt: s.now() })
+			s.send(eva, { type: 'sub', grants: [own] })
+			expect(eva.heard()).toEqual([{ type: 'stale', grants: [own] }])
+			s.change(['tasks@public'])
+			const third = s.connect('klara', true)
+			third.heard()
+			s.send(third, { type: 'sub', grants: [read] })
+			expect(third.heard()).toEqual([{ type: 'changed', topics: topicsOf(['tasks@public']) }])
 		})
 	})
 
@@ -1077,6 +1146,36 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			petr.heard()
 			s.send(petr, { type: 'sub', grants: [s.grant('petr', ['a'])] })
 			expect(petr.heard()).toEqual([])
+		})
+
+		test('ends with everybody’s, comes back with nothing that was read before, and is told of nothing that was known by then', () => {
+			const s = setup()
+			const held = s.grant('eva', ['a'], { until: s.now() + 60 * MINUTE })
+			const decided = { askedAt: s.now() }
+			const [eva, petr, guest] = [s.connect('eva'), s.connect('petr'), s.connect('gita', true)]
+			s.stall(1_000)
+			const known = s.now()
+			s.hub().remove([{ principal: null }], known)
+			// Most of them lost nothing, so their pages only read again.
+			expect([eva.closed, petr.closed, guest.closed]).toEqual([LIVE_CLOSE.restart, LIVE_CLOSE.restart, LIVE_CLOSE.restart])
+			s.sleep()
+			expect(s.connect('eva', false, '1', decided).closed).toBe(LIVE_CLOSE.restart)
+			// Whose own access ended too drops what they show, whichever came last.
+			s.hub().remove([{ principal: 'petr' }], known - 500)
+			expect(s.connect('petr', false, '1', decided).closed).toBe(LIVE_CLOSE.removed)
+			s.stall(LIVE_LIMITS.clocksMs + 1)
+			const again = s.connect('eva')
+			again.heard()
+			const read = s.grant('eva', ['b'])
+			s.send(again, { type: 'sub', grants: [held, read] })
+			expect(again.heard()).toEqual([{ type: 'stale', grants: [held] }])
+			s.change(['b'], undefined, null, known)
+			expect(again.heard()).toEqual([])
+			s.change(['b'], undefined, null, known + 1)
+			expect(changes(again)).toHaveLength(1)
+			// Told twice, it is the same end.
+			s.hub().remove([{ principal: null }], known)
+			expect(again.closed).toBeNull()
 		})
 
 		test('named alone is the only one that ends, and only for its own person', () => {

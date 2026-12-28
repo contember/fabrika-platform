@@ -23,6 +23,7 @@ import {
 	type NewWake,
 	type QueryRefusal,
 	QueryRefusedError,
+	type ReadLog,
 	type Session,
 	type SqlTag,
 } from '@fabrika/db/framework'
@@ -30,8 +31,10 @@ import type { DataKind, UnscopedMode } from '@fabrika/db/tables'
 import type { CallerDeclaration } from '../contract/caller'
 import type { SqlMode } from '../contract/context'
 import { DECLARED_FIELDS } from '../contract/declaration'
+import type { LiveDeclaration } from '../contract/live'
 import { CapabilityRefusedError, isActiveRequest, type RequestFrame } from './capability'
 import { ServerFault } from './faults'
+import type { LiveSite } from './live-site'
 
 /** A site's declared off-road reach, parsed at `boot`: what its handler's `ctx` gets beyond the paved road. */
 export interface SiteDeclaration {
@@ -72,13 +75,20 @@ export interface SiteHandler {
 	readonly declared: unknown
 	/** The caller's row the framework reads before the handler (`ctx.caller`); `null` for a site that has none. */
 	readonly caller: CallerDeclaration | null
+	/** `live` of a query (ADR-0106); `null` for a site that declares none. */
+	readonly live: LiveDeclaration | null
 }
 
 const sites = new WeakSet<object>()
 
 /** The leaf `serve` puts in the handler tree for one site. */
-export function siteHandler(handler: SiteFunction, declared: unknown, caller: CallerDeclaration | null = null): SiteHandler {
-	const site = Object.freeze({ handler, declared, caller })
+export function siteHandler(
+	handler: SiteFunction,
+	declared: unknown,
+	caller: CallerDeclaration | null = null,
+	live: LiveDeclaration | null = null,
+): SiteHandler {
+	const site = Object.freeze({ handler, declared, caller, live })
 	sites.add(site)
 	return site
 }
@@ -349,10 +359,13 @@ export class Invocation {
 	readonly #frame: RequestFrame
 	readonly #transaction: InvocationTransaction
 	readonly #data: DataAccess
+	readonly #live: LiveSite | null
 
-	constructor(frame: RequestFrame, data: DataAccess, readOnly: boolean) {
+	/** `live` hears of what the transaction changed, right before the commit; `null` for one that writes no table of the application. */
+	constructor(frame: RequestFrame, data: DataAccess, readOnly: boolean, live: LiveSite | null) {
 		this.#frame = frame
 		this.#data = data
+		this.#live = readOnly ? null : live
 		this.#transaction = data.invocation(readOnly)
 	}
 
@@ -366,6 +379,7 @@ export class Invocation {
 		principal: string,
 		reach: PublicReach | 'declared' = 'declared',
 		files?: FileBinding,
+		reads?: ReadLog,
 	): DataHandles {
 		const transaction = this.#transaction
 		const site: DataSite = {
@@ -376,18 +390,20 @@ export class Invocation {
 			session: () => transaction.session(),
 			...(reach === 'declared' ? {} : { public: true, carried: reach.carried }),
 			...(files === undefined ? {} : { files }),
+			...(reads === undefined ? {} : { reads }),
 		}
 		return this.#data.handles(site)
 	}
 
 	/** `ctx.sql` of a site that declares it: its statements run in this invocation's transaction, like every handle's. */
-	sql(mode: SqlMode): SqlTag {
+	sql(mode: SqlMode, reads?: ReadLog): SqlTag {
 		const transaction = this.#transaction
 		return this.#data.sql({
 			mode,
 			check: boundTo(this.#frame, () => transaction.ended, 'ctx.sql'),
 			session: () => transaction.session(),
 			fail: () => transaction.fail(),
+			...(reads === undefined ? {} : { reads }),
 		})
 	}
 
@@ -421,12 +437,18 @@ export class Invocation {
 	 * `performance.now()` time), whose abort timer synchronous work may have kept from firing.
 	 */
 	async commit(signal: AbortSignal | null, deadlineAt?: number): Promise<void> {
-		if (signal?.aborted === true || (deadlineAt !== undefined && performance.now() >= deadlineAt)) {
+		const inTime = async (): Promise<void> => {
+			if (signal?.aborted !== true && (deadlineAt === undefined || performance.now() < deadlineAt)) return
 			await this.#transaction.rollback()
 			throw new ServerFault(
 				'request_cancelled',
 				`request ${this.#frame.id} was cancelled or outlived its budget before its transaction committed; nothing it wrote is kept`,
 			)
+		}
+		await inTime()
+		if (this.#live !== null && !this.#transaction.ended && (this.#transaction.opened || this.#live.closes())) {
+			await this.#live.beforeCommit(await this.#transaction.session())
+			await inTime()
 		}
 		await this.#transaction.commit()
 	}
@@ -519,6 +541,7 @@ export function jobHandles(
 	tickMs?: number,
 	files?: FileBinding,
 	holds?: readonly string[],
+	fenced?: DataSite['fenced'],
 ): DataHandles {
 	return data.handles({
 		kind,
@@ -529,6 +552,7 @@ export function jobHandles(
 		...(tickMs === undefined ? {} : { tickMs }),
 		...(files === undefined ? {} : { files }),
 		...(holds === undefined ? {} : { holds }),
+		...(fenced === undefined ? {} : { fenced }),
 	})
 }
 

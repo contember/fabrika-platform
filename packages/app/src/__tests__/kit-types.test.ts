@@ -71,7 +71,12 @@ const EXPECTED: Readonly<Record<string, string>> = {
 	'71-relay-verify-of-an-undeclared-issuer.ts': "Property 'edge' does not exist on type",
 	'72-relay-verify-without-audience.ts': "Property 'audience' is missing in type '{}' but required in type 'RelayVerifyOptions'",
 	'73-close-connections-without-realtime.ts': 'the vocabulary declares no live connections: add realtime: true to defineVocabulary',
-	'74-close-connections-in-a-query.ts': 'a query writes nothing, so it takes no access away: close connections from a mutation',
+	'74-close-connections-in-a-query.ts': "Property 'close' does not exist on type 'LiveAnswerContext<\"letter\">'",
+	'75-live-without-realtime.ts': 'the vocabulary declares no live connections: add realtime: true to defineVocabulary',
+	'76-live-on-a-mutation.ts': 'only a query answers a page that waits for changes: remove live',
+	'77-live-reads-of-an-unknown-table.ts': `Type '"parcels"' is not assignable to type 'LiveRead<"letters">'`,
+	'78-live-on-a-public-query.ts': 'nobody who calls a public procedure holds a live connection: remove live',
+	'79-live-nodes-of-an-unknown-dimension.ts': `Argument of type '"parcel"' is not assignable to parameter of type '"letter"'`,
 }
 
 /**

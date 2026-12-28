@@ -14,7 +14,7 @@ export const LIVE_PONG = 'pong'
 export const LIVE_CLOSE = Object.freeze({
 	/** The page broke the protocol or its limits. */
 	protocol: 1008,
-	/** The hub lost track of the changes; the page connects again and catches up. */
+	/** The hub lost track of the changes, or of who may hear of them, as when a deploy migrated; the page connects again and catches up. */
 	restart: 1012,
 	/** The application ended it, as for a person it no longer admits: drop what is shown, then ask again. */
 	removed: 4403,
@@ -31,6 +31,10 @@ export const LIVE_LIMITS = Object.freeze({
 	framesPerSecond: 20,
 	connectionsPerPerson: 20,
 	topicsPerConnection: 1_000,
+	/** The most one answer may be told of: a page then has room for a few of them, and the answer grows by some 7 KB at most. */
+	topicsPerGrant: 500,
+	/** How long an answer is told of at most; the page then asks again, and is decided again. */
+	grantMs: 5 * 60_000,
 	/** The most in one frame, and the most a connection holds. Topics that start and end together count as one. */
 	grantsPerConnection: 100,
 	/** How many changes the hub keeps for a page that comes back, how many topics in them, and for how long. */
@@ -59,13 +63,46 @@ export const LIVE_LIMITS = Object.freeze({
 /** A topic as it travels: 8 bytes of an HMAC over its name, base64url. The name never leaves the application. */
 export const LIVE_TOPIC = /^[A-Za-z0-9_-]{11}$/
 
+const TOPIC_LENGTH = 11
+
+/** Topics as one string, as a grant holds them: each has the same length. */
+export function unpackTopics(packed: string): string[] {
+	const topics: string[] = []
+	for (let at = 0; at + TOPIC_LENGTH <= packed.length; at += TOPIC_LENGTH) topics.push(packed.slice(at, at + TOPIC_LENGTH))
+	return topics
+}
+
 /** A connection's id, as `randomId` makes them. */
 export const LIVE_CONNECTION = /^[A-Za-z0-9_-]{22}$/
+
+/**
+ * Names the page's own connection with each of its requests, so the page knows the changes it made itself. The page says
+ * it, so it is not among the `X-Fabrika-` headers, which every proxy deletes from what a client sends.
+ */
+export const LIVE_CONNECTION_HEADER = 'Fabrika-Connection'
 
 const topics = z.array(z.string().regex(LIVE_TOPIC))
 const grants = z.array(z.string())
 /** Grants as a page sends them: a frame has no more than a connection holds, and each is short enough to be named back in one. */
 const presented = z.array(z.string().max(LIVE_LIMITS.frameBytes / 2).regex(/^[A-Za-z0-9_.-]*$/)).max(LIVE_LIMITS.grantsPerConnection)
+
+/**
+ * What a query's answer says of its own freshness, beside its `result` (ADR-0106): only to a page that named its
+ * connection, or `-` before it has one. `grant` goes into a `sub` or a `resume` as it is.
+ */
+export const liveTicketSchema = z.object({
+	grant: z.string().optional(),
+	/** How long the grant holds from now, in milliseconds: the page's clock may say anything. Ask again a little sooner. */
+	for: z.number().optional(),
+	/** What the answer shows is the person's until then only: drop it, and then ask again. */
+	ends: z.literal(true).optional(),
+	/** Not every change of it is told: ask by the clock as well. */
+	poll: z.literal(true).optional(),
+})
+export type LiveTicket = z.output<typeof liveTicketSchema>
+
+/** `LIVE_CONNECTION_HEADER` of a page that waits for changes and has no connection yet. */
+export const LIVE_NO_CONNECTION = '-'
 
 const clientFrameSchema = z.discriminatedUnion('type', [
 	/**

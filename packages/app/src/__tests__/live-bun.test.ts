@@ -4,16 +4,17 @@
 
 import { serveContract } from '@fabrika/app/bun'
 import { ENDPOINT_HEADER, FABRIKA_LIVE_KEYS, LIVE_RENEW_PATH, LIVE_SOCKET_PATH, PROXY_SECRET_HEADER, PROXY_TOKEN_HEADER } from '@fabrika/auth-core'
+import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
 import { openPostgresChannel } from '@fabrika/db/postgres'
+import { applicationRuntimeUrl, definePostgresApplicationMigrations, dropApplicationDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { connect, createServer, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { BunLive, type LiveSocketData } from '../live/bun'
 import { LiveKeys } from '../live/grant'
-import type { LiveCaller } from '../live/hub'
 import { type Channel, type LineMessage, type LineOptions, LiveLine, type OpenChannel } from '../live/line'
-import { LIVE_CLOSE, LIVE_LIMITS, parseServerFrame, type ServerFrame } from '../live/protocol'
+import { LIVE_CLOSE, LIVE_LIMITS } from '../live/protocol'
 import {
 	endpointHeaderFor,
 	frameworkEnvFor,
@@ -23,126 +24,56 @@ import {
 	serveStandInIam,
 	token,
 } from './fixtures/implement/harness'
+import { admitted } from './fixtures/live-admitted'
 import { liveApp, removingApp } from './fixtures/live-app'
+import {
+	address,
+	after,
+	caller,
+	changed,
+	cleaned,
+	connected,
+	decidedSince,
+	grantOf,
+	hubSuite,
+	keys,
+	listening,
+	liveKey as key,
+	Page,
+	until,
+} from './fixtures/live-pages'
 import { freePort } from './workerd-server'
 
 const url = process.env['FABRIKA_TEST_POSTGRES_URL'] ?? ''
-const key = (fill: number) => Buffer.alloc(32, fill)
-const keys = new LiveKeys([key(7)])
-/** Later than everything a process may have missed before it started, or heard the others. */
-const decidedSince = () => Date.now() + LIVE_LIMITS.clocksMs + 1_000
-const caller = (principal: string, more: Partial<LiveCaller> = {}): LiveCaller => ({
-	principal,
-	external: false,
-	askedAt: decidedSince(),
-	validUntil: Date.now() + 300_000,
-	...more,
-})
 
-const cleanup: (() => unknown)[] = []
-afterEach(async () => {
-	for (const undo of cleanup.splice(0).reverse()) await undo()
-})
+afterEach(cleaned)
 
-/** A process: a server whose handshakes are admitted as the person their path names. */
-function processOf(channel: OpenChannel | null, held = keys, askedAt = decidedSince) {
+/** A process: a server whose handshakes are admitted as the person their address names. */
+function processOf(channel: OpenChannel | null, held = keys, askedAt?: () => number) {
 	const live = new BunLive({ keys: held, release: 'v1', channel })
 	const server = Bun.serve<LiveSocketData>({
 		// Named, or the port may be one that another program holds on this address, which would answer the pages.
 		hostname: '127.0.0.1',
 		port: 0,
 		async fetch(request) {
-			const { pathname, searchParams } = new URL(request.url)
-			const response = await live.open(request, caller(pathname.slice(1), { askedAt: askedAt() }), searchParams.get('v')).catch(() =>
-				new Response(null, { status: 503 })
-			)
+			const { caller, protocol } = admitted(request.url)
+			const decided = askedAt === undefined ? caller : { ...caller, askedAt: askedAt() }
+			const response = await live.open(request, decided, protocol).catch(() => new Response(null, { status: 503 }))
 			return live.upgraded(request) ? undefined : response
 		},
 		websocket: live.websocket,
 	})
 	live.serve(server)
-	cleanup.push(() => server.stop(true), () => live.stop())
+	after(() => server.stop(true))
+	after(() => live.stop())
 	return { live, origin: `127.0.0.1:${server.port}` }
-}
-
-class Browser {
-	readonly frames: ServerFrame[] = []
-	readonly texts: string[] = []
-	closed: number | null = null
-	readonly socket: WebSocket
-
-	constructor(target: string, headers: Record<string, string> = {}) {
-		// Bun's own second argument, which the platform's type of the constructor does not know.
-		const socket: unknown = Reflect.construct(WebSocket, [`ws://${target}`, { headers }])
-		if (!(socket instanceof WebSocket)) throw new Error('no socket')
-		this.socket = socket
-		this.socket.addEventListener('message', (event) => {
-			const text = String(event.data)
-			this.texts.push(text)
-			const parsed = parseServerFrame(text)
-			if (parsed.kind === 'frame') this.frames.push(parsed.frame)
-		})
-		this.socket.addEventListener('close', (event) => {
-			this.closed = event.code
-		})
-		cleanup.push(() => this.socket.close())
-	}
-
-	async next<T extends ServerFrame['type']>(type: T): Promise<Extract<ServerFrame, { type: T }>> {
-		const is = (frame: ServerFrame): frame is Extract<ServerFrame, { type: T }> => frame.type === type
-		return await until(() => {
-			const at = this.frames.findIndex(is)
-			const found = this.frames[at]
-			if (found === undefined || !is(found)) return null
-			this.frames.splice(0, at + 1)
-			return found
-		})
-	}
-
-	send(frame: object | string): void {
-		this.socket.send(typeof frame === 'string' ? frame : JSON.stringify(frame))
-	}
-}
-
-async function until<T>(look: () => T | null | undefined | false | Promise<T | false>, ms = 5_000): Promise<T> {
-	const end = Date.now() + ms
-	for (;;) {
-		const found = await look()
-		if (found !== null && found !== undefined && found !== false) return found
-		if (Date.now() > end) throw new Error('it did not happen in time')
-		await Bun.sleep(5)
-	}
-}
-
-// A hub refuses a grant older than its log less the clocks' difference, and these processes have only just started.
-const grantOf = (principal: string, names: readonly string[], held = keys) =>
-	held.sign({ principal, external: false, startedAt: Date.now() + LIVE_LIMITS.clocksMs + 1, until: Date.now() + 300_000, topics: held.topics(names) })
-const changed = (id: string, names: readonly string[], held = keys) => ({ ids: [id], topics: held.published(names), origin: null })
-
-/** The first connection a process takes: it serves nobody until it hears itself on the line. */
-async function connected(open: () => Browser, ms = 20_000): Promise<Browser> {
-	let page = open()
-	await until(() => {
-		if (page.closed !== null) page = open()
-		return page.frames.length > 0
-	}, ms)
-	return page
-}
-
-/** A page connected and listening to `names`. */
-async function listening(origin: string, person: string, names: readonly string[], held = keys, ms?: number) {
-	const page = await connected(() => new Browser(`${origin}/${person}?v=1`), ms)
-	const hello = await page.next('hello')
-	page.send({ type: 'sub', grants: [grantOf(person, names, held)] })
-	// Every later frame is answered after the subscription, which is answered only when it missed something.
-	page.send('ping')
-	await until(() => page.texts.includes('pong'))
-	return { page, hello }
 }
 
 interface WireEnd {
 	readonly receive: (payload: string) => void
 	readonly listening: () => void
+	/** What this end is yet to hear, while it hears nothing. */
+	held: string[] | null
 }
 
 /** A medium of one test: what is sent reaches every end that listens, in order. */
@@ -157,13 +88,25 @@ class Wire {
 	/** Nothing that is asked is answered, until the client is closed. */
 	silent = false
 
+	/** The end that began to listen as the `index`th hears nothing until the answer is called. */
+	hold(index: number): () => void {
+		const end = [...this.ends][index]
+		if (end === undefined) throw new Error('nobody listens there')
+		const held: string[] = []
+		end.held = held
+		return () => {
+			end.held = null
+			for (const payload of held) end.receive(payload)
+		}
+	}
+
 	readonly open = (): Channel => {
 		const [own, closed] = [new Set<WireEnd>(), Promise.withResolvers<never>()]
 		closed.promise.catch(() => undefined)
 		const channel: Channel = {
 			listen: async (receive, listening) => {
 				if (this.silent) await closed.promise
-				const end = { receive, listening }
+				const end: WireEnd = { receive, listening, held: null }
 				own.add(end)
 				this.ends.add(end)
 				listening()
@@ -172,7 +115,13 @@ class Wire {
 				if (this.silent) await closed.promise
 				this.sent.push(...payloads)
 				await Promise.resolve()
-				if (!this.cut) { for (const payload of payloads) for (const { receive } of this.ends) receive(payload) }
+				if (this.cut) return
+				for (const payload of payloads) {
+					for (const { held, receive } of this.ends) {
+						if (held === null) receive(payload)
+						else held.push(payload)
+					}
+				}
 			},
 			close: async () => {
 				closed.reject(new Error('the client is closed'))
@@ -186,73 +135,16 @@ class Wire {
 	}
 }
 
-describe('one process', () => {
-	test('serves a page: hello, what its grants cover and nothing else, and a ping', async () => {
-		const { live, origin } = processOf(null)
-		const { page, hello } = await listening(origin, 'ada', ['tasks@project:1'])
-		expect(hello).toMatchObject({ v: 1, version: 'v1' })
-		await live.publish(changed('1', ['tasks@project:2']))
-		await live.publish(changed('2', ['tasks@project:1']))
-		expect(await page.next('changed')).toMatchObject({ topics: keys.topics(['tasks@project:1']) })
-		expect(page.texts).toHaveLength(3)
-	})
+hubSuite('one process', () => processOf(null))
 
-	test('ends a connection as the hub says, and counts it no more', async () => {
-		const { live, origin } = processOf(null)
-		const { page, hello } = await listening(origin, 'ada', ['a'])
-		const { page: other } = await listening(origin, 'bob', ['a'])
-		expect(await live.renew(hello.connection, caller('bob'))).toBe(false)
-		expect(await live.renew(hello.connection, caller('ada'))).toBe(true)
-		await live.remove([{ principal: 'ada' }], Date.now())
-		await until(() => page.closed !== null)
-		expect(page.closed).toBe(LIVE_CLOSE.removed)
-		expect(await live.renew(hello.connection, caller('ada'))).toBe(false)
-		await live.publish(changed('1', ['a']))
-		await other.next('changed')
-		expect(page.frames.map((frame) => frame.type)).toEqual(['cursor'])
-	})
-
-	test('ends one that breaks the protocol, speaks another, or sends more than a frame may hold', async () => {
-		const { origin } = processOf(null)
-		const { page } = await listening(origin, 'ada', ['a'])
-		page.send('{')
-		await until(() => page.closed !== null)
-		expect(page.closed).toBe(LIVE_CLOSE.protocol)
-		const old = new Browser(`${origin}/ada?v=0`)
-		await until(() => old.closed !== null)
-		expect(old.closed).toBe(LIVE_CLOSE.version)
-		const { page: large } = await listening(origin, 'ada', ['a'])
-		large.send('x'.repeat(LIVE_LIMITS.frameBytes + 1))
-		await until(() => large.closed !== null)
-	})
-
-	test('ends a connection whose token ended, with nobody asking', async () => {
-		const live = new BunLive({ keys, release: null, channel: null })
-		const server = Bun.serve<LiveSocketData>({
-			hostname: '127.0.0.1',
-			port: 0,
-			async fetch(request) {
-				const response = await live.open(request, caller('ada', { validUntil: Date.now() + 200 }), '1')
-				return live.upgraded(request) ? undefined : response
-			},
-			websocket: live.websocket,
-		})
-		live.serve(server)
-		cleanup.push(() => server.stop(true), () => live.stop())
-		await Bun.sleep(2)
-		const page = new Browser(`127.0.0.1:${server.port}/ada?v=1`)
-		await page.next('hello')
-		await until(() => page.closed !== null)
-		expect(page.closed).toBe(LIVE_CLOSE.expired)
-	})
-
+describe('a process', () => {
 	test('that stops sends its pages away, and takes no new one', async () => {
 		const { live, origin } = processOf(null)
 		const { page } = await listening(origin, 'ada', ['a'])
 		await live.stop()
 		await until(() => page.closed !== null)
 		expect(page.closed).toBe(LIVE_CLOSE.restart)
-		const late = new Browser(`${origin}/ada?v=1`)
+		const late = new Page(address(origin, 'ada'))
 		await until(() => late.closed !== null)
 		expect(late.frames).toEqual([])
 	})
@@ -261,7 +153,7 @@ describe('one process', () => {
 		const { live, origin } = processOf(new Wire().open)
 		const { hello } = await listening(origin, 'ada', ['a'])
 		setSystemTime(Date.now() + LIVE_LIMITS.admittedMs)
-		cleanup.push(() => setSystemTime())
+		after(() => setSystemTime())
 		expect(await live.renew(hello.connection, caller('ada'))).toBe(false)
 	})
 
@@ -289,7 +181,7 @@ describe('one process', () => {
 		})
 		await Bun.sleep(20)
 		gate.resolve()
-		const page = await connected(() => new Browser(`${origin}/ada?v=1`))
+		const page = await connected(() => new Page(address(origin, 'ada')))
 		page.send({ type: 'sub', grants: [early] })
 		expect(await page.next('stale')).toEqual({ type: 'stale', grants: [early] })
 	})
@@ -298,7 +190,7 @@ describe('one process', () => {
 		const wire = new Wire()
 		let decided = decidedSince()
 		const { origin } = processOf(wire.open, keys, () => decided)
-		const status = async (of = origin) => (await fetch(`http://${of}/ada`)).status
+		const status = async (of = origin) => (await fetch(`http://${address(of, 'ada')}`)).status
 		await until(async () => await status() === 426)
 		await Bun.sleep(20)
 		const before = Date.now()
@@ -319,11 +211,25 @@ describe('one process', () => {
 		asked = decidedSince()
 		expect(await status(fresh)).toBe(426)
 	})
+})
 
-	test('answers a request that is no handshake 426', async () => {
-		const { origin } = processOf(null)
-		await Bun.sleep(2)
-		expect((await fetch(`http://${origin}/ada`)).status).toBe(426)
+describe('an end, where another process holds the page', () => {
+	test('a process that the line brings everything late tells of no change after an end, whoever told the two', async () => {
+		const wire = new Wire()
+		const holding = processOf(wire.open)
+		const { page: ada } = await listening(holding.origin, 'ada', ['a'])
+		const { page: bob } = await listening(holding.origin, 'bob', ['a'])
+		const hears = wire.hold(0)
+		const [asking, job] = [processOf(wire.open), new BunLive({ keys, release: 'v1', channel: wire.open })]
+		after(() => job.stop())
+		await connected(() => new Page(address(asking.origin, 'eva')))
+		await asking.live.remove([{ principal: 'ada' }], Date.now())
+		await job.remove([{ principal: 'ada' }], Date.now())
+		await holding.live.publish(changed('1', ['a']))
+		hears()
+		await bob.next('changed')
+		await until(() => ada.closed !== null)
+		expect([ada.closed, ada.frames]).toEqual([LIVE_CLOSE.removed, []])
 	})
 })
 
@@ -370,6 +276,23 @@ for (const [name, medium] of media) {
 			await b.live.remove([{ principal: 'ada' }], Date.now())
 			await until(() => other.closed !== null)
 		}, 15_000)
+
+		test('whoever was removed hears nothing any more of what any process changes afterwards', async () => {
+			const open = medium()
+			const [a, b] = [processOf(open), processOf(open)]
+			await listening(a.origin, 'eva', ['a'])
+			for (let round = 0; round < 10; round++) {
+				const { page: ada } = await listening(b.origin, 'ada', ['a'])
+				const { page: bob } = await listening(b.origin, 'bob', ['a'])
+				await a.live.remove([{ principal: 'ada' }], Date.now())
+				await b.live.publish(changed(`after ${round}`, ['a']))
+				await bob.next('changed')
+				await until(() => ada.closed !== null)
+				expect([ada.closed, ada.frames]).toEqual([LIVE_CLOSE.removed, []])
+				// Her next page is decided after that.
+				await Bun.sleep(1)
+			}
+		}, 30_000)
 
 		test('a process that serves no page, a job, tells those that do, listens to nobody, and leaves nothing open', async () => {
 			const shared = medium()
@@ -423,7 +346,7 @@ test('the Postgres channel lets go of a server that takes its connections and sa
 		port: 0,
 		socket: { open: () => connected.resolve(), close: () => gone.resolve(), data: () => undefined },
 	})
-	cleanup.push(() => server.stop(true))
+	after(() => server.stop(true))
 	const channel = openPostgresChannel({ url: `postgres://ada:secret@127.0.0.1:${server.port}/notes?sslmode=disable`, channel: 'live_test' })
 	const heard = expect(channel.listen(() => undefined, () => undefined)).rejects.toThrow()
 	await connected.promise
@@ -461,7 +384,7 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
 		const address = server.address()
 		if (typeof address === 'object' && address !== null) port = address.port
-		cleanup.push(() => {
+		after(() => {
 			for (const socket of open) socket.destroy()
 			server.close()
 		})
@@ -486,7 +409,7 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 	const channelName = () => `live_test_${Bun.randomUUIDv7().replaceAll('-', '')}`
 	const quiet = () => {
 		const log = spyOn(console, 'error').mockImplementation(() => {})
-		cleanup.push(() => log.mockRestore())
+		after(() => log.mockRestore())
 		return log
 	}
 
@@ -496,7 +419,7 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 		const { origin, live } = processOf(() => openPostgresChannel({ url, channel }))
 		const { page, hello } = await listening(origin, 'ada', ['a'])
 		const sql = new SQL({ url, adapter: 'postgres', max: 1 })
-		cleanup.push(() => sql.close())
+		after(() => sql.close())
 		await sql`select pg_terminate_backend(pid) from pg_stat_activity where query ilike ${`%listen%${channel}%`} and pid <> pg_backend_pid()`
 		await until(() => page.closed !== null, 20_000)
 		expect(page.closed).toBe(LIVE_CLOSE.restart)
@@ -525,7 +448,7 @@ describe.skipIf(url === '')('the one client of a process on Postgres', () => {
 			beatMs: 100,
 			...more,
 		})
-		cleanup.push(() => line.close())
+		after(() => line.close())
 		line.start()
 		return { line, state }
 	}
@@ -579,7 +502,7 @@ describe.skipIf(url === '')('two processes of the operating system on one Postgr
 			stdout: 'pipe',
 			stderr: 'inherit',
 		})
-		cleanup.push(async () => {
+		after(async () => {
 			await child.stdin.end()
 			await child.exited
 		})
@@ -617,7 +540,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 			PORT: String(await freePort()),
 			...more,
 		})
-		cleanup.push(() => server.stop())
+		after(() => server.stop())
 		return server
 	}
 	const proxied = async (issuer: string, method: string, path: string, perms = [grant('notes.read')], app = liveApp()) => ({
@@ -629,7 +552,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 	test('opens a connection behind the proxy only, renews it from another container, and lets it go when it stops', async () => {
 		await keepingProcessEnvironment(async () => {
 			const iam = serveStandInIam(liveApp())
-			cleanup.push(() => iam.stop())
+			after(() => iam.stop())
 			const held = { [FABRIKA_LIVE_KEYS]: key(9).toString('base64url') }
 			const [a, b] = [await serving(iam.origin, held), await serving(iam.origin, held)]
 			const socket = `127.0.0.1:${a.port}${LIVE_SOCKET_PATH}?v=1`
@@ -639,7 +562,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 			expect((await open({ ...handshake, [PROXY_TOKEN_HEADER]: 'x' })).status).toBe(401)
 			expect((await open(await proxied(iam.origin, 'GET', LIVE_SOCKET_PATH, []))).status).toBe(403)
 
-			const page = await connected(() => new Browser(socket, handshake))
+			const page = await connected(() => new Page(socket, handshake))
 			const hello = await page.next('hello')
 			const renewing = await proxied(iam.origin, 'POST', LIVE_RENEW_PATH)
 			const renew = (port: number, connection = hello.connection) =>
@@ -661,8 +584,20 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 	test('tells the other containers whom a request removed, also one that ends while the process stops', async () => {
 		await keepingProcessEnvironment(async () => {
 			const iam = serveStandInIam(liveApp())
-			cleanup.push(() => iam.stop())
-			const held = { [FABRIKA_LIVE_KEYS]: key(10).toString('base64url') }
+			after(() => iam.stop())
+			// Whom it lets go of is written down, so its database has the tables of the framework as after a deploy.
+			const appId = `live-${Bun.randomUUIDv7().replaceAll('-', '').slice(-12)}`
+			const framework = { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS }
+			await definePostgresApplicationMigrations({ appId, directory: '/unused', framework }).migrate(url, [{
+				name: '20261225120000_rooms.sql',
+				sql: 'create table rooms (id text primary key)',
+			}])
+			after(() => dropApplicationDatabase(url, appId))
+			const held = {
+				[FABRIKA_LIVE_KEYS]: key(10).toString('base64url'),
+				FABRIKA_APP_ID: appId,
+				FABRIKA_APP_RUNTIME_DATABASE_URL: applicationRuntimeUrl(url, appId),
+			}
 			const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
 			const process = () =>
 				removingApp(async () => {
@@ -673,7 +608,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 			const app = process()
 			const perms = [grant('notes.read'), grant('notes.write')]
 			const handshake = await proxied(iam.origin, 'GET', LIVE_SOCKET_PATH, perms, app)
-			const page = await connected(() => new Browser(`127.0.0.1:${b.port}${LIVE_SOCKET_PATH}?v=1`, handshake))
+			const page = await connected(() => new Page(`127.0.0.1:${b.port}${LIVE_SOCKET_PATH}?v=1`, handshake))
 			const removing = fetch(`http://127.0.0.1:${a.port}/api/people.remove`, {
 				method: 'POST',
 				headers: {
@@ -685,7 +620,7 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 			})
 			await reached.promise
 			// Admitted on what the transaction under way takes away.
-			const during = await connected(() => new Browser(`127.0.0.1:${b.port}${LIVE_SOCKET_PATH}?v=1`, handshake))
+			const during = await connected(() => new Page(`127.0.0.1:${b.port}${LIVE_SOCKET_PATH}?v=1`, handshake))
 			const stopped = a.stop()
 			await Bun.sleep(200)
 			expect([page.closed, during.closed]).toEqual([null, null])
@@ -700,9 +635,9 @@ describe.skipIf(url === '')('an application served on Bun', () => {
 	test('without the keys it has no hub, and neither with fewer connections than a job and the line need', async () => {
 		await keepingProcessEnvironment(async () => {
 			const log = spyOn(console, 'error').mockImplementation(() => {})
-			cleanup.push(() => log.mockRestore())
+			after(() => log.mockRestore())
 			const iam = serveStandInIam(liveApp())
-			cleanup.push(() => iam.stop())
+			after(() => iam.stop())
 			const keyed = { [FABRIKA_LIVE_KEYS]: key(9).toString('base64url') }
 			const asked = async (path: string, more: Record<string, string>) => {
 				const { port } = await serving(iam.origin, more)
@@ -735,14 +670,14 @@ describe('the line', () => {
 			retryMs: 10,
 			...more,
 		})
-		cleanup.push(() => made.close())
+		after(() => made.close())
 		made.start()
 		return { line: made, heard, gains: () => gains, losses: () => losses }
 	}
 	const remove = (principal: string): LineMessage => ({ kind: 'remove', at: 1, ends: [{ principal }] })
 	const quiet = () => {
 		const log = spyOn(console, 'error').mockImplementation(() => {})
-		cleanup.push(() => log.mockRestore())
+		after(() => log.mockRestore())
 		return () => log.mock.calls.flat().join()
 	}
 
@@ -870,7 +805,7 @@ describe('the line', () => {
 				const channel = wire.open()
 				return {
 					listen: async (receive, listening) => {
-						old.push({ receive, listening })
+						old.push({ receive, listening, held: null })
 						await channel.listen(receive, listening)
 					},
 					send: channel.send,
@@ -924,13 +859,13 @@ describe('the line', () => {
 		const wire = new Wire()
 		wire.cut = true
 		const { origin } = processOf(wire.open)
-		expect((await fetch(`http://${origin}/ada`)).status).toBe(503)
+		expect((await fetch(`http://${address(origin, 'ada')}`)).status).toBe(503)
 	})
 
 	test('is private to the environment: others on the medium read nothing and are not heard', async () => {
 		const wire = new Wire()
 		const [here, there] = [line(wire.open), line(wire.open)]
-		const stranger = line(wire.open, new LiveKeys([key(8)]))
+		const stranger = line(wire.open, new LiveKeys([key(8)], ''))
 		await until(() => here.line.up && there.line.up && stranger.line.up)
 		await stranger.line.send(remove('ada'))
 		for (const junk of ['', 'x', 'a:0:1:', 'a:0:2:x', 'a:1:2:x', 'a:0:1:AAAA', 'a:-1:1:x', `a:0:1:${'x'.repeat(100)}`]) {
@@ -944,7 +879,7 @@ describe('the line', () => {
 
 	test('carries on both ways while a deploy exchanges the key', async () => {
 		const wire = new Wire()
-		const [before, during, after] = [[key(1)], [key(2), key(1)], [key(2)]].map((held) => line(wire.open, new LiveKeys(held)))
+		const [before, during, after] = [[key(1)], [key(2), key(1)], [key(2)]].map((held) => line(wire.open, new LiveKeys(held, '')))
 		if (before === undefined || during === undefined || after === undefined) throw new Error('no lines')
 		await until(() => before.line.up && during.line.up && after.line.up)
 		await before.line.send(remove('1'))

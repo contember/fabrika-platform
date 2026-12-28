@@ -22,10 +22,13 @@ import { type CatalogColumn, introspectSchema } from './codegen'
 import { applicationSchema, Database, openFirstConnection } from './database'
 import type { Primitive } from './description'
 import { HYPERDRIVE_CLIENT_OPTIONS, type HyperdriveClient, openHyperdrive } from './hyperdrive'
+import type { LiveTables } from './live-tables'
+import { postgresLiveTriggers } from './live-triggers'
 import { FILES_TABLE, FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from './migrations'
 import { openPostgres, type PostgresOptions } from './postgres'
 import { refuseInProduction } from './production'
 import type { TableProbe } from './store'
+import { takesLiveTriggers } from './testing-live'
 import {
 	type CheckConstraint,
 	checkLimit,
@@ -82,6 +85,8 @@ export interface TestDatabaseOptions {
 	 * default. Once one file of a process gave up, every later one fails at once.
 	 */
 	readonly connectionWaitMs?: number
+	/** What the contract tells of its tables' changes (`contractLiveTables`): the database gets the triggers a deploy gives it. */
+	readonly live?: LiveTables
 	/**
 	 * How many connections the application's data layer may hold at once: 2 by default, as a test does one thing at a
 	 * time. More is for a server that runs jobs beside requests; Bun's pool opens them all at once.
@@ -512,7 +517,7 @@ export async function testDatabase(options: TestDatabaseOptions): Promise<TestDa
 	let opened: OpenedTestDatabase
 	try {
 		opened = await withConnectionCapacity(
-			() => openTestDatabase(url, migrationsDirectory(options.migrations), options.runtimeConnections ?? RUNTIME_CONNECTIONS),
+			() => openTestDatabase(url, migrationsDirectory(options.migrations), options.runtimeConnections ?? RUNTIME_CONNECTIONS, options.live),
 			{ waitMs },
 		)
 	} catch (error) {
@@ -741,24 +746,31 @@ const RUNTIME_CONNECTIONS = 2
  */
 export const TEST_DATABASE_CONNECTIONS = 2 + RUNTIME_CONNECTIONS
 
-/** A fresh family of the database `home`. */
-function testFamily(url: string, directory: string, home: string, runtimeConnections: number): TestFamily {
+/** A fresh family of the database `home`, whose changes are told as `live` says. */
+function testFamily(url: string, directory: string, home: string, runtimeConnections: number, live: LiveTables | undefined): TestFamily {
 	const appId = `test-${home}-${randomHex()}${randomHex()}`
 	const schema = applicationSchema(appId)
 	const runtimeUrl = applicationRuntimeUrl(url, appId)
-	return {
-		appId,
-		schema,
-		// The framework's tables first, as `fabrika db migrate` applies them: a job's lease and a webhook's bindings live there.
-		migrations: definePostgresApplicationMigrations({
+	// The framework's tables first, as `fabrika db migrate` applies them: a job's lease and a webhook's bindings live there.
+	const migrationsWith = (live: LiveTables | undefined) =>
+		definePostgresApplicationMigrations({
 			appId,
 			directory,
 			framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: FRAMEWORK_MIGRATIONS },
-		}),
+			...(live === undefined ? {} : { liveTriggers: { functions: postgresLiveTriggers(schema, live) } }),
+		})
+	const database = openRuntimeDatabase(runtimeUrl, schema, runtimeConnections)
+	takesLiveTriggers(database, async (live) => {
+		await migrationsWith(live).migrate(url)
+	}, live)
+	return {
+		appId,
+		schema,
+		migrations: migrationsWith(live),
 		// The seeder's writes fire the application's triggers, which name its tables without the schema: it connects with the
 		// schema as its search_path, as the data layer and the migration runner do, so a trigger resolves names as at runtime.
 		seeder: new SQL({ url: runtimeUrl, adapter: 'postgres', max: 1, prepare: false, connection: { search_path: schema } }),
-		database: openRuntimeDatabase(runtimeUrl, schema, runtimeConnections),
+		database,
 	}
 }
 
@@ -767,7 +779,12 @@ function testFamily(url: string, directory: string, home: string, runtimeConnect
  * meets a pool that cannot connect: a refused connection there would read as a failed case. Whatever fails, nothing it
  * opened stays open.
  */
-async function openTestDatabase(url: string, directory: string, runtimeConnections: number): Promise<OpenedTestDatabase> {
+async function openTestDatabase(
+	url: string,
+	directory: string,
+	runtimeConnections: number,
+	live: LiveTables | undefined,
+): Promise<OpenedTestDatabase> {
 	const admin = new SQL({ url, adapter: 'postgres', max: 1, prepare: false })
 	let lock: ReservedSQL | undefined
 	let home: string
@@ -775,7 +792,7 @@ async function openTestDatabase(url: string, directory: string, runtimeConnectio
 	try {
 		lock = await admin.reserve()
 		home = await databaseId(lock)
-		connections = { ...testFamily(url, directory, home, runtimeConnections), admin, lock }
+		connections = { ...testFamily(url, directory, home, runtimeConnections, live), admin, lock }
 	} catch (error) {
 		lock?.release()
 		await admin.close()

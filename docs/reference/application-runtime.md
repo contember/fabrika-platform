@@ -1499,15 +1499,184 @@ The connection says that something changed, never what. It ends within 70 s of t
   connection again after that.
 - After the end of a connection or of what it was granted, the page hears at most that something changed, from a message
   the hub began to handle before that end. After a `close` it hears nothing more.
-- When the hub cannot be told, the write stands, the log says `live_close_failed`, and the 70 s apply. They apply too when
-  the clock of the process that closes is too far behind the hub's. When it is far ahead, the person gets no connection
-  until then. The log says `live_clocks_apart` for a clock, also the proxy's, that is more than 30 s off.
+- The answer waits for it, for two seconds at most, and nobody hears of what the site changed before that.
+- When the hub cannot be told, the write stands, the log says `live_publish_failed`, and the 70 s apply. Nobody is told of
+  any change until the hub took the end, which every later write and renewal tries again; the pages refresh as their grants
+  run out. For a single connection the log says `live_close_failed` and nobody tries again. The 70 s apply too when the
+  clock of the process that closes is too far behind the hub's. When it is far ahead, the person gets no connection until
+  then. The log says `live_clocks_apart` for a clock, also the proxy's, that is more than 30 s off.
 - A person holds at most 20 connections in one hub. One more closes the one the proxy admitted first.
 
 On Bun with Postgres the processes of an environment tell each other over one database client each, which holds two of the
 process's connections. While a process does not hear the others it serves no live connection and says why once:
 `live_line_down`, or `live_line_stuck` when its client could not be closed and it therefore opens no other. Its pages
-refresh by the clock until then.
+refresh by the clock until then. All of them hear of ends and changes in one order, so nothing told after an end reaches
+the person. A change whose look for ends began before the end was committed may still be on its way to another process when
+the answer is given.
+
+### What is written down of a change
+
+With `realtime`, triggers write what changed into `fabrika_live_changes`, whoever the writer is
+([ADR-0106](../decisions/0106-a-change-is-told-only-to-whoever-reads-all-of-it.md)). They are worked out of the table
+policies (`tables.*.live` in the contract's artifact), so an application declares nothing. A row there is a transaction
+and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that project changed.
+
+- A topic carries what one right reads. The rows of an action with a condition, the rows a relation narrows and the columns
+  with a read action of their own have topics of their own names, so a change that only some readers may see is not told
+  to the others.
+- `live` of a table's policy: `{ ignore: ['<column>'] }` for columns whose change is no news,
+  `{ person: '<column>' }` for rows that concern one person, `false` for a table nobody hears of,
+  `{ published: { when: { … }, columns: ['<column>'] } }` for what the application shows of the table to people who may
+  not read it, and `{ readers: ['<relation>'] }` for rows that an access view lists.
+- For `readers` the trigger marks the row, `notes%member=<nodes>/<key>`, and the view is asked who reads it once the transaction is
+  committed, so a slow or failing view holds up no write. Where a transaction marked more than 100 rows for one view or
+  wrote 1,000 topics, or the view answers with more than 1,000 pairs of a row and a reader, none of them is told and
+  their pages ask by the clock.
+- The triggers follow the contract, not the migrations: `fabrika db migrate` and the deploy of a Postgres environment on
+  Cloudflare put them in place after the last migration, and a Durable Object when it boots. The log then says
+  `live triggers brought to the contract: <tables>`, and nothing where nothing differed. The object names
+  under `fabrika_live_` are theirs. Another trigger or trigger function found there is dropped and named in the log; a
+  table, a view or anything else stops the deploy with `live_triggers_foreign`. A test kit puts them in place in the
+  database `testDatabase` opened, before its first call.
+- What nobody told within 5 s, because the process died or the hub was away, the next write or renewal of any process
+  tells. After ten minutes it is deleted, whether or not anything can be told, but for whose access ended.
+- The views of `readers` are asked by one round at a time in a process, after the rest was told and for two seconds each at
+  most. A view that fails or takes longer is not asked again: the log says `live_readers_failed`, and its readers' pages
+  find out by the clock.
+- **A deploy that migrates, or changes a trigger, closes every live connection.** Nobody knows whose access a migration took
+  away, so everybody's grants end with it. The pages keep what they show, connect again after 5 to 8 s and read. The release
+  that still serves tells of no change from then on, and its pages refresh by the clock until they load the next one. After
+  a rollback the same happens in the other direction.
+- **Restored a Postgres database yourself? Write down that everybody's access ended**, before the application serves again:
+  `INSERT INTO fabrika_live_changes (tx, topic) VALUES (pg_current_xact_id(), '-*')`, in the application's schema. The rows
+  are of another time and no trigger says so, while a hub that went on running remembers the time before. Without it a page
+  may hear, for up to five minutes, that something changed where its person may no longer look. A restore or an import on
+  Cloudflare's SQLite writes it itself when the object opens.
+- **An application tells of a change only while the triggers in its database are those of its own deploy.** On Cloudflare
+  with Postgres the deploy names them in `FABRIKA_LIVE_TRIGGERS`, elsewhere the application puts them in place itself. When
+  others have stood for ten minutes, the log says `live_triggers_not_ours`, and Operations gets a `LiveTriggersNotOurs`
+  issue, once an hour from each process. Writes work, and the pages refresh by the clock. The reason is in the message and
+  in the tag `why`:
+  - `none`: no deploy put any there. Deploy again with a platform that knows `realtime`.
+  - `unfinished`: the last deploy took them away and put none back. Either it failed, and its log says where: deploy again.
+    Or it went back to a version whose triggers the tables no longer fit, and its log says
+    `no live triggers, since a later release changed what they read`: that lasts until a version that fits them is deployed.
+  - `other`: they are of another deploy. An old process is left, or the last deploy ended before it started the new version.
+  - `form`: the platform and the application are of releases that write changes down differently. Update the older one.
+- A migration writes no change down, and one that drops or retypes a column so that a trigger could not run drops the table's
+  live triggers with it. They are back after the last migration. What is written in between is told to nobody.
+- The triggers run with the rights of whoever writes; only for rows that a foreign key deletes or changes in its turn they
+  run as the owner of the table, since Postgres 18. `permission denied for table fabrika_live_changes` on a write means a
+  role made by hand that holds a right to a live table alone; it needs `GRANT SELECT, INSERT ON fabrika_live_changes` as
+  well. With it the role sees the names of the rows that others changed, may tell of a change or of an end of somebody's
+  access that was none, whose page then connects once more, and may keep its own writes from being told
+  (`fabrika.live_off`). The runtime role has both grants and could do all of that before.
+- A deploy that would leave a live table without triggers fails before it changes any: with `live_triggers_missing`, which
+  names what the database lacks, usually a column that a migration dropped and the policy still reads, or with
+  `live_triggers_unfit`, where a condition of the policy compares a column with what its type does not take. Only after a
+  rollback, when the database is ahead of the release, is the table left without them, and the log says
+  `no live triggers, since a later release changed what they read`.
+- A release whose contract is missing or does not read is not migrated over a database that has live triggers (`live_triggers_unread`):
+  nothing would say which ones to leave.
+
+### What an answer says of its own freshness
+
+The answer of a query brings its page a grant to hear of changes, beside `result`: `{ result, live }`. Only a person's
+request that carries `Fabrika-Connection` gets it, with the name of its page's connection or `-` before there is one. Any
+other answer is what it is without `realtime`, to the byte, and so are an error, a file, and the answers of a mutation, an
+agent, a share link and an export.
+
+| `live`  | What it says                                                                                             |
+| ------- | -------------------------------------------------------------------------------------------------------- |
+| `grant` | Goes into a `sub` or a `resume` frame as it is. It names no table, no id and no reason                   |
+| `for`   | How long it holds, in milliseconds from now: five minutes at most, and no longer than the person's token |
+| `ends`  | What the page shows is the person's only until then: drop it, and then ask again                         |
+| `poll`  | Not every change is told: ask by the clock as well. Without a `grant` the clock is all there is          |
+
+- The tables come from what the query read through its own handles, and which of their changes may be told from the
+  capability it read by. An endpoint declares `live` only for what the handles do not see:
+  `live: { reads: ['notes', 'notes.published'] }` beside `ctx.sql`, a view or a service, and `live: false` for a page that
+  the clock is enough for. A query that people call and that declares `sql` says one of the two, or the application does not
+  start (`live_reads_missing`). `reads` widens nothing: the capability still says which rows of `notes` are told. It settles
+  the tables it names, a view and a service: an unscoped read of another table is asked by the clock, and so are another
+  application (`connect`), an address outside (`egress`) and a file that waits for its scan. An endpoint
+  with `ctx.caller` reads that row too: from a view, or from a table that says `live: false`, it is asked by the clock,
+  unless `live.reads` names the tables. One that asks IAM for members is asked by the clock whatever it declares.
+- `ctx.live.until(date)` ends the answer at a time the query knows. `ctx.live.nodes('project', ids)` narrows it to the
+  nodes it read, those of every call together; one the caller reads nothing at has the page ask by the clock, whether there
+  is such a node or not. A person from outside, to whom a query without a target shows
+  `<table>.published`, is told of these alone, or of those their capability names.
+- An answer is granted 500 topics at most. Thirty projects over five tables are some 180. A person who reaches more than 500
+  nodes, or an answer of more topics, hears only of access gained, and the page asks by the clock. Five minutes, the
+  person's token, the end of a relation it took to ask (`confers.expires`) and `ctx.live.until` end it.
+- **A query that is not live all the way** is asked by the clock too. The test kit prints each one with the table and the
+  reason, once for a run, and keeps them in `kit.live.polls`. One that reads at too many places fails there with
+  `live_scope_too_wide`.
+- **Of a change of many rows the page of one hears through all of them:** where a transaction changed more than 200 tasks of
+  a project, each of them is told as `tasks@task/<org>/<project>/~`, which is granted to whoever may read all tasks there
+  (`LIVE_MANY`, `manyOf` of `@fabrika/db`). The page of somebody who may read a single one reads when its grant ends. One
+  transaction tells 10,000 topics at most (`LIVE_MOST`), and what lies deepest is left out first.
+- The question what may be told is asked after the query's transaction, and never fails the query: the log says
+  `live_answer_failed`, and the page asks by the clock. It may take two seconds, and after one that took longer nobody asks
+  for five. So the page does without a grant while the triggers in the database are not
+  this release's, or were put there while the query ran.
+
+### In the page
+
+`<prefix>/__fabrika-config.json` of such a mount carries `live`: `"socket"` where the environment runs a hub, `"poll"`
+where it does not (AWS, Azure, Google Cloud, a database with too few connections, an older deploy). `FabrikaProvider`
+(`src/client/live.ts`) then:
+
+- reads what nobody would tell it of again every 15 s while it is visible, and at once when it becomes visible or the
+  network returns: every query without a connection, and with one those whose answer says `poll` or whose grant is about to
+  end. A view changes only when the answer does;
+- with `"socket"`, shows the hub the grant of each answer and reads a query again when one of its topics changed
+  (`src/client/live-reads.ts`): within 0.1 s, one query at most once a second, and once more where the change came while a
+  request was under way. What the page changed itself comes back marked with its own connection; it reads nothing for it
+  that the store read after the write anyway. An answer that says `ends` is dropped at that time, and until a new one is there in full, that
+  end counts. So it does for data that `keepPrevious` leaves on the screen;
+- with `"socket"`, holds one connection. The hub asks it to renew, and the page answers with a request to the proxy.
+  Refused, it drops everything it read and asks again, which offers the sign-in. Closed by the application, it does the
+  same and connects again after the 5 s above. A connection that fails is tried again within 3 s, then after about 5, 15,
+  30 and 60 s. Once it is back the page shows its grants again, and the hub says what changed since each was read; a person
+  from outside is not told that something did, so their page reads. A WebSocket that a network blocks leaves the page with the clock;
+- reads the caller document (`<prefix>/__fabrika-me.json`) again when a connection or the person comes back, and before
+  each round of the clock while there is no connection. Is it another person's, everything the page read goes before
+  anything of theirs is shown. A page that looks at an open connection hears it from the renewal. A grant names its person
+  too, so an answer to another one than the answers before empties the page by itself. That is never a check: the page only
+  drops by it. Without a connection there are no grants, so what a page asks for between two rounds, or while the caller
+  document does not answer, may stand beside what the person before read, for 15 s or until it answers. The document has no
+  id: a person is their mailbox and name, and who is renamed reads everything anew;
+- answers `useLiveStatus()`: the state, `syncedAt` (what the page shows is no older), whether a newer release is deployed,
+  and the connection's id.
+
+An application whose page keeps what it read in a store of its own starts the same with `connectLive` of
+`@fabrika/app/client` (`src/client/connect-live.ts`), without React:
+
+```ts
+const live = connectLive({
+	spa: '/', // the prefix of the mount
+	refresh: async (again, due) =>
+		await store.readAgain({ alsoUnauthenticated: again, only: due }),
+	wipe: () => store.dropAll(),
+	drop: (key) => store.drop(key), // one answer that is over; without it such an end wipes everything
+})
+const list = await api.tasks.list(input, live.reading('tasks')) // any name the store gives what it shows
+await api.tasks.close({ id }, live.writing())
+live.status // { state, syncedAt, newVersion, connection }: another object whenever something changed
+const unsubscribe = live.subscribe(() => render(live.status))
+live.stop()
+```
+
+`refresh` reads again what the page shows, of it only the keys for which `due(key)` is true, and answers whether all of it
+was answered; a rejection counts as not. A query without `reading` is read by the clock. `live.reading(key, { more: true })`
+is for the next page of a list under one key. `drop(key)` drops one answer that ended and asks for it again. `wipe`
+drops everything the page read, because the person may read none of it any more, and asks again for what it shows; the
+store must also drop the answer to a request it sent before. A round of `refresh` that takes longer than a minute does
+not hold back the next one, so an older answer may come after a newer one, and the store must keep the newer. The rows
+it hands to a form may change while somebody types: the form keeps its text and saves over the version it began with.
+What `wipe` throws is reported as an uncaught error, and the connection goes on. A page that has a `FabrikaProvider` too
+gives it `live={false}`, or it holds two connections.
 
 ## Repeated requests
 
@@ -2692,13 +2861,14 @@ Every SPA mount of a contract application (`c.spa`, member or public) serves
 `<prefix>/__fabrika-config.json` with these three values, `{ "dsn": …, "release": …, "environment": … }`
 (`null` when unset), and under `public` (present only when there is one) the public values the contract names: each
 public procedure challenge's `siteKey` on every SPA mount, and the variables the mount lists in
-`c.spa(prefix, { browserConfig: […] })` on that mount only, by variable name. Nothing else of the environment reaches it. A named variable
+`c.spa(prefix, { browserConfig: […] })` on that mount only, by variable name. A signed-in mount of a contract with
+`realtime` adds `live` ([above](#in-the-page)). Nothing else of the environment reaches it. A named variable
 that is not set refuses the boot, and the contract refuses a variable that is both a challenge's
 secret and public; a member SPA's answer needs a
 member's session like every file of its mount.
 
 `FabrikaProvider` (`@fabrika/app/react`, `src/client/error-reporting.ts`) reads that file
-when it mounts. With a DSN, it sends every uncaught error and unhandled rejection of the
+when it mounts, and again after a while when no answer came. With a DSN, it sends every uncaught error and unhandled rejection of the
 page to the ingest as one Sentry error event: the exception's type, message and stack
 frames, the release, the environment, and the page's address without its query and
 fragment. It sends a simple request (the DSN's key in the query, a `text/plain` body), so

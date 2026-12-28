@@ -13,7 +13,7 @@ import { BunLive, type LiveSocketData } from '../live/bun'
 import { readLiveKeys } from '../live/grant'
 import type { PersonTestCaller, TestCaller } from './caller'
 import { passingChallenge, TURNSTILE_TEST_TOKEN } from './challenge'
-import { bootTestKit, type KickedRuns, type TestKit, type TestKitOptions } from './kit'
+import { bootTestKit, compiledOnce, type KickedRuns, type TestKit, type TestKitOptions } from './kit'
 import type { SentInvitation, TestMembership } from './membership'
 
 /** Someone the author clicks through the application as: a person the seed made with `dev.testCaller`. */
@@ -155,7 +155,7 @@ const isPerson = (caller: TestCaller): caller is PersonTestCaller => caller.kind
  * (`TURNSTILE_TEST_TOKEN`) at every call; any other token is single use, as deployed.
  */
 export function devKit<C extends AnyContract>(app: ContractImplementation<C>, options: Omit<TestKitOptions, 'membership'> = {}): DevKit<C> {
-	const hub = app.contract.vocabulary.realtime === true ? devHub() : null
+	const hub = app.contract.vocabulary.realtime === true ? devHub(compiledOnce(app).contract.digest) : null
 	const { kit, standIn, callerOf, signIn, runScheduledJob, kicked } = bootTestKit(app, { challengeFetch: passingChallenge, ...options }, {
 		repeatableChallengeToken: TURNSTILE_TEST_TOKEN,
 		...(hub === null ? {} : { live: hub.port, liveKeys: hub.keys }),
@@ -201,10 +201,10 @@ function scheduleOf(job: string, expression: string): CronSchedule {
 }
 
 /** The hub of one server on one machine: a key that lives as long as it does, and no other process to hear. */
-function devHub(): { readonly port: BunLive; readonly keys: string; readonly live: DevLive } {
+function devHub(contract: string): { readonly port: BunLive; readonly keys: string; readonly live: DevLive } {
 	const text = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')
 	const problems: string[] = []
-	const keys = readLiveKeys(text, problems)
+	const keys = readLiveKeys(text, contract, problems)
 	if (keys === null) throw new Error(problems.join('; '))
 	// The kit and its proxy answer copies of the request, and only the server's own becomes a socket.
 	const held = new AsyncLocalStorage<Request>()

@@ -74,6 +74,11 @@
 			"types": "./src/sqlite-migrate.ts",
 			"default": "./src/sqlite-migrate.ts"
 		},
+		"./live-triggers": {
+			"bun": "./src/live-triggers.ts",
+			"types": "./src/live-triggers.ts",
+			"default": "./src/live-triggers.ts"
+		},
 		"./codegen-sqlite": {
 			"bun": "./src/codegen-sqlite.ts",
 			"types": "./src/codegen-sqlite.ts",
@@ -88,6 +93,11 @@
 			"bun": "./src/codegen.ts",
 			"types": "./src/codegen.ts",
 			"default": "./src/codegen.ts"
+		},
+		"./testing-live": {
+			"bun": "./src/testing-live.ts",
+			"types": "./src/testing-live.ts",
+			"default": "./src/testing-live.ts"
 		},
 		"./testing": {
 			"bun": "./src/testing.ts",

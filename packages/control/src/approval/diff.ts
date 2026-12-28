@@ -39,6 +39,8 @@ import {
 	isSchemaOutput,
 	JOB_SITE_PREFIX,
 	type JobMailer,
+	type LiveStreamArtifact,
+	type LiveTableArtifact,
 	LOCALES,
 	MAX_SIGN_OUTS_PER_HOUR,
 	MESSAGE_KINDS,
@@ -287,6 +289,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	changes.add(application, ...terminalChanges(baseline, candidate))
 	changes.add(application, ...notificationsChanges(baseline, candidate))
 	changes.add(application, ...realtimeChanges(baseline, candidate))
+	for (const [name, lines] of liveTableChanges(baseline, candidate)) changes.add(subjectOf('table', name), ...lines)
 	changes.add(application, ...databaseChanges(baseline, candidate))
 	const mountsShown = compareEndpoints(changes, baseline, candidate)
 	changes.add(
@@ -2986,7 +2989,112 @@ function realtimeChanges(baseline: ContractArtifact, candidate: ContractArtifact
 				"A signed-in person's open page holds a live connection (`/__fabrika/live`) and hears when something it shows changed, never what",
 			)
 			: narrowing("People's open pages no longer hold a live connection"),
+		...(after && Object.values(candidate.tables).some((table) => table.live !== undefined)
+			? [neutral(
+				'The deploy puts triggers in the database that write down which tables changed. A Postgres application goes back to framework release 0.9.0-dev.115 or older only after a deploy without `realtime`, which takes them away',
+			)]
+			: []),
 	])
+}
+
+/**
+ * Who hears of a table's changes (ADR-0106). Whoever may read a row there does, so only an exception has a line: a table
+ * nobody hears of, and one whose rows for one person are told to that person alone. Between two contracts with `realtime`,
+ * a step to more people widens.
+ */
+function liveTableChanges(baseline: ContractArtifact, candidate: ContractArtifact): readonly (readonly [string, RuledLine[]])[] {
+	if (candidate.realtime !== true) return []
+	return Object.entries(candidate.tables).flatMap(([name, table]) => {
+		if (table.view === true) return []
+		const known = baseline.realtime === true && Object.hasOwn(baseline.tables, name)
+		return [[name, ruled('table.live', liveChanges(name, known ? baseline.tables[name] : undefined, table))]]
+	})
+}
+
+function liveChanges(name: string, from: TablePolicyArtifact | undefined, to: TablePolicyArtifact): Line[] {
+	const [was, live] = [toldOf(from), toldOf(to)]
+	const kept = keptAccess(name, from, to)
+	const silent = `No open page hears that \`${name}\` changed`
+	if (live === undefined) return [...kept, ...(from === undefined ? [neutral(silent)] : was === undefined ? [] : [narrowing(silent)])]
+	const lines = [
+		...kept,
+		...(from !== undefined && was === undefined ? [widening(`An open page hears that a row of \`${name}\` it may read changed`)] : []),
+		...publishedChanges(name, publishedOf(was), publishedOf(live)),
+		...readerChanges(name, was, live),
+	]
+	const before = was?.person ?? null
+	if (live.person === before) return lines
+	const filled = `A change of a row of \`${name}\` with \`${live.person ?? before}\` filled is told to`
+	if (live.person === null) return [...lines, widening(`${filled} everybody who may read the row, not to that person alone`)]
+	return [...lines, (from === undefined ? neutral : before === null ? narrowing : widening)(`${filled} that person alone`)]
+}
+
+/**
+ * A loss of access that a row said before, and that nothing says any more: the person's open pages hear of changes until
+ * their grants end. A relation's own line says that its row confers something else, so that is none of these.
+ */
+function keptAccess(name: string, from: TablePolicyArtifact | undefined, to: TablePolicyArtifact): Line[] {
+	const now = to.live?.access ?? []
+	const conferred = Object.values(from?.confers ?? {})
+	const same = (one: unknown, other: unknown) => canonicalJson(one) === canonicalJson(other)
+	const lost = (from?.live?.access ?? []).flatMap((rule) => {
+		const { person, through, when, columns, expires } = rule
+		const relation = conferred.some(({ principal, node, expires: until }) =>
+			principal.split('.')[0] === person && same(columns, [node]) && until === expires
+		)
+		const alike = now.filter((other) => other.person === person && same(other.through, through) && other.expires === expires && same(other.when, when))
+		const unsaid = columns.filter((column) => !alike.some((other) => other.columns.includes(column)))
+		if (relation || (alike.length > 0 && unsaid.length === 0)) return []
+		if (alike.length > 0) return [`a change of ${listOf(unsaid, '')} in a row of \`${name}\``]
+		return [`a row of \`${name}\`${now.length === 0 || when === null ? '' : ` that stops to have ${shown(canonicalJson(when))}`}`]
+	})
+	return [...new Set(lost)].map((by) => widening(`Whoever loses access by ${by} hears of changes on an open page until what it read expires`))
+}
+
+/** What is told of the table. The triggers of one that nobody hears of may still tell who lost access by its rows. */
+const toldOf = (table: TablePolicyArtifact | undefined): LiveTableArtifact | undefined => table?.live?.streams.length === 0 ? undefined : table?.live
+
+const publishedOf = (live: TablePolicyArtifact['live']): LiveStreamArtifact | undefined => live?.streams.find((stream) => stream.kind === 'published')
+
+/** `live.published`: who learns of these changes need not read the table, so more of it told is more shown. */
+function publishedChanges(name: string, was: LiveStreamArtifact | undefined, is: LiveStreamArtifact | undefined): Line[] {
+	if (is === undefined) {
+		return was === undefined
+			? []
+			: [narrowing(`An open page whose reader may not read \`${name}\` no longer hears that what the application shows of it changed`)]
+	}
+	const rows = is.when === null ? 'any row' : `a row with ${shown(canonicalJson(is.when))}`
+	const line = `An open page hears that ${
+		listOf(is.columns, 'nothing')
+	} of ${rows} of \`${name}\` changed, also where its reader may not read the table`
+	if (was === undefined) return [widening(line)]
+	const same = canonicalJson(was.when) === canonicalJson(is.when)
+	const gained = is.columns.some((column) => !was.columns.includes(column))
+	if (same && !gained) return was.columns.length === is.columns.length ? [] : [narrowing(line)]
+	return [widening(line)]
+}
+
+/** `live.readers`: whom the view lists is the relation's own line; here that they now hear of a write, and when it was. */
+function readerChanges(name: string, from: TablePolicyArtifact['live'], to: LiveTableArtifact): Line[] {
+	// Relations may share a view and read other columns of it, or be told of other rows.
+	const views = (live: TablePolicyArtifact['live']): ReadonlyMap<string, readonly [view: string, rows: string]> =>
+		new Map((live?.streams ?? []).flatMap(({ readers, when }) =>
+			readers === null ? [] : [[
+				canonicalJson([readers.view, readers.principal, readers.row, when]),
+				[
+					`\`${readers.view}\` lists in \`${readers.principal}\` for \`${readers.row}\``,
+					`${when === null ? 'a row' : `a row with ${shown(canonicalJson(when))}`} of \`${name}\``,
+				],
+			]]
+		))
+	const [before, after] = [views(from), views(to)]
+	const only = (one: typeof before, other: typeof before) => [...one].filter(([key]) => !other.has(key)).map(([, told]) => told).sort()
+	return [
+		...only(after, before).map(([view, rows]) =>
+			widening(`An open page of whoever view ${view} hears at once that ${rows} changed; the view is asked after each write`)
+		),
+		...only(before, after).map(([view, rows]) => narrowing(`An open page of whoever view ${view} asks by the clock whether ${rows} changed`)),
+	]
 }
 
 /**

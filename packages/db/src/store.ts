@@ -94,6 +94,7 @@ import { fencedTransaction, jobLeases } from './job-leases'
 import { jobWakes, leaseProjection } from './job-wakes'
 import { jsonInput, type JsonSchema, schemaInput } from './json'
 import { linksPredicate, type LinkValue, linkValues } from './links'
+import { liveChanges } from './live-changes'
 import {
 	acknowledgement,
 	acknowledgementNode,
@@ -3598,9 +3599,11 @@ export function scoped<DB, P>(tables: Tables<DB, P>): ScopedDatabase<DB, P> {
 			push: pushSubscriptions(),
 			notifications: notifications(),
 			signOuts: signOutRequests(),
+			live: liveChanges(),
 		}),
 		data: dataAccess({
 			models,
+			relations,
 			contextOf(table: string): TableContext {
 				const model = modelOf(models, table)
 				if (model === undefined) {
@@ -3621,7 +3624,7 @@ export function scoped<DB, P>(tables: Tables<DB, P>): ScopedDatabase<DB, P> {
  * Every relation of the layer by name, and the tables a scope predicate's subqueries read (a relation's source by its
  * node column, a condition path's target by its key), which the guard admits and nothing else.
  */
-function layerReach(
+export function layerReach(
 	models: TableModels,
 ): { readonly relations: RelationSources; readonly members: MemberReveals; readonly subqueries: Readonly<Record<string, readonly string[]>> } {
 	const relations: Record<string, LayerRelation | AccessRelation> = {}

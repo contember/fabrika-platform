@@ -13,9 +13,9 @@ import {
 	API_KEY_PREFIX,
 	buildAccessClaims,
 	buildResourceAccessClaims,
-	canonicalArtifactJson,
 	CLIENT_ADDRESS_HEADER,
 	type ContractArtifact,
+	contractDigestText,
 	contractWorkloads,
 	FABRIKA_APP_ORIGIN,
 	FABRIKA_CONTRACT_DIGEST,
@@ -51,6 +51,8 @@ import {
 import type { Database } from '@fabrika/db'
 import { frameworkTablesOf, isScopedDatabase, type LeaseFence } from '@fabrika/db/framework'
 import { refuseInProduction } from '@fabrika/db/production'
+import { contractLiveTables } from '@fabrika/db/tables'
+import { liveTopicsOfTables, testLiveTriggers } from '@fabrika/db/testing-live'
 import { MemoryEmailSender } from '@fabrika/email/memory'
 import type { FileObjectStore } from '@fabrika/platform'
 import { type IamGateway, REQUEST_ID_HEADER, stripFabrikaCookies } from '@fabrika/proxy-core'
@@ -75,10 +77,13 @@ import type { SpaAssets } from '../implement/dispatch'
 import type { HandlerErrorSink } from '../implement/failures'
 import type { ApplicationEnvironment, ContractImplementation } from '../implement/implement'
 import type { JwksFetch } from '../implement/issuers'
+import { tooWide } from '../implement/live-query'
+import { answersJson } from '../implement/receipts'
 import { readTokenKeys, SignedTokens } from '../implement/tokens'
 import type { WorkloadKindOf, WorkloadTokenSource } from '../implement/workload'
 import type { MailKeyScope } from '../jobs/mail'
 import type { JobRunOptions, JobRunResult } from '../jobs/runner'
+import { readLiveKeys } from '../live/grant'
 import {
 	type LabelledTestCaller,
 	type LinkTestCaller,
@@ -94,7 +99,7 @@ import {
 	type TestTerminal,
 } from './caller'
 import { solveChallengeAt } from './challenge'
-import { RecordingLive, type TestLiveEnd } from './live'
+import { askedBy, KitLivePage, LiveAudit, type LiveKitParts, LiveNames, LivePolls, RecordingLive, type TestLive } from './live'
 import {
 	credentialCallers,
 	type JobCredential,
@@ -300,11 +305,8 @@ export interface TestKit<C extends AnyContract> {
 	 * `transportMailKey(kit.mailKeyScope, key)`. Under `mail: 'none'` nothing reaches it.
 	 */
 	readonly mail: MemoryEmailSender
-	/**
-	 * What the application ended through `ctx.live.close`, each after its site committed, the oldest first. The hub is told
-	 * in the background, so `await kit.drain()` comes before the look.
-	 */
-	readonly live: { readonly closed: readonly TestLiveEnd[] }
+	/** The live connection of the kit (`realtime: true`): a person's page, what is not live, and the audit of what is. */
+	readonly live: TestLive
 	/**
 	 * The faults of the kit's IAM at `ctx.signOuts`: `unreachable()` until `heal()`, or `loseAnswers(count)`. A sign-out it
 	 * confirms ends every session of the person this kit signed in so far, and their agents' grants; the next
@@ -411,8 +413,11 @@ function stripClientAsserted(headers: Headers): void {
  * JavaScript costs a test file about as much as everything else its kit does at boot.
  */
 export function kitContractDigest(artifact: ContractArtifact): string {
-	return `sha256:${createHash('sha256').update(canonicalArtifactJson(artifact)).digest('hex')}`
+	return `sha256:${createHash('sha256').update(contractDigestText(artifact)).digest('hex')}`
 }
+
+/** How long a page of the kit waits for what a request or a job left running. */
+const SETTLE_MS = 1_000
 
 const NO_TABLES: Readonly<Record<string, never>> = Object.freeze({})
 
@@ -426,7 +431,7 @@ interface KitContract {
 const compiled = new WeakMap<object, { readonly tables: object; readonly kit: KitContract }>()
 
 /** `app`'s contract compiled and hashed once per process, and its endpoint table built once, however many test files boot it. */
-function compiledOnce(app: ContractImplementation): KitContract {
+export function compiledOnce(app: ContractImplementation): KitContract {
 	const tables = app.database?.tables ?? NO_TABLES
 	const cached = compiled.get(app.contract)
 	if (cached !== undefined && cached.tables === tables) return cached.kit
@@ -641,6 +646,22 @@ export function bootTestKit<C extends AnyContract>(
 		heldLayers.get(layer)?.retire()
 	}
 	const recordedLive = new RecordingLive()
+	const polls = new LivePolls(name)
+	const liveParts: LiveKitParts = {
+		hub: recordedLive,
+		get keys() {
+			const keys = readLiveKeys(liveKeys, compiledContract.digest, [])
+			if (artifact.realtime !== true || keys === null) {
+				throw new Error('kit.live is for a contract with live queries: defineVocabulary({ realtime: true })')
+			}
+			return keys
+		},
+		settle: () => Promise.race([drainBackground(), new Promise<void>((resolve) => setTimeout(resolve, SETTLE_MS))]),
+		whole: () => liveTopicsOfTables(contractLiveTables(artifact), [...memberships.keys()].map(({ id }) => id)),
+		send: (request) => forward(request),
+	}
+	const names = new LiveNames(liveParts)
+	let audit: LiveAudit | null = null
 	const application: ContractApp = boot(app, {
 		compiledContract,
 		environment: {
@@ -669,7 +690,18 @@ export function bootTestKit<C extends AnyContract>(
 		// The kit runs on Bun, whose fetch presents a declared client certificate; `env` holds its variables.
 		presentsClientCertificates: true,
 		...(options.pushKey === null ? {} : { pushKey: options.pushKey ?? TEST_PUSH_KEY }),
-		...(artifact.realtime === true ? { live: recordedLive } : {}),
+		...(artifact.realtime === true
+			? {
+				live: recordedLive,
+				liveReport: (report) => {
+					polls.add(report)
+					names.report(report)
+					// `fabrika app dev` shows the page as deployed; a test is where the author has to hear of it.
+					const wide = dev.live === undefined ? tooWide(report) : null
+					if (wide !== null) throw wide
+				},
+			}
+			: {}),
 		...dev,
 		...(options.revealHandlerErrors === undefined ? {} : { revealHandlerErrors: options.revealHandlerErrors }),
 		membership,
@@ -1041,6 +1073,12 @@ export function bootTestKit<C extends AnyContract>(
 		},
 	}
 
+	// What a deploy puts in place for `realtime`, before the kit's first call: without it, no page would hear of a change.
+	// Without `realtime` the database gets none, also where an earlier kit of a live application had it.
+	const triggers = options.database === undefined
+		? null
+		: testLiveTriggers(options.database, artifact.realtime === true ? contractLiveTables(artifact) : {})
+	triggers?.catch(() => {})
 	// The requests, job runs and due-job runs still running: a takeover waits for them, since they read the binding it moves.
 	const running = new Set<Promise<void>>()
 	let retired = false
@@ -1051,7 +1089,7 @@ export function bootTestKit<C extends AnyContract>(
 				new Error(`this test kit of '${name}' was replaced by a later testKit of the same application in this process; use that one`),
 			)
 		}
-		const result = work()
+		const result = triggers === null ? work() : triggers.then(work)
 		const settled = result.then(() => undefined, () => undefined)
 		running.add(settled)
 		void settled.then(() => running.delete(settled))
@@ -1073,7 +1111,31 @@ export function bootTestKit<C extends AnyContract>(
 		})
 	}
 
-	const kitFetch: RpcFetch = (input, init) => call(() => forward(input, init))
+	const kitFetch: RpcFetch = (input, init) =>
+		call(async () => audit === null ? forward(input, init) : audited(audit, await toRequest(origin, input, init)))
+	/** The queries by their path. A page shows the JSON of one, and no file. */
+	const queries = new Map(artifact.endpoints.flatMap((row) => row.kind === 'query' ? [[row.path, { id: row.id, shown: answersJson(row) }]] : []))
+	const audited = async (by: LiveAudit, request: Request): Promise<Response> => {
+		const { pathname } = new URL(request.url)
+		const query = queries.get(pathname)
+		const reads = request.method === 'GET' || request.method === 'HEAD'
+		if (query?.shown !== true && (reads || query !== undefined)) return forward(request)
+		if (query === undefined) {
+			const { result, missed } = await by.write(pathname, () => forward(request))
+			return missed === null ? result : Response.json({ error: { type: 'live_change_untold', message: missed } }, { status: 500 })
+		}
+		const body = reads ? null : await request.text()
+		const answer = await forward(body === null ? request : new Request(request.url, { method: 'POST', headers: request.headers, body }))
+		if (answer.status === 200 && request.headers.has('Cookie')) by.shows(askedBy(query.id, request, body))
+		return answer
+	}
+	/** The same for a job. */
+	const auditedJob = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+		if (audit === null) return run()
+		const { result, missed } = await audit.write(name, run)
+		if (missed !== null) throw new Error(missed)
+		return result
+	}
 	const forward: RpcFetch = async (input, init) => {
 		const request = await toRequest(origin, input, init)
 		if (new URL(request.url).origin !== origin) {
@@ -1138,12 +1200,13 @@ export function bootTestKit<C extends AnyContract>(
 	const runJob = (name: string, runOptions?: JobRunOptions): Promise<JobRunResult> =>
 		call(async () => {
 			await drainBackground()
-			return application.jobs.run(name, runOptions)
+			return auditedJob(`job:${name}`, () => application.jobs.run(name, runOptions))
 		})
 
 	// The cron fires `runDueJobs` ran early, as `<key>@<due>`: a run schedules the same fire again from the real now.
 	const ranEarly = new Set<string>()
-	const runDueJobs = (dueOptions: { readonly within?: number } = {}): Promise<readonly DueJobRun[]> => call(() => runDue(dueOptions))
+	const runDueJobs = (dueOptions: { readonly within?: number } = {}): Promise<readonly DueJobRun[]> =>
+		call(() => auditedJob('the due jobs', () => runDue(dueOptions)))
 	const runDue = async (dueOptions: { readonly within?: number }): Promise<readonly DueJobRun[]> => {
 		const within = dueOptions.within ?? 0
 		if (!Number.isFinite(within) || within < 0) {
@@ -1224,7 +1287,13 @@ export function bootTestKit<C extends AnyContract>(
 			openIdentification,
 			identification: (id: string) => identifications?.stateOf(id),
 			mail,
-			live: Object.freeze({ closed: recordedLive.closed }),
+			live: Object.freeze(Object.assign((person: PersonTestCaller) => new KitLivePage(person, liveParts, names), {
+				closed: recordedLive.closed,
+				polls: polls.found,
+				audit: () => {
+					audit ??= new LiveAudit({ ...liveParts, keys: liveParts.keys }, names)
+				},
+			})),
 			signOuts,
 			mailKeyScope,
 			signToken,

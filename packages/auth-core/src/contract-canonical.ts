@@ -12,6 +12,7 @@ import type {
 	ContractArtifact,
 	CspSource,
 	EndpointRow,
+	LiveTableArtifact,
 	MemberRevealsArtifact,
 	MountArtifact,
 	OutputShape,
@@ -192,6 +193,20 @@ function canonicalTable(table: TablePolicyArtifact): TablePolicyArtifact {
 		...(table.confers === undefined ? {} : { confers: mapValues(table.confers, canonicalConfers) }),
 		...(table.reveals === undefined ? {} : { reveals: mapValues(table.reveals, canonicalReveals) }),
 		...(table.memberReveals === undefined ? {} : { memberReveals: mapValues(table.memberReveals, canonicalMemberReveals) }),
+		...(table.live === undefined ? {} : { live: canonicalLive(table.live) }),
+	}
+}
+
+/** The streams by name and their columns sorted; the nodes keep their order, outermost first. */
+function canonicalLive(live: LiveTableArtifact): LiveTableArtifact {
+	return {
+		...live,
+		version: live.version === null ? null : { column: live.version.column, unless: sorted(live.version.unless) },
+		streams: [...live.streams].sort((a, b) => (a.name < b.name ? -1 : 1)).map((stream) => ({
+			...stream,
+			when: stream.when === null ? null : canonicalCondition(stream.when),
+			columns: sorted(stream.columns),
+		})),
 	}
 }
 
