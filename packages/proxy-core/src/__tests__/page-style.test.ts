@@ -169,31 +169,27 @@ describe('the frame every page has', () => {
 	test('the mark over the content, the door in the wall beside it, and the footer under both', () => {
 		const body = pageBody('<h1>Title</h1>', { runsOn: 'Runs on', status: 'Status 403' })
 		expect(body).toMatch(
-			/^<main>\n<div class="copy">\n<div class="brand" aria-hidden="true"><svg [^>]*>.*?<\/svg><\/div>\n<h1>Title<\/h1>\n<\/div>\n<div class="art" aria-hidden="true"><svg class="door" /,
+			/^<main>\n<div class="copy">\n<div class="brand" aria-hidden="true"><svg [^>]*>.*?<\/svg><\/div>\n<h1>Title<\/h1>\n<\/div>\n<div class="art" aria-hidden="true"><svg class="door door-closes" /,
 		)
 		expect(body).toMatch(
 			/<\/main>\n<footer class="made-with"><span class="runs-on">Runs on <svg[^>]*>.*?<\/svg> fabrika<\/span><span class="status">Status 403<\/span><\/footer>$/,
 		)
 	})
 
-	test('the door opens on arrival, is open on a page shown again, and is all but shut on a refusal, with a status or without', () => {
-		const opens = 'class="door door-opens"'
-		const leaf = 'class="door-leaf"'
-		expect(pageBody('', { runsOn: 'Runs on' })).toContain(opens)
-		const again = pageBody('', { runsOn: 'Runs on', again: true })
-		expect(again).not.toContain(opens)
-		expect(again).not.toContain(leaf)
+	test('the door opens on arrival, is open on a page shown again, and closes on a refusal, with a status or without', () => {
+		expect(pageBody('', { runsOn: 'Runs on' })).toContain('class="door door-opens"')
+		expect(pageBody('', { runsOn: 'Runs on', again: true })).toContain('class="door door-open"')
 		const refused = pageBody('', { runsOn: 'Runs on', refused: true })
-		expect(refused).toContain(leaf)
-		expect(refused).not.toContain(opens)
+		expect(refused).toContain('class="door door-closes"')
 		expect(refused).not.toContain('class="status"')
-		const status = pageBody('', { runsOn: 'Runs on', status: 'Status 403' })
-		expect(status).toContain(leaf)
-		expect(status).not.toContain(opens)
+		expect(pageBody('', { runsOn: 'Runs on', status: 'Status 403' })).toContain('class="door door-closes"')
 	})
 
-	test('the door opens as one movement: only its shared rule sets a time, and nothing moves outside it', () => {
-		expect(PAGE_STYLE.match(/animation: (?!none)[^;]+;/g)).toEqual(['animation: 0.9s cubic-bezier(0.4, 0.2, 0.4, 1) 0.12s backwards;'])
+	test('the door opens and closes as one movement each: only their shared rules set a time, and nothing moves outside them', () => {
+		expect(PAGE_STYLE.match(/animation: (?!none)[^;]+;/g)).toEqual([
+			'animation: 0.9s cubic-bezier(0.4, 0.2, 0.4, 1) 0.12s backwards;',
+			'animation: 0.75s cubic-bezier(0.4, 0.2, 0.4, 1) 0.12s backwards;',
+		])
 		expect(PAGE_STYLE).not.toMatch(/animation-(duration|delay|timing-function)/)
 	})
 

@@ -479,7 +479,7 @@ function message(value: string | undefined): string {
  * of a `data:` URI, which is all `img-src data:` admits: an image runs no script, and a `data:` URI loads nothing from
  * anywhere. `default-src` and `script-src` stay closed to it.
  *
- * A page that answers an error and offers no form is a refusal, and its door is all but shut. One with a form (a
+ * A page that answers an error and offers no form is a refusal, and its door closes. One with a form (a
  * mistyped password or code, a request for a new link) lets the person go on from here, so its door is
  * open, without opening again.
  * `content` holds no `<form` but the page's own: every value in it is escaped.

@@ -191,9 +191,10 @@ main {
 	fill: #2f4482;
 }
 
-/* The door opens once, on arrival, from ajar (a seventh of the opening, as on a refusal). It is one movement: every part
-   has the same delay, duration and curve, and each moves in proportion to the opening's width, so the light is as wide at
-   the door's foot as the opening is at every moment. How the parts are drawn for that is at doorArt. */
+/* The door moves once, on arrival: it opens from ajar (a seventh of the opening), and on a refusal it closes from open to
+   shut. Either is one movement: every part has the same delay, duration and curve, and each moves in proportion to the
+   opening's width, so the light is as wide at the door's foot as the opening is at every moment. How the parts are drawn
+   for that is at doorArt. */
 .door-opens .door-edge,
 .door-opens .door-opening,
 .door-opens .door-light,
@@ -253,6 +254,60 @@ main {
 	}
 	to {
 		opacity: 1;
+	}
+}
+
+/* Only the leaf is left to see of a shut door, so it is lighter there. */
+.door-closes .door-leaf {
+	fill: #3b5297;
+}
+
+/* Shut is how the closing door rests, so with reduced motion it is shut at once. */
+.door-closes .door-edge,
+.door-closes .door-opening,
+.door-closes .door-light {
+	animation: 0.75s cubic-bezier(0.4, 0.2, 0.4, 1) 0.12s backwards;
+}
+
+.door-closes .door-edge {
+	transform: translateX(85px);
+	animation-name: door-edge-shut;
+}
+
+.door-closes .door-opening {
+	transform: translateX(-85px);
+	animation-name: door-opening-shut;
+}
+
+.door-closes .door-light {
+	transform: scaleY(0);
+	animation-name: door-light-shut;
+}
+
+@keyframes door-edge-shut {
+	from {
+		transform: translateX(1px);
+	}
+	to {
+		transform: translateX(85px);
+	}
+}
+
+@keyframes door-opening-shut {
+	from {
+		transform: translateX(-1px);
+	}
+	to {
+		transform: translateX(-85px);
+	}
+}
+
+@keyframes door-light-shut {
+	from {
+		transform: scaleY(1);
+	}
+	to {
+		transform: scaleY(0);
 	}
 }
 
@@ -1202,10 +1257,10 @@ export function brandMark(height: number): string {
 
 /**
  * The door in the wall: the opening and the light it lets out, seen from the
- * side at the angle of the mark's own gate. An `ajar` door is the same one all but shut, and like an `open` one it stands
- * still; one that `opens` ends as the open one.
+ * side at the angle of the mark's own gate. An `open` door stands still, one that `opens` ends as the open one, and one
+ * that `closes` starts as the open one and ends shut, its leaf alone in the wall.
  *
- * The opening one is drawn so that plain transforms move it (Safari animates no `d`):
+ * The two that move are drawn so that plain transforms move them (Safari animates no `d`):
  *
  * - The light, `M330 600 414 604 -1086 1483 -1086 861Z`, is written in axes of its own: from the hinge's foot (414 604),
  *   x runs along the light's right ray, which never moves, and y along the foot of the opening. Its `scaleY` is therefore
@@ -1214,16 +1269,11 @@ export function brandMark(height: number): string {
  * - The opening is seen through a window, the inner `<svg>`, whose left side is the door's edge. The window starts one
  *   unit left of the opening, so at rest it cuts nothing off.
  */
-function doorArt(door: 'opens' | 'open' | 'ajar'): string {
-	const leaf = '<path class="door-leaf" d="M330 250 414 201 414 604 330 600Z"/>'
-	const shapes = {
-		ajar:
-			`${leaf}<path class="door-light" d="M402 603 414 604 -1086 1483 -1086 1290Z"/><path class="door-opening" d="M402 208 414 201 414 604 402 603Z"/>`,
-		open: '<path class="door-light" d="M330 600 414 604 -1086 1483 -1086 861Z"/><path class="door-opening" d="M330 250 414 201 414 604 330 600Z"/>',
-		opens:
-			`${leaf}<g transform="matrix(-.862776 .505587 -.998868 -.047565 414 604)"><path class="door-light" d="M0 84.0952 0 0 1738.574 0 600.778 982.775Z"/></g><g class="door-edge"><svg x="329" width="100" height="800"><path class="door-opening" d="M1 250 85 201 85 604 1 600Z"/></svg></g>`,
-	}
-	return `<svg class="door${door === 'opens' ? ' door-opens' : ''}" viewBox="0 0 600 800" aria-hidden="true" focusable="false">${shapes[door]}</svg>`
+function doorArt(door: 'opens' | 'open' | 'closes'): string {
+	const shapes = door === 'open'
+		? '<path class="door-light" d="M330 600 414 604 -1086 1483 -1086 861Z"/><path class="door-opening" d="M330 250 414 201 414 604 330 600Z"/>'
+		: '<path class="door-leaf" d="M330 250 414 201 414 604 330 600Z"/><g transform="matrix(-.862776 .505587 -.998868 -.047565 414 604)"><path class="door-light" d="M0 84.0952 0 0 1738.574 0 600.778 982.775Z"/></g><g class="door-edge"><svg x="329" width="100" height="800"><path class="door-opening" d="M1 250 85 201 85 604 1 600Z"/></svg></g>'
+	return `<svg class="door door-${door}" viewBox="0 0 600 800" aria-hidden="true" focusable="false">${shapes}</svg>`
 }
 
 /** What the frame says beside the content: who runs the page, and how the page answered. */
@@ -1232,7 +1282,7 @@ export interface PageFooter {
 	readonly runsOn: string
 	/** The status in the footer, for whoever reports it. A page that shows one is refused. */
 	readonly status?: string
-	/** A refusal or a failure that shows no status in its footer: the door is all but shut. */
+	/** A refusal or a failure that shows no status in its footer: the door closes. */
 	readonly refused?: boolean
 	/** A form shown again after a mistake: the person is here already, so the door is open and does not open again. */
 	readonly again?: boolean
@@ -1241,12 +1291,12 @@ export interface PageFooter {
 /**
  * The body every page in this stylesheet has: the brand (`pageArt`) over the page's `content` at the left, the wall with
  * the door at the right, and the footer, which names fabrika whatever the brand is. The door of a refusal or a failure
- * (`refused`, or a `status` in the footer) is all but shut and stands still; any other opens once, on arrival, unless the
+ * (`refused`, or a `status` in the footer) closes once, on arrival; any other opens once, on arrival, unless the
  * page is shown `again`. Every value is markup the caller has already escaped; the brand
  * is checked where it was written and again where it was read.
  */
 export function pageBody(content: string, footer: PageFooter, brand: InstallationBrand | null = null): string {
-	const door = footer.refused === true || footer.status !== undefined ? 'ajar' : footer.again === true ? 'open' : 'opens'
+	const door = footer.refused === true || footer.status !== undefined ? 'closes' : footer.again === true ? 'open' : 'opens'
 	return `<main>
 <div class="copy">
 <div class="brand" aria-hidden="true">${pageArt(brand)}</div>

@@ -205,7 +205,7 @@ export function handoffRefusalHtml(status: number, nonce: string): string {
 	)
 }
 
-/** `refused` for a page that says a step failed: its door is all but shut. */
+/** `refused` for a page that says a step failed: its door closes. */
 function ownerPage(title: string, body: string, nonce: string, refused: boolean): string {
 	return `<!doctype html>
 <html lang="en">
