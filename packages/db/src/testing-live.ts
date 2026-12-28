@@ -4,6 +4,8 @@
 import type { Database } from './database'
 import { EVERYWHERE, type LiveTables, topicOf } from './live-tables'
 
+export { manyOf } from './live-tables'
+
 const installers = new WeakMap<Database, (live: LiveTables) => Promise<void>>()
 /** The databases that have live triggers, or are being given some. */
 const live = new WeakSet<Database>()

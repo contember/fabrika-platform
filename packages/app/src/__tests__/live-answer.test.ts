@@ -677,7 +677,7 @@ test('a database that does not answer the question fails no query', async () => 
 	const answered = () => {
 		const query = new LiveQuery('letters', new Set(['room']), () => {})
 		query.read('letters', null)
-		const reader = { principal: 'ann', external: false, validUntil: Date.now() + 60_000 }
+		const reader = { principal: 'ann', external: false, holds: () => false, validUntil: Date.now() + 60_000 }
 		return answers.ticket({ id: 'api.letters.of', declared: null, outside: false, service: false, caller: null }, query, false, reader)
 	}
 	const log = spyOn(console, 'error').mockImplementation(() => {})
@@ -710,7 +710,7 @@ test('nor does one that takes its time: the answer is there already', async () =
 		const began = Date.now()
 		const query = new LiveQuery('letters', new Set(['room']), () => {})
 		const endpoint = { id: 'api.letters.of', declared: null, outside: false, service: false, caller: null }
-		const ticket = await answers.ticket(endpoint, query, false, { principal: 'ann', external: false, validUntil: began + 60_000 })
+		const ticket = await answers.ticket(endpoint, query, false, { principal: 'ann', external: false, holds: () => false, validUntil: began + 60_000 })
 		return { ticket, took: Date.now() - began }
 	}
 	const log = spyOn(console, 'error').mockImplementation(() => {})
@@ -734,7 +734,7 @@ test('another application is asked by the clock whatever a query says it reads, 
 			changes: { ...liveChanges(), stoodSince: async () => true },
 			report: (report) => void (seen = report),
 		})
-		const reader = { principal: 'ann', external: false, validUntil: Date.now() + 60_000 }
+		const reader = { principal: 'ann', external: false, holds: () => false, validUntil: Date.now() + 60_000 }
 		const { poll } = await answers.ticket(
 			{ id: 'api.letters.of', declared, outside, service, caller: null },
 			new LiveQuery('letters', new Set(['room']), () => {}),

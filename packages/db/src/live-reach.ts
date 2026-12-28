@@ -10,6 +10,7 @@ import {
 	columnStream,
 	EVERYWHERE,
 	liveTableOf,
+	manyOf,
 	nodesOf,
 	publishedStream,
 	readers,
@@ -73,6 +74,8 @@ export interface ReachScope {
 	/** It read these nodes alone (`ctx.live.nodes`); a table is narrowed by the deepest of its dimensions among them. */
 	readonly inside?: readonly ContainerGrant[]
 	readonly external?: boolean
+	/** Whether the caller holds an action in the whole of a node by a grant of IAM. */
+	readonly holds?: (action: string, dimension: string, value: string) => boolean
 }
 
 /** A node, and the dimension it is of. */
@@ -125,18 +128,29 @@ export function liveReach(
 	/** The values among them that a read of the caller reaches. */
 	const met = new Set<string>()
 	/** The names of `place`, or of every row for `null`, within what the query says it read; `undefined` where one is not known. */
-	const namesOf = (place: Place | null): readonly string[] | undefined => {
+	const namesOf = (place: Place | null): readonly { readonly name: string; readonly part: Place | null }[] | undefined => {
 		const parts = inside === undefined ? [place] : inside.flatMap(({ value, part }) => {
 			const both = part === undefined ? undefined : meet(place, part)
 			if (both === undefined) return []
 			met.add(value)
 			return [both]
 		})
-		const names = parts.map((part) => part === null ? EVERYWHERE : at(part))
+		const names = parts.map((part) => {
+			const name = part === null ? EVERYWHERE : at(part)
+			return name === undefined ? undefined : { name, part }
+		})
 		return names.every((name) => name !== undefined) ? names : undefined
 	}
-	/** Tells of the rows at `place` that `action` reads, as `relation` reaches them, and answers why it cannot. */
-	const tell = (action: string, reach: ReadReach, place: Place | null, relation?: string): readonly LiveGap[] => {
+	const innermost = nodesOf(model).length < 2 ? undefined : nodesOf(model).at(-1)?.dimension
+	/** Whether who reads `part` by a right that reaches all of `by` also reads what lies beside it, under the same node. */
+	const beside = (action: string, part: Place | null, by: Place | null): boolean => {
+		if (part === null || part.dimension !== innermost) return false
+		if (by === null) return scope.external !== true && grant !== null
+		return by.dimension !== innermost
+			|| Object.entries(part.node).some(([dimension, value]) => dimension !== innermost && scope.holds?.(action, dimension, value) === true)
+	}
+	/** Tells of the rows at `place` that `action` reads by a right in all of `by`, as `relation` reaches them, and answers why it cannot. */
+	const tell = (action: string, reach: ReadReach, place: Place | null, relation?: string, by = place): readonly LiveGap[] => {
 		const rows = published ?? rowStream(model, action, relation)
 		if (rows === undefined) return ['other_rows']
 		if (published !== undefined && place === null && inside === undefined && (scope.external === true || grant === null)) return ['nodes']
@@ -147,9 +161,13 @@ export function liveReach(
 			...restricted.filter((group) => readsAsOneOf(model, group.actions, reach)).map((group) => columnStream(rows, group.actions)),
 		]
 		for (const stream of streams) {
-			for (const name of names) {
-				topics.add(topicOf(stream, name))
-				if (grant !== null && model.live?.person !== undefined) topics.add(topicOf(stream, name, grant.principal))
+			for (const { name, part } of names) {
+				const own = grant === null || model.live?.person === undefined ? [] : [topicOf(stream, name, grant.principal)]
+				for (const topic of [topicOf(stream, name), ...own]) {
+					topics.add(topic)
+					// Where many changed at once, each is told by none of its names (`LIVE_MANY`).
+					if (beside(action, part, by)) topics.add(manyOf(topic))
+				}
 			}
 		}
 		return []
@@ -165,7 +183,7 @@ export function liveReach(
 		const listed = published === undefined ? rowStream(model, action, relation) : undefined
 		const rows = listed === undefined ? undefined : readerStream(model, listed, relation)
 		if (rows === undefined) return
-		for (const name of namesOf(place) ?? []) {
+		for (const { name } of namesOf(place) ?? []) {
 			topics.add(topicOf(rows.name, name, grant.principal))
 			for (const group of restricted) {
 				if (readsAsOneOf(model, group.actions, reach)) topics.add(topicOf(columnStream(rows, group.actions), name, grant.principal))
@@ -242,7 +260,8 @@ export function liveReach(
 				}
 				if (!includes(inside.values, value)) continue
 			}
-			const untold = tell(action, reach, reached, hold.relation)
+			const by = inside?.dimension === innermost ? reached : { dimension: source.dimension, node }
+			const untold = tell(action, reach, reached, hold.relation, by)
 			gaps.push(...untold)
 			if (untold.length === 0 && reached === object && (published !== undefined || relationCondition(model, hold.relation, action) === undefined)) {
 				every = true

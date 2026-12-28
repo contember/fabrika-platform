@@ -301,13 +301,15 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 	test('a grant older than the hub remembers is read again, not trusted', () => {
 		const s = setup()
 		s.pass(MINUTE)
-		const reading = s.grant('eva', ['tasks@1'])
+		const readings = [false, true].map((external) => s.grant('eva', ['tasks@1'], { external }))
 		s.pass(1000)
 		s.forget()
-		const eva = s.connect('eva')
-		eva.heard()
-		s.send(eva, { type: 'sub', grants: [reading] })
-		expect(eva.heard()).toEqual([{ type: 'stale', grants: [reading] }])
+		for (const [index, reading] of readings.entries()) {
+			const eva = s.connect('eva', index === 1)
+			eva.heard()
+			s.send(eva, { type: 'sub', grants: [reading] })
+			expect(eva.heard()).toEqual([{ type: 'stale', grants: [reading] }])
+		}
 	})
 
 	test('a hub that slept still tells the page what it was granted, and only that', () => {
@@ -514,6 +516,26 @@ describe.each(Object.keys(logs))('the hub over the %s log', (kind) => {
 			expect(klara.heard()).toEqual([{ type: 'changed', topics: topicsOf(['tasks@public']) }])
 			expect(s.hub().renew(klara.id, s.caller('klara', true))).toBe(true)
 			expect(klara.heard()).toEqual([])
+		})
+
+		test('nor that others changed so much that the hub forgot what was before, and hears what it still knows', () => {
+			const s = setup()
+			s.pass(MINUTE)
+			const read = s.grant('klara', ['tasks@public'], { external: true })
+			const topics = Array.from({ length: LIVE_LIMITS.changedTopics }, (_, index) => String(index).padStart(11, '0'))
+			for (let index = 0; index < 2; index++) s.hub().publish({ ids: [crypto.randomUUID()], topics, at: s.now(), origin: null })
+			const [again, eva] = [s.connect('klara', true), s.connect('eva')]
+			for (const page of [again, eva]) page.heard()
+			s.send(again, { type: 'sub', grants: [read] })
+			expect(again.heard()).toEqual([])
+			const own = s.grant('eva', ['tasks@public'], { startedAt: s.now() })
+			s.send(eva, { type: 'sub', grants: [own] })
+			expect(eva.heard()).toEqual([{ type: 'stale', grants: [own] }])
+			s.change(['tasks@public'])
+			const third = s.connect('klara', true)
+			third.heard()
+			s.send(third, { type: 'sub', grants: [read] })
+			expect(third.heard()).toEqual([{ type: 'changed', topics: topicsOf(['tasks@public']) }])
 		})
 	})
 

@@ -24,6 +24,8 @@ export interface ChangeLog {
 	after(cursor: string, now: number): readonly LoggedChange[] | null
 	/** Everything later than this is remembered. */
 	reach(now: number): number
+	/** When this memory began. It says nothing of how much there was to remember since, as `reach` does. */
+	readonly startedAt: number
 	/** What came at or after `at`, oldest first; later than `reach`, that is all of it. */
 	since(at: number): readonly LoggedChange[]
 	/**
@@ -52,8 +54,8 @@ export class MemoryChangeLog implements ChangeLog {
 	/** The change before the oldest one kept: a page that saw it missed nothing. */
 	#before: { readonly cursor: string; readonly at: number }
 
-	constructor(at: number) {
-		this.#before = { cursor: randomId(), at }
+	constructor(readonly startedAt: number) {
+		this.#before = { cursor: randomId(), at: startedAt }
 	}
 
 	head(): string {
@@ -120,13 +122,19 @@ const EVERYBODY = ''
 /** The log of a hub that sleeps between two changes: a Durable Object's own SQLite, which outlives its code and memory. */
 export class SqlChangeLog implements ChangeLog {
 	readonly epoch: string
+	readonly startedAt: number
 	readonly #run: RunSql
 
 	constructor(run: RunSql, at: number) {
 		this.#run = run
 		run(
-			`CREATE TABLE IF NOT EXISTS live_log (only INTEGER PRIMARY KEY CHECK (only = 1), epoch TEXT NOT NULL, cursor TEXT NOT NULL, at INTEGER NOT NULL)`,
+			`CREATE TABLE IF NOT EXISTS live_log (only INTEGER PRIMARY KEY CHECK (only = 1), epoch TEXT NOT NULL, cursor TEXT NOT NULL, at INTEGER NOT NULL, started_at INTEGER NOT NULL)`,
 		)
+		// The table of a release before that column.
+		if (run(`SELECT name FROM pragma_table_info('live_log') WHERE name = 'started_at'`).length === 0) {
+			run('ALTER TABLE live_log ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0')
+			run('UPDATE live_log SET started_at = at')
+		}
 		// `total` counts the topics up to this change, so the bound on them costs no more reads than the one on the changes.
 		run(
 			`CREATE TABLE IF NOT EXISTS live_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, cursor TEXT NOT NULL UNIQUE, at INTEGER NOT NULL, topics TEXT NOT NULL, total INTEGER NOT NULL, known_at INTEGER NOT NULL)`,
@@ -139,8 +147,10 @@ export class SqlChangeLog implements ChangeLog {
 		run(`CREATE TABLE IF NOT EXISTS live_change_ids (id TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID`)
 		run(`CREATE INDEX IF NOT EXISTS live_change_ids_seq ON live_change_ids (seq)`)
 		run(`CREATE TABLE IF NOT EXISTS live_ends (principal TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID`)
-		run(`INSERT INTO live_log (only, epoch, cursor, at) VALUES (1, ?, ?, ?) ON CONFLICT DO NOTHING`, randomId(), randomId(), at)
-		this.epoch = text(this.#log()['epoch'])
+		run(`INSERT INTO live_log (only, epoch, cursor, at, started_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, randomId(), randomId(), at, at)
+		const log = this.#log()
+		this.epoch = text(log['epoch'])
+		this.startedAt = integer(log['started_at'])
 	}
 
 	head(): string {
@@ -236,7 +246,7 @@ export class SqlChangeLog implements ChangeLog {
 	}
 
 	#log(): Readonly<Record<string, unknown>> {
-		return this.#run('SELECT epoch, cursor, at FROM live_log')[0] ?? {}
+		return this.#run('SELECT epoch, cursor, at, started_at FROM live_log')[0] ?? {}
 	}
 }
 
