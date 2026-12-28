@@ -212,10 +212,12 @@ export class RestoreRepository {
 
 	/** Counts the maintenance passes that began at the recorded progress `progress` is the digest of. */
 	async stalled(operationId: string, passes: number, progress: string, fence: LeaseFence): Promise<boolean> {
-		return await this.mutate(operationId, { sql: 'stalled_passes = ?, stalled_at = ?', values: [passes, progress] }, {
-			sql: 'target_bookmark IS NULL',
-			values: [],
-		}, fence)
+		return await this.mutate(
+			operationId,
+			{ sql: 'stalled_passes = ?, stalled_at = ?', values: [passes, progress] },
+			{ sql: '1 = 1', values: [] },
+			fence,
+		)
 	}
 
 	/** Records the code the operation fails with once the original is open again; the first one recorded stays. */

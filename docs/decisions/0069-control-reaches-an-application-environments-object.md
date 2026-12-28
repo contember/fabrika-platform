@@ -358,7 +358,8 @@ fixes forward.
 **The read-only migration phase.** A candidate whose release serves the barrier but does not record the bookmark keeps
 the earlier phase: `read-only`, a consistent backup and its rehearsal, the operation's own deploy, `migrate` under that
 generation (the only writes the fence admits in a restricted mode), then `open` at a new generation. Its `migrate`
-answer is read by the same version rule.
+answer is read by the same version rule. A backup or a rehearsal that records no progress over 12 maintenance passes,
+about an hour, is opened past as an `open` recovery does (`no_progress`): the deploy it belonged to has already failed.
 
 **Leases.** An operation holds the environment's deploy lease. Each step it records and each deploy it starts checks
 first that the lease is still its own; a lost lease stops the operation at its next check. Control refuses a deploy of

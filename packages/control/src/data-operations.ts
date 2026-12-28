@@ -401,14 +401,23 @@ export const RESTORE_BACKUP_EXPIRED_CODE = 'backup_expired'
  * import would replace data: the clone is wiped and the original opens again.
  */
 export const HOLDS_ROWS_CODE = 'holds_rows'
-/** Who starts what the maintenance pass starts by itself: a day's backup, the recovery of a restore without progress. */
+/** Who starts what the maintenance pass starts by itself: a day's backup, the recovery of an operation without progress. */
 export const PASS_ACTOR = 'schedule'
-/** The maintenance pass opened the original of a restore that recorded no progress over `NO_PROGRESS_PASSES`. */
+/** The maintenance pass ended a restore, a migration's backup or a rewound original's that recorded no progress over `NO_PROGRESS_PASSES`. */
 export const NO_PROGRESS_CODE = 'no_progress'
-/** A pass runs every five minutes, so this is about an hour in which a restore recorded nothing new. */
+/** A pass runs every five minutes, so this is about an hour in which the operation recorded nothing new. */
 export const NO_PROGRESS_PASSES = 12
 /** The steps of a restore that work on data while the original is frozen and before the clone serves or opens. */
 const FROZEN_STEPS: ReadonlySet<DataOperationStep> = new Set(['backup', 'verify', 'import'])
+/**
+ * Whether the passes that begin at `operation` without progress are counted: a restore's `FROZEN_STEPS`, its backup of the
+ * rewound original at `check`, and the read-only backup before a migration, whose deploy has not started.
+ */
+function endsWithoutProgress(operation: DataOperationRow): boolean {
+	if (operation.state !== 'running') return false
+	if (operation.kind === 'restore') return FROZEN_STEPS.has(operation.step) || operation.step === 'check'
+	return operation.kind === 'migrate' && operation.records_bookmark === 0 && (operation.step === 'backup' || operation.step === 'verify')
+}
 /**
  * An import's keys file of the stored files it copies is absent, or not the digest or the number of keys a person
  * approved; found before anything was frozen, the environment stays open.
@@ -1084,7 +1093,8 @@ const PASS_OWNED: ReadonlySet<DataOperationKind> = new Set(['restore', 'relocate
  * Continue a running operation after its holder died (a Control restart): take the lease, fence the object at a
  * generation above every reserved one in the mode the record requires, then carry on from the recorded step. Only the
  * environment's newest operation, still running, advances here; an older one resumes only through its recovery. A
- * restore without progress is opened past instead, as `fabrika env recover … open` would.
+ * restore or a migration's backup without progress is opened past instead, as `fabrika env recover … open` would; the
+ * backup of a rewound original fails instead, since the clone already serves.
  */
 export async function advanceDataOperation(deps: DataOperationDeps, operationId: string): Promise<DataOperationOutcome | null> {
 	const row = await deps.repositories.dataOperations.get(operationId)
@@ -1094,7 +1104,9 @@ export async function advanceDataOperation(deps: DataOperationDeps, operationId:
 		const current = await driver.read(row.id)
 		const latest = await latestOperation(deps, target)
 		if (current?.state !== 'running' || latest?.id !== row.id) return { kind: 'refused', reason: 'superseded' }
-		if (await driver.stalled(current)) {
+		const stalled = await driver.stalled(current)
+		if (stalled?.step === 'check') return await driver.failRewoundBackup(current, stalled)
+		if (stalled !== null) {
 			return await recover(deps, driver, { ...target, operationId: current.id, resolution: 'open', actor: PASS_ACTOR })
 		}
 		return await driver.run(row.id, true)
@@ -1336,7 +1348,7 @@ async function unsettledPointerMove(deps: { repositories: RecoveryRecords }, tar
 	return later && !own ? null : move
 }
 
-/** The code of what `recovery` opened past: the maintenance pass starts one by itself only for a restore without progress. */
+/** The code of what `recovery` opened past: the maintenance pass starts one by itself only for an operation without progress. */
 function openedPastCode(recovery: DataOperationRow): string {
 	return recovery.actor === PASS_ACTOR ? NO_PROGRESS_CODE : 'recovered_open'
 }
@@ -4026,29 +4038,63 @@ class OperationDriver {
 	}
 
 	/**
-	 * Whether the restore `current` drives, itself or as its resumption, stands where it stood `NO_PROGRESS_PASSES` passes
-	 * ago, its original frozen; otherwise counts this pass. The count belongs to `current` and to the progress on record, so
-	 * an answered step or a person's resume starts it again.
+	 * The operation `current` drives, itself or as its resumption, when it stands where it stood `NO_PROGRESS_PASSES` passes
+	 * ago (`endsWithoutProgress`); otherwise counts this pass. The count belongs to `current` and to the progress on record,
+	 * so an answered step or a person's resume starts it again.
 	 */
-	async stalled(current: DataOperationRow): Promise<boolean> {
-		if (current.kind === 'recovery' && recoveryResolution(current) !== 'resume') return false
+	async stalled(current: DataOperationRow): Promise<DataOperationRow | null> {
+		if (current.kind === 'recovery' && recoveryResolution(current) !== 'resume') return null
 		const operation = await this.recovered(current.id)
-		if (operation.kind !== 'restore' || operation.state !== 'running' || !FROZEN_STEPS.has(operation.step)) return false
-		const restore = await this.restoreOf(operation)
-		const backup = await this.backupOf(operation)
-		const parts = await this.backups.parts(backup.id)
+		// A pass that died while it ended the restore left the recoveries above it running: this one ends them.
+		if (operation.step === 'check' && operation.kind === 'restore' && operation.error_code === EXPORT_FAILED_CODE) return operation
+		if (!endsWithoutProgress(operation)) return null
+		const restore = operation.kind === 'restore' ? await this.restoreOf(operation) : null
+		const backup = operation.step === 'check' ? await this.backups.getRewoundForOperation(operation.id) : await this.backupOf(operation)
+		const parts = backup === null ? [] : await this.backups.parts(backup.id)
 		const progress = sha256Hex(JSON.stringify([
 			current.id,
 			operation.step,
 			// Whether the dump ever began: starting it again gives it another id than the backup's own.
-			[backup.upload_id !== null || backup.dump_id !== backup.id, parts.length, backup.parts, backup.rehearsal_step, backup.rehearsal_cursor],
+			backup === null
+				? null
+				: [backup.upload_id !== null || backup.dump_id !== backup.id, parts.length, backup.parts, backup.rehearsal_step, backup.rehearsal_cursor],
 			[parts.filter((part) => part.deferred !== null).length, parts.filter((part) => part.linked === 1).length],
-			[restore.import_step, restore.import_part, restore.import_cursor],
+			restore === null ? null : [restore.import_step, restore.import_part, restore.import_cursor],
 		]))
-		const passes = restore.stalled_at === progress ? restore.stalled_passes : 0
-		if (passes >= NO_PROGRESS_PASSES) return true
-		this.lease.assertWritten(await this.deps.repositories.restores.stalled(restore.operation_id, passes + 1, progress, this.lease.fence()))
-		return false
+		const counted = restore ?? operation
+		const passes = counted.stalled_at === progress ? counted.stalled_passes : 0
+		if (passes >= NO_PROGRESS_PASSES) return operation
+		const { dataOperations, restores } = this.deps.repositories
+		this.lease.assertWritten(await (restore === null ? dataOperations : restores).stalled(operation.id, passes + 1, progress, this.lease.fence()))
+		return null
+	}
+
+	/**
+	 * Ends `restore` at `check` without its rewound original's backup, as a refused one does, and the recoveries that resumed
+	 * it. Only the clone is asked, to be `open`, since such a recovery may have closed it. The original stays `inspect`: one
+	 * that never answers would hold the end back.
+	 */
+	async failRewoundBackup(current: DataOperationRow, restore: DataOperationRow): Promise<DataOperationOutcome> {
+		const { clone } = await this.restoreOf(restore)
+		const fenced = await this.advance(current, { step: current.step, generation: await this.allocate() })
+		const opened = await this.publish(fenced, 'open', clone)
+		if (opened.kind !== 'acked') {
+			const result = opened.kind === 'refused' ? (await this.failed(fenced, opened.code)).result : opened.kind
+			return { kind: 'driven', result, operation: await this.require(current.id) }
+		}
+		const backup = await this.backups.getRewoundForOperation(restore.id)
+		this.lease.assertHeld()
+		// An uploaded dump stays downloadable, as after a failed rehearsal.
+		let checkpoint: BackupCheckpoint | undefined
+		if (backup?.state === 'running') {
+			checkpoint = { backupId: backup.id, outcome: backup.parts === null ? 'failed' : 'rehearsal_failed', code: NO_PROGRESS_CODE }
+		}
+		if (restore.state === 'running') await this.fail(restore, EXPORT_FAILED_CODE, checkpoint)
+		if (current.id !== restore.id) {
+			await this.retireChain(current, EXPORT_FAILED_CODE)
+			await this.fail(current, EXPORT_FAILED_CODE)
+		}
+		return { kind: 'driven', result: 'failed', operation: await this.require(current.id) }
 	}
 
 	/**
