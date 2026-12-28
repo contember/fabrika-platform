@@ -38,9 +38,8 @@ export class CallerSource {
 	state: CallerState = { status: 'loading' }
 	#started = false
 	#reads = 0
-	#loading: Promise<void> = Promise.resolve()
 	readonly #listeners = new Set<() => void>()
-	readonly #person = new PagePerson()
+	readonly person = new PagePerson()
 
 	constructor(private readonly url: string, private readonly fetch: RpcFetch) {}
 
@@ -64,27 +63,6 @@ export class CallerSource {
 		void this.#load()
 	}
 
-	/** An answer named another person. */
-	another(): void {
-		this.#person.another()
-	}
-
-	/** How many times the page turned out to be another person's than the one it was before. */
-	get others(): number {
-		return this.#person.others
-	}
-
-	/** Waits for the document that says whose the page is since it was emptied, as long as one may take. */
-	async named(): Promise<void> {
-		let read: number
-		do {
-			read = this.#reads
-			let timer: ReturnType<typeof setTimeout> | undefined
-			await Promise.race([this.#loading, new Promise<void>((resolve) => timer = setTimeout(resolve, ANSWER_MS))])
-			clearTimeout(timer)
-		} while (read !== this.#reads)
-	}
-
 	/**
 	 * Asks for a caller the last read did not bring: one failure would hide what they may do until a reload, and the next
 	 * document to come would count as another person's. `again` asks also when the sign-in was missing, as
@@ -94,13 +72,9 @@ export class CallerSource {
 		if (this.state.status === 'error' && (again || this.state.error.kind !== 'unauthenticated')) await this.#load()
 	}
 
-	#load(): Promise<void> {
-		return this.#loading = this.#loads()
-	}
-
-	async #loads(): Promise<void> {
+	async #load(): Promise<void> {
 		const read = ++this.#reads
-		const learned = this.#person.begins()
+		const learned = this.person.begins()
 		const state = await this.#read()
 		learned(documentOf(state))
 		if (read === this.#reads) this.#publish(state)
@@ -112,7 +86,7 @@ export class CallerSource {
 	 */
 	async whose(): Promise<WhosePage> {
 		const read = this.#reads
-		const learned = this.#person.asks()
+		const learned = this.person.asks()
 		const state = await this.#read(AbortSignal.timeout(ANSWER_MS))
 		const whose = learned(documentOf(state))
 		if ((whose === 'same' || whose === 'signed in') && read === this.#reads) {
@@ -216,7 +190,7 @@ function fabrika(clients: readonly object[], spa: string, fetch: RpcFetch): Fabr
 			store.wipe()
 			caller.wipe()
 		},
-		another: () => caller.another(),
+		another: () => caller.person.another(),
 		drop: (key) => store.drop(key),
 		whose: () => caller.whose(),
 		named: (again) => caller.refresh(again),

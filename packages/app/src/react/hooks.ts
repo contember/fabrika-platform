@@ -220,9 +220,9 @@ type RunState<T> = Pick<MutationState<unknown, T>, 'status' | 'data' | 'error'>
 
 const NOT_RUN = Object.freeze({ status: 'idle', data: undefined, error: null } as const)
 
-const OF_ANOTHER: FabrikaError = {
+const NOT_TOLD: FabrikaError = {
 	kind: 'other',
-	message: 'the page became another person’s while the call was under way, so what became of it is not told',
+	message: 'the page was emptied while the call was under way and is not known to be the same person’s, so what became of it is not told',
 	status: 0,
 }
 
@@ -230,7 +230,8 @@ const OF_ANOTHER: FabrikaError = {
  * The state machine of a call a person starts: pending, then its answer or its refusal, then what it invalidates. When
  * calls overlap, only the latest one's outcome becomes the state, and `pending` holds while any of them runs. Once the
  * page is emptied, nothing shows of a call that began before until its outcome is there, and then only to the same person.
- * They get it also where nobody says whose the page is, as after their last access ended; another person never does.
+ * They get it also where the page is nobody's by then, as after their last access ended; another person never does. While
+ * nobody answers whose the page is, the outcome waits.
  */
 function useRun<I, T>(
 	{ store, caller }: Fabrika,
@@ -247,13 +248,17 @@ function useRun<I, T>(
 	const mutate = useCallback(async (input: I): Promise<MutationResult<T>> => {
 		const call = ++latest.current
 		const of = store.emptied
-		const { others } = caller
-		/** Where the outcome is shown: `null` for nowhere, `undefined` where the page is another person's by now. */
+		const by = caller.person.holder
+		/** Which filling of the page shows the outcome: `null` for none, `undefined` where it is not told at all. */
 		const shownAt = async (): Promise<number | null | undefined> => {
 			if (of === store.emptied) return of
-			await caller.named()
-			if (others !== caller.others) return undefined
-			return caller.state.status === 'ready' ? store.emptied : null
+			let reaches = caller.person.reaches(by)
+			while (reaches === null) {
+				await caller.person.answered()
+				reaches = caller.person.reaches(by)
+			}
+			if (reaches === 'never') return undefined
+			return reaches === 'here' ? store.emptied : null
 		}
 		setRunning((before) => ({ calls: (before.of === of ? before.calls : 0) + 1, of }))
 		setState({ status: 'pending', data: undefined, error: null, of })
@@ -266,13 +271,13 @@ function useRun<I, T>(
 				// A conflict means the rows changed under the page: refetch them, so a form reseeds from the current version.
 				if (error.kind === 'conflict') await after()
 				const at = await shownAt()
-				if (at === undefined) return { ok: false, error: OF_ANOTHER }
+				if (at === undefined) return { ok: false, error: NOT_TOLD }
 				if (at !== null && call === latest.current) setState({ status: 'error', data: undefined, error, of: at })
 				return { ok: false, error }
 			}
 			await after()
 			const at = await shownAt()
-			if (at === undefined) return { ok: false, error: OF_ANOTHER }
+			if (at === undefined) return { ok: false, error: NOT_TOLD }
 			if (at !== null && call === latest.current) setState({ status: 'success', data, error: null, of: at })
 			onSuccess?.(data)
 			return { ok: true, data }
