@@ -52,7 +52,8 @@ export class PagePerson {
 	reaches(person: string | undefined): 'here' | 'gone' | 'never' | null {
 		if (person === undefined || person !== this.#last) return 'never'
 		if (this.#answer === undefined) return null
-		return this.#answer === null ? 'gone' : 'here'
+		if (this.#answer === null) return 'gone'
+		return this.#answer === person ? 'here' : 'never'
 	}
 
 	/** Waits for the next answer to whose page it is. */

@@ -8,6 +8,7 @@ import { FabrikaProvider, useCaller, useLiveStatus, useMutation, useQuery } from
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { act, Activity, type ReactNode, useState } from 'react'
 import { keys } from '../../__tests__/fixtures/live-pages'
+import { PagePerson } from '../../client/caller'
 import { LIVE_CLOSE, LIVE_CONNECTION_HEADER } from '../../live/protocol'
 import { CallerSource } from '../provider'
 import { contract, liveContract } from './fixture'
@@ -171,7 +172,25 @@ test('the first read of the caller document names no signal, and the ones after 
 	caller.start()
 	await settle()
 	await caller.whose()
-	expect(signals).toEqual([false, true])
+	caller.wipe()
+	await settle()
+	expect(signals).toEqual([false, true, true])
+})
+
+test('what a person asked for reaches nobody by an older answer than the latest', () => {
+	const document = (label: string) => ({ label, email: `${label}@example.com`, actions: { app: [], scopes: [] } })
+	const person = new PagePerson()
+	person.begins()(document('Ann'))
+	const ann = person.holder
+	const [older, newer] = [person.asks(), person.asks()]
+	newer(null)
+	person.begins()(null)
+	expect(person.reaches(ann)).toBe('gone')
+	const [first, second] = [person.asks(), person.asks()]
+	second(document('Bob'))
+	first(document('Ann'))
+	older(document('Ann'))
+	expect(person.reaches(ann)).toBe('never')
 })
 
 test('a caller that a failed read did not bring is named by the next one, and nobody else comes for it', async () => {

@@ -75,7 +75,8 @@ export class CallerSource {
 	async #load(): Promise<void> {
 		const read = ++this.#reads
 		const learned = this.person.begins()
-		const state = await this.#read()
+		// One that never ends would keep the page from asking again.
+		const state = await this.#read(read === 1 ? undefined : AbortSignal.timeout(ANSWER_MS))
 		learned(documentOf(state))
 		if (read === this.#reads) this.#publish(state)
 	}
