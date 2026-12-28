@@ -282,6 +282,11 @@ fails, and beside a refusal that says nothing of the person, as of an input that
 refusal of the person, or a row that is gone, takes away what a query showed. A person who has more than 20 pages open
 keeps the ones they look at: a page whose place was taken comes back for it when it is looked at.
 
+**A call that a person started still tells them how it ended**, also when it took their own access away: the hub closes
+their connection before the answer is there. The hooks hold the outcome until the page has read the caller document again.
+Another person than before gets nothing of it. The same person gets it whole; where the document names nobody, as after
+their last access ended, `mutate` and `onSuccess` get it and the page shows nothing of it.
+
 **An application whose page keeps what it read in a store of its own starts the same connection** with `connectLive` of
 `@fabrika/app/client`, and says how that store reads again and how it drops everything. When either happens is not its to
 decide. `FabrikaProvider` does the same for the queries of the hooks.

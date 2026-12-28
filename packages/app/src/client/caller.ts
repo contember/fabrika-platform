@@ -32,14 +32,33 @@ export class PagePerson {
 	/** `null` for nobody the proxy admits, `undefined` while no document says whose what the page reads is. */
 	#person: string | null | undefined
 	#wipes = 0
+	/** Whom a document named last, whoever was refused since. */
+	#last: string | undefined
+	/** How many times the page turned out to be another person's than the one it was before. */
+	others = 0
+
+	/** An answer of the application named another person, whom no document named yet. */
+	another(): void {
+		this.others++
+		this.#last = undefined
+	}
 
 	/** The page holds nothing and begins to read. What it is given is the document that says for whom, as in `asks`. */
 	begins(): (caller: PageCaller | null | undefined) => void {
 		const wipes = ++this.#wipes
 		this.#person = undefined
 		return (caller) => {
-			if (wipes === this.#wipes) this.#person = nameOf(caller)
+			if (wipes !== this.#wipes) return
+			this.#person = nameOf(caller)
+			this.#named(this.#person)
 		}
+	}
+
+	/** Counts a person who is not the last one, or with `anybody` also one before whom nobody was named. */
+	#named(person: string | null | undefined, anybody = false): void {
+		if (typeof person !== 'string' || person === this.#last) return
+		if (anybody || this.#last !== undefined) this.others++
+		this.#last = person
 	}
 
 	/** Asks whose the page is by now, with the document, `null` for a refusal or `undefined` for no answer. */
@@ -50,6 +69,7 @@ export class PagePerson {
 			if (person === undefined || wipes !== this.#wipes) return null
 			if (person === this.#person) return 'same'
 			// Whom nobody admitted read nothing. Whom nobody knows may have been anybody.
+			this.#named(person, this.#person === undefined)
 			if (this.#person !== null) return 'another'
 			this.#person = person
 			return 'signed in'

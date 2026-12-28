@@ -486,6 +486,140 @@ describe('the provider and the live connection', () => {
 		await page.unmount()
 	})
 
+	describe('a call that was under way when the page was emptied', () => {
+		/** A page that creates a note, whose answer waits for `answer`, and what became of each call. */
+		const creating = async () => {
+			const world = application('socket')
+			const { promise: answered, resolve: answer } = Promise.withResolvers<void>()
+			const documents: { status: number; held: Promise<void> | null } = { status: 200, held: null }
+			let refusal: Response | null = null
+			const send: RpcFetch = async (input, init) => {
+				const path = String(input)
+				if (path.endsWith('/api/notes.create')) {
+					await answered
+					return refusal ?? Response.json({ result: { id: 'n2', title: 'New', version: 1 } })
+				}
+				if (path.endsWith('/__fabrika-me.json')) {
+					await documents.held
+					if (documents.status !== 200) return new Response(null, { status: documents.status })
+				}
+				return await world.fetch(input, init)
+			}
+			const heard: string[] = []
+			const results: string[] = []
+			const done = (note: { readonly title: string }) => void heard.push(note.title)
+			function Create(): ReactNode {
+				const create = useMutation(names.notes.create, { invalidates: NOTHING, onSuccess: done })
+				const run = async () => {
+					const result = await create.mutate({ workspaceId: 'w1', title: 'New' })
+					results.push(result.ok ? 'ok' : result.error.message)
+				}
+				return (
+					<button type="button" className="create" onClick={() => void run()}>
+						{`${create.status} ${create.data?.title ?? create.error?.kind ?? '-'}`}
+					</button>
+				)
+			}
+			const page = await mount(
+				<FabrikaProvider clients={[createClient(liveContract, 'api', { fetch: send })]} fetch={send}>
+					<Create />
+					<Notes />
+				</FabrikaProvider>,
+			)
+			await settle()
+			await Socket.opened[0]?.hello()
+			const button = () => page.container.querySelector('.create')
+			await press(button())
+			expect(button()?.textContent).toBe('pending -')
+			return {
+				...world,
+				documents,
+				unmount: page.unmount,
+				notes: () => page.container.querySelector('button:not(.create)'),
+				shown: () => [button()?.textContent, heard, results],
+				answers: async (refused: Response | null = null) => {
+					refusal = refused
+					await act(async () => answer())
+					await settle()
+				},
+			}
+		}
+		const DROPPED = 'the page became another person’s while the call was under way, so what became of it is not told'
+
+		test('answers the person who took their own access away', async () => {
+			const page = await creating()
+			await Socket.opened[0]?.closes(LIVE_CLOSE.removed)
+			expect(page.shown()).toEqual(['idle -', [], []])
+			await page.answers()
+			expect(page.shown()).toEqual(['success New', ['New'], ['ok']])
+			await page.unmount()
+		})
+
+		test('tells them why it was refused, too', async () => {
+			const page = await creating()
+			await Socket.opened[0]?.closes(LIVE_CLOSE.removed)
+			await page.answers(Response.json({ error: { type: 'conflict', message: 'Changed meanwhile' } }, { status: 409 }))
+			expect(page.shown()).toEqual(['error conflict', [], ['Changed meanwhile']])
+			await page.unmount()
+		})
+
+		test('waits until the page knows whose it is, and says nothing to another person', async () => {
+			const page = await creating()
+			const { promise, resolve } = Promise.withResolvers<void>()
+			page.documents.held = promise
+			page.state.person = 'Bob'
+			await Socket.opened[0]?.closes(LIVE_CLOSE.removed)
+			await page.answers()
+			expect(page.shown()).toEqual(['idle -', [], []])
+			await act(async () => resolve())
+			await settle()
+			expect(page.shown()).toEqual(['idle -', [], [DROPPED]])
+			await page.unmount()
+		})
+
+		test('answers whoever holds nothing any more, and shows nothing of it to who signs in next', async () => {
+			const page = await creating()
+			Object.assign(page.state, { status: 403, renewal: 403 })
+			await Socket.opened[0]?.says({ type: 'renew' })
+			await page.answers()
+			expect(page.shown()).toEqual(['idle -', ['New'], ['ok']])
+			Object.assign(page.state, { status: 200, renewal: 200, person: 'Bob' })
+			await comesBack()
+			expect(page.shown()).toEqual(['idle -', ['New'], ['ok']])
+			await page.unmount()
+		})
+
+		test('says nothing to another person who signed in after the access ended', async () => {
+			const page = await creating()
+			Object.assign(page.state, { status: 401, renewal: 401 })
+			await Socket.opened[0]?.says({ type: 'renew' })
+			Object.assign(page.state, { status: 200, renewal: 200, person: 'Bob' })
+			await comesBack()
+			await page.answers()
+			expect(page.shown()).toEqual(['idle -', [], [DROPPED]])
+			await page.unmount()
+		})
+
+		test('says nothing once an answer names another person, though no document does', async () => {
+			const page = await creating()
+			page.documents.status = 503
+			page.state.person = 'Bob'
+			await press(page.notes())
+			await page.answers()
+			expect(page.shown()).toEqual(['idle -', [], [DROPPED]])
+			await page.unmount()
+		})
+
+		test('answers where nobody says whose the page is, and shows nothing of it', async () => {
+			const page = await creating()
+			page.documents.status = 503
+			await Socket.opened[0]?.closes(LIVE_CLOSE.removed)
+			await page.answers()
+			expect(page.shown()).toEqual(['idle -', ['New'], ['ok']])
+			await page.unmount()
+		})
+	})
+
 	test('closed by the application for another person’s sake, it shows nothing of before while it asks again', async () => {
 		const world = application('socket')
 		let hold = false
