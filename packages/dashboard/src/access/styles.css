@@ -12,6 +12,10 @@
 	min-width: 0;
 }
 
+.panel.form :is(.grant-composer, .grant-options-body, .grant-scope) {
+	gap: var(--s-5);
+}
+
 .grant-options > summary {
 	font-size: var(--t-sm);
 	color: var(--ink-2);
@@ -524,6 +528,7 @@ button.link-btn {
 
 /* Repeated down a table's rows, the same blue word would be a column of blue: it waits for the pointer. */
 td button.link-btn {
+	padding: 0;
 	color: var(--ink-3);
 }
 

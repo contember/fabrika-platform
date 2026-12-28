@@ -6,9 +6,12 @@
  * the navigation is a grey fill. Status is carried by LAMPS (a small dot) rather than by colouring everything.
  * Status is a lamp, category is a chip: two different things must not look alike.
  *
- * The page and the rail share one floor with a hairline between them; tables and cards stand on it as plates with a
- * hairline border. Shadows are reserved for surfaces that genuinely float (modals). Identifiers, refs, shas and timestamps are set in IBM Plex Mono with tabular figures;
- * titles and readings are only a little larger than the rows under them, so more of the work fits a screen.
+ * Type and space make the structure, not boxes. A section is a heading, room and its content, straight on the floor; the
+ * page's title, its headings, first columns and lists share one left edge, and that edge does what frames would. Rows
+ * are parted by a single hairline. A status dot that opens a row hangs in the margin, so the words keep the edge.
+ * A box is left where it means something: what floats (a menu, a dialog, the palette), what is typed into or pressed,
+ * code, a warning, a decision, a destructive zone. Shadows are reserved for what floats. Identifiers, refs, shas and
+ * timestamps are set in IBM Plex Mono with tabular figures.
  *
  * Tokens are named after the world (floor / plate / recess / rule / engrave / lamp). This stylesheet
  * is the only design system in the console: `access/styles.css` adds component styles written in these
@@ -33,9 +36,10 @@
 	--neutral-ink: light-dark(#1e2130, #eef0fa);
 
 	/* ── Surfaces: the elevation ramp ──────────────────────────────────────── */
-	/* The floor (the page, the rail and the phone's top bar) is off-white in light and near-black in dark. The work stands
-	   on it in plates: white in light, a touch lighter than the floor in dark, under a hairline. A recess or a tile is the
-	   quiet grey for what has to read as one piece inside a plate (a chip, a note, an unfolded row). */
+	/* The floor (the page, the rail and the phone's top bar) is off-white in light and near-black in dark, and the work
+	   lies straight on it. A plate is for the few boxes that mean something (a decision, a destructive zone): white in
+	   light, a touch lighter than the floor in dark, under a hairline. A recess or a tile is the quiet grey for what has
+	   to read as one piece (a chip, a note, an unfolded row). */
 	--floor: light-dark(color-mix(in srgb, var(--neutral-fill) 4%, var(--white)), var(--black));
 	--recess: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 8%, var(--black)));
 	--plate: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 5%, var(--black)));
@@ -111,6 +115,10 @@
 	--s-5: 1.5rem;
 	--s-6: 2rem;
 	--s-7: 3rem;
+	/* Between two sections of a page. */
+	--s-section: 3.5rem;
+	/* How far a table's hover tint and a row's hanging dot reach past the text's edge, into the gutter. */
+	--bleed: 1.25rem;
 	--r-0: 4px;
 	--r-1: 6px;
 	--r-2: 8px;
@@ -118,8 +126,9 @@
 
 	/* ── Type ──────────────────────────────────────────────────────────────── */
 	/* IBM Plex was drawn for a machine company: humanist but mechanical, and its Mono is a superb
-	   face for refs, shas and log output. The scale is short: a title is a little larger than the work under it and a
-	   little heavier, and the rest of the hierarchy is ink and space. */
+	   face for refs, shas and log output. The scale carries the hierarchy: the page's title, a section's heading, a row's
+	   title (`--t-md`), what a row says (`--t-base`), its muted details (`--t-sm`) and column heads (`--t-xs`). A figure
+	   is as large as the title. */
 	--w-display: 500;
 	--font-ui: 'IBM Plex Sans Variable', ui-sans-serif, -apple-system, 'Segoe UI', sans-serif;
 	--font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -128,8 +137,10 @@
 	--t-sm: 0.8125rem;
 	--t-base: 0.875rem;
 	--t-md: 0.9375rem;
-	--t-lg: 1.125rem;
-	--t-xl: 1.375rem;
+	--t-lg: 1.1875rem;
+	--t-xl: 1.625rem;
+	--t-title: 2.125rem;
+	--t-figure: 2.25rem;
 	/* Prose never runs wider than this, so a description never needs two eye movements per line. */
 	--measure: 74ch;
 
@@ -142,7 +153,7 @@
 	--shell-nav: 232px;
 	--shell-bar: 56px;
 	/* The workspace column, padding included: centred in the space right of the rail, and stops here. */
-	--shell-max: 1600px;
+	--shell-max: 1280px;
 }
 
 :root[data-theme='light'] {
@@ -194,25 +205,25 @@ pre {
 
 h1 {
 	margin: 0;
-	font-size: 1.375rem;
+	font-size: var(--t-title);
 	font-weight: 600;
-	line-height: 1.3;
-	letter-spacing: -0.014em;
+	line-height: 1.2;
+	letter-spacing: -0.022em;
 	text-wrap: balance;
 }
 
 h2 {
 	margin: 0 0 var(--s-2);
-	font-size: var(--t-md);
-	font-weight: 550;
-	line-height: 1.4;
-	letter-spacing: -0.006em;
+	font-size: var(--t-lg);
+	font-weight: 600;
+	line-height: 1.35;
+	letter-spacing: -0.012em;
 	text-wrap: balance;
 }
 
 h3 {
 	margin: 0 0 var(--s-2);
-	font-size: var(--t-base);
+	font-size: var(--t-md);
 	font-weight: 600;
 	letter-spacing: -0.006em;
 }
@@ -334,7 +345,7 @@ p a:not(.btn) {
 	flex-direction: column;
 	height: 100vh;
 	padding: 0 var(--s-4);
-	border-right: 1px solid var(--rule);
+	border-right: 1px solid var(--rule-soft);
 	background: var(--rail);
 	color: var(--rail-ink-2);
 }
@@ -411,7 +422,7 @@ p a:not(.btn) {
 
 /* No lines inside the rail: sections are set apart by their labels and the space above them. */
 :is(.sidebar, .console-drawer) .nav-section + .nav-section {
-	padding-top: var(--s-2);
+	padding-top: var(--s-3);
 }
 
 :is(.sidebar, .console-drawer) .nav-section-label {
@@ -451,11 +462,11 @@ p a:not(.btn) {
 	color: var(--rail-ink-2);
 }
 
-/* The page you are on: a grey ground and full ink, the icon's too. */
+/* The page you are on: full ink and a heavier word on the lightest ground, the icon's too. */
 :is(.sidebar, .console-drawer) .nav-item.active {
-	background: var(--rail-active);
+	background: var(--rail-hover);
 	color: var(--rail-ink);
-	font-weight: 500;
+	font-weight: 600;
 }
 
 :is(.sidebar, .console-drawer) .nav-item.active .icon {
@@ -520,10 +531,10 @@ p a:not(.btn) {
 	gap: var(--s-3);
 	flex: none;
 	margin-top: var(--s-2);
-	padding: 0.4375rem var(--s-3);
-	border: 1px solid var(--rule);
+	padding: 0.375rem var(--s-3);
+	border: none;
 	border-radius: var(--r-1);
-	background: var(--control);
+	background: none;
 	color: var(--rail-ink-3);
 	font: inherit;
 	font-size: var(--t-sm);
@@ -533,7 +544,7 @@ p a:not(.btn) {
 }
 
 .palette-trigger:hover {
-	background: var(--control-hover);
+	background: var(--rail-hover);
 	color: var(--rail-ink);
 }
 
@@ -552,7 +563,8 @@ p a:not(.btn) {
 }
 
 .palette-trigger kbd {
-	border-color: var(--rule);
+	padding-inline: 0;
+	border-color: transparent;
 	color: inherit;
 }
 
@@ -677,10 +689,10 @@ p a:not(.btn) {
 
 /* ── Workspace ─────────────────────────────────────────────────────────────── */
 
-/* The workspace column stops at a cap, past which tables and logs only get harder to read, and is centred in the
-   space right of the rail, as in the Cloudflare dashboard. */
+/* The workspace column stops at a cap, past which a row's action stands too far from its words, and is centred in the
+   space right of the rail. */
 .workspace {
-	--gutter: var(--s-6);
+	--gutter: var(--s-7);
 	width: 100%;
 	max-width: var(--shell-max);
 	margin-inline: auto;
@@ -816,8 +828,8 @@ button.account-item:hover:not(:disabled) {
 }
 
 .workspace {
-	--workspace-top: var(--s-5);
-	padding-block: var(--workspace-top) var(--s-7);
+	--workspace-top: 2.5rem;
+	padding-block: var(--workspace-top) 5rem;
 }
 
 /* ── Page structure ────────────────────────────────────────────────────────── */
@@ -834,7 +846,7 @@ button.account-item:hover:not(:disabled) {
 	/* Half the space under it is its own padding, so the work sliding under a head that has not folded yet passes
 	   below a margin of floor, not right under its last line. */
 	margin: 0 calc(var(--gutter) * -1) var(--s-4);
-	padding: 0 var(--gutter) var(--s-4);
+	padding: 0 var(--gutter) var(--s-5);
 	background: var(--floor);
 }
 
@@ -867,6 +879,7 @@ button.account-item:hover:not(:disabled) {
 
 [data-folded='true'] .page-head h1 {
 	font-size: var(--t-md);
+	letter-spacing: -0.006em;
 }
 
 [data-folded='true'] .page-head :is(.back-link, .hint, .subtitle) {
@@ -923,7 +936,9 @@ button.account-item:hover:not(:disabled) {
 	text-decoration: none;
 }
 
+/* The chevron's own blank side hangs past the edge, so its stroke stands on it. */
 .back-link .icon {
+	margin-left: -0.25rem;
 	color: var(--ink-4);
 }
 
@@ -938,7 +953,7 @@ button.account-item:hover:not(:disabled) {
 }
 
 section {
-	margin-block: var(--s-6);
+	margin-block: var(--s-section);
 }
 
 /* The first block under the page head already has the head's margin above it. */
@@ -958,7 +973,7 @@ section {
 	display: none;
 }
 
-/* A section's title in the text face at the overview's size: a heading, not a label. */
+/* A section's title stands on the page's left edge, over its content. */
 .section-head h2 {
 	margin: 0;
 	color: var(--ink);
@@ -1183,17 +1198,17 @@ button.filter-value:hover > * {
 button.qualifier {
 	min-height: 0;
 	padding: 0.0625rem 0.375rem;
-	border: 1px solid var(--rule);
+	border: 1px solid transparent;
 	border-radius: var(--r-0);
-	background: none;
+	background: var(--fill-soft);
 	font-family: var(--font-mono);
 	font-size: var(--t-xxs);
 	color: var(--ink-2);
 }
 
 button.qualifier:hover:not(:disabled) {
-	border-color: var(--rule-strong);
-	background: var(--tile-hover);
+	border-color: transparent;
+	background: var(--fill-active);
 	color: var(--ink);
 }
 
@@ -1284,18 +1299,22 @@ button.search-clear:hover:not(:disabled) {
 .page-tabs {
 	display: flex;
 	flex-wrap: wrap;
-	gap: var(--s-5);
-	margin-bottom: var(--s-5);
-	border-bottom: 1px solid var(--rule);
+	gap: 0 var(--s-5);
+	margin-bottom: 2.5rem;
+	border-bottom: 1px solid var(--rule-soft);
+}
+
+.page-tabs + section {
+	margin-top: 0;
 }
 
 .page-tabs a {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	min-height: 36px;
+	min-height: 40px;
 	color: var(--ink-3);
-	font-size: var(--t-sm);
+	font-size: var(--t-base);
 	text-decoration: none;
 }
 
@@ -1367,8 +1386,8 @@ button.search-clear:hover:not(:disabled) {
 	background: transparent;
 	border: 0;
 	border-radius: var(--r-1);
-	font-size: var(--t-xs);
-	color: var(--ink-2);
+	font-size: var(--t-sm);
+	color: var(--ink-3);
 }
 
 button.filter-option:hover:not(:disabled) {
@@ -1377,7 +1396,7 @@ button.filter-option:hover:not(:disabled) {
 }
 
 .filter-option-count {
-	font-size: var(--t-xxs);
+	font-size: var(--t-xs);
 	color: inherit;
 }
 
@@ -1408,22 +1427,20 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 
 /* ── Panels & cards ────────────────────────────────────────────────────────── */
 
+/* A form or a consent on a page of its own: a column on the floor, not a sheet. */
 .panel {
 	margin: var(--s-4) 0;
-	padding: var(--s-4);
-	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
-	background: var(--plate);
 }
 
-/* A plate under a hairline, no shadow: a card groups, it does not float. */
+.panel.form {
+	gap: var(--s-5);
+}
+
+/* A part of a page with a title of its own: heading, room, content, straight on the floor. */
 .card {
 	display: flex;
 	flex-direction: column;
-	border: 1px solid var(--rule);
-	background: var(--plate);
-	border-radius: var(--r-3);
-	overflow: hidden;
+	min-width: 0;
 }
 
 .card-head {
@@ -1431,7 +1448,24 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 	align-items: center;
 	gap: var(--s-2);
 	min-height: var(--s-5);
-	padding: var(--s-3) var(--s-4) 0;
+}
+
+/* Two cards keep a frame because it says something: the one place that waits for the reader's decision, and a card that
+   is as a whole a link. */
+.decision-plate,
+.tile {
+	border: 1px solid var(--rule);
+	border-radius: var(--r-3);
+	background: var(--plate);
+	overflow: hidden;
+}
+
+:is(.decision-plate, .tile) > .card-head {
+	padding: var(--s-4) var(--s-4) 0;
+}
+
+:is(.decision-plate, .tile) > .card-body {
+	padding: var(--s-3) var(--s-4) var(--s-4);
 }
 
 /* A card's title says what it is; an icon beside it only repeats that. A lamp (a state) stays. */
@@ -1446,9 +1480,6 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 .card-head h2,
 .card-head h3 {
 	margin: 0;
-	font-size: var(--t-base);
-	font-weight: 550;
-	letter-spacing: -0.006em;
 	color: var(--ink);
 }
 
@@ -1466,11 +1497,11 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 }
 
 .card-body {
-	padding: var(--s-3) var(--s-4) var(--s-4);
+	padding-top: var(--s-3);
 }
 
 .card-body.flush {
-	padding: 0;
+	padding-top: var(--s-2);
 }
 
 .card-body > .hint:first-child {
@@ -1523,39 +1554,29 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 }
 
 /* ── Instrument tiles: the overview's row of readings ──────────────────────── */
-/* One strip of readings under one hairline frame, divided by hairlines: a plain label, the number, one line of context.
-   Each reading draws the line at its right and under it, and the frame cuts the outer ones, so the strip wraps into
-   rows without a line of its own to manage. */
+/* Open columns of readings: a small label, a large figure, one muted line. The figures' size and the space between them
+   are what divides them. */
 
 .instrument-cluster {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
-	gap: 1px;
-	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
-	background: var(--plate);
-	overflow: hidden;
+	gap: var(--s-6);
 }
 
 .instrument {
-	position: relative;
-	padding: var(--s-3) var(--s-4);
 	min-width: 0;
-	box-shadow: 1px 0 0 var(--rule), 0 1px 0 var(--rule);
-}
-
-/* Inside the frame's clip an outer ring would be cut. */
-a.instrument:focus-visible {
-	outline-offset: -2px;
 }
 
 a.instrument {
 	color: inherit;
-	transition: background-color 0.12s ease;
+	border-radius: var(--r-1);
+}
+
+a.instrument:focus-visible {
+	outline-offset: 6px;
 }
 
 a.instrument:hover {
-	background: var(--tile-hover);
 	text-decoration: none;
 }
 
@@ -1579,45 +1600,52 @@ a.instrument:hover .instrument-label {
 	align-items: baseline;
 	gap: 0.375rem;
 	margin-top: var(--s-1);
-	font-size: var(--t-xl);
+	font-size: var(--t-figure);
 	font-weight: var(--w-display);
-	line-height: 1.3;
-	letter-spacing: -0.014em;
+	line-height: 1.2;
+	letter-spacing: -0.025em;
 	color: var(--ink);
 	font-variant-numeric: tabular-nums;
+	transition: color 0.12s ease;
+}
+
+a.instrument:hover .instrument-value {
+	color: var(--blueprint);
 }
 
 .instrument-value small {
-	font-size: var(--t-sm);
+	font-size: var(--t-lg);
 	font-weight: 400;
 	color: var(--ink-4);
 	letter-spacing: 0;
 }
 
-/* A note starts at the tile's edge; a lamped one leads with its lamp, as the mockups' running dot does. */
+/* A note starts at the column's edge. It leads with a dot only where something is wrong. */
 .instrument-note {
 	display: flex;
 	align-items: center;
-	margin-top: 2px;
-	font-size: var(--t-xs);
+	margin-top: var(--s-1);
+	font-size: var(--t-sm);
+	line-height: 1.4;
 	color: var(--ink-3);
 }
 
 .instrument-note > .status {
+	align-items: flex-start;
 	font-size: inherit;
 	font-weight: 400;
 	color: inherit;
 }
 
-/* A section of the overview is one plate: its title, a hairline across it, and the rows. */
+/* The dot hangs left of the column, level with the note's first line, so the note stands under its figure. */
+.instrument-note .lamp {
+	margin: calc(0.7em - 0.21875rem) 0 0 -0.875rem;
+}
+
 .overview-panel {
 	display: flex;
 	flex-direction: column;
 	min-width: 0;
-	padding: 0 var(--s-4) var(--s-3);
-	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
-	background: var(--plate);
 }
 
 .ov-page-head {
@@ -1625,11 +1653,7 @@ a.instrument:hover .instrument-label {
 	justify-content: space-between;
 	align-items: center;
 	gap: 16px;
-	margin-bottom: 20px;
-}
-
-.ov-page-head h1 {
-	margin-bottom: 2px;
+	margin-bottom: var(--s-6);
 }
 
 .ov-head-actions {
@@ -1646,7 +1670,7 @@ a.instrument:hover .instrument-label {
 
 .ov-readings {
 	grid-template-columns: repeat(4, minmax(0, 1fr));
-	margin-bottom: 20px;
+	margin-block: 0 var(--s-7);
 }
 
 /* With "Waiting for you" leading, five tiles: one row on a laptop, three over two where that gets narrow. */
@@ -1696,18 +1720,21 @@ a.instrument:hover .instrument-label {
 }
 
 .overview .ov-panel {
-	margin: 0 0 20px;
+	margin: 0 0 var(--s-section);
+}
+
+/* A quiet button's words stand on the edge; its padding reaches past it. */
+.ov-panel > button.ghost {
+	align-self: flex-start;
+	margin: var(--s-1) 0 0 calc(-0.75rem - 1px);
 }
 
 .ov-section-head {
-	min-height: 44px;
 	display: flex;
-	align-items: center;
+	align-items: baseline;
 	justify-content: space-between;
 	gap: 16px;
-	margin: 0 calc(var(--s-4) * -1) 8px;
-	padding: 7px var(--s-4);
-	border-bottom: 1px solid var(--rule);
+	margin-bottom: var(--s-2);
 }
 
 .ov-section-head h2 {
@@ -1721,26 +1748,27 @@ a.instrument:hover .instrument-label {
 
 .ov-heading-group {
 	display: flex;
-	align-items: center;
+	align-items: baseline;
 	gap: 12px;
 }
 
 .ov-section-note {
-	font-size: var(--t-xs);
+	font-size: var(--t-sm);
 	color: var(--ink-3);
 }
 
 /* The filters' own padding reaches past the edge, so their words line up with the title above. */
 .ov-filter-row {
-	margin: 0 -8px 4px;
+	margin: 0 -8px var(--s-1);
 }
 
 .ov-attention-row {
+	position: relative;
 	display: grid;
-	grid-template-columns: 12px minmax(0, 1fr) 72px 140px;
+	grid-template-columns: minmax(0, 1fr) 72px 140px;
 	gap: 12px;
 	align-items: center;
-	padding: 7px 0;
+	padding: 10px 0;
 	border-top: 1px solid var(--rule-soft);
 }
 
@@ -1748,9 +1776,14 @@ a.instrument:hover .instrument-label {
 	border-top: 0;
 }
 
+/* The dot hangs in the margin, level with the row's first line, so the words keep the page's left edge. */
 .ov-row-lamp {
-	align-self: start;
-	padding-top: 1px;
+	position: absolute;
+	top: 10px;
+	left: calc(var(--bleed) * -0.85);
+	display: flex;
+	align-items: center;
+	height: calc(var(--t-md) * 1.5);
 }
 
 /* These wait for a person, nothing moves: the pulse stays with a run in progress. */
@@ -1761,12 +1794,12 @@ a.instrument:hover .instrument-label {
 .ov-attention-title a {
 	color: var(--ink);
 	font-weight: 500;
-	font-size: var(--t-base);
+	font-size: var(--t-md);
 }
 
 .ov-row-context {
 	color: var(--ink-3);
-	font-size: var(--t-xs);
+	font-size: var(--t-sm);
 	overflow-wrap: anywhere;
 }
 
@@ -1793,6 +1826,8 @@ a.instrument:hover .instrument-label {
 
 .ov-table-scroll {
 	position: relative;
+	margin-inline: calc(var(--bleed) * -1);
+	padding-inline: var(--bleed);
 	overflow-x: auto;
 }
 
@@ -1800,7 +1835,7 @@ a.instrument:hover .instrument-label {
 	width: 100%;
 	border-collapse: collapse;
 	white-space: nowrap;
-	font-size: var(--t-sm);
+	font-size: var(--t-base);
 }
 
 .ov-app-table th {
@@ -1815,14 +1850,10 @@ a.instrument:hover .instrument-label {
 
 .ov-app-table td {
 	height: auto;
-	padding: 7px 12px;
+	padding: 10px 12px;
 	border: 0;
 	border-top: 1px solid var(--rule-soft);
-	vertical-align: middle;
-}
-
-.ov-app-table tbody tr:first-child td {
-	border-top: 0;
+	vertical-align: baseline;
 }
 
 .ov-app-table :is(th, td):first-child {
@@ -1831,10 +1862,6 @@ a.instrument:hover .instrument-label {
 
 .ov-app-table :is(th, td):last-child {
 	padding-right: 0;
-}
-
-.ov-app-table tbody tr:hover {
-	background: var(--fill-soft);
 }
 
 .ov-app-table .grow {
@@ -1856,17 +1883,17 @@ a.instrument:hover .instrument-label {
 .ov-app-name a {
 	font-weight: 500;
 	color: var(--ink);
-	font-size: var(--t-base);
+	font-size: var(--t-md);
 }
 
 .ov-domain {
 	color: var(--ink-3);
-	font-size: var(--t-xs);
+	font-size: var(--t-sm);
 }
 
 .ov-cell-note {
 	display: block;
-	font-size: var(--t-xs);
+	font-size: var(--t-sm);
 	color: var(--ink-3);
 }
 
@@ -1880,14 +1907,14 @@ a.instrument:hover .instrument-label {
 	align-items: center;
 	justify-content: space-between;
 	gap: 12px;
-	font-size: var(--t-xs);
+	font-size: var(--t-sm);
 	color: var(--ink-3);
 }
 
 .ov-pair {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	gap: 20px;
+	gap: var(--s-7);
 	align-items: start;
 }
 
@@ -1898,7 +1925,7 @@ a.instrument:hover .instrument-label {
 
 .ov-deploy {
 	border-top: 1px solid var(--rule-soft);
-	padding: 8px 0;
+	padding: 12px 0;
 }
 
 .ov-section-head + .ov-deploy {
@@ -1951,9 +1978,9 @@ a.instrument:hover .instrument-label {
 	display: grid;
 	grid-template-columns: 16px minmax(0, 1fr) auto;
 	gap: 12px;
-	padding: 7px 0;
+	padding: 10px 0;
 	border-top: 1px solid var(--rule-soft);
-	font-size: var(--t-sm);
+	font-size: var(--t-base);
 }
 
 .ov-change:first-child {
@@ -1993,7 +2020,7 @@ a.instrument:hover .instrument-label {
 .ov-chart-pair {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	gap: 32px;
+	gap: var(--s-7);
 }
 
 .ov-chart {
@@ -2120,7 +2147,7 @@ a.instrument:hover .instrument-label {
 	justify-content: space-between;
 	gap: 16px;
 	color: var(--ink-3);
-	font-size: 10px;
+	font-size: var(--t-xs);
 }
 
 .ov-foot-links {
@@ -2145,7 +2172,7 @@ a.instrument:hover .instrument-label {
 		display: none;
 	}
 	.ov-attention-row {
-		grid-template-columns: 10px minmax(0, 1fr) 65px 112px;
+		grid-template-columns: minmax(0, 1fr) 65px 124px;
 		gap: 10px;
 	}
 }
@@ -2165,7 +2192,7 @@ a.instrument:hover .instrument-label {
 		align-items: flex-start;
 	}
 	.ov-attention-row {
-		grid-template-columns: 8px minmax(0, 1fr) 100px;
+		grid-template-columns: minmax(0, 1fr) 124px;
 	}
 	.ov-attention-row time {
 		display: none;
@@ -2193,11 +2220,8 @@ a.instrument:hover .instrument-label {
 		display: inline;
 		margin-right: auto;
 	}
-	.ov-readings .instrument-label {
-		font-size: var(--t-xs);
-	}
-	.ov-readings .instrument-note {
-		font-size: 11px;
+	.ov-readings {
+		gap: var(--s-5) var(--s-4);
 	}
 	.ov-readings .instrument-note .status {
 		white-space: normal;
@@ -2207,18 +2231,11 @@ a.instrument:hover .instrument-label {
 		flex-wrap: wrap;
 	}
 	.ov-attention-row {
-		grid-template-columns: 8px minmax(0, 1fr);
-		gap: 8px 12px;
-	}
-	.ov-row-context {
-		font-size: 12px;
-		line-height: 1.7;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 4px;
 	}
 	.ov-row-action {
-		grid-column: 2;
 		justify-content: flex-start;
-		font-size: 12px;
-		margin-top: 4px;
 	}
 	.ov-panel-foot {
 		flex-direction: column;
@@ -3033,9 +3050,9 @@ button.icon-btn:hover:not(:disabled) {
 	align-items: center;
 	gap: 0.25rem;
 	padding: 0.0625rem 0.375rem;
-	border: 1px solid var(--rule);
+	border: 1px solid transparent;
 	border-radius: var(--r-0);
-	background: var(--recess);
+	background: var(--fill-soft);
 	color: var(--ink-2);
 	font-family: var(--font-mono);
 	font-size: var(--t-xxs);
@@ -3097,15 +3114,16 @@ code + .badge {
 
 /* ── Tables ────────────────────────────────────────────────────────────────── */
 
-/* A table is a plate of its own, and `--cell-inset` keeps its outer cells off the border. */
+/* A table lies on the floor, its first column on the page's left edge. The wrap reaches past that edge into the gutter:
+   there a hovered row's tint ends, a dot that opens a row hangs, and on a phone a scrolled table runs to the screen's
+   edge. `--cell-inset` is the outer cells' own inset, for a table that stands inside a box. */
 .table-wrap {
-	--cell-inset: var(--s-4);
+	--cell-inset: 0px;
 	/* Holds the visually hidden labels of its cells, which would otherwise widen the page past a scrolled table. */
 	position: relative;
+	margin-inline: calc(var(--bleed) * -1);
+	padding-inline: var(--bleed);
 	overflow-x: auto;
-	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
-	background: var(--plate);
 }
 
 /* A table wider than the screen scrolls sideways, and a shade on its cut edge shows that more lies beyond it. The
@@ -3128,25 +3146,26 @@ code + .badge {
 
 @supports (animation-timeline: scroll()) {
 	.table-wrap {
-		--table-edge: color-mix(in srgb, var(--neutral-ink) 19%, transparent);
+		--table-edge: color-mix(in srgb, var(--neutral-ink) 11%, transparent);
 		animation: table-scroll-edges linear both;
 		animation-timeline: scroll(self inline);
 	}
 }
 
-/* Inside another plate (a card, a dialog, an unfolded row) the frame is already there: a box in a box says nothing. */
-:is(.card, .panel, .modal, .rule-group, .user-access-item, .detail-grid, td) .table-wrap,
-.table-wrap.bare {
-	--cell-inset: 0px;
-	border: none;
-	border-radius: 0;
-	background: none;
+/* A state that opens a row hangs its dot in the margin, and its word stands under the column's head. */
+.table-wrap:not(.bare) > table > tbody > tr > td:first-child > .status > .lamp {
+	margin-left: -0.875rem;
 }
 
-/* In a card the outer cells take the card's inset, under its title. */
-.card-body.flush,
-.card .card-body.flush > .table-wrap {
-	--cell-inset: var(--s-4);
+:is(.modal, .rule-group, .user-access-item, .detail-grid, .decision-plate, .board, td) .table-wrap > table > tbody > tr > td:first-child > .status > .lamp {
+	margin-left: 0;
+}
+
+/* Inside a box (a dialog, an unfolded row) or a column there is no gutter to reach into. */
+:is(.modal, .rule-group, .user-access-item, .detail-grid, .decision-plate, .board, td) .table-wrap,
+.table-wrap.bare {
+	margin-inline: 0;
+	padding-inline: 0;
 }
 
 table {
@@ -3154,18 +3173,38 @@ table {
 	border-collapse: collapse;
 }
 
-/* Cells sit 6px apart vertically and 12px horizontally; the outer cells take the inset of the plate they stand on. A row of one line and a row with a button are the same height. */
+/* A row of one line and a row with a button are the same height. */
 th,
 td {
 	text-align: left;
-	padding: 0.375rem var(--s-3);
+	padding: 0.625rem var(--s-3);
 	border-bottom: 1px solid var(--rule-soft);
-	font-size: var(--t-sm);
+	font-size: var(--t-base);
 	vertical-align: middle;
 }
 
 td {
-	height: 2.5rem;
+	height: 3.25rem;
+}
+
+/* A row whose cells hold more than one line reads along the first one. */
+tr:has(> td > :is(.cell-stack, .app-env-states)) > td {
+	vertical-align: baseline;
+}
+
+/* A quiet button that ends a row: its words stand on the table's right edge. */
+td:last-child > button.ghost.small:last-child {
+	margin-right: calc(-0.4375rem - 1px);
+}
+
+/* What a cell says second is a step smaller than what it says first. */
+td .status {
+	font-size: inherit;
+}
+
+/* The row's title: its name in bold or the link that opens it. */
+td:first-child :is(strong, a.row-link-target) {
+	font-size: var(--t-md);
 }
 
 :is(th, td):first-child {
@@ -3433,18 +3472,15 @@ td.wrap {
 th {
 	padding-block: var(--s-2);
 	background: none;
-	border-bottom: 1px solid var(--rule);
 	font-size: var(--t-xs);
-	font-weight: 500;
+	font-weight: 400;
 	color: var(--engrave);
 	white-space: nowrap;
 }
 
 /* A row heading names its row: it reads as a cell, not as a column label. */
 tbody th[scope='row'] {
-	padding-top: var(--s-2);
-	border-bottom-color: var(--rule-soft);
-	font-size: var(--t-sm);
+	font-size: var(--t-base);
 	font-weight: 500;
 	color: var(--ink);
 	white-space: normal;
@@ -3456,6 +3492,21 @@ tbody tr:last-child :is(td, th) {
 
 tbody tr:hover > :is(td, th) {
 	background: var(--fill-soft);
+}
+
+/* The tint runs on through the wrap's reach past the text, so the words do not stand at its very edge. */
+@media (min-width: 861px) {
+	tbody tr:hover > :is(td, th):first-child {
+		box-shadow: calc(var(--bleed) * -1) 0 var(--fill-soft);
+	}
+
+	tbody tr:hover > :is(td, th):last-child {
+		box-shadow: var(--bleed) 0 var(--fill-soft);
+	}
+
+	tbody tr:hover > :is(td, th):only-child {
+		box-shadow: calc(var(--bleed) * -1) 0 var(--fill-soft), var(--bleed) 0 var(--fill-soft);
+	}
 }
 
 td code {
@@ -3687,13 +3738,9 @@ td.empty > .empty-state {
 	padding: 0;
 }
 
-/* In a card the empty line takes the card's inset, as its rows do. */
-.card-body.flush > .empty-state {
-	padding: var(--s-2) var(--s-5) var(--s-4);
-}
-
-td.empty:hover {
+tbody tr:hover > td.empty {
 	background: none;
+	box-shadow: none;
 }
 
 /* One line, always: a wrapped action cluster turns a table row into a paragraph. The wrap lives on
@@ -3738,11 +3785,7 @@ td.row-actions > * + * {
 	/* 14rem holds a full date and time on one line; 11rem let it run into the next column's label. Never more
 	   than four columns: on a wide monitor a fifth leaves the usual eight facts as five over three. */
 	grid-template-columns: repeat(auto-fit, minmax(min(100%, max(14rem, (100% - 3 * var(--s-6)) / 4)), 1fr));
-	gap: var(--s-4) var(--s-6);
-	padding: var(--s-4);
-	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
-	background: var(--plate);
+	gap: var(--s-5) var(--s-6);
 }
 
 .detail-grid > div {
@@ -3766,15 +3809,6 @@ td.row-actions > * + * {
 /* A control inside a fact sits under its label, not pushed to the right edge as in a table row. */
 .detail-grid .row-actions {
 	justify-content: flex-start;
-}
-
-/* Inside a card the grid is already framed, so drop its own plate. */
-.card-body > .detail-grid,
-.detail-row .detail-grid {
-	padding: 0;
-	background: none;
-	border: none;
-	border-radius: 0;
 }
 
 /* ── Namespace boundary ledger ─────────────────────────────────────────────── */
@@ -5274,11 +5308,12 @@ iframe {
 
 	.workspace {
 		--gutter: var(--s-4);
-	}
-
-	.workspace {
-		--workspace-top: var(--s-4);
-		padding-block: var(--workspace-top) var(--s-6);
+		--bleed: var(--s-4);
+		--s-section: 2.75rem;
+		--t-title: 1.75rem;
+		--t-figure: 2rem;
+		--workspace-top: var(--s-5);
+		padding-block: var(--workspace-top) var(--s-7);
 	}
 
 	.namespace-ledger {

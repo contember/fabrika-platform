@@ -164,7 +164,7 @@ export function Readings({ data }: { data: OverviewData }) {
 							? 'Approvals not readable'
 							: waiting.total === 0
 							? 'Nothing waits for your decision'
-							: <Status lamp="run">{waitingBreakdown(waiting)}</Status>}
+							: waitingBreakdown(waiting)}
 					/>
 				</Link>
 			)}
@@ -181,7 +181,7 @@ export function Readings({ data }: { data: OverviewData }) {
 							value={production.monitored === 0 ? <small>Not monitored</small> : production.incidents}
 							note={production.monitored === 0
 								? 'No visible production environment has a health check'
-								: <Status lamp={production.incidents > 0 ? 'stop' : 'idle'}>{production.monitored} visible environments monitored</Status>}
+								: <Status lamp={production.incidents > 0 ? 'stop' : 'ok'}>{production.monitored} visible environments monitored</Status>}
 						/>
 					</Link>
 				)}
@@ -197,7 +197,7 @@ export function Readings({ data }: { data: OverviewData }) {
 							label="Open errors"
 							value={issues.summary.open}
 							note={
-								<Status lamp={issueRegressions > 0 ? 'stop' : 'idle'}>
+								<Status lamp={issueRegressions > 0 ? 'stop' : 'ok'}>
 									{boundedCount(issueRegressions, issues.nextCursor !== null)}{' '}
 									{issueRegressions === 1 && issues.nextCursor === null ? 'regression' : 'regressions'} · visible sources
 								</Status>
@@ -213,7 +213,7 @@ export function Readings({ data }: { data: OverviewData }) {
 						? 'Deploys not readable'
 						: inFlight === 0
 						? 'No deploy queued or running'
-						: <Status lamp="run">Deploys queued or running</Status>}
+						: 'Deploys queued or running'}
 				/>
 			</Link>
 			{!mailKnown

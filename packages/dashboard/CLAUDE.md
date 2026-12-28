@@ -151,8 +151,11 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   table, button or badge rules there. It is monochrome: every surface, rule and ink is one ramp of greys with a
   trace of the brand's hue (`--neutral-fill` in the surfaces, `--neutral-ink` in the rules and text), and `--brand` is the one colour, for what a person acts on (the filled button, a link, the focus). Only the
   status lamps stand outside, and only where there is a state. Brand as text on black is too dark: use `--blueprint`.
-  The page and the rail share `--floor`, a hairline between them, and the place in the rail is a grey fill. Tables and
-  cards stand on the floor as plates (`--plate`, a 1px `--rule`, `--r-3`, no shadow), never a plate in a plate.
+  The page and the rail share `--floor`, a hairline between them, and the place in the rail is a light grey fill. Type
+  and space make the structure, not boxes: a section, a table or a form lies straight on the floor, `--s-section` apart,
+  rows parted by one hairline. The title, the headings and the first column share the page's left edge; a status dot
+  that opens a row hangs in the gutter (`--bleed`). A frame is only for what means something: an overlay, a field, a
+  button, code, a warning, a decision (`.decision-plate`), a destructive zone.
   A changed token is copied to `@fabrika/proxy-core/page-style`, whose test compares them. The one kit component is `NavDrawer` from `@fabrika/ui`, the rail's navigation
   below 860px (`_layout.tsx`): `main.tsx` loads the kit's styles for it (every rule `.fui-` scoped), and `styles.css`
   dresses it as the rail (`.console-drawer`).
