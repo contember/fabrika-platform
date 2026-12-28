@@ -22,6 +22,8 @@ export interface RelocationRow {
 	replaced_running: number
 	/** The code the operation fails with once the environment is open again on the source; `null` while nothing failed. */
 	failure: string | null
+	/** A move into a jurisdiction (ADR-0113 §5): the objects listed before it, joined by `,`; `null` for a files bucket relocation. */
+	source_objects: string | null
 	created_at: number
 }
 

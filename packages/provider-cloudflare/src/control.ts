@@ -57,8 +57,9 @@ import { createCloudflareDatabaseExports, type DatabaseExportRunner } from './da
 import { createCloudflareDumpUploads } from './dump-uploads'
 import { environmentRemains } from './environment-remains'
 import { removeEnvironment } from './environment-removal'
+import { type FilesLocation, isFilesLocation } from './files-bucket'
 import { createCloudflareFilesRelocation } from './files-relocation'
-import { assertObjectJurisdiction, exceptionsFor } from './jurisdiction-guard'
+import { assertObjectJurisdiction, exceptionsFor, isExcepted } from './jurisdiction-guard'
 import { jurisdictionReport, platformResources, reportedExceptions } from './jurisdiction-report'
 import { environmentObjectJurisdiction } from './object-jurisdiction'
 import { isNamePrefix, PLATFORM_RESOURCE_NAMES, STATE_NAMESPACE_SUFFIX } from './platform-names'
@@ -68,9 +69,11 @@ import {
 	applicationObjectsSchema,
 	isFileRetentionDays,
 	isLocationHint,
+	isObjectsPlace,
 	isTraceSampling,
 	isWorkerName,
 	type LocationHint,
+	type ObjectsPlace,
 	type RunnerApprovedAccess,
 	runnerApprovedAccessSchema,
 	type RunnerIamReconcile,
@@ -154,7 +157,7 @@ export interface CloudflareRunnerJob {
 	/** The version verifies a dump (`ProviderDeployInput.verifiesDump`); a runner older than the field ignores it. */
 	readonly verifiesDump?: true
 	/** Where a relocation moved the files bucket, as Control records it (ADR-0070 §12); absent, the bucket it was created with. */
-	readonly filesLocation?: LocationHint
+	readonly filesLocation?: FilesLocation
 	readonly dryRun?: boolean
 	/**
 	 * Shared secret the runner verifies before it touches D1 or the container; the binding alone proves
@@ -253,7 +256,7 @@ export const cloudflareRunnerJobSchema = z.object({
 	approvedAccess: runnerApprovedAccessSchema.optional(),
 	applicationObjects: applicationObjectsSchema.optional(),
 	verifiesDump: z.literal(true).optional(),
-	filesLocation: z.string().refine(isLocationHint).optional(),
+	filesLocation: z.string().refine(isFilesLocation).optional(),
 	dryRun: z.boolean().optional(),
 	secrets: stringRecordSchema.optional(),
 	vars: stringRecordSchema.optional(),
@@ -447,6 +450,7 @@ const jurisdictionInForce = ({ dataJurisdiction }: CloudflareControlOptions): Da
 interface AccessJurisdiction {
 	readonly dataJurisdiction?: DataJurisdictionInForce
 	readonly objectJurisdiction?: DataJurisdiction
+	readonly objectsMovedFrom?: ObjectsPlace
 }
 
 const runnerApprovedAccess = (
@@ -478,13 +482,17 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 	if (input.environment.kind === 'dev') throw new Error('Cloudflare runs no dev environment (ADR-0049); a dev environment runs on Zerops only')
 	assertRegistrationApp(input)
 	const filesLocation = input.filesLocation
-	// Only Control's own record supplies it, so anything but a hint is a fault there, not a bucket to bind.
-	if (filesLocation !== undefined && !isLocationHint(filesLocation)) {
-		throw new Error('Cloudflare deploy: the recorded files bucket location is not an R2 location hint')
+	// Only Control's own record supplies it, so anything else is a fault there, not a bucket to bind.
+	if (filesLocation !== undefined && !isFilesLocation(filesLocation)) {
+		throw new Error('Cloudflare deploy: the recorded files bucket location is neither an R2 location hint nor a data jurisdiction')
 	}
 	const objectJurisdiction = input.objectJurisdiction
 	if (objectJurisdiction !== undefined && !isDataJurisdiction(objectJurisdiction)) {
 		throw new Error("Cloudflare deploy: the recorded jurisdiction of the environment's objects is not one this release knows")
+	}
+	const { objectsMovedFrom } = input
+	if (objectsMovedFrom !== undefined && !isObjectsPlace(objectsMovedFrom)) {
+		throw new Error('Cloudflare deploy: a move names where the objects were, and this release does not know that place')
 	}
 	const storedTarget = decodeEnvelope('target', 'cloudflare', input.environment.target, cloudflareStoredTargetCodec)
 	const artifact = decodeEnvelope('artifact', 'cloudflare', input.environment.artifact, cloudflareArtifactCodec)
@@ -502,6 +510,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 	const approvedAccess = runnerApprovedAccess(input.environment, options.namePrefix ?? '', {
 		...(setting === undefined ? {} : { dataJurisdiction: setting }),
 		...(objectJurisdiction === undefined ? {} : { objectJurisdiction }),
+		...(objectsMovedFrom === undefined ? {} : { objectsMovedFrom }),
 	})
 	const release = input.environment.access === undefined ? undefined : applicationRelease(input.environment.access)
 	// The deployer refuses it again from the contract it serves; this fails before the clone.
@@ -701,6 +710,9 @@ const objectJurisdictionOf =
 /** Cloudflare's egress addresses share GitHub's 60 anonymous reads an hour with other tenants (ADR-0029). */
 export const CLOUDFLARE_SOURCE: ProviderSourceCapabilities = { binding: 'connection', anonymous: 'refused' }
 
+/** How long the exceptions a move's way back needs must still hold: a day, far beyond a move's switch and its deploy back. */
+const WAY_BACK_MS = 86_400_000
+
 export const createCloudflareControlProvider = (options: CloudflareControlOptions): ControlProvider => ({
 	id: 'cloudflare',
 	// The application's Worker forwards each request to its Durable Object with the environment's proxy secret.
@@ -771,6 +783,10 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 		...cloudflareApi(options),
 		locationHint: options.locationHint,
 		dataJurisdiction: jurisdictionInForce(options)?.jurisdiction,
+		mayLieOutside: (resource) => {
+			const setting = jurisdictionInForce(options)
+			return setting === undefined || isExcepted({ setting, now: new Date((options.now?.() ?? new Date()).getTime() + WAY_BACK_MS) }, resource)
+		},
 	}),
 	dumpUploads: createCloudflareDumpUploads(cloudflareApi(options)),
 	...(options.databaseExports === undefined

@@ -671,7 +671,7 @@ function operationTitle(kind: DataOperationDto['kind']): string {
 		case 'restore':
 			return 'Restore'
 		case 'relocate':
-			return 'Files bucket move'
+			return 'Data move'
 		case 'import':
 			return 'Import'
 	}
@@ -929,7 +929,14 @@ export function RecoveryEffect({ operation, resolution }: { operation: DataOpera
 					<p>
 						<strong>{openOutcome(operation)}</strong>
 					</p>
-					<ClosedFence />
+					{operation.kind === 'relocate'
+						? (
+							<p>
+								The environment keeps refusing requests meanwhile. A move into the data jurisdiction may first deploy the environment back to where it was and
+								wait six minutes until the version it replaces is gone.
+							</p>
+						)
+						: <ClosedFence />}
 					<p>
 						It then opens the application at a new generation, so it admits every request again. The {operation.kind} operation {id}{' '}
 						does not continue; if it is still running, it is recorded as failed.

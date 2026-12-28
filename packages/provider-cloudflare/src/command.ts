@@ -6,6 +6,7 @@ import { type CloudflareAppConfig, configDatabase } from './authoring'
 import type { StateNamespaceOwner } from './bounds'
 import { type CloudflareCollaborators, type CommandOutput, defaultCloudflareCollaborators, loadCloudflareConfig } from './collaborators'
 import type { DataJurisdictionSetting } from './data-jurisdiction'
+import { type FilesLocation, isFilesLocation } from './files-bucket'
 import { buildCloudflareBundle, type CloudflareBuildResult, fetchCheckTools, parseBuildValues } from './isolated-build'
 import { openPrebuiltApplication, type PrebuiltMigrations } from './isolated-deploy'
 import { type CloudflareDeployResult, type CloudflareDeployRun, createCloudflareDeployer, type PlatformIamTarget } from './provider'
@@ -19,10 +20,8 @@ import {
 	FILES_LOCATION_ENV,
 	IAM_SERVICE_ENV,
 	INSTALLATION_APPS_ENV,
-	isLocationHint,
 	isWorkerName,
 	LOCATION_HINT_ENV,
-	type LocationHint,
 	MCP_CLIENTS_ENV,
 	OPERATIONS_ORIGIN_ENV,
 	parseFileRetention,
@@ -130,9 +129,9 @@ export const parseApplicationObjectsEnvironment = (raw: string | undefined): App
  * when absent, and the deployer binds the bucket the environment was created with; anything else fails the deploy rather
  * than bind the wrong bucket.
  */
-export const parseFilesLocationEnvironment = (raw: string | undefined): LocationHint | undefined => {
+export const parseFilesLocationEnvironment = (raw: string | undefined): FilesLocation | undefined => {
 	if (raw === undefined || raw === '') return undefined
-	if (!isLocationHint(raw)) throw new Error(`${FILES_LOCATION_ENV} is not an R2 location hint`)
+	if (!isFilesLocation(raw)) throw new Error(`${FILES_LOCATION_ENV} is neither an R2 location hint nor a data jurisdiction`)
 	return raw
 }
 

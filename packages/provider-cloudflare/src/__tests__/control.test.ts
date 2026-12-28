@@ -721,23 +721,24 @@ describe('Cloudflare control provider', () => {
 		expect(jobs[1]).not.toHaveProperty('verifiesDump')
 	})
 
-	test('hands the runner where a relocation moved the files bucket, and the schema takes only R2 location hints (ADR-0070 §12)', async () => {
+	test('hands the runner where a relocation moved the files bucket, and the schema takes only a location hint or a data jurisdiction (ADR-0070 §12)', async () => {
 		const jobs: CloudflareRunnerJob[] = []
 		await recordingProvider(jobs).deploy({ ...deployInput(), filesLocation: 'eeur' })
 		expect(jobs[0]?.filesLocation).toBe('eeur')
 		expect(cloudflareRunnerJobSchema.safeParse(jobs[0]).success).toBe(true)
 		await recordingProvider(jobs).deploy(deployInput())
 		expect(jobs[1]).not.toHaveProperty('filesLocation')
-		for (const filesLocation of ['EEUR', 'eu', '', 'eeur-x']) {
+		expect(cloudflareRunnerJobSchema.safeParse({ ...jobs[0], filesLocation: 'eu' }).success).toBe(true)
+		for (const filesLocation of ['EEUR', 'us', '', 'eeur-x']) {
 			expect(cloudflareRunnerJobSchema.safeParse({ ...jobs[0], filesLocation }).success).toBe(false)
 		}
 	})
 
-	test('a recorded files bucket location that is not a location hint is refused before any job is sent', async () => {
+	test('a recorded files bucket location that is neither a hint nor a jurisdiction is refused before any job is sent', async () => {
 		const jobs: CloudflareRunnerJob[] = []
 		for (const filesLocation of ['EEUR', '', 'eeur-x', '../eeur']) {
 			await expect(recordingProvider(jobs).deploy({ ...deployInput(), filesLocation })).rejects.toThrow(
-				'the recorded files bucket location is not an R2 location hint',
+				'the recorded files bucket location is',
 			)
 		}
 		expect(jobs).toEqual([])
