@@ -67,10 +67,10 @@ fabrika env backups <app> <env> --json \
 
 The restore records two backups: `rewound: true` holds the rows at `--at`; the other holds the data when the restore
 froze the environment, which is what the clone serves from. A backup whose rehearsal failed can still be downloaded
-once its upload completed: the download checks the data itself. After `export_failed` the rewound backup is `failed`: it
-can be downloaded when only its rehearsal failed, otherwise there is none, and no command takes one later. A rewound
-backup that records no progress for about an hour ends so too, with the code `no_progress`: until then the environment
-serves but refuses every deploy.
+once its upload completed: the download checks the data itself. After `export_failed` it can be
+downloaded only when just its rehearsal failed; otherwise there is none, and no command takes one later. A rewound
+backup that records no progress for about an hour ends so too (its code is `no_progress`, and it is not listed at all
+when the original never answered): until then the environment serves but refuses every deploy.
 
 ## 3. Download them as SQLite files
 

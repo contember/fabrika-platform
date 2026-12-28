@@ -590,7 +590,7 @@ other environment, before the provider prepares anything, and the write maps a r
   it recovers, so the newest record is the object's mode. A pass that finds a restore's recorded progress unchanged over
   `NO_PROGRESS_PASSES` with the original frozen starts the `open` recovery itself (`stalled`), as one that finds a
   migration's read-only backup so does; at `check`, where the clone serves, it fails the restore `export_failed` instead,
-  without a request (`failRewoundBackup`). A 409 naming a higher generation is adopted once, behind a
+  with no request to the original (`failRewoundBackup`). A 409 naming a higher generation is adopted once, behind a
   fenced write; any other 409 fails the operation `stale_generation`. A lost lease stops it with no further write or
   request. `executeDeploy` refuses an environment whose recorded mode (`recordedMaintenance`) is not `open`; the only
   deploy of such an environment is `executeDeployUnderLease`, which runs under the operation's live lease and never

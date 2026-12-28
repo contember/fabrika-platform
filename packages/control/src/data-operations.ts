@@ -4045,6 +4045,8 @@ class OperationDriver {
 	async stalled(current: DataOperationRow): Promise<DataOperationRow | null> {
 		if (current.kind === 'recovery' && recoveryResolution(current) !== 'resume') return null
 		const operation = await this.recovered(current.id)
+		// A pass that died while it ended the restore left the recoveries above it running: this one ends them.
+		if (operation.step === 'check' && operation.kind === 'restore' && operation.error_code === EXPORT_FAILED_CODE) return operation
 		if (!endsWithoutProgress(operation)) return null
 		const restore = operation.kind === 'restore' ? await this.restoreOf(operation) : null
 		const backup = operation.step === 'check' ? await this.backups.getRewoundForOperation(operation.id) : await this.backupOf(operation)
@@ -4069,10 +4071,17 @@ class OperationDriver {
 
 	/**
 	 * Ends `restore` at `check` without its rewound original's backup, as a refused one does, and the recoveries that resumed
-	 * it. Nothing is sent: the clone serves and the original stays `inspect`, and an original that never answers would hold
-	 * the end back.
+	 * it. Only the clone is asked, to be `open`, since such a recovery may have closed it. The original stays `inspect`: one
+	 * that never answers would hold the end back.
 	 */
 	async failRewoundBackup(current: DataOperationRow, restore: DataOperationRow): Promise<DataOperationOutcome> {
+		const { clone } = await this.restoreOf(restore)
+		const fenced = await this.advance(current, { step: current.step, generation: await this.allocate() })
+		const opened = await this.publish(fenced, 'open', clone)
+		if (opened.kind !== 'acked') {
+			const result = opened.kind === 'refused' ? (await this.failed(fenced, opened.code)).result : opened.kind
+			return { kind: 'driven', result, operation: await this.require(current.id) }
+		}
 		const backup = await this.backups.getRewoundForOperation(restore.id)
 		this.lease.assertHeld()
 		// An uploaded dump stays downloadable, as after a failed rehearsal.
@@ -4080,7 +4089,7 @@ class OperationDriver {
 		if (backup?.state === 'running') {
 			checkpoint = { backupId: backup.id, outcome: backup.parts === null ? 'failed' : 'rehearsal_failed', code: NO_PROGRESS_CODE }
 		}
-		await this.fail(restore, EXPORT_FAILED_CODE, checkpoint)
+		if (restore.state === 'running') await this.fail(restore, EXPORT_FAILED_CODE, checkpoint)
 		if (current.id !== restore.id) {
 			await this.retireChain(current, EXPORT_FAILED_CODE)
 			await this.fail(current, EXPORT_FAILED_CODE)

@@ -935,8 +935,8 @@ for (const backend of backends) {
 					}
 					const sent = f.fake.sent.length
 					expect(await f.drive(id)).toMatchObject({ result: 'failed', operation: { id, state: 'failed', error_code: EXPORT_FAILED_CODE } })
-					// It ends without the object that does not answer.
-					expect(f.fake.sent).toHaveLength(sent)
+					// It ends without the object that does not answer: only the clone is asked, to be open.
+					expect(f.fake.sent.slice(sent)).toMatchObject([{ op: 'state', object: clone, mode: 'open' }])
 					expect(f.mode(clone)?.mode).toBe('open')
 					expect(f.mode('application')?.mode).toBe('inspect')
 					expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: clone })
@@ -969,6 +969,47 @@ for (const backend of backends) {
 				expect(passes).toBeGreaterThan(13)
 				expect(await f.operations()).toMatchObject([{ id, state: 'succeeded' }])
 			})
+
+			for (const died of [false, true]) {
+				test(`a resumed opening the rewound original never answers ends with the clone open${died ? ', also after a pass that died in it' : ''}`, async () => {
+					const f = await open()
+					await f.deployFirst()
+					const id = await f.start()
+					const clone = restoreClone(id)
+					let silent = false
+					f.fake.fault = async (sent) => {
+						silent ||= (await f.operations())[0]?.step === 'check'
+						return silent && 'object' in sent && sent.object === 'application' ? 'down' : undefined
+					}
+					await f.drive(id)
+					// The opening waits for the original; its resumption closes the clone first and then waits for the same.
+					const opening = await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })
+					expect(opening).toMatchObject({ kind: 'driven', result: 'interrupted' })
+					const openingId = (await f.operations())[0]?.id ?? ''
+					expect(await startRecovery(f.deps(), { ...TARGET, operationId: openingId, resolution: 'resume', actor: 'user:ops' })).toMatchObject({
+						kind: 'started',
+					})
+					const pass = async () => await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+					for (let passes = 0; passes < 12; passes++) await pass()
+					expect(f.mode(clone)?.mode).toBe('closed')
+					if (died) {
+						const records = f.b.repositories.dataOperations
+						const fail = records.fail.bind(records)
+						const crash = spyOn(records, 'fail').mockImplementationOnce(fail).mockImplementationOnce(() => Promise.reject(new Crash()))
+						await pass()
+						crash.mockRestore()
+						expect(await f.operations()).toMatchObject([{ state: 'running' }, { id: openingId, state: 'running' }, { id, state: 'failed' }])
+					}
+					await pass()
+					expect(await f.operations()).toMatchObject([
+						{ kind: 'recovery', state: 'failed', error_code: EXPORT_FAILED_CODE },
+						{ id: openingId, state: 'failed', error_code: EXPORT_FAILED_CODE },
+						{ id, state: 'failed', error_code: EXPORT_FAILED_CODE },
+					])
+					expect(f.mode(clone)?.mode).toBe('open')
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				})
+			}
 
 			test('a rewound backup a person resumed ends with its resumption, and the environment stays open', async () => {
 				const f = await open()
