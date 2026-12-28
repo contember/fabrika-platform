@@ -75,6 +75,8 @@
 	/* ── Controls get their own tokens, tuned apart from layout surfaces ───── */
 	--control: light-dark(var(--white), color-mix(in srgb, var(--white) 5%, var(--black)));
 	--control-rule: light-dark(color-mix(in srgb, var(--black) 24%, transparent), color-mix(in srgb, var(--white) 24%, transparent));
+	/* A field has only its border to show where it is, so the border reads at 3:1; a button has its words. */
+	--field-rule: light-dark(color-mix(in srgb, var(--black) 46%, transparent), color-mix(in srgb, var(--white) 36%, transparent));
 	--control-hover: light-dark(color-mix(in srgb, var(--black) 4%, var(--white)), color-mix(in srgb, var(--white) 9%, var(--black)));
 
 	/* ── The rail: the page's own floor, a hairline between them ───────────── */
@@ -2624,7 +2626,7 @@ textarea {
 	/* A select is as wide as its longest option; it never outgrows its field. */
 	max-width: 100%;
 	padding: 0.3125rem 0.75rem;
-	border: 1px solid var(--control-rule);
+	border: 1px solid var(--field-rule);
 	border-radius: var(--r-1);
 	background: var(--control);
 	color: var(--ink);
@@ -2647,7 +2649,7 @@ textarea::placeholder {
 input:hover:not(:disabled),
 select:hover:not(:disabled),
 textarea:hover:not(:disabled) {
-	border-color: var(--rule-strong);
+	border-color: var(--ink-4);
 }
 
 input:focus,
@@ -2995,12 +2997,6 @@ button.icon-btn:hover:not(:disabled) {
 	}
 }
 
-@media (prefers-reduced-motion: reduce) {
-	.status-run .lamp {
-		animation: none;
-	}
-}
-
 /* `.run-dot` is the log toolbar's older name for the same idea. */
 .run-dot {
 	display: inline-block;
@@ -3009,6 +3005,13 @@ button.icon-btn:hover:not(:disabled) {
 	border-radius: 50%;
 	background: currentColor;
 	animation: lamp-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.status-run .lamp,
+	.run-dot {
+		animation: none;
+	}
 }
 
 /* ── Chips: CATEGORY, never status ─────────────────────────────────────────── */
@@ -4804,7 +4807,7 @@ iframe {
 }
 
 /* ── Branding (ADR-0066) ─────────────────────────────────────────────────────── */
-/* The logo on the two grounds fabrika's own pages have, white and black, whatever the console's own theme is. */
+/* The logo on the two floors fabrika's own pages have, off-white and near-black, whatever the console's own theme is. */
 
 .brand-preview {
 	display: grid;
@@ -4826,7 +4829,8 @@ iframe {
 	padding: var(--s-4);
 	border: 1px solid var(--rule);
 	border-radius: var(--r-3);
-	background: var(--white);
+	/* The light side of --floor. */
+	background: color-mix(in srgb, var(--black) 2%, var(--white));
 	color: var(--brand);
 }
 
@@ -5152,13 +5156,8 @@ iframe {
 /* ── Responsive ────────────────────────────────────────────────────────────── */
 
 @media (max-width: 1080px) {
-	.board,
-	.welcome {
+	.board {
 		grid-template-columns: minmax(0, 1fr);
-	}
-
-	.welcome {
-		padding: var(--s-5);
 	}
 }
 

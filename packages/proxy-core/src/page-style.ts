@@ -35,6 +35,7 @@ export const PAGE_STYLE = `
 	--rule-strong: rgba(16, 16, 17, 0.26);
 	--control: #ffffff;
 	--control-rule: rgba(16, 16, 17, 0.24);
+	--field-rule: rgba(16, 16, 17, 0.46);
 	--control-hover: #f5f5f5;
 	--ink: #101011;
 	--ink-2: #404041;
@@ -71,6 +72,7 @@ export const PAGE_STYLE = `
 		--rule-strong: rgba(255, 255, 255, 0.28);
 		--control: #1c1c1d;
 		--control-rule: rgba(255, 255, 255, 0.24);
+		--field-rule: rgba(255, 255, 255, 0.36);
 		--control-hover: #262626;
 		--ink: #eeeeee;
 		--ink-2: #c3c3c4;
@@ -417,7 +419,7 @@ input {
 	font-weight: 400;
 	color: var(--ink);
 	background: var(--control);
-	border: 1px solid var(--control-rule);
+	border: 1px solid var(--field-rule);
 	border-radius: var(--r-1);
 	transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
@@ -427,7 +429,7 @@ input::placeholder {
 }
 
 input:hover {
-	border-color: var(--rule-strong);
+	border-color: var(--ink-4);
 }
 
 input:focus {
@@ -466,7 +468,10 @@ button,
 	font: inherit;
 	font-size: 0.875rem;
 	font-weight: 500;
-	white-space: nowrap;
+	/* Some buttons carry a person's e-mail or an account's name, which wraps rather than widens the page. */
+	max-width: 100%;
+	overflow-wrap: anywhere;
+	text-align: center;
 	text-decoration: none;
 	color: var(--ink);
 	background: var(--control);
@@ -514,13 +519,13 @@ form > button:first-of-type:hover,
 .password {
 	display: flex;
 	background: var(--control);
-	border: 1px solid var(--control-rule);
+	border: 1px solid var(--field-rule);
 	border-radius: var(--r-1);
 	transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .password:hover {
-	border-color: var(--rule-strong);
+	border-color: var(--ink-4);
 }
 
 .password:focus-within {
@@ -944,6 +949,11 @@ dialog button.danger.strong {
 	font-weight: 600;
 }
 
+/* Fixed words in a table cell or beside a field: they keep their line, and the column beside them gives way. */
+main.workspace button {
+	white-space: nowrap;
+}
+
 main.workspace button.small {
 	min-height: 1.75rem;
 	padding: 0.1875rem 0.5rem;
@@ -1152,17 +1162,20 @@ function doorArt(ajar: boolean): string {
 	return `<svg class="door" viewBox="0 0 600 800" aria-hidden="true" focusable="false">${shapes}</svg>`
 }
 
-/** What the footer under the page says: who runs the page, and the status the page answers with, if it has one. */
+/** What the frame says beside the content: who runs the page, and how the page answered. */
 export interface PageFooter {
 	/** The words before the mark and the name: "Runs on" in English. */
 	readonly runsOn: string
+	/** The status in the footer, for whoever reports it. A page that shows one is refused. */
 	readonly status?: string
+	/** A refusal or a failure that shows no status in its footer: the door is all but shut. */
+	readonly refused?: boolean
 }
 
 /**
  * The body every page in this stylesheet has: the brand (`pageArt`) over the page's `content` at the left, the wall with
- * the door at the right, and the footer, which names fabrika whatever the brand is. A page that answers with a status is
- * a refusal or a failure, so its door is all but shut. Every value is markup the caller has already escaped; the brand
+ * the door at the right, and the footer, which names fabrika whatever the brand is. The door of a refusal or a failure
+ * (`refused`, or a `status` in the footer) is all but shut. Every value is markup the caller has already escaped; the brand
  * is checked where it was written and again where it was read.
  */
 export function pageBody(content: string, footer: PageFooter, brand: InstallationBrand | null = null): string {
@@ -1171,7 +1184,7 @@ export function pageBody(content: string, footer: PageFooter, brand: Installatio
 <div class="brand" aria-hidden="true">${pageArt(brand)}</div>
 ${content}
 </div>
-<div class="art" aria-hidden="true">${doorArt(footer.status !== undefined)}</div>
+<div class="art" aria-hidden="true">${doorArt(footer.refused === true || footer.status !== undefined)}</div>
 </main>
 ${madeWith(footer)}`
 }

@@ -22,6 +22,7 @@ const MIRRORED: [page: string, console: string][] = [
 	['rule-strong', 'rule-strong'],
 	['control', 'control'],
 	['control-rule', 'control-rule'],
+	['field-rule', 'field-rule'],
 	['control-hover', 'control-hover'],
 	['ink', 'ink'],
 	['ink-2', 'ink-2'],
@@ -175,8 +176,11 @@ describe('the frame every page has', () => {
 		)
 	})
 
-	test('the door stands open, and is all but shut on a page that answers with a status', () => {
+	test('the door stands open, and is all but shut on a refusal, with a status in the footer or without', () => {
 		expect(pageBody('', { runsOn: 'Runs on' })).not.toContain('class="door-leaf"')
+		const refused = pageBody('', { runsOn: 'Runs on', refused: true })
+		expect(refused).toContain('class="door-leaf"')
+		expect(refused).not.toContain('class="status"')
 		expect(pageBody('', { runsOn: 'Runs on', status: 'Status 403' })).toContain('class="door-leaf"')
 	})
 

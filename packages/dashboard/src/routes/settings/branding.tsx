@@ -206,7 +206,7 @@ function OutcomeNotice({ outcome }: { outcome: Outcome }) {
 	)
 }
 
-/** The ground of fabrika's pages, light or dark, with the logo on it or, without one, the fabrika mark. */
+/** The floor of fabrika's pages, light or dark, with the logo on it or, without one, the fabrika mark. */
 function BrandTile({ scheme, image }: { scheme: 'light' | 'dark'; image: BrandImage | null }) {
 	return (
 		<figure className="brand-tile" data-scheme={scheme}>
