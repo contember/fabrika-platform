@@ -18,6 +18,8 @@ if (postgres !== null) {
 	afterAll(() => postgres.close())
 	const objects = new MemoryFileObjects()
 	const kit = testKit(app, { database: postgres.database, files: objects })
+	// Every write below also checks that whoever saw something else before it is told so.
+	kit.live.audit()
 	const acme = kit.scope('org', 'acme')
 	const inOrg = (role: 'manager' | 'sales' | 'viewer', org = 'acme') => kit.testCaller([{ role, scope: kit.scope('org', org) }])
 	const apiOf = (caller: TestCaller) => createClient(contract, 'api', { fetch: kit.browser(caller) })

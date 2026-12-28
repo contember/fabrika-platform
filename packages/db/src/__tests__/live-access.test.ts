@@ -15,7 +15,7 @@ import { readTables } from '../policy'
 import { openSqlite } from '../sqlite'
 import { bunSqliteStorage } from '../sqlite-bun'
 import { contractLiveTables, tablePolicies, withCallerAccess } from '../tables'
-import { randomOf } from './fixtures/live-writes'
+import { firstSeed, randomOf } from './fixtures/live-writes'
 
 const url = process.env['FABRIKA_TEST_POSTGRES_URL']
 if (url === undefined) console.info('live-access.test.ts: the Postgres half is skipped; set FABRIKA_TEST_POSTGRES_URL to run it')
@@ -464,7 +464,7 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 		})
 
 		test('whatever is written, whoever has less by it is named, and nobody whose rows stayed as they were', async () => {
-			const seed = Number(process.env['FABRIKA_TEST_SEED'] ?? Math.floor(Math.random() * 1e9))
+			const seed = firstSeed()
 			const random = randomOf(seed)
 			await world.commit(...ACCESS_TABLES.map(({ table }) => `delete from ${table}`))
 			const session = sessionOf(world)

@@ -156,8 +156,25 @@ if (postgres !== null) {
   label, email and actions in the kit as in production (`kit.browser(caller)('/__fabrika-me.json')`).
 - `kit.browser(caller)` and `kit.fetch` serve one origin, `https://<app>.test` (`kit.origin`). Call a route by its
   path (`kit.browser(owner)('/api/tasks.get', { method: 'POST', … })`), never with another host.
-- With `realtime`, `kit.live.closed` lists whose connections the application ended with `ctx.live.close`, after
-  `await kit.drain()`. The kit serves no live connection.
+- With `realtime`, `kit.live(person)` is one open page of that person, whose client asks:
+
+  ```ts
+  const live = kit.live(member)
+  await live.watch(memberApi.tasks.list, { projectId })
+  await ownerApi.tasks.close({ id, expectVersion: 1 })
+  await live.changed(memberApi.tasks.list) // fails after a second without a word; takes the input too where it watches several
+  await ownerApi.tasks.note({ id, note: 'internal' })
+  await live.quiet() // fails when the page was told anything
+  ```
+
+  Write the second one for a person from outside: that something happened tells them something too.
+- `kit.live.audit()`, right after `testKit(…)`, checks the declarations of a whole test file. From then on a mutation, a
+  webhook or a job fails with `live_change_untold` when it changed what a query had answered somebody and nobody told
+  their page; the message names the table to add to the query's `live.reads`. It asks the last 25 queries that people
+  asked again around each write, so leave it out of a file that counts requests. A job that the write starts has a second
+  to end. A query that answers a file is left out.
+- `kit.live.closed` lists whose connections the application ended with `ctx.live.close`, after `await kit.drain()`, and
+  `kit.live.polls` which queries are asked by the clock. The kit serves no socket.
 - An SPA mount is served from its built `dir` (`dist/web`) when the build exists, as the deploy serves it:
   `kit.browser(owner)('/')` answers the built `index.html`, a file by its path, and every other path of the mount the
   `index.html` again. Without a build it is an empty page. The directory is relative to the working directory, the

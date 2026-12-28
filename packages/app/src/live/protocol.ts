@@ -63,6 +63,15 @@ export const LIVE_LIMITS = Object.freeze({
 /** A topic as it travels: 8 bytes of an HMAC over its name, base64url. The name never leaves the application. */
 export const LIVE_TOPIC = /^[A-Za-z0-9_-]{11}$/
 
+const TOPIC_LENGTH = 11
+
+/** Topics as one string, as a grant holds them: each has the same length. */
+export function unpackTopics(packed: string): string[] {
+	const topics: string[] = []
+	for (let at = 0; at + TOPIC_LENGTH <= packed.length; at += TOPIC_LENGTH) topics.push(packed.slice(at, at + TOPIC_LENGTH))
+	return topics
+}
+
 /** A connection's id, as `randomId` makes them. */
 export const LIVE_CONNECTION = /^[A-Za-z0-9_-]{22}$/
 

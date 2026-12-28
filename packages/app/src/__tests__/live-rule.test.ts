@@ -18,7 +18,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod/v4'
-import { randomOf } from '../../../db/src/__tests__/fixtures/live-writes'
+import { firstSeed, randomOf } from '../../../db/src/__tests__/fixtures/live-writes'
 import { type Database, InvocationTransaction, runFixedStatement, type Session, sessionOf } from '../../../db/src/database'
 import { LIVE_FORGOTTEN_MS, LIVE_LEFT_MS, liveChanges } from '../../../db/src/live-changes'
 import { liveStanding } from '../../../db/src/live-triggers'
@@ -572,7 +572,7 @@ function suite(name: string, database: Database | null, worlds: number, schema =
 
 		const count = Number(process.env['LIVE_WORLDS'] ?? worlds)
 		test('no change after an end that its look could see, and no end lost', async () => {
-			const first = Number(process.env['FABRIKA_TEST_SEED'] ?? Math.floor(Math.random() * 1e9))
+			const first = firstSeed()
 			let told = 0
 			for (let seed = first; seed < first + count; seed++) {
 				await testLiveTriggers(database, TABLES.new)

@@ -18,6 +18,16 @@ export function randomOf(seed: number): () => number {
 	}
 }
 
+/**
+ * The first seed of a test of random worlds: `FABRIKA_TEST_SEED`, or the same one for every pull request, so that a rare
+ * fault turns no unrelated one red. A run at home and the nightly one look at others each time.
+ */
+export function firstSeed(): number {
+	const { FABRIKA_TEST_SEED: seed, CI, GITHUB_EVENT_NAME: event } = process.env
+	if (seed !== undefined) return Number(seed)
+	return CI !== undefined && event !== 'schedule' ? 1 : Math.floor(Math.random() * 1e9)
+}
+
 export const ALICE = 'user:alice'
 const BOB = 'user:bob'
 /** Holds both characters a topic escapes, as an id of theirs may. */

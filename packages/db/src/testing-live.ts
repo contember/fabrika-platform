@@ -2,7 +2,7 @@
 // contract and the test database knows its owner, so whoever opened the database says here how they are put in place.
 
 import type { Database } from './database'
-import type { LiveTables } from './live-tables'
+import { EVERYWHERE, type LiveTables, topicOf } from './live-tables'
 
 const installers = new WeakMap<Database, (live: LiveTables) => Promise<void>>()
 /** The databases that have live triggers, or are being given some. */
@@ -29,4 +29,11 @@ export async function testLiveTriggers(database: Database, tables: LiveTables): 
 	const turn = (last.get(database) ?? Promise.resolve()).then(() => install(tables))
 	last.set(database, turn.catch(() => {}))
 	await turn
+}
+
+/** What a change of each table is told under wherever its row lies, also where it is told to one of `people` alone. */
+export function liveTopicsOfTables(tables: LiveTables, people: readonly string[]): readonly { readonly table: string; readonly topic: string }[] {
+	return Object.entries(tables).flatMap(([table, { streams }]) =>
+		streams.flatMap(({ name }) => [undefined, ...people].map((person) => ({ table, topic: topicOf(name, EVERYWHERE, person) })))
+	)
 }

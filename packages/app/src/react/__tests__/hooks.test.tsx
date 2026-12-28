@@ -145,6 +145,38 @@ describe('useQuery', () => {
 	})
 })
 
+test('an answer that `keepPrevious` leaves on the screen is not read again when a mutation invalidates it', async () => {
+	const asked: number[] = []
+	const fetch: RpcFetch = (url, init) => {
+		if (String(url).endsWith('notes.create')) return Promise.resolve(Response.json({ result: note('n9', 'New') }))
+		const { limit } = z.object({ limit: z.int() }).parse(JSON.parse(String(init?.body)))
+		asked.push(limit)
+		return limit > 2 ? new Promise(() => {}) : Promise.resolve(Response.json({ result: { items: [note('n1', `Read ${asked.length}`)], total: 5 } }))
+	}
+	function Queue(): ReactNode {
+		const [limit, setLimit] = useState(2)
+		const queue = useQuery(names.notes.window, { workspaceId: 'w1', limit, offset: 0 }, { keepPrevious: true })
+		const create = useMutation(names.notes.create)
+		return (
+			<>
+				<button type="button" onClick={() => setLimit(4)}>{queue.data?.items[0]?.title ?? 'none'}</button>
+				<button type="button" className="add" onClick={() => void create.mutate({ workspaceId: 'w1', title: 'New' })}>Add</button>
+			</>
+		)
+	}
+	const view = await mount(
+		<FabrikaProvider clients={[createClient(contract, 'api', { fetch })]}>
+			<Queue />
+		</FabrikaProvider>,
+	)
+	await settle()
+	await press(view.container.querySelector('button'))
+	await press(view.container.querySelector('.add'))
+	await settle()
+	expect([asked, view.container.querySelector('button')?.textContent]).toEqual([[2, 4, 4], 'Read 1'])
+	await view.unmount()
+})
+
 describe('the error union', () => {
 	const cases: readonly [string, Answer, Partial<FabrikaError>][] = [
 		[
