@@ -22,7 +22,6 @@ export function InFlight({ data }: { data: OverviewData }) {
 					{data.activeRuns.data === null ? 'Unknown' : boundedCount(runs.length, data.activeRuns.data.nextCursor !== null)}
 				</span>
 			}
-			aside={<Link to="runs">All deploys →</Link>}
 		>
 			{runs.length > 0 && (
 				<div className="sheet">
@@ -57,6 +56,10 @@ export function InFlight({ data }: { data: OverviewData }) {
 					Showing the latest {ACTIVE_RUN_LIMIT} active deploys. <Link to="runs">View all runs</Link>
 				</p>
 			)}
+			{/* Under the list, as the panel beside it: in the heading it would run into that panel's title. */}
+			<div className="ov-changes-foot">
+				<Link to="runs">All deploys →</Link>
+			</div>
 		</Panel>
 	)
 }

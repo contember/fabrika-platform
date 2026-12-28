@@ -6,12 +6,12 @@
  * the navigation is a grey fill. Status is carried by LAMPS (a small dot) rather than by colouring everything.
  * Status is a lamp, category is a chip: two different things must not look alike.
  *
- * Type and space make the structure, and a boundary marks a unit. The page's title, the section headings and their
- * filters stand straight on the floor, on one left edge. Under a heading, a set of data (a table, a list) or a group one
- * acts on (settings, a decision, a destructive zone) lies on ONE quiet surface: `.table-wrap`, `.sheet`, a card's body.
- * Inside it rows are parted by a hairline and nothing is boxed again. Figures, short texts, a form on a page of its own
- * and an empty section stand on the floor. Shadows are reserved for what floats. Identifiers, refs, shas and timestamps
- * are set in IBM Plex Mono with tabular figures.
+ * A page has two vertical edges. On the OUTER one stand its title, the section headings, their filters and every card;
+ * nothing reaches past it. Inside a card everything starts `--card-pad` further in: the inner edge. A figure, a set of
+ * data (a table, a list) or a group one acts on (settings, a decision, a destructive zone) is ONE card: `.instrument`,
+ * `.table-wrap`, `.sheet`, a card's body. Inside it rows are parted by a hairline from side to side and nothing is boxed
+ * again. Short texts, a form on a page of its own and an empty section stand on the floor. Shadows are reserved for what
+ * floats. Identifiers, refs, shas and timestamps are set in IBM Plex Mono with tabular figures.
  *
  * Tokens are named after the world (floor / plate / recess / rule / engrave / lamp). This stylesheet
  * is the only design system in the console: `access/styles.css` adds component styles written in these
@@ -37,8 +37,8 @@
 
 	/* ── Surfaces: the elevation ramp ──────────────────────────────────────── */
 	/* The floor (the page, the rail and the phone's top bar) is off-white in light and near-black in dark, and titles
-	   and headings stand straight on it. A plate is the one surface data and groups lie on: white in light, a touch
-	   lighter than the floor in dark, under the softest hairline. A recess or a tile is the quiet grey for what has to
+	   and headings stand straight on it. A plate is the card figures, data and groups lie on: white in light, a touch
+	   lighter than the floor in dark, inside a thin line. A recess or a tile is the quiet grey for what has to
 	   read as one piece (a chip, a note, an unfolded row). */
 	--floor: light-dark(color-mix(in srgb, var(--neutral-fill) 4%, var(--white)), var(--black));
 	--recess: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 8%, var(--black)));
@@ -116,10 +116,10 @@
 	--s-6: 2rem;
 	--s-7: 3rem;
 	/* Between two sections of a page. */
-	--s-section: 2.5rem;
-	/* How far a surface hangs out of the text column on each side, and its own padding: the two are equal, so the words
-	   on it stand on the page's text edge. */
-	--hang: 1.5rem;
+	--s-section: 1.75rem;
+	/* Between two cards side by side or under each other, and what a card keeps clear inside its edge. */
+	--card-gap: 0.75rem;
+	--card-pad: 1rem;
 	--r-0: 4px;
 	--r-1: 6px;
 	--r-2: 8px;
@@ -137,11 +137,11 @@
 	--t-xs: 0.75rem;
 	--t-sm: 0.8125rem;
 	--t-base: 0.875rem;
-	--t-md: 0.9375rem;
-	--t-lg: 1.1875rem;
-	--t-xl: 1.625rem;
-	--t-title: 2.125rem;
-	--t-figure: 2.25rem;
+	--t-md: 0.875rem;
+	--t-lg: 1rem;
+	--t-xl: 1.5rem;
+	--t-title: 1.5rem;
+	--t-figure: 1.5rem;
 	/* Prose never runs wider than this, so a description never needs two eye movements per line. */
 	--measure: 74ch;
 
@@ -829,7 +829,7 @@ button.account-item:hover:not(:disabled) {
 }
 
 .workspace {
-	--workspace-top: 2rem;
+	--workspace-top: 1.5rem;
 	padding-block: var(--workspace-top) 4rem;
 }
 
@@ -1306,8 +1306,8 @@ button.search-clear:hover:not(:disabled) {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 0 var(--s-5);
-	margin-bottom: var(--s-6);
-	border-bottom: 1px solid var(--rule-soft);
+	margin-bottom: var(--s-5);
+	border-bottom: 1px solid var(--rule);
 }
 
 .page-tabs + section {
@@ -1380,17 +1380,18 @@ button.search-clear:hover:not(:disabled) {
 .filter-group {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 4px;
+	gap: 6px;
 }
 
+/* Each option has an edge of its own, so the row of them starts and ends on the page's outer edge. */
 .filter-option {
 	display: flex;
 	gap: 6px;
 	align-items: center;
 	min-height: 28px;
-	padding: 4px 8px;
+	padding: 3px 9px;
 	background: transparent;
-	border: 0;
+	border: 1px solid var(--rule);
 	border-radius: var(--r-1);
 	font-size: var(--t-sm);
 	color: var(--ink-3);
@@ -1442,23 +1443,20 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 	gap: var(--s-5);
 }
 
-/* The one surface under a heading: rows of data, or a group one acts on. Never inside another one. It hangs out of the
-   text column by as much as it is padded (its border included), so a heading, a filter, a row's title and a table's
-   first column share one edge, and the rounded corner stands clear of all of them. */
+/* The one surface under a heading: rows of data, or a group one acts on. Never inside another one. Its edge stands on
+   the page's outer edge, with the title and the headings; what lies on it starts `--card-pad` inside. */
 .sheet,
 .table-wrap,
 .card > .card-body:not(.flush) {
-	margin-inline: calc(var(--hang) * -1);
-	padding-inline: calc(var(--hang) - 1px);
-	border: 1px solid var(--rule-soft);
-	border-radius: var(--r-3);
+	border: 1px solid var(--rule);
+	border-radius: var(--r-2);
 	background: var(--plate);
 }
 
-/* The first and the last row keep off the corners. */
-.sheet,
-.table-wrap {
-	padding-block: 0.375rem;
+/* A list's rows carry the padding themselves, as a table's outer cells do, so the lines between them run from edge to
+   edge. */
+.sheet > * {
+	padding-inline: calc(var(--card-pad) - 1px);
 }
 
 /* A part of a page with a title of its own: the heading on the floor, its body on the surface. */
@@ -1470,7 +1468,7 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 
 .card > .card-body:not(.flush) {
 	margin-top: var(--s-3);
-	padding-block: var(--s-4);
+	padding: calc(var(--card-pad) - 1px);
 }
 
 .card > .card-body:not(.flush):first-child {
@@ -1489,23 +1487,18 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 .decision-plate,
 .tile {
 	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
+	border-radius: var(--r-2);
 	background: var(--plate);
 	overflow: hidden;
 }
 
-.decision-plate {
-	--plate-inset: calc(var(--hang) - 1px);
-	margin-inline: calc(var(--hang) * -1);
-}
-
 :is(.decision-plate, .tile) > .card-head {
-	padding: var(--s-4) var(--plate-inset, var(--s-4)) 0;
+	padding: var(--card-pad) var(--card-pad) 0;
 }
 
 .card:is(.decision-plate, .tile) > .card-body:not(.flush) {
 	margin: 0;
-	padding: var(--s-3) var(--plate-inset, var(--s-4)) var(--s-4);
+	padding: var(--s-2) var(--card-pad) var(--card-pad);
 	border: none;
 	border-radius: 0;
 	background: none;
@@ -1555,7 +1548,7 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 .tiles {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: var(--s-4);
+	gap: var(--card-gap);
 }
 
 @media (max-width: 700px) {
@@ -1593,29 +1586,28 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 }
 
 /* ── Instrument tiles: the overview's row of readings ──────────────────────── */
-/* Open columns of readings: a small label, a large figure, one muted line. The figures' size and the space between them
-   are what divides them. */
+/* A card per reading, all of one height: a small label, the figure, one muted line. */
 
 .instrument-cluster {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
-	gap: var(--s-6);
+	gap: var(--card-gap);
 }
 
 .instrument {
 	min-width: 0;
+	padding: 0.8125rem calc(var(--card-pad) - 1px);
+	border: 1px solid var(--rule);
+	border-radius: var(--r-2);
+	background: var(--plate);
 }
 
 a.instrument {
 	color: inherit;
-	border-radius: var(--r-1);
-}
-
-a.instrument:focus-visible {
-	outline-offset: 6px;
 }
 
 a.instrument:hover {
+	border-color: var(--rule-strong);
 	text-decoration: none;
 }
 
@@ -1625,7 +1617,7 @@ a.instrument:hover {
 	align-items: center;
 	gap: var(--s-2);
 	font-size: var(--t-sm);
-	font-weight: 500;
+	line-height: 1.4;
 	color: var(--engrave);
 	transition: color 0.12s ease;
 }
@@ -1640,9 +1632,9 @@ a.instrument:hover .instrument-label {
 	gap: 0.375rem;
 	margin-top: var(--s-1);
 	font-size: var(--t-figure);
-	font-weight: var(--w-display);
-	line-height: 1.2;
-	letter-spacing: -0.025em;
+	font-weight: 600;
+	line-height: 1.25;
+	letter-spacing: -0.02em;
 	color: var(--ink);
 	font-variant-numeric: tabular-nums;
 	transition: color 0.12s ease;
@@ -1664,7 +1656,7 @@ a.instrument:hover .instrument-value {
 	display: flex;
 	align-items: center;
 	margin-top: var(--s-1);
-	font-size: var(--t-sm);
+	font-size: var(--t-xs);
 	line-height: 1.4;
 	color: var(--ink-3);
 }
@@ -1692,7 +1684,7 @@ a.instrument:hover .instrument-value {
 	justify-content: space-between;
 	align-items: center;
 	gap: 16px;
-	margin-bottom: 1.25rem;
+	margin-bottom: var(--s-4);
 }
 
 .ov-head-actions {
@@ -1709,12 +1701,13 @@ a.instrument:hover .instrument-value {
 
 .ov-readings {
 	grid-template-columns: repeat(4, minmax(0, 1fr));
-	margin-block: 0 var(--s-6);
+	margin-block: 0 var(--s-section);
 }
 
-/* With "Waiting for you" leading, five tiles: one row on a laptop, three over two where that gets narrow. */
+/* With "Waiting for you" leading, five tiles: one row on a laptop, three over two where that gets narrow. The columns
+   are as wide as their notes are long, so each note keeps to one line. */
 .ov-readings-five {
-	grid-template-columns: repeat(5, minmax(0, 1fr));
+	grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.13fr) minmax(0, 1.02fr) minmax(0, 0.87fr) minmax(0, 0.78fr);
 }
 
 @media (max-width: 1280px) {
@@ -1754,7 +1747,6 @@ a.instrument:hover .instrument-value {
 
 .ov-eyebrow {
 	font-size: var(--t-sm);
-	font-weight: 500;
 	color: var(--ink-3);
 }
 
@@ -1762,10 +1754,18 @@ a.instrument:hover .instrument-value {
 	margin: 0 0 var(--s-section);
 }
 
-/* A quiet button's words stand on the edge; its padding reaches past it. */
+/* A quiet button under a list is its words only, on the outer edge. */
 .ov-panel > button.ghost {
 	align-self: flex-start;
-	margin: var(--s-1) 0 0 calc(-0.75rem - 1px);
+	min-height: 1.5rem;
+	margin-top: var(--s-2);
+	padding: 0;
+	border: none;
+}
+
+.ov-panel > button.ghost:hover:not(:disabled) {
+	background: none;
+	color: var(--blueprint);
 }
 
 .ov-section-head {
@@ -1773,16 +1773,11 @@ a.instrument:hover .instrument-value {
 	align-items: baseline;
 	justify-content: space-between;
 	gap: 16px;
-	margin-bottom: var(--s-2);
+	margin-bottom: var(--s-3);
 }
 
 .ov-section-head h2 {
 	margin: 0;
-}
-
-/* At the right the last option's words end on the edge; its padding reaches past it. */
-.ov-section-head > .filter-group {
-	margin-right: -8px;
 }
 
 .ov-section-head > a {
@@ -1801,18 +1796,12 @@ a.instrument:hover .instrument-value {
 	color: var(--ink-3);
 }
 
-/* The filters' own padding reaches past the edge, so their words line up with the title above. */
-.ov-filter-row {
-	margin: 0 -8px var(--s-2);
-}
-
 .ov-attention-row {
-	position: relative;
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) 72px 140px;
+	grid-template-columns: 7px minmax(0, 1fr) 72px 140px;
 	gap: 12px;
 	align-items: center;
-	padding: 6px 0;
+	padding-block: 7px;
 	border-top: 1px solid var(--rule-soft);
 }
 
@@ -1820,15 +1809,11 @@ a.instrument:hover .instrument-value {
 	border-top: 0;
 }
 
-/* The dot stands in the middle of the surface's padding, level with the row's first line. */
+/* The dot opens the row, level with its first line. */
 .ov-row-lamp {
-	position: absolute;
-	top: 6px;
-	left: calc(var(--hang) * -1);
-	width: var(--hang);
+	align-self: start;
 	display: flex;
 	align-items: center;
-	justify-content: center;
 	height: calc(var(--t-md) * 1.5);
 }
 
@@ -1845,7 +1830,7 @@ a.instrument:hover .instrument-value {
 
 .ov-row-context {
 	color: var(--ink-3);
-	font-size: var(--t-sm);
+	font-size: var(--t-xs);
 	overflow-wrap: anywhere;
 }
 
@@ -1871,8 +1856,14 @@ a.instrument:hover .instrument-value {
 }
 
 .ov-table-scroll {
+	--cell-inset: calc(var(--card-pad) - 1px);
 	position: relative;
 	overflow-x: auto;
+}
+
+/* The table's outer cells carry the padding, not the table. */
+.ov-table-scroll > .ov-app-table {
+	padding-inline: 0;
 }
 
 .ov-app-table {
@@ -1887,7 +1878,7 @@ a.instrument:hover .instrument-value {
 	text-align: left;
 	background: none;
 	font-size: var(--t-xs);
-	font-weight: 500;
+	font-weight: 400;
 	color: var(--ink-3);
 	border: none;
 }
@@ -1901,11 +1892,11 @@ a.instrument:hover .instrument-value {
 }
 
 .ov-app-table :is(th, td):first-child {
-	padding-left: 0;
+	padding-left: var(--cell-inset, 0);
 }
 
 .ov-app-table :is(th, td):last-child {
-	padding-right: 0;
+	padding-right: var(--cell-inset, 0);
 }
 
 .ov-app-table .grow {
@@ -1932,12 +1923,12 @@ a.instrument:hover .instrument-value {
 
 .ov-domain {
 	color: var(--ink-3);
-	font-size: var(--t-sm);
+	font-size: var(--t-xs);
 }
 
 .ov-cell-note {
 	display: block;
-	font-size: var(--t-sm);
+	font-size: var(--t-xs);
 	color: var(--ink-3);
 }
 
@@ -1958,8 +1949,7 @@ a.instrument:hover .instrument-value {
 .ov-pair {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	/* Both surfaces hang into it, and stay apart. */
-	gap: calc(2 * var(--hang) + 1.25rem);
+	gap: var(--card-gap);
 	align-items: start;
 }
 
@@ -1970,7 +1960,7 @@ a.instrument:hover .instrument-value {
 
 .ov-deploy {
 	border-top: 1px solid var(--rule-soft);
-	padding: 10px 0;
+	padding-block: 10px;
 }
 
 .ov-deploy:first-child {
@@ -2023,7 +2013,7 @@ a.instrument:hover .instrument-value {
 	display: grid;
 	grid-template-columns: 16px minmax(0, 1fr) auto;
 	gap: 12px;
-	padding: 7px 0;
+	padding-block: 7px;
 	border-top: 1px solid var(--rule-soft);
 	font-size: var(--t-base);
 }
@@ -2065,12 +2055,15 @@ a.instrument:hover .instrument-value {
 .ov-chart-pair {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	gap: calc(2 * var(--hang) + 1.25rem);
+	gap: var(--card-gap);
 }
 
 .ov-chart {
-	padding: 8px 0 0;
 	min-width: 0;
+	padding: 0.8125rem calc(var(--card-pad) - 1px);
+	border: 1px solid var(--rule);
+	border-radius: var(--r-2);
+	background: var(--plate);
 }
 
 .ov-chart-heading {
@@ -2082,9 +2075,9 @@ a.instrument:hover .instrument-value {
 
 .ov-chart-number {
 	font-size: var(--t-xl);
-	font-weight: var(--w-display);
+	font-weight: 600;
 	line-height: 1.3;
-	letter-spacing: -0.014em;
+	letter-spacing: -0.02em;
 }
 
 .ov-chart-number > span {
@@ -2218,7 +2211,7 @@ a.instrument:hover .instrument-value {
 		display: none;
 	}
 	.ov-attention-row {
-		grid-template-columns: minmax(0, 1fr) 65px 124px;
+		grid-template-columns: 7px minmax(0, 1fr) 65px 124px;
 		gap: 10px;
 	}
 }
@@ -2238,7 +2231,7 @@ a.instrument:hover .instrument-value {
 		align-items: flex-start;
 	}
 	.ov-attention-row {
-		grid-template-columns: minmax(0, 1fr) 124px;
+		grid-template-columns: 7px minmax(0, 1fr) 124px;
 	}
 	.ov-attention-row time {
 		display: none;
@@ -2266,9 +2259,6 @@ a.instrument:hover .instrument-value {
 		display: inline;
 		margin-right: auto;
 	}
-	.ov-readings {
-		gap: var(--s-5) var(--s-4);
-	}
 	.ov-readings .instrument-note .status {
 		white-space: normal;
 	}
@@ -2277,14 +2267,12 @@ a.instrument:hover .instrument-value {
 		flex-wrap: wrap;
 	}
 	.ov-attention-row {
-		grid-template-columns: minmax(0, 1fr);
-		gap: 4px;
+		grid-template-columns: 7px minmax(0, 1fr);
+		gap: 4px 10px;
 		padding-block: 10px;
 	}
-	.ov-row-lamp {
-		top: 10px;
-	}
 	.ov-row-action {
+		grid-column: 2;
 		justify-content: flex-start;
 	}
 	.ov-panel-foot {
@@ -2299,7 +2287,7 @@ a.instrument:hover .instrument-value {
 .board {
 	display: grid;
 	grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
-	gap: var(--s-section) calc(2 * var(--hang) + 1.25rem);
+	gap: var(--s-section) var(--card-gap);
 	align-items: start;
 	margin-top: var(--s-4);
 }
@@ -2936,10 +2924,10 @@ button.icon-btn:hover:not(:disabled) {
 	display: flex;
 	align-items: center;
 	gap: var(--s-4);
-	margin: var(--s-7) calc(var(--hang) * -1) 0;
-	padding: var(--s-3) calc(var(--hang) - 1px);
+	margin-top: var(--s-6);
+	padding: var(--s-3) calc(var(--card-pad) - 1px);
 	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
+	border-radius: var(--r-2);
 	background: var(--plate);
 }
 
@@ -3164,10 +3152,10 @@ code + .badge {
 
 /* ── Tables ────────────────────────────────────────────────────────────────── */
 
-/* A table is a surface (with `.sheet` above), its column heads inside it. Its cells and row lines start and end on the
-   text edge, as a list's do. */
+/* A table is a surface (with `.sheet` above), its column heads inside it. Its outer cells carry the card's padding, and
+   its row lines run from edge to edge. */
 .table-wrap {
-	--cell-inset: 0px;
+	--cell-inset: calc(var(--card-pad) - 1px);
 	/* Holds the visually hidden labels of its cells, which would otherwise widen the page past a scrolled table. */
 	position: relative;
 	overflow-x: auto;
@@ -3203,8 +3191,7 @@ code + .badge {
 :is(.sheet, .card-body:not(.flush), .modal, .rule-group, .user-access-item, .decision-plate, td) .table-wrap,
 .table-wrap.bare,
 .table-wrap:has(> table > tbody > tr:only-child > td.empty) {
-	margin-inline: 0;
-	padding: 0;
+	--cell-inset: 0px;
 	border: none;
 	border-radius: 0;
 	background: none;
@@ -3538,21 +3525,6 @@ tbody tr:last-child :is(td, th) {
 
 tbody tr:hover > :is(td, th) {
 	background: var(--fill-soft);
-}
-
-/* The tint runs on through the surface's padding to its edge; a wrap without padding clips it at its own. */
-@media (min-width: 861px) {
-	.table-wrap > table > tbody > tr:hover > :is(td, th):first-child {
-		box-shadow: calc(var(--hang) * -1) 0 var(--fill-soft);
-	}
-
-	.table-wrap > table > tbody > tr:hover > :is(td, th):last-child {
-		box-shadow: var(--hang) 0 var(--fill-soft);
-	}
-
-	.table-wrap > table > tbody > tr:hover > :is(td, th):only-child {
-		box-shadow: none;
-	}
 }
 
 td code {
@@ -4760,7 +4732,7 @@ td.numeric {
 .ops-context-grid {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	gap: var(--s-section) calc(2 * var(--hang) + 1.25rem);
+	gap: var(--s-section) var(--card-gap);
 }
 
 .ops-context-grid section {
@@ -5352,13 +5324,10 @@ iframe {
 	}
 
 	.workspace {
-		/* The surface hangs less and stays 6px off the screen's edge. */
-		--gutter: 1.375rem;
-		--hang: 1rem;
-		--s-section: 2.25rem;
-		--t-title: 1.75rem;
-		--t-figure: 2rem;
-		--workspace-top: var(--s-5);
+		--gutter: 1rem;
+		--card-pad: 0.875rem;
+		--card-gap: 0.625rem;
+		--workspace-top: var(--s-4);
 		padding-block: var(--workspace-top) var(--s-7);
 	}
 

@@ -319,17 +319,24 @@ export function Attention({ data, states }: { data: OverviewData; states: Readon
 		|| [...states.values()].some((state) => state.kind === 'unknown' && state.reason === 'unavailable')
 	const checking = [...states.values()].some((state) => state.kind === 'reading')
 	return (
-		<Panel title="Needs attention" meta={<span className="ov-section-note">Prioritized by impact</span>}>
-			<FilterGroup
-				label="Filter attention items"
-				className="ov-filter-row"
-				options={FILTERS.map((option) => ({ ...option, count: items.filter((item) => option.value === 'all' || item.kind === option.value).length }))}
-				value={filter}
-				onChange={(value) => {
-					setFilter(value)
-					setExpanded(false)
-				}}
-			/>
+		<Panel
+			title="Needs attention"
+			meta={<span className="ov-section-note">Prioritized by impact</span>}
+			aside={
+				<FilterGroup
+					label="Filter attention items"
+					options={FILTERS.map((option) => ({
+						...option,
+						count: items.filter((item) => option.value === 'all' || item.kind === option.value).length,
+					}))}
+					value={filter}
+					onChange={(value) => {
+						setFilter(value)
+						setExpanded(false)
+					}}
+				/>
+			}
+		>
 			{visible.length > 0 && (
 				<div className="ov-attention-list sheet">
 					{visible.map((item) => (
