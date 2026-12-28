@@ -493,6 +493,7 @@ const MOVE_COUNTED: ReadonlySet<DataOperationStep> = new Set([
 	'import',
 	'promote',
 	'deploy',
+	'revert',
 ])
 
 /** The steps of a move that run once a provider may have deployed the version in the jurisdiction. */
@@ -3641,12 +3642,18 @@ class OperationDriver {
 	 */
 	private async moveBack(row: DataOperationRow, { relocation, restore, listed }: Move): Promise<Step> {
 		const failedRun = await this.restoreRunOf(restore, 'revert')
-		const replaces = failedRun?.status === 'failed' && failedRun.id < row.id ? failedRun.id : null
+		// The move's own passes try again what ended before it changed anything, as a run the runner had no container for.
+		const untouched = (run: RunRow | null): boolean => run?.status === 'failed' && run.failure_cause === 'untouched'
+		const own = row.kind === 'relocate'
+		const replaces = failedRun?.status === 'failed' && (failedRun.id < row.id || (own && untouched(failedRun))) ? failedRun.id : null
 		const deployed = await this.restoreDeploy(row, restore, 'revert', { object: restore.original, objects: listed }, replaces, {
 			filesLocation: relocation.source_location,
 			moved: { from: relocation.target_location, to: null },
 		})
 		if (deployed === 'unsettled') return { kind: 'done', result: 'interrupted' }
+		if (own && deployed === 'not_started' && untouched(await this.restoreRunOf(await this.restoreOf(row), 'revert'))) {
+			return { kind: 'done', result: 'interrupted' }
+		}
 		if (deployed !== 'succeeded') return await this.failed(row, REVERT_FAILED_CODE)
 		return {
 			kind: 'next',

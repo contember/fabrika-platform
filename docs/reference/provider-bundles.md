@@ -1027,12 +1027,15 @@ hint lies outside one.
 (ADR-0113 §5). It needs `data.manage`, an environment that is open, serves the data operations and has a domain, a framework
 from `OBJECT_JURISDICTION_SINCE`, and exceptions in force for `durable_object:<app>@<env>` and `r2_bucket:<its files bucket>`:
 
-1. `fabrika env move-into-jurisdiction <app> <env> --wait`. The environment refuses writes while its database is dumped and
-   its files are copied and compared, then every request through two deploys and the import.
+1. `fabrika env move-into-jurisdiction <app> <env> --wait`. The environment refuses writes, and calls with a rate limit
+   (backlog 349), while its database is dumped and its files are copied and compared, then every request through two
+   deploys and the import.
 2. `fabrika env operations <app> <env>` follows it. A move that stops before the new object may hold writes ends with the
    environment open where it was, and its error code says why; delete the bucket `<env>-<app>-files-eu` before the next try.
-   `fabrika env recover` resumes or opens past one that is stuck. When the deploy back fails too (`revert_failed`), only
-   that recovery opens the environment; maintenance is refused with `move_unsettled`. Exceptions need a day left.
+   `fabrika env recover` resumes or opens past one that is stuck. A deploy back that ended before it
+   changed anything, as one the runner had no container for, is tried again by the next passes, twelve at most. When it
+   fails otherwise (`revert_failed`), only that recovery opens the environment; maintenance is refused with
+   `move_unsettled`. Exceptions need a day left.
 3. The old object and bucket stay outside, serving nothing. The environment has left them, not erased them: a person empties
    and deletes the bucket once no way back is wanted. Nothing erases the old object yet.
 4. Remove both exceptions from the file with a commit once nothing of the environment is left outside.

@@ -179,7 +179,7 @@ const backends: { name: string; skip: boolean; open(): Promise<Backend> }[] = [
 ]
 
 /** What the provider does with one deploy; `failed` accepts it and leaves the replaced version running, `failed_live` replaces it first. */
-type Verdict = 'succeeded' | 'not_accepted' | 'failed' | 'failed_live'
+type Verdict = 'succeeded' | 'not_accepted' | 'failed' | 'failed_live' | 'untouched'
 
 for (const backend of backends) {
 	describe.skipIf(backend.skip)(`a move into the jurisdiction (${backend.name})`, () => {
@@ -279,6 +279,7 @@ for (const backend of backends) {
 					if (verdict === 'not_accepted') throw new Error('the provider refused the deploy')
 					await input.events.externalId(`${input.runId}-external`)
 					if (verdict === 'failed') return { state: 'failed' }
+					if (verdict === 'untouched') return { state: 'failed', untouched: true }
 					state.place = place
 					fakes[place].listed = new Set(objects.objects)
 					fakes[place].serving = objects.object
@@ -624,6 +625,34 @@ for (const backend of backends) {
 				expect(await maintain('open')).toMatchObject({ result: 'succeeded' })
 			})
 		}
+
+		test('a deploy back that ended before it changed anything is tried again by the next pass', async () => {
+			const f = await open()
+			let back = 0
+			f.state.verdict = (line) => {
+				if (line.startsWith('deploy inside application-')) return 'failed'
+				return line.startsWith('deploy outside') && ++back < 3 ? 'untouched' : 'succeeded'
+			}
+			const id = await f.start()
+			await f.drive(id)
+			expect(back).toBe(3)
+			expect(await f.newest()).toMatchObject({ id, state: 'failed', error_code: 'pointer_not_deployed' })
+			expect(await f.served()).toEqual(WHERE_IT_WAS)
+		})
+
+		test('a deploy back that never gets to change anything ends after the passes without progress, for a person to open', async () => {
+			const f = await open()
+			f.state.verdict = (line) =>
+				line.startsWith('deploy inside application-') ? 'failed' : line.startsWith('deploy outside') ? 'untouched' : 'succeeded'
+			const id = await f.start()
+			await f.drive(id, 40)
+			await f.settle()
+			expect(await f.newest()).toMatchObject({ state: 'failed', error_code: 'revert_failed' })
+			f.state.verdict = () => 'succeeded'
+			await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:test' })
+			await f.settle()
+			expect(await f.served()).toEqual(WHERE_IT_WAS)
+		})
 
 		sweep('objects that stop answering at any step for hours: it ends where it was, or serves the moved object once that may hold writes', async () => {
 			const whole = await open()
