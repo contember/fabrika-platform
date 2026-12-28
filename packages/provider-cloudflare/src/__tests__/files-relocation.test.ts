@@ -7,7 +7,7 @@ import { ProviderFilesRefusedError, type ProviderFilesRelocation } from '@fabrik
 import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { createCloudflareControlProvider } from '../control'
-import { createCloudflareFilesRelocation, R2_MAX_COPY_BYTES } from '../files-relocation'
+import { createCloudflareFilesRelocation, CROSSING_PART_BYTES, R2_MAX_COPY_BYTES } from '../files-relocation'
 
 const ACCOUNT = '0123456789abcdef0123456789abcdef'
 const TOKEN = 'cf-account-token-of-the-suite'
@@ -500,5 +500,114 @@ describe('bound', () => {
 	test('a proxy that binds no application fails, so the caller can retry', async () => {
 		const { relocation } = cloudflare(() => null)
 		expect(await failure(() => relocation.bound({ appId: 'notes', env: 'prod' }, signal))).toContain('prod-notes-proxy')
+	})
+})
+
+describe('into a data jurisdiction', () => {
+	const EU = `https://${ACCOUNT}.eu.r2.cloudflarestorage.com`
+	const MOVED = 'prod-notes-files-eu'
+	const inEu = (request: Sent) => request.headers.get('cf-r2-jurisdiction') === 'eu'
+
+	/** An account with `SOURCE` outside, holding `content` under `KEY`, and `MOVED` in `eu`; every write's body is kept. */
+	function crossing(content: Uint8Array<ArrayBuffer>, override: Answer = () => null) {
+		const written: { readonly headers: Headers; readonly body: Uint8Array }[] = []
+		const sent: Sent[] = []
+		const answer: Answer = (request) => {
+			const url = new URL(request.url)
+			if (request.url === `${API}/r2/buckets/${SOURCE}`) return inEu(request) ? envelope(null, 404) : envelope({ name: SOURCE, location: 'WNAM' })
+			if (request.url === `${API}/r2/buckets/${MOVED}`) return inEu(request) ? envelope({ name: MOVED, location: 'WEUR' }) : envelope(null, 404)
+			if (request.url === `${S3}/${SOURCE}/${KEY}`) {
+				const headers = { etag: '"abc"', 'content-type': 'image/png', 'x-amz-meta-owner': 'u1', 'content-length': String(content.byteLength) }
+				if (request.method === 'HEAD') return new Response(null, { headers })
+				const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get('range') ?? '')
+				if (range === null) return new Response(content, { headers })
+				return new Response(content.slice(Number(range[1]), Number(range[2]) + 1), { status: 206 })
+			}
+			if (url.origin !== EU || url.pathname !== `/${MOVED}/${KEY}`) return null
+			if (request.method === 'POST' && url.searchParams.has('uploads')) return new Response('<R><UploadId>up-1</UploadId></R>')
+			if (request.method === 'PUT') {
+				if (!(request.body instanceof Uint8Array)) throw new Error('a write without bytes')
+				written.push({ headers: request.headers, body: request.body })
+				return new Response(null, { headers: { etag: `"part-${written.length}"` } })
+			}
+			return request.method === 'POST' ? new Response('<CompleteMultipartUploadResult/>') : new Response(null, { status: 204 })
+		}
+		const relocation = createCloudflareFilesRelocation({
+			accountId: ACCOUNT,
+			apiToken: TOKEN,
+			locationHint: 'weur',
+			dataJurisdiction: 'eu',
+			bucketJurisdictions: ['eu'],
+			fetch: async (url, init) => {
+				const body = typeof init.body === 'string' || init.body instanceof Uint8Array ? init.body : null
+				const request: Sent = { method: init.method ?? 'GET', url, headers: new Headers(init.headers), redirect: init.redirect, body }
+				sent.push(request)
+				if (url === `${API}/tokens/verify`) return envelope({ id: TOKEN_ID, status: 'active' })
+				return override(request) ?? answer(request) ?? new Response('unanswered', { status: 500 })
+			},
+		})
+		return { relocation, sent, written }
+	}
+
+	const bytes = (length: number): Uint8Array<ArrayBuffer> => Uint8Array.from({ length }, (_, index) => (index * 31) % 251)
+
+	test('the bucket has a name of its own, is created in the jurisdiction and reports it', async () => {
+		const { relocation, sent } = crossing(bytes(1), (request) => request.method === 'POST' && request.url === `${API}/r2/buckets` ? envelope({}) : null)
+		expect(relocation.jurisdiction).toBe('eu')
+		expect(relocation.locationHint).toBeNull()
+		expect(relocation.bucketName({ appId: 'notes', env: 'prod' }, 'eu')).toBe(MOVED)
+		await relocation.create(MOVED, 'eu', signal)
+		expect(sent[0]?.headers.get('cf-r2-jurisdiction')).toBe('eu')
+		expect(sent[0]?.body).toBe(JSON.stringify({ name: MOVED }))
+		expect(await relocation.location(MOVED, signal)).toBe('eu')
+		expect(await relocation.location(SOURCE, signal)).toBe('wnam')
+	})
+
+	test('a small object crosses in one write with its metadata, and no CopyObject is asked for', async () => {
+		const content = bytes(100)
+		const { relocation, sent, written } = crossing(content)
+		await relocation.copy(SOURCE, MOVED, KEY, signal)
+		expect(written).toHaveLength(1)
+		expect(written[0]?.body).toEqual(content)
+		expect(written[0]?.headers.get('content-type')).toBe('image/png')
+		expect(written[0]?.headers.get('x-amz-meta-owner')).toBe('u1')
+		expect(sent.some((request) => request.headers.has('x-amz-copy-source'))).toBe(false)
+		expect(sent.every((request) => request.redirect === 'manual')).toBe(true)
+	})
+
+	test('an empty object crosses', async () => {
+		const { relocation, written } = crossing(bytes(0))
+		await relocation.copy(SOURCE, MOVED, KEY, signal)
+		expect(written[0]?.body.byteLength).toBe(0)
+	})
+
+	test('a larger object crosses in parts, in order, and the upload is completed with their etags', async () => {
+		const content = bytes(CROSSING_PART_BYTES + 5)
+		const { relocation, sent, written } = crossing(content)
+		await relocation.copy(SOURCE, MOVED, KEY, signal)
+		expect(written.map(({ body }) => body.byteLength)).toEqual([CROSSING_PART_BYTES, 5])
+		expect(Buffer.concat(written.map(({ body }) => body)).equals(Buffer.from(content))).toBe(true)
+		expect(sent.find((request) => new URL(request.url).searchParams.has('uploads'))?.headers.get('content-type')).toBe('image/png')
+		expect(sent.at(-1)?.body).toBe(
+			'<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>"part-1"</ETag></Part><Part><PartNumber>2</PartNumber><ETag>"part-2"</ETag></Part></CompleteMultipartUpload>',
+		)
+	})
+
+	test('a part that fails aborts the upload and fails the copy', async () => {
+		const { relocation, sent } = crossing(
+			bytes(CROSSING_PART_BYTES + 5),
+			(request) => request.method === 'PUT' && request.url.includes('partNumber=2') ? new Response('', { status: 500 }) : null,
+		)
+		expect(await failure(() => relocation.copy(SOURCE, MOVED, KEY, signal))).toContain('HTTP 500')
+		expect(sent.at(-1)?.method).toBe('DELETE')
+	})
+
+	test('an object replaced since it was read is refused, not mixed', async () => {
+		const { relocation, sent } = crossing(
+			bytes(10),
+			(request) => request.method === 'GET' && request.url.startsWith(S3) ? new Response('', { status: 412 }) : null,
+		)
+		expect(await failure(() => relocation.copy(SOURCE, MOVED, KEY, signal))).toContain('HTTP 412')
+		expect(sent.some((request) => request.method === 'PUT')).toBe(false)
 	})
 })

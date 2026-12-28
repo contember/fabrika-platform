@@ -102,10 +102,10 @@ import {
 	sizesVerifySteps,
 } from './contract-support'
 import { assertCustomDomainsOwned } from './custom-domains'
-import type { DataJurisdictionSetting } from './data-jurisdiction'
+import { type DataJurisdictionSetting, isDataJurisdiction } from './data-jurisdiction'
 import { assertProvisioningCredentialKept, hyperdriveConfigName, PENDING_HYPERDRIVE_ID, SMART_PLACEMENT } from './database'
 import { deployOrder } from './deploy-order'
-import { filesBucketName, filesBucketRemote } from './files-bucket'
+import { filesBucketName, filesBucketRemote, type FilesLocation, hintOf } from './files-bucket'
 import { assertNoForeignReferences, type ForeignReferenceReads, foreignReferenceReads } from './foreign-references'
 import type { PrebuiltMigrations } from './isolated-deploy'
 import { askedIn, assertObjectJurisdiction, type JurisdictionGuard, type JurisdictionReport } from './jurisdiction-guard'
@@ -319,9 +319,15 @@ const runFilesBucket = (run: ApplicationTarget): string => {
 
 /** The files bucket the application Worker binds; a relocated one is created at the location it was moved to. */
 const filesBucketBinding = (run: ApplicationTarget): R2Bucket => {
-	const locationHint = run.filesLocation ?? run.locationHint
+	const locationHint = hintOf(run.filesLocation) ?? run.locationHint
 	// An environment created in a jurisdiction has its bucket there too, also after the installation's setting ended.
 	const jurisdiction = run.approved?.objectJurisdiction
+	// The files and the objects move together (ADR-0113 §5); one without the other is a fault in the record.
+	if (run.filesLocation !== undefined && isDataJurisdiction(run.filesLocation) && run.filesLocation !== jurisdiction) {
+		throw new Error(
+			`cloudflare: the files of \`${run.appId}@${run.env}\` were moved into \`${run.filesLocation}\`, and its objects are recorded elsewhere`,
+		)
+	}
 	return new R2Bucket({
 		name: filesBucketName(run.appId, run.filesLocation ?? null),
 		...(jurisdiction === undefined ? {} : { jurisdiction }),
@@ -746,7 +752,7 @@ const withApplicationRuntime = (
 		throw new Error(`cloudflare: application Worker \`${application.options.name}\` sets \`limits\`, which an app may not configure`)
 	}
 	// Where the files bucket lies, so a new object is created beside the bucket it reads at every cold start.
-	const objectLocation = run.filesLocation ?? run.locationHint
+	const objectLocation = hintOf(run.filesLocation) ?? run.locationHint
 	const objectJurisdiction = run.approved?.objectJurisdiction
 	const vars = {
 		...(ops ? objectVariables(run.applicationObjects ?? DEFAULT_OBJECTS) : {}),
@@ -1700,7 +1706,7 @@ export interface CloudflareDeployRun {
 	 * Where a relocation moved the files bucket, as Control records it (ADR-0070 §12): the application Worker binds
 	 * `<env>-<app>-files-<location>`. Absent (a local deploy, an environment never relocated), the bucket it was created with.
 	 */
-	readonly filesLocation?: LocationHint
+	readonly filesLocation?: FilesLocation
 	readonly dryRun: boolean
 	readonly signal: AbortSignal
 	readonly log: (line: string) => void

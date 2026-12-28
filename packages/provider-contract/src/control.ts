@@ -914,6 +914,8 @@ export function isRefusalForGood(status: number): boolean {
 export interface ProviderFilesRelocation {
 	/** The installation's location hint; null when it names none, and no bucket is moved. */
 	readonly locationHint: string | null
+	/** The jurisdiction the installation keeps its data in (ADR-0113), a location buckets move into; null or absent for none. */
+	readonly jurisdiction?: string | null
 	/**
 	 * Why `copy` cannot take the object, or null when it can: `too_large` above the largest object one copy request takes,
 	 * `unaddressable` for a key the provider cannot name in a request. Control asks before anything is frozen.
@@ -924,9 +926,9 @@ export interface ProviderFilesRelocation {
 	 * when that name is not a valid bucket name.
 	 */
 	bucketName(target: { readonly appId: string; readonly env: string }, location: string | null): string | null
-	/** The bucket's location as the provider reports it, lowercase; null when the bucket does not exist. */
+	/** The bucket's jurisdiction, else its location as the provider reports it, lowercase; null when it does not exist. */
 	location(bucket: string, signal: AbortSignal): Promise<string | null>
-	/** Create the bucket near `location`; an existing bucket of that name is left as it is. */
+	/** Create the bucket near `location`, or in it when it is a jurisdiction; an existing bucket of that name is left as it is. */
 	create(bucket: string, location: string, signal: AbortSignal): Promise<void>
 	/** One page of the bucket's objects in key order, after `after` (exclusive; null from the start). */
 	list(
@@ -934,7 +936,7 @@ export interface ProviderFilesRelocation {
 		after: string | null,
 		signal: AbortSignal,
 	): Promise<{ readonly objects: readonly ProviderFilesObject[]; readonly truncated: boolean }>
-	/** Copy one object into `target` under the same key, with its bytes and every metadata, inside the provider. */
+	/** Copy one object into `target` under the same key, with its bytes and every metadata. */
 	copy(source: string, target: string, key: string, signal: AbortSignal): Promise<void>
 	/** The object's metadata, or null when there is none of that key. */
 	head(bucket: string, key: string, signal: AbortSignal): Promise<ProviderFilesObjectHead | null>

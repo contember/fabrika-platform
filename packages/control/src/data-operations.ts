@@ -3362,8 +3362,8 @@ class OperationDriver {
 	}
 
 	/**
-	 * Whether the copy of one object equals the original: size, the etag of a single-part original, both heads' metadata,
-	 * and for a multipart original the digest of each range from `from`, each one recorded through `ranged` once equal.
+	 * Whether the copy of one object equals the original: size, the etag where both are single-part, both heads' metadata,
+	 * and where either is multipart the digest of each range from `from`, each one recorded through `ranged` once equal.
 	 */
 	private async sameObject(
 		files: ProviderFilesRelocation,
@@ -3374,7 +3374,9 @@ class OperationDriver {
 		ranged: (offset: number) => Promise<void>,
 	): Promise<Compared> {
 		if (original.size !== copy.size) return { kind: 'differs' }
-		if (!original.multipart && original.etag !== copy.etag) return { kind: 'differs' }
+		// A copy between two jurisdictions may be written in parts where the original was not, and its etag then says nothing.
+		const comparable = !original.multipart && !copy.multipart
+		if (comparable && original.etag !== copy.etag) return { kind: 'differs' }
 		const heads = await this.files((signal) =>
 			Promise.all([files.head(buckets.source, original.key, signal), files.head(buckets.target, original.key, signal)])
 		)
@@ -3382,7 +3384,7 @@ class OperationDriver {
 		const [ours, theirs] = heads.value
 		if (ours === null || theirs === null || !sameMetadata(ours, theirs)) return { kind: 'differs' }
 		// A multipart etag is no digest of the bytes (R2 gives the copy another), so only reading them proves the copy equal.
-		if (!original.multipart) return { kind: 'same' }
+		if (comparable) return { kind: 'same' }
 		for (let offset = from; offset < original.size;) {
 			if (this.deps.passSpent?.() === true) return { kind: 'paused' }
 			const range = { offset, length: Math.min(VERIFY_RANGE_BYTES, original.size - offset) }

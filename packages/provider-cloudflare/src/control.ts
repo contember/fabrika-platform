@@ -57,6 +57,7 @@ import { createCloudflareDatabaseExports, type DatabaseExportRunner } from './da
 import { createCloudflareDumpUploads } from './dump-uploads'
 import { environmentRemains } from './environment-remains'
 import { removeEnvironment } from './environment-removal'
+import { type FilesLocation, isFilesLocation } from './files-bucket'
 import { createCloudflareFilesRelocation } from './files-relocation'
 import { assertObjectJurisdiction, exceptionsFor } from './jurisdiction-guard'
 import { jurisdictionReport, platformResources, reportedExceptions } from './jurisdiction-report'
@@ -154,7 +155,7 @@ export interface CloudflareRunnerJob {
 	/** The version verifies a dump (`ProviderDeployInput.verifiesDump`); a runner older than the field ignores it. */
 	readonly verifiesDump?: true
 	/** Where a relocation moved the files bucket, as Control records it (ADR-0070 §12); absent, the bucket it was created with. */
-	readonly filesLocation?: LocationHint
+	readonly filesLocation?: FilesLocation
 	readonly dryRun?: boolean
 	/**
 	 * Shared secret the runner verifies before it touches D1 or the container; the binding alone proves
@@ -253,7 +254,7 @@ export const cloudflareRunnerJobSchema = z.object({
 	approvedAccess: runnerApprovedAccessSchema.optional(),
 	applicationObjects: applicationObjectsSchema.optional(),
 	verifiesDump: z.literal(true).optional(),
-	filesLocation: z.string().refine(isLocationHint).optional(),
+	filesLocation: z.string().refine(isFilesLocation).optional(),
 	dryRun: z.boolean().optional(),
 	secrets: stringRecordSchema.optional(),
 	vars: stringRecordSchema.optional(),
@@ -478,9 +479,9 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 	if (input.environment.kind === 'dev') throw new Error('Cloudflare runs no dev environment (ADR-0049); a dev environment runs on Zerops only')
 	assertRegistrationApp(input)
 	const filesLocation = input.filesLocation
-	// Only Control's own record supplies it, so anything but a hint is a fault there, not a bucket to bind.
-	if (filesLocation !== undefined && !isLocationHint(filesLocation)) {
-		throw new Error('Cloudflare deploy: the recorded files bucket location is not an R2 location hint')
+	// Only Control's own record supplies it, so anything else is a fault there, not a bucket to bind.
+	if (filesLocation !== undefined && !isFilesLocation(filesLocation)) {
+		throw new Error('Cloudflare deploy: the recorded files bucket location is neither an R2 location hint nor a data jurisdiction')
 	}
 	const objectJurisdiction = input.objectJurisdiction
 	if (objectJurisdiction !== undefined && !isDataJurisdiction(objectJurisdiction)) {
