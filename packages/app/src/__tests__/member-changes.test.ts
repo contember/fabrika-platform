@@ -336,7 +336,7 @@ for (const driver of drivers) {
 			tables: frameworkTablesOf(layer),
 		})
 		/** Moves the reading's marks `minutes` into the past: the database's clock is real. */
-		const longAgo = (column: 'started_at' | 'answered_at' | 'listed_at' | 'agreed_at' | 'reported_at', minutes: number) =>
+		const longAgo = (column: 'started_at' | 'answered_at' | 'listed_at' | 'reported_at', minutes: number) =>
 			exec(`update fabrika_member_cursor set ${column} = ${column} - ${minutes * 60_000}`)
 
 		test('an application without the declaration runs no such job, and its tables stay empty', async () => {
@@ -583,58 +583,52 @@ for (const driver of drivers) {
 			expect(await handled()).toEqual(['a disabled', 'b disabled', 'c disabled', 'd disabled', 'e disabled'])
 		})
 
-		test('an application that was off past the thirty days IAM keeps an erased person hears of it from the daily listing', async () => {
-			const { iam, read } = scripted()
+		test('erased while the application was off past the thirty days IAM names them: they keep their state, and Operations hears', async () => {
+			const { iam, read, reports, layer } = scripted()
 			for (const id of ['ann', 'ben', 'cat']) iam.add(id)
-			await read()
-			iam.now += DAY
-			iam.erase('ann')
-			iam.now += 40 * DAY
-			iam.prune()
-			expect(iam.people.has('ann')).toBe(false)
-			await read()
-			expect(await handled()).toEqual([])
-			await longAgo('listed_at', 25 * 60)
-			await read()
-			expect(await handled()).toEqual(['ann erased'])
-			// Handled, so its id is forgotten by the next listing.
-			await longAgo('listed_at', 25 * 60)
-			await read()
-			expect(await exec("select principal_id from fabrika_member_states where principal_id = 'ann'")).toEqual([])
-			expect(await handled()).toEqual(['ann erased'])
-		})
-
-		test('off past those thirty days, an application hears of it even when nobody it knew is left', async () => {
-			const { iam, read, reports } = scripted()
-			for (const id of ['ann', 'ben']) iam.add(id)
 			await read()
 			for (const id of ['ann', 'ben']) iam.erase(id)
 			iam.now += 41 * DAY
 			iam.prune()
-			expect(iam.people.size).toBe(0)
-			for (const column of ['answered_at', 'listed_at', 'agreed_at'] as const) await longAgo(column, 41 * 24 * 60)
+			expect([...iam.people.keys()]).toEqual(['cat'])
+			for (const column of ['answered_at', 'listed_at'] as const) await longAgo(column, 41 * 24 * 60)
 			await read()
-			expect(await handled()).toEqual(['ann erased', 'ben erased'])
-			expect(reports.map(({ type }) => type)).toEqual(['MemberChangesGap'])
+			expect(reports.map(({ type }) => type)).toEqual(['MemberChangesGap', 'MemberListingDoubted'])
+			expect(await handled()).toEqual([])
+			expect(await waiting(layer, true)).toEqual(['ann active', 'ben active', 'cat active'])
 		})
 
-		test('a doubted listing is believed once it has been so for thirty days', async () => {
+		test('no time makes a person who is missing without a word erased: not a day, not a month, not a year', async () => {
 			const { iam, read, reports, layer } = scripted()
-			for (const id of ['ann', 'ben', 'cat']) iam.add(id)
+			for (const id of ['ann', 'ben', 'cat', 'dan']) iam.add(id)
 			await read()
-			for (const id of ['ann', 'ben']) iam.people.delete(id)
-			for (const days of [1, 28]) {
-				await longAgo('listed_at', days * 24 * 60 + 1)
-				await longAgo('agreed_at', days * 24 * 60 + 1)
+			iam.people.delete('ann')
+			const days = [1, 28, 2, 31, 365]
+			for (const [index, count] of days.entries()) {
+				for (const column of ['started_at', 'answered_at', 'listed_at'] as const) await longAgo(column, count * 24 * 60 + 1)
 				await read()
 				expect(await waiting(layer)).toEqual([])
+				expect(reports).toHaveLength(index + 1)
+				// Not again with the next minute's reading: the listing is a day old again only tomorrow.
+				await read()
+				expect(reports).toHaveLength(index + 1)
 			}
-			expect(reports.map(({ type }) => type)).toEqual(['MemberListingDoubted', 'MemberListingDoubted'])
-			await longAgo('listed_at', 24 * 60 + 1)
-			await longAgo('agreed_at', 24 * 60 + 1)
+			expect(seen.runs).toBe(0)
+			expect(new Set(reports.map(({ type }) => type))).toEqual(new Set(['MemberListingDoubted']))
+			expect(reports[0]?.message).toContain('names 3 and leaves out 1')
+			// The others are still heard of, by name.
+			iam.now += 60
+			iam.disable('ben')
+			iam.erase('cat')
 			await read()
-			expect(await handled()).toEqual(['ann erased', 'ben erased'])
-			expect(reports).toHaveLength(2)
+			expect(await handled()).toEqual(['ben disabled', 'cat erased'])
+			// The same people are one issue, which may be ignored; one more who goes missing is another.
+			expect(new Set(reports.map(({ fingerprint }) => fingerprint.join())).size).toBe(1)
+			iam.people.delete('dan')
+			await longAgo('listed_at', 25 * 60)
+			await read()
+			expect(new Set(reports.map(({ fingerprint }) => fingerprint.join())).size).toBe(2)
+			expect(await handled()).toEqual(['ben disabled', 'cat erased'])
 		})
 
 		test('people whose erasure the job handled raise no doubt once IAM forgets them, and their ids go', async () => {
@@ -652,15 +646,16 @@ for (const driver of drivers) {
 			await read()
 			expect(reports).toEqual([])
 			expect(await waiting(layer, true)).toEqual(['cat active'])
-			// Nor do they count for a doubt about somebody else.
+			// One more who is missing without a word is doubted, however many the listing names.
 			for (const id of ['dan', 'eve', 'fay']) iam.add(id)
 			iam.now += 60
 			await read()
 			iam.people.delete('dan')
 			await longAgo('listed_at', 25 * 60)
 			await read()
-			expect(reports).toEqual([])
-			expect(await handled()).toEqual(['ann erased', 'ben erased', 'dan erased'])
+			expect(reports.map(({ type }) => type)).toEqual(['MemberListingDoubted'])
+			expect(await handled()).toEqual(['ann erased', 'ben erased'])
+			expect((await waiting(layer, true)).sort()).toEqual(['cat active', 'dan active', 'eve active', 'fay active'])
 		})
 
 		test('Operations hears of a gap longer than IAM names an erased person: who came and went in it is unknown', async () => {

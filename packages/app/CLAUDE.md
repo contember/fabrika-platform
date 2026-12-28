@@ -1342,10 +1342,10 @@ vocabulary (`packages/db/CLAUDE.md`).
 - An IAM that does not answer fails no run: the cursor stays, and Operations hears after 15 minutes without a whole
   reading, so the daily listing failing alone is heard of too. IAM's error is logged as a fixed code, since its text may
   quote an address.
-- **A person missing from a listing is taken for erased**, but a listing that leaves out more people than it names only once
-  the last believed one is older than IAM keeps an erased person (`ERASED_ACCESS_RETENTION_SECONDS`): before that IAM
-  would still name them. Never doubt without that end, or an erasure is lost for good. People already known to be erased
-  are missing as expected and count for no doubt.
+- **Only IAM's word makes a person `erased`; absence from a listing never does**, not of one person and not after any time:
+  the job that hears `erased` deletes, and another IAM or an old backup of ours looks the same (ADR-0111 point 8). The person
+  keeps its state and Operations hears daily (`MemberListingDoubted`), one issue per set of missing people. People already
+  known to be erased are missing as expected; once handled, their ids go.
 
 ## The typed client and the test kit
 

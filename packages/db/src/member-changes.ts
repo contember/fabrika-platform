@@ -39,8 +39,6 @@ export interface MemberReading {
 	readonly since: number | null
 	/** When everyone was last listed, or null. */
 	readonly listedAt: number | null
-	/** When such a listing was last believed, or when the reading was first tried. */
-	readonly agreedAt: number
 	/** This database's clock now. */
 	readonly now: number
 }
@@ -56,20 +54,17 @@ export interface MemberStates {
 	 */
 	record(session: Session, page: readonly ListedMember[], from: number | null): Promise<boolean>
 	/**
-	 * The recorded people after `after` by id, at most `limit`: what a listing of everyone is compared with. `erased` ones
-	 * are expected to be missing from it.
+	 * The recorded people after `after` by id, at most `limit`: what a listing of everyone is compared with. Only `erased`
+	 * ones may be missing from it.
 	 */
 	recorded(session: Session, after: string | null, limit: number): Promise<readonly { readonly principalId: string; readonly erased: boolean }[]>
+	/** Forgets those of `principalIds` who are recorded as erased and whose erasure the job already handled. */
+	forget(session: Session, principalIds: readonly string[]): Promise<void>
 	/**
-	 * The recorded people a listing of everyone left out: IAM knows them no more, so each becomes `erased` and waits for
-	 * the job; one whose erasure the job already handled is forgotten. Answers whether a change waits for the job now.
+	 * A question was answered to its last page: the next one starts at `since` (IAM's clock), which only grows. `listed`
+	 * when it asked for everyone.
 	 */
-	unlisted(session: Session, principalIds: readonly string[]): Promise<boolean>
-	/**
-	 * A question was answered to its last page: the next one starts at `since` (IAM's clock), which only grows. `listing`
-	 * when it asked for everyone: whether the answer was believed.
-	 */
-	ended(session: Session, since: number, listing: 'agreed' | 'doubted' | null): Promise<void>
+	ended(session: Session, since: number, listed: boolean): Promise<void>
 	/** IAM answered every question that was due: its silence is over. */
 	answered(session: Session): Promise<void>
 	/**
@@ -102,10 +97,9 @@ const SQL_START: DialectTexts = {
 
 // A BIGINT is read as float8, which every driver answers as a number and which holds each of these exactly.
 const SQL_READING: DialectTexts = {
-	postgres: `select started_at::float8 as started_at, since::float8 as since, listed_at::float8 as listed_at,
-	coalesce(agreed_at, started_at)::float8 as agreed_at, ${PG_NOW}::float8 as now
+	postgres: `select started_at::float8 as started_at, since::float8 as since, listed_at::float8 as listed_at, ${PG_NOW}::float8 as now
 from ${C} where id = 1`,
-	sqlite: `select started_at, since, listed_at, coalesce(agreed_at, started_at) as agreed_at, ${SQLITE_NOW} as now from ${C} where id = 1`,
+	sqlite: `select started_at, since, listed_at, ${SQLITE_NOW} as now from ${C} where id = 1`,
 }
 
 const SQL_HOLD: DialectTexts = {
@@ -144,18 +138,9 @@ const SQL_FORGET: DialectTexts = {
 	sqlite: `delete from ${S} where state = 'erased' and handled_at is not null and principal_id in (select value from json_each(?1))`,
 }
 
-const SQL_ERASED: DialectTexts = {
-	postgres: `update ${S} set state = 'erased', changed_at = greatest(${PG_NOW}, changed_at + 1), source_at = null, initial = false, handled_at = null
-where state <> 'erased' and principal_id in (select jsonb_array_elements_text($1::jsonb)) returning principal_id`,
-	sqlite: `update ${S} set state = 'erased', changed_at = max(${SQLITE_NOW}, changed_at + 1), source_at = null, initial = 0, handled_at = null
-where state <> 'erased' and principal_id in (select value from json_each(?1)) returning principal_id`,
-}
-
 const SQL_ENDED: DialectTexts = {
-	postgres: `update ${C} set since = greatest(since, $1::bigint), listed_at = case when $2::int = 1 then ${PG_NOW} else listed_at end,
-	agreed_at = case when $3::int = 1 then ${PG_NOW} else agreed_at end where id = 1`,
-	sqlite: `update ${C} set since = max(coalesce(since, ?1), ?1), listed_at = case when ?2 = 1 then ${SQLITE_NOW} else listed_at end,
-	agreed_at = case when ?3 = 1 then ${SQLITE_NOW} else agreed_at end where id = 1`,
+	postgres: `update ${C} set since = greatest(since, $1::bigint), listed_at = case when $2::int = 1 then ${PG_NOW} else listed_at end where id = 1`,
+	sqlite: `update ${C} set since = max(coalesce(since, ?1), ?1), listed_at = case when ?2 = 1 then ${SQLITE_NOW} else listed_at end where id = 1`,
 }
 
 const SQL_ANSWERED: DialectTexts = {
@@ -238,7 +223,6 @@ export function memberStates(): MemberStates {
 					startedAt: whole(row, 'started_at'),
 					since: wholeOrNull(row, 'since'),
 					listedAt: wholeOrNull(row, 'listed_at'),
-					agreedAt: whole(row, 'agreed_at'),
 					now: whole(row, 'now'),
 				}
 			})
@@ -269,17 +253,15 @@ export function memberStates(): MemberStates {
 			return rows.map((row) => ({ principalId: text(row, 'principal_id'), erased: stateOf(row) === 'erased' }))
 		},
 
-		unlisted(session: Session, principalIds: readonly string[]): Promise<boolean> {
+		forget(session: Session, principalIds: readonly string[]): Promise<void> {
 			return session.transaction(async (transaction) => {
 				await run(transaction, SQL_HOLD)
-				const ids = JSON.stringify(principalIds)
-				await run(transaction, SQL_FORGET, [ids])
-				return (await run(transaction, SQL_ERASED, [ids])).length > 0
+				await run(transaction, SQL_FORGET, [JSON.stringify(principalIds)])
 			})
 		},
 
-		async ended(session: Session, since: number, listing: 'agreed' | 'doubted' | null): Promise<void> {
-			await run(session, SQL_ENDED, [since, listing === null ? 0 : 1, listing === 'agreed' ? 1 : 0])
+		async ended(session: Session, since: number, listed: boolean): Promise<void> {
+			await run(session, SQL_ENDED, [since, listed ? 1 : 0])
 		},
 
 		async answered(session: Session): Promise<void> {

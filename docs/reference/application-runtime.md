@@ -2351,12 +2351,17 @@ stored token, assigned work) is the application's to clean up, and this job does
   whose provider schedules none, and on the object's alarm on Cloudflare.
 - Nothing is lost while either side is down. The reading resumes from where the last complete one began
   (`fabrika_member_cursor`), a page and the job's kick commit together, and once a day everyone is read. Operations hears
-  when IAM has not answered in full for 15 minutes, then hourly, and when the daily list leaves out more people than it
-  names: that list is believed only once the last believed one is 30 days old, as long as IAM names an erased person. After
-  a gap longer than that it hears as well (`MemberChangesGap`): who was given access and erased in it is named by nobody
-  any more, and `ctx.memberChanges` does not tell of it. The administrator compares the people the application keeps
-  data for with the people IAM lists, and removes the data of whoever IAM does not know. A failing job keeps its change
-  waiting and is not started again by the reading: its own schedule is its retry, so give it one, daily at least.
+  when IAM has not answered in full for 15 minutes, then hourly. A failing job keeps its change waiting and is not started
+  again by the reading: its own schedule is its retry, so give it one, daily at least.
+- **Nobody is `erased` for being missing.** IAM names an erased person for 30 days. When the daily list leaves out somebody
+  IAM never called erased, the application may be asking another IAM, or one restored from an old backup: the person keeps
+  its state, the job hears nothing of it, however long that lasts, and Operations hears once a day
+  (`MemberListingDoubted`). An administrator decides. If the people named in the application's log were erased while the
+  application did not ask for more than 30 days, remove their data by hand and ignore the issue; another person who goes
+  missing opens a new one. Otherwise correct which IAM is asked.
+- After a gap longer than those 30 days Operations hears as well (`MemberChangesGap`): who was given access and erased in it
+  is named by nobody any more, and `ctx.memberChanges` does not tell of it. The administrator compares the people the
+  application keeps data for with the people IAM lists, and removes the data of whoever IAM does not know.
 - The first reading starts no work: it records everyone as they stand, except whoever left after the first question (or in
   the two minutes before it, as the clocks may differ). `includeInitial: true` also answers those people,
   until the job marks them.

@@ -2,11 +2,11 @@
 // minute, with the token of the contract job that declares `memberChanges`, records where each person stands, and kicks
 // that job when a change waits. It loses none: a page is recorded, and the job's kick written, in one transaction fenced by
 // the reading job's lease; the cursor moves only after the last page; and once a day everyone is listed, which finds what a
-// gap hid and who IAM forgot. The contract job reads what waits (`ctx.memberChanges.pending`) and marks each change handled
+// gap hid. Only IAM's own word makes a person erased: one a listing leaves out keeps its state, and Operations hears. The contract job reads what waits (`ctx.memberChanges.pending`) and marks each change handled
 // in the transaction that handled it (`tx.memberChanges.done`), so a crash between the two delivers it again.
 
 import type { IamMembership } from '@fabrika/auth'
-import { ERASED_ACCESS_RETENTION_SECONDS, MEMBER_ACCESS_STATES } from '@fabrika/auth-core'
+import { ERASED_ACCESS_RETENTION_SECONDS, MEMBER_ACCESS_STATES, sha256Hex } from '@fabrika/auth-core'
 import { QueryRefusedError } from '@fabrika/db'
 import type { DataAccess, FrameworkTables, Session } from '@fabrika/db/framework'
 import { uuidv7 } from '@fabrika/platform'
@@ -20,10 +20,8 @@ export { MEMBER_CHANGES_JOB, MEMBER_CHANGES_SCHEDULE } from './job-names'
 export const MEMBER_CHANGES_LIMITS = Object.freeze({
 	/** One reading's time; the next minute starts over from the cursor. */
 	timeoutMs: 5 * 60_000,
-	/** Everyone is listed this often: it finds what a gap hid, and who IAM forgot. */
+	/** Everyone is listed this often: it finds what a gap hid. */
 	listEveryMs: 24 * 60 * 60_000,
-	/** A listing that leaves out most people is not believed while the last believed one is younger: IAM still names who it erased since. */
-	doubtMs: ERASED_ACCESS_RETENTION_SECONDS * 1_000,
 	/** Operations hears once a question went unanswered for this long, and then once per `reportEveryMs`. */
 	silentMs: 15 * 60_000,
 	reportEveryMs: 60 * 60_000,
@@ -32,6 +30,8 @@ export const MEMBER_CHANGES_LIMITS = Object.freeze({
 	/** What `pending` answers without a `limit`, and at most. */
 	page: 50,
 	maxPage: 500,
+	/** How many people missing from a listing the log line names. */
+	named: 20,
 })
 
 export interface MemberReadingParts {
@@ -100,14 +100,14 @@ export async function readMemberChanges(parts: MemberReadingParts, reporter: Ope
 		if (reading.since !== null) {
 			const started = await read(reading.since, null)
 			await reportGap(job, started - reading.since, reporter)
-			await data.transaction((session) => members.ended(session, started, null))
+			await data.transaction((session) => members.ended(session, started, false))
 		}
 		if (reading.since === null || reading.listedAt === null || reading.now - reading.listedAt >= listEveryMs) {
 			const listed = new Set<string>()
 			const from = reading.since === null ? reading.startedAt - clockSkewMs : null
 			const started = await read(null, from, (principalId) => listed.add(principalId))
-			const agreed = await forgetUnlisted(parts, listed, reading.now - reading.agreedAt, store, reporter)
-			await data.transaction((session) => members.ended(session, started, agreed ? 'agreed' : 'doubted'))
+			await compareListing(parts, listed, reporter)
+			await data.transaction((session) => members.ended(session, started, true))
 		}
 		await store(async (session) => {
 			await members.answered(session)
@@ -133,51 +133,46 @@ export async function readMemberChanges(parts: MemberReadingParts, reporter: Ope
 }
 
 /**
- * The recorded people a complete listing left out: IAM keeps naming a person of the application for as long as it knows it,
- * and an erased one for 30 days, so whoever is missing was erased while nobody read for longer. A listing that leaves out
- * more people than it names is not believed until the last believed one is that old, `sinceAgreed` ago: before that nothing
- * explains it but another IAM, or one restored from before them. Answers whether it was believed.
+ * What a complete listing leaves out. IAM names a person of the application for as long as it knows it, and an erased one
+ * for 30 days, by which time the reading of each minute recorded the erasure: once the job handled that, the id goes. Anyone
+ * else who is missing contradicts what IAM said before. The application may have asked another IAM, or one restored from an
+ * old backup, or nobody asked for longer than those 30 days, and no answer tells these apart. The job that hears `erased`
+ * deletes, so absence never makes a person erased, however long it lasts: the person keeps its state, and Operations hears
+ * with every listing until an administrator settled it.
  */
-async function forgetUnlisted(
+async function compareListing(
 	{ data, job, tables: { members } }: MemberReadingParts,
 	listed: ReadonlySet<string>,
-	sinceAgreed: number,
-	store: (work: (session: Session) => Promise<boolean>) => Promise<void>,
 	reporter: OperationsReporter,
-): Promise<boolean> {
-	const missing: { readonly principalId: string; readonly erased: boolean }[] = []
+): Promise<void> {
+	const missing: string[] = []
 	let after: string | null = null
 	do {
 		const from: string | null = after
 		const page: Awaited<ReturnType<typeof members.recorded>> = await data.transaction((session) =>
 			members.recorded(session, from, MEMBER_CHANGES_LIMITS.maxPage)
 		)
-		missing.push(...page.filter(({ principalId }) => !listed.has(principalId)))
+		const unlisted = page.filter(({ principalId }) => !listed.has(principalId))
+		const erased = unlisted.filter((person) => person.erased).map(({ principalId }) => principalId)
+		if (erased.length > 0) await data.transaction((session) => members.forget(session, erased))
+		missing.push(...unlisted.filter((person) => !person.erased).map(({ principalId }) => principalId))
 		after = page.length < MEMBER_CHANGES_LIMITS.maxPage ? null : (page.at(-1)?.principalId ?? null)
 	} while (after !== null)
-	// Whoever is known to be erased is missing as expected: only the others can put the listing in doubt.
-	const unexplained = missing.filter(({ erased }) => !erased).length
-	const doubted = unexplained > listed.size && sinceAgreed < MEMBER_CHANGES_LIMITS.doubtMs
-	const gone = missing.filter(({ erased }) => erased || !doubted).map(({ principalId }) => principalId)
-	for (let start = 0; start < gone.length; start += MEMBER_CHANGES_LIMITS.maxPage) {
-		const batch = gone.slice(start, start + MEMBER_CHANGES_LIMITS.maxPage)
-		await store((session) => members.unlisted(session, batch))
-	}
-	if (doubted) {
-		console.error(
-			`fabrika: IAM's list of the application's people leaves out ${unexplained} of them and names ${listed.size}; nobody is taken for erased`,
-		)
-		await reporter.report({
-			fingerprint: ['fabrika-member-listing-doubted'],
-			type: 'MemberListingDoubted',
-			message:
-				`IAM's list of the application's people leaves out ${unexplained} people the application knows and names ${listed.size}: nobody is taken for erased until the lists have disagreed for ${
-					ERASED_ACCESS_RETENTION_SECONDS / 86_400
-				} days. Check that the application asks its own IAM, and that IAM was not restored from an old backup`,
-			tags: { job },
-		})
-	}
-	return !doubted
+	if (missing.length === 0) return
+	const named = missing.slice(0, MEMBER_CHANGES_LIMITS.named).join(', ')
+	console.error(
+		`fabrika: IAM's list of the application's people names ${listed.size} and leaves out ${missing.length} the application knows; nobody is taken for erased: ${named}${
+			missing.length > MEMBER_CHANGES_LIMITS.named ? ', ...' : ''
+		}`,
+	)
+	await reporter.report({
+		// One issue per set of missing people: ignoring it settles those, and the next one who goes missing is heard of.
+		fingerprint: ['fabrika-member-listing-doubted', sha256Hex(JSON.stringify(missing))],
+		type: 'MemberListingDoubted',
+		message:
+			`IAM's list of the application's people names ${listed.size} and leaves out ${missing.length} the application knows, whom it never called erased: job '${job}' does not hear of them, and the application's log names them by id. Check that the application asks its own IAM, and that IAM was not restored from an old backup; if they were erased while the application did not ask, remove their data by hand`,
+		tags: { job },
+	})
 }
 
 /**

@@ -60,20 +60,29 @@ nothing, runs no such job, and writes nothing into the two tables.
 7. **An erased person's id is kept 30 days in IAM.** Erasure removes the person, every grant and every sign-in; the row in
    `app_access_changes` is then all that says the application had such a person, so IAM keeps it for 30 days and deletes
    it. That id alone identifies nobody: it is random, IAM has nothing left to resolve it with, and it is told only to
-   the application that already stores it with its own rows. An application down for longer misses the row and finds the
-   person missing from the daily reading of everyone, which it takes as erased. A reading that leaves out more people
-   than it names is not believed, and is reported instead, while the last one believed is younger than those 30 days: IAM
-   would still name whoever it erased since, so it is another IAM's, or one restored from an old backup. After 30 days of
-   it the reading is believed, so no erasure waits for good, whatever the size of the application. One person stays
-   unknown: somebody given access and erased, both within a gap longer than 30 days in which the application served and
-   its question went unanswered. Neither side can name them any more. Operations shows the gap once it ends
+   the application that already stores it with its own rows. Once the job handled the erasure and IAM dropped the row,
+   the next daily reading deletes the id from the application's table as well.
+8. **Absence never makes a person erased.** Only IAM's own word does. A daily reading that leaves out a person the
+   application knows, whom IAM never called erased, contradicts what IAM said before, and one such person is enough to
+   doubt it. The person keeps its last state, the job hears nothing of it, the rest is read and handled as always, and
+   Operations hears with each daily reading (`MemberListingDoubted`). The doubt does not end with time. Whoever is
+   missing because the application asked another IAM, or one restored from an old backup, looks exactly like whoever was
+   erased while the application asked nobody for more than 30 days, and waiting does not tell them apart: after a month
+   the wrong IAM would still be the wrong one, and the job that hears `erased` deletes what nobody can bring back. An
+   administrator can tell. The application's log names the people by id. Either the application is given its own IAM
+   again, and the next daily reading is whole; or the people were erased, and the administrator removes their data by
+   hand and ignores the issue. Its fingerprint is the set of the missing people, so another one who goes missing opens a
+   new issue. The price is that such a late erasure waits for a human, which the 30 days keep rare: the application has
+   to go without an answer for that long.
+9. **A gap longer than 30 days is told.** Somebody given access and erased, both within such a gap, is known to neither
+   side any more, unless the application's own rows name the person. Operations shows the gap once it ends
    (`MemberChangesGap`), beside the hourly report while it lasts; the job is not told. The administrator then compares
    the people the application keeps data for with the people IAM lists, and removes the data of whoever IAM does not
-   know. Once the job handled the erasure, the next daily reading deletes the id from the application's table as well.
-8. **The declaration is reach.** The approval diff shows it as a widening, and dropping it as a narrowing. One job may
-   declare it, since each change is handled once. Dropping it, moving it to another job or removing the job reaches IAM
-   with the whole schema, once the new version is live, and not with the part that goes ahead of the publish: IAM would
-   refuse the question of the version that still runs.
+   know.
+10. **The declaration is reach.** The approval diff shows it as a widening, and dropping it as a narrowing. One job may
+    declare it, since each change is handled once. Dropping it, moving it to another job or removing the job reaches IAM
+    with the whole schema, once the new version is live, and not with the part that goes ahead of the publish: IAM would
+    refuse the question of the version that still runs.
 
 The delay is at most about two minutes: one for the question, and the kick. Offboarding that has to be faster than a
 minute is IAM's own: it mints no token from the moment of the change.
@@ -87,7 +96,9 @@ minute is IAM's own: it mints no token from the moment of the change.
   release, empty until it declares the option. The contract of an application that does not declare it, and its digest,
   stay as they were.
 - The declaration needs a platform that reads it. An older one refuses the build, since its contract reader is strict
-  ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)). A newer application against an IAM without the
+  ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)). So does the framework of an older application:
+  `0.9.0-dev.116` refuses `memberChanges` when it compiles the contract and when it reads its source, and enforces nothing
+  less in silence. Control therefore holds the option to no minimum framework release (`approval/floors.ts`). A newer application against an IAM without the
   question (an installation in the middle of an upgrade) gets no answer, keeps its cursor and asks again.
 - An application whose job declares it needs the membership transport key, which Control issues for it, and does not boot
   without one. On Cloudflare the transport is the IAM service binding.
@@ -109,5 +120,8 @@ minute is IAM's own: it mints no token from the moment of the change.
   application would be told of a change at any other.
 - **A scan of all people every minute.** No table in IAM, but the whole directory of each application read 1,440 times a
   day, and an erased person only noticed by absence.
+- **Taking a missing person for erased, at once or after 30 days of doubt.** No erasure would wait for a human. But an
+  application pointed at another IAM, or an IAM restored from an old backup and left so for a month, would have the job
+  delete what living people own.
 - **Marking the change on read.** Simpler for the job, and a crash between the read and the work loses the departure for
   good.
