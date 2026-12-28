@@ -11,6 +11,7 @@ import {
 	RUNNER_LOGS_PATH,
 	RUNNER_RUN_PATH,
 	RUNNER_STATUS_PATH,
+	runnerReleaseRefusal,
 	type RunnerStatus,
 } from '@fabrika/provider-cloudflare/runner'
 import { parseRunLogLine, parseRunnerStatus, stampDryRun } from './protocol'
@@ -38,7 +39,16 @@ export interface RelayResult {
 	lineCount: number
 }
 
+/** The container is of another release than Control and refused the job; nothing ran. */
+export class RunnerReleaseRefused extends Error {
+	constructor(readonly reason: string) {
+		super(`runner rejected /run: ${reason}`)
+	}
+}
+
 export interface RelayOptions {
+	/** Log lines of the run from before its container took the job; they open its log. */
+	earlierLines?: readonly RunLogLine[]
 	/** Re-flush the accumulated log to R2 at most this often (ms). Defaults to 2000. */
 	flushIntervalMs?: number
 	/** Poll `/status` until terminal, at this interval (ms). Defaults to 500. */
@@ -102,11 +112,13 @@ export const relayRun = async (
 	})
 	if (start.status !== 202) {
 		const detail = await start.text().catch(() => '')
+		const refusal = runnerReleaseRefusal(detail)
+		if (refusal !== null) throw new RunnerReleaseRefused(refusal)
 		throw new Error(`runner rejected /run: ${start.status} ${detail}`.trim())
 	}
 
 	// Tail logs, accumulating the full NDJSON and re-flushing it to R2 periodically.
-	const accumulated: string[] = []
+	const accumulated: string[] = (options.earlierLines ?? []).map((line) => JSON.stringify(line))
 	let lastFlush = 0
 	let pendingFlush = false
 	let writer: Promise<void> | undefined

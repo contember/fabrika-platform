@@ -51,6 +51,8 @@ export interface RunSettlementPorts {
 	readonly dryRun: boolean
 	/** Whether this Durable Object was asked to start the run. One that was not may not be the instance that ran it. */
 	readonly received: boolean
+	/** Why the last container that got the job refused it as one of another release, or null. */
+	readonly refusal: string | null
 	readonly bucket: R2Store
 	readonly now: () => number
 	/** The container's current status, or null when it is unreachable. */
@@ -97,7 +99,7 @@ export const recoverDispatched = async (ports: RunSettlementPorts, dispatchedAt:
 	const persisted = await readTerminalStatus(ports.bucket, ports.runId, now)
 	if (persisted !== null) return persisted
 	const status: RunnerStatus = {
-		...failure(ports.runId, NEVER_DISPATCHED, now, now, ports.dryRun),
+		...failure(ports.runId, ports.refusal ?? NEVER_DISPATCHED, now, now, ports.dryRun),
 		...(ports.received ? { untouched: true } : {}),
 	}
 	await ports.bucket.put(statusKey(ports.runId), JSON.stringify(status))

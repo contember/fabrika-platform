@@ -62,6 +62,7 @@ import { assertObjectJurisdiction, exceptionsFor } from './jurisdiction-guard'
 import { jurisdictionReport, platformResources, reportedExceptions } from './jurisdiction-report'
 import { environmentObjectJurisdiction } from './object-jurisdiction'
 import { isNamePrefix, PLATFORM_RESOURCE_NAMES, STATE_NAMESPACE_SUFFIX } from './platform-names'
+import { PLATFORM_RELEASE } from './platform-release'
 import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
 import {
 	applicationObjectsSchema,
@@ -91,6 +92,7 @@ export * from './database-export'
 export type { DatabaseExportRunner } from './database-export-control'
 export { createR2DumpBucket } from './dump-bucket'
 export { NAME_PREFIX_ENV, parseNamePrefix } from './platform-names'
+export { PLATFORM_RELEASE } from './platform-release'
 export * from './runner-protocol'
 export { CLOUDFLARE_ISOLATED_BUILD, CLOUDFLARE_PROTECTED_FILES, CLOUDFLARE_STAGE_DEPLOY_REFUSAL, cloudflareAuthoring } from './workspace-authoring'
 
@@ -460,6 +462,7 @@ const runnerApprovedAccess = (
 			contractDigest: environment.access.contractDigest,
 			framework: applicationRelease(environment.access),
 			checker: environment.access.checker,
+			platformRelease: PLATFORM_RELEASE,
 			// Only a runner that builds in the sandbox knows this field, and the access is strict: an older runner, which
 			// imports the config beside the account token, refuses the run instead of running it (ADR-0086).
 			isolatedBuild: true,

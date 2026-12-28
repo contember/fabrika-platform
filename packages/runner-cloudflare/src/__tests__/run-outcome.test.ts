@@ -51,6 +51,7 @@ const fixture = (
 			runId: RUN_ID,
 			dryRun: options.dryRun === true,
 			received: options.received !== false,
+			refusal: null,
 			bucket: {
 				get: bucket.get,
 				put: async (key, value) => {

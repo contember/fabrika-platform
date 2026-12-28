@@ -1,4 +1,5 @@
 import { contractDigest, parseManagedEnvironment } from '@fabrika/auth-core'
+import { CHECKER_VERSION } from '@fabrika/check/contract'
 import type {
 	ControlProvider,
 	ProviderApprovedAccess,
@@ -29,6 +30,7 @@ import {
 	type InstallationDeployment,
 } from '../control'
 import { splitManagedEnvironment } from '../managed-secrets'
+import { PLATFORM_RELEASE } from '../platform-release'
 import { POSTGRES_DATABASE_SINCE } from '../postgres-gate'
 import { type LocationHint, runnerApprovedAccessSchema, type RunnerIamReconcile } from '../runner-protocol'
 import { SERVICES_SINCE } from '../service-gate'
@@ -648,6 +650,7 @@ describe('Cloudflare control provider', () => {
 				contractDigest: APPROVED.contractDigest,
 				framework: APPROVED.framework,
 				checker: APPROVED.checker,
+				platformRelease: PLATFORM_RELEASE,
 				isolatedBuild: true,
 			},
 			dryRun: true,
@@ -1286,12 +1289,20 @@ describe('Cloudflare control provider', () => {
 			contractDigest: access.contractDigest,
 			framework: access.framework,
 			checker: access.checker,
+			platformRelease: PLATFORM_RELEASE,
 			isolatedBuild: true,
 		})
 		expect(cloudflareRunnerJobSchema.safeParse(jobs[0]).success).toBe(true)
 		// A runner older than the isolated build does not know the marker, and the access is strict: it refuses the run.
 		const olderRunner = runnerApprovedAccessSchema.innerType().omit({ isolatedBuild: true }).strict()
 		expect(olderRunner.safeParse(jobs[0]?.approvedAccess).success).toBe(false)
+		// So does a runner of a release that does not compare the two releases yet.
+		const uncomparing = runnerApprovedAccessSchema.innerType().omit({ platformRelease: true }).strict()
+		expect(uncomparing.safeParse(jobs[0]?.approvedAccess).success).toBe(false)
+	})
+
+	test("the release a job names is the platform's, which every package and the runner's image carry", () => {
+		expect(PLATFORM_RELEASE).toBe(CHECKER_VERSION)
 	})
 
 	test('the job carries the approved storage only when the snapshot names one, and a runner older than it refuses the job', async () => {

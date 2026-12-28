@@ -26,7 +26,8 @@ import {
 } from '@fabrika/provider-cloudflare/runner'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { dispatchingContainer, type RunContainerStub } from './dispatch'
-import { type RelayResult, relayRun } from './relay'
+import type { RelayResult } from './relay'
+import { relayUntilAccepted } from './repeat'
 import { readTerminalStatus } from './run-outcome'
 import { assertRunnerKey, runnerInstanceId } from './runner-key'
 import type { RunnerContainer } from './RunnerContainer'
@@ -45,7 +46,8 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 	/**
 	 * Execute one deploy run: address the container instance keyed to this `runId`, wait for its server
 	 * to come up, relay the job through it (logs + status → R2), and return the terminal status. Until the
-	 * container answers the job, a stub that gets no answer is replaced once (`dispatch.ts`). The
+	 * container answers the job, a stub that gets no answer is replaced once (`dispatch.ts`), and a container of
+	 * another release than Control is replaced until one of Control's release takes the job (`repeat.ts`). The
 	 * caller may have been reset mid-deploy; the persisted status and the container's backstop are what
 	 * let the control plane settle the run on its next reconcile.
 	 *
@@ -74,7 +76,7 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 				heartbeat: () => container.heartbeat(),
 			}
 		}
-		return relayRun(dispatchingContainer(job.runId, open), env.RUN_LOGS, job)
+		return relayUntilAccepted(() => dispatchingContainer(job.runId, open), env.RUN_LOGS, job)
 	}
 
 	/**

@@ -141,7 +141,12 @@ describe('RunnerContainer refuses a run that is not its own', () => {
 })
 
 /** The run's own instance over a running, healthy container whose run is still in flight; records what it does. */
-async function inFlightRun(events: string[], dispatchedAt?: number, exported: () => Response = () => Response.json({ state: 'running' })) {
+async function inFlightRun(
+	events: string[],
+	dispatchedAt?: number,
+	exported: () => Response = () => Response.json({ state: 'running' }),
+	accepted: () => Response = () => new Response(null, { status: 202 }),
+) {
 	const stored = new Map<string, unknown>([['__CF_CONTAINER_STATE', { status: 'healthy', lastChange: Date.now() }]])
 	if (dispatchedAt !== undefined) stored.set('dispatchedAt', dispatchedAt)
 	const objects = new Map<string, string>()
@@ -159,6 +164,7 @@ async function inFlightRun(events: string[], dispatchedAt?: number, exported: ()
 					const path = new URL(url).pathname
 					events.push(`fetch ${path}`)
 					if (path === '/export') return exported()
+					if (path === '/run') return accepted()
 					if (path === '/status') return Response.json({ runId: RUN_ID, state: 'installing', startedAt: 1 })
 					return new Response(`${JSON.stringify({ ts: 1, stream: 'stdout', text: 'bun install' })}\n`)
 				},
@@ -174,8 +180,17 @@ async function inFlightRun(events: string[], dispatchedAt?: number, exported: ()
 			},
 		},
 		storage: {
-			sql: { exec: () => [] },
+			sql: {
+				exec: (query: string, ...values: unknown[]) => {
+					if (query.startsWith('DELETE FROM container_schedules WHERE callback')) events.push(`unschedule ${String(values[0])}`)
+					return []
+				},
+			},
 			get: async (key: string) => stored.get(key),
+			delete: async (key: string) => {
+				events.push(`storage.delete ${key}`)
+				return stored.delete(key)
+			},
 			put: async (key: string, value: unknown) => {
 				if (!key.startsWith('__CF')) events.push(`storage.put ${key}`)
 				stored.set(key, value)
@@ -229,6 +244,44 @@ describe('RunnerContainer dispatches a run once', () => {
 		await container.deployFetch('http://container/run', { method: 'POST', body: '{}' })
 		expect(events).toEqual(['storage.put dispatchedAt', 'fetch /run'])
 		expect((await container.deployFetch('http://container/run', { method: 'POST', body: '{}' })).status).toBe(409)
+		expect(events).toEqual(['storage.put dispatchedAt', 'fetch /run'])
+	})
+})
+
+describe('RunnerContainer whose container is of another release', () => {
+	const refusal = (error: string) => () => Response.json({ error }, { status: 400 })
+	const OTHER_RELEASE = 'the runner is of another release than Control: the runner is 0.9.0-dev.117, Control 0.9.0-dev.118'
+
+	test('gives the refused job back, so the next start gets a new container and the job again', async () => {
+		const events: string[] = []
+		const { container } = await inFlightRun(events, undefined, undefined, refusal(OTHER_RELEASE))
+		const post = () => container.deployFetch('http://container/run', { method: 'POST', body: '{}' })
+
+		const refused = await post()
+		expect(refused.status).toBe(400)
+		expect(await refused.text()).toContain(OTHER_RELEASE)
+		// The earlier backstop's deadline would otherwise stop the repeated run.
+		expect(events).toEqual([
+			'storage.put dispatchedAt',
+			'fetch /run',
+			'storage.put refusal',
+			'storage.delete dispatchedAt',
+			'unschedule backstopCheck',
+			'container.destroy',
+		])
+	})
+
+	test('a run that ends before a container of the release took it says why, and that it changed nothing', async () => {
+		const { container } = await inFlightRun([], undefined, undefined, refusal(OTHER_RELEASE))
+		await container.startDeploy(RUN_ID, false)
+		await container.deployFetch('http://container/run', { method: 'POST', body: '{}' })
+		expect(await container.recoverDeploy(RUN_ID)).toMatchObject({ state: 'failed', error: OTHER_RELEASE, untouched: true })
+	})
+
+	test('any other refusal keeps the dispatch', async () => {
+		const events: string[] = []
+		const { container } = await inFlightRun(events, undefined, undefined, refusal('body is not a valid CloudflareRunnerJob: invalid job'))
+		expect((await container.deployFetch('http://container/run', { method: 'POST', body: '{}' })).status).toBe(400)
 		expect(events).toEqual(['storage.put dispatchedAt', 'fetch /run'])
 	})
 })

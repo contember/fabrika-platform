@@ -2,7 +2,7 @@ import type { CloudflareRunnerJob, RunnerStatus } from '@fabrika/provider-cloudf
 import { describe, expect, mock, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { contractDigest } from '../../../auth-core/src/endpoint-digest'
-import { statusKey } from '../relay'
+import { logsKey, statusKey } from '../relay'
 import type { Env } from '../worker-env'
 
 // The RPC boundary itself: `startRun` / `cancelRun` must refuse a caller that does not present
@@ -173,7 +173,9 @@ describe('VozkaRunner.startRun', () => {
 	})
 })
 
-function relayHarness(options: { postError?: Error; recovery?: RunnerStatus | null; persisted?: RunnerStatus } = {}) {
+function relayHarness(
+	options: { postError?: Error; refusal?: string; onPut?: () => void; recovery?: RunnerStatus | null; persisted?: RunnerStatus } = {},
+) {
 	const objects = new Map<string, string>()
 	if (options.persisted !== undefined) objects.set(statusKey(RUN_ID), JSON.stringify(options.persisted))
 	const paths: string[] = []
@@ -187,6 +189,7 @@ function relayHarness(options: { postError?: Error; recovery?: RunnerStatus | nu
 			paths.push(path)
 			expect(init?.signal).toBeUndefined()
 			if (path === '/run' && options.postError !== undefined) throw options.postError
+			if (path === '/run' && options.refusal !== undefined) return Response.json({ error: options.refusal }, { status: 400 })
 			throw new Error('unexpected container request')
 		},
 		heartbeat: async () => {},
@@ -204,6 +207,7 @@ function relayHarness(options: { postError?: Error; recovery?: RunnerStatus | nu
 			},
 			put: async (key: string, value: string) => {
 				objects.set(key, value)
+				options.onPut?.()
 			},
 		},
 		RUNNER: { idFromName: (runId: string) => runId, get: () => container },
@@ -223,6 +227,19 @@ describe('VozkaRunner.startRun relay settlement', () => {
 		expect(objects.size).toBe(0)
 		expect(await worker.recoverRun(RUN_ID, RUNNER_KEY)).toBeNull()
 		expect(paths).toEqual(['/run', '/run', `recover:${RUN_ID}`])
+	})
+})
+
+describe('VozkaRunner.startRun on a container of another release', () => {
+	test('the run waits for another container instead of failing, and its log says why', async () => {
+		const logged = Promise.withResolvers<void>()
+		const refusal = 'the runner is of another release than Control: the runner is 0.9.0-dev.117, Control 0.9.0-dev.118'
+		const { worker, paths, objects } = relayHarness({ refusal, onPut: logged.resolve })
+		const ended = worker.startRun(job).then(() => 'ended', () => 'ended')
+		expect(await Promise.race([logged.promise, ended])).toBeUndefined()
+		expect(paths).toEqual(['/run'])
+		expect(objects.get(logsKey(RUN_ID))).toContain(refusal)
+		expect(objects.has(statusKey(RUN_ID))).toBe(false)
 	})
 })
 
