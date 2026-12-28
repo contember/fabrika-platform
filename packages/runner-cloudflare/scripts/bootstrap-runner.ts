@@ -6,7 +6,7 @@
  * (unset deploys the runner with traces off, whatever the installation's workflow set).
  */
 
-import { deployCloudflareConfig, NAME_PREFIX_ENV, parseNamePrefix, RUNNER_ROLLOUT_GRACE_S } from '@fabrika/provider-cloudflare'
+import { deployCloudflareConfig, NAME_PREFIX_ENV, parseNamePrefix, printDeployResult, RUNNER_ROLLOUT_GRACE_S } from '@fabrika/provider-cloudflare'
 import { installationDataJurisdiction } from '@fabrika/provider-cloudflare/installation'
 import { resolve } from 'node:path'
 
@@ -37,10 +37,7 @@ const main = async (): Promise<void> => {
 		// A run in flight keeps its object's code until its container's rollout grace ends.
 		codeUpdateDelay: RUNNER_ROLLOUT_GRACE_S,
 	})
-	console.log(`\n${result.appId} → ${result.env}: ${result.status}`)
-	for (const step of result.steps) {
-		console.log(`  ${step.status.padEnd(10)} ${step.id}${step.error === undefined ? '' : ` — ${step.error}`}`)
-	}
+	printDeployResult(result)
 	if (result.status === 'failed') {
 		process.exit(1)
 	}

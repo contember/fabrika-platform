@@ -35,7 +35,7 @@ import {
 	UNATTENDED_FLAG,
 } from '@fabrika/installation-init'
 import { z } from 'zod'
-import { DATA_JURISDICTIONS, type DataJurisdiction, isDataJurisdiction } from '../data-jurisdiction'
+import { DATA_JURISDICTIONS, type DataJurisdiction, isDataJurisdiction, isDay } from '../data-jurisdiction'
 import { cloudflareEmailProviders } from '../email'
 import { NAME_PREFIX_ENV, parseNamePrefix } from '../platform-names'
 
@@ -43,6 +43,10 @@ import { NAME_PREFIX_ENV, parseNamePrefix } from '../platform-names'
 export const NAME_PREFIX_FLAG = '--name-prefix'
 
 const DATA_JURISDICTION_FLAG = '--data-jurisdiction'
+const EXCEPTIONS_UNTIL_FLAG = '--jurisdiction-exceptions-until'
+
+/** `none` declines the jurisdiction a new installation gets otherwise. */
+export type DataJurisdictionChoice = DataJurisdiction | 'none'
 
 /**
  * Placeholder OIDC — the client id an operator gets by naming none, to bring the base up BEFORE wiring
@@ -98,8 +102,10 @@ export interface InitInput {
 	readonly email: InstallationEmail
 	/** First-admin emails for the escape hatch, admitted to both control and IAM. */
 	readonly bootstrapAdmins: readonly string[]
-	/** `--data-jurisdiction`: the jurisdiction `data-jurisdiction.json` states (ADR-0113); absent, init leaves the file alone. */
-	readonly dataJurisdiction?: DataJurisdiction
+	/** `--data-jurisdiction` (ADR-0113). Absent: a new installation states `eu`, and an existing one is left as it is. */
+	readonly dataJurisdiction?: DataJurisdictionChoice
+	/** `--jurisdiction-exceptions-until`: the last day (UTC) of the exceptions init writes; absent, a year from the run. */
+	readonly jurisdictionExceptionsUntil?: string
 	/** `--yes`: answer every confirmation yes. */
 	readonly unattended: boolean
 }
@@ -117,6 +123,7 @@ const FLAGS = [
 	'--human-email-domains',
 	NAME_PREFIX_FLAG,
 	DATA_JURISDICTION_FLAG,
+	EXCEPTIONS_UNTIL_FLAG,
 	...EMAIL_FLAGS,
 	CHECKOUT_FLAG,
 ] as const
@@ -226,10 +233,19 @@ const readOidc = (argv: readonly string[], env: CommandEnv): OidcInput => {
 	return { issuer, clientId, clientSecret, humanEmailDomains }
 }
 
-const readDataJurisdiction = (argv: readonly string[]): DataJurisdiction | undefined => {
+const readDataJurisdiction = (argv: readonly string[]): DataJurisdictionChoice | undefined => {
 	const value = readFlag(argv, DATA_JURISDICTION_FLAG)
-	if (value === undefined || isDataJurisdiction(value)) return value
-	throw new Error(`${DATA_JURISDICTION_FLAG} must be one of ${DATA_JURISDICTIONS.join(', ')}`)
+	if (value === undefined || value === 'none' || isDataJurisdiction(value)) return value
+	throw new Error(`${DATA_JURISDICTION_FLAG} must be one of ${DATA_JURISDICTIONS.join(', ')}, none`)
+}
+
+const readExceptionsUntil = (argv: readonly string[]): string | undefined => {
+	const value = readFlag(argv, EXCEPTIONS_UNTIL_FLAG)
+	if (value === undefined) return undefined
+	if (!isDay(value) || value < new Date().toISOString().slice(0, 10)) {
+		throw new Error(`${EXCEPTIONS_UNTIL_FLAG} must be a day such as 2027-06-30, today or later`)
+	}
+	return value
 }
 
 const readRepo = (argv: readonly string[], account: string): string => {
@@ -261,6 +277,8 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 	const operationsSyncKey = readEnv(env, 'OPERATIONS_SYNC_KEY')
 	if (operationsSyncKey !== undefined && operationsSyncKey.length < 32) throw new Error('OPERATIONS_SYNC_KEY must be at least 32 characters.')
 	const dataJurisdiction = readDataJurisdiction(argv)
+	if (dataJurisdiction === 'none') refuseFlags(argv, [EXCEPTIONS_UNTIL_FLAG], 'an installation without a data jurisdiction has no exceptions')
+	const exceptionsUntil = readExceptionsUntil(argv)
 	return {
 		account,
 		apiToken: credential(env, 'CLOUDFLARE_API_TOKEN', "the Cloudflare account API token; it also becomes the control plane's runtime token"),
@@ -285,6 +303,7 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 		...readRequiredClaims(env),
 		...(accountId === undefined ? {} : { accountId }),
 		...(dataJurisdiction === undefined ? {} : { dataJurisdiction }),
+		...(exceptionsUntil === undefined ? {} : { jurisdictionExceptionsUntil: exceptionsUntil }),
 	}
 }
 
@@ -327,6 +346,7 @@ export const rerunCommand = (input: InitInput, accountId: string): string =>
 			`--iam-host=${input.hosts.iam}`,
 			...(input.namePrefix === '' ? [] : [`${NAME_PREFIX_FLAG}=${input.namePrefix}`]),
 			...(input.dataJurisdiction === undefined ? [] : [`${DATA_JURISDICTION_FLAG}=${input.dataJurisdiction}`]),
+			...(input.jurisdictionExceptionsUntil === undefined ? [] : [`${EXCEPTIONS_UNTIL_FLAG}=${input.jurisdictionExceptionsUntil}`]),
 			`--auth-methods=${authMethodsValue(input)}`,
 			...(input.oidc === undefined ? [] : [
 				`--oidc-issuer=${input.oidc.issuer}`,

@@ -65,7 +65,14 @@ The installation's own repository, the one `fabrika platform init` generates, ge
 ```
 
 - `data-jurisdiction.json` is a file and not a variable, because a file has a history: who allowed what, when, and who
-  reviewed it. `init --data-jurisdiction=eu` writes it.
+  reviewed it.
+- **A new installation on Cloudflare states `eu`.** `init` writes the file for an installation whose GitHub
+  Environment holds nothing yet, unless `--data-jurisdiction=none` declines it. Moving data in later costs a move for each store; leaving `eu` costs one line.
+  An existing installation is never given the file unasked, because its stores lie outside and every deploy would be
+  refused. There `--data-jurisdiction=eu` writes it.
+- **`init` proposes two exceptions with it,** each with a reason and an end a year away: `workers-logs`, and
+  `email:<provider>` when mail is configured. Without the first the logs would be off, and faults hard to find. It says
+  plainly that these logs may lie outside the EU, and shows both before anything is pushed.
 - An application cannot write it, and neither can an agent that works in an application's repository or the console.
 - Every stage of the installation's workflow reads it. Control's stage bakes it into Control's bundle, as the proxy's
   manifest is, because a Worker variable holds only
@@ -73,8 +80,13 @@ The installation's own repository, the one `fabrika platform init` generates, ge
 - **It fails closed.** An unknown value, an unknown field, or an exception that names nothing the platform knows fails
   the stage or the deploy that meets it.
 - **An exception carries a reason, an author and an end date.** All three are required. From 30 days before the date
-  every deploy and the console warn. After it, the deploy is refused. Extending it is one reviewed commit, so an urgent
-  fix is not stuck behind a move, and a lasting need such as logs is looked at again whenever its date comes.
+  every deploy that needs it and the console warn. After it, the deploy is refused. Extending it is one reviewed commit, so an urgent
+  fix is not stuck behind a move.
+- **The end of `workers-logs` only warns.** After its date every deploy and the console go on warning, nothing is refused
+  and the logs stay on. Every deploy needs this exception, so a refusal could hold up an urgent fix a year later, just
+  when logs are needed. The price is that logs may lie outside past the date, for as long as nobody acts on the warning.
+  Only a commit that deletes the exception turns them off, at each Worker's next deploy. Files, databases, mail and every
+  other kind stay refused.
 - **It cannot disappear silently.** Each platform Worker (IAM, Operations, the runner, Control) carries the value as
   `FABRIKA_DATA_JURISDICTION`. A stage reads it from the Worker it is about to replace, and refuses to deploy without
   the file when that Worker has one. Ending it takes an explicit `"jurisdiction": null`. The file then stays and the
@@ -170,8 +182,9 @@ application's data. And the list lags behind the writes, so a check right after 
 - **An older platform** sends nothing, and the framework reads that as no jurisdiction. It cannot refuse to start,
   because that would stop an application which upgraded before its platform, on an installation that never heard of the
   setting. So **the platform of an installation in `eu` never goes back below 0.9.0-dev.114**, the first release that
-  knows the setting. Nothing stops an operator who does it, because the older release cannot be changed:
-  - Its workflow passes. It ignores the file, binds the platform's buckets without the jurisdiction, and `wrangler deploy`
+  knows the setting. The installation's workflow refuses such a pin when the file is there. A
+  workflow generated before that check does not, until `init` refreshes it, and the older release cannot be changed:
+  - Its stages pass. The release ignores the file, binds the platform's buckets without the jurisdiction, and `wrangler deploy`
     creates each missing one: new, empty and outside. In the trial that made three, for run logs, copies of mail and
     Operations payloads, and the runner's container lost its constraint. The databases stay the ones in `eu`.
   - An application last deployed under `eu` is stopped only by accident: Control reads the access document of the last
@@ -254,7 +267,7 @@ providers, which refuse the file until they have one. Everything old therefore s
   `database-export.ts` asks with `jurisdiction=none` and would answer 404 for an object in `eu`.
 - An `eu` installation cannot use a Cloudflare feature until that feature has a jurisdiction or an exception.
 - **An existing Cloudflare installation** upgrades by raising `fabrika.ref`, and nothing changes for it, because it has
-  no file. To turn the setting on, the operator re-runs `init --data-jurisdiction=eu`. That writes the file and a
+  no file, and re-running `init` adds none. To turn the setting on, the operator re-runs `init --data-jurisdiction=eu`. That writes the file and a
   workflow that also runs when only the file changes. Under an older workflow a file added by hand is read by the next run,
   but its push starts none. The console shows the setting only once Control has it. The report lists what lies outside, the
   operator writes the exceptions, and only then does the next deploy pass. The runner deploys before Control, as in
@@ -309,7 +322,8 @@ A throwaway installation of 0.9.0-dev.114 with `eu`, and two applications on it,
   needs a reason, an author and an end.
 - **Exceptions in the console.** Faster to write. Rejected: IAM and Operations deploy before Control can answer, and
   whoever deploys an application could then also excuse it.
-- **Only warn.** Rejected: a warning nobody must act on is a hint.
+- **Only warn.** Rejected: a warning nobody must act on is a hint. The end of `workers-logs` is the one exception, for the
+  reason in section 1.
 - **Refuse every old resource at once, without exceptions.** Rejected: turning the setting on would block every deploy
   of an existing installation, security fixes included, until everything moved.
 - **Let each application state it.** Rejected: the operator makes the promise, and an application could forget it.

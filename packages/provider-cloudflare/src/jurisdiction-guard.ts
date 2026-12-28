@@ -3,7 +3,7 @@
 
 import { type AppEnvironment, appEnvironmentId } from '@fabrika/auth-core'
 import { servesObjectJurisdiction } from './contract-support'
-import { type DataJurisdiction, type DataJurisdictionInForce, judgeJurisdiction } from './data-jurisdiction'
+import { type DataJurisdiction, type DataJurisdictionInForce, judgeJurisdiction, WORKERS_LOGS } from './data-jurisdiction'
 import { OBJECT_JURISDICTION_SINCE } from './jurisdiction-gate'
 import { type DeploymentNames, foreignApplication } from './platform-names'
 
@@ -13,7 +13,7 @@ export interface JurisdictionGuard {
 	readonly now: Date
 }
 
-/** Whether an exception in force lets `resource` lie outside. */
+/** Whether an exception lets `resource` lie outside. */
 export const isExcepted = ({ setting, now }: JurisdictionGuard, resource: string): boolean =>
 	judgeJurisdiction(setting, resource, null, now).kind === 'excepted'
 
@@ -21,7 +21,7 @@ export const isExcepted = ({ setting, now }: JurisdictionGuard, resource: string
 export const askedIn = (guard: JurisdictionGuard, resource: string): DataJurisdiction | null =>
 	isExcepted(guard, resource) ? null : guard.setting.jurisdiction
 
-/** What the deploy relies on: a line for each exception it used, and for those that end soon a notice as well. */
+/** What the deploy relies on: a line for each exception it used, and a notice as well for those that end soon or ended. */
 export interface JurisdictionReport {
 	readonly lines: readonly string[]
 	readonly notices: readonly string[]
@@ -33,7 +33,7 @@ export const judged = ({ setting, now }: JurisdictionGuard, found: readonly (rea
 	const refusals = verdicts.flatMap((verdict) => verdict.kind === 'refused' ? [verdict.message] : [])
 	if (refusals.length > 0) throw new Error(`cloudflare: ${refusals.join('; ')}`)
 	const lines = verdicts.flatMap((verdict) => verdict.kind === 'excepted' ? [verdict.message] : [])
-	return { lines, notices: verdicts.flatMap((verdict) => verdict.kind === 'excepted' && verdict.endsSoon ? [verdict.message] : []) }
+	return { lines, notices: verdicts.flatMap((verdict) => verdict.kind === 'excepted' && verdict.warns ? [verdict.message] : []) }
 }
 
 export interface ObjectJurisdictionInput {
@@ -74,7 +74,7 @@ export const exceptionsFor = (setting: DataJurisdictionInForce, names: Deploymen
 		exceptions: setting.exceptions.filter(({ resource }) => {
 			const [kind, name = ''] = resource.split(':', 2)
 			if (kind === 'durable_object' || kind === 'postgres') return name === own || name.startsWith(`${own}/`)
-			return kind === 'workers-logs' || (kind !== 'email' && foreignApplication(name, names) === null)
+			return kind === WORKERS_LOGS || (kind !== 'email' && foreignApplication(name, names) === null)
 		}),
 	}
 }

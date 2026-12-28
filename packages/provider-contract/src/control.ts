@@ -1012,6 +1012,8 @@ export interface ProviderJurisdictionException {
 	readonly by: string
 	readonly until: string
 	readonly state: 'inForce' | 'endsSoon' | 'ended'
+	/** Once `ended`, deploys warn and go on; absent when they are refused. */
+	readonly endOnlyWarns?: boolean
 }
 
 /** One resource of the installation and where the provider says it lies. */

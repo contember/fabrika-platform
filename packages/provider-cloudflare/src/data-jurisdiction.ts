@@ -45,6 +45,9 @@ export interface DataJurisdictionSetting {
 	readonly exceptions: readonly JurisdictionException[]
 }
 
+/** The exception that keeps Workers logs on: Cloudflare has no jurisdiction for them. */
+export const WORKERS_LOGS = 'workers-logs'
+
 /** The kinds of storage an exception names by the resource's remote name in the account. */
 const NAMED_KINDS = ['d1_database', 'r2_bucket', 'queue', 'kv_namespace', 'workflow', 'container'] as const
 
@@ -64,7 +67,7 @@ const isDeployment = (value: string): boolean => {
  * or one object of it by id after a `/`, `postgres:<app>@<env>`, `email:<provider>`, or `workers-logs`. Traces have none.
  */
 const isExceptionResource = (resource: string): boolean => {
-	if (resource === 'workers-logs') return true
+	if (resource === WORKERS_LOGS) return true
 	const colon = resource.indexOf(':')
 	if (colon === -1) return false
 	const kind = resource.slice(0, colon)
@@ -78,7 +81,7 @@ const isExceptionResource = (resource: string): boolean => {
 }
 
 /** A calendar day that exists: `Date` would read 2027-02-30 as a day in March. */
-const isDay = (value: string): boolean => {
+export const isDay = (value: string): boolean => {
 	if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
 	const time = Date.parse(`${value}T00:00:00Z`)
 	return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value)
@@ -144,10 +147,16 @@ export const exceptionState = ({ until }: JurisdictionException, now: Date): 'in
 	return left <= EXCEPTION_WARNING_DAYS * DAY_MS ? 'endsSoon' : 'inForce'
 }
 
+/**
+ * Whether the end of an exception only makes deploys warn. Without its logs a fault is hard to find, and a refused deploy
+ * could hold up the fix, so for them alone the end reminds a person and stops nothing.
+ */
+export const endOnlyWarns = (resource: string): boolean => resource === WORKERS_LOGS
+
 /** Whether a resource meets the setting; `message` is the line a deploy logs or fails with. */
 export type JurisdictionVerdict =
 	| { readonly kind: 'held' }
-	| { readonly kind: 'excepted'; readonly exception: JurisdictionException; readonly endsSoon: boolean; readonly message: string }
+	| { readonly kind: 'excepted'; readonly exception: JurisdictionException; readonly warns: boolean; readonly message: string }
 	| { readonly kind: 'refused'; readonly message: string }
 
 const place = (actual: string | null): string => actual === null ? 'in no jurisdiction' : `in the jurisdiction \`${actual}\``
@@ -171,12 +180,19 @@ export const judgeJurisdiction = (
 	}
 	const state = exceptionState(exception, now)
 	if (state === 'ended') {
-		return { kind: 'refused', message: `${outside}. Its exception ended on ${exception.until}` }
+		const ended = `${outside}. Its exception ended on ${exception.until}`
+		if (!endOnlyWarns(resource)) return { kind: 'refused', message: ended }
+		return {
+			kind: 'excepted',
+			exception,
+			warns: true,
+			message: `${ended} and stays in effect: ${exception.reason} (${exception.by}). Give it a later day or delete it in ${DATA_JURISDICTION_FILE}`,
+		}
 	}
 	return {
 		kind: 'excepted',
 		exception,
-		endsSoon: state === 'endsSoon',
+		warns: state === 'endsSoon',
 		message: `${outside}. Allowed until ${exception.until}: ${exception.reason} (${exception.by})`,
 	}
 }

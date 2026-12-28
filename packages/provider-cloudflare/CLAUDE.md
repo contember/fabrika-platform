@@ -689,7 +689,7 @@ the two forms are mutually exclusive. Each component deploys through `deployClou
   generated keys → GitHub Environment → trigger. It creates no GitHub App: the operator
   connects GitHub from the console at **Settings → Source** after install (ADR-0029), as on Zerops.
 - `scaffold.ts` — which files `<org>/fabrika-platform` carries (`templates/`: `platform.yml`, `fabrika.ref`,
-  `README.md`, `gitignore`) and the legacy two-ref migration that must stop a refresh.
+  `README.md`, `gitignore`), `data-jurisdiction.json` for a repository without `fabrika.ref` or when asked for (ADR-0113), and the legacy two-ref migration that must stop a refresh.
 - `cloudflare.ts` — CF API helpers and response schemas. `envfile.ts` — env-file resume.
 - Confirmations, console formatting, child processes, `gh`, the GitHub Environment write and the repository
   mechanics live in `@fabrika/installation-init`. This code decides only the Cloudflare-specific flow. The

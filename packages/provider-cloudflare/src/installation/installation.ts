@@ -11,6 +11,7 @@ import type { InstallationCli, InstallationCommand } from '@fabrika/provider-con
 import { resolve } from 'node:path'
 import { parseCloudflareArgs, platformComponents } from '../cli-args'
 import { deployCloudflareConfig } from '../command'
+import { printDeployResult } from '../deploy-result'
 import { cloudflareEmailProviders } from '../email'
 import { NAME_PREFIX_ENV, parseNamePrefix, platformNames } from '../platform-names'
 import type { PlatformIamTarget } from '../provider'
@@ -52,8 +53,12 @@ init prompts for nothing. Every value is a flag or the environment variable besi
   --email-provider=<name>       FABRIKA_EMAIL_PROVIDER            none, or one of: ${EMAIL_PROVIDERS}
   --email-from=<sender>         FABRIKA_EMAIL_FROM                required with a provider
   --email-from-name=<name>      FABRIKA_EMAIL_FROM_NAME           the sender's display name, optional
-  --data-jurisdiction=eu                                          keep every store of the installation and its applications
-                                                                  in the EU: writes data-jurisdiction.json to the repository
+  --data-jurisdiction=<eu|none>                                   eu keeps every store of the installation and its applications
+                                                                  in the EU: writes data-jurisdiction.json to the repository.
+                                                                  Default eu for a new repository; an existing one is left alone
+  --jurisdiction-exceptions-until=<day>                           the last day of the exceptions written there with it, for
+                                                                  Workers logs (they may lie outside the EU) and the mail
+                                                                  provider; default a year from now. After it deploys are refused
 ${EMAIL_SIGN_IN_HELP}
 init writes both every time and saves neither in the installer env file: a run that leaves one out sets its default.
 Credentials come from the environment only: CLOUDFLARE_API_TOKEN, FABRIKA_IAM_OIDC_CLIENT_SECRET (a real
@@ -129,7 +134,7 @@ const deployPlatform = async (argv: readonly string[], forceDryRun: boolean): Pr
 				...(stateNamespace === undefined || stateNamespace === '' ? {} : { stateNamespace }),
 				stateNamespaces: names.stateNamespaces,
 			})
-			console.info(`${result.appId} → ${result.env}: ${result.status}`)
+			printDeployResult(result)
 			if (result.status === 'failed') {
 				throw new Error(`${component.label} deployment failed`)
 			}

@@ -55,7 +55,7 @@
  *   bun run scripts/bootstrap.ts --dry-run                                  # plan-only — graph + every step, no CF
  */
 
-import { deployCloudflareConfig, NAME_PREFIX_ENV, parseNamePrefix } from '@fabrika/provider-cloudflare'
+import { deployCloudflareConfig, NAME_PREFIX_ENV, parseNamePrefix, printDeployResult } from '@fabrika/provider-cloudflare'
 import { installationDataJurisdiction } from '@fabrika/provider-cloudflare/installation'
 import { resolve } from 'node:path'
 
@@ -140,10 +140,7 @@ async function main(): Promise<void> {
 		...(dataJurisdiction === undefined ? {} : { dataJurisdiction }),
 	})
 
-	console.log(`\n${result.appId} → ${result.env}: ${result.status}`)
-	for (const step of result.steps) {
-		console.log(`  ${step.status.padEnd(10)} ${step.id}${step.error !== undefined ? ` — ${step.error}` : ''}`)
-	}
+	printDeployResult(result)
 	if (result.status === 'failed') {
 		process.exit(1)
 	}

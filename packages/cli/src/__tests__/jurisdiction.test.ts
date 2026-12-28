@@ -51,6 +51,14 @@ describe('fabrika platform jurisdiction', () => {
 		expect(JSON.parse(await run(ANSWER, ['--json']))).toMatchObject({ report: { jurisdiction: 'eu' } })
 	})
 
+	test('says of an ended exception whether deploys only warn', async () => {
+		const ended = { resource: 'workers-logs', reason: 'faults', by: 'Ann', until: '2027-06-30', state: 'ended' as const }
+		const files = { ...ended, resource: 'r2_bucket:prod-notes-files' }
+		const printed = await run({ ...ANSWER, report: { jurisdiction: 'eu', exceptions: [{ ...ended, endOnlyWarns: true }, files], resources: [] } })
+		expect(printed).toContain('exception workers-logs ended 2027-06-30, deploys only warn: faults (Ann)')
+		expect(printed).toContain('exception r2_bucket:prod-notes-files ended 2027-06-30: faults (Ann)')
+	})
+
 	test('says when the provider cannot tell, and refuses an unknown argument', async () => {
 		expect(await run({ ...ANSWER, report: null })).toBe('the cloudflare provider cannot tell where the data lies')
 		await expect(run(ANSWER, ['--fix'])).rejects.toThrow('Unknown argument: --fix')

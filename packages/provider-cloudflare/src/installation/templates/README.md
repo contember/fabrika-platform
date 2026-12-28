@@ -126,7 +126,8 @@ done
 ## Where the data lies
 
 `data-jurisdiction.json` in the root of this repository holds the installation and every application it deploys to one
-place. `fabrika platform init --data-jurisdiction=eu` writes it, and every stage reads it:
+place. `fabrika platform init` writes it for a new installation, unless `--data-jurisdiction=none` declines it, and for an
+existing one only with `--data-jurisdiction=eu`. Every stage reads it:
 
 ```json
 {
@@ -134,7 +135,7 @@ place. `fabrika platform init --data-jurisdiction=eu` writes it, and every stage
 	"exceptions": [
 		{
 			"resource": "workers-logs",
-			"reason": "needed to find faults",
+			"reason": "Needed to find faults. Cloudflare may store Workers logs outside the EU",
 			"by": "the operator's name",
 			"until": "2027-06-30"
 		}
@@ -143,9 +144,19 @@ place. `fabrika platform init --data-jurisdiction=eu` writes it, and every stage
 ```
 
 It promises that the data is **stored** in the EU, not that everything is processed there. A store outside, a
-configured mail provider (`email:<provider>`) and Workers logs (`workers-logs`) each need an exception. After its `until`
-day the deploy that needs it is refused. Without `workers-logs` the logs are off, and traces are always off. Nothing is
-moved. To end the setting, state `"jurisdiction": null` once a run of the workflow has succeeded with it, and keep the
+configured mail provider (`email:<provider>`) and Workers logs (`workers-logs`) each need an exception; `init` writes these
+two. **Workers logs may lie outside the EU**, because Cloudflare keeps them in no jurisdiction. Traces are always off.
+Nothing is moved.
+
+An application on Postgres needs an exception of its own, and so does one with a KV namespace. One on a framework older than
+0.9.0-dev.114 cannot keep its objects in `eu`, and its deploy is refused. Each refusal names the exception it asks for.
+
+From 30 days before an exception's `until` day every deploy that needs it warns. After it those deploys are refused
+until the exception gets a later day or is deleted. What runs keeps running. `workers-logs` alone never refuses: after its
+day every deploy, the applications' included, and the console warn, and the logs stay on. Give it a later day, or delete
+it: without `workers-logs` the logs go off with each Worker's next deploy.
+
+Before the first deploy the file may simply be deleted. After it, to end the setting, state `"jurisdiction": null` and keep the
 file: the control plane reads from it that stores left inside may still exist, and a stage without it is refused.
 
 ## Routine redeploy or version bump
