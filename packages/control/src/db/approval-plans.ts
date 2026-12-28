@@ -1,4 +1,5 @@
-import type { SqlDatabase } from '@fabrika/platform'
+import { ID_SET, idSet, type SqlDatabase } from '@fabrika/platform'
+import { planCoordinateLockStatement } from './coordinate-lock'
 import { firstRow } from './returning'
 
 export type ApprovalPlanRowState = 'pending' | 'approved' | 'rejected' | 'revoked'
@@ -239,9 +240,9 @@ export class ApprovalPlanRepository {
 		if (reviewIds.length === 0) return new Set()
 		const { results } = await this.db
 			.prepare(
-				`SELECT review_id FROM approval_plan_github_reviews WHERE app_id = ? AND env = ? AND review_id IN (${reviewIds.map(() => '?').join(', ')})`,
+				`SELECT review_id FROM approval_plan_github_reviews WHERE app_id = ? AND env = ? AND review_id IN (${ID_SET})`,
 			)
-			.bind(appId, env, ...reviewIds)
+			.bind(appId, env, idSet(reviewIds))
 			.all<{ review_id: string }>()
 		return new Set(results.map((row) => row.review_id))
 	}
@@ -390,6 +391,8 @@ export class ApprovalPlanRepository {
 	async revoke(id: string, by: { readonly id: string; readonly label: string }): Promise<boolean> {
 		const now = this.now()
 		const results = await this.db.batch<{ id: string }>([
+			// A publication locks the same entries, in another order: whoever holds the environment first goes first.
+			planCoordinateLockStatement(this.db, id),
 			this.db
 				.prepare(`UPDATE approval_plans SET state = 'revoked', revoked_by_id = ?, revoked_by_label = ?, revoked_at = ?, updated_at = ?
 				WHERE id = ? AND state = 'approved' RETURNING id`)
@@ -400,7 +403,7 @@ export class ApprovalPlanRepository {
 					AND EXISTS (SELECT 1 FROM approval_plans WHERE approval_plans.id = ? AND approval_plans.state = 'revoked')`)
 				.bind(id, id),
 		])
-		return (results[0]?.results.length ?? 0) > 0
+		return (results[1]?.results.length ?? 0) > 0
 	}
 
 	private async changed(sql: string, values: (string | number | null)[]): Promise<boolean> {

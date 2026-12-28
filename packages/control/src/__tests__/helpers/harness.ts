@@ -3,6 +3,7 @@
 // capabilities run exactly as they do over D1. Nothing here mocks the modules under test — the SQL
 // runs against the real schema.
 
+import { refuseOverD1Limit } from '@fabrika/platform/testing'
 import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -33,6 +34,7 @@ class TestD1PreparedStatement implements D1PreparedStatement {
 	constructor(private readonly db: Database, private readonly sql: string) {}
 
 	bind(...values: unknown[]): D1PreparedStatement {
+		refuseOverD1Limit(values)
 		const next = new TestD1PreparedStatement(this.db, this.sql)
 		next.params = values.map((v) => toBinding(v))
 		return next

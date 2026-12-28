@@ -25,6 +25,9 @@ lifecycle stay in `CLAUDE.md`.
   upserts / `Vault.putSecret` omit `created_at` and rely on the DDL default, which is `unixepoch()`
   on SQLite and `FLOOR(EXTRACT(EPOCH FROM now()))` in `migrations-postgres/`. Never write
   `unixepoch()` in a STATEMENT.
+- **A list that can grow binds as ONE value.** D1 binds at most 100 values to a statement, and neither SQLite nor
+  Postgres shares that limit. Write `id IN (${ID_SET})` and bind `idSet(ids)` (`@fabrika/platform`) instead of one `?`
+  per id: the statement stays whole, so a batch stays atomic. The test stand-ins for D1 refuse the 101st value.
 - **A column a row shape types `number` must be `INTEGER` (int4) in Postgres.** Bun decodes
   `int8`/`numeric` as a STRING by column-type OID, so a BIGINT silently changes the row shape. The
   one exception is `deploy_locks.expires_at` (and the `jobs` table's two stamps): unix MILLISECONDS,

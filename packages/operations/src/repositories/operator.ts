@@ -1,5 +1,5 @@
 import type { IssueStatus } from '@fabrika/operations-contract'
-import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
+import { ID_SET, idSet, type SqlDatabase, uuidv7 } from '@fabrika/platform'
 import type { ReleaseRow } from './artifacts.js'
 import type { IssueRow } from './issue-row.js'
 import { issueRow } from './issue-row.js'
@@ -88,11 +88,10 @@ export class OperatorRepository {
 
 	async ensureIssueIds(sourceIds: readonly string[]): Promise<void> {
 		if (sourceIds.length === 0) return
-		const placeholders = sourceIds.map(() => '?').join(', ')
 		const { results } = await this.db
 			.prepare(`SELECT source_id, fingerprint FROM issues
-				WHERE id IS NULL AND source_id IN (${placeholders})`)
-			.bind(...sourceIds)
+				WHERE id IS NULL AND source_id IN (${ID_SET})`)
+			.bind(idSet(sourceIds))
 			.all<{ source_id: string; fingerprint: string }>()
 		if (results.length === 0) return
 		await this.db.batch(
@@ -116,8 +115,7 @@ export class OperatorRepository {
 	}): Promise<IdentifiedOperatorIssueRow[]> {
 		if (input.sourceIds.length === 0) return []
 		await this.ensureIssueIds(input.sourceIds)
-		const placeholders = input.sourceIds.map(() => '?').join(', ')
-		const conditions = [`issue.source_id IN (${placeholders})`, 'issue.id IS NOT NULL', 'issue.merged_into IS NULL']
+		const conditions = [`issue.source_id IN (${ID_SET})`, 'issue.id IS NOT NULL', 'issue.merged_into IS NULL']
 		const values: SqlBindValue[] = []
 		const countConditions = [
 			'occurrence.source_id = issue.source_id',
@@ -128,7 +126,7 @@ export class OperatorRepository {
 			countConditions.push('occurrence.received_at >= ?')
 			values.push(input.since)
 		}
-		values.push(...input.sourceIds)
+		values.push(idSet(input.sourceIds))
 		if (input.status !== undefined) {
 			conditions.push('issue.status = ?')
 			values.push(input.status)
@@ -190,7 +188,6 @@ export class OperatorRepository {
 	}): Promise<OperatorIssueTrendRow[]> {
 		if (input.issues.length === 0) return []
 		const width = Math.max(1, Math.floor((input.until - input.since) / input.buckets))
-		const placeholders = input.issues.map(() => '?').join(', ')
 		const { results } = await this.db
 			.prepare(`SELECT selected.id AS issue_id, CAST((occurrence.received_at - ?) / ? AS INTEGER) AS bucket, COUNT(*) AS count
 				FROM occurrences occurrence
@@ -198,7 +195,7 @@ export class OperatorRepository {
 					ON occurrence_issue.source_id = occurrence.source_id
 					AND occurrence_issue.fingerprint = occurrence.fingerprint
 				JOIN issues selected
-					ON selected.id IN (${placeholders})
+					ON selected.id IN (${ID_SET})
 					AND selected.source_id = occurrence.source_id
 					AND (
 						(selected.merged_into IS NULL AND COALESCE(occurrence_issue.merged_into, occurrence_issue.fingerprint) = selected.fingerprint)
@@ -206,7 +203,7 @@ export class OperatorRepository {
 					)
 				WHERE occurrence.applied_at IS NOT NULL AND occurrence.received_at >= ? AND occurrence.received_at <= ?
 				GROUP BY selected.id, bucket ORDER BY selected.id, bucket`)
-			.bind(input.since, width, ...input.issues.map((issue) => issue.id), input.since, input.until)
+			.bind(input.since, width, idSet(input.issues.map((issue) => issue.id)), input.since, input.until)
 			.all<{ issue_id: string; bucket: number | string; count: number | string }>()
 		return results.map((row) => ({
 			issue_id: row.issue_id,
@@ -223,9 +220,8 @@ export class OperatorRepository {
 		assignee?: { kind: 'principal'; id: string } | { kind: 'none' }
 	}): Promise<{ status: IssueStatus; count: number }[]> {
 		if (input.sourceIds.length === 0) return []
-		const placeholders = input.sourceIds.map(() => '?').join(', ')
-		const conditions = [`source_id IN (${placeholders})`, 'id IS NOT NULL', 'merged_into IS NULL']
-		const values: SqlBindValue[] = [...input.sourceIds]
+		const conditions = [`source_id IN (${ID_SET})`, 'id IS NOT NULL', 'merged_into IS NULL']
+		const values: SqlBindValue[] = [idSet(input.sourceIds)]
 		if (input.level !== undefined) {
 			conditions.push('level = ?')
 			values.push(input.level)
@@ -280,10 +276,9 @@ export class OperatorRepository {
 
 	async getIssuesByIds(ids: readonly string[]): Promise<IdentifiedOperatorIssueRow[]> {
 		if (ids.length === 0) return []
-		const placeholders = ids.map(() => '?').join(', ')
 		const { results } = await this.db
-			.prepare(this.issueSelect(`issue.id IN (${placeholders})`))
-			.bind(...ids)
+			.prepare(this.issueSelect(`issue.id IN (${ID_SET})`))
+			.bind(idSet(ids))
 			.all<OperatorIssueRow>()
 		return results.map(operatorIssueRow)
 	}
@@ -369,14 +364,13 @@ export class OperatorRepository {
 				abandoned_at: number | string | null
 			}>()
 		if (results.length === 0) return []
-		const placeholders = results.map(() => '?').join(', ')
 		const attempts = await this.db
 			.prepare(`SELECT attempt.id, attempt.notification_id, attempt.attempted_at, attempt.delivered, attempt.error_code
 				FROM notification_attempts attempt
 				JOIN notification_outbox notification ON notification.id = attempt.notification_id
-				WHERE notification.source_id = ? AND attempt.notification_id IN (${placeholders})
+				WHERE notification.source_id = ? AND attempt.notification_id IN (${ID_SET})
 				ORDER BY attempt.attempted_at DESC, attempt.id DESC`)
-			.bind(sourceId, ...results.map((row) => row.id))
+			.bind(sourceId, idSet(results.map((row) => row.id)))
 			.all<{
 				id: string
 				notification_id: string
@@ -406,13 +400,12 @@ export class OperatorRepository {
 
 	async listReleases(input: { sourceIds: readonly string[]; offset: number; limit: number }): Promise<OperatorReleaseRow[]> {
 		if (input.sourceIds.length === 0) return []
-		const placeholders = input.sourceIds.map(() => '?').join(', ')
 		const { results } = await this.db
 			.prepare(
-				this.releaseSelect(`release.source_id IN (${placeholders})`)
+				this.releaseSelect(`release.source_id IN (${ID_SET})`)
 					+ ' ORDER BY release.created_at DESC, release.id DESC LIMIT ? OFFSET ?',
 			)
-			.bind(...input.sourceIds, input.limit, input.offset)
+			.bind(idSet(input.sourceIds), input.limit, input.offset)
 			.all<OperatorReleaseRow>()
 		return results.map(operatorReleaseRow)
 	}
@@ -455,12 +448,11 @@ export class OperatorRepository {
 		const changed = input.issues.filter((issue) => issue.status !== input.status)
 		if (changed.length === 0) return [...input.issues]
 		const operationId = uuidv7(this.now())
-		const placeholders = changed.map(() => '?').join(', ')
 		const statements = [
 			this.db
 				.prepare(`UPDATE issues SET status = ?, revision = revision + 1, last_mutation_id = ?
-					WHERE id IN (${placeholders})`)
-				.bind(input.status, operationId, ...changed.map((issue) => issue.id)),
+					WHERE id IN (${ID_SET})`)
+				.bind(input.status, operationId, idSet(changed.map((issue) => issue.id))),
 			...changed.map((issue) =>
 				this.db
 					.prepare(`INSERT INTO issue_activity
