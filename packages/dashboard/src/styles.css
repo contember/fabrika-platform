@@ -184,9 +184,17 @@ body {
 	padding: 0;
 }
 
-/* What is scrolled to or takes the focus stops below the page's folded head (`useFoldedHead`) and a table's head. */
-html {
-	scroll-padding-top: calc(var(--page-head-h, 0px) + var(--strip-h) + var(--s-2));
+/* What is scrolled to or takes the focus stops below the page's folded head (`useFoldedHead`) and a table's head. Set on
+   the work itself, not as the page's scroll padding: that also holds for a control in the page's head or the rail, which
+   is always in view, and the page would jump back to show it. */
+.workspace > :not(.page-head),
+.workspace > :not(.page-head) * {
+	scroll-margin-top: calc(var(--page-head-h, 0px) + var(--strip-h) + var(--s-2));
+}
+
+/* A dialog scrolls inside itself, with neither head over it. */
+.workspace .modal * {
+	scroll-margin-top: 0;
 }
 
 body {
@@ -3267,7 +3275,7 @@ td {
 }
 
 /* A row whose cells hold more than one line reads along the first one. */
-tr:has(> td > :is(.cell-stack, .app-env-states)) > td {
+tr:has(> td > .cell-stack > :nth-child(2), > td > .app-env-states) > td {
 	vertical-align: baseline;
 }
 
@@ -3570,7 +3578,8 @@ thead th {
 	padding-block: 0;
 	border-bottom: none;
 	background: var(--strip);
-	box-shadow: inset 0 -1px 0 var(--strip-rule);
+	/* The second one covers the seam to the next cell, which shows where a page is drawn scaled down. */
+	box-shadow: inset 0 -1px 0 var(--strip-rule), 1px 0 0 var(--strip);
 	font-size: var(--t-xs);
 	font-weight: 600;
 	color: var(--engrave);
