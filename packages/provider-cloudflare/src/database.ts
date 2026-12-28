@@ -158,7 +158,7 @@ export async function deleteHyperdriveConfig(
 }
 
 const NOT_FOUND = 404
-const deleteAnswerSchema = z.object({ success: z.boolean(), errors: z.array(z.object({ code: z.number().optional() })).optional() })
+const deleteAnswerSchema = z.object({ success: z.boolean(), errors: z.array(z.object({ code: z.number().optional() })).nullish() })
 
 /**
  * Create (POST) or replace (PUT) the Hyperdrive config `name` over `origin`, with caching disabled, then read it back.

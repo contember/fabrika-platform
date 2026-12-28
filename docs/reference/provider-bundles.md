@@ -884,9 +884,10 @@ so an application Worker under a new name would start with an empty object. The 
 fronts (its `APP` binding): when that Worker still exists, belongs to this environment, and binds the application's object
 (`FABRIKA_APPLICATION`) without a Hyperdrive database (`FABRIKA_DATABASE`), a deploy under another name is refused before
 any resource, naming both. Keep the old name in `resources`, or delete the old Worker first when its data is not needed.
-An environment that was renamed before this rule runs in the new Worker, with its earlier data still in the old one: to
-return to the old name, first make sure that the new Worker holds nothing to keep, then delete it and deploy. A
-stateless Worker, one on Postgres and one that no longer exists may be renamed.
+The deploy reads the old name from the environment's proxy, so do not delete the proxy Worker before a rename: without it
+nothing is refused. An environment that was renamed before this rule runs in the new Worker, with its earlier data still
+in the old one: to return to the old name, first make sure that the new Worker holds nothing to keep, then delete it and
+deploy. A stateless Worker, one on Postgres and one that no longer exists may be renamed.
 
 oblaka adopts an existing D1 database, R2 bucket or queue by its name when the deployment's own state has no record of
 it, so before provisioning an application deploy also refuses each D1 database, KV namespace, R2 bucket or queue it

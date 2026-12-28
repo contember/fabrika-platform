@@ -127,6 +127,8 @@ jobs:
       FABRIKA_TEST_S3_ACCESS_KEY_ID: fabrika-test
       FABRIKA_TEST_S3_SECRET_ACCESS_KEY: fabrika-test-secret
       FABRIKA_TEST_S3_REGION: us-east-1
+      # The runner image's own server. Naming it makes an image without one fail the suites that run it, not skip them.
+      FABRIKA_TEST_POSTGRES_BIN: /usr/lib/postgresql/18/bin
     steps:
       - uses: actions/checkout@v6
 
