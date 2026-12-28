@@ -240,6 +240,8 @@ starts, described first. The rest of the table records how the platform's own st
   object and bucket, which it only read. From that deploy on the new object may hold writes, so nothing goes back by itself
   and a recovery goes forward. Before that line a move with no progress for about an hour (twelve passes) goes back too;
   past it, it waits for the object to answer.
+- **A deploy back that ended before it changed anything** is tried again by the move's next passes, twelve at most: the
+  runner may have had no container for it, and the environment is closed meanwhile.
 - **A deploy back that fails** leaves traffic on the empty object, which stays shut: until the move is recovered,
   maintenance may close the environment and may not open it, not even for reads.
 - **The exceptions stay until the move is done**: a move starts only while exceptions let both the object and the old
