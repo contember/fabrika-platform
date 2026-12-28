@@ -39,7 +39,7 @@ export class CallerSource {
 	#started = false
 	#reads = 0
 	readonly #listeners = new Set<() => void>()
-	readonly #person = new PagePerson()
+	readonly person = new PagePerson()
 
 	constructor(private readonly url: string, private readonly fetch: RpcFetch) {}
 
@@ -74,8 +74,9 @@ export class CallerSource {
 
 	async #load(): Promise<void> {
 		const read = ++this.#reads
-		const learned = this.#person.begins()
-		const state = await this.#read()
+		const learned = this.person.begins()
+		// One that never ends would keep the page from asking again.
+		const state = await this.#read(read === 1 ? undefined : AbortSignal.timeout(ANSWER_MS))
 		learned(documentOf(state))
 		if (read === this.#reads) this.#publish(state)
 	}
@@ -86,7 +87,7 @@ export class CallerSource {
 	 */
 	async whose(): Promise<WhosePage> {
 		const read = this.#reads
-		const learned = this.#person.asks()
+		const learned = this.person.asks()
 		const state = await this.#read(AbortSignal.timeout(ANSWER_MS))
 		const whose = learned(documentOf(state))
 		if ((whose === 'same' || whose === 'signed in') && read === this.#reads) {
@@ -190,6 +191,7 @@ function fabrika(clients: readonly object[], spa: string, fetch: RpcFetch): Fabr
 			store.wipe()
 			caller.wipe()
 		},
+		another: () => caller.person.another(),
 		drop: (key) => store.drop(key),
 		whose: () => caller.whose(),
 		named: (again) => caller.refresh(again),
