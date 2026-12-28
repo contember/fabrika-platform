@@ -2,6 +2,7 @@
 // The language a page may leave for its proxy's next sign-in bounce (ADR-0077).
 export { isLocale, type Locale, LOCALE_COOKIE, LOCALES } from '@fabrika/auth-core'
 export { type PageCaller, parsePageCaller } from './caller'
+export { connectLive, type ConnectLiveOptions, type PageConnection } from './connect-live'
 export {
 	type AttachmentProcedure,
 	type CallOptions,
@@ -27,6 +28,7 @@ export {
 	type ResultOf,
 	type RpcMountName,
 } from './contract'
+export type { LiveState, LiveStatus } from './live'
 export { rememberSignInLocale } from './locale'
 export { shareKey } from './share'
 export { type BounceOption, RpcError, type RpcFetch } from './transport'

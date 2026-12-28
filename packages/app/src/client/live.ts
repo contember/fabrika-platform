@@ -73,11 +73,14 @@ export interface LiveClock {
 /** What the page shows, as the connection may touch it. */
 export interface LiveQueries {
 	/**
-	 * Reads what the page shows again, behind the view; true when all of it was answered. `again` reads also what a
-	 * missing sign-in refused.
+	 * Reads what the page shows again, behind the view; true when all of it was answered. A refusal is an answer, and takes
+	 * away what it refuses. `again` reads also what a missing sign-in refused.
 	 */
 	refresh(again: boolean): Promise<boolean>
-	/** Drops everything the page read, and asks again for what it shows. */
+	/**
+	 * Drops everything the page read, and asks again for what it shows. The person may read none of it any more, so an
+	 * answer to a request from before must not bring it back.
+	 */
 	wipe(): void
 }
 
