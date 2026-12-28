@@ -19,10 +19,8 @@ export interface WorkerdServer {
 /** Bundle a module for a Worker with `bun build`; inside `bun test` the API resolves no workspace package. */
 export function bundleWorker(entry: string, options: { readonly define?: Readonly<Record<string, string>> } = {}): string {
 	const defines = Object.entries(options.define ?? {}).flatMap(([name, value]) => ['--define', `${name}=${value}`])
-	const run = Bun.spawnSync(['bun', 'build', entry, '--target', 'browser', '--external', 'node:*', '--external', 'cloudflare:*', ...defines], {
-		stdout: 'pipe',
-		stderr: 'pipe',
-	})
+	const target = ['--target', 'browser', '--conditions', 'workerd', '--external', 'node:*', '--external', 'cloudflare:*']
+	const run = Bun.spawnSync(['bun', 'build', entry, ...target, ...defines], { stdout: 'pipe', stderr: 'pipe' })
 	if (run.exitCode !== 0) throw new Error(`${entry} did not bundle: ${run.stderr.toString()}`)
 	return run.stdout.toString()
 }
@@ -39,7 +37,8 @@ export async function serveWorkerd(files: Readonly<Record<string, string>>): Pro
 		for await (const chunk of stream) output += decoder.decode(chunk, { stream: true })
 	})
 	const stop = async () => {
-		process.kill()
+		// It would wait for its open connections otherwise.
+		process.kill('SIGKILL')
 		await process.exited
 		await Promise.all(reads)
 		await rm(dir, { recursive: true, force: true })

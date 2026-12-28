@@ -11,7 +11,9 @@ import type { LeaseFence, Session } from '@fabrika/db/framework'
 import { timingSafeEqual } from 'node:crypto'
 import type { ContractWorker } from './cloudflare.js'
 import { ALARM_RETRY_MS, ALARM_SLACK_MS, type ImplementationLoader, runScheduled, TICK_HEADER } from './cloudflare/application.js'
+import { proxySecretOf } from './cloudflare/bindings.js'
 import { assertObjectJurisdiction } from './cloudflare/jurisdiction.js'
+import { withLiveSocket } from './cloudflare/live.js'
 import {
 	JOB_ATTEMPT_CONNECTIONS,
 	JOB_ATTEMPTS_PER_ALARM,
@@ -27,7 +29,7 @@ import {
 	WAKE_DELAY_HEADER,
 	WAKE_PATH,
 } from './cloudflare/postgres-runtime.js'
-import { proxySecretOf, selectionOf, staticsOf, staticWarnings } from './cloudflare/worker.js'
+import { selectionOf, staticsOf, staticWarnings } from './cloudflare/worker.js'
 import type { ContractApp, WorkerSelection } from './implement/boot.js'
 import { maintenanceRefusal, REQUEST_ID_HEADER } from './implement/dispatch.js'
 import { proxySecretDigest } from './implement/hop.js'
@@ -38,6 +40,7 @@ export { HYPERDRIVE_CLIENT_MAX } from '@fabrika/db/hyperdrive'
 export { markProductionProcess } from '@fabrika/db/production'
 export type { CloudflareExecutionContext, CloudflareScheduledController, ContractWorker } from './cloudflare.js'
 export type { ImplementationLoader } from './cloudflare/application.js'
+export { FabrikaLiveObject, type LiveObjectSocket, type LiveObjectState } from './cloudflare/live.js'
 export {
 	connectHyperdrive,
 	POSTGRES_ALARM_REFRESH_MS,
@@ -127,7 +130,7 @@ export function createPostgresContractWorker(load: ImplementationLoader, options
 				redirect: 'manual',
 			})
 			try {
-				return await event.run(() => app.fetch(served, event.exec))
+				return await withLiveSocket(request, await event.run(() => app.fetch(served, event.exec)), env)
 			} finally {
 				exec.waitUntil(finish(event, env, () => wakeAt))
 			}

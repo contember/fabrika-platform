@@ -5,10 +5,12 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { readAppAgentSkill, renderAgentsFile } from '../../packages/app/src/agent-skill'
 import { OBJECT_JURISDICTION_SINCE } from '../../packages/provider-cloudflare/src/jurisdiction-gate'
+import { LIVE_SINCE } from '../../packages/provider-cloudflare/src/live-gate'
 import { POSTGRES_DATABASE_SINCE, STORAGE_FIELD_SINCE } from '../../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../../packages/provider-cloudflare/src/service-gate'
 import {
 	assertBumpForward,
+	assertLiveGate,
 	assertMigrationBookmarkGate,
 	assertObjectJurisdictionGate,
 	assertPackedImports,
@@ -23,6 +25,7 @@ import {
 	bumpedManifest,
 	entryImportSmoke,
 	exampleAgentsFile,
+	LIVE_CLASS_MARKERS,
 	LOCAL_INSTALL_FILE,
 	LOCAL_TARBALL_DIRECTORY,
 	localInstallBlock,
@@ -268,6 +271,39 @@ describe('command line', () => {
 	test('takes the version a bump sets only from --tag, never from the environment or the checked-out tag', async () => {
 		await expect(parseOptions(['bump'])).rejects.toThrow('bump needs the next release: --tag=v1.2.3')
 		expect((await parseOptions(['bump', '--tag=v0.4.3'])).version).toBe('0.4.3')
+	})
+})
+
+describe('the live gate (ADR-0105)', () => {
+	const tree = (files: Readonly<Record<string, string>>): SourceReader => async (path) => files[path] ?? null
+	const holding = (markers: typeof LIVE_CLASS_MARKERS): SourceReader =>
+		tree(Object.fromEntries(markers.map(({ path }) => [path, markers.filter((marker) => marker.path === path).map(({ text }) => text).join('\n')])))
+	const gate = LIVE_SINCE
+	const assert = (version: string, source: SourceReader, gateSource: SourceReader | null = null) =>
+		assertLiveGate({ tag: `v${version}`, version, gate, source, gateSource })
+
+	test("this checkout's framework source exports the hub's class from both entries", async () => {
+		const root = join(import.meta.dir, '..', '..')
+		const checkout: SourceReader = async (path) => {
+			const file = Bun.file(join(root, path))
+			return (await file.exists()) ? await file.text() : null
+		}
+		await expect(assert(gate, checkout)).resolves.toBeUndefined()
+	})
+
+	test('a release at or above the gate without one of them is refused; one below needs none', async () => {
+		for (const dropped of LIVE_CLASS_MARKERS) {
+			const partial = holding(LIVE_CLASS_MARKERS.filter((marker) => marker !== dropped))
+			await expect(assert(gate, partial)).rejects.toThrow(`${dropped.path}: ${dropped.text}`)
+		}
+		await expect(assert('1.0.0', holding(LIVE_CLASS_MARKERS))).resolves.toBeUndefined()
+		await expect(assert('0.9.0-dev.114', holding([]))).resolves.toBeUndefined()
+	})
+
+	test('a gate that names a release already tagged without them is refused', async () => {
+		await expect(assert('0.9.0-dev.114', holding(LIVE_CLASS_MARKERS), holding([]))).rejects.toThrow(
+			`the live gate ${gate} names a release already tagged without the live connections' class`,
+		)
 	})
 })
 
