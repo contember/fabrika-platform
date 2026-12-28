@@ -326,12 +326,22 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		changes.add(subjectOf('dimension', name), ...opaqueRootChange(name, baseline, candidate))
 	}
 	compareKeyed(changes, 'action', record(baseline.actions), record(candidate.actions), {
-		added: (name) => `New action \`${name}\`${candidate.relationActions?.includes(name) === true ? ', held through a relation only' : ''}`,
+		added: (name) =>
+			`New action \`${name}\`${candidate.relationActions?.includes(name) === true ? ', held through a relation only' : ''}${
+				candidate.consentActions?.includes(name) === true ? ', which an agent holds only when a person allows it by name' : ''
+			}`,
 		removed: (name) => `Action \`${name}\` is removed`,
-		changed: () => [],
+		// The words of a marked action are what a person consents to on IAM's page.
+		changed: (name, before, after) =>
+			candidate.consentActions?.includes(name) !== true || before === after
+				? []
+				: ruled('action.label', [neutral(`Action \`${name}\`, which a person allows by name, is now labelled ${quoted(after)}, not ${quoted(before)}`)]),
 	})
 	for (const [name, line] of heldChanges(baseline, candidate)) {
 		changes.add(subjectOf('action', name), ...ruled('action.held', [line]))
+	}
+	for (const [name, line] of consentChanges(baseline, candidate)) {
+		changes.add(subjectOf('action', name), ...ruled('action.consent', [line]))
 	}
 	compareKeyed(changes, 'role', record(baseline.roles), record(candidate.roles), {
 		added: (name, role) => `New role \`${name}\` with ${listOf(role.grants, 'no actions')}`,
@@ -2460,6 +2470,26 @@ function heldChanges(baseline: ContractArtifact, candidate: ContractArtifact): [
 				`Action \`${action}\` is no longer held through a relation only: the application's administrators hold it, and a grant may give it to anyone`,
 			)
 		return [[action, line]]
+	})
+}
+
+/**
+ * The actions of both contracts that change whether an agent's grant must name them (ADR-0109). One that need not be named
+ * any more is in every grant that names no action, but for those given while it had to be named, which say that they lack it.
+ */
+function consentChanges(baseline: ContractArtifact, candidate: ContractArtifact): [action: string, line: Line][] {
+	const before = baseline.consentActions ?? []
+	const after = candidate.consentActions ?? []
+	return Object.keys(candidate.actions).filter((action) => Object.hasOwn(baseline.actions, action)).flatMap((action): [string, Line][] => {
+		if (before.includes(action) === after.includes(action)) return []
+		return [[
+			action,
+			after.includes(action)
+				? narrowing(`Action \`${action}\` is held by an agent only when a person allows it by name: an agent whose grant names no action loses it`)
+				: widening(
+					`Action \`${action}\` no longer has to be allowed by name: an agent whose grant names no action holds it for its person, unless the grant was given while the name was asked for`,
+				),
+		]]
 	})
 }
 

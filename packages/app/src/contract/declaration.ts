@@ -10,6 +10,8 @@ export interface ContractDeclaration<S> {
 	readonly actions: Readonly<Record<string, string>>
 	/** The names of the actions held through a relation only; absent without any. */
 	readonly relationActions?: readonly string[]
+	/** The names of the actions a grant to an agent must name; absent without any. */
+	readonly consentActions?: readonly string[]
 	readonly roles: Readonly<Record<string, RoleDeclaration>>
 	/** The vocabulary's relations, by name; absent without any. */
 	readonly relations?: Readonly<Record<string, { readonly dimension: string }>>

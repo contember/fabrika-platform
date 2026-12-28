@@ -100,6 +100,7 @@ import { z } from 'zod/v4'
 import { isSecretVariableName } from '../jobs/scrub'
 import { CONTRACT_APP_ID_PATTERN as APP_ID } from './app-id'
 import { contractArtifactSchema, relayNesting, RESERVED_FILE_KIND_PREFIX } from './artifact-schema'
+import { consentActionProblems } from './consent-actions'
 import {
 	type AccessDeclaration,
 	type Builder,
@@ -265,6 +266,7 @@ class ArtifactBuilder {
 		}
 		const actions = this.#actions()
 		const relationActions = [...new Set(contract.relationActions ?? [])].sort()
+		const consentActions = [...new Set(contract.consentActions ?? [])].sort()
 		const dimensions = this.#dimensions()
 		const relations = this.#relations()
 		const roles = this.#roles()
@@ -323,6 +325,7 @@ class ArtifactBuilder {
 			dimensions,
 			actions,
 			...(relationActions.length === 0 ? {} : { relationActions }),
+			...(consentActions.length === 0 ? {} : { consentActions }),
 			roles,
 			...(Object.keys(relations).length === 0 ? {} : { relations }),
 			mounts,
@@ -350,7 +353,7 @@ class ArtifactBuilder {
 			...(Object.keys(tokens).length === 0 ? {} : { tokens }),
 			...(Object.keys(this.#mcpTools).length === 0 ? {} : { mcpTools: this.#mcpTools }),
 		}
-		for (const { where, problem } of [...relationActionProblems(artifact), ...signOutProblems(artifact)]) {
+		for (const { where, problem } of [...relationActionProblems(artifact), ...consentActionProblems(artifact), ...signOutProblems(artifact)]) {
 			this.#problem(where, problem)
 		}
 		if (owned) {

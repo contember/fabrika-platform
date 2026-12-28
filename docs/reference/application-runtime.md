@@ -1776,6 +1776,13 @@ get: r.query({
 - **The proxy's log.** A refused call is a `deny` line as the same request sent directly is, with the method and path of the
   procedure, the tool, the grant and the reason, which the client is not told. A 429 is a line of its own.
 - **In a test**, `kit.fetch` of `/mcp` with the token of `kit.agentGrant` is answered by the same service.
+- **An action an agent holds only by name**: `'finance.read': { label: 'Read finances', consent: 'explicit' }` in the
+  vocabulary, beside `held: 'relation'` or without it. A person's grant to an agent, or to another OAuth client, holds it
+  only when the grant names it: `read` alone does not, and neither does a pattern of a client's scope (`finance.*`, `*`).
+  Its tools and endpoints are then outside the grant. The person holds the action as before. IAM applies the rule at every
+  exchange, to grants given before the mark too. A grant given without the action does not get it when the mark goes. `kit.agentGrant` and the approval follow it: asking for the name narrows
+  and no longer asking widens (`action.consent`). The build refuses the mark on an action longer than an agent's grant can
+  name (193 characters).
 - **The approval** shows a new tool as a widening with its whole description, the names and texts of its input and the
   origins and services it calls, a changed one as a line that widens nothing, and a removed one as a narrowing. A new tool
   and a changed one belong to the category `off-road`, so a protected environment waits for them by default.

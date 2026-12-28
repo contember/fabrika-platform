@@ -207,6 +207,50 @@ for (
 	})
 }
 
+describe('a tool of an action that asks to be named', () => {
+	const office = defineApp(defineVocabulary({
+		app: 'office',
+		dimensions: {},
+		actions: { 'work.read': 'Read work', 'finance.read': { label: 'Read finances', consent: 'explicit' } },
+		roles: { member: { grants: ['work.read', 'finance.read'] } },
+	}))
+	const Total = z.strictObject({ total: z.number() })
+	const books = office.group({ callers: ['human', 'agent'] }, (r) => ({
+		tasks: r.query({ output: Total, access: { action: 'work.read', app: true }, mcp: { name: 'count_tasks', description: 'Counts the tasks.' } })
+			.handle(() => ({ total: 3 })),
+		money: r.query({ output: Total, access: { action: 'finance.read', app: true }, mcp: { name: 'sum_money', description: 'Sums the invoices.' } })
+			.handle(() => ({ total: 100 })),
+	}))
+	const kit = testKit(serve(office.contract((c) => ({ api: c.rpc('/api', { books }) })), { database: null }))
+	const person = kit.testCaller([{ role: 'member' }])
+	const ask = async (token: string, method: string, params: Record<string, unknown>): Promise<ToolAnswer> => {
+		const answer = await kit.fetch(`${kit.origin}/mcp`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` },
+			body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+		})
+		return await answer.json()
+	}
+	const money = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
+	const direct = async (token: string): Promise<number> =>
+		(await kit.fetch(`${kit.origin}/api/books.money`, { ...money, headers: { ...money.headers, Authorization: `Bearer ${token}` } })).status
+
+	test('is neither listed nor called, nor its endpoint, for a grant that names no action', async () => {
+		const { token } = await kit.agentGrant(person, { scope: 'read' })
+		expect((await ask(token, 'tools/list', {})).result?.tools?.map((tool) => tool.name)).toEqual(['count_tasks'])
+		expect((await ask(token, 'tools/call', { name: 'sum_money', arguments: {} })).error?.code).toBe(-32602)
+		expect(await direct(token)).toBe(403)
+	})
+
+	test('is served to a grant that names it, and to the person as before', async () => {
+		const { token } = await kit.agentGrant(person, { scope: 'read', actions: ['finance.read'] })
+		expect((await ask(token, 'tools/list', {})).result?.tools?.map((tool) => tool.name)).toEqual(['sum_money'])
+		expect((await ask(token, 'tools/call', { name: 'sum_money', arguments: {} })).result?.structuredContent).toEqual({ total: 100 })
+		expect(await direct(token)).toBe(200)
+		expect((await kit.browser(person)(`${kit.origin}/api/books.money`, money)).status).toBe(200)
+	})
+})
+
 describe('the ctx of a tool', () => {
 	const desk = defineApp(
 		defineVocabulary({ app: 'desk', dimensions: {}, actions: { 'desk.read': 'Read' }, roles: { member: { grants: ['desk.read'] } } }),

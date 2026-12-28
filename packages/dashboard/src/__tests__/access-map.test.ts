@@ -114,6 +114,12 @@ describe('the access map in the console', () => {
 		expect(section(environment('prod', MAP))).not.toContain(words)
 	})
 
+	test('an action an agent holds only by name says so, and no other action does', () => {
+		const words = 'an agent holds it only when its person allows it by name'
+		expect(section(environment('prod', { ...MAP, actions: [{ ...READ, consent: 'explicit' }, WRITE] }))).toContain(words)
+		expect(section(environment('prod', MAP))).not.toContain(words)
+	})
+
 	test('an endpoint only a live session reaches says that no key calls it, and no other endpoint does', () => {
 		const words = 'on note · people signed in to a browser, never with their own key'
 		const live: AccessMapActionDto = {

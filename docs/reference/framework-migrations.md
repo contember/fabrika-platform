@@ -318,6 +318,13 @@ outsiders with `untrusted()` ([ADR-0109](../decisions/0109-declared-procedures-a
 upgrade the platform first. An application that declares no tool sees no change, and its contract keeps its digest. A
 group that lists `agent` also has `ctx.via`: `'mcp'` when the agent called a tool, `'http'` otherwise.
 
+From the same release an action may be declared `{ label, consent: 'explicit' }`, so an agent holds it only when its person
+allowed it by name ([the device grant](cli-device-grant.md#an-application-environment)). Upgrade the platform, IAM included,
+then raise the pin, then mark the action: an older IAM refuses the schema. **Marking an action that is deployed takes it
+from every agent whose grant names no action**, within five minutes of the deploy; those people approve a new grant that
+names it. A registered client whose scope names the action needs a new sign-in too, where the person checks it. An
+application that marks none sees no change.
+
 A webhook's `bind`, `unbind` and `setSecret` now refuse a `Ref` held through a relation, a member reveal or a secondary
 path (`conditional_binding`): bind with a `Ref` an IAM grant holds.
 

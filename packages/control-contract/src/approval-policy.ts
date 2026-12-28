@@ -71,6 +71,7 @@ export function changeCategories(change: CategorizedChange): ApprovalCategory[] 
 		case 'role.grants':
 		case 'role.via':
 		case 'action.held':
+		case 'action.consent':
 		case 'job.relation-action':
 			categories.push('role-actions')
 			break

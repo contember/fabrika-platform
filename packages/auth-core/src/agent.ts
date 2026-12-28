@@ -3,7 +3,7 @@
 
 import type { CredentialedEndpointKind } from './contract'
 import { isScopeParameterText, MAX_OAUTH_SCOPE_LENGTH, parseOAuthScopes } from './oauth'
-import { narrowPermissions, uniquePermissions } from './permissions'
+import { type ConsentRule, narrowPermissions, uniquePermissions, withoutUnnamed } from './permissions'
 import { DIMENSION_NAME, parseRelationInside, type PermissionEntry, type Scope } from './types'
 
 export { AGENT_CLIENT_ID } from './oauth'
@@ -96,11 +96,14 @@ export function agentGrantScopeTokens({ scope, actions }: AgentGrantScope): stri
 
 /**
  * The person's entries an agent's token carries (ADR-0090 §3): narrowed to the grant's scope value, then to its actions.
- * A held pattern becomes the granted actions it covers. Never adds an action or a reach the person does not hold.
+ * A held pattern becomes the granted actions it covers. A grant that names no action holds none of those that ask to be
+ * named (ADR-0109 §1), whenever it was given. Never adds an action or a reach the person does not hold.
+ *
+ * `rule` has no default: a mint that forgot it would hand every agent the actions that ask to be named.
  */
-export function narrowToAgentGrant(entries: readonly PermissionEntry[], { scope, actions }: AgentGrantScope): PermissionEntry[] {
+export function narrowToAgentGrant(entries: readonly PermissionEntry[], { scope, actions }: AgentGrantScope, rule: ConsentRule): PermissionEntry[] {
 	const within = scope.within === null ? [...entries] : narrowToValue(entries, scope.within)
-	return actions === null ? within : narrowPermissions(within, actions.map((action) => ({ action, scope: null })))
+	return actions === null ? withoutUnnamed(within, rule) : narrowPermissions(within, actions.map((action) => ({ action, scope: null })))
 }
 
 export function isAgentScopeMode(value: string): value is AgentScopeMode {

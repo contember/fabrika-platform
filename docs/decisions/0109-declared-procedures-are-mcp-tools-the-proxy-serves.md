@@ -46,6 +46,17 @@ Data of an application reaches a model through a tool only when all three hold:
   shows it unchecked, and a grant holds it only when it names it. A grant without a list of actions means "everything the
   person may" and does not hold it; a pattern such as `finance.*` or `*` does not either. The rule applies at each exchange
   of the token, so it also applies to grants issued before the application asked for it.
+- A client that sends no list of actions gets everything else, and the page says which actions it leaves out. The person
+  cannot add one there: a grant says "everything" or names its actions, and has no words for "everything and this one".
+  The grant keeps the names it was given without, so it does not get them when the application stops asking either.
+- A client that takes its scopes whole, a registered one or the platform's command line, needs the box of each such action
+  its scopes name. Without them the page issues nothing. The grant keeps the names the person checked, and only those
+  count: its scopes are the installation's configuration, which may name another action later.
+- Each page shows the action's label from the contract, and an answer counts only for the list the page showed. When the
+  application marks an action or takes a mark away meanwhile, the person opens the page again. The approval shows a new
+  label of such an action.
+- The rule stands in IAM alone, for every client that acts for a person. The person's own permissions, an API key and the
+  application's own jobs keep what they hold.
 
 ### 2. A procedure says that it is a tool
 
@@ -157,6 +168,19 @@ These are additive changes of the protocol ([ADR-0062](0062-a-platform-release-s
   migration writes `off`.
 - An older proxy refuses a manifest with an unknown field. Control sends the tools only to a proxy that reads them.
 - An older console shows the new lines of an approval as text, as it does every line.
+- IAM keeps the mark of an action, and what a grant was given and refused by name, in columns that are empty after the
+  upgrade (`0066_action_consent`), so no grant changes until an application marks one. A schema with a marked action is sent as `{ needs: ['consent'], schema }`, which an IAM
+  without the column does not read as a schema: it answers 400 and stores nothing. Sent plainly, it would be stored
+  without the mark or without the action. A deploy that brings the first marks asks before it publishes. Upgrade the
+  platform first, then mark the action.
+- Marking an action that is deployed takes it from every grant that names no action, at the grant's next exchange. A token
+  already exchanged keeps it until it ends, at most five minutes. The mark reaches IAM before the version that declares it
+  is published, and the removal of a mark only after. The person hands the action over with a new grant that names it.
+  Three deploys send the mark only with the whole schema, after the publish: the bootstrap of a dev sandbox, one of an
+  environment whose last successful run left no snapshot Control can read, and one whose removals form no schema that
+  stands alone, which its log says. Until then an agent with a grant that names no action reaches the new version with it.
+- An IAM from before the mark applies no such rule. After a rollback of the platform a grant holds a marked action again,
+  until the installation returns to a release that knows it.
 
 ## Consequences
 

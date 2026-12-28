@@ -1098,7 +1098,8 @@ other environment, before the provider prepares anything, and the write maps a r
   `table.access`, a role's `via`): a new `via` action, source table, reveal, read-through or write-through action
   widens, a longer or self delegation widens, an added `when` or `relationWhen` narrows, a removed or changed one
   widens. A job that holds a relation-only action widens on a line of its own (`job.relation-action`), in a first version too; an
-  action that stops being relation-only widens and one that becomes it narrows (`action.held`). An endpoint that loses
+  action that stops being relation-only widens and one that becomes it narrows (`action.held`), and so with an action an
+  agent holds only by name (`action.consent`, ADR-0109), which has no floor: IAM alone applies it. An endpoint that loses
   `session: 'live'` widens, because the person's own key calls it then, and one that gains it narrows
   (`endpoint.session`). A site that signs another person out of the installation and the action in `members.signOut` widen
   with closer review, so does the job that finishes them, and one that signs its own caller out widens (`reach.signs-out`,

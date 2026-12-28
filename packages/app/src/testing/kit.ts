@@ -14,6 +14,7 @@ import {
 	buildAccessClaims,
 	buildResourceAccessClaims,
 	CLIENT_ADDRESS_HEADER,
+	type ConsentRule,
 	type ContractArtifact,
 	contractDigestText,
 	contractWorkloads,
@@ -878,7 +879,7 @@ export function bootTestKit<C extends AnyContract>(
 		const own = uniquePermissions(
 			agent === undefined ? (standIn?.permsOf(caller) ?? signedPermissions(caller, caller.perms)) : (standIn?.ownPermsOf(caller) ?? caller.perms),
 		)
-		const permissions = agent === undefined ? own : narrowToAgentGrant(own, agent.granted)
+		const permissions = agent === undefined ? own : narrowToAgentGrant(own, agent.granted, consentRule)
 		const claims = buildAccessClaims({
 			iss: TEST_ISSUER,
 			app: appId,
@@ -914,6 +915,9 @@ export function bootTestKit<C extends AnyContract>(
 		})
 		return { ok: true, token, expiresAt: claims.exp }
 	}
+
+	/** What the contract says of consent, as IAM reads it from the reconciled schema (ADR-0109). */
+	const consentRule: ConsentRule = { catalog: Object.keys(artifact.actions), explicit: artifact.consentActions ?? [] }
 
 	const admitsAgent = artifact.endpoints.some((row) => row.callers.some((caller) => caller === AGENT_CALLER))
 
