@@ -145,10 +145,14 @@ for (const backend of backends) {
 	describe.skipIf(backend.skip)(`backups of an environment that keeps writing (${backend.name})`, () => {
 		let opened: Backend | null = null
 		let seconds = T0
+		let passing: Promise<unknown> = Promise.resolve()
 
 		afterEach(async () => {
-			await opened?.close()
+			const ended = opened
+			// The body of a test that timed out runs on, over the schema and the clock of the next one: its next pass is refused.
 			opened = null
+			await passing.catch(() => {})
+			await ended?.close()
 			seconds = T0
 		})
 
@@ -213,7 +217,12 @@ for (const backend of backends) {
 				await lease.release()
 				if (operation === null) throw new Error('the restore was not recorded')
 			}
-			const pass = () => runBackupSchedule(deps)
+			const pass = () => {
+				if (opened !== b) throw new Error('the test has ended')
+				const driven = runBackupSchedule(deps)
+				passing = driven
+				return driven
+			}
 			const backups = async (env = ENV) => [...(await b.repositories.backups.listForEnvironment(APP, env, { limit: 50 }))]
 			return { b, fake, exports, events, deps, environment, restoring, pass, backups }
 		}
@@ -412,8 +421,11 @@ for (const backend of backends) {
 				seconds += 4 * 60 + 1
 				return 'down'
 			}
-			for (const end = T0 + 40 * HOUR; seconds < end; seconds += 59) await w.pass()
-			expect(asked).toBeGreaterThan(100)
+			// The hours before change nothing: a backup that cannot start is counted from the environment's age, not from its passes.
+			seconds = T0 + 34 * HOUR
+			for (const end = T0 + 38 * HOUR; seconds < end; seconds += 59) await w.pass()
+			// Every second pass begins with the restore, which takes it whole.
+			expect(asked).toBeGreaterThan(20)
 			// The environment is reported once its missing backup is 36 hours old, in the first pass of each hour.
 			expect(w.events[0]).toContain('the backups of crm/prod cannot start; it has no good backup')
 
