@@ -92,11 +92,14 @@ export function subjectFragmentHash(snapshot: AccessSnapshot, subject: ChangeSub
 		case 'endpoint': {
 			const rows = contract.endpoints.filter((row) => row.id === name)
 			const mounts = rows.flatMap((row) => (row.source.kind === 'mount' ? [row.source.name] : []))
+			const tool = contract.mcpTools?.[name]
 			return digestOf({
 				rows,
 				procedure: contract.procedures?.[name] ?? null,
 				declared: contract.declared?.[name] ?? null,
 				mounts: mounts.map((mount) => contract.mounts[mount] ?? null),
+				// Present only on a tool, so the fragment of every other endpoint stays what it was.
+				...(tool === undefined ? {} : { tool }),
 			})
 		}
 		case 'job': {
@@ -112,7 +115,7 @@ export function subjectFragmentHash(snapshot: AccessSnapshot, subject: ChangeSub
 		case 'dimension':
 			return digestOf(contract.dimensions[name])
 		case 'action':
-			return digestOf(contract.relationActions?.includes(name) === true ? { text: contract.actions[name], held: 'relation' } : contract.actions[name])
+			return digestOf(actionFragment(contract, name))
 		case 'mount':
 			return digestOf(contract.mounts[name])
 		case 'file-collection':
@@ -136,6 +139,14 @@ export function subjectFragmentHash(snapshot: AccessSnapshot, subject: ChangeSub
 export interface FragmentSource {
 	readonly snapshot: AccessSnapshot
 	readonly contract: ContractArtifact | null
+}
+
+/** An action as its text alone, and beside its marks when it has any: every other action's fragment stays what it was. */
+function actionFragment(contract: ContractArtifact, name: string): unknown {
+	const held = contract.relationActions?.includes(name) === true ? { held: 'relation' } : {}
+	const consent = contract.consentActions?.includes(name) === true ? { consent: 'explicit' } : {}
+	const marks = { ...held, ...consent }
+	return Object.keys(marks).length === 0 ? contract.actions[name] : { text: contract.actions[name], ...marks }
 }
 
 export function fragmentSource(snapshot: AccessSnapshot): FragmentSource {

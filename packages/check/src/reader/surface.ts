@@ -704,7 +704,7 @@ class SurfaceReader {
 			input: input === undefined || input.kind === 'null' ? null : this.#schema(input, builder, 'input'),
 			output: this.#output(options.get('output'), builder),
 			access: access(options.get('access'), builder),
-			...plainOptions(options, ['actions', 'admission', 'limits', 'session']),
+			...plainOptions(options, ['actions', 'admission', 'limits', 'mcp', 'session']),
 			...this.#http(options.get('http'), builder),
 			...(kit === 'endpoints'
 				? { declared: declared(options), unknownOptions: kitOptionKeys(options, 'procedure') }
@@ -906,7 +906,7 @@ function issuersOption(options: Entries): { readonly issuers?: unknown } {
 /** The procedure options that hold plain values, each only when written, as the kit copies them. */
 function plainOptions(
 	options: Entries,
-	keys: readonly ('actions' | 'admission' | 'limits' | 'http' | 'session')[],
+	keys: readonly ('actions' | 'admission' | 'limits' | 'http' | 'mcp' | 'session')[],
 ): Partial<Record<(typeof keys)[number], unknown>> {
 	const read: Partial<Record<(typeof keys)[number], unknown>> = {}
 	for (const key of keys) {
@@ -1068,17 +1068,31 @@ function text(value: LiteralValue | undefined, owner: Owner, field: string): str
 	return value.value
 }
 
-/** An action of the vocabulary: its description, or `{ label, held: 'relation' }`. */
+/** An action of the vocabulary: its description, or `{ label }` with `held: 'relation'`, `consent: 'explicit'` or both. */
 function actionOf(name: string, value: LiteralValue): ActionDef {
 	if (value.kind !== 'object') {
 		return text(value, value, 'an action description')
 	}
-	const fields = strictFields(value, `action '${name}'`, ['label', 'held'], [])
-	const held = text(fields.get('held'), value, 'held')
-	if (held !== 'relation') {
-		throw new Refused(fields.get('held')?.at ?? value.at, `held is '${held}'`, "held: 'relation'")
-	}
-	return { label: text(fields.get('label'), value, 'label'), held }
+	const fields = strictFields(value, `action '${name}'`, ['label'], ['held', 'consent'])
+	const label = text(fields.get('label'), value, 'label')
+	const held = mark(fields, 'held', 'relation')
+	const consent = mark(fields, 'consent', 'explicit')
+	if (consent !== undefined) return { label, consent, ...(held === undefined ? {} : { held }) }
+	if (held !== undefined) return { label, held }
+	throw new Refused(
+		value.at,
+		`action '${name}' is an object that says nothing but its label`,
+		"the label alone, held: 'relation' or consent: 'explicit'",
+	)
+}
+
+/** The one value the field `name` may hold, or `undefined` without the field. */
+function mark<const V extends string>(fields: Entries, name: string, only: V): V | undefined {
+	const field = fields.get(name)
+	if (field === undefined) return undefined
+	const value = text(field, field, name)
+	if (value !== only) throw new Refused(field.at, `${name} is '${value}'`, `${name}: '${only}'`)
+	return only
 }
 
 /** The vocabulary's `locale`: one of the languages IAM speaks. */

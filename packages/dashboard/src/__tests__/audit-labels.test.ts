@@ -43,6 +43,10 @@ describe("Control's audit events", () => {
 		expect(auditActionLabel('access.protect', { from: false, to: true })).toBe('Approval turned on')
 		expect(auditActionLabel('access.protect', { from: true, to: true })).toBe('Approval rules changed')
 		expect(auditActionLabel('data.backups.schedule', { daily: false })).toBe('Daily backups turned off')
+		expect(auditActionLabel('app.env.mcp', { mcp: 'cli', previous: 'off' })).toBe('Tools for AI agents turned on')
+		expect(auditActionLabel('app.env.mcp', { mcp: 'off', previous: 'cli' })).toBe('Tools for AI agents turned off')
+		expect(auditActionLabel('app.env.mcp', { mcp: 'cli', previous: 'cli' })).toBe('Tools for AI agents published again')
+		expect(auditActionLabel('app.env.mcp', { mcp: 'later' })).toBe('Tools for AI agents changed')
 		expect(auditActionLabel('apps.secrets.put', { state: 'failed' })).toBe('Approved request: secret set (failed)')
 		// Metadata of another shape keeps the action's own label.
 		expect(auditActionLabel('access.approve', 'not an object')).toBe('Approval decided')

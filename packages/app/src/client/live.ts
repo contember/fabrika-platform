@@ -98,6 +98,8 @@ export interface LiveQueries {
 	 * answer to a request from before must not bring it back.
 	 */
 	wipe(): void
+	/** An answer named another person: called right before the `wipe` that follows from it. */
+	another?(): void
 	/**
 	 * Whose the page is by now: another person may have signed in in the same browser. Asked for when a connection or the
 	 * person comes back, and before each round of a page without a connection.
@@ -266,7 +268,10 @@ class Run {
 				if (this.#doubt || this.#asking !== null) void this.#read(false)
 				else void queries.refresh(false, (key) => keys.has(key))
 			},
-			another: () => this.#wipe(),
+			another: () => {
+				queries.another?.()
+				this.#wipe()
+			},
 			drop: (keys) => {
 				if (queries.drop === undefined) this.#wipe()
 				else for (const key of keys) queries.drop(key)

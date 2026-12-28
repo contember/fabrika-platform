@@ -8,14 +8,13 @@ interface RouteErrorProps {
 	error: Error
 }
 
-/** Title + body for a route error, mapped by type, never echoing a raw server message. */
-function describe(error: Error): { title: string; body: string; icon: IconName; tone: GateTone } {
+/** Title + body for a route error, mapped by type, never echoing a raw server message. A permission wall has no icon. */
+function describe(error: Error): { title: string; body: string; icon?: IconName; tone: GateTone } {
 	if (error instanceof ApiError) {
 		if (error.httpStatus === 403) {
 			return {
 				title: "You don't have permission to view this",
 				body: 'Your account is missing the permission this page requires. Ask a fabrika admin if you think this is wrong.',
-				icon: 'lock',
 				tone: 'neutral',
 			}
 		}
@@ -89,7 +88,7 @@ export function RouteError({ error }: RouteErrorProps) {
 	useChunkRetry(error)
 
 	return (
-		<GateScreen icon={icon} tone={tone} title={title} {...(status === null ? {} : { status })}>
+		<GateScreen {...(icon === undefined ? {} : { icon })} tone={tone} title={title} {...(status === null ? {} : { status })}>
 			<p>{body}</p>
 			<button type="button" onClick={() => location.reload()}>
 				<Icon name="refresh" size={14} />

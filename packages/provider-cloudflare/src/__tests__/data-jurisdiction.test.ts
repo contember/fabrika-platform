@@ -113,6 +113,26 @@ describe('the verdict on one resource', () => {
 		})
 	})
 
+	test('the end of the exception for the logs only warns; every other kind is refused', () => {
+		const after = at('2027-02-01T00:00:00Z')
+		const verdict = (resource: string) => judgeJurisdiction({ jurisdiction: EU, exceptions: [exception({ resource })] }, resource, null, after)
+		expect(verdict('workers-logs')).toMatchObject({
+			kind: 'excepted',
+			warns: true,
+			message: expect.stringContaining('Its exception ended on 2027-01-31 and stays in effect'),
+		})
+		for (
+			const resource of [
+				...['d1_database', 'r2_bucket', 'queue', 'kv_namespace', 'workflow', 'container'].map((kind) => `${kind}:prod-notes`),
+				'durable_object:notes@prod',
+				'postgres:notes@prod',
+				'email:resend',
+			]
+		) expect(verdict(resource)).toMatchObject({ kind: 'refused', message: expect.stringContaining('ended on 2027-01-31') })
+		// Nobody accepted it: no exception at all still refuses what may write logs.
+		expect(judgeJurisdiction({ jurisdiction: EU, exceptions: [] }, 'workers-logs', null, after).kind).toBe('refused')
+	})
+
 	test('a time that is not one refuses', () => {
 		expect(judgeJurisdiction(setting, bucket, null, at('nonsense')).kind).toBe('refused')
 		expect(judgeJurisdiction({ jurisdiction: EU, exceptions: [exception({ until: '01/01/2020' })] }, bucket, null, now).kind).toBe('refused')
@@ -121,11 +141,11 @@ describe('the verdict on one resource', () => {
 	test('it says who allowed it and why, and warns in its last 30 days', () => {
 		expect(judgeJurisdiction(setting, bucket, null, now)).toMatchObject({
 			kind: 'excepted',
-			endsSoon: false,
+			warns: false,
 			message: expect.stringContaining('Allowed until 2027-01-31: Created before the setting (An Operator)'),
 		})
-		expect(judgeJurisdiction(setting, bucket, null, at('2027-01-01T23:59:59Z'))).toMatchObject({ endsSoon: false })
-		expect(judgeJurisdiction(setting, bucket, null, at('2027-01-02T00:00:00Z'))).toMatchObject({ endsSoon: true })
+		expect(judgeJurisdiction(setting, bucket, null, at('2027-01-01T23:59:59Z'))).toMatchObject({ warns: false })
+		expect(judgeJurisdiction(setting, bucket, null, at('2027-01-02T00:00:00Z'))).toMatchObject({ warns: true })
 	})
 
 	test("an environment's exception does not cover an object asked for by id", () => {

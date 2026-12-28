@@ -458,6 +458,7 @@ function userAdministrationSuite(label: string, repositories: () => IamRepositor
 			await issueSession(new Request(`${ORIGIN}/auth/login`), i.f.services, TEST_SIGNING_ENV, i.f.ctx, {
 				client: { ip: null, userAgent: null },
 				principalId: admin.id,
+				signInRevision: 0,
 				authenticationMethod: 'password',
 				redirect: null,
 				reason: 'password',

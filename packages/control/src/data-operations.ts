@@ -70,6 +70,7 @@ import {
 	parseOpsStaleRefusal,
 	parseOpsStateAck,
 	parseOpsView,
+	sha256Hex,
 } from '@fabrika/auth-core'
 import type { DataOperationDto } from '@fabrika/control-contract'
 import { type DeployLocks, uuidv7 } from '@fabrika/platform'
@@ -400,6 +401,23 @@ export const RESTORE_BACKUP_EXPIRED_CODE = 'backup_expired'
  * import would replace data: the clone is wiped and the original opens again.
  */
 export const HOLDS_ROWS_CODE = 'holds_rows'
+/** Who starts what the maintenance pass starts by itself: a day's backup, the recovery of an operation without progress. */
+export const PASS_ACTOR = 'schedule'
+/** The maintenance pass ended a restore, a migration's backup or a rewound original's that recorded no progress over `NO_PROGRESS_PASSES`. */
+export const NO_PROGRESS_CODE = 'no_progress'
+/** A pass runs every five minutes, so this is about an hour in which the operation recorded nothing new. */
+export const NO_PROGRESS_PASSES = 12
+/** The steps of a restore that work on data while the original is frozen and before the clone serves or opens. */
+const FROZEN_STEPS: ReadonlySet<DataOperationStep> = new Set(['backup', 'verify', 'import'])
+/**
+ * Whether the passes that begin at `operation` without progress are counted: a restore's `FROZEN_STEPS`, its backup of the
+ * rewound original at `check`, and the read-only backup before a migration, whose deploy has not started.
+ */
+function endsWithoutProgress(operation: DataOperationRow): boolean {
+	if (operation.state !== 'running') return false
+	if (operation.kind === 'restore') return FROZEN_STEPS.has(operation.step) || operation.step === 'check'
+	return operation.kind === 'migrate' && operation.records_bookmark === 0 && (operation.step === 'backup' || operation.step === 'verify')
+}
 /**
  * An import's keys file of the stored files it copies is absent, or not the digest or the number of keys a person
  * approved; found before anything was frozen, the environment stays open.
@@ -1029,41 +1047,43 @@ export interface StartRecoveryInput {
  * other one is driven in this call, and the pass carries on one this call left running.
  */
 export async function startRecovery(deps: DataOperationDeps, input: StartRecoveryInput): Promise<DataOperationOutcome> {
-	return await underLease(deps, input, async (driver) => {
-		const stuck = await driver.read(input.operationId)
-		if (stuck === null || stuck.app_id !== input.appId || stuck.env !== input.env) return { kind: 'refused', reason: 'not_recoverable' }
-		const interrupted = input.resolution === 'rollback'
-			? await driver.recovered(stuck.id)
-			: await driver.stuckOn(stuck, input.resolution)
-		if (interrupted === null) return { kind: 'refused', reason: 'not_recoverable' }
-		const recoverable = input.resolution === 'rollback'
-			? rollbackOf(interrupted) !== 'ineligible'
-				&& (await deps.repositories.dataOperations.latestBookmarkMigration(input.appId, input.env))?.id === interrupted.id
-			: (interrupted.state === 'running' && !servesMeanwhile(interrupted)) || (interrupted.state === 'failed' && input.resolution === 'open')
-		if (!recoverable) return { kind: 'refused', reason: 'not_recoverable' }
-		// Nor is a recovery of such a backup resumed again: the first one goes on by itself.
-		if (input.resolution === 'resume' && servesMeanwhile(await driver.recovered(interrupted.id))) return { kind: 'refused', reason: 'not_recoverable' }
-		const newest = await latestOperation(deps, input)
-		const latest = newest?.id === interrupted.id ? newest : await yielded(deps, driver, input)
-		if (latest !== null && latest.id !== interrupted.id && latest.state === 'running') return { kind: 'refused', reason: 'operation_running' }
-		const generation = await deps.repositories.dataOperations.allocateGeneration(input.appId, input.env)
-		const created = await driver.create({
-			id: input.held?.id ?? uuidv7(),
-			appId: input.appId,
-			env: input.env,
-			kind: 'recovery',
-			step: 'reconcile',
-			// A rollback keeps the object `inspect` until the failed version's instance is gone, whose boot would migrate again.
-			targetMode: input.resolution === 'rollback' ? 'inspect' : 'closed',
-			generation,
-			actor: input.actor,
-			recovers: { operationId: interrupted.id, resolution: input.resolution },
-		})
-		// Resuming a restore or a relocation runs its deploys, each up to the runner's deadline, and the rest of it: the
-		// maintenance pass owns that, as it owns the operation itself (`startRestore`), so no request's lifetime bounds it.
-		if (input.resolution === 'resume' && PASS_OWNED.has((await driver.recovered(created.id)).kind)) return { kind: 'started', operation: created }
-		return await driver.run(created.id, false)
+	return await underLease(deps, input, async (driver) => await recover(deps, driver, input))
+}
+
+async function recover(deps: DataOperationDeps, driver: OperationDriver, input: StartRecoveryInput): Promise<DataOperationOutcome> {
+	const stuck = await driver.read(input.operationId)
+	if (stuck === null || stuck.app_id !== input.appId || stuck.env !== input.env) return { kind: 'refused', reason: 'not_recoverable' }
+	const interrupted = input.resolution === 'rollback'
+		? await driver.recovered(stuck.id)
+		: await driver.stuckOn(stuck, input.resolution)
+	if (interrupted === null) return { kind: 'refused', reason: 'not_recoverable' }
+	const recoverable = input.resolution === 'rollback'
+		? rollbackOf(interrupted) !== 'ineligible'
+			&& (await deps.repositories.dataOperations.latestBookmarkMigration(input.appId, input.env))?.id === interrupted.id
+		: (interrupted.state === 'running' && !servesMeanwhile(interrupted)) || (interrupted.state === 'failed' && input.resolution === 'open')
+	if (!recoverable) return { kind: 'refused', reason: 'not_recoverable' }
+	// Nor is a recovery of such a backup resumed again: the first one goes on by itself.
+	if (input.resolution === 'resume' && servesMeanwhile(await driver.recovered(interrupted.id))) return { kind: 'refused', reason: 'not_recoverable' }
+	const newest = await latestOperation(deps, input)
+	const latest = newest?.id === interrupted.id ? newest : await yielded(deps, driver, input)
+	if (latest !== null && latest.id !== interrupted.id && latest.state === 'running') return { kind: 'refused', reason: 'operation_running' }
+	const generation = await deps.repositories.dataOperations.allocateGeneration(input.appId, input.env)
+	const created = await driver.create({
+		id: input.held?.id ?? uuidv7(),
+		appId: input.appId,
+		env: input.env,
+		kind: 'recovery',
+		step: 'reconcile',
+		// A rollback keeps the object `inspect` until the failed version's instance is gone, whose boot would migrate again.
+		targetMode: input.resolution === 'rollback' ? 'inspect' : 'closed',
+		generation,
+		actor: input.actor,
+		recovers: { operationId: interrupted.id, resolution: input.resolution },
 	})
+	// Resuming a restore or a relocation runs its deploys, each up to the runner's deadline, and the rest of it: the
+	// maintenance pass owns that, as it owns the operation itself (`startRestore`), so no request's lifetime bounds it.
+	if (input.resolution === 'resume' && PASS_OWNED.has((await driver.recovered(created.id)).kind)) return { kind: 'started', operation: created }
+	return await driver.run(created.id, false)
 }
 
 /** The kinds only the maintenance pass drives, since their steps deploy (`runBackupSchedule`). */
@@ -1072,7 +1092,9 @@ const PASS_OWNED: ReadonlySet<DataOperationKind> = new Set(['restore', 'relocate
 /**
  * Continue a running operation after its holder died (a Control restart): take the lease, fence the object at a
  * generation above every reserved one in the mode the record requires, then carry on from the recorded step. Only the
- * environment's newest operation, still running, advances here; an older one resumes only through its recovery.
+ * environment's newest operation, still running, advances here; an older one resumes only through its recovery. A
+ * restore or a migration's backup without progress is opened past instead, as `fabrika env recover … open` would; the
+ * backup of a rewound original fails instead, since the clone already serves.
  */
 export async function advanceDataOperation(deps: DataOperationDeps, operationId: string): Promise<DataOperationOutcome | null> {
 	const row = await deps.repositories.dataOperations.get(operationId)
@@ -1082,6 +1104,11 @@ export async function advanceDataOperation(deps: DataOperationDeps, operationId:
 		const current = await driver.read(row.id)
 		const latest = await latestOperation(deps, target)
 		if (current?.state !== 'running' || latest?.id !== row.id) return { kind: 'refused', reason: 'superseded' }
+		const stalled = await driver.stalled(current)
+		if (stalled?.step === 'check') return await driver.failRewoundBackup(current, stalled)
+		if (stalled !== null) {
+			return await recover(deps, driver, { ...target, operationId: current.id, resolution: 'open', actor: PASS_ACTOR })
+		}
 		return await driver.run(row.id, true)
 	})
 }
@@ -1319,6 +1346,11 @@ async function unsettledPointerMove(deps: { repositories: RecoveryRecords }, tar
 	const own = [restore?.list_run_id, restore?.point_run_id, restore?.revert_run_id, relocation?.point_run_id].includes(deployed.id)
 	const later = deployed.id > move.id || (deployed.finished_at ?? 0) > move.created_at
 	return later && !own ? null : move
+}
+
+/** The code of what `recovery` opened past: the maintenance pass starts one by itself only for an operation without progress. */
+function openedPastCode(recovery: DataOperationRow): string {
+	return recovery.actor === PASS_ACTOR ? NO_PROGRESS_CODE : 'recovered_open'
 }
 
 /** An operation other than a migration that the rewind gate refused, which records no link to the migration under it. */
@@ -1962,7 +1994,7 @@ class OperationDriver {
 				const published = await this.publish(row, 'open')
 				if (published.kind === 'refused') return await this.failed(row, published.code)
 				if (published.kind !== 'acked') return { kind: 'done', result: published.kind }
-				await this.retireChain(row, 'recovered_open')
+				await this.retireChain(row, openedPastCode(row))
 				// Only a refused seal lets a recovery open with a refusal recorded: it fails once open on the new bucket.
 				if (published.row.files_refusal_status !== null) return await this.failed(published.row, SEAL_REFUSED_CODE)
 				await this.finish(published.row)
@@ -2658,7 +2690,7 @@ class OperationDriver {
 		if (point?.status === 'pending' || point?.status === 'running' || revert?.status === 'pending' || revert?.status === 'running') {
 			return { kind: 'done', result: 'interrupted' }
 		}
-		const pointAccepted = point !== null && (point.status === 'succeeded' || point.external_run_id !== null)
+		const pointAccepted = point !== null && !changedNothing(point) && (point.status === 'succeeded' || point.external_run_id !== null)
 		let current = row
 		if (pointAccepted && restore.failure === null) {
 			const listed = objects.objects.includes(restore.clone) ? objects.objects : [...objects.objects, restore.clone]
@@ -2678,7 +2710,9 @@ class OperationDriver {
 		}
 		const kept = { serving: restore.original, listed: objects.objects }
 		if (revert?.status !== 'succeeded' && (objects.object !== restore.original || pointAccepted)) {
-			const deployed = await this.restoreDeploy(current, restore, 'revert', { object: kept.serving, objects: kept.listed })
+			// A deploy back that failed before this recovery is not read again: the recovery starts one of its own.
+			const replaces = revert?.status === 'failed' && revert.id < row.id ? revert.id : null
+			const deployed = await this.restoreDeploy(current, restore, 'revert', { object: kept.serving, objects: kept.listed }, replaces)
 			if (deployed === 'unsettled') return { kind: 'done', result: 'interrupted' }
 			if (deployed !== 'succeeded') return await this.failed(current, REVERT_FAILED_CODE)
 		}
@@ -2708,7 +2742,7 @@ class OperationDriver {
 	/** The recovery records `objects` as the pointer in the batch that moves it to `open`, then retires the chain. */
 	private async settleRecovery(row: DataOperationRow, objects: { readonly serving: string; readonly listed: readonly string[] }): Promise<Step> {
 		const settled = await this.advance(row, { step: 'open', targetMode: 'open', objects })
-		await this.retireChain(settled, 'recovered_open')
+		await this.retireChain(settled, openedPastCode(settled))
 		await this.finish(settled)
 		return { kind: 'done', result: 'succeeded' }
 	}
@@ -2724,21 +2758,23 @@ class OperationDriver {
 
 	/**
 	 * One of a restore's deploys, from the record: the run it names, created the first time to redeploy what the
-	 * environment runs now, then run under this lease with `objects` as the pointer. `not_started`: no provider accepted
-	 * it, or there was nothing to redeploy; `unsettled`: no outcome yet, or no deploys to run it with.
+	 * environment runs now, then run under this lease with `objects` as the pointer. `replaces` is a failed run it named
+	 * that a new one takes the place of. `not_started`: no provider accepted it, it reported changing nothing, or there was
+	 * nothing to redeploy; `unsettled`: no outcome yet, or no deploys to run it with.
 	 */
 	private async restoreDeploy(
 		row: DataOperationRow,
 		restore: RestoreRow,
 		deploy: RestoreDeploy,
 		objects: ApplicationObjects,
+		replaces: string | null = null,
 	): Promise<'succeeded' | 'failed' | 'not_started' | 'unsettled'> {
 		const deploys = this.deps.deploys
 		if (deploys === undefined) return 'unsettled'
 		let runId = restoreRun(restore, deploy)
-		if (runId === null) {
+		if (runId === null || runId === replaces) {
 			runId = uuidv7()
-			this.lease.assertWritten(await this.deps.repositories.restores.nameRun(restore.operation_id, deploy, runId, this.lease.fence()))
+			this.lease.assertWritten(await this.deps.repositories.restores.nameRun(restore.operation_id, deploy, runId, replaces, this.lease.fence()))
 		}
 		let run = await this.deps.repositories.runs.getRun(runId)
 		this.lease.assertHeld()
@@ -2758,8 +2794,8 @@ class OperationDriver {
 			if (run === null) throw new Error("a restore's run vanished")
 		}
 		if (run.status === 'succeeded') return 'succeeded'
-		// A parked run waits for a human and no provider has it; a failed one no provider accepted changed nothing.
-		if (run.status === 'awaiting_approval' || (run.status === 'failed' && run.external_run_id === null)) return 'not_started'
+		// A parked run waits for a human and no provider has it.
+		if (run.status === 'awaiting_approval' || changedNothing(run)) return 'not_started'
 		return run.status === 'failed' ? 'failed' : 'unsettled'
 	}
 
@@ -3812,6 +3848,8 @@ class OperationDriver {
 		let adopted = false
 		let attempts = 0
 		while (attempts < ATTEMPTS) {
+			// An object that does not answer takes no more of the pass than one request past its end.
+			if (attempts > 0 && this.deps.passSpent?.() === true) return { kind: 'interrupted' }
 			const acknowledged = this.acknowledged.get(object)
 			if (acknowledged?.generation === row.generation && acknowledged.mode === mode) return { kind: 'acked', row }
 			this.lease.assertHeld()
@@ -4000,6 +4038,66 @@ class OperationDriver {
 	}
 
 	/**
+	 * The operation `current` drives, itself or as its resumption, when it stands where it stood `NO_PROGRESS_PASSES` passes
+	 * ago (`endsWithoutProgress`); otherwise counts this pass. The count belongs to `current` and to the progress on record,
+	 * so an answered step or a person's resume starts it again.
+	 */
+	async stalled(current: DataOperationRow): Promise<DataOperationRow | null> {
+		if (current.kind === 'recovery' && recoveryResolution(current) !== 'resume') return null
+		const operation = await this.recovered(current.id)
+		// A pass that died while it ended the restore left the recoveries above it running: this one ends them.
+		if (operation.step === 'check' && operation.kind === 'restore' && operation.error_code === EXPORT_FAILED_CODE) return operation
+		if (!endsWithoutProgress(operation)) return null
+		const restore = operation.kind === 'restore' ? await this.restoreOf(operation) : null
+		const backup = operation.step === 'check' ? await this.backups.getRewoundForOperation(operation.id) : await this.backupOf(operation)
+		const parts = backup === null ? [] : await this.backups.parts(backup.id)
+		const progress = sha256Hex(JSON.stringify([
+			current.id,
+			operation.step,
+			// Whether the dump ever began: starting it again gives it another id than the backup's own.
+			backup === null
+				? null
+				: [backup.upload_id !== null || backup.dump_id !== backup.id, parts.length, backup.parts, backup.rehearsal_step, backup.rehearsal_cursor],
+			[parts.filter((part) => part.deferred !== null).length, parts.filter((part) => part.linked === 1).length],
+			restore === null ? null : [restore.import_step, restore.import_part, restore.import_cursor],
+		]))
+		const counted = restore ?? operation
+		const passes = counted.stalled_at === progress ? counted.stalled_passes : 0
+		if (passes >= NO_PROGRESS_PASSES) return operation
+		const { dataOperations, restores } = this.deps.repositories
+		this.lease.assertWritten(await (restore === null ? dataOperations : restores).stalled(operation.id, passes + 1, progress, this.lease.fence()))
+		return null
+	}
+
+	/**
+	 * Ends `restore` at `check` without its rewound original's backup, as a refused one does, and the recoveries that resumed
+	 * it. Only the clone is asked, to be `open`, since such a recovery may have closed it. The original stays `inspect`: one
+	 * that never answers would hold the end back.
+	 */
+	async failRewoundBackup(current: DataOperationRow, restore: DataOperationRow): Promise<DataOperationOutcome> {
+		const { clone } = await this.restoreOf(restore)
+		const fenced = await this.advance(current, { step: current.step, generation: await this.allocate() })
+		const opened = await this.publish(fenced, 'open', clone)
+		if (opened.kind !== 'acked') {
+			const result = opened.kind === 'refused' ? (await this.failed(fenced, opened.code)).result : opened.kind
+			return { kind: 'driven', result, operation: await this.require(current.id) }
+		}
+		const backup = await this.backups.getRewoundForOperation(restore.id)
+		this.lease.assertHeld()
+		// An uploaded dump stays downloadable, as after a failed rehearsal.
+		let checkpoint: BackupCheckpoint | undefined
+		if (backup?.state === 'running') {
+			checkpoint = { backupId: backup.id, outcome: backup.parts === null ? 'failed' : 'rehearsal_failed', code: NO_PROGRESS_CODE }
+		}
+		if (restore.state === 'running') await this.fail(restore, EXPORT_FAILED_CODE, checkpoint)
+		if (current.id !== restore.id) {
+			await this.retireChain(current, EXPORT_FAILED_CODE)
+			await this.fail(current, EXPORT_FAILED_CODE)
+		}
+		return { kind: 'driven', result: 'failed', operation: await this.require(current.id) }
+	}
+
+	/**
 	 * What a recovery that names `operation` acts on, `null` when that is not what the environment is stuck on now
 	 * (`recoveryTarget`) or the target does not take `resolution`. The target may be named by its own id, by the newest
 	 * operation that stopped on it, or by one whose chain leads to the same operation: another recovery of it, or the
@@ -4179,6 +4277,11 @@ function sameMetadata(original: ProviderFilesObjectHead, copy: ProviderFilesObje
 function sameEntries(a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>): boolean {
 	const keys = Object.keys(a)
 	return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key])
+}
+
+/** A failed run no provider accepted, or that reported stopping before its first migration or deploy. */
+function changedNothing(run: RunRow): boolean {
+	return run.status === 'failed' && (run.external_run_id === null || run.failure_cause === 'untouched')
 }
 
 /** The run a restore's deploy names, `null` before it was named. */

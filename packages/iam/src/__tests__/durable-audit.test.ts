@@ -391,7 +391,7 @@ function durableAuditSuite(backend: () => Backend): void {
 			await restore()
 			expect(await b.repositories.passwords.getCredential(user.id)).toBeNull()
 
-			expect(await complete()).toEqual({ principalId: user.id })
+			expect(await complete()).toMatchObject({ principalId: user.id })
 			expect(await complete()).toBeNull()
 			expect(await events(b, 'iam.password.enrollment.complete', user.id)).toHaveLength(1)
 		})
@@ -705,6 +705,7 @@ function durableAuditSuite(backend: () => Backend): void {
 			return issueSession(new Request(`${ORIGIN}/auth/login`), services, TEST_SIGNING_ENV, { waitUntil() {} }, {
 				client: { ip: null, userAgent: null },
 				principalId,
+				signInRevision: 0,
 				email: null,
 				authenticationMethod: 'password',
 				redirect: ORIGIN,

@@ -158,6 +158,9 @@ export interface DataOperationRow {
 	restore_backup: string | null
 	/** The digest of that backup's manifest Control verified at the start, which every importer step names; `null` with it. */
 	restore_backup_digest: string | null
+	/** How many passes began while a migration's recorded progress was the one `stalled_at` is the digest of; a restore counts in its own record. */
+	stalled_passes: number
+	stalled_at: string | null
 }
 
 export interface DataOperationFields {
@@ -690,6 +693,16 @@ export class DataOperationRepository {
 			`UPDATE app_env_data_operations SET files_after = ?, files_copied = ?, files_missing = ?, updated_at = ?
 				WHERE id = ? AND state = 'running' AND step = 'copy' AND files_from_env IS NOT NULL`,
 			[progress.after, progress.copied, progress.missing, this.now(), id],
+			fence,
+		)
+	}
+
+	/** Counts the maintenance passes that began at the recorded progress `progress` is the digest of. */
+	async stalled(id: string, passes: number, progress: string, fence: LeaseFence): Promise<boolean> {
+		return await this.mutate(
+			id,
+			`UPDATE app_env_data_operations SET stalled_passes = ?, stalled_at = ? WHERE id = ? AND state = 'running'`,
+			[passes, progress, id],
 			fence,
 		)
 	}

@@ -339,6 +339,12 @@ other environment, before the provider prepares anything, and the write maps a r
   changed manifest never drops what the operator set; the list a put keeps is judged against the put's domain too. It
   reaches the provider as `ProviderEnvironment.crossOrigins` on every deploy and as `ProviderNamespaceMember.crossOrigins`
   on every republish, absent when empty, and a changed list triggers the same `namespaceProxyChanged` a changed domain does.
+- **`app_envs.mcp` is whether an environment serves its MCP tools, and to whom** (ADR-0109 §1; `off` by default, `cli`),
+  set by `apps.environments.setMcp` alone (`src/api/registry/mcp.ts`): a person signed in to the console who holds
+  `access.approve` GLOBALLY, because a tool's answer reaches a model the installation does not run. No key, agent or
+  approver of one application sets it, and `environments.put` neither takes nor clears it. The provider's
+  `assertServesTools` refuses it before the write; `off` always works. Read it through `appEnvMcp` / `mcpField`: a value
+  this release does not know serves nobody.
 - **A job's, a webhook's and a public procedure's key come from the APPROVED contract (`src/workload-credentials.ts`,
   ADR-0022 "Principal kinds", ADR-0063).** `executeDeploy` reconciles one key per workload `contractWorkloads` lists
   (a job, a webhook, a public procedure under its endpoint id) of
@@ -581,7 +587,10 @@ other environment, before the provider prepares anything, and the write maps a r
   repeats the same generation and mode. A successor (`advanceDataOperation`, or a recovery's resumed operation) first
   publishes a generation above every reserved one in the recorded mode. `advanceDataOperation` drives only the
   environment's newest running operation, and a succeeding recovery retires every operation still running in the chain
-  it recovers, so the newest record is the object's mode. A 409 naming a higher generation is adopted once, behind a
+  it recovers, so the newest record is the object's mode. A pass that finds a restore's recorded progress unchanged over
+  `NO_PROGRESS_PASSES` with the original frozen starts the `open` recovery itself (`stalled`), as one that finds a
+  migration's read-only backup so does; at `check`, where the clone serves, it fails the restore `export_failed` instead,
+  with no request to the original (`failRewoundBackup`). A 409 naming a higher generation is adopted once, behind a
   fenced write; any other 409 fails the operation `stale_generation`. A lost lease stops it with no further write or
   request. `executeDeploy` refuses an environment whose recorded mode (`recordedMaintenance`) is not `open`; the only
   deploy of such an environment is `executeDeployUnderLease`, which runs under the operation's live lease and never
@@ -605,7 +614,7 @@ other environment, before the provider prepares anything, and the write maps a r
   steps `restrict` (`read-only`), `backup` (the export's steps), `open` at a new generation, then `verify`, the
   rehearsal into the object `rehearsal`. Every step and part is recorded fenced on the lease (`app_env_backups`,
   `app_env_backup_parts`), so a successor resumes where the record stops; a pass is bounded and leaves the rest to the
-  next. Either kind, taken while the environment's newest passed rehearsal, with no rehearsal after it that failed or
+  next. The other operations go before the backups; while any runs, every second pass gives the backups a share before them (`BACKUP_PASS_SHARE_MS`), so neither holds up the other. Either kind, taken while the environment's newest passed rehearsal, with no rehearsal after it that failed or
   began and did not pass, passed within `REHEARSAL_INTERVAL_S` (30 days) skips its own, whatever its dump holds: `rehearsal` stays `pending` (SQLite cannot widen its CHECK) and `rehearsal_basis` /
   `rehearsal_passed_at` name that rehearsal, which the DTO carries as `rehearsalBasis` and `rehearsalPassedAt`, beside
   `rehearsalStale` (ADR-0070 §7); the CLI and the console read a basis as skipped. Only a rehearsal that never began is skipped; a migration's and a restore's backups
@@ -773,7 +782,7 @@ other environment, before the provider prepares anything, and the write maps a r
   runner that did not forward the pointer, `objects_not_deployed`, before anything is frozen), `restrict`/`backup`/
   `verify` as a backup, `import` into the clone (`inspect`; `importClone` records each answered step on the restore,
   `import_step` … `import_cursor`, migration `0072`, and the next pass goes on from it), `promote` (clone `open`, original `inspect`), `point` (the
-  pointer deploy; one no provider accepted reopens the original), `serve` (positive confirmation: `prepare` on the
+  pointer deploy; one no provider accepted, or `untouched`, reopens the original at once), `serve` (positive confirmation: `prepare` on the
   original is refused as `serving_object` while traffic still reaches it, asked again until the pointer deploy's
   end plus `NEW_VERSION_DEADLINE_S`, since the original's instance keeps the replaced version until the deferred code
   update; an `open` recovery reads it the same way; its bookmarks are recorded before any `arm`; then `migrate` on the
@@ -786,7 +795,7 @@ other environment, before the provider prepares anything, and the write maps a r
   `inspect`. A recovery with resolution `open`, also of an interrupted recovery (the chain resolves to the restore),
   keeps the object that may hold writes, where traffic goes: the clone once a provider accepted the pointer deploy,
   nothing showed the clone served no request, and `prepare` proves the pointer moved (or `serve` recorded that it did);
-  else the original, pointed back first. It settles with the clone `open` and the original `inspect` without the
+  else the original, pointed back first, by a new deploy when the one it named failed before this recovery. It settles with the clone `open` and the original `inspect` without the
   clone's boot, so a clone that never boots is a broken deploy an ordinary deploy repairs; only the rewind needs
   `serve`'s boot answer. A restore deploy without an outcome or an unclear answer leaves the recovery interrupted.
 - **A restore of a recorded backup is a side restore whose clone loads that backup (`data.start` kind `restore` with
@@ -1097,7 +1106,8 @@ other environment, before the provider prepares anything, and the write maps a r
   `table.access`, a role's `via`): a new `via` action, source table, reveal, read-through or write-through action
   widens, a longer or self delegation widens, an added `when` or `relationWhen` narrows, a removed or changed one
   widens. A job that holds a relation-only action widens on a line of its own (`job.relation-action`), in a first version too; an
-  action that stops being relation-only widens and one that becomes it narrows (`action.held`). An endpoint that loses
+  action that stops being relation-only widens and one that becomes it narrows (`action.held`), and so with an action an
+  agent holds only by name (`action.consent`, ADR-0109), which has no floor: IAM alone applies it. An endpoint that loses
   `session: 'live'` widens, because the person's own key calls it then, and one that gains it narrows
   (`endpoint.session`). A site that signs another person out of the installation and the action in `members.signOut` widen
   with closer review, so does the job that finishes them, and one that signs its own caller out widens (`reach.signs-out`,
@@ -1170,6 +1180,13 @@ other environment, before the provider prepares anything, and the write maps a r
   `AppEnvDto.accessMap` and the approval detail's `ApprovalDto.accessMap` (`access-map.ts`) read the same snapshot by
   role: each role's actions, and once per action its endpoints, tables and member or link reach. They are additive
   fields; a console reads their absence as an older Control.
+- **An MCP tool is part of its endpoint (`compareTools`, `diff.ts`; ADR-0109).** `endpoint.tool` widens for a new tool,
+  in a first version too, narrows for a removed one, and is `neutral` for a changed name, description, hint, label or
+  text of its input. All but the removal are `closer` for `off-road`, neutral ones too, so a protected environment waits;
+  the reason stands on the stored line, which an older Control reads. The
+  description stands in the line whole and as a JSON string, because a model outside the installation reads it. The
+  surface repeats the line under the note topic `tool`, and the endpoint's fragment of a plan entry holds the tool only
+  when there is one, so every other entry keeps its hash.
 - **A migration the environment applied, changed in the commit, fails the snapshot read before the build
   (`AppliedMigrationsChanged`, `read.ts`).** Applied means the stored snapshot of the environment's last succeeded run
   (`appliedMigrations`, `publish.ts`, which `unheldDataChanges` reads too), never the publication: a publication

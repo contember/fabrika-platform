@@ -1,7 +1,7 @@
 import type { PrincipalAffiliation } from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { emailAddressHash, normalizeEmailIdentity } from '../email-identity'
-import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange, type SqlDialect } from './audit'
+import { type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange, type SqlDialect, type SqlGuard } from './audit'
 import { endAttemptsChange, endPersonAttemptsChange } from './email-sign-in'
 import { mailboxMoveChanges } from './mailbox-move'
 import { firstRow, unixNow } from './sql'
@@ -21,6 +21,8 @@ export interface PrincipalRow {
 	affiliation: PrincipalAffiliation
 	/** Moved on by every removal of one of its grants (`grantRemovalStatement`); an acceptance writes only under the one it checked. */
 	grant_revision: number
+	/** Moved on by whatever ends the principal's waiting sign-ins (`endWaitingSignIns`); one opens only under the revision it began with. */
+	sign_in_revision: number
 	/**
 	 * The language the person reads IAM in, as an accepted invitation named it (`InvitationOptions.locale`), or NULL for
 	 * none: their application's then. Parsed at read; a value IAM no longer speaks counts as none.
@@ -59,11 +61,12 @@ export function principalStatus(row: PrincipalRow): PrincipalStatus {
  * `principals`, `password_accounts`, `password_credentials`, `password_action_tokens` and `sessions`: it takes the
  * principal row `FOR NO KEY UPDATE`, so every such writer waits at the same row before it locks anything else, and two
  * of them never hold each other's rows. The writers: `promoteToInternal`, `refreshUserLabel`, `disableEmailSignIn`, an
- * administrator's disabling (`updatePrincipalUseCase`), `SessionRepository`'s `createMailSession`,
- * `revokeSessionsForPrincipal` and `revokeOtherSessions`, and `PasswordRepository`'s `upsertCredential`,
- * `disableCredential`, `completeAction` and action-token issuance. A new one must start here too. `FOR NO KEY UPDATE`
- * leaves a foreign-key check (an inserted session, token or grant) unblocked. `principalId` is SQL that yields the id,
- * with its binds. SQLite and D1 run one writer at a time and need none.
+ * administrator's disabling (`updatePrincipalUseCase`), `SessionRepository`'s `createMailSession` and
+ * `createWaitingSession`, `SignOutRepository`'s `confirm`, and `PasswordRepository`'s `upsertCredential`,
+ * `completeAction` and action-token issuance; a writer that begins with `endWaitingSignIns` takes the lock there. A new
+ * one must start here too. `FOR NO KEY UPDATE` leaves a foreign-key check (an inserted session, token or grant)
+ * unblocked. `principalId` is SQL that yields the id, with its binds. SQLite and D1 run one writer at a time and need
+ * none.
  */
 export function principalLockStatements(db: SqlDatabase, dialect: SqlDialect, principalId: SqlChange): SqlStatement[] {
 	if (dialect !== 'postgres') return []
@@ -73,6 +76,18 @@ export function principalLockStatements(db: SqlDatabase, dialect: SqlDialect, pr
 /** An enabled external person with an address who may not sign in by mail yet (ADR-0102). */
 const EXTERNAL_WITHOUT_EMAIL_SIGN_IN =
 	"type = 'user' AND affiliation = 'external' AND email IS NOT NULL AND disabled_at IS NULL AND email_sign_in_at IS NULL"
+
+/**
+ * End every sign-in of the principal that waits for its second factor. Part of each transaction that ends all of its
+ * sign-ins, changes its password, removes its second factor or disables it; a change that updates the principal row
+ * moves `sign_in_revision` on itself, because one Postgres statement updates a row once. On Postgres it locks the
+ * principal row as `principalLockStatements` does, so without a `guard` it stands for that lock as the first statement.
+ */
+export function endWaitingSignIns(db: SqlDatabase, principalId: string, guard?: SqlGuard): SqlStatement {
+	return db
+		.prepare(`UPDATE principals SET sign_in_revision = sign_in_revision + 1 WHERE id = ?${guard === undefined ? '' : ` AND EXISTS (${guard.sql})`}`)
+		.bind(principalId, ...guard?.binds ?? [])
+}
 
 export class PrincipalRepository {
 	constructor(
@@ -129,8 +144,11 @@ export class PrincipalRepository {
 	 * ends what `mailboxMoveChanges` names, as a move over SCIM does, and what the old one opened by mail: the permission to
 	 * sign in with it (`changeMailbox`) and its open mails. A move from `passwordStaysFrom` leaves the password login. The
 	 * ends test the stored mailbox, so on SQLite, where they run in order, they come before the move.
+	 *
+	 * Returns the `sign_in_revision` this transaction left, for the login that brought the address: a move ends the
+	 * sign-ins that wait for a code, and that login may have to wait for one itself.
 	 */
-	async refreshUserLabel(id: string, email: string, audit?: AuditEventInput, passwordStaysFrom: string | null = null): Promise<void> {
+	async refreshUserLabel(id: string, email: string, audit?: AuditEventInput, passwordStaysFrom: string | null = null): Promise<number> {
 		const mailbox = normalizeEmailIdentity(email)
 		const { change, claim } = this.changeMailbox(id, email)
 		const moves = 'EXISTS (SELECT 1 FROM principals WHERE id = ? AND email IS DISTINCT FROM ?)'
@@ -139,7 +157,15 @@ export class PrincipalRepository {
 			...mailboxMoveChanges(id, mailbox, passwordStaysFrom),
 			change,
 		], audit)
-		await this.db.batch([...this.lockStatements(id), ...refresh.statements, claim])
+		const results = await this.db.batch<Pick<PrincipalRow, 'sign_in_revision'>>([
+			...this.lockStatements(id),
+			...refresh.statements,
+			claim,
+			this.db.prepare('SELECT sign_in_revision FROM principals WHERE id = ?').bind(id),
+		])
+		const principal = results.at(-1)?.results[0]
+		if (principal === undefined) throw new Error(`principal ${id} is gone`)
+		return principal.sign_in_revision
 	}
 
 	/**
@@ -397,7 +423,10 @@ export class PrincipalRepository {
 
 	/** The disabling of a principal, as a change an audited revocation groups with others. */
 	disablePrincipalChange(id: string): SqlChange {
-		return { sql: 'UPDATE principals SET disabled_at = ? WHERE id = ? AND disabled_at IS NULL RETURNING id', binds: [unixNow(), id] }
+		return {
+			sql: 'UPDATE principals SET disabled_at = ?, sign_in_revision = sign_in_revision + 1 WHERE id = ? AND disabled_at IS NULL RETURNING id',
+			binds: [unixNow(), id],
+		}
 	}
 
 	/** Enable a principal. Returns whether this call enabled it; `audit` is written only then. */
@@ -423,6 +452,11 @@ export class PrincipalRepository {
 		return principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [id] })
 	}
 
+	/** The first statement of a transaction that ends all of a principal's sign-ins (`endWaitingSignIns`): it stands for the lock. */
+	endWaitingSignInsStatement(id: string): SqlStatement {
+		return endWaitingSignIns(this.db, id)
+	}
+
 	/**
 	 * The INSERT of a user the organization's identity provider provisions (ADR-0091), internal and not yet activated,
 	 * with its mailbox reservation: its first OIDC login claims it as it claims an invited one. `disabled` provisions it
@@ -443,15 +477,17 @@ export class PrincipalRepository {
 	/**
 	 * Move a user to another mailbox (`email` in any spelling), as a change, and its reservation: the statement after the
 	 * change, so the reservation moves only with a mailbox the unique index admitted. Another mailbox loses the permission
-	 * to sign in by mail: it was given to whoever reads the old one (ADR-0102).
+	 * to sign in by mail, which was given to whoever reads the old one (ADR-0102), and ends the sign-ins that wait for a
+	 * code (`endWaitingSignIns`), as the move ends the sessions.
 	 */
 	changeMailbox(id: string, email: string): { change: SqlChange; claim: SqlStatement } {
 		const mailbox = normalizeEmailIdentity(email)
 		return {
 			change: {
-				sql: `UPDATE principals SET email = ?, label = ?, email_sign_in_at = CASE WHEN email IS DISTINCT FROM ? THEN NULL ELSE email_sign_in_at END
+				sql: `UPDATE principals SET email = ?, label = ?, email_sign_in_at = CASE WHEN email IS DISTINCT FROM ? THEN NULL ELSE email_sign_in_at END,
+						sign_in_revision = sign_in_revision + CASE WHEN email IS DISTINCT FROM ? THEN 1 ELSE 0 END
 					WHERE id = ? AND (email IS DISTINCT FROM ? OR label IS DISTINCT FROM ?) RETURNING id`,
-				binds: [mailbox, email, mailbox, id, mailbox, email],
+				binds: [mailbox, email, mailbox, mailbox, id, mailbox, email],
 			},
 			claim: this.claimMailboxStatement(mailbox, id),
 		}
@@ -483,7 +519,8 @@ export class PrincipalRepository {
 			},
 			endAttemptsChange({ sql: `principal_id = ? AND ${external}`, binds: [id, id] }),
 			{
-				sql: `UPDATE principals SET affiliation = 'internal', email_sign_in_at = NULL WHERE id = ? AND affiliation = 'external' RETURNING id`,
+				sql: `UPDATE principals SET affiliation = 'internal', email_sign_in_at = NULL, sign_in_revision = sign_in_revision + 1
+					WHERE id = ? AND affiliation = 'external' RETURNING id`,
 				binds: [id],
 			},
 		], audit)

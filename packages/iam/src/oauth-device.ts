@@ -18,6 +18,7 @@ import {
 	grantAuthority,
 	grantRecord,
 	mintForGrant,
+	namedRecord,
 	type OAuthTokenOutcome,
 	revokeReplayed,
 	servesClient,
@@ -303,6 +304,8 @@ export async function redeemDeviceCode(
 		agent_label: attempt.agent_label,
 		passkey_confirmed_at: attempt.passkey_confirmed_at,
 		passkey_credential_id: attempt.passkey_credential_id,
+		named_actions: attempt.named_actions,
+		withheld_actions: attempt.withheld_actions,
 	}
 	// The grant's whole authority (session, principal, configuration) is checked before anything is written.
 	if (await grantAuthority(services, grant, now, input.resource) === null) return { ok: false, error: 'invalid_grant' }
@@ -320,6 +323,7 @@ export async function redeemDeviceCode(
 			resources: request.resources,
 			scopes: request.scopes,
 			flow: 'device',
+			...namedRecord(grant),
 			...(grant.passkey_confirmed_at === null ? {} : { passkeyConfirmedAt: grant.passkey_confirmed_at }),
 			...(grant.passkey_credential_id === null ? {} : { passkeyCredentialId: grant.passkey_credential_id }),
 		},

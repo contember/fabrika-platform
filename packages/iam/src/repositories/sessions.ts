@@ -3,7 +3,7 @@ import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 
 import { type AuditEventInput, AuditWriter, type AuthLogInput, authLogStatement, guardedInsert, type SqlChange, type SqlGuard } from './audit'
 import { standingAttempt } from './email-sign-in'
-import { principalLockStatements } from './principals'
+import { endWaitingSignIns, principalLockStatements } from './principals'
 import { queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** The logout row of a session: its principal comes from the session itself. */
@@ -168,18 +168,45 @@ export class SessionRepository {
 
 	/**
 	 * `createSession` for the login a sign-in mail's attempt opens, while nothing has ended the attempt since it was spent:
-	 * the person signed out everywhere, or lost the method, meanwhile. Null then, and nothing is written. On Postgres both
-	 * sides start with the principal's lock, so the revocation comes either before this and ends the attempt, or after it and
-	 * ends the session; SQLite and D1 run one writer at a time.
+	 * the person signed out everywhere, or lost the method, meanwhile. Null then, and nothing is written.
 	 */
 	async createMailSession(attemptId: string, input: NewSession, log: AuthLogInput, replaced?: ReplacedLogin): Promise<string | null> {
+		return await this.createSessionWhile(standingAttempt(attemptId), input, log, replaced)
+	}
+
+	/**
+	 * `createSession` for a login that waited for its second factor, while the principal's sign-ins are still at the
+	 * revision its first factor saw (`endWaitingSignIns`) and, for a mail sign-in, its attempt stands. Null otherwise, and
+	 * nothing is written.
+	 */
+	async createWaitingSession(
+		waited: { readonly signInRevision: number; readonly attemptId: string | null },
+		input: NewSession,
+		log: AuthLogInput,
+		replaced?: ReplacedLogin,
+	): Promise<string | null> {
+		const unchanged: SqlGuard = {
+			sql: 'SELECT 1 FROM principals WHERE id = ? AND disabled_at IS NULL AND sign_in_revision = ?',
+			binds: [input.principalId, waited.signInRevision],
+		}
+		if (waited.attemptId === null) return await this.createSessionWhile(unchanged, input, log, replaced)
+		const standing = standingAttempt(waited.attemptId)
+		const guard: SqlGuard = { sql: `${unchanged.sql} AND EXISTS (${standing.sql})`, binds: [...unchanged.binds, ...standing.binds] }
+		return await this.createSessionWhile(guard, input, log, replaced)
+	}
+
+	/**
+	 * `createSession` while `guard` finds its row; null otherwise, and nothing is written. On Postgres this and whatever ends
+	 * a person's sign-ins start at the principal's row, so an end that comes first refuses this, and one that comes after
+	 * finds the session; SQLite and D1 run one writer at a time.
+	 */
+	private async createSessionWhile(guard: SqlGuard, input: NewSession, log: AuthLogInput, replaced?: ReplacedLogin): Promise<string | null> {
 		const id = uuidv7()
-		const standing = standingAttempt(attemptId)
 		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [input.principalId] })
 		const results = await this.db.batch([
 			...lock,
-			...this.createSessionStatements(id, input, log, standing),
-			...(replaced === undefined ? [] : this.loggedLogout(replaced.tokenHash, replaced.log, standing)),
+			...this.createSessionStatements(id, input, log, guard),
+			...(replaced === undefined ? [] : this.loggedLogout(replaced.tokenHash, replaced.log, guard)),
 		])
 		return (results[lock.length]?.results.length ?? 0) > 0 ? id : null
 	}
@@ -336,8 +363,8 @@ export class SessionRepository {
 
 	/**
 	 * Revoke every live session of a person but the sign-in `keptId` and the app sessions under it, together with `ending`.
-	 * Returns how many this call revoked; `audit` is written only when it revoked any. The principal row is locked first, as
-	 * in `revokeSessionsForPrincipal`.
+	 * Returns how many this call revoked; `audit` is written only when it revoked any. A sign-in that waits for its code is
+	 * another one, so it ends too.
 	 */
 	async revokeOtherSessions(principalId: string, keptId: string, audit: AuditEventInput, ending: readonly SqlChange[]): Promise<number> {
 		const revoke: SqlChange = {
@@ -480,21 +507,25 @@ export class SessionRepository {
 
 	/**
 	 * Revoke every live session a principal holds, together with `ending`: what else would sign them in again. Returns how
-	 * many sessions this call revoked; `audit` is written only when it changed anything. On Postgres the principal row is
-	 * locked first, so a login by mail that is being opened is either seen here or refused (`createMailSession`).
+	 * many sessions this call revoked; `audit` is written only when it changed anything.
 	 */
 	async revokeSessionsForPrincipal(principalId: string, audit?: AuditEventInput, ending: readonly SqlChange[] = []): Promise<number> {
 		return await this.endSessions(principalId, [...ending, this.revokeSessionsForPrincipalChange(principalId)], audit)
 	}
 
-	/** Run `changes` under the lock of the principal; the rows of the last one count. */
+	/**
+	 * Run `changes` after the end of the principal's waiting sign-ins, which locks the principal row on Postgres: a login
+	 * that is being opened is either seen here or refused (`createSessionWhile`). The rows of the last change count.
+	 */
 	private async endSessions(principalId: string, changes: readonly SqlChange[], audit: AuditEventInput | undefined): Promise<number> {
-		const lock = principalLockStatements(this.db, this.writer.dialect, { sql: '?', binds: [principalId] })
 		const ended = this.writer.changed(changes, audit)
-		return ended.rows(await this.db.batch([...lock, ...ended.statements]), lock.length).length
+		return ended.rows(await this.db.batch([endWaitingSignIns(this.db, principalId), ...ended.statements]), 1).length
 	}
 
-	/** The revocation of every live session of a principal, as a change an audited deprovisioning groups with others. */
+	/**
+	 * The revocation of every live session of a principal, as a change an audited deprovisioning groups with others. The
+	 * same transaction ends its waiting sign-ins: with the disabling, or with `endWaitingSignIns` as its first statement.
+	 */
 	revokeSessionsForPrincipalChange(principalId: string): SqlChange {
 		return { sql: 'UPDATE sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL RETURNING id', binds: [unixNow(), principalId] }
 	}

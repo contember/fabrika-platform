@@ -139,7 +139,6 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [264](264-a-case-writes-into-a-stored-scope-row.md): A leak sweep case writes into a scope row a migration wrote, and nothing restores it.
 - [265](265-known-scope-values-collide-in-a-container-or-a-shared-from-field.md): The leak sweep reports a false leak when both known scope values lie in one container.
 - [266](266-fleet-wide-framework-upgrades.md): For each application below the platform's framework release, an upgrade workspace, `run_checks` in a dev sandbox and a pull request.
-- [267](267-every-application-as-an-mcp-server.md): The proxy serves `/mcp` on an application host with tools from the contract's opted-in procedures; an ADR on application data reaching external models comes first.
 - [268](268-opice-journeys-as-a-stage-gate-and-production-checks.md): opice browser journeys gate a stage run and run against production as a health check; the browser runtime per provider is undecided.
 - [269](269-masked-production-data-for-dev-and-stage.md): Columns declare a personal-data class through the approval, and Control seeds dev or stage from a masked copy of a production backup.
 - [270](270-a-self-healing-loop.md): An `agent` alert channel hands an issue or a suspect release to an external agent with a task key; a person merges its pull request.
@@ -201,4 +200,6 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [342](342-an-administrator-cannot-link-a-person-to-another-account-of-the-provider.md): a person whose account at the identity provider changed, but not their address, has to be erased and invited again; an administrator should be able to unlink the old account.
 - [343](343-ctx-files-put-waits-for-a-second-connection-inside-a-transaction.md): `ctx.files.put` commits its row on a second connection, so as many handlers that `put` inside their transaction as the pool has connections wait for each other.
 - [344](344-the-unit-suite-does-not-get-through-in-one-process.md): `bun run test:unit` without shards fails after a file that moved the clock, or ends early with exit code 0 after a forgotten signal listener; a shard without its summary line should fail.
+- [345](345-mcp-tools-behind-the-aws-azure-and-gcp-proxies.md): AWS, Azure and GCP cannot tell whether a pinned proxy reads MCP tools, so turning them on there is refused.
 - [346](346-cut-the-value-a-failed-migration-names-without-quotes.md): the report of a failed Postgres migration prints a value that the server's message names without quotes.
+- [348](348-loose-ends-of-the-data-jurisdiction.md): an exception by object id does nothing, and the console and the CLI leave out two limits on Cloudflare.

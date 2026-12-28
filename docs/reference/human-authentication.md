@@ -302,9 +302,10 @@ method, the one the page is open in first:
   so a sign-in from before that was recorded says so.
 
 The person signs out one, all the others, or all of them. Each ends its application sessions and the command-line and agent
-connections approved under it. "All the others" and "everywhere" also end the sign-in mails already sent. The page names
-nobody else's sign-ins, and a post with an id that is none of the person's live ones, another person's included, answers
-that the sign-in had already ended. The page shows at most 50; "all the others" ends the ones it does not show too.
+connections approved under it. "All the others" and "everywhere" also end the sign-in mails already sent and every sign-in
+that waits for its second factor. The page names nobody else's sign-ins, and a post with an id that is none of the
+person's live ones, another person's included, answers that the sign-in had already ended. The page shows at most 50; "all
+the others" ends the ones it does not show too.
 
 An application links the page with its own id (`/auth/account?app=<app>`): the page then speaks the person's language, else
 the application's, and offers a way back to it.
@@ -340,6 +341,19 @@ The pending sign-in rides in a signed cookie, `__Host-fabrika_second_factor` (au
 for 5 minutes. After that the person signs in again. The code form is `POST /auth/second-factor`. A code is accepted
 within one step either side of now, and only once: IAM keeps the last accepted step, and refuses that step and every
 earlier one.
+
+A pending sign-in ends when the account changes under it, whichever way it began. The changes are:
+
+- a sign-out from every session, or from every other one, also where an application asks for it;
+- a new, reset or switched-off password, or a removed second factor;
+- a disabled account, or a person enabled by provisioning;
+- a mailbox moved by the identity provider. The sign-in that brought the new address goes on;
+- an external person made internal.
+
+The person then starts again. IAM checks before it takes the code, so a code entered on the old page is not spent, unless
+the change came in that very moment. IAM decides by `principals.sign_in_revision`, a number each of these changes raises:
+the pending sign-in carries the number its first step saw, and the session is written only while the account still has it.
+A sign-in by e-mail also ends with its message (above). Two sign-ins pending at once do not end each other.
 
 **Wrong codes** are counted per account. The sixth code from the app within 15 minutes is refused, and so is every
 code from the app for the next 15 minutes, a valid one included. A recovery code is neither counted nor blocked: at 80

@@ -478,6 +478,11 @@ function message(value: string | undefined): string {
  * `brand` is required, so no page forgets the installation's logo; null draws the fabrika mark. The logo is an `<img>`
  * of a `data:` URI, which is all `img-src data:` admits: an image runs no script, and a `data:` URI loads nothing from
  * anywhere. `default-src` and `script-src` stay closed to it.
+ *
+ * A page that answers an error and offers no form is a refusal, and its door closes. One with a form (a
+ * mistyped password or code, a request for a new link) lets the person go on from here, so its door is
+ * open, without opening again.
+ * `content` holds no `<form` but the page's own: every value in it is escaped.
  */
 export function htmlPage(page: {
 	readonly locale: Locale
@@ -493,12 +498,15 @@ export function htmlPage(page: {
 }): Response {
 	const formAction = page.formActionOrigin === undefined ? `'self'` : `'self' ${page.formActionOrigin}`
 	const nonce = randomNonce()
+	const failed = (page.status ?? 200) >= 400
+	const form = page.content.includes('<form')
+	const footer = { runsOn: escapeHtml(catalogFor(page.locale).pages.runsOn), refused: failed && !form, again: failed && form }
 	const html =
 		`<!doctype html><html lang="${page.locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${
 			escapeHtml(page.title)
 		}</title>
 	<style nonce="${nonce}">${PAGE_STYLE}${page.layout === 'workspace' ? WORKSPACE_STYLE : ''}</style></head><body>${
-			(page.layout === 'workspace' ? workspaceBody : pageBody)(page.content, { runsOn: escapeHtml(catalogFor(page.locale).pages.runsOn) }, page.brand)
+			(page.layout === 'workspace' ? workspaceBody : pageBody)(page.content, footer, page.brand)
 		}
 	<script nonce="${nonce}">var actionToken=document.getElementById('action-token');if(actionToken&&!actionToken.value){var fragment=new URLSearchParams(location.hash.slice(1));var token=fragment.get('token');if(token){actionToken.value=token;history.replaceState(null,'',location.pathname+location.search);}}document.querySelectorAll('[data-show]').forEach(function(button){button.addEventListener('click',function(){var input=document.getElementById(button.dataset.show);if(!input)return;var show=input.type==='password';input.type=show?'text':'password';button.textContent=show?button.dataset.labelHide:button.dataset.labelShow;} );});${
 			page.script ?? ''

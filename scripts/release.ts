@@ -340,6 +340,13 @@ export const OBJECT_JURISDICTION_MARKERS: readonly { readonly path: string; read
 	{ path: 'packages/app/src/cloudflare/live.ts', text: 'assertObjectJurisdiction(' },
 ]
 
+/** The same in the source of v0.9.0-dev.114, the gate's own release: the call moved since, and the hub came after it. */
+export const OBJECT_JURISDICTION_GATE_MARKERS: typeof OBJECT_JURISDICTION_MARKERS = [
+	{ path: 'packages/app/src/cloudflare/worker.ts', text: 'inJurisdiction(env, binding, CLOUDFLARE_APPLICATION_BINDING)' },
+	{ path: 'packages/app/src/cloudflare/service.ts', text: 'inJurisdiction(' },
+	{ path: 'packages/app/src/cloudflare/application.ts', text: 'assertObjectJurisdiction(' },
+]
+
 /**
  * What the framework source holds when it ships the Postgres runtime on Cloudflare (ADR-0065 §10): the published
  * `@fabrika/app/cloudflare-postgres` entry and the job object it exports. From the gate the deploy binds `FABRIKA_DATABASE` instead of running on the object's
@@ -389,6 +396,8 @@ interface ReleaseGate {
 	readonly constant: string
 	readonly what: string
 	readonly markers: readonly { readonly path: string; readonly text: string }[]
+	/** What the gate's own tag holds of it, where the code moved or grew since that release; `markers` by default. */
+	readonly gateMarkers?: readonly { readonly path: string; readonly text: string }[]
 }
 
 /** The input of a gate check. `gateSource` reads the gate's tag, or is null when no such tag exists or it is the release being validated. */
@@ -401,7 +410,7 @@ interface GateInput {
 }
 
 /** A release at or above `gate` must ship what it names, and the gate must not name a release already tagged without it. */
-const assertReleaseGate = async ({ name, constant, what, markers }: ReleaseGate, input: GateInput): Promise<void> => {
+const assertReleaseGate = async ({ name, constant, what, markers, gateMarkers = markers }: ReleaseGate, input: GateInput): Promise<void> => {
 	if (compareVersions(input.version, input.gate, name) >= 0) {
 		const missing = await missingMarkers(markers, input.source)
 		if (missing.length > 0) {
@@ -413,7 +422,7 @@ const assertReleaseGate = async ({ name, constant, what, markers }: ReleaseGate,
 		}
 	}
 	if (input.gateSource === null) return
-	const missing = await missingMarkers(markers, input.gateSource)
+	const missing = await missingMarkers(gateMarkers, input.gateSource)
 	if (missing.length > 0) {
 		throw new Error(
 			`the ${name} ${input.gate} names a release already tagged without ${what}:\n${
@@ -453,6 +462,7 @@ export const assertObjectJurisdictionGate = (input: GateInput): Promise<void> =>
 			constant: 'OBJECT_JURISDICTION_SINCE',
 			what: 'the objects of a jurisdiction',
 			markers: OBJECT_JURISDICTION_MARKERS,
+			gateMarkers: OBJECT_JURISDICTION_GATE_MARKERS,
 		},
 		input,
 	)

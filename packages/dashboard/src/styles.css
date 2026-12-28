@@ -1,14 +1,17 @@
 /*
  * The fabrika console design system.
  *
- * The rail carries the brand (the designer's mark and lockup) on the floor's own ground: the blue lockup in light,
- * the white one on the brand's black in dark. The workspace is quiet tiles on the floor. The brand blue
- * fills the one constructive button of a page; as text it is the lighter blueprint ink in dark. Status is carried by LAMPS (a dot with a soft halo) rather than by colouring everything.
+ * A work tool in one colour. Surfaces, rules and text are greys with a trace of the brand's hue in both themes, the rail included, and the
+ * brand blue is the only colour that is not a state: the page's one constructive button, links and focus. The place in
+ * the navigation is a grey fill. Status is carried by LAMPS (a small dot) rather than by colouring everything.
  * Status is a lamp, category is a chip: two different things must not look alike.
  *
- * Depth is borders + quiet surface shifts. Shadows are reserved for surfaces that genuinely float
- * (modals). Identifiers, refs, shas and timestamps are set in IBM Plex Mono with tabular figures;
- * column headings and plate labels in small letter-spaced mono capitals.
+ * A page has two vertical edges. On the OUTER one stand its title, the section headings, their filters and every card;
+ * nothing reaches past it. Inside a card everything starts `--card-pad` further in: the inner edge. A figure, a set of
+ * data (a table, a list) or a group one acts on (settings, a decision, a destructive zone) is ONE card: `.instrument`,
+ * `.table-wrap`, `.sheet`, a card's body. Inside it rows are parted by a hairline from side to side and nothing is boxed
+ * again. Short texts, a form on a page of its own and an empty section stand on the floor. Shadows are reserved for what
+ * floats. Identifiers, refs, shas and timestamps are set in IBM Plex Mono with tabular figures.
  *
  * Tokens are named after the world (floor / plate / recess / rule / engrave / lamp). This stylesheet
  * is the only design system in the console: `access/styles.css` adds component styles written in these
@@ -20,75 +23,95 @@
 :root {
 	color-scheme: light dark;
 
+	/* ── The palette: one ramp of greys and one blue ───────────────────────── */
+	/* Every surface, rule and ink below is one ramp: white or --black with a share of a neutral mixed in. All of it has
+	   the brand's hue (229°) and so little of it that it still reads as grey; a surface that looks blue has too much.
+	   The surfaces' neutral is the more saturated of the two only because a few percent of it are all that is used.
+	   The blue itself is the only colour that is not a state. Status colours stand outside it, so a state never passes
+	   for the brand. */
+	--brand: #2844c5;
+	--black: #090a0f;
+	--white: #ffffff;
+	--neutral-fill: light-dark(#5062b4, #c3ceff);
+	--neutral-ink: light-dark(#1e2130, #eef0fa);
+
 	/* ── Surfaces: the elevation ramp ──────────────────────────────────────── */
-	/* recess < floor < plate < plate-raised. In light the plate goes to paper white so a card reads as
-	   an object laid ON the floor. In dark the floor is the rail's black, so rail and workspace are one ground, and
-	   the surface a block stands on is a clear step above it: layers without borders or shadows. */
-	--rail-black: #080a0d;
-	--recess: light-dark(#f1f3f6, #0a0d11);
-	--floor: light-dark(#f6f7f9, var(--rail-black));
-	--plate: light-dark(#ffffff, #15191f);
-	--plate-raised: light-dark(#ffffff, #1b2027);
+	/* The floor (the page, the rail and the phone's top bar) is off-white in light and near-black in dark, and titles
+	   and headings stand straight on it. A plate is the card figures, data and groups lie on: white in light, a touch
+	   lighter than the floor in dark, inside a thin line. A recess or a tile is the quiet grey for what has to
+	   read as one piece (a chip, a note, an unfolded row). */
+	--floor: light-dark(color-mix(in srgb, var(--neutral-fill) 4%, var(--white)), var(--black));
+	--recess: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 5.5%, var(--black)));
+	--plate: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 2.4%, var(--black)));
+	--plate-raised: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 7%, var(--black)));
+	--tile: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 7%, var(--black)));
+	--tile-hover: light-dark(color-mix(in srgb, var(--neutral-fill) 9%, var(--white)), color-mix(in srgb, var(--neutral-fill) 9%, var(--black)));
+	/* The strip of a table's column heads: the page's own tint on the white card in light, a step lighter than the card in
+	   dark. Opaque, because rows slide under it. */
+	--strip: light-dark(var(--floor), color-mix(in srgb, var(--neutral-fill) 5%, var(--black)));
+	/* The same tint laid over whatever is under it, for what lies on the floor and on a plate alike: a hovered row or a
+	   quiet badge, and what is chosen (the rail's current item, a filter, a palette row). Never a rule token: rules are
+	   mixed from the ink's neutral, which as a fill is a plain grey beside the tinted surfaces. In light the tint is
+	   part way to the ink's: at the share a chosen row needs, the surfaces' own neutral turns lavender. */
+	--neutral-lay: light-dark(color-mix(in srgb, var(--neutral-fill) 70%, var(--neutral-ink)), var(--neutral-fill));
+	--fill-soft: light-dark(color-mix(in srgb, var(--neutral-lay) 5%, transparent), color-mix(in srgb, var(--neutral-lay) 8%, transparent));
+	--fill-active: light-dark(color-mix(in srgb, var(--neutral-lay) 9.5%, transparent), color-mix(in srgb, var(--neutral-lay) 13%, transparent));
 
 	/* ── Rules: separation, weakest to strongest ───────────────────────────── */
-	--rule-soft: light-dark(rgba(14, 20, 32, 0.05), rgba(255, 255, 255, 0.055));
-	--rule: light-dark(rgba(14, 20, 32, 0.1), rgba(255, 255, 255, 0.1));
-	/* The ground a block stands on: in dark the surface step itself, in light a tint of the floor. */
-	--tile: light-dark(rgba(14, 20, 32, 0.045), #15191f);
-	--tile-hover: light-dark(rgba(14, 20, 32, 0.07), #1a1f26);
-	--rule-strong: light-dark(rgba(14, 20, 32, 0.18), rgba(255, 255, 255, 0.18));
-	--rule-focus: light-dark(color-mix(in srgb, var(--brand) 28%, transparent), color-mix(in srgb, var(--brand) 45%, transparent));
+	--rule-soft: color-mix(in srgb, var(--neutral-ink) 8%, transparent);
+	--rule: light-dark(color-mix(in srgb, var(--neutral-ink) 13%, transparent), color-mix(in srgb, var(--neutral-ink) 14%, transparent));
+	--strip-rule: color-mix(in srgb, var(--neutral-ink) 18%, transparent);
+	--rule-strong: light-dark(color-mix(in srgb, var(--neutral-ink) 28%, transparent), color-mix(in srgb, var(--neutral-ink) 30%, transparent));
+	--rule-focus: light-dark(color-mix(in srgb, var(--brand) 26%, transparent), color-mix(in srgb, var(--blueprint) 40%, transparent));
 
 	/* ── Ink: four levels of text, used deliberately ───────────────────────── */
-	--ink: light-dark(#0e1117, #f1f3f6);
-	--ink-2: light-dark(#343d4a, #b0b2b8);
-	--ink-3: light-dark(#4b5563, #85878e);
-	--ink-4: light-dark(#596372, #5c5e64);
-	/* The engraved label plate: small, letter-spaced, riding on a hairline. */
-	--engrave: light-dark(#4b5563, #8b8d94);
+	/* Each level reads at 4.5:1 or better on the floor, on a tile and on a hovered tile. */
+	--ink: light-dark(var(--black), var(--neutral-ink));
+	--ink-2: light-dark(color-mix(in srgb, var(--neutral-ink) 86%, var(--white)), color-mix(in srgb, var(--neutral-ink) 80%, var(--black)));
+	--ink-3: light-dark(color-mix(in srgb, var(--neutral-ink) 72%, var(--white)), color-mix(in srgb, var(--neutral-ink) 65%, var(--black)));
+	--ink-4: light-dark(color-mix(in srgb, var(--neutral-ink) 68%, var(--white)), color-mix(in srgb, var(--neutral-ink) 60%, var(--black)));
+	/* A small label over a column, a fact or a reading. */
+	--engrave: var(--ink-3);
 
-	/* ── Blue: the identity's one blue, and only its mixes ──────────────────── */
-	/* The mark's blue from the designer's files. Every other blue in the console is this one mixed with
-	   white, black or the surface (never a second blue): the identity allows no other, and the full
-	   strength is kept for the logo and the page's one filled button. Links and the active rail item
-	   use a mix, so the blue reads as an accent rather than a block. */
-	--brand: #2544c2;
-	--brand-hover: color-mix(in srgb, var(--brand) 82%, black);
-	--brand-on: #ffffff;
-	--blueprint: light-dark(var(--brand), color-mix(in srgb, var(--brand) 45%, white));
-	--blueprint-hover: light-dark(color-mix(in srgb, var(--brand) 80%, black), color-mix(in srgb, var(--brand) 30%, white));
-	--blueprint-on: #ffffff;
-	--blueprint-wash: light-dark(color-mix(in srgb, var(--brand) 7%, transparent), color-mix(in srgb, var(--brand) 16%, transparent));
-	--blueprint-ink: light-dark(color-mix(in srgb, var(--brand) 85%, black), color-mix(in srgb, var(--brand) 35%, white));
+	/* ── Blue: the one primary colour ──────────────────────────────────────── */
+	/* It marks what a person acts on: the page's one filled button, a link, the focus.
+	   As text on black it is too dark, so there it is mixed into white. */
+	--brand-hover: color-mix(in srgb, var(--brand) 82%, var(--black));
+	--brand-on: var(--white);
+	--blueprint: light-dark(var(--brand), color-mix(in srgb, var(--brand) 58%, var(--white)));
+	--blueprint-hover: light-dark(color-mix(in srgb, var(--brand) 80%, var(--black)), color-mix(in srgb, var(--brand) 40%, var(--white)));
+	--blueprint-on: light-dark(var(--white), var(--black));
+	--blueprint-wash: light-dark(color-mix(in srgb, var(--brand) 8%, transparent), color-mix(in srgb, var(--blueprint) 16%, transparent));
 
 	/* ── Lamps: status only. Never used for branding or decoration ─────────── */
-	--lamp-ok: light-dark(#177a4a, #3fc084);
-	--lamp-run: light-dark(#a8630a, #efa93f);
+	--lamp-ok: light-dark(#146c41, #3fc084);
+	--lamp-run: light-dark(#965808, #efa93f);
 	--lamp-stop: light-dark(#bf2f2f, #f4736f);
-	--lamp-idle: light-dark(#8d9bad, #66748a);
+	--lamp-idle: light-dark(color-mix(in srgb, var(--neutral-ink) 52%, var(--white)), color-mix(in srgb, var(--neutral-ink) 50%, var(--black)));
 	--wash-ok: light-dark(rgba(23, 122, 74, 0.1), rgba(63, 192, 132, 0.14));
-	--wash-run: light-dark(rgba(168, 99, 10, 0.1), rgba(239, 169, 63, 0.14));
+	--wash-run: light-dark(rgba(150, 88, 8, 0.1), rgba(239, 169, 63, 0.14));
 	--wash-stop: light-dark(rgba(191, 47, 47, 0.09), rgba(244, 115, 111, 0.14));
 
 	/* ── Controls get their own tokens, tuned apart from layout surfaces ───── */
-	--control: light-dark(#ffffff, #11151a);
-	--control-rule: light-dark(rgba(14, 20, 32, 0.16), rgba(255, 255, 255, 0.15));
-	--control-hover: light-dark(#f2f4f7, #1b2027);
+	--control: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 5%, var(--black)));
+	--control-rule: color-mix(in srgb, var(--neutral-ink) 26%, transparent);
+	/* A field has only its border to show where it is, so the border reads at 3:1; a button has its words. */
+	--field-rule: light-dark(color-mix(in srgb, var(--neutral-ink) 51%, transparent), color-mix(in srgb, var(--neutral-ink) 38%, transparent));
+	--control-hover: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 9%, var(--black)));
 
-	/* ── The rail: the floor itself in both themes, so rail and workspace are one ground ─ */
-	/* The welcome hero sets `color-scheme: dark` and so keeps the dark values in both themes. */
-	--rail: light-dark(#f6f7f9, var(--rail-black));
-	--rail-rule: light-dark(rgba(14, 20, 32, 0.08), rgba(255, 255, 255, 0.08));
-	--rail-ink: light-dark(#10151d, #e6e9ee);
-	--rail-ink-2: light-dark(#343d4a, #b4bac4);
-	--rail-ink-3: light-dark(#4b5563, #7a818c);
-	--rail-hover: light-dark(rgba(14, 20, 32, 0.045), rgba(255, 255, 255, 0.06));
-	--rail-active: light-dark(rgba(14, 20, 32, 0.075), rgba(255, 255, 255, 0.1));
-	--rail-scrollbar: light-dark(rgba(14, 20, 32, 0.18), rgba(255, 255, 255, 0.16));
-	/* The logo: the designer's blue lockup on a light rail, white on the dark one. */
-	--rail-logo: light-dark(var(--brand), #e6e9ee);
+	/* ── The rail: the page's own floor, a hairline between them ───────────── */
+	--rail: var(--floor);
+	--rail-ink: var(--ink);
+	--rail-ink-2: var(--ink-2);
+	--rail-ink-3: var(--ink-3);
+	--rail-hover: var(--fill-soft);
+	--rail-active: var(--fill-active);
+	--rail-active-icon: var(--ink);
+	--rail-scrollbar: var(--rule-strong);
+	/* The logo: blue on the light rail, white on the dark one. */
+	--rail-logo: light-dark(var(--brand), var(--white));
 
-	/* ── Geometry: 4px base, sharp-leaning radii (this is a technical tool) ── */
+	/* ── Geometry: 4px base; corners just rounded, a step more on what is larger ── */
 	--s-1: 0.25rem;
 	--s-2: 0.5rem;
 	--s-3: 0.75rem;
@@ -96,33 +119,49 @@
 	--s-5: 1.5rem;
 	--s-6: 2rem;
 	--s-7: 3rem;
-	--r-1: 4px;
-	--r-2: 6px;
+	/* Between two sections of a page, and between the page's head and the first of them. */
+	--s-section: 2.875rem;
+	--s-head: 1.875rem;
+	/* A table's column heads, which stay under the page's folded head while the table scrolls. */
+	--strip-h: 2.25rem;
+	/* Between two cards side by side or under each other, and what a card keeps clear inside its edge. */
+	--card-gap: 0.75rem;
+	--card-pad: 1rem;
+	--r-0: 4px;
+	--r-1: 6px;
+	--r-2: 8px;
 	--r-3: 10px;
 
 	/* ── Type ──────────────────────────────────────────────────────────────── */
 	/* IBM Plex was drawn for a machine company: humanist but mechanical, and its Mono is a superb
-	   face for refs, shas and log output. It is the reason the console reads as instrumentation. */
+	   face for refs, shas and log output. The scale carries the hierarchy: the page's title, a section's heading, a row's
+	   title (`--t-md`), what a row says (`--t-base`), its muted details (`--t-sm`) and column heads (`--t-xs`). A figure
+	   is as large as the title. */
+	--w-display: 500;
 	--font-ui: 'IBM Plex Sans Variable', ui-sans-serif, -apple-system, 'Segoe UI', sans-serif;
 	--font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 	--t-xxs: 0.6875rem;
 	--t-xs: 0.75rem;
 	--t-sm: 0.8125rem;
 	--t-base: 0.875rem;
-	--t-md: 0.9375rem;
-	--t-lg: 1.125rem;
-	--t-xl: 1.375rem;
+	--t-md: 0.875rem;
+	--t-lg: 1rem;
+	--t-xl: 1.5rem;
+	--t-title: 1.5rem;
+	--t-figure: 1.5rem;
 	/* Prose never runs wider than this, so a description never needs two eye movements per line. */
 	--measure: 74ch;
 
 	/* ── Overlay shadow: the only shadow in the system ────────────────────── */
-	--lift: 0 1px 2px light-dark(rgba(16, 27, 40, 0.08), rgba(0, 0, 0, 0.5)),
-		0 16px 40px -12px light-dark(rgba(16, 27, 40, 0.22), rgba(0, 0, 0, 0.7));
+	--lift: 0 1px 2px light-dark(rgba(9, 10, 15, 0.08), rgba(0, 0, 0, 0.5)),
+		0 16px 40px -12px light-dark(rgba(9, 10, 15, 0.2), rgba(0, 0, 0, 0.7));
+	/* What a dialog lays over the page. */
+	--scrim: light-dark(rgba(9, 10, 15, 0.36), rgba(0, 0, 0, 0.6));
 
-	--shell-nav: 248px;
-	--shell-bar: 64px;
+	--shell-nav: 232px;
+	--shell-bar: 56px;
 	/* The workspace column, padding included: centred in the space right of the rail, and stops here. */
-	--shell-max: 1600px;
+	--shell-max: 1280px;
 }
 
 :root[data-theme='light'] {
@@ -143,6 +182,19 @@ html,
 body {
 	margin: 0;
 	padding: 0;
+}
+
+/* What is scrolled to or takes the focus stops below the page's folded head (`useFoldedHead`) and a table's head. Set on
+   the work itself, not as the page's scroll padding: that also holds for a control in the page's head or the rail, which
+   is always in view, and the page would jump back to show it. */
+.workspace > :not(.page-head),
+.workspace > :not(.page-head) * {
+	scroll-margin-top: calc(var(--page-head-h, 0px) + var(--strip-h) + var(--s-2));
+}
+
+/* A dialog scrolls inside itself, with neither head over it. */
+.workspace .modal * {
+	scroll-margin-top: 0;
 }
 
 body {
@@ -174,39 +226,36 @@ pre {
 
 h1 {
 	margin: 0;
-	font-size: 1.75rem;
+	font-size: var(--t-title);
 	font-weight: 600;
 	line-height: 1.2;
-	letter-spacing: -0.025em;
+	letter-spacing: -0.022em;
 	text-wrap: balance;
 }
 
 h2 {
 	margin: 0 0 var(--s-2);
-	font-size: var(--t-md);
+	font-size: var(--t-lg);
 	font-weight: 600;
 	line-height: 1.35;
-	letter-spacing: -0.01em;
+	letter-spacing: -0.012em;
 	text-wrap: balance;
 }
 
 h3 {
 	margin: 0 0 var(--s-2);
-	font-size: var(--t-base);
+	font-size: var(--t-md);
 	font-weight: 600;
 	letter-spacing: -0.006em;
 }
 
-/* h4 IS the engraved label plate; the access pages and the run/namespace detail pages lean on it. */
+/* h4 IS the small label; the access pages and the run/namespace detail pages lean on it. */
 h4,
-.plate-label,
 .detail-grid dt {
 	margin: 0 0 var(--s-1);
-	font-size: var(--t-xxs);
-	font-weight: 600;
+	font-size: var(--t-xs);
+	font-weight: 500;
 	line-height: 1.4;
-	text-transform: uppercase;
-	letter-spacing: 0.085em;
 	color: var(--engrave);
 }
 
@@ -230,6 +279,11 @@ a:hover {
 	text-decoration: underline;
 	text-underline-offset: 2px;
 	text-decoration-thickness: 1px;
+}
+
+/* A title is neutral, a link in it too: it shows itself under the pointer. */
+:is(h1, h2) a:not(:hover) {
+	color: inherit;
 }
 
 /* A link inside running text keeps its underline: colour alone does not set it apart from the text (WCAG 1.4.1). */
@@ -261,13 +315,16 @@ p a:not(.btn) {
 	text-wrap: pretty;
 }
 
+/* A hint that introduces a table or a list keeps the distance a section's note does. */
+.hint + :is(.table-wrap, .change-list, .role-list) {
+	margin-top: var(--s-3);
+}
+
 .eyebrow {
 	margin: 0 0 var(--s-2);
-	font-size: var(--t-xxs);
-	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.1em;
-	color: var(--blueprint);
+	font-size: var(--t-xs);
+	font-weight: 500;
+	color: var(--ink-3);
 }
 
 .icon {
@@ -283,11 +340,6 @@ p a:not(.btn) {
 }
 
 /* A value that means nothing broken across lines: a timestamp, a duration, an id. */
-/* A long unbroken name (a release, a path) wraps anywhere rather than pushing its table off the page. */
-.break-anywhere {
-	overflow-wrap: anywhere;
-}
-
 .nowrap {
 	white-space: nowrap;
 }
@@ -314,6 +366,7 @@ p a:not(.btn) {
 	flex-direction: column;
 	height: 100vh;
 	padding: 0 var(--s-4);
+	border-right: 1px solid var(--rule-soft);
 	background: var(--rail);
 	color: var(--rail-ink-2);
 }
@@ -333,7 +386,7 @@ p a:not(.btn) {
 :is(.sidebar, .console-drawer) .brand-badge {
 	display: inline-flex;
 	align-items: center;
-	gap: 0.6875rem;
+	gap: 0.5625rem;
 	color: var(--rail-logo);
 }
 
@@ -348,7 +401,7 @@ p a:not(.btn) {
 
 /* Set like the designer's lockup (`fabrika-lockup.svg`): bold and tightly tracked. */
 :is(.sidebar, .console-drawer) .brand-name {
-	font-size: 1.5rem;
+	font-size: 1.1875rem;
 	font-weight: 700;
 	letter-spacing: -0.035em;
 	line-height: 1;
@@ -388,18 +441,16 @@ p a:not(.btn) {
 	gap: 1px;
 }
 
-/* The frame draws no lines: sections are set apart by their labels and the space above them. */
+/* No lines inside the rail: sections are set apart by their labels and the space above them. */
 :is(.sidebar, .console-drawer) .nav-section + .nav-section {
-	padding-top: var(--s-2);
+	padding-top: var(--s-3);
 }
 
 :is(.sidebar, .console-drawer) .nav-section-label {
 	padding: var(--s-1) var(--s-3) 0.375rem;
-	font-family: var(--font-mono);
-	font-size: 0.625rem;
-	font-weight: 500;
-	letter-spacing: 0.14em;
-	text-transform: uppercase;
+	font-size: var(--t-xs);
+	font-weight: 400;
+	line-height: 1.25;
 	color: var(--rail-ink-3);
 }
 
@@ -407,12 +458,12 @@ p a:not(.btn) {
 	display: flex;
 	align-items: center;
 	gap: var(--s-3);
-	min-height: 2rem;
-	padding: 0.3125rem var(--s-3);
-	border-radius: var(--r-2);
+	min-height: 1.875rem;
+	padding: 0.25rem var(--s-3);
+	border-radius: var(--r-1);
 	color: var(--rail-ink-2);
-	font-size: var(--t-base);
-	font-weight: 500;
+	font-size: var(--t-sm);
+	font-weight: 450;
 	line-height: 1.4;
 	transition: background 0.12s ease, color 0.12s ease;
 }
@@ -432,20 +483,15 @@ p a:not(.btn) {
 	color: var(--rail-ink-2);
 }
 
-/* The page you are on: a lighter ground and brighter ink, no colour. A blue tile here beside the blue
-   logo read as two logos. */
+/* The page you are on: full ink and a heavier word on the lightest ground, the icon's too. */
 :is(.sidebar, .console-drawer) .nav-item.active {
-	background: var(--rail-active);
+	background: var(--rail-hover);
 	color: var(--rail-ink);
 	font-weight: 600;
 }
 
 :is(.sidebar, .console-drawer) .nav-item.active .icon {
-	color: var(--blueprint);
-}
-
-:is(.sidebar, .console-drawer) :focus-visible {
-	outline-color: var(--rail-ink);
+	color: var(--rail-active-icon);
 }
 
 :is(.sidebar, .console-drawer) .nav-item-label {
@@ -453,20 +499,15 @@ p a:not(.btn) {
 	min-width: 0;
 }
 
-/* Decisions waiting for this person, beside Approvals: the attention lamp's amber as a tint and its ink, the number
-   in the rail's mono voice. It is not a lamp: it counts, and it is gone when nothing waits. */
+/* Decisions waiting for this person, beside Approvals: a plain number at the row's end. It is not a lamp: it counts, and
+   it is gone when nothing waits. */
 :is(.sidebar, .console-drawer) .nav-count {
 	flex: none;
-	min-width: 1.375rem;
-	padding: 0.0625rem 0.375rem;
-	border-radius: 999px;
-	background: var(--wash-run);
-	color: var(--lamp-run);
-	font-family: var(--font-mono);
-	font-size: var(--t-xxs);
-	font-weight: 600;
+	color: var(--rail-ink-2);
+	font-size: var(--t-xs);
+	font-weight: 500;
 	line-height: 1.4;
-	text-align: center;
+	text-align: right;
 	font-variant-numeric: tabular-nums;
 }
 
@@ -511,10 +552,10 @@ p a:not(.btn) {
 	gap: var(--s-3);
 	flex: none;
 	margin-top: var(--s-2);
-	padding: 0.4375rem var(--s-3);
-	border: 1px solid var(--rule);
-	border-radius: var(--r-2);
-	background: transparent;
+	padding: 0.375rem var(--s-3);
+	border: none;
+	border-radius: var(--r-1);
+	background: none;
 	color: var(--rail-ink-3);
 	font: inherit;
 	font-size: var(--t-sm);
@@ -536,12 +577,17 @@ p a:not(.btn) {
 .palette kbd {
 	padding: 0.0625rem 0.3125rem;
 	border: 1px solid var(--rule-strong);
-	border-radius: var(--r-1);
+	border-radius: var(--r-0);
 	color: var(--ink-3);
 	font-size: var(--t-xs);
 	line-height: 1.4;
 }
 
+.palette-trigger kbd {
+	padding-inline: 0;
+	border-color: transparent;
+	color: inherit;
+}
 
 /* The menu button exists only on a narrow screen, where it leads the rail's head (see the 860px block). */
 .sidebar .menu-button {
@@ -591,7 +637,7 @@ p a:not(.btn) {
 
 /* The console's scrim, which follows the OS theme as the kit's tokens do not. */
 .fui-dialog-overlay:has(> .console-drawer) {
-	background: light-dark(rgba(16, 27, 40, 0.34), rgba(4, 6, 9, 0.62));
+	background: var(--scrim);
 }
 
 /* Square like the menu button; the console's base button rule would stretch it. */
@@ -647,8 +693,6 @@ p a:not(.btn) {
 .sidebar .avatar {
 	width: 1.75rem;
 	height: 1.75rem;
-	background: var(--rail-active);
-	color: var(--rail-ink-2);
 	font-size: var(--t-xxs);
 }
 
@@ -666,10 +710,10 @@ p a:not(.btn) {
 
 /* ── Workspace ─────────────────────────────────────────────────────────────── */
 
-/* The workspace column stops at a cap, past which tables and logs only get harder to read, and is centred in the
-   space right of the rail, as in the Cloudflare dashboard. */
+/* The workspace column stops at a cap, past which a row's action stands too far from its words, and is centred in the
+   space right of the rail. */
 .workspace {
-	--gutter: var(--s-6);
+	--gutter: var(--s-7);
 	width: 100%;
 	max-width: var(--shell-max);
 	margin-inline: auto;
@@ -696,7 +740,7 @@ p a:not(.btn) {
 
 button.account-trigger:hover:not(:disabled),
 button.account-trigger[aria-expanded='true'] {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	border-color: var(--rule);
 	color: var(--ink);
 }
@@ -750,7 +794,7 @@ button.account-item {
 
 .account-item:hover,
 button.account-item:hover:not(:disabled) {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	border-color: transparent;
 	color: var(--ink);
 	text-decoration: none;
@@ -789,7 +833,7 @@ button.account-item:hover:not(:disabled) {
 	white-space: nowrap;
 }
 
-/* Initials on a dark disc, the way the mockups show who is signed in. */
+/* Initials on a grey disc. */
 .avatar {
 	display: grid;
 	place-items: center;
@@ -797,16 +841,16 @@ button.account-item:hover:not(:disabled) {
 	width: 2rem;
 	height: 2rem;
 	border-radius: 50%;
-	background: var(--ink);
-	color: var(--plate);
+	background: var(--rule);
+	color: var(--ink-2);
 	font-size: var(--t-xs);
 	font-weight: 600;
 	letter-spacing: 0.02em;
 }
 
 .workspace {
-	--workspace-top: var(--s-6);
-	padding-block: var(--workspace-top) var(--s-7);
+	--workspace-top: 1.5rem;
+	padding-block: var(--workspace-top) 4rem;
 }
 
 /* ── Page structure ────────────────────────────────────────────────────────── */
@@ -822,8 +866,8 @@ button.account-item:hover:not(:disabled) {
 	z-index: 10;
 	/* Half the space under it is its own padding, so the work sliding under a head that has not folded yet passes
 	   below a margin of floor, not right under its last line. */
-	margin: 0 calc(var(--gutter) * -1) var(--s-4);
-	padding: 0 var(--gutter) var(--s-4);
+	margin: 0 calc(var(--gutter) * -1) calc(var(--s-head) - var(--s-3));
+	padding: 0 var(--gutter) var(--s-3);
 	background: var(--floor);
 }
 
@@ -837,25 +881,29 @@ button.account-item:hover:not(:disabled) {
 	flex-direction: column;
 	justify-content: center;
 	min-height: var(--shell-bar);
-	margin-bottom: calc(var(--s-4) + var(--fold-gap, 0px));
+	margin-bottom: calc(var(--s-head) - var(--s-3) + var(--fold-gap, 0px));
 	padding-block: var(--s-2);
 }
 
-/* The work slides under the head through a short fade rather than against a hard edge, folded or not; at the top of
-   the page the fade lies over the head's own margin, where there is nothing to fade. */
-.workspace > .page-head:first-child::after {
+/* The work slides under the folded head through a short fade rather than against a hard edge. It belongs to the workspace,
+   not to the head, so that a table's head (`--strip`) can stand above the fade and still pass under the page's head. It
+   takes no room: its margin gives back its height and what the page head's own negative margin, which collapses with it,
+   would have given. */
+.workspace:has(> .page-head:first-child)::before {
 	content: '';
-	position: absolute;
-	top: 100%;
-	left: 0;
-	right: 0;
+	display: block;
+	position: sticky;
+	top: var(--page-head-h, 0px);
+	z-index: 8;
 	height: var(--s-4);
+	margin: 0 calc(var(--gutter) * -1) calc((var(--s-4) + var(--workspace-top)) * -1);
 	background: linear-gradient(var(--floor), transparent);
 	pointer-events: none;
 }
 
 [data-folded='true'] .page-head h1 {
-	font-size: var(--t-lg);
+	font-size: var(--t-md);
+	letter-spacing: -0.006em;
 }
 
 [data-folded='true'] .page-head :is(.back-link, .hint, .subtitle) {
@@ -912,7 +960,9 @@ button.account-item:hover:not(:disabled) {
 	text-decoration: none;
 }
 
+/* The chevron's own blank side hangs past the edge, so its stroke stands on it. */
 .back-link .icon {
+	margin-left: -0.25rem;
 	color: var(--ink-4);
 }
 
@@ -927,10 +977,26 @@ button.account-item:hover:not(:disabled) {
 }
 
 section {
-	margin-block: var(--s-6);
+	margin-block: var(--s-section);
+}
+
+/* What a page is narrowed by (an application, an environment) belongs to its head. */
+:is(.filters, .filter-group, .toolbar) + section {
+	margin-top: var(--s-head);
+}
+
+/* A form on the floor and the table it fills are two parts of the page. */
+.panel.form + .table-wrap {
+	margin-top: var(--s-section);
+}
+
+/* A line that stands in for a section (what could not be read) belongs to what is above it. */
+section + p.muted {
+	margin-top: calc(var(--s-4) - var(--s-section));
 }
 
 /* The first block under the page head already has the head's margin above it. */
+:is(.page-head, .page-tabs) + :is(section, .board, .danger-zone),
 .workspace > section:first-child,
 .workspace > *:first-child > section:first-child {
 	margin-top: 0;
@@ -947,12 +1013,9 @@ section {
 	display: none;
 }
 
-/* A section's title in the text face at the overview's size: a heading, not a label. */
+/* A section's title stands on the page's left edge, over its content. */
 .section-head h2 {
 	margin: 0;
-	font-size: var(--t-md);
-	font-weight: 500;
-	letter-spacing: -0.005em;
 	color: var(--ink);
 }
 
@@ -986,6 +1049,11 @@ section {
 	margin-top: var(--s-4);
 }
 
+/* With nowhere to page to it takes no room. */
+.pager:not(:has(> :not(.pull))) {
+	display: none;
+}
+
 .pager .pull {
 	flex: 1;
 }
@@ -995,7 +1063,7 @@ section {
 }
 
 .loading {
-	padding: var(--s-6);
+	padding: var(--s-6) 0;
 	color: var(--ink-3);
 	font-size: var(--t-sm);
 }
@@ -1013,29 +1081,23 @@ section {
 	margin: 0 0 var(--s-4);
 }
 
-/* A toolbar, not a form: each label sits beside its control in the small mono label voice. */
+/* A toolbar, not a form: each label sits beside its control in the small label voice. */
 .filters label {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
 	gap: var(--s-2);
 	min-width: 0;
-	font-family: var(--font-mono);
-	font-size: var(--t-xxs);
+	font-size: var(--t-xs);
 	font-weight: 500;
-	letter-spacing: 0.12em;
-	text-transform: uppercase;
 	white-space: nowrap;
 	color: var(--engrave);
 }
 
-/* The control keeps the text face; `font: inherit` would otherwise hand it the label's mono capitals. */
+/* The control keeps its own size and weight; `font: inherit` would otherwise hand it the label's. */
 .filters label > :is(input, select) {
-	font-family: var(--font-ui);
 	font-size: var(--t-sm);
 	font-weight: 400;
-	letter-spacing: normal;
-	text-transform: none;
 	color: var(--ink);
 }
 
@@ -1181,22 +1243,21 @@ button.filter-value:hover > * {
 button.qualifier {
 	min-height: 0;
 	padding: 0.0625rem 0.375rem;
-	border: 1px solid var(--rule);
-	border-radius: var(--r-1);
-	background: none;
+	border: 1px solid transparent;
+	border-radius: var(--r-0);
+	background: var(--fill-soft);
 	font-family: var(--font-mono);
 	font-size: var(--t-xxs);
 	color: var(--ink-2);
 }
 
 button.qualifier:hover:not(:disabled) {
-	border-color: var(--rule-strong);
-	background: var(--tile-hover);
+	border-color: transparent;
+	background: var(--fill-active);
 	color: var(--ink);
 }
 
-/* The search: the field that takes the room that is left, a touch taller than the other controls and on the page's
-   own ground. A magnifier in the field says what it is, so its label is for assistive technology only (still the
+/* The search: the field that takes the room that is left. A magnifier in the field says what it is, so its label is for assistive technology only (still the
    field's accessible name). The clear button sits over the field's right end once something is typed; the browser's
    own clear button is hidden. */
 .filters .search-box {
@@ -1253,22 +1314,13 @@ button.search-clear:hover:not(:disabled) {
 
 .filters .field-wide input {
 	width: 100%;
-	min-height: 2.25rem;
+	min-height: 2rem;
 	padding: var(--s-1) var(--s-2) var(--s-1) 2rem;
-	background-color: var(--floor);
-	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238b8d94' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='10.6' cy='10.6' r='6.35'/%3E%3Cpath d='M15.3 15.3 20 20'/%3E%3C/svg%3E");
+	background-color: var(--control);
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23808080' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='10.6' cy='10.6' r='6.35'/%3E%3Cpath d='M15.3 15.3 20 20'/%3E%3C/svg%3E");
 	background-repeat: no-repeat;
 	background-position: 0.625rem center;
 	background-size: 0.875rem;
-}
-
-.filter-actions {
-	display: flex;
-	gap: var(--s-2);
-}
-
-.filters .filter-actions {
-	margin-left: auto;
 }
 
 .filters .count {
@@ -1278,9 +1330,8 @@ button.search-clear:hover:not(:disabled) {
 	white-space: nowrap;
 }
 
-/* With both present the actions absorb the slack and the count trails them. */
-.filters .filter-actions ~ .count {
-	margin-left: 0;
+.toolbar > span > .status {
+	margin-left: var(--s-1);
 }
 
 .toolbar .count {
@@ -1293,8 +1344,8 @@ button.search-clear:hover:not(:disabled) {
 .page-tabs {
 	display: flex;
 	flex-wrap: wrap;
-	gap: var(--s-5);
-	margin-bottom: var(--s-5);
+	gap: 0 var(--s-5);
+	margin-bottom: var(--s-head);
 	border-bottom: 1px solid var(--rule);
 }
 
@@ -1302,14 +1353,15 @@ button.search-clear:hover:not(:disabled) {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	min-height: 44px;
+	min-height: 40px;
 	color: var(--ink-3);
+	font-size: var(--t-base);
 	text-decoration: none;
 }
 
 .page-tabs a[aria-current='page'] {
 	color: var(--ink);
-	box-shadow: inset 0 -2px var(--brand);
+	box-shadow: inset 0 -2px var(--ink);
 }
 
 @media (max-width: 700px) {
@@ -1322,7 +1374,7 @@ button.search-clear:hover:not(:disabled) {
 .app-env-states {
 	display: flex;
 	flex-wrap: wrap;
-	gap: var(--s-2);
+	gap: 2px var(--s-5);
 	margin: 0;
 	padding: 0;
 	list-style: none;
@@ -1332,16 +1384,13 @@ button.search-clear:hover:not(:disabled) {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--s-2);
-	min-height: 32px;
-	padding: 4px 10px;
-	border: 1px solid var(--rule);
-	border-radius: var(--r-1);
+	min-height: 24px;
 	font-size: var(--t-xs);
 	color: var(--ink-2);
 	text-decoration: none;
 }
 
-/* The name opens the environment's application, the state its data: two links in one pill, each underlined on hover. */
+/* The name opens the environment's application, the state its data: two links side by side, each underlined on hover. */
 .app-env-state a {
 	color: inherit;
 	text-decoration: none;
@@ -1360,35 +1409,36 @@ button.search-clear:hover:not(:disabled) {
 .app-env-waiting {
 	display: inline-flex;
 	align-items: center;
-	gap: 4px;
+	gap: 0.4375rem;
 }
 
 .filter-group {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 4px;
+	gap: 6px;
 }
 
+/* Each option has an edge of its own, so the row of them starts and ends on the page's outer edge. */
 .filter-option {
 	display: flex;
 	gap: 6px;
 	align-items: center;
-	min-height: 32px;
-	padding: 6px 10px;
+	min-height: 28px;
+	padding: 3px 9px;
 	background: transparent;
-	border: 0;
+	border: 1px solid var(--rule);
 	border-radius: var(--r-1);
-	font-size: var(--t-xs);
-	color: var(--ink-2);
+	font-size: var(--t-sm);
+	color: var(--ink-3);
 }
 
 button.filter-option:hover:not(:disabled) {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	color: var(--ink);
 }
 
 .filter-option-count {
-	font: 10px var(--font-mono);
+	font-size: var(--t-xs);
 	color: inherit;
 }
 
@@ -1400,7 +1450,7 @@ a.filter-option {
 .filter-option[aria-current="page"],
 button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 	background: var(--rail-active);
-	color: var(--blueprint);
+	color: var(--ink);
 }
 
 .filter-option:focus-visible {
@@ -1419,21 +1469,60 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 
 /* ── Panels & cards ────────────────────────────────────────────────────────── */
 
+/* A form or a consent on a page of its own: a column on the floor, not a sheet. */
 .panel {
 	margin: var(--s-4) 0;
-	padding: var(--s-4);
-	background: var(--tile);
-	border: none;
-	border-radius: var(--r-2);
 }
 
+.panel.form {
+	gap: var(--s-5);
+}
+
+/* The one surface under a heading: rows of data, or a group one acts on. Never inside another one. Its edge stands on
+   the page's outer edge, with the title and the headings; what lies on it starts `--card-pad` inside. Every list and
+   group of the console takes its card from this rule, so whether they have one is decided here. */
+.sheet,
+.table-wrap,
+.feed,
+.user-access-list:not(:empty),
+.user-timeline:not(:empty),
+.rule-group,
+.role-list,
+.self-admin,
+.empty-panel,
+.welcome,
+.namespace-signature,
+.source-linking,
+.source-chain,
+.source-checkpoint,
+.ops-trace-line,
+.ops-exception,
+.card > .card-body:not(.flush) {
+	border: 1px solid var(--rule);
+	border-radius: var(--r-2);
+	background: var(--plate);
+}
+
+/* A list's rows carry the padding themselves, as a table's outer cells do, so the lines between them run from edge to
+   edge. */
+.sheet > * {
+	padding-inline: calc(var(--card-pad) - 1px);
+}
+
+/* A part of a page with a title of its own: the heading on the floor, its body on the surface. */
 .card {
 	display: flex;
 	flex-direction: column;
-	background: var(--tile);
-	border: none;
-	border-radius: var(--r-2);
-	overflow: hidden;
+	min-width: 0;
+}
+
+.card > .card-body:not(.flush) {
+	margin-top: var(--s-3);
+	padding: calc(var(--card-pad) - 1px);
+}
+
+.card > .card-body:not(.flush):first-child {
+	margin-top: 0;
 }
 
 .card-head {
@@ -1441,7 +1530,28 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 	align-items: center;
 	gap: var(--s-2);
 	min-height: var(--s-5);
-	padding: var(--s-4) var(--s-5) 0;
+}
+
+/* Two cards are a surface as a whole, title included: the one place that waits for the reader's decision, and a card
+   that is all one link. */
+.decision-plate,
+.tile {
+	border: 1px solid var(--rule);
+	border-radius: var(--r-2);
+	background: var(--plate);
+	overflow: hidden;
+}
+
+:is(.decision-plate, .tile) > .card-head {
+	padding: var(--card-pad) var(--card-pad) 0;
+}
+
+.card:is(.decision-plate, .tile) > .card-body:not(.flush) {
+	margin: 0;
+	padding: var(--s-2) var(--card-pad) var(--card-pad);
+	border: none;
+	border-radius: 0;
+	background: none;
 }
 
 /* A card's title says what it is; an icon beside it only repeats that. A lamp (a state) stays. */
@@ -1456,9 +1566,6 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 .card-head h2,
 .card-head h3 {
 	margin: 0;
-	font-size: var(--t-md);
-	font-weight: 500;
-	letter-spacing: -0.005em;
 	color: var(--ink);
 }
 
@@ -1475,12 +1582,9 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 	white-space: nowrap;
 }
 
-.card-body {
-	padding: var(--s-4) var(--s-5);
-}
-
+/* Its list is the card, so a line of words in its place (nothing here, not read) stands on the floor. */
 .card-body.flush {
-	padding: 0;
+	padding-top: var(--s-3);
 }
 
 .card-body > .hint:first-child {
@@ -1491,23 +1595,11 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 	margin-top: var(--s-4);
 }
 
-/* The card's own footer: an action bar divided from the body, not floating in it. */
-.card-foot {
-	display: flex;
-	align-items: center;
-	gap: var(--s-3);
-	padding: 0 var(--s-5) var(--s-4);
-}
-
-.card-foot .spacer {
-	flex: 1;
-}
-
 /* Large linked cards, each opening a page: its title, its state as a lamp, one line on what it holds. */
 .tiles {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: var(--s-4);
+	gap: var(--card-gap);
 }
 
 @media (max-width: 700px) {
@@ -1545,44 +1637,38 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 }
 
 /* ── Instrument tiles: the overview's row of readings ──────────────────────── */
-/* One plate per reading: a plain label, the number large, one line of context under it, and the
-   reading's icon in the corner. Each tile stands on its own, as in the mockups. */
+/* A card per reading, all of one height: a small label, the figure, one muted line. */
 
 .instrument-cluster {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
-	gap: var(--s-4);
+	gap: var(--card-gap);
 }
 
 .instrument {
-	position: relative;
-	padding: var(--s-4) var(--s-5) var(--s-4);
 	min-width: 0;
-	background: var(--tile);
-	border: none;
+	padding: 0.8125rem calc(var(--card-pad) - 1px);
+	border: 1px solid var(--rule);
 	border-radius: var(--r-2);
+	background: var(--plate);
 }
 
 a.instrument {
 	color: inherit;
-	transition: background-color 0.12s ease;
 }
 
 a.instrument:hover {
-	background: var(--tile-hover);
+	border-color: var(--rule-strong);
 	text-decoration: none;
 }
 
-/* The console's label voice, as on the rail and over table columns: small spaced mono capitals. */
+/* The console's label voice, as over table columns: small, plain, in the text face. */
 .instrument-label {
 	display: flex;
 	align-items: center;
 	gap: var(--s-2);
-	font-family: var(--font-mono);
-	font-size: var(--t-xxs);
-	font-weight: 500;
-	letter-spacing: 0.12em;
-	text-transform: uppercase;
+	font-size: var(--t-sm);
+	line-height: 1.4;
 	color: var(--engrave);
 	transition: color 0.12s ease;
 }
@@ -1591,73 +1677,57 @@ a.instrument:hover .instrument-label {
 	color: var(--ink);
 }
 
-.instrument-icon {
-	position: absolute;
-	top: var(--s-4);
-	right: var(--s-4);
-	color: var(--ink-2);
-}
-
 .instrument-value {
 	display: flex;
 	align-items: baseline;
 	gap: 0.375rem;
-	margin-top: var(--s-3);
-	font-size: 2.125rem;
+	margin-top: var(--s-1);
+	font-size: var(--t-figure);
 	font-weight: 600;
-	line-height: 1.05;
-	letter-spacing: -0.03em;
+	line-height: 1.25;
+	letter-spacing: -0.02em;
 	color: var(--ink);
 	font-variant-numeric: tabular-nums;
+	transition: color 0.12s ease;
+}
+
+a.instrument:hover .instrument-value {
+	color: var(--blueprint);
 }
 
 .instrument-value small {
-	font-size: var(--t-sm);
+	font-size: var(--t-lg);
 	font-weight: 400;
 	color: var(--ink-4);
 	letter-spacing: 0;
 }
 
-/* A note starts at the tile's edge; a lamped one leads with its lamp, as the mockups' running dot does. */
+/* A note starts at the column's edge. It leads with a dot only where something is wrong. */
 .instrument-note {
 	display: flex;
 	align-items: center;
-	margin-top: var(--s-2);
-	font-size: var(--t-sm);
+	margin-top: var(--s-1);
+	font-size: var(--t-xs);
+	line-height: 1.4;
 	color: var(--ink-3);
 }
 
 .instrument-note > .status {
+	align-items: flex-start;
 	font-size: inherit;
 	font-weight: 400;
 	color: inherit;
 }
 
-/* Readings use larger numbers and compact columns for the installation summary. */
-.readings {
-	grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
-	gap: var(--s-4);
+/* The dot opens the note inside its column, level with the note's first line. */
+.instrument-note .lamp {
+	margin-top: calc(0.7em - 0.21875rem);
 }
 
-/* A block stands on the surface step: a flat ground, rounded, no border. */
 .overview-panel {
 	display: flex;
 	flex-direction: column;
 	min-width: 0;
-	padding: var(--s-4) var(--s-5);
-	border: none;
-	border-radius: var(--r-2);
-	background: var(--tile);
-}
-
-.readings .instrument-value {
-	margin-top: var(--s-3);
-	font-size: 3rem;
-}
-
-/* Overview: one inset for readings, panels and their rows. */
-.overview {
-	--ov-panel-inset: 24px;
 }
 
 .ov-page-head {
@@ -1665,11 +1735,7 @@ a.instrument:hover .instrument-label {
 	justify-content: space-between;
 	align-items: center;
 	gap: 16px;
-	margin-bottom: 32px;
-}
-
-.ov-page-head h1 {
-	margin-bottom: 8px;
+	margin-bottom: var(--s-head);
 }
 
 .ov-head-actions {
@@ -1679,17 +1745,18 @@ a.instrument:hover .instrument-label {
 }
 
 .ov-updated {
-	font: 10px var(--font-mono);
+	font-size: var(--t-xs);
 	color: var(--ink-3);
 	white-space: nowrap;
 }
 
 .ov-readings {
 	grid-template-columns: repeat(4, minmax(0, 1fr));
-	margin-bottom: 16px;
+	margin-block: 0 var(--s-section);
 }
 
-/* With "Waiting for you" leading, five tiles: one row on a laptop, three over two where that gets narrow. */
+/* With "Waiting for you" leading, five tiles: one row of equal columns on a laptop, three over two where that gets
+   narrow. A long note wraps. */
 .ov-readings-five {
 	grid-template-columns: repeat(5, minmax(0, 1fr));
 }
@@ -1720,17 +1787,9 @@ a.instrument:hover .instrument-label {
 	}
 }
 
-.ov-readings .instrument {
-	padding-inline: var(--ov-panel-inset);
-}
-
 /* A narrow tile's note wraps rather than running under its neighbour. */
 .ov-readings .instrument-note .status {
 	white-space: normal;
-}
-
-.ov-readings .instrument-value {
-	min-height: 50px;
 }
 
 .ov-readings .instrument-value small {
@@ -1738,30 +1797,38 @@ a.instrument:hover .instrument-label {
 }
 
 .ov-eyebrow {
-	font: 10px var(--font-mono);
+	font-size: var(--t-sm);
 	color: var(--ink-3);
-	text-transform: uppercase;
-	letter-spacing: 0.075em;
 }
 
 .overview .ov-panel {
-	margin: 0 0 16px;
-	padding: 16px var(--ov-panel-inset);
+	margin: 0 0 var(--s-section);
+}
+
+/* A quiet button under a list is its words only, on the outer edge. */
+.ov-panel > button.ghost {
+	align-self: flex-start;
+	min-height: 1.5rem;
+	margin-top: var(--s-2);
+	padding: 0;
+	border: none;
+}
+
+.ov-panel > button.ghost:hover:not(:disabled) {
+	background: none;
+	color: var(--blueprint);
 }
 
 .ov-section-head {
-	min-height: 24px;
 	display: flex;
-	align-items: center;
+	align-items: baseline;
 	justify-content: space-between;
 	gap: 16px;
-	margin-bottom: 16px;
+	margin-bottom: var(--s-3);
 }
 
 .ov-section-head h2 {
-	font-size: var(--t-md);
 	margin: 0;
-	font-weight: 500;
 }
 
 .ov-section-head > a {
@@ -1771,26 +1838,21 @@ a.instrument:hover .instrument-label {
 
 .ov-heading-group {
 	display: flex;
-	align-items: center;
+	align-items: baseline;
 	gap: 12px;
 }
 
 .ov-section-note {
-	font-size: var(--t-xs);
+	font-size: var(--t-sm);
 	color: var(--ink-3);
-}
-
-.ov-filter-row {
-	margin-bottom: 8px;
 }
 
 .ov-attention-row {
 	display: grid;
-	grid-template-columns: 12px minmax(0, 1fr) 72px 140px;
+	grid-template-columns: 7px minmax(0, 1fr) 72px 140px;
 	gap: 12px;
 	align-items: center;
-	min-height: 72px;
-	padding: 12px 0;
+	padding-block: 7px;
 	border-top: 1px solid var(--rule-soft);
 }
 
@@ -1798,21 +1860,28 @@ a.instrument:hover .instrument-label {
 	border-top: 0;
 }
 
+/* The dot opens the row, level with its first line. */
 .ov-row-lamp {
 	align-self: start;
-	padding-top: 3px;
+	display: flex;
+	align-items: center;
+	height: calc(var(--t-md) * 1.5);
+}
+
+/* These wait for a person, nothing moves: the pulse stays with a run in progress. */
+:is(.ov-row-lamp, .instrument-note, .app-env-waiting) .status-run .lamp {
+	animation: none;
 }
 
 .ov-attention-title a {
 	color: var(--ink);
 	font-weight: 500;
-	font-size: var(--t-base);
+	font-size: var(--t-md);
 }
 
 .ov-row-context {
 	color: var(--ink-3);
-	font-size: var(--t-sm);
-	margin-top: 4px;
+	font-size: var(--t-xs);
 	overflow-wrap: anywhere;
 }
 
@@ -1829,52 +1898,44 @@ a.instrument:hover .instrument-label {
 	align-items: center;
 	gap: 8px;
 	font-size: var(--t-sm);
+	color: var(--ink-3);
+}
+
+/* One link per row in blue would be a column of blue: the row's title opens the same page, so this one waits for the pointer. */
+.ov-attention-row:hover .ov-row-action {
+	color: var(--blueprint);
 }
 
 .ov-table-scroll {
+	--cell-inset: calc(var(--card-pad) - 1px);
 	position: relative;
 	overflow-x: auto;
+}
+
+/* The table's outer cells carry the padding, not the table. */
+.ov-table-scroll > .ov-app-table {
+	padding-inline: 0;
 }
 
 .ov-app-table {
 	width: 100%;
 	border-collapse: collapse;
 	white-space: nowrap;
-	font-size: var(--t-sm);
-}
-
-.ov-app-table th {
-	padding: 8px 12px;
-	text-align: left;
-	background: none;
-	font: var(--t-xxs) var(--font-mono);
-	letter-spacing: 0.06em;
-	text-transform: uppercase;
-	color: var(--ink-3);
-	border: none;
+	font-size: var(--t-base);
 }
 
 .ov-app-table td {
-	padding: 12px;
-	border: 0;
-	border-top: 1px solid var(--rule-soft);
-	vertical-align: middle;
-}
-
-.ov-app-table tbody tr:first-child td {
-	border-top: 0;
+	height: auto;
+	padding: 6px 12px;
+	vertical-align: baseline;
 }
 
 .ov-app-table :is(th, td):first-child {
-	padding-left: 0;
+	padding-left: var(--cell-inset, 0);
 }
 
 .ov-app-table :is(th, td):last-child {
-	padding-right: 0;
-}
-
-.ov-app-table tbody tr:hover {
-	background: var(--rule-soft);
+	padding-right: var(--cell-inset, 0);
 }
 
 .ov-app-table .grow {
@@ -1885,7 +1946,6 @@ a.instrument:hover .instrument-label {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	margin-bottom: 3px;
 }
 
 /* The fleet's environment column is narrower than the Overview's: a long name keeps its line and its chips take the next. */
@@ -1897,7 +1957,7 @@ a.instrument:hover .instrument-label {
 .ov-app-name a {
 	font-weight: 500;
 	color: var(--ink);
-	font-size: var(--t-base);
+	font-size: var(--t-md);
 }
 
 .ov-domain {
@@ -1909,7 +1969,6 @@ a.instrument:hover .instrument-label {
 	display: block;
 	font-size: var(--t-xs);
 	color: var(--ink-3);
-	margin-top: 4px;
 }
 
 .ov-release-link {
@@ -1917,33 +1976,33 @@ a.instrument:hover .instrument-label {
 }
 
 .ov-panel-foot {
-	padding-top: 16px;
+	padding-top: var(--s-3);
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: 12px;
-	font-size: var(--t-xs);
+	font-size: var(--t-sm);
 	color: var(--ink-3);
 }
 
 .ov-pair {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	gap: 16px;
+	gap: var(--card-gap);
 	align-items: start;
 }
 
 .ov-count {
-	font: var(--t-xs) var(--font-mono);
+	font-size: var(--t-xs);
 	color: var(--ink-3);
 }
 
 .ov-deploy {
 	border-top: 1px solid var(--rule-soft);
-	padding: 12px 0;
+	padding-block: 10px;
 }
 
-.ov-section-head + .ov-deploy {
+.ov-deploy:first-child {
 	border-top: 0;
 }
 
@@ -1972,7 +2031,7 @@ a.instrument:hover .instrument-label {
 	align-items: center;
 	color: var(--ink-3);
 	font: var(--t-xs) var(--font-mono);
-	margin-top: 8px;
+	margin-top: 4px;
 }
 
 .ov-deploy-ref code {
@@ -1986,14 +2045,14 @@ a.instrument:hover .instrument-label {
 	color: var(--ink-3);
 	font-size: var(--t-xs);
 	gap: 12px;
-	margin-top: 12px;
+	margin-top: 4px;
 }
 
 .ov-change {
 	display: grid;
 	grid-template-columns: 16px minmax(0, 1fr) auto;
 	gap: 12px;
-	padding: 12px 0;
+	padding-block: 7px;
 	border-top: 1px solid var(--rule-soft);
 	font-size: var(--t-base);
 }
@@ -2008,9 +2067,8 @@ a.instrument:hover .instrument-label {
 
 .ov-change small {
 	display: block;
-	font-size: var(--t-sm);
+	font-size: var(--t-xs);
 	color: var(--ink-3);
-	margin-top: 4px;
 	overflow-wrap: anywhere;
 }
 
@@ -2030,18 +2088,21 @@ a.instrument:hover .instrument-label {
 	justify-content: space-between;
 	gap: 16px;
 	font-size: var(--t-sm);
-	padding-top: 16px;
+	padding-top: var(--s-3);
 }
 
 .ov-chart-pair {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	gap: 32px;
+	gap: var(--card-gap);
 }
 
 .ov-chart {
-	padding: 8px 0 0;
 	min-width: 0;
+	padding: 0.8125rem calc(var(--card-pad) - 1px);
+	border: 1px solid var(--rule);
+	border-radius: var(--r-2);
+	background: var(--plate);
 }
 
 .ov-chart-heading {
@@ -2052,14 +2113,15 @@ a.instrument:hover .instrument-label {
 }
 
 .ov-chart-number {
-	font-size: 26px;
-	line-height: 1.5;
-	letter-spacing: -0.03em;
-	margin-top: 4px;
+	font-size: var(--t-xl);
+	font-weight: 600;
+	line-height: 1.3;
+	letter-spacing: -0.02em;
 }
 
 .ov-chart-number > span {
 	font-size: var(--t-sm);
+	font-weight: 400;
 	letter-spacing: 0;
 	color: var(--ink-3);
 	margin-left: 12px;
@@ -2086,9 +2148,10 @@ a.instrument:hover .instrument-label {
 	border-radius: 1px;
 }
 
+/* What went well is the quiet part of the chart; only failures carry a colour. */
 .ov-legend-ok,
 .ov-bar-succeeded {
-	background: color-mix(in srgb, var(--brand) 78%, var(--plate));
+	background: var(--lamp-idle);
 }
 
 .ov-legend-stop,
@@ -2161,7 +2224,7 @@ a.instrument:hover .instrument-label {
 	justify-content: space-between;
 	gap: 16px;
 	color: var(--ink-3);
-	font-size: 10px;
+	font-size: var(--t-xs);
 }
 
 .ov-foot-links {
@@ -2171,7 +2234,8 @@ a.instrument:hover .instrument-label {
 }
 
 .ov-empty {
-	padding-block: 16px;
+	margin: 0;
+	padding-block: var(--s-2);
 	color: var(--ink-3);
 	font-size: var(--t-sm);
 }
@@ -2181,15 +2245,12 @@ a.instrument:hover .instrument-label {
 	margin-bottom: 16px;
 }
 @media (max-width: 1200px) {
-	.overview {
-		--ov-panel-inset: 16px;
-	}
 	.ov-head-actions .ov-updated,
 	.ov-heading-group .ov-section-note {
 		display: none;
 	}
 	.ov-attention-row {
-		grid-template-columns: 10px minmax(0, 1fr) 65px 112px;
+		grid-template-columns: 7px minmax(0, 1fr) 65px 124px;
 		gap: 10px;
 	}
 }
@@ -2209,7 +2270,7 @@ a.instrument:hover .instrument-label {
 		align-items: flex-start;
 	}
 	.ov-attention-row {
-		grid-template-columns: 8px minmax(0, 1fr) 100px;
+		grid-template-columns: 7px minmax(0, 1fr) 124px;
 	}
 	.ov-attention-row time {
 		display: none;
@@ -2227,7 +2288,6 @@ a.instrument:hover .instrument-label {
 	.ov-page-head {
 		flex-wrap: wrap;
 		gap: 16px;
-		margin-bottom: 24px;
 	}
 	.ov-head-actions {
 		width: 100%;
@@ -2237,12 +2297,6 @@ a.instrument:hover .instrument-label {
 		display: inline;
 		margin-right: auto;
 	}
-	.ov-readings .instrument-label {
-		font-size: 9px;
-	}
-	.ov-readings .instrument-note {
-		font-size: 11px;
-	}
 	.ov-readings .instrument-note .status {
 		white-space: normal;
 	}
@@ -2251,18 +2305,13 @@ a.instrument:hover .instrument-label {
 		flex-wrap: wrap;
 	}
 	.ov-attention-row {
-		grid-template-columns: 8px minmax(0, 1fr);
-		gap: 8px 12px;
-	}
-	.ov-row-context {
-		font-size: 12px;
-		line-height: 1.7;
+		grid-template-columns: 7px minmax(0, 1fr);
+		gap: 4px 10px;
+		padding-block: 10px;
 	}
 	.ov-row-action {
 		grid-column: 2;
 		justify-content: flex-start;
-		font-size: 12px;
-		margin-top: 4px;
 	}
 	.ov-panel-foot {
 		flex-direction: column;
@@ -2276,26 +2325,20 @@ a.instrument:hover .instrument-label {
 .board {
 	display: grid;
 	grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
-	gap: var(--s-4);
+	gap: var(--s-section) var(--card-gap);
 	align-items: start;
-	margin-top: var(--s-4);
+	margin-top: var(--s-section);
 }
 
 .board-col {
 	display: flex;
 	flex-direction: column;
-	gap: var(--s-4);
+	gap: var(--s-section);
 	min-width: 0;
 }
 
 .board section {
 	margin: 0;
-}
-
-.chip-row {
-	display: inline-flex;
-	flex-wrap: wrap;
-	gap: var(--s-1);
 }
 
 td a.external-url {
@@ -2311,115 +2354,90 @@ td a.external-url code {
 	color: inherit;
 }
 
-/* The getting-started path of a fresh installation: the one place the console speaks as the brand. Dark in both
-   themes, its steps on the left and the mark on a blueprint grid on the right. */
+/* The getting-started path of a fresh installation: a list of steps in one frame, the next one with the page's filled
+   button. */
 .welcome {
-	display: grid;
-	grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
-	gap: var(--s-6);
-	margin: 0 0 16px;
-	padding: var(--s-6);
-	border-radius: var(--r-2);
-	background: var(--rail);
-	color: var(--rail-ink-2);
-	color-scheme: dark;
-	overflow: hidden;
+	max-width: 56rem;
+	margin: 0 0 var(--s-section);
+	padding: var(--card-pad);
+	color: var(--ink-2);
 }
 
 .welcome-eyebrow {
-	margin: 0 0 var(--s-3);
-	font-family: var(--font-mono);
-	font-size: var(--t-xxs);
+	margin: 0 0 var(--s-2);
+	font-size: var(--t-xs);
 	font-weight: 500;
-	letter-spacing: 0.18em;
-	text-transform: uppercase;
-	color: var(--rail-ink-3);
+	color: var(--ink-3);
 }
 
 .welcome-title {
-	margin: 0 0 var(--s-3);
-	font-size: clamp(1.75rem, 3vw, 2.5rem);
-	font-weight: 700;
-	line-height: 1.05;
-	letter-spacing: -0.035em;
-	color: var(--rail-ink);
+	margin: 0 0 var(--s-1);
+	font-size: var(--t-lg);
+	font-weight: var(--w-display);
+	color: var(--ink);
 }
 
 .welcome-lede {
 	max-width: 36rem;
 	margin: 0;
-	font-size: var(--t-md);
+	font-size: var(--t-sm);
 	line-height: 1.6;
 }
 
 /* One row per step, divided by hairlines: the mark (a number, a check, a lamp), the words, the step's own action. */
 .welcome-steps {
 	list-style: none;
-	margin: var(--s-5) 0 0;
+	margin: var(--s-4) 0 0;
 	padding: 0;
-	border-top: 1px solid var(--rail-rule);
 }
 
 .welcome-step {
 	display: grid;
-	grid-template-columns: 28px minmax(0, 1fr) auto;
+	grid-template-columns: 24px minmax(0, 1fr) auto;
 	align-items: center;
-	gap: var(--s-4);
-	padding: var(--s-4) 0;
-	border-bottom: 1px solid var(--rail-rule);
+	gap: var(--s-3);
+	padding: var(--s-3) 0;
+	border-top: 1px solid var(--rule-soft);
+}
+
+.welcome-step:last-child {
+	padding-bottom: 0;
 }
 
 .welcome-step-mark {
 	display: grid;
 	place-items: center;
-	width: 28px;
-	height: 28px;
-	border: 1px solid var(--rail-rule);
+	width: 24px;
+	height: 24px;
+	border: 1px solid var(--rule);
 	border-radius: 50%;
 	font: 500 var(--t-xs) var(--font-mono);
-	color: var(--rail-ink-3);
-}
-
-.welcome-step.is-done .welcome-step-mark {
-	color: var(--lamp-ok);
-	border-color: color-mix(in srgb, var(--lamp-ok) 45%, transparent);
-	background: color-mix(in srgb, var(--lamp-ok) 12%, transparent);
+	color: var(--ink-3);
 }
 
 .welcome-step.is-current .welcome-step-mark {
-	color: var(--brand-on);
-	border-color: var(--brand);
-	background: var(--brand);
+	color: var(--blueprint);
+	border-color: currentColor;
 }
 
 .welcome-step-text h3 {
-	margin: 0 0 2px;
-	font-size: var(--t-md);
+	margin: 0;
+	font-size: var(--t-base);
 	font-weight: 500;
-	color: var(--rail-ink);
+	color: var(--ink);
 }
 
 .welcome-step-text p {
 	margin: 0;
 	font-size: var(--t-sm);
 	line-height: 1.5;
-	color: var(--rail-ink-3);
-}
-
-.welcome-step.is-current .welcome-step-text p,
-.welcome-step.is-running .welcome-step-text p,
-.welcome-step.is-failed .welcome-step-text p {
-	color: var(--rail-ink-2);
+	color: var(--ink-3);
 }
 
 .welcome-step.is-done .welcome-step-text h3,
 .welcome-step.is-later .welcome-step-text h3 {
-	color: var(--rail-ink-2);
+	color: var(--ink-2);
 	font-weight: 400;
-}
-
-.welcome-step-text code {
-	color: var(--rail-ink);
 }
 
 .welcome-step-action {
@@ -2427,37 +2445,24 @@ td a.external-url code {
 	white-space: nowrap;
 }
 
-.welcome-art {
-	display: grid;
-	place-items: center;
-	align-self: stretch;
-	min-height: 15rem;
-	color: var(--brand);
-	background-image:
-		linear-gradient(var(--rail-rule) 1px, transparent 1px),
-		linear-gradient(90deg, var(--rail-rule) 1px, transparent 1px);
-	background-size: 24px 24px;
-	background-position: center;
-	border-radius: var(--r-1);
-}
-
-.welcome-art .brand-glyph {
-	width: min(100%, 13.75rem);
-	height: auto;
-}
-
 /* ── Feed: a list of runs / placements, denser and more legible than a table ─ */
 
 .feed {
 	display: flex;
 	flex-direction: column;
+	overflow: hidden;
+}
+
+/* The list cuts what passes its corners, so a row's focus ring stays inside it. */
+a.feed-row:focus-visible {
+	outline-offset: -2px;
 }
 
 .feed-row {
 	display: flex;
 	align-items: center;
 	gap: var(--s-3);
-	padding: 0.75rem var(--s-5);
+	padding: 0.5rem calc(var(--card-pad) - 1px);
 	border-top: 1px solid var(--rule-soft);
 	min-width: 0;
 	color: inherit;
@@ -2468,7 +2473,7 @@ td a.external-url code {
 }
 
 a.feed-row:hover {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	text-decoration: none;
 }
 
@@ -2582,9 +2587,7 @@ a.feed-row:hover {
 /* A page whose content is gated on a choice above it (pick an app, pick a namespace). Same anatomy
    as an empty table, on a block with the usual inset so the page doesn't read as broken. */
 .empty-panel {
-	padding: var(--s-4) var(--s-5);
-	background: var(--tile);
-	border-radius: var(--r-2);
+	padding: calc(var(--card-pad) - 1px);
 }
 
 .empty-panel .empty-state {
@@ -2625,15 +2628,33 @@ a.feed-row:hover {
 
 .form-row > label {
 	flex: 1 1 12rem;
+	min-width: 0;
 }
 
-.form label {
+/* A field outside a form element (a card's one setting, a triage action) reads as one inside it. */
+.form label,
+.form-row > label,
+.card-body > label,
+.ops-triage label {
 	display: flex;
 	flex-direction: column;
 	gap: 0.375rem;
 	font-size: var(--t-sm);
 	font-weight: 600;
 	color: var(--ink-2);
+}
+
+.card-body > label {
+	max-width: 22rem;
+	margin-bottom: var(--s-3);
+}
+
+.card-body > .form-row {
+	align-items: flex-end;
+}
+
+.section-head + .form-row {
+	margin-bottom: var(--s-3);
 }
 
 /* The hint belongs to the field above it, so it sits closer to that field than the next one. */
@@ -2648,7 +2669,6 @@ a.feed-row:hover {
 label.checkbox,
 label.radio,
 .scope-picker label,
-.grant-mode label,
 .action-picker label,
 .action-list label {
 	flex-direction: row;
@@ -2659,7 +2679,6 @@ label.radio,
 
 /* The access fieldset pickers: the same recessed, hairline-bounded treatment as our controls. */
 .scope-picker,
-.grant-mode,
 .action-picker {
 	border: 1px solid var(--rule);
 	border-radius: var(--r-1);
@@ -2668,13 +2687,10 @@ label.radio,
 }
 
 .scope-picker legend,
-.grant-mode legend,
 .action-picker legend {
 	padding: 0 var(--s-1);
-	font-size: var(--t-xxs);
-	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.085em;
+	font-size: var(--t-xs);
+	font-weight: 500;
 	color: var(--engrave);
 }
 
@@ -2690,9 +2706,8 @@ label.radio,
 .perm-chip {
 	display: inline-block;
 	margin: 0 var(--s-1) var(--s-1) 0;
-	padding: 0.0625rem 0.375rem;
-	border: 1px solid var(--rule);
-	border-radius: var(--r-1);
+	padding: 0.125rem 0.4375rem;
+	border-radius: var(--r-0);
 	background: var(--recess);
 	color: var(--ink-2);
 	font-family: var(--font-mono);
@@ -2709,9 +2724,13 @@ select,
 textarea {
 	font: inherit;
 	font-size: var(--t-sm);
+	/* The label around it is heavier; what a person types is plain text. */
+	font-weight: 400;
 	min-height: 2rem;
-	padding: 0.3125rem 0.5rem;
-	border: 1px solid var(--control-rule);
+	/* A select is as wide as its longest option; it never outgrows its field. */
+	max-width: 100%;
+	padding: 0.3125rem 0.75rem;
+	border: 1px solid var(--field-rule);
 	border-radius: var(--r-1);
 	background: var(--control);
 	color: var(--ink);
@@ -2734,7 +2753,7 @@ textarea::placeholder {
 input:hover:not(:disabled),
 select:hover:not(:disabled),
 textarea:hover:not(:disabled) {
-	border-color: var(--rule-strong);
+	border-color: var(--ink-4);
 }
 
 input:focus,
@@ -2775,6 +2794,27 @@ input[type='search']::-webkit-search-cancel-button {
 	cursor: pointer;
 }
 
+/* The browser's own button in a file field, drawn as the console's secondary button. */
+input[type='file'] {
+	padding: 0.25rem;
+}
+
+input[type='file']::file-selector-button {
+	margin: 0 var(--s-3) 0 0;
+	padding: 0.1875rem 0.625rem;
+	border: 1px solid var(--control-rule);
+	border-radius: var(--r-0);
+	background: var(--recess);
+	color: var(--ink);
+	font: inherit;
+	font-weight: 500;
+	cursor: pointer;
+}
+
+input[type='file']::file-selector-button:hover {
+	background: var(--control-hover);
+}
+
 /* ── Buttons ───────────────────────────────────────────────────────────────── */
 /* One filled button per page, and it is the page's single constructive next step. Everything else
    (filtering, editing, repairing, deleting) is an outline or a ghost. A console where four things
@@ -2789,8 +2829,8 @@ button,
 	font: inherit;
 	font-size: var(--t-sm);
 	font-weight: 500;
-	min-height: 2.25rem;
-	padding: 0.375rem 0.875rem;
+	min-height: 2rem;
+	padding: 0.25rem 0.75rem;
 	border: 1px solid var(--control-rule);
 	border-radius: var(--r-1);
 	background: var(--control);
@@ -2822,7 +2862,6 @@ button.primary,
 	background: var(--brand);
 	border-color: var(--brand);
 	color: var(--brand-on);
-	font-weight: 600;
 }
 
 button.primary:hover:not(:disabled),
@@ -2832,20 +2871,11 @@ button.primary:hover:not(:disabled),
 	color: var(--brand-on);
 }
 
-/* The row-level equivalent of primary: reads as the row's main verb without spending the fill. */
+/* The row-level equivalent of primary: its outline and full ink set it apart from the ghosts beside it. It is not blue:
+   repeated down a table it would be a column of blue. */
 button.accent,
 .btn.accent {
-	color: var(--blueprint-ink);
-	border-color: color-mix(in srgb, var(--blueprint) 40%, transparent);
-	background: var(--blueprint-wash);
-	font-weight: 600;
-}
-
-button.accent:hover:not(:disabled),
-.btn.accent:hover {
-	color: var(--blueprint-ink);
-	border-color: color-mix(in srgb, var(--blueprint) 60%, transparent);
-	background: color-mix(in srgb, var(--blueprint) 16%, transparent);
+	color: var(--ink);
 }
 
 /* Destructive is quiet by default: it should never out-shout the constructive action next to it. */
@@ -2879,7 +2909,7 @@ button.ghost,
 
 button.ghost:hover:not(:disabled),
 .btn.ghost:hover {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	border-color: transparent;
 	color: var(--ink);
 }
@@ -2904,7 +2934,7 @@ button.icon-btn {
 }
 
 button.icon-btn:hover:not(:disabled) {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	border-color: var(--rule);
 	color: var(--ink);
 }
@@ -2931,15 +2961,24 @@ button.icon-btn:hover:not(:disabled) {
 	display: flex;
 	align-items: center;
 	gap: var(--s-4);
-	margin-top: var(--s-7);
-	padding: var(--s-3) var(--s-4);
-	border: none;
+	margin-top: var(--s-section);
+	padding: var(--s-3) calc(var(--card-pad) - 1px);
+	border: 1px solid var(--rule);
 	border-radius: var(--r-2);
-	background: var(--tile);
+	background: var(--plate);
 }
 
 .danger-zone .spacer {
 	flex: 1;
+}
+
+.danger-zone > button {
+	flex: none;
+}
+
+/* The one act stands at the plate's right edge, whatever the length of the words before it. */
+.danger-zone > .danger-zone-copy + button:last-child {
+	margin-left: auto;
 }
 
 .danger-zone-copy {
@@ -2949,10 +2988,49 @@ button.icon-btn:hover:not(:disabled) {
 	text-wrap: pretty;
 }
 
-.danger-zone-copy strong {
+.danger-zone-copy :is(h2, strong) {
 	display: block;
+	margin: 0;
+	font-size: inherit;
 	color: var(--ink-2);
 	font-weight: 600;
+}
+
+/* Several acts share one zone (a list of keys to revoke): they stand under the words, each on its own line. */
+.danger-zone:has(> button + button) {
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--s-1);
+}
+
+.danger-zone:has(> button + button) > button {
+	max-width: 100%;
+	margin-left: calc(-0.75rem - 1px);
+	text-align: left;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+	.danger-zone {
+		flex-direction: column;
+		align-items: flex-start;
+		gap: var(--s-2);
+	}
+
+	.danger-zone .spacer {
+		display: none;
+	}
+
+	.danger-zone > .danger-zone-copy + button:last-child {
+		margin-left: 0;
+	}
+
+	/* A quiet button has no edge of its own, so its words line up with the text above. */
+	.danger-zone > button.danger,
+	.danger-zone > .danger-zone-copy + button.danger:last-child {
+		margin-left: calc(-0.75rem - 1px);
+	}
 }
 
 /* ── Lamps: the console's signature status mark ────────────────────────────── */
@@ -2963,7 +3041,6 @@ button.icon-btn:hover:not(:disabled) {
 	height: 0.4375rem;
 	border-radius: 50%;
 	background: currentColor;
-	box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
 }
 
 .status {
@@ -2971,13 +3048,17 @@ button.icon-btn:hover:not(:disabled) {
 	align-items: center;
 	gap: 0.4375rem;
 	font-size: var(--t-sm);
-	font-weight: 500;
 	color: var(--ink-2);
 	white-space: nowrap;
 }
 
 .status-ok .lamp {
 	color: var(--lamp-ok);
+}
+
+/* On a summary tile a good state is the normal one, so only its words stay; a lamp there means something needs a look. */
+:is(.instrument-note, .tile) .status-ok .lamp {
+	display: none;
 }
 
 .status-run .lamp {
@@ -3020,12 +3101,6 @@ button.icon-btn:hover:not(:disabled) {
 	}
 }
 
-@media (prefers-reduced-motion: reduce) {
-	.status-run .lamp {
-		animation: none;
-	}
-}
-
 /* `.run-dot` is the log toolbar's older name for the same idea. */
 .run-dot {
 	display: inline-block;
@@ -3036,6 +3111,13 @@ button.icon-btn:hover:not(:disabled) {
 	animation: lamp-pulse 1.4s ease-in-out infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+	.status-run .lamp,
+	.run-dot {
+		animation: none;
+	}
+}
+
 /* ── Chips: CATEGORY, never status ─────────────────────────────────────────── */
 
 .chip {
@@ -3043,9 +3125,9 @@ button.icon-btn:hover:not(:disabled) {
 	align-items: center;
 	gap: 0.25rem;
 	padding: 0.0625rem 0.375rem;
-	border: 1px solid var(--rule);
-	border-radius: var(--r-1);
-	background: var(--recess);
+	border: 1px solid transparent;
+	border-radius: var(--r-0);
+	background: var(--fill-soft);
 	color: var(--ink-2);
 	font-family: var(--font-mono);
 	font-size: var(--t-xxs);
@@ -3055,9 +3137,8 @@ button.icon-btn:hover:not(:disabled) {
 }
 
 .chip-accent {
-	border-color: transparent;
-	background: var(--blueprint-wash);
-	color: var(--blueprint-ink);
+	border-color: var(--rule-strong);
+	color: var(--ink);
 }
 
 /* ── Badges: a category worth a tint (role origin, grant source) ───────────── */
@@ -3069,16 +3150,20 @@ button.icon-btn:hover:not(:disabled) {
 	gap: 0.3125rem;
 	padding: 0.0625rem 0.4375rem;
 	border: 1px solid transparent;
-	border-radius: var(--r-1);
+	border-radius: var(--r-0);
 	font-size: var(--t-xxs);
-	font-weight: 600;
+	font-weight: 500;
 	line-height: 1.6;
 	white-space: nowrap;
 }
 
+code + .badge {
+	margin-left: var(--s-2);
+}
+
 .badge-neutral {
-	background: var(--blueprint-wash);
-	color: var(--blueprint-ink);
+	background: var(--fill-soft);
+	color: var(--ink-2);
 }
 
 .badge-good {
@@ -3099,13 +3184,16 @@ button.icon-btn:hover:not(:disabled) {
 .badge-muted {
 	background: var(--recess);
 	color: var(--ink-3);
-	border-color: var(--rule);
 }
 
 /* ── Tables ────────────────────────────────────────────────────────────────── */
 
-/* A table stands on the floor: its heading rule and row hairlines are structure enough without a ground. */
+/* A table is a surface (with `.sheet` above), its column heads inside it. Its outer cells carry the card's padding, and
+   its row lines run from edge to edge. */
 .table-wrap {
+	--cell-inset: calc(var(--card-pad) - 1px);
+	/* Holds the visually hidden labels of its cells, which would otherwise widen the page past a scrolled table. */
+	position: relative;
 	overflow-x: auto;
 }
 
@@ -3129,30 +3217,42 @@ button.icon-btn:hover:not(:disabled) {
 
 @supports (animation-timeline: scroll()) {
 	.table-wrap {
-		--table-edge: light-dark(rgba(14, 20, 32, 0.2), rgba(255, 255, 255, 0.16));
+		--table-edge: color-mix(in srgb, var(--neutral-ink) 11%, transparent);
 		animation: table-scroll-edges linear both;
 		animation-timeline: scroll(self inline);
 	}
 }
 
-.card-body.flush > .table-wrap,
-.table-wrap.bare {
+/* A table that fits its box (`lib/table-frame.ts`) has nothing to scroll, and its head stays under the page's folded head
+   while its rows pass. `clip` keeps the card's rounded corners and, unlike `hidden`, is no scroller for the head to stick
+   to. A wider table keeps its sideways scroll, which would catch the head, so there it scrolls away with the rows. */
+:is(.table-wrap, .ov-table-scroll)[data-fits] {
+	--strip-position: sticky;
+	--strip-top: var(--page-head-h, 0px);
+	overflow: clip;
+	animation: none;
+}
+
+/* Inside a surface or a dialog the boundary is already there, and an empty table is a line of words, not a box. The
+   strip of its heads starts and ends with the box's text, and stays where it is. */
+:is(.sheet, .card-body:not(.flush), .modal, .rule-group, .role-list, .user-access-item, .decision-plate, td) .table-wrap {
+	--cell-inset: var(--s-3);
+	--strip-position: relative;
+	--strip-top: auto;
+	border: none;
+	border-radius: var(--r-0);
+	background: none;
+}
+
+.table-wrap:has(> table > tbody > tr:only-child > td.empty) {
+	--cell-inset: 0px;
 	border: none;
 	border-radius: 0;
 	background: none;
 }
 
-/* In a card the outer cells take the card's 24px inset, under its title. */
-.card-body.flush :is(th, td):first-child {
-	padding-left: var(--s-5);
-}
-
-.card-body.flush :is(th, td):last-child {
-	padding-right: var(--s-5);
-}
-
-.table-wrap.inline-add {
-	margin-top: var(--s-3);
+.table-wrap:has(> table > tbody > tr:only-child > td.empty) > table > thead {
+	display: none;
 }
 
 table {
@@ -3160,13 +3260,13 @@ table {
 	border-collapse: collapse;
 }
 
-/* Cells sit 8px apart vertically and 12px horizontally; the outer cells have no inset, so a table's first column
-   lines up with the section title above it. */
+/* A row of one line and a row with a button are the same height. */
 th,
 td {
 	text-align: left;
-	padding: var(--s-2) var(--s-3);
+	padding: 0.375rem var(--s-3);
 	border-bottom: 1px solid var(--rule-soft);
+	font-size: var(--t-base);
 	vertical-align: middle;
 }
 
@@ -3174,12 +3274,46 @@ td {
 	height: 2.75rem;
 }
 
+/* A row whose cells hold more than one line reads along the first one. */
+tr:has(> td > .cell-stack > :nth-child(2), > td > .app-env-states) > td {
+	vertical-align: baseline;
+}
+
+/* A quiet button that ends a row (one without a border): its words stand on the edge the row's text does. The rules weigh
+   nothing, so a phone's layout, where the button fills its row, takes the margin back. */
+:where(:is(td:last-child, .search-aside, .registry-client-head) > button.ghost.small:last-child),
+:where(
+	:is(td:last-child, td:last-child > .row-actions, .user-item-row, .user-item-actions, .section-head, .page-head-row, .page-head-row > *)
+	> button.danger.small:not(.strong):last-child
+) {
+	margin-right: calc(-0.4375rem - 1px);
+}
+
+:where(:is(td:last-child, .danger-zone) > button.danger:not(.strong, .small):last-child) {
+	margin-right: calc(-0.75rem - 1px);
+}
+
+/* The same on the left, where one starts a line of its own. */
+:where(.user-password-actions > .user-item-actions > button.danger:not(.strong):first-child) {
+	margin-left: calc(-0.75rem - 1px);
+}
+
+/* What a cell says second is a step smaller than what it says first. */
+td .status {
+	font-size: inherit;
+}
+
+/* The row's title: its name in bold or the link that opens it. */
+td:first-child :is(strong, a.row-link-target) {
+	font-size: var(--t-md);
+}
+
 :is(th, td):first-child {
-	padding-left: 0;
+	padding-left: var(--cell-inset, 0);
 }
 
 :is(th, td):last-child {
-	padding-right: 0;
+	padding-right: var(--cell-inset, 0);
 }
 
 /*
@@ -3231,9 +3365,7 @@ tr:has(> td > .policy-summary) > :is(th, td) {
 }
 
 .rule-group {
-	border: 1px solid var(--rule);
-	border-radius: var(--r-2);
-	padding: var(--s-2) var(--s-3);
+	padding: var(--s-2) calc(var(--card-pad) - 1px);
 }
 
 .rule-group > summary {
@@ -3330,6 +3462,7 @@ tr:has(> td > .policy-summary) > :is(th, td) {
 .save-dock {
 	position: sticky;
 	bottom: 0;
+	z-index: 10;
 	display: flex;
 	flex-direction: column;
 	gap: var(--s-2);
@@ -3434,30 +3567,29 @@ td.wrap {
 	white-space: nowrap;
 }
 
-/* Column headings are labels, not a band: small mono capitals on the plate itself. */
-th {
-	padding-top: var(--s-3);
-	padding-bottom: var(--s-2);
-	background: none;
-	border-bottom: 1px solid var(--rule);
-	font-family: var(--font-mono);
-	font-size: var(--t-xxs);
-	font-weight: 500;
-	text-transform: uppercase;
-	letter-spacing: 0.1em;
+/* Column headings are small muted labels on a strip of their own, over a line firmer than the ones between rows. The line
+   is a shadow, because a collapsed border stays behind when the cell sticks. The strip lies over the rows and over the
+   fade under the page's head, and passes under that head with the end of its table. */
+thead th {
+	position: var(--strip-position, relative);
+	top: var(--strip-top, auto);
+	z-index: 9;
+	height: var(--strip-h);
+	padding-block: 0;
+	border-bottom: none;
+	background: var(--strip);
+	/* The second one covers the seam to the next cell, which shows where a page is drawn scaled down. */
+	box-shadow: inset 0 -1px 0 var(--strip-rule), 1px 0 0 var(--strip);
+	font-size: var(--t-xs);
+	font-weight: 600;
 	color: var(--engrave);
 	white-space: nowrap;
 }
 
 /* A row heading names its row: it reads as a cell, not as a column label. */
 tbody th[scope='row'] {
-	padding-top: var(--s-2);
-	border-bottom-color: var(--rule-soft);
-	font-family: inherit;
-	font-size: inherit;
+	font-size: var(--t-base);
 	font-weight: 500;
-	text-transform: none;
-	letter-spacing: normal;
 	color: var(--ink);
 	white-space: normal;
 }
@@ -3467,7 +3599,7 @@ tbody tr:last-child :is(td, th) {
 }
 
 tbody tr:hover > :is(td, th) {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 }
 
 td code {
@@ -3526,16 +3658,15 @@ tr.row-link a.row-link-target:focus-visible {
 }
 
 tr.row-link:has(a.row-link-target:focus-visible) > td {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 }
 
 /* A count beside a section's title: how many of its items wait. */
 .section-count {
 	min-width: 1.25rem;
 	padding: 0 var(--s-1);
-	border-radius: var(--r-1);
-	background: var(--rule-soft);
-	font-family: var(--font-mono);
+	border-radius: var(--r-0);
+	background: var(--fill-soft);
 	font-size: var(--t-xs);
 	line-height: 1.25rem;
 	text-align: center;
@@ -3553,12 +3684,10 @@ tr.row-link:has(a.row-link-target:focus-visible) > td {
 	display: none;
 }
 
-/* The decision a page exists for, under its head: whose turn, how far, until when, and the two acts. The run's tint
-   marks it as the one place that waits for the reader. */
+/* The decision a page exists for, under its head: whose turn, how far, until when, and the two acts. A stronger rule
+   than the other cards' marks it as the one place that waits for the reader. */
 .decision-plate {
-	background: var(--wash-run);
-	/* `Decide` scrolls the plate to the top, where the sticky, folded page head would cover its first line. */
-	scroll-margin-top: 5rem;
+	border-color: var(--rule-strong);
 }
 
 .decision-plate > .card-body {
@@ -3636,7 +3765,7 @@ tr.row-link:has(a.row-link-target:focus-visible) > td {
 		flex-wrap: wrap;
 		align-items: center;
 		gap: var(--s-1) var(--s-3);
-		padding: var(--s-3) 0;
+		padding: var(--s-3) var(--cell-inset, 0);
 		border-bottom: 1px solid var(--rule-soft);
 	}
 
@@ -3684,14 +3813,14 @@ tr.row-link:has(a.row-link-target:focus-visible) > td {
 	.table-wrap.stack-narrow > table > tbody > tr > td.row-actions > :is(a, button) {
 		flex: 1;
 		min-height: 2.25rem;
-		margin-left: 0;
+		margin-inline: 0;
 	}
 }
 
 /* An empty table says so on its first row, where a value would start: inset like a cell, not centred in a void. */
 td.empty {
 	height: auto;
-	padding: var(--s-3) 0;
+	padding: var(--s-3) var(--cell-inset, 0);
 	color: var(--ink-3);
 	text-align: left;
 }
@@ -3700,12 +3829,7 @@ td.empty > .empty-state {
 	padding: 0;
 }
 
-/* In a card the empty line takes the card's inset, as its rows do. */
-.card-body.flush > .empty-state {
-	padding: var(--s-2) var(--s-5) var(--s-4);
-}
-
-td.empty:hover {
+tbody tr:hover > td.empty {
 	background: none;
 }
 
@@ -3751,11 +3875,7 @@ td.row-actions > * + * {
 	/* 14rem holds a full date and time on one line; 11rem let it run into the next column's label. Never more
 	   than four columns: on a wide monitor a fifth leaves the usual eight facts as five over three. */
 	grid-template-columns: repeat(auto-fit, minmax(min(100%, max(14rem, (100% - 3 * var(--s-6)) / 4)), 1fr));
-	gap: var(--s-4) var(--s-6);
-	padding: var(--s-4);
-	background: var(--tile);
-	border: none;
-	border-radius: var(--r-2);
+	gap: var(--s-5) var(--s-6);
 }
 
 .detail-grid > div {
@@ -3781,22 +3901,10 @@ td.row-actions > * + * {
 	justify-content: flex-start;
 }
 
-/* Inside a card the grid is already framed, so drop its own plate. */
-.card-body > .detail-grid,
-.detail-row .detail-grid {
-	padding: 0;
-	background: none;
-	border: none;
-	border-radius: 0;
-}
-
 /* ── Namespace boundary ledger ─────────────────────────────────────────────── */
 
 .namespace-signature {
 	margin: var(--s-3) 0;
-	background: var(--tile);
-	border: none;
-	border-radius: var(--r-2);
 	overflow: hidden;
 }
 
@@ -3814,10 +3922,8 @@ td.row-actions > * + * {
 }
 
 .namespace-signature-kicker {
-	font-size: var(--t-xxs);
-	font-weight: 600;
-	letter-spacing: 0.085em;
-	text-transform: uppercase;
+	font-size: var(--t-xs);
+	font-weight: 500;
 	color: var(--engrave);
 }
 
@@ -3841,10 +3947,8 @@ td.row-actions > * + * {
 }
 
 .namespace-ledger dt {
-	font-size: var(--t-xxs);
-	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.085em;
+	font-size: var(--t-xs);
+	font-weight: 500;
 	color: var(--engrave);
 }
 
@@ -3873,11 +3977,6 @@ td.row-actions > * + * {
 .namespace-provision-actions,
 .namespace-detail-actions {
 	margin-top: var(--s-3);
-}
-
-.namespace-failure {
-	border-color: color-mix(in srgb, var(--lamp-stop) 34%, transparent);
-	background: var(--wash-stop);
 }
 
 /* Environment settings keep the app's own address separate from the pages allowed to call it. */
@@ -3948,12 +4047,9 @@ td.row-actions > * + * {
 .environment-head h3,
 .environment-field-group h4 {
 	margin: 0;
-	font-family: var(--font-ui);
 	font-size: var(--t-base);
 	font-weight: 600;
 	line-height: 1.5;
-	letter-spacing: normal;
-	text-transform: none;
 	color: var(--ink);
 }
 
@@ -4092,11 +4188,8 @@ td.row-actions > * + * {
 .source-chain {
 	display: flex;
 	align-items: stretch;
-	margin: 0 0 var(--s-6);
+	margin: 0 0 var(--card-gap);
 	padding: 0;
-	border: none;
-	border-radius: var(--r-2);
-	background: var(--tile);
 }
 
 .source-chain-segment {
@@ -4127,11 +4220,11 @@ td.row-actions > * + * {
 }
 
 .source-checkpoint {
-	max-width: 52rem;
-	padding: var(--s-5);
-	border: none;
-	border-radius: var(--r-2);
-	background: var(--tile);
+	padding: calc(var(--card-pad) - 1px);
+}
+
+.source-chain + .source-checkpoint {
+	margin-top: 0;
 }
 
 .source-checkpoint > p {
@@ -4183,76 +4276,11 @@ td.row-actions > * + * {
 	color: var(--ink-4);
 }
 
-.source-facts {
-	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-	margin: var(--s-4) 0 0;
-	border-top: 1px solid var(--rule);
-	border-left: 1px solid var(--rule);
-}
-
-.source-facts > div {
-	min-width: 0;
-	padding: var(--s-3) var(--s-4);
-	border-right: 1px solid var(--rule);
-	border-bottom: 1px solid var(--rule);
-}
-
-.source-facts dt {
-	margin-bottom: var(--s-1);
-	color: var(--engrave);
-	font-size: var(--t-xxs);
-	font-weight: 600;
-	letter-spacing: 0.085em;
-	text-transform: uppercase;
-}
-
-.source-facts dd {
-	margin: 0;
-	color: var(--ink-2);
-	font-size: var(--t-sm);
-	overflow-wrap: anywhere;
-}
-
 .source-form {
 	max-width: none;
 	margin-top: var(--s-5);
 	padding-top: var(--s-5);
 	border-top: 1px solid var(--rule);
-}
-
-.source-visibility {
-	display: flex;
-	align-items: center;
-	flex-wrap: wrap;
-	gap: var(--s-2) var(--s-4);
-	margin: 0;
-	padding: var(--s-3) var(--s-4);
-	border: 1px solid var(--rule);
-	border-radius: var(--r-1);
-	background: var(--recess);
-}
-
-.source-visibility legend {
-	padding-inline: var(--s-1);
-	color: var(--engrave);
-	font-size: var(--t-xxs);
-	font-weight: 600;
-	letter-spacing: 0.085em;
-	text-transform: uppercase;
-}
-
-.source-visibility label {
-	display: inline-flex;
-	align-items: center;
-	gap: var(--s-2);
-	color: var(--ink-2);
-	font-size: var(--t-sm);
-}
-
-.source-visibility .hint {
-	flex: 1 1 100%;
-	margin: 0;
 }
 
 .source-mutation {
@@ -4262,16 +4290,28 @@ td.row-actions > * + * {
 	gap: var(--s-2);
 }
 
-/* The owner's link sits under the setup's own actions, set apart by a rule; so does each App's account linking. */
 .source-handoff,
 .source-linking {
 	display: flex;
 	flex-direction: column;
 	align-items: flex-start;
 	gap: var(--s-2);
+}
+
+/* The owner's link sits under the setup's own actions, set apart by a rule. */
+.source-handoff {
 	margin-top: var(--s-4);
 	padding-top: var(--s-4);
 	border-top: 1px solid var(--rule);
+}
+
+/* A card per App. */
+.source-linking {
+	padding: calc(var(--card-pad) - 1px);
+}
+
+.source-linking + .source-linking {
+	margin-top: var(--card-gap);
 }
 
 .source-handoff-mint {
@@ -4292,7 +4332,6 @@ td.row-actions > * + * {
 }
 
 .source-notice {
-	max-width: 52rem;
 	margin: 0 0 var(--s-4);
 }
 
@@ -4362,10 +4401,6 @@ td.row-actions > * + * {
 		display: none;
 	}
 
-	.source-facts {
-		grid-template-columns: 1fr;
-	}
-
 	.source-steps li {
 		grid-template-columns: 1.75rem minmax(0, 1fr);
 	}
@@ -4404,6 +4439,11 @@ td.row-actions > * + * {
 .notice .icon {
 	margin-top: 0.125rem;
 	color: var(--ink-4);
+}
+
+/* A notice between a list's filters and its table is a plate of its own beside the table's. */
+.filters ~ .notice {
+	margin-bottom: var(--s-3);
 }
 
 /* After the page, not above it, so nothing moves under the hands of a person who types; it sticks to the window's edge. */
@@ -4653,8 +4693,11 @@ th.layer-head {
 
 td.numeric,
 th.numeric {
-	font-family: var(--font-mono);
 	text-align: right;
+}
+
+td.numeric {
+	font-family: var(--font-mono);
 }
 
 /* A release's name is its whole identifier (app, environment, service, commit): one line, cut short with an ellipsis,
@@ -4675,17 +4718,14 @@ th.numeric {
 .ops-occurrence {
 	display: flex;
 	flex-direction: column;
-	gap: var(--s-4);
+	gap: var(--card-gap);
 }
 
 .ops-trace-line {
 	display: flex;
 	justify-content: space-between;
 	gap: var(--s-4);
-	padding: var(--s-3) var(--s-4);
-	border: 1px solid var(--rule);
-	border-radius: var(--r-2);
-	background: var(--recess);
+	padding: var(--s-3) calc(var(--card-pad) - 1px);
 	font-family: var(--font-mono);
 	font-size: var(--t-sm);
 	color: var(--ink-2);
@@ -4693,14 +4733,11 @@ th.numeric {
 
 .ops-exception {
 	overflow: hidden;
-	border: none;
-	border-radius: var(--r-2);
-	background: var(--tile);
 }
 
 .ops-exception > h3 {
 	margin: 0;
-	padding: var(--s-3) var(--s-4);
+	padding: var(--s-3) calc(var(--card-pad) - 1px);
 	color: var(--lamp-stop);
 	font-family: var(--font-mono);
 }
@@ -4711,18 +4748,18 @@ th.numeric {
 }
 
 .ops-frame {
-	padding: var(--s-3) var(--s-4);
+	padding: var(--s-3) calc(var(--card-pad) - 1px);
 	border-bottom: 1px solid var(--rule-soft);
-	border-left: 3px solid transparent;
 }
 
 .ops-frame:last-child {
 	border-bottom: none;
 }
 
-.ops-frame.in-app {
-	border-left-color: var(--blueprint);
-	background: var(--blueprint-wash);
+/* The application's own frames are the ones to read: theirs keep the ink, a library's stand back. */
+.ops-frame:not(.in-app) strong {
+	color: var(--ink-3);
+	font-weight: 500;
 }
 
 .ops-frame > div {
@@ -4767,17 +4804,38 @@ th.numeric {
 .ops-context-grid {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	gap: var(--s-4);
+	gap: var(--s-section) var(--card-gap);
 }
 
 .ops-context-grid section {
 	margin: 0;
 }
 
+/* The event's parts follow its trace as sections do, not as one more card. */
+.ops-occurrence > .ops-context-grid {
+	margin-top: calc(var(--s-section) - var(--card-gap));
+}
+
 .ops-raw {
 	margin-top: var(--s-4);
 	border-top: 1px solid var(--rule);
 	padding-top: var(--s-3);
+}
+
+/* After a plate the raw text needs no line of its own: the plate's edge is one. */
+.detail-grid + .ops-raw {
+	border-top: none;
+	padding-top: 0;
+}
+
+/* A message's HTML body, on paper in both themes: the mail brings its own colours and expects white under them. */
+iframe {
+	display: block;
+	margin-bottom: var(--s-3);
+	border: 1px solid var(--rule);
+	border-radius: var(--r-2);
+	background: var(--white);
+	color-scheme: light;
 }
 
 .ops-raw summary {
@@ -4789,7 +4847,8 @@ th.numeric {
 .ops-raw pre {
 	max-height: 28rem;
 	overflow: auto;
-	padding: var(--s-3);
+	padding: var(--s-3) var(--s-4);
+	border-radius: var(--r-2);
 	background: var(--recess);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
@@ -4809,6 +4868,7 @@ th.numeric {
 .ops-inline-action input,
 .ops-inline-action select {
 	flex: 1;
+	min-width: 0;
 }
 
 .sr-only {
@@ -4824,104 +4884,60 @@ th.numeric {
 }
 
 /* ── Gate screen (route errors, permission walls, 404, outages) ───────────────── */
-/* `GateScreen`: the frame of the pages fabrika serves outside the console (`@fabrika/proxy-core/page-style`) in the
-   workspace. The words at the left, the state's glyph on the welcome's blueprint grid at the right, where those pages
-   draw the mark (the rail beside it carries the brand), and the context and the status in a line under it. On a plate,
-   as the console's cards are, and in the middle of the space the page would have filled. */
+/* `GateScreen`: the state's glyph, the words and the one way on in a narrow column, in the middle of the space the page
+   would have filled. The context and the status stand in a line under it. */
 
 .gate {
 	display: grid;
 	align-content: center;
-	max-width: 60rem;
+	max-width: 30rem;
 	min-height: min(72vh, 44rem);
 	margin: 0 auto;
 }
 
 .gate-screen {
-	display: grid;
-	grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-	gap: 2.5rem;
 	margin: 0;
-	padding: 2.75rem;
-	background: var(--plate);
-	border: 1px solid var(--rule);
-	border-radius: var(--r-2);
 }
 
-.gate-copy {
-	align-self: center;
-	min-width: 0;
+.gate-screen h1 {
+	margin: 0 0 var(--s-2);
 }
 
-.gate-copy h1 {
-	margin: 0 0 var(--s-4);
-	font-size: clamp(1.75rem, 4vw, 2.5rem);
-	font-weight: 700;
-	line-height: 1.05;
-	letter-spacing: -0.04em;
-}
-
-.gate-copy p {
-	max-width: 34rem;
+.gate-screen p {
 	color: var(--ink-2);
-	font-size: var(--t-md);
 	line-height: 1.6;
 }
 
-/* The state's colour is the art's; the message under the heading stays the screen's ink, so the two never disagree. */
-.gate-copy p.error-text {
+/* The state's colour is the glyph's; the message under the heading stays the screen's ink, so the two never disagree. */
+.gate-screen p.error-text {
 	color: var(--ink-2);
 }
 
-.gate-copy > :is(button, .btn, .nav-cta) {
+.gate-screen > :is(button, .btn, .nav-cta) {
 	margin-top: var(--s-2);
 }
 
-/* The glyph and its grid take the state's lamp colour, the grid's ground its wash, as a lamp carries a halo. A wall
-   or a missing page is neutral: nothing gets past it by waiting. */
-.gate-screen {
-	--gate-ink: var(--ink-3);
-	--gate-rule: var(--rail-rule);
-	--gate-wash: transparent;
+/* The glyph takes the state's lamp colour. A missing page is neutral: nothing gets past it by waiting. */
+.gate-glyph {
+	margin-bottom: var(--s-3);
+	color: var(--ink-3);
 }
 
-.gate-screen[data-tone='run'] {
-	--gate-ink: var(--lamp-run);
-	--gate-rule: color-mix(in srgb, var(--lamp-run) 22%, transparent);
-	--gate-wash: var(--wash-run);
+.gate-screen[data-tone='run'] .gate-glyph {
+	color: var(--lamp-run);
 }
 
-.gate-screen[data-tone='stop'] {
-	--gate-ink: var(--lamp-stop);
-	--gate-rule: color-mix(in srgb, var(--lamp-stop) 22%, transparent);
-	--gate-wash: var(--wash-stop);
-}
-
-.gate-art {
-	display: grid;
-	place-items: center;
-	min-height: 15rem;
-	color: var(--gate-ink);
-	background-color: var(--gate-wash);
-	background-image:
-		linear-gradient(var(--gate-rule) 1px, transparent 1px),
-		linear-gradient(90deg, var(--gate-rule) 1px, transparent 1px);
-	background-size: 24px 24px;
-	background-position: center;
-	border-radius: var(--r-1);
-}
-
-.gate-art .icon {
-	width: 5.5rem;
-	height: 5.5rem;
+.gate-screen[data-tone='stop'] .gate-glyph {
+	color: var(--lamp-stop);
 }
 
 .gate-foot {
 	display: flex;
 	justify-content: space-between;
 	gap: var(--s-4);
-	margin: var(--s-4) 0 0;
-	padding-inline: var(--s-1);
+	margin: var(--s-5) 0 0;
+	padding-top: var(--s-3);
+	border-top: 1px solid var(--rule);
 	color: var(--ink-3);
 	font-size: var(--t-xs);
 }
@@ -4930,27 +4946,8 @@ th.numeric {
 	margin-left: auto;
 }
 
-@media (max-width: 720px) {
-	.gate-screen {
-		grid-template-columns: minmax(0, 1fr);
-		gap: var(--s-5);
-		padding: var(--s-5);
-	}
-
-	.gate-art {
-		order: -1;
-		min-height: 7rem;
-	}
-
-	.gate-art .icon {
-		width: 3.5rem;
-		height: 3.5rem;
-	}
-}
-
 /* ── Branding (ADR-0066) ─────────────────────────────────────────────────────── */
-/* The logo as fabrika's own pages draw it: on the blueprint grid of a light plate and of the welcome's dark panel, the
-   two grounds those pages have, whatever the console's own theme is. */
+/* The logo on the two floors fabrika's own pages have, off-white and near-black, whatever the console's own theme is. */
 
 .brand-preview {
 	display: grid;
@@ -4970,23 +4967,16 @@ th.numeric {
 	place-items: center;
 	min-height: 9rem;
 	padding: var(--s-4);
-	border: 1px solid rgba(14, 20, 32, 0.1);
+	border: 1px solid var(--rule);
 	border-radius: var(--r-2);
-	background-color: #ffffff;
-	background-image:
-		linear-gradient(rgba(14, 20, 32, 0.08) 1px, transparent 1px),
-		linear-gradient(90deg, rgba(14, 20, 32, 0.08) 1px, transparent 1px);
-	background-size: 24px 24px;
-	background-position: center;
+	/* The light side of --floor, written out: this tile is light in the dark console too. */
+	background: #f8f9fc;
 	color: var(--brand);
 }
 
 .brand-tile[data-scheme='dark'] .brand-tile-art {
-	border-color: rgba(255, 255, 255, 0.08);
-	background-color: #080a0d;
-	background-image:
-		linear-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px),
-		linear-gradient(90deg, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+	background: var(--black);
+	color: var(--white);
 }
 
 .brand-tile-art img {
@@ -5058,10 +5048,7 @@ th.numeric {
 .palette-group {
 	padding: var(--s-3) var(--s-3) var(--s-1);
 	color: var(--ink-4);
-	font-family: var(--font-mono);
 	font-size: var(--t-xs);
-	letter-spacing: 0.06em;
-	text-transform: uppercase;
 }
 
 .palette-option {
@@ -5070,7 +5057,7 @@ th.numeric {
 	gap: var(--s-3);
 	min-height: 2.5rem;
 	padding: 0 var(--s-3);
-	border-radius: var(--r-2);
+	border-radius: var(--r-1);
 	color: var(--ink-2);
 	cursor: pointer;
 }
@@ -5080,15 +5067,14 @@ th.numeric {
 	color: var(--ink-4);
 }
 
-/* The chosen row reads like the rail's current page, a wash and a blueprint icon. The wash is lighter than the rail's:
-   on the raised panel the rail's own would glare. */
+/* The chosen row is filled as the rail's current item is. */
 .palette-option[aria-selected="true"] {
-	background: light-dark(rgba(14, 20, 32, 0.06), rgba(255, 255, 255, 0.05));
+	background: var(--rail-active);
 	color: var(--ink);
 }
 
 .palette-option[aria-selected="true"] .icon {
-	color: var(--blueprint);
+	color: var(--ink);
 }
 
 .palette-title {
@@ -5105,6 +5091,11 @@ th.numeric {
 	font-size: var(--t-sm);
 	white-space: nowrap;
 	text-overflow: ellipsis;
+}
+
+/* On the chosen row's fill in dark, --ink-4 is under 4.5:1. */
+.palette-option[aria-selected="true"] .palette-detail {
+	color: var(--ink-3);
 }
 
 /* The arrow keeps to the row's right end, with or without a detail before it. */
@@ -5148,7 +5139,7 @@ th.numeric {
 	align-items: center;
 	justify-content: center;
 	padding: var(--s-4);
-	background: light-dark(rgba(16, 27, 40, 0.34), rgba(4, 6, 9, 0.62));
+	background: var(--scrim);
 	backdrop-filter: blur(2px);
 	/* A row opens its dialog inside its own cell, whose value keeps to one line; the dialog's sentences wrap. */
 	white-space: normal;
@@ -5175,20 +5166,23 @@ th.numeric {
 	align-items: center;
 	justify-content: space-between;
 	gap: var(--s-3);
-	padding: var(--s-4) var(--s-5);
-	border-bottom: 1px solid var(--rule);
+	padding: var(--s-4) var(--s-4) 0 var(--s-5);
 }
 
+/* A dialog's title is a heading of the page's kind, one size down. */
 .modal-head h2 {
 	margin: 0;
-	font-size: var(--t-base);
+	font-size: var(--t-lg);
+	font-weight: var(--w-display);
+	line-height: 1.35;
+	letter-spacing: -0.01em;
 }
 
 .modal-body {
 	display: flex;
 	flex-direction: column;
 	gap: var(--s-3);
-	padding: var(--s-5);
+	padding: var(--s-3) var(--s-5) var(--s-5);
 	font-size: var(--t-sm);
 }
 
@@ -5210,10 +5204,10 @@ th.numeric {
 /* The one place that stays dark in both themes: it is a terminal, and reads as one. */
 
 .log-view {
-	border: 1px solid light-dark(rgba(16, 27, 40, 0.14), var(--rule));
+	border: 1px solid var(--rule);
 	border-radius: var(--r-2);
 	overflow: hidden;
-	background: #0b0f14;
+	background: var(--black);
 }
 
 .log-toolbar {
@@ -5222,9 +5216,9 @@ th.numeric {
 	justify-content: space-between;
 	gap: var(--s-3);
 	padding: 0.375rem var(--s-3);
-	background: #111720;
-	border-bottom: 1px solid #1d2530;
-	color: #8593a3;
+	background: #181a22;
+	border-bottom: 1px solid #292b34;
+	color: #9ea0a8;
 	font-size: var(--t-xs);
 }
 
@@ -5233,7 +5227,7 @@ th.numeric {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.4375rem;
-	color: #8593a3;
+	color: #9ea0a8;
 	font-size: var(--t-xs);
 }
 
@@ -5248,7 +5242,7 @@ th.numeric {
 	gap: 0.4375rem;
 	font-size: var(--t-xs);
 	font-weight: 400;
-	color: #8593a3;
+	color: #9ea0a8;
 }
 
 .log-body {
@@ -5258,16 +5252,16 @@ th.numeric {
 	font-family: var(--font-mono);
 	font-size: var(--t-xs);
 	line-height: 1.6;
-	color: #ccd6e0;
+	color: #dcdee7;
 	white-space: pre-wrap;
 	word-break: break-word;
 	scrollbar-width: thin;
-	scrollbar-color: #2a3441 transparent;
+	scrollbar-color: #383a44 transparent;
 }
 
 .log-empty {
 	padding: var(--s-4) 0;
-	color: #67727f;
+	color: #898b94;
 }
 
 .log-line {
@@ -5281,7 +5275,7 @@ th.numeric {
 
 .log-ts {
 	flex: 0 0 auto;
-	color: #55606d;
+	color: #898b94;
 	user-select: none;
 }
 
@@ -5294,30 +5288,21 @@ th.numeric {
 }
 
 .log-meta .log-text {
-	color: #8fb4ff;
+	color: #a9b4e8;
 	font-style: italic;
 }
 
 .log-view .error-text {
 	padding: 0.375rem var(--s-3);
-	background: #111720;
-	border-top: 1px solid #1d2530;
+	background: #181a22;
+	border-top: 1px solid #292b34;
 }
 
 /* ── Responsive ────────────────────────────────────────────────────────────── */
 
 @media (max-width: 1080px) {
-	.board,
-	.welcome {
+	.board {
 		grid-template-columns: minmax(0, 1fr);
-	}
-
-	.welcome {
-		padding: var(--s-5);
-	}
-
-	.welcome-art {
-		display: none;
 	}
 }
 
@@ -5344,7 +5329,9 @@ th.numeric {
 		height: auto;
 		overflow: visible;
 		width: 100%;
-		padding-bottom: var(--s-2);
+		padding-bottom: 0;
+		border-right: none;
+		border-bottom: 1px solid var(--rule);
 	}
 
 	/* The navigation moves into the drawer the menu button opens (`NavDrawer` from the kit). */
@@ -5391,6 +5378,7 @@ th.numeric {
 		margin: 0;
 		padding: 0.4375rem;
 		border: none;
+		background: none;
 	}
 
 	.palette-trigger > :is(.palette-trigger-label, kbd) {
@@ -5413,12 +5401,13 @@ th.numeric {
 	}
 
 	.workspace {
-		--gutter: var(--s-4);
-	}
-
-	.workspace {
+		--gutter: 1rem;
+		--card-pad: 0.875rem;
+		--card-gap: 0.625rem;
+		--s-section: 2.25rem;
+		--s-head: 1.75rem;
 		--workspace-top: var(--s-4);
-		padding-block: var(--workspace-top) var(--s-6);
+		padding-block: var(--workspace-top) var(--s-7);
 	}
 
 	.namespace-ledger {
@@ -5429,7 +5418,6 @@ th.numeric {
 		border-right: none;
 	}
 
-	.ops-capabilities,
 	.ops-context-grid {
 		grid-template-columns: minmax(0, 1fr);
 	}
@@ -5497,24 +5485,19 @@ th.numeric {
 		row-gap: var(--s-1);
 	}
 
-	/* In a card the entry takes the card's inset, and its outer cells drop the inset they carry as table cells. */
-	.card-body.flush > .table-wrap.stack-narrow > table > tbody > tr {
-		padding-inline: var(--s-5);
-	}
-
-	.card-body.flush > .table-wrap.stack-narrow > table > tbody > tr > td:is(:first-child, :last-child) {
-		padding-inline: 0;
-	}
 }
 
 .change-group {
 	margin-top: var(--s-3);
 }
 
+.change-group[open] + .change-group {
+	margin-top: var(--s-5);
+}
+
 .change-group > summary {
 	cursor: pointer;
 	list-style: none;
-	padding-bottom: var(--s-3);
 }
 
 .change-group > summary::-webkit-details-marker {
@@ -5603,19 +5586,45 @@ th.numeric {
 	margin-top: var(--s-2);
 }
 
+/* An application's roles: one card, a role a row of it that unfolds. */
+.role-list > .surface {
+	margin: 0;
+	padding: 0.625rem calc(var(--card-pad) - 1px);
+}
+
+.role-list > .surface + .surface {
+	border-top: 1px solid var(--rule-soft);
+}
+
 /* Your own Admin, one line per environment: its chip, then what you hold or the control that grants it. */
+.tool-list {
+	display: grid;
+	gap: 0.35rem;
+	margin: 0;
+	padding-left: 1.1rem;
+}
+
 .self-admin {
 	list-style: none;
 	margin: 0;
 	padding: 0;
 	display: grid;
-	gap: var(--s-2);
 }
 
 .self-admin > li {
 	display: flex;
 	align-items: center;
 	gap: var(--s-3);
+	min-height: 3rem;
+	padding: var(--s-2) calc(var(--card-pad) - 1px);
+}
+
+.self-admin > li + li {
+	border-top: 1px solid var(--rule-soft);
+}
+
+.self-admin .toolbar {
+	margin: 0;
 }
 
 .self-admin > li > .chip {
@@ -5664,7 +5673,7 @@ span.agent-text::after {
 
 .agent-text {
 	padding: 0 3px;
-	border-radius: var(--r-1);
+	border-radius: var(--r-0);
 	background: var(--wash-run);
 	overflow-wrap: anywhere;
 	box-decoration-break: clone;

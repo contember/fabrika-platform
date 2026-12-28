@@ -31,7 +31,14 @@ const responseSchema: z.ZodType<DataJurisdictionResponse, z.ZodTypeDef, unknown>
 	readAt: word,
 	report: z.object({
 		jurisdiction: word.nullable(),
-		exceptions: z.array(z.object({ resource: word, reason: word, by: word, until: word, state: z.enum(['inForce', 'endsSoon', 'ended']) })),
+		exceptions: z.array(z.object({
+			resource: word,
+			reason: word,
+			by: word,
+			until: word,
+			state: z.enum(['inForce', 'endsSoon', 'ended']),
+			endOnlyWarns: z.boolean().optional(),
+		})),
 		resources: z.array(z.object({
 			environment: z.object({ app: word, env: word }).nullable(),
 			resource: word,
@@ -50,7 +57,9 @@ export const jurisdictionLines = ({ provider, report }: DataJurisdictionResponse
 	if (report === null) return [`the ${provider} provider cannot tell where the data lies`]
 	return [
 		report.jurisdiction === null ? 'this installation states no data jurisdiction' : `data jurisdiction: ${report.jurisdiction}`,
-		...report.exceptions.map(({ resource, state, until, reason, by }) => `exception ${resource} ${STATES[state]} ${until}: ${reason} (${by})`),
+		...report.exceptions.map(({ resource, state, until, reason, by, endOnlyWarns }) =>
+			`exception ${resource} ${STATES[state]} ${until}${state === 'ended' && endOnlyWarns === true ? ', deploys only warn' : ''}: ${reason} (${by})`
+		),
 		...report.resources.map(({ environment, resource, place, judgement }) => {
 			const verdict = place.state === 'unreadable' ? 'unreadable' : judgement === 'refused' ? 'outside' : judgement ?? '-'
 			const where = place.state === 'unreadable' ? place.reason : place.jurisdiction ?? 'none'

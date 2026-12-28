@@ -40,6 +40,7 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 		),
 		actions: artifact.actions,
 		...(artifact.relationActions === undefined ? {} : { relationActions: sorted(artifact.relationActions) }),
+		...(artifact.consentActions === undefined ? {} : { consentActions: sorted(artifact.consentActions) }),
 		roles: mapValues(artifact.roles, canonicalRole),
 		...(artifact.relations === undefined ? {} : { relations: artifact.relations }),
 		mounts: mapValues(artifact.mounts, canonicalMount),
@@ -109,6 +110,7 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 		...(artifact.tokens === undefined
 			? {}
 			: { tokens: mapValues(artifact.tokens, (purpose) => ({ claims: canonicalShape(purpose.claims), maxDays: purpose.maxDays })) }),
+		...(artifact.mcpTools === undefined ? {} : { mcpTools: artifact.mcpTools }),
 	}
 }
 

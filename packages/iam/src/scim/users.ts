@@ -145,8 +145,10 @@ async function writeUser(services: Services, actor: ScimActor, record: ScimUserR
 	const now = unixNow()
 	const moved = principals.changeMailbox(record.id, next.email)
 	const mailSignIns = await openMailSignIns(services, record)
+	// The write of `active` ends the person's sessions, so it ends the sign-ins that wait for a code; `moved` does for a move.
+	const endsSignIns = next.active !== current.active
 	const statements = [
-		...principals.lockStatements(record.id),
+		...(endsSignIns ? [principals.endWaitingSignInsStatement(record.id)] : principals.lockStatements(record.id)),
 		...audit.writer.changed(
 			[...mailboxMoveChanges(record.id, mailbox), ...(moving ? [mailSignIns] : []), moved.change, scim.linkChange(record.id, attributesOf(next), now)],
 			scimEvent(actor, record.id, 'iam.scim.user.update', { linked: record.linked_at === null || record.deleted_at !== null, mailboxMoved: moving }),

@@ -191,7 +191,7 @@ describe.skipIf(!hasPostgres)('a promotion and a password action completion on P
 		await pause.blocked()
 		await pause.release()
 
-		expect(await completing).toEqual({ principalId: external.id })
+		expect(await completing).toMatchObject({ principalId: external.id })
 		expect(await promoting).toBe(true)
 		expect((await repositories.principals.getPrincipalById(external.id))?.affiliation).toBe('internal')
 		expect((await repositories.passwords.getAccount(external.id))?.state).toBe('enabled')
@@ -253,7 +253,7 @@ describe.skipIf(!hasPostgres)('a password rehash against a completion and a pass
 		await pause.release()
 
 		await rehashing
-		expect(await completing).toEqual({ principalId: user.id })
+		expect(await completing).toMatchObject({ principalId: user.id })
 		expect((await repositories.passwords.getCredential(user.id))?.password_hash).toBe('reset')
 		expect(await repositories.passwords.inspectActionToken('race-reset', 'reset')).toBeNull()
 		expect(await actions(repositories, user.id)).toEqual(['race.complete', 'race.rehash'])

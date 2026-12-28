@@ -529,7 +529,8 @@ signed-in people (`access: { member: true }`) and tables. It is a change the app
 - A person whose access a row gave loses their connections with that row, before the answer of the request that took it
   away: a row of `confers`, the row `caller` reads, and one a table declares with `live: { access: … }`
   (`references/table-and-migration.md`). Their pages drop everything and ask again at once, and have a connection again
-  after about 5 s.
+  after about 5 s. Somebody who took their own access away still gets the outcome of that mutation, so leave the screen in
+  its `onSuccess`.
 - For access that no such row gives, end the connections in the handler: `ctx.live.close(input.person)`, the principal's
   id. It takes effect after the commit, in a mutation, a webhook and a job's `ctx.transaction`; a query closes nothing.
   A test reads `kit.live.closed`.

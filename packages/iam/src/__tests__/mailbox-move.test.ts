@@ -8,12 +8,15 @@ import type { SqlDatabase } from '@fabrika/platform'
 import { Database } from 'bun:sqlite'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { handleAuth } from '../auth/routes'
+import { SECOND_FACTOR_COOKIE } from '../auth/second-factor-challenge'
+import { DataKeyring } from '../data-key'
 import { createIamRepositories, createPostgresIamRepositories, type IamRepositories } from '../db'
 import type { RequestContext } from '../env'
 import { type IdTokenVerification, OidcClient } from '../oidc'
 import type { PasswordHasher, StoredPasswordHash } from '../password-crypto'
 import { hashToken } from '../secret'
 import type { Services } from '../services'
+import { generateRecoveryCodes, generateTotpSecret, recoveryCodeHash } from '../totp'
 import { HARNESS_OIDC_METADATA, makeServicesFor, TEST_SIGNING_KEYS, TestSqlDatabase } from './helpers/harness'
 import { allMigrations } from './helpers/migrations'
 import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './helpers/postgres'
@@ -59,10 +62,18 @@ function cookie(response: Response, name: string): string | null {
 
 /** Sign in through the provider, as a browser does; returns the session's token. */
 async function signIn(services: Services): Promise<string> {
+	const answer = await arrive(services)
+	const session = cookie(answer, SESSION_COOKIE)
+	if (answer.status !== 302 || session === null) throw new Error(`the sign-in failed: ${answer.status}`)
+	return session
+}
+
+/** What the callback answers a browser that comes from the provider. */
+async function arrive(services: Services): Promise<Response> {
 	const ctx = { waitUntil() {} }
 	const start = await handleAuth(new Request(`${ISSUER}/auth/oidc/start`), services, AUTH_ENV, ctx)
 	const state = new URL(start.headers.get('location') ?? '').searchParams.get('state')
-	const callback = await handleAuth(
+	return handleAuth(
 		new Request(`${ISSUER}/auth/callback?code=code&state=${state}`, {
 			headers: { Cookie: `__Host-fabrika_oidc=${cookie(start, '__Host-fabrika_oidc')}` },
 		}),
@@ -70,19 +81,21 @@ async function signIn(services: Services): Promise<string> {
 		AUTH_ENV,
 		ctx,
 	)
-	const session = cookie(callback, SESSION_COOKIE)
-	if (callback.status !== 302 || session === null) throw new Error(`the sign-in failed: ${callback.status}`)
-	return session
 }
 
 /** Post one of IAM's forms and wait for what it does after its answer; returns the session it opened, if any. */
-async function post(services: Services, path: string, fields: Record<string, string>): Promise<string | null> {
+async function post(services: Services, path: string, fields: Record<string, string>, challenge?: string): Promise<string | null> {
 	const pending: Promise<unknown>[] = []
 	const ctx: RequestContext = { waitUntil: (promise) => void pending.push(promise) }
 	const response = await handleAuth(
 		new Request(`${ISSUER}${path}`, {
 			method: 'POST',
-			headers: { Origin: ISSUER, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/x-www-form-urlencoded' },
+			headers: {
+				Origin: ISSUER,
+				'Sec-Fetch-Site': 'same-origin',
+				'Content-Type': 'application/x-www-form-urlencoded',
+				...(challenge === undefined ? {} : { Cookie: `${SECOND_FACTOR_COOKIE}=${challenge}` }),
+			},
 			body: new URLSearchParams(fields),
 		}),
 		services,
@@ -193,6 +206,35 @@ for (const [name, engineOf, available] of engines) {
 			await signIn(p.iam)
 			expect(await p.live(current)).toBe(true)
 			expect(await p.refreshes()).toHaveLength(1)
+		})
+
+		test('ends a sign-in that waits for its second factor, and the one that moved the mailbox goes on', async () => {
+			const p = await person()
+			const { secondFactors } = p.engine.repositories
+			const [first = '', second = ''] = generateRecoveryCodes()
+			const sealed = await new DataKeyring([crypto.getRandomValues(new Uint8Array(new ArrayBuffer(32)))]).seal(p.id, generateTotpSecret())
+			await secondFactors.begin(p.id, sealed)
+			await secondFactors.confirm({
+				principalId: p.id,
+				ciphertext: sealed.ciphertext,
+				step: 0,
+				recoveryCodeHashes: [await recoveryCodeHash(p.id, first), await recoveryCodeHash(p.id, second)],
+			}, {
+				requestId: 'seed',
+				principalId: p.id,
+				principalLabel: p.id,
+				app: 'propustka',
+				action: 'iam.second_factor.enrol',
+				resourceType: 'principal',
+			})
+			const waiting = async () => cookie(await arrive(p.iam), SECOND_FACTOR_COOKIE) ?? ''
+			const before = await waiting()
+			p.provider.email = p.moved
+			const moving = await waiting()
+
+			expect(await post(p.iam, '/auth/second-factor', { code: first }, before)).toBeNull()
+			expect((await secondFactors.status(p.id)).recoveryCodesLeft).toBe(2)
+			expect(await post(p.iam, '/auth/second-factor', { code: first }, moving)).not.toBeNull()
 		})
 
 		test('another spelling of the same mailbox ends nothing', async () => {

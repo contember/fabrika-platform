@@ -4,14 +4,12 @@
 
 import { Container, D1Database, type GeneratedConfig, Queue, R2Bucket, Worker, Workflow } from 'oblaka-iac'
 import type { GeneratedResource } from './bounds'
-import type { DataJurisdiction } from './data-jurisdiction'
+import { type DataJurisdiction, WORKERS_LOGS } from './data-jurisdiction'
 import { askedIn, isExcepted, judged, type JurisdictionGuard, type JurisdictionReport } from './jurisdiction-guard'
 import { type OblakaStateLocation, recordedResources } from './oblaka-state'
 import { containerApplications } from './service-ownership'
 import { storeLocator } from './store-locator'
 import type { WorkerSecretsOptions } from './worker-secrets'
-
-const LOGS = 'workers-logs'
 
 type Bindings = NonNullable<Worker['options']['bindings']>
 type AnyBinding = Bindings[string]
@@ -71,7 +69,7 @@ export const heldWorker = (worker: Worker, remoteEnv: string, guard: Jurisdictio
 	const traces = { enabled: false }
 	return new Worker({
 		...worker.options,
-		observability: isExcepted(guard, LOGS)
+		observability: isExcepted(guard, WORKERS_LOGS)
 			? { ...worker.options.observability, traces }
 			: { enabled: false, logs: { enabled: false }, traces },
 		bindings: Object.fromEntries(bindings),
@@ -110,12 +108,12 @@ export const assertHeldGeneration = (
 		}
 		const { observability } = config
 		if (observability?.traces?.enabled !== false) throw unheld(`Worker \`${worker}\` may write traces, which`)
-		if (!isExcepted(guard, LOGS) && (observability.enabled !== false || observability.logs?.enabled !== false)) {
+		if (!isExcepted(guard, WORKERS_LOGS) && (observability.enabled !== false || observability.logs?.enabled !== false)) {
 			throw unheld(`Worker \`${worker}\` may write logs, which`)
 		}
 	}
-	// What Cloudflare reports no place of: outside whenever an exception names it, so an ended one refuses the deploy.
-	const named = [...configs.flatMap(({ config }) => (config.containers ?? []).map((entry) => `container:${String(entry.name)}`)), LOGS]
+	// What Cloudflare reports no place of: outside whenever an exception names it, so an ended one is judged too.
+	const named = [...configs.flatMap(({ config }) => (config.containers ?? []).map((entry) => `container:${String(entry.name)}`)), WORKERS_LOGS]
 		.filter((name) => guard.setting.exceptions.some(({ resource }) => resource === name))
 	const namespaces = resources.flatMap((resource) => resource.kind === 'kv_namespace' ? [`kv_namespace:${resource.remote}`] : [])
 	return judged(guard, [...namespaces, ...named].map((name) => [name, null]))

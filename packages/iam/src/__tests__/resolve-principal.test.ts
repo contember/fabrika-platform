@@ -21,13 +21,12 @@ class FakeStore implements UserPrincipalStore {
 		return Promise.resolve(this.user((r) => r.email === email))
 	}
 
-	refreshUserLabel(id: string, email: string): Promise<void> {
+	refreshUserLabel(id: string, email: string): Promise<number> {
 		const row = this.rows.find((r) => r.id === id)
-		if (row) {
-			row.email = email
-			row.label = email
-		}
-		return Promise.resolve()
+		if (row === undefined) return Promise.reject(new Error('no such principal'))
+		row.email = email
+		row.label = email
+		return Promise.resolve(row.sign_in_revision)
 	}
 
 	readonly mailSignInsEnded: string[] = []
@@ -60,6 +59,7 @@ class FakeStore implements UserPrincipalStore {
 			created_at: 0,
 			affiliation: 'internal',
 			grant_revision: 0,
+			sign_in_revision: 0,
 			locale: null,
 			email_sign_in_at: null,
 		}
@@ -79,6 +79,7 @@ const invited = (email: string): PrincipalRow => ({
 	created_at: 0,
 	affiliation: 'internal',
 	grant_revision: 0,
+	sign_in_revision: 0,
 	locale: null,
 	email_sign_in_at: null,
 })
@@ -97,6 +98,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			created_at: 0,
 			affiliation: 'internal',
 			grant_revision: 0,
+			sign_in_revision: 0,
 			locale: null,
 			email_sign_in_at: null,
 		})
@@ -120,6 +122,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			created_at: 0,
 			affiliation: 'internal',
 			grant_revision: 0,
+			sign_in_revision: 0,
 			locale: null,
 			email_sign_in_at: null,
 		})
@@ -162,6 +165,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			created_at: 0,
 			affiliation: 'internal',
 			grant_revision: 0,
+			sign_in_revision: 0,
 			locale: null,
 			email_sign_in_at: null,
 		})
@@ -204,6 +208,7 @@ describe('resolveUserPrincipal (3-step claim-then-lazy)', () => {
 			created_at: 0,
 			affiliation: 'internal',
 			grant_revision: 0,
+			sign_in_revision: 0,
 			locale: null,
 			email_sign_in_at: null,
 		})

@@ -319,48 +319,57 @@ export function Attention({ data, states }: { data: OverviewData; states: Readon
 		|| [...states.values()].some((state) => state.kind === 'unknown' && state.reason === 'unavailable')
 	const checking = [...states.values()].some((state) => state.kind === 'reading')
 	return (
-		<Panel title="Needs attention" meta={<span className="ov-section-note">Prioritized by impact</span>}>
-			<FilterGroup
-				label="Filter attention items"
-				className="ov-filter-row"
-				options={FILTERS.map((option) => ({ ...option, count: items.filter((item) => option.value === 'all' || item.kind === option.value).length }))}
-				value={filter}
-				onChange={(value) => {
-					setFilter(value)
-					setExpanded(false)
-				}}
-			/>
-			<div className="ov-attention-list">
-				{visible.map((item) => (
-					<div className="ov-attention-row" key={item.id}>
-						<div className="ov-row-lamp">
-							<StatusLamp lamp={item.lamp} />
-						</div>
-						<div>
-							<div className="ov-attention-title">
-								<TargetLink target={item.target}>{item.title}</TargetLink>
+		<Panel
+			title="Needs attention"
+			meta={<span className="ov-section-note">Prioritized by impact</span>}
+			aside={
+				<FilterGroup
+					label="Filter attention items"
+					options={FILTERS.map((option) => ({
+						...option,
+						count: items.filter((item) => option.value === 'all' || item.kind === option.value).length,
+					}))}
+					value={filter}
+					onChange={(value) => {
+						setFilter(value)
+						setExpanded(false)
+					}}
+				/>
+			}
+		>
+			{visible.length > 0 && (
+				<div className="ov-attention-list sheet">
+					{visible.map((item) => (
+						<div className="ov-attention-row" key={item.id}>
+							<div className="ov-row-lamp">
+								<StatusLamp lamp={item.lamp} />
 							</div>
-							<div className="ov-row-context">{item.context}</div>
+							<div>
+								<div className="ov-attention-title">
+									<TargetLink target={item.target}>{item.title}</TargetLink>
+								</div>
+								<div className="ov-row-context">{item.context}</div>
+							</div>
+							<time className="ov-time" title={item.time === null ? undefined : fmtStamp(item.time)}>
+								{item.time === null ? '' : fmtAgo(item.time, data.loadedAt)}
+							</time>
+							<TargetLink target={item.target} className="ov-row-action">
+								{item.action}
+								<Icon name="arrow-right" size={15} />
+							</TargetLink>
 						</div>
-						<time className="ov-time" title={item.time === null ? undefined : fmtStamp(item.time)}>
-							{item.time === null ? '' : fmtAgo(item.time, data.loadedAt)}
-						</time>
-						<TargetLink target={item.target} className="ov-row-action">
-							{item.action}
-							<Icon name="arrow-right" size={15} />
-						</TargetLink>
-					</div>
-				))}
-				{visible.length === 0 && (
-					<p className="ov-empty">
-						{checking
-							? 'Checking environment states…'
-							: unavailable
-							? 'No items in the available data. Some checks could not be read.'
-							: 'No attention items in the visible data.'}
-					</p>
-				)}
-			</div>
+					))}
+				</div>
+			)}
+			{visible.length === 0 && (
+				<p className="ov-empty">
+					{checking
+						? 'Checking environment states…'
+						: unavailable
+						? 'No items in the available data. Some checks could not be read.'
+						: 'No attention items in the visible data.'}
+				</p>
+			)}
 			{matching.length > visible.length && (
 				<button type="button" className="btn ghost" onClick={() => setExpanded(true)}>Show all {matching.length} items</button>
 			)}

@@ -36,6 +36,7 @@ import {
 import type { ControlProvider, ProviderSourceBinding } from '@fabrika/provider-contract'
 import { type RelayResult, type RunnerStatus, runnerStatusSchema, type VozkaRunner } from '@fabrika/runner-cloudflare'
 import { z } from 'zod'
+import { redactNamespaceErrorText } from './api/namespaces'
 import { parseStoredEnvelope } from './api/provider-envelope'
 import { type ControlRepositories, createControlRepositories } from './db'
 import type { Env } from './env'
@@ -255,6 +256,7 @@ const runOutcome = (status: RunnerStatus): CloudflareRunRecovery => {
 		...(status.artifactState === undefined ? {} : { artifactState: status.artifactState }),
 		...(status.iamReconcile === undefined ? {} : { iamReconcile: status.iamReconcile }),
 		...(status.state === 'failed' && status.untouched === true ? { untouched: true } : {}),
+		...(status.state === 'failed' && status.error !== undefined ? { error: redactNamespaceErrorText(status.error) } : {}),
 		...(status.codeUpdateDelaySeconds === undefined ? {} : { codeUpdateDelaySeconds: status.codeUpdateDelaySeconds }),
 		...(status.dryRun === true ? { dryRun: true } : {}),
 	}

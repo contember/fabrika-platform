@@ -181,7 +181,7 @@ describe('Cloudflare control provider', () => {
 		expect(provider.migrationBookmark?.({ ...APPROVED, checker: '0.8.2', framework: '0.8.2' })).toBe(false)
 		expect(provider.migrationBookmark?.(unpinned)).toBe(false)
 		// The keys of the live connections go only to a Worker that has their hub (ADR-0105).
-		expect([APPROVED, { ...APPROVED, framework: '0.9.0-dev.114' }, unpinned].map((access) => provider.liveHub?.(access))).toEqual([true, false, false])
+		expect([APPROVED, { ...APPROVED, framework: '0.9.0-dev.115' }, unpinned].map((access) => provider.liveHub?.(access))).toEqual([true, false, false])
 		const digests = `sha256:${'a'.repeat(64)}`
 		// A plain var lives in the generated config, so a deploy after a downgrade, which hands `null`, leaves it out.
 		expect(splitManagedEnvironment(parseManagedEnvironment({ FABRIKA_OPS_KEY_DIGESTS: digests }))).toEqual({
@@ -1471,6 +1471,21 @@ describe('Cloudflare control provider', () => {
 		})
 	})
 
+	test("a reconcile logs the runner's reason for a failed run, and nothing for one that names none", async () => {
+		for (
+			const [error, expected] of [['runner never dispatched the run', ['the runner ended the run: runner never dispatched the run']], [
+				undefined,
+				[],
+			]] as const
+		) {
+			const provider = recoveringProvider({ state: 'failed', ...(error === undefined ? {} : { error }) })
+			if (provider.reconcile === undefined) throw new Error('missing recovery')
+			const logs: string[] = []
+			expect(await provider.reconcile(reconcileInput(logs))).toEqual({ state: 'failed' })
+			expect(logs).toEqual([...expected])
+		}
+	})
+
 	test('a reconcile of a run still in flight leaves it running', async () => {
 		const provider = recoveringProvider({ state: 'running' })
 		if (provider.reconcile === undefined) throw new Error('missing recovery')
@@ -1516,10 +1531,15 @@ describe('Cloudflare control provider', () => {
 		expect(cloudflareRunnerJobSchema.safeParse(jobs[0]).success).toBe(true)
 		await provider.deploy(input)
 		expect(jobs[1]).not.toHaveProperty('crossOrigins')
+		expect(jobs[1]).not.toHaveProperty('mcp')
 		expect(jobs[1]).not.toHaveProperty('operationsOrigin')
 		await provider.deploy({ ...input, environment: { ...input.environment, operationsOrigin: 'https://ingest.example.com' } })
 		expect(jobs[2]?.operationsOrigin).toBe('https://ingest.example.com')
 		expect(cloudflareRunnerJobSchema.safeParse(jobs[2]).success).toBe(true)
+		await provider.deploy({ ...input, environment: { ...input.environment, mcp: 'cli' } })
+		expect(jobs[3]?.mcp).toBe('cli')
+		expect(cloudflareRunnerJobSchema.safeParse(jobs[3]).success).toBe(true)
+		expect(cloudflareRunnerJobSchema.safeParse({ ...jobs[3], mcp: 'connectors' }).success).toBe(false)
 	})
 })
 

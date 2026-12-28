@@ -67,12 +67,15 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   answer's own header policy; the same `errorPage` renders Caddy's own refusals and the Cloudflare Worker's failures.
 - **`@fabrika/proxy-core/page-style` is the one stylesheet and frame of fabrika's own pages** (`src/page-style.ts`):
   the proxy's error pages, IAM's sign-in, account, invitation and consent pages, and Control's GitHub handoff, which
-  adds only its steps. A page is the console's welcome set alone (`pageBody`): one panel in the middle of the window
-  with the page's words at the left and the mark on the blueprint grid at the right, a plate in light and the
-  welcome's dark panel in dark, and a footer under it, "Runs on [mark] fabrika" (IAM's words in its language) with the
-  status at the right where the page has one. Buttons are the console's: outlined, the brand blue only on a form's first
+  adds only its steps. A page fills the window (`pageBody`): the mark over the page's words at the left, on
+  off-white in light and near-black in dark, a navy wall with a lit door at the right in both (under the words on a narrow window), and a
+  footer, "Runs on [mark] fabrika" (IAM's words in its language) with the status at the right where the page has one.
+  The door opens once, on arrival. On a refusal (`refused`, or a `status`) it closes instead; an IAM page with an
+  error status that still offers a form (`again`) has it open without the movement, because the person is here already and can
+  try again. The wall is the only navy surface fabrika has: the console
+  is grey, with a trace of the brand's hue, and one blue. Buttons are the console's: outlined, the brand blue only on a form's first
   button, or the first of its `.actions` row. A page a person works on (IAM's account page) adds `WORKSPACE_STYLE` and
-  uses `workspaceBody`: the brand in a bar at the top, the content in the console's wide column on tiles, its tables,
+  uses `workspaceBody`: the brand in a bar at the top, the content in the console's wide column on plates, its tables,
   chips, quiet destructive buttons and dialog. It imports nothing and loads nothing, and it repeats the console's tokens (`packages/dashboard/src/styles.css`)
   because it cannot read them: `page-style.test.ts` resolves the console's `light-dark()`, `var()` and `color-mix()`
   and fails on a drifted value, so change a colour in the console first and copy it here. Caddy serves it in a
@@ -83,7 +86,7 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   what its type says (`brandImageProblem`). IAM's write, the manifest parser and the console's pre-check all run it, so
   a logo one admits the others admit; it imports only zod, so the browser can use it. `BRAND_IMAGE_TYPES` and
   `brandImageBase64` (the canonical spelling the check requires) are the one type list and the one encoder. The manifest's optional top-level
-  `brand` is the installation's, the same on every host; a page shows it on the grid in place of the mark
+  `brand` is the installation's, the same on every host; a page shows it over its words in place of the mark
   (`pageArt`), as an `<img>` of a `data:` URI and never as markup, with a `<source>` for a dark page, and the footer
   still names fabrika. A producer sends `brand` only to a proxy whose parser knows the key: an older one refuses it.
 - **Every `catch` maps to a deny.** Nothing in `src/authorize.ts` returns an allow on an unexpected
@@ -140,8 +143,18 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   an installation row's included. `admitBody` admits any media type on a row of kind `relay` (never by its admission),
   an absent `Content-Type` included; the body limit is the application's to enforce. An entry whose `reservedPrefixes`
   lacks a relay row's prefix is refused, so a method the relay does not declare is `no_endpoint`, never a root SPA's.
+- **`/mcp` decides nothing** (`src/mcp.ts`, ADR-0109). `createMcpService` answers `POST /mcp` of an entry that carries
+  `mcp`: a tool's call becomes an ordinary `ForwardedRequest` of its row and passes `Authorizer.authorize`, and the list
+  shows the rows `callerRefusal` admits, the same function `decideRow` reads. Never check an action, a scope or a caller
+  there. A tool outside the grant and one that does not exist answer alike, but the first is logged with the
+  tool, the composed request, the grant and the reason; any other denial refuses the whole HTTP request, with its
+  challenge, so a client signs in again, for a missing name too. `MCP_PROTOCOL_VERSIONS` names the versions served. The call is composed from nothing (`bareCall`): of the client's
+  own headers it carries the credential, `User-Agent` and `Accept-Language`, and `upstreamHeaders` (`src/hop.ts`), which
+  the Worker uses for every request, writes the rest. A composition gives `forward`, which sends the request and follows
+  no redirect. The protocol library loads with the first call, so a proxy without a tool never runs it. A producer sends
+  `mcp` only to a proxy that reads it: an older strict parser refuses the manifest.
 - **An `Upgrade` is admitted on the row of kind `live` alone** (ADR-0105, `admitUpgrade`), and only to `websocket`: any
-  on another row, an installation's, a preflight, and every address the proxy answers itself (sign-in, OAuth metadata) included, is 400 `upgrade_not_allowed`;
+  on another row, an installation's, a preflight, and every address the proxy answers itself (sign-in, OAuth metadata, `/mcp`) included, is 400 `upgrade_not_allowed`;
   the live row without one is 426 `upgrade_required`; and `Origin` must equal the entry's own (`cross_site`), because a
   browser sends a handshake from any page with this host's cookies. All three come before a credential is read. **The
   decision itself knows nothing of a connection**: the socket and its renewal (`isLivePath`) go through the token cache

@@ -20,15 +20,19 @@ export function AccessMapView({ map, holders = null }: { map: AccessMapDto; hold
 	return (
 		<>
 			{map.ownsDatabase === true && <p className="notice" role="status">This application owns its database; its data reach is not read.</p>}
-			{map.roles.map((role) => <RoleAccess key={role.role} role={role} actions={actions} holders={holders} />)}
-			{map.memberEndpoints.length > 0 && (
-				<details className="surface">
-					<summary>
-						<Chip>every member</Chip>
-						<span>whatever role it holds · {map.memberEndpoints.length} {map.memberEndpoints.length === 1 ? 'endpoint' : 'endpoints'}</span>
-					</summary>
-					<EndpointList endpoints={map.memberEndpoints} />
-				</details>
+			{(map.roles.length > 0 || map.memberEndpoints.length > 0) && (
+				<div className="role-list">
+					{map.roles.map((role) => <RoleAccess key={role.role} role={role} actions={actions} holders={holders} />)}
+					{map.memberEndpoints.length > 0 && (
+						<details className="surface">
+							<summary>
+								<Chip>every member</Chip>
+								<span>whatever role it holds · {map.memberEndpoints.length} {map.memberEndpoints.length === 1 ? 'endpoint' : 'endpoints'}</span>
+							</summary>
+							<EndpointList endpoints={map.memberEndpoints} />
+						</details>
+					)}
+				</div>
 			)}
 		</>
 	)
@@ -92,6 +96,7 @@ function ActionRow({ held, action }: { held: HeldAction; action: AccessMapAction
 				<code>{held.action}</code>
 				{action !== undefined && action.description !== '' && <div className="muted small">{action.description}</div>}
 				{action?.held === 'relation' && <div className="muted small">held through a relation only: no grant gives it, an administrator's included</div>}
+				{action?.consent === 'explicit' && <div className="muted small">an agent holds it only when its person allows it by name</div>}
 				{held.through !== null && <div className="muted small">through relation {held.through}, where its row names them</div>}
 				{held.conferredBy.map((line) => <div key={line} className="muted small">conferred by {line}</div>)}
 			</td>

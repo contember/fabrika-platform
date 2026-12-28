@@ -190,6 +190,11 @@ export interface AppActionDef {
 	description?: string
 }
 
+/** An action a grant to an agent must name, and whether a person holds it through a relation only. */
+export interface AppConsentActionDef extends AppActionDef {
+	held?: 'relation'
+}
+
 /** A share-link mount: what a link key of the mount carries and who may issue one. */
 export interface AppLinkMountDef {
 	/** The dimension of the object a link is bound to. */
@@ -224,6 +229,13 @@ export interface AppSchema {
 	 * or a job of an action it cannot find and refuses the schema, so none stores one as an action anyone may be granted.
 	 */
 	relationActions?: AppActionDef[]
+	/**
+	 * The actions an agent's grant holds only when it names them (`consent: 'explicit'`, ADR-0109), those held through a
+	 * relation only among them; a contract application alone declares them. A person's grant may name one as any other
+	 * action. A list of its own for the reason `relationActions` is one: an IAM that does not know it refuses the schema,
+	 * so none gives an agent an action its person was never asked about.
+	 */
+	consentActions?: AppConsentActionDef[]
 	/** role_key -> def; these are origin='app' roles. */
 	roles: Record<string, RoleDef>
 	/** Compiled from a contract (`schemaFromContract`): IAM then refuses every wildcard action written for the app. */

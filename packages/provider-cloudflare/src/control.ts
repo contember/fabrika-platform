@@ -129,6 +129,8 @@ export interface CloudflareRunnerJob {
 	readonly domain?: string
 	/** The environment's cross-origin list from Control's registry (ADR-0022); the proxy Worker's manifest entry lists it. */
 	readonly crossOrigins?: readonly string[]
+	/** The clients the environment serves its MCP tools to, from Control's registry (ADR-0109); absent, none. */
+	readonly mcp?: 'cli'
 	/** The origin of the environment's Operations ingest, from Control; the proxy Worker's `connect-src` admits it. */
 	readonly operationsOrigin?: string
 	/** `<app>@<env>` of every Cloudflare deployment in Control's registry; the deploy refuses another application's names. */
@@ -238,6 +240,7 @@ export const cloudflareRunnerJobSchema = z.object({
 	stateNamespace: z.string().min(1).optional(),
 	domain: z.string().refine((value) => isProxyHost(value.toLowerCase())).optional(),
 	crossOrigins: z.array(z.string().refine(isCrossOrigin)).max(MAX_CROSS_ORIGINS).optional(),
+	mcp: z.literal('cli').optional(),
 	operationsOrigin: z.string().refine((origin) => isPolicyOrigin(origin, ['https:', 'http:'])).optional(),
 	installationApps: z.array(deploymentIdSchema).optional(),
 	stateNamespaces: z.array(z.object({ deployment: deploymentIdSchema, namespace: z.string().min(1) })).optional(),
@@ -284,6 +287,8 @@ export interface CloudflareCloneSource {
 export type CloudflareRunOutcome = ProviderTerminalOutcome & {
 	readonly iamReconcile?: RunnerIamReconcile
 	readonly dryRun?: boolean
+	/** Why a failed run ended, as the runner recorded it, safe to log. */
+	readonly error?: string
 }
 
 /** What the runner reports for a run after a control-plane restart: its persisted outcome, or still in flight. */
@@ -548,6 +553,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 		...(input.environment.crossOrigins === undefined || input.environment.crossOrigins.length === 0
 			? {}
 			: { crossOrigins: input.environment.crossOrigins }),
+		...(input.environment.mcp === undefined ? {} : { mcp: input.environment.mcp }),
 		...(input.environment.operationsOrigin === undefined ? {} : { operationsOrigin: input.environment.operationsOrigin }),
 		...(installationApps === undefined ? {} : { installationApps }),
 		...(stateNamespaces === undefined || stateNamespaces.length === 0 ? {} : { stateNamespaces }),
@@ -824,6 +830,8 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 			if (input.log === undefined) console.error(`run ${input.runId}: ${line}`)
 			else await input.log(line)
 		}
+		// The run's own log may have been lost with the runner, or never begun.
+		if (recovery.error !== undefined) await log(`the runner ended the run: ${recovery.error}`)
 		const outcome = await settleOutcome(input.environment.access, recovery, log)
 		if (outcome.state === 'succeeded' && recovery.dryRun !== true && input.rollback === true) {
 			await rollbackCodeUpdate(options, input.environment, outcome.codeUpdateDelaySeconds ?? APPLICATION_CODE_UPDATE_DELAY_S, input.signal, log)

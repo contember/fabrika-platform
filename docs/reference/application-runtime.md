@@ -1744,6 +1744,94 @@ A mutation whose request carries `Idempotency-Key` is answered from a receipt wh
 - `request-receipts.test.ts` (`@fabrika/app`) holds each rule with its negative control; the `@fabrika/db` test of the
   same name runs the statements on both dialects.
 
+## MCP tools
+
+A procedure of a group that admits `agent` may declare that it is a tool of an MCP client
+([ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)). The contract holds and checks the
+declaration, the approval shows it, and the proxy serves the tools of an environment that was told to.
+
+```ts
+get: r.query({
+	input: z.strictObject({ task: TaskId }),
+	output: z.strictObject({
+		id: TaskId,
+		brief: untrusted(z.string().max(4000), 'email'),
+	}),
+	access: { action: 'work.read', on: 'task', from: 'task' },
+	mcp: {
+		name: 'get_task',
+		description: 'Reads one task: its brief and its state.',
+	},
+})
+```
+
+- **`mcp`** holds the tool's `name` (3 to 64 lowercase letters, digits and `_`, a letter first, unique in the
+  application) and its `description` (1 to 1,024 characters, a line break allowed), which the model reads. Neither it nor
+  the names, values and checks of the input and the output hold an invisible character. A mutation also takes `destructive` (`true` without it) and `idempotent` (`false` without it); that a
+  query only reads follows from its kind.
+- **What is no tool.** The build refuses `mcp`, naming the procedure, on a group without `agent`, a public procedure, a
+  link, an export and `defineContract`; on a procedure that takes or answers a file, answers an attachment or a redirect,
+  takes a urlencoded body or reads `http.query`; on a query that declares `issues`; on one whose input is no object or has a
+  field `idempotency_key`; on a `GET` with a field that takes a value its URL gives back as another one, `null` of
+  `z.string().nullable()` for one; and on a
+  mutation whose output holds an `untrusted()` text or a `.default()`. It refuses a second tool of a name, a 65th tool, more than 256 KiB of
+  definitions, and an endpoint of the application that serves `/mcp` in any letter case. The page of the root SPA does not count: it answers
+  what nothing else claims.
+- **`untrusted(schema, source)`**, from `@fabrika/app/schema`, marks a text somebody outside wrote: `'email'`, `'call'`, `'chat'`, `'form'`, `'file'` or
+  `'web'`. It takes a `z.string()` or a string format of either `z`, and goes around each text, inside a list, an optional
+  value or a union. Write the checks inside it, `untrusted(z.string().max(200), 'email')`: the checker refuses a check after
+  the call, except on a const that holds the marked text (`Chat.max(200)`), where the mark stays. It changes no answer of the API, no shape and no export's
+  description. In a tool's result the text is `{ "untrusted": "email", "text": "…" }`, and the output schema says so under
+  `x-fabrika-untrusted`. Two options of a union that mark one place differently are labelled `mixed`, and a plain text of
+  one option is labelled where another option marks one; a record's mark covers each field of the other options.
+- **The artifact** holds the tools under `mcpTools`, by endpoint id: name, description, hints and the marks of the output.
+  It is absent without a tool, so every other contract keeps its digest. `mcpToolDefinitions` (`@fabrika/auth-core`)
+  derives what a client reads. The input schema checks structure, an enum, a number's range and a text's longest length; a
+  format, a pattern, a shortest length over 1 and a fractional step stand in the field's `description`, because clients
+  check them by other rules than the application, which checks them all. The output schema states structure only. An
+  answer that is no object stands under `result`. `idempotency_key` is offered where the application answers a repeat from
+  its receipt ([Repeated requests](#repeated-requests)); not where the answer may hold a list with an element left out or a
+  URL in a union.
+- **Where they are served.** An environment serves its tools once a person signed in to the console says so on the
+  application's Access page: `apps.environments.setMcp` with `access.approve` for the whole installation, `off` or `cli` (the
+  agents people approve for the command line), `app.env.mcp` in the audit log. No key, agent or approver of one application
+  sets it, and a deploy keeps it. Off is the default, and `/mcp` of an application that declares a tool then answers 404, to
+  a valid token too. Behind a namespace proxy the change republishes it; on Cloudflare a deploy started after
+  it carries it ([deployment namespaces](deployment-namespaces.md)). The proxies of AWS, Azure and GCP serve no tools yet, and
+  turning them on there is a 409. A local run (`composeLocalApplication`, `testKit`) always serves them.
+- **A call.** `POST /mcp` of the application's host is stateless Streamable HTTP in protocol versions `2025-11-25` and
+  `2026-07-28`, one JSON-RPC message in a request, with an agent's token as the bearer. The proxy answers it. A tool's
+  call becomes an ordinary request for its procedure and passes the decision every request passes, so the list shows what
+  the grant could call and the application checks the input. The application receives what the same request sent directly
+  would carry, plus `X-Fabrika-Via: mcp`, which a group that lists `agent` reads as `ctx.via` (`'mcp'` or `'http'`).
+- **A client** connects with `fabrika agent mcp <origin>`, a stdio server that relays to `/mcp` with the grant
+  `fabrika agent login` asked for ([the CLI](cli-device-grant.md#with-the-cli)), or sends the bearer itself.
+- **The key of a repeat.** The proxy takes `idempotency_key` out of the input and sends `Idempotency-Key: mcp-<digest>` of
+  the grant, the tool and the key. A request that comes no other way than before keeps the key it sent.
+- **What a call answers.** The answer as `structuredContent` and the same JSON as text. A tool that does not exist and one
+  outside the grant are both `-32602`, `unknown tool`, and a grant that is no longer valid is a 401 whatever the name. A 4xx of the application is a result with `isError`: its error's
+  type and message, or the fields its input schema refused and what is wrong with each by the schema's code, never its
+  message: one the application wrote may repeat the refused value. A 5xx, a redirect or no answer is `unavailable`, and a
+  mutation's says that the change may have been made. A procedure that answered nothing (an optional output) is a result
+  without a `result`. A refused credential is an HTTP 401 with the challenge, as on every other path.
+- **Limits.** The input of a call holds at most 256 KiB, its result 1 MiB with the labels counted, and a call waits 120 s; past
+  either size the tool's error says to ask for less. A message over 1 MiB is a 413. A grant sends at most 120 requests
+  and 30 mutations a minute, counted in the memory of each proxy instance, so a proxy of several instances lets more
+  through; over it the answer is a 429 with `Retry-After`.
+- **The proxy's log.** A refused call is a `deny` line as the same request sent directly is, with the method and path of the
+  procedure, the tool, the grant and the reason, which the client is not told. A 429 is a line of its own.
+- **In a test**, `kit.fetch` of `/mcp` with the token of `kit.agentGrant` is answered by the same service.
+- **An action an agent holds only by name**: `'finance.read': { label: 'Read finances', consent: 'explicit' }` in the
+  vocabulary, beside `held: 'relation'` or without it. A person's grant to an agent, or to another OAuth client, holds it
+  only when the grant names it: `read` alone does not, and neither does a pattern of a client's scope (`finance.*`, `*`).
+  Its tools and endpoints are then outside the grant. The person holds the action as before. IAM applies the rule at every
+  exchange, to grants given before the mark too. A grant given without the action does not get it when the mark goes. `kit.agentGrant` and the approval follow it: asking for the name narrows
+  and no longer asking widens (`action.consent`). The build refuses the mark on an action longer than an agent's grant can
+  name (193 characters).
+- **The approval** shows a new tool as a widening with its whole description, the names and texts of its input and the
+  origins and services it calls, a changed one as a line that widens nothing, and a removed one as a narrowing. A new tool
+  and a changed one belong to the category `off-road`, so a protected environment waits for them by default.
+
 ## Webhooks
 
 ```ts

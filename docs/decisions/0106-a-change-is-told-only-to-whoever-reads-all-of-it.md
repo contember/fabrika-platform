@@ -180,7 +180,7 @@ application that never was live migrates as before.
 
 **An application pinned to a framework release from before `fabrika_live_changes` gets no triggers.** On Cloudflare with
 Postgres the platform's release writes the triggers and the application's brings the table
-([ADR-0062](0062-an-application-may-run-an-older-framework-release.md)). Its deploy logs that there are none, and its pages
+([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)). Its deploy logs that there are none, and its pages
 ask by the clock.
 
 **The way back below that release leads through a deploy without `realtime`.** The older release checks the database code

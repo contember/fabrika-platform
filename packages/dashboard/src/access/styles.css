@@ -12,6 +12,10 @@
 	min-width: 0;
 }
 
+.panel.form :is(.grant-composer, .grant-options-body, .grant-scope) {
+	gap: var(--s-5);
+}
+
 .grant-options > summary {
 	font-size: var(--t-sm);
 	color: var(--ink-2);
@@ -66,10 +70,9 @@
 	overflow-wrap: anywhere;
 }
 
-/* ── Fieldset pickers: scope, grant mode, action catalog ───────────────────── */
+/* ── Fieldset pickers: scope, action catalog ───────────────────────────────── */
 
 .scope-picker,
-.grant-mode,
 .action-picker {
 	display: flex;
 	flex-direction: column;
@@ -108,24 +111,6 @@
 .scope-value-list > label.checkbox > .muted {
 	flex-shrink: 1000;
 	min-width: 8ch;
-}
-
-.grant-mode {
-	flex-direction: row;
-	flex-wrap: wrap;
-	gap: var(--s-4);
-}
-
-.scope-fields {
-	display: flex;
-	gap: var(--s-2);
-	flex-wrap: wrap;
-}
-
-.scope-fields select,
-.scope-fields input {
-	flex: 1 1 8rem;
-	min-width: 0;
 }
 
 /* One action per row: the name never breaks, and its description sits beside it in one shared column,
@@ -204,7 +189,7 @@
 }
 
 .user-activity-filters a[aria-current='page'] {
-	color: var(--blueprint);
+	color: var(--ink);
 	text-decoration: underline;
 	text-underline-offset: 6px;
 }
@@ -222,15 +207,17 @@
 	max-width: var(--measure);
 }
 
+/* One card (`styles.css`), an item a part of it between two hairlines. */
 .user-access-list {
 	display: grid;
-	gap: var(--s-3);
 }
 
 .user-access-item {
-	background: var(--tile);
-	border-radius: var(--r-2);
 	min-width: 0;
+}
+
+.user-access-item + .user-access-item {
+	border-top: 1px solid var(--rule);
 }
 
 .user-item-row,
@@ -239,7 +226,7 @@
 	align-items: center;
 	flex-wrap: wrap;
 	gap: var(--s-4);
-	padding: var(--s-4);
+	padding: var(--s-3) calc(var(--card-pad) - 1px);
 }
 
 .user-access-item summary {
@@ -265,14 +252,10 @@
 	content: '−';
 }
 
-.user-access-explanation,
-.user-session-apps {
-	border-top: 1px solid var(--rule-soft);
-}
-
+/* What belongs to the item above it follows without a line, so the lines part the items. */
 .user-access-explanation > summary,
 .user-session-apps > summary {
-	padding: var(--s-3) var(--s-4);
+	padding: 0 calc(var(--card-pad) - 1px) var(--s-3);
 	font-size: var(--t-sm);
 	color: var(--ink-2);
 }
@@ -282,7 +265,7 @@
 }
 
 .user-item-detail {
-	padding: var(--s-3) var(--s-4) var(--s-4);
+	padding: 0 calc(var(--card-pad) - 1px) var(--s-4);
 	overflow-wrap: anywhere;
 }
 
@@ -339,9 +322,12 @@
 	display: grid;
 	grid-template-columns: 13rem minmax(0, 1fr);
 	gap: var(--s-5);
-	padding: var(--s-4) 0;
-	border-bottom: 1px solid var(--rule-soft);
+	padding: var(--s-3) calc(var(--card-pad) - 1px);
 	overflow-wrap: anywhere;
+}
+
+.user-timeline > li + li {
+	border-top: 1px solid var(--rule);
 }
 
 .user-timeline time,
@@ -388,7 +374,7 @@
 .authentication-grid {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
-	gap: var(--s-3);
+	gap: var(--card-gap);
 }
 
 .authentication-method {
@@ -396,7 +382,7 @@
 	align-items: flex-start;
 	justify-content: space-between;
 	gap: var(--s-4);
-	padding: var(--s-4);
+	padding: calc(var(--card-pad) - 1px);
 	background: var(--plate);
 	border: 1px solid var(--rule);
 	border-radius: var(--r-2);
@@ -407,14 +393,6 @@
 	color: var(--ink-3);
 	font-size: var(--t-sm);
 	line-height: 1.5;
-}
-
-.authentication-actions {
-	display: flex;
-	align-items: center;
-	justify-content: flex-end;
-	flex-wrap: wrap;
-	gap: var(--s-2);
 }
 
 .authentication-grid + .notice,
@@ -428,6 +406,10 @@
 	display: flex;
 	flex-direction: column;
 	gap: var(--s-2);
+}
+
+.grant-rows > button {
+	align-self: flex-start;
 }
 
 .grant-rows-head,
@@ -446,10 +428,8 @@
 }
 
 .grant-rows-head {
-	font-size: var(--t-xxs);
-	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.085em;
+	font-size: var(--t-xs);
+	font-weight: 500;
 	color: var(--engrave);
 }
 
@@ -458,13 +438,6 @@
 }
 
 /* ── Inline editing inside table rows ──────────────────────────────────────── */
-
-.inline-edit {
-	display: flex;
-	gap: var(--s-2);
-	align-items: center;
-	flex-wrap: wrap;
-}
 
 .inline-edit-form {
 	display: flex;
@@ -477,10 +450,6 @@
 .detail-row td {
 	background: var(--recess);
 	padding: var(--s-3) var(--s-4);
-}
-
-tr.row-warn td {
-	background: var(--wash-run);
 }
 
 /* ── JSON inspector ────────────────────────────────────────────────────────── */
@@ -512,8 +481,6 @@ tr.row-warn td {
 .copy-field label {
 	font-size: var(--t-xs);
 	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.085em;
 	color: var(--engrave);
 }
 
@@ -557,6 +524,12 @@ button.link-btn {
 	background: none;
 	color: var(--blueprint);
 	font-size: var(--t-xs);
+}
+
+/* Repeated down a table's rows, the same blue word would be a column of blue: it waits for the pointer. */
+td button.link-btn {
+	padding: 0;
+	color: var(--ink-3);
 }
 
 button.link-btn:hover:not(:disabled) {
@@ -633,10 +606,8 @@ button.link-btn:hover:not(:disabled) {
 }
 
 .registry-rows-head {
-	font-size: var(--t-xxs);
-	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.085em;
+	font-size: var(--t-xs);
+	font-weight: 500;
 	color: var(--engrave);
 }
 
@@ -651,9 +622,10 @@ button.link-btn:hover:not(:disabled) {
 	flex-direction: column;
 	gap: var(--s-3);
 	max-width: 34rem;
-	padding: var(--s-3);
+	padding: calc(var(--card-pad) - 1px);
 	border: 1px solid var(--rule);
-	border-radius: var(--r-1);
+	border-radius: var(--r-2);
+	background: var(--plate);
 }
 
 .registry-client-head {

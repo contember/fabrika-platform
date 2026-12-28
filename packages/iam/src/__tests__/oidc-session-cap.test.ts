@@ -216,6 +216,8 @@ describe('the OIDC session cap — SQLite', () => {
 			agent_label: null,
 			passkey_confirmed_at: null,
 			passkey_credential_id: null,
+			named_actions: null,
+			withheld_actions: null,
 		}
 
 		expect((await grantAuthority(services, grant, now()))?.expiresAt).toBe(almost.signedIn + CAP)
@@ -230,6 +232,7 @@ describe('the OIDC session cap — SQLite', () => {
 			issueSession(new Request(`${ISSUER}/auth/callback`), services, TEST_SIGNING_ENV, ctx, {
 				client: { ip: null, userAgent: null },
 				principalId,
+				signInRevision: 0,
 				...(authenticationMethod === 'oidc' ? { idpSub: `idp-${principalId}` } : {}),
 				authenticationMethod,
 				redirect: `${ISSUER}/`,

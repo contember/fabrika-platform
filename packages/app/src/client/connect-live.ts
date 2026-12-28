@@ -8,7 +8,7 @@ import type { CallOptions } from './contract'
 import { browserPorts, LiveClient, type LiveQueries, type LiveStatus } from './live'
 import type { RpcFetch } from './transport'
 
-export interface ConnectLiveOptions extends Omit<LiveQueries, 'whose'> {
+export interface ConnectLiveOptions extends Omit<LiveQueries, 'whose' | 'another'> {
 	/** The prefix of the SPA mount the page is served from: the browser config is `<spa>/__fabrika-config.json`. */
 	readonly spa?: string
 	/** What the browser config and the renewals are fetched with; the global `fetch` by default. */

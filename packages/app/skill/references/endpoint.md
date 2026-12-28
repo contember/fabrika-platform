@@ -102,9 +102,34 @@ export const WorkloadRow = z.strictObject({
 - Never use `{ member: true }` for application data. `callers` is `['human']`, `['machine']` or both; every group of
   one mount names the same callers.
 - `'agent'` beside `'human'` lets a person's agent with a device grant call the group as that person (ADR-0090):
-  `ctx.principal` is the person, `ctx.agent` is `{ grant, label, scope }` (`null` when the person calls). A `read` grant
+  `ctx.principal` is the person, `ctx.agent` is `{ grant, label, scope }` (`null` when the person calls), and `ctx.via` is
+  `'mcp'` when the agent called a tool, else `'http'`: record it, decide nothing by it. A `read` grant
   reaches queries and downloads only. Leave `agent` off a group whose procedures need the person in front of the screen,
   or check `ctx.agent` in the handler.
+
+### A tool of an MCP client: `mcp` and `untrusted()`
+
+A procedure of a group whose callers include `'agent'` may say that it is a tool (ADR-0109). Declare one only when the
+human asks for tools: a protected environment waits for each new one and each change of its texts. An environment serves
+them only after a person turns them on in the console, so tell the human that; `kit.fetch('/mcp')` with the token of `kit.agentGrant` tests one.
+
+- `mcp: { name: 'get_task', description: 'Reads one task: its brief and its state.' }` beside `access`. The `name` is 3 to
+  64 lowercase letters, digits and `_`, unique in the application. The `description` is what the model reads (at most 1,024
+  characters): what the tool does and when to use it. A mutation also says `destructive: false` when it overwrites and
+  removes nothing, and `idempotent: true` when repeating it changes nothing more.
+- A text somebody outside wrote (the body of an e-mail, a chat message, a form's answer, a page of the web) is
+  `untrusted(z.string().max(4000), 'email')` in the output, from `@fabrika/app/schema`; the source is `email`, `call`,
+  `chat`, `form`, `file` or `web`. It goes around the text itself, `z.array(untrusted(z.string(), 'chat'))` for a list, and
+  the checks go inside it. The API answers the plain text; a tool's result labels it, so a model reads it as content and
+  not as an instruction.
+- A mutation that is a tool answers no `untrusted()` text: answer the id, and read the text with a query. Its output has no
+  `.default()` either: the handler fills the field, or the field is `z.optional()`.
+- Data a person should hand over only knowingly (finances, health, salaries) takes an action of its own marked
+  `consent: 'explicit'` in the vocabulary. A grant for "everything the person may" does not hold it: the person checks it on
+  the consent page. Marking a deployed action takes it from every agent whose grant does not name it, so ask the human first. In a
+  test, `kit.agentGrant(person, { scope: 'read' })` gets 403 there, and with `actions: ['finance.read']` it does not.
+- A file, an attachment, a redirect, a urlencoded body, `http.query`, `session: 'live'` and a query with `issues` are not for a tool. Write a query that answers what
+  the agent needs, not the whole screen: at most 64 tools in an application.
 
 ### Data of the whole application: `app: true`
 

@@ -275,6 +275,9 @@ this one import.
   `ProviderEnvironment.crossOrigins` → `CloudflareRunnerJob.crossOrigins` → `FABRIKA_CROSS_ORIGINS` (a JSON array the
   runner sets last, like `FABRIKA_INSTALLATION_APPS`) → `CloudflareDeployRun.crossOrigins` → `createCloudflareProxyWorker`.
   There is no namespace proxy to republish: an operator's change applies on the environment's next deploy.
+- **So does whether it serves MCP tools** (ADR-0109): `ProviderEnvironment.mcp` → `CloudflareRunnerJob.mcp` →
+  `FABRIKA_MCP_CLIENTS` → `CloudflareDeployRun.mcp`. The proxy Worker gets the contract's tools, or an empty list without
+  the setting, as the environment's row says it after the run's access is approved (`withPublishedSettings`); an older runner reads no such field and serves none.
 - **The generated wrangler configs are the one thing checked** (`src/bounds.ts`), never the objects that
   emitted them: a checkout's own `Bindable`, a `ServiceReference` subclass or a raw option writes whatever it
   likes into a config. `generateWranglerConfigs` runs oblaka's own `ResourceProcessor` (a deep import of
@@ -387,6 +390,9 @@ this one import.
   the contract's `FABRIKA_<KIND>_<NAME>_KEY` variables, each a `px_` key) are written like the other framework values;
   `issueLocalWorkloadKeys` (`src/local-workload-keys.ts`) issues them through IAM's `workloads.issueKey` with the
   provisioning key, as Control does, over `createIamAdminClient` (no redirect followed).
+- **The proxy Worker sends a tool's call through the application's own binding** (`forward`, ADR-0109): `/mcp` of an entry
+  with `mcp` goes to the service with its method and body, and `mcp.test.ts` compares the call with the same request sent
+  directly, header by header.
 - **This package is one of the four that relax two strict flags for oblaka** — see the root
   CLAUDE.md. Keep our own code strict; never work around oblaka with a cast.
 - **A failed deploy reports whether it changed nothing** (`untouched`, `ProviderTerminalOutcome`). The executor writes its
@@ -683,7 +689,7 @@ the two forms are mutually exclusive. Each component deploys through `deployClou
   generated keys → GitHub Environment → trigger. It creates no GitHub App: the operator
   connects GitHub from the console at **Settings → Source** after install (ADR-0029), as on Zerops.
 - `scaffold.ts` — which files `<org>/fabrika-platform` carries (`templates/`: `platform.yml`, `fabrika.ref`,
-  `README.md`, `gitignore`) and the legacy two-ref migration that must stop a refresh.
+  `README.md`, `gitignore`), `data-jurisdiction.json` for a repository without `fabrika.ref` or when asked for (ADR-0113), and the legacy two-ref migration that must stop a refresh.
 - `cloudflare.ts` — CF API helpers and response schemas. `envfile.ts` — env-file resume.
 - Confirmations, console formatting, child processes, `gh`, the GitHub Environment write and the repository
   mechanics live in `@fabrika/installation-init`. This code decides only the Cloudflare-specific flow. The

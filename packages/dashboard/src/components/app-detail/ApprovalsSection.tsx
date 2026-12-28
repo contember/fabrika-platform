@@ -49,6 +49,7 @@ import {
 	saveStatus,
 	setEnvironmentProtection,
 } from '../../lib/environment-protection'
+import { tableFrame } from '../../lib/table-frame'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { DecisionFailureText } from '../DecisionFailureNotice'
 import { Icon } from '../Icon'
@@ -545,7 +546,7 @@ function RuleGroup(
 					{options.length} rules, {changed === 0 ? `all as ${preset.label}` : `${changed} changed from ${preset.label}`}
 				</span>
 			</summary>
-			<div className="table-wrap">
+			<div className="table-wrap" ref={tableFrame}>
 				<table className="rule-matrix">
 					<thead>
 						<tr>

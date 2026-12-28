@@ -17,7 +17,7 @@ mock.module('cloudflare:workers', () => ({
 
 const { RunnerContainer } = await import('../RunnerContainer')
 const { runnerInstanceName } = await import('../runner-key')
-const { DEADLINE_PASSED, RUN_DEADLINE_MS } = await import('../run-outcome')
+const { DEADLINE_PASSED, NEVER_DISPATCHED, RUN_DEADLINE_MS } = await import('../run-outcome')
 const { EXPORT_DEADLINE_MS } = await import('../export-run')
 
 const RUNNER_KEY = 'test-runner-key'
@@ -230,6 +230,20 @@ describe('RunnerContainer dispatches a run once', () => {
 		expect(events).toEqual(['storage.put dispatchedAt', 'fetch /run'])
 		expect((await container.deployFetch('http://container/run', { method: 'POST', body: '{}' })).status).toBe(409)
 		expect(events).toEqual(['storage.put dispatchedAt', 'fetch /run'])
+	})
+})
+
+describe('RunnerContainer recovers a run that was never dispatched', () => {
+	test('one it was asked to start changed nothing; one it never heard of may run in another instance', async () => {
+		const asked = (await inFlightRun([])).container
+		await asked.startDeploy(RUN_ID, false)
+		expect(await asked.recoverDeploy(RUN_ID)).toMatchObject({ state: 'failed', error: NEVER_DISPATCHED, untouched: true })
+		await expect(asked.deployFetch('http://container/run', { method: 'POST', body: '{}' })).rejects.toThrow('run cancelled')
+
+		const unasked = (await inFlightRun([])).container
+		const recovered = await unasked.recoverDeploy(RUN_ID)
+		expect(recovered).toMatchObject({ state: 'failed', error: NEVER_DISPATCHED })
+		expect(recovered?.untouched).toBeUndefined()
 	})
 })
 

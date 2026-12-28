@@ -170,7 +170,8 @@ installation with data worth keeping, run the file on a copy of the real one bef
   293).
 - **`getBookmarkForTime` can resolve a time up to about a minute early.** Probed live (2026-12-07), through side
   restores: an object idle for hours took writes at T−45 s to T−43 s, and the restore to T lacked all of them. With the
-  writes 5.5 min before T and the object idle across T, the restore to T held exactly the rows of T.
+  writes 5.5 min before T and the object idle across T, the restore to T held exactly the rows of T. A T too soon after the
+  object was created has no bookmark: 28 s after it, the restore was refused as `bookmark_unavailable` and nothing changed.
 
 ## Hyperdrive
 

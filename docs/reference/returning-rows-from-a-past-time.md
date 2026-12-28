@@ -51,6 +51,13 @@ It prints the data operation; `fabrika env operations <app> <env>` follows it. N
 person's approval on a protected environment, not for the restore itself. A restore that stops names its error code;
 `fabrika env recover` acts on it.
 
+A restore that records no progress for about an hour while the environment is read-only is stopped by the platform with
+`no_progress`: a recovery by `schedule` opens the original, with its data as it was, and the clone stays listed. The usual
+cause is an application on a framework before `0.9.0-dev.114`, whose verification of large rows does not fit a request's
+CPU time. Raise the framework, deploy, and start the restore again. To stop one sooner, run
+`fabrika env recover <app> <env> <operationId> open`; while a maintenance pass drives the restore Control answers it as
+busy, so repeat it.
+
 ## 2. Find the restore's backups
 
 ```bash
@@ -60,8 +67,10 @@ fabrika env backups <app> <env> --json \
 
 The restore records two backups: `rewound: true` holds the rows at `--at`; the other holds the data when the restore
 froze the environment, which is what the clone serves from. A backup whose rehearsal failed can still be downloaded
-once its upload completed: the download checks the data itself. After `export_failed` there is no rewound backup, and
-no command takes one later.
+once its upload completed: the download checks the data itself. After `export_failed` it can be
+downloaded only when just its rehearsal failed; otherwise there is none, and no command takes one later. A rewound
+backup that records no progress for about an hour ends so too (its code is `no_progress`, and it is not listed at all
+when the original never answered): until then the environment serves but refuses every deploy.
 
 ## 3. Download them as SQLite files
 
