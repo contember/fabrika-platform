@@ -180,7 +180,7 @@ application's data. And the list lags behind the writes, so a check right after 
   because that would stop an application which upgraded before its platform, on an installation that never heard of the
   setting. So **the platform of an installation in `eu` never goes back below 0.9.0-dev.114**, the first release that
   knows the setting. The installation's workflow refuses such a pin when the file is there. A
-  workflow generated before 0.9.0-dev.116 does not, until `init` refreshes it, and the older release cannot be changed:
+  workflow generated before that check does not, until `init` refreshes it, and the older release cannot be changed:
   - Its stages pass. The release ignores the file, binds the platform's buckets without the jurisdiction, and `wrangler deploy`
     creates each missing one: new, empty and outside. In the trial that made three, for run logs, copies of mail and
     Operations payloads, and the runner's container lost its constraint. The databases stay the ones in `eu`.
