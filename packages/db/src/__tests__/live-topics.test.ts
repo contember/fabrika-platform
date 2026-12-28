@@ -7,7 +7,7 @@
 // The answers come from the data layer itself, so the topics are judged by the same predicates a request is. Runs on
 // SQLite and, with FABRIKA_TEST_POSTGRES_URL, on Postgres. LIVE_SEEDS and LIVE_STEPS make it longer.
 
-import { openTestPostgres } from '@fabrika/db/testing'
+import { openTestPostgres, testUsesPostgresJs } from '@fabrika/db/testing'
 import { installLiveTriggers, PostgresDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
@@ -33,6 +33,9 @@ const URL_VAR = 'FABRIKA_TEST_POSTGRES_URL'
 const url = process.env[URL_VAR]
 const hasPostgres = url !== undefined && url !== ''
 if (!hasPostgres) console.warn(`live-topics.test.ts: the Postgres half is skipped; set ${URL_VAR} to run it`)
+
+/** `test:postgres-js` repeats the suite for its driver, which SQLite does not use, and the main suite ran that half already. */
+const repeatsForDriver = testUsesPostgresJs()
 
 /** How long the run is, unless LIVE_SEEDS and LIVE_STEPS say otherwise. Postgres answers over a socket, so it gets less. */
 const LENGTH = { sqlite: { seeds: 3, steps: 80 }, postgres: { seeds: 2, steps: 25 } } as const
@@ -442,7 +445,7 @@ function inProjectOf(topic: string, table: string, rows: readonly Row[], world: 
 const same = (one: unknown, other: unknown): boolean => Bun.deepEquals(one, other, true)
 
 function suite(dialect: SqlDialect, open: () => Promise<Backend>): void {
-	describe.skipIf(dialect === 'postgres' && !hasPostgres)(`on ${dialect}`, () => {
+	describe.skipIf(dialect === 'postgres' ? !hasPostgres : repeatsForDriver)(`on ${dialect}`, () => {
 		let backend: Backend
 		beforeAll(async () => {
 			backend = await open()
