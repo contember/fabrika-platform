@@ -66,10 +66,9 @@
 	overflow-wrap: anywhere;
 }
 
-/* ── Fieldset pickers: scope, grant mode, action catalog ───────────────────── */
+/* ── Fieldset pickers: scope, action catalog ───────────────────────────────── */
 
 .scope-picker,
-.grant-mode,
 .action-picker {
 	display: flex;
 	flex-direction: column;
@@ -108,24 +107,6 @@
 .scope-value-list > label.checkbox > .muted {
 	flex-shrink: 1000;
 	min-width: 8ch;
-}
-
-.grant-mode {
-	flex-direction: row;
-	flex-wrap: wrap;
-	gap: var(--s-4);
-}
-
-.scope-fields {
-	display: flex;
-	gap: var(--s-2);
-	flex-wrap: wrap;
-}
-
-.scope-fields select,
-.scope-fields input {
-	flex: 1 1 8rem;
-	min-width: 0;
 }
 
 /* One action per row: the name never breaks, and its description sits beside it in one shared column,
@@ -204,7 +185,7 @@
 }
 
 .user-activity-filters a[aria-current='page'] {
-	color: var(--blueprint);
+	color: var(--ink);
 	text-decoration: underline;
 	text-underline-offset: 6px;
 }
@@ -228,8 +209,9 @@
 }
 
 .user-access-item {
-	background: var(--tile);
-	border-radius: var(--r-2);
+	border: 1px solid var(--rule);
+	border-radius: var(--r-3);
+	background: var(--plate);
 	min-width: 0;
 }
 
@@ -239,7 +221,7 @@
 	align-items: center;
 	flex-wrap: wrap;
 	gap: var(--s-4);
-	padding: var(--s-4);
+	padding: var(--s-3) var(--s-4);
 }
 
 .user-access-item summary {
@@ -399,7 +381,7 @@
 	padding: var(--s-4);
 	background: var(--plate);
 	border: 1px solid var(--rule);
-	border-radius: var(--r-2);
+	border-radius: var(--r-3);
 }
 
 .authentication-method p {
@@ -407,14 +389,6 @@
 	color: var(--ink-3);
 	font-size: var(--t-sm);
 	line-height: 1.5;
-}
-
-.authentication-actions {
-	display: flex;
-	align-items: center;
-	justify-content: flex-end;
-	flex-wrap: wrap;
-	gap: var(--s-2);
 }
 
 .authentication-grid + .notice,
@@ -428,6 +402,10 @@
 	display: flex;
 	flex-direction: column;
 	gap: var(--s-2);
+}
+
+.grant-rows > button {
+	align-self: flex-start;
 }
 
 .grant-rows-head,
@@ -446,10 +424,8 @@
 }
 
 .grant-rows-head {
-	font-size: var(--t-xxs);
-	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.085em;
+	font-size: var(--t-xs);
+	font-weight: 500;
 	color: var(--engrave);
 }
 
@@ -458,13 +434,6 @@
 }
 
 /* ── Inline editing inside table rows ──────────────────────────────────────── */
-
-.inline-edit {
-	display: flex;
-	gap: var(--s-2);
-	align-items: center;
-	flex-wrap: wrap;
-}
 
 .inline-edit-form {
 	display: flex;
@@ -477,10 +446,6 @@
 .detail-row td {
 	background: var(--recess);
 	padding: var(--s-3) var(--s-4);
-}
-
-tr.row-warn td {
-	background: var(--wash-run);
 }
 
 /* ── JSON inspector ────────────────────────────────────────────────────────── */
@@ -512,8 +477,6 @@ tr.row-warn td {
 .copy-field label {
 	font-size: var(--t-xs);
 	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.085em;
 	color: var(--engrave);
 }
 
@@ -557,6 +520,11 @@ button.link-btn {
 	background: none;
 	color: var(--blueprint);
 	font-size: var(--t-xs);
+}
+
+/* Repeated down a table's rows, the same blue word would be a column of blue: it waits for the pointer. */
+td button.link-btn {
+	color: var(--ink-3);
 }
 
 button.link-btn:hover:not(:disabled) {
@@ -633,10 +601,8 @@ button.link-btn:hover:not(:disabled) {
 }
 
 .registry-rows-head {
-	font-size: var(--t-xxs);
-	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.085em;
+	font-size: var(--t-xs);
+	font-weight: 500;
 	color: var(--engrave);
 }
 

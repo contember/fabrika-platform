@@ -1,7 +1,7 @@
 import { Link } from '@buzola/router'
 import { type ReactNode, useId } from 'react'
 import type { DeploymentNamespaceDto, DeploymentNamespaceListResponse, DeploymentNamespaceOperatorDto } from '../../lib/api'
-import { BrandMark, Icon } from '../Icon'
+import { Icon } from '../Icon'
 import { StatusLamp } from '../Status'
 
 /** Where a step of the getting-started path stands: settled, the one to take now, under way, failed, or still ahead. */
@@ -158,9 +158,6 @@ export function Welcome({ namespaces }: { namespaces: Pick<DeploymentNamespaceLi
 						</li>
 					))}
 				</ol>
-			</div>
-			<div className="welcome-art" aria-hidden="true">
-				<BrandMark size={220} />
 			</div>
 		</section>
 	)

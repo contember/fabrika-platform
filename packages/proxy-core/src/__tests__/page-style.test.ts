@@ -10,13 +10,12 @@ import { PAGE_STYLE, pageBody, WORKSPACE_STYLE, workspaceBody } from '../page-st
 
 const CONSOLE = await Bun.file(join(import.meta.dir, '../../../dashboard/src/styles.css')).text()
 
-/** The page token and the console token it repeats. */
+/** The page token and the console token it repeats. The door's own `--navy` and `--mist` are the pages' alone. */
 const MIRRORED: [page: string, console: string][] = [
 	['floor', 'floor'],
 	['logo', 'rail-logo'],
-	['art-rule', 'rail-rule'],
 	['recess', 'recess'],
-	['tile', 'tile'],
+	['plate', 'plate'],
 	['plate-raised', 'plate-raised'],
 	['rule-soft', 'rule-soft'],
 	['rule', 'rule'],
@@ -166,12 +165,19 @@ describe("the pages' stylesheet", () => {
 })
 
 describe('the frame every page has', () => {
-	test('the content in the panel, the mark on the grid beside it, and the footer under it', () => {
+	test('the mark over the content, the door in the wall beside it, and the footer under both', () => {
 		const body = pageBody('<h1>Title</h1>', { runsOn: 'Runs on', status: 'Status 403' })
-		expect(body).toMatch(/^<main>\n<div class="copy">\n<h1>Title<\/h1>\n<\/div>\n<div class="art" aria-hidden="true"><svg /)
+		expect(body).toMatch(
+			/^<main>\n<div class="copy">\n<div class="brand" aria-hidden="true"><svg [^>]*>.*?<\/svg><\/div>\n<h1>Title<\/h1>\n<\/div>\n<div class="art" aria-hidden="true"><svg class="door" /,
+		)
 		expect(body).toMatch(
 			/<\/main>\n<footer class="made-with"><span class="runs-on">Runs on <svg[^>]*>.*?<\/svg> fabrika<\/span><span class="status">Status 403<\/span><\/footer>$/,
 		)
+	})
+
+	test('the door stands open, and is all but shut on a page that answers with a status', () => {
+		expect(pageBody('', { runsOn: 'Runs on' })).not.toContain('class="door-leaf"')
+		expect(pageBody('', { runsOn: 'Runs on', status: 'Status 403' })).toContain('class="door-leaf"')
 	})
 
 	test('the workspace frame: the mark in the bar, the content in the column, the same footer', () => {

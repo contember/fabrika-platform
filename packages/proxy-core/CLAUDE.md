@@ -67,12 +67,13 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   answer's own header policy; the same `errorPage` renders Caddy's own refusals and the Cloudflare Worker's failures.
 - **`@fabrika/proxy-core/page-style` is the one stylesheet and frame of fabrika's own pages** (`src/page-style.ts`):
   the proxy's error pages, IAM's sign-in, account, invitation and consent pages, and Control's GitHub handoff, which
-  adds only its steps. A page is the console's welcome set alone (`pageBody`): one panel in the middle of the window
-  with the page's words at the left and the mark on the blueprint grid at the right, a plate in light and the
-  welcome's dark panel in dark, and a footer under it, "Runs on [mark] fabrika" (IAM's words in its language) with the
-  status at the right where the page has one. Buttons are the console's: outlined, the brand blue only on a form's first
+  adds only its steps. A page fills the window (`pageBody`): the mark over the page's words at the left, on
+  off-white in light and near-black in dark, a navy wall with a lit door at the right in both (under the words on a narrow window), and a
+  footer, "Runs on [mark] fabrika" (IAM's words in its language) with the status at the right where the page has one.
+  The door is open, and all but shut on a page with a status. The wall is the only navy surface fabrika has: the console
+  is neutral grey with one blue. Buttons are the console's: outlined, the brand blue only on a form's first
   button, or the first of its `.actions` row. A page a person works on (IAM's account page) adds `WORKSPACE_STYLE` and
-  uses `workspaceBody`: the brand in a bar at the top, the content in the console's wide column on tiles, its tables,
+  uses `workspaceBody`: the brand in a bar at the top, the content in the console's wide column on plates, its tables,
   chips, quiet destructive buttons and dialog. It imports nothing and loads nothing, and it repeats the console's tokens (`packages/dashboard/src/styles.css`)
   because it cannot read them: `page-style.test.ts` resolves the console's `light-dark()`, `var()` and `color-mix()`
   and fails on a drifted value, so change a colour in the console first and copy it here. Caddy serves it in a
@@ -83,7 +84,7 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   what its type says (`brandImageProblem`). IAM's write, the manifest parser and the console's pre-check all run it, so
   a logo one admits the others admit; it imports only zod, so the browser can use it. `BRAND_IMAGE_TYPES` and
   `brandImageBase64` (the canonical spelling the check requires) are the one type list and the one encoder. The manifest's optional top-level
-  `brand` is the installation's, the same on every host; a page shows it on the grid in place of the mark
+  `brand` is the installation's, the same on every host; a page shows it over its words in place of the mark
   (`pageArt`), as an `<img>` of a `data:` URI and never as markup, with a `<source>` for a dark page, and the footer
   still names fabrika. A producer sends `brand` only to a proxy whose parser knows the key: an older one refuses it.
 - **Every `catch` maps to a deny.** Nothing in `src/authorize.ts` returns an allow on an unexpected

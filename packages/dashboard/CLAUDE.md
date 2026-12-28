@@ -148,7 +148,12 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
 
 - **`src/styles.css` is the console's ONLY design system.** `src/access/styles.css` holds styles for the
   Access-only widgets (pickers, grant grid, JSON view) written in these tokens. Do not put base, shell,
-  table, button or badge rules there. The one kit component is `NavDrawer` from `@fabrika/ui`, the rail's navigation
+  table, button or badge rules there. It is monochrome: every surface, rule and ink is `--black` and `--white`
+  mixed, and `--brand` is the one colour, for what a person acts on (the filled button, a link, the focus). Only the
+  status lamps stand outside, and only where there is a state. Brand as text on black is too dark: use `--blueprint`.
+  The page and the rail share `--floor`, a hairline between them, and the place in the rail is a grey fill. Tables and
+  cards stand on the floor as plates (`--plate`, a 1px `--rule`, `--r-3`, no shadow), never a plate in a plate.
+  A changed token is copied to `@fabrika/proxy-core/page-style`, whose test compares them. The one kit component is `NavDrawer` from `@fabrika/ui`, the rail's navigation
   below 860px (`_layout.tsx`): `main.tsx` loads the kit's styles for it (every rule `.fui-` scoped), and `styles.css`
   dresses it as the rail (`.console-drawer`).
 - **One copy of each shared piece.** `components/` (`Icon`, `Modal`, `Table`, `Clip`, `ConfirmDialog`, `Status`,

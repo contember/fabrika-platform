@@ -327,7 +327,7 @@ function Brand() {
 	return (
 		<span className="brand-badge">
 			<span className="brand-mark" aria-hidden="true">
-				<BrandMark size={26} />
+				<BrandMark size={21} />
 			</span>
 			<span className="brand-name">fabrika</span>
 		</span>
@@ -753,7 +753,7 @@ function Workspace({ session, pathname }: { session: ConsoleSession; pathname: s
 
 export function NoAccess({ session }: { session: ConsoleSession }) {
 	return (
-		<GateScreen icon="lock" title="You have no access to this console yet" context="Console">
+		<GateScreen title="You have no access to this console yet" context="Console">
 			<p>
 				{session.principal === null ? 'You are signed in' : (
 					<>
@@ -768,7 +768,7 @@ export function NoAccess({ session }: { session: ConsoleSession }) {
 
 function NotAvailable() {
 	return (
-		<GateScreen icon="lock" title="This page is not available to you" context="Console">
+		<GateScreen title="This page is not available to you" context="Console">
 			<p>None of your roles in this console includes it. Ask an administrator if you need it.</p>
 		</GateScreen>
 	)

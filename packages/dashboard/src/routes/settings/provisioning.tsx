@@ -79,8 +79,10 @@ export function ProvisioningEditor({ current, onChanged }: { current: ScimSettin
 			</section>
 			{current.configured && (
 				<section className="danger-zone" aria-labelledby="provisioning-revoke">
-					<h2 id="provisioning-revoke">Remove the token</h2>
-					<p className="hint">The identity provider can no longer create, change or remove anyone. People already provisioned stay as they are.</p>
+					<div className="danger-zone-copy">
+						<h2 id="provisioning-revoke">Remove the token</h2>
+						<p>The identity provider can no longer create, change or remove anyone. People already provisioned stay as they are.</p>
+					</div>
 					<button type="button" className="danger" onClick={() => setPending('revoke')}>Remove token</button>
 				</section>
 			)}
