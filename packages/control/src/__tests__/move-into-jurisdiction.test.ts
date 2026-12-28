@@ -534,6 +534,49 @@ for (const backend of backends) {
 			})
 		}
 
+		test('a file half copied is carried on from its last recorded step, after a crash and past the end of a pass', async () => {
+			const steps = (f: Awaited<ReturnType<typeof open>>, line: string) => f.state.timeline.filter((entry) => entry === `copy step ${line}`).length
+			const crashOnce = (f: Awaited<ReturnType<typeof open>>, line: string, skip = 0) => {
+				let left = skip
+				f.state.before = (entry) => {
+					if (entry !== `copy step ${line}` || left-- !== 0) return
+					throw new Crash()
+				}
+			}
+			const crashed = await open()
+			crashOnce(crashed, 'b.txt 1')
+			await crashed.drive(await crashed.start())
+			expect([steps(crashed, 'b.txt 0'), steps(crashed, 'b.txt 1')]).toEqual([1, 1])
+
+			// The trial takes one step of `a.txt`, the copy both, and the copy again that `verify` asks for both once more.
+			const again = await open()
+			again.files.corrupt = true
+			crashOnce(again, 'a.txt 1', 1)
+			await again.drive(await again.start())
+			expect(await again.newest()).toMatchObject({ state: 'failed', error_code: 'copy_mismatch' })
+			expect([steps(again, 'a.txt 0'), steps(again, 'a.txt 1')]).toEqual([3, 2])
+
+			const paused = await open()
+			const id = await paused.start()
+			let spent = false
+			paused.state.before = (line) => void (spent ||= line === 'copy step b.txt 0')
+			await advanceDataOperation({ ...paused.deps(), passSpent: () => spent }, id)
+			expect([steps(paused, 'b.txt 0'), steps(paused, 'b.txt 1')]).toEqual([1, 0])
+		})
+
+		test('an unusable answer about where traffic goes ends nothing: the next pass asks again', async () => {
+			const f = await open()
+			const id = await f.start()
+			let asked = 0
+			f.state.fault = (line) => line === 'inside: restore application prepare' && asked++ === 0 ? 'not_served' : undefined
+			await f.pass(id)
+			expect(await f.newest()).toMatchObject({ id, state: 'running', step: 'serve' })
+			await f.drive(id)
+			expect(await f.newest()).toMatchObject({ id, state: 'succeeded' })
+			expect(asked).toBeGreaterThan(1)
+			expect(await f.served()).toEqual(movedTo(id))
+		})
+
 		test('deploys that fail after they replaced the version: the move goes on over the version that runs', async () => {
 			const f = await open()
 			f.state.verdict = () => 'failed_live'

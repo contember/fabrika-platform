@@ -631,6 +631,31 @@ describe('into a data jurisdiction', () => {
 		expect(sent.at(-1)?.url).toContain('uploadId=up-1')
 	})
 
+	test('an upload that is gone, completed with its answer lost or dropped, starts over and never ends the copy', async () => {
+		const parts = CROSSING_STEP_PARTS + 1
+		const content = bytes(CROSSING_PART_BYTES * (parts - 1) + 5)
+		for (const stage of ['part', 'completion'] as const) {
+			let gone = false
+			const { relocation, sent, written } = crossing(content, (request) => {
+				const url = new URL(request.url)
+				if (!gone || url.searchParams.get('uploadId') !== 'up-1') return null
+				if (stage === 'completion' && request.method === 'PUT') return null
+				gone = false
+				return new Response('<Error><Code>NoSuchUpload</Code></Error>', { status: 404 })
+			})
+			let state = await relocation.copyStep?.(SOURCE, MOVED, KEY, null, signal) ?? null
+			gone = true
+			written.length = 0
+			for (let step = 0; state !== null && step < 5; step++) state = await relocation.copyStep?.(SOURCE, MOVED, KEY, state, signal) ?? null
+			expect({ stage, state }).toEqual({ stage, state: null })
+			expect(Buffer.concat(written.slice(-parts).map(({ body }) => body)).equals(Buffer.from(content))).toBe(true)
+			expect(sent.filter((request) => new URL(request.url).searchParams.has('uploads'))).toHaveLength(2)
+		}
+		// Of an upload just opened, a 404 is the bucket's and ends the copy.
+		const { relocation } = crossing(content, (request) => request.method === 'PUT' ? new Response('', { status: 404 }) : null)
+		expect(await failure(async () => relocation.copyStep?.(SOURCE, MOVED, KEY, null, signal))).toContain('HTTP 404')
+	})
+
 	test('a part that fails aborts the upload and fails the copy', async () => {
 		const { relocation, sent } = crossing(
 			bytes(CROSSING_PART_BYTES + 5),

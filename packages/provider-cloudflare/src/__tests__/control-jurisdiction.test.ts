@@ -171,6 +171,21 @@ describe("where Control says an environment's objects are", () => {
 		expect(await placed(account)).toBeNull()
 	})
 
+	test('a move needs exceptions that hold a day beyond now, for its deploy back', () => {
+		const refusal = (until: string) => {
+			const exceptions = ['durable_object:notes@prod', 'r2_bucket:prod-notes-files'].map((resource) => exception(resource, until))
+			const { provider } = control({ dataJurisdiction: { jurisdiction: 'eu', exceptions } })
+			return provider.filesRelocation?.moveRefusal?.({
+				target: { appId: 'notes', env: 'prod' },
+				framework: OBJECT_JURISDICTION_SINCE,
+				source: 'prod-notes-files',
+			})
+		}
+		const day = (offset: number) => new Date(NOW.getTime() + offset * 86_400_000).toISOString().slice(0, 10)
+		expect(refusal(day(1))).toBeNull()
+		expect(refusal(day(0))).toBe('no_way_back')
+	})
+
 	test('nowhere it can name when a Worker holds objects and no proxy names it', async () => {
 		await expect(placed({ namespaces: [{ id: 'n', script: 'prod-notes', class: 'FabrikaApplication' }] })).rejects.toThrow('cannot tell')
 	})

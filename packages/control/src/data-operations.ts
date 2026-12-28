@@ -3760,16 +3760,21 @@ class OperationDriver {
 
 	/**
 	 * One real copy into the new bucket before anything is frozen (ADR-0070 §12): the old bucket's first object that is not
-	 * a large one, copied and read back, so a copy the storage refuses for good (a permission the token lacks, say) fails the relocation while
-	 * the environment is still open. An empty bucket has nothing to copy; the copy step copies the object again.
+	 * a large one, copied and read back, so a copy the storage refuses for good (a permission the token lacks, say) fails the
+	 * relocation while the environment is still open. Of a large one the first step proves that. An empty bucket has nothing
+	 * to copy; the copy step copies the object again.
 	 */
 	private async probeCopy(relocation: RelocationRow, files: ProviderFilesRelocation): Promise<RelocationResult> {
 		const page = await this.files((signal) => files.list(relocation.source_bucket, null, signal))
 		if (page.kind !== 'ok') return page
 		const first = page.value.objects.find((object) => object.size <= VERIFY_RANGE_BYTES) ?? page.value.objects.at(0)
 		if (first === undefined) return { kind: 'ok', value: null }
-		const copied = await this.files((signal) => files.copy(relocation.source_bucket, relocation.target_bucket, first.key, signal))
+		const { source_bucket: source, target_bucket: target } = relocation
+		const copied = await this.files((signal) =>
+			files.copyStep?.(source, target, first.key, null, signal) ?? files.copy(source, target, first.key, signal).then(() => null)
+		)
 		if (copied.kind !== 'ok') return copied
+		if (copied.value !== null) return { kind: 'ok', value: null }
 		const read = await this.files((signal) => files.head(relocation.target_bucket, first.key, signal))
 		if (read.kind !== 'ok') return read
 		if (read.value === null || read.value.size !== first.size) return { kind: 'failed', code: COPY_MISMATCH_CODE }

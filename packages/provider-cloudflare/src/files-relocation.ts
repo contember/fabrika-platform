@@ -364,12 +364,19 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 		}
 		const { id } = upload
 		const parts = [...upload.parts]
+		// The recorded upload is gone: R2 completed it and the answer was lost, or it dropped it. The copy starts over.
+		const gone = async (response: Response): Promise<boolean> => {
+			if (response.status !== 404 || upload !== recorded) return false
+			await response.body?.cancel()
+			return true
+		}
 		try {
 			for (let step = 0; step < CROSSING_STEP_PARTS && parts.length * CROSSING_PART_BYTES < object.size; step++) {
 				const offset = parts.length * CROSSING_PART_BYTES
 				const body = await readRange(source, object, offset, Math.min(CROSSING_PART_BYTES, object.size - offset), signal)
 				const query: (readonly [string, string])[] = [['partNumber', String(parts.length + 1)], ['uploadId', id]]
 				const response = await s3.send({ what, method: 'PUT', bucket: target, key, query, body }, signal)
+				if (await gone(response)) return await stepAcross(source, target, key, null, signal)
 				if (!response.ok) return await refused(what, response)
 				await response.body?.cancel()
 				const etag = PART_ETAG.exec(response.headers.get('etag') ?? '')?.[1]
@@ -380,6 +387,7 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 			const listed = parts.map((etag, index) => `<Part><PartNumber>${index + 1}</PartNumber><ETag>"${etag}"</ETag></Part>`).join('')
 			const body = `<CompleteMultipartUpload>${listed}</CompleteMultipartUpload>`
 			const completed = await s3.send({ what, method: 'POST', bucket: target, key, query: [['uploadId', id]], body }, signal)
+			if (await gone(completed)) return await stepAcross(source, target, key, null, signal)
 			if (!completed.ok) return await refused(what, completed)
 			// S3 may fail it after answering 200: the failure is then the body.
 			if (/<Error[\s>]/.test(await completed.text())) throw new Error(`cloudflare: R2 ${what} answered an error in its body`)
