@@ -8,7 +8,14 @@ import type { ProviderDatabaseExportInput, ProviderDatabaseExportStatus } from '
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { suspendAppEnvUseCase } from '../api/registry/suspension'
-import { BACKUP_FAILING_REPORT_S, BACKUP_INTERVAL_S, BACKUP_RETRY_S, type BackupScheduleDeps, runBackupSchedule } from '../backups'
+import {
+	BACKUP_FAILING_REPORT_S,
+	BACKUP_INTERVAL_S,
+	BACKUP_RETRY_S,
+	type BackupScheduleDeps,
+	type BackupScheduleSummary,
+	runBackupSchedule,
+} from '../backups'
 import {
 	BACKUP_FAILED_CODE,
 	BACKUP_SUPERSEDED_CODE,
@@ -145,14 +152,26 @@ for (const backend of backends) {
 	describe.skipIf(backend.skip)(`backups of an environment that keeps writing (${backend.name})`, () => {
 		let opened: Backend | null = null
 		let seconds = T0
+		/** The test that runs, and its pass in flight. */
+		let current: { ended: boolean; pass: Promise<unknown> } | null = null
 
+		// A test that timed out goes on running. Its pass in flight ends here, and it gets no other, so its passes, where
+		// these tests spend their time, neither write into the tables of the next test, which are the same ones on Postgres,
+		// nor move its clock. Only the passes are held back: one that timed out in another wait goes on to its next pass.
 		afterEach(async () => {
+			if (current !== null) {
+				current.ended = true
+				await current.pass.catch(() => undefined)
+				current = null
+			}
 			await opened?.close()
 			opened = null
 			seconds = T0
 		})
 
 		async function world() {
+			const running: { ended: boolean; pass: Promise<unknown> } = { ended: false, pass: Promise.resolve() }
+			current = running
 			const b = await backend.open(() => seconds)
 			opened = b
 			await b.repositories.registry.createApp({ id: APP, repoUrl: 'github.com/acme/crm' })
@@ -213,7 +232,13 @@ for (const backend of backends) {
 				await lease.release()
 				if (operation === null) throw new Error('the restore was not recorded')
 			}
-			const pass = () => runBackupSchedule(deps)
+			const pass = (): Promise<BackupScheduleSummary> => {
+				// Never settled: a test that has ended waits here instead of failing once more beside the next one.
+				if (running.ended) return new Promise(() => undefined)
+				const started = runBackupSchedule(deps)
+				running.pass = started
+				return started
+			}
 			const backups = async (env = ENV) => [...(await b.repositories.backups.listForEnvironment(APP, env, { limit: 50 }))]
 			return { b, fake, exports, events, deps, environment, restoring, pass, backups }
 		}
@@ -412,9 +437,18 @@ for (const backend of backends) {
 				seconds += 4 * 60 + 1
 				return 'down'
 			}
-			for (const end = T0 + 40 * HOUR; seconds < end; seconds += 59) await w.pass()
-			expect(asked).toBeGreaterThan(100)
-			// The environment is reported once its missing backup is 36 hours old, in the first pass of each hour.
+			// The environment is reported once its missing backup is 36 hours old, in the first pass of each hour, so one pass
+			// an hour is enough before that; `T0` starts an hour. From then on a pass follows each one that the restore took whole.
+			const reported = T0 + BACKUP_INTERVAL_S + BACKUP_FAILING_REPORT_S
+			for (let hour = T0; hour < reported; hour += HOUR) {
+				seconds = hour
+				await w.pass()
+			}
+			expect(w.events).toEqual([])
+			seconds = reported
+			asked = 0
+			for (const end = reported + 2 * HOUR; seconds < end; seconds += 59) await w.pass()
+			expect(asked).toBeGreaterThan(10)
 			expect(w.events[0]).toContain('the backups of crm/prod cannot start; it has no good backup')
 
 			w.fake.fault = (sent) => {
