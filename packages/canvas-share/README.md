@@ -90,7 +90,8 @@ the reusable `canvas-share-deploy.yml`, which:
 1. Installs deps + builds the daemon runtime bundles (auto-mirrored into `public/assets/`)
 2. Opens a 10-minute Cloudflare API session with the job's GitHub OIDC token
    ([`contember/wrangler-oidc-session`](https://github.com/contember/wrangler-oidc-session)); the job holds no
-   Cloudflare token. The session needs Wrangler 4.176 or later, which this package pins.
+   Cloudflare token. This package pins Wrangler exactly to 4.176.0, the version the broker's record of Wrangler's
+   calls is made against: another version can make a call the broker refuses.
 3. Runs `bunx wrangler deploy --config wrangler.<env>.jsonc --secrets-file <file>`. The file carries
    `SHARE_AUTH_TOKEN` when it is configured for the env; a secret left out keeps its previous value.
 

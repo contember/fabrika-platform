@@ -48,8 +48,8 @@ jobs:
 
       # The session lives ten minutes, so it opens right before Wrangler. It exports CLOUDFLARE_API_TOKEN (the session,
       # not a Cloudflare token), CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_BASE_URL; the job holds no Cloudflare
-      # credential, and the session can deploy only what is registered for this worker. The action needs Wrangler 4.176
-      # or later in packages/canvas-share.
+      # credential, and the session can deploy only what is registered for this worker. packages/canvas-share pins
+      # Wrangler exactly to 4.176.0, the version the broker's record of Wrangler's calls is made against.
       - name: Open the Cloudflare API session
         uses: contember/wrangler-oidc-session@808b14ae9e16d39382e535ae63b925dc63446b43 # v1.0.0
         with:
