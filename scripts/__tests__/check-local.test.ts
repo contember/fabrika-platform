@@ -21,6 +21,9 @@ const CI_ONLY = [
 	'docker ps --all --quiet | xargs --max-args=1 docker logs --tail 80',
 ]
 
+/** The jobs that decide, record or report what runs; `tested-tree.test.ts` holds the last three. */
+const WITHOUT_CHECKS = ['nightly-gate', 'tree-gate', 'tested-tree', 'test-passed-before']
+
 const ciSchema = z.object({ jobs: z.record(z.object({ steps: z.array(z.object({ name: z.string().optional(), run: z.string().optional() })) })) })
 const ci = ciSchema.parse(Bun.YAML.parse(await Bun.file(resolve(import.meta.dir, '..', '..', '.github/workflows/ci.yml')).text()))
 
@@ -33,7 +36,7 @@ test("check:local runs ci.yml's install, its whole quality and build jobs, and t
 })
 
 test('ci.yml runs everything else, each job after the frozen install', () => {
-	const jobs = Object.keys(ci.jobs).filter((job) => job !== 'nightly-gate')
+	const jobs = Object.keys(ci.jobs).filter((job) => !WITHOUT_CHECKS.includes(job))
 	for (const job of jobs) expect(ciSteps(job)[0]?.run, job).toBe(INSTALL_STEP.run)
 	const local = [...QUALITY_AND_BUILD_STEPS, ...PACK_STEPS].map((step) => step.run)
 	const rest = jobs.filter((job) => job !== 'test').flatMap((job) => ciSteps(job).slice(1).map((step) => step.run)).filter((run) =>

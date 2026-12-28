@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { githubRepository, parseTagRequest, tagRelease } from '../release'
+import { type GitHubRepository, testedTreeArtifact, WHOLE_CI_JOBS } from '../tested-tree'
 
 const git = (cwd: string, ...args: string[]): string => {
 	const result = Bun.spawnSync(['git', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' })
@@ -44,12 +45,45 @@ interface CiRun {
 	readonly conclusion: string | null
 	readonly event?: string
 	readonly head_sha?: string
+	readonly head_branch?: string
 }
 
-const answer = (...runs: readonly CiRun[]) => (): Promise<string> =>
-	Promise.resolve(
-		JSON.stringify({ workflow_runs: runs.map((run) => ({ event: 'push', head_sha: commit, html_url: `https://ci/${run.id}`, ...run })) }),
-	)
+type Origin = () => Promise<GitHubRepository>
+
+const wholeCi = WHOLE_CI_JOBS.map((name) => ({ name, conclusion: 'success' }))
+/** What a push run reports when the tree gate skipped its jobs. */
+const skippedCi = wholeCi.map((job) => job.name.startsWith('Test shard') ? job : { ...job, conclusion: 'skipped' })
+
+const github = (runs: readonly CiRun[], pushJobs: readonly object[], pullRequest?: { readonly tree: string }): Origin => () =>
+	Promise.resolve({
+		name: 'owner/name',
+		read: (path) => {
+			if (path.startsWith('actions/workflows/ci.yml/runs?')) {
+				return Promise.resolve({
+					workflow_runs: runs.map((run) => ({ event: 'push', head_sha: commit, head_branch: 'main', html_url: `https://ci/${run.id}`, ...run })),
+				})
+			}
+			if (path === 'actions/runs/5/jobs?per_page=100') return Promise.resolve({ jobs: wholeCi })
+			if (path.endsWith('/jobs?per_page=100')) return Promise.resolve({ jobs: pushJobs })
+			if (path === 'actions/runs/5') {
+				return Promise.resolve({
+					path: '.github/workflows/ci.yml',
+					event: 'pull_request',
+					status: 'completed',
+					conclusion: 'success',
+					run_attempt: 1,
+					html_url: 'https://ci/5',
+					head_repository: { full_name: 'owner/name' },
+					head_commit: { tree_id: pullRequest?.tree },
+				})
+			}
+			const recorded = pullRequest !== undefined && path === `actions/artifacts?name=${testedTreeArtifact(pullRequest.tree)}&per_page=100`
+			const workflow_run = { id: 5, repository_id: 1, head_repository_id: 1 }
+			return Promise.resolve({ artifacts: recorded ? [{ name: testedTreeArtifact(pullRequest.tree), expired: false, workflow_run }] : [] })
+		},
+	})
+
+const answer = (...runs: readonly CiRun[]): Origin => github(runs, wholeCi)
 
 const passed: CiRun = { id: 7, status: 'completed', conclusion: 'success' }
 const tags = (): string => git(origin, 'for-each-ref', '--format=%(refname)', 'refs/tags')
@@ -96,6 +130,23 @@ describe('a release tag', () => {
 		for (const [runs, message] of refused) await expect(tagRelease(request(), answer(...runs))).rejects.toThrow(message)
 		expect(tags()).toBe('')
 		expect(git(repository, 'tag', '--list')).toBe('')
+	})
+
+	test("counts a push run that skipped its jobs as passed when a pull request's run passed the commit's tree", async () => {
+		await tagRelease(request(), github([passed], skippedCi, { tree: git(repository, 'rev-parse', 'HEAD^{tree}') }))
+		expect(tags()).toBe('refs/tags/v0.4.6')
+	})
+
+	test('takes a green hotfix run by its conclusion: its CI may have other jobs than this checkout', async () => {
+		await tagRelease(request(), github([{ ...passed, head_branch: 'hotfix/v0.4.6' }], wholeCi.slice(1)))
+		expect(tags()).toBe('refs/tags/v0.4.6')
+	})
+
+	test('is refused when the push run skipped its jobs and nothing proves they passed', async () => {
+		for (const origin of [github([passed], skippedCi), github([passed], skippedCi, { tree: 'b'.repeat(40) }), github([passed], [])]) {
+			await expect(tagRelease(request(), origin)).rejects.toThrow('did not run every job')
+		}
+		expect(tags()).toBe('')
 	})
 })
 
