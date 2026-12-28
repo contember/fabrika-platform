@@ -18,6 +18,7 @@
 		"test-live.ts",
 		"test-pooler.ts",
 		"test-timings.ts",
+		"tested-tree.ts",
 		"__tests__/**/*.ts"
 	]
 }

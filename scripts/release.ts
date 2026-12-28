@@ -12,6 +12,7 @@ import { MIGRATION_BOOKMARK_SINCE } from '../packages/provider-cloudflare/src/mi
 import { POSTGRES_DATABASE_SINCE, STORAGE_FIELD_SINCE } from '../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../packages/provider-cloudflare/src/service-gate'
 import { checkConsumerDeclarations, declarationManifest, emitDeclarations, shipsDeclarations, tsconfigTypes } from './declarations'
+import { type GitHubRepository, gitHubRepository, passedPullRequestRun, ranWholeCi } from './tested-tree'
 
 const ROOT = resolve(import.meta.dir, '..')
 type DependencyField = 'dependencies' | 'optionalDependencies' | 'peerDependencies'
@@ -1746,24 +1747,18 @@ export const githubRepository = (url: string): string => {
 	return name
 }
 
-/**
- * GitHub's answer for the push runs of `ci.yml` on a commit, in the repository the tag is pushed to: `gh` would pick its
- * own (`GH_REPO`, a fork's parent). A pull request's run tests a merge, not the commit.
- */
-export const readCiRuns = async (repository: string, commit: string): Promise<string> => {
-	const origin = githubRepository((await run(['git', 'remote', 'get-url', '--push', 'origin'], { cwd: repository })).stdout.trim())
-	return (await run([
-		'gh',
-		'api',
-		'--hostname',
-		'github.com',
-		`repos/${origin}/actions/workflows/ci.yml/runs?event=push&head_sha=${commit}&per_page=100`,
-	])).stdout
-}
+/** The repository the tag is pushed to: `gh` would pick its own (`GH_REPO`, a fork's parent). */
+export const readOrigin = async (repository: string): Promise<GitHubRepository> =>
+	gitHubRepository(githubRepository((await run(['git', 'remote', 'get-url', '--push', 'origin'], { cwd: repository })).stdout.trim()))
 
-/** Refuses a commit whose newest push run of CI did not succeed. A re-run keeps its run's id, so the highest id is the newest. */
-export const assertCiPassed = (text: string, commit: string): void => {
-	const runs = ciRunsSchema.parse(parseJson(text, 'the CI runs')).workflow_runs.filter((item) => item.event === 'push' && item.head_sha === commit)
+/**
+ * Refuses a commit whose newest push run of CI did not succeed, or skipped jobs that no pull request's run passed on the
+ * commit's tree. A pull request's run tests a merge, not the commit, so it counts only through the tree. A re-run keeps
+ * its run's id, so the highest id is the newest.
+ */
+const assertCiPassed = async (origin: GitHubRepository, commit: string, tree: string): Promise<void> => {
+	const answer = ciRunsSchema.parse(await origin.read(`actions/workflows/ci.yml/runs?event=push&head_sha=${commit}&per_page=100`))
+	const runs = answer.workflow_runs.filter((item) => item.event === 'push' && item.head_sha === commit)
 	const [newest] = runs.toSorted((left, right) => right.id - left.id)
 	if (newest === undefined) {
 		throw new Error(
@@ -1774,20 +1769,25 @@ export const assertCiPassed = (text: string, commit: string): void => {
 	if (newest.conclusion !== 'success') {
 		throw new Error(`CI of ${commit} ended ${newest.conclusion ?? 'without a conclusion'}: ${newest.html_url}. Tag it only once a re-run is green.`)
 	}
+	if (await ranWholeCi(origin, newest.id) || await passedPullRequestRun(origin, tree) !== undefined) return
+	throw new Error(
+		`CI of ${commit} did not run every job, and no pull request's run proves that they passed its tree: ${newest.html_url}. Re-run all its jobs: a re-run skips none.`,
+	)
 }
 
 /**
  * Tags the release commit and pushes the tag, which starts `release.yml`. Refuses a commit whose source has another
  * version or whose CI is not green. A failed push removes the tag again, so a re-run starts clean.
  */
-export const tagRelease = async (request: TagRequest, ciRuns: typeof readCiRuns): Promise<void> => {
+export const tagRelease = async (request: TagRequest, readRepository: typeof readOrigin): Promise<void> => {
 	const { repository, tag } = request
 	const git = (args: readonly string[]) => run(['git', ...args], { cwd: repository })
 	const commit = (await git(['rev-parse', '--verify', '--end-of-options', `${request.commit}^{commit}`])).stdout.trim()
 	const manifest = `${commit}:packages/app/package.json`
 	const source = packageIdentitySchema.parse(parseJson((await git(['show', manifest])).stdout, manifest)).version
 	assertTagMatchesSource(tag, parseReleaseTag(tag).version, source)
-	assertCiPassed(await ciRuns(repository, commit), commit)
+	const tree = (await git(['rev-parse', '--verify', `${commit}^{tree}`])).stdout.trim()
+	await assertCiPassed(await readRepository(repository), commit, tree)
 	await git(['tag', '--annotate', tag, '--message', tag, commit])
 	try {
 		await git(['push', '--no-follow-tags', 'origin', `refs/tags/${tag}`])
@@ -1805,7 +1805,7 @@ const main = async (): Promise<void> => {
 		return
 	}
 	if (argv[0] === 'tag') {
-		await tagRelease(parseTagRequest(argv.slice(1), ROOT), readCiRuns)
+		await tagRelease(parseTagRequest(argv.slice(1), ROOT), readOrigin)
 		return
 	}
 	const options = await parseOptions(argv)

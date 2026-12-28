@@ -18,12 +18,25 @@ Two more jobs run only in the nightly run of `main`, or in one started by hand w
 - **ClamAV** runs the file scan's suites against a real `clamscan` with refreshed signatures (`bun run test:clamscan`), and fails when one of their tests skips.
 - **The local stack** runs `local:up` and `local:smoke`. A failure prints the end of each container's log.
 
+### A tree that its pull request already passed
+
+A merge into `main` usually has exactly the tree its pull request's run tested, so the push run does not test it again. Its **Tree gate** job (`scripts/tested-tree.ts`) looks for a pull request's run that passed the whole CI on the same tree and, with one, skips the gates above. Every condition below must hold; without a proof, or when GitHub does not answer, every job runs:
+
+- The run is of `ci.yml`, for a pull request from a branch of this repository, not a fork, and it succeeded at its first attempt.
+- GitHub records the pushed tree as the tree of the run's head commit.
+- The run recorded the same tree, in the artifact `ci-tree-<tree>`, for the merge commit its jobs checked out.
+- Each job in `WHOLE_CI_JOBS` succeeded in it. `scripts/__tests__/tested-tree.test.ts` fails when the list and `ci.yml` drift apart.
+
+Only a push to `main` asks. A push to `channel/**` or `hotfix/**` and a release tag run everything, and so does "Re-run all jobs" on a push run of `main`. With a proof, jobs of the same names report the four test shards, because a skipped matrix reports none of them and the `v*` tag ruleset requires each.
+
+### What waits for CI
+
 The workflow is also callable by `.github/workflows/release.yml`. A tag cannot reach its publish job until all of them pass.
 
 Nothing is published before the full CI of its commit is green:
 
 - **npm, the example mirror and the canvas-share worker** are jobs of `release.yml` behind its `verify` job, which runs `ci.yml` against the tagged commit. `canvas-share-deploy-prod.yml`, the worker's deploy by hand, runs `ci.yml` first too. `scripts/__tests__/publish-gate.test.ts` fails when a job of any other workflow does not wait for `ci.yml`.
-- **The release tag** is what an installation's upgrade checks out, so it is made by `bun run release:tag` ([Cutting a release](#cutting-a-release)), which refuses a commit whose source has another version, or whose newest push run of `ci.yml` did not succeed. For a plain `git push` of a tag, the repository's ruleset on `v*` tags, which nobody bypasses, requires the CI jobs only, not the source version: GitHub refuses the tag while a job the ruleset names is missing, running or red on its commit. The ruleset lists the jobs by name, so adding or renaming a job of `ci.yml` means updating it.
+- **The release tag** is what an installation's upgrade checks out, so it is made by `bun run release:tag` ([Cutting a release](#cutting-a-release)), which refuses a commit whose source has another version, or whose newest push run of `ci.yml` did not succeed, or skipped jobs without the proof above, which the command looks up again. For a plain `git push` of a tag, the repository's ruleset on `v*` tags, which nobody bypasses, requires the CI jobs only, not the source version: GitHub refuses the tag while a job the ruleset names is missing, running or red on its commit. A skipped job satisfies the ruleset, but the shards are reported only with a proof, so a run that skipped everything without one does not. The ruleset lists the jobs by name, so adding or renaming a job of `ci.yml` means updating it.
 - **Images** are not published here: each installation builds its own from the tag.
 
 ### Before a push
@@ -111,7 +124,7 @@ A diagnostic that the ported release reports is fixed at its cause in the same c
 
 1. On an up-to-date `main`, run `bun run release:bump --tag=v1.2.3`, review the diff, and run `bun run format` and `bun run check:local`.
 2. Commit the result as `chore: release v1.2.3` and land it on `main`.
-3. Wait until the CI run of that push is green, then run `bun run release:tag --tag=v1.2.3 <commit>`. After a pull request, `<commit>` is its merge commit: the push run of `main` is that commit's, and the release commit itself has none. The command refuses a commit whose CI is running, red, cancelled or missing, tags it and pushes the tag. `.github/workflows/release.yml` verifies, validates, packs, smokes, publishes and runs the registry smoke.
+3. Wait until the CI run of that push is green, then run `bun run release:tag --tag=v1.2.3 <commit>`. After a pull request, `<commit>` is its merge commit: the push run of `main` is that commit's, and the release commit itself has none. The command refuses a commit whose CI is running, red, cancelled or missing, or skipped jobs [without a proof](#a-tree-that-its-pull-request-already-passed), tags it and pushes the tag. `.github/workflows/release.yml` verifies, validates, packs, smokes, publishes and runs the registry smoke.
 4. Upgrade an installation only once that run is green, so the release is on npm. Do not upgrade an installation to a tag whose publish failed ([Deployment boundary](#deployment-boundary)).
 5. Roll it out to a staging installation first, and to production only once the staging smoke test passes ([Rolling a release out](#rolling-a-release-out)).
 

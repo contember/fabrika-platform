@@ -30,7 +30,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Nightly only: a push run of main that already passed this commit ran every job but the extra PostgreSQL majors, the
+  # Nightly only: a push run of main that already passed this commit ran, or proved passed in its pull request, every job but the extra PostgreSQL majors, the
   # ClamAV scan and the local stack's walk, so the nightly run then runs only those. An unanswered query counts as not
   # passed: the nightly run then runs everything.
   nightly-gate:
@@ -62,10 +62,61 @@ jobs:
           echo "Push run of $SHA passed: $tested"
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
 
+  # A push to main only: a merge usually has the tree its pull request's run already passed. `run` is then that run, and the
+  # jobs it ran are skipped. Without a proof, and on a re-run of all jobs, everything runs. A failure of this job may not
+  # turn the run red, because everything runs then too.
+  tree-gate:
+    name: Tree gate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Look for a pull request's run that passed this tree
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun scripts/tested-tree.ts
+
+  # What the tree gate looks for. The tree is of the merge commit every job of this run checks out.
+  tested-tree:
+    name: Record the tested tree
+    if: github.event_name == 'pull_request' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read the tree
+        id: tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha)
+          echo "$tree" > tree
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ci-tree-${{ steps.tree.outputs.tree }}
+          path: tree
+
   quality:
     name: Quality
-    needs: nightly-gate
-    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
+    needs: [nightly-gate, tree-gate]
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' && !needs.tree-gate.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -95,8 +146,8 @@ jobs:
 
   test:
     name: Test shard ${{ matrix.shard }}/4 with PostgreSQL ${{ matrix.postgres }} and S3
-    needs: nightly-gate
-    if: ${{ !cancelled() }}
+    needs: [nightly-gate, tree-gate]
+    if: ${{ !cancelled() && !needs.tree-gate.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -205,10 +256,27 @@ jobs:
         if: matrix.shard == 4
         run: bun run test:examples
 
+  # The `v*` tag ruleset requires the shards by name, and a skipped matrix reports none of them. These report them, only
+  # with the tree gate's proof, so a tag of a commit whose tests were skipped without one is refused.
+  test-passed-before:
+    name: Test shard ${{ matrix.shard }}/4 with PostgreSQL 18 and S3
+    needs: tree-gate
+    if: needs.tree-gate.outputs.run
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Name the run that passed this shard
+        env:
+          RUN: ${{ needs.tree-gate.outputs.run }}
+        run: echo "::notice::This tree passed in $RUN"
+
   build:
     name: Build deployable artifacts
-    needs: nightly-gate
-    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
+    needs: [nightly-gate, tree-gate]
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' && !needs.tree-gate.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -232,8 +300,8 @@ jobs:
   # in the test job. Nothing is pushed and no registry is logged in to.
   proxy-image:
     name: Build the proxy image
-    needs: nightly-gate
-    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
+    needs: [nightly-gate, tree-gate]
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' && !needs.tree-gate.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -253,8 +321,8 @@ jobs:
   # Cloud's, which shares only the base image, because its context has one file more. The name says AWS alone because the ruleset of `main` requires the job by it.
   platform-image:
     name: Build the AWS platform services' image
-    needs: nightly-gate
-    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
+    needs: [nightly-gate, tree-gate]
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' && !needs.tree-gate.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -287,8 +355,8 @@ jobs:
   # registry is logged in to.
   runner-image:
     name: Build the Cloudflare runner image
-    needs: nightly-gate
-    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
+    needs: [nightly-gate, tree-gate]
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' && !needs.tree-gate.outputs.run }}
     runs-on: ubuntu-latest
     # Measured over 36 runs up to 2026-12-04: median 109 s, 31 within 1–2.5 min, the slowest 7.3 min.
     timeout-minutes: 10
@@ -307,8 +375,8 @@ jobs:
 
   release-artifacts:
     name: Verify release artifacts
-    needs: nightly-gate
-    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
+    needs: [nightly-gate, tree-gate]
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' && !needs.tree-gate.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -340,8 +408,8 @@ jobs:
   # which the checks compare; no account or project is reached.
   tofu:
     name: Check the OpenTofu modules
-    needs: nightly-gate
-    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' }}
+    needs: [nightly-gate, tree-gate]
+    if: ${{ !cancelled() && needs.nightly-gate.outputs.tested != 'true' && !needs.tree-gate.outputs.run }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
