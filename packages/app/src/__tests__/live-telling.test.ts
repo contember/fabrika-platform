@@ -746,6 +746,7 @@ function suite(name: string, database: Database | null): void {
 			const unsent = async (): Promise<number> => (await run("select id from letters where title = 'Hello'")).length
 			const to = new Hub()
 			let kicked = false
+			let written = false
 			/** The claim and the letter it sends are two transactions; the job is kicked while it tells of the first. */
 			to.during = async ({ ids }) => {
 				// What a view answered has no name of its own. The view, or what is told of its answer, takes as long as it likes.
@@ -754,6 +755,7 @@ function suite(name: string, database: Database | null): void {
 				kicked = true
 				await letter('2')
 				await run("insert into fabrika_job_kicks (job, pending) values ('mail', true) on conflict (job) do update set pending = true")
+				written = true
 			}
 			await run("insert into copies values ('1', 'ann'), ('2', 'ann')")
 			await letter('1')
@@ -761,8 +763,8 @@ function suite(name: string, database: Database | null): void {
 			const both = start(to).kit.runJob('mail').finally(() => {
 				over = true
 			})
-			for (let turn = 0; turn < 400 && !(kicked && await unsent() === 0); turn++) await Bun.sleep(5)
-			expect([kicked, await unsent()]).toEqual([true, 0])
+			for (let turn = 0; turn < 400 && !(written && await unsent() === 0); turn++) await Bun.sleep(5)
+			expect([written, await unsent()]).toEqual([true, 0])
 			// The process itself does wait, or the views would not be asked where it ends with the run.
 			expect(over).toBe(false)
 			asked.resolve()
