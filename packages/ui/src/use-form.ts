@@ -32,7 +32,9 @@ export interface FormFieldProps {
 
 export type FormCheck<Output> = { readonly ok: true; readonly value: Output } | { readonly ok: false }
 
-export interface FormState<Input, Output> {
+export interface FormState<Input, Output, Version = unknown> {
+	/** The version of the row the fields started from: what the save sends as its `expectVersion`. */
+	readonly version: Version
 	/** The values the fields show, of the schema's input type. */
 	readonly values: Input
 	/** The first message for each refused path (`title`, `lines.0.amount`); `''` holds what concerns no field. */
@@ -41,7 +43,7 @@ export interface FormState<Input, Output> {
 	field(name: TextField<Input>): FormFieldProps
 	/** Validates the values with the schema: the output, or `{ ok: false }` with `errors` shown. */
 	check(): Promise<FormCheck<Output>>
-	/** Back to the latest initial values, with no errors. */
+	/** Back to the latest initial values and their version, with no errors: after a save, or to let go of what was typed. */
 	reset(): void
 }
 
@@ -82,14 +84,31 @@ function sameValue(left: unknown, right: unknown): boolean {
  * and then follow every change, so a fixed field clears at once. When `initial` holds other values (the record was
  * saved or changed meanwhile), the form starts over from them. Arrays, plain objects and `Date`s compare by content; any
  * other value in `initial` (a `Map`, a function) must keep its identity across renders, or every render starts over.
+ *
+ * A form that edits a row says which `version` of it `initial` is. A row somebody else changed then takes nothing away: a
+ * form that was edited keeps its values and `form.version`, the one it started from, so its save is refused as a conflict
+ * instead of writing over what the person never saw. One that was not edited starts over from the row.
  */
-export function useForm<Input extends object, Output>(schema: StandardSchema<Input, Output>, initial: NoInfer<Input>): FormState<Input, Output> {
+export function useForm<Input extends object, Output>(
+	schema: StandardSchema<Input, Output>,
+	initial: NoInfer<Input>,
+): FormState<Input, Output, undefined>
+export function useForm<Input extends object, Output, Version>(
+	schema: StandardSchema<Input, Output>,
+	initial: NoInfer<Input>,
+	row: { readonly version: Version },
+): FormState<Input, Output, Version>
+export function useForm<Input extends object, Output, Version>(
+	schema: StandardSchema<Input, Output>,
+	initial: NoInfer<Input>,
+	row?: { readonly version: Version },
+): FormState<Input, Output, Version | undefined> {
 	const [values, setValues] = useState(initial)
 	const [errors, setErrors] = useState(NO_ERRORS)
-	const [seed, setSeed] = useState(initial)
+	const [seed, setSeed] = useState({ values: initial, version: row?.version })
 	const latest = useRef(values)
-	const latestInitial = useRef(initial)
-	latestInitial.current = initial
+	const latestSeed = useRef(seed)
+	latestSeed.current = { values: initial, version: row?.version }
 	const checked = useRef(false)
 	// Only the newest validation sets the errors: an older asynchronous one may settle after it.
 	const sequence = useRef(0)
@@ -101,19 +120,24 @@ export function useForm<Input extends object, Output>(schema: StandardSchema<Inp
 		return result
 	}, [schema])
 
-	const startOver = useCallback((from: Input) => {
+	const startOver = useCallback((from: { readonly values: Input; readonly version: Version | undefined }) => {
 		sequence.current++
 		checked.current = false
-		latest.current = from
-		setValues(from)
+		latest.current = from.values
+		setSeed(from)
+		setValues(from.values)
 		setErrors(NO_ERRORS)
 	}, [])
 
+	// What the person typed is worth keeping, unless the row says the same by now, as after their own save.
+	const edited = (): boolean =>
+		Object.keys(values).some((name) => {
+			const value: unknown = Reflect.get(values, name)
+			return !sameValue(value, Reflect.get(seed.values, name)) && !sameValue(value, Reflect.get(initial, name))
+		})
 	// `initial` is usually built on every render: only other data, not a new object, starts the form over.
-	if (!sameValue(seed, initial)) {
-		setSeed(initial)
-		startOver(initial)
-	}
+	const moved = !sameValue(seed.values, initial) || !sameValue(seed.version, row?.version)
+	if (moved && (row === undefined || !edited())) startOver({ values: initial, version: row?.version })
 
 	// A bound control writes text; the schema judges it, so a literal union field is checked there, not here.
 	const write = useCallback((name: PropertyKey, value: unknown) => {
@@ -130,7 +154,7 @@ export function useForm<Input extends object, Output>(schema: StandardSchema<Inp
 		return result.issues === undefined ? { ok: true, value: result.value } : { ok: false }
 	}, [validate])
 
-	const reset = useCallback(() => startOver(latestInitial.current), [startOver])
+	const reset = useCallback(() => startOver(latestSeed.current), [startOver])
 
 	const field = (name: TextField<Input>): FormFieldProps => {
 		const value = values[name]
@@ -141,5 +165,5 @@ export function useForm<Input extends object, Output>(schema: StandardSchema<Inp
 		}
 	}
 
-	return { values, errors, set, field, check, reset }
+	return { version: seed.version, values, errors, set, field, check, reset }
 }
