@@ -14,6 +14,7 @@ import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-a
 import { compileContract, defineApp, defineContract, parseContractArtifact } from '../contract'
 import { FILE_LIMITS } from '../contract/defaults'
 import { schemaFromContract } from '../contract/platform'
+import { SNIFFABLE_TYPES } from '../files/sniff'
 import { liveContract, liveTables, liveVocabulary } from './fixtures/live-app'
 import { contract } from './fixtures/notes-app/fabrika.contract'
 import { contract as scopedContract } from './fixtures/scoped-notes/fabrika.contract'
@@ -101,6 +102,21 @@ describe('a file kind that scans its files', () => {
 		const gzip = (scan: boolean) => withKind({ scan, maxBytes: 1024, types: ['application/gzip'] })
 		expect(() => compileContract(gzip(true), {})).toThrow("files 'attachments': scans its files and admits 'application/gzip'")
 		expect(() => compileContract(gzip(false), {})).not.toThrow()
+	})
+
+	test('admits no type whose good files the scan would delete', () => {
+		const kind = (scan: boolean, type: string) => withKind({ scan, maxBytes: 1024, types: [type] })
+		const refused = SNIFFABLE_TYPES.filter((type) => /^(video|audio)\/|msword|ms-excel/.test(type))
+		expect(refused).toHaveLength(10)
+		for (const type of refused) {
+			expect(() => compileContract(kind(true, type), {})).toThrow(`files 'attachments': scans its files and admits '${type}'`)
+			expect(() => compileContract(kind(false, type), {})).not.toThrow()
+		}
+		expect(() => compileContract(kind(true, 'video/mp4'), {})).toThrow('about 3.5 % of good files of 48 MiB')
+		expect(() => compileContract(kind(true, 'application/msword'), {})).toThrow('often with a ZIP inside')
+		for (const type of SNIFFABLE_TYPES.filter((candidate) => !refused.includes(candidate) && candidate !== 'application/gzip')) {
+			expect(() => compileContract(kind(true, type), {})).not.toThrow()
+		}
 	})
 })
 

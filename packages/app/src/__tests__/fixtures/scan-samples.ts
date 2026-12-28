@@ -80,3 +80,54 @@ export const LZMA_EICAR_ZIP: Uint8Array<ArrayBuffer> = Uint8Array.from(
 	),
 	(char) => char.charCodeAt(0),
 )
+
+/**
+ * A whole legacy Word document, laid out as Word 2007 and later save one: an OLE2 container of 512-byte sectors whose
+ * table stream ends with a small ZIP package of the document's theme.
+ */
+export function wordDocument(): Uint8Array<ArrayBuffer> {
+	const SECTOR = 512
+	const theme = zipOf([
+		{ name: '[Content_Types].xml', bytes: '<Types/>', method: 'deflate' },
+		{ name: 'theme/theme/themeManager.xml', bytes: '<a:themeManager/>', method: 'deflate' },
+	])
+	// A stream of 4096 bytes or more lies in sectors of its own.
+	const main = new Uint8Array(8 * SECTOR)
+	main.set([0xec, 0xa5, 0xc1, 0x00])
+	main.set(new TextEncoder().encode('An ordinary letter.\r'), 2 * SECTOR)
+	const table = new Uint8Array(8 * SECTOR + Math.ceil(theme.length / SECTOR) * SECTOR)
+	table.set(theme, 8 * SECTOR)
+	const streams = [{ name: 'WordDocument', bytes: main }, { name: '1Table', bytes: table }]
+
+	const END = 0xfffffffe
+	const FREE = 0xffffffff
+	const file = new Uint8Array(3 * SECTOR + main.length + table.length)
+	const view = new DataView(file.buffer)
+	const u16 = (at: number, value: number) => view.setUint16(at, value, true)
+	const u32 = (at: number, value: number) => view.setUint32(at, value, true)
+	file.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
+	// The versions, the byte order, the sector sizes; one table of sectors in sector 0, the directory in sector 1.
+	for (const [at, value] of [[24, 0x3e], [26, 3], [28, 0xfffe], [30, 9], [32, 6]] as const) u16(at, value)
+	for (const [at, value] of [[44, 1], [48, 1], [56, 4096], [60, END], [68, END], [76, 0]] as const) u32(at, value)
+	for (let at = 80; at < SECTOR; at += 4) u32(at, FREE)
+	for (let at = SECTOR; at < 2 * SECTOR; at += 4) u32(at, FREE)
+	u32(SECTOR, 0xfffffffd)
+	u32(SECTOR + 4, END)
+	const entry = (index: number, name: string, type: number, child: number, start: number, size: number) => {
+		const at = 2 * SECTOR + index * 128
+		for (let char = 0; char < name.length; char++) u16(at + char * 2, name.charCodeAt(char))
+		u16(at + 64, (name.length + 1) * 2)
+		file.set([type, 1], at + 66)
+		for (const [offset, value] of [[68, index === 1 ? 2 : FREE], [72, FREE], [76, child], [116, start], [120, size]] as const) u32(at + offset, value)
+	}
+	entry(0, 'Root Entry', 5, 1, END, 0)
+	let sector = 2
+	for (const [index, { name, bytes }] of streams.entries()) {
+		const count = bytes.length / SECTOR
+		entry(index + 1, name, 2, FREE, sector, bytes.length)
+		file.set(bytes, (sector + 1) * SECTOR)
+		for (let next = 1; next <= count; next++) u32(SECTOR + (sector + next - 1) * 4, next === count ? END : sector + next)
+		sector += count
+	}
+	return file
+}

@@ -2458,11 +2458,11 @@ class ArtifactBuilder {
 				}; or leave out inline, so each file is an attachment)`,
 			)
 		}
-		for (const type of declared.scan === true ? types.filter((candidate) => FILE_LIMITS.unscannedTypes.includes(candidate)) : []) {
-			this.#problem(
-				where,
-				`scans its files and admits '${type}', an archive the framework does not open, so no scan can vouch for its contents (allowed: application/zip, which the framework checks entry by entry)`,
-			)
+		for (const type of declared.scan === true ? types : []) {
+			const reason = FILE_LIMITS.unscannedTypes.get(type)
+			if (reason !== undefined) {
+				this.#problem(where, `scans its files and admits '${type}', ${reason}`)
+			}
 		}
 	}
 
