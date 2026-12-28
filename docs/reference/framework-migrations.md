@@ -312,7 +312,7 @@ refused there, so move a script that calls it to another procedure first. An app
 framework adds the table `fabrika_sign_outs` (`0018_sign_outs.sql`, `0012_sign_outs.sql` on SQLite) to every application at its next deploy; it
 stays empty where nothing is declared.
 
-From the release after `0.9.0-dev.114`, a procedure may declare the MCP tool it is and an output may mark a text of
+From `0.9.0-dev.116`, a procedure may declare the MCP tool it is and an output may mark a text of
 outsiders with `untrusted()` ([ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md),
 [MCP tools](application-runtime.md#mcp-tools)). An older Control refuses a contract with `mcp` at its artifact schema, so
 upgrade the platform first. An application that declares no tool sees no change, and its contract keeps its digest. A

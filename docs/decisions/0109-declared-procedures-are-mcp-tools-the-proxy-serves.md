@@ -169,7 +169,7 @@ These are additive changes of the protocol ([ADR-0062](0062-a-platform-release-s
 - An older framework refuses the unknown field `mcp` when it builds the contract, so an application opts in only with a
   framework that knows it.
 - An installation that upgrades serves no tools until its administrator turns them on in an environment. The setting's
-  migration (`0073_app_env_mcp`) writes `off`, and a Control that does not know a stored value reads it as `off`.
+  migration (`0074_app_env_mcp`) writes `off`, and a Control that does not know a stored value reads it as `off`.
 - An older proxy refuses a manifest with an unknown field, so Control sends the tools only to a proxy that reads them. On
   Zerops the pinned proxy source says so (`FABRIKA_PROXY_MANIFEST_MCP`); an older pin serves none and refuses the setting,
   naming the command that moves it. On Cloudflare the proxy Worker is built at each deploy, so a
