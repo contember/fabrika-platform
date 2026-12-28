@@ -214,10 +214,10 @@ not affected. An HTTP client that offers `h2c` over plain HTTP is: switch the of
 
 ### A large contract stored packed
 
-From the release after `v0.9.0-dev.116`, Control stores a contract that does not fit its row plain (1.5 MB with the rest of
-the snapshot) compressed, under the encoding `shared-shapes-gzip`
-([ADR-0050](../decisions/0050-approved-access.md)). The upgrade rewrites nothing: an environment takes the new form at its
-next deploy, and a smaller contract stays as it was.
+From the release after `v0.9.0-dev.116`, Control stores a contract that does not fit its row (1.5 MB with the rest of the
+snapshot) even in the shared encoding compressed, under the encoding `shared-shapes-gzip`
+([ADR-0050](../decisions/0050-approved-access.md)). Earlier releases refused such a contract as `contract-too-large`. The
+upgrade changes nothing stored, and a contract that fits plain or in the shared encoding is stored as before.
 
 **A Control rolled back to `v0.9.0-dev.116` or older does not read a packed contract.** It refuses it with a validation
 error that expects the encoding `shared-shapes`; it never reads another contract out of it, and never takes the
@@ -234,7 +234,7 @@ Before a rollback, find such environments in Control's database:
 SELECT app_id, env FROM app_envs WHERE published_snapshot_json LIKE '%"encoding":"shared-shapes-gzip"%';
 ```
 
-Without a row, the rollback is safe in this respect. With one, roll back only to a release that reads the form.
+Without a row, every stored contract is in a form the older release reads. With one, roll back only to a release that reads the form.
 
 ## Cutting a hotfix
 

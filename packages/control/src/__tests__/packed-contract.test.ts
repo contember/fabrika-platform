@@ -46,19 +46,28 @@ const withProcedures = (count: number): AccessSnapshot => {
 	return { version: 1, contract, migrations: [{ name: '20260101000000_init.sql', checksum: 'a'.repeat(64) }], checker: '0.9.0', framework: '0.9.0' }
 }
 
-const plainBytes = (snapshot: AccessSnapshot): number => bytes(JSON.stringify(snapshot))
+/** What every release stores for a snapshot that fits plain: the contract comes last. */
+const plainForm = ({ contract, ...rest }: AccessSnapshot): string => JSON.stringify({ ...rest, contract })
 
-/** The most procedures whose snapshot still fits plain. Each adds nearly the same bytes, so the estimate is walked to the edge. */
-function mostThatFit(): number {
-	const base = plainBytes(withProcedures(0))
-	let count = Math.floor((STORED_SNAPSHOT_BYTES - base) / ((plainBytes(withProcedures(1000)) - base) / 1000))
-	while (plainBytes(withProcedures(count)) > STORED_SNAPSHOT_BYTES) count--
-	while (plainBytes(withProcedures(count + 1)) <= STORED_SNAPSHOT_BYTES) count++
+/** What `v0.9.0-dev.116` stores for a snapshot that does not fit plain. */
+const sharedForm = ({ contract, ...rest }: AccessSnapshot): string => {
+	if (contract === null) throw new Error('no contract')
+	return JSON.stringify({ ...rest, contract: encodeArtifact(contract) })
+}
+
+/** The most procedures whose snapshot fits the row in `form`. Each adds nearly the same bytes, so the estimate is walked to the edge. */
+function mostThatFit(form: (snapshot: AccessSnapshot) => string): number {
+	const size = (count: number): number => bytes(form(withProcedures(count)))
+	const base = size(0)
+	let count = Math.floor((STORED_SNAPSHOT_BYTES - base) / ((size(1000) - base) / 1000))
+	while (size(count) > STORED_SNAPSHOT_BYTES) count--
+	while (size(count + 1) <= STORED_SNAPSHOT_BYTES) count++
 	return count
 }
 
-const edge = mostThatFit()
-const over = withProcedures(edge + 1)
+const plainEdge = mostThatFit(plainForm)
+const sharedEdge = mostThatFit(sharedForm)
+const over = withProcedures(sharedEdge + 1)
 const packedOver = storedContract(serializeSnapshot(over))
 
 /** `text` as a packed contract, whatever it holds. */
@@ -76,11 +85,13 @@ const UNREADABLE: readonly (readonly [string, unknown, string])[] = [
 	['another field', { ...packedOver, shapes: [] }, 'it is not a packed contract'],
 ]
 
-describe('a snapshot whose plain form does not fit a row', () => {
+describe('a snapshot takes the first form that fits its row', () => {
 	test.each([
-		['just under the ceiling', edge, undefined],
-		['just over it', edge + 1, PACKED_ENCODING],
-		['with twice the procedures', edge * 2, PACKED_ENCODING],
+		['the most procedures that fit plain', plainEdge, undefined],
+		['one more: the shared encoding', plainEdge + 1, SHARED_SHAPES_ENCODING],
+		['the most that fit in the shared encoding', sharedEdge, SHARED_SHAPES_ENCODING],
+		['one more: packed', sharedEdge + 1, PACKED_ENCODING],
+		['twice as many: packed', sharedEdge * 2, PACKED_ENCODING],
 	])('%s, it reads back to the same contract, bytes and digests', (_, count, encoding) => {
 		const snapshot = withProcedures(count)
 		if (snapshot.contract === null) throw new Error('no contract')
@@ -105,15 +116,14 @@ describe('a snapshot whose plain form does not fit a row', () => {
 		expect((packedOver.data ?? '').length).toBeLessThan(text.length / 8)
 	})
 
-	test('twice the procedures do not fit in the shared encoding alone, which the release before stored', () => {
-		const { contract, ...rest } = withProcedures(edge * 2)
-		if (contract === null) throw new Error('no contract')
-		expect(bytes(JSON.stringify({ ...rest, contract: encodeArtifact(contract) }))).toBeGreaterThan(STORED_SNAPSHOT_BYTES)
+	test('the plain and the shared form are the bytes earlier releases store and read', () => {
+		expect(serializeSnapshot(withProcedures(plainEdge))).toBe(plainForm(withProcedures(plainEdge)))
+		for (const count of [plainEdge + 1, sharedEdge]) expect(serializeSnapshot(withProcedures(count))).toBe(sharedForm(withProcedures(count)))
 	})
 
 	test('a contract whose text is over the unpacked ceiling has no stored form', () => {
 		if (over.contract === null) throw new Error('no contract')
-		const perProcedure = bytes(encodedArtifactJson(over.contract)) / edge
+		const perProcedure = bytes(encodedArtifactJson(over.contract)) / sharedEdge
 		const snapshot = withProcedures(Math.ceil(UNPACKED_CONTRACT_BYTES / perProcedure * 1.1))
 		expect(storedSnapshotFits(snapshot)).toBe(false)
 		expect(() => serializeSnapshot(snapshot)).toThrow('the access snapshot does not fit its row')
@@ -121,14 +131,11 @@ describe('a snapshot whose plain form does not fit a row', () => {
 })
 
 describe('the forms a stored contract was written in', () => {
-	const { contract, ...rest } = over
+	const { contract } = over
 	if (contract === null) throw new Error('no contract')
 
-	test('the plain and the shared encoding still read to the same contract and digests', () => {
-		const plain = parseSnapshot(JSON.stringify(over))
-		const shared = parseSnapshot(JSON.stringify({ ...rest, contract: encodeArtifact(contract) }))
-		expect(storedContract(JSON.stringify({ ...rest, contract: encodeArtifact(contract) })).encoding).toBe(SHARED_SHAPES_ENCODING)
-		for (const read of [plain, shared]) {
+	test('the plain and the shared form read to the same contract and digests', () => {
+		for (const read of [parseSnapshot(plainForm(over)), parseSnapshot(sharedForm(over))]) {
 			expect(read.contract === null ? null : canonicalJson(canonicalizeArtifact(read.contract))).toBe(canonicalJson(canonicalizeArtifact(contract)))
 			expect(snapshotDigest(read)).toBe(snapshotDigest(over))
 		}

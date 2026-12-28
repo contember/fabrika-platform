@@ -34,8 +34,8 @@ const isFormat05 = (value: unknown): boolean => typeof value === 'object' && val
 
 /**
  * Parse a stored artifact of any format in the window by its own schema, and upcast it. This release's artifact may be
- * stored packed (`serializeSnapshot`), or in the shared encoding, as releases before the packed form stored a large one;
- * each decodes to the same artifact.
+ * stored in the shared encoding, or packed when that does not fit either (`serializeSnapshot`); each decodes to the same
+ * artifact.
  */
 export function parseStoredArtifact(value: unknown): SnapshotContract {
 	if (isPackedContract(value)) return { contract: parseEncodedArtifact(unpackContract(value)) }

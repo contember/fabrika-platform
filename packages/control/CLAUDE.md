@@ -1051,11 +1051,11 @@ other environment, before the provider prepares anything, and the write maps a r
   reads as the empty baseline (`approvedSnapshot`). `runs.pending_access_json` is no longer read or written. The
   published snapshot lives in `app_envs.published_snapshot_json`, and its `framework` beside it in `published_framework`,
   current only while `published_framework_run_id` is the published run (`DATABASE.md`). A snapshot whose plain JSON exceeds
-  `STORED_SNAPSHOT_BYTES` (a D1 row holds 2,000,000 bytes) stores its contract packed (`packed-contract.ts`: the shared
-  encoding of `encodedArtifactJson`, gzip, base64), which `parseStoredArtifact` reads to the same artifact and digests; one
-  that fits stays plain, so a Control rolled back below the packed form still reads it
-  ([release process](../../docs/reference/release-process.md#a-large-contract-stored-packed)). The shared encoding alone, which
-  earlier releases stored, is still read. `readAccessSnapshot` refuses as `contract-too-large` a snapshot whose contract
+  `STORED_SNAPSHOT_BYTES` (a D1 row holds 2,000,000 bytes) stores its contract in the shared encoding (`encodeArtifact`),
+  and one that exceeds it there too stores it packed (`packed-contract.ts`: that encoding as canonical JSON, gzip, base64).
+  `parseStoredArtifact` reads each form to the same artifact and digests. Keep the order plain, shared, packed: a Control
+  rolled back below a form still reads every snapshot an older form holds
+  ([release process](../../docs/reference/release-process.md#a-large-contract-stored-packed)). `readAccessSnapshot` refuses as `contract-too-large` a snapshot whose contract
   is over `UNPACKED_CONTRACT_BYTES` (4 MiB) in the shared encoding, or whose stored form is still over the ceiling
   (`storedSnapshotFits`); reading stops decompressing at the same 4 MiB. `node:zlib` is the one `node:` module the shared
   layer imports: snapshots are read without a promise, and workerd serves it under `nodejs_compat`. On the Worker

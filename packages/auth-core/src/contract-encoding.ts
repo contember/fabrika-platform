@@ -1,4 +1,4 @@
-// The shared encoding of a contract artifact: how a build bundles it and what Control compresses to store a large one. Each composite
+// The shared encoding of a contract artifact: how a build bundles it and how Control stores a large one. Each composite
 // schema shape that occurs more than once is written once, in `shapes`, and referenced by its index; a shape's null
 // constraints are left out. Decoding (`@fabrika/app/contract`) restores the canonical artifact exactly, so its digest
 // is the one `contractDigest` takes: the encoding is a storage form, never what a digest is taken over.

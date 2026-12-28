@@ -6,10 +6,10 @@ import {
 	contractDigest,
 	type SchemaShape,
 	sha256Hex,
+	SHARED_SHAPES_ENCODING,
 } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
-import { PACKED_ENCODING } from '../approval/packed-contract'
 import {
 	type AccessSnapshot,
 	approvedProviderAccess,
@@ -101,11 +101,11 @@ describe('a snapshot whose plain form does not fit a row', () => {
 	}
 	const snapshot: AccessSnapshot = { version: 1, contract: large, migrations: MIGRATIONS, checker: '0.0.1' }
 
-	test('is stored packed, and reads back to the same contract and digests', () => {
+	test('is stored in the shared encoding, and reads back to the same contract and digests', () => {
 		expect(JSON.stringify({ ...snapshot }).length).toBeGreaterThan(STORED_SNAPSHOT_BYTES)
 		const stored = serializeSnapshot(snapshot)
 		expect(new TextEncoder().encode(stored).length).toBeLessThanOrEqual(STORED_SNAPSHOT_BYTES)
-		expect(JSON.parse(stored).contract.encoding).toBe(PACKED_ENCODING)
+		expect(JSON.parse(stored).contract.encoding).toBe(SHARED_SHAPES_ENCODING)
 		const read = parseSnapshot(stored)
 		expect(read.contract).toEqual(canonicalizeArtifact(large))
 		expect(read.contract === null ? null : contractDigest(read.contract)).toBe(contractDigest(large))
