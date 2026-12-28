@@ -943,6 +943,11 @@ export interface ProviderFilesRelocation {
 	): Promise<{ readonly objects: readonly ProviderFilesObject[]; readonly truncated: boolean }>
 	/** Copy one object into `target` under the same key, with its bytes and every metadata. */
 	copy(source: string, target: string, key: string, signal: AbortSignal): Promise<void>
+	/**
+	 * `copy` in bounded steps, for an object too large for one call: `null` once it is copied, else a state to record and
+	 * hand to the next step. A state is opaque, and `null` starts the copy.
+	 */
+	copyStep?(source: string, target: string, key: string, state: string | null, signal: AbortSignal): Promise<string | null>
 	/** The object's metadata, or null when there is none of that key. */
 	head(bucket: string, key: string, signal: AbortSignal): Promise<ProviderFilesObjectHead | null>
 	/** The SHA-256 of the object's bytes `[offset, offset + length)`, lowercase hex. */

@@ -288,6 +288,10 @@ export type DataOperationRefusal =
 	| 'no_way_back'
 	/** The environment's release cannot reach objects in a jurisdiction. */
 	| 'framework_without_jurisdiction'
+	/** The object that serves now holds no migration, so the moved one could not be told from it. */
+	| 'nothing_migrated'
+	/** A move past its switch never settled, and the object serving now may be the empty one: only its recovery opens. */
+	| 'move_unsettled'
 	| 'invalid_bucket_name'
 	| 'no_files_bucket'
 	| 'relocation_target_exists'
@@ -476,8 +480,10 @@ export const MOVE_STEPS = [
 	'seal',
 ] as const satisfies readonly DataOperationStep[]
 
-/** The steps of a move whose passes without progress are counted: from its freeze until the moved object may serve. */
+/** The steps of a move whose passes without progress are counted: until the moved object may serve. */
 const MOVE_COUNTED: ReadonlySet<DataOperationStep> = new Set([
+	'create',
+	'scan',
 	'restrict',
 	'backup',
 	'copy',
@@ -497,6 +503,10 @@ const MOVE_AMBIGUOUS: ReadonlySet<DataOperationStep> = new Set(['point', 'confir
 
 /** The deployed version answered with an object that holds data where a move expects a new, empty one. */
 export const OBJECT_NOT_EMPTY_CODE = 'object_not_empty'
+/** An operation would open an object of an environment whose move never settled; the move's recovery does that. */
+export const MOVE_UNSETTLED_CODE = 'move_unsettled'
+/** The exceptions that let a move go back ended while it copied. */
+export const NO_WAY_BACK_CODE = 'no_way_back'
 /** A move's own clone did not serve, or its deploy failed; the environment serves from where it was. */
 export const MOVE_FAILED_CODE = 'move_failed'
 
@@ -548,6 +558,7 @@ const REOPENED_CODES: ReadonlySet<string | null> = new Set([
 	FILES_REFUSED_CODE,
 	SEAL_REFUSED_CODE,
 	OBJECT_NOT_EMPTY_CODE,
+	NO_WAY_BACK_CODE,
 	MOVE_FAILED_CODE,
 ])
 
@@ -719,6 +730,7 @@ export async function startMaintenance(deps: DataOperationDeps, input: StartMain
 	return await underLease(deps, input, async (driver) => {
 		const refusal = await refuseStart(deps, driver, input)
 		if (refusal !== null) return refusal
+		if (admitsRequests(input.mode) && (await strandedMove(deps, input)) !== null) return { kind: 'refused', reason: 'move_unsettled' }
 		const generation = await deps.repositories.dataOperations.allocateGeneration(input.appId, input.env)
 		const created = await driver.create({
 			id: input.held?.id ?? uuidv7(),
@@ -1066,6 +1078,8 @@ export async function startMove(deps: DataOperationDeps, input: StartMoveInput):
 		if (targetAt !== null) return { kind: 'refused', reason: 'relocation_target_exists' }
 		const probe = await driver.inspect()
 		if (probe.kind !== 'ok') return { kind: 'refused', reason: probe.reason }
+		// `confirm` tells the two objects of the serving name apart by this.
+		if (probe.value.view.migrations.length === 0) return { kind: 'refused', reason: 'nothing_migrated' }
 		const objects = await recordedObjects(deps, input)
 		const generation = await deps.repositories.dataOperations.allocateGeneration(input.appId, input.env)
 		const id = input.held?.id ?? uuidv7()
@@ -1408,6 +1422,9 @@ export async function recoveryTarget(
 		const reopened = PASS_OWNED.has(root.kind)
 			&& (await records.finishedSince(target.appId, target.env, root.id, 'maintenance'))
 				.some((maintenance) => maintenance.state === 'succeeded' && maintenance.target_mode === 'open')
+		// An open past it would be refused: it goes on, and then the move is what a recovery opens past.
+		const over = root.kind === 'maintenance' || root.kind === 'backup' ? await strandedMove(deps, target) : null
+		if (over !== null) return { operation, resolutions: ['resume'], stoppedBy }
 		return { operation, resolutions: reopened ? ['open'] : ['resume', 'open'], stoppedBy }
 	}
 	if (operation.state === 'failed') {
@@ -1432,6 +1449,21 @@ async function chainRoot(records: ControlRepositories['dataOperations'], operati
 }
 
 type RecoveryRecords = Pick<ControlRepositories, 'dataOperations' | 'restores' | 'relocations' | 'runs'>
+
+/** Whether an object in `mode` serves the application's requests, reads alone included. */
+function admitsRequests(mode: OpsMode): boolean {
+	return mode === 'open' || mode === 'read-only'
+}
+
+/**
+ * The environment's move into a jurisdiction (ADR-0113 §5) whose switch a provider accepted and that never settled, or
+ * `null`. The recorded serving object may then be the empty one there, so only the move or its recovery lets requests in.
+ */
+async function strandedMove(deps: { repositories: RecoveryRecords }, target: OpsTarget): Promise<DataOperationRow | null> {
+	const move = await unsettledPointerMove(deps, target)
+	if (move?.kind !== 'relocate') return null
+	return (await deps.repositories.relocations.get(move.id))?.source_objects == null ? null : move
+}
 
 /**
  * The environment's newest restore or relocation whose accepted deploy may have moved the pointer (the serving object, the
@@ -3479,6 +3511,13 @@ class OperationDriver {
 				return { kind: 'next', row: await this.advance(row, { step: 'point', targetMode: 'closed', generation: await this.allocate() }) }
 			}
 			case 'point': {
+				// Stopping costs nothing until the deploy; a pass that finds it named goes on with it.
+				if (relocation.point_run_id === null) {
+					const framework = await this.deps.deploys?.redeployedFramework(this.target)
+					this.lease.assertHeld()
+					const refusal = files.moveRefusal?.({ target: this.target, framework, source: relocation.source_bucket }) ?? null
+					if (refusal !== null) return await reopen(NO_WAY_BACK_CODE)
+				}
 				const sealed = await this.files((signal) => files.seal(relocation.target_bucket, restore.original, row.generation, signal))
 				if (sealed.kind === 'refused') return await reopen(FILES_REFUSED_CODE, sealed.refusal)
 				if (sealed.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
@@ -3553,8 +3592,8 @@ class OperationDriver {
 			case 'serve': {
 				if (restore.target_bookmark === null) {
 					const pointer = await this.pointedPointer(restore, row.generation)
-					if (pointer.kind === 'failed') return await this.failed(row, REWIND_FAILED_CODE)
-					if (pointer.kind !== 'ok') return { kind: 'done', result: pointer.kind }
+					// No usable answer says nothing of where traffic goes: the next pass asks again.
+					if (pointer.kind !== 'ok') return { kind: 'done', result: pointer.kind === 'paused' ? 'paused' : 'interrupted' }
 					if (pointer.value.kind === 'original') return await back(POINTER_NOT_DEPLOYED_CODE)
 					// Any other answer proves the pointer moved; an object this new may have no bookmark.
 					if (pointer.value.kind === 'prepared') {
@@ -3664,6 +3703,7 @@ class OperationDriver {
 	 */
 	private async walkSource(relocation: RelocationRow, files: ProviderFilesRelocation, step: 'scan' | 'copy'): Promise<RelocationResult> {
 		let after = listedAfter(relocation.cursor, step)
+		const upload = step === 'copy' ? startedUpload(relocation.cursor) : null
 		for (;;) {
 			if (this.deps.passSpent?.() === true) return { kind: 'paused' }
 			const page = await this.files((signal) => files.list(relocation.source_bucket, after, signal))
@@ -3673,7 +3713,11 @@ class OperationDriver {
 				if (refused !== null) return { kind: 'failed', code: refused === 'too_large' ? OBJECT_TOO_LARGE_CODE : OBJECT_KEY_UNADDRESSABLE_CODE }
 				if (step === 'scan') continue
 				if (this.deps.passSpent?.() === true) return { kind: 'paused' }
-				const copied = await this.files((signal) => files.copy(relocation.source_bucket, relocation.target_bucket, object.key, signal))
+				const started = upload?.key === object.key ? upload.state : null
+				const from = after
+				const copied = await this.copyObject(relocation, files, object.key, started, async (state) => {
+					await this.relocationProgress(relocation, { step: 'copy', after: from, upload: { key: object.key, state } })
+				})
 				if (copied.kind !== 'ok') return copied
 				after = object.key
 				await this.relocationProgress(relocation, { step, after })
@@ -3690,14 +3734,39 @@ class OperationDriver {
 	}
 
 	/**
-	 * One real copy into the new bucket before anything is frozen (ADR-0070 §12): the old bucket's first object, copied
-	 * and read back, so a copy the storage refuses for good (a permission the token lacks, say) fails the relocation while
+	 * Copies one object. One written in parts is carried on from `started`, the state the provider answered last; each new
+	 * state is recorded and the pass's time checked before the next, so no single call holds a large object.
+	 */
+	private async copyObject(
+		relocation: RelocationRow,
+		files: ProviderFilesRelocation,
+		key: string,
+		started: string | null,
+		record: (state: string) => Promise<void>,
+	): Promise<RelocationResult> {
+		const { source_bucket: source, target_bucket: target } = relocation
+		if (files.copyStep === undefined) return await this.files((signal) => files.copy(source, target, key, signal).then(() => null))
+		let state = started
+		for (;;) {
+			const at = state
+			const step = await this.files((signal) => files.copyStep?.(source, target, key, at, signal) ?? Promise.resolve(null))
+			if (step.kind !== 'ok') return step
+			if (step.value === null) return { kind: 'ok', value: null }
+			state = step.value
+			await record(state)
+			if (this.deps.passSpent?.() === true) return { kind: 'paused' }
+		}
+	}
+
+	/**
+	 * One real copy into the new bucket before anything is frozen (ADR-0070 §12): the old bucket's first object that is not
+	 * a large one, copied and read back, so a copy the storage refuses for good (a permission the token lacks, say) fails the relocation while
 	 * the environment is still open. An empty bucket has nothing to copy; the copy step copies the object again.
 	 */
 	private async probeCopy(relocation: RelocationRow, files: ProviderFilesRelocation): Promise<RelocationResult> {
 		const page = await this.files((signal) => files.list(relocation.source_bucket, null, signal))
 		if (page.kind !== 'ok') return page
-		const first = page.value.objects.at(0)
+		const first = page.value.objects.find((object) => object.size <= VERIFY_RANGE_BYTES) ?? page.value.objects.at(0)
 		if (first === undefined) return { kind: 'ok', value: null }
 		const copied = await this.files((signal) => files.copy(relocation.source_bucket, relocation.target_bucket, first.key, signal))
 		if (copied.kind !== 'ok') return copied
@@ -3737,7 +3806,9 @@ class OperationDriver {
 			if (this.deps.passSpent?.() === true) return { kind: 'paused' }
 			const recopy = cursor.recopy ? cursor.key : null
 			if (recopy !== null) {
-				const copied = await this.files((signal) => files.copy(source, target, recopy, signal))
+				const copied = await this.copyObject(relocation, files, recopy, cursor.upload ?? null, async (state) => {
+					await record({ ...cursor, upload: state })
+				})
 				if (copied.kind !== 'ok') return copied
 				await record({ after: cursor.after, key: recopy, offset: 0, recopy: false })
 			}
@@ -4272,6 +4343,11 @@ class OperationDriver {
 		const serving = await this.serving()
 		const object = named ?? serving
 		let row = start
+		if (admitsRequests(mode) && object === serving && (await this.moveUnder(row)) === null) {
+			const stranded = await strandedMove(this.deps, this.target)
+			this.lease.assertHeld()
+			if (stranded !== null) return { kind: 'refused', code: MOVE_UNSETTLED_CODE }
+		}
 		const cached = this.acknowledged.get(object)
 		if (mode === 'open' && object === serving && !(cached?.generation === row.generation && cached.mode === 'open')) {
 			const gated = await this.openGate(row)
@@ -4649,17 +4725,19 @@ const MAX_ARMS = 3
 /**
  * A relocation's recorded progress: the last key the scan or the copy finished a page at; for the verify, the last key
  * found equal, the key in progress with the bytes of it compared, and whether it is to be copied again first. It names
- * its step, so the next step's start never reads the previous step's progress.
+ * its step, so the next step's start never reads the previous step's progress. `upload` is the state of an object written in
+ * parts (`ProviderFilesRelocation.copyStep`).
  */
 const relocationCursor = z.discriminatedUnion('step', [
 	z.object({ step: z.literal('scan'), after: z.string() }),
-	z.object({ step: z.literal('copy'), after: z.string() }),
+	z.object({ step: z.literal('copy'), after: z.string().nullable(), upload: z.object({ key: z.string(), state: z.string() }).optional() }),
 	z.object({
 		step: z.literal('verify'),
 		after: z.string().nullable(),
 		key: z.string().nullable(),
 		offset: z.number().int().nonnegative(),
 		recopy: z.boolean(),
+		upload: z.string().optional(),
 	}),
 ])
 
@@ -4693,10 +4771,17 @@ function listedAfter(text: string | null, step: 'scan' | 'copy'): string | null 
 	return cursor?.step === step ? cursor.after : null
 }
 
+/** The object the copy was writing in parts, with the provider's state of it; `null` between two objects. */
+function startedUpload(text: string | null): { readonly key: string; readonly state: string } | null {
+	const cursor = parseRelocationCursor(text)
+	return cursor?.step === 'copy' ? cursor.upload ?? null : null
+}
+
 function verifyCursor(text: string | null): VerifyCursor {
 	const cursor = parseRelocationCursor(text)
 	if (cursor?.step !== 'verify') return { after: null, key: null, offset: 0, recopy: false }
-	return { after: cursor.after, key: cursor.key, offset: cursor.offset, recopy: cursor.recopy }
+	const { step: _step, ...verify } = cursor
+	return verify
 }
 
 /** Whether a copy carries the original's HTTP and custom metadata exactly. */

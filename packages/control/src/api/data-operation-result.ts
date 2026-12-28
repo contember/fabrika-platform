@@ -99,7 +99,16 @@ export function dataOperationResult(outcome: DataOperationOutcome): DataOperatio
 	if (outcome.reason === 'no_way_back') {
 		fail(
 			409,
-			"no exception in force of data-jurisdiction.json lets the environment's objects and its files bucket lie where they are, so a move that fails could not be taken back: add both, deploy the platform, then start the move",
+			"no exception of data-jurisdiction.json lets the environment's objects and its files bucket lie where they are for at least another day, so a move that fails could not be taken back: add both, deploy the platform, then start the move",
+		)
+	}
+	if (outcome.reason === 'nothing_migrated') {
+		fail(409, "the environment's object holds no applied migration: open the application once, then start the move")
+	}
+	if (outcome.reason === 'move_unsettled') {
+		fail(
+			409,
+			'a move of this environment into the data jurisdiction did not finish, and the database that would open may be the empty one: recover the move with resolution open first',
 		)
 	}
 	if (outcome.reason === 'framework_without_jurisdiction') {

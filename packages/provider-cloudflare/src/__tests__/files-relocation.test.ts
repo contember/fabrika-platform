@@ -7,7 +7,7 @@ import { ProviderFilesRefusedError, type ProviderFilesRelocation } from '@fabrik
 import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { createCloudflareControlProvider } from '../control'
-import { createCloudflareFilesRelocation, CROSSING_PART_BYTES, R2_MAX_COPY_BYTES } from '../files-relocation'
+import { createCloudflareFilesRelocation, CROSSING_PART_BYTES, CROSSING_STEP_PARTS, R2_MAX_COPY_BYTES } from '../files-relocation'
 import { OBJECT_JURISDICTION_SINCE } from '../jurisdiction-gate'
 
 const ACCOUNT = '0123456789abcdef0123456789abcdef'
@@ -609,6 +609,26 @@ describe('into a data jurisdiction', () => {
 		expect(sent.at(-1)?.body).toBe(
 			'<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>"part-1"</ETag></Part><Part><PartNumber>2</PartNumber><ETag>"part-2"</ETag></Part></CompleteMultipartUpload>',
 		)
+	})
+
+	test('a large object crosses in bounded steps, each carried on from the state of the last, also after one that failed', async () => {
+		const content = bytes(CROSSING_PART_BYTES * CROSSING_STEP_PARTS + 5)
+		let fails = false
+		const { relocation, sent, written } = crossing(content, () => fails ? new Response('', { status: 500 }) : null)
+		const state = await relocation.copyStep?.(SOURCE, MOVED, KEY, null, signal) ?? null
+		expect(written).toHaveLength(CROSSING_STEP_PARTS)
+		fails = true
+		expect(await failure(async () => relocation.copyStep?.(SOURCE, MOVED, KEY, state, signal))).toContain('HTTP 500')
+		expect(sent.some(({ method }) => method === 'DELETE')).toBe(false)
+		fails = false
+		expect(await relocation.copyStep?.(SOURCE, MOVED, KEY, state, signal)).toBeNull()
+		expect(Buffer.concat(written.map(({ body }) => body)).equals(Buffer.from(content))).toBe(true)
+		expect(sent.filter((request) => new URL(request.url).searchParams.has('uploads'))).toHaveLength(1)
+		// A state of another version of the object starts over.
+		written.length = 0
+		await relocation.copyStep?.(SOURCE, MOVED, KEY, JSON.stringify({ id: 'up-0', etag: 'older', parts: ['x'] }), signal)
+		expect(written[0]?.body.byteLength).toBe(CROSSING_PART_BYTES)
+		expect(sent.at(-1)?.url).toContain('uploadId=up-1')
 	})
 
 	test('a part that fails aborts the upload and fails the copy', async () => {

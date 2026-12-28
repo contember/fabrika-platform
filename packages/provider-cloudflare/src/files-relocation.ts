@@ -27,7 +27,7 @@ export interface CloudflareFilesRelocationOptions extends WorkerSecretsOptions {
 	readonly locationHint: LocationHint | undefined
 	/** The installation's data jurisdiction in force: no bucket is then created by a hint, which lies outside (ADR-0113). */
 	readonly dataJurisdiction?: DataJurisdiction | undefined
-	/** Whether the installation's setting lets `resource`, named as an exception names it, lie outside now. */
+	/** Whether the installation's setting lets `resource`, named as an exception names it, lie outside for another day. */
 	readonly mayLieOutside?: (resource: string) => boolean
 }
 
@@ -36,6 +36,16 @@ export const R2_MAX_COPY_BYTES = 5 * 1024 ** 3 - 5 * 1024 ** 2
 
 /** How much of an object a copy between jurisdictions holds in memory at once; R2 takes parts of 5 MiB and more. */
 export const CROSSING_PART_BYTES = 8 * 1024 ** 2
+
+/** How many parts one step of such a copy writes: 64 MiB, as one range of the comparison after it reads. */
+export const CROSSING_STEP_PARTS = 8
+
+/** The multipart upload one step hands to the next: its id, the version of the object it reads, and its parts' etags. */
+const crossingSchema = z.object({ id: z.string().min(1), etag: z.string().min(1), parts: z.array(z.string()) })
+type Crossing = z.infer<typeof crossingSchema>
+
+/** The etag R2 answers for a part, without its quotes. */
+const PART_ETAG = /^"?([A-Za-z0-9-]+)"?$/
 
 /** The application Worker's files binding: `CLOUDFLARE_FILES_BINDING` of `@fabrika/app/build`, which reads the filesystem. */
 const FILES_BINDING = 'FABRIKA_FILES'
@@ -318,11 +328,19 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 		return bytes
 	}
 
+	/** Drops an open upload. R2 drops one by itself after seven days, so a failure here changes nothing. */
+	const abort = async (target: string, key: string, id: string, signal: AbortSignal): Promise<void> => {
+		const what = `dropping an upload of ${key} into ${target}`
+		const aborted = await s3.send({ what, method: 'DELETE', bucket: target, key, query: [['uploadId', id]] }, signal).catch(() => null)
+		await aborted?.body?.cancel()
+	}
+
 	/**
-	 * A copy between two jurisdictions, whose hosts do not reach each other's buckets, so no `CopyObject` crosses: read
-	 * from one and written to the other, in parts above `CROSSING_PART_BYTES`, so no more than one part is in memory.
+	 * One step of a copy between two jurisdictions, whose hosts do not reach each other's buckets, so no `CopyObject`
+	 * crosses: read from one and written to the other. An object above `CROSSING_PART_BYTES` is written in parts of that
+	 * size, so no more than one is in memory, and at most `CROSSING_STEP_PARTS` of them in a step. `null` once it is copied.
 	 */
-	const copyAcross = async (source: string, target: string, key: string, signal: AbortSignal): Promise<void> => {
+	const stepAcross = async (source: string, target: string, key: string, state: string | null, signal: AbortSignal): Promise<string | null> => {
 		const object = await head(source, key, signal)
 		if (object === null) throw new Error(`cloudflare: R2 has no ${key} in ${source} to copy`)
 		const headers: Record<string, string> = { ...object.httpMetadata }
@@ -331,38 +349,66 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 			const what = `PutObject of ${key} into ${target}`
 			const body = await readRange(source, object, 0, object.size, signal)
 			const response = await s3.send({ what, method: 'PUT', bucket: target, key, headers, body }, signal)
-			if (!response.ok) return refused(what, response)
+			if (!response.ok) return await refused(what, response)
 			await response.body?.cancel()
-			return
+			return null
 		}
 		const what = `a multipart upload of ${key} into ${target}`
-		const created = await s3.send({ what, method: 'POST', bucket: target, key, query: [['uploads', '']], headers }, signal)
-		if (!created.ok) return refused(what, created)
-		const uploadId = decodeXml(onlyElement(await created.text(), 'UploadId', what))
+		const recorded = state === null ? null : crossingSchema.parse(JSON.parse(state))
+		// Parts of another version of the object are left behind; R2 drops an open upload after seven days.
+		let upload = recorded?.etag === object.etag ? recorded : null
+		if (upload === null) {
+			const created = await s3.send({ what, method: 'POST', bucket: target, key, query: [['uploads', '']], headers }, signal)
+			if (!created.ok) return refused(what, created)
+			upload = { id: decodeXml(onlyElement(await created.text(), 'UploadId', what)), etag: object.etag, parts: [] }
+		}
+		const { id } = upload
+		const parts = [...upload.parts]
 		try {
-			const parts: string[] = []
-			for (let offset = 0; offset < object.size; offset += CROSSING_PART_BYTES) {
-				const number = parts.length + 1
+			for (let step = 0; step < CROSSING_STEP_PARTS && parts.length * CROSSING_PART_BYTES < object.size; step++) {
+				const offset = parts.length * CROSSING_PART_BYTES
 				const body = await readRange(source, object, offset, Math.min(CROSSING_PART_BYTES, object.size - offset), signal)
-				const query: (readonly [string, string])[] = [['partNumber', String(number)], ['uploadId', uploadId]]
+				const query: (readonly [string, string])[] = [['partNumber', String(parts.length + 1)], ['uploadId', id]]
 				const response = await s3.send({ what, method: 'PUT', bucket: target, key, query, body }, signal)
 				if (!response.ok) return await refused(what, response)
 				await response.body?.cancel()
-				const etag = response.headers.get('etag')
-				if (etag === null || !/^"?[A-Za-z0-9-]+"?$/.test(etag)) throw new Error(`cloudflare: R2 ${what} answered no etag for part ${number}`)
-				parts.push(`<Part><PartNumber>${number}</PartNumber><ETag>${etag}</ETag></Part>`)
+				const etag = PART_ETAG.exec(response.headers.get('etag') ?? '')?.[1]
+				if (etag === undefined) throw new Error(`cloudflare: R2 ${what} answered no etag for part ${parts.length + 1}`)
+				parts.push(etag)
 			}
-			const body = `<CompleteMultipartUpload>${parts.join('')}</CompleteMultipartUpload>`
-			const completed = await s3.send({ what, method: 'POST', bucket: target, key, query: [['uploadId', uploadId]], body }, signal)
+			if (parts.length * CROSSING_PART_BYTES < object.size) return JSON.stringify({ id, etag: object.etag, parts } satisfies Crossing)
+			const listed = parts.map((etag, index) => `<Part><PartNumber>${index + 1}</PartNumber><ETag>"${etag}"</ETag></Part>`).join('')
+			const body = `<CompleteMultipartUpload>${listed}</CompleteMultipartUpload>`
+			const completed = await s3.send({ what, method: 'POST', bucket: target, key, query: [['uploadId', id]], body }, signal)
 			if (!completed.ok) return await refused(what, completed)
 			// S3 may fail it after answering 200: the failure is then the body.
 			if (/<Error[\s>]/.test(await completed.text())) throw new Error(`cloudflare: R2 ${what} answered an error in its body`)
+			return null
 		} catch (error) {
-			// An upload left open stays billed; R2 drops one by itself after seven days, so a failure here changes nothing.
-			const aborted = await s3.send({ what, method: 'DELETE', bucket: target, key, query: [['uploadId', uploadId]] }, signal).catch(() => null)
-			await aborted?.body?.cancel()
+			// A recorded upload is carried on by a later step; one nobody recorded would stay open.
+			if (upload !== recorded) await abort(target, key, id, signal)
 			throw error
 		}
+	}
+
+	const crosses = async (source: string, target: string, signal: AbortSignal): Promise<boolean> =>
+		await s3.jurisdiction(source, signal) !== await s3.jurisdiction(target, signal)
+
+	const copyWithin = async (source: string, target: string, key: string, signal: AbortSignal): Promise<void> => {
+		const what = `CopyObject of ${key} into ${target}`
+		const response = await s3.send({
+			what,
+			method: 'PUT',
+			bucket: target,
+			key,
+			headers: {
+				'x-amz-copy-source': `/${source}/${key.split('/').map(encodeURIComponent).join('/')}`,
+				'x-amz-metadata-directive': 'COPY',
+			},
+		}, signal)
+		if (!response.ok) return refused(what, response)
+		// S3 may fail a copy after answering 200: the failure is then the body.
+		if (/<Error[\s>]/.test(await response.text())) throw new Error(`cloudflare: R2 ${what} answered an error in its body`)
 	}
 
 	return {
@@ -381,6 +427,7 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 
 		moveRefusal({ target, framework, source }) {
 			if (framework === undefined || !servesObjectJurisdiction(framework)) return 'framework_without_jurisdiction'
+			// Judged a day ahead (`mayLieOutside`), so that no exception ends between the switch and a deploy back.
 			const held = [`durable_object:${target.appId}@${target.env}`, `r2_bucket:${source}`]
 			return held.every((resource) => relocation.mayLieOutside?.(resource) === true) ? null : 'no_way_back'
 		},
@@ -442,21 +489,23 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 
 		async copy(source, target, key, signal) {
 			assertBucket(source)
-			if (await s3.jurisdiction(source, signal) !== await s3.jurisdiction(target, signal)) return copyAcross(source, target, key, signal)
-			const what = `CopyObject of ${key} into ${target}`
-			const response = await s3.send({
-				what,
-				method: 'PUT',
-				bucket: target,
-				key,
-				headers: {
-					'x-amz-copy-source': `/${source}/${key.split('/').map(encodeURIComponent).join('/')}`,
-					'x-amz-metadata-directive': 'COPY',
-				},
-			}, signal)
-			if (!response.ok) return refused(what, response)
-			// S3 may fail a copy after answering 200: the failure is then the body.
-			if (/<Error[\s>]/.test(await response.text())) throw new Error(`cloudflare: R2 ${what} answered an error in its body`)
+			if (!(await crosses(source, target, signal))) return copyWithin(source, target, key, signal)
+			for (let state = await stepAcross(source, target, key, null, signal); state !== null;) {
+				const at = state
+				try {
+					state = await stepAcross(source, target, key, at, signal)
+				} catch (error) {
+					await abort(target, key, crossingSchema.parse(JSON.parse(at)).id, signal)
+					throw error
+				}
+			}
+		},
+
+		async copyStep(source, target, key, state, signal) {
+			assertBucket(source)
+			if (await crosses(source, target, signal)) return stepAcross(source, target, key, state, signal)
+			await copyWithin(source, target, key, signal)
+			return null
 		},
 
 		head,

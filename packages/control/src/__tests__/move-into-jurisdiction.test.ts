@@ -23,6 +23,7 @@ import {
 	recordedObjectJurisdiction,
 	recordedObjects,
 	restoreClone,
+	startMaintenance,
 	startMove,
 	startRecovery,
 } from '../data-operations'
@@ -107,6 +108,15 @@ class Buckets implements ProviderFilesRelocation {
 	head(bucket: string, name: string): Promise<ProviderFilesObjectHead | null> {
 		this.at(`head ${bucket} ${name}`)
 		return Promise.resolve(this.keys(bucket).has(name) ? { ...this.object(bucket, name), httpMetadata: {}, customMetadata: {} } : null)
+	}
+
+	/** Every object takes three steps, each handed the state the last one answered. */
+	copyStep(source: string, target: string, name: string, state: string | null): Promise<string | null> {
+		const step = state === null ? 0 : Number(state.slice(name.length + 1))
+		if (state !== null && state !== `${name}#${step}`) throw new Error('a step was handed the state of another object')
+		if (step === 2) return this.copy(source, target, name).then(() => null)
+		this.at(`copy step ${name} ${step}`)
+		return Promise.resolve(`${name}#${step + 1}`)
 	}
 
 	digest(bucket: string, name: string): Promise<string> {
@@ -435,6 +445,9 @@ for (const backend of backends) {
 				expect(await refused()).toEqual({ kind: 'refused', reason })
 			}
 			f.files.refusalOfMove = null
+			f.outside.ledger = []
+			expect(await refused()).toEqual({ kind: 'refused', reason: 'nothing_migrated' })
+			f.outside.ledger = [APPLIED]
 			f.files.held.set(INSIDE, new Set())
 			expect(await refused()).toEqual({ kind: 'refused', reason: 'relocation_target_exists' })
 			expect(await f.b.repositories.dataOperations.listForEnvironment(APP, ENV, { limit: 10 })).toEqual([])
@@ -473,6 +486,14 @@ for (const backend of backends) {
 					(f) => void (f.state.fault = (line) => line === 'outside: import rehearsal begin' ? { refused: 'schema_mismatch' } : undefined),
 				],
 				[
+					'an exception that ends while it copies',
+					'no_way_back',
+					(f) =>
+						void (f.state.after = (line) => {
+							if (line === 'outside: export complete') f.files.refusalOfMove = 'no_way_back'
+						}),
+				],
+				[
 					'a switch the provider refuses',
 					'point_failed',
 					(f) => void (f.state.verdict = (line) => line === 'deploy inside application' ? 'not_accepted' : 'succeeded'),
@@ -484,6 +505,11 @@ for (const backend of backends) {
 				],
 				['an object there that holds data', 'object_not_empty', (f) => void f.inside.ledgers.set('application', [APPLIED])],
 				['a dump the new object refuses', 'import_failed', (f) => void (f.inside.importDigest = 'x')],
+				[
+					'a pointer whose deploy fails before it replaced the version',
+					'pointer_not_deployed',
+					(f) => void (f.state.verdict = (line) => line.startsWith('deploy inside application-') ? 'failed' : 'succeeded'),
+				],
 				[
 					'a pointer the provider refuses',
 					'point_failed',
@@ -501,6 +527,58 @@ for (const backend of backends) {
 				expect(await f.served()).toEqual(WHERE_IT_WAS)
 				expect([...(f.files.held.get(OUTSIDE) ?? [])]).toEqual(expect.arrayContaining(['a.txt', 'b.txt', 'c.txt']))
 				expect(await f.deploy()).toMatchObject({ status: 'succeeded' })
+				// Settled: maintenance opens it as any environment.
+				for (const mode of ['read-only', 'open'] as const) {
+					expect(await startMaintenance(f.deps(), { ...TARGET, mode, actor: 'user:test' })).toMatchObject({ result: 'succeeded' })
+				}
+			})
+		}
+
+		test('deploys that fail after they replaced the version: the move goes on over the version that runs', async () => {
+			const f = await open()
+			f.state.verdict = () => 'failed_live'
+			const id = await f.start()
+			await f.drive(id)
+			expect(await f.newest()).toMatchObject({ id, state: 'succeeded' })
+			expect(await f.served()).toEqual(movedTo(id))
+		})
+
+		for (const second of ['not_accepted', 'succeeded'] as const) {
+			test(`a deploy back that fails (the second deploy ${second}): only a recovery of the move opens the environment`, async () => {
+				const f = await open()
+				if (second === 'succeeded') f.inside.importDigest = 'x'
+				f.state.verdict = (line) =>
+					line.startsWith('deploy outside') ? 'not_accepted' : line.startsWith('deploy inside application-') ? second : 'succeeded'
+				const id = await f.start()
+				await f.drive(id)
+				expect(await f.newest()).toMatchObject({ id, state: 'failed', error_code: 'revert_failed' })
+				const maintain = async (mode: 'open' | 'read-only' | 'closed' | 'inspect') =>
+					await startMaintenance(f.deps(), { ...TARGET, mode, actor: 'user:test' })
+				for (const mode of ['open', 'read-only'] as const) expect(await maintain(mode)).toEqual({ kind: 'refused', reason: 'move_unsettled' })
+				expect(await maintain('closed')).toMatchObject({ result: 'succeeded' })
+				expect(await maintain('open')).toEqual({ kind: 'refused', reason: 'move_unsettled' })
+
+				// A maintenance that stops on top of it is resumed, never opened past.
+				f.state.before = (line) => {
+					if (line.endsWith(' inspect')) throw new Crash()
+				}
+				await maintain('inspect').catch((error: unknown) => {
+					if (!(error instanceof Crash)) throw error
+				})
+				f.state.before = () => {}
+				const stopped = await f.newest()
+				expect(stopped).toMatchObject({ kind: 'maintenance', state: 'running' })
+				const recover = async (resolution: 'open' | 'resume') =>
+					await startRecovery(f.deps(), { ...TARGET, operationId: stopped.id, resolution, actor: 'user:test' })
+				expect(await recover('open')).toMatchObject({ kind: 'refused' })
+				expect(await recover('resume')).toMatchObject({ result: 'succeeded' })
+				expect((await f.newest()).state).toBe('succeeded')
+
+				f.state.verdict = () => 'succeeded'
+				await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:test' })
+				await f.settle()
+				expect(await f.served()).toEqual(WHERE_IT_WAS)
+				expect(await maintain('open')).toMatchObject({ result: 'succeeded' })
 			})
 		}
 
@@ -524,10 +602,8 @@ for (const backend of backends) {
 				f.state.before = () => {}
 				silent = false
 				await f.settle()
-				// Its first request, before anything exists there: the environment stays open and the move waits for an answer.
-				const waits = at === 0
 				const ended = { line: lines[at], state: (await f.newest()).state, ...(await f.served()) }
-				expect(ended).toEqual({ line: lines[at], state: 'succeeded', ...(waits || at >= serves ? movedTo(id) : WHERE_IT_WAS) })
+				expect(ended).toEqual({ line: lines[at], state: 'succeeded', ...(at >= serves ? movedTo(id) : WHERE_IT_WAS) })
 			}
 		}, 120_000)
 

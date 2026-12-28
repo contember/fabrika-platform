@@ -238,10 +238,14 @@ starts, described first. The rest of the table records how the platform's own st
 
 - **The way back.** A move that stops before the deploy of step 5 is accepted deploys the environment back to its old
   object and bucket, which it only read. From that deploy on the new object may hold writes, so nothing goes back by itself
-  and a recovery goes forward. A move with no progress for about an hour (twelve passes) ends by the same rule.
+  and a recovery goes forward. Before that line a move with no progress for about an hour (twelve passes) goes back too;
+  past it, it waits for the object to answer.
+- **A deploy back that fails** leaves traffic on the empty object, which stays shut: until the move is recovered,
+  maintenance may close the environment and may not open it, not even for reads.
 - **The exceptions stay until the move is done**: a move starts only while exceptions let both the object and the old
-  bucket lie outside, because the deploy back needs them.
-- **The bytes of the files go through Control's Worker**, whose place of processing the setting does not promise.
+  bucket lie outside, because the deploy back needs them. It asks for a day more than now, and again before the switch.
+- **The bytes of the files go through Control's Worker**, whose place of processing the setting does not promise. A large
+  object crosses in recorded steps of 64 MiB, so no pass has to carry it whole.
 - A bucket left by a move that failed is deleted by a person before the next try.
 
 | What                                | How                                                                                                                                                                       | Outage                                                                                   | Way back                                                      | What stays behind                                          |

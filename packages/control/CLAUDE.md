@@ -883,6 +883,8 @@ other environment, before the provider prepares anything, and the write maps a r
   seal the new bucket (`inspect`) before the switch. Its deploys carry `DeployPointer.moved`, which alone lets the provider
   replace a Worker that reaches other objects. A provider that accepted the deploy which points at the clone is the line:
   before it every failure goes `revert` → `check` → `open`, after it only forward (`recoverMove`).
+  A move whose switch was accepted and that never settled is `strandedMove`: only the move or its recovery may then publish
+  `open` or `read-only` on the serving object, so every new path that publishes a mode goes through `publish`.
   `move-into-jurisdiction.test.ts` stops Control and silences the objects at every step; keep both sweeps passing.
 - **Namespace provisioning is a JOB, not a request** (`src/api/namespaces.ts`, backlog 74). `create` /
   `adopt` / `reconcile` persist the row `pending`, enqueue, audit and return; the worker claims

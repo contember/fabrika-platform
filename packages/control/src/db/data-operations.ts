@@ -602,16 +602,16 @@ export class DataOperationRepository {
 	}
 
 	/**
-	 * The environment's newest restore or relocation whose deploy a provider accepted, so it may have moved the pointer;
-	 * `null` without one.
+	 * The environment's newest restore or relocation with a deploy a provider accepted, so it may have moved the pointer;
+	 * `null` without one. A move into a jurisdiction has two such deploys, and either counts.
 	 */
 	async latestPointerMove(appId: string, env: string): Promise<DataOperationRow | null> {
 		return await this.d1
 			.prepare(`SELECT o.* FROM app_env_data_operations o
 				LEFT JOIN app_env_restores s ON s.operation_id = o.id
 				LEFT JOIN app_env_relocations l ON l.operation_id = o.id
-				JOIN runs r ON r.id = COALESCE(s.point_run_id, l.point_run_id)
-				WHERE o.app_id = ? AND o.env = ? AND (r.status = 'succeeded' OR r.external_run_id IS NOT NULL)
+				WHERE o.app_id = ? AND o.env = ? AND EXISTS (SELECT 1 FROM runs r
+					WHERE r.id IN (s.point_run_id, l.point_run_id) AND (r.status = 'succeeded' OR r.external_run_id IS NOT NULL))
 				ORDER BY o.id DESC LIMIT 1`)
 			.bind(appId, env)
 			.first<DataOperationRow>()

@@ -52,6 +52,8 @@ interface Run {
 	readonly setting?: DataJurisdictionInForce
 	readonly objects?: 'eu'
 	readonly movedFrom?: 'eu' | 'none'
+	/** Where Control records the files bucket to lie. */
+	readonly files?: 'eu'
 	readonly framework?: string
 	readonly bindings?: () => Worker['options']['bindings']
 	readonly contract?: ContractArtifact
@@ -117,6 +119,7 @@ const deploy = async (run: Run) => {
 		vars: {},
 		managedEnvironment: parseManagedEnvironment({ FABRIKA_IAM_ISSUER: ISSUER }),
 		locationHint: 'weur',
+		...(run.files === undefined ? {} : { filesLocation: run.files }),
 		...(run.traceSampling === undefined ? {} : { traceSampling: run.traceSampling }),
 		approved: {
 			kind: 'contract',
@@ -170,6 +173,16 @@ describe('an installation without the setting', () => {
 		expect(application?.observability?.traces?.enabled).toBe(true)
 		expect(seen.filter((url) => /d1\/database\/|\/queues\/|\/workflows\//.test(url))).toEqual([])
 		expect(logs.join('\n')).not.toContain('jurisdiction')
+	})
+})
+
+describe('an environment moved into `eu`', () => {
+	test('binds the bucket of the move, inside; without its objects there the deploy is refused', async () => {
+		const { result, application } = await deploy({ setting: eu(), objects: 'eu', files: 'eu', contract: serving })
+		expect(result.status).toBe('succeeded')
+		expect(application?.r2_buckets?.map((bucket) => [bucket.bucket_name, bucket.jurisdiction])).toContainEqual(['stage-demo-files-eu', 'eu'])
+		const apart = deploy({ setting: eu(exception('durable_object:demo@stage')), files: 'eu', contract: serving })
+		await expect(apart).rejects.toThrow('its objects are recorded elsewhere')
 	})
 })
 

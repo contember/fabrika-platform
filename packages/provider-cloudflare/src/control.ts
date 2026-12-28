@@ -710,6 +710,9 @@ const objectJurisdictionOf =
 /** Cloudflare's egress addresses share GitHub's 60 anonymous reads an hour with other tenants (ADR-0029). */
 export const CLOUDFLARE_SOURCE: ProviderSourceCapabilities = { binding: 'connection', anonymous: 'refused' }
 
+/** How long the exceptions a move's way back needs must still hold: a day, far beyond a move's switch and its deploy back. */
+const WAY_BACK_MS = 86_400_000
+
 export const createCloudflareControlProvider = (options: CloudflareControlOptions): ControlProvider => ({
 	id: 'cloudflare',
 	// The application's Worker forwards each request to its Durable Object with the environment's proxy secret.
@@ -782,7 +785,7 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 		dataJurisdiction: jurisdictionInForce(options)?.jurisdiction,
 		mayLieOutside: (resource) => {
 			const setting = jurisdictionInForce(options)
-			return setting === undefined || isExcepted({ setting, now: options.now?.() ?? new Date() }, resource)
+			return setting === undefined || isExcepted({ setting, now: new Date((options.now?.() ?? new Date()).getTime() + WAY_BACK_MS) }, resource)
 		},
 	}),
 	dumpUploads: createCloudflareDumpUploads(cloudflareApi(options)),

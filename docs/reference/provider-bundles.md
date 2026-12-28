@@ -1031,7 +1031,8 @@ from `OBJECT_JURISDICTION_SINCE`, and exceptions in force for `durable_object:<a
    its files are copied and compared, then every request through two deploys and the import.
 2. `fabrika env operations <app> <env>` follows it. A move that stops before the new object may hold writes ends with the
    environment open where it was, and its error code says why; delete the bucket `<env>-<app>-files-eu` before the next try.
-   `fabrika env recover` resumes or opens past one that is stuck.
+   `fabrika env recover` resumes or opens past one that is stuck. When the deploy back fails too (`revert_failed`), only
+   that recovery opens the environment; maintenance is refused with `move_unsettled`. Exceptions need a day left.
 3. The old object and bucket stay outside, serving nothing. The environment has left them, not erased them: a person empties
    and deletes the bucket once no way back is wanted. Nothing erases the old object yet.
 4. Remove both exceptions from the file with a commit once nothing of the environment is left outside.
