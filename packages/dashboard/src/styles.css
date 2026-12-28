@@ -42,6 +42,13 @@
 	--plate-raised: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 9%, var(--black)));
 	--tile: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 8%, var(--black)));
 	--tile-hover: light-dark(color-mix(in srgb, var(--neutral-fill) 9%, var(--white)), color-mix(in srgb, var(--neutral-fill) 10%, var(--black)));
+	/* The same tint laid over whatever is under it, for what lies on the floor and on a plate alike: a hovered row or a
+	   quiet badge, and what is chosen (the rail's current item, a filter, a palette row). Never a rule token: rules are
+	   mixed from the ink's neutral, which as a fill is a plain grey beside the tinted surfaces. In light the tint is
+	   part way to the ink's: at the share a chosen row needs, the surfaces' own neutral turns lavender. */
+	--neutral-lay: light-dark(color-mix(in srgb, var(--neutral-fill) 70%, var(--neutral-ink)), var(--neutral-fill));
+	--fill-soft: light-dark(color-mix(in srgb, var(--neutral-lay) 5%, transparent), color-mix(in srgb, var(--neutral-lay) 8%, transparent));
+	--fill-active: light-dark(color-mix(in srgb, var(--neutral-lay) 9.5%, transparent), color-mix(in srgb, var(--neutral-lay) 13%, transparent));
 
 	/* ── Rules: separation, weakest to strongest ───────────────────────────── */
 	--rule-soft: color-mix(in srgb, var(--neutral-ink) 8%, transparent);
@@ -89,8 +96,8 @@
 	--rail-ink: var(--ink);
 	--rail-ink-2: var(--ink-2);
 	--rail-ink-3: var(--ink-3);
-	--rail-hover: var(--rule-soft);
-	--rail-active: light-dark(color-mix(in srgb, var(--neutral-ink) 8%, transparent), color-mix(in srgb, var(--neutral-ink) 11%, transparent));
+	--rail-hover: var(--fill-soft);
+	--rail-active: var(--fill-active);
 	--rail-active-icon: var(--ink);
 	--rail-scrollbar: var(--rule-strong);
 	/* The logo: blue on the light rail, white on the dark one. */
@@ -700,7 +707,7 @@ p a:not(.btn) {
 
 button.account-trigger:hover:not(:disabled),
 button.account-trigger[aria-expanded='true'] {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	border-color: var(--rule);
 	color: var(--ink);
 }
@@ -754,7 +761,7 @@ button.account-item {
 
 .account-item:hover,
 button.account-item:hover:not(:disabled) {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	border-color: transparent;
 	color: var(--ink);
 	text-decoration: none;
@@ -1365,7 +1372,7 @@ button.search-clear:hover:not(:disabled) {
 }
 
 button.filter-option:hover:not(:disabled) {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	color: var(--ink);
 }
 
@@ -1827,7 +1834,7 @@ a.instrument:hover .instrument-label {
 }
 
 .ov-app-table tbody tr:hover {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 }
 
 .ov-app-table .grow {
@@ -2370,7 +2377,7 @@ td a.external-url code {
 }
 
 a.feed-row:hover {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	text-decoration: none;
 }
 
@@ -2810,7 +2817,7 @@ button.ghost,
 
 button.ghost:hover:not(:disabled),
 .btn.ghost:hover {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	border-color: transparent;
 	color: var(--ink);
 }
@@ -2835,7 +2842,7 @@ button.icon-btn {
 }
 
 button.icon-btn:hover:not(:disabled) {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	border-color: var(--rule);
 	color: var(--ink);
 }
@@ -3063,7 +3070,7 @@ code + .badge {
 }
 
 .badge-neutral {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	color: var(--ink-2);
 }
 
@@ -3448,7 +3455,7 @@ tbody tr:last-child :is(td, th) {
 }
 
 tbody tr:hover > :is(td, th) {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 }
 
 td code {
@@ -3507,7 +3514,7 @@ tr.row-link a.row-link-target:focus-visible {
 }
 
 tr.row-link:has(a.row-link-target:focus-visible) > td {
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 }
 
 /* A count beside a section's title: how many of its items wait. */
@@ -3515,7 +3522,7 @@ tr.row-link:has(a.row-link-target:focus-visible) > td {
 	min-width: 1.25rem;
 	padding: 0 var(--s-1);
 	border-radius: var(--r-0);
-	background: var(--rule-soft);
+	background: var(--fill-soft);
 	font-size: var(--t-xs);
 	line-height: 1.25rem;
 	text-align: center;
@@ -4956,6 +4963,11 @@ iframe {
 	font-size: var(--t-sm);
 	white-space: nowrap;
 	text-overflow: ellipsis;
+}
+
+/* On the chosen row's fill in dark, --ink-4 is under 4.5:1. */
+.palette-option[aria-selected="true"] .palette-detail {
+	color: var(--ink-3);
 }
 
 /* The arrow keeps to the row's right end, with or without a detail before it. */
