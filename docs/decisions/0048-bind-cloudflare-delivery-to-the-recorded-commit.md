@@ -109,8 +109,8 @@ account-wide, and another application's names are refused by a naming rule, not 
 - A run triggered by a push fails when its branch moved before the run resolved its source; the newer push's run
   deploys instead.
 - A force-pushed or removed commit is a pre-install failure; the source host need not keep old commits.
-- An outdated runner may ignore the expected SHA. Rolling the runner forward first is the only guard;
-  a deploy order mistake is an operator error, not something Control detects.
+- The runner is rolled forward before Control. An outdated runner refuses Control's jobs instead of ignoring what it
+  does not know ([ADR-0086](0086-a-cloudflare-deploy-builds-without-credentials-and-deploys-without-repository-code.md)).
 - An agent that edits only the contract cannot change the proxy's endpoint table or the IAM schema of a
   Cloudflare application without the approval of ADR-0050. Before ADR-0086, repository code that used the account
   token could.

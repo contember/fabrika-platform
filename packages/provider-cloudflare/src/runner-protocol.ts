@@ -7,11 +7,13 @@ import {
 	parseApplicationObjects,
 	parseFileRetentionDays,
 	PROVISIONING_SECRET_NAME,
+	releaseFrom,
 } from '@fabrika/auth-core'
 import { FRAMEWORK_RELEASE_PATTERN } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { DATA_JURISDICTIONS, type DataJurisdiction, type DataJurisdictionInForce, dataJurisdictionInForceSchema } from './data-jurisdiction'
 import { isNamePrefix } from './platform-names'
+import { PLATFORM_RELEASE } from './platform-release'
 import { holdsProvisioningCredential, mayBeProvisioningUrl } from './provisioning-credential'
 
 /** How the runner, and the check step after the tests, install a checkout: the dependencies its `bun.lock` pins. */
@@ -174,6 +176,12 @@ export interface RunnerApprovedAccess {
 	 */
 	readonly checker?: string
 	/**
+	 * Control's own release (`PLATFORM_RELEASE`). A container of an older release refuses the job, and the runner Worker
+	 * repeats it (`olderRunnerRefusal`). A runner older than the field refuses it too, since this object is strict.
+	 * Absent from a Control older than the field.
+	 */
+	readonly platformRelease?: string
+	/**
 	 * Control requires the isolated build (ADR-0086): the build runs in the sandbox, the deploy runs no checkout code. Every
 	 * job of a Control that knows it carries it; a runner older than the isolated build does not know the field, and since
 	 * this object is strict it refuses the job ("Control runs a newer release than the runner") rather than run the
@@ -213,6 +221,7 @@ export const runnerApprovedAccessSchema = z.object({
 	contractDigest: z.string().refine(isDigest),
 	framework: z.string().regex(FRAMEWORK_RELEASE_PATTERN).optional(),
 	checker: z.string().regex(FRAMEWORK_RELEASE_PATTERN).optional(),
+	platformRelease: z.string().regex(FRAMEWORK_RELEASE_PATTERN).optional(),
 	isolatedBuild: z.literal(true).optional(),
 	namePrefix: z.string().min(1).refine(isNamePrefix).optional(),
 	storage: z.literal('postgres').optional(),
@@ -233,6 +242,7 @@ export const runnerApprovedAccessSchema = z.object({
 			contractDigest: access.contractDigest,
 			...(access.framework === undefined ? {} : { framework: access.framework }),
 			...(access.checker === undefined ? {} : { checker: access.checker }),
+			...(access.platformRelease === undefined ? {} : { platformRelease: access.platformRelease }),
 			...(access.isolatedBuild === undefined ? {} : { isolatedBuild: access.isolatedBuild }),
 			...(access.namePrefix === undefined ? {} : { namePrefix: access.namePrefix }),
 			...(access.storage === undefined ? {} : { storage: access.storage }),
@@ -242,13 +252,43 @@ export const runnerApprovedAccessSchema = z.object({
 		}
 	})
 
+/** What the refusals of `runnerReleaseRefusal` say. A released container answers them: never change either text. */
+const UNKNOWN_FIELD = 'the job carries a field this runner does not know'
+const OLDER_RUNNER = 'the runner is of an older release than Control'
+
+/**
+ * Why a container refuses a well-formed job, or null: an older runner could deploy it without a part it does not know. A
+ * newer runner takes it, because an upgrade deploys the runner before Control.
+ */
+export const olderRunnerRefusal = (job: { readonly approvedAccess?: Pick<RunnerApprovedAccess, 'platformRelease'> }): string | null => {
+	const release = job.approvedAccess?.platformRelease
+	return release === undefined || releaseFrom(PLATFORM_RELEASE, release)
+		? null
+		: `${OLDER_RUNNER}: the runner is ${PLATFORM_RELEASE}, Control ${release}`
+}
+
+const refusalSchema = z.object({ error: z.string() })
+
+/** The refusal in a container's answer to `/run` when it is of an older release than Control, or null for any other answer. */
+export const runnerReleaseRefusal = (body: string): string | null => {
+	let answer: unknown
+	try {
+		answer = JSON.parse(body)
+	} catch {
+		return null
+	}
+	const error = refusalSchema.safeParse(answer).data?.error ?? ''
+	const at = [UNKNOWN_FIELD, OLDER_RUNNER].map((text) => error.indexOf(text)).find((index) => index !== -1)
+	return at === undefined ? null : error.slice(at)
+}
+
 /**
  * Why a runner refuses a job, in one line. A job with a field this runner's schema does not know comes from a Control of a
  * newer release, so the line says the two differ; it names no field, because the job is parsed before its key is checked.
  */
 export const runnerJobRefusal = (error: z.ZodError): string =>
 	error.issues.some((issue) => issue.code === z.ZodIssueCode.unrecognized_keys)
-		? "the job carries a field this runner does not know: Control runs a newer release than the runner; deploy the runner of Control's release"
+		? `${UNKNOWN_FIELD}: Control runs a newer release than the runner; deploy the runner of Control's release`
 		: 'invalid job'
 
 /** Where the runner leaves the job's `RunnerApprovedAccess` as JSON for the executor — beside the checkout, never inside it. */

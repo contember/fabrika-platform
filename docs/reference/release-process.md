@@ -340,6 +340,8 @@ Zerops refuses such a checkout ([`zerops-platform.md`](zerops-platform.md#the-ch
 
 Cloudflare installation creates a per-account repository whose workflow checks out the exact `fabrika.ref`. That workflow builds the runner image into the target account's own registry, then deploys IAM, Operations, the runner, and control. Active runner containers receive a 20-minute rollout grace before they become eligible for replacement.
 
+Cloudflare replaces the runner's containers gradually, after the Workers already run the new release, so an application deployed right after an upgrade can meet a container of the earlier release. That container refuses the job before it changes anything, because it could leave out what it does not know. The run then waits: it asks for a new container every 30 seconds, for 10 minutes, and its log says why. If the runner is still older by then, the run fails with that reason and nothing is deployed; deploy the application again once the upgrade has ended. An application whose migration takes a backup first stays read-only while its deploy waits. The check compares release versions, so it does not see two commits of one version. A runner newer than Control takes the job, because the runner deploys first. A preview that has no approved access yet names no release and is not checked; it deploys nothing.
+
 The detached runner Worker and its image must be rolled forward before Control
 when introducing the exact-source protocol
 ([ADR-0048](../decisions/0048-bind-cloudflare-delivery-to-the-recorded-commit.md)).
@@ -347,9 +349,8 @@ Both come from the operator's pinned checkout. Custom Control compositions must
 supply immutable `resolveSource` and URL-only `prepareClone` collaborators. The clone result type is
 `CloudflareCloneSource`; non-dry runner refs are complete lowercase 40-hex commits.
 
-Roll the runner Worker and image forward before Control. Nothing detects the
-reverse order: an outdated runner may ignore the expected commit
-([ADR-0048](../decisions/0048-bind-cloudflare-delivery-to-the-recorded-commit.md)).
+Roll the runner Worker and image forward before Control. In the reverse order the
+outdated runner refuses every deploy.
 With matching components, a non-dry job fetches the exact commit, compares the
 detached HEAD, and only then installs dependencies.
 
