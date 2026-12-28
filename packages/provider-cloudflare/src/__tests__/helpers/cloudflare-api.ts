@@ -82,7 +82,8 @@ export interface FakeCloudflareAccount {
 	readonly sent?: Array<{ readonly authorization: string | null; readonly redirect: RequestRedirect | undefined }>
 }
 
-const answer = (result: unknown): Response => Response.json({ success: true, errors: [], messages: [], result })
+/** A success with `errors` and `messages` null, as some of Cloudflare's endpoints answer; others answer empty lists. */
+const answer = (result: unknown): Response => Response.json({ success: true, errors: null, messages: null, result })
 
 /** The Workers Custom Domains list answers as Cloudflare does: `errors` and `messages` null, with `result_info`. */
 const customDomainsAnswer = (result: readonly unknown[]): Response =>
