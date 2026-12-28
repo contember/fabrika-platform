@@ -112,7 +112,7 @@ export const assertHeldGeneration = (
 			throw unheld(`Worker \`${worker}\` may write logs, which`)
 		}
 	}
-	// What Cloudflare reports no place of: outside whenever an exception names it, so an ended one refuses the deploy.
+	// What Cloudflare reports no place of: outside whenever an exception names it, so an ended one is judged too.
 	const named = [...configs.flatMap(({ config }) => (config.containers ?? []).map((entry) => `container:${String(entry.name)}`)), WORKERS_LOGS]
 		.filter((name) => guard.setting.exceptions.some(({ resource }) => resource === name))
 	const namespaces = resources.flatMap((resource) => resource.kind === 'kv_namespace' ? [`kv_namespace:${resource.remote}`] : [])

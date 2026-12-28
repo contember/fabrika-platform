@@ -54,6 +54,14 @@ describe('the data jurisdiction view', () => {
 		expect(tile('eu', 'inForce', 'endsSoon', 'ended')).toEqual({ lamp: 'stop', text: 'EU · 1 exception ended' })
 		expect(tile('eu', 'inForce', 'endsSoon')).toEqual({ lamp: 'wait', text: 'EU · 1 exception ending soon' })
 		expect(tile('eu', 'inForce', 'inForce')).toEqual({ lamp: 'ok', text: 'EU · 2 exceptions' })
+		const past = { ...EXCEPTION, state: 'ended' as const }
+		const logs = { ...past, endOnlyWarns: true }
+		expect(jurisdictionSummary({ setting: { jurisdiction: 'eu', exceptions: [logs] } })).toEqual({ lamp: 'wait', text: 'EU · 1 exception ended' })
+		expect(jurisdictionSummary({ setting: { jurisdiction: 'eu', exceptions: [logs, past] } })).toEqual({
+			lamp: 'stop',
+			text: 'EU · 2 exceptions ended',
+		})
+		expect(render(<DataJurisdictionView answer={answer({ exceptions: [logs] })} />)).toContain('Ended on 2027-06-30, deploys only warn')
 		expect(tile(null)).toEqual({ lamp: 'idle', text: 'None stated' })
 		expect(jurisdictionSummary({ setting: null })).toEqual({ lamp: 'idle', text: 'Not reported by the provider' })
 	})

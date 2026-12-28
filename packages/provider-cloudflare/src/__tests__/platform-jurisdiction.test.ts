@@ -188,6 +188,10 @@ describe('a component under `eu`', () => {
 	test('keeps its logs, and still no traces, under the exception for them', async () => {
 		const { component } = await deploy({ setting: eu(exception('workers-logs')) })
 		expect(component?.observability).toEqual({ enabled: true, traces: { enabled: false } })
+		const ended = await deploy({ setting: eu(exception('workers-logs', dayIn(-1))) })
+		expect(ended.result.status).toBe('succeeded')
+		expect(ended.component?.observability).toEqual({ enabled: true, traces: { enabled: false } })
+		expect(ended.result.notices?.join()).toContain('workers-logs')
 	})
 
 	test('a dry run reads nothing and says what it would check', async () => {

@@ -147,10 +147,16 @@ export const exceptionState = ({ until }: JurisdictionException, now: Date): 'in
 	return left <= EXCEPTION_WARNING_DAYS * DAY_MS ? 'endsSoon' : 'inForce'
 }
 
+/**
+ * Whether the end of an exception only makes deploys warn. Without its logs a fault is hard to find, and a refused deploy
+ * could hold up the fix, so for them alone the end reminds a person and stops nothing.
+ */
+export const endOnlyWarns = (resource: string): boolean => resource === WORKERS_LOGS
+
 /** Whether a resource meets the setting; `message` is the line a deploy logs or fails with. */
 export type JurisdictionVerdict =
 	| { readonly kind: 'held' }
-	| { readonly kind: 'excepted'; readonly exception: JurisdictionException; readonly endsSoon: boolean; readonly message: string }
+	| { readonly kind: 'excepted'; readonly exception: JurisdictionException; readonly warns: boolean; readonly message: string }
 	| { readonly kind: 'refused'; readonly message: string }
 
 const place = (actual: string | null): string => actual === null ? 'in no jurisdiction' : `in the jurisdiction \`${actual}\``
@@ -174,12 +180,19 @@ export const judgeJurisdiction = (
 	}
 	const state = exceptionState(exception, now)
 	if (state === 'ended') {
-		return { kind: 'refused', message: `${outside}. Its exception ended on ${exception.until}` }
+		const ended = `${outside}. Its exception ended on ${exception.until}`
+		if (!endOnlyWarns(resource)) return { kind: 'refused', message: ended }
+		return {
+			kind: 'excepted',
+			exception,
+			warns: true,
+			message: `${ended} and stays in effect: ${exception.reason} (${exception.by}). Give it a later day or delete it in ${DATA_JURISDICTION_FILE}`,
+		}
 	}
 	return {
 		kind: 'excepted',
 		exception,
-		endsSoon: state === 'endsSoon',
+		warns: state === 'endsSoon',
 		message: `${outside}. Allowed until ${exception.until}: ${exception.reason} (${exception.by})`,
 	}
 }

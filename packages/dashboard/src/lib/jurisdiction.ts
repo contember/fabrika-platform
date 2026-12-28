@@ -28,11 +28,13 @@ export const orderedResources = (resources: readonly PlacedResource[]): PlacedRe
 	[...resources].sort((a, b) => ORDER.indexOf(placementOf(a)) - ORDER.indexOf(placementOf(b)) || a.resource.localeCompare(b.resource))
 
 export const exceptionWording = (
-	{ state, until }: Pick<JurisdictionException, 'state' | 'until'>,
+	{ state, until, endOnlyWarns }: Pick<JurisdictionException, 'state' | 'until' | 'endOnlyWarns'>,
 ): { readonly lamp: Lamp; readonly text: string } => {
 	switch (state) {
 		case 'ended':
-			return { lamp: 'stop', text: `Ended on ${until}` }
+			return endOnlyWarns === true
+				? { lamp: 'wait', text: `Ended on ${until}, deploys only warn` }
+				: { lamp: 'stop', text: `Ended on ${until}` }
 		case 'endsSoon':
 			return { lamp: 'wait', text: `Ends on ${until}` }
 		case 'inForce':
@@ -46,9 +48,10 @@ export function jurisdictionSummary({ setting }: DataJurisdictionSettingResponse
 	if (setting.jurisdiction === null) return { lamp: 'idle', text: 'None stated' }
 	const name = setting.jurisdiction.toUpperCase()
 	const counted = (count: number) => `${count} ${count === 1 ? 'exception' : 'exceptions'}`
-	const ended = setting.exceptions.filter(({ state }) => state === 'ended').length
+	const past = setting.exceptions.filter(({ state }) => state === 'ended')
+	const refusing = past.filter(({ endOnlyWarns }) => endOnlyWarns !== true).length
 	const ending = setting.exceptions.filter(({ state }) => state === 'endsSoon').length
-	if (ended > 0) return { lamp: 'stop', text: `${name} · ${counted(ended)} ended` }
+	if (past.length > 0) return { lamp: refusing > 0 ? 'stop' : 'wait', text: `${name} · ${counted(past.length)} ended` }
 	if (ending > 0) return { lamp: 'wait', text: `${name} · ${counted(ending)} ending soon` }
 	return { lamp: 'ok', text: setting.exceptions.length === 0 ? `${name} · no exceptions` : `${name} · ${counted(setting.exceptions.length)}` }
 }

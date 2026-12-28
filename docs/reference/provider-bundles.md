@@ -1005,8 +1005,7 @@ exception `workers-logs`. It refuses the deploy, before anything is created:
 - when a store it binds, or a queue it only names, lies elsewhere without an exception in force, or cannot be read;
 - when an exception names a store that does not exist (it would be created outside), that already lies inside, or that lies
   in another jurisdiction;
-- when the exception for the logs or for the service's container ended: delete it to turn the logs off and to keep the
-  container inside;
+- when the exception for the service's container ended: delete it to keep the container inside;
 - when the Worker it replaces keeps its objects in another place than Control records;
 - when a KV namespace or a Postgres database has no exception, since neither has a jurisdiction Fabrika can read;
 - when the environment's objects are recorded in no jurisdiction and have no exception;
@@ -1095,9 +1094,9 @@ framework older than 0.9.0-dev.114 is refused, since it cannot open its objects 
 
 An exception ends with its `until` day (UTC), and from 30 days before it every deploy that needs it ends with a
 notice (for `email:<provider>` the platform's own deploys only). After it the
-deploys that need it are refused, for `workers-logs` every one, the applications' included. Logs do not vanish by that:
-what runs keeps running with its logs on. A commit then either gives a later day, or deletes the exception, and only then
-does each Worker's next deploy turn its logs off. The refusal names the
+deploys that need it are refused, except for `workers-logs`: there every deploy, the applications' included, goes on, keeps
+the logs on and ends with the notice, and the console shows that the exception ended. A commit then either gives a later day, or
+deletes the exception, and only then does each Worker's next deploy turn its logs off. The refusal names the
 resource as the exception has to: `r2_bucket:prod-notes-files`. An installation without the setting asks for nothing and
 reads nothing more.
 

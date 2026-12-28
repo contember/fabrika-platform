@@ -140,15 +140,15 @@ describe('where the data of an installation lies', () => {
 			exception('r2_bucket:prod-notes-files', '2026-12-25'),
 			exception('durable_object:notes@prod', '2027-01-05'),
 			exception('r2_bucket:prod-notes-admin-files'),
-			exception('workers-logs'),
+			exception('workers-logs', '2026-12-25'),
 			exception('d1_database:prod-fabrika-iam'),
 			exception('container:prod-fabrika-deploy-runner'),
 		)
 		const own = await provider({}, setting).exceptions({ environment: { app: 'notes', env: 'prod' }, now: NOW, signal })
-		expect(own.map(({ resource, state }) => [resource, state])).toEqual([
-			['r2_bucket:prod-notes-files', 'ended'],
-			['durable_object:notes@prod', 'endsSoon'],
-			['workers-logs', 'inForce'],
+		expect(own.map(({ resource, state, endOnlyWarns }) => [resource, state, endOnlyWarns])).toEqual([
+			['r2_bucket:prod-notes-files', 'ended', undefined],
+			['durable_object:notes@prod', 'endsSoon', undefined],
+			['workers-logs', 'ended', true],
 		])
 		expect(await provider({}).exceptions({ environment: { app: 'notes', env: 'prod' }, now: NOW, signal })).toEqual([])
 	})

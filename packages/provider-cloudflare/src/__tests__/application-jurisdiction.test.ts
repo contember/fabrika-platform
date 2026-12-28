@@ -336,7 +336,18 @@ describe('an exception', () => {
 		const { application, proxy } = await deploy({ setting: eu(exception('workers-logs')), objects: 'eu', traceSampling: 1 })
 		expect(application?.observability).toMatchObject({ enabled: true, logs: { enabled: true }, traces: { enabled: false } })
 		expect(proxy?.observability).toMatchObject({ logs: { enabled: true, invocation_logs: false }, traces: { enabled: false } })
-		await expect(deploy({ setting: eu(exception('workers-logs', dayIn(-1))), objects: 'eu' })).rejects.toThrow('Its exception ended')
+	})
+
+	test('for the logs keeps them on after its end, and every deploy ends with a notice', async () => {
+		const { result, application, proxy } = await deploy({ setting: eu(exception('workers-logs', dayIn(-1))), objects: 'eu', traceSampling: 1 })
+		expect(result.status).toBe('succeeded')
+		expect(application?.observability).toMatchObject({ enabled: true, logs: { enabled: true }, traces: { enabled: false } })
+		expect(proxy?.observability).toMatchObject({ logs: { enabled: true }, traces: { enabled: false } })
+		expect(result.notices).toHaveLength(1)
+		expect(result.notices?.join()).toContain('workers-logs')
+		const files = eu(exception('workers-logs', dayIn(-1)), exception(FILES, dayIn(-1)))
+		const outside = Object.fromEntries(Object.entries(inside).filter(([name]) => name !== FILES))
+		expect((await deploy({ account: existing(outside), setting: files, objects: 'eu' })).error).toContain(`${FILES} is in no jurisdiction`)
 	})
 
 	test('for the logs or a container ends with a notice, as every other', async () => {

@@ -402,13 +402,20 @@ describe('the data jurisdiction init proposes', () => {
 		const { output } = await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), recorder({ stated }).collaborators))
 		expect(output).toContain(`Workers logs are on, under an exception until ${until}, and they may lie outside the EU`)
 		expect(output).toContain('After its last day a deploy that needs it is refused')
+		expect(output).toContain('workers-logs alone only warns')
 	})
 
 	test('an exception that ended is the operator to act on, before a run the deploy would refuse', async () => {
-		const stated: DataJurisdictionSetting = { jurisdiction: 'eu', exceptions: [{ ...logs, by: 'b', until: '2020-01-01' }] }
-		const { output } = await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), recorder({ stated }).collaborators))
-		expect(output).toContain('OPERATOR ACTION — the deploy is refused until')
-		expect(output).toContain('workers-logs ended on 2020-01-01')
+		const run = async (resource: string) => {
+			const stated: DataJurisdictionSetting = { jurisdiction: 'eu', exceptions: [{ resource, reason: 'r', by: 'b', until: '2020-01-01' }] }
+			return (await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), recorder({ stated }).collaborators))).output
+		}
+		const files = await run('r2_bucket:prod-notes-files')
+		expect(files).toContain('OPERATOR ACTION — the deploy is refused until')
+		expect(files).toContain('r2_bucket:prod-notes-files ended on 2020-01-01')
+		const ofLogs = await run(logs.resource)
+		expect(ofLogs).toContain('workers-logs ended on 2020-01-01. Every deploy warns')
+		expect(ofLogs).not.toContain('the deploy is refused until')
 	})
 
 	test('a repository prepared before the first init is a new installation, and one whose Environment holds anything is not', async () => {

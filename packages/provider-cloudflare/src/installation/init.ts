@@ -49,6 +49,7 @@ import {
 	DATA_JURISDICTION_FILE,
 	type DataJurisdictionInForce,
 	type DataJurisdictionSetting,
+	endOnlyWarns,
 	EXCEPTION_WARNING_DAYS,
 	exceptionState,
 	WORKERS_LOGS,
@@ -270,7 +271,7 @@ function reportJurisdiction(stated: DataJurisdictionSetting | undefined, mail: s
 	}
 	if (stated.jurisdiction === null) return
 	const now = new Date()
-	const ended = stated.exceptions.filter((exception) => exceptionState(exception, now) === 'ended')
+	const ended = stated.exceptions.filter((exception) => !endOnlyWarns(exception.resource) && exceptionState(exception, now) === 'ended')
 	const find = (resource: string) => stated.exceptions.find((exception) => exception.resource === resource)
 	info(`${DATA_JURISDICTION_FILE} keeps the data in \`${stated.jurisdiction}\`. Traces are off under it.`)
 	const logs = find(WORKERS_LOGS)
@@ -282,8 +283,11 @@ function reportJurisdiction(stated: DataJurisdictionSetting | undefined, mail: s
 	if (stated.exceptions.length > 0) {
 		info(
 			`A deploy that needs an exception warns from ${EXCEPTION_WARNING_DAYS} days before it ends. After its last day a deploy that needs it is refused, `
-				+ 'until a commit gives it a later day or deletes it. What runs keeps running, and keeps its logs.',
+				+ `until a commit gives it a later day or deletes it. ${WORKERS_LOGS} alone only warns: deploys go on, and the logs stay on until a commit deletes it.`,
 		)
+	}
+	if (logs !== undefined && exceptionState(logs, now) === 'ended') {
+		info(`The exception ${WORKERS_LOGS} ended on ${logs.until}. Every deploy warns until a commit gives it a later day or deletes it.`)
 	}
 	if (ended.length > 0) {
 		action(`OPERATOR ACTION — the deploy is refused until ${DATA_JURISDICTION_FILE} no longer relies on an exception that ended`, [

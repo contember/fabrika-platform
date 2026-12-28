@@ -7,7 +7,7 @@ import type { AppEnvironment } from '@fabrika/auth-core'
 import type { ProviderDataJurisdictionReport, ProviderJurisdictionException, ProviderPlacedResource } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { boundObjectJurisdiction } from './bound-objects'
-import { type DataJurisdictionInForce, type DataJurisdictionSetting, exceptionState, judgeJurisdiction } from './data-jurisdiction'
+import { type DataJurisdictionInForce, type DataJurisdictionSetting, endOnlyWarns, exceptionState, judgeJurisdiction } from './data-jurisdiction'
 import { accountBuckets, accountDatabases } from './environment-remains'
 import { kvNamespaces } from './oblaka-state'
 import { applicationPrefix, isUnderPrefix, type PlatformNames, platformNamesOf, serviceContainerName } from './platform-names'
@@ -77,7 +77,11 @@ const inForce = (setting: DataJurisdictionSetting | undefined): DataJurisdiction
 
 /** The setting's exceptions, each with whether it still holds. */
 export const reportedExceptions = (setting: Pick<DataJurisdictionSetting, 'exceptions'>, now: Date): ProviderJurisdictionException[] =>
-	setting.exceptions.map((exception) => ({ ...exception, state: exceptionState(exception, now) }))
+	setting.exceptions.map((exception) => ({
+		...exception,
+		state: exceptionState(exception, now),
+		...(endOnlyWarns(exception.resource) ? { endOnlyWarns: true } : {}),
+	}))
 
 /** `run` of each item, at most `CONCURRENCY` at a time, in the items' order. */
 const mapped = async <T, R>(items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> => {

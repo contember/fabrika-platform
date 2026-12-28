@@ -81,9 +81,12 @@ The installation's own repository, the one `fabrika platform init` generates, ge
   the stage or the deploy that meets it.
 - **An exception carries a reason, an author and an end date.** All three are required. From 30 days before the date
   every deploy that needs it and the console warn. After it, the deploy is refused. Extending it is one reviewed commit, so an urgent
-  fix is not stuck behind a move, and a lasting need such as logs is looked at again whenever its date comes. So the
-  logs never go off by themselves: what runs keeps its logs past the date, and only a commit that deletes the exception
-  turns them off, at the next deploy.
+  fix is not stuck behind a move.
+- **The end of `workers-logs` only warns.** After its date every deploy and the console go on warning, nothing is refused
+  and the logs stay on. Every deploy needs this exception, so a refusal could hold up an urgent fix a year later, just
+  when logs are needed. The price is that logs may lie outside past the date, for as long as nobody acts on the warning.
+  Only a commit that deletes the exception turns them off, at each Worker's next deploy. Files, databases, mail and every
+  other kind stay refused.
 - **It cannot disappear silently.** Each platform Worker (IAM, Operations, the runner, Control) carries the value as
   `FABRIKA_DATA_JURISDICTION`. A stage reads it from the Worker it is about to replace, and refuses to deploy without
   the file when that Worker has one. Ending it takes an explicit `"jurisdiction": null`. The file then stays and the
