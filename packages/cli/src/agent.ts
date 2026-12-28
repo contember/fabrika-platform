@@ -1,6 +1,6 @@
 // `fabrika agent`: an agent's access to one deployed application environment, as the person who approves it (ADR-0090).
-// `login` runs the device grant of IAM's client `agent-cli`; `call` sends one procedure call with an access token that
-// never leaves this process.
+// `login` runs the device grant of IAM's client `agent-cli`; `call` sends one procedure call and `mcp` serves the
+// application's tools to an MCP client, both with an access token that never leaves this process.
 
 import {
 	AGENT_CLIENT_ID,
@@ -18,8 +18,10 @@ import {
 import { AGENT_GRANT_MAX_LIFETIME_SECONDS, type OAuthDeviceGrantLifetime } from '@fabrika/iam-contract'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { relayMcp } from './agent-mcp.js'
 import {
 	type AuthorizationServer,
+	type ControlBearer,
 	type ControlOAuthDependencies,
 	CREDENTIAL_HELPER_VARIABLE,
 	defaultControlOAuthDependencies,
@@ -38,6 +40,7 @@ export const AGENT_USAGE = `fabrika agent — an agent's access to one deployed 
 Usage:
   fabrika agent login <origin> [--scope=<scope>] [--action=<action>]… [--lifetime=<1h|24h|7d|30d>] [--label=<name>]
   fabrika agent call <origin> <path> [--scope=<scope>] [--action=<action>]… [--input=<file>|-] [--get]
+  fabrika agent mcp <origin> [--scope=<scope>] [--action=<action>]…
 
 <origin> is the application environment's own address, https://<host>. An agent reaches the RPC mounts whose groups list
 the caller 'agent' in the application's contract.
@@ -50,10 +53,15 @@ call sends one JSON request to a procedure, as POST /api/<group>.<procedure>, an
 --input is a file with the JSON input, or - for stdin; without it the input is {}. --get calls a procedure the
 application serves over GET, whose input is the path's query string. Files are neither sent nor received.
 
+mcp is the stdio server of an MCP client: it hands the client's messages to the application's tools at <origin>/mcp and
+runs until the client closes it. In Claude Code: claude mcp add <name> -- fabrika agent mcp <origin> --scope=write. The
+application names its tools and the environment has to serve them.
+
 --scope is read (the default) or write, or either narrowed to one value of a dimension the application declares:
 read:project=p-1. --action cuts the grant to one action of the application's contract, --action=deals.update, and may be
 repeated; without it the agent gets every action the person holds, except those the application gives an agent only by
-name. The person may take actions away from the request, and add none. Each scope with its actions is a grant of its own, so call takes the --scope and --action that login asked for.
+name. The person may take actions away from the request, and add none. Each scope with its actions is a grant of its own,
+so call and mcp take the --scope and --action that login asked for.
 
 The refresh token is stored through ${CREDENTIAL_HELPER_VARIABLE}, a command that takes get and store, and is never
 printed. The person ends the grant on their IAM account page.
@@ -65,6 +73,8 @@ export interface AgentCommandDependencies {
 	readonly oauth: ControlOAuthDependencies
 	/** The text `--input` names; `-` is stdin. */
 	readonly readInput: (path: string) => Promise<string>
+	/** The lines of stdin, as an MCP client writes them. */
+	readonly lines: () => AsyncIterable<string>
 	readonly write: (text: string) => void
 }
 
@@ -247,6 +257,39 @@ async function jsonInput(path: string, read: (path: string) => Promise<string>):
 	}
 }
 
+/** Access tokens of the grant `login` stored for `request`. */
+async function storedGrant(request: ReturnType<typeof grantRequest>, deps: ControlOAuthDependencies): Promise<ControlBearer> {
+	const server = await locate(request.origin, request.granted, deps)
+	return grantBearer(
+		{
+			client: AGENT_CLIENT,
+			key: agentCredentialKey(request, server.issuer),
+			name: `${request.scope} at ${request.origin}`,
+			uncovered: `the application no longer lists the caller 'agent', or its address moved`,
+		},
+		() => Promise.resolve(server),
+		deps,
+	)
+}
+
+/** Serves the application's tools on stdio. A grant that answers no token ends it at once, with the reason on stderr. */
+async function mcp(argv: readonly string[], deps: AgentCommandDependencies): Promise<void> {
+	const args = parseArguments('mcp', argv, ['scope', 'action'])
+	const [raw, ...extra] = args.positionals
+	if (extra.length > 0) throw new Error(`agent mcp takes one origin, not also ${extra[0]}`)
+	const request = grantRequest('mcp', raw, args)
+	const bearer = await storedGrant(request, deps.oauth)
+	await bearer(request.origin)
+	await relayMcp({
+		origin: request.origin,
+		bearer,
+		login: `fabrika agent login ${request.origin} ${grantFlags(request.granted)}`,
+		lines: deps.lines(),
+		write: deps.write,
+		fetch: deps.oauth.fetch,
+	})
+}
+
 async function call(argv: readonly string[], deps: AgentCommandDependencies): Promise<void> {
 	const args = parseArguments('call', argv, ['scope', 'action', 'input', 'get'])
 	const { positionals, values, get } = args
@@ -258,18 +301,7 @@ async function call(argv: readonly string[], deps: AgentCommandDependencies): Pr
 	if (get && input !== undefined) throw new Error('a --get call takes its input in the query string, not from --input')
 	const url = procedureUrl(request.origin, path, get)
 	const body = get ? undefined : input === undefined ? '{}' : await jsonInput(input, deps.readInput)
-	const server = await locate(request.origin, request.granted, deps.oauth)
-	const bearer = grantBearer(
-		{
-			client: AGENT_CLIENT,
-			key: agentCredentialKey(request, server.issuer),
-			name: `${request.scope} at ${request.origin}`,
-			uncovered: `the application no longer lists the caller 'agent', or its address moved`,
-		},
-		() => Promise.resolve(server),
-		deps.oauth,
-	)
-	const token = await bearer(request.origin)
+	const token = await (await storedGrant(request, deps.oauth))(request.origin)
 	const headers = { accept: 'application/json', authorization: `Bearer ${token}` }
 	let response: Response
 	try {
@@ -293,6 +325,7 @@ async function call(argv: readonly string[], deps: AgentCommandDependencies): Pr
 export async function runAgentCommand(command: string | undefined, argv: readonly string[], deps: AgentCommandDependencies): Promise<void> {
 	if (command === 'login') return login(argv, deps)
 	if (command === 'call') return call(argv, deps)
+	if (command === 'mcp') return mcp(argv, deps)
 	throw new Error(`Unknown agent command: ${command ?? '(missing)'}\n\n${AGENT_USAGE}`)
 }
 
@@ -304,6 +337,7 @@ export async function runAgentCli(command: string | undefined, argv: readonly st
 	await runAgentCommand(command, argv, {
 		oauth: defaultControlOAuthDependencies(helper, process.env, fetch),
 		readInput: (path) => path === '-' ? Bun.stdin.text() : Bun.file(path).text(),
+		lines: () => console,
 		write: (text) => process.stdout.write(text),
 	})
 }

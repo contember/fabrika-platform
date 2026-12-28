@@ -40,6 +40,9 @@ export const FABRIKA_PROXY_MANIFEST_SANDBOXES = 'FABRIKA_PROXY_MANIFEST_SANDBOXE
 /** The build variable that marks a proxy source whose manifest parser knows a suspended entry and answers it 503. */
 export const FABRIKA_PROXY_MANIFEST_SUSPEND = 'FABRIKA_PROXY_MANIFEST_SUSPEND'
 
+/** The build variable that marks a proxy source whose manifest parser knows an entry's MCP tools and serves them (ADR-0109). */
+export const FABRIKA_PROXY_MANIFEST_MCP = 'FABRIKA_PROXY_MANIFEST_MCP'
+
 /**
  * The value a source that serves dev sandboxes declares. `2`: its sandbox hop also drops the `X-Forwarded-For` Caddy adds,
  * which the Box router refuses on a `project` port; a `1` source parses the entries but every request to them fails.
@@ -79,3 +82,10 @@ export const zeropsProxyAcceptsSandboxes = (descriptorContents: string, setup = 
  */
 export const zeropsProxyAcceptsSuspension = (descriptorContents: string, setup = 'proxy'): boolean =>
 	declaresMarker(descriptorContents, FABRIKA_PROXY_MANIFEST_SUSPEND, setup)
+
+/**
+ * Whether a pinned descriptor's proxy serves MCP tools. An older parser refuses the key and fails the build, so a
+ * namespace on such a pin gets no tools, whatever an environment's setting says, until it is re-pinned.
+ */
+export const zeropsProxyServesTools = (descriptorContents: string, setup = 'proxy'): boolean =>
+	declaresMarker(descriptorContents, FABRIKA_PROXY_MANIFEST_MCP, setup)

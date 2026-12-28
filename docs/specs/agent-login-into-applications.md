@@ -9,8 +9,8 @@ every authorization check it runs for the person.
 - **Size:** M overall (six PRs, none larger than M), about 15–20 h of agent time with review rounds and CI.
 - **Depends on:** nothing built. Step 5 (protected environments) builds on the approval policy of
   [ADR-0083](../decisions/0083-an-environment-chooses-what-waits-for-approval.md).
-- **Closes:** the token half of [backlog 267](../backlog/267-every-application-as-an-mcp-server.md). The MCP tool surface
-  of that item stays open and can reuse this exchange.
+- **Closes:** the token half of backlog 267. The MCP tool surface of that item reuses this exchange
+  ([ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)).
 
 ## Problem
 
@@ -399,7 +399,7 @@ follows the usual review round.
 - **One `act` claim with agent task keys.** Decided (2026-11-26): one claim name, two shapes by token kind. This
   design's agent shape is on an application token (built); [agent task keys](agent-task-keys.md) add the task shape on
   a console resource token, and both write the audit columns `actor_id` and `actor_label`.
-- **The MCP surface of backlog 267.** Its tools could run on this exchange with an authorization-code client instead of
-  `agent-cli`. Default: decided there, with its policy on application data reaching a third-party model.
+- **The MCP surface of backlog 267.** Decided by [ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md): its
+  tools run on this exchange with `agent-cli`, and an environment serves them only when a person turns them on.
 - **Scope values.** Decided by [ADR-0090](../decisions/0090-a-device-grant-reaches-an-application-as-the-person.md):
   a grant may be narrowed to one value of a dimension (`read:<dimension>=<value>`, `write:<dimension>=<value>`), in v1.

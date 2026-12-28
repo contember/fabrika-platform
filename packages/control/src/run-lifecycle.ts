@@ -97,6 +97,7 @@ import {
 	type DeploymentNamespaceRow,
 	type DevSandboxRow,
 	isUnconfirmedNamespaceUpdate,
+	mcpField,
 	type OperationsCatalogRepository,
 	parseHandedWorkloadVariables,
 	parseProviderJson,
@@ -444,6 +445,7 @@ const storedProviderEnvironment = (
 	...(row.domain === null ? {} : { domain: row.domain }),
 	...(row.public_origin === null ? {} : { publicOrigin: row.public_origin }),
 	...crossOriginsField(row),
+	...mcpField(row),
 	...(namespace === undefined ? {} : { namespace }),
 	target: parseProviderEnvelope(row.provider_target_json, `target for ${row.app_id}/${row.env}`),
 	artifact: parseProviderEnvelope(row.provider_artifact_json, `artifact for ${row.app_id}/${row.env}`),
@@ -1223,7 +1225,7 @@ async function deployUnder(
 			}
 			if (storeRegistration !== null) await storeRegistration()
 			approvedRow = await currentAppEnv(deps.repositories, appEnv)
-			registration = { ...registration, environment: withAccess(registration.environment, approvedProviderAccess(approvedRow)) }
+			registration = { ...registration, environment: withPublishedSettings(registration.environment, approvedRow) }
 		}
 		// A provider deploys only the contract Control approved (ADR-0050), and publishes it only from a resolved commit.
 		if (!dryRun && registration.environment.access === undefined) {
@@ -2296,9 +2298,13 @@ async function currentAppEnv(repositories: ControlRepositories, appEnv: AppEnvRo
 	return row
 }
 
-function withAccess(environment: ProviderEnvironment, access: ProviderAccessFields): ProviderEnvironment {
-	const { access: _previous, ...rest } = environment
-	return { ...rest, ...access }
+/**
+ * `environment` with what the deploy publishes read again from `row`: the approved access, and whether the tools are
+ * served, which an administrator may have turned off while the run resolved its commit or waited for its approval.
+ */
+function withPublishedSettings(environment: ProviderEnvironment, row: AppEnvRow): ProviderEnvironment {
+	const { access: _access, mcp: _mcp, ...rest } = environment
+	return { ...rest, ...approvedProviderAccess(row), ...mcpField(row) }
 }
 
 async function settleCancelledInvocation(

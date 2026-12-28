@@ -366,6 +366,25 @@ export const APP_ENV_KINDS = ['standard', 'dev'] as const
 export type AppEnvKind = (typeof APP_ENV_KINDS)[number]
 
 /**
+ * Which clients an environment serves its application's MCP tools to (ADR-0109): `off` none, `cli` a person's agent
+ * signed in on the command line.
+ */
+export const ENVIRONMENT_MCP_MODES = ['off', 'cli'] as const
+
+export type EnvironmentMcpMode = (typeof ENVIRONMENT_MCP_MODES)[number]
+
+export interface SetEnvironmentMcpRequest {
+	appId: string
+	env: string
+	mcp: EnvironmentMcpMode
+}
+
+export interface SetEnvironmentMcpResponse extends AppEnvDto {
+	/** Present when the change committed but Control could not record its audit entry; it names a log reference. */
+	readonly warning?: string
+}
+
+/**
  * The error type of a data operation, a data read or a suspension Control refuses because the environment keeps its data
  * in Postgres through Hyperdrive (`AppEnvDto.storage`): no ops channel reaches it, and its cluster is its operator's.
  * Answered with 409; the message says what to do instead, so a client that does not know this type still shows it.
@@ -418,6 +437,8 @@ export interface AppEnvDto {
 	 * and from a Control released before it.
 	 */
 	suspendedAt?: number
+	/** Which clients the environment serves its MCP tools to; absent from a Control released before it, which serves none. */
+	mcp?: EnvironmentMcpMode
 	/**
 	 * Where the published snapshot keeps the environment's data, when not in its provider's default storage: `postgres`
 	 * for an application on Postgres through Hyperdrive on Cloudflare. Its data lives in the operator's cluster, so
@@ -687,6 +708,8 @@ export interface DeploymentNamespaceDto {
 	 * the target that update was moving to. Retrying `namespaces.update` with it finishes the update.
 	 */
 	unconfirmedTarget?: ProviderEnvelopeDto
+	/** Whether the namespace's proxy can serve MCP tools (ADR-0109); in the list alone, and absent from an older Control. */
+	servesTools?: boolean
 	createdAt: number
 }
 

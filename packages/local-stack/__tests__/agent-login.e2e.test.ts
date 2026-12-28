@@ -5,7 +5,7 @@
  * side. Requests travel over an in-memory network keyed by origin.
  */
 
-import { parseAccessClaims, SESSION_COOKIE } from '@fabrika/auth-core'
+import { type McpToolDefinition, parseAccessClaims, SESSION_COOKIE, VIA_HEADER } from '@fabrika/auth-core'
 import { ENDPOINT_HEADER, HttpIamGateway, PROXY_TOKEN_HEADER, silentLogger } from '@fabrika/proxy-core'
 import { afterEach, expect, test } from 'bun:test'
 import { type AgentCommandDependencies, runAgentCommand } from '../../cli/src/agent'
@@ -39,6 +39,16 @@ const row = (kind: 'query' | 'mutation', name: string, callers = ['human', 'agen
 		admission: { contentTypes: ['application/json'], maxBytes: 1024 },
 	})
 
+/** The two procedures an agent may call, as the tools a published contract makes of them (ADR-0109). */
+const tool = (name: 'list' | 'update', annotations: McpToolDefinition['annotations']): McpToolDefinition => ({
+	name: `${name}_deals`,
+	description: `The ${name} procedure of deals.`,
+	endpoint: `api.deals.${name}`,
+	annotations,
+	inputSchema: { type: 'object' },
+	outputSchema: { type: 'object' },
+})
+
 /** The application answers the endpoint the proxy chose and what the person's token it injected carries. */
 async function application(request: Request): Promise<Response> {
 	const payload = request.headers.get(PROXY_TOKEN_HEADER)?.split('.')[1] ?? ''
@@ -48,6 +58,7 @@ async function application(request: Request): Promise<Response> {
 			endpoint: request.headers.get(ENDPOINT_HEADER)?.split('@')[0],
 			person: claims?.sub,
 			agent: claims?.act?.label,
+			...(request.headers.has(VIA_HEADER) ? { via: request.headers.get(VIA_HEADER) } : {}),
 			permissions: claims?.perms.map((entry) => `${entry.action}@${entry.scope?.type ?? '*'}=${entry.scope?.value ?? '*'}`).sort(),
 			input: await request.json(),
 		},
@@ -99,6 +110,7 @@ async function installation() {
 					id: APP_ID,
 					hosts: [APP_HOST],
 					upstream: 'APP',
+					mcp: { tools: [tool('list', { readOnlyHint: true }), tool('update', { readOnlyHint: false, destructiveHint: true, idempotentHint: false })] },
 				}),
 			],
 		}),
@@ -149,6 +161,7 @@ async function installation() {
 function agent(platform: Awaited<ReturnType<typeof installation>>) {
 	const stored = new Map<string, string>()
 	const output: unknown[] = []
+	let messages: readonly unknown[] = []
 	let decision: Record<string, string> = {}
 	let userCode: string | null = null
 	const deps: AgentCommandDependencies = {
@@ -177,6 +190,9 @@ function agent(platform: Awaited<ReturnType<typeof installation>>) {
 			},
 		},
 		readInput: async () => '{"id":"d-1"}',
+		lines: async function*() {
+			for (const message of messages) yield JSON.stringify(message)
+		},
 		write: (text) => output.push(JSON.parse(text)),
 	}
 	return {
@@ -186,6 +202,13 @@ function agent(platform: Awaited<ReturnType<typeof installation>>) {
 			return runAgentCommand('login', [APP, ...argv], deps)
 		},
 		call: (...argv: string[]) => runAgentCommand('call', [APP, ...argv], deps),
+		/** What an MCP client reads on stdout when it writes `sent` and closes. */
+		mcp: async (sent: readonly unknown[], ...argv: string[]) => {
+			messages = sent
+			const before = output.length
+			await runAgentCommand('mcp', [APP, ...argv], deps)
+			return output.slice(before)
+		},
 	}
 }
 
@@ -226,4 +249,29 @@ test('two grants of one agent live side by side, and each call reaches the appli
 
 	await expect(cli.call('/api/deals.update', '--input=-')).rejects.toThrow('HTTP 403: the procedure needs --scope=write')
 	await expect(cli.call('/api/deals.purge')).rejects.toThrow('HTTP 401: the procedure is not open to agents')
+})
+
+test('an MCP client reaches the tools of its grant through `fabrika agent mcp`, and each call is the person narrowed to it', async () => {
+	const platform = await installation()
+	const cli = agent(platform)
+	await cli.login({ scope: 'read' }, '--label=Import agent')
+	await cli.login({ scope: 'write:project=p-1' }, '--scope=write:project=p-1', '--label=Import agent')
+	const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+	const update = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'update_deals', arguments: { id: 'd-1' } } }
+
+	expect(await cli.mcp([list])).toMatchObject([{ id: 1, result: { tools: [{ name: 'list_deals' }] } }])
+	expect(await cli.mcp([update])).toMatchObject([{ id: 2, error: { code: -32602, message: expect.stringContaining('unknown tool') } }])
+	expect(await cli.mcp([update], '--scope=write:project=p-1')).toMatchObject([{
+		id: 2,
+		result: {
+			structuredContent: {
+				endpoint: 'api.deals.update',
+				person: platform.person,
+				agent: 'Import agent',
+				via: 'mcp',
+				permissions: ['deals.read@project=p-1', 'deals.update@project=p-1'],
+				input: { id: 'd-1' },
+			},
+		},
+	}])
 })
