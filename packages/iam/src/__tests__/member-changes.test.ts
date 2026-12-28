@@ -344,6 +344,28 @@ for (const backend of ['SQLite', 'Postgres']) {
 			}, 30_000)
 		}
 
+		test(
+			'a version that holds an action through a relation only: whose grant named nothing else loses access, whose grant keeps an action does not',
+			async () => {
+				const f = await fixture(backend)
+				const mail = { action: 'mail.read' }
+				expect((await f.putSchema({ ...SCHEMA, actions: [...SCHEMA.actions, mail] })).status).toBe(200)
+				const [emptied, shortened] = [await f.person('emptied'), await f.person('shortened')]
+				await f.repositories.grants.createGrant({ principalId: emptied.id, app: APP, permissions: ['mail.read'] })
+				await f.repositories.grants.createGrant({ principalId: shortened.id, app: APP, permissions: ['mail.read', 'notes.read'] })
+				await anHourPasses(f)
+				const before = now()
+				expect((await f.putSchema({ ...SCHEMA, relationActions: [mail] })).status).toBe(200)
+				expect((await f.repositories.grants.getActiveGrants(emptied.id)).filter(({ app }) => app === APP)).toEqual([])
+				expect((await f.repositories.grants.getActiveGrants(shortened.id)).map(({ permissions }) => permissions)).toEqual(['["notes.read"]'])
+				const window = await f.states(before)
+				expect(Object.keys(window)).toEqual([emptied.id])
+				expect(window[emptied.id]?.[0]).toBe('no_access')
+				expect((await f.states(null))[shortened.id]?.[0]).toBe('active')
+			},
+			30_000,
+		)
+
 		test('removing one of two roles, or a grant at another application, leaves the person active', async () => {
 			const f = await fixture(backend)
 			const two = await holding(f, 'two-roles')
