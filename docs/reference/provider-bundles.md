@@ -1090,8 +1090,11 @@ framework can open a Durable Object outside, and Fabrika does not notice.
 With the file `init` writes the exceptions a default installation needs: `workers-logs`, which keeps Workers logs on
 although Cloudflare may store them outside the EU, and `email:<provider>` with a mail provider. They end a year later, or
 on `--jurisdiction-exceptions-until=<day>`; the reason and the author are proposed too, and a commit changes them.
+Applications may need more: `postgres:<app>@<env>` on Postgres, `kv_namespace:<name>` for a KV namespace. One on a
+framework older than 0.9.0-dev.114 is refused, since it cannot open its objects in a jurisdiction.
 
-An exception ends with its `until` day (UTC), and from 30 days before it every deploy ends with a notice. After it the
+An exception ends with its `until` day (UTC), and from 30 days before it every deploy that needs it ends with a
+notice (for `email:<provider>` the platform's own deploys only). After it the
 deploys that need it are refused, for `workers-logs` every one, the applications' included. Logs do not vanish by that:
 what runs keeps running with its logs on. A commit then either gives a later day, or deletes the exception, and only then
 does each Worker's next deploy turn its logs off. The refusal names the

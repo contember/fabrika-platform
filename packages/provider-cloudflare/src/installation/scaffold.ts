@@ -4,16 +4,19 @@
  * (`@fabrika/installation-init`); everything here is Cloudflare's answer to what gets written.
  *
  * `fabrika.ref` is written ONLY when absent (operator-owned after creation — bumping it is how you roll a new
- * base), and so is `data-jurisdiction.json`, into a new repository or when asked for; `platform.yml` / `README.md` / `.gitignore`
+ * base), and so is `data-jurisdiction.json`, for a new installation or when asked for; `platform.yml` / `README.md` / `.gitignore`
  * are CLI-owned and refreshed every run.
  */
 
 import { builtinEmailProviderVariables } from '@fabrika/email/providers'
 import {
 	INITIAL_SCAFFOLD_COMMIT_MESSAGE,
+	probe,
 	type ProtectionOutcome,
 	REFRESH_SCAFFOLD_COMMIT_MESSAGE,
 	scaffoldSidecarRepository,
+	type SidecarScaffoldEffects,
+	warn,
 } from '@fabrika/installation-init'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -33,9 +36,13 @@ export { INITIAL_SCAFFOLD_COMMIT_MESSAGE, REFRESH_SCAFFOLD_COMMIT_MESSAGE }
 
 /** What `init` states of the data jurisdiction in a repository that states nothing yet. */
 export interface JurisdictionStatement {
-	/** The operator's own choice; absent, `setting` goes into a new repository only. */
+	/** The operator's own choice; absent, `setting` goes only to a new installation. */
 	readonly chosen?: DataJurisdictionChoice
+	/** Whether nothing was installed yet. An existing installation's stores lie outside, so only a choice states a jurisdiction there. */
+	readonly newInstallation: boolean
 	readonly setting: DataJurisdictionInForce
+	/** The day the operator asked the exceptions to end on, which a file that exists already does not take. */
+	readonly exceptionsUntil?: string
 }
 
 export interface ScaffoldInput {
@@ -91,6 +98,16 @@ function emailProviderVariablesList(): string {
 		.join('\n')
 }
 
+/** Whether `init` states a jurisdiction in a repository that states none: a new installation's by default, any other's when asked. */
+export const statesJurisdiction = (chosen: DataJurisdictionChoice | undefined, newInstallation: boolean): boolean =>
+	chosen === undefined ? newInstallation : chosen !== 'none'
+
+const isTracked = async (dir: string, file: string): Promise<boolean> =>
+	(await probe({ command: 'git', args: ['ls-files', '--error-unmatch', file], cwd: dir })) === 0
+
+const isEdited = async (dir: string, file: string): Promise<boolean> =>
+	(await probe({ command: 'git', args: ['diff', '--quiet', 'HEAD', '--', file], cwd: dir })) !== 0
+
 /** Write the file at `rel` under `dir` with `content`, creating parent dirs as needed. */
 async function writeFile(dir: string, rel: string, content: string): Promise<void> {
 	await Bun.write(resolve(dir, rel), content)
@@ -107,7 +124,7 @@ async function writeFile(dir: string, rel: string, content: string): Promise<voi
 export async function materializePlatformScaffold(
 	dir: string,
 	account: string,
-	{ chosen, setting }: JurisdictionStatement,
+	{ chosen, newInstallation, setting, exceptionsUntil }: JurisdictionStatement,
 ): Promise<DataJurisdictionSetting | undefined> {
 	const legacyRefs = LEGACY_REF_FILES.filter((name) => existsSync(resolve(dir, name)))
 	if (legacyRefs.length > 0) {
@@ -121,11 +138,18 @@ export async function materializePlatformScaffold(
 	const statement = Bun.file(resolve(dir, DATA_JURISDICTION_FILE))
 	let stated: DataJurisdictionSetting | undefined = await statement.exists() ? parseDataJurisdiction(await statement.text()) : undefined
 	if (chosen !== undefined && stated !== undefined && (chosen === 'none' ? null : chosen) !== stated.jurisdiction) {
-		throw new Error(`${DATA_JURISDICTION_FILE} of the repository already states \`${stated.jurisdiction}\`; change it there, in a commit of its own`)
+		throw new Error(
+			`${DATA_JURISDICTION_FILE} of the repository already states \`${stated.jurisdiction}\`; change it there, in a commit of its own. `
+				+ 'Before the first deploy you may delete the file instead',
+		)
 	}
-	// Without `fabrika.ref` the repository is new, one an interrupted run left empty included. An existing installation's stores
-	// lie outside, so there only the operator's choice states a jurisdiction.
-	if (stated === undefined && (chosen === undefined ? !existsSync(resolve(dir, 'fabrika.ref')) : chosen !== 'none')) {
+	if (exceptionsUntil !== undefined && stated?.exceptions.some(({ until }) => until !== exceptionsUntil) === true) {
+		throw new Error(
+			`${DATA_JURISDICTION_FILE} of the repository already says when its exceptions end, and init does not change it; `
+				+ `write ${exceptionsUntil} there, in a commit of its own, and leave --jurisdiction-exceptions-until out`,
+		)
+	}
+	if (stated === undefined && statesJurisdiction(chosen, newInstallation)) {
 		await writeFile(dir, DATA_JURISDICTION_FILE, `${JSON.stringify(setting, null, '\t')}\n`)
 		stated = setting
 	}
@@ -142,7 +166,7 @@ export async function materializePlatformScaffold(
  * Ensure `<org>/fabrika-platform` exists + carries the current scaffold. Returns the local checkout dir.
  * Requires `gh` authed with rights to create/admin the repo.
  */
-export async function scaffoldPlatformRepo(input: ScaffoldInput): Promise<ScaffoldResult> {
+export async function scaffoldPlatformRepo(input: ScaffoldInput, effects?: SidecarScaffoldEffects): Promise<ScaffoldResult> {
 	const files = [...ALL_FILES]
 	let stated: DataJurisdictionSetting | undefined
 	const result = await scaffoldSidecarRepository({
@@ -151,10 +175,14 @@ export async function scaffoldPlatformRepo(input: ScaffoldInput): Promise<Scaffo
 		files,
 		materialize: async (dir) => {
 			stated = await materializePlatformScaffold(dir, input.account, input.dataJurisdiction)
-			// Staged whenever it is there: a run that wrote it may have stopped before its commit.
-			if (stated !== undefined) files.push(DATA_JURISDICTION_FILE)
+			if (stated === undefined) return
+			// Untracked, this run wrote it, or one that stopped before its commit. An edit of a tracked one is the operator's to commit.
+			if (!(await isTracked(dir, DATA_JURISDICTION_FILE))) files.push(DATA_JURISDICTION_FILE)
+			else if (await isEdited(dir, DATA_JURISDICTION_FILE)) {
+				warn(`${DATA_JURISDICTION_FILE} in ${dir} has changes that are not committed; init leaves them, and the workflow does not see them.`)
+			}
 		},
-	})
+	}, effects)
 	return { ...result, ...(stated === undefined ? {} : { dataJurisdiction: stated }) }
 }
 

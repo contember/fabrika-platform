@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import type { DataJurisdictionInForce } from '../../data-jurisdiction'
 import { installationDataJurisdiction } from '../data-jurisdiction'
 import { parseInitArgs, rerunCommand } from '../init-options'
-import { materializePlatformScaffold } from '../scaffold'
+import { materializePlatformScaffold, scaffoldPlatformRepo } from '../scaffold'
 
 const FILE = 'data-jurisdiction.json'
 const made: string[] = []
@@ -68,36 +68,96 @@ describe('init --data-jurisdiction', () => {
 		expect(() => parse('--data-jurisdiction=none', '--jurisdiction-exceptions-until=2099-06-30')).toThrow('has no exceptions')
 	})
 
-	test('a new repository gets the file unless it is declined, and an existing one only when asked', async () => {
+	const isNew = { setting, newInstallation: true }
+	const exists = { setting, newInstallation: false }
+
+	test('a new installation gets the file unless it is declined, and an existing one only when asked', async () => {
 		const fresh = await temporary()
-		expect(await materializePlatformScaffold(fresh, 'acme', { setting })).toEqual(setting)
+		// Prepared with a pin alone, the repository still holds no installation.
+		await writeFile(join(fresh, 'fabrika.ref'), 'main\n')
+		expect(await materializePlatformScaffold(fresh, 'acme', isNew)).toEqual(setting)
 		expect(installationDataJurisdiction({ GITHUB_WORKSPACE: fresh })).toEqual(setting)
 
 		const declined = await temporary()
-		expect(await materializePlatformScaffold(declined, 'acme', { chosen: 'none', setting })).toBeUndefined()
-		// The repository holds `fabrika.ref` now, so it is an existing installation's.
-		expect(await materializePlatformScaffold(declined, 'acme', { setting })).toBeUndefined()
+		expect(await materializePlatformScaffold(declined, 'acme', { ...isNew, chosen: 'none' })).toBeUndefined()
+		expect(await materializePlatformScaffold(declined, 'acme', exists)).toBeUndefined()
 		expect(existsSync(join(declined, FILE))).toBe(false)
-		expect(await materializePlatformScaffold(declined, 'acme', { chosen: 'eu', setting })).toEqual(setting)
+		expect(await materializePlatformScaffold(declined, 'acme', { ...exists, chosen: 'eu' })).toEqual(setting)
 		expect(existsSync(join(declined, FILE))).toBe(true)
 	})
 
 	test('keeps what an existing file states, and refuses a choice against it before writing anything', async () => {
 		const edited = '{"jurisdiction":"eu","exceptions":[]}'
 		const dir = await temporary(edited)
-		for (const statement of [{ setting }, { chosen: 'eu' as const, setting }]) {
+		for (const statement of [isNew, exists, { ...exists, chosen: 'eu' as const }]) {
 			expect(await materializePlatformScaffold(dir, 'acme', statement)).toEqual({ jurisdiction: 'eu', exceptions: [] })
 			expect(await readFile(join(dir, FILE), 'utf8')).toBe(edited)
 		}
-		await expect(materializePlatformScaffold(dir, 'acme', { chosen: 'none', setting })).rejects.toThrow('already states `eu`')
+		await expect(materializePlatformScaffold(dir, 'acme', { ...exists, chosen: 'none' })).rejects.toThrow('already states `eu`')
 		const ended = await temporary('{"jurisdiction":null}')
-		await expect(materializePlatformScaffold(ended, 'acme', { chosen: 'eu', setting })).rejects.toThrow('already states `null`')
+		await expect(materializePlatformScaffold(ended, 'acme', { ...exists, chosen: 'eu' })).rejects.toThrow('already states `null`')
 		expect(existsSync(join(ended, 'README.md'))).toBe(false)
 	})
 
 	test('a push of the file runs the workflow', async () => {
 		const dir = await temporary()
-		await materializePlatformScaffold(dir, 'acme', { setting })
+		await materializePlatformScaffold(dir, 'acme', isNew)
 		expect(await readFile(join(dir, '.github/workflows/platform.yml'), 'utf8')).toContain(`paths: ['fabrika.ref', '${FILE}', `)
+	})
+
+	test('a last day against the one an existing file gives is refused, and the same one is not', async () => {
+		const dir = await temporary(JSON.stringify(setting))
+		await expect(materializePlatformScaffold(dir, 'acme', { ...exists, exceptionsUntil: '2100-01-01' })).rejects.toThrow('write 2100-01-01 there')
+		expect(await materializePlatformScaffold(dir, 'acme', { ...exists, exceptionsUntil: '2099-06-30' })).toEqual(setting)
+	})
+})
+
+describe('what init commits of the file', () => {
+	const setting: DataJurisdictionInForce = { jurisdiction: 'eu', exceptions: [] }
+
+	/** A checkout of an existing repository with one commit; the scaffold runs in it with real git and no GitHub. */
+	async function existing(files: Readonly<Record<string, string>>) {
+		const dir = await temporary()
+		const git = async (...args: string[]): Promise<string> => {
+			const child = Bun.spawn(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, stdout: 'pipe', stderr: 'pipe' })
+			const text = await new Response(child.stdout).text()
+			if (await child.exited !== 0) throw new Error(`git ${args.join(' ')} failed`)
+			return text
+		}
+		await git('init', '-q')
+		for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), content)
+		await git('add', '.')
+		await git('commit', '-q', '--allow-empty', '-m', 'first')
+		const scaffold = () =>
+			scaffoldPlatformRepo({ repo: 'acme/fabrika-platform', account: 'acme', dir, dataJurisdiction: { setting, newInstallation: true } }, {
+				hasGhCli: async () => true,
+				repositoryExists: async () => true,
+				run: async ({ args }) => {
+					if (args[0] !== 'push') await git(...args)
+				},
+				probe: async ({ args }) => git(...args).then(() => 0, () => 1),
+				protect: async () => ({ applied: true, command: '' }),
+				probeProtection: async () => ({ applied: true, command: '' }),
+			})
+		return { dir, git, scaffold }
+	}
+
+	test('a file this run wrote, or one an interrupted run left untracked', async () => {
+		const written = await existing({})
+		await written.scaffold()
+		expect(await written.git('show', `HEAD:${FILE}`)).toContain('"eu"')
+		const left = await existing({})
+		await writeFile(join(left.dir, FILE), '{"jurisdiction":"eu"}')
+		await left.scaffold()
+		expect(await left.git('show', `HEAD:${FILE}`)).toBe('{"jurisdiction":"eu"}')
+	})
+
+	test('never an edit the operator has not committed', async () => {
+		const { dir, git, scaffold } = await existing({ [FILE]: '{"jurisdiction":"eu"}' })
+		await writeFile(join(dir, FILE), '{"jurisdiction":null}')
+		await scaffold()
+		expect(await git('show', `HEAD:${FILE}`)).toBe('{"jurisdiction":"eu"}')
+		expect(await readFile(join(dir, FILE), 'utf8')).toBe('{"jurisdiction":null}')
+		expect(await git('show', 'HEAD:README.md')).toContain('data-jurisdiction.json')
 	})
 })

@@ -148,11 +148,14 @@ configured mail provider (`email:<provider>`) and Workers logs (`workers-logs`) 
 two. **Workers logs may lie outside the EU**, because Cloudflare keeps them in no jurisdiction. Traces are always off.
 Nothing is moved.
 
-From 30 days before an exception's `until` day every deploy warns. After it the deploys that need it are refused; for
+An application on Postgres needs an exception of its own, and so does one with a KV namespace. One on a framework older than
+0.9.0-dev.114 cannot keep its objects in `eu`, and its deploy is refused. Each refusal names the exception it asks for.
+
+From 30 days before an exception's `until` day every deploy that needs it warns. After it those deploys are refused; for
 `workers-logs` that is every deploy, the applications' included. What runs keeps running and keeps its logs. Then give the
 exception a later day, or delete it: without `workers-logs` the logs go off with each Worker's next deploy.
 
-To end the setting, state `"jurisdiction": null` once a run of the workflow has succeeded with it, and keep the
+Before the first deploy the file may simply be deleted. After it, to end the setting, state `"jurisdiction": null` and keep the
 file: the control plane reads from it that stores left inside may still exist, and a stage without it is refused.
 
 ## Routine redeploy or version bump

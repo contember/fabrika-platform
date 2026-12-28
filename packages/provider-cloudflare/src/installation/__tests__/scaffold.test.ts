@@ -11,7 +11,7 @@ import {
 	REFRESH_SCAFFOLD_COMMIT_MESSAGE,
 } from '../scaffold'
 
-const NO_JURISDICTION: JurisdictionStatement = { chosen: 'none', setting: { jurisdiction: 'eu', exceptions: [] } }
+const NO_JURISDICTION: JurisdictionStatement = { newInstallation: false, chosen: 'none', setting: { jurisdiction: 'eu', exceptions: [] } }
 
 const GENERATED_FILES = ['.gitignore', 'README.md', 'fabrika.ref', '.github/workflows/platform.yml']
 const FORBIDDEN_GENERATED_REFERENCES = [
@@ -352,5 +352,42 @@ describe('platform scaffold', () => {
 			expect(await Bun.file(join(dir, 'README.md')).exists()).toBe(false)
 			expect(await Bun.file(join(dir, 'fabrika.ref')).exists()).toBe(false)
 		})
+	})
+})
+
+describe('the data jurisdiction guard of the workflow', () => {
+	/** Run the step as Actions would, on a pinned checkout at `version`, with or without the file. */
+	async function runGuard(version: string, file: boolean): Promise<{ exitCode: number; stderr: string }> {
+		const workspace = await mkdtemp(join(tmpdir(), 'fabrika-jurisdiction-guard-'))
+		try {
+			await materializePlatformScaffold(workspace, 'acme', NO_JURISDICTION)
+			const workflow = await Bun.file(join(workspace, '.github/workflows/platform.yml')).text()
+			const step = stepsOf(workflow).find((candidate) => candidate.name === 'Refuse a release that ignores the data jurisdiction')
+			if (step?.run === undefined) throw new Error('the workflow has no data jurisdiction guard')
+			await Bun.write(join(workspace, 'fabrika-platform/packages/provider-cloudflare/package.json'), JSON.stringify({ version }))
+			if (file) await Bun.write(join(workspace, 'data-jurisdiction.json'), '{"jurisdiction":"eu"}')
+			const child = Bun.spawn(['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+				cwd: workspace,
+				env: { PATH: process.env['PATH'] ?? '', PINNED_REF: 'pin' },
+				stdout: 'ignore',
+				stderr: 'pipe',
+			})
+			const exitCode = await child.exited
+			return { exitCode, stderr: await new Response(child.stderr).text() }
+		} finally {
+			await rm(workspace, { recursive: true, force: true })
+		}
+	}
+
+	test('refuses a release that does not know the file, and only then', async () => {
+		for (const version of ['0.8.2', '0.9.0-dev.113', '0.9.0-dev.9', 'unknown']) {
+			const { exitCode, stderr } = await runGuard(version, true)
+			expect({ version, exitCode }).toEqual({ version, exitCode: 1 })
+			expect(stderr).toContain('Pin 0.9.0-dev.114 or newer')
+		}
+		for (const version of ['0.9.0-dev.114', '0.9.0-dev.200', '0.9.0', '0.9.1-dev.1', '0.10.0', '1.0.0']) {
+			expect({ version, exitCode: (await runGuard(version, true)).exitCode }).toEqual({ version, exitCode: 0 })
+		}
+		expect((await runGuard('0.8.2', false)).exitCode).toBe(0)
 	})
 })

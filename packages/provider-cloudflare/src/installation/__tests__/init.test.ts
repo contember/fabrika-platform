@@ -278,6 +278,8 @@ interface RecorderOptions {
 	readonly scaffoldFailure?: string
 	/** The repository is there already. */
 	readonly exists?: boolean
+	/** The variables the installation's Environment holds; none for a new installation. */
+	readonly variables?: Readonly<Record<string, string>>
 	/** What the repository's `data-jurisdiction.json` states after the scaffold. */
 	readonly stated?: DataJurisdictionSetting
 }
@@ -298,7 +300,7 @@ const recorder = (options: RecorderOptions) => {
 			},
 			environmentVariables: (repo, environment) => {
 				recorded.effects.push(`environmentVariables ${repo} ${environment}`)
-				return Promise.resolve(null)
+				return Promise.resolve(options.variables ?? null)
 			},
 			environmentSecretNames: (repo, environment) => {
 				recorded.effects.push(`environmentSecretNames ${repo} ${environment}`)
@@ -379,8 +381,8 @@ describe('the data jurisdiction init proposes', () => {
 		const { output } = await withEnvFile(() => runInit(input, collaborators))
 		expect(recorded.scaffolds).toEqual([])
 		expect(output).toContain("will keep the installation's data in `eu`")
-		expect(output).toContain(`workers-logs, until ${until}, by ops@example.com: ${logs.reason}`)
-		expect(output).toContain(`email:resend, until ${until}, by ops@example.com: Sends the mail.`)
+		expect(output).toContain(`workers-logs, until ${until}, by the operator who ran fabrika platform init: ${logs.reason}`)
+		expect(output).toContain(`email:resend, until ${until}, by the operator who ran fabrika platform init: Sends the mail.`)
 	})
 
 	test('ends a year from the run by default, and names the choice only when the operator made one', async () => {
@@ -398,13 +400,31 @@ describe('the data jurisdiction init proposes', () => {
 	test('says that the logs may lie outside the EU and what the end of the exception does', async () => {
 		const stated: DataJurisdictionSetting = { jurisdiction: 'eu', exceptions: [{ ...logs, by: 'b', until }] }
 		const { output } = await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), recorder({ stated }).collaborators))
-		expect(output).toContain(`Workers logs are on until ${until}, and they may lie outside the EU`)
+		expect(output).toContain(`Workers logs are on, under an exception until ${until}, and they may lie outside the EU`)
 		expect(output).toContain('After its last day a deploy that needs it is refused')
 	})
 
-	test('an existing installation hears nothing of one it did not ask for, and of a missing mail exception when it has one', async () => {
-		const quiet = await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), recorder({ exists: true }).collaborators))
-		expect(quiet.output).not.toContain('data-jurisdiction.json')
+	test('an exception that ended is the operator to act on, before a run the deploy would refuse', async () => {
+		const stated: DataJurisdictionSetting = { jurisdiction: 'eu', exceptions: [{ ...logs, by: 'b', until: '2020-01-01' }] }
+		const { output } = await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), recorder({ stated }).collaborators))
+		expect(output).toContain('OPERATOR ACTION — the deploy is refused until')
+		expect(output).toContain('workers-logs ended on 2020-01-01')
+	})
+
+	test('a repository prepared before the first init is a new installation, and one whose Environment holds anything is not', async () => {
+		const prepared = recorder({ exists: true })
+		const { output } = await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), prepared.collaborators))
+		expect(output).toContain('--data-jurisdiction=none declines it.')
+		expect(prepared.recorded.scaffolds[0]?.dataJurisdiction.newInstallation).toBe(true)
+
+		const existing = recorder({ exists: true, variables: { FABRIKA_CLOUDFLARE_NAMES: 'fabrika' } })
+		const quiet = await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), existing.collaborators))
+		expect(quiet.output).not.toContain("will keep the installation's data")
+		expect(quiet.output).toContain('--data-jurisdiction=eu states one')
+		expect(existing.recorded.scaffolds[0]?.dataJurisdiction.newInstallation).toBe(false)
+	})
+
+	test('an existing installation hears of a missing mail exception when it has the file', async () => {
 		const input = parse([...required('--email-provider=resend', '--email-from=ops@example.com'), '--yes'], {
 			...CREDENTIALS,
 			FABRIKA_EMAIL_RESEND_API_KEY: 'k',
@@ -431,6 +451,8 @@ describe('Cloudflare init flow', () => {
 			'findZone errors.example.com',
 			'environmentVariables acme/fabrika-platform acme',
 			'repositoryExists acme/fabrika-platform',
+			'environmentVariables acme/fabrika-platform acme',
+			'environmentSecretNames acme/fabrika-platform acme',
 			'scaffold',
 			'configureEnvironment',
 			'triggerWorkflow acme/fabrika-platform',

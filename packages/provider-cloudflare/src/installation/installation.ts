@@ -11,6 +11,7 @@ import type { InstallationCli, InstallationCommand } from '@fabrika/provider-con
 import { resolve } from 'node:path'
 import { parseCloudflareArgs, platformComponents } from '../cli-args'
 import { deployCloudflareConfig } from '../command'
+import { printDeployResult } from '../deploy-result'
 import { cloudflareEmailProviders } from '../email'
 import { NAME_PREFIX_ENV, parseNamePrefix, platformNames } from '../platform-names'
 import type { PlatformIamTarget } from '../provider'
@@ -133,7 +134,7 @@ const deployPlatform = async (argv: readonly string[], forceDryRun: boolean): Pr
 				...(stateNamespace === undefined || stateNamespace === '' ? {} : { stateNamespace }),
 				stateNamespaces: names.stateNamespaces,
 			})
-			console.info(`${result.appId} → ${result.env}: ${result.status}`)
+			printDeployResult(result)
 			if (result.status === 'failed') {
 				throw new Error(`${component.label} deployment failed`)
 			}

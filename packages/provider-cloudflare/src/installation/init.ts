@@ -50,6 +50,7 @@ import {
 	type DataJurisdictionInForce,
 	type DataJurisdictionSetting,
 	EXCEPTION_WARNING_DAYS,
+	exceptionState,
 	WORKERS_LOGS,
 } from '../data-jurisdiction'
 import { NAME_PREFIX_ENV, parseNamePrefix, PLATFORM_NAMES_ENV, type PlatformNameScheme, platformNameScheme } from '../platform-names'
@@ -57,7 +58,7 @@ import { CLOSE_HATCH_TITLE, closeHatchLines, cloudflareAdminCommand } from './ad
 import { type CfAccount, type CfZone, findZone, listAccounts, selectAccount, verifyToken } from './cloudflare'
 import { envPath, fromEnv, openEnvFile, persistEnv, resumedFromEnvFile } from './envfile'
 import { type InitInput, NAME_PREFIX_FLAG, parseInitAccount, parseInitArgs, PLACEHOLDER_OIDC_CLIENT_ID, rerunCommand } from './init-options'
-import { readFabrikaRef, type ScaffoldInput, scaffoldPlatformRepo, type ScaffoldResult } from './scaffold'
+import { readFabrikaRef, type ScaffoldInput, scaffoldPlatformRepo, type ScaffoldResult, statesJurisdiction } from './scaffold'
 
 /** Everything collected before the scaffold + environment write. */
 export interface Collected {
@@ -152,7 +153,8 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 	step('Scaffold the platform repository')
 	const exists = await effects.repositoryExists(collected.platformRepo)
 	const setting = proposedJurisdiction(input)
-	if (input.dataJurisdiction === undefined ? !exists : input.dataJurisdiction !== 'none') {
+	const newInstallation = await isNewInstallation(input, collected.platformRepo, effects)
+	if (statesJurisdiction(input.dataJurisdiction, newInstallation)) {
 		info(`${DATA_JURISDICTION_FILE} will keep the installation's data in \`${setting.jurisdiction}\`, unless the repository has one already.`)
 		for (const { resource, reason, by, until } of setting.exceptions) info(`Its exception ${resource}, until ${until}, by ${by}: ${reason}`)
 		if (input.dataJurisdiction === undefined) info('--data-jurisdiction=none declines it.')
@@ -168,7 +170,12 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 		repo: collected.platformRepo,
 		account: collected.account,
 		dir: input.checkout,
-		dataJurisdiction: { setting, ...(input.dataJurisdiction === undefined ? {} : { chosen: input.dataJurisdiction }) },
+		dataJurisdiction: {
+			setting,
+			newInstallation,
+			...(input.dataJurisdiction === undefined ? {} : { chosen: input.dataJurisdiction }),
+			...(input.jurisdictionExceptionsUntil === undefined ? {} : { exceptionsUntil: input.jurisdictionExceptionsUntil }),
+		},
 	})
 	reportJurisdiction(dataJurisdiction, mailException(input), dir)
 
@@ -223,6 +230,16 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 	})
 }
 
+/** Whether the installation's GitHub Environment holds nothing yet: a repository may be prepared before its first `init`. */
+async function isNewInstallation(
+	{ account }: Pick<InitInput, 'account'>,
+	repo: string,
+	effects: Pick<InitEffects, 'environmentVariables' | 'environmentSecretNames'>,
+): Promise<boolean> {
+	const variables = await effects.environmentVariables(repo, account)
+	return Object.keys(variables ?? {}).length === 0 && (await effects.environmentSecretNames(repo, account)).length === 0
+}
+
 /** The exception the installation's mail provider needs; undefined without one. */
 const mailException = ({ email }: Pick<InitInput, 'email'>): string | undefined =>
 	email.kind === 'none' ? undefined : `email:${email.variables.get('FABRIKA_EMAIL_PROVIDER') ?? ''}`
@@ -232,7 +249,7 @@ const YEAR_MS = 365 * 86_400_000
 /** What a new installation states: `eu`, with an exception for each part of a default installation that may lie outside. */
 const proposedJurisdiction = (input: InitInput): DataJurisdictionInForce => {
 	const accepted = {
-		by: input.bootstrapAdmins[0] ?? 'the operator who ran fabrika platform init',
+		by: 'the operator who ran fabrika platform init',
 		until: input.jurisdictionExceptionsUntil ?? new Date(Date.now() + YEAR_MS).toISOString().slice(0, 10),
 	}
 	const mail = mailException(input)
@@ -247,20 +264,32 @@ const proposedJurisdiction = (input: InitInput): DataJurisdictionInForce => {
 
 /** Says what the repository's jurisdiction means for the logs and the mail, and what the end of an exception does. */
 function reportJurisdiction(stated: DataJurisdictionSetting | undefined, mail: string | undefined, dir: string): void {
-	if (stated === undefined || stated.jurisdiction === null) return
+	if (stated === undefined) {
+		info(`The repository has no ${DATA_JURISDICTION_FILE}, so nothing holds the data in a jurisdiction. --data-jurisdiction=eu states one.`)
+		return
+	}
+	if (stated.jurisdiction === null) return
+	const now = new Date()
+	const ended = stated.exceptions.filter((exception) => exceptionState(exception, now) === 'ended')
 	const find = (resource: string) => stated.exceptions.find((exception) => exception.resource === resource)
 	info(`${DATA_JURISDICTION_FILE} keeps the data in \`${stated.jurisdiction}\`. Traces are off under it.`)
 	const logs = find(WORKERS_LOGS)
 	info(
 		logs === undefined
 			? `Workers logs are off: the file holds no exception ${WORKERS_LOGS}.`
-			: `Workers logs are on until ${logs.until}, and they may lie outside the EU: Cloudflare keeps them in no jurisdiction.`,
+			: `Workers logs are on, under an exception until ${logs.until}, and they may lie outside the EU: Cloudflare keeps them in no jurisdiction.`,
 	)
 	if (stated.exceptions.length > 0) {
 		info(
-			`Every deploy warns from ${EXCEPTION_WARNING_DAYS} days before an exception ends. After its last day a deploy that needs it is refused, `
+			`A deploy that needs an exception warns from ${EXCEPTION_WARNING_DAYS} days before it ends. After its last day a deploy that needs it is refused, `
 				+ 'until a commit gives it a later day or deletes it. What runs keeps running, and keeps its logs.',
 		)
+	}
+	if (ended.length > 0) {
+		action(`OPERATOR ACTION — the deploy is refused until ${DATA_JURISDICTION_FILE} no longer relies on an exception that ended`, [
+			...ended.map(({ resource, until }) => `${resource} ended on ${until}: give it a later day, or delete it.`),
+			`Commit and push the change (${dir}).`,
+		])
 	}
 	if (mail !== undefined && find(mail) === undefined) {
 		action(`OPERATOR ACTION — the deploy refuses the mail provider without an exception in ${DATA_JURISDICTION_FILE}`, [

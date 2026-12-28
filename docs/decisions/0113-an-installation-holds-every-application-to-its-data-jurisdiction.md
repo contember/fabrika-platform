@@ -66,8 +66,8 @@ The installation's own repository, the one `fabrika platform init` generates, ge
 
 - `data-jurisdiction.json` is a file and not a variable, because a file has a history: who allowed what, when, and who
   reviewed it.
-- **A new installation on Cloudflare states `eu`.** `init` writes the file into a new repository, unless
-  `--data-jurisdiction=none` declines it. Moving data in later costs a move for each store; leaving `eu` costs one line.
+- **A new installation on Cloudflare states `eu`.** `init` writes the file for an installation whose GitHub
+  Environment holds nothing yet, unless `--data-jurisdiction=none` declines it. Moving data in later costs a move for each store; leaving `eu` costs one line.
   An existing installation is never given the file unasked, because its stores lie outside and every deploy would be
   refused. There `--data-jurisdiction=eu` writes it.
 - **`init` proposes two exceptions with it,** each with a reason and an end a year away: `workers-logs`, and
@@ -80,7 +80,7 @@ The installation's own repository, the one `fabrika platform init` generates, ge
 - **It fails closed.** An unknown value, an unknown field, or an exception that names nothing the platform knows fails
   the stage or the deploy that meets it.
 - **An exception carries a reason, an author and an end date.** All three are required. From 30 days before the date
-  every deploy and the console warn. After it, the deploy is refused. Extending it is one reviewed commit, so an urgent
+  every deploy that needs it and the console warn. After it, the deploy is refused. Extending it is one reviewed commit, so an urgent
   fix is not stuck behind a move, and a lasting need such as logs is looked at again whenever its date comes. So the
   logs never go off by themselves: what runs keeps its logs past the date, and only a commit that deletes the exception
   turns them off, at the next deploy.
@@ -179,8 +179,9 @@ application's data. And the list lags behind the writes, so a check right after 
 - **An older platform** sends nothing, and the framework reads that as no jurisdiction. It cannot refuse to start,
   because that would stop an application which upgraded before its platform, on an installation that never heard of the
   setting. So **the platform of an installation in `eu` never goes back below 0.9.0-dev.114**, the first release that
-  knows the setting. Nothing stops an operator who does it, because the older release cannot be changed:
-  - Its workflow passes. It ignores the file, binds the platform's buckets without the jurisdiction, and `wrangler deploy`
+  knows the setting. The installation's workflow refuses such a pin when the file is there. A
+  workflow generated before 0.9.0-dev.116 does not, until `init` refreshes it, and the older release cannot be changed:
+  - Its stages pass. The release ignores the file, binds the platform's buckets without the jurisdiction, and `wrangler deploy`
     creates each missing one: new, empty and outside. In the trial that made three, for run logs, copies of mail and
     Operations payloads, and the runner's container lost its constraint. The databases stay the ones in `eu`.
   - An application last deployed under `eu` is stopped only by accident: Control reads the access document of the last

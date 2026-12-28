@@ -119,6 +119,25 @@ jobs:
             exit 1
           fi
 
+      # A release before 0.9.0-dev.114 does not know data-jurisdiction.json: it would pass and create stores outside.
+      - name: Refuse a release that ignores the data jurisdiction
+        env:
+          PINNED_REF: ${{ steps.ref.outputs.fabrika }}
+        run: |
+          if [ ! -f data-jurisdiction.json ]; then
+            exit 0
+          fi
+          version="$(node -p "require('./fabrika-platform/packages/provider-cloudflare/package.json').version")"
+          if ! node -e '
+            const [, major, minor, patch, dev] = /^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-dev\.([0-9]+))?$/.exec(process.argv[1]) ?? []
+            const knows = Number(major) > 0 || Number(minor) > 9 || (Number(minor) === 9 && (Number(patch) > 0 || dev === undefined || Number(dev) >= 114))
+            process.exit(major !== undefined && knows ? 0 : 1)
+          ' "$version"; then
+            echo "fabrika-platform@$PINNED_REF is version $version, which ignores data-jurisdiction.json and would create stores outside it." >&2
+            echo "Pin 0.9.0-dev.114 or newer in fabrika.ref." >&2
+            exit 1
+          fi
+
       - name: Install fabrika
         working-directory: fabrika-platform
         run: bun install --frozen-lockfile
