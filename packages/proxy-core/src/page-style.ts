@@ -951,6 +951,7 @@ dialog button.danger.strong {
 
 /* Fixed words in a table cell or beside a field: they keep their line, and the column beside them gives way. */
 main.workspace button {
+	max-width: none;
 	white-space: nowrap;
 }
 
