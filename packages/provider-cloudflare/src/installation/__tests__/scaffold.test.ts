@@ -380,12 +380,25 @@ describe('the data jurisdiction guard of the workflow', () => {
 	}
 
 	test('refuses a release that does not know the file, and only then', async () => {
-		for (const version of ['0.8.2', '0.9.0-dev.113', '0.9.0-dev.9', 'unknown']) {
+		for (const version of ['0.8.2', '0.9.0-dev.113', '0.9.0-dev.113.2', '0.9.0-dev.9', 'unknown', '']) {
 			const { exitCode, stderr } = await runGuard(version, true)
 			expect({ version, exitCode }).toEqual({ version, exitCode: 1 })
 			expect(stderr).toContain('Pin 0.9.0-dev.114 or newer')
 		}
-		for (const version of ['0.9.0-dev.114', '0.9.0-dev.200', '0.9.0', '0.9.1-dev.1', '0.10.0', '1.0.0']) {
+		const knowing = [
+			'0.9.0-dev.114',
+			'0.9.0-dev.114.1',
+			'0.9.0-dev.115.1',
+			'0.9.0-dev.200',
+			'0.9.0-rc.1',
+			'0.9.0',
+			'0.9.1-dev.1',
+			'0.10.0-alpha.1',
+			'0.10.0',
+			'1.0.0-rc.1',
+			'1.0.0',
+		]
+		for (const version of knowing) {
 			expect({ version, exitCode: (await runGuard(version, true)).exitCode }).toEqual({ version, exitCode: 0 })
 		}
 		expect((await runGuard('0.8.2', false)).exitCode).toBe(0)

@@ -61,9 +61,9 @@ const defaultScaffoldEffects: SidecarScaffoldEffects = {
 	probeProtection: (repo) => probeSidecarBranchProtection(repo),
 }
 
-/** True when the staged tree has changes to commit (`git diff --cached --quiet` exits 1 on drift). */
-async function hasStagedChanges(effects: SidecarScaffoldEffects, dir: string): Promise<boolean> {
-	return (await effects.probe({ command: 'git', args: ['diff', '--cached', '--quiet'], cwd: dir })) !== 0
+/** True when a scaffold file has staged changes to commit (`git diff --cached --quiet` exits 1 on drift). */
+async function hasStagedChanges(effects: SidecarScaffoldEffects, { dir, files }: SidecarScaffoldInput): Promise<boolean> {
+	return (await effects.probe({ command: 'git', args: ['diff', '--cached', '--quiet', '--', ...files], cwd: dir })) !== 0
 }
 
 /**
@@ -92,11 +92,12 @@ async function updateExisting(input: SidecarScaffoldInput, effects: SidecarScaff
 	}
 	await input.materialize(dir)
 	await effects.run({ command: 'git', args: ['add', ...input.files], cwd: dir })
-	if (!(await hasStagedChanges(effects, dir))) {
+	if (!(await hasStagedChanges(effects, input))) {
 		ok('Sidecar repository already up to date (no scaffold drift).')
 		return { dir, created: false, branchProtection: await effects.probeProtection(repo) }
 	}
-	await effects.run({ command: 'git', args: ['commit', '-m', REFRESH_SCAFFOLD_COMMIT_MESSAGE], cwd: dir })
+	// Limited to the scaffold's files: whatever else the operator has staged stays staged.
+	await effects.run({ command: 'git', args: ['commit', '-m', REFRESH_SCAFFOLD_COMMIT_MESSAGE, '--', ...input.files], cwd: dir })
 	await effects.run({ command: 'git', args: ['push'], cwd: dir })
 	ok('Sidecar repository scaffold updated + pushed.')
 	return { dir, created: false, branchProtection: await effects.probeProtection(repo) }

@@ -102,8 +102,8 @@ function emailProviderVariablesList(): string {
 export const statesJurisdiction = (chosen: DataJurisdictionChoice | undefined, newInstallation: boolean): boolean =>
 	chosen === undefined ? newInstallation : chosen !== 'none'
 
-const isTracked = async (dir: string, file: string): Promise<boolean> =>
-	(await probe({ command: 'git', args: ['ls-files', '--error-unmatch', file], cwd: dir })) === 0
+const isCommitted = async (dir: string, file: string): Promise<boolean> =>
+	(await probe({ command: 'git', args: ['cat-file', '-e', `HEAD:${file}`], cwd: dir })) === 0
 
 const isEdited = async (dir: string, file: string): Promise<boolean> =>
 	(await probe({ command: 'git', args: ['diff', '--quiet', 'HEAD', '--', file], cwd: dir })) !== 0
@@ -176,8 +176,8 @@ export async function scaffoldPlatformRepo(input: ScaffoldInput, effects?: Sidec
 		materialize: async (dir) => {
 			stated = await materializePlatformScaffold(dir, input.account, input.dataJurisdiction)
 			if (stated === undefined) return
-			// Untracked, this run wrote it, or one that stopped before its commit. An edit of a tracked one is the operator's to commit.
-			if (!(await isTracked(dir, DATA_JURISDICTION_FILE))) files.push(DATA_JURISDICTION_FILE)
+			// Not committed yet, this run wrote it, or one that stopped before its commit. An edit of a committed one is the operator's to commit.
+			if (!(await isCommitted(dir, DATA_JURISDICTION_FILE))) files.push(DATA_JURISDICTION_FILE)
 			else if (await isEdited(dir, DATA_JURISDICTION_FILE)) {
 				warn(`${DATA_JURISDICTION_FILE} in ${dir} has changes that are not committed; init leaves them, and the workflow does not see them.`)
 			}

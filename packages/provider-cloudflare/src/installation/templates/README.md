@@ -126,7 +126,7 @@ done
 ## Where the data lies
 
 `data-jurisdiction.json` in the root of this repository holds the installation and every application it deploys to one
-place. `fabrika platform init` writes it into a new repository, unless `--data-jurisdiction=none` declines it, and into an
+place. `fabrika platform init` writes it for a new installation, unless `--data-jurisdiction=none` declines it, and for an
 existing one only with `--data-jurisdiction=eu`. Every stage reads it:
 
 ```json

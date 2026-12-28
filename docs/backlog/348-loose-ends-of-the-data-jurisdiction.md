@@ -19,6 +19,9 @@ found in the code and in texts. Effort: S.
 - The help of `fabrika control` (`packages/cli/src/control.ts`, `--installation-id=none`) and the console's forms for a new
   application (`routes/apps/new.tsx`, `BuilderApplicationSelection.tsx`) offer a public repository without a GitHub App.
   They do not say that an installation on Cloudflare refuses it.
+- When `fabrika platform init` commits the scaffold and its `git push` fails, the next run finds no drift, says "already up
+  to date" and never pushes (`updateExisting` in `packages/installation-init/src/scaffold.ts`, every provider). Under a new
+  jurisdiction the workflow then runs without the file.
 
 ## Approach / acceptance
 
@@ -26,6 +29,7 @@ found in the code and in texts. Effort: S.
   that says to delete it.
 - The console's list and the reference name the same gaps.
 - The three texts name Cloudflare as the exception.
+- A run that finds no drift pushes the commits an earlier run could not, and a test shows it.
 
 ## Touch points
 
