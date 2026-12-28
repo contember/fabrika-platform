@@ -41,11 +41,14 @@
 	   lighter than the floor in dark, inside a thin line. A recess or a tile is the quiet grey for what has to
 	   read as one piece (a chip, a note, an unfolded row). */
 	--floor: light-dark(color-mix(in srgb, var(--neutral-fill) 4%, var(--white)), var(--black));
-	--recess: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 8%, var(--black)));
-	--plate: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 5%, var(--black)));
-	--plate-raised: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 9%, var(--black)));
-	--tile: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 8%, var(--black)));
-	--tile-hover: light-dark(color-mix(in srgb, var(--neutral-fill) 9%, var(--white)), color-mix(in srgb, var(--neutral-fill) 10%, var(--black)));
+	--recess: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 5.5%, var(--black)));
+	--plate: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 2.4%, var(--black)));
+	--plate-raised: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 7%, var(--black)));
+	--tile: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 5.5%, var(--black)));
+	--tile-hover: light-dark(color-mix(in srgb, var(--neutral-fill) 9%, var(--white)), color-mix(in srgb, var(--neutral-fill) 7.5%, var(--black)));
+	/* The strip of a table's column heads: the page's own tint on the white card in light, a step lighter than the card in
+	   dark. Opaque, because rows slide under it. */
+	--strip: light-dark(var(--floor), color-mix(in srgb, var(--neutral-fill) 5%, var(--black)));
 	/* The same tint laid over whatever is under it, for what lies on the floor and on a plate alike: a hovered row or a
 	   quiet badge, and what is chosen (the rail's current item, a filter, a palette row). Never a rule token: rules are
 	   mixed from the ink's neutral, which as a fill is a plain grey beside the tinted surfaces. In light the tint is
@@ -57,6 +60,7 @@
 	/* ── Rules: separation, weakest to strongest ───────────────────────────── */
 	--rule-soft: color-mix(in srgb, var(--neutral-ink) 8%, transparent);
 	--rule: light-dark(color-mix(in srgb, var(--neutral-ink) 13%, transparent), color-mix(in srgb, var(--neutral-ink) 14%, transparent));
+	--strip-rule: color-mix(in srgb, var(--neutral-ink) 18%, transparent);
 	--rule-strong: light-dark(color-mix(in srgb, var(--neutral-ink) 28%, transparent), color-mix(in srgb, var(--neutral-ink) 30%, transparent));
 	--rule-focus: light-dark(color-mix(in srgb, var(--brand) 26%, transparent), color-mix(in srgb, var(--blueprint) 40%, transparent));
 
@@ -89,11 +93,11 @@
 	--wash-stop: light-dark(rgba(191, 47, 47, 0.09), rgba(244, 115, 111, 0.14));
 
 	/* ── Controls get their own tokens, tuned apart from layout surfaces ───── */
-	--control: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 7%, var(--black)));
+	--control: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 5%, var(--black)));
 	--control-rule: color-mix(in srgb, var(--neutral-ink) 26%, transparent);
 	/* A field has only its border to show where it is, so the border reads at 3:1; a button has its words. */
 	--field-rule: light-dark(color-mix(in srgb, var(--neutral-ink) 51%, transparent), color-mix(in srgb, var(--neutral-ink) 38%, transparent));
-	--control-hover: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 12%, var(--black)));
+	--control-hover: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 9%, var(--black)));
 
 	/* ── The rail: the page's own floor, a hairline between them ───────────── */
 	--rail: var(--floor);
@@ -115,8 +119,11 @@
 	--s-5: 1.5rem;
 	--s-6: 2rem;
 	--s-7: 3rem;
-	/* Between two sections of a page. */
-	--s-section: 1.75rem;
+	/* Between two sections of a page, and between the page's head and the first of them. */
+	--s-section: 2.875rem;
+	--s-head: 1.875rem;
+	/* A table's column heads, which stay under the page's folded head while the table scrolls. */
+	--strip-h: 2.25rem;
 	/* Between two cards side by side or under each other, and what a card keeps clear inside its edge. */
 	--card-gap: 0.75rem;
 	--card-pad: 1rem;
@@ -175,6 +182,11 @@ html,
 body {
 	margin: 0;
 	padding: 0;
+}
+
+/* What is scrolled to or takes the focus stops below the page's folded head (`useFoldedHead`) and a table's head. */
+html {
+	scroll-padding-top: calc(var(--page-head-h, 0px) + var(--strip-h) + var(--s-2));
 }
 
 body {
@@ -296,7 +308,7 @@ p a:not(.btn) {
 }
 
 /* A hint that introduces a table or a list keeps the distance a section's note does. */
-.hint + :is(.table-wrap, .change-list) {
+.hint + :is(.table-wrap, .change-list, .role-list) {
 	margin-top: var(--s-3);
 }
 
@@ -846,7 +858,7 @@ button.account-item:hover:not(:disabled) {
 	z-index: 10;
 	/* Half the space under it is its own padding, so the work sliding under a head that has not folded yet passes
 	   below a margin of floor, not right under its last line. */
-	margin: 0 calc(var(--gutter) * -1) var(--s-4);
+	margin: 0 calc(var(--gutter) * -1) calc(var(--s-head) - var(--s-3));
 	padding: 0 var(--gutter) var(--s-3);
 	background: var(--floor);
 }
@@ -861,19 +873,22 @@ button.account-item:hover:not(:disabled) {
 	flex-direction: column;
 	justify-content: center;
 	min-height: var(--shell-bar);
-	margin-bottom: calc(var(--s-4) + var(--fold-gap, 0px));
+	margin-bottom: calc(var(--s-head) - var(--s-3) + var(--fold-gap, 0px));
 	padding-block: var(--s-2);
 }
 
-/* The work slides under the head through a short fade rather than against a hard edge, folded or not; at the top of
-   the page the fade lies over the head's own margin, where there is nothing to fade. */
-.workspace > .page-head:first-child::after {
+/* The work slides under the folded head through a short fade rather than against a hard edge. It belongs to the workspace,
+   not to the head, so that a table's head (`--strip`) can stand above the fade and still pass under the page's head. It
+   takes no room: its margin gives back its height and what the page head's own negative margin, which collapses with it,
+   would have given. */
+.workspace:has(> .page-head:first-child)::before {
 	content: '';
-	position: absolute;
-	top: 100%;
-	left: 0;
-	right: 0;
+	display: block;
+	position: sticky;
+	top: var(--page-head-h, 0px);
+	z-index: 8;
 	height: var(--s-4);
+	margin: 0 calc(var(--gutter) * -1) calc((var(--s-4) + var(--workspace-top)) * -1);
 	background: linear-gradient(var(--floor), transparent);
 	pointer-events: none;
 }
@@ -957,12 +972,23 @@ section {
 	margin-block: var(--s-section);
 }
 
+/* What a page is narrowed by (an application, an environment) belongs to its head. */
+:is(.filters, .filter-group, .toolbar) + section {
+	margin-top: var(--s-head);
+}
+
+/* A form on the floor and the table it fills are two parts of the page. */
+.panel.form + .table-wrap {
+	margin-top: var(--s-section);
+}
+
 /* A line that stands in for a section (what could not be read) belongs to what is above it. */
 section + p.muted {
 	margin-top: calc(var(--s-4) - var(--s-section));
 }
 
 /* The first block under the page head already has the head's margin above it. */
+:is(.page-head, .page-tabs) + :is(section, .board, .danger-zone),
 .workspace > section:first-child,
 .workspace > *:first-child > section:first-child {
 	margin-top: 0;
@@ -1013,6 +1039,11 @@ section + p.muted {
 	align-items: center;
 	gap: var(--s-2);
 	margin-top: var(--s-4);
+}
+
+/* With nowhere to page to it takes no room. */
+.pager:not(:has(> :not(.pull))) {
+	display: none;
 }
 
 .pager .pull {
@@ -1306,12 +1337,8 @@ button.search-clear:hover:not(:disabled) {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 0 var(--s-5);
-	margin-bottom: var(--s-5);
+	margin-bottom: var(--s-head);
 	border-bottom: 1px solid var(--rule);
-}
-
-.page-tabs + section {
-	margin-top: 0;
 }
 
 .page-tabs a {
@@ -1444,9 +1471,24 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 }
 
 /* The one surface under a heading: rows of data, or a group one acts on. Never inside another one. Its edge stands on
-   the page's outer edge, with the title and the headings; what lies on it starts `--card-pad` inside. */
+   the page's outer edge, with the title and the headings; what lies on it starts `--card-pad` inside. Every list and
+   group of the console takes its card from this rule, so whether they have one is decided here. */
 .sheet,
 .table-wrap,
+.feed,
+.user-access-list:not(:empty),
+.user-timeline:not(:empty),
+.rule-group,
+.role-list,
+.self-admin,
+.empty-panel,
+.welcome,
+.namespace-signature,
+.source-linking,
+.source-chain,
+.source-checkpoint,
+.ops-trace-line,
+.ops-exception,
 .card > .card-body:not(.flush) {
 	border: 1px solid var(--rule);
 	border-radius: var(--r-2);
@@ -1532,8 +1574,9 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 	white-space: nowrap;
 }
 
+/* Its list is the card, so a line of words in its place (nothing here, not read) stands on the floor. */
 .card-body.flush {
-	padding-top: var(--s-2);
+	padding-top: var(--s-3);
 }
 
 .card-body > .hint:first-child {
@@ -1684,7 +1727,7 @@ a.instrument:hover .instrument-value {
 	justify-content: space-between;
 	align-items: center;
 	gap: 16px;
-	margin-bottom: var(--s-4);
+	margin-bottom: var(--s-head);
 }
 
 .ov-head-actions {
@@ -1873,21 +1916,9 @@ a.instrument:hover .instrument-value {
 	font-size: var(--t-base);
 }
 
-.ov-app-table th {
-	padding: 8px 12px;
-	text-align: left;
-	background: none;
-	font-size: var(--t-xs);
-	font-weight: 400;
-	color: var(--ink-3);
-	border: none;
-}
-
 .ov-app-table td {
 	height: auto;
 	padding: 6px 12px;
-	border: 0;
-	border-top: 1px solid var(--rule-soft);
 	vertical-align: baseline;
 }
 
@@ -2249,7 +2280,6 @@ a.instrument:hover .instrument-value {
 	.ov-page-head {
 		flex-wrap: wrap;
 		gap: 16px;
-		margin-bottom: 24px;
 	}
 	.ov-head-actions {
 		width: 100%;
@@ -2289,7 +2319,7 @@ a.instrument:hover .instrument-value {
 	grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
 	gap: var(--s-section) var(--card-gap);
 	align-items: start;
-	margin-top: var(--s-4);
+	margin-top: var(--s-section);
 }
 
 .board-col {
@@ -2320,11 +2350,8 @@ td a.external-url code {
    button. */
 .welcome {
 	max-width: 56rem;
-	margin: 0 0 16px;
-	padding: var(--s-5);
-	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
-	background: var(--plate);
+	margin: 0 0 var(--s-section);
+	padding: var(--card-pad);
 	color: var(--ink-2);
 }
 
@@ -2415,13 +2442,19 @@ td a.external-url code {
 .feed {
 	display: flex;
 	flex-direction: column;
+	overflow: hidden;
+}
+
+/* The list cuts what passes its corners, so a row's focus ring stays inside it. */
+a.feed-row:focus-visible {
+	outline-offset: -2px;
 }
 
 .feed-row {
 	display: flex;
 	align-items: center;
 	gap: var(--s-3);
-	padding: 0.5rem var(--s-4);
+	padding: 0.5rem calc(var(--card-pad) - 1px);
 	border-top: 1px solid var(--rule-soft);
 	min-width: 0;
 	color: inherit;
@@ -2546,10 +2579,7 @@ a.feed-row:hover {
 /* A page whose content is gated on a choice above it (pick an app, pick a namespace). Same anatomy
    as an empty table, on a block with the usual inset so the page doesn't read as broken. */
 .empty-panel {
-	padding: var(--s-4) var(--s-5);
-	border: 1px solid var(--rule);
-	background: var(--plate);
-	border-radius: var(--r-3);
+	padding: calc(var(--card-pad) - 1px);
 }
 
 .empty-panel .empty-state {
@@ -2668,8 +2698,7 @@ label.radio,
 .perm-chip {
 	display: inline-block;
 	margin: 0 var(--s-1) var(--s-1) 0;
-	padding: 0.0625rem 0.375rem;
-	border: 1px solid var(--rule);
+	padding: 0.125rem 0.4375rem;
 	border-radius: var(--r-0);
 	background: var(--recess);
 	color: var(--ink-2);
@@ -2924,7 +2953,7 @@ button.icon-btn:hover:not(:disabled) {
 	display: flex;
 	align-items: center;
 	gap: var(--s-4);
-	margin-top: var(--s-6);
+	margin-top: var(--s-section);
 	padding: var(--s-3) calc(var(--card-pad) - 1px);
 	border: 1px solid var(--rule);
 	border-radius: var(--r-2);
@@ -3147,7 +3176,6 @@ code + .badge {
 .badge-muted {
 	background: var(--recess);
 	color: var(--ink-3);
-	border-color: var(--rule);
 }
 
 /* ── Tables ────────────────────────────────────────────────────────────────── */
@@ -3187,9 +3215,27 @@ code + .badge {
 	}
 }
 
-/* Inside a surface or a dialog the boundary is already there, and an empty table is a line of words, not a box. */
-:is(.sheet, .card-body:not(.flush), .modal, .rule-group, .user-access-item, .decision-plate, td) .table-wrap,
-.table-wrap.bare,
+/* A table that fits its box (`lib/table-frame.ts`) has nothing to scroll, and its head stays under the page's folded head
+   while its rows pass. `clip` keeps the card's rounded corners and, unlike `hidden`, is no scroller for the head to stick
+   to. A wider table keeps its sideways scroll, which would catch the head, so there it scrolls away with the rows. */
+:is(.table-wrap, .ov-table-scroll)[data-fits] {
+	--strip-position: sticky;
+	--strip-top: var(--page-head-h, 0px);
+	overflow: clip;
+	animation: none;
+}
+
+/* Inside a surface or a dialog the boundary is already there, and an empty table is a line of words, not a box. The
+   strip of its heads starts and ends with the box's text, and stays where it is. */
+:is(.sheet, .card-body:not(.flush), .modal, .rule-group, .role-list, .user-access-item, .decision-plate, td) .table-wrap {
+	--cell-inset: var(--s-3);
+	--strip-position: relative;
+	--strip-top: auto;
+	border: none;
+	border-radius: var(--r-0);
+	background: none;
+}
+
 .table-wrap:has(> table > tbody > tr:only-child > td.empty) {
 	--cell-inset: 0px;
 	border: none;
@@ -3225,9 +3271,22 @@ tr:has(> td > :is(.cell-stack, .app-env-states)) > td {
 	vertical-align: baseline;
 }
 
-/* A quiet button that ends a row: its words stand on the table's right edge. */
-td:last-child > button.ghost.small:last-child {
+/* A quiet button that ends a row (one without a border): its words stand on the edge the row's text does. The rules weigh
+   nothing, so a phone's layout, where the button fills its row, takes the margin back. */
+:where(:is(td:last-child, .search-aside, .registry-client-head) > button.ghost.small:last-child),
+:where(
+	:is(td:last-child, td:last-child > .row-actions, .user-item-row, .user-item-actions, .section-head) > button.danger.small:not(.strong):last-child
+) {
 	margin-right: calc(-0.4375rem - 1px);
+}
+
+:where(:is(td:last-child, .danger-zone) > button.danger:not(.strong, .small):last-child) {
+	margin-right: calc(-0.75rem - 1px);
+}
+
+/* The same on the left, where one starts a line of its own. */
+:where(.user-password-actions > .user-item-actions > button.danger:not(.strong):first-child) {
+	margin-left: calc(-0.75rem - 1px);
 }
 
 /* What a cell says second is a step smaller than what it says first. */
@@ -3297,10 +3356,7 @@ tr:has(> td > .policy-summary) > :is(th, td) {
 }
 
 .rule-group {
-	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
-	background: var(--plate);
-	padding: var(--s-2) var(--s-4);
+	padding: var(--s-2) calc(var(--card-pad) - 1px);
 }
 
 .rule-group > summary {
@@ -3397,6 +3453,7 @@ tr:has(> td > .policy-summary) > :is(th, td) {
 .save-dock {
 	position: sticky;
 	bottom: 0;
+	z-index: 10;
 	display: flex;
 	flex-direction: column;
 	gap: var(--s-2);
@@ -3501,12 +3558,20 @@ td.wrap {
 	white-space: nowrap;
 }
 
-/* Column headings are small plain labels in the text face. */
-th {
-	padding-block: var(--s-2);
-	background: none;
+/* Column headings are small muted labels on a strip of their own, over a line firmer than the ones between rows. The line
+   is a shadow, because a collapsed border stays behind when the cell sticks. The strip lies over the rows and over the
+   fade under the page's head, and passes under that head with the end of its table. */
+thead th {
+	position: var(--strip-position, relative);
+	top: var(--strip-top, auto);
+	z-index: 9;
+	height: var(--strip-h);
+	padding-block: 0;
+	border-bottom: none;
+	background: var(--strip);
+	box-shadow: inset 0 -1px 0 var(--strip-rule);
 	font-size: var(--t-xs);
-	font-weight: 400;
+	font-weight: 600;
 	color: var(--engrave);
 	white-space: nowrap;
 }
@@ -3613,8 +3678,6 @@ tr.row-link:has(a.row-link-target:focus-visible) > td {
    than the other cards' marks it as the one place that waits for the reader. */
 .decision-plate {
 	border-color: var(--rule-strong);
-	/* `Decide` scrolls the plate to the top, where the sticky, folded page head would cover its first line. */
-	scroll-margin-top: 5rem;
 }
 
 .decision-plate > .card-body {
@@ -3740,7 +3803,7 @@ tr.row-link:has(a.row-link-target:focus-visible) > td {
 	.table-wrap.stack-narrow > table > tbody > tr > td.row-actions > :is(a, button) {
 		flex: 1;
 		min-height: 2.25rem;
-		margin-left: 0;
+		margin-inline: 0;
 	}
 }
 
@@ -3832,9 +3895,6 @@ td.row-actions > * + * {
 
 .namespace-signature {
 	margin: var(--s-3) 0;
-	background: var(--plate);
-	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
 	overflow: hidden;
 }
 
@@ -4118,11 +4178,8 @@ td.row-actions > * + * {
 .source-chain {
 	display: flex;
 	align-items: stretch;
-	margin: 0 0 var(--s-6);
+	margin: 0 0 var(--card-gap);
 	padding: 0;
-	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
-	background: var(--plate);
 }
 
 .source-chain-segment {
@@ -4153,11 +4210,11 @@ td.row-actions > * + * {
 }
 
 .source-checkpoint {
-	max-width: 52rem;
-	padding: var(--s-5);
-	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
-	background: var(--plate);
+	padding: calc(var(--card-pad) - 1px);
+}
+
+.source-chain + .source-checkpoint {
+	margin-top: 0;
 }
 
 .source-checkpoint > p {
@@ -4223,16 +4280,28 @@ td.row-actions > * + * {
 	gap: var(--s-2);
 }
 
-/* The owner's link sits under the setup's own actions, set apart by a rule; so does each App's account linking. */
 .source-handoff,
 .source-linking {
 	display: flex;
 	flex-direction: column;
 	align-items: flex-start;
 	gap: var(--s-2);
+}
+
+/* The owner's link sits under the setup's own actions, set apart by a rule. */
+.source-handoff {
 	margin-top: var(--s-4);
 	padding-top: var(--s-4);
 	border-top: 1px solid var(--rule);
+}
+
+/* A card per App. */
+.source-linking {
+	padding: calc(var(--card-pad) - 1px);
+}
+
+.source-linking + .source-linking {
+	margin-top: var(--card-gap);
 }
 
 .source-handoff-mint {
@@ -4253,7 +4322,6 @@ td.row-actions > * + * {
 }
 
 .source-notice {
-	max-width: 52rem;
 	margin: 0 0 var(--s-4);
 }
 
@@ -4640,17 +4708,14 @@ td.numeric {
 .ops-occurrence {
 	display: flex;
 	flex-direction: column;
-	gap: var(--s-4);
+	gap: var(--card-gap);
 }
 
 .ops-trace-line {
 	display: flex;
 	justify-content: space-between;
 	gap: var(--s-4);
-	padding: var(--s-3) var(--s-4);
-	border: 1px solid var(--rule);
-	border-radius: var(--r-2);
-	background: var(--recess);
+	padding: var(--s-3) calc(var(--card-pad) - 1px);
 	font-family: var(--font-mono);
 	font-size: var(--t-sm);
 	color: var(--ink-2);
@@ -4658,14 +4723,11 @@ td.numeric {
 
 .ops-exception {
 	overflow: hidden;
-	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
-	background: var(--plate);
 }
 
 .ops-exception > h3 {
 	margin: 0;
-	padding: var(--s-3) var(--s-4);
+	padding: var(--s-3) calc(var(--card-pad) - 1px);
 	color: var(--lamp-stop);
 	font-family: var(--font-mono);
 }
@@ -4676,7 +4738,7 @@ td.numeric {
 }
 
 .ops-frame {
-	padding: var(--s-3) var(--s-4);
+	padding: var(--s-3) calc(var(--card-pad) - 1px);
 	border-bottom: 1px solid var(--rule-soft);
 }
 
@@ -4739,6 +4801,11 @@ td.numeric {
 	margin: 0;
 }
 
+/* The event's parts follow its trace as sections do, not as one more card. */
+.ops-occurrence > .ops-context-grid {
+	margin-top: calc(var(--s-section) - var(--card-gap));
+}
+
 .ops-raw {
 	margin-top: var(--s-4);
 	border-top: 1px solid var(--rule);
@@ -4756,7 +4823,7 @@ iframe {
 	display: block;
 	margin-bottom: var(--s-3);
 	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
+	border-radius: var(--r-2);
 	background: var(--white);
 	color-scheme: light;
 }
@@ -4891,7 +4958,7 @@ iframe {
 	min-height: 9rem;
 	padding: var(--s-4);
 	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
+	border-radius: var(--r-2);
 	/* The light side of --floor, written out: this tile is light in the dark console too. */
 	background: #f8f9fc;
 	color: var(--brand);
@@ -5327,6 +5394,8 @@ iframe {
 		--gutter: 1rem;
 		--card-pad: 0.875rem;
 		--card-gap: 0.625rem;
+		--s-section: 2.25rem;
+		--s-head: 1.75rem;
 		--workspace-top: var(--s-4);
 		padding-block: var(--workspace-top) var(--s-7);
 	}
@@ -5412,10 +5481,13 @@ iframe {
 	margin-top: var(--s-3);
 }
 
+.change-group[open] + .change-group {
+	margin-top: var(--s-5);
+}
+
 .change-group > summary {
 	cursor: pointer;
 	list-style: none;
-	padding-bottom: var(--s-3);
 }
 
 .change-group > summary::-webkit-details-marker {
@@ -5504,6 +5576,16 @@ iframe {
 	margin-top: var(--s-2);
 }
 
+/* An application's roles: one card, a role a row of it that unfolds. */
+.role-list > .surface {
+	margin: 0;
+	padding: 0.625rem calc(var(--card-pad) - 1px);
+}
+
+.role-list > .surface + .surface {
+	border-top: 1px solid var(--rule-soft);
+}
+
 /* Your own Admin, one line per environment: its chip, then what you hold or the control that grants it. */
 .tool-list {
 	display: grid;
@@ -5517,13 +5599,22 @@ iframe {
 	margin: 0;
 	padding: 0;
 	display: grid;
-	gap: var(--s-2);
 }
 
 .self-admin > li {
 	display: flex;
 	align-items: center;
 	gap: var(--s-3);
+	min-height: 3rem;
+	padding: var(--s-2) calc(var(--card-pad) - 1px);
+}
+
+.self-admin > li + li {
+	border-top: 1px solid var(--rule-soft);
+}
+
+.self-admin .toolbar {
+	margin: 0;
 }
 
 .self-admin > li > .chip {

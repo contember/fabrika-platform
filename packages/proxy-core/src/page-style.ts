@@ -64,16 +64,16 @@ export const PAGE_STYLE = `
 	:root {
 		--floor: #090a0f;
 		--logo: #ffffff;
-		--recess: #181a22;
-		--plate: #12141b;
-		--plate-raised: #1a1c25;
+		--recess: #13151c;
+		--plate: #0d0f15;
+		--plate-raised: #161820;
 		--rule-soft: rgba(238, 240, 250, 0.08);
 		--rule: rgba(238, 240, 250, 0.14);
 		--rule-strong: rgba(238, 240, 250, 0.3);
-		--control: #161820;
+		--control: #12141b;
 		--control-rule: rgba(238, 240, 250, 0.26);
 		--field-rule: rgba(238, 240, 250, 0.38);
-		--control-hover: #1f222c;
+		--control-hover: #1a1c25;
 		--ink: #eef0fa;
 		--ink-2: #c0c2cb;
 		--ink-3: #9ea0a8;

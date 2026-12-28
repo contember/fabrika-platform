@@ -3,6 +3,7 @@ import type { OperationsAlertKind } from '@fabrika/operations-contract/operator-
 import { useState } from 'react'
 import { reloadable } from '../../../components/Reloadable'
 import { fmtAgo, fmtStamp } from '../../../lib/format'
+import { tableFrame } from '../../../lib/table-frame'
 import { operationsClient } from '../../../operations/client'
 
 const APPLICATION_ALERT_KINDS: OperationsAlertKind[] = [
@@ -203,7 +204,7 @@ export default createPage()
 					<div className="section-head">
 						<h2>Webhook channels</h2>
 					</div>
-					<div className="table-wrap">
+					<div className="table-wrap" ref={tableFrame}>
 						<table aria-label={`Webhook channels for ${data.source.displayName}`}>
 							<thead>
 								<tr>
@@ -321,7 +322,7 @@ export default createPage()
 					<div className="section-head">
 						<h2>Notification deliveries</h2>
 					</div>
-					<div className="table-wrap">
+					<div className="table-wrap" ref={tableFrame}>
 						<table aria-label={`Notification deliveries for ${data.source.displayName}`}>
 							<thead>
 								<tr>

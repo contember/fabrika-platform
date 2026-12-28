@@ -568,6 +568,9 @@ function useFoldedHead(pathname: string) {
 			folded = next
 			shell.setAttribute('data-folded', String(next))
 		}
+		// What the head covers at the top of a scrolled page: a table's head sticks right under it, and what is scrolled to
+		// stops below both. On the root element, whose scroll padding it is.
+		const reserve = (height: number) => document.documentElement.style.setProperty('--page-head-h', `${height}px`)
 		// The fold waits until the work has scrolled up by the height the head gives up, so the work meets the folded
 		// head's edge exactly as it folds, with no empty band under it.
 		const apply = () => {
@@ -582,11 +585,13 @@ function useFoldedHead(pathname: string) {
 			if (head === null) {
 				// Nothing folds here, so no scroll position may fold it.
 				gap = Number.POSITIVE_INFINITY
+				reserve(workspace.querySelector<HTMLElement>(':scope > .page-head')?.offsetHeight ?? 0)
 				return fold(false)
 			}
 			shell.setAttribute('data-folded', 'false')
 			const open = head.offsetHeight
 			shell.setAttribute('data-folded', 'true')
+			reserve(head.offsetHeight)
 			gap = open - head.offsetHeight
 			head.style.setProperty('--fold-gap', `${gap}px`)
 			fold(window.scrollY > 0 && window.scrollY >= gap)

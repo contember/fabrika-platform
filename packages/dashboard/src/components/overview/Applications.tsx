@@ -7,6 +7,7 @@ import { type EnvironmentState, stateLabel, stateLamp, stateNote } from '../../l
 import { fmtAgo, shortSha } from '../../lib/format'
 import { openErrors, runtimeHealth } from '../../lib/health'
 import { boundedCount, environmentSources, isProduction, OVERVIEW_APP_LIMIT, type OverviewData, overviewEnvironments } from '../../lib/overview'
+import { tableFrame } from '../../lib/table-frame'
 import { environmentStateOf } from '../app/AppFrame'
 import { FilterGroup } from '../FilterGroup'
 import { Chip, Status } from '../Status'
@@ -42,7 +43,7 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 				/>
 			}
 		>
-			<div className="ov-table-scroll sheet">
+			<div className="ov-table-scroll sheet" ref={tableFrame}>
 				<table className="ov-app-table" aria-label="Applications and environments">
 					<thead>
 						<tr>

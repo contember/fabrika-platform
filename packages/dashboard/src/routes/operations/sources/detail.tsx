@@ -9,6 +9,7 @@ import { mayDo } from '../../../lib/console-access'
 import { fmtDate } from '../../../lib/format'
 import { healthCheckState, healthLamp } from '../../../lib/health'
 import { consoleSession } from '../../../lib/session'
+import { tableFrame } from '../../../lib/table-frame'
 import { operationsClient } from '../../../operations/client'
 
 const DEFAULT_CHECK: OperationsHealthCheckUpsertRequestDto = {
@@ -79,7 +80,7 @@ export default createPage()
 						<Status lamp={healthLamp(telemetry)}>telemetry {telemetry}</Status>
 					</div>
 					{error && <p className="error-text" role="alert">{error}</p>}
-					<div className="table-wrap">
+					<div className="table-wrap" ref={tableFrame}>
 						<table aria-label={`HTTP health checks for ${data.source.displayName}`}>
 							<thead>
 								<tr>

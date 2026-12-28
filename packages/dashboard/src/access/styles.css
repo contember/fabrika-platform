@@ -207,16 +207,17 @@
 	max-width: var(--measure);
 }
 
+/* One card (`styles.css`), an item a part of it between two hairlines. */
 .user-access-list {
 	display: grid;
-	gap: var(--s-3);
 }
 
 .user-access-item {
-	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
-	background: var(--plate);
 	min-width: 0;
+}
+
+.user-access-item + .user-access-item {
+	border-top: 1px solid var(--rule);
 }
 
 .user-item-row,
@@ -225,7 +226,7 @@
 	align-items: center;
 	flex-wrap: wrap;
 	gap: var(--s-4);
-	padding: var(--s-3) var(--s-4);
+	padding: var(--s-3) calc(var(--card-pad) - 1px);
 }
 
 .user-access-item summary {
@@ -251,14 +252,10 @@
 	content: '−';
 }
 
-.user-access-explanation,
-.user-session-apps {
-	border-top: 1px solid var(--rule-soft);
-}
-
+/* What belongs to the item above it follows without a line, so the lines part the items. */
 .user-access-explanation > summary,
 .user-session-apps > summary {
-	padding: var(--s-3) var(--s-4);
+	padding: 0 calc(var(--card-pad) - 1px) var(--s-3);
 	font-size: var(--t-sm);
 	color: var(--ink-2);
 }
@@ -268,7 +265,7 @@
 }
 
 .user-item-detail {
-	padding: var(--s-3) var(--s-4) var(--s-4);
+	padding: 0 calc(var(--card-pad) - 1px) var(--s-4);
 	overflow-wrap: anywhere;
 }
 
@@ -325,9 +322,12 @@
 	display: grid;
 	grid-template-columns: 13rem minmax(0, 1fr);
 	gap: var(--s-5);
-	padding: var(--s-4) 0;
-	border-bottom: 1px solid var(--rule-soft);
+	padding: var(--s-3) calc(var(--card-pad) - 1px);
 	overflow-wrap: anywhere;
+}
+
+.user-timeline > li + li {
+	border-top: 1px solid var(--rule);
 }
 
 .user-timeline time,
@@ -374,7 +374,7 @@
 .authentication-grid {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
-	gap: var(--s-3);
+	gap: var(--card-gap);
 }
 
 .authentication-method {
@@ -382,10 +382,10 @@
 	align-items: flex-start;
 	justify-content: space-between;
 	gap: var(--s-4);
-	padding: var(--s-4);
+	padding: calc(var(--card-pad) - 1px);
 	background: var(--plate);
 	border: 1px solid var(--rule);
-	border-radius: var(--r-3);
+	border-radius: var(--r-2);
 }
 
 .authentication-method p {
@@ -622,9 +622,10 @@ button.link-btn:hover:not(:disabled) {
 	flex-direction: column;
 	gap: var(--s-3);
 	max-width: 34rem;
-	padding: var(--s-3);
+	padding: calc(var(--card-pad) - 1px);
 	border: 1px solid var(--rule);
-	border-radius: var(--r-1);
+	border-radius: var(--r-2);
+	background: var(--plate);
 }
 
 .registry-client-head {

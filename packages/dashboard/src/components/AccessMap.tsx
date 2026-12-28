@@ -20,15 +20,19 @@ export function AccessMapView({ map, holders = null }: { map: AccessMapDto; hold
 	return (
 		<>
 			{map.ownsDatabase === true && <p className="notice" role="status">This application owns its database; its data reach is not read.</p>}
-			{map.roles.map((role) => <RoleAccess key={role.role} role={role} actions={actions} holders={holders} />)}
-			{map.memberEndpoints.length > 0 && (
-				<details className="surface">
-					<summary>
-						<Chip>every member</Chip>
-						<span>whatever role it holds · {map.memberEndpoints.length} {map.memberEndpoints.length === 1 ? 'endpoint' : 'endpoints'}</span>
-					</summary>
-					<EndpointList endpoints={map.memberEndpoints} />
-				</details>
+			{(map.roles.length > 0 || map.memberEndpoints.length > 0) && (
+				<div className="role-list">
+					{map.roles.map((role) => <RoleAccess key={role.role} role={role} actions={actions} holders={holders} />)}
+					{map.memberEndpoints.length > 0 && (
+						<details className="surface">
+							<summary>
+								<Chip>every member</Chip>
+								<span>whatever role it holds · {map.memberEndpoints.length} {map.memberEndpoints.length === 1 ? 'endpoint' : 'endpoints'}</span>
+							</summary>
+							<EndpointList endpoints={map.memberEndpoints} />
+						</details>
+					)}
+				</div>
 			)}
 		</>
 	)
