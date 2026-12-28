@@ -70,8 +70,9 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   adds only its steps. A page fills the window (`pageBody`): the mark over the page's words at the left, on
   off-white in light and near-black in dark, a navy wall with a lit door at the right in both (under the words on a narrow window), and a
   footer, "Runs on [mark] fabrika" (IAM's words in its language) with the status at the right where the page has one.
-  The door is open, and all but shut on a refusal (`refused`, or a `status`); an IAM page with an error status that
-  still offers a form keeps it open, because the person can try again. The wall is the only navy surface fabrika has: the console
+  The door opens once, on arrival. On a refusal (`refused`, or a `status`) it stands all but shut; an IAM page with an
+  error status that still offers a form (`again`) has it open without the movement, because the person is here already and can
+  try again. The wall is the only navy surface fabrika has: the console
   is grey, with a trace of the brand's hue, and one blue. Buttons are the console's: outlined, the brand blue only on a form's first
   button, or the first of its `.actions` row. A page a person works on (IAM's account page) adds `WORKSPACE_STYLE` and
   uses `workspaceBody`: the brand in a bar at the top, the content in the console's wide column on plates, its tables,

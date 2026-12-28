@@ -480,7 +480,8 @@ function message(value: string | undefined): string {
  * anywhere. `default-src` and `script-src` stay closed to it.
  *
  * A page that answers an error and offers no form is a refusal, and its door is all but shut. One with a form (a
- * mistyped password or code, a request for a new link) lets the person go on from here, so its door stays open.
+ * mistyped password or code, a request for a new link) lets the person go on from here, so its door is
+ * open, without opening again.
  * `content` holds no `<form` but the page's own: every value in it is escaped.
  */
 export function htmlPage(page: {
@@ -497,8 +498,9 @@ export function htmlPage(page: {
 }): Response {
 	const formAction = page.formActionOrigin === undefined ? `'self'` : `'self' ${page.formActionOrigin}`
 	const nonce = randomNonce()
-	const refused = (page.status ?? 200) >= 400 && !page.content.includes('<form')
-	const footer = { runsOn: escapeHtml(catalogFor(page.locale).pages.runsOn), refused }
+	const failed = (page.status ?? 200) >= 400
+	const form = page.content.includes('<form')
+	const footer = { runsOn: escapeHtml(catalogFor(page.locale).pages.runsOn), refused: failed && !form, again: failed && form }
 	const html =
 		`<!doctype html><html lang="${page.locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${
 			escapeHtml(page.title)

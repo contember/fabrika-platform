@@ -176,12 +176,25 @@ describe('the frame every page has', () => {
 		)
 	})
 
-	test('the door stands open, and is all but shut on a refusal, with a status in the footer or without', () => {
-		expect(pageBody('', { runsOn: 'Runs on' })).not.toContain('class="door-leaf"')
+	test('the door opens on arrival, is open on a page shown again, and is all but shut on a refusal, with a status or without', () => {
+		const opens = 'class="door door-opens"'
+		const leaf = 'class="door-leaf"'
+		expect(pageBody('', { runsOn: 'Runs on' })).toContain(opens)
+		const again = pageBody('', { runsOn: 'Runs on', again: true })
+		expect(again).not.toContain(opens)
+		expect(again).not.toContain(leaf)
 		const refused = pageBody('', { runsOn: 'Runs on', refused: true })
-		expect(refused).toContain('class="door-leaf"')
+		expect(refused).toContain(leaf)
+		expect(refused).not.toContain(opens)
 		expect(refused).not.toContain('class="status"')
-		expect(pageBody('', { runsOn: 'Runs on', status: 'Status 403' })).toContain('class="door-leaf"')
+		const status = pageBody('', { runsOn: 'Runs on', status: 'Status 403' })
+		expect(status).toContain(leaf)
+		expect(status).not.toContain(opens)
+	})
+
+	test('the door opens as one movement: only its shared rule sets a time, and nothing moves outside it', () => {
+		expect(PAGE_STYLE.match(/animation: (?!none)[^;]+;/g)).toEqual(['animation: 0.9s cubic-bezier(0.4, 0.2, 0.4, 1) 0.12s backwards;'])
+		expect(PAGE_STYLE).not.toMatch(/animation-(duration|delay|timing-function)/)
 	})
 
 	test('the workspace frame: the mark in the bar, the content in the column, the same footer', () => {
