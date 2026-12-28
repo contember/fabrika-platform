@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { DataJurisdictionInForce } from '../../data-jurisdiction'
 import { installationDataJurisdiction } from '../data-jurisdiction'
 import { parseInitArgs, rerunCommand } from '../init-options'
 import { materializePlatformScaffold } from '../scaffold'
@@ -48,30 +49,55 @@ describe('init --data-jurisdiction', () => {
 	]
 	const env = { CLOUDFLARE_API_TOKEN: 'token' }
 
-	test('takes a known jurisdiction and repeats it in the rerun command', () => {
-		expect(parseInitArgs(argv, env, tmpdir()).dataJurisdiction).toBeUndefined()
-		expect(rerunCommand(parseInitArgs([...argv, '--data-jurisdiction=eu'], env, tmpdir()), 'acc')).toContain('--data-jurisdiction=eu')
-		expect(() => parseInitArgs([...argv, '--data-jurisdiction=mars'], env, tmpdir())).toThrow('--data-jurisdiction must be one of eu')
+	const setting: DataJurisdictionInForce = {
+		jurisdiction: 'eu',
+		exceptions: [{ resource: 'workers-logs', reason: 'r', by: 'b', until: '2099-06-30' }],
+	}
+
+	test('takes a known jurisdiction or none, and a last day, and repeats them in the rerun command', () => {
+		const parse = (...more: string[]) => parseInitArgs([...argv, ...more], env, tmpdir())
+		expect(parse().dataJurisdiction).toBeUndefined()
+		expect(rerunCommand(parse(), 'acc')).not.toContain('jurisdiction')
+		expect(rerunCommand(parse('--data-jurisdiction=none'), 'acc')).toContain('--data-jurisdiction=none')
+		expect(rerunCommand(parse('--data-jurisdiction=eu', '--jurisdiction-exceptions-until=2099-06-30'), 'acc'))
+			.toContain('--data-jurisdiction=eu --jurisdiction-exceptions-until=2099-06-30')
+		expect(() => parse('--data-jurisdiction=mars')).toThrow('--data-jurisdiction must be one of eu, none')
+		for (const day of ['2020-01-01', '2099-02-30', 'soon']) {
+			expect(() => parse(`--jurisdiction-exceptions-until=${day}`)).toThrow('--jurisdiction-exceptions-until must be a day')
+		}
+		expect(() => parse('--data-jurisdiction=none', '--jurisdiction-exceptions-until=2099-06-30')).toThrow('has no exceptions')
 	})
 
-	test('writes the file once, keeps the exceptions of an existing one, and refuses to change what it states', async () => {
-		const dir = await temporary()
-		await materializePlatformScaffold(dir, 'acme')
-		expect(existsSync(join(dir, FILE))).toBe(false)
-		await materializePlatformScaffold(dir, 'acme', 'eu')
-		expect(installationDataJurisdiction({ GITHUB_WORKSPACE: dir })).toEqual({ jurisdiction: 'eu', exceptions: [] })
-		const edited = '{"jurisdiction":"eu","exceptions":[{"resource":"workers-logs","reason":"r","by":"b","until":"2027-06-30"}]}'
-		await writeFile(join(dir, FILE), edited)
-		await materializePlatformScaffold(dir, 'acme', 'eu')
-		expect(await readFile(join(dir, FILE), 'utf8')).toBe(edited)
+	test('a new repository gets the file unless it is declined, and an existing one only when asked', async () => {
+		const fresh = await temporary()
+		expect(await materializePlatformScaffold(fresh, 'acme', { setting })).toEqual(setting)
+		expect(installationDataJurisdiction({ GITHUB_WORKSPACE: fresh })).toEqual(setting)
+
+		const declined = await temporary()
+		expect(await materializePlatformScaffold(declined, 'acme', { chosen: 'none', setting })).toBeUndefined()
+		// The repository holds `fabrika.ref` now, so it is an existing installation's.
+		expect(await materializePlatformScaffold(declined, 'acme', { setting })).toBeUndefined()
+		expect(existsSync(join(declined, FILE))).toBe(false)
+		expect(await materializePlatformScaffold(declined, 'acme', { chosen: 'eu', setting })).toEqual(setting)
+		expect(existsSync(join(declined, FILE))).toBe(true)
+	})
+
+	test('keeps what an existing file states, and refuses a choice against it before writing anything', async () => {
+		const edited = '{"jurisdiction":"eu","exceptions":[]}'
+		const dir = await temporary(edited)
+		for (const statement of [{ setting }, { chosen: 'eu' as const, setting }]) {
+			expect(await materializePlatformScaffold(dir, 'acme', statement)).toEqual({ jurisdiction: 'eu', exceptions: [] })
+			expect(await readFile(join(dir, FILE), 'utf8')).toBe(edited)
+		}
+		await expect(materializePlatformScaffold(dir, 'acme', { chosen: 'none', setting })).rejects.toThrow('already states `eu`')
 		const ended = await temporary('{"jurisdiction":null}')
-		await expect(materializePlatformScaffold(ended, 'acme', 'eu')).rejects.toThrow('already states `null`')
+		await expect(materializePlatformScaffold(ended, 'acme', { chosen: 'eu', setting })).rejects.toThrow('already states `null`')
 		expect(existsSync(join(ended, 'README.md'))).toBe(false)
 	})
 
 	test('a push of the file runs the workflow', async () => {
 		const dir = await temporary()
-		await materializePlatformScaffold(dir, 'acme')
+		await materializePlatformScaffold(dir, 'acme', { setting })
 		expect(await readFile(join(dir, '.github/workflows/platform.yml'), 'utf8')).toContain(`paths: ['fabrika.ref', '${FILE}', `)
 	})
 })

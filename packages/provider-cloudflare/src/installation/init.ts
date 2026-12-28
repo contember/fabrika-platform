@@ -45,7 +45,13 @@ import {
 	url,
 	warn,
 } from '@fabrika/installation-init'
-import { DATA_JURISDICTION_FILE } from '../data-jurisdiction'
+import {
+	DATA_JURISDICTION_FILE,
+	type DataJurisdictionInForce,
+	type DataJurisdictionSetting,
+	EXCEPTION_WARNING_DAYS,
+	WORKERS_LOGS,
+} from '../data-jurisdiction'
 import { NAME_PREFIX_ENV, parseNamePrefix, PLATFORM_NAMES_ENV, type PlatformNameScheme, platformNameScheme } from '../platform-names'
 import { CLOSE_HATCH_TITLE, closeHatchLines, cloudflareAdminCommand } from './admin'
 import { type CfAccount, type CfZone, findZone, listAccounts, selectAccount, verifyToken } from './cloudflare'
@@ -144,27 +150,27 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 	const rerun = rerunCommand(input, collected.accountId)
 
 	step('Scaffold the platform repository')
-	const question = (await effects.repositoryExists(collected.platformRepo))
+	const exists = await effects.repositoryExists(collected.platformRepo)
+	const setting = proposedJurisdiction(input)
+	if (input.dataJurisdiction === undefined ? !exists : input.dataJurisdiction !== 'none') {
+		info(`${DATA_JURISDICTION_FILE} will keep the installation's data in \`${setting.jurisdiction}\`, unless the repository has one already.`)
+		for (const { resource, reason, by, until } of setting.exceptions) info(`Its exception ${resource}, until ${until}, by ${by}: ${reason}`)
+		if (input.dataJurisdiction === undefined) info('--data-jurisdiction=none declines it.')
+	}
+	const question = exists
 		? `Refresh the platform pipeline on ${collected.platformRepo} and push?`
 		: `Create ${collected.platformRepo} (private) on GitHub and push the platform pipeline?`
 	if (!(await prompts.confirm(question, true))) {
 		action('OPERATOR ACTION — nothing was pushed to GitHub; run init again when ready', [rerun])
 		return
 	}
-	const { dir, branchProtection } = await effects.scaffold({
+	const { dir, branchProtection, dataJurisdiction } = await effects.scaffold({
 		repo: collected.platformRepo,
 		account: collected.account,
 		dir: input.checkout,
-		...(input.dataJurisdiction === undefined ? {} : { dataJurisdiction: input.dataJurisdiction }),
+		dataJurisdiction: { setting, ...(input.dataJurisdiction === undefined ? {} : { chosen: input.dataJurisdiction }) },
 	})
-	if (input.dataJurisdiction !== undefined) {
-		info(`${DATA_JURISDICTION_FILE} keeps the data in \`${input.dataJurisdiction}\`. Workers logs and traces are off under it.`)
-		if (input.email.kind === 'provider') {
-			action(`OPERATOR ACTION — the deploy refuses the mail provider without an exception in ${DATA_JURISDICTION_FILE}`, [
-				`Add one for email:${input.email.variables.get('FABRIKA_EMAIL_PROVIDER') ?? '<provider>'} with its reason, by and until, and push (${dir}).`,
-			])
-		}
-	}
+	reportJurisdiction(dataJurisdiction, mailException(input), dir)
 
 	// Generated after the scaffold: a `gh` login that cannot see the repository reads its Environment as missing and fails above. A
 	// key saved before that would count as the installation's own on the next run.
@@ -215,6 +221,52 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 		...(branchProtection === undefined ? {} : { branchProtection }),
 		...(environmentPolicy === undefined ? {} : { environmentPolicy }),
 	})
+}
+
+/** The exception the installation's mail provider needs; undefined without one. */
+const mailException = ({ email }: Pick<InitInput, 'email'>): string | undefined =>
+	email.kind === 'none' ? undefined : `email:${email.variables.get('FABRIKA_EMAIL_PROVIDER') ?? ''}`
+
+const YEAR_MS = 365 * 86_400_000
+
+/** What a new installation states: `eu`, with an exception for each part of a default installation that may lie outside. */
+const proposedJurisdiction = (input: InitInput): DataJurisdictionInForce => {
+	const accepted = {
+		by: input.bootstrapAdmins[0] ?? 'the operator who ran fabrika platform init',
+		until: input.jurisdictionExceptionsUntil ?? new Date(Date.now() + YEAR_MS).toISOString().slice(0, 10),
+	}
+	const mail = mailException(input)
+	return {
+		jurisdiction: 'eu',
+		exceptions: [
+			{ resource: WORKERS_LOGS, reason: 'Needed to find faults. Cloudflare may store Workers logs outside the EU', ...accepted },
+			...(mail === undefined ? [] : [{ resource: mail, reason: 'Sends the mail. Fabrika cannot tell where the provider keeps it', ...accepted }]),
+		],
+	}
+}
+
+/** Says what the repository's jurisdiction means for the logs and the mail, and what the end of an exception does. */
+function reportJurisdiction(stated: DataJurisdictionSetting | undefined, mail: string | undefined, dir: string): void {
+	if (stated === undefined || stated.jurisdiction === null) return
+	const find = (resource: string) => stated.exceptions.find((exception) => exception.resource === resource)
+	info(`${DATA_JURISDICTION_FILE} keeps the data in \`${stated.jurisdiction}\`. Traces are off under it.`)
+	const logs = find(WORKERS_LOGS)
+	info(
+		logs === undefined
+			? `Workers logs are off: the file holds no exception ${WORKERS_LOGS}.`
+			: `Workers logs are on until ${logs.until}, and they may lie outside the EU: Cloudflare keeps them in no jurisdiction.`,
+	)
+	if (stated.exceptions.length > 0) {
+		info(
+			`Every deploy warns from ${EXCEPTION_WARNING_DAYS} days before an exception ends. After its last day a deploy that needs it is refused, `
+				+ 'until a commit gives it a later day or deletes it. What runs keeps running, and keeps its logs.',
+		)
+	}
+	if (mail !== undefined && find(mail) === undefined) {
+		action(`OPERATOR ACTION — the deploy refuses the mail provider without an exception in ${DATA_JURISDICTION_FILE}`, [
+			`Add one for ${mail} with its reason, by and until, and push (${dir}).`,
+		])
+	}
 }
 
 /** Every key `init` generates when nothing names it. */

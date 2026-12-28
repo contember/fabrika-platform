@@ -4,7 +4,14 @@ import { chmod, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { INITIAL_SCAFFOLD_COMMIT_MESSAGE, materializePlatformScaffold, REFRESH_SCAFFOLD_COMMIT_MESSAGE } from '../scaffold'
+import {
+	INITIAL_SCAFFOLD_COMMIT_MESSAGE,
+	type JurisdictionStatement,
+	materializePlatformScaffold,
+	REFRESH_SCAFFOLD_COMMIT_MESSAGE,
+} from '../scaffold'
+
+const NO_JURISDICTION: JurisdictionStatement = { chosen: 'none', setting: { jurisdiction: 'eu', exceptions: [] } }
 
 const GENERATED_FILES = ['.gitignore', 'README.md', 'fabrika.ref', '.github/workflows/platform.yml']
 const FORBIDDEN_GENERATED_REFERENCES = [
@@ -134,7 +141,7 @@ describe('platform scaffold', () => {
 
 	test('fresh creation renders one repository checkout and one source pin offline', async () => {
 		await withTempDir(async (dir) => {
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 
 			const files = await snapshot(dir)
 			expect(files['fabrika.ref']).toBe('main\n')
@@ -245,7 +252,7 @@ describe('platform scaffold', () => {
 
 	test('the pipeline installs the Bun of the pinned checkout, never `latest`', async () => {
 		await withTempDir(async (dir) => {
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 			const workflow = await Bun.file(join(dir, '.github/workflows/platform.yml')).text()
 
 			const steps = stepsOf(workflow)
@@ -266,7 +273,7 @@ describe('platform scaffold', () => {
 
 	test('the pipeline refuses a release whose checker npm does not have, before anything deploys', async () => {
 		await withTempDir(async (dir) => {
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 			const workflow = await Bun.file(join(dir, '.github/workflows/platform.yml')).text()
 
 			const steps = stepsOf(workflow)
@@ -295,11 +302,11 @@ describe('platform scaffold', () => {
 
 	test('unchanged refresh is byte-identical and preserves the operator pin', async () => {
 		await withTempDir(async (dir) => {
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 			await Bun.write(join(dir, 'fabrika.ref'), 'v1.2.3\n')
 			const before = await snapshot(dir)
 
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 
 			expect(await snapshot(dir)).toEqual(before)
 		})
@@ -307,7 +314,7 @@ describe('platform scaffold', () => {
 
 	test('the pipeline installs exactly the pinned lockfile', async () => {
 		await withTempDir(async (dir) => {
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 			const workflow = await Bun.file(join(dir, '.github/workflows/platform.yml')).text()
 
 			const installs = stepsOf(workflow).filter((step) => step.run?.startsWith('bun install') === true)
@@ -318,14 +325,14 @@ describe('platform scaffold', () => {
 	// Cloudflare has no `platform upgrade`: a re-run of `init` is what converges an existing sidecar's workflow.
 	test('a refresh rewrites a workflow an older CLI generated and keeps the operator pin', async () => {
 		await withTempDir(async (dir) => {
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 			const current = await Bun.file(join(dir, '.github/workflows/platform.yml')).text()
 			const stale = current.replace('run: bun install --frozen-lockfile', 'run: bun install')
 			expect(stale).not.toBe(current)
 			await Bun.write(join(dir, '.github/workflows/platform.yml'), stale)
 			await Bun.write(join(dir, 'fabrika.ref'), 'v0.4.3\n')
 
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 
 			expect(await Bun.file(join(dir, '.github/workflows/platform.yml')).text()).toBe(current)
 			expect(await Bun.file(join(dir, 'fabrika.ref')).text()).toBe('v0.4.3\n')
@@ -337,7 +344,7 @@ describe('platform scaffold', () => {
 			await Bun.write(join(dir, 'vozka.ref'), 'old-vozka\n')
 			await Bun.write(join(dir, 'propustka.ref'), 'old-propustka\n')
 
-			await expect(materializePlatformScaffold(dir, 'acme')).rejects.toThrow(
+			await expect(materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)).rejects.toThrow(
 				'Choose the matching contember/fabrika-platform commit or tag',
 			)
 			expect(await Bun.file(join(dir, 'vozka.ref')).text()).toBe('old-vozka\n')

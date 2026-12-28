@@ -3,7 +3,7 @@
 
 import { type AppEnvironment, appEnvironmentId } from '@fabrika/auth-core'
 import { servesObjectJurisdiction } from './contract-support'
-import { type DataJurisdiction, type DataJurisdictionInForce, judgeJurisdiction } from './data-jurisdiction'
+import { type DataJurisdiction, type DataJurisdictionInForce, judgeJurisdiction, WORKERS_LOGS } from './data-jurisdiction'
 import { OBJECT_JURISDICTION_SINCE } from './jurisdiction-gate'
 import { type DeploymentNames, foreignApplication } from './platform-names'
 
@@ -74,7 +74,7 @@ export const exceptionsFor = (setting: DataJurisdictionInForce, names: Deploymen
 		exceptions: setting.exceptions.filter(({ resource }) => {
 			const [kind, name = ''] = resource.split(':', 2)
 			if (kind === 'durable_object' || kind === 'postgres') return name === own || name.startsWith(`${own}/`)
-			return kind === 'workers-logs' || (kind !== 'email' && foreignApplication(name, names) === null)
+			return kind === WORKERS_LOGS || (kind !== 'email' && foreignApplication(name, names) === null)
 		}),
 	}
 }

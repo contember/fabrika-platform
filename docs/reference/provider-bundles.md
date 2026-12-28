@@ -1024,7 +1024,8 @@ exports the object from its jurisdiction. While a jurisdiction is in force no fi
 hint lies outside one.
 
 **The setting is a file**, `data-jurisdiction.json` in the root of the installation's own repository.
-`fabrika platform init --data-jurisdiction=eu` writes it, a push of it runs the workflow, and every stage reads it from the
+`fabrika platform init` writes it into a new repository with `eu`, unless `--data-jurisdiction=none` declines it, and into
+an existing one only with `--data-jurisdiction=eu`. A push of it runs the workflow, and every stage reads it from the
 workflow's checkout. A run elsewhere names it, as an absolute path, in `FABRIKA_DATA_JURISDICTION_FILE`. The stages hold
 Fabrika's own D1 databases, R2 buckets, queues and runner container by the same rules, open every run's object inside,
 and turn logs and traces off as above. A configured mail provider needs the exception `email:<provider>`: that is where
@@ -1086,7 +1087,14 @@ the visitor), the ids of Durable Objects, which Cloudflare logs outside, code, s
 application sends elsewhere itself, or who may be compelled to hand data over. An application whose code goes around the
 framework can open a Durable Object outside, and Fabrika does not notice.
 
-An exception ends with its `until` day (UTC), and from 30 days before it every deploy ends with a notice. The refusal names the
+With the file `init` writes the exceptions a default installation needs: `workers-logs`, which keeps Workers logs on
+although Cloudflare may store them outside the EU, and `email:<provider>` with a mail provider. They end a year later, or
+on `--jurisdiction-exceptions-until=<day>`; the reason and the author are proposed too, and a commit changes them.
+
+An exception ends with its `until` day (UTC), and from 30 days before it every deploy ends with a notice. After it the
+deploys that need it are refused, for `workers-logs` every one, the applications' included. Logs do not vanish by that:
+what runs keeps running with its logs on. A commit then either gives a later day, or deletes the exception, and only then
+does each Worker's next deploy turn its logs off. The refusal names the
 resource as the exception has to: `r2_bucket:prod-notes-files`. An installation without the setting asks for nothing and
 reads nothing more.
 

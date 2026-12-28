@@ -4,7 +4,8 @@
  * (`@fabrika/installation-init`); everything here is Cloudflare's answer to what gets written.
  *
  * `fabrika.ref` is written ONLY when absent (operator-owned after creation — bumping it is how you roll a new
- * base), and so is `data-jurisdiction.json`, and only when asked for; `platform.yml` / `README.md` / `.gitignore` are CLI-owned and refreshed every run.
+ * base), and so is `data-jurisdiction.json`, into a new repository or when asked for; `platform.yml` / `README.md` / `.gitignore`
+ * are CLI-owned and refreshed every run.
  */
 
 import { builtinEmailProviderVariables } from '@fabrika/email/providers'
@@ -16,8 +17,9 @@ import {
 } from '@fabrika/installation-init'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { DATA_JURISDICTION_FILE, type DataJurisdiction, parseDataJurisdiction } from '../data-jurisdiction'
+import { DATA_JURISDICTION_FILE, type DataJurisdictionInForce, type DataJurisdictionSetting, parseDataJurisdiction } from '../data-jurisdiction'
 import { cloudflareEmailProviders } from '../email'
+import type { DataJurisdictionChoice } from './init-options'
 
 const TEMPLATES = resolve(import.meta.dir, 'templates')
 
@@ -29,6 +31,13 @@ const LEGACY_REF_FILES = ['vozka.ref', 'propustka.ref']
 
 export { INITIAL_SCAFFOLD_COMMIT_MESSAGE, REFRESH_SCAFFOLD_COMMIT_MESSAGE }
 
+/** What `init` states of the data jurisdiction in a repository that states nothing yet. */
+export interface JurisdictionStatement {
+	/** The operator's own choice; absent, `setting` goes into a new repository only. */
+	readonly chosen?: DataJurisdictionChoice
+	readonly setting: DataJurisdictionInForce
+}
+
 export interface ScaffoldInput {
 	/** The base repo, e.g. `acme/fabrika-platform`. */
 	repo: string
@@ -36,14 +45,15 @@ export interface ScaffoldInput {
 	account: string
 	/** Local directory to check the repo out into. */
 	dir: string
-	/** State it in `data-jurisdiction.json`; absent, the file is left as it is. */
-	dataJurisdiction?: DataJurisdiction
+	dataJurisdiction: JurisdictionStatement
 }
 
 /** Result of scaffolding: the local checkout dir + whether the repo was freshly created. */
 export interface ScaffoldResult {
 	dir: string
 	created: boolean
+	/** What the repository's `data-jurisdiction.json` states after the run; absent without one. */
+	dataJurisdiction?: DataJurisdictionSetting
 	/** Set only for a repository this run created; absent means an existing repo was left as it is. */
 	branchProtection?: ProtectionOutcome
 }
@@ -91,8 +101,14 @@ async function writeFile(dir: string, rel: string, content: string): Promise<voi
  *
  * Legacy two-repository pins need an operator-chosen merged-repository ref. Stop before writing anything
  * so a refresh cannot hide the migration requirement or delete operator-owned files.
+ *
+ * Answers what the repository's `data-jurisdiction.json` states, if it has one.
  */
-export async function materializePlatformScaffold(dir: string, account: string, dataJurisdiction?: DataJurisdiction): Promise<void> {
+export async function materializePlatformScaffold(
+	dir: string,
+	account: string,
+	{ chosen, setting }: JurisdictionStatement,
+): Promise<DataJurisdictionSetting | undefined> {
 	const legacyRefs = LEGACY_REF_FILES.filter((name) => existsSync(resolve(dir, name)))
 	if (legacyRefs.length > 0) {
 		throw new Error(
@@ -103,12 +119,15 @@ export async function materializePlatformScaffold(dir: string, account: string, 
 		)
 	}
 	const statement = Bun.file(resolve(dir, DATA_JURISDICTION_FILE))
-	const stated = await statement.exists() ? parseDataJurisdiction(await statement.text()) : undefined
-	if (dataJurisdiction !== undefined && stated !== undefined && stated.jurisdiction !== dataJurisdiction) {
+	let stated: DataJurisdictionSetting | undefined = await statement.exists() ? parseDataJurisdiction(await statement.text()) : undefined
+	if (chosen !== undefined && stated !== undefined && (chosen === 'none' ? null : chosen) !== stated.jurisdiction) {
 		throw new Error(`${DATA_JURISDICTION_FILE} of the repository already states \`${stated.jurisdiction}\`; change it there, in a commit of its own`)
 	}
-	if (dataJurisdiction !== undefined && stated === undefined) {
-		await writeFile(dir, DATA_JURISDICTION_FILE, `${JSON.stringify({ jurisdiction: dataJurisdiction, exceptions: [] }, null, '\t')}\n`)
+	// Without `fabrika.ref` the repository is new, one an interrupted run left empty included. An existing installation's stores
+	// lie outside, so there only the operator's choice states a jurisdiction.
+	if (stated === undefined && (chosen === undefined ? !existsSync(resolve(dir, 'fabrika.ref')) : chosen !== 'none')) {
+		await writeFile(dir, DATA_JURISDICTION_FILE, `${JSON.stringify(setting, null, '\t')}\n`)
+		stated = setting
 	}
 	await writeFile(dir, '.gitignore', await Bun.file(resolve(TEMPLATES, 'gitignore')).text())
 	await writeFile(dir, 'README.md', await renderTemplate('README.md', account))
@@ -116,6 +135,7 @@ export async function materializePlatformScaffold(dir: string, account: string, 
 	if (!existsSync(resolve(dir, 'fabrika.ref'))) {
 		await writeFile(dir, 'fabrika.ref', await Bun.file(resolve(TEMPLATES, 'fabrika.ref')).text())
 	}
+	return stated
 }
 
 /**
@@ -123,12 +143,19 @@ export async function materializePlatformScaffold(dir: string, account: string, 
  * Requires `gh` authed with rights to create/admin the repo.
  */
 export async function scaffoldPlatformRepo(input: ScaffoldInput): Promise<ScaffoldResult> {
-	return scaffoldSidecarRepository({
+	const files = [...ALL_FILES]
+	let stated: DataJurisdictionSetting | undefined
+	const result = await scaffoldSidecarRepository({
 		repo: input.repo,
 		dir: input.dir,
-		files: [...ALL_FILES, ...(input.dataJurisdiction === undefined ? [] : [DATA_JURISDICTION_FILE])],
-		materialize: (dir) => materializePlatformScaffold(dir, input.account, input.dataJurisdiction),
+		files,
+		materialize: async (dir) => {
+			stated = await materializePlatformScaffold(dir, input.account, input.dataJurisdiction)
+			// Staged whenever it is there: a run that wrote it may have stopped before its commit.
+			if (stated !== undefined) files.push(DATA_JURISDICTION_FILE)
+		},
 	})
+	return { ...result, ...(stated === undefined ? {} : { dataJurisdiction: stated }) }
 }
 
 /** Read the configured `fabrika.ref` (for display), or 'main' when absent. Used in the final summary. */

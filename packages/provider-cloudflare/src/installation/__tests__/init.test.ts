@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { DataJurisdictionSetting } from '../../data-jurisdiction'
 import { envPath, openEnvFile, parseEnvFile } from '../envfile'
 import { type InitCollaborators, runInit } from '../init'
 import {
@@ -275,6 +276,10 @@ interface RecorderOptions {
 	/** The names of the secrets the Environment holds; a function for a list that cannot be read. */
 	readonly held?: readonly string[] | (() => Promise<readonly string[]>)
 	readonly scaffoldFailure?: string
+	/** The repository is there already. */
+	readonly exists?: boolean
+	/** What the repository's `data-jurisdiction.json` states after the scaffold. */
+	readonly stated?: DataJurisdictionSetting
 }
 
 const recorder = (options: RecorderOptions) => {
@@ -289,7 +294,7 @@ const recorder = (options: RecorderOptions) => {
 		effects: {
 			repositoryExists: (repo) => {
 				recorded.effects.push(`repositoryExists ${repo}`)
-				return Promise.resolve(false)
+				return Promise.resolve(options.exists ?? false)
 			},
 			environmentVariables: (repo, environment) => {
 				recorded.effects.push(`environmentVariables ${repo} ${environment}`)
@@ -315,7 +320,7 @@ const recorder = (options: RecorderOptions) => {
 				recorded.effects.push('scaffold')
 				recorded.scaffolds.push(input)
 				if (options.scaffoldFailure !== undefined) return Promise.reject(new Error(options.scaffoldFailure))
-				return Promise.resolve({ dir: input.dir, created: true })
+				return Promise.resolve({ dir: input.dir, created: true, ...(options.stated === undefined ? {} : { dataJurisdiction: options.stated }) })
 			},
 			configureEnvironment: (config) => {
 				recorded.effects.push('configureEnvironment')
@@ -360,6 +365,57 @@ const ENVIRONMENT_QUESTION = 'Write them to the acme Environment now (secret VAL
 const TRIGGER_QUESTION = 'Run the platform workflow on acme/fabrika-platform now?'
 const WRITE_QUESTIONS = [SCAFFOLD_QUESTION, ENVIRONMENT_QUESTION, TRIGGER_QUESTION] as const
 
+describe('the data jurisdiction init proposes', () => {
+	const until = '2099-06-30'
+	const logs = { resource: 'workers-logs', reason: 'Needed to find faults. Cloudflare may store Workers logs outside the EU' }
+
+	test('is shown before the repository is created: eu, with an exception for the logs and the mail provider', async () => {
+		const mail = ['--email-provider=resend', '--email-from=ops@example.com']
+		const input = parse([...required(...mail), '--admins=ops@example.com', `--jurisdiction-exceptions-until=${until}`], {
+			...CREDENTIALS,
+			FABRIKA_EMAIL_RESEND_API_KEY: 'k',
+		})
+		const { recorded, collaborators } = recorder({ confirms: { [SCAFFOLD_QUESTION]: false } })
+		const { output } = await withEnvFile(() => runInit(input, collaborators))
+		expect(recorded.scaffolds).toEqual([])
+		expect(output).toContain("will keep the installation's data in `eu`")
+		expect(output).toContain(`workers-logs, until ${until}, by ops@example.com: ${logs.reason}`)
+		expect(output).toContain(`email:resend, until ${until}, by ops@example.com: Sends the mail.`)
+	})
+
+	test('ends a year from the run by default, and names the choice only when the operator made one', async () => {
+		const { recorded, collaborators } = recorder({})
+		await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), collaborators))
+		await withEnvFile(() => runInit(parse([...REQUIRED, '--data-jurisdiction=none', '--yes']), collaborators))
+		const [proposed, declined] = recorded.scaffolds
+		expect(proposed?.dataJurisdiction.chosen).toBeUndefined()
+		expect(proposed?.dataJurisdiction.setting.exceptions).toMatchObject([logs])
+		const day = proposed?.dataJurisdiction.setting.exceptions[0]?.until ?? ''
+		expect(Math.round((Date.parse(day) - Date.now()) / 86_400_000)).toBeWithin(364, 366)
+		expect(declined?.dataJurisdiction.chosen).toBe('none')
+	})
+
+	test('says that the logs may lie outside the EU and what the end of the exception does', async () => {
+		const stated: DataJurisdictionSetting = { jurisdiction: 'eu', exceptions: [{ ...logs, by: 'b', until }] }
+		const { output } = await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), recorder({ stated }).collaborators))
+		expect(output).toContain(`Workers logs are on until ${until}, and they may lie outside the EU`)
+		expect(output).toContain('After its last day a deploy that needs it is refused')
+	})
+
+	test('an existing installation hears nothing of one it did not ask for, and of a missing mail exception when it has one', async () => {
+		const quiet = await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), recorder({ exists: true }).collaborators))
+		expect(quiet.output).not.toContain('data-jurisdiction.json')
+		const input = parse([...required('--email-provider=resend', '--email-from=ops@example.com'), '--yes'], {
+			...CREDENTIALS,
+			FABRIKA_EMAIL_RESEND_API_KEY: 'k',
+		})
+		const held = recorder({ exists: true, stated: { jurisdiction: 'eu', exceptions: [] } })
+		const { output } = await withEnvFile(() => runInit(input, held.collaborators))
+		expect(output).toContain('Workers logs are off')
+		expect(output).toContain('Add one for email:resend')
+	})
+})
+
 describe('Cloudflare init flow', () => {
 	test('a full run confirms each GitHub write and writes the Environment it always wrote', async () => {
 		const input = parse([...REQUIRED, '--admins=ops@example.com', '--yes'])
@@ -379,7 +435,7 @@ describe('Cloudflare init flow', () => {
 			'configureEnvironment',
 			'triggerWorkflow acme/fabrika-platform',
 		])
-		expect(recorded.scaffolds).toEqual([{ repo: 'acme/fabrika-platform', account: 'acme', dir: join(CWD, 'fabrika-platform-acme') }])
+		expect(recorded.scaffolds).toMatchObject([{ repo: 'acme/fabrika-platform', account: 'acme', dir: join(CWD, 'fabrika-platform-acme') }])
 		const environment = recorded.environments[0]
 		expect(environment?.environment).toBe('acme')
 		expect(environment?.secrets['CLOUDFLARE_ACCOUNT_ID']).toBe('cf-account')

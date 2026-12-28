@@ -45,6 +45,9 @@ export interface DataJurisdictionSetting {
 	readonly exceptions: readonly JurisdictionException[]
 }
 
+/** The exception that keeps Workers logs on: Cloudflare has no jurisdiction for them. */
+export const WORKERS_LOGS = 'workers-logs'
+
 /** The kinds of storage an exception names by the resource's remote name in the account. */
 const NAMED_KINDS = ['d1_database', 'r2_bucket', 'queue', 'kv_namespace', 'workflow', 'container'] as const
 
@@ -64,7 +67,7 @@ const isDeployment = (value: string): boolean => {
  * or one object of it by id after a `/`, `postgres:<app>@<env>`, `email:<provider>`, or `workers-logs`. Traces have none.
  */
 const isExceptionResource = (resource: string): boolean => {
-	if (resource === 'workers-logs') return true
+	if (resource === WORKERS_LOGS) return true
 	const colon = resource.indexOf(':')
 	if (colon === -1) return false
 	const kind = resource.slice(0, colon)
@@ -78,7 +81,7 @@ const isExceptionResource = (resource: string): boolean => {
 }
 
 /** A calendar day that exists: `Date` would read 2027-02-30 as a day in March. */
-const isDay = (value: string): boolean => {
+export const isDay = (value: string): boolean => {
 	if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
 	const time = Date.parse(`${value}T00:00:00Z`)
 	return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value)

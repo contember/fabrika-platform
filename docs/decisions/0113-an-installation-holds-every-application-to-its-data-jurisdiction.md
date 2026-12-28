@@ -65,7 +65,14 @@ The installation's own repository, the one `fabrika platform init` generates, ge
 ```
 
 - `data-jurisdiction.json` is a file and not a variable, because a file has a history: who allowed what, when, and who
-  reviewed it. `init --data-jurisdiction=eu` writes it.
+  reviewed it.
+- **A new installation on Cloudflare states `eu`.** `init` writes the file into a new repository, unless
+  `--data-jurisdiction=none` declines it. Moving data in later costs a move for each store; leaving `eu` costs one line.
+  An existing installation is never given the file unasked, because its stores lie outside and every deploy would be
+  refused. There `--data-jurisdiction=eu` writes it.
+- **`init` proposes two exceptions with it,** each with a reason and an end a year away: `workers-logs`, and
+  `email:<provider>` when mail is configured. Without the first the logs would be off, and faults hard to find. It says
+  plainly that these logs may lie outside the EU, and shows both before anything is pushed.
 - An application cannot write it, and neither can an agent that works in an application's repository or the console.
 - Every stage of the installation's workflow reads it. Control's stage bakes it into Control's bundle, as the proxy's
   manifest is, because a Worker variable holds only
@@ -74,7 +81,9 @@ The installation's own repository, the one `fabrika platform init` generates, ge
   the stage or the deploy that meets it.
 - **An exception carries a reason, an author and an end date.** All three are required. From 30 days before the date
   every deploy and the console warn. After it, the deploy is refused. Extending it is one reviewed commit, so an urgent
-  fix is not stuck behind a move, and a lasting need such as logs is looked at again whenever its date comes.
+  fix is not stuck behind a move, and a lasting need such as logs is looked at again whenever its date comes. So the
+  logs never go off by themselves: what runs keeps its logs past the date, and only a commit that deletes the exception
+  turns them off, at the next deploy.
 - **It cannot disappear silently.** Each platform Worker (IAM, Operations, the runner, Control) carries the value as
   `FABRIKA_DATA_JURISDICTION`. A stage reads it from the Worker it is about to replace, and refuses to deploy without
   the file when that Worker has one. Ending it takes an explicit `"jurisdiction": null`. The file then stays and the
@@ -254,7 +263,7 @@ providers, which refuse the file until they have one. Everything old therefore s
   `database-export.ts` asks with `jurisdiction=none` and would answer 404 for an object in `eu`.
 - An `eu` installation cannot use a Cloudflare feature until that feature has a jurisdiction or an exception.
 - **An existing Cloudflare installation** upgrades by raising `fabrika.ref`, and nothing changes for it, because it has
-  no file. To turn the setting on, the operator re-runs `init --data-jurisdiction=eu`. That writes the file and a
+  no file, and re-running `init` adds none. To turn the setting on, the operator re-runs `init --data-jurisdiction=eu`. That writes the file and a
   workflow that also runs when only the file changes. Under an older workflow a file added by hand is read by the next run,
   but its push starts none. The console shows the setting only once Control has it. The report lists what lies outside, the
   operator writes the exceptions, and only then does the next deploy pass. The runner deploys before Control, as in
