@@ -117,6 +117,9 @@
 	--s-7: 3rem;
 	/* Between two sections of a page. */
 	--s-section: 2.5rem;
+	/* How far a surface hangs out of the text column on each side, and its own padding: the two are equal, so the words
+	   on it stand on the page's text edge. */
+	--hang: 1.5rem;
 	--r-0: 4px;
 	--r-1: 6px;
 	--r-2: 8px;
@@ -1439,17 +1442,23 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 	gap: var(--s-5);
 }
 
-/* The one surface under a heading: rows of data, or a group one acts on. Never inside another one. */
+/* The one surface under a heading: rows of data, or a group one acts on. Never inside another one. It hangs out of the
+   text column by as much as it is padded (its border included), so a heading, a filter, a row's title and a table's
+   first column share one edge, and the rounded corner stands clear of all of them. */
 .sheet,
 .table-wrap,
 .card > .card-body:not(.flush) {
+	margin-inline: calc(var(--hang) * -1);
+	padding-inline: calc(var(--hang) - 1px);
 	border: 1px solid var(--rule-soft);
 	border-radius: var(--r-3);
 	background: var(--plate);
 }
 
-.sheet {
-	padding-inline: var(--s-4);
+/* The first and the last row keep off the corners. */
+.sheet,
+.table-wrap {
+	padding-block: 0.375rem;
 }
 
 /* A part of a page with a title of its own: the heading on the floor, its body on the surface. */
@@ -1461,7 +1470,7 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 
 .card > .card-body:not(.flush) {
 	margin-top: var(--s-3);
-	padding: var(--s-4);
+	padding-block: var(--s-4);
 }
 
 .card > .card-body:not(.flush):first-child {
@@ -1485,13 +1494,18 @@ button.filter-option[aria-pressed="true"]:hover:not(:disabled) {
 	overflow: hidden;
 }
 
+.decision-plate {
+	--plate-inset: calc(var(--hang) - 1px);
+	margin-inline: calc(var(--hang) * -1);
+}
+
 :is(.decision-plate, .tile) > .card-head {
-	padding: var(--s-4) var(--s-4) 0;
+	padding: var(--s-4) var(--plate-inset, var(--s-4)) 0;
 }
 
 .card:is(.decision-plate, .tile) > .card-body:not(.flush) {
 	margin: 0;
-	padding: var(--s-3) var(--s-4) var(--s-4);
+	padding: var(--s-3) var(--plate-inset, var(--s-4)) var(--s-4);
 	border: none;
 	border-radius: 0;
 	background: none;
@@ -1766,6 +1780,11 @@ a.instrument:hover .instrument-value {
 	margin: 0;
 }
 
+/* At the right the last option's words end on the edge; its padding reaches past it. */
+.ov-section-head > .filter-group {
+	margin-right: -8px;
+}
+
 .ov-section-head > a {
 	font-size: var(--t-sm);
 	white-space: nowrap;
@@ -1788,8 +1807,9 @@ a.instrument:hover .instrument-value {
 }
 
 .ov-attention-row {
+	position: relative;
 	display: grid;
-	grid-template-columns: 7px minmax(0, 1fr) 72px 140px;
+	grid-template-columns: minmax(0, 1fr) 72px 140px;
 	gap: 12px;
 	align-items: center;
 	padding: 6px 0;
@@ -1800,11 +1820,15 @@ a.instrument:hover .instrument-value {
 	border-top: 0;
 }
 
-/* The dot stands level with the row's first line. */
+/* The dot stands in the middle of the surface's padding, level with the row's first line. */
 .ov-row-lamp {
-	align-self: start;
+	position: absolute;
+	top: 6px;
+	left: calc(var(--hang) * -1);
+	width: var(--hang);
 	display: flex;
 	align-items: center;
+	justify-content: center;
 	height: calc(var(--t-md) * 1.5);
 }
 
@@ -1934,7 +1958,8 @@ a.instrument:hover .instrument-value {
 .ov-pair {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	gap: var(--s-7);
+	/* Both surfaces hang into it, and stay apart. */
+	gap: calc(2 * var(--hang) + 1.25rem);
 	align-items: start;
 }
 
@@ -2040,7 +2065,7 @@ a.instrument:hover .instrument-value {
 .ov-chart-pair {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	gap: var(--s-7);
+	gap: calc(2 * var(--hang) + 1.25rem);
 }
 
 .ov-chart {
@@ -2193,7 +2218,7 @@ a.instrument:hover .instrument-value {
 		display: none;
 	}
 	.ov-attention-row {
-		grid-template-columns: 7px minmax(0, 1fr) 65px 124px;
+		grid-template-columns: minmax(0, 1fr) 65px 124px;
 		gap: 10px;
 	}
 }
@@ -2213,7 +2238,7 @@ a.instrument:hover .instrument-value {
 		align-items: flex-start;
 	}
 	.ov-attention-row {
-		grid-template-columns: 7px minmax(0, 1fr) 124px;
+		grid-template-columns: minmax(0, 1fr) 124px;
 	}
 	.ov-attention-row time {
 		display: none;
@@ -2252,12 +2277,14 @@ a.instrument:hover .instrument-value {
 		flex-wrap: wrap;
 	}
 	.ov-attention-row {
-		grid-template-columns: 7px minmax(0, 1fr);
-		gap: 4px 10px;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 4px;
 		padding-block: 10px;
 	}
+	.ov-row-lamp {
+		top: 10px;
+	}
 	.ov-row-action {
-		grid-column: 2;
 		justify-content: flex-start;
 	}
 	.ov-panel-foot {
@@ -2272,7 +2299,7 @@ a.instrument:hover .instrument-value {
 .board {
 	display: grid;
 	grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
-	gap: var(--s-4);
+	gap: var(--s-section) calc(2 * var(--hang) + 1.25rem);
 	align-items: start;
 	margin-top: var(--s-4);
 }
@@ -2280,7 +2307,7 @@ a.instrument:hover .instrument-value {
 .board-col {
 	display: flex;
 	flex-direction: column;
-	gap: var(--s-4);
+	gap: var(--s-section);
 	min-width: 0;
 }
 
@@ -2909,8 +2936,8 @@ button.icon-btn:hover:not(:disabled) {
 	display: flex;
 	align-items: center;
 	gap: var(--s-4);
-	margin-top: var(--s-7);
-	padding: var(--s-3) var(--s-4);
+	margin: var(--s-7) calc(var(--hang) * -1) 0;
+	padding: var(--s-3) calc(var(--hang) - 1px);
 	border: 1px solid var(--rule);
 	border-radius: var(--r-3);
 	background: var(--plate);
@@ -3137,10 +3164,10 @@ code + .badge {
 
 /* ── Tables ────────────────────────────────────────────────────────────────── */
 
-/* A table is a surface (with `.sheet` above), its column heads inside it. `--cell-inset` keeps its outer cells off the
-   edge. */
+/* A table is a surface (with `.sheet` above), its column heads inside it. Its cells and row lines start and end on the
+   text edge, as a list's do. */
 .table-wrap {
-	--cell-inset: var(--s-4);
+	--cell-inset: 0px;
 	/* Holds the visually hidden labels of its cells, which would otherwise widen the page past a scrolled table. */
 	position: relative;
 	overflow-x: auto;
@@ -3176,7 +3203,8 @@ code + .badge {
 :is(.sheet, .card-body:not(.flush), .modal, .rule-group, .user-access-item, .decision-plate, td) .table-wrap,
 .table-wrap.bare,
 .table-wrap:has(> table > tbody > tr:only-child > td.empty) {
-	--cell-inset: 0px;
+	margin-inline: 0;
+	padding: 0;
 	border: none;
 	border-radius: 0;
 	background: none;
@@ -3510,6 +3538,21 @@ tbody tr:last-child :is(td, th) {
 
 tbody tr:hover > :is(td, th) {
 	background: var(--fill-soft);
+}
+
+/* The tint runs on through the surface's padding to its edge; a wrap without padding clips it at its own. */
+@media (min-width: 861px) {
+	.table-wrap > table > tbody > tr:hover > :is(td, th):first-child {
+		box-shadow: calc(var(--hang) * -1) 0 var(--fill-soft);
+	}
+
+	.table-wrap > table > tbody > tr:hover > :is(td, th):last-child {
+		box-shadow: var(--hang) 0 var(--fill-soft);
+	}
+
+	.table-wrap > table > tbody > tr:hover > :is(td, th):only-child {
+		box-shadow: none;
+	}
 }
 
 td code {
@@ -4717,7 +4760,7 @@ td.numeric {
 .ops-context-grid {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	gap: var(--s-4);
+	gap: var(--s-section) calc(2 * var(--hang) + 1.25rem);
 }
 
 .ops-context-grid section {
@@ -5309,7 +5352,9 @@ iframe {
 	}
 
 	.workspace {
-		--gutter: var(--s-4);
+		/* The surface hangs less and stays 6px off the screen's edge. */
+		--gutter: 1.375rem;
+		--hang: 1rem;
 		--s-section: 2.25rem;
 		--t-title: 1.75rem;
 		--t-figure: 2rem;

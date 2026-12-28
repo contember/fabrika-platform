@@ -154,7 +154,9 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   The page and the rail share `--floor`, a hairline between them, and the place in the rail is a light grey fill. The
   title, the section headings and their filters stand straight on the floor, on one left edge, sections `--s-section`
   apart. Under a heading, data (a table, a list) or a group one acts on lies on one quiet surface: `.table-wrap`,
-  `.sheet`, or a card's body. At most one level: nothing inside a surface is boxed again. The Overview's figures, short
+  `.sheet`, or a card's body. It hangs out of the text column by `--hang` on each side and is padded by as much, so what
+  lies on it keeps the page's text edge; a list row's lamp stands in that padding. At most one level: nothing inside a
+  surface is boxed again. The Overview's figures, short
   texts, a form on a page of its own and an empty section stand on the floor.
   A changed token is copied to `@fabrika/proxy-core/page-style`, whose test compares them. The one kit component is `NavDrawer` from `@fabrika/ui`, the rail's navigation
   below 860px (`_layout.tsx`): `main.tsx` loads the kit's styles for it (every rule `.fui-` scoped), and `styles.css`
