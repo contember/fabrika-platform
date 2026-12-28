@@ -18,7 +18,7 @@ import { resolve } from 'node:path'
 import { ghRepoExists, hasGhCli } from './gh'
 import { detail, ok, step } from './log'
 import { probeSidecarBranchProtection, type ProtectionOutcome, protectSidecarBranch } from './protection'
-import { probe, run, type ShellStep } from './shell'
+import { capture, probe, run, type ShellStep } from './shell'
 
 export const INITIAL_SCAFFOLD_COMMIT_MESSAGE = 'chore: initial fabrika platform scaffold [skip ci]'
 export const REFRESH_SCAFFOLD_COMMIT_MESSAGE = 'chore: refresh fabrika platform scaffold [skip ci]'
@@ -48,6 +48,7 @@ export interface SidecarScaffoldEffects {
 	repositoryExists(repo: string): Promise<boolean>
 	run(step: ShellStep): Promise<void>
 	probe(step: ShellStep): Promise<number>
+	capture(step: ShellStep): Promise<string>
 	protect(repo: string): Promise<ProtectionOutcome>
 	probeProtection(repo: string): Promise<ProtectionOutcome>
 }
@@ -57,6 +58,7 @@ const defaultScaffoldEffects: SidecarScaffoldEffects = {
 	repositoryExists: ghRepoExists,
 	run,
 	probe,
+	capture,
 	protect: (repo) => protectSidecarBranch(repo),
 	probeProtection: (repo) => probeSidecarBranchProtection(repo),
 }
@@ -64,6 +66,20 @@ const defaultScaffoldEffects: SidecarScaffoldEffects = {
 /** True when a scaffold file has staged changes to commit (`git diff --cached --quiet` exits 1 on drift). */
 async function hasStagedChanges(effects: SidecarScaffoldEffects, { dir, files }: SidecarScaffoldInput): Promise<boolean> {
 	return (await effects.probe({ command: 'git', args: ['diff', '--cached', '--quiet', '--', ...files], cwd: dir })) !== 0
+}
+
+/**
+ * Stop while the checkout holds commits GitHub lacks, such as one whose push failed: `init` would report what they state and
+ * start a deploy without them. They may be the operator's own, so they are named and never pushed from here.
+ */
+async function assertPushed(effects: SidecarScaffoldEffects, { repo, dir }: SidecarScaffoldInput): Promise<void> {
+	const unpushed = await effects.capture({ command: 'git', args: ['log', '--format=%h %s', 'HEAD', '--not', '--remotes'], cwd: dir })
+	const commits = unpushed.split('\n').filter((line) => line !== '')
+	if (commits.length === 0) return
+	throw new Error(
+		`${dir} holds commits that ${repo} on GitHub does not have:\n${commits.map((commit) => `  ${commit}`).join('\n')}\n`
+			+ `A deploy would run without them. Push them with \`git -C ${dir} push\`, then run init again.`,
+	)
 }
 
 /**
@@ -93,6 +109,7 @@ async function updateExisting(input: SidecarScaffoldInput, effects: SidecarScaff
 	await input.materialize(dir)
 	await effects.run({ command: 'git', args: ['add', ...input.files], cwd: dir })
 	if (!(await hasStagedChanges(effects, input))) {
+		await assertPushed(effects, input)
 		ok('Sidecar repository already up to date (no scaffold drift).')
 		return { dir, created: false, branchProtection: await effects.probeProtection(repo) }
 	}

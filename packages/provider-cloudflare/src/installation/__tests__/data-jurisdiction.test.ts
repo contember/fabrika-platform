@@ -115,7 +115,7 @@ describe('init --data-jurisdiction', () => {
 describe('what init commits of the file', () => {
 	const setting: DataJurisdictionInForce = { jurisdiction: 'eu', exceptions: [] }
 
-	/** A checkout of an existing repository with one commit; the scaffold runs in it with real git and no GitHub. */
+	/** A checkout of an existing repository with one commit, its remote a bare repository beside it; `pushes` lets a push through. */
 	async function existing(files: Readonly<Record<string, string>>) {
 		const dir = await temporary()
 		const git = async (...args: string[]): Promise<string> => {
@@ -128,18 +128,25 @@ describe('what init commits of the file', () => {
 		for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), content)
 		await git('add', '.')
 		await git('commit', '-q', '--allow-empty', '-m', 'first')
+		const remote = await temporary()
+		await git('init', '-q', '--bare', remote)
+		await git('remote', 'add', 'origin', remote)
+		await git('push', '-q', '-u', 'origin', 'HEAD')
+		const state = { pushes: true }
 		const scaffold = () =>
 			scaffoldPlatformRepo({ repo: 'acme/fabrika-platform', account: 'acme', dir, dataJurisdiction: { setting, newInstallation: true } }, {
 				hasGhCli: async () => true,
 				repositoryExists: async () => true,
 				run: async ({ args }) => {
-					if (args[0] !== 'push') await git(...args)
+					if (args[0] === 'push' && !state.pushes) throw new Error('the push failed')
+					await git(...args)
 				},
 				probe: async ({ args }) => git(...args).then(() => 0, () => 1),
+				capture: ({ args }) => git(...args),
 				protect: async () => ({ applied: true, command: '' }),
 				probeProtection: async () => ({ applied: true, command: '' }),
 			})
-		return { dir, git, scaffold }
+		return { dir, git, scaffold, state }
 	}
 
 	test('a file this run wrote, or one an interrupted run left untracked', async () => {
@@ -180,5 +187,23 @@ describe('what init commits of the file', () => {
 		const head = await git('rev-parse', 'HEAD')
 		await scaffold()
 		expect(await git('rev-parse', 'HEAD')).toBe(head)
+	})
+	test('a deletion that is not committed stops init before it writes anything', async () => {
+		const { dir, git, scaffold } = await existing({ [FILE]: '{"jurisdiction":"eu"}' })
+		await git('rm', '-q', FILE)
+		await expect(scaffold()).rejects.toThrow('the deletion is not committed')
+		expect(existsSync(join(dir, 'README.md'))).toBe(false)
+	})
+
+	test('a commit whose push failed stops the next run, which names it and pushes nothing', async () => {
+		const { dir, git, scaffold, state } = await existing({})
+		state.pushes = false
+		await expect(scaffold()).rejects.toThrow('the push failed')
+		state.pushes = true
+		await expect(scaffold()).rejects.toThrow(/refresh fabrika platform scaffold[^]*git -C .* push`/)
+		expect((await git('log', '--format=%s', 'HEAD', '--not', '--remotes')).trim()).toContain('refresh fabrika platform scaffold')
+		await git('push', '-q')
+		await scaffold()
+		expect(await readFile(join(dir, FILE), 'utf8')).toContain('"eu"')
 	})
 })

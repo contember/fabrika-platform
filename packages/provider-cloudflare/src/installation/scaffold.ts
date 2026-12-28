@@ -174,6 +174,12 @@ export async function scaffoldPlatformRepo(input: ScaffoldInput, effects?: Sidec
 		dir: input.dir,
 		files,
 		materialize: async (dir) => {
+			if (!existsSync(resolve(dir, DATA_JURISDICTION_FILE)) && await isCommitted(dir, DATA_JURISDICTION_FILE)) {
+				throw new Error(
+					`${DATA_JURISDICTION_FILE} is deleted in ${dir}, and the deletion is not committed, so a deploy would still follow the file. `
+						+ 'Commit and push the deletion, or restore the file, then run init again',
+				)
+			}
 			stated = await materializePlatformScaffold(dir, input.account, input.dataJurisdiction)
 			if (stated === undefined) return
 			// Not committed yet, this run wrote it, or one that stopped before its commit. An edit of a committed one is the operator's to commit.
