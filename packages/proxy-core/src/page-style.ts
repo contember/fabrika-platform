@@ -1219,8 +1219,7 @@ function doorArt(door: 'opens' | 'open' | 'ajar'): string {
 	const shapes = {
 		ajar:
 			`${leaf}<path class="door-light" d="M402 603 414 604 -1086 1483 -1086 1290Z"/><path class="door-opening" d="M402 208 414 201 414 604 402 603Z"/>`,
-		open:
-			'<path class="door-light" d="M330 600 414 604 -1086 1483 -1086 861Z"/><path class="door-opening" d="M330 250 414 201 414 604 330 600Z"/>',
+		open: '<path class="door-light" d="M330 600 414 604 -1086 1483 -1086 861Z"/><path class="door-opening" d="M330 250 414 201 414 604 330 600Z"/>',
 		opens:
 			`${leaf}<g transform="matrix(-.862776 .505587 -.998868 -.047565 414 604)"><path class="door-light" d="M0 84.0952 0 0 1738.574 0 600.778 982.775Z"/></g><g class="door-edge"><svg x="329" width="100" height="800"><path class="door-opening" d="M1 250 85 201 85 604 1 600Z"/></svg></g>`,
 	}
