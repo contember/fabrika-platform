@@ -1,5 +1,5 @@
 import type { KeyGrant } from './rpc'
-import type { PermissionEntry, Scope } from './types'
+import { type PermissionEntry, RELATION_INSIDE_SCOPE_TYPE, RELATION_SCOPE_TYPE, type Scope } from './types'
 
 /**
  * Wildcard action matching. The pattern is one of:
@@ -64,6 +64,55 @@ export function permits(entries: PermissionEntry[], action: string, scope?: Scop
 		}
 	}
 	return false
+}
+
+/** Whether a permission entry's scope is a relation's: held where a row names the principal, not by a grant of the action. */
+export function isRelationScope(scope: Scope | null): boolean {
+	return scope !== null && (scope.type === RELATION_SCOPE_TYPE || scope.type === RELATION_INSIDE_SCOPE_TYPE)
+}
+
+/**
+ * The actions among `relationActions` that `entries` hold other than through a relation, a pattern covering one included.
+ * Such an action is held through a relation only (`relationActions` of the contract), so nobody but a job holds one so.
+ */
+export function directRelationActions(entries: readonly PermissionEntry[], relationActions: readonly string[]): string[] {
+	return relationActions.filter((action) => entries.some((entry) => !isRelationScope(entry.scope) && matchAction(entry.action, action)))
+}
+
+/**
+ * `entries` without any direct hold of `relationActions`: an exact entry of one is dropped, and a pattern that covers one
+ * becomes the other actions of `catalog` it covers. The same array when nothing holds one directly.
+ */
+export function withoutDirectRelationActions(
+	entries: PermissionEntry[],
+	relationActions: readonly string[],
+	catalog: readonly string[],
+): PermissionEntry[] {
+	if (directRelationActions(entries, relationActions).length === 0) {
+		return entries
+	}
+	return uniquePermissions(entries.flatMap((entry) => isRelationScope(entry.scope) ? [entry] : entryWithout(entry, relationActions, catalog)))
+}
+
+/** `entry` when it covers none of `actions`; else, for a pattern, the other actions of `catalog` it covers. */
+function entryWithout(entry: PermissionEntry, actions: readonly string[], catalog: readonly string[]): PermissionEntry[] {
+	if (!actions.some((action) => matchAction(entry.action, action))) return [entry]
+	return catalog.filter((action) => action !== entry.action && matchAction(entry.action, action) && !actions.includes(action))
+		.map((action): PermissionEntry => ({ ...entry, action }))
+}
+
+/** What an application's contract says about consent (ADR-0109 §1): its actions, and those a grant holds only when it names them. */
+export interface ConsentRule {
+	readonly catalog: readonly string[]
+	readonly explicit: readonly string[]
+}
+
+/** The rule of an application that asks for no action to be named. */
+export const NO_CONSENT: ConsentRule = Object.freeze({ catalog: [], explicit: [] })
+
+/** `entries` as a grant that names no action holds them: without the actions that ask to be named, whatever entry covers one. */
+export function withoutUnnamed(entries: readonly PermissionEntry[], { explicit, catalog }: ConsentRule): PermissionEntry[] {
+	return explicit.length === 0 ? [...entries] : uniquePermissions(entries.flatMap((entry) => entryWithout(entry, explicit, catalog)))
 }
 
 /**
@@ -140,6 +189,14 @@ export function narrowPermissions(live: readonly PermissionEntry[], ceiling: rea
 		}
 	}
 	return uniquePermissions(result)
+}
+
+/**
+ * `narrowPermissions` for the ceiling of a grant to a client, without the actions `rule` says must be named: the ceiling is
+ * today's configuration, so its naming one is not the person's. The caller takes out of `rule` those the person did name.
+ */
+export function narrowToClientGrant(live: readonly PermissionEntry[], ceiling: readonly KeyGrant[], rule: ConsentRule): PermissionEntry[] {
+	return withoutUnnamed(narrowPermissions(live, ceiling), rule)
 }
 
 /** `null` is global; `undefined` means the two scopes do not overlap. */

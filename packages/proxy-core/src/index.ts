@@ -19,6 +19,7 @@ export {
 	AUTH_SIGNOUT_PATH,
 	AUTH_SWITCH_ACCOUNT_PATH,
 	CLIENT_ADDRESS_HEADER,
+	DECIDED_AT_HEADER,
 	DEFAULT_HEALTH_PATH,
 	DEFAULT_IAM_TIMEOUT_MS,
 	DEFAULT_VERIFY_PATH,
@@ -32,6 +33,7 @@ export {
 	JWKS_TTL_SECONDS,
 	LOGIN_REDIRECT_PARAM,
 	PREFLIGHT_HEADER,
+	PROXY_ASSERTED_HEADERS,
 	PROXY_TOKEN_HEADER,
 	REQUEST_ID_HEADER,
 	SIGNOUT_RELEASE_PATH,
@@ -39,10 +41,12 @@ export {
 } from './constants'
 export { carriesPlatformKey, readBearer, readCookie } from './credentials'
 export { stripFabrikaCookies } from './handoff'
+export { newRequestId, stripClientAsserted, upstreamHeaders, type UpstreamHop } from './hop'
 export { HttpIamGateway, IamUnavailableError } from './iam'
 export type { DelegationIssuer, DelegationRequest, HttpIamGatewayOptions, IamGateway } from './iam'
 export { consoleLogger, redactPath, redactUrl, silentLogger } from './log'
 export type { LogFields, LogValue, ProxyLogger } from './log'
+export { type ForwardToUpstream, MCP_SERVICE_LIMITS, MCP_SERVICE_PATH, type McpProxyApp, servesMcp } from './mcp'
 export { admitsAgent, AGENT_METADATA_PATH, agentResourceOf, findOAuthMetadata, OAUTH_METADATA_VERIFY_PATH, oauthMetadataResponse } from './oauth'
 export { errorAnswer, errorPage, FETCH_MODE_HEADER, isPageNavigation, PAGE_CONTENT_TYPE, pageResponse, renderPage } from './pages'
 export type { ErrorPageStatus, PageAction, PageContent } from './pages'

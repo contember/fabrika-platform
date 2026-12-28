@@ -7,12 +7,13 @@
  * It prompts for nothing: every input is a flag or an environment variable (`init-options.ts`). What stays
  * is one confirmation before each step that cannot be taken back, answered by `--yes` when nobody watches.
  *
- * Order: CF token → account + zones → IAM and email config → vault key → provisioning key → runner key →
- * scaffold the base repo → write the GitHub Environment → trigger. Secret VALUES flow only into the env
+ * Order: no key in use would be replaced → CF token → account + zones → IAM and email config → scaffold the base repo →
+ * generate or resume the keys → write the GitHub Environment → trigger. Secret VALUES flow only into the env
  * file, `gh` over stdin, and child env — never through `log.ts`. GitHub source connections are made later
  * from the console (ADR-0029); init creates no GitHub App.
  */
 
+import { oidcClaimRule, parseOidcRequiredClaims } from '@fabrika/auth-core'
 import {
 	action,
 	branchProtectionCommand,
@@ -20,28 +21,45 @@ import {
 	type Confirmations,
 	confirmations,
 	detail,
+	EMAIL_SIGN_IN_DEFAULTS,
+	EMAIL_SIGN_IN_ENABLED_VARIABLE,
+	EMAIL_SIGN_IN_FOR_VARIABLE,
+	type EmailSignInSettings,
+	emailSignInVariables,
 	type EnvironmentConfig,
+	environmentSecretNames,
 	environmentVariables,
 	generateSigningKeys,
 	generateVaultKey,
 	ghRepoExists,
 	info,
 	type InstallationEmail,
+	OIDC_REQUIRED_CLAIMS_INPUT,
 	ok,
 	type ProtectionOutcome,
 	randomPxKey,
 	randomSecret,
+	readRequiredClaims,
 	step,
 	triggerPlatformWorkflow,
 	url,
 	warn,
 } from '@fabrika/installation-init'
+import {
+	DATA_JURISDICTION_FILE,
+	type DataJurisdictionInForce,
+	type DataJurisdictionSetting,
+	endOnlyWarns,
+	EXCEPTION_WARNING_DAYS,
+	exceptionState,
+	WORKERS_LOGS,
+} from '../data-jurisdiction'
 import { NAME_PREFIX_ENV, parseNamePrefix, PLATFORM_NAMES_ENV, type PlatformNameScheme, platformNameScheme } from '../platform-names'
 import { CLOSE_HATCH_TITLE, closeHatchLines, cloudflareAdminCommand } from './admin'
 import { type CfAccount, type CfZone, findZone, listAccounts, selectAccount, verifyToken } from './cloudflare'
-import { envPath, fromEnv, openEnvFile, persistEnv } from './envfile'
+import { envPath, fromEnv, openEnvFile, persistEnv, resumedFromEnvFile } from './envfile'
 import { type InitInput, NAME_PREFIX_FLAG, parseInitAccount, parseInitArgs, PLACEHOLDER_OIDC_CLIENT_ID, rerunCommand } from './init-options'
-import { readFabrikaRef, type ScaffoldInput, scaffoldPlatformRepo, type ScaffoldResult } from './scaffold'
+import { readFabrikaRef, type ScaffoldInput, scaffoldPlatformRepo, type ScaffoldResult, statesJurisdiction } from './scaffold'
 
 /** Everything collected before the scaffold + environment write. */
 export interface Collected {
@@ -56,12 +74,16 @@ export interface Collected {
 	iamHostname: string
 	oidcEnabled: boolean
 	passwordEnabled: boolean
+	/** Signing in by e-mail, every setting stated; absent when it is off. */
+	emailSignIn?: Required<EmailSignInSettings>
 	/** OIDC provider issuer IAM federates human login to (discovery URL base). */
 	oidcIssuer: string
 	/** OIDC client id (public). The placeholder constant when the operator deferred real SSO. */
 	oidcClientId: string
 	/** Email domains admitted as a human at IAM login (self-provisioning allowlist). */
 	humanEmailDomains: string[]
+	/** The claims every OIDC sign-in's id_token must carry; absent leaves the Environment's variable as it is. */
+	oidcRequiredClaims?: string
 	/** IAM's mail transport. */
 	email: InstallationEmail
 	bootstrapAdmins: string[]
@@ -85,6 +107,8 @@ export interface InitEffects {
 	repositoryExists(repo: string): Promise<boolean>
 	/** The variables the installation's GitHub Environment holds, or null when it does not exist yet. */
 	environmentVariables(repo: string, environment: string): Promise<Readonly<Record<string, string>> | null>
+	/** The names of the secrets that Environment holds; it throws when they cannot be read. */
+	environmentSecretNames(repo: string, environment: string): Promise<readonly string[]>
 	listAccounts(token: string): Promise<CfAccount[]>
 	/** Best effort: `false` means "could not confirm", never "invalid". */
 	verifyToken(token: string, accountId: string): Promise<boolean>
@@ -111,35 +135,59 @@ export async function initCommand(argv: readonly string[]): Promise<void> {
 
 /** Run the full bring-up. The installer env file must already be open (`openEnvFile`). */
 export async function runInit(input: InitInput, collaborators: InitCollaborators): Promise<void> {
+	await refuseToReplaceKeys(input, collaborators.effects)
 	const cfAccount = await verifiedAccount(input, collaborators)
 	if (cfAccount === undefined) {
 		return
 	}
 	const collected = await collect(input, cfAccount, collaborators.effects)
-	const vaultKey = await ensureVaultKey()
-	const provisioning = await ensureProvisioningKey()
-	const operationsSyncKey = await ensureOperationsSyncKey()
-	const signingKeys = await ensureSigningKeys()
 	const oidcClientSecret = input.oidc === undefined ? undefined : await ensureOidcClientSecret(input.oidc.clientSecret)
-	const runnerKey = await ensureRunnerKey()
-	const dataKey = await ensureDataKey()
+	// A run that stops below leaves what it was given to the next one, which would otherwise generate these anew.
+	for (const name of GENERATED_KEYS) {
+		const given = fromEnv(name)
+		if (given !== undefined) await persistEnv(name, given)
+	}
 
 	const { prompts, effects } = collaborators
 	const rerun = rerunCommand(input, collected.accountId)
 
 	step('Scaffold the platform repository')
-	const question = (await effects.repositoryExists(collected.platformRepo))
+	const exists = await effects.repositoryExists(collected.platformRepo)
+	const setting = proposedJurisdiction(input)
+	const newInstallation = await isNewInstallation(input, collected.platformRepo, effects)
+	if (statesJurisdiction(input.dataJurisdiction, newInstallation)) {
+		info(`${DATA_JURISDICTION_FILE} will keep the installation's data in \`${setting.jurisdiction}\`, unless the repository has one already.`)
+		for (const { resource, reason, by, until } of setting.exceptions) info(`Its exception ${resource}, until ${until}, by ${by}: ${reason}`)
+		if (input.dataJurisdiction === undefined) info('--data-jurisdiction=none declines it.')
+	}
+	const question = exists
 		? `Refresh the platform pipeline on ${collected.platformRepo} and push?`
 		: `Create ${collected.platformRepo} (private) on GitHub and push the platform pipeline?`
 	if (!(await prompts.confirm(question, true))) {
 		action('OPERATOR ACTION — nothing was pushed to GitHub; run init again when ready', [rerun])
 		return
 	}
-	const { dir, branchProtection } = await effects.scaffold({
+	const { dir, branchProtection, dataJurisdiction } = await effects.scaffold({
 		repo: collected.platformRepo,
 		account: collected.account,
 		dir: input.checkout,
+		dataJurisdiction: {
+			setting,
+			newInstallation,
+			...(input.dataJurisdiction === undefined ? {} : { chosen: input.dataJurisdiction }),
+			...(input.jurisdictionExceptionsUntil === undefined ? {} : { exceptionsUntil: input.jurisdictionExceptionsUntil }),
+		},
 	})
+	reportJurisdiction(dataJurisdiction, mailException(input), dir)
+
+	// Generated after the scaffold: a `gh` login that cannot see the repository reads its Environment as missing and fails above. A
+	// key saved before that would count as the installation's own on the next run.
+	const vaultKey = await ensureVaultKey()
+	const provisioning = await ensureProvisioningKey()
+	const operationsSyncKey = await ensureOperationsSyncKey()
+	const signingKeys = await ensureSigningKeys()
+	const runnerKey = await ensureRunnerKey()
+	const dataKey = await ensureDataKey()
 
 	let environmentPolicy: ProtectionOutcome | undefined
 	const environment: EnvironmentConfig = {
@@ -183,6 +231,106 @@ export async function runInit(input: InitInput, collaborators: InitCollaborators
 	})
 }
 
+/** Whether the installation's GitHub Environment holds nothing yet: a repository may be prepared before its first `init`. */
+async function isNewInstallation(
+	{ account }: Pick<InitInput, 'account'>,
+	repo: string,
+	effects: Pick<InitEffects, 'environmentVariables' | 'environmentSecretNames'>,
+): Promise<boolean> {
+	const variables = await effects.environmentVariables(repo, account)
+	return Object.keys(variables ?? {}).length === 0 && (await effects.environmentSecretNames(repo, account)).length === 0
+}
+
+/** The exception the installation's mail provider needs; undefined without one. */
+const mailException = ({ email }: Pick<InitInput, 'email'>): string | undefined =>
+	email.kind === 'none' ? undefined : `email:${email.variables.get('FABRIKA_EMAIL_PROVIDER') ?? ''}`
+
+const YEAR_MS = 365 * 86_400_000
+
+/** What a new installation states: `eu`, with an exception for each part of a default installation that may lie outside. */
+const proposedJurisdiction = (input: InitInput): DataJurisdictionInForce => {
+	const accepted = {
+		by: 'the operator who ran fabrika platform init',
+		until: input.jurisdictionExceptionsUntil ?? new Date(Date.now() + YEAR_MS).toISOString().slice(0, 10),
+	}
+	const mail = mailException(input)
+	return {
+		jurisdiction: 'eu',
+		exceptions: [
+			{ resource: WORKERS_LOGS, reason: 'Needed to find faults. Cloudflare may store Workers logs outside the EU', ...accepted },
+			...(mail === undefined ? [] : [{ resource: mail, reason: 'Sends the mail. Fabrika cannot tell where the provider keeps it', ...accepted }]),
+		],
+	}
+}
+
+/** Says what the repository's jurisdiction means for the logs and the mail, and what the end of an exception does. */
+function reportJurisdiction(stated: DataJurisdictionSetting | undefined, mail: string | undefined, dir: string): void {
+	if (stated === undefined) {
+		info(`The repository has no ${DATA_JURISDICTION_FILE}, so nothing holds the data in a jurisdiction. --data-jurisdiction=eu states one.`)
+		return
+	}
+	if (stated.jurisdiction === null) return
+	const now = new Date()
+	const ended = stated.exceptions.filter((exception) => !endOnlyWarns(exception.resource) && exceptionState(exception, now) === 'ended')
+	const find = (resource: string) => stated.exceptions.find((exception) => exception.resource === resource)
+	info(`${DATA_JURISDICTION_FILE} keeps the data in \`${stated.jurisdiction}\`. Traces are off under it.`)
+	const logs = find(WORKERS_LOGS)
+	info(
+		logs === undefined
+			? `Workers logs are off: the file holds no exception ${WORKERS_LOGS}.`
+			: `Workers logs are on, under an exception until ${logs.until}, and they may lie outside the EU: Cloudflare keeps them in no jurisdiction.`,
+	)
+	if (stated.exceptions.length > 0) {
+		info(
+			`A deploy that needs an exception warns from ${EXCEPTION_WARNING_DAYS} days before it ends. After its last day a deploy that needs it is refused, `
+				+ `until a commit gives it a later day or deletes it. ${WORKERS_LOGS} alone only warns: deploys go on, and the logs stay on until a commit deletes it.`,
+		)
+	}
+	if (logs !== undefined && exceptionState(logs, now) === 'ended') {
+		info(`The exception ${WORKERS_LOGS} ended on ${logs.until}. Every deploy warns until a commit gives it a later day or deletes it.`)
+	}
+	if (ended.length > 0) {
+		action(`OPERATOR ACTION — the deploy is refused until ${DATA_JURISDICTION_FILE} no longer relies on an exception that ended`, [
+			...ended.map(({ resource, until }) => `${resource} ended on ${until}: give it a later day, or delete it.`),
+			`Commit and push the change (${dir}).`,
+		])
+	}
+	if (mail !== undefined && find(mail) === undefined) {
+		action(`OPERATOR ACTION — the deploy refuses the mail provider without an exception in ${DATA_JURISDICTION_FILE}`, [
+			`Add one for ${mail} with its reason, by and until, and push (${dir}).`,
+		])
+	}
+}
+
+/** Every key `init` generates when nothing names it. */
+const GENERATED_KEYS = [
+	'FABRIKA_CONTROL_VAULT_KEY',
+	'FABRIKA_IAM_PROVISIONING_KEY',
+	'OPERATIONS_SYNC_KEY',
+	'FABRIKA_IAM_SIGNING_KEYS',
+	'FABRIKA_RUNNER_KEY',
+	'FABRIKA_IAM_DATA_KEY',
+] as const
+
+/**
+ * Stop when the installation's Environment holds a key this run would generate anew: neither the env file nor the run's
+ * environment names it. The old value cannot be read back from GitHub, and what it encrypted would be lost.
+ */
+async function refuseToReplaceKeys(input: Pick<InitInput, 'account' | 'repo'>, effects: Pick<InitEffects, 'environmentSecretNames'>): Promise<void> {
+	step('Keys in use')
+	const held = new Set(await effects.environmentSecretNames(input.repo, input.account))
+	const replaced = GENERATED_KEYS.filter((name) => held.has(name) && fromEnv(name) === undefined)
+	if (replaced.length > 0) {
+		throw new Error(
+			`The ${input.account} Environment on ${input.repo} already holds ${replaced.join(', ')}, and neither the installer env file `
+				+ `(${envPath()}) nor this run's environment names ${replaced.length === 1 ? 'it' : 'them'}. A new value would replace the one in use, `
+				+ 'and what the old one encrypted or signed could not be read again. Restore that file from the machine that installed, or set '
+				+ 'each named variable to the value in use (a new value replaces the key for good), then run init again. Nothing was written.',
+		)
+	}
+	ok('No key in use would be replaced.')
+}
+
 /** The real collaborators: a TTY (or `--yes`), the Cloudflare API, `gh` and git. */
 export function consoleInitCollaborators(input: InitInput): InitCollaborators {
 	return {
@@ -196,6 +344,7 @@ export function consoleInitCollaborators(input: InitInput): InitCollaborators {
 		effects: {
 			repositoryExists: (repo) => ghRepoExists(repo),
 			environmentVariables: (repo, environment) => environmentVariables(repo, environment),
+			environmentSecretNames: (repo, environment) => environmentSecretNames(repo, environment),
 			listAccounts: (token) => listAccounts(token),
 			verifyToken: (token, accountId) => verifyToken(token, accountId),
 			findZone: (token, hostname) => findZone(token, hostname),
@@ -254,6 +403,10 @@ export function environmentPayload(
 			FABRIKA_IAM_HOSTNAME: collected.iamHostname,
 			FABRIKA_IAM_OIDC_ENABLED: String(collected.oidcEnabled),
 			FABRIKA_IAM_PASSWORD_ENABLED: String(collected.passwordEnabled),
+			// All three every time, when the method is off too: `gh` only adds and replaces variables, so one left unwritten
+			// would keep what an earlier run chose.
+			...emailSignInVariables(collected.emailSignIn ?? EMAIL_SIGN_IN_DEFAULTS),
+			[EMAIL_SIGN_IN_ENABLED_VARIABLE]: String(collected.emailSignIn !== undefined),
 			...email.vars,
 			...(collected.oidcEnabled
 				? {
@@ -262,6 +415,7 @@ export function environmentPayload(
 					FABRIKA_IAM_HUMAN_EMAIL_DOMAINS: JSON.stringify(collected.humanEmailDomains),
 				}
 				: {}),
+			...(collected.oidcRequiredClaims === undefined ? {} : { [OIDC_REQUIRED_CLAIMS_INPUT]: collected.oidcRequiredClaims }),
 			// The same first-admin emails admit the operator to IAM itself (its own bootstrap hatch).
 			FABRIKA_IAM_BOOTSTRAP_ADMINS: JSON.stringify(collected.bootstrapAdmins),
 		},
@@ -317,6 +471,15 @@ async function checkZone(effects: InitEffects, token: string, hostname: string, 
 	}
 }
 
+/** Whom signing in by e-mail serves, shown before the first write is confirmed. */
+function emailSignInLine(settings: InitInput['emailSignIn']): string {
+	if (settings === undefined) return 'Signing in by e-mail: off.'
+	const audience = settings.audience === 'everyone'
+		? 'everyone, people of the organization too'
+		: `external people only (${EMAIL_SIGN_IN_FOR_VARIABLE}=everyone includes people of the organization)`
+	return `Signing in by e-mail: on for ${audience}; a sign-in lasts ${settings.sessionDays} day(s) after the last visit.`
+}
+
 /** Check the hosts against the account's zones and persist the resumable selections. */
 async function collect(input: InitInput, cfAccount: CfAccount, effects: InitEffects): Promise<Collected> {
 	step('Account details')
@@ -336,6 +499,9 @@ async function collect(input: InitInput, cfAccount: CfAccount, effects: InitEffe
 	const oidc = input.oidc
 	await persistEnv('FABRIKA_IAM_OIDC_ENABLED', String(oidc !== undefined))
 	await persistEnv('FABRIKA_IAM_PASSWORD_ENABLED', String(input.passwordEnabled))
+	await persistEnv(EMAIL_SIGN_IN_ENABLED_VARIABLE, String(input.emailSignIn !== undefined))
+	// Its settings are not saved: the next run would read them back as its own, and a wider audience would outlive the run that chose it.
+	ok(emailSignInLine(input.emailSignIn))
 	if (oidc !== undefined) {
 		await persistEnv('FABRIKA_IAM_OIDC_ISSUER', oidc.issuer)
 		if (oidc.clientId === PLACEHOLDER_OIDC_CLIENT_ID) {
@@ -347,6 +513,7 @@ async function collect(input: InitInput, cfAccount: CfAccount, effects: InitEffe
 	// One read of the Environment serves both: the names and the prefix an existing installation was created with.
 	let variables: ReturnType<InitEffects['environmentVariables']> | undefined
 	const environment = { environmentVariables: (repo: string, name: string) => (variables ??= effects.environmentVariables(repo, name)) }
+	const requiredClaims = await ensureRequiredClaims(input, input.requiredClaims, environment)
 	const platformNames = await ensurePlatformNames(input, ENVIRONMENT_SOURCE, environment)
 	const namePrefix = await ensureNamePrefix(input, environment)
 
@@ -361,13 +528,58 @@ async function collect(input: InitInput, cfAccount: CfAccount, effects: InitEffe
 		iamHostname: input.hosts.iam,
 		oidcEnabled: oidc !== undefined,
 		passwordEnabled: input.passwordEnabled,
+		...(input.emailSignIn === undefined ? {} : { emailSignIn: input.emailSignIn }),
 		oidcIssuer: oidc?.issuer ?? '',
 		oidcClientId: oidc?.clientId ?? '',
 		humanEmailDomains: oidc === undefined ? [] : [...oidc.humanEmailDomains],
+		...(requiredClaims === undefined ? {} : { oidcRequiredClaims: requiredClaims }),
 		email: input.email,
 		bootstrapAdmins: [...input.bootstrapAdmins],
 		platformNames,
 		namePrefix,
+	}
+}
+
+/**
+ * The claims an OIDC sign-in must carry (`FABRIKA_IAM_OIDC_REQUIRED_CLAIMS`), to write to the Environment; `undefined`
+ * leaves its variable as it is. Claims this run's own environment names replace whatever the Environment holds. Ones an
+ * earlier run saved may be older than the Environment's (an organization taken off the list there) or newer (a run that
+ * stopped before it wrote them), so where the two differ the run is refused and the operator names the ones that hold.
+ * Where they agree nothing is written, so a change made in the Environment while this run goes on stays.
+ */
+export async function ensureRequiredClaims(
+	input: Pick<InitInput, 'account' | 'repo'>,
+	asked: string | undefined,
+	effects: Pick<InitEffects, 'environmentVariables'>,
+): Promise<string | undefined> {
+	if (asked === undefined || resumedFromEnvFile(OIDC_REQUIRED_CLAIMS_INPUT)) {
+		const variables = await effects.environmentVariables(input.repo, input.account)
+		const where = `the ${input.account} Environment on ${input.repo}`
+		const held = heldClaims(variables?.[OIDC_REQUIRED_CLAIMS_INPUT], where)
+		if (held !== undefined && (asked === undefined || oidcClaimRule(parseOidcRequiredClaims(held)) === oidcClaimRule(parseOidcRequiredClaims(asked)))) {
+			ok(`Claims a sign-in must carry: as ${where} has them.`)
+			return undefined
+		}
+		if (asked === undefined) return undefined
+		if (held !== undefined) {
+			throw new Error(
+				`${OIDC_REQUIRED_CLAIMS_INPUT} differs between the installer env file and ${where}. `
+					+ 'Set it in the environment of this run to the claims a sign-in must carry; both then take that value.',
+			)
+		}
+	}
+	await persistEnv(OIDC_REQUIRED_CLAIMS_INPUT, asked)
+	ok(`Claims a sign-in must carry: ${[...parseOidcRequiredClaims(asked).keys()].join(', ')}.`)
+	return asked
+}
+
+/** The claims the Environment holds, checked as this run's own are. */
+function heldClaims(value: string | undefined, where: string): string | undefined {
+	try {
+		return readRequiredClaims({ [OIDC_REQUIRED_CLAIMS_INPUT]: value }).requiredClaims
+	} catch (error) {
+		const why = error instanceof Error ? error.message : 'it cannot be read'
+		throw new Error(`In ${where}, ${why}. Set ${OIDC_REQUIRED_CLAIMS_INPUT} in the environment of this run to replace it.`)
 	}
 }
 
@@ -488,7 +700,7 @@ async function ensureOperationsSyncKey(): Promise<string> {
 	step('Operations catalog key (OPERATIONS_SYNC_KEY)')
 	const existing = fromEnv('OPERATIONS_SYNC_KEY')
 	if (existing !== undefined) {
-		if (existing.length < 32) throw new Error('OPERATIONS_SYNC_KEY must be at least 32 characters.')
+		await persistEnv('OPERATIONS_SYNC_KEY', existing)
 		ok('Reusing OPERATIONS_SYNC_KEY from the installer env file (resume).')
 		return existing
 	}
@@ -628,7 +840,7 @@ export function finalNotes(notes: FinalNotes): void {
 		...closeHatchLines(repo, account).map((line) => `   ${line}`),
 		'3. Authorization is then fully IAM-owned.',
 	])
-	info('Public repositories deploy without a GitHub App. Connect private GitHub source in Control.')
+	info('Every application repository, a public one too, needs a GitHub App connected in Control: Control reads no source anonymously.')
 	action('OPERATOR ACTION — connect GitHub source in Control once the deploy is live', [url(`https://${controlPlaneDomain}/settings/source`)])
 	if (passwordEnabled) {
 		action('OPERATOR ACTION — enroll the first password user through IAM provisioning', [

@@ -5,57 +5,84 @@ import { type AppPresentation, appQuery, landingUrl, localeQuery } from './app-p
 import type { AuthFailure } from './auth/failure'
 import type { Handoff } from './auth/handoff'
 import { catalogFor, type PageText } from './catalog'
+import { emailRequestForm, OTHER_ADDRESS_PARAM, requestFields } from './email-sign-in-form'
 import { escapeHtml } from './html'
 import { SELECT_ACCOUNT_PROMPT } from './oidc'
 import { PASSWORD_MAX_CODE_POINTS, type PasswordProblem } from './password-policy'
 import { MAX_TERMINAL_LABEL_LENGTH } from './terminals'
 
-export function loginPage(input: {
+/** What the sign-in page offers of signing in by mail. */
+export interface LoginPageEmail {
+	/** The masked address of the person this browser signed in before; null asks for one. */
+	readonly known: string | null
+	/** The address the person typed is none. */
+	readonly invalidAddress?: boolean
+	/** What they said of this computer with it. */
+	readonly notMyComputer?: boolean
+}
+
+/** Where a sign-in continues, whichever way the person proves who they are. */
+interface SignInDestination {
 	readonly presentation: AppPresentation
 	/** An address on IAM's own origin, or a handoff's destination; null lands on the installation's landing. */
 	readonly redirect: string | null
-	readonly oidcEnabled: boolean
-	readonly forgotEnabled: boolean
 	/** After a sign-out: the single sign-on link asks the IdP which account (`selectsAccount`). */
 	readonly selectAccount?: boolean
 	/** The app this login is a handoff for (ADR-0022); absent for a plain IAM login. */
 	readonly app?: string
 	readonly handoffState?: string
 	readonly handoffChallenge?: string
-	/**
-	 * The ORIGIN off IAM the submission answers its 302 with: the handoff destination's, or the console's
-	 * for a login with no return address. Chromium applies `form-action` to the REDIRECT a submission
-	 * answers with, not only to the action, so `'self'` alone silently blocks the 302 to
-	 * `<app>/__fabrika/auth/callback` — the login succeeds, a code is issued and spent, and the browser
-	 * never leaves this page. Measured in Chromium 149. The value is a REGISTERED return origin, never
-	 * the request's, so widening the directive cannot widen where a browser may be sent.
-	 */
-	readonly redirectOrigin?: string
-	readonly invalidCredentials?: boolean
-}): Response {
-	const text = catalogFor(input.presentation.locale).pages
-	// `app` rides both continuations so a form post and an SSO detour end in the same handoff. It is
-	// re-validated against the registered origins on the way back in — the form is never trusted.
-	const appQueryPart = input.app === undefined
+}
+
+/** The destination as a query, for a link to another way to sign in or to the sign-in page itself. */
+function destinationQuery(input: SignInDestination): string {
+	const handoff = input.app === undefined
 		? ''
 		: `&app=${encodeURIComponent(input.app)}&state=${encodeURIComponent(input.handoffState ?? '')}&code_challenge=${
 			encodeURIComponent(input.handoffChallenge ?? '')
 		}`
+	return `redirect=${encodeURIComponent(input.redirect ?? '')}${handoff}`
+}
+
+/**
+ * The single sign-on link of a sign-in. Its handoff is re-validated against the registered origins on the way back in:
+ * a link is never trusted.
+ */
+function oidcStartUrl(input: SignInDestination): string {
+	return `/auth/oidc/start?${destinationQuery(input)}${localeQuery(input.presentation).replace('?', '&')}${
+		input.selectAccount === true ? `&prompt=${SELECT_ACCOUNT_PROMPT}` : ''
+	}`
+}
+
+export function loginPage(
+	input: SignInDestination & {
+		readonly passwordEnabled: boolean
+		readonly oidcEnabled: boolean
+		readonly forgotEnabled: boolean
+		/** Signing in by mail, while it is on (ADR-0102): offered first. */
+		readonly email?: LoginPageEmail | null
+		/**
+		 * The ORIGIN off IAM the submission answers its 302 with: the handoff destination's, or the console's
+		 * for a login with no return address. Chromium applies `form-action` to the REDIRECT a submission
+		 * answers with, not only to the action, so `'self'` alone silently blocks the 302 to
+		 * `<app>/__fabrika/auth/callback` — the login succeeds, a code is issued and spent, and the browser
+		 * never leaves this page. Measured in Chromium 149. The value is a REGISTERED return origin, never
+		 * the request's, so widening the directive cannot widen where a browser may be sent.
+		 */
+		readonly redirectOrigin?: string
+		readonly invalidCredentials?: boolean
+	},
+): Response {
+	const text = catalogFor(input.presentation.locale).pages
+	// The handoff rides both continuations so a form post and an SSO detour end in the same one.
+	const oidcUrl = oidcStartUrl(input)
 	// The reader's own language rides both too, so a refused password and a refused SSO start keep speaking it.
 	const locale = localeQuery(input.presentation)
 	// So does the account choice after a sign-out: a refused password keeps it for the single sign-on link.
 	const prompt = input.selectAccount === true ? `prompt=${SELECT_ACCOUNT_PROMPT}` : ''
-	const oidcUrl = `/auth/oidc/start?redirect=${encodeURIComponent(input.redirect ?? '')}${appQueryPart}${locale.replace('?', '&')}${
-		prompt === '' ? '' : `&${prompt}`
-	}`
 	const action = `/auth/login${locale}${prompt === '' ? '' : `${locale === '' ? '?' : '&'}${prompt}`}`
 	const title = text.signIn.title(input.presentation.displayName)
-	return htmlPage({
-		locale: input.presentation.locale,
-		brand: input.presentation.brand,
-		title,
-		content: `<h1>${escapeHtml(title)}</h1>${message(input.invalidCredentials === true ? text.signIn.invalidCredentials : undefined)}
-		<form method="post" action="${escapeHtml(action)}">
+	const password = `<form method="post" action="${escapeHtml(action)}">
 			<input type="hidden" name="redirect" value="${escapeHtml(input.redirect ?? '')}">
 			${input.app === undefined ? '' : `<input type="hidden" name="app" value="${escapeHtml(input.app)}">`}
 			${input.handoffState === undefined ? '' : `<input type="hidden" name="state" value="${escapeHtml(input.handoffState)}">`}
@@ -65,14 +92,60 @@ export function loginPage(input: {
 			<button type="submit">${escapeHtml(text.signIn.submit)}</button>
 		</form>
 		${
-			input.forgotEnabled
-				? `<p><a href="${escapeHtml(`/auth/forgot-password${appQuery(input.presentation)}`)}">${escapeHtml(text.signIn.forgot)}</a></p>`
-				: ''
-		}
-		${input.oidcEnabled ? `<hr><p><a class="button" href="${escapeHtml(oidcUrl)}">${escapeHtml(text.signIn.singleSignOn)}</a></p>` : ''}`,
-		status: input.invalidCredentials === true ? 401 : 200,
+		input.forgotEnabled
+			? `<p><a href="${escapeHtml(`/auth/forgot-password${appQuery(input.presentation)}`)}">${escapeHtml(text.signIn.forgot)}</a></p>`
+			: ''
+	}
+		`
+	const page = `/auth/login?${destinationQuery(input)}${prompt === '' ? '' : `&${prompt}`}`
+	const email = input.email == null ? '' : emailSection(input, input.email, page)
+	const problem = input.invalidCredentials === true
+		? text.signIn.invalidCredentials
+		: input.email?.invalidAddress === true
+		? text.emailSignIn.invalidAddress
+		: undefined
+	return htmlPage({
+		locale: input.presentation.locale,
+		brand: input.presentation.brand,
+		title,
+		content: `<h1>${escapeHtml(title)}</h1>${message(problem)}
+		${email}${email !== '' && input.passwordEnabled ? '<hr>' : ''}${input.passwordEnabled ? password : ''}${
+			input.oidcEnabled ? `<hr><p><a class="button" href="${escapeHtml(oidcUrl)}">${escapeHtml(text.signIn.singleSignOn)}</a></p>` : ''
+		}`,
+		status: input.invalidCredentials === true ? 401 : input.email?.invalidAddress === true ? 400 : 200,
 		formActionOrigin: input.redirectOrigin,
 	})
+}
+
+/** The sign-in page's first form: the address this browser knows, with the way to another one, or a field for it. */
+function emailSection(
+	input: { readonly presentation: AppPresentation; readonly redirect: string | null; readonly app?: string },
+	email: LoginPageEmail,
+	page: string,
+): string {
+	const pages = catalogFor(input.presentation.locale).pages
+	const text = pages.emailSignIn
+	const destination = { app: input.app ?? null, returnUrl: input.redirect }
+	if (email.known === null) {
+		return emailRequestForm({
+			text,
+			presentation: input.presentation,
+			fields: requestFields(destination, null, false),
+			label: text.submit,
+			emailLabel: pages.email,
+			notMyComputer: email.notMyComputer === true,
+		})
+	}
+	const other = `${page}&${OTHER_ADDRESS_PARAM}=1${localeQuery(input.presentation).replace('?', '&')}`
+	return `${
+		emailRequestForm({
+			text,
+			presentation: input.presentation,
+			fields: requestFields(destination, { kind: 'known' }, false),
+			label: text.submit,
+			masked: email.known,
+		})
+	}<p><a href="${escapeHtml(other)}">${escapeHtml(text.otherAddress)}</a></p>`
 }
 
 /** Where the account question posts its answer, with the handoff's fields and a `decision`. */
@@ -269,6 +342,20 @@ export function authFailurePage(presentation: AppPresentation, failure: AuthFail
 	})
 }
 
+/** An account the installation's required claims refuse (`OIDC_REQUIRED_CLAIMS`): the same sign-in, with another account. */
+export function wrongAccountPage(input: Omit<SignInDestination, 'selectAccount'>): Response {
+	const text = catalogFor(input.presentation.locale).pages.wrongAccount
+	return htmlPage({
+		locale: input.presentation.locale,
+		brand: input.presentation.brand,
+		title: text.title,
+		content: `<h1>${escapeHtml(text.title)}</h1><p>${escapeHtml(text.text)}</p><p><a class="button" href="${
+			escapeHtml(oidcStartUrl({ ...input, selectAccount: true }))
+		}">${escapeHtml(text.another)}</a></p>`,
+		status: 403,
+	})
+}
+
 export function invalidActionPage(presentation: AppPresentation): Response {
 	const text = catalogFor(presentation.locale).pages
 	return htmlPage({
@@ -349,17 +436,23 @@ export function invitationOutcomePage(
 		readonly signIn?: string
 		/** IAM's sign-out page, which asks before it signs out. */
 		readonly signOut?: string
+		/** Where a person already signed in was going. */
+		readonly goOn?: string
 	},
 ): Response {
-	const text = catalogFor(input.presentation.locale).pages.invitation
+	const pages = catalogFor(input.presentation.locale).pages
+	const text = pages.invitation
 	const title = input.title(text)
 	const signIn = input.signIn === undefined ? '' : `<p><a class="button" href="${escapeHtml(input.signIn)}">${escapeHtml(text.signIn)}</a></p>`
 	const signOut = input.signOut === undefined ? '' : `<p><a class="button" href="${escapeHtml(input.signOut)}">${escapeHtml(text.signOut)}</a></p>`
+	const goOn = input.goOn === undefined
+		? ''
+		: `<p><a class="button" href="${escapeHtml(input.goOn)}">${escapeHtml(pages.enterInvitation.goOn)}</a></p>`
 	return htmlPage({
 		locale: input.presentation.locale,
 		brand: input.presentation.brand,
 		title,
-		content: `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(input.text(text))}</p>${signIn}${signOut}`,
+		content: `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(input.text(text))}</p>${signIn}${signOut}${goOn}`,
 		status: input.status,
 	})
 }
@@ -385,6 +478,11 @@ function message(value: string | undefined): string {
  * `brand` is required, so no page forgets the installation's logo; null draws the fabrika mark. The logo is an `<img>`
  * of a `data:` URI, which is all `img-src data:` admits: an image runs no script, and a `data:` URI loads nothing from
  * anywhere. `default-src` and `script-src` stay closed to it.
+ *
+ * A page that answers an error and offers no form is a refusal, and its door closes. One with a form (a
+ * mistyped password or code, a request for a new link) lets the person go on from here, so its door is
+ * open, without opening again.
+ * `content` holds no `<form` but the page's own: every value in it is escaped.
  */
 export function htmlPage(page: {
 	readonly locale: Locale
@@ -400,12 +498,15 @@ export function htmlPage(page: {
 }): Response {
 	const formAction = page.formActionOrigin === undefined ? `'self'` : `'self' ${page.formActionOrigin}`
 	const nonce = randomNonce()
+	const failed = (page.status ?? 200) >= 400
+	const form = page.content.includes('<form')
+	const footer = { runsOn: escapeHtml(catalogFor(page.locale).pages.runsOn), refused: failed && !form, again: failed && form }
 	const html =
 		`<!doctype html><html lang="${page.locale}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${
 			escapeHtml(page.title)
 		}</title>
 	<style nonce="${nonce}">${PAGE_STYLE}${page.layout === 'workspace' ? WORKSPACE_STYLE : ''}</style></head><body>${
-			(page.layout === 'workspace' ? workspaceBody : pageBody)(page.content, { runsOn: escapeHtml(catalogFor(page.locale).pages.runsOn) }, page.brand)
+			(page.layout === 'workspace' ? workspaceBody : pageBody)(page.content, footer, page.brand)
 		}
 	<script nonce="${nonce}">var actionToken=document.getElementById('action-token');if(actionToken&&!actionToken.value){var fragment=new URLSearchParams(location.hash.slice(1));var token=fragment.get('token');if(token){actionToken.value=token;history.replaceState(null,'',location.pathname+location.search);}}document.querySelectorAll('[data-show]').forEach(function(button){button.addEventListener('click',function(){var input=document.getElementById(button.dataset.show);if(!input)return;var show=input.type==='password';input.type=show?'text':'password';button.textContent=show?button.dataset.labelHide:button.dataset.labelShow;} );});${
 			page.script ?? ''

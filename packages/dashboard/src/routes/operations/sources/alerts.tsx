@@ -1,7 +1,9 @@
 import { createPage, Link } from '@buzola/router'
 import type { OperationsAlertKind } from '@fabrika/operations-contract/operator-api'
 import { useState } from 'react'
+import { reloadable } from '../../../components/Reloadable'
 import { fmtAgo, fmtStamp } from '../../../lib/format'
+import { tableFrame } from '../../../lib/table-frame'
 import { operationsClient } from '../../../operations/client'
 
 const APPLICATION_ALERT_KINDS: OperationsAlertKind[] = [
@@ -25,7 +27,7 @@ export default createPage()
 		return { source: source.source, alerts }
 	})
 	.route('/operations/sources/:sourceId/alerts')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const security = data.alerts.security
 		const kinds = security === null ? APPLICATION_ALERT_KINDS : INSTALLATION_ALERT_KINDS
 		const [threshold, setThreshold] = useState(String(data.alerts.spike?.threshold ?? 20))
@@ -202,7 +204,7 @@ export default createPage()
 					<div className="section-head">
 						<h2>Webhook channels</h2>
 					</div>
-					<div className="table-wrap">
+					<div className="table-wrap" ref={tableFrame}>
 						<table aria-label={`Webhook channels for ${data.source.displayName}`}>
 							<thead>
 								<tr>
@@ -320,7 +322,7 @@ export default createPage()
 					<div className="section-head">
 						<h2>Notification deliveries</h2>
 					</div>
-					<div className="table-wrap">
+					<div className="table-wrap" ref={tableFrame}>
 						<table aria-label={`Notification deliveries for ${data.source.displayName}`}>
 							<thead>
 								<tr>
@@ -371,7 +373,7 @@ export default createPage()
 				</section>
 			</>
 		)
-	})
+	}))
 
 function readKind(kinds: OperationsAlertKind[], value: string): OperationsAlertKind {
 	return kinds.find((kind) => kind === value) ?? kinds[0] ?? 'new_issue'

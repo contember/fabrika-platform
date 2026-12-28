@@ -2449,7 +2449,7 @@ describe('a protected environment is checked again when its run starts', () => {
 			const restore = { at: '2027-01-15T07:00:00.000Z', original: 'application', clone: `application-${operationId}` }
 			const operation = { id: operationId, appId: 'notes', env, step: 'list' as const, targetMode: 'open' as const, generation }
 			expect(await w.db.dataOperations.create({ ...operation, kind: 'restore', actor: 'service:operator', restore }, lease.fence())).not.toBeNull()
-			expect(await w.db.restores.nameRun(operationId, 'list', runId, lease.fence())).toBe(true)
+			expect(await w.db.restores.nameRun(operationId, 'list', runId, null, lease.fence())).toBe(true)
 			await w.db.runs.createRun({
 				id: runId,
 				appId: 'notes',

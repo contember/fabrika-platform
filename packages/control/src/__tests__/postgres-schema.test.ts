@@ -213,6 +213,12 @@ describe.skipIf(!hasPostgres)('migrations-postgres — the runner', () => {
 			{ bundle: 'control', name: '0067_github_installation_state.sql' },
 			{ bundle: 'control', name: '0068_fleet_overview.sql' },
 			{ bundle: 'control', name: '0069_published_storage.sql' },
+			{ bundle: 'control', name: '0070_object_jurisdiction.sql' },
+			{ bundle: 'control', name: '0071_live_keys.sql' },
+			{ bundle: 'control', name: '0072_import_progress.sql' },
+			{ bundle: 'control', name: '0073_stalled_restore.sql' },
+			{ bundle: 'control', name: '0074_app_env_mcp.sql' },
+			{ bundle: 'control', name: '0075_stalled_migration.sql' },
 		])
 	})
 
@@ -855,6 +861,35 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect(await db.registry.getAppEnv('acme', 'stage')).toMatchObject({ protected: 1, protection_revision: 1 })
 	})
 
+	test('approved access: a revocation waits for the holder of its environment before it locks its entries', async () => {
+		await reset()
+		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })
+		await db.registry.upsertAppEnv(stage, { absent: true })
+		const digest = `sha256:${'0'.repeat(64)}`
+		const by = { id: 'p-ada', label: 'ada', stepUp: null }
+		await db.approvalPlans.create({
+			id: 'plan-1',
+			appId: 'acme',
+			env: 'stage',
+			commitSha: 'a'.repeat(40),
+			requester: { id: 'p-ada', type: 'user', label: 'ada', credential: 'console', clientId: null, grantId: null },
+			outcome: 'widening',
+			changesJson: '[]',
+			candidateDigest: digest,
+			baselineDigest: digest,
+			baselineRunId: null,
+			ttlSeconds: 3600,
+			entries: [{ id: 'entry-1', subject: 'role:editor', beforeHash: digest, afterHash: digest, lines: [digest] }],
+		})
+		expect(await db.approvalPlans.approve('plan-1', by, null, Math.floor(Date.now() / 1000) + 3600)).toBe(true)
+		const outcome = await interleaved(
+			(human) => fixtureProtect(human.registry, new SqlDeployLocks(raw), { appId: 'acme', env: 'stage' }, true),
+			(person) => person.approvalPlans.revoke('plan-1', by),
+		)
+		expect(outcome).toEqual({ status: 'fulfilled', value: true })
+		expect((await db.approvalPlans.entries('plan-1')).map((entry) => entry.state)).toEqual(['revoked'])
+	})
+
 	test('approved access: an environment deletion waits for a protection change, and then refuses', async () => {
 		await reset()
 		await db.registry.createApp({ id: 'acme', repoUrl: 'github.com/acme/app' })
@@ -1288,6 +1323,19 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		expect(await db.runs.recordProviderSucceeded(last, lease.fence(), false)).toBe(true)
 		expect(await db.runs.getRunningVersion('acme', 'prod')).toMatchObject({ runId: older.id, candidates: [] })
 		await lease.release()
+	})
+
+	test("the objects' jurisdiction: recorded once under the lease, and kept by a restore that moves the pointer", async () => {
+		await db.registry.createApp({ id: 'placed', repoUrl: 'https://github.com/acme/placed.git' })
+		await db.registry.upsertAppEnv(providerEnvironment('placed', 'prod'))
+		const fence = { holder: 'the-run', nowMs: Date.now() }
+		expect(await new SqlDeployLocks(raw).acquire(runLeaseKey('placed', 'prod'), fence.holder, LEASE_TTL_MS)).toBe(true)
+		const objects = db.applicationObjects
+		expect(await objects.recordJurisdiction('placed', 'prod', 'eu', { ...fence, holder: 'another' })).toBe(false)
+		expect(await objects.recordJurisdiction('placed', 'prod', 'eu', fence)).toBe(true)
+		expect(await objects.recordJurisdiction('placed', 'prod', 'us', fence)).toBe(false)
+		expect(await objects.set('placed', 'prod', { serving: 'application-x', listed: ['application', 'application-x'] }, fence)).toBe(true)
+		expect(await objects.get('placed', 'prod')).toMatchObject({ jurisdiction: 'eu', serving: 'application-x' })
 	})
 
 	test('operations catalog: a reconcile is recorded only while its writer holds the catalog lease', async () => {

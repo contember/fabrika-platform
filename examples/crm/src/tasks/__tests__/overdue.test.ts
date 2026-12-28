@@ -19,6 +19,8 @@ const TIMEOUT_MS = 300_000
 if (postgres !== null) {
 	afterAll(() => postgres.close())
 	const kit = testKit(app, { database: postgres.database, files: new MemoryFileObjects() })
+	// Every write below also checks that whoever saw something else before it is told so.
+	kit.live.audit()
 	const acme = kit.scope('org', 'acme')
 	const api = createClient(contract, 'api', { fetch: kit.browser(kit.testCaller([{ role: 'sales', scope: acme }])) })
 	const manager = createClient(contract, 'api', { fetch: kit.browser(kit.testCaller([{ role: 'manager', scope: acme }])) })

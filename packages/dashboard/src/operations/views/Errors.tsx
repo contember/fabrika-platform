@@ -12,6 +12,7 @@ import { Icon } from '../../components/Icon'
 import { QuerySearch } from '../../components/QuerySearch'
 import { fmtAgo } from '../../lib/format'
 import type { QueryFilters, QueryLanguage } from '../../lib/query-search'
+import { tableFrame } from '../../lib/table-frame'
 
 const PAGE_SIZE = 50
 
@@ -299,7 +300,7 @@ export function ErrorsView(
 			)}
 			{error && <p className="error-text" role="alert">{error}</p>}
 
-			<div className="table-wrap">
+			<div className="table-wrap" ref={tableFrame}>
 				<table aria-label="Operations issues">
 					<thead>
 						<tr>

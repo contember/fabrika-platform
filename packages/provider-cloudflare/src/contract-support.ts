@@ -10,6 +10,8 @@ import {
 	releaseFrom,
 } from '@fabrika/auth-core'
 import type { ProviderManagedEnvironment } from '@fabrika/provider-contract'
+import { OBJECT_JURISDICTION_SINCE } from './jurisdiction-gate'
+import { LIVE_SINCE } from './live-gate'
 import { MIGRATION_BOOKMARK_SINCE } from './migration-bookmark-gate'
 import { POSTGRES_DATABASE_SINCE } from './postgres-gate'
 import { SERVICES_SINCE } from './service-gate'
@@ -194,6 +196,21 @@ export const recordsMigrationBookmark = (release: string): boolean => releaseFro
  * `enable_ctx_exports`), and may run a declared service (ADR-0097). A one-way door: an older entry lacks the class.
  */
 export const servesServices = (release: string): boolean => releaseFrom(release, SERVICES_SINCE)
+
+/** The first framework release whose importer bounds a verification step by size, not by rows alone (ADR-0070 §6). */
+const SIZED_VERIFY_STEP_SINCE = '0.9.0-dev.114'
+
+/** Whether one step of verifying a dump fits a request's default CPU time on release `release`, however large the rows. */
+export const sizesVerifySteps = (release: string): boolean => releaseFrom(release, SIZED_VERIFY_STEP_SINCE)
+
+/** Whether release `release` keeps its objects in the data jurisdiction the platform names (ADR-0113). */
+export const servesObjectJurisdiction = (release: string): boolean => releaseFrom(release, OBJECT_JURISDICTION_SINCE)
+
+/**
+ * Whether the Worker of release `release` binds the hub of its live connections (`FABRIKA_LIVE`, with its `v0003`
+ * migration), and gets the environment's keys when its contract declares `realtime` (ADR-0105). A one-way door too.
+ */
+export const servesLive = (release: string): boolean => releaseFrom(release, LIVE_SINCE)
 
 /**
  * The application runs on Postgres through Hyperdrive from `POSTGRES_DATABASE_SINCE` (`src/postgres-gate.ts`): an

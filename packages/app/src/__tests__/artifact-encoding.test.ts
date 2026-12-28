@@ -10,12 +10,16 @@ import {
 	contractDigest,
 	encodeArtifact,
 	encodedArtifactJson,
+	LIVE_PREFIX,
 	SHARED_SHAPES_ENCODING,
 } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { z } from 'zod/v4'
 import { notesApp } from './fixtures/implement/app'
+
+/** The digest `examples/crm` had before contracts could declare `realtime`, which it does by now. It changes with the example alone. */
+const CRM_DIGEST = 'sha256:60cc6dd14474d3bb2c38af5861660add9316939b0a8eb5e54d05a3a93a856639'
 
 const EXAMPLES = join(import.meta.dir, '..', '..', '..', '..', 'examples')
 
@@ -45,6 +49,18 @@ describe('the shared encoding', () => {
 			expect(canonicalArtifactDigest(decoded), name).toBe(contractDigest(artifact))
 			expect(encodedArtifactJson(decoded), name).toBe(encodedArtifactJson(artifact))
 		}
+	})
+
+	test('a contract that takes up nothing new keeps its digest across releases, and with it its approval', async () => {
+		const { realtime, ...crm } = await exampleArtifact('crm')
+		// What the example takes up by `realtime`, and nothing else, is all that its digest ever moved by.
+		const before = {
+			...crm,
+			endpoints: crm.endpoints.filter(({ source }) => source.kind !== 'live'),
+			reservedPrefixes: crm.reservedPrefixes.filter((prefix) => prefix !== LIVE_PREFIX),
+			tables: Object.fromEntries(Object.entries(crm.tables).map(([name, { live: _, ...table }]) => [name, table])),
+		}
+		expect([realtime, contractDigest(before)]).toEqual([true, CRM_DIGEST])
 	})
 
 	test('writes a repeated shape once, and decodes it to one object', () => {

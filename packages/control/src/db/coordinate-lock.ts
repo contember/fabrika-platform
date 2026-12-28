@@ -33,6 +33,14 @@ export function runCoordinateLockStatements(d1: SqlDatabase, runId: string): Sql
 	]
 }
 
+/** The coordinate lock of the environment an approval plan is for. A plan is made for a protected environment, whose row exists. */
+export function planCoordinateLockStatement(d1: SqlDatabase, planId: string): SqlStatement {
+	return d1.prepare(`UPDATE app_env_protection SET generation = generation
+		WHERE EXISTS (SELECT 1 FROM approval_plans WHERE approval_plans.id = ?
+			AND approval_plans.app_id = app_env_protection.app_id AND approval_plans.env = app_env_protection.env)`)
+		.bind(planId)
+}
+
 /**
  * Every protection row of an app, for its deletion, after the `apps` row lock that keeps new environments out. Only an
  * app deletion and a dev sandbox insertion lock more than one protection row, each after the `apps` row, which serializes

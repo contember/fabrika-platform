@@ -3,6 +3,7 @@
 
 import type { Locale } from './locale'
 import type { MailTemplates } from './mail'
+import type { SignOutReach } from './membership'
 import type { DeclaredEgress } from './public-egress'
 import type { DimensionValue } from './scope-values'
 import type { TerminalArtifact } from './terminal'
@@ -25,6 +26,17 @@ export interface ContractArtifact extends EndpointTable {
 	readonly dimensions: Readonly<Record<string, DimensionArtifact>>
 	/** Action → description. Exact actions only; the artifact holds no wildcard. */
 	readonly actions: Readonly<Record<string, string>>
+	/**
+	 * The actions held through a relation only (`actions: { 'mail.read': { label, held: 'relation' } }`), sorted: a role gives
+	 * one through `via` alone, and no direct grant carries it. Each is an action of `actions`. Absent unless declared, so the
+	 * digest stays.
+	 */
+	readonly relationActions?: readonly string[]
+	/**
+	 * The actions an agent's grant holds only when it names them (`actions: { 'finance.read': { label, consent: 'explicit' } }`),
+	 * sorted. Each is an action of `actions`. Absent unless declared, so the digest stays.
+	 */
+	readonly consentActions?: readonly string[]
 	readonly roles: Readonly<Record<string, RoleArtifact>>
 	/**
 	 * The relations a table's rows confer (`relations: { owner: { dimension: 'project' } }`): a role's `via` holds its
@@ -68,10 +80,11 @@ export interface ContractArtifact extends EndpointTable {
 	readonly mail?: MailTemplates
 	/**
 	 * The application's own people, every holder of one of its roles: `manage` held globally administers its global roles in
-	 * IAM's console, `list` held globally reads its member directory (`ctx.members` of an `app` endpoint of that action).
+	 * IAM's console, `list` held globally reads its member directory (`ctx.members` of an `app` endpoint of that action),
+	 * and `signOut` held globally, only where declared, ends another person's sessions (`signsOut: 'members'`, ADR-0104 §6).
 	 * Absent unless declared, so the digest stays.
 	 */
-	readonly members?: { readonly manage: string; readonly list: string }
+	readonly members?: { readonly manage: string; readonly list: string; readonly signOut?: string }
 	/** `labels`: the application's directory shows labels to `members.list` holders. Absent unless declared, so digests stay. */
 	readonly directory?: 'labels'
 	/**
@@ -84,6 +97,11 @@ export interface ContractArtifact extends EndpointTable {
 	 * `/__fabrika/push`. Absent unless declared, so the digest stays.
 	 */
 	readonly notifications?: true
+	/**
+	 * An open page of the application learns that something it shows changed (ADR-0105), so the table holds the framework's
+	 * live-connection rows under `LIVE_PREFIX`. Absent unless declared, so the digest stays.
+	 */
+	readonly realtime?: true
 	/**
 	 * What each procedure of the staged kit admits and how long it runs, by endpoint id, with every default applied: the
 	 * rules the application applies itself, beside the row the proxy applies. Absent for a contract with no such
@@ -98,6 +116,52 @@ export interface ContractArtifact extends EndpointTable {
 	readonly tokens?: Readonly<Record<string, TokenPurposeArtifact>>
 	/** `owned`: the application owns its database and the platform reads no data layer (ADR-0098). Absent unless declared. */
 	readonly database?: 'owned'
+	/**
+	 * The procedures an agent may call as an MCP tool (`mcp: { name, description }` of a procedure whose group admits
+	 * `agent`, ADR-0109), by endpoint id. The endpoint's own row decides every call, so a tool changes no row and no
+	 * endpoint digest. Absent unless declared, so the digest stays.
+	 */
+	readonly mcpTools?: Readonly<Record<string, McpToolArtifact>>
+}
+
+/**
+ * One procedure as an MCP tool: the name and the description a model reads. Whether it only reads follows from the
+ * endpoint's kind; `destructive` and `idempotent` stand on a mutation only, and always.
+ */
+export interface McpToolArtifact {
+	readonly name: string
+	readonly description: string
+	/** The mutation may overwrite or remove what is there; `true` unless declared otherwise. */
+	readonly destructive?: boolean
+	/** The mutation repeated with the same input changes nothing more; `false` unless declared otherwise. */
+	readonly idempotent?: boolean
+	/**
+	 * Where the output holds texts of outsiders (`untrusted(z.string(), 'email')`), which the tool's result labels as
+	 * content. The endpoint's row and its own answer do not change by it. Absent where the output holds none.
+	 */
+	readonly untrusted?: UntrustedMarks
+}
+
+/** Where a text people outside the organization wrote came from, as `untrusted(schema, source)` names it. */
+export type UntrustedSource = 'call' | 'chat' | 'email' | 'file' | 'form' | 'web'
+
+/**
+ * How a labelled text says where it came from. `mixed`: the options of a union put texts of several sources at one place,
+ * and which option an answer is, only the application knows.
+ */
+export type UntrustedLabel = UntrustedSource | 'mixed'
+
+/**
+ * Where an answer holds texts of outsiders, as a tree over its JSON. `fields` are an object's by name, and `values` every
+ * field `fields` does not name. `elements` are a tuple's by position, `null` for one without a mark, and `items` every
+ * element of an array after them.
+ */
+export interface UntrustedMarks {
+	readonly source?: UntrustedLabel
+	readonly fields?: Readonly<Record<string, UntrustedMarks>>
+	readonly elements?: readonly (UntrustedMarks | null)[]
+	readonly items?: UntrustedMarks
+	readonly values?: UntrustedMarks
 }
 
 /** One token purpose: the claims a token of it carries, and the most days a site may sign one for. */
@@ -195,8 +259,26 @@ export function isRelayPath(path: string): boolean {
 	return RELAY_PREFIX.test(prefix) && prefix !== PLATFORM_PATH_PREFIX && !prefix.startsWith(`${PLATFORM_PATH_PREFIX}/`)
 }
 
-/** Kinds that verify a credential, check the caller kind and the requirement. */
-export type CredentialedEndpointKind = 'query' | 'mutation' | 'spa' | 'upload' | 'download'
+/**
+ * Kinds that verify a credential, check the caller kind and the requirement. `live` is the framework's own WebSocket
+ * endpoint (ADR-0105): the one kind whose request upgrades the connection, for a signed-in person on the application's
+ * own origin.
+ */
+export type CredentialedEndpointKind = 'query' | 'mutation' | 'spa' | 'upload' | 'download' | 'live'
+
+/** The reserved prefix of the framework's live-connection rows (ADR-0105); a row of kind `live` lies nowhere else. */
+export const LIVE_PREFIX = '/__fabrika/live'
+
+/** Where a page opens its live connection: the row of kind `live`. */
+export const LIVE_SOCKET_PATH = `${LIVE_PREFIX}/socket`
+
+/** Where a page extends its live connection, so the proxy decides again: a mutation of the framework's. */
+export const LIVE_RENEW_PATH = `${LIVE_PREFIX}/renew`
+
+/** Whether a row is one of the live connection's: only a page's script asks there, with a browser session. */
+export function isLivePath(path: string): boolean {
+	return path.startsWith(`${LIVE_PREFIX}/`)
+}
 
 /**
  * Fixed anonymous kinds: no caller, no requirement, no token. `link-spa` is the shell of a link mount's SPA;
@@ -212,10 +294,11 @@ export type EndpointKind = CredentialedEndpointKind | AnonymousEndpointKind
 /**
  * The contract entry that declared an endpoint. A `challenge` row is the framework's own: the endpoint that issues the
  * ALTCHA challenge of the public procedure `name`. A `push` row is the framework's own too: one of the rows a contract
- * that declares `notifications` gets under `/__fabrika/push` (ADR-0088), named by its part (`worker`).
+ * that declares `notifications` gets under `/__fabrika/push` (ADR-0088), named by its part (`worker`). A `live` row is one
+ * of those a contract that declares `realtime` gets under `/__fabrika/live` (ADR-0105), named the same way (`socket`).
  */
 export interface EndpointSource {
-	readonly kind: 'mount' | 'export' | 'files' | 'challenge' | 'push'
+	readonly kind: 'mount' | 'export' | 'files' | 'challenge' | 'push' | 'live'
 	readonly name: string
 }
 
@@ -258,7 +341,17 @@ interface EndpointRowBase {
 	 * otherwise, so every other row keeps its digest.
 	 */
 	readonly authorization?: EndpointAuthorization
+	/**
+	 * `live`: only a person's request made with the session of a sign-in at IAM reaches the endpoint (`liveSession`,
+	 * ADR-0104); the person's own `px_` key and a session asserted at a terminal get 403 `session_required`. Only a mount's
+	 * query or mutation whose one caller is `human` carries it, never beside `crossOrigin`. Absent unless declared, so
+	 * every other row keeps its digest.
+	 */
+	readonly session?: EndpointSession
 }
+
+/** What a row asks of the credential beside its caller kind: `live`, the session of a person signed in to a browser. */
+export type EndpointSession = 'live'
 
 /** What the proxy does with an anonymous request's `Authorization` on a row that names it: forward it to the application. */
 export type EndpointAuthorization = 'forward'
@@ -286,6 +379,16 @@ export type CrossOriginForm = 'environment' | 'any'
 /** The endpoint kinds that may declare `crossOrigin`, and those of them that may admit any origin. */
 export const CROSS_ORIGIN_KINDS: readonly EndpointKind[] = ['query', 'mutation', 'form', 'public']
 export const ANY_ORIGIN_KINDS: readonly EndpointKind[] = ['form', 'public']
+
+/**
+ * Whether a row may ask for a live session: a query or a mutation whose one caller is `human`, called from its own
+ * origin, since no session crosses origins. Beside `agent` or `machine` the field would say two things about one row.
+ */
+export function mayRequireLiveSession(
+	row: { readonly kind: string; readonly callers: readonly string[]; readonly crossOrigin?: CrossOriginForm },
+): boolean {
+	return (row.kind === 'query' || row.kind === 'mutation') && row.callers.length === 1 && row.callers[0] === 'human' && row.crossOrigin === undefined
+}
 
 export interface CredentialedEndpoint extends EndpointRowBase {
 	readonly kind: CredentialedEndpointKind
@@ -822,7 +925,8 @@ export type HmacAlgorithm = 'sha1' | 'sha256' | 'sha512'
 /**
  * An HMAC of the binding's secret over the signed content, read from `header` as `prefix` and the encoded digest.
  * `'timestamp.body'` signs `<timestamp>.<body>` with the `timestamp` header's Unix seconds, which must be within five
- * minutes of now; `id` names a header whose value the signed content starts with, as `<id>.`.
+ * minutes of now; `id` names a header whose value the signed content starts with, as `<id>.`. The value tells one event
+ * from another, so it must stay the same when the sender repeats the event.
  */
 export interface HmacScheme {
 	readonly header: string
@@ -990,6 +1094,11 @@ export interface DeclaredReach {
 	 */
 	readonly clientCertificates?: Readonly<Record<string, ClientCertificateVariables>>
 	/**
+	 * What this site may do about ending a person's sessions in the whole installation (`ctx.signOuts`, ADR-0104 §6).
+	 * Absent unless declared, so the digest stays.
+	 */
+	readonly signsOut?: SignOutReach
+	/**
 	 * A public procedure's workload actions, sorted: all its handler holds, through the key Control issues for the
 	 * endpoint (`contractWorkloads`). Present only on a public procedure's entry, so every other digest stays.
 	 */
@@ -1140,6 +1249,64 @@ export interface TablePolicyArtifact {
 	 * A reader that ignores it reaches less, never more.
 	 */
 	readonly access?: Readonly<Record<string, AccessArtifact>>
+	/**
+	 * What an open page is told of the table's changes (ADR-0106). Absent without `realtime`, so the digest stays, and for
+	 * a table nobody is told of: a view, and one that declares `live: false`.
+	 */
+	readonly live?: LiveTableArtifact
+}
+
+/**
+ * What an open page is told of a change of a table (ADR-0106), and all its triggers are made of. A topic is a stream at a
+ * node: that a row there changed, as the stream carries it.
+ */
+export interface LiveTableArtifact {
+	/** The column that names a row; `null` for a reference table, which has none. */
+	readonly key: string | null
+	/** The nodes a row lies at, outermost first. A topic names a node by its own value and those of all above it. */
+	readonly nodes: readonly { readonly dimension: string; readonly column: string }[]
+	/** The column that holds a principal id: a row where it is filled is told to that person alone. */
+	readonly person: string | null
+	/** The version moves with every write: alone it is news only where none of `unless` changed. */
+	readonly version: { readonly column: string; readonly unless: readonly string[] } | null
+	readonly streams: readonly LiveStreamArtifact[]
+	/** How a row gives people access, and so whom a change of it takes something away from. Absent where it gives none. */
+	readonly access?: readonly LiveAccessArtifact[]
+}
+
+/**
+ * A row gives its person access while `when` admits it. A write after which it no longer does, or gives less, ends what the
+ * person holds open.
+ */
+export interface LiveAccessArtifact {
+	/** The column that holds the person's principal id, or, with `through`, the key of the row that does. */
+	readonly person: string
+	readonly through: { readonly table: string; readonly key: string; readonly column: string } | null
+	readonly when: ConditionArtifact | null
+	/** What the access is to: a change of one of them takes some of it away. */
+	readonly columns: readonly string[]
+	/**
+	 * What every answer to the person may be made of besides (`ctx.caller`): a change of one of them takes nothing away, and
+	 * the person's pages read again. Absent where there is none.
+	 */
+	readonly tells?: readonly string[]
+	/** When it ends by itself; an earlier end takes access away. */
+	readonly expires: string | null
+}
+
+/** The changes that everybody who holds one right learns of: of the rows it reads and the columns it reads in them. */
+export interface LiveStreamArtifact {
+	readonly name: string
+	/** The rows it carries, by their own columns; `null`: every row. */
+	readonly when: ConditionArtifact | null
+	readonly columns: readonly string[]
+	/**
+	 * `rows` carries that a row came, went, moved or changed. `published` the same of what the application shows of it,
+	 * where a new version alone is no news. `columns` only that one of them changed in a row that was there and stayed.
+	 */
+	readonly kind: 'rows' | 'published' | 'columns'
+	/** The view that says who reads the row now, whose `principal` alone is told; `null`: whoever hears the topic. */
+	readonly readers: { readonly view: string; readonly row: string; readonly principal: string } | null
 }
 
 /** An access view: its `row` column names the table's key; `principal` is compared to the caller, `member` to its nodes. */

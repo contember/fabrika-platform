@@ -17,7 +17,7 @@ import type {
 import type { CapabilityAuthority, RefGrant } from '@fabrika/db/capability'
 import { joinPath } from '../contract/defaults'
 import { ConflictError, ForbiddenError, HttpError, NotFoundError, UnauthorizedError } from '../errors'
-import { CapabilityRefusedError, type Ref } from './capability'
+import { CapabilityRefusedError, noteOutsideRead, type Ref } from './capability'
 import { ServerFault } from './faults'
 
 /** Who a membership is about: an address IAM invites, or a principal it already has. */
@@ -38,9 +38,10 @@ export interface MemberManagement<D extends string, A extends string, R extends 
 	list(ref: Ref<D, A>): Promise<MemberList>
 	/**
 	 * Gives `role` in the value: an existing principal gets the grant, an address an invitation. Repeating it answers the
-	 * same and sends nothing. For an address, `options` names the company (`label`, at most 200 characters on one line)
-	 * and a personal `message` (at most 1000 characters of plain text) the e-mail carries, and `resend` gives an open
-	 * invitation a new link and a new 7 days and sends it again; the old link stops working.
+	 * same and sends nothing. For an address, `options` names the person (`recipientName`, at most 100 characters on one
+	 * line, which the invitation's page greets them with), the company (`label`, at most 200 characters on one line) and a
+	 * personal `message` (at most 1000 characters of plain text) the e-mail carries, and `resend` gives an open invitation a
+	 * new link and a new 7 days and sends it again; the old link stops working.
 	 */
 	assign(ref: Ref<D, A>, member: MemberTarget, role: R, options?: InvitationOptions): Promise<AssignedMember>
 	/** Removes the member's roles there (only `role` when given), or cancels an invitation. Repeating it answers the same. */
@@ -192,7 +193,7 @@ export interface MembershipRequest {
 }
 
 /** IAM's decided refusal, as the answer the caller gets. A refusal IAM could not decide never arrives here. */
-function refusal(failure: MembershipFailure): Error {
+export function membershipRefusal(failure: MembershipFailure): Error {
 	switch (failure.reason) {
 		case 'missing_token':
 		case 'invalid_token':
@@ -225,13 +226,14 @@ function refusal(failure: MembershipFailure): Error {
 /** Runs one IAM call; a thrown transport failure is a 503 that names nothing, a decided refusal is the caller's answer. */
 async function ask<T extends { readonly ok: true }>(work: () => Promise<T | MembershipFailure>, operation: string): Promise<T> {
 	let result: T | MembershipFailure
+	noteOutsideRead()
 	try {
 		result = await work()
 	} catch {
 		throw new ServerFault('iam_unavailable', `IAM could not be asked to ${operation}`, 503)
 	}
 	if (!result.ok) {
-		throw refusal(result)
+		throw membershipRefusal(result)
 	}
 	return result
 }
@@ -292,6 +294,7 @@ export function memberManagement(request: MembershipRequest): MemberManagement<s
 function invitationOptionsOf(options: InvitationOptions | undefined): InvitationOptions | undefined {
 	if (options === undefined) return undefined
 	return {
+		...(options.recipientName === undefined ? {} : { recipientName: options.recipientName }),
 		...(options.label === undefined ? {} : { label: options.label }),
 		...(options.message === undefined ? {} : { message: options.message }),
 		...(options.resend === undefined ? {} : { resend: options.resend }),

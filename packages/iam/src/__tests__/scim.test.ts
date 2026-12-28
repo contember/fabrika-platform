@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { manifestWith, serviceRow, verifyRequest } from '../../../proxy-core/src/__tests__/helpers'
 import { createIamApp } from '../app'
 import { createIamRepositories, createPostgresIamRepositories, type IamRepositories } from '../db'
+import { emailAddressHash } from '../email-identity'
 import type { Env } from '../env'
 import { prop } from '../json'
 import { BUN_PASSWORD_HASHING } from '../node/password-hashing'
@@ -384,10 +385,31 @@ for (const [name, engineOf, available] of engines) {
 			const access = await accessOf(iam.engine, userId)
 			const consoleBearer = await adminTokenFor(iam.engine.repositories, userId, { issuer: ORIGIN })
 			expect(await mints(iam.engine, access)).toMatchObject({ session: { ok: true }, key: { ok: true } })
+			// A sign-in mail on its way, and another whose person IAM has not named yet (ADR-0102).
+			const attempts = iam.engine.repositories.emailSignIn
+			const mails = await Promise.all([id('named'), id('unnamed')].map(async (attempt) => {
+				await attempts.open({
+					id: attempt,
+					emailHash: await emailAddressHash('carol@testuser.com'),
+					tokenHash: attempt,
+					browserHash: attempt,
+					app: null,
+					returnUrl: null,
+					locale: null,
+					clientLabel: null,
+					ephemeral: false,
+					expiresAt: now() + 900,
+				})
+				return attempt
+			}))
+			await attempts.bindPrincipal(mails[0] ?? '', userId)
 
 			const disabled = await iam.scim('PATCH', `/Users/${userId}`, entraDisable)
 			expect(disabled.status).toBe(200)
 			expect(await json(disabled)).toMatchObject({ active: false })
+
+			expect(await attempts.consume(mails[0] ?? '', 'link')).toBe(false)
+			expect(await attempts.bindPrincipal(mails[1] ?? '', userId)).toBe(false)
 
 			// The very next request with what the person already holds, not after a token lifetime.
 			expect(await mints(iam.engine, access)).toEqual({
@@ -570,8 +592,13 @@ for (const [name, engineOf, available] of engines) {
 			expect(renamed.status).toBe(200)
 			expect(await mints(iam.engine, kept)).toMatchObject({ session: { ok: true }, key: { ok: true } })
 
+			const revision = async () => (await iam.engine.repositories.principals.getPrincipalById(userId))?.sign_in_revision ?? -1
+			const before = await revision()
 			const moved = await iam.scim('PATCH', `/Users/${userId}`, entraPatchMultiValued('fay.other@testuser.com'))
 			expect(moved.status).toBe(200)
+			// A sign-in that waits for its code ends with the sessions; the rename above left it alone.
+			expect(before).toBe(0)
+			expect(await revision()).toBeGreaterThan(before)
 			expect(await json(moved)).toMatchObject({ active: true })
 			expect(await mints(iam.engine, kept)).toMatchObject({ session: { ok: false, reason: 'invalid_session' } })
 			const account = await iam.engine.db.prepare('SELECT state FROM password_accounts WHERE principal_id = ?').bind(userId).first<{ state: string }>()
@@ -589,6 +616,19 @@ for (const [name, engineOf, available] of engines) {
 				.bind(userId)
 				.first<{ metadata: string }>()
 			expect(JSON.parse(update?.metadata ?? '{}')).toMatchObject({ via: 'scim', mailboxMoved: true })
+		})
+
+		test('a write that read the mailbox before it moved elsewhere ends the sessions when it moves the mailbox back', async () => {
+			const iam = await fresh()
+			const userId = String(prop(await json(await iam.scim('POST', '/Users', entraCreateUser('hal@testuser.com', 'hal@testuser.com'))), 'id'))
+			const stale = await iam.engine.repositories.scim.getRecord(userId)
+			if (stale === null) throw new Error('no record')
+			await iam.engine.repositories.principals.refreshUserLabel(userId, 'hal.other@testuser.com')
+			const between = await accessOf(iam.engine, userId)
+			const services = makeServicesFor(iam.engine.repositories, { issuer: ORIGIN, environment: 'stage', bootstrapAdmins: new Set([ROOT]) })
+			const written = await saveUser(services, { tokenId: 'tok', requestId: 'r' }, stale, { ...stateOf(stale), displayName: 'Hal' })
+			expect(written).toMatchObject({ email: 'hal@testuser.com', display_name: 'Hal' })
+			expect(await mints(iam.engine, between)).toMatchObject({ session: { ok: false, reason: 'invalid_session' } })
 		})
 
 		test('a write that read the person active does not enable them after a concurrent active=false', async () => {
@@ -609,6 +649,12 @@ for (const [name, engineOf, available] of engines) {
 				session: { ok: false, reason: 'invalid_session' },
 				key: { ok: false, reason: 'invalid_key' },
 			})
+
+			// The same enabling, written over a person enabled meanwhile, ends the sign-ins that wait for a code with the sessions.
+			const revision = async () => (await iam.engine.repositories.principals.getPrincipalById(userId))?.sign_in_revision ?? -1
+			const waiting = await revision()
+			await saveUser(services, { tokenId: 'tok', requestId: 'r' }, written, { ...stateOf(written), active: true })
+			expect(await revision()).toBeGreaterThan(waiting)
 
 			// Nor does a write that read the person inactive disable them after a concurrent enabling.
 			const enabledAgain = await saveUser(services, { tokenId: 'tok', requestId: 'r' }, written, { ...stateOf(written), displayName: 'Later' })

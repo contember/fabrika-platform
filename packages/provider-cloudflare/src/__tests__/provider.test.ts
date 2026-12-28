@@ -19,7 +19,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { D1Database, DurableObject, type GeneratedConfig, KVNamespace, Queue, R2Bucket, ServiceReference, VersionMetadata, Worker } from 'oblaka-iac'
-import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { notesArtifact, notesToolsArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import type { CloudflareAppConfig, CloudflareCollaborators, CommandResult, CommandRunner, CommandSpec, ProvisionInput } from '..'
 import {
 	composeLocalApplication,
@@ -38,6 +38,7 @@ import {
 } from '..'
 import { SCHEMA_CHECK_CONFIG_SINCE } from '../contract-support'
 import { deployOrder } from '../deploy-order'
+import { LIVE_SINCE } from '../live-gate'
 import { MIGRATION_BOOKMARK_SINCE } from '../migration-bookmark-gate'
 import { changedNothing } from '../plan'
 import { assertNoAccountToken, DEFAULT_LOG_SAMPLING, type PlatformIamTarget } from '../provider'
@@ -123,6 +124,14 @@ const GATES = { rules: [{ path: '/*', kind: 'public' }] }
 const INSTALLED_PROXY_DIR = '/repo/node_modules/@fabrika/provider-cloudflare/src'
 
 /** A binding that writes whatever it likes into the generated config: oblaka calls `configureBinding` on any object. */
+/** The objects every application's Worker binds on this release, and the migrations that create them, in their fixed order. */
+const PLATFORM_OBJECTS = [
+	{ name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication' },
+	{ name: 'FABRIKA_SERVICE', class_name: 'FabrikaService' },
+	{ name: 'FABRIKA_LIVE', class_name: 'FabrikaLiveObject' },
+]
+const PLATFORM_MIGRATIONS = PLATFORM_OBJECTS.map(({ class_name }, index) => ({ tag: `v000${index + 1}`, new_sqlite_classes: [class_name] }))
+
 const emitting = (extra: Record<string, unknown>): Bindable => ({ configureBinding: ({ config }) => ({ ...config, ...extra }) })
 
 /** A checkout is plain JavaScript: its options object carries whatever raw wrangler keys it likes. */
@@ -227,6 +236,7 @@ const deploy = (
 		readonly managedEnvironment?: Readonly<Record<string, string | null>>
 		readonly returnOrigins?: readonly string[]
 		readonly crossOrigins?: readonly string[]
+		readonly mcp?: 'cli'
 		readonly operationsOrigin?: string
 		/** `stage.example.com` by default; `null` deploys an environment without a domain. */
 		readonly domain?: string | null
@@ -272,6 +282,7 @@ const deploy = (
 		readonly applicationObjects?: ApplicationObjects
 		/** Where a relocation moved the files bucket, as Control records it; none by default. */
 		readonly filesLocation?: LocationHint
+		readonly verifiesDump?: true
 		/** Cloudflare's API; by default every hostname is free in a zone of the account. */
 		readonly cloudflareApi?: CloudflareApiFetch
 		/** The installation's resource-name prefix, as Control names it; none by default. */
@@ -312,6 +323,7 @@ const deploy = (
 		...(options.domain === null ? {} : { domain: options.domain ?? 'stage.example.com' }),
 		...(options.returnOrigins === undefined ? {} : { returnOrigins: options.returnOrigins }),
 		...(options.crossOrigins === undefined ? {} : { crossOrigins: options.crossOrigins }),
+		...(options.mcp === undefined ? {} : { mcp: options.mcp }),
 		...(options.operationsOrigin === undefined ? {} : { operationsOrigin: options.operationsOrigin }),
 		// Never above a fixture: the check step empties `node_modules` where the runner installed.
 		cwd: options.cwd ?? options.checkoutDir ?? REPO,
@@ -339,6 +351,7 @@ const deploy = (
 		...(options.fileRetentionDays === undefined ? {} : { fileRetentionDays: options.fileRetentionDays }),
 		...(options.applicationObjects === undefined ? {} : { applicationObjects: options.applicationObjects }),
 		...(options.filesLocation === undefined ? {} : { filesLocation: options.filesLocation }),
+		...(options.verifiesDump === undefined ? {} : { verifiesDump: true }),
 		dryRun: options.dryRun ?? false,
 		signal: options.signal ?? new AbortController().signal,
 		log: (line) => {
@@ -1629,6 +1642,20 @@ describe('a contract application on Cloudflare (ADR-0048)', () => {
 		expect(await entry()).not.toHaveProperty('crossOrigins')
 	})
 
+	test("the platform's proxy entry serves the contract's MCP tools where the environment does, holds the path where it does not, and has none without a tool", async () => {
+		const entry = async (contract: ContractArtifact, mcp?: 'cli') => {
+			rec.provisions.length = 0
+			await deploy(rec, config({ schema: CONTRACT_SCHEMA }), { contract, ...(mcp === undefined ? {} : { mcp }) })
+			const manifest = proxyManifestJson(provisioned().root)
+			const [app] = parseProxyManifestJson(typeof manifest === 'string' ? manifest : '')?.apps ?? []
+			return app !== undefined && isApplicationEntry(app) ? app : null
+		}
+		expect((await entry(notesToolsArtifact, 'cli'))?.mcp?.tools.map((tool) => tool.name)).toEqual(['list_notes'])
+		expect((await entry(notesToolsArtifact))?.mcp).toEqual({ tools: [] })
+		expect(await entry(notesArtifact, 'cli')).not.toHaveProperty('mcp')
+		expect(await entry(notesArtifact, 'cli')).toEqual(await entry(notesArtifact))
+	})
+
 	test('a binding cannot overwrite, drop or add a framework variable in the generated config', async () => {
 		const widened: ContractArtifact = { ...notesArtifact, endpoints: notesArtifact.endpoints.slice(0, 1) }
 		type Vars = NonNullable<Parameters<Bindable['configureBinding']>[0]['config']['vars']>
@@ -2098,14 +2125,9 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 	test('the application Worker binds its object under a fixed migration, the files bucket, and the repair tick of a job or a file kind', async () => {
 		await deploy(rec, config(), { contract: notesArtifact })
 		const application = await generatedConfig('stage-demo')
-		// From the services gate the service object comes second, so its migration is `v0002` (ADR-0097).
-		expect(application.durable_objects).toEqual({
-			bindings: [{ name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication' }, { name: 'FABRIKA_SERVICE', class_name: 'FabrikaService' }],
-		})
-		expect(application.migrations).toEqual([
-			{ tag: 'v0001', new_sqlite_classes: ['FabrikaApplication'] },
-			{ tag: 'v0002', new_sqlite_classes: ['FabrikaService'] },
-		])
+		// From their gates the service object comes second and the hub of live connections third (ADR-0097, ADR-0105).
+		expect(application.durable_objects).toEqual({ bindings: PLATFORM_OBJECTS })
+		expect(application.migrations).toEqual(PLATFORM_MIGRATIONS)
 		expect(application.r2_buckets).toEqual([{ binding: 'FABRIKA_FILES', bucket_name: 'stage-demo-files' }])
 		expect(application.triggers).toEqual({ crons: [STAGE_DEMO_REPAIR_TICK] })
 		expect(application.containers).toBeUndefined()
@@ -2140,6 +2162,27 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		rec.provisions.length = 0
 		await deploy(rec, config(), { contract: notesArtifact })
 		expect((await generatedConfig('stage-demo')).vars ?? {}).not.toHaveProperty('FABRIKA_APPLICATION_LOCATION_HINT')
+	})
+
+	test("a restore's deploy raises the CPU limit of a release that verifies by rows alone; the next deploy names no limit (ADR-0070 §9)", async () => {
+		const limits = async (options: { readonly framework: string; readonly verifiesDump?: true }) => {
+			rec.provisions.length = 0
+			await deploy(rec, config(), { contract: notesArtifact, ...options })
+			return (await generatedConfig('stage-demo')).limits
+		}
+		expect(await limits({ framework: '0.9.0-dev.113', verifiesDump: true })).toEqual({ cpu_ms: 120_000 })
+		expect((await generatedConfig('stage-demo-proxy')).limits).toBeUndefined()
+		expect(await limits({ framework: '0.9.0-dev.113' })).toBeUndefined()
+		expect(await limits({ framework: '0.9.0-dev.114', verifiesDump: true })).toBeUndefined()
+		// A release without the data operations has no restore to verify.
+		expect(await limits({ framework: '0.8.1', verifiesDump: true })).toBeUndefined()
+	})
+
+	test('an application sets no limit of its own, not even during a restore', async () => {
+		const raised = config({ resources: () => withRawOptions(appWorker(), { limits: { cpu_ms: 300_000 } }) })
+		await expect(deploy(rec, raised)).rejects.toThrow('sets `limits` the platform did not write')
+		const restoring = deploy(rec, raised, { contract: notesArtifact, framework: '0.9.0-dev.113', verifiesDump: true })
+		await expect(restoring).rejects.toThrow('sets `limits`, which an app may not configure')
 	})
 
 	test("the object carries the installation's file retention as a plain var; an older pin's stateless Worker does not", async () => {
@@ -2196,7 +2239,7 @@ describe('a full contract application on Cloudflare (ADR-0065)', () => {
 		await deploy(rec, config(), { contract: quiet })
 		const application = await generatedConfig('stage-demo')
 		expect(application.triggers).toEqual({ crons: [] })
-		expect(application.durable_objects?.bindings).toHaveLength(2)
+		expect(application.durable_objects?.bindings).toEqual(PLATFORM_OBJECTS)
 		expect(application.r2_buckets).toEqual([{ binding: 'FABRIKA_FILES', bucket_name: 'stage-demo-files' }])
 		const fileKind: ContractArtifact = { ...quiet, fileKinds: { photo: { types: ['image/png'], maxBytes: 1024 } } }
 		await deploy(rec, config(), { contract: fileKind })
@@ -3493,15 +3536,130 @@ describe('a Worker of the account this installation does not own', () => {
 		expect(stepError(result, 'provision-resources')).toBe(refusal('stage-demo'))
 	})
 
-	test('a platform deploy and a dry run read nothing', async () => {
+	test('a dry run reads nothing, and a platform deploy only whether each Worker it replaces is held to a data jurisdiction', async () => {
 		const seen: string[] = []
 		const cloudflareApi = fakeCloudflareApi({ workers: { 'stage-demo': null }, seen })
 		expect((await deploy(rec, config(), { dryRun: true, managedEnvironment: handed, cloudflareApi })).status).toBe('succeeded')
 		expect(rec.logs).toContain(
-			'  [dry-run] would check that this installation owns any existing Worker of stage-demo, stage-demo-proxy and any resource it adopts',
+			'  [dry-run] would check that this application owns any existing Worker of stage-demo, stage-demo-proxy, that a new Worker name leaves no data behind, and that this installation owns any resource it adopts',
 		)
-		expect((await deploy(rec, config(), { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
 		expect(seen).toEqual([])
+		expect((await deploy(rec, config(), { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
+		expect(seen.map((url) => new URL(url).pathname)).toEqual([expect.stringMatching(/\/workers\/scripts\/stage-demo\/settings$/)])
+	})
+})
+
+describe('a Worker of the installation another application deployed, and a renamed application Worker', () => {
+	const ISSUER = 'https://iam.example.com'
+	const handed = { FABRIKA_IAM_ISSUER: ISSUER, FABRIKA_IAM_APP_ID: 'demo@stage' }
+	const applicationId = (id: string): Record<string, string> => ({ type: 'plain_text', name: 'FABRIKA_IAM_APP_ID', text: id })
+	const fronts = (script: string): Record<string, string> => ({ type: 'service', name: 'APP', service: script, environment: 'production' })
+	const OBJECT = { type: 'durable_object_namespace', name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication', namespace_id: 'ns-1' }
+	const named = (name: string): CloudflareAppConfig =>
+		config({ resources: () => new Worker({ dir: '.', ...PRIVATE, name, compatibility_flags: [], bindings: {}, main: ENTRY }) })
+	const touched = (): string[] => rec.commands.filter((command) => command.command === 'wrangler').map((command) => command.args.join(' '))
+	const taken = (script: string, id: string): string =>
+		`cloudflare: the Worker ${script} already exists in the account and belongs to \`${id}\` (its FABRIKA_IAM_APP_ID), not to \`demo@stage\`; the deploy does not take it over. Give the application Worker another name in \`resources\`, or delete that Worker once nothing uses it or its data. If this environment ran in it before, its data may still be there`
+
+	test('a Worker of another application is refused before any resource, migration or Worker, whether that one is registered or not', async () => {
+		const cloudflareApi = fakeCloudflareApi({ workers: { 'stage-shared': ISSUER }, workerBindings: { 'stage-shared': [applicationId('notes@stage')] } })
+		for (const installationApps of [[{ app: 'demo', env: 'stage' }, { app: 'notes', env: 'stage' }], [{ app: 'demo', env: 'stage' }]]) {
+			const result = await deploy(rec, named('shared'), { managedEnvironment: handed, installationApps, cloudflareApi })
+			expect(stepError(result, 'provision-resources')).toBe(taken('stage-shared', 'notes@stage'))
+			expect(changedNothing(result.steps)).toBe(true)
+			expect(rec.provisions).toEqual([])
+			expect(touched()).toEqual([])
+		}
+	})
+
+	test("a Worker of another environment of the application is refused while that environment is registered, and a deleted one's is taken over", async () => {
+		// `x-api` of `stage` and `api` of `stage-x` are both `stage-x-api`.
+		const cloudflareApi = fakeCloudflareApi({ workers: { 'stage-x-api': ISSUER }, workerBindings: { 'stage-x-api': [applicationId('demo@stage-x')] } })
+		const run = { managedEnvironment: handed, cloudflareApi }
+		const self = { app: 'demo', env: 'stage' }
+		const refused = await deploy(rec, named('x-api'), { ...run, installationApps: [self, { app: 'demo', env: 'stage-x' }] })
+		expect(stepError(refused, 'provision-resources')).toBe(taken('stage-x-api', 'demo@stage-x'))
+		expect(rec.provisions).toEqual([])
+		expect((await deploy(rec, named('x-api'), { ...run, installationApps: [self] })).status).toBe('succeeded')
+	})
+
+	test("another application's proxy is refused, under the application Worker's name through the Worker it fronts", async () => {
+		const account = (bindings: ReadonlyArray<Record<string, string>>) =>
+			fakeCloudflareApi({
+				workers: { 'stage-notes-proxy': ISSUER, 'stage-notes': ISSUER },
+				workerBindings: { 'stage-notes-proxy': [fronts('stage-notes')], 'stage-notes': bindings },
+			})
+		const run = (bindings: ReadonlyArray<Record<string, string>>) =>
+			deploy(rec, named('notes-proxy'), { managedEnvironment: handed, cloudflareApi: account(bindings) })
+		expect(stepError(await run([applicationId('notes@stage')]), 'provision-resources')).toBe(taken('stage-notes-proxy', 'notes@stage'))
+		expect(rec.provisions).toEqual([])
+		// A proxy an earlier config of this application authored itself is its own.
+		expect((await run([applicationId('demo@stage')])).status).toBe('succeeded')
+	})
+
+	test("a Worker of another application under the proxy's name is refused with the way out of a proxy", async () => {
+		const cloudflareApi = fakeCloudflareApi({
+			workers: { 'stage-demo-proxy': ISSUER },
+			workerBindings: { 'stage-demo-proxy': [applicationId('notes@stage')] },
+		})
+		expect(stepError(await deploy(rec, config(), { managedEnvironment: handed, cloudflareApi }), 'provision-resources')).toBe(
+			'cloudflare: the Worker stage-demo-proxy already exists in the account and belongs to `notes@stage` (its FABRIKA_IAM_APP_ID), not to `demo@stage`; the deploy does not take it over. The proxy is named after the application, so that Worker must take another name, or be deleted once nothing uses it or its data',
+		)
+	})
+
+	test("an installation's name prefix changes neither rule", async () => {
+		const run = (service: string) =>
+			deploy(rec, named('demo'), {
+				managedEnvironment: handed,
+				namePrefix: 'stg-',
+				cloudflareApi: fakeCloudflareApi({
+					workers: { 'stg-stage-demo-proxy': ISSUER, [service]: ISSUER },
+					workerBindings: { 'stg-stage-demo-proxy': [fronts(service)], [service]: [applicationId('demo@stage'), OBJECT] },
+				}),
+			})
+		expect((await run('stg-stage-demo')).status).toBe('succeeded')
+		expect(stepError(await run('stg-stage-old-name'), 'provision-resources')).toContain('the environment runs in the Worker stg-stage-old-name')
+	})
+
+	test('a Worker that names no application deploys and names it from then on; the next deploy finds its own', async () => {
+		const workers = { 'stage-shared': ISSUER, 'stage-demo-proxy': ISSUER }
+		const bound = { 'stage-demo-proxy': [fronts('stage-shared')] }
+		const first = await deploy(rec, named('shared'), {
+			managedEnvironment: handed,
+			cloudflareApi: fakeCloudflareApi({ workers, workerBindings: bound }),
+		})
+		expect(first.status).toBe('succeeded')
+		expect(rec.applicationVars.at(-1)).toMatchObject({ FABRIKA_IAM_ISSUER: ISSUER, FABRIKA_IAM_APP_ID: 'demo@stage' })
+		const recorded = fakeCloudflareApi({ workers, workerBindings: { ...bound, 'stage-shared': [applicationId('demo@stage'), OBJECT] } })
+		expect((await deploy(rec, named('shared'), { managedEnvironment: handed, cloudflareApi: recorded })).status).toBe('succeeded')
+	})
+
+	const renamed = (bindings: ReadonlyArray<Record<string, string>> | null) =>
+		deploy(rec, named('demo'), {
+			managedEnvironment: handed,
+			cloudflareApi: fakeCloudflareApi({
+				workers: { 'stage-demo-proxy': ISSUER, ...(bindings === null ? {} : { 'stage-old-name': ISSUER }) },
+				workerBindings: { 'stage-demo-proxy': [fronts('stage-old-name')], ...(bindings === null ? {} : { 'stage-old-name': bindings }) },
+			}),
+		})
+
+	test('a rename away from a Worker that holds the data in its object is refused before anything changes', async () => {
+		for (const bindings of [[applicationId('demo@stage'), OBJECT], [OBJECT]]) {
+			const result = await renamed(bindings)
+			expect(stepError(result, 'provision-resources')).toBe(
+				"cloudflare: the environment runs in the Worker stage-old-name, whose Durable Object holds the application's data; deployed as stage-demo the application would leave that data behind. Keep the Worker's old name in `resources` (without the environment prefix), or delete stage-old-name first if its data is not needed",
+			)
+			expect(changedNothing(result.steps)).toBe(true)
+			expect(rec.provisions).toEqual([])
+			expect(touched()).toEqual([])
+		}
+	})
+
+	test('a rename deploys when the old Worker holds no data of the environment', async () => {
+		const stateless = [applicationId('demo@stage')]
+		const postgres = [applicationId('demo@stage'), OBJECT, { type: 'hyperdrive', name: 'FABRIKA_DATABASE', id: 'hd-1' }]
+		const anotherApplications = [applicationId('notes@stage'), OBJECT]
+		for (const bindings of [stateless, postgres, anotherApplications, null]) expect((await renamed(bindings)).status).toBe('succeeded')
 	})
 })
 
@@ -3991,8 +4149,9 @@ describe('a Worker or queue of another installation that an application binds by
 		)
 		expect(seen).toEqual([])
 		expect((await deploy(rec, both, { platformResources: 'allow', cloudflareApi })).status).toBe('succeeded')
-		// Only the wait until wrangler can find the queue it binds by name, which every real deploy runs.
-		expect(seen.map((url) => new URL(url).search)).toEqual(['?name=stage-demo-jobs&per_page=100'])
+		// Only the read of the Worker it replaces, for a data jurisdiction, and the wait until wrangler can find the queue it
+		// binds by name, which every real deploy runs.
+		expect(seen.map((url) => new URL(url).search)).toEqual(['', '?name=stage-demo-jobs&per_page=100'])
 	})
 })
 
@@ -4324,6 +4483,60 @@ const servingArtifact = (service: Partial<ServiceArtifact> = {}): ContractArtifa
 	declared: { 'job:purgeDeleted': { sql: null, unscoped: {}, connect: [], issues: null, services: ['solver'] } },
 })
 
+describe('the hub of live connections on Cloudflare (ADR-0105)', () => {
+	const BELOW = '0.9.0-dev.115'
+	const uploads = (): string[] => rec.commands.map((command) => command.args.join(' ')).filter((args) => args.startsWith('deploy '))
+	const objects = (bindings: readonly { name: string; class_name: string; script_name: string }[]): Bindable => ({
+		configureBinding: ({ config }) => ({ ...config, durable_objects: { bindings: [...(config.durable_objects?.bindings ?? []), ...bindings] } }),
+	})
+
+	test('every Worker from the gate on binds it third, and none below', async () => {
+		await deploy(rec, config(), { framework: LIVE_SINCE })
+		expect((await generatedConfig('stage-demo')).durable_objects?.bindings).toEqual(PLATFORM_OBJECTS)
+		rec.provisions.length = 0
+		await deploy(rec, config(), { framework: BELOW })
+		const older = await generatedConfig('stage-demo')
+		expect(older.durable_objects?.bindings).toEqual(PLATFORM_OBJECTS.slice(0, 2))
+		expect(older.migrations).toEqual(PLATFORM_MIGRATIONS.slice(0, 2))
+	})
+
+	test('only the platform binds it, once and to the class of its own Worker', async () => {
+		await expect(deploy(rec, authoredWorker(ENTRY, { FABRIKA_LIVE: new DurableObject({ name: 'x', className: 'FabrikaLiveObject' }) })))
+			.rejects.toThrow('application variable `FABRIKA_LIVE` is managed by Fabrika')
+		const another = { X: objects([{ name: 'X', class_name: 'FabrikaLiveObject', script_name: 'stage-demo-other' }]) }
+		await expect(deploy(rec, authoredWorker(ENTRY, another), { framework: BELOW })).rejects.toThrow(
+			'application Worker `stage-demo` binds `FabrikaLiveObject`, which only the platform binds, and only on a release that serves live connections',
+		)
+		await expect(deploy(rec, authoredWorker(ENTRY, another))).rejects.toThrow(
+			'application Worker `stage-demo` must bind `FABRIKA_LIVE` once, to its own `FabrikaLiveObject`',
+		)
+		for (
+			const migrations of [
+				[...PLATFORM_MIGRATIONS.slice(0, 2), { tag: 'v0003', new_classes: ['FabrikaLiveObject'] }],
+				[...PLATFORM_MIGRATIONS, { tag: 'v0004', deleted_classes: ['FabrikaLiveObject'] }],
+			]
+		) {
+			await expect(deploy(rec, authoredWorker(ENTRY, { X: emitting({ migrations }) }))).rejects.toThrow(
+				'application Worker `stage-demo` must carry `v0003` creating `FabrikaLiveObject` right after `v0002`',
+			)
+		}
+		expect(uploads()).toEqual([])
+	})
+
+	test('a Worker that carries v0003 refuses a pin below the gate before any upload; a release at the gate deploys over it', async () => {
+		const carrying = (tag: string) => fakeCloudflareApi({ migrationTags: { 'stage-demo': tag } })
+		for (const framework of [BELOW, '0.9.0-dev.90']) {
+			const result = await deploy(rec, config(), { framework, cloudflareApi: carrying('v0003') })
+			expect(stepError(result, 'provision-resources')).toBe(
+				`cloudflare: the Worker stage-demo already carries the migration v0003, which creates FabrikaLiveObject, so it deploys only on framework ${LIVE_SINCE} or later; raise the application's framework pin`,
+			)
+		}
+		expect(uploads()).toEqual([])
+		expect((await deploy(rec, config(), { framework: BELOW, cloudflareApi: carrying('v0002') })).status).toBe('succeeded')
+		expect((await deploy(rec, config(), { framework: LIVE_SINCE, cloudflareApi: carrying('v0003') })).status).toBe('succeeded')
+	})
+})
+
 describe('a private service on Cloudflare (ADR-0097)', () => {
 	const touched = (): string[] => rec.commands.filter((command) => command.command === 'wrangler').map((command) => command.args.join(' '))
 	const OWN_NAMESPACE = { id: 'ns-own', script: 'stage-demo', class: 'FabrikaService' }
@@ -4331,14 +4544,8 @@ describe('a private service on Cloudflare (ADR-0097)', () => {
 	test('the platform writes the service object, its v0002, the ctx.exports flag and the containers entry the contract derives', async () => {
 		await deploy(rec, config(), { contract: servingArtifact() })
 		const application = await generatedConfig('stage-demo')
-		expect(application.durable_objects?.bindings).toEqual([
-			{ name: 'FABRIKA_APPLICATION', class_name: 'FabrikaApplication' },
-			{ name: 'FABRIKA_SERVICE', class_name: 'FabrikaService' },
-		])
-		expect(application.migrations).toEqual([
-			{ tag: 'v0001', new_sqlite_classes: ['FabrikaApplication'] },
-			{ tag: 'v0002', new_sqlite_classes: ['FabrikaService'] },
-		])
+		expect(application.durable_objects?.bindings).toEqual(PLATFORM_OBJECTS)
+		expect(application.migrations).toEqual(PLATFORM_MIGRATIONS)
 		expect(application.compatibility_flags).toContain('enable_ctx_exports')
 		expect(application.containers).toEqual([{
 			class_name: 'FabrikaService',

@@ -1,7 +1,16 @@
-import { type DimensionValue, type DimensionValueSource, parseJsonStringArray, terminalIdentifyProblem, type WorkloadKind } from '@fabrika/auth-core'
+import {
+	type ConsentRule,
+	type DimensionValue,
+	type DimensionValueSource,
+	parseJsonStringArray,
+	terminalIdentifyProblem,
+	type WorkloadKind,
+} from '@fabrika/auth-core'
 import { type SqlDatabase, type SqlStatement } from '@fabrika/platform'
 
-import { type AuditEventInput, auditEventStatement, AuditWriter } from './audit'
+import { type AuditedChange, type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange } from './audit'
+import { byPrincipal, grantRemovalStatement } from './grants'
+import { ordinaryActionsGuard, relationOnlyRefusal } from './ordinary-actions'
 import { queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** A role/policy bundle row (the `roles` table). `permissions` is a JSON array string. */
@@ -92,6 +101,8 @@ export interface AppMembersRow {
 	manage: string
 	list: string
 	directory: 'labels' | null
+	/** The action whose global holder signs another person out of the installation (ADR-0104 §6), or null. */
+	sign_out: string | null
 }
 
 /** An action-catalog row (the `app_actions` table). */
@@ -99,6 +110,31 @@ export interface AppActionRow {
 	app: string
 	action: string
 	description: string | null
+	/** `relation`: held through a relation only (ADR-0103), so no grant, policy or key names it; NULL for any other action. */
+	held: 'relation' | null
+	/** `explicit`: an agent's grant holds it only when it names it (ADR-0109); NULL for any other action. */
+	consent: 'explicit' | null
+}
+
+/** One direct hold of an action the schema now declares held through a relation only, which its reconcile takes away. */
+export interface RelationOnlyRemoval {
+	/** A grant by its id (`grantIdOf`), or a custom policy by its key. */
+	readonly kind: 'grant' | 'policy'
+	readonly id: string
+	/** The grant's principal; null for a policy. */
+	readonly principalId: string | null
+	/** The actions taken away, and what the grant or policy still names; a grant left naming nothing is deleted. */
+	readonly actions: readonly string[]
+	readonly left: readonly string[]
+	/** The stored text the change replaces: it writes only while the row still holds it. */
+	readonly stored: string
+}
+
+/** One action a reconcile declares; `consent` when an agent's grant must name it (ADR-0109). */
+export interface AppActionWrite {
+	action: string
+	description?: string | null
+	consent?: 'explicit' | null
 }
 
 /** An application's whole declared vocabulary, as a reconcile writes it. */
@@ -115,7 +151,9 @@ export interface AppSchemaReconcile {
 		valueSource?: DimensionValueSource | null
 		lookups?: string[] | null
 	}[]
-	actions: { action: string; description?: string | null }[]
+	actions: AppActionWrite[]
+	/** The actions held through a relation only; none of them is in `actions`. */
+	relationActions?: AppActionWrite[]
 	roles: {
 		roleKey: string
 		name: string
@@ -130,29 +168,62 @@ export interface AppSchemaReconcile {
 	contract?: boolean
 	links?: { mount: string; dimension: string; grants: string[]; issuedBy: string; maxDays: number }[]
 	delegations?: { endpoint: string; action: string; dimension: string; purpose: 'members' | 'creates' }[]
-	workloads?: { kind: WorkloadKind; name: string; actions: string[]; issues?: string }[]
+	workloads?: { kind: WorkloadKind; name: string; actions: string[]; issues?: string; finishesSignOuts?: boolean }[]
 	/** How IAM names the app; a field left out is "not declared", and both left out remove the row. */
 	presentation?: { locale: string | null; displayName: string | null }
 	/** The app's e-mail templates; every row of the app is replaced, and none left out removes them all. */
 	mail?: { kind: string; locale: string; subject: string; text: string; html?: string }[]
 	/** The actions that manage and list the app's own people; absent or null removes the row. */
-	members?: { manage: string; list: string; directory: 'labels' | null } | null
+	members?: { manage: string; list: string; directory: 'labels' | null; signOut: string | null } | null
 	/** The app's identification page at a terminal; absent or null removes the row. */
 	terminal?: { identify: string } | null
 	/** The schema admits the caller `agent` (ADR-0090); absent or false removes the row. */
 	agentCallers?: boolean
 }
 
-/** A row of `contractAdminActionsQuery`: a declared action, or the JSON actions of a public procedure. */
+/**
+ * What a reconcile does with the direct holds of an action it declares held through a relation only: it takes `holds`
+ * (`AppSchemaRepository.listDirectHolds`) away, each with the record `event` makes of it, or leaves them stored (`keep`),
+ * where they give nothing until a later schema declares the action ordinary again. `holds` is read again when one was
+ * written between the read and the reconcile's transaction.
+ */
+export type DirectHolds = 'keep' | {
+	readonly holds: () => Promise<readonly RelationOnlyRemoval[]>
+	readonly event: (hold: RelationOnlyRemoval) => AuditEventInput
+}
+
+/** How often a schema is written while direct holds of the actions it takes keep being written beside it. */
+const TAKING_ATTEMPTS = 5
+
+/** The write that takes a hold's actions away, while the row still names what `listDirectHolds` read. */
+function removalChange(app: string, { kind, id, left, stored }: RelationOnlyRemoval): SqlChange {
+	const list = JSON.stringify(left)
+	if (kind === 'policy') {
+		// A policy left naming nothing stays: the grants that name it keep their role, which gives nothing.
+		return {
+			sql: `UPDATE roles SET permissions = ? WHERE app = ? AND role_key = ? AND origin = 'custom' AND permissions = ? RETURNING role_key`,
+			binds: [list, app, id, stored],
+		}
+	}
+	const target = { sql: 'WHERE (id = ? OR scope_set = ?) AND app = ? AND permissions = ? RETURNING id', binds: [id, id, app, stored] }
+	return left.length === 0
+		? { sql: `DELETE FROM grants ${target.sql}`, binds: target.binds }
+		: { sql: `UPDATE grants SET permissions = ? ${target.sql}`, binds: [list, ...target.binds] }
+}
+
+/**
+ * A row of `contractAdminActionsQuery`: a declared action (`relation` for one held through a relation only), or the JSON
+ * actions of a public procedure.
+ */
 export interface ContractAdminActionRow {
 	kind: string
 	value: string
 }
 
-/** The read behind `AppSchemaRepository.listContractAdminActions`. */
+/** The read behind `AppSchemaRepository.listContractAdminActions`; its `relation` rows answer `listRelationActions` too. */
 export function contractAdminActionsQuery(app: string): SqlQuery {
 	return {
-		sql: `SELECT 'action' AS kind, action AS value FROM app_actions WHERE app = ?
+		sql: `SELECT CASE WHEN held = 'relation' THEN 'relation' ELSE 'action' END AS kind, action AS value FROM app_actions WHERE app = ?
 			UNION ALL SELECT 'public' AS kind, actions AS value FROM app_workloads WHERE app = ? AND kind = 'public'`,
 		binds: [app, app],
 	}
@@ -168,6 +239,16 @@ export function contractAdminActionsOf(rows: readonly ContractAdminActionRow[]):
 		for (const action of actions) publicActions.add(action)
 	}
 	return rows.filter((row) => row.kind === 'action' && !publicActions.has(row.value)).map((row) => row.value).sort()
+}
+
+/** What `listRelationActions` answers from the same read's rows. */
+export function relationActionsOf(rows: readonly ContractAdminActionRow[]): string[] {
+	return rows.filter((row) => row.kind === 'relation').map((row) => row.value).sort()
+}
+
+/** What `getConsentRule` answers from the app's rows. */
+export function consentRuleOf(rows: readonly AppActionRow[]): ConsentRule {
+	return { catalog: rows.map((row) => row.action), explicit: rows.filter((row) => row.consent === 'explicit').map((row) => row.action) }
 }
 
 /** What `getTerminalIdentifyPath` answers from the app's `app_terminals` row. */
@@ -268,7 +349,8 @@ export class AppSchemaRepository {
 	 * Upsert a single role. `permissions` is JSON-encoded here. ON CONFLICT keeps the
 	 * row's PK (app, role_key) and overwrites the mutable columns — origin included, so
 	 * a reconcile can (re)assert origin='app' on an existing key. `created_at` is left
-	 * untouched on update.
+	 * untouched on update. Throws `RelationOnlyActionError`, writing nothing, when the app now holds a permission through a
+	 * relation only: the revision statement before it takes the row a reconcile would hold.
 	 */
 	async upsertRole(input: {
 		app: string
@@ -278,16 +360,17 @@ export class AppSchemaRepository {
 		permissions: string[]
 		origin: 'app' | 'custom'
 	}, audit?: AuditEventInput): Promise<RoleRow> {
-		const upsert = this.db
-			.prepare(`INSERT INTO roles (app, role_key, name, description, permissions, origin, created_at)
-					VALUES (?, ?, ?, ?, ?, ?, ?)
-					ON CONFLICT (app, role_key) DO UPDATE SET
-						name = excluded.name,
-						description = excluded.description,
-						permissions = excluded.permissions,
-						origin = excluded.origin
-					RETURNING *`)
-			.bind(
+		const ordinary = ordinaryActionsGuard(input)
+		const upsert = this.writer.changed([{
+			sql: `INSERT INTO roles (app, role_key, name, description, permissions, origin, created_at)
+				SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${ordinary.sql}
+				ON CONFLICT (app, role_key) DO UPDATE SET
+					name = excluded.name,
+					description = excluded.description,
+					permissions = excluded.permissions,
+					origin = excluded.origin
+				RETURNING *`,
+			binds: [
 				input.app,
 				input.roleKey,
 				input.name,
@@ -295,14 +378,12 @@ export class AppSchemaRepository {
 				JSON.stringify(input.permissions),
 				input.origin,
 				unixNow(),
-			)
-		const results = await this.db.batch<RoleRow>([
-			this.bumpRevisionStatement(input.app),
-			upsert,
-			...(audit === undefined ? [] : [auditEventStatement(this.db, audit)]),
-		])
-		const row = results[1]?.results[0]
-		if (row === undefined) throw new Error('expected a row from a RETURNING statement, got none')
+				...ordinary.binds,
+			],
+		}], audit)
+		const results = await this.db.batch<RoleRow>([this.bumpRevisionStatement(input.app), ...upsert.statements])
+		const [row] = upsert.rows(results, 1)
+		if (row === undefined) throw await relationOnlyRefusal(this.db, input) ?? new Error('a policy upsert returned no row')
 		return row
 	}
 
@@ -378,13 +459,63 @@ export class AppSchemaRepository {
 
 	/**
 	 * What a person's grant of the built-in `admin` holds at a contract application: every declared action but those of
-	 * its public procedures, which no role may grant (ADR-0022 rule 6). One statement reads both, so a reconcile never
-	 * pairs one revision's catalog with another's public actions; a public procedure whose actions do not parse to a
-	 * non-empty list (the schema requires one) gives nothing at all.
+	 * its public procedures, which no role may grant (ADR-0022 rule 6), and those held through a relation only, which no
+	 * grant gives (ADR-0103). One statement reads both, so a reconcile never pairs one revision's catalog with another's
+	 * public actions; a public procedure whose actions do not parse to a non-empty list (the schema requires one) gives
+	 * nothing at all.
 	 */
 	async listContractAdminActions(app: string): Promise<string[]> {
 		const { results } = await queryStatement(this.db, contractAdminActionsQuery(app)).all<ContractAdminActionRow>()
 		return contractAdminActionsOf(results)
+	}
+
+	/** The app's actions held through a relation only (ADR-0103), sorted; none for an app that declares none. */
+	async listRelationActions(app: string): Promise<string[]> {
+		const { results } = await this.db
+			.prepare(`SELECT action FROM app_actions WHERE app = ? AND held = 'relation' ORDER BY action`)
+			.bind(app)
+			.all<{ action: string }>()
+		return results.map((row) => row.action)
+	}
+
+	/**
+	 * What the app's contract says of consent (ADR-0109): its actions, and those a grant to a client holds only when it
+	 * names them. One statement, so a reconcile never pairs one revision's marks with another's catalog. A mint asks
+	 * `grantConsentRule`, which adds what the grant's person answered.
+	 */
+	async getConsentRule(app: string): Promise<ConsentRule> {
+		return consentRuleOf(await this.listAppActions(app))
+	}
+
+	/**
+	 * What a reconcile that declares `relationActions` takes away: every grant of the app and every custom policy whose
+	 * stored list names one. A grant written before the action was declared so gives it to nobody any more, so the row must
+	 * not say otherwise. Policies in key order and grants in the order of their principals (`byPrincipal`), as the reconcile
+	 * locks them.
+	 */
+	async listDirectHolds(app: string, relationActions: readonly string[]): Promise<RelationOnlyRemoval[]> {
+		if (relationActions.length === 0) return []
+		const removalOf = (kind: RelationOnlyRemoval['kind'], id: string, principalId: string | null, stored: string): RelationOnlyRemoval[] => {
+			const actions = relationActions.filter((action) => stored.includes(JSON.stringify(action)))
+			if (actions.length === 0) return []
+			return [{ kind, id, principalId, actions, left: parseJsonStringArray(stored).filter((action) => !actions.includes(action)), stored }]
+		}
+		const policies = await this.db
+			.prepare(`SELECT role_key, permissions FROM roles WHERE app = ? AND origin = 'custom' ORDER BY role_key`)
+			.bind(app)
+			.all<{ role_key: string; permissions: string }>()
+		// One row per grant: the rows of a grant of several values share its list (ADR-0085).
+		const grants = await this.db
+			.prepare(`SELECT DISTINCT COALESCE(scope_set, id) AS id, principal_id, permissions FROM grants
+				WHERE app = ? AND role_key IS NULL AND permissions IS NOT NULL ORDER BY id`)
+			.bind(app)
+			.all<{ id: string; principal_id: string; permissions: string }>()
+		return [
+			...policies.results.flatMap((row) => removalOf('policy', row.role_key, null, row.permissions)),
+			...grants.results
+				.sort((left, right) => byPrincipal(left.principal_id, right.principal_id))
+				.flatMap((row) => removalOf('grant', row.id, row.principal_id, row.permissions)),
+		]
 	}
 
 	async listAppActions(app: string): Promise<AppActionRow[]> {
@@ -411,20 +542,65 @@ export class AppSchemaRepository {
 	 * `WHERE roles.origin = 'app'` makes a collision with a surviving custom row a no-op instead of
 	 * silently flipping an admin's policy to `origin='app'` and making it unmanageable (SEC-3). The
 	 * caller refuses that collision outright; this is the second lock on the same rule.
+	 *
+	 * `directHolds` are taken away in the same transaction, each with its own record; answers the ones it took.
 	 */
-	async reconcileAppSchema(input: AppSchemaReconcile, audit?: AuditEventInput): Promise<void> {
-		const statements = this.reconcileStatements(input)
+	async reconcileAppSchema(input: AppSchemaReconcile, audit?: AuditEventInput, directHolds?: DirectHolds): Promise<RelationOnlyRemoval[]> {
+		if (directHolds === undefined || directHolds === 'keep') return await this.reconcileOnce(input, audit, directHolds)
+		const { event } = directHolds
+		let holds = await directHolds.holds()
+		for (let attempt = 1;; attempt += 1) {
+			try {
+				return await this.reconcileOnce(input, audit, { holds, event })
+			} catch (error) {
+				// Its batch refuses while one it was not told of stands. The same holds as before mean another reason.
+				const read = holds
+				holds = await directHolds.holds().catch(() => read)
+				if (attempt === TAKING_ATTEMPTS || JSON.stringify(holds) === JSON.stringify(read)) throw error
+			}
+		}
+	}
+
+	private async reconcileOnce(
+		input: AppSchemaReconcile,
+		audit: AuditEventInput | undefined,
+		directHolds:
+			| 'keep'
+			| { readonly holds: readonly RelationOnlyRemoval[]; readonly event: (hold: RelationOnlyRemoval) => AuditEventInput }
+			| undefined,
+	): Promise<RelationOnlyRemoval[]> {
+		const removals = directHolds === 'keep' ? undefined : directHolds
+		const statements: SqlStatement[] = []
+		const placed: { readonly hold: RelationOnlyRemoval; readonly change: AuditedChange; readonly at: number }[] = []
+		const take = (kind: RelationOnlyRemoval['kind']): void => {
+			for (const hold of removals?.holds.filter((held) => held.kind === kind) ?? []) {
+				if (hold.principalId !== null) statements.push(grantRemovalStatement(this.db, { principalId: hold.principalId }))
+				const change = this.writer.changed([removalChange(input.app, hold)], removals?.event(hold))
+				placed.push({ hold, change, at: statements.length })
+				statements.push(...change.statements)
+			}
+		}
+		// As every other writer locks them on Postgres: a principal's row before the app's revision, a policy's row after it.
+		take('grant')
+		statements.push(this.bumpRevisionStatement(input.app))
+		take('policy')
+		statements.push(...this.vocabularyStatements(input, directHolds === 'keep'))
 		if (audit !== undefined) {
 			statements.push(auditEventStatement(this.db, audit))
 		}
-		await this.db.batch(statements)
+		const results = await this.db.batch(statements)
+		// One that an administrator edited since `listDirectHolds` read it is left alone, and so not answered.
+		return placed.filter(({ change, at }) => change.rows(results, at).length > 0).map(({ hold }) => hold)
 	}
 
 	/** The statements of `reconcileAppSchema` without its record, for a change that writes the vocabulary in its own batch. */
 	reconcileStatements(input: AppSchemaReconcile): SqlStatement[] {
+		return [this.bumpRevisionStatement(input.app), ...this.vocabularyStatements(input)]
+	}
+
+	private vocabularyStatements(input: AppSchemaReconcile, keepsDirectHolds = false): SqlStatement[] {
 		const { app } = input
 		const statements: SqlStatement[] = [
-			this.bumpRevisionStatement(app),
 			this.db.prepare('DELETE FROM app_scopes WHERE app = ?').bind(app),
 			this.db.prepare('DELETE FROM app_actions WHERE app = ?').bind(app),
 			this.db.prepare(`DELETE FROM roles WHERE app = ? AND origin = 'app'`).bind(app),
@@ -447,8 +623,8 @@ export class AppSchemaRepository {
 		if (input.members != null) {
 			statements.push(
 				this.db
-					.prepare('INSERT INTO app_members (app, manage, list, directory) VALUES (?, ?, ?, ?)')
-					.bind(app, input.members.manage, input.members.list, input.members.directory),
+					.prepare('INSERT INTO app_members (app, manage, list, directory, sign_out) VALUES (?, ?, ?, ?, ?)')
+					.bind(app, input.members.manage, input.members.list, input.members.directory, input.members.signOut),
 			)
 		}
 		for (const template of input.mail ?? []) {
@@ -516,12 +692,32 @@ export class AppSchemaRepository {
 			)
 		}
 
-		for (const action of input.actions) {
+		const relationActions = input.relationActions ?? []
+		for (
+			const { held, action: { action, description, consent } } of [
+				...input.actions.map((action) => ({ held: null, action })),
+				...relationActions.map((action) => ({ held: 'relation', action })),
+			]
+		) {
 			statements.push(
 				this.db
-					.prepare(`INSERT INTO app_actions (app, action, description) VALUES (?, ?, ?)
-						ON CONFLICT (app, action) DO UPDATE SET description = excluded.description`)
-					.bind(app, action.action, action.description ?? null),
+					.prepare(`INSERT INTO app_actions (app, action, description, held, consent) VALUES (?, ?, ?, ?, ?)
+						ON CONFLICT (app, action) DO UPDATE SET
+							description = excluded.description, held = excluded.held, consent = excluded.consent`)
+					.bind(app, action, description ?? null, held, consent ?? null),
+			)
+		}
+		for (const { action } of keepsDirectHolds ? [] : relationActions) {
+			// The caller takes away every direct hold of such an action in this batch (`listDirectHolds`); this NOT NULL
+			// violation rolls the batch back if one was written in between, so none stays stored beside the declaration, and
+			// the caller reads them again.
+			const named = JSON.stringify(action)
+			statements.push(
+				this.db
+					.prepare(`INSERT INTO contract_apps (app, created_at) SELECT ?, NULL WHERE
+						EXISTS (SELECT 1 FROM grants WHERE app = ? AND permissions IS NOT NULL AND replace(permissions, ?, '') <> permissions)
+						OR EXISTS (SELECT 1 FROM roles WHERE app = ? AND origin = 'custom' AND replace(permissions, ?, '') <> permissions)`)
+					.bind(`${app}#direct-hold-of-relation-action`, app, named, app, named),
 			)
 		}
 
@@ -583,8 +779,8 @@ export class AppSchemaRepository {
 		for (const workload of input.workloads ?? []) {
 			statements.push(
 				this.db
-					.prepare('INSERT INTO app_workloads (app, kind, name, actions, issues) VALUES (?, ?, ?, ?, ?)')
-					.bind(app, workload.kind, workload.name, JSON.stringify(workload.actions), workload.issues ?? null),
+					.prepare('INSERT INTO app_workloads (app, kind, name, actions, issues, finishes_sign_outs) VALUES (?, ?, ?, ?, ?, ?)')
+					.bind(app, workload.kind, workload.name, JSON.stringify(workload.actions), workload.issues ?? null, workload.finishesSignOuts === true ? 1 : 0),
 			)
 		}
 		// A workload no longer declared keeps no key: its keys are revoked in the same transaction.
@@ -606,8 +802,8 @@ export class AppSchemaRepository {
 						WHERE m.app = credentials.app AND m.mount = credentials.link_mount AND m.dimension = credentials.link_dimension)`)
 				.bind(unixNow(), app),
 		)
-		// An app left with no delegated endpoint, no link mount, no dimension that lists its members, no people of its own and
-		// no terminal calls no membership or identification operation, so it keeps no transport key.
+		// An app left with no delegated endpoint, no link mount, no dimension that lists its members, no people of its own, no
+		// terminal and no job that finishes sign-outs calls no operation of the transport, so it keeps no key for it.
 		statements.push(
 			this.db
 				.prepare(`DELETE FROM membership_transport_keys
@@ -615,8 +811,9 @@ export class AppSchemaRepository {
 						AND NOT EXISTS (SELECT 1 FROM app_link_mounts m WHERE m.app = ?)
 						AND NOT EXISTS (SELECT 1 FROM app_scopes s WHERE s.app = ? AND s.members_list IS NOT NULL)
 						AND NOT EXISTS (SELECT 1 FROM app_members p WHERE p.app = ?)
-						AND NOT EXISTS (SELECT 1 FROM app_terminals t WHERE t.app = ?)`)
-				.bind(app, app, app, app, app, app),
+						AND NOT EXISTS (SELECT 1 FROM app_terminals t WHERE t.app = ?)
+						AND NOT EXISTS (SELECT 1 FROM app_workloads w WHERE w.app = ? AND w.finishes_sign_outs = 1)`)
+				.bind(app, app, app, app, app, app, app),
 		)
 		return statements
 	}

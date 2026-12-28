@@ -15,6 +15,8 @@ The Postgres/S3/Bun implementations live in `@fabrika/platform-node`.
 - **`bind()` returns a NEW statement and never mutates the receiver** (D1 semantics). Call sites
   build a base statement and bind it repeatedly; a mutating `bind()` corrupts them silently. `bind()`
   is optional and may be called with zero arguments.
+- **D1 binds at most 100 values to a statement.** A list that can grow binds as one value, `ID_SET` with `idSet(ids)`. A
+  test stand-in for D1 calls `refuseOverD1Limit` (`@fabrika/platform/testing`) from its `bind()`.
 - **SQL NULL maps to JS `null`, never `undefined`.** Row shapes are checked with `=== null`.
 - **The other ports are NOT satisfied structurally by Cloudflare bindings** and cannot be made so —
   `R2Bucket.put` resolves to `R2Object | null`, `Queue.send` to `QueueSendResponse`. The Cloudflare

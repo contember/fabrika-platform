@@ -3,6 +3,7 @@
 // chain and the evaluated module hold the same schema.
 
 import { z } from 'zod/v4'
+import { isText, isUntrustedSource, markUntrusted, UNTRUSTED_SOURCES } from './untrusted-mark'
 
 /** A plain argument of a step, with every schema in it already zod. */
 export type ReplayArg =
@@ -257,6 +258,17 @@ function method(name: string, receiver: z.ZodType, args: readonly ReplayArg[]): 
 			return receiver.default(plain(call, exactly(call, args, 1)[0]))
 		case 'describe':
 			return receiver.describe(text(call, exactly(call, args, 1)[0]))
+		case 'untrusted': {
+			// No method of zod's: `untrusted(<schema>, '<source>')`, recorded as a step on the schema it marks.
+			const source = text('untrusted()', exactly('untrusted()', args, 1)[0])
+			if (!isText(receiver)) {
+				throw new SchemaRefusal(`untrusted() marks a text, not a ${receiver._zod.def.type}`, "untrusted(z.string(), '<source>') on each text")
+			}
+			if (!isUntrustedSource(source)) {
+				throw new SchemaRefusal(`'${source}' is no source of an untrusted text`, `one of ${UNTRUSTED_SOURCES.join(', ')}`)
+			}
+			return markUntrusted(receiver, source)
+		}
 		case 'or':
 			return receiver.or(schema(call, exactly(call, args, 1)[0]))
 		case 'extend':

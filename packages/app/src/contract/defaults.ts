@@ -1,7 +1,7 @@
 // Every default and every generated path of the contract, in one place. `buildArtifact` applies them; a reader of
 // source reaches them only through `buildArtifact`, so both producers emit the same artifact.
 
-import { type BodyAdmission, type ChallengeProvider, RELAY_MAX_BYTES } from '@fabrika/auth-core'
+import { type BodyAdmission, type ChallengeProvider, type EndpointRow, LIVE_RENEW_PATH, LIVE_SOCKET_PATH, RELAY_MAX_BYTES } from '@fabrika/auth-core'
 import { WORKER_BLOB_SOURCE } from '@fabrika/proxy-core/headers'
 
 export const CONTRACT_DEFAULTS = {
@@ -192,7 +192,7 @@ export const PUSH_SUBSCRIPTION_ROW_ID = '__fabrika.push.subscription'
 export const PUSH_SUBSCRIPTION_PATH = `${PUSH_PREFIX}/subscription`
 /** The subscription row's limits: its body, and its bucket per caller (a page load asks once or twice). */
 export const PUSH_SUBSCRIPTION_LIMITS = { maxBytes: 4 * 1024, perCaller: 30 } as const
-/** The worker's row: it names its subscription and gets the caller's unseen notifications for it, and moves the cursor. */
+/** The worker's row: it names its subscription and gets the caller's unread notifications for it, recorded as read. */
 export const PUSH_INBOX_ROW_ID = '__fabrika.push.inbox'
 export const PUSH_INBOX_PATH = `${PUSH_PREFIX}/inbox`
 /** The inbox row's limits: its body (one endpoint), its bucket per caller, and the rows one read answers at most. */
@@ -212,6 +212,43 @@ export const PUSH_SERVICE_ORIGINS: readonly string[] = Object.freeze([
 	'https://updates.push.services.mozilla.com',
 	'https://web.push.apple.com',
 	'https://*.notify.windows.com',
+])
+
+/** The live connection's rows (ADR-0105): the one a page opens it at, and the one it has the proxy decide it again at. */
+export const LIVE_SOCKET_ROW_ID = '__fabrika.live.socket'
+export const LIVE_RENEW_ROW_ID = '__fabrika.live.renew'
+/** The renewal's body: `{ connection }`, one id. */
+export const LIVE_RENEW_MAX_BYTES = 1024
+
+/**
+ * Every row a contract with `realtime` gets, sorted by id: `buildArtifact` writes these, and an artifact holds exactly
+ * these. Only a signed-in person opens a connection, with any permission here; what they hear of is decided by query.
+ */
+export const LIVE_ROWS: readonly EndpointRow[] = Object.freeze([
+	{
+		id: LIVE_RENEW_ROW_ID,
+		source: { kind: 'live', name: 'renew' },
+		kind: 'mutation',
+		method: 'POST',
+		path: LIVE_RENEW_PATH,
+		callers: ['human'],
+		requirement: { kind: 'member' },
+		admission: { contentTypes: ['application/json'], maxBytes: LIVE_RENEW_MAX_BYTES },
+		input: null,
+		output: null,
+	},
+	{
+		id: LIVE_SOCKET_ROW_ID,
+		source: { kind: 'live', name: 'socket' },
+		kind: 'live',
+		method: 'GET',
+		path: LIVE_SOCKET_PATH,
+		callers: ['human'],
+		requirement: { kind: 'member' },
+		admission: null,
+		input: null,
+		output: null,
+	},
 ])
 
 export function challengePath(action: string): string {

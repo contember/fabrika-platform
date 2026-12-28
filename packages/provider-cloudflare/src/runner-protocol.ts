@@ -7,10 +7,14 @@ import {
 	parseApplicationObjects,
 	parseFileRetentionDays,
 	PROVISIONING_SECRET_NAME,
+	releaseFrom,
 } from '@fabrika/auth-core'
 import { FRAMEWORK_RELEASE_PATTERN } from '@fabrika/provider-contract'
 import { z } from 'zod'
+import { DATA_JURISDICTIONS, type DataJurisdiction, type DataJurisdictionInForce, dataJurisdictionInForceSchema } from './data-jurisdiction'
 import { isNamePrefix } from './platform-names'
+import { PLATFORM_RELEASE } from './platform-release'
+import { holdsProvisioningCredential, mayBeProvisioningUrl } from './provisioning-credential'
 
 /** How the runner, and the check step after the tests, install a checkout: the dependencies its `bun.lock` pins. */
 export const CHECKOUT_INSTALL_ARGS: readonly string[] = ['install', '--frozen-lockfile']
@@ -42,6 +46,8 @@ export const STATE_NAMESPACES_ENV = 'FABRIKA_INSTALLATION_STATE_NAMESPACES'
 
 /** The executor's copy of `CloudflareRunnerJob.crossOrigins`: a JSON array of the environment's exact origins. */
 export const CROSS_ORIGINS_ENV = 'FABRIKA_CROSS_ORIGINS'
+/** The executor's copy of `CloudflareRunnerJob.mcp`: the clients the environment serves its MCP tools to. */
+export const MCP_CLIENTS_ENV = 'FABRIKA_MCP_CLIENTS'
 
 /** The executor's copy of `CloudflareRunnerJob.operationsOrigin`: the origin of the environment's Operations ingest. */
 export const OPERATIONS_ORIGIN_ENV = 'FABRIKA_OPERATIONS_ORIGIN'
@@ -128,6 +134,9 @@ export const isWorkerName = (value: string): boolean => /^[a-z0-9][a-z0-9-]{0,62
 /** The executor's copy of `CloudflareRunnerJob.applicationObjects`: JSON `{ object, objects }`, the pointer Control records. */
 export const APPLICATION_OBJECTS_ENV = 'FABRIKA_RUNNER_APPLICATION_OBJECTS'
 
+/** The executor's copy of `CloudflareRunnerJob.verifiesDump`: `true`, or unset. */
+export const VERIFIES_DUMP_ENV = 'FABRIKA_RUNNER_VERIFIES_DUMP'
+
 /** The executor's copy of `CloudflareRunnerJob.filesLocation`: the location hint a relocation moved the files bucket to. */
 export const FILES_LOCATION_ENV = 'FABRIKA_RUNNER_FILES_LOCATION'
 
@@ -167,6 +176,12 @@ export interface RunnerApprovedAccess {
 	 */
 	readonly checker?: string
 	/**
+	 * Control's own release (`PLATFORM_RELEASE`). A container of an older release refuses the job, and the runner Worker
+	 * repeats it (`olderRunnerRefusal`). A runner older than the field refuses it too, since this object is strict.
+	 * Absent from a Control older than the field.
+	 */
+	readonly platformRelease?: string
+	/**
 	 * Control requires the isolated build (ADR-0086): the build runs in the sandbox, the deploy runs no checkout code. Every
 	 * job of a Control that knows it carries it; a runner older than the isolated build does not know the field, and since
 	 * this object is strict it refuses the job ("Control runs a newer release than the runner") rather than run the
@@ -191,6 +206,13 @@ export interface RunnerApprovedAccess {
 	 * from the job's secrets alone.
 	 */
 	readonly provisioningSecret?: string
+	/**
+	 * The installation's data jurisdiction (ADR-0113), with the exceptions that may name this deployment. Absent without one.
+	 * A runner older than the field refuses the job, since this object is strict, rather than create storage outside.
+	 */
+	readonly dataJurisdiction?: DataJurisdictionInForce
+	/** The jurisdiction the environment's objects were created in, as Control records it; absent for none. */
+	readonly objectJurisdiction?: DataJurisdiction
 }
 
 export const runnerApprovedAccessSchema = z.object({
@@ -199,10 +221,13 @@ export const runnerApprovedAccessSchema = z.object({
 	contractDigest: z.string().refine(isDigest),
 	framework: z.string().regex(FRAMEWORK_RELEASE_PATTERN).optional(),
 	checker: z.string().regex(FRAMEWORK_RELEASE_PATTERN).optional(),
+	platformRelease: z.string().regex(FRAMEWORK_RELEASE_PATTERN).optional(),
 	isolatedBuild: z.literal(true).optional(),
 	namePrefix: z.string().min(1).refine(isNamePrefix).optional(),
 	storage: z.literal('postgres').optional(),
 	provisioningSecret: z.string().regex(PROVISIONING_SECRET_NAME).optional(),
+	dataJurisdiction: dataJurisdictionInForceSchema.optional(),
+	objectJurisdiction: z.enum(DATA_JURISDICTIONS).optional(),
 })
 	.strict()
 	.transform((access, context): RunnerApprovedAccess => {
@@ -217,12 +242,45 @@ export const runnerApprovedAccessSchema = z.object({
 			contractDigest: access.contractDigest,
 			...(access.framework === undefined ? {} : { framework: access.framework }),
 			...(access.checker === undefined ? {} : { checker: access.checker }),
+			...(access.platformRelease === undefined ? {} : { platformRelease: access.platformRelease }),
 			...(access.isolatedBuild === undefined ? {} : { isolatedBuild: access.isolatedBuild }),
 			...(access.namePrefix === undefined ? {} : { namePrefix: access.namePrefix }),
 			...(access.storage === undefined ? {} : { storage: access.storage }),
 			...(access.provisioningSecret === undefined ? {} : { provisioningSecret: access.provisioningSecret }),
+			...(access.dataJurisdiction === undefined ? {} : { dataJurisdiction: access.dataJurisdiction }),
+			...(access.objectJurisdiction === undefined ? {} : { objectJurisdiction: access.objectJurisdiction }),
 		}
 	})
+
+/** What the refusals of `runnerReleaseRefusal` say. A released container answers them: never change either text. */
+const UNKNOWN_FIELD = 'the job carries a field this runner does not know'
+const OLDER_RUNNER = 'the runner is of an older release than Control'
+
+/**
+ * Why a container refuses a well-formed job, or null: an older runner could deploy it without a part it does not know. A
+ * newer runner takes it, because an upgrade deploys the runner before Control.
+ */
+export const olderRunnerRefusal = (job: { readonly approvedAccess?: Pick<RunnerApprovedAccess, 'platformRelease'> }): string | null => {
+	const release = job.approvedAccess?.platformRelease
+	return release === undefined || releaseFrom(PLATFORM_RELEASE, release)
+		? null
+		: `${OLDER_RUNNER}: the runner is ${PLATFORM_RELEASE}, Control ${release}`
+}
+
+const refusalSchema = z.object({ error: z.string() })
+
+/** The refusal in a container's answer to `/run` when it is of an older release than Control, or null for any other answer. */
+export const runnerReleaseRefusal = (body: string): string | null => {
+	let answer: unknown
+	try {
+		answer = JSON.parse(body)
+	} catch {
+		return null
+	}
+	const error = refusalSchema.safeParse(answer).data?.error ?? ''
+	const at = [UNKNOWN_FIELD, OLDER_RUNNER].map((text) => error.indexOf(text)).find((index) => index !== -1)
+	return at === undefined ? null : error.slice(at)
+}
 
 /**
  * Why a runner refuses a job, in one line. A job with a field this runner's schema does not know comes from a Control of a
@@ -230,7 +288,7 @@ export const runnerApprovedAccessSchema = z.object({
  */
 export const runnerJobRefusal = (error: z.ZodError): string =>
 	error.issues.some((issue) => issue.code === z.ZodIssueCode.unrecognized_keys)
-		? "the job carries a field this runner does not know: Control runs a newer release than the runner; deploy the runner of Control's release"
+		? `${UNKNOWN_FIELD}: Control runs a newer release than the runner; deploy the runner of Control's release`
 		: 'invalid job'
 
 /** Where the runner leaves the job's `RunnerApprovedAccess` as JSON for the executor — beside the checkout, never inside it. */
@@ -275,21 +333,36 @@ export const buildValuesOf = (
 
 /**
  * Why a job cannot run for the database it names, or null: a Postgres job names the secret of its provisioning URL, and
- * no variable of the job carries that name, since variables reach the build sandbox and the URL is a credential.
+ * no variable of the job carries that name, or the URL or its password under another one, since variables reach the build
+ * sandbox and the URL is a credential. The first preview of an environment has no approved access and so names no secret:
+ * its variables are compared with every secret that may be such a URL. The refusal names the variable, never a value.
  */
 export const provisioningSecretRefusal = (
-	job: { readonly vars?: Readonly<Record<string, string>>; readonly approvedAccess?: Pick<RunnerApprovedAccess, 'storage' | 'provisioningSecret'> },
+	job: {
+		readonly vars?: Readonly<Record<string, string>>
+		readonly secrets?: Readonly<Record<string, string>>
+		readonly approvedAccess?: Pick<RunnerApprovedAccess, 'storage' | 'provisioningSecret'>
+	},
 ): string | null => {
 	const access = job.approvedAccess
-	if (access?.storage !== 'postgres') {
-		return access?.provisioningSecret === undefined ? null : 'the job names a provisioning secret without a Postgres database'
+	const name = access?.provisioningSecret
+	if (access !== undefined && access.storage !== 'postgres') {
+		return name === undefined ? null : 'the job names a provisioning secret without a Postgres database'
 	}
-	const name = access.provisioningSecret
-	if (name === undefined) {
+	if (access !== undefined && name === undefined) {
 		return 'the job runs on Postgres and names no provisioning secret: Control runs a newer release than the runner, or an older one'
 	}
-	if (Object.hasOwn(job.vars ?? {}, name)) {
+	if (name !== undefined && Object.hasOwn(job.vars ?? {}, name)) {
 		return `the environment has a variable \`${name}\`, the name of its database's provisioning secret: the provisioning URL is a secret, and variables reach the build; delete the variable and keep the URL as a secret`
+	}
+	for (const [secret, url] of Object.entries(job.secrets ?? {})) {
+		if (name === undefined ? !mayBeProvisioningUrl(url) : secret !== name || url === '') continue
+		const copy = Object.entries(job.vars ?? {}).find(([, value]) => holdsProvisioningCredential(value, url))
+		if (copy !== undefined) {
+			return `the environment's variable \`${
+				copy[0]
+			}\` holds the database credential of the secret \`${secret}\`, its URL or its password, and variables reach the build; delete the variable`
+		}
 	}
 	return null
 }

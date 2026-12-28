@@ -156,6 +156,25 @@ if (postgres !== null) {
   label, email and actions in the kit as in production (`kit.browser(caller)('/__fabrika-me.json')`).
 - `kit.browser(caller)` and `kit.fetch` serve one origin, `https://<app>.test` (`kit.origin`). Call a route by its
   path (`kit.browser(owner)('/api/tasks.get', { method: 'POST', … })`), never with another host.
+- With `realtime`, `kit.live(person)` is one open page of that person, whose client asks:
+
+  ```ts
+  const live = kit.live(member)
+  await live.watch(memberApi.tasks.list, { projectId })
+  await ownerApi.tasks.close({ id, expectVersion: 1 })
+  await live.changed(memberApi.tasks.list) // fails after a second without a word; takes the input too where it watches several
+  await ownerApi.tasks.note({ id, note: 'internal' })
+  await live.quiet() // fails when the page was told anything
+  ```
+
+  Write the second one for a person from outside: that something happened tells them something too.
+- `kit.live.audit()`, right after `testKit(…)`, checks the declarations of a whole test file. From then on a mutation, a
+  webhook or a job fails with `live_change_untold` when it changed what a query had answered somebody and nobody told
+  their page; the message names the table to add to the query's `live.reads`. It asks the last 25 queries that people
+  asked again around each write, so leave it out of a file that counts requests. A job that the write starts has a second
+  to end. A query that answers a file is left out.
+- `kit.live.closed` lists whose connections the application ended with `ctx.live.close`, after `await kit.drain()`, and
+  `kit.live.polls` which queries are asked by the clock. The kit serves no socket.
 - An SPA mount is served from its built `dir` (`dist/web`) when the build exists, as the deploy serves it:
   `kit.browser(owner)('/')` answers the built `index.html`, a file by its path, and every other path of the mount the
   `index.html` again. Without a build it is an empty page. The directory is relative to the working directory, the
@@ -232,6 +251,10 @@ if (postgres !== null) {
 - `kit.runJob('<job>')` runs a cron job once and answers `{ status: 'succeeded', attempts }`. A job's `ctx.links`
   reaches the kit's stand-in IAM under the job's own key, so a job that declares `issues` issues and revokes links in a
   plain `testKit` and under `fabrika app dev`, as IAM allows it: for its declared mount only.
+- `ctx.signOuts` reaches the kit's stand-in IAM. After a confirmed sign-out the callers made for that person before it get
+  401, and a new `kit.testCaller` of the same id is a new sign-in. Test the outage as well: `kit.signOuts.unreachable()`,
+  call the mutation (it answers `pending`), `kit.signOuts.heal()`, `kit.runJob('<the finishing job>')`, and the person is
+  out. `kit.signOuts.loseAnswers(1)` has IAM do it and lose the answer.
 - A mutation that kicks (`kicks`, `ctx.kick`) starts its job in the background of the call. `kit.drain()` waits for
   those runs, and `kit.runJob` first waits for them. The kicked
   run may start at once, so arm a fault before the call, never between the call and the run.
@@ -327,6 +350,7 @@ leakSweep(
 - A caller of one scope asks after a caller of another. The case fails when the answer holds a value of the other
   scope's rows, or when a query's answer changes after rows were added in scopes its caller does not hold (a count or a
   sum that forgets its scope holds no foreign value, but it changes).
+- It also asks every procedure that declares `session: 'live'` with a person's own key, and fails unless the key is refused.
 - It fails only on a leak. What it cannot check is a hint printed after the run: an input no sample of the schema
   admits, a row the seeder cannot write, an answer other than the handler's (a 400, a 404 of a row the input names),
   an endpoint that declares `unscoped`, an `anyOf` endpoint (application-wide, so no scope of its own to compare).

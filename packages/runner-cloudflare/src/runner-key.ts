@@ -3,6 +3,8 @@
 // control plane holds the binding" authenticates nothing. Every job carries the shared secret the
 // control plane holds and the Worker verifies it BEFORE it addresses a container or touches R2.
 
+import { DATA_JURISDICTION_ENDED, type DataJurisdiction, isDataJurisdiction } from '@fabrika/provider-cloudflare/runner'
+
 /** SHA-256 hex of a value. Hashing first keeps the comparison fixed-width, so neither length nor prefix leaks. */
 const digestHex = async (value: string): Promise<string> => {
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
@@ -52,16 +54,38 @@ export const runnerInstanceName = async (configured: string | undefined, runId: 
 }
 
 /** The slice of the `RUNNER` namespace that turns an instance name into its id. */
-export type RunnerInstanceIds = Pick<DurableObjectNamespace, 'idFromName'>
+export type RunnerInstanceIds = Pick<DurableObjectNamespace, 'idFromName'> & {
+	readonly jurisdiction: (jurisdiction: DataJurisdiction) => Pick<DurableObjectNamespace, 'idFromName'>
+}
 
-/** The id of the instance keyed to `runId` — the only instance that may act for that run. */
-export const runnerInstanceId = async (namespace: RunnerInstanceIds, configured: string | undefined, runId: string): Promise<DurableObjectId> =>
-	namespace.idFromName(await runnerInstanceName(configured, runId))
+/**
+ * The id of the instance keyed to `runId` — the only instance that may act for that run — in `jurisdiction`, which is part
+ * of the id. One this release does not know throws: the run would keep its checkout outside.
+ */
+export const runnerInstanceId = async (
+	namespace: RunnerInstanceIds,
+	configured: string | undefined,
+	runId: string,
+	jurisdiction: string | null | undefined,
+): Promise<DurableObjectId> => {
+	const name = await runnerInstanceName(configured, runId)
+	if (jurisdiction === undefined || jurisdiction === null || jurisdiction === DATA_JURISDICTION_ENDED) return namespace.idFromName(name)
+	if (!isDataJurisdiction(jurisdiction)) throw new Error('runner: FABRIKA_DATA_JURISDICTION names a jurisdiction this release does not know')
+	return namespace.jurisdiction(jurisdiction).idFromName(name)
+}
+
+/** Refuse to start a job in an instance that lies elsewhere than the installation keeps its data. */
+export const assertRunnerPlace = (self: DurableObjectId, jurisdiction: string | undefined): void => {
+	const actual = self.jurisdiction ?? DATA_JURISDICTION_ENDED
+	const stated = jurisdiction ?? DATA_JURISDICTION_ENDED
+	if (actual !== stated) throw new Error(`runner: this instance is in the jurisdiction ${actual}, not ${stated}`)
+}
 
 /**
  * Refuse to act for `runId` inside any instance but the one its keyed name addresses. An instance another
  * Worker started under a name of its own could otherwise persist a real run's terminal status — and with
- * it an IAM reconcile Control would apply.
+ * it an IAM reconcile Control would apply. It is compared in its own jurisdiction, so the backstop of a run in flight
+ * while the setting changes still persists its outcome.
  */
 export const assertRunnerInstance = async (
 	namespace: RunnerInstanceIds,
@@ -69,7 +93,7 @@ export const assertRunnerInstance = async (
 	configured: string | undefined,
 	runId: string,
 ): Promise<void> => {
-	if (!self.equals(await runnerInstanceId(namespace, configured, runId))) {
+	if (!self.equals(await runnerInstanceId(namespace, configured, runId, self.jurisdiction))) {
 		throw new Error('runner: this instance does not belong to that run')
 	}
 }

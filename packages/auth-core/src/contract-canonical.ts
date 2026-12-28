@@ -12,6 +12,7 @@ import type {
 	ContractArtifact,
 	CspSource,
 	EndpointRow,
+	LiveTableArtifact,
 	MemberRevealsArtifact,
 	MountArtifact,
 	OutputShape,
@@ -38,6 +39,8 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 				dimension.values === undefined ? dimension : { ...dimension, values: [...dimension.values].sort((a, b) => compare(a.value, b.value)) },
 		),
 		actions: artifact.actions,
+		...(artifact.relationActions === undefined ? {} : { relationActions: sorted(artifact.relationActions) }),
+		...(artifact.consentActions === undefined ? {} : { consentActions: sorted(artifact.consentActions) }),
 		roles: mapValues(artifact.roles, canonicalRole),
 		...(artifact.relations === undefined ? {} : { relations: artifact.relations }),
 		mounts: mapValues(artifact.mounts, canonicalMount),
@@ -95,6 +98,7 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 		...(artifact.directory === undefined ? {} : { directory: artifact.directory }),
 		...(artifact.terminal === undefined ? {} : { terminal: { identify: artifact.terminal.identify } }),
 		...(artifact.notifications === undefined ? {} : { notifications: artifact.notifications }),
+		...(artifact.realtime === undefined ? {} : { realtime: artifact.realtime }),
 		...(artifact.database === undefined ? {} : { database: artifact.database }),
 		...(artifact.procedures === undefined
 			? {}
@@ -104,6 +108,7 @@ export function canonicalizeArtifact(artifact: ContractArtifact): ContractArtifa
 		...(artifact.tokens === undefined
 			? {}
 			: { tokens: mapValues(artifact.tokens, (purpose) => ({ claims: canonicalShape(purpose.claims), maxDays: purpose.maxDays })) }),
+		...(artifact.mcpTools === undefined ? {} : { mcpTools: artifact.mcpTools }),
 	}
 }
 
@@ -190,6 +195,20 @@ function canonicalTable(table: TablePolicyArtifact): TablePolicyArtifact {
 		...(table.confers === undefined ? {} : { confers: mapValues(table.confers, canonicalConfers) }),
 		...(table.reveals === undefined ? {} : { reveals: mapValues(table.reveals, canonicalReveals) }),
 		...(table.memberReveals === undefined ? {} : { memberReveals: mapValues(table.memberReveals, canonicalMemberReveals) }),
+		...(table.live === undefined ? {} : { live: canonicalLive(table.live) }),
+	}
+}
+
+/** The streams by name and their columns sorted; the nodes keep their order, outermost first. */
+function canonicalLive(live: LiveTableArtifact): LiveTableArtifact {
+	return {
+		...live,
+		version: live.version === null ? null : { column: live.version.column, unless: sorted(live.version.unless) },
+		streams: [...live.streams].sort((a, b) => (a.name < b.name ? -1 : 1)).map((stream) => ({
+			...stream,
+			when: stream.when === null ? null : canonicalCondition(stream.when),
+			columns: sorted(stream.columns),
+		})),
 	}
 }
 

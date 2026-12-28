@@ -46,7 +46,7 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   `iamAdministrationScope` of its permissions says whether of the installation or of some applications' people,
   ADR-0058) and `appPeople.apps`. `mayOpen` gives each rail page the rule its LOADER needs, so a page in the rail loads: the
   overview and Fleet need `app.manage`, `namespace.manage` and `deploy.read` globally (what Control asks for `fleet.list`), Applications `app.manage` globally,
-  Deploy runs `deploy.read` in any scope, Operations `operations.read` in any scope, Access's Users any IAM administration, every other Access page (External applications included) and
+  Deploy runs `deploy.read` in any scope, Data `data.read` in any scope, Operations `operations.read` in any scope, Access's Users any IAM administration, every other Access page (External applications included) and
   Settings → Branding, Passwords and Provisioning the installation's, Settings → Provider backups `namespace.manage` globally, and Settings itself any one of its tiles. The root layout drops the rest,
   answers a hidden page reached by URL with "not available", and shows the no-access page when nothing is left. A
   part no service answered is `null` and reads as usable, so an outage still shows its own page. Controls use
@@ -112,7 +112,9 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   'operator'`), and the Data tab reads Control's `operator_database` refusal (`OPERATOR_DATABASE_REFUSAL`) as its own
   state, which says where the data is and what the platform does not do there, never the no-channel advice. The Data tab is
   `/apps/:id/data/:env`; a data reader without `app.manage` gets it without the frame, and the old
-  `/apps/:id/environments/:env/data` redirects to it. The Access tab is `/apps/:id/access/:env`, and `/apps/:id/access`
+  `/apps/:id/environments/:env/data` redirects to it. Such a reader finds it through Data (`/data`, `routes/data.tsx`),
+  the names Control's `data.environments` answers; the rail shows Data only to a caller who cannot open the overview
+  (`visibleNav`): whoever can reaches data through it and the applications. The Access tab is `/apps/:id/access/:env`, and `/apps/:id/access`
   opens prod, else the first environment. Its roles show how many hold each one (`lib/role-holders.ts`) to an IAM
   administration that manages the environment or a caller who administers its people: one `appPeople.holders` read per environment
   opened, which IAM records.
@@ -146,7 +148,17 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
 
 - **`src/styles.css` is the console's ONLY design system.** `src/access/styles.css` holds styles for the
   Access-only widgets (pickers, grant grid, JSON view) written in these tokens. Do not put base, shell,
-  table, button or badge rules there. The one kit component is `NavDrawer` from `@fabrika/ui`, the rail's navigation
+  table, button or badge rules there. It is monochrome: every surface, rule and ink is one ramp of greys with a
+  trace of the brand's hue (`--neutral-fill` in the surfaces, `--neutral-ink` in the rules and text), and `--brand` is the one colour, for what a person acts on (the filled button, a link, the focus). Only the
+  status lamps stand outside, and only where there is a state. Brand as text on black is too dark: use `--blueprint`.
+  The page and the rail share `--floor`, a hairline between them, and the place in the rail is a light grey fill. A page
+  has two vertical edges. The title, the section headings, their filters and every card stand on the outer one, and
+  nothing reaches past it; what lies in a card starts `--card-pad` further in, a list row's lamp included. A figure, data
+  (a table, a list) or a group one acts on is one card. One rule in `styles.css` draws the card and lists who has it: add
+  a new list there, never a border of its own. Cards are `--card-gap` apart, sections `--s-section`, the first of them
+  `--s-head` below the page's head. At most one level: nothing inside a card is boxed again. Short texts, a form on a
+  page of its own and an empty section stand on the floor.
+  A changed token is copied to `@fabrika/proxy-core/page-style`, whose test compares them. The one kit component is `NavDrawer` from `@fabrika/ui`, the rail's navigation
   below 860px (`_layout.tsx`): `main.tsx` loads the kit's styles for it (every rule `.fui-` scoped), and `styles.css`
   dresses it as the rail (`.console-drawer`).
 - **One copy of each shared piece.** `components/` (`Icon`, `Modal`, `Table`, `Clip`, `ConfirmDialog`, `Status`,
@@ -166,8 +178,12 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   (`tests/browser/operations-outage-isolation.test.ts`). A failed code chunk is no outage: both screens reload the
   page once for it (`useChunkRetry`, `lib/chunk-retry.ts`).
 - **An error screen's Retry button is `location.reload()`**, which the router leaves to the browser since 0.0.17
-  (`dom/retry-buttons.test.tsx`). `@buzola/router` stays at 0.0.30 until the pages handle `reloadError`: from 0.0.31 a
-  failed `invalidate` keeps the old data without a word, so a page that polls on its data would stop polling.
+  (`dom/retry-buttons.test.tsx`).
+- **A failed reload keeps the page** (the router's `reloadError`), with the unsaved input in it. Every page with a loader
+  renders through `reloadable` (`components/Reloadable.tsx`), which says so and offers another try; a test holds each page
+  to it. A failed reload leaves the same data, so an effect that polls on the data also depends on `useReload()`, and stops once
+  the reload was refused (403, 404)
+  (`dom/failed-reload.test.tsx`).
 - **The Access rail is five items and stays five: Overview · Users · Credentials · Permissions · Audit.** Each answers
   a different question: what is the state of access, who are the people, what gets in without a person, what does a
   grant mean, what happened. External applications, set once, is a Settings tile. It was seven pages that cut the same
@@ -216,6 +232,10 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   `Clip`: one line, an ellipsis where the column ends, the whole value in its tooltip. A cell with `colSpan` wraps, and
   so does a `td` marked `wrap` (16rem at least): a sentence that has to stand beside its row's value in another column.
   A table wider than the screen scrolls inside `.table-wrap`, with a shade on the cut edge.
+- **A table's column heads stay in view under the page's folded head.** A box that scrolls sideways would catch them, so
+  `tableFrame` (`lib/table-frame.ts`) marks the box of a table that fits, and only that one lets them stick. `Table` does
+  it; a hand-written `.table-wrap` takes `ref={tableFrame}`. In a wider table (most of them on a phone) and in a table
+  inside a card or a dialog the heads scroll away.
 - **A list its service filters by fixed fields searches through `QuerySearch`** (`components/QuerySearch.tsx`,
   `lib/query-search.ts`): one GitHub-style field (`app:notes env:prod`), its qualifiers declared by the page, a closed
   set's values listed so the field refuses others, and bare words a text search only where the service has one. The

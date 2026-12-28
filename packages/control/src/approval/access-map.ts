@@ -47,6 +47,8 @@ export function accessMap(contract: ContractArtifact): AccessMapDto {
 	const actions = [...held].sort(compareText).map((action): AccessMapActionDto => ({
 		action,
 		description: contract.actions[action] ?? '',
+		...(contract.relationActions?.includes(action) === true ? { held: 'relation' as const } : {}),
+		...(contract.consentActions?.includes(action) === true ? { consent: 'explicit' as const } : {}),
 		endpoints: byPath(contract.endpoints.flatMap((row) => requiredAccess(row, action))),
 		members: memberReach(contract, action),
 		links: Object.entries(contract.mounts)
@@ -71,7 +73,7 @@ export function accessMap(contract: ContractArtifact): AccessMapDto {
 		contract.endpoints.flatMap((row) => {
 			const callers = roleCallers(row)
 			return row.requirement?.kind === 'member' && callers.length > 0
-				? [{ id: row.id, method: row.method, path: row.path, access: 'any member', callers }]
+				? [reached(row, 'any member', callers)]
 				: []
 		}),
 	)
@@ -112,6 +114,7 @@ function memberReach(contract: ContractArtifact, action: string): string[] {
 	return [
 		...(contract.members?.manage === action ? ["manage the application's members"] : []),
 		...(contract.members?.list === action ? ["list the application's members"] : []),
+		...(contract.members?.signOut === action ? ["sign the application's members out of the installation"] : []),
 		...dimensions.flatMap(([dimension, artifact]) => [
 			...(artifact.members?.manage === action ? [`manage the members of each ${dimension}`] : []),
 			...(artifact.members?.list === action ? [`list the members of each ${dimension}`] : []),
@@ -128,7 +131,7 @@ function requiredAccess(row: EndpointRow, action: string): AccessMapEndpointDto[
 		// Any one listed action admits the caller, application-wide; the others stand in for it, none is needed beside it.
 		if (!requirement.actions.includes(action)) return []
 		const others = requirement.actions.filter((other) => other !== action)
-		return [{ id: row.id, method: row.method, path: row.path, access: `app-wide, or with ${others.join(' or ')} instead`, callers }]
+		return [reached(row, `app-wide, or with ${others.join(' or ')} instead`, callers)]
 	}
 	const capabilities = requirement.kind === 'action' ? [requirement] : Object.values(requirement.capabilities)
 	const phrases = capabilities.flatMap((capability, index) => {
@@ -136,7 +139,11 @@ function requiredAccess(row: EndpointRow, action: string): AccessMapEndpointDto[
 		const others = capabilities.filter((_, other) => other !== index).map((other) => `${other.action} ${accessPhrase(other.access)}`)
 		return [`${accessPhrase(capability.access)}${others.length === 0 ? '' : `, with also ${others.join(', ')}`}`]
 	})
-	return [...new Set(phrases)].map((access) => ({ id: row.id, method: row.method, path: row.path, access, callers }))
+	return [...new Set(phrases)].map((access) => reached(row, access, callers))
+}
+
+function reached(row: EndpointRow, access: string, callers: string[]): AccessMapEndpointDto {
+	return { id: row.id, method: row.method, path: row.path, access, callers, ...(row.session === undefined ? {} : { session: row.session }) }
 }
 
 function accessPhrase(access: AccessForm | CapabilityAccessForm): string {

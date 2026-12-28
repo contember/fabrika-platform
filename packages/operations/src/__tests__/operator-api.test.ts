@@ -462,6 +462,36 @@ describe('Operations operator use cases', () => {
 		expect(audits.map((event) => event.resourceId).sort()).toEqual([issueA, issueB].sort())
 	})
 
+	test('a page of 100 issues with trends is read over more sources than D1 binds to one statement', async () => {
+		const input = options(auth())
+		for (let index = 0; index < 120; index++) await seedSource(input, `source-${index}`, `app-${index}`, `fingerprint-${index}`, 1_000 + index)
+		const page = await operations(input).issues({ limit: 100 })
+		expect(objectItems(page.items)).toHaveLength(100)
+		expect(page.nextCursor).not.toBeNull()
+		expect(await operations(input).releases({})).toMatchObject({ items: [] })
+	})
+
+	test('a bulk update of 100 issues changes all of them, or none when it dies midway', async () => {
+		const harness = createHarness(() => 10_000)
+		const input = options(auth(), harness)
+		const issueIds: string[] = []
+		for (let index = 0; index < 100; index++) {
+			const name = String(index).padStart(3, '0')
+			issueIds.push(await seedSource(input, `source-${name}`, `app-${name}`, `fingerprint-${name}`, 1_000 + index))
+		}
+
+		harness.sqlite.run(`CREATE TRIGGER dies_midway BEFORE INSERT ON issue_activity
+			WHEN NEW.fingerprint = 'fingerprint-060' BEGIN SELECT RAISE(FAIL, 'died midway'); END`)
+		await expect(operations(input).bulkIssueStatus({ issueIds, status: 'resolved' })).rejects.toThrow('died midway')
+		expect(new Set((await input.repositories.operator.getIssuesByIds(issueIds)).map((issue) => issue.status))).toEqual(new Set(['open']))
+		expect(harness.sqlite.query("SELECT id FROM issue_activity WHERE kind = 'status'").all()).toEqual([])
+
+		harness.sqlite.run('DROP TRIGGER dies_midway')
+		const updated = await operations(input).bulkIssueStatus({ issueIds, status: 'resolved' })
+		expect(new Set(updated.items.map((issue) => issue.status))).toEqual(new Set(['resolved']))
+		expect(harness.sqlite.query("SELECT id FROM issue_activity WHERE kind = 'status'").all()).toHaveLength(100)
+	})
+
 	test('redacts webhook credentials and protects alert settings with manage scope', async () => {
 		const input = options(auth({ apps: ['app-a'] }))
 		await seedSource(input, 'source-a', 'app-a', 'fingerprint-a', 1_000)

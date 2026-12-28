@@ -158,6 +158,9 @@ export interface DataOperationRow {
 	restore_backup: string | null
 	/** The digest of that backup's manifest Control verified at the start, which every importer step names; `null` with it. */
 	restore_backup_digest: string | null
+	/** How many passes began while a migration's recorded progress was the one `stalled_at` is the digest of; a restore counts in its own record. */
+	stalled_passes: number
+	stalled_at: string | null
 }
 
 export interface DataOperationFields {
@@ -578,6 +581,32 @@ export class DataOperationRepository {
 			.first<DataOperationRow>()
 	}
 
+	/**
+	 * The environment's newest restore or relocation whose deploy a provider accepted, so it may have moved the pointer;
+	 * `null` without one.
+	 */
+	async latestPointerMove(appId: string, env: string): Promise<DataOperationRow | null> {
+		return await this.d1
+			.prepare(`SELECT o.* FROM app_env_data_operations o
+				LEFT JOIN app_env_restores s ON s.operation_id = o.id
+				LEFT JOIN app_env_relocations l ON l.operation_id = o.id
+				JOIN runs r ON r.id = COALESCE(s.point_run_id, l.point_run_id)
+				WHERE o.app_id = ? AND o.env = ? AND (r.status = 'succeeded' OR r.external_run_id IS NOT NULL)
+				ORDER BY o.id DESC LIMIT 1`)
+			.bind(appId, env)
+			.first<DataOperationRow>()
+	}
+
+	/** The environment's finished recoveries or maintenances newer than `id`, oldest first. */
+	async finishedSince(appId: string, env: string, id: string, kind: 'recovery' | 'maintenance'): Promise<DataOperationRow[]> {
+		const { results } = await this.d1
+			.prepare(`SELECT * FROM app_env_data_operations WHERE app_id = ? AND env = ? AND id > ? AND kind = ? AND state <> 'running'
+				ORDER BY id`)
+			.bind(appId, env, id, kind)
+			.all<DataOperationRow>()
+		return results
+	}
+
 	/** The provider deployed a running bookmark migration's run. `false` once it finished, or off the lease. */
 	async recordDeployed(id: string, fence: LeaseFence): Promise<boolean> {
 		return await this.mutate(
@@ -664,6 +693,16 @@ export class DataOperationRepository {
 			`UPDATE app_env_data_operations SET files_after = ?, files_copied = ?, files_missing = ?, updated_at = ?
 				WHERE id = ? AND state = 'running' AND step = 'copy' AND files_from_env IS NOT NULL`,
 			[progress.after, progress.copied, progress.missing, this.now(), id],
+			fence,
+		)
+	}
+
+	/** Counts the maintenance passes that began at the recorded progress `progress` is the digest of. */
+	async stalled(id: string, passes: number, progress: string, fence: LeaseFence): Promise<boolean> {
+		return await this.mutate(
+			id,
+			`UPDATE app_env_data_operations SET stalled_passes = ?, stalled_at = ? WHERE id = ? AND state = 'running'`,
+			[passes, progress, id],
 			fence,
 		)
 	}

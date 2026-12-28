@@ -45,7 +45,16 @@ const tables = defineTables(vocabulary, columns)({
 const MISSING = 'No staff card belongs to this account.'
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
 
-const app = defineApp(vocabulary, tables, { caller: { table: 'people', principal: 'principal_id', missing: MISSING } })
+const BARRED = 'This account may not work here.'
+
+const app = defineApp(vocabulary, tables, {
+	caller: {
+		table: 'people',
+		principal: 'principal_id',
+		missing: MISSING,
+		refuse: [{ column: 'principal_id', equals: 'barred', message: BARRED }],
+	},
+})
 
 const session = app.group({ callers: ['human'] }, (r) => ({
 	bind: r.mutation({ output: z.null(), access: { action: 'people.bind', app: true }, caller: false }).handle(async ({ ctx }) => {
@@ -95,6 +104,15 @@ describe('ctx.caller beside what the procedure reaches', () => {
 		const refused = await person('/api/session.start', post)
 		expect(refused.status).toBe(403)
 		expect(await refused.json()).toEqual({ error: { type: 'forbidden', message: MISSING } })
+		expect(membership.calls).toEqual([])
+	})
+
+	test('a person whose row a rule refuses is refused before the access form too', async () => {
+		const person = kit.browser(kit.testCaller(grants, { id: 'barred' }))
+		expect((await person('/api/session.bind', post)).status).toBe(200)
+		const refused = await person('/api/session.start', post)
+		expect(refused.status).toBe(403)
+		expect(await refused.json()).toEqual({ error: { type: 'forbidden', message: BARRED } })
 		expect(membership.calls).toEqual([])
 	})
 

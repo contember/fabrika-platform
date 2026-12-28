@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { type CloudflareAppConfig, configDatabase } from './authoring'
 import type { StateNamespaceOwner } from './bounds'
 import { type CloudflareCollaborators, type CommandOutput, defaultCloudflareCollaborators, loadCloudflareConfig } from './collaborators'
+import type { DataJurisdictionSetting } from './data-jurisdiction'
 import { buildCloudflareBundle, type CloudflareBuildResult, fetchCheckTools, parseBuildValues } from './isolated-build'
 import { openPrebuiltApplication, type PrebuiltMigrations } from './isolated-deploy'
 import { type CloudflareDeployResult, type CloudflareDeployRun, createCloudflareDeployer, type PlatformIamTarget } from './provider'
@@ -22,6 +23,7 @@ import {
 	isWorkerName,
 	LOCATION_HINT_ENV,
 	type LocationHint,
+	MCP_CLIENTS_ENV,
 	OPERATIONS_ORIGIN_ENV,
 	parseFileRetention,
 	parseLocationHint,
@@ -30,6 +32,7 @@ import {
 	runnerApprovedAccessSchema,
 	STATE_NAMESPACES_ENV,
 	TRACE_SAMPLING_ENV,
+	VERIFIES_DUMP_ENV,
 } from './runner-protocol'
 
 const requiredEnvironmentValue = (name: string): string => {
@@ -96,6 +99,13 @@ export const parseCrossOrigins = (raw: string | undefined): readonly string[] | 
 	const origins = crossOriginsSchema.safeParse(decoded)
 	if (!origins.success) throw new Error(`${CROSS_ORIGINS_ENV} is not a JSON array of strings`)
 	return origins.data.length === 0 ? undefined : origins.data
+}
+
+/** Decode `FABRIKA_MCP_CLIENTS` as the runner writes it. Undefined when absent; a value this release does not know fails the deploy. */
+export const parseMcpClients = (raw: string | undefined): 'cli' | undefined => {
+	if (raw === undefined || raw === '') return undefined
+	if (raw !== 'cli') throw new Error(`${MCP_CLIENTS_ENV} names no clients this release knows`)
+	return raw
 }
 
 /**
@@ -247,6 +257,8 @@ export interface CloudflareCommandDeployOptions {
 	readonly platformResources?: 'refuse' | 'allow'
 	/** Where a platform deploy registers a component's schema (ADR-0058); only the installation sets it. */
 	readonly platformIam?: PlatformIamTarget
+	/** What the installation's `data-jurisdiction.json` states (`CloudflareDeployerOptions.dataJurisdiction`). */
+	readonly dataJurisdiction?: DataJurisdictionSetting
 	/** A platform component's deferred Durable Object code update, in seconds (`CloudflareDeployerOptions.codeUpdateDelay`). */
 	readonly codeUpdateDelay?: number
 	readonly signal?: AbortSignal
@@ -266,6 +278,7 @@ type ControlValues = Pick<
 	CloudflareDeployRun,
 	| 'domain'
 	| 'crossOrigins'
+	| 'mcp'
 	| 'operationsOrigin'
 	| 'returnOrigins'
 	| 'installationApps'
@@ -276,6 +289,7 @@ type ControlValues = Pick<
 	| 'locationHint'
 	| 'fileRetentionDays'
 	| 'filesLocation'
+	| 'verifiesDump'
 >
 
 /** What Control handed the run, from the executor's environment, parsed where it enters; an unset value is absent. */
@@ -285,6 +299,7 @@ export const controlValues = (): ControlValues => {
 	const installationApps = parseInstallationApps(environmentValue(INSTALLATION_APPS_ENV))
 	const stateNamespaces = parseStateNamespaces(environmentValue(STATE_NAMESPACES_ENV))
 	const crossOrigins = parseCrossOrigins(environmentValue(CROSS_ORIGINS_ENV))
+	const mcp = parseMcpClients(environmentValue(MCP_CLIENTS_ENV))
 	const operationsOrigin = environmentValue(OPERATIONS_ORIGIN_ENV)
 	const applicationObjects = parseApplicationObjectsEnvironment(environmentValue(APPLICATION_OBJECTS_ENV))
 	const iamService = parseIamService(environmentValue(IAM_SERVICE_ENV))
@@ -292,9 +307,11 @@ export const controlValues = (): ControlValues => {
 	const locationHint = parseLocationHint(environmentValue(LOCATION_HINT_ENV))
 	const fileRetentionDays = parseFileRetention(environmentValue(FILE_RETENTION_ENV))
 	const filesLocation = parseFilesLocationEnvironment(environmentValue(FILES_LOCATION_ENV))
+	const verifiesDump = environmentValue(VERIFIES_DUMP_ENV) === 'true'
 	return {
 		...(domain === undefined ? {} : { domain }),
 		...(crossOrigins === undefined ? {} : { crossOrigins }),
+		...(mcp === undefined ? {} : { mcp }),
 		...(operationsOrigin === undefined ? {} : { operationsOrigin }),
 		...(returnOrigins === undefined ? {} : { returnOrigins }),
 		...(installationApps === undefined ? {} : { installationApps }),
@@ -305,6 +322,7 @@ export const controlValues = (): ControlValues => {
 		...(locationHint === undefined ? {} : { locationHint }),
 		fileRetentionDays,
 		...(filesLocation === undefined ? {} : { filesLocation }),
+		...(verifiesDump ? { verifiesDump: true } : {}),
 	}
 }
 
@@ -332,6 +350,7 @@ const deploySource = async (
 		apiToken: requiredEnvironmentValue('CLOUDFLARE_API_TOKEN'),
 		platformResources: options.platformResources ?? 'refuse',
 		...(options.platformIam === undefined ? {} : { platformIam: options.platformIam }),
+		...(options.dataJurisdiction === undefined ? {} : { dataJurisdiction: options.dataJurisdiction }),
 		...(options.codeUpdateDelay === undefined ? {} : { codeUpdateDelay: options.codeUpdateDelay }),
 		...(source.collaborators === undefined ? {} : { collaborators: source.collaborators }),
 		...(source.prebuilt === undefined ? {} : { prebuilt: source.prebuilt }),
@@ -373,7 +392,7 @@ export const deployCloudflareConfig = async (options: CloudflareCommandDeployOpt
 }
 
 export interface CloudflareBundleDeployOptions
-	extends Omit<CloudflareCommandDeployOptions, 'configPath' | 'cwd' | 'platformResources' | 'platformIam' | 'codeUpdateDelay'>
+	extends Omit<CloudflareCommandDeployOptions, 'configPath' | 'cwd' | 'platformResources' | 'platformIam' | 'dataJurisdiction' | 'codeUpdateDelay'>
 {
 	/** The runner's own copy of the build's output (`copyBuildOutput`), never the directory the build wrote. */
 	readonly bundleDir: string

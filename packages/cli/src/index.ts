@@ -3,7 +3,14 @@
 import { CONTRACT_FILE, type EntryRuntime, writeGeneratedEntry } from '@fabrika/app/build'
 import { authoredAppProvider } from '@fabrika/provider-contract'
 import { type AppCli, appCliFromModule, type AppEntryRuntime, type NamespaceCli, requestedAppBuildDatabase } from '@fabrika/provider-contract/app-cli'
-import { installationCliFromModule, isInstallationCommand, supportsInstallationCommand } from '@fabrika/provider-contract/installation'
+import {
+	DATA_JURISDICTION_FILE,
+	dataJurisdictionFile,
+	installationCliFromModule,
+	isInstallationCommand,
+	supportsInstallationCommand,
+} from '@fabrika/provider-contract/installation'
+import { lstatSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import cliPackage from '../package.json' with { type: 'json' }
 import { settleTarget } from './config-database.js'
@@ -19,6 +26,7 @@ Usage:
   fabrika platform deploy --provider=<cloudflare|zerops> [provider options]
   fabrika platform admin --provider=<cloudflare|zerops> --email=<address> [provider options]
   fabrika platform upgrade --provider=zerops --to=<tag> [<installation>] [--sidecar=<path>|<owner>/<name>]
+  fabrika platform jurisdiction [--url=<console origin>] [--json]
   fabrika app deploy [--provider=cloudflare] --env=<env> [--config=<path>] [--dry-run]
   fabrika app build [--provider=zerops] --env=<env> [--config=<path>] [--output=<path>]
   fabrika app build --provider=cloudflare [--config=<path>] [--database=postgres]
@@ -30,7 +38,7 @@ Usage:
   fabrika control <key|apps|namespaces|register|deploy|runs|access|external-apps|oauth-clients> [options]
   fabrika env <inspect|maintenance|operations|recover|backups|restore|relocate-files|import> <app> <env> [arguments] [--json]
   fabrika operations <issues|issue|releases|health> [options] [--json]
-  fabrika agent <login|call> <application origin> [options]
+  fabrika agent <login|call|mcp> <application origin> [options]
   fabrika builder <init|next|advance|gate|ensure-daemon|induce|build> [options]
   fabrika db <new|migrate|codegen> [options]
   fabrika job run <name>
@@ -75,7 +83,7 @@ provider-neutral, loads no installation package, and speaks the same typed API t
 maintenance, restores its data as of a past time, or recovers a stuck operation. Run \`fabrika env --help\` for its surface.
 
 \`fabrika agent\` gives an agent access to one deployed application as the person who approves it in the browser, and
-calls the application's procedures. Run \`fabrika agent --help\` for its surface.
+calls the application's procedures, or serves its tools to an MCP client. Run \`fabrika agent --help\` for its surface.
 
 \`fabrika operations\` reads Operations — issues and their events, releases, health — through the console's API, with
 FABRIKA_CONTROL_KEY. It is read-only. Run \`fabrika operations --help\` for its surface.
@@ -205,6 +213,14 @@ const runPlatform = async (parsed: ParsedCommand): Promise<void> => {
 	if (!supportsInstallationCommand(installation, parsed.command)) {
 		throw new Error(`${installation.provider} installation does not support \`platform ${parsed.command}\`\n\n${installation.usage}`)
 	}
+	if (installation.holdsDataJurisdiction !== true) {
+		const file = dataJurisdictionFile(process.env)
+		if (file !== undefined && (file.named || lstatSync(file.path, { throwIfNoEntry: false }) !== undefined)) {
+			throw new Error(
+				`${installation.provider}: this installation states a data jurisdiction in ${DATA_JURISDICTION_FILE}, and the provider cannot hold it to one yet`,
+			)
+		}
+	}
 	await installation.run(parsed.command, parsed.rest)
 }
 
@@ -314,6 +330,11 @@ export const runCli = async (argv: readonly string[]): Promise<void> => {
 		console.info(CONTROL_USAGE)
 		return
 	}
+	if (parsed.help && parsed.area === 'platform' && parsed.command === 'jurisdiction') {
+		const { JURISDICTION_USAGE } = await import('./jurisdiction.js')
+		console.info(JURISDICTION_USAGE)
+		return
+	}
 	if (parsed.help && parsed.area === 'env') {
 		const { ENV_USAGE } = await import('./data.js')
 		console.info(ENV_USAGE)
@@ -366,6 +387,11 @@ export const runCli = async (argv: readonly string[]): Promise<void> => {
 	}
 	if (parsed.help || parsed.area === undefined) {
 		console.info(USAGE)
+		return
+	}
+	if (parsed.area === 'platform' && parsed.command === 'jurisdiction') {
+		const { runJurisdictionCli } = await import('./jurisdiction.js')
+		await runJurisdictionCli(parsed.rest)
 		return
 	}
 	if (parsed.area === 'platform') {

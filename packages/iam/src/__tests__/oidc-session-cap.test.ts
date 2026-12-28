@@ -106,13 +106,19 @@ describe('parseOidcSessionSeconds', () => {
 
 describe('sessionUsable and the OIDC cap', () => {
 	const config = {
-		authentication: { oidc: { enabled: true, sessionCapSeconds: CAP }, password: { enabled: true, minLengthFloor: PASSWORD_MIN_LENGTH_FLOOR } },
+		authentication: {
+			oidc: { enabled: true, sessionCapSeconds: CAP },
+			password: { enabled: true, minLengthFloor: PASSWORD_MIN_LENGTH_FLOOR },
+			email: { enabled: false, audience: 'external' as const, sessionSeconds: 90 * 86_400 },
+		},
 		localDevLogin: false,
 	}
 	const at = 1_000_000
 	const session = (authentication_method: AuthenticationMethod, signedInAgo: number) => ({
 		authentication_method,
 		signed_in_at: at - signedInAgo,
+		created_at: at - signedInAgo,
+		last_used_at: null,
 		expires_at: at + 30 * 24 * HOUR,
 	})
 
@@ -210,6 +216,8 @@ describe('the OIDC session cap — SQLite', () => {
 			agent_label: null,
 			passkey_confirmed_at: null,
 			passkey_credential_id: null,
+			named_actions: null,
+			withheld_actions: null,
 		}
 
 		expect((await grantAuthority(services, grant, now()))?.expiresAt).toBe(almost.signedIn + CAP)
@@ -224,6 +232,7 @@ describe('the OIDC session cap — SQLite', () => {
 			issueSession(new Request(`${ISSUER}/auth/callback`), services, TEST_SIGNING_ENV, ctx, {
 				client: { ip: null, userAgent: null },
 				principalId,
+				signInRevision: 0,
 				...(authenticationMethod === 'oidc' ? { idpSub: `idp-${principalId}` } : {}),
 				authenticationMethod,
 				redirect: `${ISSUER}/`,

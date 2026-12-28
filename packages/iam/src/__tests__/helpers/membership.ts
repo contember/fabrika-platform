@@ -158,7 +158,7 @@ export async function mintedToken(services: Services, principal: PrincipalRow, a
 	const signer = await getSigner(TEST_SIGNING_ENV)
 	return signer.sign(accessTokenPayload(
 		buildAccessClaims({
-			iss: ORIGIN,
+			iss: services.config.issuer,
 			app,
 			subject: principal.id,
 			type: principal.type,
@@ -188,9 +188,9 @@ export interface MembershipFixture {
 	/** Call `/admin/rpc` as the fixture's installation administrator. */
 	adminRpc(method: string, input: unknown): Promise<Response>
 	/** A workload key, issued as Control issues it (`workloads.issueKey`). */
-	workload(kind: WorkloadKind, name: string): Promise<Workload>
+	workload(kind: WorkloadKind, name: string, app?: string): Promise<Workload>
 	/** Reconcile `schema` as a deploy does, for `APP` unless another app id is named. */
-	putSchema(schema: AppSchema, app?: string): Promise<Response>
+	putSchema(schema: AppSchema, app?: string, query?: string): Promise<Response>
 }
 
 export async function membershipFixture(
@@ -210,9 +210,9 @@ export async function membershipFixture(
 	await repositories.grants.createGrant({ principalId: admin.id, roleKey: 'admin' })
 	const adminBearer = await adminTokenFor(repositories, admin.id, { issuer: ORIGIN })
 
-	const putSchema = (schema: AppSchema, app: string = APP): Promise<Response> =>
+	const putSchema = (schema: AppSchema, app: string = APP, query = ''): Promise<Response> =>
 		handleAdmin(
-			new Request(`${ORIGIN}/admin/apps/${encodeURIComponent(app)}/schema`, {
+			new Request(`${ORIGIN}/admin/apps/${encodeURIComponent(app)}/schema?${query}`, {
 				method: 'PUT',
 				headers: { authorization: `Bearer ${adminBearer}`, 'content-type': 'application/json' },
 				body: JSON.stringify(schema),
@@ -264,11 +264,11 @@ export async function membershipFixture(
 				},
 				ctx,
 			),
-		async workload(kind: WorkloadKind, name: string): Promise<Workload> {
+		async workload(kind: WorkloadKind, name: string, app: string = APP): Promise<Workload> {
 			const key = `px_${generateToken()}`
 			const id = await repositories.workloads.issueKey(
 				{
-					app: APP,
+					app,
 					kind,
 					name,
 					credentialId: crypto.randomUUID(),
@@ -281,7 +281,7 @@ export async function membershipFixture(
 					requestId: 'req-workload-key',
 					principalId: admin.id,
 					principalLabel: 'admin',
-					app: APP,
+					app,
 					action: 'iam.workload.key.issue',
 					resourceType: 'principal',
 				},
@@ -290,7 +290,7 @@ export async function membershipFixture(
 				id,
 				key,
 				async token() {
-					const { result: minted } = await mintFromKey(services, TEST_SIGNING_ENV, { app: APP, key, requestId: 'req-workload' })
+					const { result: minted } = await mintFromKey(services, TEST_SIGNING_ENV, { app, key, requestId: 'req-workload' })
 					if (!minted.ok) throw new Error(`no workload token: ${minted.reason}`)
 					return minted.token
 				},

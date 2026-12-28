@@ -11,6 +11,7 @@ import {
 	type CapabilitiesRequirement,
 	type CompiledEndpointTable,
 	type CredentialedEndpoint,
+	DECIDED_AT_HEADER,
 	DELEGATION_HEADER,
 	type EndpointPlan,
 	type EndpointRow,
@@ -18,9 +19,11 @@ import {
 	FORM_URLENCODED_TYPE,
 	type IamTerminalRpc,
 	isAttachmentShape,
+	isExternalPerson,
 	isFileShape,
 	isRedirectShape,
 	matchAction,
+	MCP_VIA,
 	parseRelationInside,
 	type PermissionEntry,
 	permits,
@@ -35,11 +38,12 @@ import {
 	type ScopeBinding,
 	scopedValues,
 	sha256Hex,
+	VIA_HEADER,
 	type WebhookScheme,
 } from '@fabrika/auth-core'
 import { DatabaseError } from '@fabrika/db'
 import { type CapabilityAuthority, type ContainerGrant, MAX_WITHIN_VALUES, type RelationHold, type WithinGrant } from '@fabrika/db/capability'
-import type { DataAccess, DataHandles, FileBinding, FrameworkTables, NotificationAbout } from '@fabrika/db/framework'
+import type { DataAccess, DataHandles, FileBinding, FrameworkTables, NotificationAbout, ReadLog } from '@fabrika/db/framework'
 import type { DataKind } from '@fabrika/db/tables'
 import type { TokenVerifier } from '@fabrika/jwks'
 import { uuidv7 } from '@fabrika/platform'
@@ -69,8 +73,12 @@ import {
 	UnauthorizedError,
 } from '../errors'
 import type { RequestExecutionContext } from '../fetch'
-import { FileWork, type StoredFileKinds, storedFilesHandle } from '../files/kinds'
+import { type FileStateRead, FileWork, type StoredFileKinds, storedFilesHandle } from '../files/kinds'
 import { FileDownload, fileResponse, withFileTreatment } from '../files/treatment'
+import { ClockWatch } from '../live/clocks'
+import type { LiveCaller } from '../live/hub'
+import type { LivePort } from '../live/port'
+import { LIVE_CONNECTION, LIVE_CONNECTION_HEADER, LIVE_NO_CONNECTION, LIVE_PROTOCOL_PARAM } from '../live/protocol'
 import { zodSchemaOf } from '../schema/data-schema'
 import { abortedBody, readBodyInTime } from './anonymous'
 import { approvedInput, approvedOutput, approvedStepSchema } from './approved'
@@ -107,6 +115,9 @@ import {
 	type SiteDeclaration,
 	undeclaredSql,
 } from './invocation'
+import { renewedConnection } from './live'
+import { type LiveEndpoint, LiveQuery } from './live-query'
+import { endLive, type LiveReach, type LiveSite, liveSite } from './live-site'
 import {
 	applicationDirectory,
 	createScope,
@@ -120,7 +131,7 @@ import {
 import { multipartBoundary, MultipartError, multipartParts, type MultipartReader } from './multipart'
 import { notifier, type Notify, type NotifyRules } from './notify'
 import { paramsObject, urlParams } from './params'
-import { globalHolds } from './principal'
+import { type AgentGrant, globalHolds } from './principal'
 import { project, ProjectionRefusedError } from './project'
 import { bucketsOf, DEFAULT_ADMISSION, type InFlightShare, type ProcedureAdmission, requestClient } from './public'
 import { pushInboxRequest, type PushSubscriptionAnswer, pushSubscriptionRequest } from './push-subscription'
@@ -139,11 +150,12 @@ import {
 } from './relay'
 import { admitContentType, authorize, type Caller, checkEndpointDecision, mediaType } from './request-checks'
 import { servicesContext, type ServiceTransport } from './services'
+import { signOutStart } from './sign-outs'
 import { serveStatic, type SpaAssets, type StaticEndpoint, type StaticParts } from './statics'
 import { type TerminalIdentification, terminalIdentification } from './terminals'
 import type { SignedTokens } from './tokens'
 import type { AppUrl } from './urls'
-import { githubAccounts, verifyDelivery } from './verifiers'
+import { githubAccounts, signedDeliveryId, verifyDelivery } from './verifiers'
 import {
 	APP_BINDING_SCOPE,
 	type BindableWebhook,
@@ -193,12 +205,19 @@ export function admitInvocation(kind: InvocationKind): InvocationAdmission | nul
 
 /** How long a refused caller waits before it tries again, in seconds. */
 const MAINTENANCE_RETRY_AFTER_S = 30
+/** How long an answer waits at most for the hub to let go of whoever lost access by it. */
+const LIVE_ENDED_MS = 2_000
 
-/** The answer while maintenance refuses an invocation: 503 with `Retry-After`, the fixed body of every 503. */
-export function maintenanceRefusal(): Response {
+/** 503 with `Retry-After`, the fixed body of every 503. */
+function comeBackIn(seconds: number): Response {
 	const response = serverError(503)
-	response.headers.set('Retry-After', String(MAINTENANCE_RETRY_AFTER_S))
+	response.headers.set('Retry-After', String(seconds))
 	return response
+}
+
+/** The answer while maintenance refuses an invocation. */
+export function maintenanceRefusal(): Response {
+	return comeBackIn(MAINTENANCE_RETRY_AFTER_S)
 }
 
 /**
@@ -285,6 +304,8 @@ export type ServedEndpoint =
 		readonly binds?: BindableWebhook
 		/** The caller's row read before the handler (`ctx.caller`); absent for a procedure that reads none. */
 		readonly caller?: CallerDeclaration
+		/** A query whose answer a page may wait for changes of (ADR-0106); absent for any other procedure. */
+		readonly live?: LiveEndpoint
 	}
 	/** What an export's consumer vendors, behind the export's own callers. */
 	| { readonly kind: 'description'; readonly row: CredentialedEndpoint; readonly description: ExportDescription }
@@ -299,6 +320,11 @@ export type ServedEndpoint =
 	| { readonly kind: 'push-subscription'; readonly row: CredentialedEndpoint; readonly admission: ProcedureAdmission; readonly key: string | null }
 	/** The Web Push inbox row (ADR-0088 §4–§6): the caller's unseen notifications for a subscription, checked as read. */
 	| { readonly kind: 'push-inbox'; readonly row: CredentialedEndpoint; readonly admission: ProcedureAdmission }
+	/**
+	 * The live connection's rows (ADR-0105): its handshake, and its renewal. `caller` is the application's own rule for its
+	 * people, which holds for a connection as for a procedure.
+	 */
+	| { readonly kind: 'live-socket' | 'live-renew'; readonly row: CredentialedEndpoint; readonly caller?: CallerDeclaration }
 	| { readonly kind: 'health'; readonly row: EndpointRow }
 	| {
 		/** A procedure anyone calls: its handler runs as the endpoint's own workload, holding `actions` only. */
@@ -420,6 +446,8 @@ export interface RuntimeParts {
 	readonly kick: (job: string) => Promise<void>
 	/** The contract's actions, sorted: what a caller document lists a pattern grant as. */
 	readonly actions: readonly string[]
+	/** Those held through a relation only, sorted: a token that carries one as a grant is refused by their endpoints. */
+	readonly relationActions: readonly string[]
 	/** The connections all public procedures of this instance hold at once, at most. */
 	readonly publicShare: InFlightShare
 	/** Whether the proxy's `X-Fabrika-Client-Ip` is the visitor's, so `ctx.client.ip` reads it. */
@@ -434,6 +462,8 @@ export interface RuntimeParts {
 	readonly certificates: CertificateVariables
 	/** How `ctx.services` reaches the contract's private services; `null` where the contract declares none. */
 	readonly services: ServiceTransport | null
+	/** The hub of the live connections (ADR-0105); `null` where the runtime has none. */
+	readonly live: LiveReach
 	/** The contract's relays by mount name: their steps run here wherever their handlers run (ADR-0100). */
 	readonly relays: ReadonlyMap<string, ServedRelay>
 	/** Whether this runtime answers a relay row itself; on Cloudflare the application's Worker does, never the object. */
@@ -468,6 +498,8 @@ const BINDING_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 interface Access {
 	readonly context: Readonly<Record<string, unknown>>
 	readonly input: Readonly<Record<string, unknown>>
+	/** Each of several capabilities, which all had to be held to ask: a handler may use only some. */
+	readonly several?: readonly unknown[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -476,6 +508,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export class ContractRuntime {
 	readonly #parts: RuntimeParts
+	readonly #clocks = new ClockWatch()
 
 	constructor(parts: RuntimeParts) {
 		this.#parts = parts
@@ -526,7 +559,8 @@ export class ContractRuntime {
 				return maintenanceRefusal()
 			}
 			const response = errorResponse(error, where)
-			if (response.status >= 500) {
+			// No failure of the application either: the page asks again, and what keeps this process from its hub is logged there.
+			if (response.status >= 500 && !(error instanceof ServerFault && error.reason === 'live_unavailable')) {
 				const failure = { endpoint: where, selected, requestId: request.headers.get(REQUEST_ID_HEADER), status: response.status, error }
 				const delivery = this.#parts.failures.record(failure)
 				exec?.waitUntil(delivery)
@@ -556,6 +590,18 @@ export class ContractRuntime {
 				return await this.#pushSubscription(served, request, exec)
 			case 'push-inbox':
 				return await this.#pushInbox(served, request, exec)
+			case 'live-socket': {
+				const { live, caller } = await this.#liveCaller(served, request, exec)
+				return await live.open(request, caller, new URL(request.url).searchParams.get(LIVE_PROTOCOL_PARAM))
+			}
+			case 'live-renew': {
+				const { live, caller } = await this.#liveCaller(served, request, exec)
+				const connection = renewedConnection(await readBodyInTime(request, maxBytesOf(served.row)))
+				// The same answer for another person's connection and for one that never was: its id is no secret to test here.
+				// Under a name that is no id, a page whose handshake failed learns whether its person is still admitted.
+				if (!LIVE_CONNECTION.test(connection) || !(await live.renew(connection, caller))) throw new NotFoundError('No such connection of yours')
+				return jsonResponse({ ok: true }, 200)
+			}
 			case 'procedure':
 				return await this.#procedure(served, request, exec)
 			case 'public':
@@ -661,7 +707,8 @@ export class ContractRuntime {
 		}
 		const { perms } = authority
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: false, endpoint: where })
-		const invocation = new Invocation(frame, this.#data(), false)
+		const live = liveSite(this.#parts.live, `'${where}'`, () => {})
+		const invocation = new Invocation(frame, this.#data(), false, live)
 		const subject = publicSubject(relaySite(relay.mount))
 		const app = (action: string): AppCapability<string> => {
 			if (frame.ended) {
@@ -678,7 +725,7 @@ export class ContractRuntime {
 		const budget = deadline(step.approved.timeoutMs, context.signal ?? undefined)
 		const { signal } = budget
 		try {
-			return await enclosed(invocation, this.#hold(where, context.exec), async () => {
+			const answer = await enclosed(invocation, this.#hold(where, context.exec), async () => {
 				let result: unknown
 				try {
 					result = await runInRequest(frame, async () => {
@@ -704,15 +751,17 @@ export class ContractRuntime {
 				await invocation.commit(signal, budget.at)
 				return wire
 			})
+			await this.#sent(live, context.exec)
+			return answer
 		} finally {
 			budget.clear()
 			await invocation.rollback()
 		}
 	}
 
-	/** What a static endpoint is served with: the same token check, files and actions as every other endpoint. */
+	/** What a static endpoint is served with: the same token check and files as every other endpoint. */
 	#staticParts(): StaticParts {
-		return { verification: this.#parts, assets: this.#parts.assets, actions: this.#parts.actions }
+		return { verification: this.#parts, assets: this.#parts.assets }
 	}
 
 	/** Token, caller kind, requirement, then admission. */
@@ -764,7 +813,14 @@ export class ContractRuntime {
 		})
 		const work = new FileWork(frame, frame.id)
 		const site = served.site
-		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), site.kind === 'query' || served.readOnly === true)
+		const live = liveSite(this.#parts.live, `'${served.row.id}'`, boundTo(frame, () => false, 'ctx.live'), originOf(request))
+		const invocation = site === undefined
+			? null
+			: new Invocation(frame, this.#data(), site.kind === 'query' || served.readOnly === true, live)
+		const page = served.live === undefined
+			? null
+			: new LiveQuery(`'${served.row.id}'`, this.#parts.live.dimensions, boundTo(frame, () => false, 'ctx.live'))
+		const watched = page !== null && answersJson(served.row) && this.#pageWaits(caller, request) ? page : null
 		const kicks = kickRecorder(`'${served.row.id}'`, site?.declaration.kicks ?? [])
 		let outcome: 'open' | 'committing' = 'open'
 		let budget: Deadline | null = null
@@ -781,12 +837,18 @@ export class ContractRuntime {
 				try {
 					ran = await runInRequest(frame, async () => {
 						const membership = this.#membershipRequest(served.row, caller, request, frame)
-						const binding = this.#parts.fileKinds?.binding(work)
-						// Before the access form, which may ask IAM to create a scope: a person without a row, or one it refuses, is a 403 here.
-						const callerRow = served.caller === undefined ? {} : {
-							caller: await resolveCaller(served.caller, this.#callerHandles(served.row, invocation, caller.subject, binding), caller.principal),
-						}
-						const access = await this.#access(served.row, caller, input, frame, membership)
+						const binding = this.#parts.fileKinds?.binding(work, watched === null ? undefined : (table) => watched.awaitsScan(table))
+						const readCaller = async () =>
+							served.caller === undefined ? {} : {
+								caller: await resolveCaller(served.caller, this.#callerHandles(served.row, invocation, caller.subject, binding), caller.principal),
+							}
+						const { access, callerRow } = await admitted(
+							served.row,
+							() => this.#access(served.row, caller, input, frame, membership),
+							readCaller,
+							(error, answered) => this.#overruled(served.row.id, request, exec, error, answered),
+						)
+						for (const capability of access.several ?? []) watched?.held(this.#parts.capabilities.resolve(capability))
 						// After every check that refuses the caller, before the handler: a refused caller never reads a receipt.
 						const identity = keyed === null ? null : await requestIdentity(input, query, work, `'${served.row.id}'`)
 						if (keyed !== null && identity !== null && invocation !== null) {
@@ -799,7 +861,8 @@ export class ContractRuntime {
 						const ctx = Object.freeze({
 							principal: caller.principal,
 							// Only a group that lists `agent` has `ctx.agent`, so its handler tells the person from the person's agent.
-							...(served.row.callers.includes(AGENT_CALLER) ? { agent: caller.agent } : {}),
+							...(served.row.callers.includes(AGENT_CALLER) ? { agent: caller.agent, via: viaOf(request, caller.agent) } : {}),
+							...(served.row.session === undefined ? {} : { session: caller.session }),
 							requestId: frame.id,
 							signal,
 							client: requestClient(request, this.#parts.clientVouched),
@@ -815,7 +878,9 @@ export class ContractRuntime {
 							...(served.services === undefined || this.#parts.services === null
 								? {}
 								: { services: servicesContext(served.services, this.#parts.services, frame, signal) }),
-							...(site === undefined || invocation === null ? {} : siteContext(served.row, site, invocation, caller.subject, access.context, binding)),
+							...(site === undefined || invocation === null
+								? {}
+								: siteContext(served.row, site, invocation, caller.subject, access.context, binding, watched ?? undefined)),
 							// An export's consumer reaches its rows only, never the files of their owners.
 							...(site === undefined || invocation === null || served.readOnly === true
 								? {}
@@ -824,10 +889,14 @@ export class ContractRuntime {
 								? {}
 								: { webhooks: this.#webhookBindings(served.row.id, served.binds, invocation, caller.subject) }),
 							...this.#signing(`'${served.row.id}'`, site?.declaration.signs ?? []),
+							...(site === undefined || invocation === null
+								? {}
+								: this.#signOuts(served.row, site.declaration, invocation, caller, request.headers.get(REQUEST_ID_HEADER) ?? frame.id)),
 							kick: kicks.kick,
 							...(site === undefined || invocation === null || site.kind === 'query' || served.readOnly === true
 								? {}
-								: { notify: this.#notify(`'${served.row.id}'`, invocation) }),
+								: { notify: this.#notify(`'${served.row.id}'`, invocation), ...live.context }),
+							...page?.context,
 							...callerRow,
 						})
 						const args = { input: access.input, ctx, ...(query === undefined ? {} : { query }) }
@@ -846,8 +915,10 @@ export class ContractRuntime {
 				}
 				// Before the answer opens a file's stream: a failed write then has nothing to cancel.
 				await this.#recordKicks(invocation, kicks)
-				const answer = keyed === null || ran.identity === null || invocation === null
-					? await this.#answerOf(served, ran.result, request, work, carried)
+				const answer = watched !== null
+					? new WatchedAnswer(validatedOutput(served.row, approvedOutput(served.row, served.output), ran.result))
+					: keyed === null || ran.identity === null || invocation === null
+					? await this.#answerOf(served, ran.result, request, work, carried, (run) => invocation === null ? run(undefined) : invocation.read(run))
 					: await recorded(
 						keyed,
 						await invocation.frameworkSite('a request receipt').session(),
@@ -861,7 +932,9 @@ export class ContractRuntime {
 				return answer
 			})
 			this.#kickAll(kicks.kicked(), exec)
-			return answer
+			await this.#sent(live, exec)
+			if (!(answer instanceof WatchedAnswer)) return answer
+			return await this.#watchedResponse(answer, served.live, watched, frame, caller, request)
 		} catch (error) {
 			// A commit refused before its COMMIT is a known rollback, so what the request staged goes now.
 			if (refusedCommit(error)) {
@@ -879,6 +952,37 @@ export class ContractRuntime {
 				await this.#parts.fileKinds?.release(work)
 			}
 		}
+	}
+
+	/**
+	 * Whether a page waits for changes of the answer: a person's, which names its connection, or `-` before it has one. The
+	 * agent of a person holds no connection.
+	 */
+	#pageWaits(caller: Caller, request: Request): boolean {
+		const { answers } = this.#parts.live
+		if (answers === null || caller.kind !== 'human') return false
+		return answers.reports || waitingPage(request)
+	}
+
+	/** The answer of a watched query, whose transaction is over, with what its page may be told of. */
+	async #watchedResponse(
+		{ output }: WatchedAnswer,
+		endpoint: LiveEndpoint | undefined,
+		query: LiveQuery | null,
+		frame: RequestFrame,
+		caller: Caller,
+		request: Request,
+	): Promise<Response> {
+		const { answers } = this.#parts.live
+		if (answers === null || endpoint === undefined || query === null) return jsonResponse({ result: output }, 200)
+		const reader = {
+			principal: caller.subject,
+			external: isExternalPerson(caller.claims),
+			holds: (action: string, dimension: string, value: string) => permits(caller.perms, action, { type: dimension, value }),
+			validUntil: caller.claims.exp * 1000,
+		}
+		const ticket = await answers.ticket(endpoint, query, frame.readOutside, reader)
+		return jsonResponse({ result: output, ...(waitingPage(request) ? { live: ticket } : {}) }, 200)
 	}
 
 	/**
@@ -923,10 +1027,11 @@ export class ContractRuntime {
 		request: Request,
 		work: FileWork,
 		carried: ReadonlySet<string>,
+		read: FileStateRead,
 	): Promise<Response | FileDownload> {
 		const output = served.row.output
 		if (output !== null && isFileShape(output)) {
-			return await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result, request)
+			return await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result, request, read)
 		}
 		const file = output !== null && isAttachmentShape(output) ? output : null
 		if (file !== null) {
@@ -949,6 +1054,34 @@ export class ContractRuntime {
 	/** `ctx.tokens` of a site that declares `signs`; nothing for one that declares none, whose type has no such member. */
 	#signing(site: string, signs: readonly string[]): { readonly tokens?: object } {
 		return signs.length === 0 ? {} : { tokens: this.#parts.tokens.context(site, signs) }
+	}
+
+	/** `ctx.signOuts` of a mutation that declares `signsOut`, as its caller; nothing for any other, whose type has no such member. */
+	#signOuts(
+		row: CredentialedEndpoint,
+		declaration: SiteDeclaration,
+		invocation: Invocation,
+		caller: Caller,
+		requestId: string,
+	): { readonly signOuts?: object } {
+		const reach = declaration.signsOut
+		if (reach === null || reach === 'finish') {
+			return {}
+		}
+		const iam = this.#parts.membership
+		if (iam === null) {
+			throw new ServerFault('facility_unbound', `'${row.id}' signs people out, and boot bound no IAM membership transport`)
+		}
+		return {
+			signOuts: signOutStart({
+				iam,
+				caller: { credential: caller.token, requestId },
+				principal: caller.subject,
+				reach,
+				requests: this.#framework().signOuts,
+				...invocation.frameworkSite('ctx.signOuts'),
+			}),
+		}
 	}
 
 	#fileKinds(endpoint: string): StoredFileKinds {
@@ -978,7 +1111,12 @@ export class ContractRuntime {
 
 	/** `ctx.files` of a staged-kit site: `put` and `open` of the stored files, bound to the invocation and the request's work. */
 	#files(endpoint: string, invocation: Invocation, kind: DataKind, work: FileWork): object {
-		return storedFilesHandle(this.#parts.fileKinds, work, { where: `'${endpoint}'`, check: invocation.fileCheck(), writes: kind !== 'query' })
+		return storedFilesHandle(this.#parts.fileKinds, work, {
+			where: `'${endpoint}'`,
+			check: invocation.fileCheck(),
+			writes: kind !== 'query',
+			read: (run) => invocation.read(run),
+		})
 	}
 
 	/** The handles the caller's row is read through: the invocation's, declaring nothing an application handle reaches. */
@@ -995,6 +1133,17 @@ export class ContractRuntime {
 			throw new ServerFault('facility_unbound', 'a site reaches data through ctx.db, and boot bound no @fabrika/db layer')
 		}
 		return data
+	}
+
+	/**
+	 * The access form failed with `error`, and reading the caller's row ended the request with `answered` instead. A
+	 * failure is still logged and reported, or a broken access view would go unseen; a refusal is dropped.
+	 */
+	#overruled(endpoint: string, request: Request, exec: RequestExecutionContext | undefined, error: unknown, answered: unknown): void {
+		if (error instanceof MaintenanceFenceError || errorResponse(error, endpoint).status < 500) return
+		const requestId = request.headers.get(REQUEST_ID_HEADER)
+		const delivery = this.#parts.failures.record({ endpoint, selected: true, requestId, status: errorResponse(answered, endpoint).status, error })
+		exec?.waitUntil(delivery)
 	}
 
 	/** Where an invocation of `site` reports a long hold of its transaction: `FailureReports`, its delivery kept alive like a failure's. */
@@ -1430,7 +1579,7 @@ export class ContractRuntime {
 				: await this.#onRef(caller, action, access.dimension, value, frame)
 		}
 		const rest = Object.freeze(Object.fromEntries(Object.entries(input).filter(([field]) => !read.has(field))))
-		return { context: { capabilities: Object.freeze(minted) }, input: rest }
+		return { context: { capabilities: Object.freeze(minted) }, input: rest, several: Object.values(minted) }
 	}
 
 	/**
@@ -1578,7 +1727,7 @@ export class ContractRuntime {
 		const push = this.#framework().push
 		const principal = caller.subject
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: false, endpoint: served.row.id })
-		const invocation = new Invocation(frame, this.#data(), false)
+		const invocation = new Invocation(frame, this.#data(), false, null)
 		const budget = handlerSignal(request, served.admission.timeoutMs)
 		try {
 			return await enclosedAnswer(invocation, this.#hold(served.row.id, exec), async () => {
@@ -1613,12 +1762,76 @@ export class ContractRuntime {
 	}
 
 	/**
-	 * The Web Push inbox (ADR-0088 §4–§7): the worker names its subscription, and gets the caller's notifications written
-	 * after its cursor, at most `PUSH_INBOX_LIMITS.rows`, of which only those the caller may read now. A row about an
+	 * Who asks for a live connection or renews one (ADR-0105): the token's person, whom the application's own rule for its
+	 * people (`ctx.caller`) admits. Somebody that rule refuses loses every connection they hold, not only this request.
+	 */
+	async #liveCaller(
+		served: Extract<ServedEndpoint, { kind: 'live-socket' | 'live-renew' }>,
+		request: Request,
+		exec: RequestExecutionContext | undefined,
+	): Promise<{ readonly live: LivePort; readonly caller: LiveCaller }> {
+		// Before the application's rule is read: an end it asks for from here on is about this request too.
+		const askedAt = this.#decidedAt(request)
+		const { hub: live } = this.#parts.live
+		if (live === null) {
+			throw new ServerFault('live_unavailable', 'this runtime serves no live connection; its pages refresh by the clock', 503)
+		}
+		const caller = await this.#authorize(served.row, request)
+		// Whoever stays connected comes by every half a minute, so nothing that nobody told waits longer.
+		this.#inBackground(this.#parts.live.teller?.rest() ?? null, exec)
+		if (served.caller !== undefined) {
+			try {
+				await this.#checkCallerRow(served.row, served.caller, caller, request, exec)
+			} catch (error) {
+				// A hub that was not told ends them all the same: no renewal of theirs gets past this rule.
+				if (error instanceof ForbiddenError) await endLive(live, `'${served.row.id}'`, [{ principal: caller.subject }])
+				throw error
+			}
+		}
+		return { live, caller: { principal: caller.subject, external: isExternalPerson(caller.claims), askedAt, validUntil: caller.claims.exp * 1000 } }
+	}
+
+	/** When the proxy decided a request to a live row, and never later than now; now, for one that does not say. */
+	#decidedAt(request: Request): number {
+		const now = Date.now()
+		const at = Number(request.headers.get(DECIDED_AT_HEADER) ?? now)
+		if (!Number.isSafeInteger(at)) return now
+		this.#clocks.compare('the proxy', at, now)
+		return Math.min(now, at)
+	}
+
+	/** The caller's row, read in a transaction of its own; no row, or one the declaration refuses, is its 403. */
+	async #checkCallerRow(
+		row: CredentialedEndpoint,
+		declaration: CallerDeclaration,
+		caller: Caller,
+		request: Request,
+		exec: RequestExecutionContext | undefined,
+	): Promise<void> {
+		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: true, endpoint: row.id })
+		const invocation = new Invocation(frame, this.#data(), true, null)
+		const budget = handlerSignal(request, PROCEDURE_LIMITS.timeoutMs)
+		try {
+			await enclosed(invocation, this.#hold(row.id, exec), async () => {
+				const handles = this.#callerHandles(row, invocation, caller.subject, undefined)
+				await runInRequest(frame, () => resolveCaller(declaration, handles, caller.principal))
+				frame.end()
+				await invocation.commit(budget.signal, budget.at)
+			})
+		} finally {
+			frame.end()
+			budget.clear()
+			await invocation.rollback()
+		}
+	}
+
+	/**
+	 * The Web Push inbox (ADR-0088 §4–§7): the worker names its subscription, and gets the caller's notifications this
+	 * subscription has not read, at most `PUSH_INBOX_LIMITS.rows`, of which only those the caller may read now. A row about an
 	 * object takes the `on` check of an endpoint of its action on it (`#onRef`: grants on the object and its containers,
 	 * relations, reveals, paths); an application-wide row takes the action as a global grant; an action the contract no
-	 * longer declares reads nothing. The cursor moves past every row read, shown or not, so a row the caller lost stays
-	 * unread. `more` counts the caller's rows after the new cursor, unchecked: a count for the worker's summary, never
+	 * longer declares reads nothing. Every row read counts as read, shown or not, so a row the caller lost is not
+	 * read again. `more` counts the caller's other unread rows, unchecked: a count for the worker's summary, never
 	 * text. A subscription of another principal is deleted and answered as not the caller's, and so is one the table
 	 * does not hold. One transaction under the token's subject.
 	 */
@@ -1638,7 +1851,7 @@ export class ContractRuntime {
 		const framework = this.#framework()
 		const principal = caller.subject
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: false, endpoint: served.row.id })
-		const invocation = new Invocation(frame, this.#data(), false)
+		const invocation = new Invocation(frame, this.#data(), false, null)
 		const budget = handlerSignal(request, served.admission.timeoutMs)
 		try {
 			return await enclosedAnswer(invocation, this.#hold(served.row.id, exec), async () => {
@@ -1647,18 +1860,15 @@ export class ContractRuntime {
 				let answer: PushInboxAnswer = { mine: false, notifications: [], more: 0 }
 				if (subscription !== null) {
 					const now = Date.now()
-					const unseen = await framework.notifications.unseen(session, principal, subscription.cursor, now, PUSH_INBOX_LIMITS.rows)
+					const unread = await framework.notifications.unread(session, principal, subscription, now, PUSH_INBOX_LIMITS.rows)
 					const shown: PushInboxAnswer['notifications'][number][] = []
-					for (const notification of unseen) {
+					for (const notification of unread) {
 						if (await runInRequest(frame, () => this.#mayRead(caller, notification.about, frame))) {
 							shown.push({ id: notification.id, title: notification.title, body: notification.body, path: notification.path })
 						}
 					}
-					const last = unseen.at(-1)?.id ?? subscription.cursor
-					if (last !== null && last !== subscription.cursor) {
-						await framework.push.advance(session, principal, endpoint, last)
-					}
-					answer = { mine: true, notifications: shown, more: await framework.notifications.countAfter(session, principal, last, now) }
+					await framework.notifications.markRead(session, subscription, unread.map((notification) => notification.id))
+					answer = { mine: true, notifications: shown, more: await framework.notifications.countUnread(session, principal, subscription, now) }
 				}
 				frame.end()
 				const response = jsonResponse(answer, 200)
@@ -1674,11 +1884,15 @@ export class ContractRuntime {
 
 	/**
 	 * Whether the caller may read a notification about `about` now: the check an endpoint of its action makes. Any
-	 * failure but "not found" fails the whole read, so the cursor stays and every later push answers 500 until the row
+	 * failure but "not found" fails the whole read, so nothing counts as read and every later push answers 500 until the row
 	 * expires. `ctx.notify` keeps that from happening under the contract it ran under: it writes only a declared action
 	 * and dimension, and locates a key of a dimension a table owns in the writer's transaction, so a value Postgres cannot
 	 * cast fails the writer, not here. A row lives seven days, though, and a later deploy within them that gives a
 	 * dimension an owning table (a bare scope value now keyed by a `uuid`) can still make an older row fail here.
+	 *
+	 * It reads outside the inbox's transaction, on a second connection, on purpose. That transaction may have waited for
+	 * the lock on the subscription, and Postgres answers `now()` in it with the time before the wait: an access view that
+	 * compares a grant's end with `now()` would still admit one that ended meanwhile.
 	 */
 	async #mayRead(caller: Caller, about: NotificationAbout, frame: RequestFrame): Promise<boolean> {
 		if (!this.#parts.actions.includes(about.action)) {
@@ -1719,9 +1933,32 @@ export class ContractRuntime {
 	 * Without an execution context a kick runs detached.
 	 */
 	#kickAll(jobs: readonly string[], exec: RequestExecutionContext | undefined): void {
-		for (const job of new Set(jobs)) {
-			const kicked = this.#parts.kick(job)
-			exec?.waitUntil(kicked)
+		for (const job of new Set(jobs)) this.#inBackground(this.#parts.kick(job), exec)
+	}
+
+	/**
+	 * Tells the hub of what a site committed. The answer waits for one thing: that whoever lost access by it holds nothing any
+	 * more, so that nothing reaches them after the person who took it away saw it done.
+	 */
+	async #sent(live: LiveSite, exec: RequestExecutionContext | undefined): Promise<void> {
+		const telling = live.send()
+		if (telling === null) return
+		this.#inBackground(telling.told, exec)
+		this.#inBackground(telling.after, exec)
+		if (telling.ended === null) return
+		const { promise: late, resolve } = Promise.withResolvers<void>()
+		const timer = setTimeout(resolve, LIVE_ENDED_MS)
+		await Promise.race([telling.ended, late])
+		clearTimeout(timer)
+	}
+
+	/** Work after a commit, which the answer neither waits for nor depends on; it never rejects. */
+	#inBackground(work: Promise<void> | null, exec: RequestExecutionContext | undefined): void {
+		if (work === null) return
+		try {
+			exec?.waitUntil(work)
+		} catch {
+			// The work goes on for as long as the runtime does, and what the site committed stands.
 		}
 	}
 
@@ -1762,8 +1999,9 @@ export class ContractRuntime {
 		const { perms } = authority
 		const kicks = kickRecorder(`'${served.row.id}'`, served.site.declaration.kicks)
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: served.site.kind === 'query', endpoint: served.row.id })
+		const live = liveSite(this.#parts.live, `'${served.row.id}'`, boundTo(frame, () => false, 'ctx.live'))
 		const work = new FileWork(frame, frame.id)
-		const invocation = new Invocation(frame, this.#data(), served.site.kind === 'query')
+		const invocation = new Invocation(frame, this.#data(), served.site.kind === 'query', live)
 		const subject = publicSubject(served.row.id)
 		const app = (action: string): AppCapability<string> => {
 			if (frame.ended) {
@@ -1813,10 +2051,11 @@ export class ContractRuntime {
 								where,
 								check: boundTo(frame, () => false, 'ctx.files'),
 								writes: served.site.kind !== 'query',
+								read: (run) => invocation.read(run),
 							}),
 							...this.#terminals(authority.token, request.headers.get(REQUEST_ID_HEADER) ?? frame.id),
 							kick: kicks.kick,
-							...(served.site.kind === 'query' ? {} : { notify: this.#notify(where, invocation) }),
+							...(served.site.kind === 'query' ? {} : { notify: this.#notify(where, invocation), ...live.context }),
 						})
 						const args = { input, ctx, ...(query === undefined ? {} : { query }) }
 						return await runAsSite(
@@ -1831,13 +2070,14 @@ export class ContractRuntime {
 				await this.#recordKicks(invocation, kicks)
 				const output = served.row.output
 				const answer = output !== null && isFileShape(output)
-					? await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result, request)
+					? await this.#fileKinds(served.row.id).download(work, served.row.id, output.kind, result, request, (run) => invocation.read(run))
 					: outputResponse(served.row, approvedOutput(served.row, served.output), result, request, carried)
 				outcome = 'committing'
 				await commitAnswer(invocation, handlerTime, answer)
 				return answer
 			})
 			this.#kickAll(kicks.kicked(), exec)
+			await this.#sent(live, exec)
 			return answer
 		} catch (error) {
 			// A commit refused before its COMMIT is a known rollback, so what the request staged goes now.
@@ -1856,8 +2096,8 @@ export class ContractRuntime {
 
 	/**
 	 * A webhook delivery, in order: the binding the path names, the signature over the raw body with that binding's
-	 * secret, the account a GitHub payload names, the input, then the delivery key — the hash of the binding and the
-	 * signed body, so a replay is ignored whatever its unsigned headers say. The handler gets a `Ref` of the bound
+	 * secret, the account a GitHub payload names, the input, then the delivery key — the hash of the binding, the signed
+	 * id and the signed body, so a replay is ignored whatever its unsigned headers say. The handler gets a `Ref` of the bound
 	 * value for each declared action, or mints application-wide ones when the webhook is bound to `'app'`, and the
 	 * key; it runs at least once: a failed run is forgotten and redelivered.
 	 */
@@ -1920,20 +2160,27 @@ export class ContractRuntime {
 		if (unheld !== undefined) {
 			throw new ServerFault('workload_unauthorized', `the token IAM signed for the key of webhook '${served.webhook}' does not carry '${unheld}'`, 503)
 		}
-		const key = await deliveryKey(binding.id, body)
+		const key = await deliveryKey(binding.id, body, signedDeliveryId(served.scheme, request.headers))
 		const budgetMs = served.timeoutMs
 		const now = Date.now()
-		const claim = await tables.claimDelivery(binding.id, key, now, budgetMs + WEBHOOK_CLAIM_GRACE_MS, now - WEBHOOK_REPLAY_RETENTION_MS)
+		const leaseMs = budgetMs + WEBHOOK_CLAIM_GRACE_MS
+		const claim = await tables.claimDelivery(binding.id, key, now, leaseMs, now - WEBHOOK_REPLAY_RETENTION_MS)
 		if (claim === null) {
+			// A copy still holds the claim, and may never commit: answered as received, its event would be lost with it.
+			if (!(await tables.deliveryCompleted(binding.id, key))) {
+				return comeBackIn(Math.ceil(leaseMs / 1000))
+			}
 			return jsonResponse({ result: { received: true } }, 200)
 		}
 		const frame = new RequestFrame(crypto.randomUUID())
 		const work = new FileWork(frame, frame.id)
 		const site = served.site
 		// The claim stays outside the delivery's transaction, and its completion commits inside it, with the work.
-		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), false)
+		const live = liveSite(this.#parts.live, `webhook '${served.webhook}'`, boundTo(frame, () => false, 'ctx.live'))
+		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), false, live)
 		const kicks = kickRecorder(`webhook '${served.webhook}'`, site?.kicks ?? [])
-		const budget = handlerSignal(request, budgetMs)
+		// Only its time ends it: a sender that hangs up sends the event again, and would stop the same work at the same point.
+		const budget = deadline(budgetMs)
 		const { signal } = budget
 		let committing = false
 		try {
@@ -1968,13 +2215,14 @@ export class ContractRuntime {
 									where: `webhook '${served.webhook}'`,
 									check: boundTo(frame, () => false, 'ctx.files'),
 									writes: true,
+									read: (run) => invocation === null ? run(undefined) : invocation.read(run),
 								}),
 								...this.#signing(`webhook '${served.webhook}'`, site?.signs ?? []),
 								kick: kicks.kick,
 								...(site === undefined || site.services.length === 0 || this.#parts.services === null
 									? {}
 									: { services: servicesContext(site.services, this.#parts.services, frame, signal) }),
-								...(invocation === null ? {} : { notify: this.#notify(`webhook '${served.webhook}'`, invocation) }),
+								...(invocation === null ? {} : { notify: this.#notify(`webhook '${served.webhook}'`, invocation), ...live.context }),
 								...data,
 							}),
 						}
@@ -1993,9 +2241,11 @@ export class ContractRuntime {
 				}
 				await this.#recordKicks(invocation, kicks)
 				committing = true
-				await invocation?.commit(signal)
+				// Late or abandoned, it still commits: the claim fences a second copy, and a rollback would only repeat the work.
+				await invocation?.commit(null)
 			})
 			this.#kickAll(kicks.kicked(), exec)
+			await this.#sent(live, exec)
 		} catch (error) {
 			await invocation?.rollback()
 			// Only a known rollback deletes what the delivery staged; after a commit that may have happened, the sweep decides.
@@ -2101,15 +2351,16 @@ function siteContext(
 	principal: string,
 	access: Readonly<Record<string, unknown>>,
 	files: FileBinding | undefined,
+	reads?: ReadLog,
 ): Readonly<Record<string, unknown>> {
 	const form = row.requirement.kind === 'member' ? 'member' : row.requirement.kind === 'capabilities' ? 'capabilities' : row.requirement.access.form
-	const db = endpointData(invocation.handles(site.kind, site.declaration, principal, 'declared', files), form, {
+	const db = endpointData(invocation.handles(site.kind, site.declaration, principal, 'declared', files, reads), form, {
 		target: access['target'],
 		within: access['within'],
 		created: access['created'],
 		app: access['app'],
 	})
-	return { db, sql: site.declaration.sql === null ? undeclaredSql(row.id, site.kind) : invocation.sql(site.declaration.sql) }
+	return { db, sql: site.declaration.sql === null ? undeclaredSql(row.id, site.kind) : invocation.sql(site.declaration.sql, reads) }
 }
 
 /** Whether the caller holds `action` on the value or on any container of its chain; IAM evaluates each as a flat scope. */
@@ -2122,6 +2373,11 @@ function holdsOnChain(perms: PermissionEntry[], action: string, dimension: strin
  * The output, projected and validated whole: JSON, or a redirect to its validated target. `carried` are the texts the
  * request's verified tokens carry: a URL among them is a target the application signed.
  */
+/** `ctx.via`. An older proxy passes a client's own header on, so only an agent's call can have come through a tool. */
+function viaOf(request: Request, agent: AgentGrant | null): 'mcp' | 'http' {
+	return agent !== null && request.headers.get(VIA_HEADER) === MCP_VIA ? 'mcp' : 'http'
+}
+
 function outputResponse(row: EndpointRow, schema: Schema, result: unknown, request: Request, carried: ReadonlySet<string>): Response {
 	const output = validatedOutput(row, schema, result)
 	if (row.output !== null && isRedirectShape(row.output)) {
@@ -2427,6 +2683,38 @@ interface Hold {
 	readonly held: (heldMs: number) => void
 }
 
+/**
+ * What the access form hands out (`decide`) and the caller's row (`readCaller`, ADR-0079), whose refusal answers before
+ * any of the access form.
+ *
+ * The access form is decided first, while no transaction is open: each of its reads takes a connection of its own, and a
+ * request that kept one and waited for a second would wait for ever once as many of them as the pool has connections ran
+ * at once. Its refusal waits until the row was read; where that throws too, `overruled` gets both. The row is read in the
+ * invocation's transaction, so the handler reads by the same `now()`. A `creates` form reads no row and asks IAM to create
+ * a scope, so there the row comes first.
+ */
+async function admitted<A, R>(
+	row: CredentialedEndpoint,
+	decide: () => Promise<A>,
+	readCaller: () => Promise<R>,
+	overruled: (error: unknown, answered: unknown) => void,
+): Promise<{ readonly access: A; readonly callerRow: R }> {
+	if (row.requirement.kind === 'action' && row.requirement.access.form === 'creates') {
+		const callerRow = await readCaller()
+		return { access: await decide(), callerRow }
+	}
+	const [decided] = await Promise.allSettled([decide()])
+	let callerRow: R
+	try {
+		callerRow = await readCaller()
+	} catch (error) {
+		if (decided.status === 'rejected') overruled(decided.reason, error)
+		throw error
+	}
+	if (decided.status === 'rejected') throw decided.reason
+	return { access: decided.value, callerRow }
+}
+
 /** Runs `work` in the invocation's transaction (`Invocation.enclose`), or as is without one. */
 function enclosed<T>(invocation: Invocation | null, hold: Hold, work: () => Promise<T>): Promise<T> {
 	return invocation === null ? work() : invocation.enclose(work, hold.site, hold.held)
@@ -2436,7 +2724,11 @@ function enclosed<T>(invocation: Invocation | null, hold: Hold, work: () => Prom
  * An answer's work, from the handler to its commit, in the invocation's transaction. Where the transaction encloses
  * the work (SQLite) its COMMIT runs after `commitAnswer`, so a failed one cancels a file's object stream here.
  */
-async function enclosedAnswer<A extends Response | FileDownload>(invocation: Invocation | null, hold: Hold, work: () => Promise<A>): Promise<A> {
+async function enclosedAnswer<A extends Response | FileDownload | WatchedAnswer>(
+	invocation: Invocation | null,
+	hold: Hold,
+	work: () => Promise<A>,
+): Promise<A> {
 	let answer: A | undefined
 	try {
 		return await enclosed(invocation, hold, async () => {
@@ -2451,6 +2743,22 @@ async function enclosedAnswer<A extends Response | FileDownload>(invocation: Inv
 	}
 }
 
+/** The validated output of a query that is watched: what its page may be told of is asked once its transaction is over. */
+class WatchedAnswer {
+	constructor(readonly output: unknown) {}
+}
+
+/** Whether `request` is of a page that waits for changes; what else a program sends is no page. */
+function waitingPage(request: Request): boolean {
+	return request.headers.get(LIVE_CONNECTION_HEADER) === LIVE_NO_CONNECTION || originOf(request) !== null
+}
+
+/** The live connection of the page that sent `request`, as the page says; only that connection ever hears its own name. */
+function originOf(request: Request): string | null {
+	const connection = request.headers.get(LIVE_CONNECTION_HEADER)
+	return connection !== null && LIVE_CONNECTION.test(connection) ? connection : null
+}
+
 /** Whether a commit was refused before its COMMIT, a known rollback: by the maintenance fence, or past the request's time. */
 function refusedCommit(error: unknown): boolean {
 	return error instanceof MaintenanceFenceError || (error instanceof ServerFault && error.reason === 'request_cancelled')
@@ -2461,7 +2769,7 @@ function refusedCommit(error: unknown): boolean {
  * abort timer from firing, so the deadline itself decides. A file's object stream was opened before the commit, so a
  * failed commit cancels it and nothing of it is sent.
  */
-async function commitAnswer(invocation: Invocation | null, budget: Deadline, answer: Response | FileDownload): Promise<void> {
+async function commitAnswer(invocation: Invocation | null, budget: Deadline, answer: Response | FileDownload | WatchedAnswer): Promise<void> {
 	try {
 		await invocation?.commit(budget.signal, budget.at)
 	} catch (error) {

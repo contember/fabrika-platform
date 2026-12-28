@@ -3,6 +3,7 @@
 // endpoint table, a token signed the way IAM signs it, the proxy's header stripping, `X-Fabrika-Endpoint` — into the
 // real `boot` and its dispatcher.
 
+import type { IamMembershipBinding } from '@fabrika/auth'
 import {
 	AGENT_CALLER,
 	AGENT_CLIENT_ID,
@@ -12,17 +13,18 @@ import {
 	API_KEY_PREFIX,
 	buildAccessClaims,
 	buildResourceAccessClaims,
-	canonicalArtifactJson,
 	CLIENT_ADDRESS_HEADER,
+	type ConsentRule,
 	type ContractArtifact,
+	contractDigestText,
 	contractWorkloads,
 	FABRIKA_APP_ORIGIN,
 	FABRIKA_CONTRACT_DIGEST,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
+	FABRIKA_LIVE_KEYS,
 	FABRIKA_TOKEN_KEYS,
 	type IamGrantRpc,
-	type IamMembershipRpc,
 	type IamTerminalRpc,
 	isActionAllowed,
 	isAgentLabel,
@@ -50,10 +52,12 @@ import {
 import type { Database } from '@fabrika/db'
 import { frameworkTablesOf, isScopedDatabase, type LeaseFence } from '@fabrika/db/framework'
 import { refuseInProduction } from '@fabrika/db/production'
+import { contractLiveTables } from '@fabrika/db/tables'
+import { liveTopicsOfTables, testLiveTriggers } from '@fabrika/db/testing-live'
 import { MemoryEmailSender } from '@fabrika/email/memory'
 import type { FileObjectStore } from '@fabrika/platform'
 import { type IamGateway, REQUEST_ID_HEADER, stripFabrikaCookies } from '@fabrika/proxy-core'
-import { type ContractProxyTable, contractProxyTable } from '@fabrika/proxy-core/manifest'
+import { contractProxyMcp, type ContractProxyTable, contractProxyTable } from '@fabrika/proxy-core/manifest'
 import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from 'jose'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -74,10 +78,13 @@ import type { SpaAssets } from '../implement/dispatch'
 import type { HandlerErrorSink } from '../implement/failures'
 import type { ApplicationEnvironment, ContractImplementation } from '../implement/implement'
 import type { JwksFetch } from '../implement/issuers'
+import { tooWide } from '../implement/live-query'
+import { answersJson } from '../implement/receipts'
 import { readTokenKeys, SignedTokens } from '../implement/tokens'
 import type { WorkloadKindOf, WorkloadTokenSource } from '../implement/workload'
 import type { MailKeyScope } from '../jobs/mail'
 import type { JobRunOptions, JobRunResult } from '../jobs/runner'
+import { readLiveKeys } from '../live/grant'
 import {
 	type LabelledTestCaller,
 	type LinkTestCaller,
@@ -93,6 +100,7 @@ import {
 	type TestTerminal,
 } from './caller'
 import { solveChallengeAt } from './challenge'
+import { askedBy, KitLivePage, LiveAudit, type LiveKitParts, LiveNames, LivePolls, RecordingLive, type TestLive } from './live'
 import {
 	credentialCallers,
 	type JobCredential,
@@ -102,6 +110,7 @@ import {
 	type MintedToken,
 	TEST_ENVIRONMENT,
 	type TestMembership,
+	type TestSignOuts,
 } from './membership'
 import { endpointProxy } from './proxy'
 import { kitIdentifications, type TestIdentification, type TestIdentificationState } from './terminals'
@@ -151,7 +160,7 @@ export interface TestKitOptions {
 	 * IAM's membership operations in place of the kit's own stand-in: `boot` asks it as the adapter's transport, and the
 	 * kit's proxy obtains each delegation grant from it. Without it the kit's IAM answers them under IAM's rules.
 	 */
-	readonly membership?: IamMembershipRpc
+	readonly membership?: IamMembershipBinding
 	/**
 	 * IAM's identifications at a terminal (ADR-0067), for a contract that declares one. Without it the kit's IAM answers
 	 * them under IAM's rules over the identifications `kit.openIdentification` opened.
@@ -297,6 +306,14 @@ export interface TestKit<C extends AnyContract> {
 	 * `transportMailKey(kit.mailKeyScope, key)`. Under `mail: 'none'` nothing reaches it.
 	 */
 	readonly mail: MemoryEmailSender
+	/** The live connection of the kit (`realtime: true`): a person's page, what is not live, and the audit of what is. */
+	readonly live: TestLive
+	/**
+	 * The faults of the kit's IAM at `ctx.signOuts`: `unreachable()` until `heal()`, or `loseAnswers(count)`. A sign-out it
+	 * confirms ends every session of the person this kit signed in so far, and their agents' grants; the next
+	 * `testCaller` with the same `id` is their new sign-in. Throws in a kit given its own `membership`.
+	 */
+	readonly signOuts: TestSignOuts
 	/** Whose keys this kit's prefix separates: `mailKeyPrefix(kit.mailKeyScope)` is what a job's key gets in front. */
 	readonly mailKeyScope: MailKeyScope
 	/**
@@ -337,6 +354,10 @@ function builtAssets(root: string): SpaAssets {
 	return {
 		serve: (mount, request) => (existsSync(resolve(root, mount.dir)) ? disk.serve(mount, request) : Promise.resolve(empty())),
 	}
+}
+
+function noSignOuts(): never {
+	throw new Error('this kit was given its own membership transport, so its IAM signs nobody out')
 }
 
 function toRequest(origin: string, input: RequestInfo | URL, init: RequestInit | undefined): Promise<Request> {
@@ -393,8 +414,11 @@ function stripClientAsserted(headers: Headers): void {
  * JavaScript costs a test file about as much as everything else its kit does at boot.
  */
 export function kitContractDigest(artifact: ContractArtifact): string {
-	return `sha256:${createHash('sha256').update(canonicalArtifactJson(artifact)).digest('hex')}`
+	return `sha256:${createHash('sha256').update(contractDigestText(artifact)).digest('hex')}`
 }
+
+/** How long a page of the kit waits for what a request or a job left running. */
+const SETTLE_MS = 1_000
 
 const NO_TABLES: Readonly<Record<string, never>> = Object.freeze({})
 
@@ -408,7 +432,7 @@ interface KitContract {
 const compiled = new WeakMap<object, { readonly tables: object; readonly kit: KitContract }>()
 
 /** `app`'s contract compiled and hashed once per process, and its endpoint table built once, however many test files boot it. */
-function compiledOnce(app: ContractImplementation): KitContract {
+export function compiledOnce(app: ContractImplementation): KitContract {
 	const tables = app.database?.tables ?? NO_TABLES
 	const cached = compiled.get(app.contract)
 	if (cached !== undefined && cached.tables === tables) return cached.kit
@@ -456,21 +480,39 @@ export function standInIamKit<C extends AnyContract>(
 	return { kit, standIn }
 }
 
+/** The runs a `ctx.kick` started. One a job kicked counts as part of that job's run, which waits for it. */
+export interface KickedRuns {
+	/** Whether one a request kicked still runs. */
+	running(): boolean
+	/** Resolves once none a request kicked runs any more. */
+	ended(): Promise<void>
+	/** Cancels every one, as the process's own stop does; no kick starts a run after it. */
+	stop(): void
+}
+
 /** A booted kit, and its stand-in IAM unless it was given a membership transport. */
 export interface BootedTestKit<C extends AnyContract> {
 	readonly kit: TestKit<C>
 	readonly standIn: KitMembership | null
 	/** The caller `value` is when `testCaller` or `acceptInvitation` of this kit made it; `undefined` for any other value. */
 	callerOf(value: unknown): TestCaller | undefined
+	/** One run of any job by its name, which waits for no kicked run, unlike `kit.runJob`: only its lease keeps two apart. */
+	runScheduledJob(name: string, options?: JobRunOptions): Promise<JobRunResult>
+	readonly kicked: KickedRuns
+	/** `caller` signs in again where a sign-out ended their session: its cookie works again, for a session with an id of its own. */
+	signIn(caller: TestCaller): void
 }
 
 /** What only `fabrika app dev`'s kit boots with, never a test's. */
-export type DevBootOptions = Pick<BootOptions, 'repeatableChallengeToken'>
+export interface DevBootOptions extends Pick<BootOptions, 'repeatableChallengeToken' | 'live'> {
+	/** `FABRIKA_LIVE_KEYS` of the hub in `live`, as a deploy hands them where a hub runs. */
+	readonly liveKeys?: string
+}
 
 export function bootTestKit<C extends AnyContract>(
 	app: ContractImplementation<C>,
 	options: TestKitOptions,
-	dev: DevBootOptions = {},
+	{ liveKeys = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'), ...dev }: DevBootOptions = {},
 ): BootedTestKit<C> {
 	refuseInProduction('@fabrika/app/testing')
 	const name = app.contract.vocabulary.app
@@ -502,7 +544,9 @@ export function bootTestKit<C extends AnyContract>(
 	const jobCredentials = new Map<string, JobCredential>()
 	const jobCallerOf = (name: string): KitJobCaller | undefined => {
 		const job = Object.hasOwn(artifact.jobs, name) ? artifact.jobs[name] : undefined
-		return job === undefined ? undefined : { id: `job-${name}`, actions: job.actions, issues: artifact.declared?.[`job:${name}`]?.issues ?? null }
+		if (job === undefined) return undefined
+		const declared = artifact.declared?.[`job:${name}`]
+		return { id: `job-${name}`, actions: job.actions, issues: declared?.issues ?? null, finishesSignOuts: declared?.signsOut === 'finish' }
 	}
 	for (const workload of contractWorkloads(artifact)) {
 		const key = `${API_KEY_PREFIX}test_${crypto.randomUUID().replaceAll('-', '')}`
@@ -542,7 +586,11 @@ export function bootTestKit<C extends AnyContract>(
 	}
 	const byKey = new Map<string, TestCaller>()
 	const bySession = new Map<string, TestCaller>()
+	/** The session id of a caller who signed in again (`signIn`), in place of the one that ended. */
+	const laterSessions = new Map<TestCaller, string>()
 	const byToken = new Map<string, MintedToken>()
+	/** The agents' grants the kit's IAM approved, by id: whose they are, and their scope, actions and label. */
+	const agentGrants = new Map<string, { readonly person: PersonTestCaller; readonly act: AgentActClaims; readonly granted: AgentGrantScope }>()
 	const memberships = new Map<TestCaller, readonly TestMembership[]>()
 	const directoryCallers = credentialCallers(
 		appId,
@@ -553,7 +601,20 @@ export function bootTestKit<C extends AnyContract>(
 	)
 	// The stand-in answers the member directory from the kit's own callers and the writes under IAM's rules; it also
 	// issues the proxy's delegation grants.
-	const standIn = options.membership === undefined ? kitMembership(artifact, directoryCallers) : null
+	const standIn = options.membership === undefined
+		? kitMembership(artifact, directoryCallers, undefined, {
+			live: (caller) => [...bySession.values()].includes(caller),
+			// As in IAM, an agent's grant rests on the sign-in that approved it, and a key on none.
+			end(principalId) {
+				for (const [session, caller] of bySession) {
+					if (caller.id === principalId) bySession.delete(session)
+				}
+				for (const [grant, { person }] of agentGrants) {
+					if (person.id === principalId) agentGrants.delete(grant)
+				}
+			},
+		})
+		: null
 	const membership = options.membership ?? standIn?.rpc
 	// The kit's IAM opens identifications for a contract that declares a terminal, unless the test brings its own.
 	const identifyPath = artifact.terminal?.identify
@@ -585,6 +646,23 @@ export function bootTestKit<C extends AnyContract>(
 	if (layer !== null) {
 		heldLayers.get(layer)?.retire()
 	}
+	const recordedLive = new RecordingLive()
+	const polls = new LivePolls(name)
+	const liveParts: LiveKitParts = {
+		hub: recordedLive,
+		get keys() {
+			const keys = readLiveKeys(liveKeys, compiledContract.digest, [])
+			if (artifact.realtime !== true || keys === null) {
+				throw new Error('kit.live is for a contract with live queries: defineVocabulary({ realtime: true })')
+			}
+			return keys
+		},
+		settle: () => Promise.race([drainBackground(), new Promise<void>((resolve) => setTimeout(resolve, SETTLE_MS))]),
+		whole: () => liveTopicsOfTables(contractLiveTables(artifact), [...memberships.keys()].map(({ id }) => id)),
+		send: (request) => forward(request),
+	}
+	const names = new LiveNames(liveParts)
+	let audit: LiveAudit | null = null
 	const application: ContractApp = boot(app, {
 		compiledContract,
 		environment: {
@@ -598,6 +676,7 @@ export function bootTestKit<C extends AnyContract>(
 				...connectVariablesOf,
 				...workloadVariables,
 				...tokenVariables,
+				...(artifact.realtime === true ? { [FABRIKA_LIVE_KEYS]: liveKeys } : {}),
 			},
 			application: options.env ?? {},
 		},
@@ -612,6 +691,18 @@ export function bootTestKit<C extends AnyContract>(
 		// The kit runs on Bun, whose fetch presents a declared client certificate; `env` holds its variables.
 		presentsClientCertificates: true,
 		...(options.pushKey === null ? {} : { pushKey: options.pushKey ?? TEST_PUSH_KEY }),
+		...(artifact.realtime === true
+			? {
+				live: recordedLive,
+				liveReport: (report) => {
+					polls.add(report)
+					names.report(report)
+					// `fabrika app dev` shows the page as deployed; a test is where the author has to hear of it.
+					const wide = dev.live === undefined ? tooWide(report) : null
+					if (wide !== null) throw wide
+				},
+			}
+			: {}),
 		...dev,
 		...(options.revealHandlerErrors === undefined ? {} : { revealHandlerErrors: options.revealHandlerErrors }),
 		membership,
@@ -691,6 +782,7 @@ export function bootTestKit<C extends AnyContract>(
 			perms: Object.freeze(resolveGrants<AnyContract>(app.contract, grants)),
 			key: via === 'key' ? `${API_KEY_PREFIX}test_${credential}` : null,
 			cookie: via === 'session' ? `${SESSION_COOKIE}=${credential}` : null,
+			session: via === 'session' ? crypto.randomUUID() : null,
 		}
 		const link = callerOptions.link
 		const caller: TestCaller = kind === 'link'
@@ -787,7 +879,7 @@ export function bootTestKit<C extends AnyContract>(
 		const own = uniquePermissions(
 			agent === undefined ? (standIn?.permsOf(caller) ?? signedPermissions(caller, caller.perms)) : (standIn?.ownPermsOf(caller) ?? caller.perms),
 		)
-		const permissions = agent === undefined ? own : narrowToAgentGrant(own, agent.granted)
+		const permissions = agent === undefined ? own : narrowToAgentGrant(own, agent.granted, consentRule)
 		const claims = buildAccessClaims({
 			iss: TEST_ISSUER,
 			app: appId,
@@ -797,7 +889,10 @@ export function bootTestKit<C extends AnyContract>(
 			...(caller.link === null ? {} : { link: { mount: caller.link.mount, chain: [...caller.link.chain] } }),
 			label: caller.label,
 			...(caller.email === null ? {} : { email: caller.email }),
-			...(terminal === null ? {} : { session: true, terminal: { id: terminal.id, label: terminal.label } }),
+			// As `mintToken` signs a session's token; a person's key and an agent's grant carry no session.
+			...(agent !== undefined || typeof caller.session !== 'string' ? {} : { session: true, sessionId: laterSessions.get(caller) ?? caller.session }),
+			...(caller.kind === 'human' ? { affiliation: caller.affiliation } : {}),
+			...(terminal === null ? {} : { terminal: { id: terminal.id, label: terminal.label } }),
 			permissions,
 			issuedAt: now,
 			expiresAt: Math.min(now + TOKEN_TTL_SECONDS, agent?.notAfter ?? Number.POSITIVE_INFINITY),
@@ -821,8 +916,9 @@ export function bootTestKit<C extends AnyContract>(
 		return { ok: true, token, expiresAt: claims.exp }
 	}
 
-	/** The agents' grants the kit's IAM approved, by id: whose they are, and their scope, actions and label. */
-	const agentGrants = new Map<string, { readonly person: PersonTestCaller; readonly act: AgentActClaims; readonly granted: AgentGrantScope }>()
+	/** What the contract says of consent, as IAM reads it from the reconciled schema (ADR-0109). */
+	const consentRule: ConsentRule = { catalog: Object.keys(artifact.actions), explicit: artifact.consentActions ?? [] }
+
 	const admitsAgent = artifact.endpoints.some((row) => row.callers.some((caller) => caller === AGENT_CALLER))
 
 	/** A person's approval of an agent's device grant at this environment, refused where IAM's device start refuses it. */
@@ -929,6 +1025,7 @@ export function bootTestKit<C extends AnyContract>(
 			),
 			key,
 			cookie: null,
+			session: null,
 			kind: 'link',
 			app: null,
 			label: null,
@@ -959,6 +1056,8 @@ export function bootTestKit<C extends AnyContract>(
 		getJwks: () => jwks,
 	}
 
+	// The tools of the contract, served at `/mcp` as a proxy serves them (ADR-0109).
+	const tools = contractProxyMcp(artifact, true)
 	const proxy = endpointProxy({
 		table,
 		appId,
@@ -968,6 +1067,7 @@ export function bootTestKit<C extends AnyContract>(
 		delegations: membership ?? null,
 		grants: grantExchange,
 		...(options.crossOrigins === undefined ? {} : { crossOrigins: options.crossOrigins }),
+		...(tools === undefined ? {} : { mcp: { tools, forward: (_app, request) => application.fetch(request, exec) } }),
 	})
 
 	// What requests leave running: a job a site's `ctx.kick` sent, or a failure's report.
@@ -980,6 +1080,12 @@ export function bootTestKit<C extends AnyContract>(
 		},
 	}
 
+	// What a deploy puts in place for `realtime`, before the kit's first call: without it, no page would hear of a change.
+	// Without `realtime` the database gets none, also where an earlier kit of a live application had it.
+	const triggers = options.database === undefined
+		? null
+		: testLiveTriggers(options.database, artifact.realtime === true ? contractLiveTables(artifact) : {})
+	triggers?.catch(() => {})
 	// The requests, job runs and due-job runs still running: a takeover waits for them, since they read the binding it moves.
 	const running = new Set<Promise<void>>()
 	let retired = false
@@ -990,7 +1096,7 @@ export function bootTestKit<C extends AnyContract>(
 				new Error(`this test kit of '${name}' was replaced by a later testKit of the same application in this process; use that one`),
 			)
 		}
-		const result = work()
+		const result = triggers === null ? work() : triggers.then(work)
 		const settled = result.then(() => undefined, () => undefined)
 		running.add(settled)
 		void settled.then(() => running.delete(settled))
@@ -1012,7 +1118,31 @@ export function bootTestKit<C extends AnyContract>(
 		})
 	}
 
-	const kitFetch: RpcFetch = (input, init) => call(() => forward(input, init))
+	const kitFetch: RpcFetch = (input, init) =>
+		call(async () => audit === null ? forward(input, init) : audited(audit, await toRequest(origin, input, init)))
+	/** The queries by their path. A page shows the JSON of one, and no file. */
+	const queries = new Map(artifact.endpoints.flatMap((row) => row.kind === 'query' ? [[row.path, { id: row.id, shown: answersJson(row) }]] : []))
+	const audited = async (by: LiveAudit, request: Request): Promise<Response> => {
+		const { pathname } = new URL(request.url)
+		const query = queries.get(pathname)
+		const reads = request.method === 'GET' || request.method === 'HEAD'
+		if (query?.shown !== true && (reads || query !== undefined)) return forward(request)
+		if (query === undefined) {
+			const { result, missed } = await by.write(pathname, () => forward(request))
+			return missed === null ? result : Response.json({ error: { type: 'live_change_untold', message: missed } }, { status: 500 })
+		}
+		const body = reads ? null : await request.text()
+		const answer = await forward(body === null ? request : new Request(request.url, { method: 'POST', headers: request.headers, body }))
+		if (answer.status === 200 && request.headers.has('Cookie')) by.shows(askedBy(query.id, request, body))
+		return answer
+	}
+	/** The same for a job. */
+	const auditedJob = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+		if (audit === null) return run()
+		const { result, missed } = await audit.write(name, run)
+		if (missed !== null) throw new Error(missed)
+		return result
+	}
 	const forward: RpcFetch = async (input, init) => {
 		const request = await toRequest(origin, input, init)
 		if (new URL(request.url).origin !== origin) {
@@ -1020,7 +1150,8 @@ export function bootTestKit<C extends AnyContract>(
 		}
 		const headers = new Headers(request.headers)
 		stripClientAsserted(headers)
-		const outcome = await proxy({ method: request.method, url: request.url, headers: new Headers(headers) })
+		headers.set(CLIENT_ADDRESS_HEADER, options.clientIp ?? TEST_CLIENT_IP)
+		const outcome = await proxy({ method: request.method, url: request.url, headers: new Headers(headers), body: request.body, signal: request.signal })
 		if (outcome.outcome === 'answer') {
 			// The proxy's own answer carries its header policy, or the file treatment, as in production.
 			return outcome.response
@@ -1032,7 +1163,6 @@ export function bootTestKit<C extends AnyContract>(
 		for (const [header, value] of outcome.asserted) {
 			headers.set(header, value)
 		}
-		headers.set(CLIENT_ADDRESS_HEADER, options.clientIp ?? TEST_CLIENT_IP)
 		const answer = await application.fetch(withHeaders(request, headers), exec)
 		const decorated = new Headers(answer.headers)
 		outcome.decorate(decorated)
@@ -1077,12 +1207,13 @@ export function bootTestKit<C extends AnyContract>(
 	const runJob = (name: string, runOptions?: JobRunOptions): Promise<JobRunResult> =>
 		call(async () => {
 			await drainBackground()
-			return application.jobs.run(name, runOptions)
+			return auditedJob(`job:${name}`, () => application.jobs.run(name, runOptions))
 		})
 
 	// The cron fires `runDueJobs` ran early, as `<key>@<due>`: a run schedules the same fire again from the real now.
 	const ranEarly = new Set<string>()
-	const runDueJobs = (dueOptions: { readonly within?: number } = {}): Promise<readonly DueJobRun[]> => call(() => runDue(dueOptions))
+	const runDueJobs = (dueOptions: { readonly within?: number } = {}): Promise<readonly DueJobRun[]> =>
+		call(() => auditedJob('the due jobs', () => runDue(dueOptions)))
 	const runDue = async (dueOptions: { readonly within?: number }): Promise<readonly DueJobRun[]> => {
 		const within = dueOptions.within ?? 0
 		if (!Number.isFinite(within) || within < 0) {
@@ -1144,6 +1275,7 @@ export function bootTestKit<C extends AnyContract>(
 		}
 		return invitee
 	}
+	const signOuts: TestSignOuts = standIn?.signOuts ?? Object.freeze({ unreachable: noSignOuts, loseAnswers: noSignOuts, heal: noSignOuts })
 	return {
 		kit: Object.freeze({
 			origin,
@@ -1162,11 +1294,27 @@ export function bootTestKit<C extends AnyContract>(
 			openIdentification,
 			identification: (id: string) => identifications?.stateOf(id),
 			mail,
+			live: Object.freeze(Object.assign((person: PersonTestCaller) => new KitLivePage(person, liveParts, names), {
+				closed: recordedLive.closed,
+				polls: polls.found,
+				audit: () => {
+					audit ??= new LiveAudit({ ...liveParts, keys: liveParts.keys }, names)
+				},
+			})),
+			signOuts,
 			mailKeyScope,
 			signToken,
 			solveChallenge: (procedure: object) => solveChallengeAt(kitFetch, new URL(challengeUrl(procedure), origin).href),
 		}),
 		standIn,
 		callerOf: (value) => [...memberships.keys()].find((caller) => caller === value),
+		runScheduledJob: (name, runOptions) => call(async () => await application.jobs.run(name, runOptions)),
+		kicked: { running: () => background.size > 0, ended: drainBackground, stop: () => application.stopKicks() },
+		signIn(caller) {
+			const credential = caller.cookie?.slice(SESSION_COOKIE.length + 1)
+			if (credential === undefined || !memberships.has(caller) || bySession.has(credential)) return
+			bySession.set(credential, caller)
+			laterSessions.set(caller, crypto.randomUUID())
+		},
 	}
 }

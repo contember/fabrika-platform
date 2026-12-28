@@ -1,5 +1,11 @@
 import type { EndpointKind, EndpointMethod } from '@fabrika/auth-core'
-import type { JsonValue, ProviderEnvelope } from '@fabrika/provider-contract'
+import type {
+	JsonValue,
+	ProviderDataJurisdictionReport,
+	ProviderEnvelope,
+	ProviderJurisdictionException,
+	ProviderJurisdictionSetting,
+} from '@fabrika/provider-contract'
 import { z } from 'zod'
 import type { ApprovalPlanCoverageDto } from './approval-plans.js'
 import type { ApprovalCategory, ApprovalPolicy, ApprovalSettings, ReviewReason, StepUpMode } from './approval-policy.js'
@@ -326,8 +332,9 @@ export interface AppDto {
 	githubInstallationId: number | null
 	/**
 	 * The IAM principal to ask about the application; null while nobody is named, absent from a Control released before
-	 * it. It grants nothing, no check reads it, and Control does not look the id up. `apps.get` answers it to a person only
-	 * and a builder's receipt never holds it: a released builder parses both strictly.
+	 * it. It grants nothing, no check reads it, and Control does not look the id up. `apps.get` answers it to a person and
+	 * to an OAuth client acting for one, never to a service or builder key, and a builder's receipt never holds it: a released builder parses
+	 * both strictly. Every other answer holds it for any caller who manages the application.
 	 */
 	ownerId?: string | null
 	createdAt: number
@@ -357,6 +364,25 @@ export interface UpdateAppRequest extends AppOptionalFields {
 export const APP_ENV_KINDS = ['standard', 'dev'] as const
 
 export type AppEnvKind = (typeof APP_ENV_KINDS)[number]
+
+/**
+ * Which clients an environment serves its application's MCP tools to (ADR-0109): `off` none, `cli` a person's agent
+ * signed in on the command line.
+ */
+export const ENVIRONMENT_MCP_MODES = ['off', 'cli'] as const
+
+export type EnvironmentMcpMode = (typeof ENVIRONMENT_MCP_MODES)[number]
+
+export interface SetEnvironmentMcpRequest {
+	appId: string
+	env: string
+	mcp: EnvironmentMcpMode
+}
+
+export interface SetEnvironmentMcpResponse extends AppEnvDto {
+	/** Present when the change committed but Control could not record its audit entry; it names a log reference. */
+	readonly warning?: string
+}
 
 /**
  * The error type of a data operation, a data read or a suspension Control refuses because the environment keeps its data
@@ -411,6 +437,8 @@ export interface AppEnvDto {
 	 * and from a Control released before it.
 	 */
 	suspendedAt?: number
+	/** Which clients the environment serves its MCP tools to; absent from a Control released before it, which serves none. */
+	mcp?: EnvironmentMcpMode
 	/**
 	 * Where the published snapshot keeps the environment's data, when not in its provider's default storage: `postgres`
 	 * for an application on Postgres through Hyperdrive on Cloudflare. Its data lives in the operator's cluster, so
@@ -463,7 +491,7 @@ export interface FleetEnvironmentDto {
 	/** The run whose snapshot is the environment's active access; null until a run publishes one. */
 	published: FleetRunDto | null
 	/**
-	 * The newest run that deployed the environment, which need not be the published one; it may have failed at a later step.
+	 * The run that deployed the environment last, which need not be the published one; it may have failed at a later step.
 	 * Null also for a recreated environment that only its deleted predecessor's runs deployed.
 	 */
 	lastRelease: FleetRunDto | null
@@ -550,11 +578,17 @@ export interface AccessMapEndpointDto {
 	access: string
 	/** The callers among role holders: `human` (a person), `machine` (a script's key). */
 	callers: string[]
+	/** `live` when only a signed-in browser session calls it, never the person's own key (ADR-0104). Absent otherwise. */
+	session?: 'live'
 }
 
 export interface AccessMapActionDto {
 	action: string
 	description: string
+	/** `relation` when no grant gives it, an administrator's included (ADR-0103). Absent otherwise, and from an older Control. */
+	held?: 'relation'
+	/** `explicit` when an agent holds it only where a person allowed it by name (ADR-0109). Absent otherwise. */
+	consent?: 'explicit'
 	/** The endpoints whose requirement names it and that a person or a script calls, by path. */
 	endpoints: AccessMapEndpointDto[]
 	/** What it does to people: `manage the members of each org`, `list the application's members`. */
@@ -608,7 +642,7 @@ export interface SurfaceEndpointDto {
 /**
  * What a surface note is about: an opaque root it takes, another origin it is callable from, a file it answers or
  * takes, an upload's body limit, a form's protection, a procedure's buckets and challenge (`guards`), how long it waits
- * for a body of what size and how long it runs (`limits`), a webhook's signature. A line that already says one
+ * for a body of what size and how long it runs (`limits`), a webhook's signature, the tool an agent calls it as. A line that already says one
  * (`AccessChangeDto.states`) lets the approval page leave that note out of the line's row.
  */
 export const SURFACE_NOTE_TOPICS = [
@@ -621,6 +655,7 @@ export const SURFACE_NOTE_TOPICS = [
 	'guards',
 	'limits',
 	'signature',
+	'tool',
 ] as const
 
 export type SurfaceNoteTopic = (typeof SURFACE_NOTE_TOPICS)[number]
@@ -673,6 +708,8 @@ export interface DeploymentNamespaceDto {
 	 * the target that update was moving to. Retrying `namespaces.update` with it finishes the update.
 	 */
 	unconfirmedTarget?: ProviderEnvelopeDto
+	/** Whether the namespace's proxy can serve MCP tools (ADR-0109); in the list alone, and absent from an older Control. */
+	servesTools?: boolean
 	createdAt: number
 }
 
@@ -825,6 +862,23 @@ export interface ProviderBackupsResponse {
 	readonly provider: string
 	readonly readAt: string
 	readonly stores: readonly ProviderBackupStoreDto[] | null
+}
+
+/** `dataJurisdiction.read`: null `report` when the installation's provider cannot tell where its data lies (ADR-0113). */
+export interface DataJurisdictionResponse {
+	readonly provider: string
+	readonly readAt: string
+	readonly report: ProviderDataJurisdictionReport | null
+}
+
+/** `dataJurisdiction.setting`: null `setting` when the provider keeps none. */
+export interface DataJurisdictionSettingResponse {
+	readonly setting: ProviderJurisdictionSetting | null
+}
+
+/** One exception from the data jurisdiction that a deploy of the application's `env` may rely on. */
+export interface ApplicationJurisdictionException extends ProviderJurisdictionException {
+	readonly env: string
 }
 
 /**
@@ -1292,6 +1346,7 @@ export type {
 	DataBackupState,
 	DataBackupTableRows,
 	DataDumpInput,
+	DataEnvironmentDto,
 	DataImportUploadDto,
 	DataOperationDto,
 	DataOperationKind,

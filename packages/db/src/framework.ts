@@ -23,11 +23,16 @@ export { type FileHolding, fileHoldingOf, type FileReference, fileReference, hol
 export type { DeliveryClaim, NewWebhookBinding, WebhookBinding, WebhookTables } from './framework-tables'
 export type { JobLeases, JobLeaseState, JobOutcome, LeaseChange, LeaseProjection, OverdueClaim } from './job-leases'
 export type { FinishWakes, JobWakes, NewWake, ScheduledFire, Wake, WakeReason } from './job-wakes'
+export type { LiveBatch, LiveChanges, LiveSilence } from './live-changes'
+export type { ChangedAccess, MarkedRows, Told } from './live-readers'
+export type { LiveAnswer, LiveQuestion, ReadLog, SiteRead } from './live-reads'
+export { LIVE_MOST } from './live-tables'
 export type { NewNotification, NotificationAbout, Notifications, StoredNotification } from './notifications'
 export type { DataAccess, DataHandles, DataSite } from './orm'
 export type { PushBinding, PushInboxSubscription, PushRecordOutcome, PushSubscriptionKeys, PushSubscriptions } from './push-subscriptions'
 export type { FrameworkTables, Locator, MemberRevealCheck, PathCheck, ProvisionalBinding, RelationCheck, RevealCheck } from './registry'
 export type { RequestReceipt, RequestReceipts } from './request-receipts'
+export type { SignOutOutcome, SignOutRequest, SignOutRequests, StoredSignOut } from './sign-out-requests'
 export type { SqlMode, SqlSite, SqlTag, SqlValue } from './sql'
 export type {
 	FileColumnRef,

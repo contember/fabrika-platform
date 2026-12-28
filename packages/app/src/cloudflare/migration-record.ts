@@ -14,7 +14,9 @@ import {
 	readSqliteLedger,
 	type SqliteLedger,
 	type SqliteMigrationBundle,
+	SqliteMigrationError,
 	type SqliteMigrationTarget,
+	type SqliteTrigger,
 } from '@fabrika/db/sqlite-migrate'
 import { uuidv7 } from '@fabrika/platform'
 import { method } from './bindings.js'
@@ -99,7 +101,9 @@ export class MigrationFailed extends Error {
 	readonly record: OpsMigrationRecord
 
 	constructor(reason: OpsMigrationFailureReason, record: OpsMigrationRecord, options?: ErrorOptions) {
-		super(`the migrating boot failed: ${reason}`, options)
+		// The runner's own words name files, tables and columns alone, and say which of them stopped the deploy.
+		const why = options?.cause instanceof SqliteMigrationError ? `: ${options.cause.message}` : ''
+		super(`the migrating boot failed: ${reason}${why}`, options)
 		this.reason = reason
 		this.record = record
 	}
@@ -109,6 +113,10 @@ export interface MigratingBootInput {
 	readonly target: SqliteMigrationTarget
 	readonly store: MigrationRecordStore
 	readonly bundles: readonly SqliteMigrationBundle[]
+	/** The live triggers the database is to hold afterwards (`planSqliteMigrations`). */
+	readonly triggers?: readonly SqliteTrigger[]
+	/** Takes the line that names the tables left without them. */
+	readonly log?: (line: string) => void
 	/** The Worker version that runs; `null` without the version metadata binding, which no rewind accepts. */
 	readonly version: string | null
 	/** `getCurrentBookmark()`; `null` where the storage has no point-in-time recovery. */
@@ -131,7 +139,7 @@ export async function migratingBoot(input: MigratingBootInput): Promise<Migratin
 	if (held !== null && held.record.outcome === null) {
 		held = await reconcile(input.store, input.target, input.bookmark, held)
 	}
-	const plan = await planSqliteMigrations(input.target, input.bundles)
+	const plan = await planSqliteMigrations(input.target, input.bundles, input.triggers, input.log)
 	if (!plan.writes) {
 		return { kind: 'ready', held }
 	}
@@ -139,7 +147,7 @@ export async function migratingBoot(input: MigratingBootInput): Promise<Migratin
 		return { kind: 'pending' }
 	}
 	if (plan.pending.length === 0) {
-		// Only a bundle digest is out of date: no schema changes, so no record.
+		// Only a bundle digest or a live trigger is out of date: no table changes, so no record.
 		plan.apply()
 		return { kind: 'ready', held }
 	}

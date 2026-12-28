@@ -16,6 +16,7 @@ import {
 	isScopedDatabase,
 	QueryRefusedError,
 	type ServedFile,
+	type Session,
 	type StoredFiles,
 	type SweepCursor,
 	type UnreferencedWindow,
@@ -64,6 +65,12 @@ export interface PutOptions {
 
 /** The bytes `ctx.files.put` writes: in memory, or a stream a large file comes from. */
 export type PutBody = Uint8Array | ReadableStream<Uint8Array> | Blob
+
+/**
+ * Runs a read of a stored file's state: in the transaction the work holds, which also sees what it wrote, or with no
+ * session on a connection of its own.
+ */
+export type FileStateRead = <T>(run: (using: Session | undefined) => Promise<T>) => Promise<T>
 
 /**
  * One request's or job attempt's files: the holder its file references belong to, the id a pending file it stages
@@ -141,13 +148,14 @@ export class StoredFileKinds {
 	}
 
 	/** What the data layer claims and checks a site's file references with. */
-	binding(work: FileWork): FileBinding {
+	binding(work: FileWork, awaitsScan?: (table: string) => void): FileBinding {
 		return {
 			holder: work.holder,
 			request: work.request,
 			graceMs: FILE_PENDING_GRACE_MS,
 			scans: (kind) => this.#kinds.get(kind)?.artifact.scan === true,
 			opaque: (kind) => this.#kinds.get(kind)?.artifact.opaque === true,
+			awaitsScan,
 		}
 	}
 
@@ -279,9 +287,10 @@ export class StoredFileKinds {
 	/**
 	 * The file a reference names, as a byte consumer reads it: only through a reference the work holds and may read,
 	 * and only a live one. A pending or quarantined file is 409 `file_not_ready`, like a file of a scanning kind that no
-	 * scan has read, a rejected one 409 `file_rejected`, and one the sweep deleted since the read 404.
+	 * scan has read, a rejected one 409 `file_rejected`, and one the sweep deleted since the read 404. In the work's
+	 * transaction a file it just wrote into a column is live.
 	 */
-	async #live(work: FileWork, where: string, reference: unknown): Promise<ServedFile> {
+	async #live(work: FileWork, where: string, reference: unknown, read: FileStateRead): Promise<ServedFile> {
 		const holding = fileHoldingOf(reference)
 		if (holding === undefined || !holdsFile(work.holder, holding.id)) {
 			throw new CapabilityRefusedError(
@@ -289,7 +298,7 @@ export class StoredFileKinds {
 				`${where} takes a file reference this request holds and may read: an input file, a put, or a file column read under its table's read action (or claimed by a job that holds it)`,
 			)
 		}
-		const file = await this.#files.find(holding.id)
+		const file = await read((using) => this.#files.find(holding.id, using))
 		if (file === null) {
 			throw new NotFoundError('The file is no longer stored')
 		}
@@ -348,8 +357,8 @@ export class StoredFileKinds {
 	}
 
 	/** `ctx.files.open(ref)`: the bytes of a live file, read whole, at most `maxBytes` (the kind's by default). */
-	async open(work: FileWork, reference: unknown, options: { readonly maxBytes?: number } = {}): Promise<OpenedFile> {
-		const file = await this.#live(work, 'ctx.files.open', reference)
+	async open(work: FileWork, reference: unknown, options: { readonly maxBytes?: number }, read: FileStateRead): Promise<OpenedFile> {
+		const file = await this.#live(work, 'ctx.files.open', reference, read)
 		const object = await this.#object(file, null)
 		const maxBytes = options.maxBytes ?? this.#kinds.get(file.kind)?.artifact.maxBytes ?? file.size
 		if (file.size > maxBytes) {
@@ -373,12 +382,19 @@ export class StoredFileKinds {
 	 * kind answers the byte range `request` asks for, or 416. The range is read only here, after the request was
 	 * authorized, the handler returned the file and its state let it be read: nothing about a file's size leaves before.
 	 */
-	async download(work: FileWork, endpoint: string, kind: string, reference: unknown, request: Request): Promise<FileDownload | Response> {
+	async download(
+		work: FileWork,
+		endpoint: string,
+		kind: string,
+		reference: unknown,
+		request: Request,
+		read: FileStateRead,
+	): Promise<FileDownload | Response> {
 		const holding = fileHoldingOf(reference)
 		if (holding !== undefined && holding.kind !== kind) {
 			throw new ServerFault('file_output_kind', `'${endpoint}' answers files of kind '${kind}', and its handler returned a file of another kind`)
 		}
-		const file = await this.#live(work, `'${endpoint}'`, reference)
+		const file = await this.#live(work, `'${endpoint}'`, reference, read)
 		const answer = { size: file.size, contentType: this.#typeOf(file), name: file.name }
 		if (this.#kinds.get(file.kind)?.artifact.ranges !== true) {
 			return new FileDownload({ ...answer, body: (await this.#object(file, null)).body })
@@ -473,12 +489,14 @@ export class StoredFileKinds {
 	}
 }
 
-/** Where `ctx.files.put` and `.open` run: the site's name, its liveness check, and whether it may create a file. */
+/** Where `ctx.files.put` and `.open` run: the site's name, its liveness check, whether it may create a file, and its connection. */
 export interface StoredFileSite {
 	readonly where: string
 	readonly check: () => void
 	/** A query reads only, so it puts no file. */
 	readonly writes: boolean
+	/** How `open` reads a file's state. */
+	readonly read: FileStateRead
 }
 
 /** `ctx.files.put` and `.open` of one site, bound to its work. */
@@ -506,7 +524,7 @@ export function storedFilesHandle(
 		},
 		open: async (file: unknown, options: { readonly maxBytes?: number } = {}) => {
 			site.check()
-			return await declared().open(work, file, options)
+			return await declared().open(work, file, options, site.read)
 		},
 	})
 }

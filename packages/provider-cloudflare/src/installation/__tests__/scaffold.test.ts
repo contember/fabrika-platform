@@ -4,7 +4,14 @@ import { chmod, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { INITIAL_SCAFFOLD_COMMIT_MESSAGE, materializePlatformScaffold, REFRESH_SCAFFOLD_COMMIT_MESSAGE } from '../scaffold'
+import {
+	INITIAL_SCAFFOLD_COMMIT_MESSAGE,
+	type JurisdictionStatement,
+	materializePlatformScaffold,
+	REFRESH_SCAFFOLD_COMMIT_MESSAGE,
+} from '../scaffold'
+
+const NO_JURISDICTION: JurisdictionStatement = { newInstallation: false, chosen: 'none', setting: { jurisdiction: 'eu', exceptions: [] } }
 
 const GENERATED_FILES = ['.gitignore', 'README.md', 'fabrika.ref', '.github/workflows/platform.yml']
 const FORBIDDEN_GENERATED_REFERENCES = [
@@ -134,7 +141,7 @@ describe('platform scaffold', () => {
 
 	test('fresh creation renders one repository checkout and one source pin offline', async () => {
 		await withTempDir(async (dir) => {
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 
 			const files = await snapshot(dir)
 			expect(files['fabrika.ref']).toBe('main\n')
@@ -179,6 +186,7 @@ describe('platform scaffold', () => {
 			expect(iamStep).toContain('FABRIKA_CONTROL_URL: https://${{ vars.FABRIKA_CONTROL_DOMAIN }}')
 			expect(iamStep).toContain('FABRIKA_IAM_OIDC_ENABLED: ${{ vars.FABRIKA_IAM_OIDC_ENABLED }}')
 			expect(iamStep).toContain('FABRIKA_IAM_PASSWORD_ENABLED: ${{ vars.FABRIKA_IAM_PASSWORD_ENABLED }}')
+			expect(iamStep).toContain('FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: ${{ vars.FABRIKA_IAM_OIDC_REQUIRED_CLAIMS }}')
 			expect(iamStep).toContain('FABRIKA_EMAIL_PROVIDER: ${{ vars.FABRIKA_EMAIL_PROVIDER }}')
 			expect(iamStep).toContain('FABRIKA_EMAIL_RESEND_API_KEY: ${{ secrets.FABRIKA_EMAIL_RESEND_API_KEY }}')
 			// Every built-in provider's variable reaches IAM, the secret ones from the Environment's secrets.
@@ -244,7 +252,7 @@ describe('platform scaffold', () => {
 
 	test('the pipeline installs the Bun of the pinned checkout, never `latest`', async () => {
 		await withTempDir(async (dir) => {
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 			const workflow = await Bun.file(join(dir, '.github/workflows/platform.yml')).text()
 
 			const steps = stepsOf(workflow)
@@ -265,7 +273,7 @@ describe('platform scaffold', () => {
 
 	test('the pipeline refuses a release whose checker npm does not have, before anything deploys', async () => {
 		await withTempDir(async (dir) => {
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 			const workflow = await Bun.file(join(dir, '.github/workflows/platform.yml')).text()
 
 			const steps = stepsOf(workflow)
@@ -294,11 +302,11 @@ describe('platform scaffold', () => {
 
 	test('unchanged refresh is byte-identical and preserves the operator pin', async () => {
 		await withTempDir(async (dir) => {
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 			await Bun.write(join(dir, 'fabrika.ref'), 'v1.2.3\n')
 			const before = await snapshot(dir)
 
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 
 			expect(await snapshot(dir)).toEqual(before)
 		})
@@ -306,7 +314,7 @@ describe('platform scaffold', () => {
 
 	test('the pipeline installs exactly the pinned lockfile', async () => {
 		await withTempDir(async (dir) => {
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 			const workflow = await Bun.file(join(dir, '.github/workflows/platform.yml')).text()
 
 			const installs = stepsOf(workflow).filter((step) => step.run?.startsWith('bun install') === true)
@@ -317,14 +325,14 @@ describe('platform scaffold', () => {
 	// Cloudflare has no `platform upgrade`: a re-run of `init` is what converges an existing sidecar's workflow.
 	test('a refresh rewrites a workflow an older CLI generated and keeps the operator pin', async () => {
 		await withTempDir(async (dir) => {
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 			const current = await Bun.file(join(dir, '.github/workflows/platform.yml')).text()
 			const stale = current.replace('run: bun install --frozen-lockfile', 'run: bun install')
 			expect(stale).not.toBe(current)
 			await Bun.write(join(dir, '.github/workflows/platform.yml'), stale)
 			await Bun.write(join(dir, 'fabrika.ref'), 'v0.4.3\n')
 
-			await materializePlatformScaffold(dir, 'acme')
+			await materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)
 
 			expect(await Bun.file(join(dir, '.github/workflows/platform.yml')).text()).toBe(current)
 			expect(await Bun.file(join(dir, 'fabrika.ref')).text()).toBe('v0.4.3\n')
@@ -336,7 +344,7 @@ describe('platform scaffold', () => {
 			await Bun.write(join(dir, 'vozka.ref'), 'old-vozka\n')
 			await Bun.write(join(dir, 'propustka.ref'), 'old-propustka\n')
 
-			await expect(materializePlatformScaffold(dir, 'acme')).rejects.toThrow(
+			await expect(materializePlatformScaffold(dir, 'acme', NO_JURISDICTION)).rejects.toThrow(
 				'Choose the matching contember/fabrika-platform commit or tag',
 			)
 			expect(await Bun.file(join(dir, 'vozka.ref')).text()).toBe('old-vozka\n')
@@ -344,5 +352,55 @@ describe('platform scaffold', () => {
 			expect(await Bun.file(join(dir, 'README.md')).exists()).toBe(false)
 			expect(await Bun.file(join(dir, 'fabrika.ref')).exists()).toBe(false)
 		})
+	})
+})
+
+describe('the data jurisdiction guard of the workflow', () => {
+	/** Run the step as Actions would, on a pinned checkout at `version`, with or without the file. */
+	async function runGuard(version: string, file: boolean): Promise<{ exitCode: number; stderr: string }> {
+		const workspace = await mkdtemp(join(tmpdir(), 'fabrika-jurisdiction-guard-'))
+		try {
+			await materializePlatformScaffold(workspace, 'acme', NO_JURISDICTION)
+			const workflow = await Bun.file(join(workspace, '.github/workflows/platform.yml')).text()
+			const step = stepsOf(workflow).find((candidate) => candidate.name === 'Refuse a release that ignores the data jurisdiction')
+			if (step?.run === undefined) throw new Error('the workflow has no data jurisdiction guard')
+			await Bun.write(join(workspace, 'fabrika-platform/packages/provider-cloudflare/package.json'), JSON.stringify({ version }))
+			if (file) await Bun.write(join(workspace, 'data-jurisdiction.json'), '{"jurisdiction":"eu"}')
+			const child = Bun.spawn(['bash', '--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
+				cwd: workspace,
+				env: { PATH: process.env['PATH'] ?? '', PINNED_REF: 'pin' },
+				stdout: 'ignore',
+				stderr: 'pipe',
+			})
+			const exitCode = await child.exited
+			return { exitCode, stderr: await new Response(child.stderr).text() }
+		} finally {
+			await rm(workspace, { recursive: true, force: true })
+		}
+	}
+
+	test('refuses a release that does not know the file, and only then', async () => {
+		for (const version of ['0.8.2', '0.9.0-dev.113', '0.9.0-dev.113.2', '0.9.0-dev.9', 'unknown', '']) {
+			const { exitCode, stderr } = await runGuard(version, true)
+			expect({ version, exitCode }).toEqual({ version, exitCode: 1 })
+			expect(stderr).toContain('Pin 0.9.0-dev.114 or newer')
+		}
+		const knowing = [
+			'0.9.0-dev.114',
+			'0.9.0-dev.114.1',
+			'0.9.0-dev.115.1',
+			'0.9.0-dev.200',
+			'0.9.0-rc.1',
+			'0.9.0',
+			'0.9.1-dev.1',
+			'0.10.0-alpha.1',
+			'0.10.0',
+			'1.0.0-rc.1',
+			'1.0.0',
+		]
+		for (const version of knowing) {
+			expect({ version, exitCode: (await runGuard(version, true)).exitCode }).toEqual({ version, exitCode: 0 })
+		}
+		expect((await runGuard('0.8.2', false)).exitCode).toBe(0)
 	})
 })

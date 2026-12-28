@@ -29,6 +29,7 @@ import {
 } from '@fabrika/auth-core'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
 import { migrateSqlite } from '@fabrika/db/sqlite-migrate'
+import { LIVE_OBJECT_PREFIX } from '@fabrika/platform-node/sql'
 import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createTestEnv, type TestEnv } from 'lopata/testing'
@@ -103,8 +104,9 @@ async function harness(mode: OpsMode = 'read-only'): Promise<Harness> {
 		{ exec: (query, ...bindings) => storage.sql.exec(query, ...bindings), transactionSync: (fn) => storage.transactionSync(fn) },
 		bundles(),
 	)
-	// A trigger body reads as transaction control to the storage double, so the trigger is created past it.
-	database.run('CREATE TRIGGER folders_touch AFTER UPDATE ON folders BEGIN SELECT 1; END')
+	storage.sql.exec('CREATE TRIGGER folders_touch AFTER UPDATE ON folders BEGIN SELECT 1; END')
+	// One the boot keeps by the contract (ADR-0106): no migration makes it, so an import could not be held to it.
+	storage.sql.exec(`CREATE TRIGGER ${LIVE_OBJECT_PREFIX}folders_insert AFTER INSERT ON folders BEGIN SELECT 1; END`)
 	const testEnv = await createTestEnv({ bindings: { FILES: 'r2' } })
 	envs.push(testEnv)
 	const bucket = testEnv.env['FILES']
@@ -293,7 +295,7 @@ describe('a consistent backup', () => {
 		const ledger = target.database.query<{ bundle: string; name: string }, []>('select bundle, name from fabrika_migrations order by bundle, name')
 			.all()
 		expect(manifest.migrations.map(({ bundle, name }) => ({ bundle, name }))).toEqual(ledger)
-		expect(manifest.ddl).toContainEqual(expect.objectContaining({ type: 'trigger', name: 'folders_touch', table: 'folders' }))
+		expect(manifest.ddl.filter((entry) => entry.type === 'trigger').map((entry) => entry.name)).toEqual(['folders_touch'])
 		expect(manifest.ddl).toContainEqual(expect.objectContaining({ type: 'index', name: 'folders_workspace', table: 'folders' }))
 		expect(manifest.ddl.filter((entry) => entry.type === 'table').map((entry) => entry.name).sort()).toEqual([...names].sort())
 		expect(JSON.parse(new TextDecoder().decode(await stored(target, OPS_DUMP_KEY(consistent, 'manifest'))))).toEqual(manifest)

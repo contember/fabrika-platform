@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { api } from '../../access/lib/api'
 import { fmtScope } from '../../access/lib/format'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
+import { reloadable } from '../../components/Reloadable'
 import { Chip } from '../../components/Status'
 import { EmptyState, Table } from '../../components/Table'
 import { ApiError } from '../../lib/api'
@@ -24,7 +25,7 @@ export default createPage()
 		return { apps, selected, people }
 	})
 	.route('/people')
-	.render(({ data, invalidate, params }) => {
+	.render(reloadable(({ data, invalidate, params }) => {
 		const { apps, selected, people } = data
 		return (
 			<>
@@ -57,7 +58,7 @@ export default createPage()
 					)}
 			</>
 		)
-	})
+	}))
 
 /**
  * The application a people page shows: the one asked for, else the first. One the caller does not administer is never

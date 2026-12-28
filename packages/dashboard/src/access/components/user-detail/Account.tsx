@@ -120,8 +120,8 @@ export function UserAccount({ principal, onDone }: { principal: PrincipalDetail;
 							<>
 								<p>
 									Make <strong>{principal.label}</strong>{' '}
-									internal? They can then receive internal roles and use organization sign-in. All existing sign-ins and password links end. This cannot be
-									undone.
+									internal? They can then receive internal roles and use organization sign-in. All existing sign-ins and password links end
+									{principal.authentication.email.state === 'enabled' && ', and so does the permission to sign in by e-mail'}. This cannot be undone.
 								</p>
 								{principal.bootstrapMailbox && (
 									<p className="error-text">This address is an installation administrator in configuration. Making it internal activates that authority.</p>

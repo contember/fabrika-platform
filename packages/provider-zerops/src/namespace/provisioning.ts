@@ -8,6 +8,7 @@ import {
 } from '@fabrika/provider-contract'
 import { waitForProcess, ZEROPS_TERMINAL, type ZeropsProject, type ZeropsService } from '../api'
 import { defaultSleep } from '../collaborators'
+import { zeropsProxyServesTools } from '../proxy-manifest-carrier'
 import { SANDBOX_HOST_HOSTNAME } from '../sandbox-host'
 import { claimedResources, namespaceResourceClaims, projectExists, registrationResourceClaims, ZEROPS_PROJECT_NOT_FOUND } from './claims'
 import { checkpoint, decodeEnvelope, normalizedNamespace, normalizeTarget } from './codec'
@@ -16,7 +17,7 @@ import { asNamespaceError, namespaceError } from './errors'
 import { compileNamespaceProxyManifest, namespaceMemberHosts } from './manifest'
 import { createZeropsNamespaceOperator } from './operator'
 import { republishProxy } from './proxy-attempt'
-import { assertNamespaceProxyAcceptsSandboxes, assertNamespaceProxyAcceptsSuspension } from './proxy-reads'
+import { assertNamespaceProxyAcceptsSandboxes, assertNamespaceProxyAcceptsSuspension, assertNamespaceProxyServesTools } from './proxy-reads'
 import { namespaceProxySecrets } from './proxy-secrets'
 import { verifyZeropsNamespaceProxySource } from './proxy-source'
 import { assertSandboxHostAllowed, ensureSandboxHost } from './sandbox-host'
@@ -198,7 +199,10 @@ const deployProxy = async (
 	let currentNamespace = namespace
 	// Before any platform write: an older pin's parser would refuse the flag, and its previous manifest would keep serving.
 	if (input.members.some((member) => member.suspended === true)) assertNamespaceProxyAcceptsSuspension(namespace.id, target.proxySource)
-	const manifest = compileNamespaceProxyManifest(namespace.id, input.members)
+	const manifest = compileNamespaceProxyManifest(namespace.id, input.members, {
+		// Left out, never refused: an application whose contract declares a tool still deploys behind an older pin.
+		readsTools: zeropsProxyServesTools(target.proxySource.descriptor.contents),
+	})
 	const result = await republishProxy({
 		namespaceId: namespace.id,
 		target,
@@ -451,6 +455,10 @@ export const createZeropsNamespaceCapabilities = (options: ZeropsNamespaceOption
 		assertSuspendable: (namespace) => {
 			const normalized = normalizedNamespace(namespace, options)
 			assertNamespaceProxyAcceptsSuspension(normalized.id, normalizeTarget(normalized, options).proxySource)
+		},
+		assertServesTools: (namespace) => {
+			const normalized = normalizedNamespace(namespace, options)
+			assertNamespaceProxyServesTools(normalized.id, normalizeTarget(normalized, options).proxySource)
 		},
 		claimedResources: (input) => claimedResources(options.api, input),
 		updates: createZeropsNamespaceUpdates(options),

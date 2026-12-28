@@ -57,7 +57,7 @@ describe('table columns', () => {
 			expect({ file, shared }).toEqual({ file, shared: true })
 		}
 		const overview = readFileSync(join(SRC, 'components/overview/Applications.tsx'), 'utf8')
-		expect(overview).toContain('className="ov-table-scroll"')
+		expect(overview).toContain('className="ov-table-scroll sheet"')
 		expect(overview).not.toContain('table-wrap')
 	})
 

@@ -3,20 +3,23 @@
 // artifact the build compiled, or compiles it), binds every handler to its endpoint and refuses to start when anything
 // declared cannot be served.
 
-import { IamMembership } from '@fabrika/auth'
+import { IamMembership, type IamMembershipBinding } from '@fabrika/auth'
 import {
 	canonicalArtifactDigest,
 	type CompiledEndpointTable,
 	compileEndpointTable,
 	type ContractArtifact,
 	contractDigest,
+	type CredentialedEndpoint,
 	endpointAppDirectory,
 	endpointDigest,
 	endpointDirectory,
 	endpointMembers,
 	type EndpointRow,
+	FABRIKA_CONTRACT_DIGEST,
+	FABRIKA_LIVE_KEYS,
+	FABRIKA_LIVE_TRIGGERS,
 	FABRIKA_PUSH_KEYS,
-	type IamMembershipRpc,
 	type IamTerminalRpc,
 	isLoopbackHost,
 	planEndpoint,
@@ -33,7 +36,7 @@ import {
 	isScopedDatabase,
 	type Session,
 } from '@fabrika/db/framework'
-import type { DataKind } from '@fabrika/db/tables'
+import { contractLiveTables, type DataKind, type LiveTables } from '@fabrika/db/tables'
 import type { EmailProviderRegistry } from '@fabrika/email'
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import { TokenVerifier } from '@fabrika/jwks'
@@ -50,9 +53,19 @@ import {
 	type RelayMountDeclaration,
 	SURFACE_SECTIONS,
 } from '../contract/declaration'
-import { challengeRowId, exportBase, PUSH_INBOX_ROW_ID, PUSH_SUBSCRIPTION_ROW_ID, PUSH_WORKER_ROW_ID, spaPrefixRowId } from '../contract/defaults'
+import {
+	challengeRowId,
+	exportBase,
+	LIVE_RENEW_ROW_ID,
+	LIVE_SOCKET_ROW_ID,
+	PUSH_INBOX_ROW_ID,
+	PUSH_SUBSCRIPTION_ROW_ID,
+	PUSH_WORKER_ROW_ID,
+	spaPrefixRowId,
+} from '../contract/defaults'
 import type { AnyContract, Schema } from '../contract/define'
-import { handlerOf, kitOriginOf } from '../contract/handled'
+import { callerOf, handlerOf, kitOriginOf } from '../contract/handled'
+import type { LiveDeclaration } from '../contract/live'
 import { schemaFromShape } from '../contract/schema-from-shape'
 import type { RequestExecutionContext } from '../fetch'
 import { FILE_SWEEP_JOB, FILE_SWEEP_SCHEDULE, FILE_SWEEP_TIMEOUT_MS, storedFileKinds } from '../files/kinds'
@@ -68,6 +81,9 @@ import {
 } from '../jobs/report'
 import { bindJobs, type ContractJobs, type ProcessSchedule } from '../jobs/runner'
 import { environmentScrubber } from '../jobs/scrub'
+import { readLiveKeys } from '../live/grant'
+import type { LivePort } from '../live/port'
+import { LiveTeller } from '../live/telling'
 import { hasShape } from './approved'
 import { type BrowserConfig, browserConfigs } from './browser-config'
 import { createCapabilityIssuer, requestIsReadOnly } from './capability'
@@ -103,11 +119,15 @@ import { checkContractDigest, type FrameworkVariables, type IamKeySource, isCred
 import type { ContractDatabase, ContractImplementation, ImplementationDatabase } from './implement'
 import { approvedDeclaration, approvedReach, isSiteHandler, type SiteDeclaration, siteHandler } from './invocation'
 import { declaredIssuersApproved, isolateJwks, issuerVerifiers, type JwksFetch, type JwksRegistry, jwksRegistry } from './issuers'
+import { LiveAnswers, type LiveEndpoint, type LiveReport } from './live-query'
+import type { LiveReach } from './live-site'
 import type { ReadDirectory } from './membership'
 import type { NotifyRules } from './notify'
 import { type AdmissionOptions, InFlightShare, type ProcedureAdmission, procedureAdmission, publicShareOf } from './public'
 import { isVapidPublicKey, readPushKeys } from './push-subscription'
+import { answersJson } from './receipts'
 import type { RelayHandler, ServedRelay, ServedStep, StepOutcome } from './relay'
+import { actionCatalogOf, type CallerVerification } from './request-checks'
 import type { ServiceBinding, ServiceTransport } from './services'
 import { staticEndpoints, type StaticRuntime } from './statics'
 import { readTokenKeys, type RuntimePurpose, SignedTokens } from './tokens'
@@ -162,7 +182,7 @@ export interface BootOptions {
 	 * IAM's membership operations: the IAM binding on Cloudflare, `HttpIamRpc` elsewhere. Without it, a contract that
 	 * creates scopes, manages members or issues share links does not boot.
 	 */
-	readonly membership?: IamMembershipRpc
+	readonly membership?: IamMembershipBinding
 	/**
 	 * IAM's identification operations at a terminal (ADR-0067): the IAM binding on Cloudflare, `HttpIamTerminals`
 	 * elsewhere. Without it, a contract that declares a terminal does not boot.
@@ -218,6 +238,16 @@ export interface BootOptions {
 	 * notifying environment; with neither the subscription row records nothing (503). The test kit passes one.
 	 */
 	readonly pushKey?: string
+	/**
+	 * The hub of the environment's live connections (ADR-0105), which an adapter that has one supplies for a contract
+	 * with `realtime`. Without it the live rows answer 503, and the application's pages refresh by the clock.
+	 */
+	readonly live?: LivePort
+	/**
+	 * The author's own run only: what the page of each query of a person would be told of, and why not of everything. Every
+	 * such answer is then looked at, also one that no page waits for. It may throw, which fails the query.
+	 */
+	readonly liveReport?: (report: LiveReport) => void
 	/**
 	 * The author's own run only (`fabrika app dev`, a test that passes it to the kit): what a request's 5xx or a job
 	 * attempt threw, whole, beside the code and reason its log line names: a handler's own error, or a framework failure
@@ -294,6 +324,8 @@ export interface ContractApp {
 	 * Cloudflare object calls it for its Worker's step call; on Bun `ctx.run` calls it in process.
 	 */
 	runStep(mount: string, step: string, input: unknown, context: StepRunContext): Promise<StepOutcome>
+	/** What the contract tells of each table's changes (ADR-0106); the Cloudflare object keeps its triggers by it. */
+	readonly liveTables: LiveTables
 	/**
 	 * Disconnects the `scoped(tables)` layer this boot bound, so a later boot of the application binds it again: the test
 	 * kit's next file of one process. This runtime must serve nothing afterwards. No runtime adapter calls it.
@@ -506,6 +538,8 @@ interface BoundHandler {
 	readonly site: boolean
 	/** The caller's row read before the handler (`ctx.caller`); `null` for any other leaf. */
 	readonly caller: CallerDeclaration | null
+	/** `live` of a query; `null` for a leaf that declares none. */
+	readonly live: LiveDeclaration | null
 }
 
 /**
@@ -528,6 +562,7 @@ function boundHandler(
 			declaration: approvedDeclaration(where, site, leaf.declared, kind, artifact, problems),
 			site: true,
 			caller: leaf.caller,
+			live: leaf.live,
 		}
 	}
 	if (typeof node === 'function') {
@@ -536,6 +571,7 @@ function boundHandler(
 			declaration: artifact.declared === undefined ? null : approvedReach(site, artifact),
 			site: false,
 			caller: null,
+			live: null,
 		}
 	}
 	return null
@@ -544,11 +580,10 @@ function boundHandler(
 /** `ctx.caller` of a site: its table must be one of the contract's, and the site must reach data to read it. */
 function callerOfSite(
 	id: string,
-	bound: BoundHandler,
+	caller: CallerDeclaration | null,
 	artifact: ContractArtifact,
 	problems: string[],
 ): { readonly caller?: CallerDeclaration } {
-	const caller = bound.caller
 	if (caller === null) {
 		return {}
 	}
@@ -557,6 +592,45 @@ function callerOfSite(
 		return {}
 	}
 	return { caller }
+}
+
+/**
+ * What the answers of a person's query tell a page that waits for changes (ADR-0106): a group's alone, since nobody holds a
+ * live connection by a share link or in an export, and of JSON alone, since a page does not wait for a file. A query of a
+ * file has `ctx.live` all the same.
+ */
+function liveOfSite(
+	row: CredentialedEndpoint,
+	{ live, declaration, caller }: BoundHandler,
+	query: boolean,
+	artifact: ContractArtifact,
+	data: DataAccess | null,
+	problems: string[],
+): { readonly live?: LiveEndpoint } {
+	const waits = artifact.realtime === true && query && declaration !== null && data !== null
+	if (!waits || !answersJson(row)) {
+		if (live !== null) {
+			problems.push(`procedure '${row.id}' declares live, which a query of a group that answers JSON does in a vocabulary with realtime`)
+		}
+		return waits ? { live: { id: row.id, declared: null, outside: false, service: false, caller: null } } : {}
+	}
+	if (live === null && declaration.sql !== null && row.callers.includes('human')) {
+		problems.push(
+			`live_reads_missing: procedure '${row.id}' reads by ctx.sql, so it says which tables: live: { reads: ['…'] }, or live: false for a page that asks again every 15 s`,
+		)
+	}
+	const unknown = live === null || live === false ? [] : live.reads.filter((read) => !data.isLiveRead(read))
+	if (unknown.length > 0) {
+		problems.push(
+			`procedure '${row.id}': live.reads names ${
+				unknown.join(', ')
+			}; it takes a table, or <table>.published of one whose policy declares live.published`,
+		)
+	}
+	const outside = declaration.connect.length > 0 || declaration.egress.length > 0
+	const service = declaration.services.length > 0
+	const told = caller === null || artifact.tables[caller.table]?.live?.streams.some((stream) => stream.kind === 'rows') === true
+	return { live: { id: row.id, declared: live, outside, service, caller: told ? null : caller.table } }
 }
 
 /** The origins a staged-kit site's handler reaches, a kit without tables included; nothing for a bare handler. */
@@ -640,15 +714,16 @@ function readDirectory(artifact: ContractArtifact, row: EndpointRow): ReadDirect
 }
 
 /**
- * Whether serving the endpoint needs IAM: a new scope, a membership change or a share link. A member directory does
- * not: it asks IAM only when the handler calls it, and fails that call alone without a transport.
+ * Whether serving the endpoint needs IAM: a new scope, a membership change, a share link or a sign-out. A member directory
+ * does not: it asks IAM only when the handler calls it, and fails that call alone without a transport.
  */
 function asksIam(served: ServedEndpoint): boolean {
 	if (served.kind !== 'procedure') {
 		return false
 	}
 	const creates = served.row.requirement.kind === 'action' && served.row.requirement.access.form === 'creates'
-	return creates || served.facilities.members === 'manage' || served.facilities.links.length > 0
+	const signsOut = served.site !== undefined && served.site.declaration.signsOut !== null
+	return creates || signsOut || served.facilities.members === 'manage' || served.facilities.links.length > 0
 }
 
 /** A webhook and a procedure's buckets write the framework's own tables, which only `@fabrika/db`'s `scoped(tables)` reaches. */
@@ -937,12 +1012,7 @@ function mountConfigs(
  * What every request is selected, checked and answered with, from the artifact and the framework variables: one
  * construction for the object's runtime and the Worker's static answers, so the two cannot drift apart.
  */
-interface RequestFoundation extends RequestSelection {
-	readonly verifier: TokenVerifier
-	readonly audience: string
-	/** The contract's actions, sorted: what a caller document lists a pattern grant as. */
-	readonly actions: readonly string[]
-}
+interface RequestFoundation extends RequestSelection, CallerVerification {}
 
 /** What selects a request's endpoint, checks the proxy's decision for it and applies the header policy to its answer. */
 interface RequestSelection {
@@ -960,19 +1030,15 @@ function requestSelection(artifact: ContractArtifact, variables: FrameworkVariab
 }
 
 function requestFoundation(artifact: ContractArtifact, variables: FrameworkVariables, iam: IamKeySource): RequestFoundation {
-	return { ...requestSelection(artifact, variables), ...callerVerification(artifact, variables, iam), actions: sortedActions(artifact) }
+	return { ...requestSelection(artifact, variables), ...callerVerification(artifact, variables, iam) }
 }
 
-function callerVerification(
-	artifact: ContractArtifact,
-	variables: FrameworkVariables,
-	iam: IamKeySource,
-): { readonly verifier: TokenVerifier; readonly audience: string } {
-	return { verifier: new TokenVerifier({ getJwks: () => platformCall(() => iam.getJwks()), issuer: variables.issuer }), audience: variables.iamAppId }
-}
-
-function sortedActions(artifact: ContractArtifact): readonly string[] {
-	return Object.freeze(Object.keys(artifact.actions).sort())
+function callerVerification(artifact: ContractArtifact, variables: FrameworkVariables, iam: IamKeySource): CallerVerification {
+	return {
+		verifier: new TokenVerifier({ getJwks: () => platformCall(() => iam.getJwks()), issuer: variables.issuer }),
+		audience: variables.iamAppId,
+		...actionCatalogOf(artifact),
+	}
 }
 
 export interface WorkerSelectionOptions {
@@ -1044,7 +1110,7 @@ export function bootStatics(
 		digests,
 		endpoints: staticEndpoints(artifact, configs),
 		policy,
-		parts: { verification: callerVerification(artifact, variables, options.iam), assets: options.assets ?? null, actions: sortedActions(artifact) },
+		parts: { verification: callerVerification(artifact, variables, options.iam), assets: options.assets ?? null },
 	}
 }
 
@@ -1168,13 +1234,14 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	unservable(artifact, options.assets, owned, containers, problems)
 	sqliteProblems(artifact, options.database, problems)
 	// This runtime's own: what another `boot` call mints, application code's included, its stores refuse.
-	const issuer = createCapabilityIssuer()
+	const issuer = createCapabilityIssuer(artifact.relationActions)
 	const fileKinds = storedFileKinds(artifact, app.database, objects, problems, options.fileRetentionMs ?? 0)
 	const bound = contractDatabase(app.database, options.database, issuer.authority, options.projectWakes, problems)
 	binding.release = bound?.release ?? null
 	const framework = bound?.framework ?? null
 	frameworkProblems(artifact, framework, problems)
 	const database = bound?.database ?? null
+	const data = bound?.data ?? null
 	const foundation = requestFoundation(artifact, variables, options.iam)
 	const { verifier, table } = foundation
 	const workloadReporter = reporterFor('fabrika.workloads')
@@ -1316,7 +1383,8 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 						...servicesOf(bound),
 						site: servedSite(procedure.type, bound),
 						...(mount.kind === 'rpc' ? { group: true } : {}),
-						...callerOfSite(id, bound, artifact, problems),
+						...callerOfSite(id, bound.caller, artifact, problems),
+						...liveOfSite(row, bound, mount.kind === 'rpc' && procedure.type === 'query', artifact, data, problems),
 						...egressOf(bound, certificates),
 						...bindsOf(id, bound.declaration, artifact, problems),
 						...admissionOf(id, artifact, options, problems),
@@ -1377,17 +1445,48 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		locate: (dimension: string, key: string, using: Session) =>
 			database === null || !owned.has(dimension) ? null : database.locate(dimension, key, using),
 	})
+	const failures = new FailureReports(reporterFor('fabrika.requests'), { reveal: options.revealHandlerErrors ?? null })
+	const liveKeys = readLiveKeys(options.environment.framework[FABRIKA_LIVE_KEYS], options.environment.framework[FABRIKA_CONTRACT_DIGEST], problems)
+	const hub = options.live ?? null
+	const liveTables = contractLiveTables(artifact)
+	const standing = options.environment.framework[FABRIKA_LIVE_TRIGGERS]?.trim() || framework?.live.standing(liveTables) || ''
+	const teller = artifact.realtime !== true || framework === null || data === null ? null : new LiveTeller({
+		to: hub === null || liveKeys === null ? null : { hub, keys: liveKeys },
+		tables: liveTables,
+		standing,
+		changes: framework.live,
+		data,
+		unanswered: (table, view, error) => failures.unanswered(table, view, error),
+		silent: (why) => failures.silent(why),
+	})
+	const answers = framework === null || data === null || artifact.realtime !== true || hub === null || liveKeys === null
+		? null
+		: new LiveAnswers({
+			keys: liveKeys,
+			standing,
+			changes: framework.live,
+			data,
+			report: options.liveReport ?? null,
+		})
+	const live: LiveReach = Object.freeze({
+		declared: artifact.realtime === true,
+		dimensions: new Set(Object.keys(artifact.dimensions)),
+		hub,
+		teller,
+		answers,
+	})
 	const jobs = bindJobs({
 		artifact,
 		handlers,
 		database,
 		framework,
 		notify,
+		live,
 		ownedDimensions: owned,
 		reporter: reporterFor('fabrika.jobs') ?? logReporter,
 		credentials: workloads,
 		mint: issuer.mint,
-		data: bound?.data ?? null,
+		data,
 		fileKinds,
 		frameworkJobs: fileKinds === null ? [] : [
 			...(fileKinds.scans
@@ -1482,8 +1581,20 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	} else if (artifact.notifications === true) {
 		problems.push('the contract declares notifications, and its artifact has no inbox row')
 	}
+	const rule = callerOf(app.contract)
+	const liveCaller = rule === undefined ? {} : callerOfSite(LIVE_SOCKET_ROW_ID, rule, artifact, problems)
+	for (const [id, kind] of [[LIVE_SOCKET_ROW_ID, 'live-socket'], [LIVE_RENEW_ROW_ID, 'live-renew']] as const) {
+		const row = rows.get(id)
+		if (isCredentialed(row) && row.source.kind === 'live') {
+			endpoints.set(id, { kind, row, ...liveCaller })
+		} else if (artifact.realtime === true) {
+			problems.push(`the contract declares realtime, and its artifact has no row '${id}'`)
+		}
+	}
+	if (live.declared && live.hub !== null && liveKeys === null) {
+		problems.push('the contract declares realtime, and the environment holds no FABRIKA_LIVE_KEYS, without which its hub admits no grant')
+	}
 	undeclaredHandlers(handlers, declared, [], problems)
-	const data = bound?.data ?? null
 	if (artifact.notifications === true && data === null) {
 		problems.push(
 			"the contract declares notifications, whose subscriptions live in the framework's tables on @fabrika/db: pass serve(contract, { database: scoped(tables) })",
@@ -1510,8 +1621,14 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 	const asking = [...endpoints.values()].find(asksIam)
 	if (asking !== undefined && options.membership === undefined) {
 		problems.push(
-			`'${asking.row.id}' asks IAM to create a scope, manage members or issue a link, and the runtime adapter supplies no IAM membership transport (the IAM binding on Cloudflare; FABRIKA_IAM_RPC_URL and FABRIKA_IAM_RPC_KEY on Bun)`,
+			`'${asking.row.id}' asks IAM to create a scope, manage members, issue a link or sign a person out, and the runtime adapter supplies no IAM membership transport (the IAM binding on Cloudflare; FABRIKA_IAM_RPC_URL and FABRIKA_IAM_RPC_KEY on Bun)`,
 		)
+	}
+	if (membership !== null && !membership.signsOut) {
+		const signing = Object.entries(artifact.declared ?? {}).find(([, reach]) => reach.signsOut !== undefined)
+		if (signing !== undefined) {
+			problems.push(`'${signing[0]}' signs people out, and the IAM membership transport the runtime adapter supplies has no signOut`)
+		}
 	}
 	if (problems.length > 0) {
 		throw new BootError(problems)
@@ -1537,7 +1654,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		capabilities: issuer.authority,
 		data,
 		fileKinds,
-		failures: new FailureReports(reporterFor('fabrika.requests'), { reveal: options.revealHandlerErrors ?? null }),
+		failures,
 		// Under `scheduler` a request's kick is its durable wake alone, which the runtime's projection hands to its scheduler.
 		kick: options.kickRuns === 'scheduler' ? scheduledKick : jobs.kick,
 		publicShare: new InFlightShare(publicShareOf(options.connections ?? DEFAULT_CONNECTIONS)),
@@ -1547,6 +1664,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		origin,
 		certificates,
 		services,
+		live,
 		relays,
 		servesRelays: options.servesRelays === true,
 	})
@@ -1555,6 +1673,7 @@ function bootOnce(app: ContractImplementation, options: BootOptions, binding: Bi
 		jobs: jobs.jobs,
 		stopKicks: jobs.stopKicks,
 		runStep: (mount: string, step: string, input: unknown, context: StepRunContext) => runtime.runStep(mount, step, input, context),
+		liveTables,
 		release: () => binding.release?.(),
 	})
 }

@@ -1,9 +1,10 @@
 import { Link } from '@buzola/router'
 import type { OperationsSourceSummaryDto } from '@fabrika/operations-contract/operator-api'
+import { tableFrame } from '../../lib/table-frame'
 
 export function SourcesView({ sources }: { sources: readonly OperationsSourceSummaryDto[] }) {
 	return (
-		<div className="table-wrap">
+		<div className="table-wrap" ref={tableFrame}>
 			<table aria-label="Operations sources">
 				<thead>
 					<tr>

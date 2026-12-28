@@ -1,4 +1,11 @@
-import { canonicalArtifactJson, canonicalizeArtifact, type ContractArtifact } from '@fabrika/auth-core'
+import {
+	canonicalArtifactDigest,
+	canonicalArtifactJson,
+	canonicalizeArtifact,
+	type ContractArtifact,
+	contractDigest,
+	type LiveTableArtifact,
+} from '@fabrika/auth-core'
 import { tablePolicies } from '@fabrika/db/tables'
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
@@ -7,6 +14,7 @@ import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-a
 import { compileContract, defineApp, defineContract, parseContractArtifact } from '../contract'
 import { FILE_LIMITS } from '../contract/defaults'
 import { schemaFromContract } from '../contract/platform'
+import { liveContract, liveTables, liveVocabulary } from './fixtures/live-app'
 import { contract } from './fixtures/notes-app/fabrika.contract'
 import { contract as scopedContract } from './fixtures/scoped-notes/fabrika.contract'
 import { tables as scopedTables } from './fixtures/scoped-notes/src/db/tables'
@@ -364,5 +372,76 @@ describe('parseContractArtifact of a kit contract that kicks and mails', () => {
 		if (job === undefined || endpoint === undefined) throw new Error('the contract changed')
 		expect(() => parseContractArtifact({ ...artifact, declared: { ...declared, 'job:notify': { ...job, mailer: 'smtp' } } })).toThrow()
 		expect(() => parseContractArtifact({ ...artifact, declared: { ...declared, 'api.deals.touch': { ...endpoint, kicks: [''] } } })).toThrow()
+	})
+})
+
+function notesPolicy(artifact: ContractArtifact) {
+	const { notes } = artifact.tables
+	if (notes === undefined) throw new Error('the contract changed')
+	return notes
+}
+
+describe('a contract that declares live connections (ADR-0105)', () => {
+	const artifact = compileContract(liveContract, liveTables)
+	/** The vocabulary as it was before the declaration. */
+	const { realtime: _declared, ...silent } = liveVocabulary
+	const without = compileContract(
+		defineApp(silent, liveTables).contract((c) => ({ web: c.spa('/', { dir: 'dist/web', access: { member: true } }), health: c.health('/healthz') })),
+		liveTables,
+	)
+
+	const told: LiveTableArtifact = {
+		key: 'id',
+		nodes: [{ dimension: 'workspace', column: 'workspace_id' }, { dimension: 'note', column: 'id' }],
+		person: null,
+		version: null,
+		streams: [{ name: 'notes', when: null, columns: ['created_by', 'id', 'title', 'version', 'workspace_id'], kind: 'rows', readers: null }],
+	}
+
+	test('gains its own field, two rows, a reserved prefix and what is told of each table, and nothing else', () => {
+		expect('realtime' in without).toBe(false)
+		expect(without.tables['notes']).not.toHaveProperty('live')
+		expect(artifact.tables['notes']?.live).toEqual(told)
+		const added = artifact.endpoints.filter((row) => row.source.kind === 'live')
+		expect(added.map((row) => [row.id, row.method, row.kind, row.callers])).toEqual([
+			['__fabrika.live.renew', 'POST', 'mutation', ['human']],
+			['__fabrika.live.socket', 'GET', 'live', ['human']],
+		])
+		expect(canonicalizeArtifact({
+			...without,
+			realtime: true,
+			tables: { notes: { ...notesPolicy(without), live: told } },
+			endpoints: [...without.endpoints, ...added],
+			reservedPrefixes: [...without.reservedPrefixes, '/__fabrika/live'],
+		})).toEqual(canonicalizeArtifact(artifact))
+	})
+
+	test('its digest is of what the source declares: a release that works out other triggers of the same contract agrees on it', () => {
+		const { live: _live, ...declared } = notesPolicy(artifact)
+		const other = { ...artifact, tables: { notes: declared } }
+		expect(contractDigest(other)).toBe(contractDigest(artifact))
+		expect(canonicalArtifactDigest(canonicalizeArtifact(artifact))).toBe(contractDigest(artifact))
+		expect(contractDigest({ ...artifact, tables: { notes: { ...declared, version: null } } })).not.toBe(contractDigest(artifact))
+	})
+
+	test('is read back only with exactly those rows', () => {
+		const json = (value: unknown): unknown => JSON.parse(JSON.stringify(value))
+		expect(parseContractArtifact(json(artifact))).toEqual(artifact)
+		const { realtime: _realtime, ...undeclared } = artifact
+		const refusal = "declared realtime has exactly the live connection's rows"
+		expect(() => parseContractArtifact(json(undeclared))).toThrow(refusal)
+		expect(() => parseContractArtifact(json({ ...without, realtime: true }))).toThrow(refusal)
+		expect(() => parseContractArtifact(json({ ...without, tables: artifact.tables }))).toThrow('only a contract with realtime tells of a change')
+		// A row that would let a script or a link holder open one is no form of it.
+		const opened = artifact.endpoints.map((row) => (row.kind === 'live' ? { ...row, callers: ['human', 'machine'] } : row))
+		expect(() => parseContractArtifact(json({ ...artifact, endpoints: opened }))).toThrow(refusal)
+		expect(() => parseContractArtifact(json({ ...artifact, reservedPrefixes: without.reservedPrefixes }))).toThrow('realtime reserves /__fabrika/live')
+	})
+
+	test('needs a page of a signed-in person and a table, and takes no value but true', () => {
+		const anonymous = defineApp(liveVocabulary, liveTables).contract((c) => ({ health: c.health('/healthz') }))
+		expect(() => compileContract(anonymous, liveTables)).toThrow('realtime_needs_spa')
+		const publicly = defineApp(liveVocabulary, liveTables).contract((c) => ({ site: c.spa('/', { dir: 'dist/site', access: { public: true } }) }))
+		expect(() => compileContract(publicly, liveTables)).toThrow('realtime_needs_spa')
 	})
 })

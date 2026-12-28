@@ -61,6 +61,7 @@ export {
 	RETIRE_ACTIVITY_WINDOW_MS,
 	type StandbyRetirement,
 } from './application-postgres-roles'
+export { loginSuffix } from './managed-postgres'
 
 export { applicationDatabaseSchema } from './application-schema'
 export { FileSystemAssetServer, type FileSystemAssetServerOptions } from './asset-server-fs'
@@ -107,6 +108,8 @@ export {
 	PostgresJobQueue,
 	type PostgresJobQueueOptions,
 } from './job-queue-postgres'
+export type { LiveTriggerFunction } from './live-trigger-names'
+export { installLiveTriggers, type LiveTriggersOptions, type LiveTriggersResult, type LiveTriggersStep } from './live-triggers'
 export type { DatabaseObject, DatabaseObjectKind } from './migration-classify'
 export { rewritePlaceholders, type RewrittenSql } from './placeholders'
 export { postgresFailureText } from './postgres-failure'

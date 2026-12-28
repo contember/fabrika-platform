@@ -495,12 +495,16 @@ export class FakeEnvironments implements OpsTransport {
 			case 'link':
 				if (marker.loaded.size !== this.parts) return refusal('part_mismatch')
 				return { kind: 'ok', value: { step: 'link', part: request.part, rows: 2 } }
-			case 'verify':
+			case 'verify': {
+				const next = { ...cursorAt(this.parts), after: '7', rows: 1, hash: digest('x') }
 				if (request.cursor === null && this.parts > 1) {
 					const verified = Array.from({ length: this.parts - 1 }, (_, index) => table(index + 1))
-					return { kind: 'ok', value: { step: 'verify', tables: verified, next: { ...cursorAt(this.parts), after: '7', rows: 1, hash: digest('x') } } }
+					return { kind: 'ok', value: { step: 'verify', tables: verified, next } }
 				}
+				// Like the importer, only the cursor it handed out goes on.
+				if (request.cursor !== null && !Bun.deepEquals(request.cursor, next)) return refusal('verify_mismatch')
 				return { kind: 'ok', value: { step: 'verify', tables: [table(this.parts)], next: null } }
+			}
 			case 'complete': {
 				if (marker.loaded.size !== this.parts) return refusal('part_mismatch')
 				this.imports.set(request.object, { marker: null, tables: true, completed: request.source.dump })

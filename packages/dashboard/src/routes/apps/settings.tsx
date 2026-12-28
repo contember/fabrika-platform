@@ -7,12 +7,14 @@ import { hasRemovalReport, type RemovalOutcome, RemovalReport } from '../../comp
 import { AppFrame, loadAppFrame, useEnvironmentStates } from '../../components/app/AppFrame'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Icon } from '../../components/Icon'
-import { api, ApiError, type AppEnvDto, type DeploymentNamespaceDto } from '../../lib/api'
+import { reloadable } from '../../components/Reloadable'
+import { api, type AppEnvDto } from '../../lib/api'
 import { fmtDate } from '../../lib/format'
+import { refusedAsNone } from '../../lib/namespaces'
 import { consoleSession } from '../../lib/session'
 
-// How an application is built and where its environments run. Only this tab reads the namespaces, which an
-// application's own manager may not list: the environment form's placement picker needs them.
+// How an application is built and where its environments run. The environment form's placement picker needs the
+// namespaces, which an application's own manager may not list.
 
 export default createPage()
 	.params({ id: 'string' })
@@ -29,7 +31,7 @@ export default createPage()
 		return { ...frame, namespaces, deployed, providerId: installation.provider, viewer: session.principal, readsPeople: session.iam !== false }
 	})
 	.route('/apps/:id/settings')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const { app, envs, deployed, namespaces, providerId, viewer, readsPeople } = data
 		const states = useEnvironmentStates(envs)
 		const [confirming, setConfirming] = useState(false)
@@ -91,7 +93,7 @@ export default createPage()
 				)}
 			</AppFrame>
 		)
-	})
+	}))
 
 /** A deleted application's page, once Control answered what the provider deleted and left for it. */
 export function AppDeleted({ appId, outcome }: { appId: string; outcome: RemovalOutcome }) {
@@ -144,10 +146,4 @@ export function DeleteAppConsequences({ appId, envs }: { appId: string; envs: re
 			</ul>
 		</>
 	)
-}
-
-/** Listing namespaces needs `namespace.manage` globally; Control's refusal leaves the placement picker empty, an outage throws. */
-function refusedAsNone(cause: unknown): DeploymentNamespaceDto[] {
-	if (cause instanceof ApiError && (cause.httpStatus === 403 || cause.httpStatus === 404)) return []
-	throw cause
 }

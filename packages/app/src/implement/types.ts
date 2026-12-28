@@ -32,6 +32,8 @@ export interface RequestContext<P> {
 	/**
 	 * Aborts when the client leaves or the request outlives its time limit (`limits.timeoutMs`, `REQUEST_BUDGET_MS` by
 	 * default); its transaction then rolls back. Pass it to every outbound call, so the call stops with the request.
+	 * A webhook delivery's aborts on its time limit alone, and a handler that returns after it still commits: throw
+	 * (`throwIfAborted()`) when work is left, so the sender's next attempt runs it again.
 	 */
 	readonly signal: AbortSignal
 	/** The client the proxy saw. Information to record, never a check. */
@@ -42,9 +44,21 @@ export interface RequestContext<P> {
 
 /**
  * `ctx.agent` of a group that lists `agent` (ADR-0090): the agent the person's token acts for, or `null` when the person
- * calls. `ctx.principal` is the person either way. A group that does not list `agent` has none.
+ * calls. `ctx.principal` is the person either way. `ctx.via` is `mcp` when the agent called a tool at `/mcp` (ADR-0109) and
+ * `http` otherwise: information to record, never a check. A group that does not list `agent` has neither.
  */
-export type AgentContext<Caller extends string> = 'agent' extends Caller ? { readonly agent: AgentGrant | null } : unknown
+export type AgentContext<Caller extends string> = 'agent' extends Caller ? { readonly agent: AgentGrant | null; readonly via: 'mcp' | 'http' }
+	: unknown
+
+/**
+ * `ctx.session` of a procedure that declares `session: 'live'` (ADR-0104). `id` names the application's session the person
+ * made this request with: the same across token refreshes, another on every device and after every sign-in. It is no
+ * credential, so an application may store it and later ask for the same session (`stored.session_id === ctx.session.id`),
+ * to show a one-time value only where it was requested for one. Never answer it to the browser: nothing there needs it.
+ */
+export interface LiveSession {
+	readonly id: string
+}
 
 /**
  * The client of a request: its address as the proxy saw it, `null` where the platform cannot vouch for it (behind a

@@ -401,7 +401,10 @@ test('the variables an installation is given are the ones the renderer takes', (
 			operationsBlobs: store,
 		},
 		email: { kind: 'none' },
-		authentication: { passwordEnabled: true, oidc: { issuer: 'https://idp.example.com', clientId: 'c', clientSecret: 's8' } },
+		authentication: {
+			passwordEnabled: true,
+			oidc: { issuer: 'https://idp.example.com', clientId: 'c', clientSecret: 's8', requiredClaims: '{"hd":"example.com"}' },
+		},
 	})
 	const deployed = deployedServiceEnvironment({ ...placement, provisioningKey: secrets.provisioningKey, controlTableDigest: 'digest' })
 	const split = (service: AzureRenderedService): AzureServiceVariables => {

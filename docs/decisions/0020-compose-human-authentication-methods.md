@@ -21,6 +21,8 @@ OIDC and password will be independent, explicitly enabled human-authentication c
 
 OIDC configuration and secrets are required only when OIDC is enabled. Password configuration never enables itself because an email sender exists.
 
+An installation may name claims the provider's id_token must carry, with their exact values (`OIDC_REQUIRED_CLAIMS`). IAM checks them on every OIDC sign-in before it asks who the person is, so a known person and a bootstrap administrator are refused too: the claim says which organization vouches for the account, which neither the address nor an existing link does. The names are free, because each provider has its own (`hd`, `tid`), and a value that cannot be read stops the start. Sessions already open are left to their cap. A sign-in that waits for its second factor when the rule changes starts again.
+
 Each user has an explicit password state: disabled, pending enrollment, or enabled. Administrators may permit enrollment, issue a replacement enrollment, issue a reset, or disable password login. They never set or read the password. The user chooses it through the same short-lived, single-use action flow in every installation:
 
 - with email, IAM sends the action URL;
@@ -84,9 +86,9 @@ happens only while the stored verifier is still the one the login proved, so it 
 the meantime. A Worker cannot check a PBKDF2 verifier above its limit, which only a Bun installation could have written;
 that person resets the password.
 
-Principal activation becomes independent of OIDC linkage. Sessions record their authentication method. Replacing or disabling a password revokes password-origin sessions while preserving valid OIDC-origin sessions in a hybrid installation.
+Principal activation becomes independent of OIDC linkage. Sessions record their authentication method. Replacing or disabling a password revokes password-origin sessions while preserving valid OIDC-origin sessions in a hybrid installation. An OIDC sign-in that names another mailbox for a known subject does what a move over SCIM does ([ADR-0091](0091-the-identity-provider-provisions-users-over-scim.md) §2): it ends the person's other sessions, spends their password actions and switches password login off. Grants and that sign-in stay. An administrator whose old and new address are both named in `IAM_BOOTSTRAP_ADMINS` keeps the password, the way in while the provider is down.
 
-An external principal ([ADR-0051](0051-external-principals.md)), a person from outside the organization, authenticates by password only. OIDC never claims an external principal's row and never creates one: an IdP that presents its mailbox is refused with the fixed reason `oidc_external_principal`, and the human-admission allowlist's bypass for an already-known principal admits only an internal one. Only an installation administrator's audited promotion makes it internal, after which OIDC may claim it; the promotion ends every session and pending password action issued while it was external. Hybrid linking of an internal principal is unchanged.
+An external principal ([ADR-0051](0051-external-principals.md)), a person from outside the organization, authenticates by password or, where the installation allows it, by an e-mailed link or code ([ADR-0102](0102-an-e-mail-signs-a-person-in.md)), a third independent method that is off by default and stands only beside one of these two. OIDC never claims an external principal's row and never creates one: an IdP that presents its mailbox is refused with the fixed reason `oidc_external_principal`, and the human-admission allowlist's bypass for an already-known principal admits only an internal one. Only an installation administrator's audited promotion makes it internal, after which OIDC may claim it; the promotion ends every session and pending password action issued while it was external. Hybrid linking of an internal principal is unchanged.
 
 An invitation may carry the first enrollment of the principal it creates. An application's invitation by e-mail to a
 membership role declared external, for a mailbox no principal holds, creates nothing when it is sent. When the
@@ -100,7 +102,9 @@ principal, a disabled one or one whose password is disabled included; such a mai
 to sign out or use another browser profile, so the new account never replaces a session unnoticed. It needs
 password authentication and e-mail to be enabled, and IAM never creates a mailbox the organization names (a bootstrap
 admin, or one the human-admission allowlist names by address or domain; `*` names nobody) this way: the invitation is
-refused when it is sent.
+refused when it is sent. Where the installation lets people sign in by e-mail
+([ADR-0102](0102-an-e-mail-signs-a-person-in.md)), the same invitation creates the principal with that method's permission
+in place of a password, and asks for none.
 
 The existing bootstrap-admin email list grants authorization only after identity is proven, and never to an external principal. When mail is available, control of a configured bootstrap address may complete the first password enrollment. Without mail, the existing provisioning bearer authorizes the first explicit enrollment; there is no persistent bootstrap password.
 
@@ -119,6 +123,8 @@ principal that holds none and has never signed in, checked when the password is 
 - Password enrollment and reset share one security path, which reduces special cases but makes action-token correctness and throttling load-bearing.
 - Manual delivery remains operationally weaker than email delivery because the administrator must choose another secure channel, but it does not weaken token or password storage.
 - Adding another human method extends the capability set rather than multiplying combined modes.
+- A release that does not know `OIDC_REQUIRED_CLAIMS` ignores it, so the check is on only once IAM runs one that does. On
+  Cloudflare that takes a raised `fabrika.ref` and then `platform init`, which refreshes the workflow that passes it.
 - A password login costs one Argon2id derivation, and its first login after the upgrade a second one for the rehash:
   about 45 ms of CPU each in workerd on a current laptop. A Worker on the Free plan (10 ms of CPU per request) cannot
   sign anyone in with a password; the platform already needs the Paid plan, whose default limit is 30 s

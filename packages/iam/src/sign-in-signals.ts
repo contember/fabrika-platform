@@ -21,6 +21,7 @@ export const COUNTED_LOGIN_REFUSALS: Readonly<Record<LoginRefusal, 'account' | '
 	oidc_invalid_state: null,
 	oidc_code_exchange_failed: null,
 	oidc_invalid_id_token: null,
+	oidc_claim_mismatch: null,
 	oidc_not_admitted: null,
 	oidc_disabled: null,
 	oidc_unknown_principal: null,
@@ -29,6 +30,13 @@ export const COUNTED_LOGIN_REFUSALS: Readonly<Record<LoginRefusal, 'account' | '
 	second_factor_invalid: 'installation',
 	second_factor_throttled: 'installation',
 	second_factor_expired: null,
+	email_code_invalid: 'account',
+	email_code_throttled: 'account',
+	// 32 random bytes nobody guesses: a used, replaced or old link.
+	email_link_invalid: null,
+	email_sign_in_ended: null,
+	email_start_throttled: null,
+	email_send_failed: null,
 }
 
 /**

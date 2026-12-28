@@ -11,6 +11,7 @@ import {
 	DEPLOY_FAILED_CODE,
 	DEPLOY_NOT_STARTED_CODE,
 	MIGRATION_FAILED_CODE,
+	NO_PROGRESS_CODE,
 	type OpsTarget,
 	recordedMaintenance,
 	REHEARSAL_FAILED_CODE,
@@ -479,6 +480,51 @@ for (const backend of backends) {
 			expect(fake.ledger.map((row) => row.name)).toEqual([FIRST, SECOND])
 			expect(await b.repositories.dataOperations.get(stuck?.id ?? '')).toMatchObject({ state: 'succeeded', step: 'open', generation: 4 })
 			expect(await recordedMaintenance(b, TARGET)).toBe('open')
+		})
+
+		for (const step of ['backup', 'verify'] as const) {
+			test(`a migration whose ${step} step is never answered is opened past after twelve passes, and the next deploy migrates`, async () => {
+				const { b, fake, state, deps, run, deployFirst, operations } = await open()
+				await deployFirst()
+				state.deploys.length = 0
+				state.migrations = [FIRST, SECOND]
+				fake.fault = (sent) =>
+					(step === 'backup' ? sent.op === 'export' && sent.step === 'part' : sent.op === 'import' && sent.step === 'verify') ? 'down' : undefined
+				const second = await run()
+				// Its deploy failed already, so a backup finished later would start none.
+				expect(await executeDeploy(deps(), { runId: second })).toEqual({ runId: second, status: 'failed' })
+				const [stuck] = await operations()
+				expect(stuck).toMatchObject({ kind: 'migrate', state: 'running', step })
+				const pass = () => runBackupSchedule({ repositories: b.repositories, lock: new SqlDeployLocks(b.db), ops: fake, provider: deps().provider })
+				for (let passes = 1; passes <= 12; passes++) {
+					await pass()
+					expect(await operations()).toMatchObject([{ id: stuck?.id, state: 'running', step, stalled_passes: passes }])
+				}
+				expect(await recordedMaintenance(b, TARGET)).toBe('unsettled')
+				await pass()
+				expect(await operations()).toMatchObject([
+					{ kind: 'recovery', state: 'succeeded', actor: 'schedule', target_mode: 'open' },
+					{ id: stuck?.id, state: 'failed', error_code: NO_PROGRESS_CODE },
+				])
+				expect(state.deploys).toEqual([])
+				expect(fake.ledger.map((row) => row.name)).toEqual([FIRST])
+				expect(await recordedMaintenance(b, TARGET)).toBe('open')
+				fake.fault = () => undefined
+				const third = await run()
+				expect(await executeDeploy(deps(), { runId: third })).toEqual({ runId: third, status: 'succeeded' })
+				expect(fake.ledger.map((row) => row.name)).toEqual([FIRST, SECOND])
+			})
+		}
+
+		test('a migration past its backup is not counted, however long its new version does not answer', async () => {
+			const { b, fake, state, deps, run, deployFirst, operations } = await open()
+			await deployFirst()
+			state.migrations = [FIRST, SECOND]
+			fake.fault = (sent) => sent.op === 'migrate' ? 'down' : undefined
+			await executeDeploy(deps(), { runId: await run() })
+			const pass = () => runBackupSchedule({ repositories: b.repositories, lock: new SqlDeployLocks(b.db), ops: fake, provider: deps().provider })
+			for (let passes = 0; passes < 14; passes++) await pass()
+			expect(await operations()).toMatchObject([{ kind: 'migrate', state: 'running', step: 'migrate', stalled_passes: 0 }])
 		})
 
 		test('no pending migration, an older release or no domain: a plain deploy as before', async () => {

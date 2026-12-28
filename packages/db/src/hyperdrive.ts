@@ -319,8 +319,8 @@ function typedParameters(connection: HyperdriveConnection, parameters: readonly 
 }
 
 /**
- * The reserved connection with every statement unprepared, its numbers typed and its array columns decoded as Bun.SQL
- * does. Once the connection closed, every statement is refused and the release does nothing (`Reservation`).
+ * The reserved connection with every statement unprepared, its numbers typed, its rows from the first and its array
+ * columns decoded as Bun.SQL does. Once the connection closed, every statement is refused and the release does nothing (`Reservation`).
  */
 function unprepared(reservation: Reservation<HyperdriveConnection>): PostgresJSReservedSql {
 	const { connection } = reservation
@@ -329,6 +329,7 @@ function unprepared(reservation: Reservation<HyperdriveConnection>): PostgresJSR
 		unsafe: (query, parameters, queryOptions) => {
 			const pending = connection.unsafe(query, typedParameters(connection, parameters), { ...queryOptions, prepare: false })
 			const decoded = reservation.run(pending).then((result) => {
+				dropMissing(result)
 				decodeArrays(result)
 				return result
 			})
@@ -337,6 +338,22 @@ function unprepared(reservation: Reservation<HyperdriveConnection>): PostgresJSR
 			Object.defineProperty(wrapped, 'state', { get: () => pending.state })
 			return wrapped
 		},
+	}
+}
+
+/**
+ * Takes out, in place, the places that a statement before this one left empty at its start: postgres.js (3.4) counts the
+ * rows it got on a connection until the server says that their statement is done, and never forgets those of one that
+ * failed after its first rows. A message of several statements answers a result for each.
+ */
+function dropMissing(result: unknown): void {
+	if (!Array.isArray(result) || result.length === 0) return
+	let first = 0
+	while (first < result.length && !(first in result)) first++
+	if (first > 0) result.splice(0, first)
+	for (const one of result) {
+		if (!Array.isArray(one)) return
+		dropMissing(one)
 	}
 }
 

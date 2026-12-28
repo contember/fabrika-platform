@@ -80,7 +80,8 @@ export async function rangeWorld(bucket: Bucket): Promise<RangeWorld> {
 					const meta = await files.find(id)
 					if (meta === null) throw new Error('the file has no row')
 					const reference = fileReference(meta, work.holder, true, false)
-					const answer = await kinds.download(work, 'api.media.recording', kind, reference, new Request('https://app.test/', { method, headers }))
+					const request = new Request('https://app.test/', { method, headers })
+					const answer = await kinds.download(work, 'api.media.recording', kind, reference, request, (run) => run(undefined))
 					return answer instanceof FileDownload ? fileResponse(answer, []) : answer
 				},
 			}

@@ -12,13 +12,16 @@
 import {
 	FABRIKA_HOP_HEADERS,
 	IAM_PROXY_SECRET_VARIABLE,
+	LIVE_SOCKET_PATH,
 	LOCALE_COOKIE,
 	PROXY_SECRET_HEADER,
 	proxySecretVariable,
 	RELAY_STEP_HEADER,
+	VIA_HEADER,
 } from '@fabrika/auth-core'
 import {
 	CLIENT_ADDRESS_HEADER,
+	DECIDED_AT_HEADER,
 	DELEGATION_HEADER,
 	ENDPOINT_HEADER,
 	errorPage,
@@ -32,7 +35,16 @@ import type { BrandImage } from '@fabrika/proxy-core/brand'
 import { appFileTreatment, appHeaderPolicy, BASE_HEADER_POLICY, FILE_TREATMENT, type HeaderPolicy, NO_CSP_ORIGINS } from '@fabrika/proxy-core/headers'
 import type { ContractProxyApp, InstallationProxyApp, ProxyApp, ProxyManifest } from '@fabrika/proxy-core/manifest'
 import { describe, expect, test } from 'bun:test'
-import { anonymousRow, endpointRow, installationAppWith, installationRow, protocolRow, serviceRow } from '../../../proxy-core/src/__tests__/helpers'
+import {
+	anonymousRow,
+	contractAppWith,
+	endpointRow,
+	installationAppWith,
+	installationRow,
+	protocolRow,
+	serviceRow,
+} from '../../../proxy-core/src/__tests__/helpers'
+import { ROWS, TOOLS } from '../../../proxy-core/src/__tests__/mcp-helpers'
 import {
 	buildCaddyConfig,
 	type CaddyBuildOptions,
@@ -287,8 +299,10 @@ describe('the per-app chain is fail-closed by construction', () => {
 							CLIENT_ADDRESS_HEADER,
 							ENDPOINT_HEADER,
 							DELEGATION_HEADER,
+							DECIDED_AT_HEADER,
 							PROXY_SECRET_HEADER,
 							RELAY_STEP_HEADER,
+							VIA_HEADER,
 							REQUEST_ID_HEADER,
 							...UNTRUSTED_FORWARD_HEADERS,
 						],
@@ -600,8 +614,8 @@ describe('a contract app — the endpoint table', () => {
 		expect(first.request?.delete).toContain(DELEGATION_HEADER)
 	})
 
-	test('the endpoint and the delegation grant are copied back only from a 2xx, and only when set', () => {
-		for (const header of [ENDPOINT_HEADER, DELEGATION_HEADER]) {
+	test('the endpoint, the delegation grant and the time of the decision are copied back only from a 2xx, and only when set', () => {
+		for (const header of [ENDPOINT_HEADER, DELEGATION_HEADER, DECIDED_AT_HEADER]) {
 			expect(copies).toContainEqual({
 				match: [{ not: [{ vars: { [placeholder(header)]: [''] } }] }],
 				handle: [{ handler: 'headers', request: { set: { [header]: [placeholder(header)] } } }],
@@ -756,6 +770,15 @@ describe('access-log redaction', () => {
 		const pattern = new RegExp(uriRedactionPattern(), 'g')
 		expect('/api/source/callback?state=CAPABILITY&code=CODE'.replace(pattern, 'REDACTED')).not.toContain('CAPABILITY')
 		expect('https://github.com/apps/example/installations/new?state=CAPABILITY'.replace(pattern, 'REDACTED')).not.toContain('CAPABILITY')
+	})
+
+	test('the organization a person signs in from is redacted on the way to the provider and back', () => {
+		const pattern = new RegExp(uriRedactionPattern(), 'g')
+		expect('https://idp.example/authorize?client_id=c&hd=org.example&scope=openid'.replace(pattern, 'REDACTED'))
+			.toBe('https://idp.example/authorize?client_id=cREDACTED&scope=openid')
+		expect('/auth/callback?state=S&code=C&hd=org.example'.replace(pattern, 'REDACTED')).not.toContain('org.example')
+		// Only a parameter of exactly that name.
+		expect('/videos?quality=hd&uhd=1'.replace(pattern, 'REDACTED')).toBe('/videos?quality=hd&uhd=1')
 	})
 
 	test('a Location is filtered with the same pattern, and covers the login bounce', () => {
@@ -990,6 +1013,33 @@ describe('a contract app — the response headers', () => {
 		})
 	})
 
+	test('a live row gets the one route whose 101 keeps the headers of its handshake (ADR-0105)', () => {
+		const live = endpointRow({
+			id: '__fabrika.live.socket',
+			kind: 'live',
+			method: 'GET',
+			path: LIVE_SOCKET_PATH,
+			callers: ['human'],
+			requirement: { kind: 'member' },
+			admission: null,
+		})
+		const stepsOf = (endpoints: ContractProxyApp['endpoints']) =>
+			rawSubrouteOf(defined(buildCaddyConfig({ apps: [{ ...contract, endpoints }] }, OPTIONS).apps.http.servers['proxy']?.routes[0])).routes
+		const without = stepsOf([download])
+		const withLive = stepsOf([download, live])
+		const route = withLive[without.length - 2]
+		expect(route?.match).toEqual([{ header: { [ENDPOINT_HEADER]: ['__fabrika.live.socket@*'] } }])
+		expect(route?.terminal).toBe(true)
+		const answer = { set: policyValues(policy), delete: REMOVED }
+		expect(route?.handle.slice(0, 2)).toEqual([
+			{ handler: 'headers', response: { require: { status_code: [100, 102, 103] }, delete: ['*'] } },
+			{ handler: 'headers', response: { require: { status_code: [101] }, ...answer } },
+		])
+		expect(upstreamOf(route).headers).toEqual({ request: defined(upstreamOf(without.at(-1)).headers?.request), response: answer })
+		// Every other route is what it is without the row, so a 101 of any other endpoint still loses its headers.
+		expect(withLive.filter((step) => step !== route)).toEqual(without)
+	})
+
 	test('an app without a download endpoint has no file route', () => {
 		const plain = buildCaddyConfig({ apps: [{ ...contract, endpoints: [] }] }, OPTIONS).apps.http.servers['proxy']?.routes ?? []
 		const steps = rawSubrouteOf(defined(plain[0])).routes
@@ -1136,5 +1186,39 @@ describe('a suspended environment', () => {
 		expect(JSON.stringify(routes[0])).not.toContain('reverse_proxy')
 		expect(JSON.stringify(config)).not.toContain('notesprod:3000')
 		expect(upstreamOf(subrouteOf(routes[1] ?? { handle: [] }).routes.at(-1)).upstreams).toEqual([{ dial: 'notesstage:3000' }])
+	})
+})
+
+describe("an application's tools (ADR-0109)", () => {
+	const notes = contractAppWith(ROWS, [], { id: 'notes@prod', mcp: TOOLS })
+	const stepsOf = (app: ProxyApp): CaddyRoute[] => {
+		const route = buildCaddyConfig({ apps: [app] }, OPTIONS).apps.http.servers['proxy']?.routes[0]
+		if (route === undefined) throw new Error('expected an app route')
+		return subrouteOf(route).routes
+	}
+
+	const isToolsRoute = (step: CaddyRoute): boolean => step.match?.some((matcher) => 'path' in matcher && matcher.path?.[0] === '/mcp') ?? false
+
+	test('go to the auth service with the method and the body, after the strip and before forward_auth, and never on to the app', () => {
+		const steps = stepsOf(notes)
+		const at = steps.findIndex(isToolsRoute)
+		expect(at).toBeGreaterThan(1)
+		expect(steps[at]?.terminal).toBe(true)
+		const handler = proxyHandler(steps[at])
+		expect(handler.rewrite).toEqual({ uri: '/mcp?app=notes%40prod' })
+		expect(handler.handle_response).toBeUndefined()
+		expect(handler.headers?.request?.set).toEqual({
+			'X-Forwarded-Method': ['{http.request.method}'],
+			'X-Forwarded-Uri': ['{http.request.uri}'],
+		})
+		expect(proxyHandler(steps[at + 1]).rewrite?.uri).toStartWith('/verify')
+	})
+
+	test('keep the path of an environment that serves none of them, and change nothing else of the config', () => {
+		const { mcp: _mcp, ...without } = notes
+		const steps = stepsOf(notes)
+		expect(stepsOf({ ...notes, mcp: { tools: [] } })).toEqual(steps)
+		expect(steps.filter((step) => !isToolsRoute(step))).toEqual(stepsOf(without))
+		expect(steps.filter(isToolsRoute)).toHaveLength(1)
 	})
 })

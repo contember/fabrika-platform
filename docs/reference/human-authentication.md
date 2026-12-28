@@ -1,7 +1,8 @@
 # Human authentication
 
 IAM composes OIDC and password authentication as independent capabilities. The
-combination is derived from two switches; there is no separate hybrid mode.
+combination is derived from two switches; there is no separate hybrid mode. A third
+method, [an e-mailed link or code](#signing-in-by-e-mail), stands beside either.
 
 | OIDC | Password | Login behavior                                                 |
 | ---- | -------- | -------------------------------------------------------------- |
@@ -45,6 +46,93 @@ fail-closed. Password login never self-provisions, so it does not consult the li
 Enabling an email sender does not enable password login, and enabling password
 login does not provision a credential for any user.
 
+## Admitting one organization's accounts
+
+The allowlist above reads the address only, and only for a person IAM does not know yet. An address does not say which
+organization an account belongs to: a Google account can be opened on a company's address outside its Workspace, and
+closing the Workspace account does not close that one. Providers that host many organizations therefore name it in a
+claim of its own and ask for that one to be checked: Google
+[`hd`](https://developers.google.com/identity/openid-connect/openid-connect#id_token-hd), Microsoft Entra ID `tid`.
+
+`OIDC_REQUIRED_CLAIMS` names the claims a sign-in must carry, as a JSON object from a top-level claim to its allowed
+value, or to a list of 1 to 20:
+
+| Value                                            | Who signs in                                      |
+| ------------------------------------------------ | ------------------------------------------------- |
+| `{"hd":"example.com"}`                           | accounts of the Google organization `example.com` |
+| `{"hd":["example.com","example.org"]}`           | accounts of either organization                   |
+| `{"tid":"11111111-2222-3333-4444-555555555555"}` | accounts of one Entra ID tenant                   |
+
+- IAM compares the claims of the id_token it verified, never the address or a parameter of the URL. The claim must be a
+  string equal to an allowed value, case included. Every claim named must match.
+- It holds for **every** OIDC sign-in: a new person, one IAM knows, an invited one and a bootstrap administrator. The
+  allowlist still decides who may self-provision.
+- An account without the claim, or with another value, gets a 403 that offers the same sign-in with another account.
+  `auth_log` records the reason `oidc_claim_mismatch`, without the claim's value, and the proxy's access log redacts the
+  `hd` parameter of the URLs on the way to the provider and back.
+- With `hd` required to be one value, IAM also sends it to the provider, which then offers that organization's accounts
+  first. That is a convenience, not the check. With several values it sends none.
+- Unset or empty, nothing is checked. Anything IAM cannot read stops its start (on Cloudflare the deploy): text that is
+  no JSON, an empty object, a value of another shape, and `sub`, `iss`, `aud`, `exp` or `email`, which IAM checks itself.
+
+Password sign-in is not affected; turn it off, or give nobody a password, where only the organization's accounts may
+sign in.
+
+**Sessions already open are not checked again.** They end at the cap below at the latest. To end one sooner, sign the
+person out in the console. A sign-in that waits for its second factor is no session yet: when the required
+claims changed since it proved its first factor, it is refused as expired and the person starts again.
+
+**A person who signed in with another account before the claims were required is locked out, with the right account
+too.** IAM links a person to the provider's subject at the first sign-in, not to the address. When Alice signed in with a
+private account opened on `alice@example.com`, that account now gets the 403 of a missing claim. Her account in the
+organization has the same address and another subject, so IAM refuses it as well: a 403, and `oidc_unknown_principal` in
+`auth_log`. IAM does this on purpose, since a new subject on a known address may be another person, and no operation of
+the console moves a person to another subject
+([backlog 342](../backlog/342-an-administrator-cannot-link-a-person-to-another-account-of-the-provider.md)). What an
+installation administrator can do today:
+
+1. Look for `oidc_unknown_principal` in `auth_log`, and make sure that the person really holds the organization's account.
+2. Note the person's grants, disable the account in the console and erase it, which IAM allows six minutes later.
+3. Invite the same address again and give the grants back. The next sign-in links the organization's account.
+
+The person is then a new principal with a new id: sessions, keys and second factors are gone, keys they issued for
+others are revoked, invitations they sent are deleted, and what applications recorded under the old id stays under it. An address in `IAM_BOOTSTRAP_ADMINS`
+cannot be erased while it is listed there, and nobody erases their own account, so keep a second administrator who can
+sign in. Where password sign-in is on, the person can also go on with a password. To avoid all of this, require the claims
+before anybody signs in.
+
+Where it is set:
+
+- **Cloudflare:** `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` in the environment of `platform init`, which writes it as a variable
+  of the account's GitHub Environment; the workflow passes it to IAM's deploy. An installation from before it needs two
+  steps, in this order: raise `fabrika.ref` to a release that reads the variable, because an older one ignores it, then
+  re-run `platform init` with that release's CLI and the variable set, because the older workflow does not pass it. Read
+  [what a re-run writes](release-process.md#deployment-boundary) first: it needs the installer env file. A later `init`
+  without the variable keeps what the Environment holds, and stops where an earlier run saved another value on the
+  operator's machine: name the claims for that run. To require none again, delete the variable from the Environment and
+  its line from the installer env file, and re-run the workflow.
+- **Zerops:** `platform install` takes the same variable. Later, set `OIDC_REQUIRED_CLAIMS` on the `iam` service and
+  restart it, as for the other `OIDC_*` names.
+- **AWS, Google Cloud, Azure:** `platform install` takes the same variable; the provider's guide says how to change how
+  people sign in later.
+
+**No run takes the claims away by leaving the variable out.** On Google Cloud, where `install` runs again to change the
+installation's choices, and on Azure, where it goes on with an install that stopped before its services, a run that names
+none is refused, `--yes` or not, until `--remove-oidc-required-claims` says that they go. On AWS an install that stopped
+keeps the claims its first run wrote, also when a later run names others; change or delete the parameter by hand and run
+`platform upgrade`. On Zerops `install` runs once, and no later command writes or removes the variable. Cloudflare's
+`init` keeps what the Environment holds, as above.
+
+On a Bun runtime the name is `OIDC_REQUIRED_CLAIMS`, without the prefix: IAM refuses to start with the prefixed one,
+because a check that is silently off would look like one that is on. A release from before this check ignores the
+variable, so after a rollback nothing checks the claims; where the provider can restrict its client to the organization
+as well (Google's "Internal" user type), keep that on.
+
+**To verify it**, sign in once with an account of the organization and once with a private account whose address the
+allowlist admits. The second must get the 403, and `auth_log` the reason `oidc_claim_mismatch`. A provider that refuses
+the private account itself, as Google does for an "Internal" client, never sends IAM its token, so that refusal says
+nothing about this check: verify it before the client is restricted, or on an installation whose client is not.
+
 ## How long an OIDC login lasts
 
 An organization blocks a person at its identity provider, so IAM asks the provider
@@ -70,6 +158,158 @@ Cloudflare, a deploy variable of IAM's Worker (`pipeline.vars` in
 installer writes it. IAM reads it at boot, so a change takes effect when `iam` restarts
 or redeploys.
 
+## Signing in by e-mail
+
+A person asks for a message and signs in with its link or its eight-digit code
+([ADR-0102](../decisions/0102-an-e-mail-signs-a-person-in.md)). It is for people who come rarely and would forget a
+password, and it is off by default.
+
+### Turning it on
+
+| Variable of the installation        | Default    | Meaning                                                                                                    |
+| ----------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------- |
+| `FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED` | `false`    | `true` turns the method on. IAM refuses to boot without an e-mail provider, and without OIDC or passwords. |
+| `FABRIKA_IAM_EMAIL_SIGN_IN_FOR`     | `external` | `everyone` includes people of the organization.                                                            |
+| `FABRIKA_IAM_EMAIL_SESSION_DAYS`    | `90`       | How long a session lasts after the person's last visit, 1 to 365 whole days.                               |
+
+A new installation gets it from `--auth-methods`: `password,email`, `oidc,email` or `oidc,password,email`. `email` alone is
+refused, and so is `email` without a mail provider. The other two variables have no flag. IAM reads all three at boot, and a
+value it does not know fails the boot.
+
+On an installation that runs, turn it on where the next upgrade keeps it:
+
+- **Cloudflare:** run `platform init` again with `email` in `--auth-methods` and the other two variables in its environment;
+  it also brings a workflow that passes them. A bump of `fabrika.ref` keeps the choice. Every `init` writes all three
+  variables to the GitHub Environment, over a change by hand too: one left out goes back to its default, and `init` says
+  whom the method serves before it asks. Read [what a re-run writes](release-process.md#deployment-boundary) first.
+- **Zerops:** set the variables on the `iam` service and restart it. `platform deploy` and `platform upgrade` neither write
+  nor remove them.
+- **Azure:** add the variables to the values of `iam` in the `bringUp` of the installation's record, the secret
+  `installation-record` in the setup's key vault, and run `platform upgrade`. A variable changed on the container app is
+  overwritten by the next upgrade.
+- **Google Cloud:** run `platform install` again, naming every choice, with `email` in `--auth-methods` and the other two
+  variables in its environment. It keeps the choices in the installation's secret, which every upgrade applies again, over
+  a change of the Deployment by hand; what a later `install` leaves out goes back to its default.
+- **AWS:** write the variables as parameters under `/fabrika/platform/iam/` and run `platform upgrade`, which starts IAM with
+  them and never changes them. An `install` that is run again after it stopped keeps the parameters its first run wrote,
+  also when it names others: change or delete them by hand.
+
+Turning the method on lets nobody in by itself. Each person needs a permission of their own
+(`principals.email_sign_in_at`), as with a password. A person an [invitation](#an-invitation-that-creates-its-principal)
+creates while the method is on has it. Turning the method off, or narrowing it to external people, ends the sessions it
+opened at their next use; the permissions stay for when it is on again. A person whom "Enter" created has no password,
+and "forgot password" sends them nothing: while the method is off, only an administrator can let them in, with a password
+setup link. A person loses the permission, with their sign-ins by mail and the messages still open, when the identity
+provider names another mailbox for them and when they are promoted from external to internal.
+
+### What an administrator does
+
+- **Settings → Sign-in by e-mail** says whether the method is on, for whom and for how long, how many people may use it,
+  and lets every external person use it at once. The administrator confirms how many there are; if the number changed
+  meanwhile, nobody gets it and the page asks again. It is an installation administrator's.
+- **A person's Sign-in tab** allows the method and withdraws it. Withdrawing ends the person's sign-ins of this method,
+  their application sessions, the messages still open and a sign-in that waits for its second factor, and nothing else.
+  Allowing it again revives none of them. It works with the method off too. Inviting a person can allow it from the
+  start.
+- **"Send sign-in link"** mails a person a link nobody asked for, 5 in 15 minutes to one person. It works like the one they
+  ask for, without a code, because no browser waits for one. It lands in an application the person has access to, or in the
+  console. A newer one ends the one before; opened too late, it offers a new message.
+
+An administrator of one application's people does this for the people they administer. The administration API has the same as
+`emailSignIn.get`, `enable`, `disable`, `send` and `enableExternals`; each change and each mail is in the audit log
+(`iam.email_sign_in.*`).
+
+### What the person sees
+
+1. The sign-in page asks for an address, above the password form and the single sign-on button where those are on. A
+   browser the person signed in with before offers their address, masked, and "Use another address".
+2. The answer is always the same page: if IAM knows the address, a message is on its way. It has a field for the code.
+3. The message holds a link and a code. Both work once, for 15 minutes, and using one ends the other.
+4. The link opens a page of IAM with a button. The button signs in the browser it is pressed in, whichever that is.
+   In a browser that did not ask, the page also says which browser asked and when, and shows the code for it: an
+   installed web app on a phone has its own cookies, and a link never opens in it.
+5. The sign-in lands on the page of the application the person came from. A login that browser already held, theirs or
+   somebody else's, ends with it; the link's page says so, and whose it is, before the button.
+
+Opening the link, and the page reading what it is, change nothing, so a mail scanner cannot spend it. The page needs
+JavaScript to read the link; without it the person types the code.
+
+"This is not my computer" makes a sign-in of 8 hours in cookies that end with the browser, and the browser is not
+remembered. Every page that asks for a message or opens a sign-in offers it, except where the browser is already known.
+
+### Who gets what message
+
+| The address belongs to                                                       | Message                                     |
+| ---------------------------------------------------------------------------- | ------------------------------------------- |
+| a person the method is on for                                                | the link and the code                       |
+| a person who signs in another way (internal under `external`, not permitted) | which way they sign in, no link and no code |
+| nobody, with an open invitation that would create them                       | the invitation again, with a new link       |
+| nobody else, or a disabled person                                            | none                                        |
+
+The invitation sent again is the one of the application the person came from, else the newest. Its earlier link stops
+working, unless the message could not be sent, and it lasts as long as it had left. The mail counts to the address'
+limits like a sign-in mail.
+
+The page never says which it was, and neither does the time it takes. Who the address belongs to is looked up after
+the answer. An administrator sees a message that could not be sent as `email_send_failed` in the sign-in log.
+
+An application words the subject and an introduction as `signIn` in its `mail` ([below](#language-and-the-application)).
+The link, the code, how long they last and the advice to read the code to nobody are IAM's words, in every message.
+
+### Limits
+
+| What                                                   | Limit                                                                          |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| messages to one address                                | 5 in 15 minutes, 20 a day, 5 of them for one client address                    |
+| requests from one client address                       | 30 in 15 minutes                                                               |
+| requests of all clients whose address IAM does not see | 300 in 15 minutes                                                              |
+| messages of the installation                           | 1000 in 15 minutes, limits of one's own aside                                  |
+| wrong codes                                            | 5 for one message, 20 a day for one address, 100 a day from one client address |
+
+Over a limit the page is the same and no message goes out; the last one sent still works. The refusal lasts 15 minutes
+from the first refused request, however often the person asks meanwhile, and a day's limit then refuses until its day is
+over. Strangers who use up an address' limits do not lock its owner out: a browser the person signed in with before has
+limits of its own, and so does asking for a message from an invitation's link, or from a sign-in link that arrived in
+the last day. Used-up codes never close the link, and their page looks like the one after a wrong code. Refused codes
+count towards the unusual sign-in activity an administrator sees.
+
+Which clients IAM sees is the installation's `CLIENT_ADDRESS_HEADER`. Without it no limit of one client address applies,
+so one client can use up the day's messages and codes of an address.
+
+### How long it lasts
+
+A session ends `FABRIKA_IAM_EMAIL_SESSION_DAYS` after the person last used an application, and 365 days after the
+sign-in whatever happens. IAM moves the end at most once a day (twice with a setting of one day), when an application's
+proxy renews its token; the same write records the day of the last use, for every method. A lower value counts for the
+sessions that exist too, at their next use. A confirmed second factor is asked for after the link and after the code.
+
+"Sign out everywhere", also where an application asks for it (`signsOut`), disabling the person and moving their mailbox
+end the messages already sent, and a sign-in that still waits for its second factor. An identity provider moves the
+mailbox over SCIM, or at a sign-in that names another address; the permission then goes with the old one. It goes too,
+with the sign-ins by mail, when another account holds the new address: the person keeps the old one, SCIM is answered
+409, and the audit log says `iam.email_sign_in.disable` with the cause `mailbox_move_refused`.
+
+## Where a person is signed in
+
+IAM's account page (`/auth/account`, the section `#sign-ins`) lists the person's own logins that still work, whatever the
+method, the one the page is open in first:
+
+- the browser and its system, as IAM read them from the `User-Agent` at sign-in ("Safari, iPhone"); a sign-in from before
+  IAM recorded them says "Unknown device";
+- the country, from Cloudflare's word about the request. Elsewhere IAM has no source for it and shows none. The address
+  is never shown;
+- when the person signed in and the day they last used an application under it. The day is written at most once in 24 hours,
+  so a sign-in from before that was recorded says so.
+
+The person signs out one, all the others, or all of them. Each ends its application sessions and the command-line and agent
+connections approved under it. "All the others" and "everywhere" also end the sign-in mails already sent and every sign-in
+that waits for its second factor. The page names nobody else's sign-ins, and a post with an id that is none of the
+person's live ones, another person's included, answers that the sign-in had already ended. The page shows at most 50; "all
+the others" ends the ones it does not show too.
+
+An application links the page with its own id (`/auth/account?app=<app>`): the page then speaks the person's language, else
+the application's, and offers a way back to it.
+
 ## Two-step sign-in for administrators
 
 An administrator can add a second factor: a time-based code from an authenticator app (TOTP, RFC 6238: HMAC-SHA1,
@@ -88,6 +328,7 @@ in `issueSession` (`auth/sessions.ts`), so it covers every way a person signs in
 
 - a password;
 - an OIDC callback;
+- an e-mailed link or code;
 - a completed password setup or reset link;
 - an invitation that creates the person.
 
@@ -100,6 +341,19 @@ The pending sign-in rides in a signed cookie, `__Host-fabrika_second_factor` (au
 for 5 minutes. After that the person signs in again. The code form is `POST /auth/second-factor`. A code is accepted
 within one step either side of now, and only once: IAM keeps the last accepted step, and refuses that step and every
 earlier one.
+
+A pending sign-in ends when the account changes under it, whichever way it began. The changes are:
+
+- a sign-out from every session, or from every other one, also where an application asks for it;
+- a new, reset or switched-off password, or a removed second factor;
+- a disabled account, or a person enabled by provisioning;
+- a mailbox moved by the identity provider. The sign-in that brought the new address goes on;
+- an external person made internal.
+
+The person then starts again. IAM checks before it takes the code, so a code entered on the old page is not spent, unless
+the change came in that very moment. IAM decides by `principals.sign_in_revision`, a number each of these changes raises:
+the pending sign-in carries the number its first step saw, and the session is written only while the account still has it.
+A sign-in by e-mail also ends with its message (above). Two sign-ins pending at once do not end each other.
 
 **Wrong codes** are counted per account. The sixth code from the app within 15 minutes is refused, and so is every
 code from the app for the next 15 minutes, a valid one included. A recovery code is neither counted nor blocked: at 80
@@ -248,6 +502,16 @@ completed password enrollment activates an invited user. Services are active at
 creation. Browser sessions record whether OIDC or password created them.
 Replacing or disabling a password revokes password sessions only; valid OIDC
 sessions remain active.
+
+When the identity provider names another address for a person, at an OIDC sign-in
+or over SCIM, IAM ends their other sessions and their open enrollment and reset
+links, and switches a `pending` or `enabled` password state to `disabled`, except
+at a sign-in of [an administrator named by both addresses](#first-administrator),
+whom SCIM does not manage. Grants
+stay, and so does the sign-in that brought the address. Another spelling of the
+same address changes only the label. An address another person holds moves
+nothing: a sign-in goes on under the old one, and a SCIM write is refused. An
+administrator can issue a new enrollment.
 
 An operator lists and revokes a principal's sessions from the Access plane
 (`sessions.list` / `sessions.revoke` / `sessions.revokeAll`). Revoking an IAM session
@@ -500,14 +764,11 @@ A page takes its language from the first of these that names one IAM speaks:
    primary subtag (`uk-UA` is `uk`);
 6. the installation's default, `en`.
 
-An e-mail has no request, so it takes the person's language, else the
-application's, else the default; a forgot-password e-mail to a person without a
-language of their own is written in the language of the page that asked for it.
-An application that declares a language shows every page it showed before; only
-a language the person was given wins over it. An application that serves people
-of several languages either names each person's on their invitation or declares
-no `locale` and lets the browser choose. A stored value IAM no longer speaks
-counts as none.
+An e-mail has no request, so it takes the person's language, else the application's, else the default; a forgot-password
+or sign-in e-mail to a person without a language of their own is written in the language of the page that asked for it.
+An application that declares a language shows every page it showed before; only a language the person was given wins
+over it. An application that serves people of several languages either names each person's on their invitation or
+declares no `locale` and lets the browser choose. A stored value IAM no longer speaks counts as none.
 
 The sign-in an application's proxy starts names the language the application
 left for the browser on its own host: an application may set the host-only
@@ -531,12 +792,16 @@ on a browser where the person has not signed in yet, that page follows the
 application's or the browser's language.
 
 An application may also word IAM's e-mails itself with `mail` in its vocabulary:
-per message (`invitation`, `enrollment`, `reset`) and language, a one-line
+per message (`invitation`, `enrollment`, `reset`, `signIn`) and language, a one-line
 subject and a plain text with `{{name}}` placeholders from a closed set per
 message. The text must place `{{actionUrl}}`, the link IAM builds. IAM fills the
 placeholders, sends the text as filled, and builds the HTML part itself: the
 escaped text as paragraphs and its own button to the link. The checker refuses
 an unknown placeholder or a text without the link, and so does the reconcile.
+A `signIn` template differs: its text is an introduction of at most 1000
+characters before IAM's own link and code, it fills `{{displayName}}` alone, and
+it has no `html`. IAM leaves the introduction out where the application's name
+makes an address in it.
 IAM picks the template of the e-mail's language, the person's where it knows
 one, so an application that serves people of several languages words each of
 them. A message or a language without a template gets IAM's catalog wording.
@@ -579,7 +844,9 @@ An application invites an address to a membership role through IAM's
 2. Without an email sender there are no invitations (`invitations_disabled`).
    Assigning an existing principal by id still works.
 3. A `GET` renders the form without consuming anything; the page copies the
-   fragment into the same-origin `POST` form.
+   fragment into the same-origin `POST` form. Where people sign in by e-mail, the page
+   first asks IAM what the link is (`POST /auth/invitations/inspect`, which only
+   reads) and names who invites where.
 4. The `POST` needs an IAM session on IAM's host. Without one the page asks the
    person to sign in and open the link again, unless no principal holds the
    invited mailbox and nothing would create one (the invitation does not create
@@ -595,15 +862,19 @@ An application invites an address to a membership role through IAM's
 An invitation may name the invited person's company (`label`, at most 200
 characters on one line) and a personal message (at most 1000 characters of plain
 text). Both reach the e-mail, IAM's wording and an application's
-`{{companyLabel}}`/`{{message}}` alike, and are escaped in its HTML part. A
+`{{companyLabel}}`/`{{message}}` alike, and are escaped in its HTML part. It may
+name the person (`recipientName`, at most 100 characters on one line), whom the
+page of an invitation without a password greets; the account keeps its address as
+its label. An IAM older than this option refuses an invitation that carries it. A
 resend (`invitation.resend`) gives the open invitation a new link and a new
 7 days and mails it again; the earlier link stops working.
 
 IAM's e-mail says how the invited person accepts, as IAM can tell when it sends
-(`invitationAcceptance`): choose a password when the invitation creates its
-principal, sign in when a principal holds the mailbox or single sign-on would
-admit it, and otherwise that the address has no account here yet. Only the first
-promises a password. An application's own template is sent as written.
+(`invitationAcceptance`): press a button when the invitation creates a principal
+who signs in by e-mail, choose a password when it creates one with a password,
+sign in when a principal holds the mailbox or single sign-on would admit it, and
+otherwise that the address has no account here yet. Only the second promises a
+password. An application's own template is sent as written.
 
 An application that invites people who have no account yet declares their role
 `external` (below). Inviting a new mailbox to a role not declared external reaches
@@ -621,6 +892,20 @@ enabled password (same policy and verifier as enrollment), its grant, consumes
 the invitation and writes the records, in one transaction, then signs the
 browser in to IAM and lands it on the application, whose proxy completes the
 handoff. This enrollment lives as long as the invitation, 7 days (ADR-0020).
+
+**Where people sign in by e-mail** ([above](#signing-in-by-e-mail)) there is no password form, also when passwords
+are enabled beside it. The page greets the person, says who has access ready for them and where, and its button "Enter"
+does all of the above with the permission to sign in by e-mail in place of the password.
+
+- The link opens the door once. A second press, or the link of an invitation that expired, was cancelled or replaced,
+  offers a sign-in mail to the invited address instead, and signs nobody in.
+- An invitation to an address with an account signs nobody in either. The page offers the sign-in mail, and IAM accepts
+  the invitation when the person signs in from it, by the link or the code, after a second factor where they have one.
+  When it cannot be accepted any more, they are signed in and the page says why they have no new role.
+- In a browser signed in as somebody else the page offers to sign out and go on.
+- Accepting with an account that exists does not give it the permission to sign in by e-mail.
+
+For every invitation that creates its principal:
 
 - A mailbox some principal holds keeps the sign-in-and-accept steps above. An
   invitation never sets, replaces or re-enables an existing principal's
@@ -702,6 +987,10 @@ Without email, the existing `FABRIKA_IAM_PROVISIONING_KEY` bearer calls the IAM
 admin RPC to invite the first user and issue a manual enrollment link. The same
 path is used for later manual enrollment. Fabrika does not store or print a
 bootstrap password.
+
+When the identity provider changes an administrator's address and both the old and the new one are named here, the
+password stays, unlike for everyone else ([Per-user state](#per-user-state)); the other sessions and the open links end.
+So name the new address before the provider changes it: the authority follows the address too.
 
 ## First machine caller
 

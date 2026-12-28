@@ -85,6 +85,7 @@ describe('sidecar branch protection', () => {
 				repositoryExists: () => Promise.resolve(false),
 				run: () => Promise.resolve(),
 				probe: () => Promise.resolve(0),
+				capture: () => Promise.resolve(''),
 				protect: (repo) => {
 					calls.push(`protect ${repo}`)
 					return Promise.resolve({ applied: true, command: 'gh api …' })

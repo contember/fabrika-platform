@@ -4,7 +4,11 @@
 // Hyperdrive config over the runtime role. No checkout code runs here, and the provisioning URL reaches no sandbox, no
 // log line, no error and no Worker. Bun-only: the deploy half runs in the runner, never in a Worker.
 
+import type { ContractArtifact } from '@fabrika/auth-core'
+import { applicationSchema } from '@fabrika/db'
+import { postgresLiveTriggers } from '@fabrika/db/live-triggers'
 import { FRAMEWORK_MIGRATION_BUNDLE } from '@fabrika/db/migrations'
+import { contractLiveTables } from '@fabrika/db/tables'
 import type {
 	ApplicationRuntimeCredential,
 	PendingRetirement,
@@ -15,8 +19,9 @@ import type {
 	StandbyRetirement,
 	UnfinishedRotation,
 } from '@fabrika/platform-node'
-import { environmentDatabaseRoleNames, RETIRE_ACTIVITY_WINDOW_MS } from '@fabrika/platform-node/sql'
+import { environmentDatabaseRoleNames, loginSuffix, RETIRE_ACTIVITY_WINDOW_MS } from '@fabrika/platform-node/sql'
 import { findHyperdriveConfig, hyperdriveConfigUser, writeHyperdriveConfig } from './database'
+import { MIN_PROVISIONING_PASSWORD_LENGTH } from './provisioning-credential'
 import type { WorkerSecretsOptions } from './worker-secrets'
 
 /** What provisions the database: `@fabrika/platform-node` by default, a stand-in in tests. */
@@ -98,20 +103,14 @@ export interface ProvisionDatabaseInput {
 	readonly secret: string
 	readonly provisioningUrl: string | undefined
 	readonly migrations: DatabaseMigrations
+	/** The approved contract, whose live triggers the provisioning puts in place (ADR-0106). */
+	readonly contract: Pick<ContractArtifact, 'tables'>
 	readonly api: WorkerSecretsOptions
 	readonly provisioner: DatabaseProvisioner
 	readonly dryRun: boolean
 	readonly signal: AbortSignal
 	readonly log: (line: string) => void
 }
-
-/**
- * The shortest provisioning password the Cloudflare deployer accepts. Every role's password is
- * `HMAC-SHA-256(password, "fabrika-db-role:<role>")`, and the runtime role's reaches Hyperdrive: whoever reads one derived
- * password can test guesses of the provisioning password offline, so it must be long and random. Below 16 characters it
- * would also slip past the by-value leak check (`holdsProvisioningCredential`). Zerops generates its own and is not checked.
- */
-export const MIN_PROVISIONING_PASSWORD_LENGTH = 20
 
 const POSTGRES_SCHEMES: ReadonlySet<string> = new Set(['postgres:', 'postgresql:'])
 
@@ -164,11 +163,12 @@ export interface ProvisionedDatabase {
 
 /**
  * The runtime slot of the environment, by its role's name, that a Hyperdrive config logs in as with `user`; null for no
- * user or one of another role. The one place that reads a role from a login user.
+ * user or one of another role. The one place that reads a role from a login user, which carries `suffix` after the
+ * role's name on a service that routes by it (`loginSuffix`); another suffix is another database's role.
  */
-const slotOfUser = async (input: ProvisionDatabaseInput, user: string | null): Promise<string | null> => {
+const slotOfUser = async (input: ProvisionDatabaseInput, user: string | null, suffix: string): Promise<string | null> => {
 	const { runtime, standby } = await environmentDatabaseRoleNames(input.appId, input.roleScope)
-	return user === runtime || user === standby ? user : null
+	return [runtime, standby].find((role) => user === `${role}${suffix}`) ?? null
 }
 
 /**
@@ -204,11 +204,12 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 		)
 	}
 	assertProvisioningPasswordStrength(url, secret)
+	const suffix = loginSuffix(new URL(url), `the provisioning credential in \`${secret}\``)
 	signal.throwIfAborted()
 	const existing = await findHyperdriveConfig(input.api, name, signal)
 	const user = existing === null ? null : await hyperdriveConfigUser(input.api, { id: existing, name }, signal)
 	// Null when Cloudflare names no user, or one that is no slot of the environment (a config edited by hand).
-	const held = await slotOfUser(input, user)
+	const held = await slotOfUser(input, user, suffix)
 	if (existing !== null && held === null) {
 		const said = user === null
 			? `Cloudflare does not say which role the Hyperdrive config ${name} logs in as`
@@ -229,6 +230,10 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 		firstProvisioning: existing === null,
 		migrationsDirectory: input.migrations.app.directory,
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: framework },
+		liveTriggers: {
+			functions: postgresLiveTriggers(applicationSchema(input.appId), contractLiveTables(input.contract)),
+			log: (line) => log(`  ${line}`),
+		},
 		runtimePassword: existing === null ? 'reset' : 'keep',
 		...(held === null ? {} : { pooledRole: held }),
 		signal,

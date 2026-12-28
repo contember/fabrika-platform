@@ -5,6 +5,7 @@ import { CopyField } from '../../access/components/CopyField'
 import { SecretModal } from '../../access/components/SecretModal'
 import { api as iam } from '../../access/lib/api'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
+import { reloadable } from '../../components/Reloadable'
 import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { fmtDate } from '../../lib/format'
 
@@ -15,7 +16,7 @@ import { fmtDate } from '../../lib/format'
 export default createPage()
 	.loader(async () => ({ current: await iam.scim.get() }))
 	.route('/settings/provisioning')
-	.render(({ data, invalidate }) => (
+	.render(reloadable(({ data, invalidate }) => (
 		<>
 			<div className="page-head">
 				<SettingsBackLink />
@@ -26,7 +27,7 @@ export default createPage()
 			</div>
 			<ProvisioningEditor current={data.current} onChanged={invalidate} />
 		</>
-	))
+	)))
 
 type Pending = 'rotate' | 'revoke' | null
 
@@ -78,8 +79,10 @@ export function ProvisioningEditor({ current, onChanged }: { current: ScimSettin
 			</section>
 			{current.configured && (
 				<section className="danger-zone" aria-labelledby="provisioning-revoke">
-					<h2 id="provisioning-revoke">Remove the token</h2>
-					<p className="hint">The identity provider can no longer create, change or remove anyone. People already provisioned stay as they are.</p>
+					<div className="danger-zone-copy">
+						<h2 id="provisioning-revoke">Remove the token</h2>
+						<p>The identity provider can no longer create, change or remove anyone. People already provisioned stay as they are.</p>
+					</div>
 					<button type="button" className="danger" onClick={() => setPending('revoke')}>Remove token</button>
 				</section>
 			)}

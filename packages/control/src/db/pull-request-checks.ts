@@ -1,4 +1,4 @@
-import type { BlobStore, SqlDatabase } from '@fabrika/platform'
+import { type BlobStore, ID_SET, idSet, type SqlDatabase } from '@fabrika/platform'
 import { readAccessDocument, storeAccessDocument } from './runs'
 
 /** The access check posted on one pull request head for one environment and baseline. */
@@ -98,8 +98,8 @@ export class PullRequestAccessCheckRepository {
 		if (appIds.length === 0) return
 		await this.d1
 			.prepare(`UPDATE pull_request_access_checks SET shown_until = ?
-				WHERE app_id IN (${appIds.map(() => '?').join(', ')}) AND env = ? AND head_sha = ? AND shown_from IS NOT NULL AND shown_until IS NULL`)
-			.bind(this.now(), ...appIds, env, headSha)
+				WHERE app_id IN (${ID_SET}) AND env = ? AND head_sha = ? AND shown_from IS NOT NULL AND shown_until IS NULL`)
+			.bind(this.now(), idSet(appIds), env, headSha)
 			.run()
 	}
 

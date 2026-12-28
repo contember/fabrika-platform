@@ -62,7 +62,7 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [166](166-the-ui-kit-has-no-prop-or-token-for-common-layout-rules.md) — `DataTable`, `PageHeader` and `Checkbox` lack a prop, a wrapped column breaks inside words, and many layout rules read no token.
 - [167](167-a-mutations-mutate-is-new-every-render-and-the-screen-test-dom-empties-a-form.md) — `mutate` cannot drive an effect, and there is no `useQueries`.
 - [168](168-the-error-union-drops-the-refusals-type.md) — A failed challenge reads as any 400, and issue codes are dropped.
-- [169](169-app-dev-runs-no-cron-job-and-the-stand-in-iam-lists-no-invitation.md) — `app dev` runs cron jobs only from the seed or a `then` kick, and the stand-in IAM lists no open invitation.
+- [169](169-the-stand-in-iam-lists-no-invitation.md) — the stand-in IAM's `listMembers` lists no open invitation, under `app dev` and in the test kit.
 - [170](170-a-column-write-scoped-update-cannot-bump-the-version.md) — A raw UPDATE under a column's write action is refused when it also bumps `version`.
 - [172](172-a-list-of-values-cannot-show-each-values-last-sign-in.md) — A last sign-in per value needs one call per row and `members.manage`; needs a privacy decision.
 - [173](173-the-skills-test-recipes-leak-a-files-globals-and-render-outside-act.md) — The `fetch` stand-in recipe leaks under `--isolate`, and the screen example renders outside `act`.
@@ -76,7 +76,7 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [187](187-set-or-rotate-the-installation-mail-transport.md) — `fabrika platform mail` sets or rotates the installation's mail transport on IAM and Control and redeploys the environments that use it; today an application gets a change only at its next deploy.
 - [188](188-application-mail-review-follow-ups.md) — Application mail review follow-ups: two upgrade release notes, an IAM `delivery_failed` retry, and three `ctx.mail`/`then` runtime edges.
 - [189](189-cross-origin-endpoints-review-follow-ups.md) — Cross-origin endpoints review follow-ups: the `http://` host rule, `Vary: Origin` on every answer, a recorded release for a namespace proxy pin, and the preflight's request headers.
-- [192](192-a-signed-in-person-cannot-manage-their-own-account.md): No self-service password change or sign-in list; an IAM account page, after rewriting ADR-0020.
+- [192](192-a-signed-in-person-cannot-manage-their-own-account.md): No self-service password change; a section of IAM's account page, after rewriting ADR-0020.
 - [193](193-loose-ends-of-the-declared-surface.md): The legacy file marker, admission buckets, the platform rollback and other P2s of the surface revision.
 - [194](194-mail-relay-follow-ups.md): Mail relay follow-ups: maintenance and console edges, the sender's error mapping, expired keys' vault values, no final-failure answer to IAM or an application, and the sprint's end-to-end run.
 - [196](196-mcp-authoring-has-no-live-acceptance.md): MCP authoring's real connectors were exercised on a test installation; the full PR-to-production sequence is unrecorded, and four known limits remain.
@@ -114,7 +114,6 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [235](235-a-long-job-on-cloudflare-has-no-workflow-escape-hatch.md): A job that cannot chunk through claims has no form on Cloudflare; a contract-declared Workflow generated into the entry.
 - [237](237-application-object-waves-4-7-follow-ups.md): The application object's waves 4–7 follow-ups: no R2 lifecycle rule for dumps yet (needs oblaka), dump and restore edge cases, the CLI's strict parse, the deploy-time reconcile, migrate recovery, the console's modal focus.
 - [236](236-an-in-handler-upload-leaves-bytes-after-an-eviction.md): A `ctx.files.put` inside a writing handler on Cloudflare leaves its bytes in the bucket when the object is evicted before the release; an R2 intent the sweep lists.
-- [238](238-a-renamed-application-worker-starts-with-an-empty-object.md): A Cloudflare environment whose application Worker changes its name gets a new, empty Durable Object; a guard that refuses the rename once the environment holds one.
 - [240](240-channel-prereleases-sort-below-the-release-floors.md): A channel prerelease (`0.9.0-cloudflare.<n>`) sorts below the `0.9.0-dev.5` release floors, so the Cloudflare gates deny it the alarm, segment cap, data operations and raw SQL its code has; decide before the next channel release.
 - [241](241-verify-the-cloudflare-email-adapter-on-a-live-account.md): The Cloudflare email adapter is checked live only for an accepted send; its sender, quota, account and size refusals wait for a live check.
 - [242](242-the-legacy-names-in-persisted-identities.md): 24 deployed or stored identities still carry `vozka` or `propustka`; each listed with what renaming it costs an existing installation. No decision yet.
@@ -139,7 +138,6 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [264](264-a-case-writes-into-a-stored-scope-row.md): A leak sweep case writes into a scope row a migration wrote, and nothing restores it.
 - [265](265-known-scope-values-collide-in-a-container-or-a-shared-from-field.md): The leak sweep reports a false leak when both known scope values lie in one container.
 - [266](266-fleet-wide-framework-upgrades.md): For each application below the platform's framework release, an upgrade workspace, `run_checks` in a dev sandbox and a pull request.
-- [267](267-every-application-as-an-mcp-server.md): The proxy serves `/mcp` on an application host with tools from the contract's opted-in procedures; an ADR on application data reaching external models comes first.
 - [268](268-opice-journeys-as-a-stage-gate-and-production-checks.md): opice browser journeys gate a stage run and run against production as a health check; the browser runtime per provider is undecided.
 - [269](269-masked-production-data-for-dev-and-stage.md): Columns declare a personal-data class through the approval, and Control seeds dev or stage from a masked copy of a production backup.
 - [270](270-a-self-healing-loop.md): An `agent` alert channel hands an issue or a suspect release to an external agent with a task key; a person merges its pull request.
@@ -164,7 +162,7 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [290](290-verify-the-brevo-email-adapter-on-a-live-account.md): The Brevo email adapter is verified only against a stubbed `fetch`; its idempotency key, text-only body, unsubscribe headers and refusals wait for a live account.
 - [291](291-an-existing-cloudflare-installation-keeps-its-legacy-names.md): A Cloudflare installation created before `FABRIKA_CLOUDFLARE_NAMES` keeps its legacy resource names; nothing moves it onto the `fabrika-*` names.
 - [292](292-boot-every-platform-worker-in-workerd.md): Only Control's Worker is booted in workerd by a test; a module-load error only workerd refuses in IAM's, Operations' or the runner's Worker reaches a live deploy.
-- [295](295-any-of-refuses-more-than-the-union.md): An `anyOf` endpoint refuses some work one of its held actions alone may do (several insert path conditions, `ctx.sql.scope`, own-read columns); nothing widens.
+- [295](295-any-of-refuses-more-than-the-union.md): An `anyOf` endpoint refuses some work one of its held actions alone may do (several insert path conditions, `ctx.sql.scope` on a writing site, own-read columns); nothing widens.
 - [297](297-control-accepts-any-default-branch.md): Control stores any string as an application's default branch, so a workspace branch or a name git refuses becomes what Deploy runs.
 - [301](301-framework-secrets-stay-in-the-initial-environment.md): The captured framework variables leave `process.env` but stay in `/proc/self/environ`, which code in the same process can read.
 - [302](302-scope-value-keys-pile-up-unbounded.md): Each scope-value call writes a 60-second key that is never pruned, and nothing bounds how often an administrator asks.
@@ -183,6 +181,9 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [320](320-private-service-follow-ups.md): The private service has no local run (Lopata ignores `enableInternet`), a retried call can run twice, a platform refusal reads as the service's answer, and two Cloudflare API shapes are unprobed.
 - [321](321-data-import-follow-ups.md): An import's upload is never deleted, the clone keeps the developer's framework bookkeeping, a link may outlive its window by seconds, and no test follows an import request to its execution.
 - [322](322-the-run-log-relay-has-no-size-cap.md): The runner Worker keeps and rewrites a run's whole log on each flush with no byte cap; a very chatty build could press its memory.
+- [336](336-the-push-inbox-checks-access-on-a-second-connection.md): A read of the push inbox holds its transaction while it checks each notification on another connection, so as many reads at once as the pool has connections wait for each other.
+- [347](347-removing-a-push-subscription-can-deadlock-with-a-prune.md): On Postgres, deleting a push subscription can deadlock with a transaction that writes several notifications while many are expired.
+- [337](337-a-list-reads-an-access-view-by-the-time-its-transaction-began.md): A list whose access view compares a grant's end with `now()` still answers its rows when the grant ended while the statement waited for a lock.
 - [323](323-the-console-offers-recovery-on-an-operation-the-pass-has-not-taken.md): A restore, and a recovery that resumes one, wait for the maintenance pass, yet the console shows them stuck with both recovery buttons at once.
 - [324](324-two-environments-can-name-one-files-bucket.md): A files bucket is `<env>-<app>-files`, so environments of two applications whose names join alike share one bucket.
 - [325](325-switching-histories-sweeps-files-a-kept-state-names.md): Serving another history again after `env restore --backup` sweeps stored files the kept state's rows still name, after the file retention.
@@ -192,3 +193,12 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [331](331-drop-the-per-connection-type-query-on-hyperdrive.md): Every new connection of a Cloudflare application on Postgres sends postgres.js's array type query first; drop it once porsager/postgres#1219 is fixed or worked around.
 - [332](332-verify-the-hyperdrive-origin-certificate.md): Hyperdrive's leg to the operator's Postgres is written with no origin TLS setting, so the origin's certificate is not checked; upload the database's CA and write `verify-full`.
 - [335](335-set-the-hyperdrive-origin-connection-limit.md): A Hyperdrive config gets Cloudflare's default origin connection limit, more than a small server has, and below 15 a job run can stall; make it a checked setting of the environment.
+- [339](339-a-replaced-file-is-marked-on-a-second-connection-beside-the-request.md): A request that opens a scanned file whose object was replaced marks it on a second connection; one that wrote a reference to that file waits 30 seconds for itself. A kind that starts to scan sends all its old files down that path.
+- [340](340-a-writing-sites-scope-fragment-leaves-out-revealed-rows.md): On a `sql: 'write'` site, `ctx.sql.scope` leaves out the rows a member reveal reaches and does not say so; refusing it would break statements that run today.
+- [341](341-fabrika-check-does-not-warn-about-a-fragment-of-another-table.md): `fabrika check` could warn where a `ctx.sql.scope` fragment names a table and alias that its statement does not read.
+- [342](342-an-administrator-cannot-link-a-person-to-another-account-of-the-provider.md): a person whose account at the identity provider changed, but not their address, has to be erased and invited again; an administrator should be able to unlink the old account.
+- [343](343-ctx-files-put-waits-for-a-second-connection-inside-a-transaction.md): `ctx.files.put` commits its row on a second connection, so as many handlers that `put` inside their transaction as the pool has connections wait for each other.
+- [344](344-the-unit-suite-does-not-get-through-in-one-process.md): `bun run test:unit` without shards fails after a file that moved the clock, or ends early with exit code 0 after a forgotten signal listener; a shard without its summary line should fail.
+- [345](345-mcp-tools-behind-the-aws-azure-and-gcp-proxies.md): AWS, Azure and GCP cannot tell whether a pinned proxy reads MCP tools, so turning them on there is refused.
+- [346](346-cut-the-value-a-failed-migration-names-without-quotes.md): the report of a failed Postgres migration prints a value that the server's message names without quotes.
+- [348](348-loose-ends-of-the-data-jurisdiction.md): an exception by object id does nothing, and the console and the CLI leave out two limits on Cloudflare.

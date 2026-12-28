@@ -1,12 +1,13 @@
 // `compileContract`: the evaluated contract → its declaration with every zod schema read as a `SchemaShape` →
 // `buildArtifact`. A reader of source produces the same declaration and calls `buildArtifact` itself.
 
-import type { ContractArtifact, SchemaShape, TablePolicyArtifact } from '@fabrika/auth-core'
-import { isTables, tablePolicies, type Tables } from '@fabrika/db/tables'
+import type { ContractArtifact, SchemaShape, TablePolicyArtifact, UntrustedMarks } from '@fabrika/auth-core'
+import { isTables, tablePolicies, type Tables, withCallerAccess } from '@fabrika/db/tables'
 import { z } from 'zod/v4'
 import { DataSchema } from '../schema/data-schema'
 import { attachmentOf } from './attachment'
 import { buildArtifact } from './build'
+import { callerColumns } from './caller'
 import {
 	type AttachmentDeclaration,
 	type ContractDeclaration,
@@ -20,9 +21,11 @@ import {
 	type SurfaceSection,
 } from './declaration'
 import type { AnyContract, AnyMount, Schema, Surface } from './define'
+import { callerOf } from './handled'
 import { Problems } from './problems'
 import { redirectOf } from './redirect'
 import { describeSchema } from './schema-shape'
+import { untrustedMarks } from './untrusted-marks'
 
 /**
  * The normalized artifact of a contract and its table policies: what `defineTables` returned (`src/db/tables.ts`),
@@ -33,7 +36,12 @@ export function compileContract<DB, P>(
 	tables: Tables<DB, P> | Readonly<Record<string, TablePolicyArtifact>>,
 ): ContractArtifact {
 	const described = describeContract(contract)
-	return buildArtifact(described, isTables(tables) ? tablePolicies(tables) : tables)
+	const policies = isTables(tables) ? tablePolicies(tables) : tables
+	const caller = callerOf(contract)
+	if (caller === undefined) return buildArtifact(described, policies)
+	// The row that says whether the application serves a person at all gives them access as a relation's does.
+	const { table, principal: person } = caller
+	return buildArtifact(described, withCallerAccess(policies, { table, person, columns: callerColumns(caller) }))
 }
 
 /** The contract with its schemas read as shapes; throws `ContractError` for a schema outside the subset. */
@@ -69,6 +77,8 @@ export function describeContract(contract: AnyContract): ContractDeclaration<Sch
 		app: vocabulary.app,
 		dimensions: vocabulary.dimensions,
 		actions: vocabulary.actions,
+		...(vocabulary.relationActions === undefined ? {} : { relationActions: vocabulary.relationActions }),
+		...(vocabulary.consentActions === undefined ? {} : { consentActions: vocabulary.consentActions }),
 		roles: vocabulary.roles,
 		...(vocabulary.relations === undefined ? {} : { relations: vocabulary.relations }),
 		mounts,
@@ -86,6 +96,7 @@ export function describeContract(contract: AnyContract): ContractDeclaration<Sch
 		...(vocabulary.directory === undefined ? {} : { directory: vocabulary.directory }),
 		...(vocabulary.terminal === undefined ? {} : { terminal: { identify: vocabulary.terminal.identify } }),
 		...(vocabulary.notifications === undefined ? {} : { notifications: vocabulary.notifications }),
+		...(vocabulary.realtime === undefined ? {} : { realtime: vocabulary.realtime }),
 		...(vocabulary.database === undefined ? {} : { database: vocabulary.database }),
 	}
 }
@@ -145,6 +156,7 @@ class SchemaReader {
 					input: node.input === null ? null : this.schema(`${at} input`, node.input),
 					...this.output(`${at} output`, node.output),
 					...(node.http === undefined ? {} : { http: this.http(`${at} http.query`, node.http) }),
+					...(node.mcp === undefined ? {} : this.marks(`${at} output`, node.output, node.type)),
 				}
 			} else {
 				described[name] = this.tree(where, node, path)
@@ -180,6 +192,12 @@ class SchemaReader {
 		}
 		const row = this.schema(`${where} row`, mark.row)
 		return { output: { type: 'array', items: row, minItems: null, maxItems: null }, attachment: mark.declaration }
+	}
+
+	/** Where a tool's output holds `untrusted()` texts; a schema outside the subset is `output`'s to refuse. */
+	marks(where: string, schema: Schema, kind: 'query' | 'mutation'): { readonly untrusted?: UntrustedMarks } {
+		const marks = untrustedMarks(schema, where, { kind, problems: this.#problems })
+		return marks === null ? {} : { untrusted: marks }
 	}
 
 	/** A failed schema leaves a placeholder; `describeContract` throws before anything reads it. */

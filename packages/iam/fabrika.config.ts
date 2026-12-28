@@ -6,7 +6,7 @@
 // them as plaintext. The Custom Domain route comes from `ctx.domain` (`FABRIKA_IAM_HOSTNAME` in the
 // standalone Oblaka adapter).
 
-import { isLoopbackHost } from '@fabrika/auth-core'
+import { isLoopbackHost, parseOidcRequiredClaims } from '@fabrika/auth-core'
 import { CONTROL_APP_ID, CONTROL_CLI_RESOURCES, CONTROL_MCP_RESOURCE } from '@fabrika/control-contract'
 import { type EmailTransportConfig, readEmailTransportConfig } from '@fabrika/email'
 import { isHttpOrigin } from '@fabrika/email/platform'
@@ -31,6 +31,7 @@ import {
 	MCP_CLIENTS_VARIABLE,
 	refuseMcpClientsVariable,
 } from '@fabrika/provider-cloudflare/installation'
+import { emailSignInConfig, type EmailSignInVariables } from './src/email-sign-in-config'
 import { parseOAuthConfig } from './src/oauth-config'
 import { parseAdminAudiences } from './src/services'
 
@@ -211,6 +212,7 @@ const remoteConfig = (env: string, domain: string | undefined, source: Environme
 	const adminAudiences = source['FABRIKA_IAM_ADMIN_AUDIENCES']
 	// What IAM would refuse to boot with stops the deploy instead.
 	parseAdminAudiences(adminAudiences)
+	parseOidcRequiredClaims(source['FABRIKA_IAM_OIDC_REQUIRED_CLAIMS'], 'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS')
 	const missing: string[] = []
 	if (authentication.oidcEnabled) {
 		if (!humanEmailDomains) missing.push('FABRIKA_IAM_HUMAN_EMAIL_DOMAINS')
@@ -277,6 +279,7 @@ const buildVars = (config: RemoteConfig | 'local', source: EnvironmentSource): R
 		ISSUER: `https://${config.domain}`,
 		OIDC_ENABLED: String(config.oidcEnabled),
 		PASSWORD_ENABLED: String(config.passwordEnabled),
+		...emailSignInVars(source, config.email),
 		OIDC_ISSUER: config.oidcIssuer,
 		OIDC_CLIENT_ID: config.oidcClientId,
 		OIDC_SCOPES: source['FABRIKA_IAM_OIDC_SCOPES'] ?? '',
@@ -286,18 +289,36 @@ const buildVars = (config: RemoteConfig | 'local', source: EnvironmentSource): R
 	}
 }
 
+/** Signing in by mail, only where switched on: an installation without it deploys the variables it had (ADR-0102). */
+const emailSignInVars = (source: EnvironmentSource, email: EmailTransportConfig): Record<string, string> => {
+	const variables: EmailSignInVariables = {
+		enabled: source['FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED'],
+		audience: source['FABRIKA_IAM_EMAIL_SIGN_IN_FOR'],
+		sessionDays: source['FABRIKA_IAM_EMAIL_SESSION_DAYS'],
+	}
+	const config = emailSignInConfig(variables, { otherMethod: true, transport: email.kind === 'provider' }, 'FABRIKA_IAM_')
+	if (!config.enabled) return {}
+	return {
+		EMAIL_SIGN_IN_ENABLED: 'true',
+		EMAIL_SIGN_IN_FOR: config.audience,
+		...(variables.sessionDays ? { EMAIL_SESSION_DAYS: variables.sessionDays } : {}),
+	}
+}
+
 /**
- * The operator's retention and OIDC session settings, only where set: unset keeps IAM's defaults (30 days, audit
- * kept, a 12-hour OIDC login).
+ * The operator's retention, OIDC session and required claims settings, only where set: unset keeps IAM's defaults
+ * (30 days, audit kept, a 12-hour OIDC login, no claim required).
  */
 const settingVars = (source: EnvironmentSource): Record<string, string> => {
 	const authLog = source['FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS']
 	const audit = source['FABRIKA_IAM_AUDIT_RETENTION_DAYS']
 	const oidcSession = source['FABRIKA_IAM_OIDC_SESSION_HOURS']
+	const requiredClaims = source['FABRIKA_IAM_OIDC_REQUIRED_CLAIMS']
 	return {
 		...(authLog === undefined || authLog === '' ? {} : { AUTH_LOG_RETENTION_DAYS: authLog }),
 		...(audit === undefined || audit === '' ? {} : { AUDIT_RETENTION_DAYS: audit }),
 		...(oidcSession === undefined || oidcSession === '' ? {} : { OIDC_SESSION_HOURS: oidcSession }),
+		...(requiredClaims === undefined || requiredClaims === '' ? {} : { OIDC_REQUIRED_CLAIMS: requiredClaims }),
 	}
 }
 
@@ -309,8 +330,12 @@ export const iamPipelineVars = (source: EnvironmentSource): string[] => {
 		'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS',
 		'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 		'FABRIKA_IAM_OIDC_SESSION_HOURS',
+		'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS',
 		'FABRIKA_IAM_OIDC_ENABLED',
 		'FABRIKA_IAM_PASSWORD_ENABLED',
+		'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED',
+		'FABRIKA_IAM_EMAIL_SIGN_IN_FOR',
+		'FABRIKA_IAM_EMAIL_SESSION_DAYS',
 		'FABRIKA_EMAIL_PROVIDER',
 		'FABRIKA_CONTROL_URL',
 		...(authentication.oidcEnabled

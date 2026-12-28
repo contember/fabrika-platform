@@ -13,6 +13,7 @@ import {
 	parseFilesLocationEnvironment,
 	parseIamService,
 	parseInstallationApps,
+	parseMcpClients,
 	parseReturnOrigins,
 	parseStateNamespaces,
 	readApprovedAccess,
@@ -52,6 +53,19 @@ describe('controlValues', () => {
 		} finally {
 			if (saved === undefined) delete process.env['FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS']
 			else process.env['FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS'] = saved
+		}
+	})
+
+	test('the executor hands the deploy that its version verifies a dump only when the runner says so', () => {
+		const saved = process.env['FABRIKA_RUNNER_VERIFIES_DUMP']
+		try {
+			delete process.env['FABRIKA_RUNNER_VERIFIES_DUMP']
+			expect(controlValues()).not.toHaveProperty('verifiesDump')
+			process.env['FABRIKA_RUNNER_VERIFIES_DUMP'] = 'true'
+			expect(controlValues()).toMatchObject({ verifiesDump: true })
+		} finally {
+			if (saved === undefined) delete process.env['FABRIKA_RUNNER_VERIFIES_DUMP']
+			else process.env['FABRIKA_RUNNER_VERIFIES_DUMP'] = saved
 		}
 	})
 
@@ -215,6 +229,15 @@ describe('parseCrossOrigins', () => {
 	test('anything malformed fails the deploy', () => {
 		expect(() => parseCrossOrigins('https://partner.example.org')).toThrow('FABRIKA_CROSS_ORIGINS is not a JSON array')
 		expect(() => parseCrossOrigins('[42]')).toThrow('is not a JSON array of strings')
+	})
+})
+
+describe('parseMcpClients', () => {
+	test('decodes the clients the runner writes; absent or empty is none, and another value fails the deploy', () => {
+		expect(parseMcpClients('cli')).toBe('cli')
+		expect(parseMcpClients('')).toBeUndefined()
+		expect(parseMcpClients(undefined)).toBeUndefined()
+		expect(() => parseMcpClients('connectors')).toThrow('FABRIKA_MCP_CLIENTS names no clients this release knows')
 	})
 })
 

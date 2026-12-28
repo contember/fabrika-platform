@@ -4,8 +4,8 @@
  * Every entry — a contract application or an installation service — is protected by its endpoint table, in one pass
  * over ONE selected endpoint. A contract application's preflight is decided first, from the endpoint the requested
  * method selects, and never reaches a credential. Then: `planEndpoint` → a `px_` key whose caller kind the endpoint admits, or else the session
- * when `human` may call → the requirement (`satisfies`) → admission → the delegation grant. There is no fall-through
- * to another endpoint. On an installation row that admits `oauth`, a bearer that is not a `px_` key is an OAuth
+ * when `human` may call → the live session a row asks for (ADR-0104) → the requirement (`satisfies`) → admission → the
+ * delegation grant. There is no fall-through to another endpoint. On an installation row that admits `oauth`, a bearer that is not a `px_` key is an OAuth
  * resource token, verified locally. On an application row that lists `agent`, it is an agent's resource token of the
  * environment, verified locally and then exchanged for the person's token (ADR-0090). A key, a session or an agent's
  * grant is exchanged with IAM once, cached, and thereafter verified LOCALLY against the JWKS.
@@ -15,6 +15,9 @@
  * `isDocumentNavigation`). Caddy returns a non-2xx auth response — status, headers and body — to the
  * client verbatim, so both reach the caller and neither reaches the app. A request with no session
  * cookie needs no IAM call.
+ *
+ * The live connection's row (ADR-0105) is the one place a request becomes a connection: it alone takes a WebSocket
+ * upgrade, and only from the application's own origin.
  *
  * NOTHING here returns an allow on an unexpected condition. Every `catch` maps to a deny.
  */
@@ -37,7 +40,9 @@ import {
 	formatEndpointHeader,
 	type IamGrantRpc,
 	type IamRevocationRpc,
+	isLivePath,
 	isLocale,
+	liveSession,
 	type Locale,
 	LOCALE_COOKIE,
 	LOCALE_PARAM,
@@ -46,6 +51,7 @@ import {
 	satisfies,
 	type Scope,
 	SESSION_COOKIE,
+	SESSION_REQUIRED,
 	TOKEN_REFRESH_SKEW_SECONDS,
 	type TokenCaller,
 } from '@fabrika/auth-core'
@@ -98,14 +104,23 @@ export type DenyReason =
 	 * key), or is a connector caller off an export path.
 	 */
 	| 'caller_kind'
+	/**
+	 * The endpoint needs the session of a person signed in to a browser (`session: 'live'`, ADR-0104), and the person came
+	 * with their own `px_` key or with a session asserted at a terminal.
+	 */
+	| 'session_required'
 	/** The token does not satisfy the endpoint's requirement. */
 	| 'insufficient_permission'
-	/** A session request that is not a `GET`, or a sign-out, did not come from the app's own origin. */
+	/** A session request that is not a `GET`, a WebSocket upgrade, or a sign-out, did not come from the app's own origin. */
 	| 'cross_site'
 	/** A sign-out's return is absent or not a path on the app's own origin. */
 	| 'bad_redirect'
 	/** The request's `Content-Type` is not one the endpoint admits. */
 	| 'content_type'
+	/** A WebSocket upgrade at an endpoint that is not the live connection's (ADR-0105). */
+	| 'upgrade_not_allowed'
+	/** The live connection's endpoint without a WebSocket upgrade. */
+	| 'upgrade_required'
 	/**
 	 * A preflight for an endpoint the contract does not open to another origin, or from an origin it does not admit; or a
 	 * multipart form's request from such an origin, which a browser sends without a preflight.
@@ -147,7 +162,7 @@ export type Decision =
 	}
 	| {
 		outcome: 'deny'
-		status: 400 | 401 | 403 | 503
+		status: 400 | 401 | 403 | 426 | 503
 		reason: DenyReason
 		clearHandoffState?: string
 		/** Set on an `oauth` row's 401/403: rendered as the RFC 6750 `WWW-Authenticate` challenge. */
@@ -176,7 +191,7 @@ export type Decision =
 	 * session: `session` is host-only on this app's host, and `location` is where IAM said the browser
 	 * was going — read from the code server-side, never from the request.
 	 */
-	| { outcome: 'handoff'; status: 302; location: string; session: string; expiresAt: number; handoffState: string }
+	| { outcome: 'handoff'; status: 302; location: string; session: string; expiresAt: number; ephemeral: boolean; handoffState: string }
 	/**
 	 * A same-origin sign-out (ADR-0067 §5): the app session cookie is cleared and the browser goes to IAM's release,
 	 * which returns it to `location`'s own redirect on this app's origin. The account switch goes to IAM's sign-out
@@ -236,7 +251,7 @@ export interface AuthorizerOptions {
 /** Fetch metadata the browser writes and page script cannot: `same-origin` only for a request from this origin. */
 const FETCH_SITE_HEADER = 'Sec-Fetch-Site'
 
-/** The origin a browser names on every CORS request; page script cannot set it. */
+/** The origin a browser names on every CORS request and every WebSocket upgrade; page script cannot set it. */
 const ORIGIN_HEADER = 'Origin'
 
 /** What makes an `OPTIONS` request a preflight: the method the page wants to send. */
@@ -263,6 +278,16 @@ type BearerBinding =
 
 type OAuthBinding = Extract<BearerBinding, { kind: 'oauth' }>
 type AgentBinding = Extract<BearerBinding, { kind: 'agent' }>
+
+/** An agent's resource token of this environment, verified locally and not yet exchanged. */
+interface PresentedGrant {
+	readonly ok: true
+	readonly binding: AgentBinding
+	readonly bearer: string
+	readonly subject: string
+	readonly grant: string
+	readonly expiresAt: number
+}
 
 /** Who is behind a request to a credentialed endpoint, or the decision that ends it (a denial or the login bounce). */
 type EndpointCaller =
@@ -332,6 +357,10 @@ export class Authorizer {
 			return { outcome: 'deny', status: 403, reason: 'no_endpoint' }
 		}
 		const row = plan.endpoint
+		const refused = admitUpgrade(app, row, request)
+		if (refused !== null) {
+			return refused
+		}
 		const origin = request.headers.get(ORIGIN_HEADER)
 		const crossOrigin = origin === null ? null : admittedOrigin(app, row, origin)
 		const decision = await this.decideRow(app, row, request, crossOrigin)
@@ -355,6 +384,9 @@ export class Authorizer {
 		}
 		if (plan.outcome === 'no-endpoint') {
 			return { outcome: 'deny', status: 403, reason: 'no_endpoint' }
+		}
+		if (asksUpgrade(request)) {
+			return { outcome: 'deny', status: 400, reason: 'upgrade_not_allowed' }
 		}
 		const allowOrigin = admittedOrigin(app, plan.endpoint, origin)
 		return allowOrigin === null
@@ -385,18 +417,24 @@ export class Authorizer {
 			return { outcome: 'deny', status: 403, reason: 'internal_error' }
 		}
 		// A listed origin's request is never session-authenticated: a session does not cross origins.
-		const caller = await this.endpointCaller(app, binding, callers, request, crossOrigin !== null)
+		const needsLiveSession = 'session' in row && row.session === 'live'
+		const caller = await this.endpointCaller(app, row, binding, callers, request, crossOrigin !== null, needsLiveSession)
 		if (!caller.ok) {
 			return caller.decision
 		}
-		const kind = callerOf(caller.claims)
-		if (kind === null || !callers.includes(kind) || !callerAdmittedAt(kind, row.path)) {
+		const callerRefused = callerRefusal(row, caller.claims)
+		if (callerRefused === 'caller_kind') {
 			return withBearerChallenge({ outcome: 'deny', status: 403, reason: 'caller_kind' }, binding)
 		}
-		if (kind === AGENT_CALLER && (caller.claims.act === undefined || !agentScopeAdmits(caller.claims.act.scope.mode, row.kind))) {
+		if (callerRefused === 'scope') {
 			return scopeDenial(row.kind, binding, caller.claims.act?.scope.within ?? null)
 		}
-		if (!satisfies(row.requirement, caller.claims.perms)) {
+		// The caller kind cannot tell a person's sign-in from the person's own key, so the row that needs one asks for it. A
+		// key decides even beside a valid cookie: `endpointCaller` never falls back from one to the other.
+		if (needsLiveSession && (!caller.session || liveSession(caller.claims) === null)) {
+			return { outcome: 'deny', status: 403, reason: SESSION_REQUIRED }
+		}
+		if (callerRefused === 'insufficient_permission') {
 			return caller.session
 				? { outcome: 'deny', status: 403, reason: 'insufficient_permission', signedIn: caller.claims.terminal === undefined ? 'login' : 'terminal' }
 				: { outcome: 'deny', status: 403, reason: 'insufficient_permission' }
@@ -424,19 +462,78 @@ export class Authorizer {
 	}
 
 	/**
+	 * The agent that presents its resource token to the application's tools (ADR-0109), verified locally: no session and
+	 * no `px_` key is read there, and IAM is not asked. It admits nothing. What the agent may call, the decision of each
+	 * endpoint says.
+	 */
+	presentedAgent(resolved: ResolvedApp, request: ForwardedRequest): Promise<{ ok: true; grant: string } | { ok: false; denial: Denial }> {
+		return this.guarded(async () => {
+			const presented = await this.verifyGrant(resolved.app, request)
+			return presented.ok ? { ok: true, grant: presented.grant } : presented
+		})
+	}
+
+	/**
+	 * The endpoints of `ids` the presented agent could call now, by the checks `decideRow` makes of its caller. It only
+	 * chooses the tools a list shows: a call is decided by `authorize`, like every request.
+	 */
+	callableByAgent(
+		resolved: ResolvedApp,
+		request: ForwardedRequest,
+		ids: ReadonlySet<string>,
+	): Promise<{ ok: true; endpoints: ReadonlySet<string> } | { ok: false; denial: Denial }> {
+		return this.guarded(async () => {
+			const presented = await this.verifyGrant(resolved.app, request)
+			if (!presented.ok) return presented
+			const agent = await this.exchangeVerifiedGrant(resolved.app, presented, request.requestId)
+			if (!agent.ok) return agent
+			const rows = resolved.app.endpoints.filter((row) => ids.has(row.id) && callerRefusal(row, agent.claims) === null)
+			return { ok: true, endpoints: new Set(rows.map((row) => row.id)) }
+		})
+	}
+
+	/** `authorize`'s fail-closed guarantee for the two steps above: every error is a denial. */
+	private async guarded<T>(step: () => Promise<T | { ok: false; denial: Denial }>): Promise<T | { ok: false; denial: Denial }> {
+		try {
+			return await step()
+		} catch (error) {
+			return {
+				ok: false,
+				denial: error instanceof IamUnavailableError
+					? { outcome: 'deny', status: 503, reason: 'iam_unavailable' }
+					: { outcome: 'deny', status: 403, reason: 'internal_error' },
+			}
+		}
+	}
+
+	private async verifyGrant(app: ProxyApp, request: ForwardedRequest): Promise<PresentedGrant | { ok: false; denial: Denial }> {
+		const resource = isApplicationEntry(app) ? agentResourceOf(app, request.url, this.options.issuer) : null
+		if (resource === null) {
+			// An origin that forms no resource serves no agent, as on a row that lists `agent`.
+			return { ok: false, denial: { outcome: 'deny', status: 403, reason: 'caller_kind' } }
+		}
+		return await this.verifyPresentedGrant(app, { kind: 'agent', resource }, readBearer(request.headers.get('Authorization')))
+	}
+
+	/**
 	 * A `px_` key wherever the request carries an `Authorization` header; on a row that admits `oauth` any other
 	 * credential there as an OAuth resource token, and on a row that lists `agent` as an agent's resource token to
 	 * exchange. Otherwise the session, if `human` may call. None of them falls back to another.
 	 */
 	private async endpointCaller(
 		app: ProxyApp,
+		row: ManifestEndpointRow,
 		binding: BearerBinding | null,
 		callers: readonly TokenCaller[],
 		request: ForwardedRequest,
 		crossOrigin: boolean,
+		needsLiveSession: boolean,
 	): Promise<EndpointCaller> {
+		const liveConnection = isLivePath(row.path)
 		const authorization = request.headers.get('Authorization')
 		if (authorization !== null && authorization.trim() !== '') {
+			// A connection follows a browser session and ends with it (ADR-0105); a key has none, so it is no way in.
+			if (liveConnection) return { ok: false, decision: { outcome: 'deny', status: 401, reason: 'no_credential' } }
 			const bearer = readBearer(authorization)
 			if (binding !== null && (bearer === null || !bearer.startsWith(API_KEY_PREFIX))) {
 				const verified = binding.kind === 'oauth'
@@ -455,7 +552,7 @@ export class Authorizer {
 			const denial: Denial = { outcome: 'deny', status: 401, reason: 'no_credential' }
 			return { ok: false, decision: binding === null ? denial : { ...denial, challenge: { resource_metadata: binding.resource.resourceMetadata } } }
 		}
-		const session = await this.authorizeSession(app, request)
+		const session = await this.authorizeSession(app, request, needsLiveSession)
 		if (session.ok) {
 			return { ok: true, token: session.token, claims: session.claims, session: true }
 		}
@@ -464,6 +561,10 @@ export class Authorizer {
 		}
 		if (session.status === 'refused') {
 			return { ok: false, decision: { outcome: 'deny', status: 403, reason: session.reason } }
+		}
+		if (liveConnection) {
+			// The page's script asks here, never a navigation: a redirect to sign in would answer nobody.
+			return { ok: false, decision: { outcome: 'deny', status: 401, reason: session.reason } }
 		}
 		return { ok: false, decision: await this.loginDecision(app, request, session.reason) }
 	}
@@ -520,30 +621,49 @@ export class Authorizer {
 	}
 
 	/**
-	 * An agent's resource token for this environment (ADR-0090), verified locally as `verifyOAuthBearer` verifies one —
-	 * `typ` `at+jwt`, `aud` the environment's origin, `oauth.app` the entry's audience — and minted by `agent-cli`; only
-	 * then exchanged at IAM for the person's application token, through the cache under the token's digest. A refusal is
-	 * a 401 with the challenge (`token_too_large` a 403, IAM unreachable a 503), never a session.
+	 * An agent's resource token for this environment (ADR-0090), verified and then exchanged at IAM for the person's
+	 * application token. A refusal is a 401 with the challenge (`token_too_large` a 403, IAM unreachable a 503), never a
+	 * session.
 	 */
 	private async exchangeGrant(app: ProxyApp, binding: AgentBinding, bearer: string | null, requestId: string): Promise<OAuthAttempt> {
+		const presented = await this.verifyPresentedGrant(app, binding, bearer)
+		return presented.ok ? await this.exchangeVerifiedGrant(app, presented, requestId) : presented
+	}
+
+	/**
+	 * The token as `verifyOAuthBearer` verifies one, with no IAM call: `typ` `at+jwt`, `aud` the environment's origin,
+	 * `oauth.app` the entry's audience, and minted by `agent-cli`.
+	 */
+	private async verifyPresentedGrant(
+		app: ProxyApp,
+		binding: AgentBinding,
+		bearer: string | null,
+	): Promise<PresentedGrant | { ok: false; denial: Denial }> {
 		const challenge: OAuthBearerChallenge = { resource_metadata: binding.resource.resourceMetadata }
 		if (bearer === null) {
 			return { ok: false, denial: { outcome: 'deny', status: 401, reason: 'no_credential', challenge } }
 		}
-		const refused = (reason: 'invalid_token' | 'invalid_grant' | 'write_refused'): OAuthAttempt => ({
+		const presented = await this.verifier.verify(bearer, { kind: 'resource', app: audienceOf(app), resource: binding.resource.resource })
+		if (!presented.ok && presented.reason === 'unavailable') {
+			return { ok: false, denial: { outcome: 'deny', status: 503, reason: 'iam_unavailable' } }
+		}
+		const oauth = presented.ok ? presented.claims.oauth : undefined
+		if (!presented.ok || oauth?.clientId !== AGENT_CLIENT_ID) {
+			return { ok: false, denial: { outcome: 'deny', status: 401, reason: 'invalid_token', challenge: { ...challenge, error: 'invalid_token' } } }
+		}
+		return { ok: true, binding, bearer, subject: presented.claims.sub, grant: oauth.grantId, expiresAt: presented.claims.exp }
+	}
+
+	/** The person's application token of a verified grant, through the cache under the resource token's digest. */
+	private async exchangeVerifiedGrant(app: ProxyApp, presented: PresentedGrant, requestId: string): Promise<OAuthAttempt> {
+		const { binding, bearer } = presented
+		const challenge: OAuthBearerChallenge = { resource_metadata: binding.resource.resourceMetadata }
+		const refused = (reason: 'invalid_grant' | 'write_refused'): OAuthAttempt => ({
 			ok: false,
 			denial: { outcome: 'deny', status: 401, reason, challenge: { ...challenge, error: 'invalid_token' } },
 		})
 		const unavailable: OAuthAttempt = { ok: false, denial: { outcome: 'deny', status: 503, reason: 'iam_unavailable' } }
 		const audience = audienceOf(app)
-		const presented = await this.verifier.verify(bearer, { kind: 'resource', app: audience, resource: binding.resource.resource })
-		if (!presented.ok) {
-			return presented.reason === 'unavailable' ? unavailable : refused('invalid_token')
-		}
-		if (presented.claims.oauth?.clientId !== AGENT_CLIENT_ID) {
-			return refused('invalid_token')
-		}
-
 		const key = cacheKey(app.id, 'grant', await grantCacheCredential(bearer))
 		const cached = this.cache?.get(key)
 		if (cached !== undefined && cached.expiresAt - this.now() > TOKEN_REFRESH_SKEW_SECONDS) {
@@ -572,13 +692,12 @@ export class Authorizer {
 			return verified.reason === 'unavailable' ? unavailable : refused('invalid_grant')
 		}
 		if (
-			verified.claims.act === undefined || verified.claims.sub !== presented.claims.sub
-			|| verified.claims.act.grant !== presented.claims.oauth?.grantId
+			verified.claims.act === undefined || verified.claims.sub !== presented.subject || verified.claims.act.grant !== presented.grant
 		) {
 			// IAM answered with a token that presents no agent, or another person or grant: never inject or cache it.
 			return refused('invalid_grant')
 		}
-		this.cache?.set(key, { token: minted.token, expiresAt: Math.min(minted.expiresAt, presented.claims.exp) })
+		this.cache?.set(key, { token: minted.token, expiresAt: Math.min(minted.expiresAt, presented.expiresAt) })
 		return { ok: true, token: minted.token, claims: verified.claims }
 	}
 
@@ -626,8 +745,12 @@ export class Authorizer {
 	 *
 	 * Every tier additionally requires `ptype: 'user'`: a session asserts that a resolved USER principal
 	 * exists. Without the check a broken IAM could turn a service token into a human allow.
+	 *
+	 * `needsLiveSession` is a row that needs the session named (ADR-0104). A token cached without the name is minted anew
+	 * there, so an upgraded IAM serves its signed-in people at once and not after the token's lifetime. The cached one
+	 * stays good for every other row, so it is kept until IAM answers: the new token replaces it, a refusal drops it.
 	 */
-	private async authorizeSession(app: ProxyApp, request: ForwardedRequest): Promise<SessionAttempt> {
+	private async authorizeSession(app: ProxyApp, request: ForwardedRequest, needsLiveSession: boolean): Promise<SessionAttempt> {
 		const cookieHeader = request.headers.get('Cookie')
 		const now = this.now()
 
@@ -644,19 +767,22 @@ export class Authorizer {
 		if (cached !== undefined && cached.expiresAt - now > TOKEN_REFRESH_SKEW_SECONDS) {
 			const verified = await this.verifier.verify(cached.token, audienceOf(app))
 			if (verified.ok && verified.claims.ptype === 'user' && await this.revocations.admits(verified.claims.sub, verified.claims.iat)) {
-				return { ok: true, token: cached.token, claims: verified.claims }
-			}
-			if (!verified.ok && verified.reason === 'unavailable') {
+				if (!needsLiveSession || verified.claims.sid !== undefined) {
+					return { ok: true, token: cached.token, claims: verified.claims }
+				}
+			} else if (!verified.ok && verified.reason === 'unavailable') {
 				// Nothing is wrong with the entry — we simply cannot check it. Keep it and say so.
 				return { ok: false, status: 'unavailable' }
+			} else {
+				// Only a token that PROVED bad is dropped (rotated key, revoked issuer, wrong principal), or one the revocation
+				// feed cannot vouch for (revoked since its mint, or the feed is stale).
+				this.cache?.delete(key)
 			}
-			// Only a token that PROVED bad is dropped (rotated key, revoked issuer, wrong principal), or one the revocation
-			// feed cannot vouch for (revoked since its mint, or the feed is stale).
-			this.cache?.delete(key)
 		}
 
 		const minted = await this.callIam('mintToken', () => this.options.iam.mintToken({ app: audienceOf(app), session, requestId: request.requestId }))
 		if (!minted.ok) {
+			this.cache?.delete(key)
 			return minted.reason === 'token_too_large'
 				? { ok: false, status: 'refused', reason: minted.reason }
 				: { ok: false, status: 'miss', reason: minted.reason }
@@ -736,7 +862,15 @@ export class Authorizer {
 		if (!result.ok || !returnsToHost(resolved.app, request.url, result.returnUrl)) {
 			return { outcome: 'deny', status: 403, reason: 'invalid_session', clearHandoffState: state }
 		}
-		return { outcome: 'handoff', status: 302, location: result.returnUrl, session: result.session, expiresAt: result.expiresAt, handoffState: state }
+		return {
+			outcome: 'handoff',
+			status: 302,
+			location: result.returnUrl,
+			session: result.session,
+			expiresAt: result.expiresAt,
+			ephemeral: result.ephemeral === true,
+			handoffState: state,
+		}
 	}
 
 	/**
@@ -870,6 +1004,22 @@ function returnsToHost(app: ProxyApp, callback: URL, returnUrl: string): boolean
 	return target !== null && target.hostname === callback.hostname && app.hosts.includes(target.hostname)
 }
 
+/**
+ * Why a verified caller may not use a credentialed row, or `null`: its kind, an agent's scope, the requirement. Pure, so
+ * the list of an application's tools shows what `decideRow` would admit.
+ */
+function callerRefusal(row: ManifestEndpointRow, claims: AccessTokenClaims): 'caller_kind' | 'scope' | 'insufficient_permission' | null {
+	const kind = callerOf(claims)
+	const callers: readonly TokenCaller[] = row.callers
+	if (row.requirement === null || kind === null || !callers.includes(kind) || !callerAdmittedAt(kind, row.path)) {
+		return 'caller_kind'
+	}
+	if (kind === AGENT_CALLER && (claims.act === undefined || !agentScopeAdmits(claims.act.scope.mode, row.kind))) {
+		return 'scope'
+	}
+	return satisfies(row.requirement, claims.perms) ? null : 'insufficient_permission'
+}
+
 function invalidKey(): Denial {
 	return { outcome: 'deny', status: 401, reason: 'invalid_key' }
 }
@@ -930,6 +1080,29 @@ function scopeDenial(kind: string, binding: BearerBinding | null, within: Scope 
 	}
 }
 
+/**
+ * A WebSocket upgrade reaches the live connection's row and no other, from the application's own origin (ADR-0105). The
+ * handshake is a `GET` a browser sends from any page with this host's cookies, and neither CORS nor `SameSite` of a
+ * sibling host stops it, so `Origin` must be present and exact. Any other `Upgrade` is refused too: a backend that took
+ * one up (`h2c`) would answer the rest of the connection past the proxy.
+ */
+function admitUpgrade(app: ProxyApp, row: ManifestEndpointRow, request: ForwardedRequest): Denial | null {
+	if (row.kind !== 'live') {
+		return asksUpgrade(request) ? { outcome: 'deny', status: 400, reason: 'upgrade_not_allowed' } : null
+	}
+	if (request.headers.get('Upgrade')?.trim().toLowerCase() !== 'websocket') {
+		return { outcome: 'deny', status: 426, reason: 'upgrade_required' }
+	}
+	return isOwnOrigin(app, request) ? null : { outcome: 'deny', status: 403, reason: 'cross_site' }
+}
+
+/** Whether the request asks to change the connection's protocol; at a path the proxy answers itself, nobody may. */
+export const asksUpgrade = (request: ForwardedRequest): boolean => (request.headers.get('Upgrade') ?? '').trim() !== ''
+
+function isOwnOrigin(app: ProxyApp, request: ForwardedRequest): boolean {
+	return request.headers.get(ORIGIN_HEADER) === `${app.scheme}://${request.url.host}`
+}
+
 /** The media types a browser sends from any page without a CORS preflight, which therefore carry no origin check of their own. */
 const PREFLIGHTLESS_TYPES: readonly string[] = [FORM_MULTIPART_TYPE, FORM_URLENCODED_TYPE]
 
@@ -945,7 +1118,7 @@ function admitFormOrigin(app: ProxyApp, row: ManifestEndpointRow, request: Forwa
 	if (origin === null || crossOrigin !== null || !preflightless(row, request.headers)) {
 		return null
 	}
-	return origin === `${app.scheme}://${request.url.host}` ? null : { outcome: 'deny', status: 403, reason: 'cross_origin' }
+	return isOwnOrigin(app, request) ? null : { outcome: 'deny', status: 403, reason: 'cross_origin' }
 }
 
 /**

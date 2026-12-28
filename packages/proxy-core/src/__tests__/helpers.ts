@@ -103,6 +103,8 @@ export interface SignOptions {
 	act?: AgentActClaims
 	/** The terminal of a person's session asserted on one (ADR-0067); marks the token a session's too. */
 	terminal?: TerminalTokenClaims
+	/** The id of the person's session, as `mintToken` signs it; marks the token a session's too. */
+	sessionId?: string
 }
 
 export async function signToken(options: SignOptions = {}): Promise<string> {
@@ -119,6 +121,7 @@ export async function signToken(options: SignOptions = {}): Promise<string> {
 		expiresAt: now + (options.ttlSeconds ?? 300),
 		...(options.act === undefined ? {} : { act: options.act }),
 		...(options.terminal === undefined ? {} : { session: true, terminal: options.terminal }),
+		...(options.sessionId === undefined ? {} : { session: true, sessionId: options.sessionId }),
 	})
 	return new SignJWT({ ...accessTokenPayload(claims, 'entries') })
 		.setProtectedHeader({ alg: 'ES256', kid: options.kid ?? 'k1' })
@@ -136,6 +139,8 @@ export interface ResourceSignOptions {
 	/** Default an MCP client's metadata document URL. */
 	clientId?: string
 	permissions?: PermissionEntry[]
+	subject?: string
+	grantId?: string
 }
 
 /** An OAuth resource access token, as IAM's token endpoint mints it for an MCP client. */
@@ -145,14 +150,14 @@ export async function signResourceToken(options: ResourceSignOptions = {}): Prom
 		iss: ISSUER,
 		app: options.app ?? APP,
 		resource: options.resource ?? RESOURCE,
-		subject: 'user-1',
+		subject: options.subject ?? 'user-1',
 		label: 'a@b.cz',
 		permissions: options.permissions ?? PERMS,
 		issuedAt: now,
 		expiresAt: now + (options.ttlSeconds ?? 300),
 		clientId: options.clientId ?? 'https://client.example.com/metadata.json',
 		scopes: options.scopes ?? ['mcp:read'],
-		grantId: 'grant-1',
+		grantId: options.grantId ?? 'grant-1',
 		tokenId: 'token-1',
 	})
 	const typ = options.typ === undefined ? RESOURCE_ACCESS_TOKEN_TYP : options.typ

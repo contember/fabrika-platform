@@ -44,6 +44,8 @@ The control plane receives one `ControlProvider`. Every provider implements
 
 - `normalizeRegistration` to validate and canonicalize its target and artifact;
   absent means control stores the registration as submitted;
+- `targetRefusal` to refuse a target that names what belongs to another application, asked at each save; absent means
+  a target names nothing two applications could share;
 - `resolveSource` to resolve a requested source revision before deployment;
 - `source: { binding: 'connection' }` to accept a private-source binding — a `(connectionId,
   installationId)` pair — which Control then passes as `sourceBinding` to `resolveSource` and `deploy`;
@@ -633,7 +635,8 @@ package's own entrypoint and directory, never from the checkout, and refuses a
 config Worker that binds `APP`. The proxy enforces the application's endpoint
 table from the contract Control approved (outside Control, `fabrika.contract.ts`
 in the checkout, read statically) and the deployer writes `FABRIKA_CONTRACT_DIGEST`
-into the application Worker. A checkout without a contract, and a config that
+into the application Worker, and on Postgres, for a contract with `realtime`, which live triggers it put in place
+(`FABRIKA_LIVE_TRIGGERS`, ADR-0106). A checkout without a contract, and a config that
 declares `gates`, are refused. The checkout's Worker graph is rebuilt from the runner's own `Worker`
 class, because the checkout installs its own `oblaka-iac`.
 
@@ -766,7 +769,7 @@ checkpointed lifecycle.
 `InstallationCli` from `@fabrika/provider-contract/installation`:
 
 ```text
-fabrika platform init --provider=cloudflare <account> --console-host=<host> --operations-host=<host> --iam-host=<host> --auth-methods=<oidc|password|oidc,password> --email-provider=<none|ahasend|brevo|cloudflare|lettermint|postmark|resend|ses|smartemailing> [--email-from=<address>] [--email-from-name=<name>] [--yes]
+fabrika platform init --provider=cloudflare <account> --console-host=<host> --operations-host=<host> --iam-host=<host> --auth-methods=<oidc|password|oidc,password[,email]> --email-provider=<none|ahasend|brevo|cloudflare|lettermint|postmark|resend|ses|smartemailing> [--email-from=<address>] [--email-from-name=<name>] [--yes]
 fabrika platform plan --provider=cloudflare (--runner-config=<path> --worker-config=<path> | --component-config=<path>)
 fabrika platform deploy --provider=cloudflare (--runner-config=<path> --worker-config=<path> | --component-config=<path>)
 fabrika platform init --provider=zerops <installation> --tag=<tag> --project-id=<id> [--repo=<owner>/<name>] [--checkout=<dir>] [--yes]
@@ -796,6 +799,13 @@ re-run of `init` keeps the scheme an existing Environment already uses and refus
 another, because oblaka adopts resources by name and a renamed resource starts empty. Control passes IAM's Worker name to every application deploy, so an application binds
 the IAM of its own installation whatever the scheme
 ([ADR-0024](../decisions/0024-canonical-environment-names.md); moving an existing installation is backlog 291).
+
+Before anything else, a Cloudflare `init` lists the names of the secrets the installation's GitHub Environment holds. It
+stops, with nothing written, when the Environment holds a key `init` would generate (the vault key, IAM's signing, data
+and provisioning keys, the Operations catalog key, the runner key) and neither the installer env file nor the run's own
+environment names it: run it where that file is, or name the key in the run's environment. A list that cannot be read
+stops it too. A missing repository or Environment is a new installation. The generated keys are saved to the env file
+once the repository is scaffolded, before the Environment is written.
 
 A second installation shares a Cloudflare account with another by a resource-name prefix,
 `FABRIKA_CLOUDFLARE_NAME_PREFIX`, another variable of the GitHub Environment that `init --name-prefix=<prefix>` records
@@ -860,6 +870,25 @@ first deploy that failed before it uploaded the application, which carries no va
 another issuer is refused whatever the state says, because two installations without a prefix share one state
 namespace, so an installation whose IAM issuer changes cannot redeploy its existing environments.
 
+Within the installation, an application Worker belongs to the environment whose IAM id (`<app>@<env>`) it carries as its
+plain `FABRIKA_IAM_APP_ID` variable, which every deploy writes. The same read refuses a Worker that carries the id of
+another application, registered or deleted, or of another registered environment of the same application, and names that
+id. A proxy carries no id: it belongs to the application whose Worker it fronts. The way out is another Worker name in
+`resources`, or deleting that Worker once nothing uses it or its data. Two environments that shared one Worker before this
+rule meet the refusal in the one that deployed it earlier; under a new name it starts empty, so first decide whose data
+the shared Worker holds. A Worker that a deleted environment of the same application left is taken over, and one that
+carries no id deploys as before and carries it from then on, so an existing environment needs no step.
+
+The deploy also keeps an environment on the Worker that holds its data. A Durable Object namespace belongs to its Worker,
+so an application Worker under a new name would start with an empty object. The environment's proxy names the Worker it
+fronts (its `APP` binding): when that Worker still exists, belongs to this environment, and binds the application's object
+(`FABRIKA_APPLICATION`) without a Hyperdrive database (`FABRIKA_DATABASE`), a deploy under another name is refused before
+any resource, naming both. Keep the old name in `resources`, or delete the old Worker first when its data is not needed.
+The deploy reads the old name from the environment's proxy, so do not delete the proxy Worker before a rename: without it
+nothing is refused. An environment that was renamed before this rule runs in the new Worker, with its earlier data still
+in the old one: to return to the old name, first make sure that the new Worker holds nothing to keep, then delete it and
+deploy. A stateless Worker, one on Postgres and one that no longer exists may be renamed.
+
 oblaka adopts an existing D1 database, R2 bucket or queue by its name when the deployment's own state has no record of
 it, so before provisioning an application deploy also refuses each D1 database, KV namespace, R2 bucket or queue it
 declares that the account already holds and the installation does not own. It owns one its own oblaka state (the
@@ -879,6 +908,25 @@ its own records. One gap remains: a custom state namespace is the operator's cho
 name a KV namespace another application already created and binds. The new application's first deploy then reads the
 records planted there, and the check above refuses the other application only once Control records the namespace. Pick
 a custom state namespace that no KV namespace of the account has yet.
+
+An environment keeps its state only in a namespace of its own application. Control refuses to save an environment, and
+to deploy it before its source is cloned, when the state namespace it uses is the default `<app>-state` of another
+registered application, one that an environment of another application names, or one of the platform's own. An
+application with an environment keeps its default, and one that names it is refused; so an application without an
+environment gets none while another one names its default, whatever it names itself. The environments of one application
+may name the same namespace, because oblaka keeps the state in it by environment. The refusal does not say which
+application it is. The deploy counts only applications that have a Cloudflare environment, and neither counts a deleted
+application, whose state remains in the account: do not name the default of one.
+
+An installation in which an environment already names the default of another registered application, or a namespace that
+another application names, keeps running it, and its next deploy or save is refused. The operator step: when an
+environment names another application's default, that environment moves, even if the state in it is its own; otherwise
+decide which one moves. Create a KV namespace, copy the state of the moving environment to it (the key is the
+environment's name, with the installation's prefix), and save its title without the prefix as the environment's
+`stateNamespace`. When both applications deployed an environment of that name, the key holds the entries of both: keep
+only those of the moving application under `resources`. Without the copy the environment starts there without a record:
+its next deploy keeps the Workers and the resources that its own Workers bind, as after a lost state (above), and cannot
+redeploy a KV namespace.
 
 An application that declares a KV namespace whose title ends in `-state` stops deploying once its installation runs a release with this check; the refusal
 names the title. The operator step: rename the resource in its `fabrika.config.ts` (for example `session-state` to
@@ -947,6 +995,111 @@ environment's object, a rehearsal object and a side restore's clone, and never m
 release that does not read the var ignores it. An unknown value fails the Control stage. An existing installation picks the
 variable up after `init` is re-run (the workflow passes it); new environments get the hint on their first deploy after
 the Control stage that follows.
+
+**An installation with a data jurisdiction** ([ADR-0113](../decisions/0113-an-installation-holds-every-application-to-its-data-jurisdiction.md))
+holds every application deploy to it. Control sends the jurisdiction, the exceptions that may name the deployment, and
+the jurisdiction its objects were created in, inside the approved access, so an older runner refuses the job. The deployer
+then asks for every D1 database, R2 bucket, queue, workflow and container inside, writes
+`FABRIKA_APPLICATION_JURISDICTION` instead of the location hint, and turns traces off, and logs too without the
+exception `workers-logs`. It refuses the deploy, before anything is created:
+
+- when a store it binds, or a queue it only names, lies elsewhere without an exception in force, or cannot be read;
+- when an exception names a store that does not exist (it would be created outside), that already lies inside, or that lies
+  in another jurisdiction;
+- when the exception for the service's container ended: delete it to keep the container inside;
+- when the Worker it replaces keeps its objects in another place than Control records;
+- when a KV namespace or a Postgres database has no exception, since neither has a jurisdiction Fabrika can read;
+- when the environment's objects are recorded in no jurisdiction and have no exception;
+- when the objects are in a jurisdiction and the application's framework is older than `OBJECT_JURISDICTION_SINCE`. This
+  one holds for a rollback too, and after the setting ended: that release would open other, empty objects.
+
+A jurisdiction is part of a Durable Object's id, so Control records it per environment
+(`app_env_application_objects.jurisdiction`) before the deploy that first creates the objects, and hands every later
+deploy the same one, also after the setting ended. An environment deployed before the setting has none recorded: its
+objects are outside, and it needs an exception. Control cannot tell when a Worker of the environment holds objects and no
+proxy names it (a first deploy that failed halfway); the deploy then fails and names the Worker.
+
+Control's own requests follow the stores: a files bucket inside is reached at the jurisdiction's R2 host, and a backup
+exports the object from its jurisdiction. While a jurisdiction is in force no files bucket is relocated, since a location
+hint lies outside one.
+
+**The setting is a file**, `data-jurisdiction.json` in the root of the installation's own repository.
+`fabrika platform init` writes it into a new repository with `eu`, unless `--data-jurisdiction=none` declines it, and into
+an existing one only with `--data-jurisdiction=eu`. A push of it runs the workflow, and every stage reads it from the
+workflow's checkout. A run elsewhere names it, as an absolute path, in `FABRIKA_DATA_JURISDICTION_FILE`. The stages hold
+Fabrika's own D1 databases, R2 buckets, queues and runner container by the same rules, open every run's object inside,
+and turn logs and traces off as above. A configured mail provider needs the exception `email:<provider>`: that is where
+mail is handed over, while the copy Control keeps is held like any bucket. Control's stage bakes the file into Control's
+bundle, so an exception added or ended there reaches applications with the next platform deploy.
+
+Every platform Worker carries the value as `FABRIKA_DATA_JURISDICTION`. A stage that finds no file and such a Worker
+refuses to replace it, so deleting the file does not end the setting; `"jurisdiction": null` does. The file then stays, and
+the Workers carry `none`: without it Control would look for buckets outside only, and take an environment whose bucket lies
+inside for an empty one. End the setting only after a run of the workflow succeeded with it. When Control's stage never ran,
+it would create a second, empty run log bucket outside while the runner writes to the one inside. A provider that cannot
+hold the setting yet (every one but Cloudflare) refuses its platform commands beside the file.
+
+**On an existing installation** nothing changes until the file is there: a stage only reads each Worker it replaces once
+more. A workflow generated by an older `init` finds the file too, but a push of the file alone starts no run until `init`
+is re-run. Turning the setting on moves nothing, so the first stage that binds an older store refuses, naming every one
+that needs an exception. Push a change of the jurisdiction while no application deploy or database export runs: the runner looks
+for a run in the jurisdiction it holds now, so Control would record one in flight as failed although it may still finish.
+
+**Never take the platform of such an installation back below 0.9.0-dev.114**, the first release that knows the setting,
+also after the setting ended. An older one ignores the file and its workflow still passes: it creates new, empty buckets
+outside for the run logs, the copies of mail and the Operations payloads, and writes there from then on. Backups of
+applications in `eu` fail until the platform is back. Deploy no application on it. Where the run log bucket lies in `eu`,
+most deploys fail, but an environment without a succeeded deploy gets through. Where that bucket lies outside under an
+exception, every deploy may get through, and an application whose data is in `eu` then runs on a new, empty database
+outside.
+
+If it happened, these steps follow from the code and were not tried on an account:
+
+1. Start no deploy. Set `fabrika.ref` to 0.9.0-dev.114 or later again, with `data-jurisdiction.json` still in the
+   repository. The run refuses each bucket the older release created, one stage at a time.
+2. Look for a bucket of the same name in `eu` (`wrangler r2 bucket list --jurisdiction eu`; without the flag it lists the
+   ones outside). Only a bucket that exists in both places was created by the older release. One without a twin is the
+   original: never delete it. Copy every object of the one outside, under its key, into the one in `eu`, and check the
+   copy. Control's database already names these objects, and later deploys read some of them.
+3. Copy once more what is new, delete the bucket outside and run the workflow again at once: until it passes, the older
+   release may still write there, and what it writes after the copy is lost. An exception does not help, because the
+   deploy state records the bucket in `eu`.
+4. An application first deployed on the older release has only what lies outside. Keep its stores, and write exceptions for
+   its files bucket, for the environment's objects (`durable_object:<app>@<env>`) and for whatever else the refusal names.
+5. An application whose data was in `eu` and that was deployed on the older release anyway is refused, whatever the
+   exceptions say. No supported step brings it back yet: delete nothing of it.
+
+After the setting ended (`"jurisdiction": null`) the run refuses no bucket: it passes and binds the ones in `eu` again,
+and what the older release wrote stays outside. Run it first, then copy each bucket as in step 2 and delete the one
+outside. Step 4 then needs no exceptions, and step 5 holds.
+
+**Where the data lies** is shown in the console under **Settings → Data jurisdiction** and by
+`fabrika platform jurisdiction`: the setting, each exception with its reason, author and last day, and every D1 database,
+R2 bucket, queue and KV namespace under the installation's names, with what each application's Worker binds besides and
+where its objects are. Both read Cloudflare live, need `namespace.manage` and change nothing. They answer without the
+setting too, so an operator sees what an exception is needed for before stating one. A store Cloudflare did not answer for
+is unknown, never outside. Two things are not listed: what an application left behind once it is no longer registered,
+since nothing says whose it is, and the deploy state in KV, which holds names and ids. An application's Overview shows the
+exceptions its environments rely on.
+
+The setting says where data is **stored**. It does not cover processing (requests are served from the data centre nearest
+the visitor), the ids of Durable Objects, which Cloudflare logs outside, code, secrets and static files, what an
+application sends elsewhere itself, or who may be compelled to hand data over. An application whose code goes around the
+framework can open a Durable Object outside, and Fabrika does not notice.
+
+With the file `init` writes the exceptions a default installation needs: `workers-logs`, which keeps Workers logs on
+although Cloudflare may store them outside the EU, and `email:<provider>` with a mail provider. They end a year later, or
+on `--jurisdiction-exceptions-until=<day>`; the reason and the author are proposed too, and a commit changes them.
+Applications may need more: `postgres:<app>@<env>` on Postgres, `kv_namespace:<name>` for a KV namespace. One on a
+framework older than 0.9.0-dev.114 is refused, since it cannot open its objects in a jurisdiction.
+
+An exception ends with its `until` day (UTC), and from 30 days before it every deploy that needs it ends with a
+notice (for `email:<provider>` the platform's own deploys only). After it the
+deploys that need it are refused, except for `workers-logs`: there every deploy, the applications' included, goes on, keeps
+the logs on and ends with the notice, and the console shows that the exception ended. A commit then either gives a later day, or
+deletes the exception, and only then does each Worker's next deploy turn its logs off. The refusal names the
+resource as the exception has to: `r2_bucket:prod-notes-files`. An installation without the setting asks for nothing and
+reads nothing more.
 
 `FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS`, another variable of the GitHub Environment, is how many days a deleted
 application file's bytes outlive its row: a whole number from 30 to 365, 60 when unset. Control carries it as a Worker

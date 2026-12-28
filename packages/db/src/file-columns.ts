@@ -24,6 +24,8 @@ export interface FileBinding {
 	scans(kind: string): boolean
 	/** Whether nobody verifies the type of a file of `kind`, which its reference then says. */
 	opaque(kind: string): boolean
+	/** Hears of the table a read answered a file of whose scan has no verdict yet: that changes the answer, and no row of the table. */
+	readonly awaitsScan?: ((table: string) => void) | undefined
 }
 
 /**
@@ -106,6 +108,7 @@ export async function answerFiles<R>(
 			if (meta === undefined) {
 				throw new QueryRefusedError('unexpected_row', `${model.name}.${column} references a file that is not stored`)
 			}
+			if (meta.status === 'quarantined') binding.awaitsScan?.(model.name)
 			defineValue(row, column, fileReference(meta, binding.holder, readsFile(model, column, reach, held), binding.opaque(meta.kind)))
 		}
 	}

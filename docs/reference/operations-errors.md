@@ -32,6 +32,11 @@ nothing until Control hands it a valid key; one whose declared permissions do no
 does nothing until its contract declares fewer. Its credential reports `WorkloadKeyRefused` once an hour while the key stays
 refused, as an issue of its own beside the job's `JobFailed`.
 
+An application whose contract declares `realtime` reports `LiveTriggersNotOurs` once an hour from each process while its
+open pages are told of no change because the live triggers in its database are not those of its own deploy: logger
+`fabrika.requests`, fingerprint `fabrika-live-triggers-not-ours` and the reason, tags `why` and `code`
+([What is written down of a change](application-runtime.md#what-is-written-down-of-a-change)).
+
 Control warns the same ingest, at most once per key and day (the keys of one environment due together in one event),
 when a workload key the running version holds has a week or less left: logger `fabrika.control`, `WorkloadKeyExpiring`, fingerprint `fabrika-workload-key-expiring`,
 level `warning`, and `error` once the key has expired. A key Control renews and hands over in time never warns; the
@@ -43,7 +48,7 @@ A request's and a job's fingerprint and title do not depend on the thrown value,
 
 ## Issue lifecycle and read model
 
-Issues support open, resolved, and ignored states; comments; assignment; time and count snooze; resolution in a release; and merge into a canonical issue. A new event reopens a resolved issue as a regression, subject to resolve-in-release semantics. An expired snooze reopens without recording a regression.
+Issues support open, resolved, and ignored states; comments; assignment; time and count snooze; resolution in a release; and merge into a canonical issue. A new event reopens a resolved issue as a regression. An issue resolved in a release reopens only from an event of a release whose first deploy was reported after that one's, so an older version that still runs, or is deployed again, does not reopen it. An event without a release, or of a release Operations does not know, does not reopen it either; it is counted. An expired snooze reopens without recording a regression.
 
 Historical occurrences keep their original fingerprint after a merge. Canonical issue counts, trends, and occurrence history aggregate those merged children at read time. List queries support source, status, severity, time window, text, assignee, and recent/new/frequency ordering. All orderings and occurrence history use opaque keyset cursors.
 

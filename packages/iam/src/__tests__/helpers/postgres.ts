@@ -14,7 +14,7 @@
 // what deploys, not a re-spelling of it. The URL is a credential and is never logged, not on failure.
 
 import { PostgresDatabase } from '@fabrika/platform-node'
-import { applyMigrations } from '../../node/migrate'
+import { applyMigrations, postgresMigrations } from '../../node/migrate'
 
 const URL_VAR = 'FABRIKA_TEST_POSTGRES_URL'
 
@@ -41,9 +41,13 @@ export interface PostgresFixture {
  * and hand back a `PostgresDatabase` bound to it.
  *
  * The migrations run on a single-connection pool, as `node/migrate.ts` runs in production — the advisory lock it
- * takes is session-scoped, so the runner is only correct on one. `max` sizes the pool handed back (default 1).
+ * takes is session-scoped, so the runner is only correct on one. `max` sizes the pool handed back (default 1). `before`
+ * stops at the schema an installation had before that migration file, for a test of the upgrade itself.
  */
-export async function createPostgres(namePrefix: string, options: { readonly max?: number } = {}): Promise<PostgresFixture> {
+export async function createPostgres(
+	namePrefix: string,
+	options: { readonly max?: number; readonly before?: string } = {},
+): Promise<PostgresFixture> {
 	if (postgresUrl === null) {
 		throw new Error(`${URL_VAR} is not set`)
 	}
@@ -56,7 +60,8 @@ export async function createPostgres(namePrefix: string, options: { readonly max
 
 	const migrator = PostgresDatabase.connect(url, { connection: { search_path: schema }, max: 1 })
 	try {
-		await applyMigrations(migrator)
+		const { before } = options
+		await applyMigrations(migrator, postgresMigrations().filter((migration) => before === undefined || migration.name < before))
 	} finally {
 		await migrator.close()
 	}

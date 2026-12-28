@@ -13,6 +13,10 @@ import type {
 	ExportContext,
 	JobKitContext,
 	KitTypes,
+	LiveAnswerContext,
+	LiveContext,
+	LiveOf,
+	LiveOfGroup,
 	NotificationText,
 	NotifyAbout,
 	NotifyContext,
@@ -324,6 +328,30 @@ export type Notify = [
 	Expect<Equal<ExportContext<K, OnDeal, None>['notify'], Unavailable<'an export only reads, so it notifies no one: notify from a mutation'>>>,
 ]
 type OnDeal = { readonly action: 'crm.read'; readonly on: 'deal'; readonly from: 'id' }
+
+/** The fixture's kit with live connections declared: what `defineVocabulary({ …, realtime: true })` computes. */
+type LiveKit = Omit<K, 'realtime'> & { readonly realtime: true }
+
+/** ctx.live: a writing site's, in a vocabulary that declares realtime. */
+export type Live = [
+	Expect<
+		Equal<LiveOf<K, 'mutation'>['live'], Unavailable<'the vocabulary declares no live connections: add realtime: true to defineVocabulary'>>
+	>,
+	Expect<
+		Equal<LiveOf<LiveKit, 'query'>['live'], Unavailable<'a query writes nothing, so it takes no access away: close connections from a mutation'>>
+	>,
+	// A group's query says how long and where its answer holds; a public one has nobody to say it to.
+	Expect<Equal<LiveOfGroup<LiveKit, 'query', false>['live'], LiveAnswerContext<K['dimension']>>>,
+	Expect<Equal<LiveOfGroup<LiveKit, 'query', true>, LiveOf<LiveKit, 'query'>>>,
+	Expect<Equal<LiveOfGroup<LiveKit, 'mutation', false>, LiveOf<LiveKit, 'mutation'>>>,
+	Expect<Equal<LiveOfGroup<K, 'query', false>, LiveContext<K>>>,
+	Expect<Equal<Parameters<LiveOf<LiveKit, 'mutation'>['live']['close']>, [person: string, options?: { readonly connection: string }]>>,
+	Expect<Equal<ReturnType<LiveOf<LiveKit, 'mutation'>['live']['close']>, void>>,
+	Expect<Equal<JobCtx['live'], Unavailable<'a job closes live connections inside ctx.transaction((tx) => …), as tx.live.close'>>>,
+	Expect<Equal<Parameters<Parameters<JobCtx['transaction']>[0]>[0]['live'], LiveContext<K>['live']>>,
+	Expect<Equal<HookCtx['live'], LiveContext<K>['live']>>,
+	Expect<Equal<ExportContext<K, OnDeal, None>['live'], LiveOf<K, 'query'>['live']>>,
+]
 
 /** A capability whose action type was widened holds no single action provably: it reads no column of another action. */
 type Widened = ScopeTarget<K['index'], 'deal', 'crm.read' | 'deals.write', 'query', 'on'>

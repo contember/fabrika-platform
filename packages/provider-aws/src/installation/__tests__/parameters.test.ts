@@ -155,7 +155,11 @@ describe("each platform task's parameters", () => {
 		await writeAwsParameters({
 			...input(secrets, lines),
 			bringUp: {
-				authentication: { passwordEnabled: false, oidc: { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret-value' } },
+				authentication: {
+					passwordEnabled: false,
+					oidc: { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret-value' },
+					emailSignIn: { audience: 'everyone' },
+				},
 				email: {
 					kind: 'provider',
 					variables: new Map([['FABRIKA_EMAIL_PROVIDER', 'smtp'], ['FABRIKA_EMAIL_FROM', 'noreply@example.com']]),
@@ -170,6 +174,8 @@ describe("each platform task's parameters", () => {
 			'fabrika',
 			'oidc-secret-value',
 		])
+		expect([at('iam', 'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED'), at('iam', 'FABRIKA_IAM_EMAIL_SIGN_IN_FOR')]).toEqual(['true', 'everyone'])
+		expect(at('control', 'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED')).toBeUndefined()
 		for (const task of ['iam', 'control']) expect(at(task, 'FABRIKA_EMAIL_FROM')).toBe('noreply@example.com')
 		expect(at('operations', 'FABRIKA_EMAIL_FROM')).toBeUndefined()
 		expect(lines.join('\n')).not.toContain('oidc-secret-value')
@@ -179,6 +185,30 @@ describe("each platform task's parameters", () => {
 		expect(at('iam', 'OIDC_CLIENT_SECRET')).toBe('rotated-by-hand')
 		expect(names.iam).toContain('OIDC_CLIENT_SECRET')
 		expect(names.control).toContain('FABRIKA_EMAIL_FROM')
+	})
+
+	test('the claims a sign-in must carry are named by an install, or later by hand, and an upgrade hands them to IAM', async () => {
+		const name = '/fabrika/platform/iam/OIDC_REQUIRED_CLAIMS'
+		const claims = '{"hd":"example.com"}'
+		const oidc = { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret-value' }
+		const install = async (requiredClaims?: string) => {
+			const { store, secrets } = fakeStore()
+			const authentication = { passwordEnabled: false, oidc: { ...oidc, ...(requiredClaims === undefined ? {} : { requiredClaims }) } } as const
+			await writeAwsParameters({ ...input(secrets, []), bringUp: { authentication, email: { kind: 'none' } } })
+			return { store, secrets }
+		}
+		expect((await install(claims)).store.get(name)).toBe(claims)
+		const { store, secrets } = await install()
+		expect(store.has(name)).toBe(false)
+		store.set(name, claims)
+		const { variables: names } = await writeAwsParameters(input(secrets, []))
+		expect(store.get(name)).toBe(claims)
+		expect(names.iam).toContain('OIDC_REQUIRED_CLAIMS')
+		// An install that stopped and is run again without them keeps them: nothing takes them away but a hand.
+		const without = { passwordEnabled: false, oidc } as const
+		const again = await writeAwsParameters({ ...input(secrets, []), bringUp: { authentication: without, email: { kind: 'none' } } })
+		expect(store.get(name)).toBe(claims)
+		expect(again.variables.iam).toContain('OIDC_REQUIRED_CLAIMS')
 	})
 
 	test("the proxy's secret for IAM is one value on both, and the manifest's OAuth reaches IAM and Operations", async () => {

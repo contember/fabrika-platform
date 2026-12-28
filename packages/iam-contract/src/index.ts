@@ -27,6 +27,7 @@ import type {
 	WorkloadKind,
 } from '@fabrika/auth-core'
 import type { InstallationBrand } from '@fabrika/proxy-core/brand'
+import type { EmailSignInPolicyDto, EmailSignInState, EnabledExternalsResponse, EnableExternalsRequest, SignInLinkDelivery } from './email-sign-in'
 import type {
 	ExternalAppDto,
 	ExternalAppInput,
@@ -122,6 +123,11 @@ export interface PrincipalDetail extends PrincipalListItem {
 			delivery: 'email' | 'manual'
 			latestAction: { purpose: 'enrollment' | 'reset'; createdAt: number; expiresAt: number; closedAt: number | null } | null
 		}
+		/**
+		 * An e-mailed link or code (ADR-0102): globally opt-in, then a permission of each person. `permitted` says they hold
+		 * it, also while the installation's setting keeps it from working.
+		 */
+		email: { state: EmailSignInState; permitted: boolean }
 	}
 }
 
@@ -141,8 +147,10 @@ export interface PrincipalAppAccess {
 
 export interface InviteRequest {
 	email: string
-	/** Omitted: `internal`. An `external` user signs in by password only, and OIDC never claims it. */
+	/** Omitted: `internal`. An `external` user signs in by password or by e-mail, and OIDC never claims it. */
 	affiliation?: PrincipalAffiliation
+	/** Let the person sign in with an e-mailed link or code from the start (ADR-0102). A 409 where the method does not serve them. */
+	emailSignIn?: boolean
 }
 
 export interface UpdatePrincipalRequest {
@@ -159,10 +167,10 @@ export interface SessionDto {
 	id: string
 	principalId: string
 	/**
-	 * How the human proved who they were; `local_dev` is IAM's `LOCAL_DEV_LOGIN` bypass, `terminal_assertion` an
+	 * How the human proved who they were; `email` is a link or a code from their mailbox, `local_dev` is IAM's `LOCAL_DEV_LOGIN` bypass, `terminal_assertion` an
 	 * application's word about who stands at an enrolled terminal.
 	 */
-	authenticationMethod: 'oidc' | 'password' | 'local_dev' | 'terminal_assertion'
+	authenticationMethod: 'oidc' | 'password' | 'email' | 'local_dev' | 'terminal_assertion'
 	/** The app this session is bound to (an ADR-0022 child); null = the IAM session itself. */
 	app: string | null
 	/** The IAM session this was derived from; null on an IAM session. Revoking that one revokes this. */
@@ -401,15 +409,42 @@ export interface RoleDto extends RoleDef {
 /**
  * The body of `PUT /admin/apps/:app/schema` — one of the two surviving REST operations, because a
  * deploy step reconciles an app's vocabulary from outside the installation. It IS the core
- * `AppSchema`; `reconcileSchema` in `@fabrika/auth` sends exactly this.
+ * `AppSchema`; `reconcileSchema` in `@fabrika/auth` sends exactly this. With `needs` it is refused by an IAM that would
+ * store the schema without what they name: `consent` for the marks of `consentActions` (ADR-0109).
  */
-export type PutAppSchemaRequest = AppSchema
+export type PutAppSchemaRequest = AppSchema | { needs: 'consent'[]; schema: AppSchema }
+
+/** What a reconcile took from one grant or custom policy: actions the schema now holds through a relation only. */
+export interface RelationOnlyRemovalDto {
+	kind: 'grant' | 'policy'
+	/** The grant's id, or the policy's key. */
+	id: string
+	/** The grant's principal; null for a policy. */
+	principalId: string | null
+	/** The actions taken away. */
+	actions: string[]
+	/** What the grant or policy still names; a grant left naming nothing is deleted. */
+	left: string[]
+}
+
+/** PUT schema response: the reconciled vocabulary, and what it took from stored grants and policies, when anything. */
+export interface PutAppSchemaResponse extends AppSchemaDto {
+	relationOnlyRemovals?: RelationOnlyRemovalDto[]
+}
+
+/** One action of an app's vocabulary; `consent` when an agent's grant holds it only by its name (ADR-0109). */
+export interface AppSchemaActionDto extends AppActionDef {
+	consent?: 'explicit'
+}
 
 /** GET schema response — the app's scopes, actions, and origin='app' roles. */
 export interface AppSchemaDto {
 	app: string
 	scopes: AppScopeDef[]
-	actions: AppActionDef[]
+	/** The actions a grant, a policy or a key may name. */
+	actions: AppSchemaActionDto[]
+	/** The actions held through a relation only, which a role gives under `via`; absent when the app declares none. */
+	relationActions?: AppSchemaActionDto[]
 	/** role_key -> def, origin='app' only (reconciled from code). */
 	roles: Record<string, RoleDef>
 	/** Share-link mounts; absent when the app declares none. */
@@ -420,8 +455,8 @@ export interface AppSchemaDto {
 	locale?: Locale
 	/** The name IAM shows for the app; absent when the app declares none. */
 	displayName?: string
-	/** The actions that manage and list the app's own people; absent when the app declares none. */
-	members?: { manage: string; list: string }
+	/** The actions that manage, list and sign out (ADR-0104 §6) the app's own people; absent when the app declares none. */
+	members?: { manage: string; list: string; signOut?: string }
 	/** `labels` when the app's directory shows labels to `members.list` holders. */
 	directory?: 'labels'
 	/** The app's identification page at a terminal (ADR-0067); absent when the app declares none. */
@@ -571,6 +606,10 @@ export interface AuditEventDto {
 	principalId: string | null
 	principalLabel: string
 	credentialId: string | null
+	/** The device grant an agent acted under for the principal (`oauth:<grant id>`); null when the principal acted itself. */
+	actorId: string | null
+	/** The name the agent gave itself, not verified; null when it gave none or the principal acted itself. */
+	actorLabel: string | null
 	app: string
 	action: string
 	resourceType: string
@@ -608,11 +647,21 @@ export interface AuthLogDto {
 
 // ── Me ────────────────────────────────────────────────────────────────────────
 
+/**
+ * What an IAM does that an older release does not, where a contract may rest on it (ADR-0062). Control asks for the ones a
+ * version needs before it publishes the version. `session-id`: a session's token names the session (ADR-0104).
+ * `sign-outs`: an application signs one of its people out (ADR-0104 §6).
+ */
+export const IAM_FEATURES = ['session-id', 'sign-outs'] as const
+export type IamFeature = (typeof IAM_FEATURES)[number]
+
 export interface MeDto {
 	id: string
 	type: PrincipalType
 	label: string
 	permissions: PermissionEntry[]
+	/** The `IAM_FEATURES` of the IAM that answers; an IAM before the first of them answers without the field. */
+	features?: readonly string[]
 }
 
 // ── Typed admin RPC ──────────────────────────────────────────────────────────
@@ -1045,6 +1094,19 @@ export interface IamAdminRpcContract {
 		disable: RpcProcedure<PrincipalIdInput, OkResponse>
 	}
 	/**
+	 * Who may sign in with an e-mailed link or code (ADR-0102). `enable` gives a person the permission, `disable` takes it
+	 * and ends the sign-ins it opened, `send` mails the person a link to sign in with, to their own address and never to the
+	 * administrator. `enableExternals`, which gives it to every external person at once, is an installation administrator's. They write `iam.email_sign_in.enable`, `.disable`, `.send` and `.enable_externals`.
+	 */
+	emailSignIn: {
+		get: RpcProcedure<void, EmailSignInPolicyDto>
+		enable: RpcProcedure<PrincipalIdInput, OkResponse>
+		disable: RpcProcedure<PrincipalIdInput, OkResponse>
+		enableExternals: RpcProcedure<EnableExternalsRequest, EnabledExternalsResponse>
+		/** `app` as for a password link: the application whose words the mail takes and which the sign-in opens. */
+		send: RpcProcedure<IssuePasswordActionInput, SignInLinkDelivery>
+	}
+	/**
 	 * At an application whose grants wait for approval (ADR-0083), each change runs its checks and answers `pending`
 	 * with a grant request instead of changing anything.
 	 */
@@ -1272,6 +1334,7 @@ export type {
 	RoleDef,
 }
 export * from './access'
+export * from './email-sign-in'
 export * from './oauth'
 export * from './oauth-registry'
 export * from './passkeys'

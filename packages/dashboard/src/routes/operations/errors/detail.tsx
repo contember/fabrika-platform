@@ -1,5 +1,6 @@
 import { createPage, Link } from '@buzola/router'
 import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
+import { reloadable } from '../../../components/Reloadable'
 import { ApiError } from '../../../lib/api'
 import { mayDo } from '../../../lib/console-access'
 import { consoleSession } from '../../../lib/session'
@@ -23,7 +24,7 @@ export default createPage()
 		return { detail, event, assignees, releases, triages }
 	})
 	.route('/operations/errors/:issueId')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const issue = data.detail.issue
 		return (
 			<>
@@ -50,4 +51,4 @@ export default createPage()
 				/>
 			</>
 		)
-	})
+	}))

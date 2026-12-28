@@ -74,6 +74,7 @@ export {
 	type DevSandboxState,
 } from './db/dev-sandboxes'
 export { type FleetEnvironmentRow, FleetRepository, type FleetSandboxesRow, type FleetWorkspacesRow } from './db/fleet'
+export { LiveKeyRepository, type LiveKeyRow } from './db/live-keys'
 export {
 	FINAL_MAIL_MESSAGE_STATES,
 	hasMailContent,
@@ -106,6 +107,7 @@ export {
 	type AppEnvExpectation,
 	type AppEnvInput,
 	AppEnvLeaseHeldError,
+	appEnvMcp,
 	type AppEnvRow,
 	AppEnvTriggerRefConflictError,
 	type AppInput,
@@ -117,6 +119,7 @@ export {
 	type DeploymentNamespaceInput,
 	type DeploymentNamespaceRow,
 	type DeploymentNamespaceState,
+	mcpField,
 	NamespaceResourceClaimConflictError,
 	type NamespaceResourceClaimOwner,
 	type NamespaceResourceClaimRow,
@@ -124,7 +127,15 @@ export {
 	SourceBindingError,
 } from './db/registry-types'
 export { RelocationRepository, type RelocationRow } from './db/relocations'
-export { ApplicationObjectsRepository, type ApplicationObjectsRow, type RestoreDeploy, RestoreRepository, type RestoreRow } from './db/restores'
+export {
+	ApplicationObjectsRepository,
+	type ApplicationObjectsRow,
+	type ImportProgress,
+	readImportProgress,
+	type RestoreDeploy,
+	RestoreRepository,
+	type RestoreRow,
+} from './db/restores'
 export {
 	type HandedWorkloadSlot,
 	parseHandedWorkloadVariables,

@@ -28,6 +28,7 @@
 // UNVERIFIED: the whole run against a cluster and a project; that the operator may ask the API server as Control
 // (`impersonate`) on Autopilot; and that a policy's refusal is a 422.
 
+import { checkRequiredClaimsKept } from '@fabrika/installation-init'
 import {
 	applyObject,
 	createObject,
@@ -61,6 +62,7 @@ import {
 	type GcpInstallationChoices,
 	gcpPlatformVariables,
 	type GcpVariablesInput,
+	heldGcpChoices,
 	readGcpCredentials,
 	settleGcpCredentials,
 } from './platform-credentials'
@@ -102,7 +104,12 @@ export interface GcpPlatformImages {
 
 /** An install names every choice. An upgrade keeps those of the installation's document, but for MCP authoring if it names it. */
 export type GcpPlatformOperation =
-	| { readonly kind: 'install'; readonly choices: GcpInstallationChoices }
+	| {
+		readonly kind: 'install'
+		readonly choices: GcpInstallationChoices
+		/** The operator said that the run takes away the claims a sign-in must carry, where the installation requires any. */
+		readonly removesRequiredClaims?: boolean
+	}
 	| { readonly kind: 'upgrade'; readonly mcp?: boolean }
 
 /** What the operator is asked about. */
@@ -195,7 +202,11 @@ async function checkedDatabase({ input, namespace, signal, sent }: Run): Promise
 
 /** The choices the run is for, read and not written. */
 async function plannedChoices({ input: { operation, secrets, coordinates }, signal, sent }: Run): Promise<GcpInstallationChoices> {
-	if (operation.kind === 'install') return operation.choices
+	if (operation.kind === 'install') {
+		const held = await sent(() => heldGcpChoices({ secrets, secret: coordinates.credentialsSecret, signal }))
+		checkRequiredClaimsKept(held?.authentication.oidc?.requiredClaims, operation.choices.authentication, operation.removesRequiredClaims)
+		return operation.choices
+	}
 	const { choices } = await sent(() => readGcpCredentials({ secrets, secret: coordinates.credentialsSecret, signal }))
 	return operation.mcp === undefined ? choices : { ...choices, mcp: operation.mcp }
 }
@@ -361,7 +372,15 @@ export async function applyGcpPlatform(input: GcpPlatformApplyInput): Promise<re
 
 	await lookAtHosts(run, hosts)
 	// The choices the operator approved, so a run that wrote others meanwhile is not taken for this one's.
-	const credentials = await settleGcpCredentials({ secrets: input.secrets, secret: coordinates.credentialsSecret, log, signal, choices })
+	const { operation } = input
+	const credentials = await settleGcpCredentials({
+		secrets: input.secrets,
+		secret: coordinates.credentialsSecret,
+		log,
+		signal,
+		choices,
+		removesRequiredClaims: operation.kind === 'install' && operation.removesRequiredClaims === true,
+	})
 	const { generated } = credentials
 
 	const { servicesDigest, proxyDigest, deployed } = await input.images(choices)

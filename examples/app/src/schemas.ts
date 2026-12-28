@@ -11,8 +11,11 @@ export const NewNote = z.strictObject({
 	title: z.string().min(1).max(200),
 	attachment: z.optional(file('attachments')),
 })
-export const InProject = z.strictObject({ projectId: z.string().min(1) })
+/** `after` is the `next` of the page before. */
+export const NotesPage = z.strictObject({ projectId: z.string().min(1), after: z.string().min(1).optional() })
 export const OneNote = z.strictObject({ id: z.string().min(1) })
+export const NoteTitle = z.strictObject({ id: z.string().min(1), title: z.string().min(1).max(200), expectVersion: z.int().positive() })
+export const Renamed = z.strictObject({ id: z.uuid(), title: z.string(), version: z.int() })
 export const Created = z.strictObject({ id: z.uuid() })
 
 const FileInfo = z.strictObject({
@@ -22,5 +25,11 @@ const FileInfo = z.strictObject({
 	size: z.int(),
 	status: z.enum(['pending', 'quarantined', 'live', 'rejected']),
 })
-const Note = z.strictObject({ id: z.uuid(), title: z.string(), reviewedAt: z.nullable(z.string()), attachment: z.nullable(FileInfo) })
-export const NoteList = z.strictObject({ items: z.array(Note) })
+const Note = z.strictObject({
+	id: z.uuid(),
+	title: z.string(),
+	version: z.int(),
+	reviewedAt: z.nullable(z.string()),
+	attachment: z.nullable(FileInfo),
+})
+export const NoteList = z.strictObject({ items: z.array(Note), next: z.nullable(z.string()) })

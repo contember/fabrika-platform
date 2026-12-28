@@ -128,19 +128,21 @@ fails if that stops being true — it is the guard, not documentation of one.
   only, or one valid credential would zero the bucket between bursts.
 - **A known-device cookie exempts a password login from the client, account and deployment-wide buckets**
   (`auth/known-device.ts`, `Signer.signInternal`, audience `fabrika:iam:known-device`). It is
-  `__Host-fabrika_device` (outside the `__Host-px_` prefix the Caddy proxy strips upstream), set only on a recorded password login, and exempts only a login for the principal it names. That
+  `__Host-fabrika_device` (outside the `__Host-px_` prefix the Caddy proxy strips upstream), set only on a recorded password or e-mail login, and exempts only a login for the principal it names. That
   login spends the device's own bucket instead (`password-login:device:<id>`, 10 / 15 min), taken atomically before the
   check like the client bucket and cleared by a successful login; once it blocks, the attempt is throttled as if no
   cookie were sent. A known device's attempt is not recorded in the other three. They are keyed
   on a value anyone can pick or share, so without the exemption one client locks out a known account, or every password
-  user behind one address.
+  user behind one address. A request for a sign-in mail and a code from such a browser spend buckets of their own the same
+  way, with no fallback to the shared ones (`auth/email-sign-in.ts`).
 - **ONE MAILBOX RULE. `principals.email` is the NORMALIZED mailbox and nothing else; the spelling a
   human or an IdP used lives in `label`.** `PrincipalRepository` is the only place that applies
   `normalizeEmailIdentity`, so every caller may hand it any spelling, and every comparison is plain
   equality. Never ask the engine to case-fold an identity — SQLite's `LOWER()` is ASCII-only where
   Postgres's is full Unicode, so `LOWER(email) = LOWER(?)` used to make the BACKEND decide whether two
   addresses were one person. `principal_email_claims` is the second lock over the same rule and moves
-  with a principal whose address changes. A user's token carries `principals.email` as its `email` claim
+  with a principal whose address changes. A move to another mailbox, at an OIDC sign-in (`refreshUserLabel`) and over SCIM
+  alike, ends what `mailboxMoveChanges` (`src/repositories/mailbox-move.ts`) names; at a sign-in that moves between two bootstrap mailboxes the password stays. A user's token carries `principals.email` as its `email` claim
   (`mailboxClaim` in `src/tokens.ts`, on a session's and a user key's token alike), which an application reads as
   `ctx.principal.email` and mails; never put `label` there.
 - **The OIDC flight cookie is signed AND `__Host-`** (`__Host-fabrika_oidc`; `Signer.signInternal`, audience
@@ -197,7 +199,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   exemption inside the predicate: a local composition runs OIDC off, so
   "refuse an `oidc` session when OIDC is off" would have disabled the bypass itself. Anything that
   seeds a session must therefore name a method that composition enables — `src/node/browser-identity.ts`
-  seeds `password` for exactly that reason.
+  seeds `password` for exactly that reason. An `email` session is also refused once its person is not one the method is on
+  for (`sessionAllowed`: `email_sign_in_at` and `EMAIL_SIGN_IN_FOR`), checked beside `sessionUsable` at every such use.
 - **AN OIDC LOGIN IS USABLE FOR THE INSTALLATION'S CAP AFTER ITS SIGN-IN, AND THE CAP IS MEASURED AT USE**
   (`sessionUsable`/`sessionEndsAt`, `src/oidc-session.ts`, `Config.authentication.oidc.sessionCapSeconds`):
   `OIDC_SESSION_HOURS` (deploy var `FABRIKA_IAM_OIDC_SESSION_HOURS`, default 12, whole hours 1–720, anything else fails
@@ -206,6 +209,15 @@ fails if that stops being true — it is the guard, not documentation of one.
   refused; never measure it from the child's own row. Measuring at use ends logins issued before the cap was lowered; a
   new OIDC login also stores the cap as its `expires_at` and cookie `Max-Age`, a mint and an OAuth refresh clamp
   their token to `sessionEndsAt`, and `sessions.list` reports a capped login `expired`. Password logins are not capped.
+- **A VISIT IS RECORDED IN `mintToken`, AFTER THE ANSWER, AND MOVES THE END OF AN E-MAIL SESSION ONLY** (ADR-0102,
+  `recordVisit` in `tokens.ts` and in the session repository). A mint whose session or its login was last visited more
+  than a day ago (less for an e-mail session of a day) returns `visit`, which the caller runs in `waitUntil`: it writes
+  `last_used_at`, and for the e-mail method the new end, of the child and its login, in one `UPDATE` that decides by
+  each row's own values, the end a new child took over from its login among them. The end is the installation's days
+  from now, at most `EMAIL_SESSION_CAP_SECONDS` after the sign-in, and `sessionEndsAt` measures the days again at use,
+  so a lowered setting ends older sessions. The cookies last until that cap (`cookieEnd`), because nothing can write
+  them later; the row decides. An `ephemeral` session never moves, its cookies have no `Max-Age` on IAM's host and,
+  through `ExchangeAuthCodeResult.ephemeral`, on the application's.
 - **A SESSION ASSERTED AT A TERMINAL MINTS `(person ∩ ceiling) ∪ terminal`, ONLY FOR ITS ASSERTER** (ADR-0067 §4,
   `mintToken`). Each person entry is narrowed by the asserter's ceiling patterns it overlaps (`narrowPermissions`, as an
   OAuth scope narrows: a `*` under `a.read` keeps `a.read` with the entry's scope), then the terminal principal's own
@@ -333,19 +345,29 @@ fails if that stops being true — it is the guard, not documentation of one.
   through, `getActiveGrantsForApp`, excludes workload principals in its SQL; `createGrant` and
   `createRoleGrantUnlessHeld` throw `WorkloadGrantError` for one, and `grants.create` answers 409 before anything else.
   A workload token is refused before any permission is resolved: by `resolveAdmin`'s token branch, by `resolveCaller`
-  for every management and membership operation. The one exception is `resolveLinkCaller`, for `issueLink` and
-  `revokeLink` only: it admits a **job**, which `membership.ts` then holds to its current declaration
+  for every management and membership operation. The one exception is `resolveJobOrMemberCaller`, for `issueLink`,
+  `revokeLink` and `signOut` only: it admits a **job**, which `membership.ts` then holds to its current declaration
   (`app_workloads.issues`, reconciled from the approved artifact's `issues`): it issues only links of that mount,
   with its declared actions app-wide (never more than its token carries), and revokes only links it issued of that
   mount. Without the declaration, for another mount, another app, and for every webhook, public or connector token, the answer
   is a refusal. `createLinkCredential` inserts a job's link only while the job's whole checked declaration still holds. An
   issuing job is app-wide for its mount: the link is bound to one object, the job is not. `apiKeys.list`, `get`,
   `rotate` and `revoke` do not see workload principals.
+- **AN APPLICATION SIGNS A PERSON OUT OF THE INSTALLATION ONCE PER REQUEST** (ADR-0104 §6, `src/sign-outs.ts`,
+  `app_sign_outs`). A person asks on their own live browser session (the token's `sid` is looked up, so a token that
+  outlived its session is refused), for themselves or, holding `app_members.sign_out` globally, for a holder of any role
+  of the application. A job asks only while `app_workloads.finishes_sign_outs` is set, and only for a request its
+  application says a person made: IAM checks that person's authority as it is now. `SignOutRepository.confirm` records
+  the request, its audit row, the end of every session, of every open sign-in by mail and of every sign-in that waits for
+  its second factor in one batch, and a repeat of the id answers the first time. A job's request asked at or before an earlier sign-out of the person answers that one's
+  time (`endedSince`), and what is not the person's own click counts towards `MAX_SIGN_OUTS_PER_HOUR`; both are judged
+  in the batch, behind the person's row lock. Every way a person is signed in must resolve through a `sessions` row: a
+  new one that does not has to end in that batch, as the attempts of ADR-0102 do.
 - **AN APPLICATION WITHOUT A BINDING CALLS `/membership/<method>`, AND ITS KEY ONLY PINS THE APPLICATION** (ADR-0022
   rule 6, `src/membership-http.ts`, mounted by the Bun composition only). The bearer is the environment's membership
   transport key (`membership_transport_keys`, hash only, no `credentials` row, so no `px_` path finds it and it mints
   nothing); a call whose `app` is not the key's is `not_allowed` before the operation runs. It serves `createScope`,
-  `assignMember`, `revokeMember`, `listMembers`, `listAppMembers`, `findMember`, `issueLink` and `revokeLink`, never `requestDelegation`: only the
+  `assignMember`, `revokeMember`, `listMembers`, `listAppMembers`, `findMember`, `issueLink`, `revokeLink` and `signOut`, never `requestDelegation`: only the
   proxy obtains a grant. The caller is still the token in the body. `membershipKeys.issue` (admin RPC) issues a key
   for an `<app>@<env>` id only, ≤30 days, numbered after every earlier key of the id
   (`membership_transport_key_counters`), and deletes only a key numbered below `keep` or issued on top of one below it
@@ -425,8 +447,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   `computePermissions` drops such a grant, and gives an external no bootstrap `admin` and no cross-app grant. OIDC never claims or creates an external principal: `resolveUserPrincipal`
   refuses it (`oidc_external_principal`), `claimInvitedUser` matches only an internal row, and the allowlist's
   known-principal bypass admits only an internal one. Only `principals.promote` (installation admin, audited) makes one
-  internal, and it revokes the principal's sessions and spends its pending password actions in the same statement
-  group (`promoteToInternal`): promotion widens what it reaches, a bootstrap mailbox to installation admin. No demotion.
+  internal, and it revokes the principal's sessions, spends its pending password actions, ends its open sign-in
+  mails and clears `email_sign_in_at` in the same statement group (`promoteToInternal`): promotion widens what it
+  reaches, a bootstrap mailbox to installation admin. No demotion.
   `principals.erase` (installation admin, audited by id only) deletes a DISABLED user (`erasePrincipal`), never an
   enabled one, a service, the caller or a bootstrap mailbox, and only `ERASE_AFTER_DISABLED_SECONDS` (in
   `@fabrika/iam-contract`, so the console waits the same) after the disabling: the revocation feed names a subject only
@@ -446,9 +469,10 @@ fails if that stops being true — it is the guard, not documentation of one.
   provider first.
   On Postgres every transaction that writes more than one of a principal's rows among `principals`, `password_accounts`,
   `password_credentials`, `password_action_tokens` and `sessions` locks the principal row first
-  (`principalLockStatements`): `promoteToInternal`, `upsertCredential` (enrollment and login rehash), `disableCredential`,
+  (`principalLockStatements`): `promoteToInternal`, `refreshUserLabel`, `upsertCredential` (enrollment and login rehash),
   `completeAction` and action-token issuance. They wait at one row and never hold each other's; a new such writer must
-  start there too. So does every write that removes a grant: its first statement moves `principals.grant_revision`
+  start there too. `disableCredential`, `secondFactors.reset`, `revokeSessionsForPrincipal` and `revokeOtherSessions` start
+  with `endWaitingSignIns`, whose update takes the same lock. So does every write that removes a grant: its first statement moves `principals.grant_revision`
   on (`grantRemovalStatement`, `repositories/grants.ts`) — the admin `grants.revoke`, a membership revoke, a delegated
   revoke and every repository delete. The one exception, an API key's revoke, disables the principal in the same statement.
 - **A GRANT OF SEVERAL SCOPE VALUES IS ONE ROW PER VALUE** (ADR-0085, `repositories/grants.ts`). The rows share
@@ -580,8 +604,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   principal by id still works. Invitations live `INVITATION_TTL_SECONDS` (7 days). Every acceptance names the token's
   hash in its guarded write, so a resend (`invitation.resend`, `rotateInvitation`: a new hash and a new 7 days) ends the
   old link even mid-submission. An invitation's `company_label` and `message` are plain text, bounded by
-  `invitationOptionsProblem` (`@fabrika/auth-core`), and reach the e-mail as `{{companyLabel}}`/`{{message}}`.
-  **IAM's words never promise a password the invitation does not offer.** `invitationAcceptance` (`create`, `sign_in`,
+  `invitationOptionsProblem` (`@fabrika/auth-core`), and reach the e-mail as `{{companyLabel}}`/`{{message}}`;
+  `recipient_name` greets the person on the page and names no account.
+  **IAM's words never promise a password the invitation does not offer.** `invitationAcceptance` (`enter`, `create`, `sign_in`,
   `no_account`) picks the catalog e-mail's sentence on how to accept, and the accept page's GET, which cannot see the
   token, stays neutral. A `no_account` invitation (no principal holds the mailbox, it creates none, and single sign-on
   is off or does not admit the mailbox) answers its POST without a session with a page naming the address and asking
@@ -603,6 +628,22 @@ fails if that stops being true — it is the guard, not documentation of one.
   profile): the new session would replace its cookie silently while its applications keep the old identity. An existing
   principal, disabled or with password disabled included, never gets a password from an invitation. An assign to an
   external role for a mailbox `organizationMailbox` names is `internal_mailbox` before anything is written.
+- **WHERE PEOPLE SIGN IN BY MAIL, THE CREATING INVITATION TAKES NO PASSWORD, AND NO INVITATION SIGNS IN AN ACCOUNT THAT
+  EXISTS** (ADR-0102, `auth/invitation-by-mail.ts`, `invitation-pages.ts`; `auth/routes.ts` picks it by the installation's
+  method, and `auth/invitations.ts` is untouched otherwise). The same `acceptAsNewPrincipal` batch runs with `password: null`:
+  it sets `email_sign_in_at` and writes no password account. `POST /auth/invitations/inspect` only reads. For a mailbox with
+  an account, and for a used or ended link, the page offers a sign-in mail, whose attempt carries `invitation_id`; it travels
+  through the second-factor cookie (`iv`) to `issueSession`, which accepts it (`acceptAfterSignIn`) AFTER the session is
+  written, under the checks of any acceptance. A refusal or a fault there never takes the sign-in away. An accepted
+  invitation never sets `email_sign_in_at` on a principal that existed. A mailbox nobody holds that asks to sign in gets its
+  open, creating invitation again (`reofferInvitation`): a new hash, the same expiry, charged to the installation's bucket
+  BEFORE the old link is replaced, and looked up only after the answer. A message that did not go out puts the old hash
+  back, and a first message that fails late removes only the invitation still under its own hash (`deleteInvitation`).
+- **A PERSON SEES AND ENDS THEIR OWN LOGINS ON `/auth/account#sign-ins`, AND ONLY THEIR OWN** (ADR-0102,
+  `auth/account-sign-ins.ts`). The list holds logins (`app IS NULL`) that `sessionUsable` and `sessionAllowed` would let in
+  now, and never an address or a raw `User-Agent`: `sessions.client_label` and `client_country` are what IAM read at
+  sign-in, the country only from `request.cf`, never from a header (`readClientCountry`). Another person's id, an app
+  session's, an unknown one and an ended one get one answer, already ended (`isOwnSignIn`). Ending all the others or all ends the open sign-in mails too.
 - **A SHARE LINK IS BOUND TO ITS MOUNT AND ITS CHAIN** (`credentials.link_mount`, `link_dimension`,
   `link_chain`). `issueLink` checks the chain against the schema's containment, requires an expiry of
   at most the mount's `maxDays`, stores the earlier of that and the issuer's authority deadline over every delegated
@@ -627,7 +668,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   and `createUser` refuses a bootstrap mailbox before any lookup (its principal may not exist yet). The mailbox stays in
   `principals.email`, the provider's other attributes in `scim_users`, never `principals.external_id`. A mailbox move
   revokes the sessions, spends the password actions and switches password login off in its own group
-  (`mailboxMoveChanges`): a reset mailed to the new address must not open the account. `active=false` and DELETE
+  (`mailboxMoveChanges`, shared with the OIDC sign-in): a reset mailed to the new address must not open the account. A refused move leaves all of that
+  and ends signing in by mail alone (`saveUser`, `disableEmailSignIn`), as a sign-in does whose mailbox somebody else
+  holds (`resolveUserPrincipal`): the provider no longer vouches for the present address (ADR-0102). `active=false` and DELETE
   (`deprovisionChanges`) disable the principal and revoke its sessions, own `px_` keys and OAuth grants and spend its
   password actions in one audited group, after the principal lock. `active` is written only when it differs from what
   the write read (`activityStatements`); an enabling revokes the same set again and meets the `credentials` mode as a
@@ -825,8 +868,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   enrollment without its own landing: `issueSession` lands a `redirect: null` there, and `handleLogout` a refused one.
   A same-origin `?redirect=` still wins; the landing is chosen by IAM from the registry, never by the request.
 - **AN ENROLLED SECOND FACTOR IS ASKED IN `issueSession`, AND NOWHERE ELSE** (`auth/sessions.ts`,
-  `auth/second-factor.ts`). Every login that opens a session ends there: password, OIDC, a completed password action,
-  an invitation enrollment. A principal with a confirmed authenticator gets `challengeSecondFactor` instead: a signed
+  `auth/second-factor.ts`). Every login that opens a session ends there: password, OIDC, an e-mailed link or code, a
+  completed password action, an invitation enrollment. A principal with a confirmed authenticator gets `challengeSecondFactor` instead: a signed
   `__Host-fabrika_second_factor` cookie (audience `fabrika:iam:second-factor`, 300 s) holding the pending login. Only
   `POST /auth/second-factor` finishes it, through `issueSession` again with `secondFactor: 'verified'`. Only
   `local_dev` is exempt, and a terminal's assertion (`terminal_assertion`, ADR-0067), which opens no session here:
@@ -836,6 +879,14 @@ fails if that stops being true — it is the guard, not documentation of one.
   neither counted nor blocked, so knowing the password cannot lock the person out. A success clears it, and the
   attempt that starts a block records `iam.second_factor.throttle`. A TOTP step is accepted once (`last_step`), and
   so is a recovery code (stored as a hash bound to its principal).
+- **A LOGIN THAT WAITS FOR ITS CODE ENDS WITH THE ACCOUNT STATE IT BEGAN UNDER** (`principals.sign_in_revision`, migration
+  0068). The cookie holds the revision the first factor saw, and `createWaitingSession` writes the session only while the
+  principal is enabled and still at it, behind the principal lock; a mail sign-in's attempt must stand too. Whatever ends
+  all of a principal's sign-ins or all others, changes or disables its password, removes its second factor, disables or
+  promotes it, moves its mailbox, or enables it through SCIM, moves the revision on in the same transaction: with
+  `endWaitingSignIns`, or in its own update of the principal row, because one Postgres statement updates a row once. A new
+  change of that kind must do the same. The sign-in that moves the mailbox goes on under the revision `refreshUserLabel`
+  returns. A revision, not a time: IAM's timestamps are whole seconds, and a sign-out with no open session leaves no other trace.
 - **ONLY AN ADMINISTRATOR ENROLS, AND THE SECRET IS SEALED UNDER `FABRIKA_IAM_DATA_KEY`** (`src/data-key.ts`,
   `repositories/second-factors.ts`). Enrolment (`/auth/second-factor/enrol`) needs a current login whose principal
   `administersIam`. The secret is sealed with Control's vault construction (AES-256-GCM envelope), with the principal
@@ -957,6 +1008,21 @@ fails if that stops being true — it is the guard, not documentation of one.
   assigner, gives a role only when it holds every action the role carries, its `via` actions included
   (`delegatedActions`), through a grant: `permits` reads no `~` entry, so an action held through a relation counts
   for none.
+- **AN ACTION HELD THROUGH A RELATION ONLY IS GIVEN BY NO GRANT** (ADR-0103, `app_actions.held = 'relation'`, migration
+  `0060_relation_actions`). Four locks, each enough alone: every write of a list of actions refuses it
+  (`relationActionsProblem` in `src/contract-rules.ts`, one sentence; `actionProblem` for a key); `computeAuthority` adds
+  an entry of it only with a `~` scope, whatever row it came from; `signAccessToken` refuses to sign one for anything but
+  a job and logs it; and `delegatedActions` asks no assigner for it. A schema can land between that check and the write, so
+  the write carries the rule too (`repositories/ordinary-actions.ts`; the device claim states it in its own SQL) and throws
+  `RelationOnlyActionError`, whose sentence every use case answers. A batch of several repositories names its actions in
+  `AuditRepository.commit`. On Postgres each takes the app's `app_schema_revisions` row first, which a reconcile moves before
+  it writes an action. A revocation lists the actions it takes away and carries no rule. `reconcileAppSchema` takes a newly
+  marked action out of the stored grants and policies in its own batch (`iam.grant.revoke`, reason
+  `action_relation_only`), locking their principals in the order `byPrincipal`, which every transaction that locks several
+  principals keeps; its guard fails the batch when a grant slipped in between the read and the write;
+  `?directHolds=keep` leaves them stored for a deploy that may still return to the version before it.
+  `relation-actions.test.ts` lists every statement and caller that writes a list of actions: a new one belongs there,
+  asks `relationActionsProblem` and carries the guard.
 - **Both migration sets must land the same OUTCOME.** `migrations/` (SQLite/D1) and
   `migrations-postgres/` state the same schema; `src/db.ts` runs against both with one dialect switch (how a guarded
   change writes its record, above), and
@@ -965,7 +1031,47 @@ fails if that stops being true — it is the guard, not documentation of one.
   the history may be squashed when installations are reinstalled (ADR-0017). A migration that cannot
   state a correct outcome for existing rows REFUSES rather than guesses. Bun's `Database.exec()`
   swallows a step error and runs on, so a test that proves a refusal applies the file one statement at
-  a time, the way `wrangler d1 migrations apply` does.
+  a time, the way `wrangler d1 migrations apply` does (`migrationStatements`, `__tests__/helpers/migrations.ts`). A rebuild of a
+  table on SQLite drops it, and the drop cascades: a file that rebuilds `sessions` or `oauth_grants` keeps aside and
+  restores every table that references them, and `__tests__/sessions-method-migration.test.ts` finds those from the
+  schema. A new such table belongs in the next rebuild.
+- **THE DATABASE LISTS NO SIGN-IN METHODS; `sessionUsable` DOES** (ADR-0102, `src/auth.ts`). A new `AuthenticationMethod`
+  gets a value in the type and an answer there, which the compiler asks for, and no migration. A method it does not know,
+  which a later release left before a rollback, opens nothing. The `CHECK`s on `sessions` keep only the shape: `idp_sub`
+  exactly with `oidc` and `local_dev`, a terminal exactly with `terminal_assertion`.
+- **AN ATTEMPT TO SIGN IN BY MAIL IS SPENT BY ONE GUARDED UPDATE** (ADR-0102, `email_sign_in_attempts`,
+  `repositories/email-sign-in.ts`). The link and the code race for the same row in `consume`, which never spends an
+  attempt that names nobody. `spendCodeAttempt` counts a code before anybody compares it, so the caller decides by the
+  count it returns. `open` ends the earlier attempts of the same browser and of no other. A change that takes a person's
+  sign-ins away groups `endForPrincipalChange` with its own (`openMailSignIns`) in a transaction that starts with the
+  principal's lock. It ends an attempt just spent too, because its login may wait for a second factor or be on its way:
+  `createMailSession`, and `createWaitingSession` after a code, take the same lock and open a session only while the
+  attempt stands. The row holds hashes only; the code is derived (`Signer.emailCode`), not stored. Maintenance deletes a
+  row a day after it ended.
+- **AN APPLICATION'S `signIn` WORDING IS AN INTRODUCTION; THE LINK, THE CODE AND THEIR ADVICE ARE IAM'S** (ADR-0102,
+  `mailTemplateProblems` and `iamMessageTemplate` in `@fabrika/auth-core`). It fills `{{displayName}}` alone and holds
+  no address, and IAM asks again once the name is in it (`filledWordsNameAddress`): with one, the message is IAM's alone. A new
+  placeholder there must not be able to bring an address.
+- **THE ANSWER TO A SIGN-IN MAIL REQUEST KNOWS NOTHING OF THE ADDRESS** (`auth/email-sign-in.ts`). `handleStart` answers
+  the same page, headers and cookies whatever happened, and issues the same statements before it for every address; the
+  lookup, `bindPrincipal` and the mail run in `deliver`, a turn of the event loop after the answer. Never read the
+  principal of a typed address before the answer, never vary the answer by a limit, and charge the limits for unknown
+  addresses too. The installation's bucket is only read before the answer and charged by a mail that goes out, so
+  made-up addresses cannot spend it. The person, the permission and the address are checked again when the link or the
+  code is used (`attemptPerson`). A refused code answers one page whatever refused it. A limit that a stranger can use
+  up for somebody else needs a way around it for who showed that the address is theirs (`ownLimit`), and there is none
+  on the codes of the installation.
+- **OPENING A SIGN-IN LINK SPENDS NOTHING.** `GET /auth/email/open` is a static page, its script posts the token to
+  `/auth/email/inspect`, which only reads, and the button's `POST /auth/email/open` signs in. A scanner that runs scripts
+  reaches the button and no further, so no page of the flow may press it.
+- **A MAIL SIGN-IN REPLACES THE LOGIN ITS BROWSER HOLDS** (`issueSession`, `createMailSession`'s `replaced`, ADR-0102), in the
+  batch that opens the new one. The applications would go on with the old login's sessions otherwise, another person's too.
+- **AN ADMINISTRATOR GIVES THE PERMISSION, NEVER A WAY IN AS THE PERSON** (`admin/email-sign-in.ts`). `emailSignIn.send` answers
+  the address and the expiry, not the link; its attempt's `browser_hash` is `administrator:<person>`, which no cookie hashes
+  to, so its code signs nobody in and neither the mail nor the page shows one. `enable` is guarded by the mailbox the
+  administrator saw; `disable` ends the `email` sessions and the open attempts in one transaction, needs no switch, and starts
+  with `principalLockStatements`; `enableExternals` counts and writes in one statement, so it gives the permission to the
+  confirmed number or to nobody. The method's switches are the installation's configuration: no procedure writes them.
 - **Never log a secret, a key, or an error object that may quote a connection string.** Log which
   surfaces are enabled, not what enabled them. `src/log.ts` (`logError`/`logWarn`) is the ONE place a
   caught value becomes a log line, and it emits only an `Error`'s own message — a driver error
@@ -975,6 +1081,15 @@ fails if that stops being true — it is the guard, not documentation of one.
   `OIDC_ISSUER`/`OIDC_CLIENT_ID`/`OIDC_CLIENT_SECRET` whenever the method is enabled. The Bun path
   always did; the Worker substituted empty strings and served a method that could only fail at the
   redirect. Refusing to boot beats booting misconfigured — so a local `wrangler dev` is password-only.
+- **`OIDC_REQUIRED_CLAIMS` IS CHECKED ON THE VERIFIED id_token, BEFORE ANYTHING ASKS WHO IT IS.** `verifyIdToken` answers
+  `claim_mismatch` for a missing, other or non-string claim, and the callback refuses it (`oidc_claim_mismatch`, 403,
+  `wrongAccountPage`) before the principal lookup, so no known person, invitation, bootstrap admin or allowlisted address
+  goes around it. Never compare the address, and never log a claim's value. `hd` on the authorization URL is a hint for
+  one required value and checks nothing. `parseOidcRequiredClaims` lives in `@fabrika/auth-core`, so the installers
+  refuse what IAM would refuse; it is parsed with OIDC off too. The second-factor cookie holds a digest
+  of the rule the token met (`claimRule`), and a changed rule ends the held sign-in as expired, so the five minutes of the
+  code form do not go around a rule set meanwhile. The deploy var is `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` on
+  Cloudflare; the Bun runtime reads the unprefixed name and refuses to start with the prefixed one.
 - **IAM IS THE OAUTH 2.1 AUTHORIZATION SERVER FOR MCP CLIENTS, AND ONLY FOR REGISTERED ONES (ADR-0049).**
   `OAUTH_CONFIG` (on Bun the deploy var `FABRIKA_IAM_OAUTH_CONFIG`; on Cloudflare computed by `fabrika.config.ts` from
   the console's origin and hosts, with the console's `/mcp` while `FABRIKA_PLATFORM_MCP_AUTHORING` is on, checked with `parseOAuthConfig` at deploy; unset = every OAuth path 404s, malformed
@@ -1046,6 +1161,17 @@ fails if that stops being true — it is the guard, not documentation of one.
   the exchange. The agent's `agent_label` (at most 64 characters, no control character, `isAgentLabel`) travels from the
   attempt to the grant; every `iam.oauth.grant.create`/`revoke` record names the label, the approving login and the
   expiry (`grantRecord`). Like every OAuth path, it needs `OAUTH_CONFIG`.
+- **AN ACTION MARKED `consent: 'explicit'` IS IN A CLIENT'S TOKEN ONLY WHEN THE GRANT NAMES IT** (ADR-0109,
+  `app_actions.consent`, migration `0066_action_consent`). Every token minted for a client of a person passes
+  `grantConsentRule(services, grant)` to auth-core: `narrowToAgentGrant` at the agent's exchange, `narrowToClientGrant` for a client
+  with a permission ceiling. The rule is a required argument, so a new mint cannot leave it out; `NO_CONSENT` only
+  answers the device page what the person holds without it. Read live at every mint, it covers the grants given before the mark. The device page asks for
+  such an action unchecked in a list of its own, and names those a request without a list does not get. A client that
+  takes its scopes whole (a registered one, `fabrika-cli`) needs every box of its page checked. **The grant stores the
+  answer** (`consent-boxes.ts`): `named_actions` are the boxes checked, and nothing else counts as named for such a client,
+  because `scopeCeiling` reads today's configuration; `withheld_actions` are all marked actions the grant was given
+  without, left out after the mark goes too. Every page posts `asked`, the id of the lists it showed, the passkey step
+  included; another id approves nothing.
 - **`write` IS SERVED ONLY WHERE CONTROL'S `agent-write` GATE IS `open`, OR `passkey` WITH A CONFIRMED APPROVAL** (ADR-0090 §5). Control mirrors each
   environment's gate into `app_grant_approvals.agent_write` beside `credentials` (`open` unprotected, `passkey` by default
   when protected, `refuse` when chosen); no row, NULL, a gate this release does not know, or one written at another
@@ -1070,8 +1196,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   `requestDelegation` and every membership, scope and link write (`memberCallerOf` with `writes`); reads stay open. An
   agent's `revokeLink` of its person's own link requires the token's entries to hold the mount's `issuedBy` on some value
   of the link's chain (`issuesOnChain`), as `issueLink` checks. No admin path accepts it (`resolveAdmin` requires a
-  session token). `IamRpc.audit` reads `act` from the verified token, never from the event, and writes
-  `audit_events.actor_id` (`oauth:<grant id>`) and `actor_label`.
+  session token). `IamRpc.audit` and every record of a member, scope or link change (`memberEvent`) read
+  `act` from the verified token, never from the event, and write `audit_events.actor_id` (`oauth:<grant id>`) and
+  `actor_label` (`agentActor`, which `adminActor` uses for the command-line client's grant too).
 - **A DEVICE GRANT IS EACH BUILT-IN CLIENT'S ONLY WAY TO A GRANT, AND IT IS BOUND TO THE SESSION THAT APPROVED IT** (RFC 8628,
   `oauth-device.ts`, `oauth-device-page.ts`, `oauth_device_authorizations`). `POST /oauth/device_authorization` takes
   `agent-cli` (above) or `fabrika-cli`, the latter with at least one scope and one to eight resources of one app (`resource` is the one parameter that may
@@ -1111,7 +1238,7 @@ fails if that stops being true — it is the guard, not documentation of one.
   POST revokes a grant by id with `revokeOwnGrant`, whose UPDATE names the person, so another person's id, an unknown
   one and a spent one all answer "already ended" and change nothing. A revocation writes `iam.oauth.grant.revoke` under
   the person, `reason: 'owner'`, in its own statement. Words come from the catalog in the person's language. The page
-  is the console's wide frame (`htmlPage` `layout: 'workspace'`): passkeys first, the grants grouped by what they reach,
+  is the console's wide frame (`htmlPage` `layout: 'workspace'`): passkeys first, then the person's sign-ins, then the grants grouped by what they reach,
   each with its last renewal (`lastRenewed`, the latest spent refresh token), and a revocation asks in a `<dialog>`
   before it posts (`CONFIRM_SCRIPT`; a browser without `<dialog>` posts at once, as before).
 - **THE CLIENT'S DOCUMENT, NEVER THE REQUEST, PICKS HOW THE CLIENT AUTHENTICATES** (`oauth-client-auth.ts`).
@@ -1139,6 +1266,10 @@ fails if that stops being true — it is the guard, not documentation of one.
   opaque `__Host-px_session` cookie, `mintFromKey` from a `px_` credential; `mintFromGrant` (`src/agent-grant.ts`) signs
   through the same `signAccessToken` for an agent's grant. Both end in `signAccessToken`,
   so this runs about once per TTL per app — not per request.
+- **`mintToken` alone names a session** (`sid`, ADR-0104), for a person and never for a service that is signed in: the id
+  of the row the cookie resolved to, the application's child session, not the sign-in above it, which would join a
+  person's movements across applications. An application compares it and keeps it, so it stays the row's id for the
+  session's whole life; whatever renews a session must renew that row (`session-identity.test.ts`).
 - **On D1 `mintToken` and `mintFromKey` read the database in ONE batch** (`MintReadRepository`, `src/repositories/mint-reads.ts`).
   On D1 each statement run alone is a round trip of tens of milliseconds, so the batch carries every read the decision
   may need: a read that depends on another's row is keyed on the cookie's or key's hash through a subquery, whether the

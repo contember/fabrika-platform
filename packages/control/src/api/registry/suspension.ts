@@ -1,7 +1,7 @@
 import { FABRIKA_SUSPENDED, type OpsMode } from '@fabrika/auth-core'
 import type { AppEnvDto } from '@fabrika/control-contract'
 import type { DeployLocks } from '@fabrika/platform'
-import { ProviderNamespaceError, type ProviderSuspension } from '@fabrika/provider-contract'
+import { ProviderInvocationAbort, ProviderNamespaceError, type ProviderSuspension } from '@fabrika/provider-contract'
 import { requirePersonToResume } from '../../approval/human'
 import { type DataOperationDeps, type HeldOperation, type OpsTransport, recordedMaintenance, startMaintenance } from '../../data-operations'
 import type { AppEnvRow } from '../../db'
@@ -111,7 +111,7 @@ async function suspendableNamespace(c: SuspensionUseCaseContext, row: AppEnvRow)
 async function suspendBySwitch(c: SuspensionUseCaseContext, asked: AppEnvRow, now: number): Promise<AppEnvRow> {
 	return await underDeployLease(c, asked, async (lease, row) => {
 		const suspension = suspensionSwitch(c.provider, row) ?? switchGone(row)
-		const recorded = row.suspended_at === null ? (await recordSuspension(c, row, { at: now, fromMode: null })).row : row
+		const recorded = row.suspended_at === null ? await writeUnderLease(c, row, { at: now, fromMode: null }, lease) : row
 		const version = await setSwitch(c, recorded, suspension, true, lease)
 		await c.auth.audit({
 			action: 'app.env.suspend',
@@ -141,7 +141,7 @@ async function resumeBySwitch(c: SuspensionUseCaseContext, asked: AppEnvRow, now
 			fail(409, `app env ${found.app_id}/${found.env} is not suspended`)
 		}
 		// A switch without a record gets one first, so a clearing the provider does not confirm is retried like any other.
-		const row = found.suspended_at === null ? (await recordSuspension(c, found, { at: now, fromMode: null })).row : found
+		const row = found.suspended_at === null ? await writeUnderLease(c, found, { at: now, fromMode: null }, lease) : found
 		const version = await setSwitch(c, row, suspension, false, lease)
 		await c.auth.audit({
 			action: 'app.env.resume',
@@ -150,8 +150,28 @@ async function resumeBySwitch(c: SuspensionUseCaseContext, asked: AppEnvRow, now
 			metadata: { switch: FABRIKA_SUSPENDED, version },
 		})
 		if (version === null) fail(502, switchUnconfirmed(false))
-		return clearSuspension(c, row)
+		return await writeUnderLease(c, row, null, lease)
 	})
+}
+
+/**
+ * Records or clears a suspension of the switch, only while this call holds the environment's lease. A caller that lost
+ * it may stand on a record whose switch its successor has set again: a repeated suspension keeps the time it was first
+ * suspended, so clearing that record would leave the environment offline with Control showing it online, and the next
+ * deploy would write the Worker without the switch.
+ */
+async function writeUnderLease(
+	c: SuspensionUseCaseContext,
+	row: AppEnvRow,
+	suspension: { readonly at: number; readonly fromMode: null } | null,
+	lease: Lease,
+): Promise<AppEnvRow> {
+	const written = await c.repositories.registry.setAppEnvSuspension(row.app_id, row.env, suspension, row.suspended_at, lease.fence())
+	if (written === null) {
+		lease.abandon()
+		throw new ProviderInvocationAbort('lease_lost')
+	}
+	return written
 }
 
 /** Whether the environment's Worker holds the switch, of an environment Control records no suspension of. */

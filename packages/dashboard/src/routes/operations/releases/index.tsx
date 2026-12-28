@@ -2,8 +2,10 @@ import { createPage, Link } from '@buzola/router'
 import type { OperationsReleaseSummaryDto, OperationsSourceSummaryDto } from '@fabrika/operations-contract/operator-api'
 import { useMemo, useState } from 'react'
 import { QuerySearch } from '../../../components/QuerySearch'
+import { reloadable } from '../../../components/Reloadable'
 import { fmtAgo, fmtStamp } from '../../../lib/format'
 import type { QueryFilters, QueryLanguage } from '../../../lib/query-search'
+import { tableFrame } from '../../../lib/table-frame'
 import { operationsClient } from '../../../operations/client'
 import { PageHead } from '../../../operations/components/PageHead'
 import { sourceIdNamed, sourceNames } from '../../../operations/views/Errors'
@@ -39,7 +41,7 @@ export default createPage()
 		return { releases, sources }
 	})
 	.route('/operations/releases')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const [filters, setFilters] = useState<QueryFilters<ReleaseQueryKey>>({})
 		const language = useMemo(() => releaseQueryLanguage(data.sources.items, data.releases.items), [data.sources.items, data.releases.items])
 		const visible = useMemo(() => {
@@ -61,7 +63,7 @@ export default createPage()
 					live
 					aside={`${visible.length} ${visible.length === 1 ? 'release' : 'releases'}`}
 				/>
-				<div className="table-wrap">
+				<div className="table-wrap" ref={tableFrame}>
 					<table aria-label="Operations releases">
 						<thead>
 							<tr>
@@ -131,4 +133,4 @@ export default createPage()
 				</div>
 			</>
 		)
-	})
+	}))

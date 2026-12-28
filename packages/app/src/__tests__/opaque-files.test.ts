@@ -11,7 +11,7 @@ import { MemoryFileObjects } from '@fabrika/platform/testing'
 import { describe, expect, test } from 'bun:test'
 import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
 import { type StoredFiles, storedFiles } from '../../../db/src/stored-files'
-import { FileWork, StoredFileKinds } from '../files/kinds'
+import { type FileStateRead, FileWork, StoredFileKinds } from '../files/kinds'
 import type { FileScanner, ScanVerdict } from '../files/scan'
 import { FileDownload } from '../files/treatment'
 import { createCapabilityIssuer } from '../implement/capability'
@@ -104,6 +104,8 @@ async function world() {
 }
 
 const ask = new Request('https://app.test/')
+/** A read of a file's state outside any transaction. */
+const alone: FileStateRead = (run) => run(undefined)
 
 describe('the files of an opaque kind', () => {
 	test('take any bytes, drop the type a client claims, and say so in the reference and in the store', async () => {
@@ -162,9 +164,9 @@ describe('the files of an opaque kind', () => {
 		if (meta === null) throw new Error('the file has no row')
 		const reference = fileReference(meta, work.holder, true, kinds.binding(work).opaque(meta.kind))
 		expect(reference).toMatchObject({ type: 'application/octet-stream', opaque: true })
-		const answer = await kinds.download(work, 'api.originals.get', 'originals', reference, ask)
+		const answer = await kinds.download(work, 'api.originals.get', 'originals', reference, ask, alone)
 		expect(answer instanceof FileDownload ? answer.contentType : answer).toBe('application/octet-stream')
-		expect((await kinds.open(work, reference)).type).toBe('application/octet-stream')
+		expect((await kinds.open(work, reference, {}, alone)).type).toBe('application/octet-stream')
 	})
 
 	test('a scan reads one that begins as a ZIP by the rules of an archive, and any other as it is', async () => {

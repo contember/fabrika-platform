@@ -174,6 +174,76 @@ describe('a role that holds actions through a relation', () => {
 	})
 })
 
+describe('an action held through a relation only', () => {
+	const held = (overrides: Partial<AppSchema> = {}) =>
+		notes({
+			relationActions: [{ action: 'mail.read', description: 'Read the own mailbox' }],
+			roles: { ...notes().roles, starter: { name: 'Starter', permissions: ['workspaces.create'], via: { owner: ['mail.read'] } } },
+			...overrides,
+		})
+
+	test('is declared apart from the catalog, held under via and by a job, and kept as written', () => {
+		const schema = held({ workloads: [{ kind: 'job', name: 'sync', actions: ['mail.read', 'notes.read'] }] })
+		expect(appSchemaSchema.parse(schema)).toEqual(schema)
+	})
+
+	test('is refused everywhere else a schema names an action', () => {
+		const direct = '`mail.read` is held through a relation only, and this names it directly'
+		const [workspace, note] = notes().scopes
+		if (workspace === undefined || note === undefined) throw new Error('fixture')
+		const { links, delegations } = notes()
+		expect(messages(held({ roles: { ...held().roles, clerk: { name: 'Clerk', permissions: ['mail.read'] } } }))).toEqual([
+			'role `clerk` grants `mail.read`, which is held through a relation only; name it under via',
+		])
+		expect(messages(held({ links: { shared: { dimension: 'note', grants: ['mail.read'], issuedBy: 'notes.share', maxDays: 30 } } }))).toContain(direct)
+		expect(messages(held({ links: { shared: { dimension: 'note', grants: ['notes.read'], issuedBy: 'mail.read', maxDays: 30 } } }))).toContain(direct)
+		expect(messages(held({ delegations: { ...delegations, 'api.x': { action: 'mail.read', dimension: 'workspace', purpose: 'members' } }, links })))
+			.toContain(direct)
+		expect(messages(held({ members: { manage: 'mail.read', list: 'notes.read' } }))).toContain(direct)
+		expect(messages(held({ scopes: [{ ...workspace, members: { manage: 'notes.admin', list: 'mail.read' } }, note] }))).toContain(direct)
+		expect(messages(held({ scopes: [{ ...workspace, lookups: ['mail.read'] }, note] }))).toContain(direct)
+		for (const kind of ['webhook', 'public', 'app'] as const) {
+			expect(messages(held({ workloads: [{ kind, name: 'x', actions: ['mail.read'] }] }))).toContain(direct)
+		}
+	})
+
+	test('is exact, declared once, and declared by a contract application only', () => {
+		const once = (action: string) => messages(held({ relationActions: [{ action: 'mail.read' }, { action }] }))
+		expect(once('mail.read')).toContain('action `mail.read` is declared twice')
+		expect(once('notes.read')).toContain('action `notes.read` is declared twice')
+		expect(once('mail.*')).toContain('an action held through a relation only is exact, not `mail.*`')
+		expect(messages({ ...held(), contract: false })).toContain('only a contract application declares actions held through a relation only')
+	})
+})
+
+describe("the sign-out of an application's people", () => {
+	const finisher: NonNullable<AppSchema['workloads']>[number] = { kind: 'job', name: 'finisher', actions: [], finishesSignOuts: true }
+	const members = { manage: 'notes.admin', list: 'notes.read', signOut: 'notes.admin' }
+
+	test('names an exact action and a job that finishes it, and is kept as written', () => {
+		const schema = notes({ members, workloads: [finisher] })
+		expect(appSchemaSchema.parse(schema)).toEqual(schema)
+		// People may sign themselves out without an application's own directory.
+		expect(messages(notes({ workloads: [finisher] }))).toEqual([])
+		expect(messages(notes({ members: { ...members, signOut: 'notes.*' }, workloads: [finisher] }))).toEqual([
+			'`notes.*` is not an exact action of the catalog',
+		])
+		expect(messages(notes({ members, workloads: [{ kind: 'job', name: 'nightly', actions: [] }] }))).toEqual([
+			'the application signs its members out and declares no job that finishes a sign-out',
+		])
+	})
+
+	test('is held by no action given through a relation only', () => {
+		const schema = notes({
+			relationActions: [{ action: 'mail.read' }],
+			roles: { ...notes().roles, starter: { name: 'Starter', permissions: ['workspaces.create'], via: { owner: ['mail.read'] } } },
+			members: { ...members, signOut: 'mail.read' },
+			workloads: [finisher],
+		})
+		expect(messages(schema)).toEqual(['`mail.read` is held through a relation only, and this names it directly'])
+	})
+})
+
 describe('a reserved scope type', () => {
 	test('no dimension starts with ~', () => {
 		expect(appSchemaSchema.safeParse(notes({ scopes: [...notes().scopes, { type: '~rel' }] })).success).toBe(false)

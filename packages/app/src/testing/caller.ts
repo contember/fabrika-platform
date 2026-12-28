@@ -106,6 +106,12 @@ interface TestCallerCredential {
 	readonly key: string | null
 	/** The `Cookie` header a signed-in browser sends; `null` for a key caller. */
 	readonly cookie: string | null
+	/**
+	 * The id of the browser session a person is signed in with, which `ctx.session.id` answers in a procedure that declares
+	 * `session: 'live'`; `null` for a key caller, and absent on a caller a test wrote itself, which no such procedure admits.
+	 * Every `testCaller` signs in anew, so two callers with one `id` and `email` are one person on two devices.
+	 */
+	readonly session?: string | null
 }
 
 /** A person, a script or another application's connector: a principal with a label. */
@@ -148,6 +154,9 @@ export function resolveGrants<C extends AnyContract>(contract: C, grants: readon
 		if ('action' in grant) {
 			if (!Object.hasOwn(actions, grant.action)) {
 				throw new Error(`'${grant.action}' is not an action of the contract`)
+			}
+			if (contract.vocabulary.relationActions?.includes(grant.action)) {
+				throw new Error(`'${grant.action}' is held through a relation only, so IAM grants it to nobody: give the caller a role that holds it under via`)
 			}
 			return [{ action: grant.action, scope: scopeOf(grant.scope), source: 'grant' }]
 		}

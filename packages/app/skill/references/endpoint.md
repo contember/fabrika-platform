@@ -102,9 +102,34 @@ export const WorkloadRow = z.strictObject({
 - Never use `{ member: true }` for application data. `callers` is `['human']`, `['machine']` or both; every group of
   one mount names the same callers.
 - `'agent'` beside `'human'` lets a person's agent with a device grant call the group as that person (ADR-0090):
-  `ctx.principal` is the person, `ctx.agent` is `{ grant, label, scope }` (`null` when the person calls). A `read` grant
+  `ctx.principal` is the person, `ctx.agent` is `{ grant, label, scope }` (`null` when the person calls), and `ctx.via` is
+  `'mcp'` when the agent called a tool, else `'http'`: record it, decide nothing by it. A `read` grant
   reaches queries and downloads only. Leave `agent` off a group whose procedures need the person in front of the screen,
   or check `ctx.agent` in the handler.
+
+### A tool of an MCP client: `mcp` and `untrusted()`
+
+A procedure of a group whose callers include `'agent'` may say that it is a tool (ADR-0109). Declare one only when the
+human asks for tools: a protected environment waits for each new one and each change of its texts. An environment serves
+them only after a person turns them on in the console, so tell the human that; `kit.fetch('/mcp')` with the token of `kit.agentGrant` tests one.
+
+- `mcp: { name: 'get_task', description: 'Reads one task: its brief and its state.' }` beside `access`. The `name` is 3 to
+  64 lowercase letters, digits and `_`, unique in the application. The `description` is what the model reads (at most 1,024
+  characters): what the tool does and when to use it. A mutation also says `destructive: false` when it overwrites and
+  removes nothing, and `idempotent: true` when repeating it changes nothing more.
+- A text somebody outside wrote (the body of an e-mail, a chat message, a form's answer, a page of the web) is
+  `untrusted(z.string().max(4000), 'email')` in the output, from `@fabrika/app/schema`; the source is `email`, `call`,
+  `chat`, `form`, `file` or `web`. It goes around the text itself, `z.array(untrusted(z.string(), 'chat'))` for a list, and
+  the checks go inside it. The API answers the plain text; a tool's result labels it, so a model reads it as content and
+  not as an instruction.
+- A mutation that is a tool answers no `untrusted()` text: answer the id, and read the text with a query. Its output has no
+  `.default()` either: the handler fills the field, or the field is `z.optional()`.
+- Data a person should hand over only knowingly (finances, health, salaries) takes an action of its own marked
+  `consent: 'explicit'` in the vocabulary. A grant for "everything the person may" does not hold it: the person checks it on
+  the consent page. Marking a deployed action takes it from every agent whose grant does not name it, so ask the human first. In a
+  test, `kit.agentGrant(person, { scope: 'read' })` gets 403 there, and with `actions: ['finance.read']` it does not.
+- A file, an attachment, a redirect, a urlencoded body, `http.query`, `session: 'live'` and a query with `issues` are not for a tool. Write a query that answers what
+  the agent needs, not the whole screen: at most 64 tools in an application.
 
 ### Data of the whole application: `app: true`
 
@@ -437,6 +462,25 @@ Mount every group in `fabrika.contract.ts`:
 - `RowOf<typeof tables, '<table>'>` (`@fabrika/db/tables`) is the row a table's read action reads, for a function that
   takes one: `const toTask = (row: RowOf<typeof tables, 'tasks'>) => fromRow(Task, row)`.
 
+## Changing an output while pages are open
+
+A page stays open across a deploy and reads the new release's answers with the contract it was built with.
+
+- **One release:** a new output field. The typed client leaves out a field its contract does not declare, at any depth.
+  The client is the page's own code: a page built with a framework version that does not do this yet refuses the field
+  until it reloads, so release the framework upgrade before the first field you add this way. A mount with
+  `compatibility: 'backward'` takes no change of an output, a new field included.
+- **Two releases:** a new enum value, a new branch of a union, another type, a field that goes away. The open page
+  refuses such an answer (`RpcError`, type `invalid-response`). First release the contract and the page that admit the
+  new form (the value in the enum, the field `.optional()`), then the handler that answers it.
+- An object that becomes a union is not refused where a branch keeps all its fields: the open page reads that branch as
+  the old object and shows it as one. Say the new state in a new field, or answer it from a new procedure. If the output
+  itself has to be a union, declare it in one release and answer the new branch in the second.
+- Write a union of objects as `z.discriminatedUnion`. In a plain `z.union` a new field looks the same as a new branch, so
+  the open page refuses the answer.
+- The input stays strict on the server: a new input field is `.optional()` or has a `.default()`, and an open page
+  still sends a field you remove, which is a 400.
+
 ## A repeated submission: `requestKey`
 
 A dialog whose answer may get lost (a dropped connection, a retry) sends one key per submission:
@@ -495,7 +539,10 @@ export const workloadRows = (
 `DbHandle<typeof app, 'over', …>` is `ctx.db.within`. `SqlHandle<typeof app, 'read'>` is `ctx.sql` (a `'write'` site's
 `ctx.sql` is one too; `SqlHandle<typeof app, 'write'>` for a helper that writes), and the capability is the endpoint's
 `ctx.target` (`Ref<'<dimension>', '<action>'>`) or `ctx.within` (`Within<…>`), both types of `@fabrika/app/implement`.
-`sql.scope(capability, '<table>')` is checked against the app's tables as it is in the handler.
+`sql.scope(capability, '<table>')` is checked against the app's tables as it is in the handler. The types do not see how
+the caller holds the capability: a `'read'` helper called from a `'write'` site compiles, and is refused at run time
+(`unenforceable`) when the read goes through a relation, a reveal, `readThrough`, a view's parent row or a `when`. Call
+such a helper from a site that declares `sql: 'read'`.
 
 ## Raw SQL: `sql: 'read'`
 
@@ -570,9 +617,12 @@ export const reports = app.group({ callers: ['human'] }, (r) => ({
 - **Scope every scoped table the statement reads with `${ctx.sql.scope(capability, '<table>', { alias: '<alias>' })}`.**
   `ctx.sql` has no scope predicate of its own. The fragment is the capability's whole predicate on that table: for a
   `Ref` the object's column and every link of its chain, so a project moved to another org is out; for a `Within` its
-  values, each container grant on its own column, every row for a global grant and none for an empty one. The
-  capability is the access form's: `ctx.target` for `on` and `in`, `ctx.within` for `over`; a job passes the `Ref` or
-  `Within` it minted to `tx.sql.scope`. A table the capability does not reach is a type error at the table name. A
+  values, each container grant on its own column, every row for a global grant and none for an empty one. On a
+  `sql: 'read'` site it also renders access held through a relation, a reveal, `readThrough`, a view's parent row or
+  under a `when`, over the rows `ctx.db` lists; a `sql: 'write'` site is refused such a read, so read those rows through
+  `ctx.db` there. The capability is the access form's: `ctx.target` for `on` and `in`, `ctx.within` for `over`; a job passes the `Ref` or
+  `Within` it minted to `tx.sql.scope`. A table the capability does not reach is a type error at the table name; so is
+  an application table read under an action that only writes it. A
   reference table is shared by every scope and needs no fragment, and no statement writes it. An application table
   needs none either (the intake job of `references/public-intake.md`).
 - **A fragment states what it scopes.** `use` is `'read'` by default; the table an `update` or `delete` writes takes
@@ -677,6 +727,46 @@ list different pages. The approver sees the change like any other access change.
 - **Only RPC procedures.** A link procedure, an export, an SPA and a webhook have no other origin. A public procedure
   may also declare `'any'` (`references/public-intake.md`).
 - **Test it** with `testKit(app, { crossOrigins: ['https://partner.example'] })` and a request carrying that `Origin`.
+
+## A step only a signed-in person takes: `session: 'live'`
+
+`callers: ['human']` admits a person's own `px_` key too, so a script may call the procedure as that person. For a step a
+person decides at a browser (sending in their name, approving a price, giving someone access), write `session: 'live'`
+beside `input` and `access`. A key then gets 403 `session_required`, and so does a session asserted at a terminal.
+
+- **Only in a group with `callers: ['human']`.** Not on a public, link or export procedure, and not with
+  `admission: { origins: 'listed' }`. An agent or a machine that needs the same work gets a procedure of its own.
+- **`ctx.session.id`** names the session, in these handlers only. It is the same for as long as that session lives and
+  another one on every device: store it with a one-time value, and show the value only when the asking request has the
+  same id. On a mismatch answer `NotFoundError` and let the page offer the step again. It is not a credential, but the
+  page has no use for it, so leave it out of the output.
+- It is no permission: the access form still decides. It is no proof that a person sits there: an agent that drives a
+  signed-in browser passes. Do not promise more in the UI.
+- **Test it** with the kit's default caller, who is signed in, and with `testCaller(grants, { via: 'key' })`, who is
+  refused. The leak sweep (`references/tests.md`) asks every such procedure with a key by itself.
+
+## Sign a person out on every device: `signsOut`
+
+For "sign out everywhere" after a lost phone, and for the person who leaves. IAM ends every session the person has, in every
+application, the agents working for them and the sign-in mails already sent. Their own API keys stay, and so do their
+password and their login at the identity provider: tell a person who lost a phone to sign it out there and in their mail too.
+
+Declare it on a mutation, `r.mutation({ session: 'live', signsOut: 'self', output, access })`. The handler calls
+`const started = await ctx.signOuts.start()`, stores `started.requestId` with `started.state`, and answers.
+
+- **`'self'`** ends the caller's sessions, this one included. **`'members'`** ends another person's:
+  `ctx.signOuts.start({ principalId })`, under the action the vocabulary names in
+  `members: { manage, list, signOut: 'people.manage' }`, with `app: true`. A person without a role of the application is 404.
+  Never offer `'members'` for another purpose than taking a device or access away; the approver sees it for closer review.
+- **IAM may not answer.** `start` waits two seconds and answers `pending`; that is no error, and the mutation commits. Store
+  the `requestId` and tell the person it is under way. A cron job with `signsOut: 'finish'` finishes it
+  (`references/jobs.md`); the contract does not build without one.
+- **Return, do not throw, after `start`.** A handler that fails later rolls its rows back, not the sign-out.
+- After a `'self'` sign-out the page's next call is 401: show a goodbye, not an error.
+- To take access away, revoke the role too (`ctx.members`, or IAM's console). A person who is only signed out signs in again.
+  Sign out first, and remove their last role of the application only once the request is `confirmed`, after `start` or in the
+  job: IAM signs out only somebody who holds a role when it decides, so a request still `pending` then ends as
+  `not_a_member` and the person stays signed in elsewhere.
 
 ## The HTTP shape: `http`
 
@@ -822,9 +912,11 @@ containing it, that declares `members`: a task endpoint reads its org's. A dimen
   with `next`. Name the author of a stored change from it, never from a copied label. A holder of `people.manage`
   grants the roles in IAM's console; build no role management of your own (`references/public-intake.md`).
 - A partner company's people: a role with `external: true` whose `assignableBy` names an app-wide staff role.
-  `assign(ref, { email }, 'partner', { label: company.name, message })` mails the invitation with the company's name
-  (≤ 200 characters, one line) and a note (≤ 1000 characters); a new address chooses its password from the mail and
-  lands in the application. `{ locale: 'uk' }` (a `Locale` of `@fabrika/app/implement`: `'en'`, `'cs'` or `'uk'`) is the
+  `assign(ref, { email }, 'partner', { recipientName: contact.name, label: company.name, message })` mails the invitation
+  with the company's name (≤ 200 characters, one line) and a note (≤ 1000 characters); `recipientName` (≤ 100 characters,
+  one line) is whom the page behind the link greets, and is kept with the invitation only. A new address enters with one
+  button where the installation signs external people in by mail, else it chooses its password there, and lands in the
+  application either way. `{ locale: 'uk' }` (a `Locale` of `@fabrika/app/implement`: `'en'`, `'cs'` or `'uk'`) is the
   invited person's own language when the application knows it, for example from the inviter's form or the person's
   record: IAM writes the invitation and the pages its link opens in it and keeps it as the person's, so their later
   password mail and pages speak it too, and a browser they signed in with keeps it on IAM's sign-in page. Without it the

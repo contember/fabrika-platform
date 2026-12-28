@@ -17,7 +17,9 @@
  */
 
 import { AUTH_CODE_TTL_SECONDS, type ExchangeAuthCodeInput, type ExchangeAuthCodeResult } from '@fabrika/auth-core'
-import { principalStatus, type SessionTerminal, sessionTerminal } from './db'
+import { sessionAllowed, sessionUsable } from './auth'
+import { principalStatus, type SessionRow, type SessionTerminal, sessionTerminal } from './db'
+import { EMAIL_SESSION_CAP_SECONDS } from './email-sign-in-config'
 import { pkceChallenge, randomToken } from './oidc'
 import { normalizeOrigin } from './origin'
 import { hashToken } from './secret'
@@ -114,6 +116,10 @@ export async function exchangeAuthCode(services: Services, input: ExchangeAuthCo
 	if (parent === null) {
 		return { result: { ok: false, reason: 'invalid_code' }, principalId: null, terminal: null }
 	}
+	// So must its method be: one the installation switched off, or one only a later release knows, opens nothing.
+	if (!sessionUsable(parent, services.config, now)) {
+		return { result: { ok: false, reason: 'invalid_code' }, principalId: parent.principal_id, terminal: null }
+	}
 	const terminal = sessionTerminal(parent)
 	// A login asserted at a terminal reaches only the application that asserted it (ADR-0067 §4).
 	if (terminal !== null && terminal.assertedBy !== consumed.app) {
@@ -125,6 +131,9 @@ export async function exchangeAuthCode(services: Services, input: ExchangeAuthCo
 	}
 	if (principalStatus(principal) === 'disabled') {
 		return { result: { ok: false, reason: 'disabled' }, principalId: principal.id, terminal }
+	}
+	if (!sessionAllowed(parent, principal, services.config)) {
+		return { result: { ok: false, reason: 'invalid_code' }, principalId: principal.id, terminal }
 	}
 
 	const session = randomToken(32)
@@ -140,6 +149,7 @@ export async function exchangeAuthCode(services: Services, input: ExchangeAuthCo
 		parentSessionId: parent.id,
 		terminal,
 		terminalGeneration: parent.terminal_generation,
+		ephemeral: parent.ephemeral === 1,
 	}, {
 		requestId: input.requestId,
 		app: input.app,
@@ -150,10 +160,22 @@ export async function exchangeAuthCode(services: Services, input: ExchangeAuthCo
 		terminal,
 	})
 	return {
-		result: { ok: true, session, returnUrl: consumed.return_url, expiresAt: parent.expires_at },
+		result: {
+			ok: true,
+			session,
+			returnUrl: consumed.return_url,
+			expiresAt: cookieEnd(parent),
+			...(parent.ephemeral === 1 ? { ephemeral: true } : {}),
+		},
 		principalId: principal.id,
 		terminal,
 	}
+}
+
+/** When the app's cookie may end: with the login, or for one that moves while it is used, when it ends whatever the visits (ADR-0102). */
+function cookieEnd(parent: SessionRow): number {
+	const moves = parent.authentication_method === 'email' && parent.ephemeral === 0
+	return moves ? parent.created_at + EMAIL_SESSION_CAP_SECONDS : parent.expires_at
 }
 
 const CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/

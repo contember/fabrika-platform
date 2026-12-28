@@ -47,6 +47,8 @@ flowchart LR
   its minting; otherwise it mints again. So after a revocation a warm process may still admit that caller for up
   to 30 s, and a proxy whose feed read fails admits nothing from its cache
   ([`revocations.ts`](../../packages/proxy-core/src/revocations.ts), [`authorize.ts`](../../packages/proxy-core/src/authorize.ts)).
+  A live connection lives on renewals that are decided this way too, so it ends within 70 s of its session
+  ([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)).
 - **Exposure is refused at each deploy and watched between deploys.** `verify-exposure` refuses a deploy
   ([`plan.ts`](../../packages/provider-zerops/src/plan.ts)); Control's maintenance pass (every five minutes on Zerops)
   runs the same read-back through the provider's `exposure.check` and raises one `FabrikaExposureDetected` error event
@@ -83,10 +85,12 @@ is [`authorize.ts`](../../packages/proxy-core/src/authorize.ts) over `planEndpoi
 | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The raw path is canonical, and the forwarded method, host and URI are present                                    | 400 `non_canonical_path`, 403 `bad_forward`                                                                                                                                                                                              |
 | One endpoint is selected: the most specific row wins, with no fall-through                                       | 403 `no_endpoint`                                                                                                                                                                                                                        |
+| An `Upgrade` reaches only a row of kind `live`, as a WebSocket from the application's own origin                 | 400 `upgrade_not_allowed`, 403 `cross_site`; that row without an upgrade: 426 `upgrade_required`                                                                                                                                         |
 | A cross-origin preflight, planned for the requested method, comes from an origin the environment lists           | 403 `cross_origin`                                                                                                                                                                                                                       |
 | An anonymous row (health, webhook, public procedure): the `Content-Type`, then the origin of a form post         | 400 `content_type`, 403 `cross_origin`                                                                                                                                                                                                   |
 | A credential: a `px_` key in `Authorization` is exchanged at IAM; otherwise the session cookie                   | an invalid key: 401; a principal IAM refuses: 403; no session on a row a person may call: 302 to sign-in for a navigation, 401 with `loginUrl` for a fetch; no credential on any other row, or from a listed origin: 401 `no_credential` |
 | The caller kind (person, machine, another app, share link) is one the row admits                                 | 403 `caller_kind`                                                                                                                                                                                                                        |
+| A row with `session: 'live'`: the credential is the person's own browser session, no key and no terminal         | 403 `session_required`, the one reason the answer names                                                                                                                                                                                  |
 | The caller's grants meet the row's requirement (`satisfies`)                                                     | 403 `insufficient_permission`                                                                                                                                                                                                            |
 | Admission: a session request that is not `GET` carries `Sec-Fetch-Site: same-origin`; the `Content-Type` matches | 403 `cross_site`, 400 `content_type`                                                                                                                                                                                                     |
 | A row that manages members or creates scopes gets a fresh single-use delegation grant from IAM                   | 403 `delegation_refused`                                                                                                                                                                                                                 |
@@ -159,7 +163,7 @@ not admit, in this order ([`dispatch.ts`](../../packages/app/src/implement/dispa
   [ADR-0022 rule 6](../decisions/0022-the-proxy-is-the-only-enforcement-point.md#6-an-application-token-is-minted-for-one-application-in-one-environment)).
   A removed member or revoked link keeps access until its cached token expires.
 - **The proxy's logs do not carry credentials.** Caddy's access log drops the token, delegation, proxy secret,
-  `Cookie` and `Authorization` headers and redacts the handoff code; Cloudflare proxy invocation logs are off
+  `Cookie` and `Authorization` headers and redacts the handoff code and the `hd` parameter of a provider's sign-in; Cloudflare proxy invocation logs are off
   ([`caddy.ts`](../../packages/proxy/src/caddy.ts), [`proxy.ts`](../../packages/provider-cloudflare/src/proxy.ts)).
   This is the proxy's guarantee, not every service's: three service log lines print a provider's error text without
   redaction ([backlog 207](../backlog/207-three-service-log-lines-skip-redaction.md)).
@@ -173,9 +177,11 @@ not admit, in this order ([`dispatch.ts`](../../packages/app/src/implement/dispa
   [`packages/control/src/workload-credentials.ts`](../../packages/control/src/workload-credentials.ts),
   [`workload-key-rotation.ts`](../../packages/control/src/workload-key-rotation.ts),
   [ADR-0063](../decisions/0063-a-public-procedure-runs-as-its-own-workload.md)).
-- **Sessions.** A password login lasts 30 days, an OIDC login the cap below
+- **Sessions.** A password login lasts 30 days, an OIDC login the cap below, and a sign-in by e-mail, where the
+  installation switched it on, 90 days from the person's last visit by default and never more than 365 from the sign-in
   ([`sessions.ts`](../../packages/iam/src/auth/sessions.ts)); an application
-  session is its child, and revoking the login ends every child at once. A disabled principal mints no token
+  session is its child, and revoking the login ends every child at once. A person sees and ends their own logins on IAM's
+  account page ([`human-authentication.md`](human-authentication.md#where-a-person-is-signed-in)). A disabled principal mints no token
   ([`tokens.ts`](../../packages/iam/src/tokens.ts)), but keeps its sessions, so enabling it again can restore an
   unexpired one ([`human-authentication.md`](human-authentication.md)). An OIDC login, and every application session
   derived from it, is usable only for the installation's cap after its sign-in (`FABRIKA_IAM_OIDC_SESSION_HOURS`,
@@ -183,11 +189,16 @@ not admit, in this order ([`dispatch.ts`](../../packages/app/src/implement/dispa
   token minted from it ends at the cap too. So a person disabled only at the OIDC provider keeps their sign-in until the
   cap, unless an administrator disables or signs out the principal first; a key they issued or approved (up to 30 days,
   or with no expiry for one they provisioned in the console) lasts until it is revoked or the person is disabled in IAM.
+- **An installation can admit one organization's accounts only.** `OIDC_REQUIRED_CLAIMS` names claims of the verified
+  id_token and their exact values, checked on every OIDC sign-in, a known person's included
+  ([`oidc.ts`](../../packages/iam/src/oidc.ts),
+  [`human-authentication.md`](human-authentication.md#admitting-one-organizations-accounts)). Unset, whoever the
+  provider's client admits and IAM knows or allows signs in.
 - **Only an enrolled administrator has a second factor in IAM.** An administrator may enrol an authenticator app
-  (TOTP); every later sign-in then asks for a code, an OIDC one included
+  (TOTP); every later sign-in then asks for a code, an OIDC or an e-mail one included
   ([`human-authentication.md`](human-authentication.md#two-step-sign-in-for-administrators)). Enrolment is optional,
   and nobody else can enrol. Everyone else has a second factor only where an OIDC provider requires one; a password
-  login is one factor. The minimum password length is an installation
+  login is one factor, and so is an e-mailed link or code, which is worth as much as the person's mailbox. The minimum password length is an installation
   administrator's setting, at least 4, and both runtimes hash with Argon2id at OWASP's cost
   ([`human-authentication.md`](human-authentication.md)). Approving an access
   change needs a console session, not a fresh sign-in ([`approval/human.ts`](../../packages/control/src/approval/human.ts)).

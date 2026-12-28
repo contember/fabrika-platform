@@ -3,15 +3,18 @@
 
 import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { SqliteCursor, SqliteStorage, SqliteValue } from './sqlite'
+import { MAX_PATTERN_BYTES, type SqliteCursor, type SqliteStorage, type SqliteValue } from './sqlite'
 
 export interface BunSqliteStorage extends SqliteStorage {
 	/** Runs `fn` in one transaction of its own, as a Durable Object's `storage.transactionSync` does. */
 	transactionSync<T>(fn: () => T): T
 }
 
-/** workerd's authorizer refuses these in `sql.exec`: a transaction runs through `transaction` or `transactionSync`. */
-const TRANSACTION_CONTROL = /(?:^|;)(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*(?:begin|commit|end|rollback|savepoint|release)\b/i
+/**
+ * workerd's authorizer refuses these in `sql.exec`: a transaction runs through `transaction` or `transactionSync`. Asked of
+ * one statement at a time, since a trigger's own text holds a `begin` and an `end`.
+ */
+const TRANSACTION_CONTROL = /^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*(?:begin|commit|end|rollback|savepoint|release)\b/i
 
 /** workerd's `SQLITE_LIMIT_COLUMN` and `SQLITE_LIMIT_VARIABLE_NUMBER`, both 100. */
 const WORKERD_MAX_COLUMNS = 100
@@ -24,9 +27,14 @@ const NO_STATEMENT = /^(?:\s|;|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*$/
  * bun:sqlite's `prepare` compiles only the first statement of a text, and its column count cannot tell a migration from a
  * read (`ALTER TABLE … ADD COLUMN … CHECK (…)` reports one column), so the text is split at the end of each compiled
  * statement. `bindings` belong to a text of one statement. Refuses what workerd's SQLite refuses: more than 100 result
- * columns or parameters in one statement.
+ * columns or parameters in one statement. `check` sees each statement before it runs.
  */
-export function execStatements(database: Database, query: string, bindings: readonly SQLQueryBindings[] = []): Record<string, unknown>[] {
+export function execStatements(
+	database: Database,
+	query: string,
+	bindings: readonly SQLQueryBindings[] = [],
+	check: (statement: string) => void = () => {},
+): Record<string, unknown>[] {
 	let text = query
 	for (;;) {
 		const statement = database.prepare<Record<string, unknown>, SQLQueryBindings[]>(text)
@@ -39,6 +47,7 @@ export function execStatements(database: Database, query: string, bindings: read
 			}
 			// The compiled statement's own text, with no parameter to expand: the rest of `text` follows it verbatim.
 			const compiled = statement.toString()
+			check(compiled)
 			const rest = bindings.length === 0 && text.startsWith(compiled) ? text.slice(compiled.length) : ''
 			const rows = statement.all(...bindings)
 			if (NO_STATEMENT.test(rest)) {
@@ -49,6 +58,44 @@ export function execStatements(database: Database, query: string, bindings: read
 			statement.finalize()
 		}
 	}
+}
+
+function refuseTransactionControl(statement: string): void {
+	if (TRANSACTION_CONTROL.test(statement)) {
+		throw new Error('sql.exec runs no transaction statement: use storage.transaction() or storage.transactionSync()')
+	}
+}
+
+/** Patterns are matched here by SQLite's own LIKE and GLOB, which a database under `limitPatterns` no longer has. */
+const matcher = new Database(':memory:')
+
+/**
+ * Makes LIKE and GLOB of `database` refuse a pattern longer than workerd's limit, with workerd's message; bun:sqlite has
+ * no `sqlite3_limit`, and its own limit is 50,000 bytes. The operators call the functions `like` and `glob`, which SQLite
+ * lets a connection replace. An INTEGER arrives as a bigint, so a number is a REAL and is matched as one (`5.0`, not `5`).
+ * The replaced LIKE reads no index, so only a plan changes.
+ */
+function limitPatterns(database: Database): void {
+	// bun-types does not declare `Database#function` yet. A Bun without it keeps its own limit.
+	const define: unknown = Reflect.get(database, 'function')
+	if (typeof define !== 'function') return
+	const operand = (value: SQLQueryBindings, index: number): string => typeof value === 'number' ? `cast(?${index} as real)` : `?${index}`
+	const matches = (operator: 'like' | 'glob', pattern: SQLQueryBindings, text: SQLQueryBindings, ...escape: SQLQueryBindings[]): unknown => {
+		if (typeof pattern === 'string' && Buffer.byteLength(pattern) > MAX_PATTERN_BYTES) {
+			throw new Error('LIKE or GLOB pattern too complex: SQLITE_ERROR')
+		}
+		const sql = `select ${operand(text, 2)} ${operator} ${operand(pattern, 1)}${escape.length === 0 ? '' : ' escape ?3'} as matched`
+		return matcher.query<{ readonly matched: unknown }, SQLQueryBindings[]>(sql).get(pattern, text, ...escape)?.matched
+	}
+	const replace = (name: string, match: (...values: SQLQueryBindings[]) => unknown): void => {
+		Reflect.apply(define, database, [name, { deterministic: true, safeIntegers: true }, match])
+	}
+	replace('like', (pattern: SQLQueryBindings, text: SQLQueryBindings) => matches('like', pattern, text))
+	replace(
+		'like',
+		(pattern: SQLQueryBindings, text: SQLQueryBindings, escape: SQLQueryBindings) => matches('like', pattern, text, escape),
+	)
+	replace('glob', (pattern: SQLQueryBindings, text: SQLQueryBindings) => matches('glob', pattern, text))
 }
 
 function bunBinding(value: SqliteValue): SQLQueryBindings {
@@ -77,23 +124,22 @@ interface OpenTransaction {
 }
 
 /**
- * `database` (a fresh `:memory:` one by default) with foreign keys enforced, as a Durable Object enforces them. One
+ * `database` (a fresh `:memory:` one by default) with foreign keys enforced and LIKE patterns limited, as in a Durable
+ * Object. One
  * `transaction` runs at a time; one started inside a callback nests in a savepoint, as workerd nests it, and its
  * siblings wait for each other. A statement outside one runs at once. A text of several statements runs each of them and
  * answers the rows of the last (`execStatements`).
  */
 export function bunSqliteStorage(database: Database = new Database(':memory:')): BunSqliteStorage {
 	database.run('PRAGMA foreign_keys = ON')
+	limitPatterns(database)
 	const totalChanges = (): number => database.query<{ readonly changes: number }, []>('select total_changes() as changes').get()?.changes ?? 0
 	const root: OpenTransaction = { depth: 0, queue: Promise.resolve() }
 	const open = new AsyncLocalStorage<OpenTransaction>()
 
 	function exec(query: string, ...bindings: SqliteValue[]): SqliteCursor {
-		if (TRANSACTION_CONTROL.test(query)) {
-			throw new Error('sql.exec runs no transaction statement: use storage.transaction() or storage.transactionSync()')
-		}
 		const before = totalChanges()
-		const rows = execStatements(database, query, bindings.map(bunBinding)).map(storageRow)
+		const rows = execStatements(database, query, bindings.map(bunBinding), refuseTransactionControl).map(storageRow)
 		const rowsWritten = totalChanges() - before
 		return { toArray: () => rows, rowsWritten }
 	}

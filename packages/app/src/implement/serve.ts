@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { CallerDeclaration } from '../contract/caller'
 import { isProcedure, type ProcedureTreeDeclaration, SURFACE_SECTIONS } from '../contract/declaration'
 import type { AnyContract, Schema } from '../contract/define'
-import { callerOf, handlerOf, kitOriginOf, optsOutOfCaller, snapshotsOf } from '../contract/handled'
+import { callerOf, handlerOf, kitOriginOf, liveOf, optsOutOfCaller, snapshotsOf } from '../contract/handled'
 import { ContractError } from '../contract/problems'
 import {
 	type ApplicationEnvironment,
@@ -116,7 +116,7 @@ function handlerTree(contract: AnyContract, withDeps: WithDeps): Record<string, 
 			missing.push(path)
 			return undefined
 		}
-		return siteHandler((args) => deps(() => Reflect.apply(handler, undefined, [args])), declared ?? {}, caller)
+		return siteHandler((args) => deps(() => Reflect.apply(handler, undefined, [args])), declared ?? {}, caller, liveOf(site))
 	}
 	// A group procedure that names callers reads the caller's row unless it opts out; nothing else reads one.
 	const callerFor = (node: { readonly access: unknown }, path: string, group: boolean): CallerDeclaration | null => {

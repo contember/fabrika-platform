@@ -260,6 +260,45 @@ describe.skipIf(!hasPostgres)('Operations repositories on real Postgres', () => 
 		])
 	})
 
+	test('an issue resolved in a release reopens only from a release first deployed after it', async () => {
+		let now = 0
+		const clocked = createPostgresOperationsRepositories(db, { now: () => now })
+		await clocked.sources.upsert({ id: 'resolve-source', appId: 'resolve-app', environment: 'production', displayName: 'Resolve', enabled: true })
+		for (const name of ['v1', 'v2', 'v3']) {
+			now += 1_000
+			await clocked.artifacts.upsertRelease({
+				id: `resolve-${name}`,
+				sourceId: 'resolve-source',
+				runId: `resolve-run-${name}`,
+				commitSha: name,
+				releaseName: name,
+				state: 'succeeded',
+				artifactState: 'complete',
+				observedAt: now,
+			})
+		}
+		const statusAfter = async (eventId: string, release: string): Promise<string> =>
+			(await clocked.ingest.record({ ...occurrence(eventId, now), sourceId: 'resolve-source', release })).issue.status
+		expect(await statusAfter('resolve-first', 'v1')).toBe('open')
+		await clocked.issues.mutate({
+			sourceId: 'resolve-source',
+			fingerprint: 'fp-a',
+			mutation: { kind: 'resolve_in_release', release: 'v2' },
+			actorId: null,
+			actorLabel: null,
+		})
+		expect(await statusAfter('resolve-old', 'v1')).toBe('resolved')
+		expect(await statusAfter('resolve-same', 'v2')).toBe('resolved')
+		expect(await statusAfter('resolve-unknown', 'v9')).toBe('resolved')
+		const group = (names: string[]) =>
+			clocked.ingest.recordGroup(
+				names.map((release) => ({ ...occurrence(`resolve-group-${names.length}-${release}`, now), sourceId: 'resolve-source', release })),
+			)
+		expect((await group(['v1', 'v2'])).map((result) => result.issue.status)).toEqual(['resolved', 'resolved'])
+		expect((await group(['v1', 'v3', 'v2'])).map((result) => result.issue.status)).toEqual(['resolved', 'open', 'open'])
+		expect((await clocked.issues.activity('resolve-source', 'fp-a')).map((item) => item.kind)).toEqual(['snoozed', 'regressed'])
+	})
+
 	test('claims health alerts before older issue alerts', async () => {
 		let now = 10_000
 		const clocked = createPostgresOperationsRepositories(db, { now: () => now })
@@ -305,6 +344,22 @@ describe.skipIf(!hasPostgres)('Operations repositories on real Postgres', () => 
 		expect(await clocked.alerts.liveClaims(['slot:a', 'slot:b', 'slot:c'])).toEqual(new Set(['slot:b']))
 		expect(await clocked.alerts.hasNotification('order:failed_check')).toBe(true)
 		expect(await clocked.alerts.hasNotification('order:missing')).toBe(false)
+	})
+
+	test('reads and changes a set of issues bound as one value', async () => {
+		const sourceIds = ['set-a', 'set-b']
+		for (const id of sourceIds) {
+			await repositories.sources.upsert({ id, appId: id, environment: 'production', displayName: id, enabled: true })
+			await repositories.ingest.record({ ...occurrence(`event-${id}`, 1_000), sourceId: id })
+		}
+		const { operator } = repositories
+		const issues = await operator.listIssues({ sourceIds, sort: 'recent', limit: 10 })
+		expect(issues.map((issue) => issue.source_id).sort()).toEqual(sourceIds)
+		expect(await operator.issueTrends({ issues, since: 0, until: 3_000, buckets: 1 })).toHaveLength(2)
+		expect(await operator.issueStatusCounts({ sourceIds })).toEqual([{ status: 'open', count: 2 }])
+		expect(await operator.listReleases({ sourceIds, limit: 10, offset: 0 })).toEqual([])
+		const updated = await operator.bulkStatus({ issues, status: 'resolved', actorId: null, actorLabel: null })
+		expect(updated.map((issue) => issue.status)).toEqual(['resolved', 'resolved'])
 	})
 
 	test('keeps the installation source, its thresholds and the sign-in signal mark', async () => {

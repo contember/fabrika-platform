@@ -4,10 +4,13 @@
 
 import {
 	type AccessDeclaration,
+	type ActionDef,
+	actionsOf,
 	type AnyContract,
 	type AnyMount,
 	attachmentOutput,
 	type Builder,
+	type CallerDeclaration,
 	type CapabilityDeclaration,
 	type CronJob,
 	type CspDeclaration,
@@ -24,6 +27,7 @@ import {
 	kitImportsSection,
 	kitUnknownOptions,
 	type LinkAccessDeclaration,
+	parseCallerDeclaration,
 	type ProcedureDeclaration,
 	type ProcedureType,
 	type QueryTree,
@@ -42,6 +46,7 @@ import {
 	type TokenPurposes,
 	unknownOptions,
 	type Vocabulary,
+	withCaller,
 } from '@fabrika/app/contract'
 import { DataObject } from '@fabrika/app/schema'
 import {
@@ -119,7 +124,7 @@ class SurfaceReader {
 	contract(value: LiteralValue): AnyContract | null {
 		const read = this.#attempt(() => {
 			if (value.kind === 'kit-contract') {
-				return this.#kitContract(value.app, value)
+				return { ...this.#kitContract(value.app, value), caller: this.#attempt(() => kitCaller(value.app.options)) ?? undefined }
 			}
 			if (value.kind !== 'contract') {
 				throw new Refused(value.at, `the contract is a ${describeKind(value)}`, CONTRACT_ALLOWED)
@@ -128,12 +133,13 @@ class SurfaceReader {
 			if (callback?.kind !== 'callback' || vocabularyValue === undefined) {
 				throw new Refused(value.at, 'defineContract takes the vocabulary and a builder callback', 'defineContract(vocabulary, (c) => ({ … }))')
 			}
-			return { vocabulary: this.#vocabulary(vocabularyValue, 'surface'), surface: this.#surface(callback.result, 'surface') }
+			return { vocabulary: this.#vocabulary(vocabularyValue, 'surface'), surface: this.#surface(callback.result, 'surface'), caller: undefined }
 		})
 		if (read === null || !this.#complete) {
 			return null
 		}
-		return { vocabulary: read.vocabulary, dimensions: read.vocabulary.dimensions, surface: read.surface }
+		const contract = { vocabulary: read.vocabulary, dimensions: read.vocabulary.dimensions, surface: read.surface }
+		return read.caller === undefined ? contract : withCaller(contract, read.caller)
 	}
 
 	/** `app.contract((c) => ({ … }))`: the kit's vocabulary, the surface, and the imports section the kit derives. */
@@ -230,6 +236,7 @@ class SurfaceReader {
 			'directory',
 			'terminal',
 			'notifications',
+			'realtime',
 			'relations',
 			...(form === 'surface' ? ['database'] : []),
 		])
@@ -238,10 +245,12 @@ class SurfaceReader {
 		const displayName = fields.get('displayName')
 		const mail = fields.get('mail')
 		const members = fields.get('members')
-		const memberFields = members === undefined ? undefined : strictFields(members, 'the vocabulary members', ['manage', 'list'], [])
+		const memberFields = members === undefined ? undefined : strictFields(members, 'the vocabulary members', ['manage', 'list'], ['signOut'])
+		const signOut = memberFields?.get('signOut')
 		const directory = fields.get('directory')
 		const terminal = fields.get('terminal')
 		const notifications = fields.get('notifications')
+		const realtime = fields.get('realtime')
 		const database = fields.get('database')
 		return {
 			app: text(fields.get('app'), value, 'app'),
@@ -250,13 +259,20 @@ class SurfaceReader {
 			...(mail === undefined ? {} : { mail: this.#mail(mail) }),
 			...(memberFields === undefined
 				? {}
-				: { members: { manage: text(memberFields.get('manage'), value, 'manage'), list: text(memberFields.get('list'), value, 'list') } }),
+				: {
+					members: {
+						manage: text(memberFields.get('manage'), value, 'manage'),
+						list: text(memberFields.get('list'), value, 'list'),
+						...(signOut === undefined ? {} : { signOut: text(signOut, value, 'signOut') }),
+					},
+				}),
 			...(directory === undefined ? {} : { directory: directoryOf(directory, value) }),
 			...(terminal === undefined ? {} : { terminal: terminalOf(terminal) }),
-			...(notifications === undefined ? {} : { notifications: notificationsOf(notifications) }),
+			...(notifications === undefined ? {} : { notifications: onlyTrue(notifications, 'notifications') }),
+			...(realtime === undefined ? {} : { realtime: onlyTrue(realtime, 'realtime') }),
 			...(database === undefined ? {} : { database: databaseOf(database) }),
 			dimensions: this.#each(entries(fields.get('dimensions'), value, 'dimensions'), (name, dimension) => this.#dimension(name, dimension)),
-			actions: this.#each(entries(fields.get('actions'), value, 'actions'), (_, description) => text(description, description, 'an action description')),
+			...actionsOf({ actions: this.#each(entries(fields.get('actions'), value, 'actions'), actionOf) }),
 			roles: this.#each(entries(fields.get('roles'), value, 'roles'), (name, role) => this.#role(name, role)),
 			...(relations === undefined
 				? {}
@@ -662,7 +678,7 @@ class SurfaceReader {
 			input: input === undefined || input.kind === 'null' ? null : this.#schema(input, builder, 'input'),
 			output: this.#output(options.get('output'), builder),
 			access: access(options.get('access'), builder),
-			...plainOptions(options, ['actions', 'admission', 'limits']),
+			...plainOptions(options, ['actions', 'admission', 'limits', 'mcp', 'session']),
 			...this.#http(options.get('http'), builder),
 			...(kit === 'endpoints'
 				? { declared: declared(options), unknownOptions: kitOptionKeys(options, 'procedure') }
@@ -839,6 +855,7 @@ function declared(options: Entries): DeclaredDeclaration {
 		egress: plain(options.get('egress')),
 		clientCertificates: plain(options.get('clientCertificates')),
 		services: plain(options.get('services')),
+		signsOut: plain(options.get('signsOut')),
 	})
 }
 
@@ -869,7 +886,7 @@ function issuersOption(options: Entries): { readonly issuers?: unknown } {
 /** The procedure options that hold plain values, each only when written, as the kit copies them. */
 function plainOptions(
 	options: Entries,
-	keys: readonly ('actions' | 'admission' | 'limits' | 'http')[],
+	keys: readonly ('actions' | 'admission' | 'limits' | 'http' | 'mcp' | 'session')[],
 ): Partial<Record<(typeof keys)[number], unknown>> {
 	const read: Partial<Record<(typeof keys)[number], unknown>> = {}
 	for (const key of keys) {
@@ -903,7 +920,7 @@ function plain(value: LiteralValue | undefined): unknown {
 }
 
 const DECLARED_ALLOWED =
-	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }, services: ['<service>']"
+	"sql: 'read' | 'write', unscoped: { <table>: 'read' | 'write' }, connect: ['<import>'], issues: '<link mount>', mailer: 'installation' | 'own', kicks: ['<cron job>'], binds: '<webhook>', signs: ['<token purpose>'], egress: ['https://<host>' | 'https://*.<domain>'] | 'public' (a cron job), clientCertificates: { 'https://<host>': { cert: '<VARIABLE>', key: '<VARIABLE>', passphrase?: '<VARIABLE>', ca?: '<VARIABLE>' } }, services: ['<service>'], signsOut: 'self' | 'members' (a mutation with session: 'live') | 'finish' (a cron job)"
 
 /** A builder of the kit read as the `defineContract` builder of the same name, which builds the same declaration. */
 const asSurface = (builder: BuilderValue): LiteralValue => ({
@@ -923,8 +940,20 @@ interface ReadGroup {
 const sameCallers = (left: readonly string[], right: readonly string[]): boolean =>
 	left.length === right.length && left.every((caller, index) => caller === right[index])
 
-/** `defineApp`'s option fields. `caller` (`ctx.caller`) is the runtime's alone: the artifact carries nothing of it. */
+/** `defineApp`'s option fields. */
 const KIT_OPTIONS = ['imports', 'tokens', 'caller']
+
+/**
+ * The kit's `caller`: the runtime's alone (`ctx.caller`), so the artifact names it nowhere. With `realtime` the triggers of
+ * its table end the live connections of a person it no longer admits.
+ */
+function kitCaller(options: LiteralValue | undefined): CallerDeclaration | undefined {
+	const caller = options === undefined ? undefined : strictFields(options, "defineApp's options", [], KIT_OPTIONS).get('caller')
+	if (caller === undefined) return undefined
+	const declaration = parseCallerDeclaration(plain(caller))
+	if (Array.isArray(declaration)) throw new Refused(caller.at, declaration.join('; '), '{ table, principal, missing, refuse? }')
+	return declaration
+}
 
 /**
  * The kit's imports from `defineApp`'s options: each snapshot's identity, the procedures it calls, its deadline;
@@ -1022,6 +1051,33 @@ function text(value: LiteralValue | undefined, owner: Owner, field: string): str
 	return value.value
 }
 
+/** An action of the vocabulary: its description, or `{ label }` with `held: 'relation'`, `consent: 'explicit'` or both. */
+function actionOf(name: string, value: LiteralValue): ActionDef {
+	if (value.kind !== 'object') {
+		return text(value, value, 'an action description')
+	}
+	const fields = strictFields(value, `action '${name}'`, ['label'], ['held', 'consent'])
+	const label = text(fields.get('label'), value, 'label')
+	const held = mark(fields, 'held', 'relation')
+	const consent = mark(fields, 'consent', 'explicit')
+	if (consent !== undefined) return { label, consent, ...(held === undefined ? {} : { held }) }
+	if (held !== undefined) return { label, held }
+	throw new Refused(
+		value.at,
+		`action '${name}' is an object that says nothing but its label`,
+		"the label alone, held: 'relation' or consent: 'explicit'",
+	)
+}
+
+/** The one value the field `name` may hold, or `undefined` without the field. */
+function mark<const V extends string>(fields: Entries, name: string, only: V): V | undefined {
+	const field = fields.get(name)
+	if (field === undefined) return undefined
+	const value = text(field, field, name)
+	if (value !== only) throw new Refused(field.at, `${name} is '${value}'`, `${name}: '${only}'`)
+	return only
+}
+
 /** The vocabulary's `locale`: one of the languages IAM speaks. */
 function localeOf(value: LiteralValue, owner: Owner): Locale {
 	const locale = text(value, owner, 'locale')
@@ -1070,13 +1126,16 @@ function terminalOf(value: LiteralValue): TerminalDeclaration {
 	return { identify: path }
 }
 
-/** The vocabulary's `notifications: true` (ADR-0088); `false` and every other value are refused here, as the types refuse them. */
-function notificationsOf(value: LiteralValue): true {
+/**
+ * The vocabulary's `notifications: true` (ADR-0088) or `realtime: true` (ADR-0105); `false` and every other value are
+ * refused here, as the types refuse them.
+ */
+function onlyTrue(value: LiteralValue, field: 'notifications' | 'realtime'): true {
 	if (value.kind !== 'boolean' || !value.value) {
 		throw new Refused(
 			value.at,
-			`notifications is ${value.kind === 'boolean' ? 'false' : `a ${describeKind(value)}`}`,
-			'notifications: true, or no notifications field',
+			`${field} is ${value.kind === 'boolean' ? 'false' : `a ${describeKind(value)}`}`,
+			`${field}: true, or no ${field} field`,
 		)
 	}
 	return true

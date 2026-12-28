@@ -37,6 +37,11 @@ function locationOf(response: Response): URL {
 	return new URL(location)
 }
 
+/** The answer the page's form carries, for the list of actions it showed. */
+function askedOf(html: string): string {
+	return /name="asked" value="([0-9a-f]*)"/.exec(html)?.[1] ?? 'no field'
+}
+
 describe('authorization server metadata', () => {
 	test('advertises the endpoints, PKCE S256, public and private_key_jwt clients, RFC 9207 and CIMD', async () => {
 		const f = await fixture()
@@ -149,6 +154,98 @@ describe('authorization code flow', () => {
 		const response = await f.decide('approve', {}, { 'sec-fetch-site': 'cross-site', origin: 'https://evil.example' })
 		expect(response.status).toBe(403)
 		expect(response.headers.get('location')).toBeNull()
+	})
+
+	test('a scope that covers an action by a pattern gives none that asks to be named, and one that names it does', async () => {
+		const f = await fixture()
+		const refreshed = await tokenBody(await f.exchange(await f.approve()))
+		const actions = async (scope: string, checked: Record<string, string> = {}) => {
+			const code = new URL(locationOf(await f.decide('approve', { scope, ...checked }))).searchParams.get('code') ?? ''
+			return parseAccessClaims(decodeJwt((await tokenBody(await f.exchange(code))).access_token))?.perms.map((entry) => entry.action).sort()
+		}
+		expect(await (await f.authorize({ scope: 'deploy' })).text()).not.toContain('one by one')
+		await f.services.repositories.appSchema.reconcileAppSchema({
+			app: 'control',
+			scopes: [],
+			actions: [
+				{ action: 'source.workspace.read' },
+				{ action: 'source.workspace.write', consent: 'explicit' },
+				{ action: 'deploy.run', description: 'Deploy an application', consent: 'explicit' },
+			],
+			roles: [],
+			contract: true,
+		})
+		await f.services.repositories.grants.createGrant({ principalId: f.principal.id, app: 'control', permissions: ['deploy.run'] })
+
+		const authoring = askedOf(await (await f.authorize({ scope: 'authoring' })).text())
+		expect(await actions('authoring', { asked: authoring })).toEqual(['source.workspace.read'])
+		// The page of a scope that names one asks for it by its own unchecked box, and no code is issued without it.
+		expect(await (await f.authorize({ scope: 'authoring' })).text()).not.toContain('one by one')
+		const page = await (await f.authorize({ scope: 'deploy' })).text()
+		expect(page).toContain('<input type="checkbox" name="named:0" value="yes" required> <span><code>deploy.run</code> Deploy an application</span>')
+		expect(page).toContain('value="deny" formnovalidate')
+		const asked = askedOf(page)
+		// A box of another list, one the application changed meanwhile, says nothing of this one.
+		const answers: Record<string, string>[] = [{}, { asked }, { 'named:0': 'yes' }, { asked: authoring, 'named:0': 'yes' }]
+		for (const answer of answers) {
+			const refused = await f.decide('approve', { scope: 'deploy', ...answer })
+			expect([refused.status, refused.headers.get('location')]).toEqual([400, null])
+		}
+		expect(await actions('deploy', { asked, 'named:0': 'yes' })).toEqual(['deploy.run'])
+		// A grant given before the application asked loses it at its next refresh.
+		const next = parseAccessClaims(decodeJwt((await tokenBody(await f.refresh(refreshed.refresh_token ?? ''))).access_token))
+		expect(next?.perms.map((entry) => entry.action)).toEqual(['source.workspace.read'])
+	})
+
+	test('a configured scope that names more, or an action marked after it was named, gives a grant nothing the person did not check', async () => {
+		const f = await fixture()
+		const vocabulary = (marked: readonly string[]) =>
+			f.services.repositories.appSchema.reconcileAppSchema({
+				app: 'control',
+				scopes: [],
+				actions: ['source.workspace.read', 'source.workspace.write', 'deploy.run'].map((action) => ({
+					action,
+					consent: marked.includes(action) ? 'explicit' as const : null,
+				})),
+				roles: [],
+				contract: true,
+			})
+		const configure = (...actions: string[]) => {
+			const resource = f.services.config.oauth?.resources[0]
+			if (resource === undefined) throw new Error('no resource')
+			resource.scopeGrants = [{ scope: 'authoring', permissions: actions.map((action) => ({ action })) }]
+		}
+		const give = async (answer: Record<string, string>) => {
+			const code = new URL(locationOf(await f.decide('approve', answer))).searchParams.get('code') ?? ''
+			return tokenBody(await f.exchange(code))
+		}
+		const held = (token: string) => parseAccessClaims(decodeJwt(token))?.perms.map((entry) => entry.action).sort()
+		const refreshed = async (tokens: { refresh_token?: string }) => {
+			const next = await tokenBody(await f.refresh(tokens.refresh_token ?? ''))
+			return { ...next, held: held(next.access_token) }
+		}
+
+		await vocabulary(['source.workspace.write', 'deploy.run'])
+		configure('source.workspace.read', 'source.workspace.write')
+		const page = await (await f.authorize()).text()
+		const checked = await give({ asked: askedOf(page), 'named:0': 'yes' })
+		expect(held(checked.access_token)).toEqual(['source.workspace.read', 'source.workspace.write'])
+		const record = await f.services.repositories.oauth.grant(parseAccessClaims(decodeJwt(checked.access_token))?.oauth?.grantId ?? '')
+		expect([record?.named_actions, record?.withheld_actions]).toEqual(['["source.workspace.write"]', '["deploy.run"]'])
+
+		// The operator adds the action to the scope: the person never saw a box for it.
+		configure('source.workspace.read', 'source.workspace.write', 'deploy.run')
+		const second = await refreshed(checked)
+		expect(second.held).toEqual(['source.workspace.read', 'source.workspace.write'])
+		// The application stops asking: the grant was given without it still.
+		await vocabulary([])
+		expect((await refreshed(second)).held).toEqual(['source.workspace.read', 'source.workspace.write'])
+
+		// A grant whose scope named the actions before the application asked was never asked about them.
+		const before = await give({})
+		expect(held(before.access_token)).toEqual(['deploy.run', 'source.workspace.read', 'source.workspace.write'])
+		await vocabulary(['source.workspace.write', 'deploy.run'])
+		expect((await refreshed(before)).held).toEqual(['source.workspace.read'])
 	})
 
 	test('a scope the user consented to without holding grants mints no permission from the scope alone', async () => {

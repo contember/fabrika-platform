@@ -190,6 +190,11 @@ export interface AppActionDef {
 	description?: string
 }
 
+/** An action a grant to an agent must name, and whether a person holds it through a relation only. */
+export interface AppConsentActionDef extends AppActionDef {
+	held?: 'relation'
+}
+
 /** A share-link mount: what a link key of the mount carries and who may issue one. */
 export interface AppLinkMountDef {
 	/** The dimension of the object a link is bound to. */
@@ -216,7 +221,21 @@ export interface AppDelegationDef {
 /** An app's full authz vocabulary, declared in the app's code, reconciled into IAM. */
 export interface AppSchema {
 	scopes: AppScopeDef[]
+	/** The actions a grant may name. */
 	actions: AppActionDef[]
+	/**
+	 * The actions held through a relation only, which a role gives through `via` and a job may hold; a contract application
+	 * alone declares them. A list of its own, not a mark on an entry of `actions`: an IAM that does not know it reads a `via`
+	 * or a job of an action it cannot find and refuses the schema, so none stores one as an action anyone may be granted.
+	 */
+	relationActions?: AppActionDef[]
+	/**
+	 * The actions an agent's grant holds only when it names them (`consent: 'explicit'`, ADR-0109), those held through a
+	 * relation only among them; a contract application alone declares them. A person's grant may name one as any other
+	 * action. A list of its own for the reason `relationActions` is one: an IAM that does not know it refuses the schema,
+	 * so none gives an agent an action its person was never asked about.
+	 */
+	consentActions?: AppConsentActionDef[]
 	/** role_key -> def; these are origin='app' roles. */
 	roles: Record<string, RoleDef>
 	/** Compiled from a contract (`schemaFromContract`): IAM then refuses every wildcard action written for the app. */
@@ -239,9 +258,10 @@ export interface AppSchema {
 	/**
 	 * The application's own people, every holder of one of its roles. A holder of `manage`, globally at the app, grants and
 	 * revokes the app's global roles in IAM's console within its own actions; a holder of `list`, globally, reads the
-	 * directory (`listAppMembers`). Absent, only an IAM administrator grants them and nobody lists them.
+	 * directory (`listAppMembers`). Absent, only an IAM administrator grants them and nobody lists them. A holder of
+	 * `signOut`, globally, may sign any of them out of the installation through the application (ADR-0104 §6).
 	 */
-	members?: { manage: string; list: string }
+	members?: { manage: string; list: string; signOut?: string }
 	/** `labels`: a holder of the app's `members.list` also sees each member's label. Absent, labels stay with `members.manage`. */
 	directory?: 'labels'
 	/** The app's identification page for a person at an enrolled terminal (ADR-0067); absent, no terminal lists it. */
@@ -266,6 +286,11 @@ export interface AppWorkloadDef {
 	 * mount's `issuedBy` and every grant, app-wide, so the job issues for any object of the mount's dimension.
 	 */
 	issues?: string
+	/**
+	 * A job only: it asks again for the sign-outs IAM did not answer (`signOut`). An application with no such job signs
+	 * nobody out, because a request IAM missed would never end.
+	 */
+	finishesSignOuts?: true
 }
 
 /**

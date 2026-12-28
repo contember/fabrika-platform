@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { tableFrame } from '../lib/table-frame'
 import { Icon, type IconName } from './Icon'
 
 interface TableProps {
@@ -15,7 +16,7 @@ interface TableProps {
 /** A tiny semantic table wrapper with a built-in empty state. */
 export function Table({ head, children, empty, isEmpty, colSpan = 1, layout }: TableProps) {
 	return (
-		<div className={layout === undefined ? 'table-wrap' : `table-wrap ${layout}`}>
+		<div className={layout === undefined ? 'table-wrap' : `table-wrap ${layout}`} ref={tableFrame}>
 			<table>
 				<thead>{head}</thead>
 				<tbody>

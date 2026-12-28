@@ -70,13 +70,24 @@ const EXPECTED: Readonly<Record<string, string>> = {
 	'70-relay-verify-without-issuers.ts': "declare the token's issuer on the relay: issuers: { <name>: { issuer: 'https://…', jwks: 'https://…' } }",
 	'71-relay-verify-of-an-undeclared-issuer.ts': "Property 'edge' does not exist on type",
 	'72-relay-verify-without-audience.ts': "Property 'audience' is missing in type '{}' but required in type 'RelayVerifyOptions'",
+	'73-close-connections-without-realtime.ts': 'the vocabulary declares no live connections: add realtime: true to defineVocabulary',
+	'74-close-connections-in-a-query.ts': "Property 'close' does not exist on type 'LiveAnswerContext<\"letter\">'",
+	'75-live-without-realtime.ts': 'the vocabulary declares no live connections: add realtime: true to defineVocabulary',
+	'76-live-on-a-mutation.ts': 'only a query answers a page that waits for changes: remove live',
+	'77-live-reads-of-an-unknown-table.ts': `Type '"parcels"' is not assignable to type 'LiveRead<"letters">'`,
+	'78-live-on-a-public-query.ts': 'nobody who calls a public procedure holds a live connection: remove live',
+	'79-live-nodes-of-an-unknown-dimension.ts': `Argument of type '"parcel"' is not assignable to parameter of type '"letter"'`,
+	'80-tool-of-a-group-without-agent.ts': "no agent calls this group: a tool needs callers: ['human', 'agent']",
+	'81-destructive-on-a-query-tool.ts': "'destructive' does not exist in type 'McpQueryTool'",
+	'82-untrusted-number.ts': "Argument of type 'ZodNumber' is not assignable to parameter of type",
 }
 
 /**
  * The compiler elaborates these through the declaration's own types, so each is held to its line and text only: an
  * optional field an annotation allows, an `unscoped` object typed apart from its call, whose whole type the compiler
- * prints, an input field the access form removed, where the compiler prints the input that is left, and a handler's
- * return that does not fit the output, where the compiler prints the handler's type.
+ * prints, an input field the access form removed, where the compiler prints the input that is left, a handler's
+ * return that does not fit the output, where the compiler prints the handler's type, and a schema `untrusted()` does not
+ * take, where the compiler prints zod's.
  */
 const ELABORATED = [
 	'01-group-in-another-file/group.ts',
@@ -87,6 +98,7 @@ const ELABORATED = [
 	'59-input-field-removed-by-capabilities.ts',
 	'66-relay-run-of-an-undeclared-step.ts',
 	'71-relay-verify-of-an-undeclared-issuer.ts',
+	'82-untrusted-number.ts',
 ]
 
 describe('the staged kit', () => {

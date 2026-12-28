@@ -1,10 +1,12 @@
 import {
 	appEnvironmentId,
+	type AppSchema,
 	type ContractArtifact,
 	FABRIKA_APP_ORIGIN,
 	FABRIKA_EGRESS_REFUSED_HOSTS,
 	FABRIKA_IAM_APP_ID,
 	FABRIKA_IAM_ISSUER,
+	FABRIKA_LIVE_KEYS,
 	FABRIKA_OPS_KEY_DIGESTS,
 	FABRIKA_PROXY_SECRET,
 	FABRIKA_PUSH_KEYS,
@@ -14,6 +16,7 @@ import {
 	MANAGED_VARIABLE_NAMES,
 	type OpsMode,
 	parseManagedEnvironment,
+	relationOnlyActions,
 	SUSPENDED_VALUE,
 } from '@fabrika/auth-core'
 import type { RunLogLine } from '@fabrika/control-contract'
@@ -79,6 +82,7 @@ import {
 	pendingMigrations,
 	recordedFilesLocation,
 	recordedMaintenance,
+	recordedObjectJurisdiction,
 	recordedObjects,
 	runningBackup,
 	startMigration,
@@ -93,6 +97,7 @@ import {
 	type DeploymentNamespaceRow,
 	type DevSandboxRow,
 	isUnconfirmedNamespaceUpdate,
+	mcpField,
 	type OperationsCatalogRepository,
 	parseHandedWorkloadVariables,
 	parseProviderJson,
@@ -115,10 +120,12 @@ import { declaresPublicEgress, installationHosts } from './egress-hosts'
 import { anonymousSourceRefusal, ownerConnectionBinding } from './github/connections/owner-source'
 import type { CommitSource } from './github/source/commit-files'
 import { SourceDescriptorMismatch, type SourceDescriptorMismatchDetail } from './github/source/failure'
+import { assertIamServes, type IamFeaturesPort } from './iam-features'
 import { narrowingOf } from './iam-narrowing'
-import { type IamSchemaPort, isIamUnavailable } from './iam-schema'
+import { holdsRelationActions, type IamSchemaPort, isIamUnavailable, writeIamSchema } from './iam-schema'
 import type { InstallationBrandSource } from './installation-brand'
 import { acquireLease, type Lease, LEASE_TTL_MS, type LeaseClock, type LeaseFence, namespaceLeaseKey, runLeaseKey } from './lease'
+import { declaresRealtime, type LiveKeysPort } from './live-keys'
 import {
 	type InstallationMail,
 	installationMailEnvironment,
@@ -188,6 +195,8 @@ export interface RunDeps {
 	iamIssuer?: string
 	/** Where a succeeded run's approved IAM schema is written (ADR-0011); absent when the installation names no IAM issuer. */
 	iamSchema?: IamSchemaPort
+	/** What that IAM does, read before a version that needs it is published; absent without an issuer or a provisioning key. */
+	iamFeatures?: IamFeaturesPort
 	/**
 	 * Imports the approving GitHub reviews of a deploy's range as plans (ADR-0050 §5); absent without a vault, a commit
 	 * source, an IAM issuer or a provisioning key, and then no review counts.
@@ -217,6 +226,11 @@ export interface RunDeps {
 	 * declares notifications does not deploy.
 	 */
 	pushKeys?: PushKeysPort
+	/**
+	 * The keys of each environment's live connections, sealed in the vault (ADR-0105); absent without a vault, and then a
+	 * contract that declares them does not deploy to a provider that runs a hub.
+	 */
+	liveKeys?: LiveKeysPort
 	/** Each environment's ops key, sealed in the vault (ADR-0069); absent without a vault, and then a gated deploy fails. */
 	opsKeys?: OpsKeysPort
 	/**
@@ -348,6 +362,12 @@ class RunLogWriter {
 		await this.#writeQueue
 	}
 
+	/** Log the lines and write them before what comes next, which a lost process or lease may leave without a record. */
+	async persist(lines: readonly string[]): Promise<void> {
+		for (const line of lines) this.log(line)
+		await this.flush()
+	}
+
 	async #write(): Promise<void> {
 		const lines = this.#pending
 		if (lines.length === 0) return
@@ -425,6 +445,7 @@ const storedProviderEnvironment = (
 	...(row.domain === null ? {} : { domain: row.domain }),
 	...(row.public_origin === null ? {} : { publicOrigin: row.public_origin }),
 	...crossOriginsField(row),
+	...mcpField(row),
 	...(namespace === undefined ? {} : { namespace }),
 	target: parseProviderEnvelope(row.provider_target_json, `target for ${row.app_id}/${row.env}`),
 	artifact: parseProviderEnvelope(row.provider_artifact_json, `artifact for ${row.app_id}/${row.env}`),
@@ -606,6 +627,26 @@ const assertProvisioningSecretKept = (access: ProviderApprovedAccess | undefined
 			`environment \`${env}\` has a variable \`${name}\`, the name its database's provisioning URL is read from (\`database.provisioningSecret\`): the URL is a credential, and variables reach the build; delete the variable and set \`${name}\` as a secret`,
 		)
 	}
+}
+
+/**
+ * The jurisdiction a deploy keeps the environment's objects in (ADR-0113): the recorded one, else the provider's answer,
+ * recorded before the deploy that may create them, so a deploy that fails halfway leaves the next one the same objects.
+ */
+async function placeObjects(
+	deps: RunDeps,
+	environment: ProviderEnvironment,
+	dryRun: boolean,
+	invocation: RunInvocation,
+): Promise<string | null> {
+	const { appId, env } = environment
+	const recorded = await recordedObjectJurisdiction(deps, { appId, env })
+	if (recorded !== null) return recorded
+	const placed = await deps.provider.objectJurisdiction?.({ environment, signal: invocation.work.signal }) ?? null
+	if (placed !== null && !dryRun) {
+		await invocation.write((fence) => deps.repositories.applicationObjects.recordJurisdiction(appId, env, placed, fence))
+	}
+	return placed
 }
 
 /** The row reached a terminal state before this invocation's write: nothing is left for it to do. */
@@ -911,7 +952,7 @@ async function holdForMigration(deps: Pick<RunDeps, 'repositories'>, invocation:
 
 /** Ends a bookmark migration's run as its operation ended; a run already ended stays as it is. */
 async function finishMigrationRun(
-	deps: Pick<RunDeps, 'repositories' | 'operations' | 'runLogs'>,
+	deps: Pick<RunDeps, 'repositories' | 'operations' | 'runLogs' | 'iamSchema'>,
 	lease: Lease,
 	runId: string,
 	status: 'succeeded' | 'failed',
@@ -919,7 +960,10 @@ async function finishMigrationRun(
 	const runs = deps.repositories.runs
 	lease.assertHeld()
 	const run = await runs.getRun(runId)
-	if (run === null || (run.status !== 'pending' && run.status !== 'running')) return
+	if (run === null) return
+	// A run whose cancellation settled first kept its schema's direct holds too, so they go with the migration, not with the run.
+	if (status === 'succeeded') await takeDirectHolds(deps, run, lease.signal, (lines) => logSettlement(deps, run, lines))
+	if (run.status !== 'pending' && run.status !== 'running') return
 	const superseded: SupersededRun[] = []
 	const written = run.cancel_requested_at === null
 		? await runs.markRunFinished(runId, status, null, lease.fence(), false, superseded)
@@ -954,8 +998,13 @@ async function deployUnder(
 		// Lease loss stops this invocation's effects; the next holder settles what it recorded (ADR-0044).
 		if (invocation.lost) return 'running'
 		if (invocation.cancelled) return (await settleCancelledInvocation(deps, invocation)).status
-		if (accepted) return 'running'
 		const reason = failureReason(error)
+		if (accepted) {
+			// The reconcile settles the run, and learns only what the provider recorded, not why this call ended.
+			logWriter?.log(`Control stopped following the run after the provider accepted it, and will settle it by its recorded outcome: ${reason}`)
+			await logWriter?.flush()
+			return 'running'
+		}
 		console.error(`deploy run ${runId} failed: ${reason}`)
 		// The run log is where `runs log` and the console read a failure from, so it lands there before the row turns failed.
 		logWriter?.log(`deploy failed: ${reason}`)
@@ -1130,6 +1179,8 @@ async function deployUnder(
 					// Before the candidate publishes: a published snapshot is what the proxy and IAM serve, so a run refused after
 					// publication would already have changed the environment's access.
 					assertProvisioningSecretKept(access, row.env, await resolveVars(deps.repositories.registry, app.id, row.env))
+					// A published snapshot is what the next proxy table serves, so an IAM that cannot is refused before it.
+					await assertIamServes(deps.iamFeatures, access.contract, invocation.work.signal)
 					// Publishing is what routes a member, so it is refused like a registry write that would take a sibling's host.
 					await assertNamespaceHostsFree(deps, row.namespace_id, await publishedRouting(deps.repositories, row, access, sandbox))
 					if (deps.provider.validateAccess === undefined) return
@@ -1174,7 +1225,7 @@ async function deployUnder(
 			}
 			if (storeRegistration !== null) await storeRegistration()
 			approvedRow = await currentAppEnv(deps.repositories, appEnv)
-			registration = { ...registration, environment: withAccess(registration.environment, approvedProviderAccess(approvedRow)) }
+			registration = { ...registration, environment: withPublishedSettings(registration.environment, approvedRow) }
 		}
 		// A provider deploys only the contract Control approved (ADR-0050), and publishes it only from a resolved commit.
 		if (!dryRun && registration.environment.access === undefined) {
@@ -1303,6 +1354,10 @@ async function deployUnder(
 		// Only an environment with a domain, at a release the provider serves the ops channel at, gets the digests (ADR-0069);
 		// `null` removes them after a downgrade.
 		const approvedAccess = registration.environment.access
+		// `null` where no hub runs, and the application then tells its pages to refresh by the clock (ADR-0105).
+		const liveHub = !dryRun && approvedAccess !== undefined && deps.provider.liveHub?.(approvedAccess) === true
+		const liveKeys = liveHub ? await reconcileLiveKeys(deps.liveKeys, app.id, appEnv.env, approvedContract) : null
+		managedEnvironment[FABRIKA_LIVE_KEYS] = liveKeys
 		// A suspension the provider's switch keeps (`ProviderSuspension`) survives the deploy: it writes the switch again, read
 		// under this run's lease, which the suspension takes too. An executor older than the name refuses the job instead of
 		// deploying the environment back online. `null` removes it from every other environment.
@@ -1380,6 +1435,7 @@ async function deployUnder(
 			managedEnvironment[FABRIKA_PROXY_SECRET] ?? '',
 			// The VAPID private keys (ADR-0088 §9): each pair whole, and each private scalar on its own.
 			...(pushKeys ?? '').split(',').flatMap((pair) => [pair, pair.split(':')[1] ?? '']),
+			...(liveKeys ?? '').split(','),
 			...Object.values(workloadKeys.variables),
 			membershipKey ?? '',
 			platformMailKey ?? '',
@@ -1396,6 +1452,7 @@ async function deployUnder(
 		const filesLocation = pointer.filesLocation !== undefined
 			? pointer.filesLocation
 			: await recordedFilesLocation(deps, { appId: app.id, env: appEnv.env })
+		const objectJurisdiction = sandbox === null ? await placeObjects(deps, registration.environment, dryRun, invocation) : null
 		const deployRun = async (): Promise<DeployStatus> => {
 			let outcome: ProviderDeployOutcome
 			try {
@@ -1409,8 +1466,7 @@ async function deployUnder(
 				// Before the republish or the provider puts the new endpoint table before anyone. A dev
 				// bootstrap is skipped: the environment's last succeeded run may be another workspace's.
 				if (!dryRun && sandbox === null) {
-					await applyNarrowing(deps, startedRun, registration.environment.access, invocation.work.signal, (line) => runLogs.log(line))
-					await runLogs.flush()
+					await applyNarrowing(deps, startedRun, registration.environment.access, invocation.work.signal, (lines) => runLogs.persist(lines))
 					await invocation.boundary()
 				}
 				if (namespaceLease !== null && namespaceId !== null) {
@@ -1437,6 +1493,8 @@ async function deployUnder(
 					managedEnvironment: handed,
 					applicationObjects: objects,
 					...(filesLocation === null ? {} : { filesLocation }),
+					...(pointer.verifiesDump === undefined ? {} : { verifiesDump: true }),
+					...(objectJurisdiction === null ? {} : { objectJurisdiction }),
 					...(backupBeforeMigrations === null ? {} : { backupBeforeMigrations }),
 					// The replaced version of a relocation's deploy must stop binding the old bucket at once.
 					...(reverting === null && !relocationDeploy ? {} : { rollback: true }),
@@ -1486,7 +1544,7 @@ async function deployUnder(
 					}
 				} else {
 					await recordDeployedVersion(deps, invocation, approvedRow)
-					const schema = await applyApprovedSchema(deps, appEnv, access, invocation.work.signal)
+					const schema = await applyApprovedSchema(deps, appEnv, run, access, invocation.work.signal, (lines) => runLogs.persist(lines))
 					if (schema !== null) {
 						runLogs.log(`reconcile-schema failed: ${schema.reason}`)
 						state = 'failed'
@@ -1854,23 +1912,32 @@ interface SchemaFailure {
 /**
  * Write a succeeded run's approved IAM schema and its environment's return origins, before Control marks the run
  * terminal (ADR-0011, ADR-0050). Null when IAM took them, or when there is nothing to write: no approved access, or an
- * installation that names no IAM issuer.
+ * installation that names no IAM issuer. `log` gets a line for each stored grant the schema took an action from.
+ *
+ * A bookmark migration's run may still return the environment to the version before it, whose schema may let a grant name
+ * the action. So until the migration succeeded IAM keeps the grants, which give nothing meanwhile, and `takeDirectHolds`
+ * takes them once it did (ADR-0103).
  */
 async function applyApprovedSchema(
 	deps: Pick<RunDeps, 'repositories' | 'iamSchema'>,
 	appEnv: Pick<AppEnvRow, 'app_id' | 'env'>,
+	run: Pick<RunRow, 'id'>,
 	access: ProviderApprovedAccess | undefined,
 	signal: AbortSignal,
+	log: (lines: readonly string[]) => void | Promise<void>,
 ): Promise<SchemaFailure | null> {
 	if (access === undefined || deps.iamSchema === undefined) return null
 	const returnOrigins = await projectedReturnOrigins(deps.repositories, appEnv.app_id, appEnv.env)
+	const migration = holdsRelationActions(access.schema) ? await deps.repositories.dataOperations.bookmarkMigrationOfRun(run.id) : null
+	const keepDirectHolds = migration !== null && migration.state !== 'succeeded'
 	try {
-		await deps.iamSchema.apply({
+		await writeIamSchema(deps.iamSchema, {
 			app: appEnvironmentId(appEnv.app_id, appEnv.env),
 			schema: access.schema,
 			...(returnOrigins === undefined ? {} : { returnOrigins }),
+			...(keepDirectHolds ? { keepDirectHolds } : {}),
 			signal,
-		})
+		}, log)
 	} catch (error) {
 		signal.throwIfAborted()
 		return { kind: isIamUnavailable(error) ? 'unavailable' : 'refused', reason: failureReason(error) }
@@ -1885,6 +1952,30 @@ async function applyApprovedSchema(
 }
 
 /**
+ * Take the direct holds `applyApprovedSchema` kept for a bookmark migration's run, now that the migration succeeded: the
+ * same schema again, from the run's own snapshot. A failure ends nothing, because the holds give nothing while the schema
+ * holds the action this way; the next deploy takes them, and `applyNarrowing` before one that no longer holds it so.
+ */
+async function takeDirectHolds(
+	deps: Pick<RunDeps, 'repositories' | 'iamSchema'>,
+	run: RunRow,
+	signal: AbortSignal,
+	log: (lines: readonly string[]) => Promise<void>,
+): Promise<void> {
+	if (deps.iamSchema === undefined || run.snapshot_json === null) return
+	try {
+		const schema = approvedAccess(parseSnapshot(await deps.repositories.runs.document(run.snapshot_json)))?.schema
+		if (schema === undefined || !holdsRelationActions(schema)) return
+		await writeIamSchema(deps.iamSchema, { app: appEnvironmentId(run.app_id, run.env), schema, signal }, log)
+	} catch (error) {
+		signal.throwIfAborted()
+		await log([
+			`access: IAM did not take the grants that name a relation-only action, which give nothing; the next deploy takes them: ${failureReason(error)}`,
+		])
+	}
+}
+
+/**
  * Write to IAM what the run's approved schema removes from the running version's, and nothing it adds, before anything
  * publishes the new version. A failure, an unavailable IAM included, throws, so the run fails while the
  * old version serves. The running version's schema is compiled from the snapshot of the environment's last succeeded run,
@@ -1895,25 +1986,41 @@ async function applyNarrowing(
 	run: RunRow,
 	access: ProviderApprovedAccess | undefined,
 	signal: AbortSignal,
-	log: (line: string) => void,
+	log: (lines: readonly string[]) => Promise<void>,
 ): Promise<void> {
 	if (access === undefined || deps.iamSchema === undefined) return
 	const running = await runningSnapshot(deps.repositories.runs, run)
 	const before = running === null ? undefined : approvedAccess(running)?.schema
 	if (before === undefined) return
+	const { iamSchema } = deps
+	// An IAM too old for a mark of the new version refuses this write, not the one after the publish.
+	const needsConsent = (access.schema.consentActions ?? []).length > 0
+	const write = async (schema: AppSchema, what: string): Promise<void> => {
+		try {
+			const input = { app: appEnvironmentId(run.app_id, run.env), schema, signal }
+			await writeIamSchema(iamSchema, needsConsent ? { ...input, needsConsent } : input, log)
+		} catch (error) {
+			signal.throwIfAborted()
+			throw new Error(`IAM did not take ${what}, so the version is not published: ${failureReason(error)}`)
+		}
+	}
+	// A grant `takeDirectHolds` could not take would count again under a schema that no longer holds its action so.
+	const stillHeld = new Set(relationOnlyActions(access.schema))
+	const releases = relationOnlyActions(before).some((action) => !stillHeld.has(action))
+	if (releases) {
+		await write(before, 'the grants that name an action the running version holds through a relation only')
+	}
 	const narrowing = narrowingOf(before, access.schema)
+	if (narrowing.kind !== 'narrowing' && !releases && needsConsent && (before.consentActions ?? []).length === 0) {
+		await write(before, 'a schema with actions that an agent holds only by name')
+	}
 	if (narrowing.kind === 'none') return
 	if (narrowing.kind === 'inexpressible') {
-		log('access: the narrowing does not form a schema on its own; IAM takes it with the whole schema once the version is live')
+		await log(['access: the narrowing does not form a schema on its own; IAM takes it with the whole schema once the version is live'])
 		return
 	}
-	try {
-		await deps.iamSchema.apply({ app: appEnvironmentId(run.app_id, run.env), schema: narrowing.schema, signal })
-	} catch (error) {
-		signal.throwIfAborted()
-		throw new Error(`IAM did not take the narrowing of the authz schema, so the version is not published: ${failureReason(error)}`)
-	}
-	log('access: IAM took the narrowing of the authz schema before the version is published')
+	await write(narrowing.schema, 'the narrowing of the authz schema')
+	await log(['access: IAM took the narrowing of the authz schema before the version is published'])
 }
 
 /** The environment's approved access as the provider reads it, read again after this run's publication. */
@@ -1949,6 +2056,22 @@ async function reconcilePushKeys(
 	}
 	if (declaresNotifications(contract)) {
 		throw new Error('the contract declares notifications, and this installation cannot keep their keys (it needs FABRIKA_CONTROL_VAULT_KEY)')
+	}
+	return null
+}
+
+/** The keys of the environment's live connections (ADR-0105); `null` for a contract without them. */
+async function reconcileLiveKeys(
+	keys: LiveKeysPort | undefined,
+	appId: string,
+	env: string,
+	contract: ContractArtifact | null,
+): Promise<string | null> {
+	if (keys !== undefined) {
+		return keys.reconcile(appId, env, contract)
+	}
+	if (declaresRealtime(contract)) {
+		throw new Error('the contract declares realtime, and this installation cannot keep its keys (it needs FABRIKA_CONTROL_VAULT_KEY)')
 	}
 	return null
 }
@@ -2175,9 +2298,13 @@ async function currentAppEnv(repositories: ControlRepositories, appEnv: AppEnvRo
 	return row
 }
 
-function withAccess(environment: ProviderEnvironment, access: ProviderAccessFields): ProviderEnvironment {
-	const { access: _previous, ...rest } = environment
-	return { ...rest, ...access }
+/**
+ * `environment` with what the deploy publishes read again from `row`: the approved access, and whether the tools are
+ * served, which an administrator may have turned off while the run resolved its commit or waited for its approval.
+ */
+function withPublishedSettings(environment: ProviderEnvironment, row: AppEnvRow): ProviderEnvironment {
+	const { access: _access, mcp: _mcp, ...rest } = environment
+	return { ...rest, ...approvedProviderAccess(row), ...mcpField(row) }
 }
 
 async function settleCancelledInvocation(
@@ -2304,6 +2431,8 @@ export async function settleUnfinishedRun(deps: RunSettleDeps, invocation: RunIn
 		if (migration?.deployed === 1) {
 			if (migration.state === 'running') return 'held'
 			const status = migration.state === 'succeeded' ? 'succeeded' : 'failed'
+			// The version stays whatever a cancellation asks, so its grants go under the lease alone, as after a cancelled run.
+			if (status === 'succeeded') await takeDirectHolds(deps, run, invocation.lease.signal, (lines) => logSettlement(deps, run, lines))
 			const superseded: SupersededRun[] = []
 			await invocation.write((fence) =>
 				run.cancel_requested_at === null
@@ -2346,7 +2475,14 @@ export async function settleUnfinishedRun(deps: RunSettleDeps, invocation: RunIn
 		let exitCode = outcome.exitCode ?? null
 		if (state === 'succeeded' && outcome.dryRun !== true) {
 			await recordDeployedVersion(deps, invocation, appEnv)
-			const schema = await applyApprovedSchema(deps, appEnv, environment.access, invocation.work.signal)
+			const schema = await applyApprovedSchema(
+				deps,
+				appEnv,
+				run,
+				environment.access,
+				invocation.work.signal,
+				(lines) => logSettlement(deps, run, lines),
+			)
 			if (schema !== null) {
 				await logSettlement(deps, run, `reconcile-schema failed: ${schema.reason}`)
 				if (schema.kind === 'unavailable') return 'running'
@@ -2375,13 +2511,22 @@ export async function settleUnfinishedRun(deps: RunSettleDeps, invocation: RunIn
 	}
 }
 
-/** One line of a settlement, to the console and, when the run has a log, appended to it. A failed write is not the run's outcome. */
-export async function logSettlement(deps: Pick<RunDeps, 'runLogs'>, run: Pick<RunRow, 'id' | 'log_key'>, line: string): Promise<void> {
-	console.info(`deploy run ${run.id}: ${line}`)
+/**
+ * Lines of a settlement, to the console and, when the run has a log, appended to it in one write. One that fails is made
+ * again, since no later line carries these; a second failure is not the run's outcome.
+ */
+export async function logSettlement(
+	deps: Pick<RunDeps, 'runLogs'>,
+	run: Pick<RunRow, 'id' | 'log_key'>,
+	text: string | readonly string[],
+): Promise<void> {
+	const lines = typeof text === 'string' ? [text] : text
+	for (const line of lines) console.info(`deploy run ${run.id}: ${line}`)
 	if (deps.runLogs === undefined || run.log_key === null) return
-	await appendRunLog(deps.runLogs, run.id, [{ ts: Date.now(), stream: 'meta', text: line }]).catch(() =>
-		console.error(`deploy run ${run.id}: failed to persist log output`)
-	)
+	const ts = Date.now()
+	const { runLogs } = deps
+	const append = () => appendRunLog(runLogs, run.id, lines.map((line) => ({ ts, stream: 'meta', text: line })))
+	await append().catch(append).catch(() => console.error(`deploy run ${run.id}: failed to persist log output`))
 }
 
 export async function projectTerminalRun(
@@ -2442,7 +2587,14 @@ export async function settleRunCancellation(
 		// Cancellation never implies rollback: a version that went live gets its schema like any succeeded run.
 		if (outcome === 'succeeded') {
 			await recordDeployedVersion(deps, invocation, appEnv)
-			const schema = await applyApprovedSchema(deps, appEnv, environment.access, invocation.lease.signal)
+			const schema = await applyApprovedSchema(
+				deps,
+				appEnv,
+				cancelling,
+				environment.access,
+				invocation.lease.signal,
+				(lines) => logSettlement(deps, cancelling, lines),
+			)
 			if (schema !== null) {
 				await logSettlement(deps, cancelling, `reconcile-schema failed: ${schema.reason}`)
 				if (schema.kind === 'unavailable') return null

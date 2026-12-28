@@ -1,13 +1,20 @@
-import type {
-	AppEnvDto,
-	DeploymentNamespaceDetailDto,
-	DeploymentNamespaceDto,
-	DeploymentNamespaceFactDto,
-	DeploymentNamespaceState,
-	ProviderEnvelopeDto,
-	PutAppEnvRequest,
+import {
+	ApiError,
+	type AppEnvDto,
+	type DeploymentNamespaceDetailDto,
+	type DeploymentNamespaceDto,
+	type DeploymentNamespaceFactDto,
+	type DeploymentNamespaceState,
+	type ProviderEnvelopeDto,
+	type PutAppEnvRequest,
 } from './api'
 import { isJsonValue } from './json'
+
+/** Listing namespaces needs `namespace.manage` globally: Control's refusal reads as none, and an outage throws. */
+export function refusedAsNone(cause: unknown): DeploymentNamespaceDto[] {
+	if (cause instanceof ApiError && (cause.httpStatus === 403 || cause.httpStatus === 404)) return []
+	throw cause
+}
 
 /** The operator-visible failure: the class control recorded, its redacted message, and what to do next. */
 export interface NamespaceFailureView {

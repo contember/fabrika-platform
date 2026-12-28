@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { DataJurisdictionSetting } from '../../data-jurisdiction'
 import { envPath, openEnvFile, parseEnvFile } from '../envfile'
 import { type InitCollaborators, runInit } from '../init'
 import {
@@ -95,7 +96,7 @@ describe('Cloudflare init arguments', () => {
 		const withoutEmail = REQUIRED.filter((arg) => !arg.startsWith('--email-provider'))
 		expect(() => parse(withoutEmail)).toThrow('--email-provider=<value> or FABRIKA_EMAIL_PROVIDER is required')
 		const withoutAuth = REQUIRED.filter((arg) => !arg.startsWith('--auth-methods'))
-		expect(() => parse(withoutAuth)).toThrow('--auth-methods=<oidc|password|oidc,password> or FABRIKA_IAM_OIDC_ENABLED')
+		expect(() => parse(withoutAuth)).toThrow('--auth-methods=<oidc|password|oidc,password[,email]> or FABRIKA_IAM_OIDC_ENABLED')
 	})
 
 	test('credentials come from the environment only', () => {
@@ -103,6 +104,10 @@ describe('Cloudflare init arguments', () => {
 		const refused = refusal(() => parse([...REQUIRED, `--api-token=${API_TOKEN}`]))
 		expect(refused).toContain('unexpected argument `--api-token` (its value is not shown). Credentials are read from the environment and have no flag')
 		expect(refused).not.toContain(API_TOKEN)
+	})
+
+	test('a named Operations key that is too short is refused here, before anything is written', () => {
+		expect(() => parse(REQUIRED, { ...CREDENTIALS, OPERATIONS_SYNC_KEY: 'short' })).toThrow('OPERATIONS_SYNC_KEY must be at least 32 characters.')
 	})
 
 	test('unknown, valueless and repeated flags and a second account are refused', () => {
@@ -132,6 +137,20 @@ describe('Cloudflare init arguments', () => {
 			.toThrow('At least one IAM authentication method must be enabled')
 	})
 
+	test('signing in by e-mail stands beside another method, with a provider for its mail, and the repeated command keeps it', () => {
+		expect(() => parse(required('--auth-methods=password,email'))).toThrow('needs an email provider')
+		expect(() => parse(required('--auth-methods=email'))).toThrow('does not stand alone')
+		const withMail = [...required('--auth-methods=password,email', '--email-provider=resend'), '--email-from=auth@example.com']
+		const input = parse(withMail, { ...CREDENTIALS, FABRIKA_EMAIL_RESEND_API_KEY: 're_key' })
+		expect(input.emailSignIn).toEqual({ audience: 'external', sessionDays: 90 })
+		expect(rerunCommand(input, 'cf-account')).toContain('--auth-methods=password,email ')
+		// They have no flag, so the command carries them in front.
+		expect(rerunCommand(input, 'cf-account')).toStartWith(
+			'FABRIKA_IAM_EMAIL_SIGN_IN_FOR=external FABRIKA_IAM_EMAIL_SESSION_DAYS=90 fabrika platform init --provider=cloudflare acme ',
+		)
+		expect(rerunCommand(parse(REQUIRED), 'cf-account')).toStartWith('fabrika platform init ')
+	})
+
 	test('OIDC defaults to the placeholder client, and a real client needs its secret from the environment', () => {
 		const oidc = required('--auth-methods=oidc')
 		expect(parse([...oidc, '--human-email-domains=example.com']).oidc).toEqual({
@@ -146,6 +165,17 @@ describe('Cloudflare init arguments', () => {
 		expect(parse([...oidc, '--oidc-client-id=real'], { ...CREDENTIALS, FABRIKA_IAM_OIDC_CLIENT_SECRET: 'real-secret' }).oidc?.clientSecret)
 			.toBe('real-secret')
 		expect(() => parse([...REQUIRED, '--oidc-client-id=real'])).toThrow('OIDC is not among the IAM authentication methods')
+	})
+
+	test('the claims a sign-in must carry come from the environment, and a value IAM would refuse stops init', () => {
+		const oidc = required('--auth-methods=oidc')
+		const claims = '{"hd":"example.com"}'
+		// With password alone too: the Environment may hold a value IAM refuses, and this is how `init` replaces it.
+		for (const argv of [oidc, required('--auth-methods=password')]) {
+			expect(parse(argv)).not.toHaveProperty('requiredClaims')
+			expect(parse(argv, { ...CREDENTIALS, FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: claims }).requiredClaims).toBe(claims)
+			expect(() => parse(argv, { ...CREDENTIALS, FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: '{}' })).toThrow('FABRIKA_IAM_OIDC_REQUIRED_CLAIMS')
+		}
 	})
 
 	test('Resend needs a sender and its key; none refuses a sender', () => {
@@ -240,7 +270,21 @@ interface Recorded {
 	readonly environments: EnvironmentConfig[]
 }
 
-const recorder = (options: { readonly confirms?: Record<string, boolean>; readonly verified?: boolean }) => {
+interface RecorderOptions {
+	readonly confirms?: Record<string, boolean>
+	readonly verified?: boolean
+	/** The names of the secrets the Environment holds; a function for a list that cannot be read. */
+	readonly held?: readonly string[] | (() => Promise<readonly string[]>)
+	readonly scaffoldFailure?: string
+	/** The repository is there already. */
+	readonly exists?: boolean
+	/** The variables the installation's Environment holds; none for a new installation. */
+	readonly variables?: Readonly<Record<string, string>>
+	/** What the repository's `data-jurisdiction.json` states after the scaffold. */
+	readonly stated?: DataJurisdictionSetting
+}
+
+const recorder = (options: RecorderOptions) => {
 	const recorded: Recorded = { asked: [], effects: [], scaffolds: [], environments: [] }
 	const collaborators: InitCollaborators = {
 		prompts: {
@@ -252,11 +296,15 @@ const recorder = (options: { readonly confirms?: Record<string, boolean>; readon
 		effects: {
 			repositoryExists: (repo) => {
 				recorded.effects.push(`repositoryExists ${repo}`)
-				return Promise.resolve(false)
+				return Promise.resolve(options.exists ?? false)
 			},
 			environmentVariables: (repo, environment) => {
 				recorded.effects.push(`environmentVariables ${repo} ${environment}`)
-				return Promise.resolve(null)
+				return Promise.resolve(options.variables ?? null)
+			},
+			environmentSecretNames: (repo, environment) => {
+				recorded.effects.push(`environmentSecretNames ${repo} ${environment}`)
+				return typeof options.held === 'function' ? options.held() : Promise.resolve(options.held ?? [])
 			},
 			listAccounts: () => {
 				recorded.effects.push('listAccounts')
@@ -273,7 +321,8 @@ const recorder = (options: { readonly confirms?: Record<string, boolean>; readon
 			scaffold: (input) => {
 				recorded.effects.push('scaffold')
 				recorded.scaffolds.push(input)
-				return Promise.resolve({ dir: input.dir, created: true })
+				if (options.scaffoldFailure !== undefined) return Promise.reject(new Error(options.scaffoldFailure))
+				return Promise.resolve({ dir: input.dir, created: true, ...(options.stated === undefined ? {} : { dataJurisdiction: options.stated }) })
 			},
 			configureEnvironment: (config) => {
 				recorded.effects.push('configureEnvironment')
@@ -318,6 +367,82 @@ const ENVIRONMENT_QUESTION = 'Write them to the acme Environment now (secret VAL
 const TRIGGER_QUESTION = 'Run the platform workflow on acme/fabrika-platform now?'
 const WRITE_QUESTIONS = [SCAFFOLD_QUESTION, ENVIRONMENT_QUESTION, TRIGGER_QUESTION] as const
 
+describe('the data jurisdiction init proposes', () => {
+	const until = '2099-06-30'
+	const logs = { resource: 'workers-logs', reason: 'Needed to find faults. Cloudflare may store Workers logs outside the EU' }
+
+	test('is shown before the repository is created: eu, with an exception for the logs and the mail provider', async () => {
+		const mail = ['--email-provider=resend', '--email-from=ops@example.com']
+		const input = parse([...required(...mail), '--admins=ops@example.com', `--jurisdiction-exceptions-until=${until}`], {
+			...CREDENTIALS,
+			FABRIKA_EMAIL_RESEND_API_KEY: 'k',
+		})
+		const { recorded, collaborators } = recorder({ confirms: { [SCAFFOLD_QUESTION]: false } })
+		const { output } = await withEnvFile(() => runInit(input, collaborators))
+		expect(recorded.scaffolds).toEqual([])
+		expect(output).toContain("will keep the installation's data in `eu`")
+		expect(output).toContain(`workers-logs, until ${until}, by the operator who ran fabrika platform init: ${logs.reason}`)
+		expect(output).toContain(`email:resend, until ${until}, by the operator who ran fabrika platform init: Sends the mail.`)
+	})
+
+	test('ends a year from the run by default, and names the choice only when the operator made one', async () => {
+		const { recorded, collaborators } = recorder({})
+		await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), collaborators))
+		await withEnvFile(() => runInit(parse([...REQUIRED, '--data-jurisdiction=none', '--yes']), collaborators))
+		const [proposed, declined] = recorded.scaffolds
+		expect(proposed?.dataJurisdiction.chosen).toBeUndefined()
+		expect(proposed?.dataJurisdiction.setting.exceptions).toMatchObject([logs])
+		const day = proposed?.dataJurisdiction.setting.exceptions[0]?.until ?? ''
+		expect(Math.round((Date.parse(day) - Date.now()) / 86_400_000)).toBeWithin(364, 366)
+		expect(declined?.dataJurisdiction.chosen).toBe('none')
+	})
+
+	test('says that the logs may lie outside the EU and what the end of the exception does', async () => {
+		const stated: DataJurisdictionSetting = { jurisdiction: 'eu', exceptions: [{ ...logs, by: 'b', until }] }
+		const { output } = await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), recorder({ stated }).collaborators))
+		expect(output).toContain(`Workers logs are on, under an exception until ${until}, and they may lie outside the EU`)
+		expect(output).toContain('After its last day a deploy that needs it is refused')
+		expect(output).toContain('workers-logs alone only warns')
+	})
+
+	test('an exception that ended is the operator to act on, before a run the deploy would refuse', async () => {
+		const run = async (resource: string) => {
+			const stated: DataJurisdictionSetting = { jurisdiction: 'eu', exceptions: [{ resource, reason: 'r', by: 'b', until: '2020-01-01' }] }
+			return (await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), recorder({ stated }).collaborators))).output
+		}
+		const files = await run('r2_bucket:prod-notes-files')
+		expect(files).toContain('OPERATOR ACTION — the deploy is refused until')
+		expect(files).toContain('r2_bucket:prod-notes-files ended on 2020-01-01')
+		const ofLogs = await run(logs.resource)
+		expect(ofLogs).toContain('workers-logs ended on 2020-01-01. Every deploy warns')
+		expect(ofLogs).not.toContain('the deploy is refused until')
+	})
+
+	test('a repository prepared before the first init is a new installation, and one whose Environment holds anything is not', async () => {
+		const prepared = recorder({ exists: true })
+		const { output } = await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), prepared.collaborators))
+		expect(output).toContain('--data-jurisdiction=none declines it.')
+		expect(prepared.recorded.scaffolds[0]?.dataJurisdiction.newInstallation).toBe(true)
+
+		const existing = recorder({ exists: true, variables: { FABRIKA_CLOUDFLARE_NAMES: 'fabrika' } })
+		const quiet = await withEnvFile(() => runInit(parse([...REQUIRED, '--yes']), existing.collaborators))
+		expect(quiet.output).not.toContain("will keep the installation's data")
+		expect(quiet.output).toContain('--data-jurisdiction=eu states one')
+		expect(existing.recorded.scaffolds[0]?.dataJurisdiction.newInstallation).toBe(false)
+	})
+
+	test('an existing installation hears of a missing mail exception when it has the file', async () => {
+		const input = parse([...required('--email-provider=resend', '--email-from=ops@example.com'), '--yes'], {
+			...CREDENTIALS,
+			FABRIKA_EMAIL_RESEND_API_KEY: 'k',
+		})
+		const held = recorder({ exists: true, stated: { jurisdiction: 'eu', exceptions: [] } })
+		const { output } = await withEnvFile(() => runInit(input, held.collaborators))
+		expect(output).toContain('Workers logs are off')
+		expect(output).toContain('Add one for email:resend')
+	})
+})
+
 describe('Cloudflare init flow', () => {
 	test('a full run confirms each GitHub write and writes the Environment it always wrote', async () => {
 		const input = parse([...REQUIRED, '--admins=ops@example.com', '--yes'])
@@ -326,17 +451,20 @@ describe('Cloudflare init flow', () => {
 
 		expect(recorded.asked).toEqual([...WRITE_QUESTIONS])
 		expect(recorded.effects).toEqual([
+			'environmentSecretNames acme/fabrika-platform acme',
 			'listAccounts',
 			'verifyToken',
 			'findZone fabrika.example.com',
 			'findZone errors.example.com',
 			'environmentVariables acme/fabrika-platform acme',
 			'repositoryExists acme/fabrika-platform',
+			'environmentVariables acme/fabrika-platform acme',
+			'environmentSecretNames acme/fabrika-platform acme',
 			'scaffold',
 			'configureEnvironment',
 			'triggerWorkflow acme/fabrika-platform',
 		])
-		expect(recorded.scaffolds).toEqual([{ repo: 'acme/fabrika-platform', account: 'acme', dir: join(CWD, 'fabrika-platform-acme') }])
+		expect(recorded.scaffolds).toMatchObject([{ repo: 'acme/fabrika-platform', account: 'acme', dir: join(CWD, 'fabrika-platform-acme') }])
 		const environment = recorded.environments[0]
 		expect(environment?.environment).toBe('acme')
 		expect(environment?.secrets['CLOUDFLARE_ACCOUNT_ID']).toBe('cf-account')
@@ -349,6 +477,9 @@ describe('Cloudflare init flow', () => {
 			FABRIKA_IAM_HOSTNAME: 'iam.example.com',
 			FABRIKA_IAM_OIDC_ENABLED: 'false',
 			FABRIKA_IAM_PASSWORD_ENABLED: 'true',
+			FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'false',
+			FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'external',
+			FABRIKA_IAM_EMAIL_SESSION_DAYS: '90',
 			FABRIKA_EMAIL_PROVIDER: 'none',
 			FABRIKA_IAM_BOOTSTRAP_ADMINS: '["ops@example.com"]',
 			FABRIKA_CLOUDFLARE_NAMES: 'fabrika',
@@ -365,7 +496,7 @@ describe('Cloudflare init flow', () => {
 		const { output, persisted } = await withEnvFile(() => runInit(input, collaborators))
 
 		expect(recorded.asked).toEqual(['Proceed anyway?'])
-		expect(recorded.effects).toEqual(['listAccounts', 'verifyToken'])
+		expect(recorded.effects).toEqual(['environmentSecretNames acme/fabrika-platform acme', 'listAccounts', 'verifyToken'])
 		expect(persisted).toEqual({})
 		expect(output).toContain(rerunCommand(input, 'cf-account'))
 		expect(output).not.toContain(API_TOKEN)
@@ -398,7 +529,7 @@ describe('Cloudflare init flow', () => {
 	test('OIDC, password and Resend together write every variable and secret they need', async () => {
 		const input = parse(
 			required(
-				'--auth-methods=oidc,password',
+				'--auth-methods=oidc,password,email',
 				'--email-provider=resend',
 				'--oidc-issuer=https://sso.example.com',
 				'--oidc-client-id=client-1',
@@ -406,10 +537,16 @@ describe('Cloudflare init flow', () => {
 				'--email-from=Fabrika <auth@example.com>',
 				'--admins=ops@example.com',
 			),
-			{ ...CREDENTIALS, FABRIKA_IAM_OIDC_CLIENT_SECRET: 'oidc-secret', FABRIKA_EMAIL_RESEND_API_KEY: 're_key' },
+			{
+				...CREDENTIALS,
+				FABRIKA_IAM_OIDC_CLIENT_SECRET: 'oidc-secret',
+				FABRIKA_EMAIL_RESEND_API_KEY: 're_key',
+				FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone',
+			},
 		)
 		const { recorded, collaborators } = recorder({})
-		const { output } = await withEnvFile(() => runInit(input, collaborators))
+		const { output, persisted } = await withEnvFile(() => runInit(input, collaborators))
+		expect(persisted['FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED']).toBe('true')
 
 		const environment = recorded.environments[0]
 		expect(environment?.vars).toEqual({
@@ -420,6 +557,9 @@ describe('Cloudflare init flow', () => {
 			FABRIKA_IAM_HOSTNAME: 'iam.example.com',
 			FABRIKA_IAM_OIDC_ENABLED: 'true',
 			FABRIKA_IAM_PASSWORD_ENABLED: 'true',
+			FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'true',
+			FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone',
+			FABRIKA_IAM_EMAIL_SESSION_DAYS: '90',
 			FABRIKA_EMAIL_PROVIDER: 'resend',
 			FABRIKA_IAM_OIDC_ISSUER: 'https://sso.example.com',
 			FABRIKA_IAM_OIDC_CLIENT_ID: 'client-1',
@@ -491,6 +631,69 @@ describe('Cloudflare init flow', () => {
 		expect(output).not.toContain('se_private_')
 	})
 
+	test('a later run that does not say everyone takes the e-mail sign-in back to external people, and one without the method leaves nothing wider', async () => {
+		const withMail = [
+			...required('--auth-methods=password,email', '--email-provider=resend'),
+			'--email-from=auth@example.com',
+		]
+		// What the GitHub Environment holds: a run adds and replaces variables, and removes none.
+		const held: Record<string, string> = {}
+		const runs: string[] = []
+		/** One `init` on the machine of the runs before it, over the env file they left. */
+		const run = async (argv: readonly string[], own: Record<string, string>): Promise<Record<string, string | undefined>> => {
+			const before = { ...process.env }
+			const { recorded, collaborators } = recorder({})
+			const confirm = collaborators.prompts.confirm
+			let shown = ''
+			const lines = spyOn(console, 'log').mockImplementation((...values) => {
+				shown += `${values.map(String).join(' ')}\n`
+			})
+			try {
+				Object.assign(process.env, CREDENTIALS, { FABRIKA_EMAIL_RESEND_API_KEY: 're_key' }, own)
+				await openEnvFile('acme')
+				await runInit(parseInitArgs(argv, process.env, CWD), {
+					...collaborators,
+					prompts: {
+						confirm: (question, defaultYes) => {
+							if (question === SCAFFOLD_QUESTION) runs.push(shown)
+							return confirm(question, defaultYes)
+						},
+					},
+				})
+			} finally {
+				lines.mockRestore()
+				for (const name of Object.keys(process.env)) {
+					if (!(name in before)) delete process.env[name]
+				}
+				Object.assign(process.env, before)
+			}
+			Object.assign(held, recorded.environments[0]?.vars)
+			return {
+				enabled: held['FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED'],
+				audience: held['FABRIKA_IAM_EMAIL_SIGN_IN_FOR'],
+				days: held['FABRIKA_IAM_EMAIL_SESSION_DAYS'],
+			}
+		}
+
+		await withEnvFile(async () => {
+			const everyone = { FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone', FABRIKA_IAM_EMAIL_SESSION_DAYS: '30' }
+			expect(await run(withMail, everyone)).toEqual({ enabled: 'true', audience: 'everyone', days: '30' })
+			expect(await run(withMail, {})).toEqual({ enabled: 'true', audience: 'external', days: '90' })
+			await run(withMail, everyone)
+			expect(await run(required('--auth-methods=password'), {})).toEqual({ enabled: 'false', audience: 'external', days: '90' })
+			expect(await run(withMail, {})).toEqual({ enabled: 'true', audience: 'external', days: '90' })
+		})
+
+		// Each run said whom the method serves before it asked for its first write.
+		expect(runs.map((shown) => /Signing in by e-mail: (off|on for (?:everyone|external people only))/.exec(shown)?.[1])).toEqual([
+			'on for everyone',
+			'on for external people only',
+			'on for everyone',
+			'off',
+			'on for external people only',
+		])
+	})
+
 	test('declining the trigger leaves the run to the operator', async () => {
 		const input = parse(REQUIRED)
 		const { recorded, collaborators } = recorder({ confirms: { [TRIGGER_QUESTION]: false } })
@@ -510,5 +713,119 @@ describe('Cloudflare init flow', () => {
 		})
 
 		expect(second.recorded.environments[0]?.secrets).toEqual(first.recorded.environments[0]?.secrets ?? {})
+	})
+})
+
+/** Every secret `init` writes to the Environment of a password installation without a mail provider. */
+const GIVEN_SECRETS = ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN']
+const GENERATED_SECRETS = [
+	'FABRIKA_CONTROL_VAULT_KEY',
+	'FABRIKA_IAM_DATA_KEY',
+	'FABRIKA_IAM_PROVISIONING_KEY',
+	'FABRIKA_IAM_SIGNING_KEYS',
+	'FABRIKA_RUNNER_KEY',
+	'OPERATIONS_SYNC_KEY',
+]
+
+describe('Cloudflare init over an Environment that holds the keys', () => {
+	const input = parse([...REQUIRED, '--yes'])
+
+	/** Run `init` with no key in its environment, and report the refusal and what the run left in the env file. */
+	const refused = async (options: RecorderOptions) => {
+		const { recorded, collaborators } = recorder(options)
+		let message = ''
+		const { persisted } = await withEnvFile(async () => {
+			message = await runInit(input, collaborators).then(() => 'not refused', (error: unknown) => String(error))
+		})
+		return { recorded, message, persisted }
+	}
+
+	test('the generated keys are exactly the secrets the run was not given', async () => {
+		const { recorded, collaborators } = recorder({ held: [] })
+		await withEnvFile(() => runInit(input, collaborators))
+		expect(Object.keys(recorded.environments[0]?.secrets ?? {}).sort()).toEqual([...GIVEN_SECRETS, ...GENERATED_SECRETS].sort())
+	})
+
+	for (const name of GENERATED_SECRETS) {
+		test(`a run that does not name ${name} stops before it writes anything`, async () => {
+			const { recorded, message, persisted } = await refused({ held: [name] })
+
+			expect(message).toContain(`The acme Environment on acme/fabrika-platform already holds ${name},`)
+			expect(message).toContain('fabrika/cloudflare/acme/.env')
+			expect(recorded.asked).toEqual([])
+			expect(recorded.effects).toEqual(['environmentSecretNames acme/fabrika-platform acme'])
+			expect(persisted).toEqual({})
+		})
+	}
+
+	test('a list that cannot be read stops the run: it does not count as an empty one', async () => {
+		const { recorded, message, persisted } = await refused({ held: () => Promise.reject(new Error('HTTP 403')) })
+
+		expect(message).toContain('HTTP 403')
+		expect(recorded.asked).toEqual([])
+		expect(recorded.effects).toEqual(['environmentSecretNames acme/fabrika-platform acme'])
+		expect(persisted).toEqual({})
+	})
+
+	test('a run with the env file writes the keys it holds, and generates only one the Environment does not hold', async () => {
+		const first = recorder({})
+		const second = recorder({ held: GENERATED_SECRETS.filter((name) => name !== 'FABRIKA_IAM_DATA_KEY') })
+		await withEnvFile(async () => {
+			await runInit(input, first.collaborators)
+			delete process.env['FABRIKA_IAM_DATA_KEY']
+			await runInit(input, second.collaborators)
+		})
+
+		const { FABRIKA_IAM_DATA_KEY: firstDataKey, ...kept } = first.recorded.environments[0]?.secrets ?? {}
+		const { FABRIKA_IAM_DATA_KEY: secondDataKey, ...rewritten } = second.recorded.environments[0]?.secrets ?? {}
+		expect(rewritten).toEqual(kept)
+		expect(Buffer.from(secondDataKey ?? '', 'base64')).toHaveLength(32)
+		expect(secondDataKey).not.toBe(firstDataKey)
+	})
+
+	test('a run whose own environment names the keys writes those', async () => {
+		const named = Object.fromEntries(GENERATED_SECRETS.map((name) => [name, `${name}-in-use-by-the-installation`]))
+		const { recorded, collaborators } = recorder({ held: GENERATED_SECRETS })
+		const { persisted } = await withEnvFile(async () => {
+			Object.assign(process.env, named)
+			await runInit(input, collaborators)
+		})
+
+		// Saved as well, so the next run on this machine names them too.
+		expect(persisted).toMatchObject(named)
+		expect(recorded.environments[0]?.secrets).toMatchObject(named)
+		expect(recorded.effects).toContain('triggerWorkflow acme/fabrika-platform')
+	})
+
+	test('a run that never reached the repository saves the OIDC client and its secret together, for the next one', async () => {
+		const oidc = parse([...required('--auth-methods=oidc'), '--oidc-client-id=client-2', '--yes'], {
+			...CREDENTIALS,
+			FABRIKA_IAM_OIDC_CLIENT_SECRET: 'secret-2',
+		})
+		const { collaborators } = recorder({ scaffoldFailure: 'the push failed' })
+		const { persisted } = await withEnvFile(async () => {
+			await expect(runInit(oidc, collaborators)).rejects.toThrow('the push failed')
+		})
+
+		expect(persisted).toMatchObject({ FABRIKA_IAM_OIDC_CLIENT_ID: 'client-2', FABRIKA_IAM_OIDC_CLIENT_SECRET: 'secret-2' })
+	})
+
+	test('a run that never reached the repository saves the keys it was given, for the next one', async () => {
+		const named = Object.fromEntries(GENERATED_SECRETS.map((name) => [name, `${name}-in-use-by-the-installation`]))
+		const { collaborators } = recorder({ scaffoldFailure: 'the push failed' })
+		const { persisted } = await withEnvFile(async () => {
+			Object.assign(process.env, named)
+			await expect(runInit(input, collaborators)).rejects.toThrow('the push failed')
+		})
+
+		expect(persisted).toMatchObject(named)
+	})
+
+	test('a run that never reached the repository saves no generated key, so the next one is still refused', async () => {
+		// A `gh` login that cannot see a private repository reads its Environment as missing, and then fails to create it.
+		const { message, persisted } = await refused({ scaffoldFailure: 'the repository name already exists' })
+
+		expect(message).toContain('the repository name already exists')
+		expect(Object.keys(persisted).filter((name) => GENERATED_SECRETS.includes(name))).toEqual([])
 	})
 })

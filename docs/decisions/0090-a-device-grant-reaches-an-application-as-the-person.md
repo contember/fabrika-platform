@@ -75,13 +75,14 @@ A narrowed scope has the following rules:
 
 **A grant may be cut to named actions.** Beside its scope token the client asks for `action:<action>` tokens
 (`write:project=p-1 action:deals.read action:deals.update`), and the grant then carries those actions and no other the
-person holds. Without them it carries every action, as the table says. The following rules hold:
+person holds. Without them it carries every action, as the table says, except one the application asks a person to allow
+by name (ADR-0109 §1). The following rules hold:
 
 - Each action is one the environment's approved contract declares, by its exact name and never a pattern. IAM checks it
   at the device start (`invalid_scope`). An action a later deploy removes opens no procedure of its own. While the
   person still holds it, it counts as one of the actions they hold, below, and it works again if a deploy brings it back.
-- The device page lists each asked action with the contract's description and where the person holds it now, all
-  selected. The person may take actions away and add none. A request for actions keeps at least one, and a request that
+- The device page lists each asked action with the contract's description and where the person holds it now. All are
+  selected except those the application asks a person to allow by name. The person may take actions away and add none. A request for actions keeps at least one, and a request that
   names none cannot be approved as one that does.
 - **The list says which actions the agent gets, not which procedures it calls.** A procedure that asks only for
   membership stays open to it while the person holds at least one of the actions, as it does to a person with any grant. The device page says so.

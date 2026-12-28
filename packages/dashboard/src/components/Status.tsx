@@ -1,4 +1,4 @@
-// Status marks. The console's rule: STATUS is a lamp (a dot with a soft halo, the way an annunciator
+// Status marks. The console's rule: STATUS is a lamp (a small dot, the way an annunciator
 // panel reports a channel), CATEGORY is a chip (env, provider, trigger). Two different kinds of fact
 // must not look alike, which is why nothing here renders a coloured pill.
 

@@ -76,15 +76,20 @@ export function endpointDirectory(artifact: Pick<ContractArtifact, 'directories'
 
 /**
  * The actions of the endpoints whose directory is `dimension`, sorted: what IAM's schema holds as the dimension's
- * `lookups`, so IAM answers a lookup only for an action an approved endpoint below the dimension holds.
+ * `lookups`, so IAM answers a lookup only for an action an approved endpoint below the dimension holds. IAM asks the
+ * caller for the action itself, so one held through a relation only looks nobody up and is left out.
  */
-export function directoryLookups(artifact: Pick<ContractArtifact, 'directories' | 'endpoints'>, dimension: string): string[] {
+export function directoryLookups(
+	artifact: Pick<ContractArtifact, 'directories' | 'endpoints' | 'relationActions'>,
+	dimension: string,
+): string[] {
 	const actions = new Set<string>()
 	for (const row of artifact.endpoints) {
 		if (row.requirement?.kind === 'action' && endpointDirectory(artifact, row)?.dimension === dimension) {
 			actions.add(row.requirement.action)
 		}
 	}
+	for (const action of artifact.relationActions ?? []) actions.delete(action)
 	return [...actions].sort()
 }
 
@@ -171,9 +176,13 @@ export const MAX_INVITATION_LABEL_LENGTH = 200
 /** The longest personal message an invitation carries. */
 export const MAX_INVITATION_MESSAGE_LENGTH = 1000
 
+/** The longest name of the invited person an invitation carries. */
+export const MAX_INVITATION_RECIPIENT_NAME_LENGTH = 100
+
 /**
- * What an invitation by address carries besides its role. `label` is the invited person's company as the application
- * names it, `message` the inviter's personal note; both are plain text IAM escapes wherever it inserts them. `resend`
+ * What an invitation by address carries besides its role. `recipientName` is the invited person's name, which the page the
+ * invitation opens greets them with; it stays with the invitation and names no account. `label` is the invited person's company as the application
+ * names it, `message` the inviter's personal note; all are plain text IAM escapes wherever it inserts them. `resend`
  * rotates the open invitation's link, restarts its lifetime and sends it again; without it, repeating an invitation
  * answers the open one and sends nothing. `locale` is the invited person's language, when the application knows it: IAM
  * writes the invitation and the pages its link opens in it, and its acceptance keeps it as the person's, so IAM's later
@@ -181,17 +190,21 @@ export const MAX_INVITATION_MESSAGE_LENGTH = 1000
  * application's. A resend that names one replaces the stored one.
  */
 export interface InvitationOptions {
+	readonly recipientName?: string
 	readonly label?: string
 	readonly message?: string
 	readonly resend?: boolean
 	readonly locale?: Locale
 }
 
-/** Why IAM refuses an invitation's label, message or locale, or `null`. A message may break lines; nothing else is a control character. */
+/** Why IAM refuses an invitation's name, label, message or locale, or `null`. A message may break lines; nothing else is a control character. */
 export function invitationOptionsProblem(options: InvitationOptions): string | null {
-	const { label, message, locale } = options
+	const { recipientName, label, message, locale } = options
 	if (locale !== undefined && !isLocale(locale)) {
 		return `an invitation locale is one of ${LOCALES.map((value) => `'${value}'`).join(', ')}`
+	}
+	if (recipientName !== undefined && (recipientName.length > MAX_INVITATION_RECIPIENT_NAME_LENGTH || /\p{Cc}/u.test(recipientName))) {
+		return `an invitation's name of the person is at most ${MAX_INVITATION_RECIPIENT_NAME_LENGTH} characters on one line`
 	}
 	if (label !== undefined && (label.length > MAX_INVITATION_LABEL_LENGTH || /\p{Cc}/u.test(label))) {
 		return `an invitation label is at most ${MAX_INVITATION_LABEL_LENGTH} characters on one line`
@@ -241,7 +254,7 @@ export interface AssignMemberInput extends MembershipCaller {
 	scope: Scope
 	role: string
 	member: MemberTarget
-	/** Only with an address: the invitation's label, message, resend and locale (`InvitationOptions`). */
+	/** Only with an address: the invitation's name of the person, label, message, resend and locale (`InvitationOptions`). */
 	invitation?: InvitationOptions
 }
 
@@ -379,6 +392,61 @@ export interface RevokeLinkInput extends MembershipCaller {
 
 export type RevokeLinkResult = { ok: true } | MembershipFailure
 
+/**
+ * What a site may do about ending a person's sessions (`signsOut`, ADR-0104): a procedure starts it for its caller
+ * (`self`) or for one of the application's people (`members`), a job finishes what IAM did not answer (`finish`).
+ */
+export const SIGN_OUT_REACHES = ['self', 'members', 'finish'] as const
+
+export type SignOutReach = typeof SIGN_OUT_REACHES[number]
+
+/** A request older than this ends nothing: whoever asked a week ago has long found another way. */
+export const SIGN_OUT_REQUEST_TTL_SECONDS = 7 * 24 * 60 * 60
+
+/** How long both sides keep a settled request: longer than one lives, so a late repeat never ends a session again. */
+export const SIGN_OUT_RECORD_SECONDS = 30 * 24 * 60 * 60
+
+/**
+ * How often within an hour one application may sign the same person out other than on that person's own click: for another
+ * person, or by a job, which has only the application's word for who asked. A bound on a faulty loop.
+ */
+export const MAX_SIGN_OUTS_PER_HOUR = 10
+
+/**
+ * End every session and agent grant a person holds in the installation, on the request of an application. The caller is
+ * the person who asks, on a live browser session, or the application's job that finishes the request later; then IAM
+ * checks `requestedBy` as it stands now. Repeating an `id` answers what the first call did and ends nothing again, and a
+ * job's request answers with the earliest sign-out at or after `requestedAt`, whichever application asked for it.
+ */
+export interface SignOutInput extends MembershipCaller {
+	/** The application's own id of the request. */
+	id: string
+	/** Whose sessions end. */
+	principalId: string
+	/** The person who asked: `principalId` itself, or a holder of the application's `members.signOut`. */
+	requestedBy: string
+	/** When they asked, unix seconds by the application's clock; a time ahead of IAM's counts as now. */
+	requestedAt: number
+}
+
+/**
+ * Why a request is over: whoever asked may not (any more), the person holds no role of the application, or the request is
+ * older than `SIGN_OUT_REQUEST_TTL_SECONDS`.
+ */
+export const SIGN_OUT_REFUSALS = ['not_allowed', 'not_a_member', 'expired'] as const
+
+export type SignOutRefusal = typeof SIGN_OUT_REFUSALS[number]
+
+/**
+ * `confirmed`: every session opened before `confirmedAt`, IAM's unix seconds, is over. `pending`: IAM did not do it now,
+ * and the same request asked again may. A `MembershipFailure` is about the caller, never about the request.
+ */
+export type SignOutResult =
+	| { ok: true; state: 'confirmed'; confirmedAt: number }
+	| { ok: true; state: 'pending' }
+	| { ok: true; state: 'refused'; reason: SignOutRefusal }
+	| MembershipFailure
+
 export interface IamMembershipRpc {
 	requestDelegation(input: RequestDelegationInput): Promise<RequestDelegationResult>
 	createScope(input: CreateScopeInput): Promise<CreateScopeResult>
@@ -389,4 +457,12 @@ export interface IamMembershipRpc {
 	findMember(input: FindMemberInput): Promise<FindMemberResult>
 	issueLink(input: IssueLinkInput): Promise<IssueLinkResult>
 	revokeLink(input: RevokeLinkInput): Promise<RevokeLinkResult>
+}
+
+/**
+ * The sign-outs IAM serves on the same transports (ADR-0104 §6). A SEPARATE interface from `IamMembershipRpc`, so a
+ * transport that predates it, and an application's own test double, still satisfies that one.
+ */
+export interface IamSignOutRpc {
+	signOut(input: SignOutInput): Promise<SignOutResult>
 }

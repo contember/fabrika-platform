@@ -1,3 +1,4 @@
+import { DEFAULT_APPLICATION_OBJECT, OPS_REHEARSAL_OBJECT } from '@fabrika/auth-core'
 import type { SqlDatabase } from '@fabrika/platform'
 import { type LeaseFence, runLeaseKey } from '../lease'
 
@@ -10,6 +11,8 @@ export interface ApplicationObjectsRow {
 	listed: string
 	/** The location a relocation moved the files bucket to (ADR-0070 §12); `null`: the bucket it was created with. */
 	files_location: string | null
+	/** The jurisdiction the environment's objects were created in (ADR-0113), never changed; `null`: none recorded. */
+	jurisdiction: string | null
 	updated_at: number
 }
 
@@ -36,7 +39,37 @@ export interface RestoreRow {
 	arms: number
 	/** The code the operation fails with once the original is open again; `null` while nothing failed. */
 	failure: string | null
+	/** How far the import into the clone has come (`readImportProgress`); `null` until its `begin` was answered. */
+	import_step: ImportProgress['step'] | null
+	import_parts: number | null
+	import_part: number | null
+	/** Part numbers joined by `,`. */
+	import_deferred: string | null
+	import_cursor: string | null
+	/** How many passes began while the recorded progress was the one `stalled_at` is the digest of. */
+	stalled_passes: number
+	stalled_at: string | null
 	created_at: number
+}
+
+/** Where an import into a clone goes on: every step before it was answered. */
+export interface ImportProgress {
+	readonly step: 'part' | 'link' | 'verify' | 'complete'
+	/** How many parts the dump has. */
+	readonly parts: number
+	/** The last part `step` finished; `0` before its first. */
+	readonly part: number
+	/** The loaded parts with deferred rows, in order, which the link pass takes. */
+	readonly deferred: readonly number[]
+	/** The last verification answer, as JSON; `null` before the first. */
+	readonly cursor: string | null
+}
+
+export function readImportProgress(row: RestoreRow): ImportProgress | null {
+	const { import_step: step, import_parts: parts, import_part: part, import_deferred: deferred, import_cursor: cursor } = row
+	if (step === null) return null
+	if (parts === null || part === null || deferred === null) throw new Error("a restore's recorded import progress is incomplete")
+	return { step, parts, part, deferred: deferred === '' ? [] : deferred.split(',').map(Number), cursor }
 }
 
 /** Which deploy of a restore a run belongs to: the listing, the pointer, or the pointer back to the original. */
@@ -80,6 +113,39 @@ export class ApplicationObjectsRepository {
 		])
 		return (results[1]?.results.length ?? 0) > 0
 	}
+
+	/**
+	 * Records the jurisdiction the objects are created in, before the deploy that may create them. The one recorded stays;
+	 * `false` when `fence` does not hold the environment's lease, or another jurisdiction is recorded.
+	 */
+	async recordJurisdiction(appId: string, env: string, jurisdiction: string, fence: LeaseFence): Promise<boolean> {
+		const key = runLeaseKey(appId, env)
+		const results = await this.d1.batch<{ app_id: string }>([
+			this.d1.prepare('UPDATE deploy_locks SET holder = holder WHERE lock_key = ? AND holder = ? AND expires_at > ?').bind(
+				key,
+				fence.holder,
+				fence.nowMs,
+			),
+			this.d1
+				.prepare(`INSERT INTO app_env_application_objects (app_id, env, serving, listed, jurisdiction, updated_at)
+					SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM deploy_locks WHERE lock_key = ? AND holder = ? AND expires_at > ?)
+					ON CONFLICT (app_id, env) DO UPDATE SET jurisdiction = excluded.jurisdiction, updated_at = excluded.updated_at
+						WHERE app_env_application_objects.jurisdiction IS NULL OR app_env_application_objects.jurisdiction = excluded.jurisdiction
+					RETURNING app_id`)
+				.bind(
+					appId,
+					env,
+					DEFAULT_APPLICATION_OBJECT,
+					[DEFAULT_APPLICATION_OBJECT, OPS_REHEARSAL_OBJECT].join(','),
+					jurisdiction,
+					this.now(),
+					key,
+					fence.holder,
+					fence.nowMs,
+				),
+		])
+		return (results[1]?.results.length ?? 0) > 0
+	}
 }
 
 /** A restore's record, created with its operation (`DataOperationRepository.create`). Every write is fenced on the environment's deploy lease in the same statement, as its operation's are. */
@@ -100,10 +166,11 @@ export class RestoreRepository {
 		return row !== null
 	}
 
-	/** Names the run of one of its deploys, once: a run already named stays. */
-	async nameRun(operationId: string, deploy: RestoreDeploy, runId: string, fence: LeaseFence): Promise<boolean> {
+	/** Names the run of one of its deploys, once: a run already named stays, unless it is the one named by `replaces`. */
+	async nameRun(operationId: string, deploy: RestoreDeploy, runId: string, replaces: string | null, fence: LeaseFence): Promise<boolean> {
 		const column = `${deploy}_run_id`
-		return await this.mutate(operationId, { sql: `${column} = ?`, values: [runId] }, { sql: `${column} IS NULL`, values: [] }, fence)
+		const named: Clause = replaces === null ? { sql: `${column} IS NULL`, values: [] } : { sql: `${column} = ?`, values: [replaces] }
+		return await this.mutate(operationId, { sql: `${column} = ?`, values: [runId] }, named, fence)
 	}
 
 	/** Records what `prepare` answered, once, before anything is armed. */
@@ -130,6 +197,29 @@ export class RestoreRepository {
 		return await this.mutate(operationId, { sql: 'undo_bookmark = ?', values: [undo] }, { sql: 'arms > 0', values: [] }, fence)
 	}
 
+	/** Records how far the import into the clone has come, after the clone answered a step. */
+	async imported(operationId: string, progress: ImportProgress, fence: LeaseFence): Promise<boolean> {
+		return await this.mutate(
+			operationId,
+			{
+				sql: 'import_step = ?, import_parts = ?, import_part = ?, import_deferred = ?, import_cursor = ?',
+				values: [progress.step, progress.parts, progress.part, progress.deferred.join(','), progress.cursor],
+			},
+			{ sql: 'failure IS NULL', values: [] },
+			fence,
+		)
+	}
+
+	/** Counts the maintenance passes that began at the recorded progress `progress` is the digest of. */
+	async stalled(operationId: string, passes: number, progress: string, fence: LeaseFence): Promise<boolean> {
+		return await this.mutate(
+			operationId,
+			{ sql: 'stalled_passes = ?, stalled_at = ?', values: [passes, progress] },
+			{ sql: '1 = 1', values: [] },
+			fence,
+		)
+	}
+
 	/** Records the code the operation fails with once the original is open again; the first one recorded stays. */
 	async failed(operationId: string, code: string, fence: LeaseFence): Promise<boolean> {
 		if (!CODE.test(code)) throw new Error('a restore failure is a code: lowercase snake_case, at most 64 characters')
@@ -153,5 +243,5 @@ export class RestoreRepository {
 
 interface Clause {
 	readonly sql: string
-	readonly values: readonly (string | number)[]
+	readonly values: readonly (string | number | null)[]
 }

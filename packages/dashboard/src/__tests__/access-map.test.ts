@@ -108,6 +108,28 @@ describe('the access map in the console', () => {
 		expect(html).toContain('on note · people, scripts')
 	})
 
+	test('an action held through a relation only says that no grant gives it, and no other action does', () => {
+		const words = 'held through a relation only: no grant gives it'
+		expect(section(environment('prod', { ...MAP, actions: [{ ...READ, held: 'relation' }, WRITE] }))).toContain(words)
+		expect(section(environment('prod', MAP))).not.toContain(words)
+	})
+
+	test('an action an agent holds only by name says so, and no other action does', () => {
+		const words = 'an agent holds it only when its person allows it by name'
+		expect(section(environment('prod', { ...MAP, actions: [{ ...READ, consent: 'explicit' }, WRITE] }))).toContain(words)
+		expect(section(environment('prod', MAP))).not.toContain(words)
+	})
+
+	test('an endpoint only a live session reaches says that no key calls it, and no other endpoint does', () => {
+		const words = 'on note · people signed in to a browser, never with their own key'
+		const live: AccessMapActionDto = {
+			...READ,
+			endpoints: [{ id: 'api.reveal', method: 'POST', path: '/api/reveal', access: 'on note', callers: ['human'], session: 'live' }],
+		}
+		expect(section(environment('prod', { ...MAP, actions: [live, WRITE] }))).toContain(words)
+		expect(section(environment('prod', MAP))).not.toContain('signed in to a browser')
+	})
+
 	test('an action with more than eight endpoints folds the rest under a count', () => {
 		const html = section(environment('prod', MAP))
 		expect(html).toContain('2 more</summary>')

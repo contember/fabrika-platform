@@ -165,11 +165,14 @@ holds no write: a triage, alert or health-check procedure is never reachable fro
   grant above. IAM is found from the application's own resource metadata.
 - **One stored grant per IAM, origin, scope and set of actions** (`agentCredentialKey`): a helper keys by origin alone, so each grant gets an
   origin of its own under `.invalid`, and an application that names another IAM finds no grant to send there. Changing that key orphans every stored grant.
-- `--action` needs `agent_action_scopes_supported` in IAM's metadata: both commands stop without it, before anyone is asked
+- `--action` needs `agent_action_scopes_supported` in IAM's metadata: every command stops without it, before anyone is asked
   or a refresh is spent.
 - The access token never leaves the process: `call` sends it to the application's origin alone, follows no redirect, and
   drops an answer that repeats it. stdout carries the procedure's `result` only.
-- `packages/local-stack/__tests__/agent-login.e2e.test.ts` runs both commands against IAM and the proxy.
+- `mcp` (`src/agent-mcp.ts`) relays an MCP client's stdio messages to `<origin>/mcp` and answers what the proxy answered.
+  stdout holds JSON-RPC lines alone: a note goes to stderr. It knows no tool and checks no access, so it never needs an
+  update with an application; keep it so.
+- `packages/local-stack/__tests__/agent-login.e2e.test.ts` runs `login`, `call` and `mcp` against IAM and the proxy.
 
 ## The `db` area
 
@@ -196,7 +199,10 @@ Postgres through Hyperdrive, keep their own.
   `FABRIKA_APP_DATABASE_URL` creates and checks the role family, and the files are applied as
   the migration role `app_<id>` over ONE connection (the advisory lock is session state)
   (ADR-0017). It applies the framework's tables (`@fabrika/db/migrations`, bundle `fabrika`)
-  before `db/migrations/`. `codegen` reads the catalog with the provisioning credential. On SQLite `db migrate`
+  before `db/migrations/`, then puts the contract's live triggers in place (ADR-0106), which it works out of the source
+  with the static reader and never by loading a module; tables that do not read leave the triggers as they stand,
+  and a release (`FABRIKA_RELEASE`) with such tables, or with a contract that does not read, migrates no live database.
+  `codegen` reads the catalog with the provisioning credential. On SQLite `db migrate`
   refuses and says why: the object applies the migrations itself when it boots. On Postgres through Hyperdrive it
   takes only a loopback database (`isLoopbackHost` of `@fabrika/platform-node`): the deploy provisions each
   environment's database with roles and a schema marker of its own, and this command's `app_<id>`/`run_<id>` and
@@ -217,8 +223,9 @@ Postgres through Hyperdrive, keep their own.
   what codegen writes for its migrations.
 - `FABRIKA_APP_ID` and `FABRIKA_APP_DATABASE_URL` (Postgres) come from the ENVIRONMENT ONLY.
   An error reaches the output only as the runner's own message (a `PostgresMigrationError`, which every refusal of
-  the bundle is: it names files, never a URL) or a server-reported Postgres error; any other driver error is replaced,
-  because it may quote the URL.
+  the bundle is: it names files, never a URL) or a server-reported Postgres error, less what it quotes that may be a
+  row's value (`postgresFailureText`, `@fabrika/platform-node`); any other driver error is replaced, because it may
+  quote the URL.
 
 ## The `job` area
 
@@ -284,6 +291,12 @@ arguments and reports.
     failure such as a refused `ctx.sql`), after the log line that names its code and reason (`revealHandlerErrors`); a
     wrong answer names the entry's position, never what the seed wrote. Nothing else of the application's errors is
     printed.
+  - The cron schedules (`src/app-dev-cron.ts`, `app-dev-cron.test.ts`): `startCron` wakes at the start of each UTC minute
+    and runs the due jobs of `devKit`'s `cronJobs()` through the kit; it decides only when, never how a job runs. Its
+    `AppDevClock` is a test's to move (`AppDevOptions.clock`), so no test waits for a minute. A test that serves an
+    application passes `--no-cron` unless the schedules are what it tests: a job due meanwhile changes what it reads.
+    With schedules on, the process ends at most `STOP_LIMIT_MS` after its stop signal; a schema it could not drop by
+    then is dropped by the next test database's reclaim. Without them nothing cuts what still runs short.
   - The outside (`src/app-dev-outside.ts`): `dev/dev.env` (`NAME=value`, no `FABRIKA_*`) sets the application's
     variables over the environment's; the dev outbox replaces the process's `fetch` for `DEV_OUTBOX_ORIGIN`
     (`https://outbox.invalid`) only, keeps each request's method, path, content type and body (never a header), and
@@ -303,6 +316,9 @@ arguments and reports.
     same-origin script tag; the kit's CSP already admits it, so `app dev` changes no header the kit answers.
   - The UI (`src/app-dev-ui.ts`) is self-contained HTML, CSS and a shadow-DOM script, colored by `--fd-*` custom
     properties, light and dark. The picker answers its own strict CSP and runs no script.
+  - A contract with `realtime` gets its hub from `devKit` (`DevLive`), over this server's own sockets: `answer` keeps the
+    server's request at hand, since the kit answers a copy of it, and only the original becomes a socket
+    (`app-dev-live.test.ts`).
   - It refuses any host but loopback, answers 421 to a request whose `Host` is not its loopback name and port, and
     prints its address and the seed's counts only: no credential, link key or mailbox.
 

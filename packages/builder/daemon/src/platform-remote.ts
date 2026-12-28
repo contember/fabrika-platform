@@ -47,7 +47,7 @@ const surfaceEndpointSchema: z.ZodType<SurfaceEndpointDto> = z.object({
 	id: storedTextSchema,
 	method: z.enum(['GET', 'POST']),
 	path: storedTextSchema,
-	kind: z.enum(['query', 'mutation', 'spa', 'upload', 'download', 'health', 'form', 'webhook', 'link-spa', 'public-spa']),
+	kind: z.enum(['query', 'mutation', 'spa', 'upload', 'download', 'health', 'form', 'webhook', 'link-spa', 'public-spa', 'live']),
 	reach: z.enum(SURFACE_REACHES),
 	callers: z.array(storedTextSchema),
 	requirement: storedTextSchema.nullable(),

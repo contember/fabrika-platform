@@ -47,11 +47,14 @@ bun run bootstrap
   The durable outcome is `runs/<id>/status.json` in R2, carrying the IAM reconcile the executor compiled:
   the relay writes it, the `RunnerContainer` backstop writes it when a Control self-deploy aborted the
   relay, and `recoverRun` reads it back. Without one, `recoverRun` has the run's DO settle it itself
-  (`recoverDispatched`): fence a never-dispatched job, persist a terminal container status, or persist
+  (`recoverDispatched`): fence a never-dispatched job (`untouched` when `startDeploy` had reached this instance), persist a terminal container status, or persist
   failed past the deadline counted from the stored dispatch time — so recovery never depends on the
   backstop, whose thrown callbacks `@cloudflare/containers` drops (`backstopTick` reschedules instead).
   A malformed `status.json` reads as failed. The dry-run flag on a persisted status comes from the job
   (relay) or DO storage, never from the container.
+- **A run's object lies in the installation's data jurisdiction** (ADR-0113). `FABRIKA_DATA_JURISDICTION`, which the
+  platform deploy writes, is part of the id `runnerInstanceId` answers, and `startDeploy` and `startExport` refuse an
+  instance that lies elsewhere. Unset, or `none` after the setting ended, `jurisdiction()` is never called: local runtimes do not implement it.
 - **A database export job has no run** (`startExport`, `exportStatus`, `src/export-run.ts`): its container is keyed to the
   dump's id, its outcome lives in the Durable Object's storage, and Control asks for it. It has its own limit,
   `EXPORT_DEADLINE_MS`, and `exportCheck` ends a job whose container hung or was replaced.
@@ -60,6 +63,13 @@ bun run bootstrap
   recovered as never dispatched. Each call before that answer is bounded by a timer. After the answer nothing is
   retried, and every call goes to the stub that answered. `RunnerContainer.deployFetch` answers a `/run` 409 once the
   dispatch is stored, so a retry never hands the job to a fresh or finished container.
+- **A container of an older release than Control refuses the job** (`src/repeat.ts`). A platform upgrade replaces the
+  containers gradually, so a run right after it can meet the earlier image, which would silently leave out what it does
+  not know. That container refuses the job before anything runs; `RunnerContainer.deployFetch` then forgets the dispatch
+  and the backstop and destroys the container, and `relayUntilAccepted` starts the run again every 30 s for 10 minutes,
+  writing each refusal to the run's log. After that the run fails `untouched` with the reason. The bound stays below the
+  15 minutes Cloudflare gives the queue consumer in which Control awaits the run. A Control that dies meanwhile finds
+  the refusal through `recoverRun`. A newer container takes the job, since the runner deploys before Control.
 - **Past the deadline the container is stopped before the failure is persisted** (`settleRun`'s `stop`): the gate's
   tombstone first (`containerFetch` boots a stopped container, and a live relay still polls it), then `destroy()` at
   once, not queued behind an effect a wedged container holds. A failed stop leaves the run unsettled, so the next tick

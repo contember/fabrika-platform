@@ -6,24 +6,29 @@
 // Postgres reached as the runtime role through postgres.js, and Lopata's R2. Skips cleanly when FABRIKA_TEST_POSTGRES_URL
 // is unset.
 
-import { compileContract } from '@fabrika/app/contract'
+import { compileContract, defineApp, defineVocabulary } from '@fabrika/app/contract'
+import { type ContractImplementation, serve } from '@fabrika/app/implement'
 import {
 	encodedArtifactJson,
 	ENDPOINT_HEADER,
 	FABRIKA_APPLICATION_OBJECT,
 	FABRIKA_APPLICATION_OBJECTS,
+	FABRIKA_LIVE_KEYS,
 	FABRIKA_SUSPENDED,
 	OPS_PREFIX,
 	PROXY_SECRET_HEADER,
 	RELAY_STEP_HEADER,
 	SUSPENDED_VALUE,
 } from '@fabrika/auth-core'
+import { scoped } from '@fabrika/db'
 import { FRAMEWORK_MIGRATION_BUNDLE, FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
+import { defineTables } from '@fabrika/db/tables'
 import { dropApplicationDatabase, environmentRuntimeUrl, provisionApplicationDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { createTestEnv, type TestEnv } from 'lopata/testing'
 import { join } from 'node:path'
+import { z } from 'zod/v4'
 import { CLOUDFLARE_APPLICATION_BINDING, CLOUDFLARE_DATABASE_BINDING, CLOUDFLARE_FILES_BINDING, MIGRATIONS_DIRECTORY } from '../build'
 import type { CloudflareExecutionContext } from '../cloudflare'
 import {
@@ -41,9 +46,10 @@ import { ALARM_RETRY_MS, TICK_HEADER } from '../cloudflare/application'
 import { connectHyperdrive, JOB_ATTEMPT_CONNECTIONS, JOB_ATTEMPTS_PER_ALARM, JOB_CONTROL_CONNECTIONS } from '../cloudflare/postgres-runtime'
 import { JOB_LIMITS } from '../contract/defaults'
 import { type JobClock, SEGMENT_FINISH_RESERVE_MS } from '../jobs/runner'
-import { type CfpgApp, cfpgApp } from './cloudflare-postgres-fixture/src/app'
+import { cfpgApp } from './cloudflare-postgres-fixture/src/app'
+import { columns } from './cloudflare-postgres-fixture/src/db/schema.generated'
 import { CFPG_APP } from './cloudflare-postgres-fixture/src/vocabulary'
-import type { CfpgWorld } from './cloudflare-postgres-fixture/src/world'
+import { cfpgDeps, type CfpgWorld, registerWorld, WORLD_VARIABLE } from './cloudflare-postgres-fixture/src/world'
 import {
 	endpointHeaderFor,
 	frameworkEnvFor,
@@ -56,6 +62,7 @@ import {
 	token,
 	workloadTokensFor,
 } from './fixtures/implement/harness'
+import { liveKey } from './fixtures/live-pages'
 
 const URL_VAR = 'FABRIKA_TEST_POSTGRES_URL'
 // Read at load: a boot scrubs every FABRIKA_* variable from the process.
@@ -175,9 +182,59 @@ class ObjectState implements JobObjectState {
 	}
 }
 
+/** The application of a boot, and the variables that name its world. */
+interface Served {
+	readonly implementation: ContractImplementation
+	readonly variables: Readonly<Record<string, string>>
+}
+
+/** The fixture's notes with `realtime` on: whoever leaves loses their live connections. */
+function liveCfpgApp(world: CfpgWorld): Served {
+	const vocabulary = defineVocabulary({
+		app: APP,
+		dimensions: { workspace: {}, note: { in: 'workspace' } },
+		actions: { 'notes.read': 'Read notes', 'notes.write': 'Write notes' },
+		roles: { editor: { grants: ['notes.read', 'notes.write'] } },
+		realtime: true,
+	})
+	const tables = defineTables(vocabulary, columns)({
+		notes: {
+			scope: { dimension: 'note', key: 'id', in: { dimension: 'workspace', column: 'workspace_id' } },
+			actions: { read: 'notes.read', insert: 'notes.write' },
+			insert: ['title'],
+			version: 'version',
+			createdBy: 'created_by',
+		},
+		pings: { scope: { app: 'what the relay recorded' }, actions: { read: 'notes.read' } },
+	})
+	const app = defineApp(vocabulary, tables)
+	const Left = z.strictObject({ person: z.string() })
+	const notes = app.group({ callers: ['human'] }, (r) => ({
+		leave: r.mutation({
+			input: Left.extend({ workspaceId: z.string() }),
+			output: Left,
+			access: { action: 'notes.write', in: 'workspace', from: 'workspaceId' },
+		})
+			.handle(async ({ input, ctx }) => {
+				await ctx.db.target.notes.insert({ title: `${input.person} left` })
+				ctx.live.close(input.person)
+				return input
+			}),
+	}))
+	const contract = app.contract((c) => ({
+		web: c.spa('/', { dir: 'dist/web', access: { member: true } }),
+		api: c.rpc('/api', { notes }),
+		health: c.health('/healthz'),
+	}))
+	return {
+		implementation: serve(contract, { database: scoped(tables), deps: cfpgDeps }),
+		variables: { [WORLD_VARIABLE]: registerWorld(world) },
+	}
+}
+
 interface Deployed {
 	readonly world: CfpgWorld
-	readonly served: CfpgApp
+	readonly served: Served
 	readonly worker: ReturnType<typeof createPostgresContractWorker>
 	readonly env: Record<string, unknown>
 	readonly state: ObjectState
@@ -199,9 +256,14 @@ interface Deployed {
 }
 
 /** The fixture as the provider deploys it: the Worker, its job object behind the namespace, the database, the bucket. */
-function deploy(options: Omit<PostgresWorkerOptions, 'connect'> & { readonly vars?: Readonly<Record<string, unknown>> } = {}): Deployed {
+function deploy(
+	options: Omit<PostgresWorkerOptions, 'connect'> & {
+		readonly vars?: Readonly<Record<string, unknown>>
+		readonly app?: (world: CfpgWorld) => Served
+	} = {},
+): Deployed {
 	const world: CfpgWorld = { runs: [] }
-	const served = cfpgApp(world)
+	const served = (options.app ?? cfpgApp)(world)
 	const clients: OpenedClient[] = []
 	const sent: Request[] = []
 	const pending: Promise<unknown>[] = []
@@ -513,6 +575,39 @@ describe.skipIf(!hasPostgres)('the Worker', () => {
 			notice.open()
 			await target.settled()
 			expect(target.clients[1]?.ended).toBe(true)
+		}),
+	)
+
+	test(
+		'and until the hub of the live connections was told, after the answer that no longer waited for it',
+		inProcess(async () => {
+			const hub = gate()
+			const asked: unknown[] = []
+			const waiting = () => rows<{ topic: string }>(`select topic from ${SCHEMA}.fabrika_live_changes`)
+			const live = {
+				idFromName: (name: string) => name,
+				get: () => ({
+					fetch: async (request: Request) => {
+						asked.push(await request.json())
+						await hub.wait()
+						return new Response('{"ok":true}')
+					},
+				}),
+			}
+			const target = deploy({
+				app: liveCfpgApp,
+				vars: {
+					ASSETS: { fetch: async () => new Response(null, { status: 404 }) },
+					FABRIKA_LIVE: live,
+					[FABRIKA_LIVE_KEYS]: liveKey(7).toString('base64url'),
+				},
+			})
+			expect((await call(target, 'leave', { workspaceId: 'w1', person: 'eva' })).status).toBe(200)
+			expect(asked).toMatchObject([{ kind: 'remove', ends: [{ principal: 'eva' }] }])
+			expect([target.clients.map((client) => client.ended), await waiting()]).toEqual([[false], [{ topic: '-#eva' }]])
+			hub.open()
+			await target.settled()
+			expect([target.clients.map((client) => client.ended), await waiting()]).toEqual([[true], []])
 		}),
 	)
 })

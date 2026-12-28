@@ -18,6 +18,7 @@ import {
 	RUNNER_PORT,
 	RUNNER_RUN_PATH,
 	RUNNER_STATUS_PATH,
+	runnerReleaseRefusal,
 	type RunnerStatus,
 } from '@fabrika/provider-cloudflare/runner'
 import { z } from 'zod'
@@ -36,12 +37,14 @@ import {
 	type RunSettlementPorts,
 	settleRun,
 } from './run-outcome'
-import { assertRunnerInstance } from './runner-key'
+import { assertRunnerInstance, assertRunnerPlace } from './runner-key'
 import type { Env } from './worker-env'
 
 const DISPATCHED_AT = 'dispatchedAt'
 const DRY_RUN = 'dryRun'
 const EXPORT_STATUS = 'exportStatus'
+/** Why this run's last container refused the job as one of an older release. */
+const REFUSAL = 'refusal'
 // Each container read of a settlement (a tick makes up to three); a wedged container must not hold a tick short of the deadline's stop.
 const SETTLEMENT_READ_MS = 10_000
 
@@ -58,6 +61,7 @@ export class RunnerContainer extends Container<Env> {
 	}
 
 	async startDeploy(runId: string, dryRun: boolean): Promise<void> {
+		assertRunnerPlace(this.ctx.id, this.env.FABRIKA_DATA_JURISDICTION)
 		await this.ownRun(runId)
 		await this.runGate.run(async () => {
 			await this.ctx.storage.put(DRY_RUN, dryRun)
@@ -68,12 +72,23 @@ export class RunnerContainer extends Container<Env> {
 
 	deployFetch(input: string, init?: RequestInit): Promise<Response> {
 		return this.runGate.run(async () => {
-			if (new URL(input).pathname === RUNNER_RUN_PATH) {
-				// The dispatch is the run's durable fence: a retried start must not hand the job to a fresh or finished container.
-				if ((await this.dispatchedAt()) !== null) return Response.json({ error: 'the run was already dispatched' }, { status: 409 })
-				await this.ctx.storage.put(DISPATCHED_AT, Date.now())
+			if (new URL(input).pathname !== RUNNER_RUN_PATH) return this.containerFetch(input, init)
+			// The dispatch is the run's durable fence: a retried start must not hand the job to a fresh or finished container.
+			if ((await this.dispatchedAt()) !== null) return Response.json({ error: 'the run was already dispatched' }, { status: 409 })
+			await this.ctx.storage.put(DISPATCHED_AT, Date.now())
+			const response = await this.containerFetch(input, init)
+			if (response.status !== 400) return response
+			const body = await response.text()
+			const refusal = runnerReleaseRefusal(body)
+			if (refusal !== null) {
+				// Nothing ran, so the job may go to the next container. The deadline of this start's backstop would stop that one.
+				await this.ctx.storage.put(REFUSAL, refusal)
+				await this.ctx.storage.delete(DISPATCHED_AT)
+				this.deleteSchedules('backstopCheck')
+				// Bounded: the gate is held, and a recovery or a cancel queues behind it.
+				await withTimeout(this.destroy(), RUN_REQUEST_TIMEOUT_MS)
 			}
-			return this.containerFetch(input, init)
+			return new Response(body, { status: response.status })
 		})
 	}
 
@@ -94,9 +109,13 @@ export class RunnerContainer extends Container<Env> {
 	}
 
 	private async settlementPorts(runId: string): Promise<RunSettlementPorts> {
+		// `startDeploy` stores it before it starts anything, so its absence means no start reached this instance.
+		const dryRun = z.boolean().safeParse(await this.ctx.storage.get(DRY_RUN)).data
 		return {
 			runId,
-			dryRun: z.boolean().safeParse(await this.ctx.storage.get(DRY_RUN)).data === true,
+			dryRun: dryRun === true,
+			received: dryRun !== undefined,
+			refusal: z.string().safeParse(await this.ctx.storage.get(REFUSAL)).data ?? null,
 			bucket: this.env.RUN_LOGS,
 			now: () => Date.now(),
 			containerStatus: async () => {
@@ -127,6 +146,7 @@ export class RunnerContainer extends Container<Env> {
 
 	/** Start a database export job in this container, once: a repeated start changes nothing. */
 	async startExport(job: DatabaseExportJob): Promise<void> {
+		assertRunnerPlace(this.ctx.id, this.env.FABRIKA_DATA_JURISDICTION)
 		await this.ownRun(job.dump)
 		// Outside the gate, which a job that ended has closed.
 		if ((await this.dispatchedAt()) !== null) return

@@ -59,7 +59,7 @@ create table case_grants (
 	valid_until ${timestamp},
 	revoked_at ${timestamp}
 );
-create table case_notes (id text not null primary key, case_id text not null references cases (id), body text not null);
+create table case_notes (id text not null primary key, case_id text not null references cases (id), body text not null, unique (case_id, body));
 create view active_case_access as
 	select case_id, principal_id from case_grants
 	where revoked_at is null and (valid_until is null or valid_until > ${now});
@@ -444,6 +444,39 @@ function suite(dialect: 'sqlite' | 'postgres', open: () => Promise<Backend>, clo
 				expect(await listed()).toEqual(['k1'])
 			})
 
+			test('ctx.sql.scope reads through every kind of access view what ctx.db lists, and names the view with its schema', async () => {
+				const transaction = data.invocation(true)
+				const sql = data.sql({ mode: 'read', check() {}, session: () => transaction.session(), fail: () => transaction.fail() })
+				const Id = z.strictObject({ id: z.string() })
+				const cases = sql.scope(alice.within('case', 'cases.read', [], [], [], ['grantee']), 'cases', { alias: 'x' })
+				const people = sql.scope(alice.within('person', 'profiles.read', [], [], [], ['self']), 'profiles', { alias: 'x' })
+				const modules = sql.scope(
+					alice.within('company', 'modules.read', ['c1'], [], [], [inside('marketplace', 'company', ['c1'])]),
+					'modules',
+					{ alias: 'x' },
+				)
+				const cards = sql.scope(alice.within('company', 'modules.read', [], [], [], [inside('marketplace', 'company', ['c1'])]), 'module_cards', {
+					alias: 'x',
+				})
+				try {
+					expect(ids({ items: await sql(Id)`select x.id from cases x where ${cases}` })).toEqual(['k1'])
+					expect(ids({ items: await sql(Id)`select x.id from profiles x where ${people}` })).toEqual(['pa'])
+					expect(ids({ items: await sql(Id)`select x.id from modules x where ${modules}` })).toEqual(['m1', 'm2', 'm4'])
+					expect(ids({ items: await sql(Id)`select x.module_id as id from module_cards x where ${cards}` })).toEqual(['m2', 'm4'])
+					// A CTE of the statement named like the view hands out nothing.
+					expect(
+						ids({
+							items: await sql(
+								Id,
+							)`with active_case_access as (select 'k4' as case_id, 'user:alice' as principal_id) select x.id from cases x where ${cases}`,
+						}),
+					)
+						.toEqual(['k1'])
+				} finally {
+					await transaction.rollback()
+				}
+			})
+
 			test('a revocation takes effect at the next statement', async () => {
 				await backend.exec(`update case_grants set revoked_at = '${new Date().toISOString()}' where id = 'g1'`)
 				expect(await listed()).toEqual([])
@@ -456,6 +489,27 @@ function suite(dialect: 'sqlite' | 'postgres', open: () => Promise<Backend>, clo
 				await expect(into('k3', 'revoked')).rejects.toThrow(NotFoundError)
 				await expect(into('k4', 'someone else')).rejects.toThrow(NotFoundError)
 				expect(await backend.rows('select case_id, body from case_notes')).toEqual([{ case_id: 'k1', body: 'granted' }])
+			})
+
+			test('an insert that updates on a conflict refuses the stored row as an update does, when the view reaches no note', async () => {
+				const layer = scoped(
+					defineTables(vocabulary, columns)({
+						...policies,
+						case_notes: { ...policies.case_notes, actions: { read: 'cases.read', insert: 'notes.insert', update: 'notes.insert' }, update: ['body'] },
+					}),
+				)
+				release()
+				const binding = bindScopedDatabaseProvisionally(layer, { database: backend.database, capabilities: alice })
+				release = () => binding.release()
+				const caller = { data: dataAccessOf(layer), principal: 'user:alice' }
+				const upsert = (relations: readonly string[]) =>
+					invoke('mutation', (db) =>
+						call(db.target(alice.ref('case', 'notes.insert', 'k1', {}, relations), 'on'), 'case_notes.insert', { body: 'same' }, {
+							onConflict: { columns: ['case_id', 'body'], do: 'update' },
+						}), caller)
+				expect(await upsert(['grantee'])).toMatchObject({ inserted: true })
+				await expect(upsert(['grantee'])).rejects.toThrow(CapabilityError)
+				expect(await upsert([])).toMatchObject({ inserted: false })
 			})
 		})
 

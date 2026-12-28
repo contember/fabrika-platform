@@ -2,6 +2,7 @@
 // endpoint table itself (`contractProxyTable` in `@fabrika/proxy-core/manifest`).
 
 import {
+	actionLists,
 	AGENT_CALLER,
 	APP_CALLER_PREFIX,
 	type AppDelegationDef,
@@ -11,6 +12,7 @@ import {
 	type AppWorkloadDef,
 	type ContractArtifact,
 	contractWorkloads,
+	type DeclaredAction,
 	type DimensionArtifact,
 	type DimensionValueSource,
 	directoryLookups,
@@ -24,17 +26,28 @@ import {
 
 /**
  * The IAM vocabulary of a contract application, marked `contract` so IAM refuses every wildcard written for it: the
- * dimensions as scopes with their container, creator role and members actions; the actions; the roles, a membership
- * role with its scope and the roles that may assign it; the link mounts; the delegations; the workloads; the locale,
- * display name and e-mail wording IAM names the application with; and its terminal identification page. Every artifact
- * dimension is a scope, a file collection's `file:<name>` included, because access to a file is checked there.
+ * dimensions as scopes with their container, creator role and members actions; the actions a grant may name, and apart
+ * from them those held through a relation only and those an agent's grant must name; the roles, a membership role with its scope and the roles that may assign
+ * it; the link mounts; the delegations; the workloads; the locale, display name and e-mail wording IAM names the
+ * application with; and its terminal identification page. Every artifact dimension is a scope, a file collection's
+ * `file:<name>` included, because access to a file is checked there.
  */
 export function schemaFromContract(artifact: ContractArtifact): AppSchema {
+	const relationOnly = new Set(artifact.relationActions ?? [])
+	const byName = new Set(artifact.consentActions ?? [])
 	return {
 		scopes: Object.entries(artifact.dimensions).sort(([a], [b]) => byCodeUnit(a, b)).map(([type, dimension]) =>
 			scopeDef(type, dimension, directoryLookups(artifact, type), artifact.endpoints)
 		),
-		actions: Object.entries(artifact.actions).sort(([a], [b]) => byCodeUnit(a, b)).map(([action, description]) => ({ action, description })),
+		// A list of marked actions is absent unless declared, so every other application's schema stays as it was (ADR-0062).
+		...actionLists(
+			Object.entries(artifact.actions).sort(([a], [b]) => byCodeUnit(a, b)).map(([action, description]): DeclaredAction => ({
+				action,
+				description,
+				...(relationOnly.has(action) ? { held: 'relation' } : {}),
+				...(byName.has(action) ? { consent: 'explicit' } : {}),
+			})),
+		),
 		roles: Object.fromEntries(Object.entries(artifact.roles).map(([key, role]) => [key, roleDef(key, role)])),
 		contract: true,
 		links: Object.fromEntries(Object.entries(artifact.mounts).flatMap(([name, mount]) => (mount.kind === 'link' ? [[name, linkDef(mount)]] : []))),
@@ -46,7 +59,13 @@ export function schemaFromContract(artifact: ContractArtifact): AppSchema {
 		...(artifact.locale === undefined ? {} : { locale: artifact.locale }),
 		...(artifact.displayName === undefined ? {} : { displayName: artifact.displayName }),
 		...(artifact.mail === undefined ? {} : { mail: artifact.mail }),
-		...(artifact.members === undefined ? {} : { members: { manage: artifact.members.manage, list: artifact.members.list } }),
+		...(artifact.members === undefined ? {} : {
+			members: {
+				manage: artifact.members.manage,
+				list: artifact.members.list,
+				...(artifact.members.signOut === undefined ? {} : { signOut: artifact.members.signOut }),
+			},
+		}),
 		...(artifact.directory === 'labels' ? { directory: 'labels' } : {}),
 		...(artifact.terminal === undefined ? {} : { terminal: { identify: artifact.terminal.identify } }),
 		// Absent unless a group lists `agent`, so every other application's schema stays as it was (ADR-0062).
@@ -55,14 +74,20 @@ export function schemaFromContract(artifact: ContractArtifact): AppSchema {
 }
 
 /**
- * Every job, webhook and public procedure with its exact actions, a job with the link mount it declares it `issues`, and
- * every consumer of an export with the actions of the export rows it may call: what each workload key carries (ADR-0022
- * "Principal kinds").
+ * Every job, webhook and public procedure with its exact actions, a job with the link mount it declares it `issues` and
+ * whether it finishes sign-outs, and every consumer of an export with the actions of the export rows it may call: what
+ * each workload key carries (ADR-0022 "Principal kinds").
  */
 function workloadsOf(artifact: ContractArtifact): AppWorkloadDef[] {
 	const own = contractWorkloads(artifact).map((workload): AppWorkloadDef => {
-		const issues = workload.kind === 'job' ? (artifact.declared?.[`${JOB_SITE_PREFIX}${workload.name}`]?.issues ?? null) : null
-		return { kind: workload.kind, name: workload.name, actions: [...workload.actions], ...(issues === null ? {} : { issues }) }
+		const reach = workload.kind === 'job' ? artifact.declared?.[`${JOB_SITE_PREFIX}${workload.name}`] : undefined
+		return {
+			kind: workload.kind,
+			name: workload.name,
+			actions: [...workload.actions],
+			...(reach === undefined || reach.issues === null ? {} : { issues: reach.issues }),
+			...(reach?.signsOut === 'finish' ? { finishesSignOuts: true } : {}),
+		}
 	})
 	const consumers = new Map<string, Set<string>>()
 	for (const row of artifact.endpoints) {

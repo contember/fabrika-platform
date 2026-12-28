@@ -4,11 +4,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { readAppAgentSkill, renderAgentsFile } from '../../packages/app/src/agent-skill'
+import { OBJECT_JURISDICTION_SINCE } from '../../packages/provider-cloudflare/src/jurisdiction-gate'
+import { LIVE_SINCE } from '../../packages/provider-cloudflare/src/live-gate'
 import { POSTGRES_DATABASE_SINCE, STORAGE_FIELD_SINCE } from '../../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../../packages/provider-cloudflare/src/service-gate'
 import {
 	assertBumpForward,
+	assertLiveGate,
 	assertMigrationBookmarkGate,
+	assertObjectJurisdictionGate,
 	assertPackedImports,
 	assertPostgresGate,
 	assertServicesGate,
@@ -21,12 +25,15 @@ import {
 	bumpedManifest,
 	entryImportSmoke,
 	exampleAgentsFile,
+	LIVE_CLASS_MARKERS,
 	LOCAL_INSTALL_FILE,
 	LOCAL_TARBALL_DIRECTORY,
 	localInstallBlock,
 	localVersion,
 	MIGRATING_BOOT_MARKERS,
 	missingMigratingBoot,
+	OBJECT_JURISDICTION_GATE_MARKERS,
+	OBJECT_JURISDICTION_MARKERS,
 	packageGraph,
 	packageInfo,
 	packedFiles,
@@ -268,6 +275,39 @@ describe('command line', () => {
 	})
 })
 
+describe('the live gate (ADR-0105)', () => {
+	const tree = (files: Readonly<Record<string, string>>): SourceReader => async (path) => files[path] ?? null
+	const holding = (markers: typeof LIVE_CLASS_MARKERS): SourceReader =>
+		tree(Object.fromEntries(markers.map(({ path }) => [path, markers.filter((marker) => marker.path === path).map(({ text }) => text).join('\n')])))
+	const gate = LIVE_SINCE
+	const assert = (version: string, source: SourceReader, gateSource: SourceReader | null = null) =>
+		assertLiveGate({ tag: `v${version}`, version, gate, source, gateSource })
+
+	test("this checkout's framework source exports the hub's class from both entries", async () => {
+		const root = join(import.meta.dir, '..', '..')
+		const checkout: SourceReader = async (path) => {
+			const file = Bun.file(join(root, path))
+			return (await file.exists()) ? await file.text() : null
+		}
+		await expect(assert(gate, checkout)).resolves.toBeUndefined()
+	})
+
+	test('a release at or above the gate without one of them is refused; one below needs none', async () => {
+		for (const dropped of LIVE_CLASS_MARKERS) {
+			const partial = holding(LIVE_CLASS_MARKERS.filter((marker) => marker !== dropped))
+			await expect(assert(gate, partial)).rejects.toThrow(`${dropped.path}: ${dropped.text}`)
+		}
+		await expect(assert('1.0.0', holding(LIVE_CLASS_MARKERS))).resolves.toBeUndefined()
+		await expect(assert('0.9.0-dev.115', holding([]))).resolves.toBeUndefined()
+	})
+
+	test('a gate that names a release already tagged without them is refused', async () => {
+		await expect(assert('0.9.0-dev.115', holding(LIVE_CLASS_MARKERS), holding([]))).rejects.toThrow(
+			`the live gate ${gate} names a release already tagged without the live connections' class`,
+		)
+	})
+})
+
 describe('the services gate (ADR-0097)', () => {
 	const tree = (files: Readonly<Record<string, string>>): SourceReader => async (path) => files[path] ?? null
 	const withClasses = tree(Object.fromEntries(SERVICE_CLASS_MARKERS.map((marker) => [marker.path, `// …\n${marker.text}\n`])))
@@ -300,6 +340,37 @@ describe('the services gate (ADR-0097)', () => {
 			`the services gate ${gate} names a release already tagged without the private service's classes`,
 		)
 		await expect(assert('0.9.0-dev.90', withClasses, withClasses)).resolves.toBeUndefined()
+	})
+})
+
+describe('the object jurisdiction gate (ADR-0113)', () => {
+	const gate = OBJECT_JURISDICTION_SINCE
+	const assert = (version: string, source: SourceReader, gateSource: SourceReader | null = null) =>
+		assertObjectJurisdictionGate({ tag: `v${version}`, version, gate, source, gateSource })
+	const holding = (markers: typeof OBJECT_JURISDICTION_MARKERS): SourceReader => async (path) =>
+		markers.filter((marker) => marker.path === path).map(({ text }) => text).join('\n') || null
+
+	test("this checkout's framework keeps its objects in the jurisdiction, and a release at the gate without it is refused", async () => {
+		const root = join(import.meta.dir, '..', '..')
+		await expect(assert(gate, (path) => Bun.file(join(root, path)).text())).resolves.toBeUndefined()
+		for (const missing of OBJECT_JURISDICTION_MARKERS) {
+			const without: SourceReader = async (path) => (await Bun.file(join(root, path)).text()).replaceAll(missing.text, '')
+			await expect(assert(gate, without)).rejects.toThrow(`is at or above the object jurisdiction gate ${gate}`)
+			await expect(assert('0.9.0-dev.112', without)).resolves.toBeUndefined()
+		}
+	})
+
+	test('a later release needs all of it, and the tag of the gate what it held then', async () => {
+		const now = holding(OBJECT_JURISDICTION_MARKERS)
+		await expect(assert('0.9.0-dev.116', now, holding(OBJECT_JURISDICTION_GATE_MARKERS))).resolves.toBeUndefined()
+		await expect(assert('0.9.0-dev.116', holding(OBJECT_JURISDICTION_GATE_MARKERS), holding(OBJECT_JURISDICTION_GATE_MARKERS))).rejects.toThrow(
+			`is at or above the object jurisdiction gate ${gate}`,
+		)
+		for (const missing of OBJECT_JURISDICTION_GATE_MARKERS) {
+			await expect(assert('0.9.0-dev.116', now, holding(OBJECT_JURISDICTION_GATE_MARKERS.filter((marker) => marker !== missing)))).rejects.toThrow(
+				`the object jurisdiction gate ${gate} names a release already tagged without the objects of a jurisdiction`,
+			)
+		}
 	})
 })
 

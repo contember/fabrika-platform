@@ -14,6 +14,7 @@ import { compileContract } from '../contract/compile'
 import { kitContractDigest } from '../testing/kit'
 import { tables } from './cloudflare-fixture/src/db/tables'
 import { vocabulary } from './cloudflare-fixture/src/vocabulary'
+import { liveContract, liveTables } from './fixtures/live-app'
 
 const app = defineApp(vocabulary, tables)
 
@@ -66,8 +67,9 @@ function writerOf(kit: ReturnType<typeof testKit<typeof contract>>) {
 
 describe('a later test kit of the same application', () => {
 	test("the kit's digest is the contract digest, taken natively", () => {
-		const artifact = compileContract(contract, tables)
-		expect(kitContractDigest(artifact)).toBe(contractDigest(artifact))
+		for (const artifact of [compileContract(contract, tables), compileContract(liveContract, liveTables)]) {
+			expect(kitContractDigest(artifact)).toBe(contractDigest(artifact))
+		}
 	})
 
 	test('boots on the compiled contract and a fresh database, and the earlier kit refuses from then on', async () => {

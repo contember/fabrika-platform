@@ -34,6 +34,7 @@ import {
 	unknownOptions,
 	type WebhookMountDeclaration,
 } from './declaration'
+import { ContractError } from './problems'
 import type { TokenPurposes } from './token'
 
 export type Path = `/${string}`
@@ -146,7 +147,7 @@ export interface RelationDef<D extends string> {
 }
 
 export interface Vocabulary<A extends string, D extends string, R extends string>
-	extends Presentation, AppPeople<A>, AppTerminal, AppNotifications, AppDatabase
+	extends Presentation, AppPeople<A>, AppTerminal, AppNotifications, AppRealtime, AppDatabase, AppMarkedActions
 {
 	readonly app: string
 	readonly dimensions: { readonly [K in D]: DimensionDef<A, D, R> }
@@ -155,10 +156,95 @@ export interface Vocabulary<A extends string, D extends string, R extends string
 	readonly relations?: { readonly [name: string]: RelationDef<D> }
 }
 
-/** The actions that manage and list the application's own people. */
+/**
+ * An action held through a relation only (ADR-0103): a role gives it through `via`, so a person holds it where a row names
+ * them, and no direct grant carries it, the built-in `admin` included. A cron job may hold it, as its approval says.
+ */
+export interface RelationOnlyAction {
+	/** What IAM and the approval show for the action, as the plain text of any other action is. */
+	readonly label: string
+	readonly held: 'relation'
+	readonly consent?: 'explicit'
+}
+
+/**
+ * An action a person has to allow by name before an agent acting for them holds it (ADR-0109). The device page shows it
+ * unchecked, and a grant that names no action does not hold it. The person's own use of the application is not affected.
+ */
+export interface ConsentAction {
+	readonly label: string
+	readonly consent: 'explicit'
+	readonly held?: 'relation'
+}
+
+/** An action as the vocabulary writes it: its description, or `{ label }` with `held: 'relation'`, `consent: 'explicit'` or both. */
+export type ActionDef = string | RelationOnlyAction | ConsentAction
+
+/** The names of the actions declared `held: 'relation'`, as `defineVocabulary` keeps them beside every action's text. */
+export interface AppRelationActions {
+	readonly relationActions?: readonly string[]
+}
+
+/** The names of the marked actions, those declared `consent: 'explicit'` with them. */
+export interface AppMarkedActions extends AppRelationActions {
+	readonly consentActions?: readonly string[]
+}
+
+/** The actions an application writes, as the vocabulary keeps them: each one's text, and the names of the marked ones. */
+export function actionsOf<A extends string>(
+	vocabulary: AppMarkedActions & { readonly actions: { readonly [K in A]: ActionDef } },
+): AppMarkedActions & { readonly actions: { readonly [K in A]: string } } {
+	const texts: { [K in A]: ActionDef } = { ...vocabulary.actions }
+	const relationActions = [...(vocabulary.relationActions ?? [])]
+	const consentActions = [...(vocabulary.consentActions ?? [])]
+	for (const action in texts) {
+		const declared = texts[action]
+		if (typeof declared === 'string') continue
+		if (!isMarked(declared)) {
+			throw new ContractError([
+				`action '${action}': ${
+					JSON.stringify(declared)
+				} is no action (allowed: '<description>', or { label: '<description>' } with held: 'relation', consent: 'explicit' or both)`,
+			])
+		}
+		texts[action] = declared.label
+		if (declared.held !== undefined) relationActions.push(action)
+		if (declared.consent !== undefined) consentActions.push(action)
+	}
+	if (!areTexts(texts)) {
+		throw new ContractError(['actions: an action is its description, or { label, held, consent }'])
+	}
+	return {
+		actions: texts,
+		...(relationActions.length === 0 ? {} : { relationActions: relationActions.sort() }),
+		...(consentActions.length === 0 ? {} : { consentActions: consentActions.sort() }),
+	}
+}
+
+/** Whether an object an application wrote is a marked action: only the fields there are, and at least one mark. */
+function isMarked(declared: RelationOnlyAction | ConsentAction): boolean {
+	const allowed: Readonly<Record<string, (value: unknown) => boolean>> = {
+		label: (value) => typeof value === 'string',
+		held: (value) => value === 'relation',
+		consent: (value) => value === 'explicit',
+	}
+	const fields = Object.entries(declared)
+	return Object.hasOwn(declared, 'label') && fields.length > 1 && fields.every(([field, value]) => allowed[field]?.(value) === true)
+}
+
+function areTexts<A extends string>(actions: { readonly [K in A]: ActionDef }): actions is { readonly [K in A]: string } {
+	return Object.values(actions).every((action) => typeof action === 'string')
+}
+
+/** The actions that manage and list the application's own people, and the one that signs them out. */
 export interface AppMembers<A extends string> {
 	readonly manage: A
 	readonly list: A
+	/**
+	 * Whose global holder may sign another of the application's people out of the whole installation, through a mutation
+	 * that declares `signsOut: 'members'` (ADR-0104 §6). Left out, everybody signs only themselves out.
+	 */
+	readonly signOut?: A
 }
 
 /**
@@ -175,7 +261,13 @@ export interface AppPeople<A extends string> {
 /** A vocabulary's people fields, copied one by one: each exists only when declared. */
 export function peopleOf<A extends string>(vocabulary: AppPeople<A>): AppPeople<A> {
 	return {
-		...(vocabulary.members === undefined ? {} : { members: { manage: vocabulary.members.manage, list: vocabulary.members.list } }),
+		...(vocabulary.members === undefined ? {} : {
+			members: {
+				manage: vocabulary.members.manage,
+				list: vocabulary.members.list,
+				...(vocabulary.members.signOut === undefined ? {} : { signOut: vocabulary.members.signOut }),
+			},
+		}),
 		...(vocabulary.directory === undefined ? {} : { directory: vocabulary.directory }),
 	}
 }
@@ -211,6 +303,19 @@ export interface AppNotifications {
 /** A vocabulary's notifications declaration, copied: it exists only when declared. */
 export function notificationsOf(vocabulary: AppNotifications): AppNotifications {
 	return vocabulary.notifications === undefined ? {} : { notifications: vocabulary.notifications }
+}
+
+/**
+ * `realtime: true`: an open page of the application learns that something it shows changed (ADR-0105). The framework then
+ * serves the rows of the live connection under `/__fabrika/live`. A reviewed declaration.
+ */
+export interface AppRealtime {
+	readonly realtime?: true
+}
+
+/** A vocabulary's realtime declaration, copied: it exists only when declared. */
+export function realtimeOf(vocabulary: AppRealtime): AppRealtime {
+	return vocabulary.realtime === undefined ? {} : { realtime: vocabulary.realtime }
 }
 
 /**
@@ -641,6 +746,8 @@ function procedure<T extends ProcedureType, I extends InputSchema | null, O exte
 		input: def.input ?? null,
 		output: def.output,
 		access: def.access,
+		// Carried so `buildArtifact` refuses it: a guard its author wrote down must not vanish without a word.
+		...('session' in def && def.session !== undefined ? { session: def.session } : {}),
 		unknownOptions: unknownOptions(def, 'procedure'),
 	}
 }
@@ -734,10 +841,10 @@ export function defineContract<
 	const Dims extends { readonly [K in D]: DimensionDef<NoInfer<A>, NoInfer<D>, NoInfer<R>> },
 	const S extends Surface,
 >(
-	vocabulary: Presentation & AppPeople<NoInfer<A>> & AppTerminal & AppNotifications & AppDatabase & {
+	vocabulary: Presentation & AppPeople<NoInfer<A>> & AppTerminal & AppNotifications & AppRealtime & AppDatabase & AppMarkedActions & {
 		readonly app: string
 		readonly dimensions: Dims & { readonly [K in D]: DimensionDef<NoInfer<A>, NoInfer<D>, NoInfer<R>> }
-		readonly actions: { readonly [K in A]: K extends `${string}*${string}` ? WildcardMessage : string }
+		readonly actions: { readonly [K in A]: K extends `${string}*${string}` ? WildcardMessage : ActionDef }
 		readonly roles: RoleDefs<NoInfer<A>, NoInfer<D>, R>
 	},
 	surface: (c: Kit<A, D, CreatableDimension<Dims>>) => S,
@@ -746,12 +853,13 @@ export function defineContract<
 		vocabulary: {
 			app: vocabulary.app,
 			dimensions: vocabulary.dimensions,
-			actions: vocabulary.actions,
+			...actionsOf<A>(vocabulary),
 			roles: vocabulary.roles,
 			...presentationOf(vocabulary),
 			...peopleOf(vocabulary),
 			...terminalOf(vocabulary),
 			...notificationsOf(vocabulary),
+			...realtimeOf(vocabulary),
 			...databaseOf(vocabulary),
 		},
 		dimensions: vocabulary.dimensions,

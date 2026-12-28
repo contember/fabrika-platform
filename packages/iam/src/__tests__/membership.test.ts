@@ -693,7 +693,7 @@ describe('members.list', () => {
 		const parent = await f.repositories.sessions.createSession({
 			tokenHash: 'editor-iam-session',
 			principalId: editor.id,
-			authenticationMethod: 'password',
+			idpSub: 'editor-sub',
 			expiresAt: unixNow() + 3600,
 		})
 		const { code } = await issueAuthCode(f.services, {

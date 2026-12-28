@@ -3,8 +3,11 @@ import { CONTROL_ACTIONS, CONTROL_APP_ID, CONTROL_SCOPES } from '@fabrika/contro
 import { OPERATIONS_ACTIONS } from '@fabrika/operations-contract/access'
 import {
 	type CloudflareAppConfig,
+	createCloudflareDeployer,
 	D1Database,
+	defaultCloudflareCollaborators,
 	EmailService,
+	generateWranglerConfigs,
 	NO_IMPORTABLE_ENV_FLAG,
 	NO_PROCESS_ENV_FLAG,
 	proxyManifestJson,
@@ -16,7 +19,8 @@ import {
 } from '@fabrika/provider-cloudflare'
 import { parseProxyManifestJson } from '@fabrika/proxy-core/manifest'
 import { beforeAll, describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type {
 	buildControlWorker as BuildControlWorker,
@@ -327,6 +331,60 @@ describe('defineApp(control config)', () => {
 		expect(skill.version).toBe(readAppAgentSkill().version)
 		expect(skill.references.map((reference) => reference.topic)).toEqual(readAppAgentSkill().references.map((reference) => reference.topic))
 		expect(readFileSync(join(import.meta.dir, '..', 'index.ts'), 'utf8')).toContain(`declare const ${APP_AGENT_SKILL_DEFINE}: string`)
+	})
+
+	test("the installation's data jurisdiction is baked into the bundle, beside the skill, and Control's own graph is held to it", async () => {
+		const directory = mkdtempSync(join(tmpdir(), 'fabrika-control-jurisdiction-'))
+		const file = join(directory, 'data-jurisdiction.json')
+		writeFileSync(file, '{"jurisdiction":"eu"}')
+		const named = { FABRIKA_IAM_ISSUER: ISSUER, FABRIKA_DATA_JURISDICTION_FILE: file }
+		const build = (env: string, more: Record<string, string> = {}) =>
+			application(withEnvironment({ ...named, ...more }, () => buildControlWorker({ env, domain: 'control.test.example.com' })))
+		try {
+			const baked = build('prod').options.define?.['__FABRIKA_DATA_JURISDICTION__']
+			expect(JSON.parse(JSON.parse(baked ?? 'null'))).toEqual({ jurisdiction: 'eu', exceptions: [] })
+			expect(readFileSync(join(import.meta.dir, '..', 'platform-cf.ts'), 'utf8')).toContain('declare const __FABRIKA_DATA_JURISDICTION__: string')
+			expect(Object.keys(build('prod', { FABRIKA_PLATFORM_MCP_AUTHORING: 'on' }).options.define ?? {}).sort()).toEqual([
+				APP_AGENT_SKILL_DEFINE,
+				'__FABRIKA_DATA_JURISDICTION__',
+			])
+			expect(build('local').options.define).toBeUndefined()
+
+			const generated: string[] = []
+			const proxy = withEnvironment(named, () => buildControlWorker({ env: 'prod', domain: 'control.test.example.com' }))
+			const result = await createCloudflareDeployer({
+				accountId: 'acc',
+				apiToken: 'token',
+				platformResources: 'allow',
+				dataJurisdiction: { jurisdiction: 'eu', exceptions: [] },
+				collaborators: {
+					...defaultCloudflareCollaborators,
+					loadConfig: () => Promise.resolve({ config: { ...config, resources: () => proxy }, cwd: directory }),
+					provision: async (input) => {
+						if (input.definition === undefined) throw new Error('nothing to provision')
+						const { configs, resources } = await generateWranglerConfigs(input.definition, input.env)
+						generated.push(...resources.flatMap(({ kind, jurisdiction }) => kind === 'worker' ? [] : [`${kind}:${jurisdiction}`]))
+						return { wranglerConfigs: [...configs], wranglerConfig: configs[0]?.config ?? {} }
+					},
+				},
+			})({
+				appId: config.id,
+				env: 'prod',
+				domain: 'control.test.example.com',
+				cwd: directory,
+				configPath: 'fabrika.config.ts',
+				secrets: Object.fromEntries((config.pipeline?.secrets ?? []).map((name) => [name, 'dummy'])),
+				vars: {},
+				managedEnvironment: {},
+				dryRun: true,
+				signal: new AbortController().signal,
+				log: () => {},
+			})
+			expect(result.steps.filter((step) => step.status === 'failed')).toEqual([])
+			expect(generated.sort()).toEqual(['d1_database:eu', 'queue:eu', 'queue:eu', 'r2_bucket:eu', 'r2_bucket:eu'])
+		} finally {
+			rmSync(directory, { recursive: true, force: true })
+		}
 	})
 
 	test('MCP authoring is off unset and off, and locally whatever the switch says; on without a console domain refuses', () => {

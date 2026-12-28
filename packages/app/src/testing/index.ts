@@ -3,7 +3,7 @@
 import { refuseInProduction } from '@fabrika/db/production'
 
 refuseInProduction('@fabrika/app/testing')
-export type { IamMembershipRpc } from '@fabrika/auth-core'
+export type { IamMembershipRpc, IamSignOutRpc } from '@fabrika/auth-core'
 export { type MemoryEmail, MemoryEmailSender, type MemoryHandoff } from '@fabrika/email/memory'
 export type { FileScanner } from '../files/scan'
 export type { ChallengeFetch } from '../implement/challenge'
@@ -26,6 +26,7 @@ export type {
 export { passingChallenge } from './challenge'
 export {
 	DEV_OUTBOX_ORIGIN,
+	type DevCronJob,
 	type DevKit,
 	devKit,
 	type DevLink,
@@ -39,6 +40,7 @@ export {
 } from './dev'
 export {
 	type JobName,
+	type KickedRuns,
 	TEST_ENVIRONMENT,
 	TEST_ISSUER,
 	TEST_PUSH_KEY,
@@ -49,6 +51,7 @@ export {
 	testKit,
 	type TestKitOptions,
 } from './kit'
-export type { SentInvitation, TestMembership } from './membership'
+export type { TestLive, TestLiveEnd, TestLivePage, TestLivePoll } from './live'
+export type { SentInvitation, TestMembership, TestSignOuts } from './membership'
 export { statusOf } from './status'
 export type { TestIdentification, TestIdentificationState } from './terminals'

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, type DeviceAuthorizationReceipt } from '../../lib/api'
 import { builderRequestError, pairingFailure, revokeBuilderConnection } from '../../lib/builder-authorization'
+import { tableFrame } from '../../lib/table-frame'
 import { Status } from '../Status'
 
 export function OwnBuilderConnections() {
@@ -57,7 +58,7 @@ export function OwnBuilderConnections() {
 			{busy && <p role="status">Loading or updating connections…</p>}
 			{loaded && items.length === 0 && <p className="empty">No issued builder connections.</p>}
 			{items.length > 0 && (
-				<div className="table-wrap">
+				<div className="table-wrap" ref={tableFrame}>
 					<table>
 						<thead>
 							<tr>

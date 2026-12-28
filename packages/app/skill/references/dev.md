@@ -52,10 +52,33 @@ export default seed
   them for a membership role.
 - Check every call the seed makes: an endpoint that refuses answers a status, and the seed goes on without its data.
   Throw when one does: a seed that throws stops `app dev` and prints its error with the stack.
-- `dev.runJob('<job>')` runs a cron job from the seed (`app dev` runs none on its schedule). A job's `ctx.links` works:
+- `dev.runJob('<job>')` runs a cron job from the seed, before the schedules start (`Cron jobs` below). A job's `ctx.links` works:
   the stand-in IAM takes the job's own key. What a request's 5xx or a job attempt threw is printed with its stack, here
   only, after the log line that names its code and reason: your handler's own error, or a framework refusal with its
   own message (a refused `ctx.sql` names its line).
+
+## Cron jobs
+
+Once the seed is done, every `c.cron` job runs in the minute its schedule names, in UTC, as `dev.runJob` runs it: under
+its lease, with its own key and the same `ctx`. `ctx.kick` starts its job at once, as deployed.
+
+```sh
+fabrika app dev                    # every cron job on its schedule
+fabrika app dev --cron=mail_sync   # that job only; repeat it for more
+fabrika app dev --no-cron          # none: only the seed and a kick start a job
+```
+
+- One run of a job at a time: a minute that comes while the last run is still going is skipped. At most two jobs run at
+  once; another one due waits for a place until its minute ends.
+- A minute the machine slept through does not come back.
+- Each run prints one line, `cron mail_sync ok 1.2 s`; a job of every minute stops printing its successes after three in
+  a row. A run that fails prints its stack too, and the server goes on.
+- `Ctrl-C` waits up to five seconds for running jobs, then cancels them (`ctx.signal`). The command ends within six
+  seconds, whatever still runs. With `--no-cron` it waits for none.
+- A job calls the outside services its variables name whenever its minute comes: put stand-in values in `dev/dev.env`,
+  which win over real ones in your shell.
+- The framework's own file jobs do not run: `app dev` has no scanner, so a file of a `scan: true` kind stays
+  quarantined.
 
 ## Outside the application
 
@@ -107,5 +130,4 @@ ARCHIVE_KEY=dev
   is the invited person from then on. A job's message and an invitation's e-mail open at `/__fabrika/dev/mail/<id>`.
 - The choice stays in a cookie the application never sees. The data is gone when the command stops.
 - It serves this machine only (`--host` is a loopback address, `--port=0` picks a free port), answers no request
-  addressed to another host name, and runs no cron job on its schedule: the seed runs one with `dev.runJob`, a test with `kit.runJob`. A mutation's
-  `ctx.kick` still starts its job, as deployed.
+  addressed to another host name.

@@ -21,9 +21,11 @@ import { GitHubConnectionWebhookSecretProvider } from './github/connections/webh
 import type { CommitSource } from './github/source/commit-files'
 import { ConnectionWebhookVerifier, type PushWebhookVerifier } from './github/triggers/push-event'
 import { controlPublicOrigin } from './iam'
+import { iamFeatures, type IamFeaturesPort } from './iam-features'
 import { iamProvisioningClient } from './iam-provisioning'
 import { iamAdminSchema, type IamSchemaPort } from './iam-schema'
 import { iamBrandSource, type InstallationBrandSource } from './installation-brand'
+import { type LiveKeysPort, VaultLiveKeys } from './live-keys'
 import type { MailRelay } from './mail-relay/queue'
 import { iamMembershipKeyIssuer, type MembershipTransportPort, VaultMembershipTransport } from './membership-transport'
 import {
@@ -127,18 +129,26 @@ export async function buildRunDeps(env: Env, provider: ControlProvider): Promise
 		...platformTransportDeps(env),
 		...tokenKeyDeps(env),
 		...pushKeyDeps(env),
+		...liveKeyDeps(env),
 		...opsKeyDeps(env),
 		// A deploy that brings a migration asks the object first (ADR-0069 §3); without the channel it never deploys.
 		...(opsTransport === undefined ? {} : { ops: opsTransport }),
 	}
 }
 
-/** A succeeded run's schema goes to IAM at the installation's issuer; an installation that names none writes no schema. */
-export function iamSchemaDeps(env: Env): { iamSchema?: IamSchemaPort } {
+/**
+ * A succeeded run's schema goes to IAM at the installation's issuer; an installation that names none writes no schema.
+ * With the provisioning key a deploy also asks that IAM what it does, before it publishes a version that needs it.
+ */
+export function iamSchemaDeps(
+	env: Pick<Env, 'FABRIKA_IAM_ISSUER' | 'FABRIKA_IAM_PROVISIONING_KEY'>,
+): { iamSchema?: IamSchemaPort; iamFeatures?: IamFeaturesPort } {
 	const origin = env.FABRIKA_IAM_ISSUER?.trim() ?? ''
 	if (origin === '') return {}
 	const provisioningKey = env.FABRIKA_IAM_PROVISIONING_KEY?.trim() ?? ''
-	return { iamSchema: iamAdminSchema({ origin, ...(provisioningKey === '' ? {} : { provisioningKey }) }) }
+	if (provisioningKey !== '') return { iamSchema: iamAdminSchema({ origin, provisioningKey }), iamFeatures: iamFeatures({ origin, provisioningKey }) }
+	const read = () => Promise.reject(new Error('this Control holds no FABRIKA_IAM_PROVISIONING_KEY'))
+	return { iamSchema: iamAdminSchema({ origin }), iamFeatures: { read } }
 }
 
 /** The token keys live in the vault, so an installation without one keeps none, and a contract with a purpose does not deploy. */
@@ -149,6 +159,11 @@ export function tokenKeyDeps(env: Env): { tokenKeys?: TokenKeysPort } {
 /** The push keys live in the vault too, so a contract that notifies does not deploy on an installation without one. */
 export function pushKeyDeps(env: Env): { pushKeys?: PushKeysPort } {
 	return env.FABRIKA_CONTROL_VAULT_KEY === undefined ? {} : { pushKeys: new VaultPushKeys(repositories(env).pushKeys, () => vault(env)) }
+}
+
+/** The keys of live connections live in the vault too, so a contract that has them does not deploy on an installation without one. */
+export function liveKeyDeps(env: Env): { liveKeys?: LiveKeysPort } {
+	return env.FABRIKA_CONTROL_VAULT_KEY === undefined ? {} : { liveKeys: new VaultLiveKeys(repositories(env).liveKeys, () => vault(env)) }
 }
 
 /** The ops keys live in the vault, so an installation without one keeps none, and a deploy at a gated release fails. */

@@ -38,7 +38,9 @@ export const vocabulary = defineVocabulary({
   one org. A grant on a container reaches everything inside it. A top-level dimension (`org`) is the value IAM grants
   roles in; no table needs to own it.
 - An **action** is an exact name; a role lists actions and there is no `*`. Give an operation that only some roles
-  may do its own action (`tasks.assign`).
+  may do its own action (`tasks.assign`). An action is a text, or `{ label, held: 'relation' }`
+  (`references/relations.md`), or `{ label: 'Read finances', consent: 'explicit' }`: a person's agent holds that one only
+  when the person allowed it by name (`references/endpoint.md`).
 - A **membership role** (`member: { scope, assignableBy }`) is granted in one value of `scope`. `assignableBy` names
   who may give it there: a membership role of the same `scope`, held in that value, or a role with no `member`, which
   IAM grants app-wide (`staff`), held globally. Holding the role is not enough: IAM also requires `members.manage` and
@@ -58,14 +60,16 @@ export const vocabulary = defineVocabulary({
   language. It picks words only and is never a credential. Without `displayName` the sign-in and password pages and mails name no application, and an invitation
   names it by its id (`tasks@prod`). The approver sees each change.
 - `mail` beside them words IAM's e-mails in the application's own way: per message (`invitation`, `enrollment`,
-  `reset`) and language, a one-line `subject` and a plain `text` with `{{name}}` placeholders, for example
+  `reset`, `signIn`) and language, a one-line `subject` and a plain `text` with `{{name}}` placeholders, for example
   `mail: { reset: { cs: { subject: 'Nové heslo do {{displayName}}', text: 'Heslo si nastavíte zde:\n{{actionUrl}}' } } }`.
   The text must hold `{{actionUrl}}`, the one-time link IAM builds, and the subject must not. Leave only a space or a
   line break on each side of it, no bracket and no full stop. Name no other address, in the subject and the HTML's words
   either: only `{{appUrl}}`, with a path after it if you need one, and an e-mail address. Without `html` IAM writes
   the HTML part itself. Every message fills
   `{{displayName}}`, `{{recipient}}`, `{{actionUrl}}`, `{{appUrl}}` and `{{expiry}}`; an invitation also `{{inviterLabel}}`,
-  `{{companyLabel}}` and `{{message}}`. Another placeholder is refused. A message or language without a template is IAM's
+  `{{companyLabel}}` and `{{message}}`. Another placeholder is refused. `signIn`, the message of an installation that
+  signs people in by e-mail, is the exception: its `text` is an introduction of at most 1000 characters, IAM writes the
+  link and the code below it, and it fills `{{displayName}}` alone, without `html`. A message or language without a template is IAM's
   own wording.
 - An `html` beside `subject` and `text` is the message's own HTML body, in a closed subset: `<p>`, `<br>`, `<strong>`,
   `<b>`, `<em>`, `<i>`, `<u>`, `<span>`, `<div>`, `<h1>`–`<h3>`, `<ul>`, `<ol>`, `<li>`, `<blockquote>`, `<hr>` and
@@ -184,7 +188,8 @@ INSERT INTO priorities (code, label, rank) VALUES ('low', 'Low', 1), ('normal', 
   ask before you drop or rename anything. A migration statement that is not known to keep every stored value (it
   drops a table or a column, empties, deletes, updates or upserts rows, changes a column's type, renames, or calls its
   own database code) shows a separate line that says it deletes, overwrites or may change data. That line waits for a
-  person on a protected environment, and the platform backs the database up before the migration runs.
+  person on a protected environment, and the platform backs an environment that holds data up, or records a restore point, before the migration
+  runs.
 
 ## On Cloudflare: SQLite migrations
 
@@ -252,6 +257,9 @@ $$;
 CREATE TRIGGER tasks_done_clears_overdue BEFORE UPDATE ON tasks
 	FOR EACH ROW EXECUTE FUNCTION tasks_done_clears_overdue();
 ```
+
+Names that start with `fabrika_live_` are the framework's own triggers, which it keeps by the table policies. A migration
+neither writes nor drops one.
 
 The platform's build runs `fabrika db codegen --verify` on a database it migrates from scratch; it fails when the
 committed `schema.generated.ts` is stale, or the schema holds database code that no migration declares.
@@ -359,6 +367,21 @@ export const tables = defineTables(vocabulary, columns)({
 - A column has one write action. A state that two actions change is two columns: in `references/public-intake.md` the
   link holder's `candidates.verify` sets `verified_at`, HR's `candidates.review` sets `status`, and `logic.ts` derives
   the stage HR sees from both (`stageOf`).
+- `live` says what open pages hear of the table's changes, in an application with `realtime` (`references/spa.md`). Leave
+  it out: whoever may read a changed row or column is told that it changed, and nobody else is. Six cases need it.
+  `live: { ignore: ['last_opened_at'] }` for a column that changes often and that no page shows; `live: { person:
+  '<column>' }` for rows that others may read but that concern only the person named there; `live: false` for a table no
+  page shows, such as a log; `live: { published: { when: { state: { eq: 'out' } }, columns: ['title'] } }` for what a
+  public or guest page shows of a table its reader may not read, where `when` reads the row alone; `live: { readers:
+  ['<relation>'] }` for rows a view lists (`access`), whose readers are otherwise not told: the view is then asked after
+  every transaction that wrote the table, so declare it for a conversation and not for a list that may be 15 s old;
+  `live: { access: { person: 'principal_id', when: { state: { eq: 'active' } }, columns: ['sections'] } }` for a row that
+  gives its person access through a view or the application's own code: once the row goes, no longer meets `when` or
+  changes one of `columns`, that person's open pages drop what they show. A row of `confers` and the row `caller` reads do
+  it without a word. A row
+  condition that reads another table is not told: its pages read again by the clock. A migration that drops a column the
+  policy still reads fails the deploy (`live_triggers_missing`), and so does one that retypes a column a `when` compares
+  while the policy keeps the old literal (`live_triggers_unfit`).
 - An audit or history table is an ordinary child table that a handler writes in its own transaction:
   `project_exports` logs each export of a project's tasks, so its insert action is the export's read action
   (`references/endpoint.md`). The log of an export across every record is an application table instead
@@ -391,7 +414,8 @@ policy; without one only `ctx.sql` reads it. With one, `ctx.db` reads it like a 
   parent column is null, or names a parent that does not exist or that the capability does not reach, is never read
   through a `Ref` or a `Within`, one of every value included (only `ctx.db.app` lists every row of a view); a chain
   column the view carries does not place a row. The view's SQL decides which parent each row names, and the approver
-  reviews it. `ctx.sql.scope` refuses a `Ref` or a `Within` of a view: read it through `ctx.db`.
+  reviews it. `ctx.sql.scope` reads a view the same way on a `sql: 'read'` site; a `sql: 'write'` site reads it through
+  `ctx.db`.
 - A column of a type the data layer does not read (an array, `numeric` on SQLite) is left out, and every codegen run
   names it. On SQLite an expression has a type only through `CAST(… AS INTEGER | REAL | TEXT)`; on Postgres cast a
   count you want as a number (`count(*)::int4`).

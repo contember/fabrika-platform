@@ -1,4 +1,5 @@
 import {
+	directRelationActions,
 	isReservedScopeType,
 	matchAction,
 	type PermissionEntry,
@@ -48,6 +49,11 @@ export interface ResolutionInputs {
 	 * declared actions but those of its public procedures. Absent, such a grant contributes nothing.
 	 */
 	contractAdmin?: readonly string[]
+	/**
+	 * The application's actions held through a relation only (ADR-0103): an entry of one counts only with a relation's
+	 * scope, whatever grants it. Absent, the application declares none.
+	 */
+	relationActions?: readonly string[]
 }
 
 /**
@@ -107,6 +113,10 @@ export function computeAuthority(inputs: ResolutionInputs, roles: RoleSource): R
 
 	const add = (action: string, scope: Scope | null, source: PermissionSource, until: number | null): void => {
 		if (inputs.exactActions === true && action.includes('*')) {
+			return
+		}
+		// Whatever row names it, `admin` included: an action held through a relation only is held by no grant (ADR-0103).
+		if (directRelationActions([{ action, scope, source }], inputs.relationActions ?? []).length > 0) {
 			return
 		}
 		const scopeKey = scope === null ? '' : `${scope.type}:${scope.value}`
@@ -224,14 +234,35 @@ export type ResolveUserResult =
 export interface UserPrincipalStore {
 	getUserByExternalId(sub: string): Promise<PrincipalRow | null>
 	getUserByEmail(email: string): Promise<PrincipalRow | null>
-	refreshUserLabel(id: string, email: string, audit?: AuditEventInput): Promise<void>
+	/** Returns the `sign_in_revision` the refresh left. */
+	refreshUserLabel(id: string, email: string, audit?: AuditEventInput, passwordStaysFrom?: string | null): Promise<number>
+	disableEmailSignIn(person: Pick<PrincipalRow, 'id' | 'email'>, audit?: AuditEventInput): Promise<void>
 	claimInvitedUser(id: string, sub: string, label: string, audit?: AuditEventInput): Promise<PrincipalRow | null>
 	createUser(sub: string, email: string, audit?: (principalId: string) => AuditEventInput): Promise<PrincipalRow>
 }
 
+/** Why signing in by mail ended without an administrator: the identity provider named a mailbox IAM could not give the person. */
+export const MAILBOX_MOVE_REFUSED = 'mailbox_move_refused'
+
 /** The record of a change a login made to its own principal: by the principal, about it, with no email in it. */
-function loginEvent(requestId: string, client: RequestClient, principalId: string, action: string): AuditEventInput {
-	return { requestId, client, principalId, principalLabel: principalId, app: 'propustka', action, resourceType: 'principal', resourceId: principalId }
+function loginEvent(
+	requestId: string,
+	client: RequestClient,
+	principalId: string,
+	action: string,
+	metadata?: Record<string, unknown>,
+): AuditEventInput {
+	return {
+		requestId,
+		client,
+		principalId,
+		principalLabel: principalId,
+		app: 'propustka',
+		action,
+		resourceType: 'principal',
+		resourceId: principalId,
+		...(metadata === undefined ? {} : { metadata }),
+	}
 }
 
 /**
@@ -246,8 +277,10 @@ function loginEvent(requestId: string, client: RequestClient, principalId: strin
  * for `Bob@Example.com` is claimed by an IdP that says `bob@example.com` instead of lazy-creating a
  * second principal and stranding every grant on the first.
  *
- * Every write records itself in its own transaction, under the login's `requestId` and `client`: a creation, a claim, and
- * a refresh of the mailbox the IdP now reports.
+ * Every write records itself in its own transaction, under the login's `requestId` and `client`: a creation, a claim, a
+ * refresh of the mailbox the IdP now reports, and the end of signing in by mail when another principal holds that mailbox.
+ * The refresh ends the person's other ways in (`mailboxMoveChanges`). An administrator `bootstrapAdmins` names by both
+ * addresses keeps the password, the way in while the IdP is down.
  */
 export async function resolveUserPrincipal(
 	db: UserPrincipalStore,
@@ -255,6 +288,7 @@ export async function resolveUserPrincipal(
 	email: string,
 	requestId: string,
 	client: RequestClient,
+	bootstrapAdmins: ReadonlySet<string> = new Set(),
 ): Promise<ResolveUserResult> {
 	const mailbox = normalizeEmailIdentity(email)
 	// 1. By sub — a returning user. Refresh mailbox/label if the token's email changed.
@@ -268,17 +302,37 @@ export async function resolveUserPrincipal(
 		}
 		if (bySub.email !== mailbox || bySub.label !== email) {
 			try {
-				await db.refreshUserLabel(bySub.id, email, loginEvent(requestId, client, bySub.id, 'iam.principal.refresh'))
+				const mailboxMoved = bySub.email !== mailbox
+				const passwordStaysFrom = bootstrapAdmins.has(mailbox) && bySub.email !== null && bootstrapAdmins.has(bySub.email) ? bySub.email : null
+				const signInRevision = await db.refreshUserLabel(
+					bySub.id,
+					email,
+					loginEvent(requestId, client, bySub.id, 'iam.principal.refresh', { mailboxMoved }),
+					passwordStaysFrom,
+				)
+				return { ok: true, principal: { ...bySub, email: mailbox, label: email, sign_in_revision: signInRevision } }
 			} catch (err) {
+				// Nobody holds the new mailbox, so the move itself failed. It also ends what the old mailbox opened by e-mail
+				// (ADR-0102), so this login must not go on without it.
+				const holder = await db.getUserByEmail(mailbox)
+				if (holder === null) throw err
 				// Non-fatal: the new token email may collide with another principal's
 				// unique-email row. This user is already a known principal by sub, so a
 				// cosmetic label refresh must never lock them out — keep serving the
 				// existing identity (its current email/label) and skip the refresh.
+				if (holder.id !== bySub.id) {
+					// The IdP no longer vouches for the mailbox they keep, so what it opened by e-mail ends as with a move, or this
+					// login fails.
+					await db.disableEmailSignIn(
+						bySub,
+						loginEvent(requestId, client, bySub.id, 'iam.email_sign_in.disable', { cause: MAILBOX_MOVE_REFUSED }),
+					)
+				}
 				logWarn(`refreshUserLabel skipped for principal ${bySub.id} (its new mailbox collides with another principal)`, err)
 				return { ok: true, principal: bySub }
 			}
 		}
-		return { ok: true, principal: { ...bySub, email: mailbox, label: email } }
+		return { ok: true, principal: bySub }
 	}
 
 	// 2. Match the verified email.
@@ -418,5 +472,6 @@ export async function resolveAuthorityAt(
 	const personAdmin = exactActions && principal.type === 'user' && principal.affiliation === 'internal'
 		&& grants.some((grant) => grant.role_key === ADMIN_ROLE_KEY && grant.app === app)
 	const contractAdmin = personAdmin ? await services.repositories.appSchema.listContractAdminActions(app) : undefined
-	return computeAuthority({ app, grants, isBootstrapAdmin, affiliation: principal.affiliation, exactActions, contractAdmin }, roles)
+	const relationActions = exactActions ? await services.repositories.appSchema.listRelationActions(app) : []
+	return computeAuthority({ app, grants, isBootstrapAdmin, affiliation: principal.affiliation, exactActions, contractAdmin, relationActions }, roles)
 }

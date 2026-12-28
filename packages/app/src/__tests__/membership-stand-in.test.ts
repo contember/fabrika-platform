@@ -3,6 +3,7 @@
 
 import { defineContract } from '@fabrika/app/contract'
 import {
+	type ContractArtifact,
 	DELEGATION_GRANT_TTL_SECONDS,
 	MAX_INVITATION_EMAIL_LENGTH,
 	MAX_LINK_CHAIN_LENGTH,
@@ -188,6 +189,26 @@ describe('the stand-in assigns and revokes under members.manage, assignableBy an
 		expect(await assign(membership, owner, ACME, 'editor', { principalId: 'partner' })).toMatchObject({ ok: false, reason: 'invalid_request' })
 	})
 
+	test('an assigner needs every action of the role but one held through a relation only, which nobody could hold to assign it', async () => {
+		const editorVia = (action: string): ContractArtifact => ({
+			...artifact,
+			actions: { ...artifact.actions, 'notes.private': 'Read the own drafts', 'notes.audit': 'Audit' },
+			relationActions: ['notes.private'],
+			relations: { author: { dimension: 'note' } },
+			roles: {
+				...artifact.roles,
+				editor: { grants: artifact.roles['editor']?.grants ?? [], member: { scope: 'workspace', assignableBy: ['owner'] }, via: { author: [action] } },
+			},
+		})
+		const callers = callersOf([
+			{ caller: owner, memberships: [{ role: 'owner', scope: ACME }] },
+			{ caller: starter, memberships: [] },
+		])
+		const assigning = (action: string) => assign(kitMembership(editorVia(action), callers), owner, ACME, 'editor', { principalId: 'starter' })
+		expect(await assigning('notes.private')).toMatchObject({ ok: true, assigned: { principalId: 'starter', role: 'editor' } })
+		expect(await assigning('notes.audit')).toEqual({ ok: false, reason: 'not_allowed' })
+	})
+
 	test('members.manage counts in the value itself; a holder of it without an assigning role is not_allowed', async () => {
 		const membership = standIn()
 		expect(await assign(membership, owner, OTHER, 'editor')).toEqual({ ok: false, reason: 'not_allowed' })
@@ -235,8 +256,8 @@ describe('the stand-in issues a share link for a holder of issuedBy and every gr
 
 describe("a job's link operations, under its own workload key or token", () => {
 	const at = Math.floor(Date.now() / 1000)
-	const sharing = { id: 'job-share', actions: ['notes.read', 'notes.share'], issues: 'shared' }
-	const silent = { id: 'job-silent', actions: ['notes.read', 'notes.share'], issues: null }
+	const sharing = { id: 'job-share', actions: ['notes.read', 'notes.share'], issues: 'shared', finishesSignOuts: false }
+	const silent = { id: 'job-silent', actions: ['notes.read', 'notes.share'], issues: null, finishesSignOuts: false }
 	const jobs = new Map<string, JobCredential>([
 		['px_job_share', { job: sharing, expiresAt: null }],
 		['token-share', { job: sharing, expiresAt: at + 60 }],
