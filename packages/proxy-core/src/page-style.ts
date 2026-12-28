@@ -3,10 +3,10 @@ import type { BrandImage, InstallationBrand } from './brand'
 /**
  * The one stylesheet of every page fabrika renders outside the console and an application's own interface: IAM's
  * sign-in, account, invitation and consent pages, Control's GitHub handoff, and the proxy's error pages (`./pages`).
- * Each page is the console's welcome (`packages/dashboard/src/styles.css`, `.welcome`) set for a page that stands alone:
- * one panel in the middle of the window, the page's own words at the left, the fabrika mark drawn large on the
- * blueprint grid at the right, and fabrika named once, quietly, in a footer under it. Unlike the console's welcome the
- * panel follows the scheme: a plate on the floor in light, the welcome's dark panel in dark. Buttons are the console's:
+ * Each page fills the window: the mark and the page's own words at the left on the floor, a navy wall with a door in it
+ * at the right (`doorArt`), and fabrika named once, quietly, in a footer. The wall is navy in both
+ * schemes, because the door's light reads only against a dark wall; what follows the scheme is the side a person reads
+ * and types on. On a narrow window the words come first and the wall takes what is left under them. Buttons are the console's:
  * outlined, and the brand blue fills only the page's one constructive step, the first button of a form or of its `.actions` row.
  * `pageBody` writes the frame, so every page has the same one; the account page, which a person works on, takes
  * `WORKSPACE_STYLE` after this one and `workspaceBody` instead. `page-style.test.ts` fails when a token here drifts from
@@ -23,66 +23,66 @@ import type { BrandImage, InstallationBrand } from './brand'
 export const PAGE_STYLE = `
 :root {
 	color-scheme: light dark;
-	--floor: #f6f7f9;
-	--panel: #ffffff;
-	--panel-rule: rgba(14, 20, 32, 0.1);
-	--art-rule: rgba(14, 20, 32, 0.08);
-	--logo: #2544c2;
-	--recess: #f1f3f6;
-	--tile: rgba(14, 20, 32, 0.045);
+	--navy: #172e72;
+	--mist: #c0cbe3;
+	--floor: #f8f9fc;
+	--logo: #2844c5;
+	--recess: #f3f4fa;
+	--plate: #ffffff;
 	--plate-raised: #ffffff;
-	--rule-soft: rgba(14, 20, 32, 0.05);
-	--rule: rgba(14, 20, 32, 0.1);
-	--rule-strong: rgba(14, 20, 32, 0.18);
+	--rule-soft: rgba(30, 33, 48, 0.08);
+	--rule: rgba(30, 33, 48, 0.13);
+	--rule-strong: rgba(30, 33, 48, 0.28);
 	--control: #ffffff;
-	--control-rule: rgba(14, 20, 32, 0.16);
-	--control-hover: #f2f4f7;
-	--ink: #0e1117;
-	--ink-2: #343d4a;
-	--ink-3: #4b5563;
-	--ink-4: #596372;
-	--engrave: #4b5563;
-	--brand: #2544c2;
-	--brand-hover: #1e389f;
+	--control-rule: rgba(30, 33, 48, 0.26);
+	--field-rule: rgba(30, 33, 48, 0.51);
+	--control-hover: #f3f4fa;
+	--ink: #090a0f;
+	--ink-2: #3e404d;
+	--ink-3: #5d5f6a;
+	--ink-4: #666872;
+	--engrave: #5d5f6a;
+	--brand: #2844c5;
+	--brand-hover: #223aa4;
 	--brand-on: #ffffff;
-	--blueprint: #2544c2;
-	--blueprint-hover: #1e369b;
-	--blueprint-wash: rgba(37, 68, 194, 0.07);
-	--rule-focus: rgba(37, 68, 194, 0.28);
+	--blueprint: #2844c5;
+	--blueprint-hover: #2238a1;
+	--blueprint-wash: rgba(40, 68, 197, 0.08);
+	--rule-focus: rgba(40, 68, 197, 0.26);
 	--lamp-stop: #bf2f2f;
 	--wash-stop: rgba(191, 47, 47, 0.09);
 	--rule-stop: rgba(191, 47, 47, 0.45);
-	--r-1: 4px;
-	--r-2: 6px;
+	--r-0: 4px;
+	--r-1: 6px;
+	--r-2: 8px;
+	--r-wall: 24px;
 	--font-ui: 'IBM Plex Sans Variable', 'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
 	--font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 @media (prefers-color-scheme: dark) {
 	:root {
-		--floor: #080a0d;
-		--panel: #080a0d;
-		--panel-rule: rgba(255, 255, 255, 0.08);
-		--art-rule: rgba(255, 255, 255, 0.08);
-		--logo: #e6e9ee;
-		--recess: #0a0d11;
-		--tile: #15191f;
-		--plate-raised: #1b2027;
-		--rule-soft: rgba(255, 255, 255, 0.055);
-		--rule: rgba(255, 255, 255, 0.1);
-		--rule-strong: rgba(255, 255, 255, 0.18);
-		--control: #11151a;
-		--control-rule: rgba(255, 255, 255, 0.15);
-		--control-hover: #1b2027;
-		--ink: #f1f3f6;
-		--ink-2: #b0b2b8;
-		--ink-3: #85878e;
-		--ink-4: #5c5e64;
-		--engrave: #8b8d94;
-		--blueprint: #9dabe4;
-		--blueprint-hover: #bec7ed;
-		--blueprint-wash: rgba(37, 68, 194, 0.16);
-		--rule-focus: rgba(37, 68, 194, 0.45);
+		--floor: #090a0f;
+		--logo: #ffffff;
+		--recess: #13151c;
+		--plate: #0d0f15;
+		--plate-raised: #161820;
+		--rule-soft: rgba(238, 240, 250, 0.08);
+		--rule: rgba(238, 240, 250, 0.14);
+		--rule-strong: rgba(238, 240, 250, 0.3);
+		--control: #12141b;
+		--control-rule: rgba(238, 240, 250, 0.26);
+		--field-rule: rgba(238, 240, 250, 0.38);
+		--control-hover: #1a1c25;
+		--ink: #eef0fa;
+		--ink-2: #c0c2cb;
+		--ink-3: #9ea0a8;
+		--ink-4: #92949c;
+		--engrave: #9ea0a8;
+		--blueprint: #8293dd;
+		--blueprint-hover: #a9b4e8;
+		--blueprint-wash: rgba(130, 147, 221, 0.16);
+		--rule-focus: rgba(130, 147, 221, 0.4);
 		--lamp-stop: #f4736f;
 		--wash-stop: rgba(244, 115, 111, 0.14);
 		--rule-stop: rgba(244, 115, 111, 0.45);
@@ -102,14 +102,14 @@ html {
 	text-size-adjust: 100%;
 }
 
-/* The panel and its footer, together in the middle of the window; a page taller than the window grows down. */
+/* The page and its footer fill the window; a page taller than the window grows down. */
 body {
 	display: grid;
-	align-content: center;
+	grid-template-rows: 1fr auto;
 	min-height: 100vh;
 	min-height: 100dvh;
 	margin: 0;
-	padding: 3rem 1rem;
+	padding: 1rem;
 	background: var(--floor);
 	color: var(--ink);
 	font: 400 0.875rem/1.5 var(--font-ui);
@@ -124,55 +124,198 @@ body {
 
 main {
 	display: grid;
-	grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-	gap: 2.5rem;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 	width: 100%;
-	max-width: 60rem;
-	margin: 0 auto;
-	padding: 2.75rem;
-	background: var(--panel);
-	border: 1px solid var(--panel-rule);
-	border-radius: var(--r-2);
+	margin: 0;
 	color: var(--ink-2);
 	overflow-wrap: anywhere;
 }
 
 .copy {
+	width: 100%;
 	min-width: 0;
-	align-self: center;
+	max-width: 34rem;
+	margin: auto;
+	padding: 2.5rem 3rem;
 }
 
 .copy > :last-child {
 	margin-bottom: 0;
 }
 
-/* The mark on the grid of the console's welcome, in the brand blue on both panels. */
-.art {
-	display: grid;
-	place-items: center;
-	min-height: 15rem;
-	color: var(--brand);
-	background-image:
-		linear-gradient(var(--art-rule) 1px, transparent 1px),
-		linear-gradient(90deg, var(--art-rule) 1px, transparent 1px);
-	background-size: 24px 24px;
-	background-position: center;
-	border-radius: var(--r-1);
+.brand {
+	margin: 0 0 2.5rem;
+	color: var(--logo);
 }
 
-.art svg {
+.brand svg {
 	display: block;
-	width: min(70%, 10rem);
-	height: auto;
 }
 
-/* The client's logo (ADR-0066), fitted inside the grid whatever its proportions: a wordmark runs wide, a symbol tall. */
-.art img {
+/* The client's logo (ADR-0066), whatever its proportions: a wordmark runs wide, a symbol tall. */
+.brand img {
 	display: block;
-	max-width: 80%;
-	max-height: 8rem;
+	max-width: min(100%, 14rem);
+	max-height: 4rem;
 	width: auto;
 	height: auto;
+}
+
+/* The wall with the door; what of the light runs past the wall is cut at its edge. */
+.art {
+	position: relative;
+	min-height: 11rem;
+	overflow: hidden;
+	background: var(--navy);
+	border-radius: var(--r-wall);
+}
+
+.door {
+	position: absolute;
+	inset: 0;
+	display: block;
+	width: 100%;
+	height: 100%;
+	overflow: visible;
+}
+
+.door-opening {
+	fill: #ffffff;
+}
+
+.door-light {
+	fill: var(--mist);
+}
+
+.door-leaf {
+	fill: #2f4482;
+}
+
+/* The door moves once, on arrival: it opens from ajar (a seventh of the opening), and on a refusal it closes from open to
+   shut. Either is one movement: every part has the same delay, duration and curve, and each moves in proportion to the
+   opening's width, so the light is as wide at the door's foot as the opening is at every moment. How the parts are drawn
+   for that is at doorArt. */
+.door-opens .door-edge,
+.door-opens .door-opening,
+.door-opens .door-light,
+.door-opens .door-leaf {
+	animation: 0.9s cubic-bezier(0.4, 0.2, 0.4, 1) 0.12s backwards;
+}
+
+.door-opens .door-edge {
+	animation-name: door-edge;
+}
+
+.door-opens .door-opening {
+	animation-name: door-opening;
+}
+
+.door-opens .door-light {
+	animation-name: door-light;
+}
+
+/* Under the opening, which covers it once the door is open. */
+.door-opens .door-leaf {
+	opacity: 0;
+	animation-name: door-leaf;
+}
+
+/* The window over the opening slides off it, and the opening slides back by as much, so it stays where it is. */
+@keyframes door-edge {
+	from {
+		transform: translateX(73px);
+	}
+	to {
+		transform: translateX(1px);
+	}
+}
+
+@keyframes door-opening {
+	from {
+		transform: translateX(-73px);
+	}
+	to {
+		transform: translateX(-1px);
+	}
+}
+
+@keyframes door-light {
+	from {
+		transform: scaleY(0.142857);
+	}
+	to {
+		transform: scaleY(1);
+	}
+}
+
+@keyframes door-leaf {
+	from {
+		opacity: 1;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+/* Only the leaf is left to see of a shut door, so it is lighter there. */
+.door-closes .door-leaf {
+	fill: #3b5297;
+}
+
+/* Shut is how the closing door rests, so with reduced motion it is shut at once. The opening and the light are hidden
+   then, not only narrowed to nothing: Safari leaves a thin line of an opening that is only clipped away. */
+.door-closes .door-edge,
+.door-closes .door-opening,
+.door-closes .door-light {
+	animation: 0.75s cubic-bezier(0.4, 0.2, 0.4, 1) 0.12s backwards;
+}
+
+.door-closes .door-edge {
+	visibility: hidden;
+	transform: translateX(85px);
+	animation-name: door-edge-shut;
+}
+
+.door-closes .door-opening {
+	transform: translateX(-85px);
+	animation-name: door-opening-shut;
+}
+
+.door-closes .door-light {
+	visibility: hidden;
+	transform: scaleY(0);
+	animation-name: door-light-shut;
+}
+
+@keyframes door-edge-shut {
+	from {
+		visibility: visible;
+		transform: translateX(1px);
+	}
+	to {
+		visibility: visible;
+		transform: translateX(85px);
+	}
+}
+
+@keyframes door-opening-shut {
+	from {
+		transform: translateX(-1px);
+	}
+	to {
+		transform: translateX(-85px);
+	}
+}
+
+@keyframes door-light-shut {
+	from {
+		visibility: visible;
+		transform: scaleY(1);
+	}
+	to {
+		visibility: visible;
+		transform: scaleY(0);
+	}
 }
 
 .made-with {
@@ -181,9 +324,8 @@ main {
 	justify-content: space-between;
 	gap: 1rem;
 	width: 100%;
-	max-width: 60rem;
 	margin: 1rem auto 0;
-	padding-inline: 0.25rem;
+	padding-inline: 0.5rem;
 	color: var(--ink-3);
 	font-size: 0.75rem;
 }
@@ -207,9 +349,9 @@ main {
 
 h1 {
 	margin: 0 0 1rem;
-	font-size: clamp(1.75rem, 4vw, 2.5rem);
-	font-weight: 700;
-	line-height: 1.05;
+	font-size: clamp(2.125rem, 4vw, 3.25rem);
+	font-weight: 300;
+	line-height: 1.08;
 	letter-spacing: -0.04em;
 	color: var(--ink);
 	text-wrap: balance;
@@ -260,7 +402,7 @@ code {
 	font-family: var(--font-mono);
 	font-size: 0.92em;
 	background: var(--recess);
-	border-radius: var(--r-1);
+	border-radius: var(--r-0);
 }
 
 /* An address under a heading: secondary, small, and broken anywhere rather than overflowing. */
@@ -332,6 +474,10 @@ form {
 	margin: 1rem 0 0;
 }
 
+h1 + form {
+	margin-top: 1.75rem;
+}
+
 form + p {
 	margin: 1rem 0 0;
 }
@@ -375,15 +521,15 @@ legend {
 input {
 	width: 100%;
 	min-width: 0;
-	min-height: 2.25rem;
+	min-height: 2.5rem;
 	margin: 0;
-	padding: 0.375rem 0.625rem;
+	padding: 0.375rem 0.75rem;
 	font: inherit;
 	font-size: 0.875rem;
 	font-weight: 400;
 	color: var(--ink);
 	background: var(--control);
-	border: 1px solid var(--control-rule);
+	border: 1px solid var(--field-rule);
 	border-radius: var(--r-1);
 	transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
@@ -393,7 +539,7 @@ input::placeholder {
 }
 
 input:hover {
-	border-color: var(--rule-strong);
+	border-color: var(--ink-4);
 }
 
 input:focus {
@@ -426,13 +572,16 @@ button,
 	justify-content: center;
 	justify-self: start;
 	gap: 0.375rem;
-	min-height: 2.25rem;
+	min-height: 2.5rem;
 	margin: 0;
-	padding: 0.375rem 0.875rem;
+	padding: 0.375rem 1.125rem;
 	font: inherit;
-	font-size: 0.8125rem;
+	font-size: 0.875rem;
 	font-weight: 500;
-	white-space: nowrap;
+	/* Some buttons carry a person's e-mail or an account's name, which wraps rather than widens the page. */
+	max-width: 100%;
+	overflow-wrap: anywhere;
+	text-align: center;
 	text-decoration: none;
 	color: var(--ink);
 	background: var(--control);
@@ -456,7 +605,6 @@ form > button:first-of-type,
 	color: var(--brand-on);
 	background: var(--brand);
 	border-color: var(--brand);
-	font-weight: 600;
 }
 
 form > button:first-of-type:hover,
@@ -481,13 +629,13 @@ form > button:first-of-type:hover,
 .password {
 	display: flex;
 	background: var(--control);
-	border: 1px solid var(--control-rule);
+	border: 1px solid var(--field-rule);
 	border-radius: var(--r-1);
 	transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .password:hover {
-	border-color: var(--rule-strong);
+	border-color: var(--ink-4);
 }
 
 .password:focus-within {
@@ -497,7 +645,7 @@ form > button:first-of-type:hover,
 
 .password input {
 	flex: 1;
-	min-height: calc(2.25rem - 2px);
+	min-height: calc(2.5rem - 2px);
 	background: transparent;
 	border: 0;
 	box-shadow: none;
@@ -539,29 +687,25 @@ form > button:first-of-type:hover,
 	box-shadow: 0 0 0 3px var(--wash-stop);
 }
 
-/* On a phone the art becomes a band above the copy. */
-@media (max-width: 40rem) {
-	body {
-		padding: 1.5rem 1rem;
-	}
-
+/* On a narrow window the words come first and the wall takes the rest of it, so a form is never pushed down. */
+@media (max-width: 52rem) {
 	main {
 		grid-template-columns: minmax(0, 1fr);
-		gap: 1.5rem;
-		padding: 1.5rem;
+		grid-template-rows: auto minmax(11rem, 1fr);
 	}
 
-	.art {
-		order: -1;
-		min-height: 7rem;
+	.copy {
+		padding: 2rem 1.5rem;
+	}
+}
+
+@media (max-width: 40rem) {
+	.copy {
+		padding: 1rem 0.5rem 1.75rem;
 	}
 
-	.art svg {
-		width: 4.5rem;
-	}
-
-	.art img {
-		max-height: 4.5rem;
+	.brand {
+		margin-bottom: 1.5rem;
 	}
 
 	/* A smaller input makes a phone zoom the page in when it is focused. */
@@ -572,6 +716,7 @@ form > button:first-of-type:hover,
 
 @media (prefers-reduced-motion: reduce) {
 	* {
+		animation: none !important;
 		transition: none !important;
 	}
 }
@@ -579,7 +724,7 @@ form > button:first-of-type:hover,
 
 /**
  * The second frame, for a page a person works on rather than passes through (IAM's account page): no panel and no art,
- * the brand in a bar across the top as the console's rail carries it, and the page's sections on tiles in one column as
+ * the brand in a bar across the top as the console's rail carries it, and the page's sections on plates in one column as
  * wide as the console's content, with the console's page head, tables, chips, quiet destructive buttons and dialog.
  * It follows `PAGE_STYLE` under the same nonce and overrides only what the frame changes. Every block opens with `{` and
  * a newline, as there.
@@ -615,10 +760,8 @@ body {
 main.workspace {
 	display: block;
 	max-width: 75rem;
+	margin: 0 auto;
 	padding: 2rem 1.5rem 1rem;
-	background: none;
-	border: 0;
-	border-radius: 0;
 	overflow-wrap: normal;
 }
 
@@ -630,10 +773,10 @@ main.workspace {
 
 .workspace h1 {
 	margin: 0;
-	font-size: 1.75rem;
+	font-size: 1.375rem;
 	font-weight: 600;
-	line-height: 1.2;
-	letter-spacing: -0.025em;
+	line-height: 1.3;
+	letter-spacing: -0.014em;
 }
 
 .page-head {
@@ -651,7 +794,7 @@ main.workspace {
 .section-nav {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 0 0.25rem;
+	gap: 0 1.5rem;
 	margin: 0 0 1.5rem;
 	border-bottom: 1px solid var(--rule);
 }
@@ -661,16 +804,12 @@ main.workspace {
 	align-items: center;
 	gap: 0.375rem;
 	margin-bottom: -1px;
-	padding: 0.5rem 0.75rem;
+	padding: 0.5rem 0;
 	color: var(--ink-2);
 	font-size: 0.8125rem;
 	font-weight: 500;
 	border-bottom: 2px solid transparent;
 	border-radius: 0;
-}
-
-.section-nav a:first-child {
-	padding-left: 0;
 }
 
 .section-nav a:hover {
@@ -698,7 +837,7 @@ main.workspace {
 	border: 0;
 }
 
-/* An outcome at the top of the section it concerns, on a wash that stands out of the tile. */
+/* An outcome at the top of the section it concerns, on a wash that stands out of the plate. */
 .card-body > .notice {
 	max-width: none;
 	margin: 0 0 1rem;
@@ -715,8 +854,9 @@ main.workspace {
 
 .card {
 	margin: 0 0 1.5rem;
-	background: var(--tile);
-	border-radius: var(--r-2);
+	background: var(--plate);
+	border: 1px solid var(--rule);
+	border-radius: 10px;
 	scroll-margin-top: 1rem;
 }
 
@@ -777,16 +917,18 @@ td {
 	padding-right: 0;
 }
 
+/* The plate's own edge closes a table that ends it. */
+.card-body > table:last-child > tbody:last-child > tr:last-child > :is(th, td) {
+	border-bottom: 0;
+}
+
 thead th {
 	padding-top: 0.75rem;
 	padding-bottom: 0.5rem;
 	border-bottom-color: var(--rule);
 	color: var(--engrave);
-	font-family: var(--font-mono);
-	font-size: 0.6875rem;
+	font-size: 0.75rem;
 	font-weight: 500;
-	letter-spacing: 0.1em;
-	text-transform: uppercase;
 	white-space: nowrap;
 }
 
@@ -843,7 +985,7 @@ td.act form {
 	color: var(--ink-2);
 	background: var(--recess);
 	border: 1px solid var(--rule);
-	border-radius: var(--r-1);
+	border-radius: var(--r-0);
 	font-family: var(--font-mono);
 	font-size: 0.6875rem;
 	font-weight: 500;
@@ -917,10 +1059,25 @@ dialog button.danger.strong {
 	font-weight: 600;
 }
 
+/* Fixed words in a table cell or beside a field: they keep their line, and the column beside them gives way. */
+main.workspace button {
+	max-width: none;
+	white-space: nowrap;
+}
+
 main.workspace button.small {
 	min-height: 1.75rem;
 	padding: 0.1875rem 0.5rem;
 	font-size: 0.75rem;
+}
+
+/* A quiet button has no box to see, so its word takes the edge the text around it stands on. */
+.card-body > form > button.danger.small {
+	margin-left: calc(-0.5rem - 1px);
+}
+
+td.act button.danger.small {
+	margin-right: calc(-0.5rem - 1px);
 }
 
 /* A one-field form in a row: the field, its button beside it, the hint under both. */
@@ -949,12 +1106,12 @@ dialog {
 	color: var(--ink-2);
 	background: var(--plate-raised);
 	border: 1px solid var(--rule);
-	border-radius: 10px;
-	box-shadow: 0 1px 2px rgba(16, 27, 40, 0.08), 0 16px 40px -12px rgba(16, 27, 40, 0.22);
+	border-radius: var(--r-2);
+	box-shadow: 0 1px 2px rgba(9, 10, 15, 0.08), 0 16px 40px -12px rgba(9, 10, 15, 0.2);
 }
 
 dialog::backdrop {
-	background: rgba(16, 27, 40, 0.34);
+	background: rgba(9, 10, 15, 0.36);
 }
 
 dialog form {
@@ -964,9 +1121,11 @@ dialog form {
 
 dialog h2 {
 	margin: 0;
-	padding: 1rem 1.5rem;
-	font-size: 0.875rem;
-	border-bottom: 1px solid var(--rule);
+	padding: 1.5rem 1.5rem 0;
+	font-size: 1.125rem;
+	font-weight: 500;
+	line-height: 1.35;
+	letter-spacing: -0.01em;
 }
 
 dialog p {
@@ -1002,7 +1161,7 @@ dialog .dialog-detail .value {
 	}
 
 	dialog::backdrop {
-		background: rgba(4, 6, 9, 0.62);
+		background: rgba(0, 0, 0, 0.6);
 	}
 }
 
@@ -1060,9 +1219,18 @@ dialog .dialog-detail .value {
 		font-size: 0.75rem;
 	}
 
+	.card-body > table.stack:last-child > tbody:last-child > tr:last-child {
+		padding-bottom: 0;
+		border-bottom: 0;
+	}
+
 	table.stack td.act {
 		padding-top: 0.375rem;
 		text-align: left;
+	}
+
+	table.stack td.act button.danger.small {
+		margin: 0 0 0 calc(-0.5rem - 1px);
 	}
 
 	.inline-form {
@@ -1073,11 +1241,11 @@ dialog .dialog-detail .value {
 `
 
 /**
- * What the grid shows: the installation's client logo where it has one (ADR-0066), the designer's mark otherwise. The
- * dark variant takes over on a dark page; without one, the light logo stands on the dark panel as it is.
+ * The brand over a page's words: the installation's client logo where it has one (ADR-0066), the designer's mark
+ * otherwise. The dark variant takes over on a dark page; without one, the light logo stands on the dark floor as it is.
  */
 export function pageArt(brand: InstallationBrand | null): string {
-	if (brand === null) return brandMark(160)
+	if (brand === null) return brandMark(40)
 	const dark = brand.dark === undefined ? '' : `<source media="(prefers-color-scheme: dark)" srcset="${dataUri(brand.dark)}">`
 	return `<picture>${dark}<img src="${dataUri(brand.light)}" alt=""></picture>`
 }
@@ -1094,24 +1262,54 @@ export function brandMark(height: number): string {
 	}" height="${height}" viewBox="0 0 94 98" fill="currentColor" aria-hidden="true" focusable="false"><path d="M0 31 53 0 94 22 94 98 54 98 54 31 25 48 25 98 0 98Z"/></svg>`
 }
 
-/** What the footer under the panel says: who runs the page, and the status the page answers with, if it has one. */
+/**
+ * The door in the wall: the opening and the light it lets out, seen from the
+ * side at the angle of the mark's own gate. An `open` door stands still, one that `opens` ends as the open one, and one
+ * that `closes` starts as the open one and ends shut, its leaf alone in the wall.
+ *
+ * The two that move are drawn so that plain transforms move them (Safari animates no `d`):
+ *
+ * - The light, `M330 600 414 604 -1086 1483 -1086 861Z`, is written in axes of its own: from the hinge's foot (414 604),
+ *   x runs along the light's right ray, which never moves, and y along the foot of the opening. Its `scaleY` is therefore
+ *   the share of the opening that is open. A step in either axis is one unit long: a browser draws a moving shape at its
+ *   own scale and stretches it, so longer steps blur the light's edge.
+ * - The opening is seen through a window, the inner `<svg>`, whose left side is the door's edge. The window starts one
+ *   unit left of the opening, so at rest it cuts nothing off.
+ */
+function doorArt(door: 'opens' | 'open' | 'closes'): string {
+	const shapes = door === 'open'
+		? '<path class="door-light" d="M330 600 414 604 -1086 1483 -1086 861Z"/><path class="door-opening" d="M330 250 414 201 414 604 330 600Z"/>'
+		: '<path class="door-leaf" d="M330 250 414 201 414 604 330 600Z"/><g transform="matrix(-.862776 .505587 -.998868 -.047565 414 604)"><path class="door-light" d="M0 84.0952 0 0 1738.574 0 600.778 982.775Z"/></g><g class="door-edge"><svg x="329" width="100" height="800"><path class="door-opening" d="M1 250 85 201 85 604 1 600Z"/></svg></g>'
+	return `<svg class="door door-${door}" viewBox="0 0 600 800" aria-hidden="true" focusable="false">${shapes}</svg>`
+}
+
+/** What the frame says beside the content: who runs the page, and how the page answered. */
 export interface PageFooter {
 	/** The words before the mark and the name: "Runs on" in English. */
 	readonly runsOn: string
+	/** The status in the footer, for whoever reports it. A page that shows one is refused. */
 	readonly status?: string
+	/** A refusal or a failure that shows no status in its footer: the door closes. */
+	readonly refused?: boolean
+	/** A form shown again after a mistake: the person is here already, so the door is open and does not open again. */
+	readonly again?: boolean
 }
 
 /**
- * The body every page in this stylesheet has: the panel with the page's `content` at the left and the art on the grid
- * at the right (`pageArt`), and the footer under it, which names fabrika whatever the art shows. Every value is markup
- * the caller has already escaped; the brand is checked where it was written and again where it was read.
+ * The body every page in this stylesheet has: the brand (`pageArt`) over the page's `content` at the left, the wall with
+ * the door at the right, and the footer, which names fabrika whatever the brand is. The door of a refusal or a failure
+ * (`refused`, or a `status` in the footer) closes once, on arrival; any other opens once, on arrival, unless the
+ * page is shown `again`. Every value is markup the caller has already escaped; the brand
+ * is checked where it was written and again where it was read.
  */
 export function pageBody(content: string, footer: PageFooter, brand: InstallationBrand | null = null): string {
+	const door = footer.refused === true || footer.status !== undefined ? 'closes' : footer.again === true ? 'open' : 'opens'
 	return `<main>
 <div class="copy">
+<div class="brand" aria-hidden="true">${pageArt(brand)}</div>
 ${content}
 </div>
-<div class="art" aria-hidden="true">${pageArt(brand)}</div>
+<div class="art" aria-hidden="true">${doorArt(door)}</div>
 </main>
 ${madeWith(footer)}`
 }

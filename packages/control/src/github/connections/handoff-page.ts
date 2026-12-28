@@ -167,7 +167,7 @@ const OUTCOMES: Readonly<Record<HandoffOutcome, { readonly title: string; readon
 /** What a handoff route shows the account's owner, who has no console to be sent back to. */
 export function handoffResultHtml(outcome: HandoffOutcome, nonce: string): string {
 	const { title, body } = OUTCOMES[outcome]
-	return ownerPage(title, body, nonce)
+	return ownerPage(title, body, nonce, outcome === 'unverified' || outcome === 'setup-incomplete')
 }
 
 const LINK_SPENT = {
@@ -185,24 +185,28 @@ export function handoffRefusalHtml(status: number, nonce: string): string {
 			'This address is incomplete',
 			'Open the link again exactly as your administrator sent it. If GitHub sent you here, ask your administrator to verify the installation from the console.',
 			nonce,
+			true,
 		)
 	}
-	if (status === 404 || status === 409) return ownerPage(LINK_SPENT.title, LINK_SPENT.body, nonce)
+	if (status === 404 || status === 409) return ownerPage(LINK_SPENT.title, LINK_SPENT.body, nonce, true)
 	if (status === 422) {
 		return ownerPage(
 			'GitHub created the App on another account',
 			'The App must belong to the account your administrator named. Delete it in your GitHub developer settings, sign in to GitHub as that account (for an organization, as one of its owners), and ask your administrator for a new link.',
 			nonce,
+			true,
 		)
 	}
 	return ownerPage(
 		'This step did not finish',
 		'Fabrika could not complete it. Tell your administrator: they see the setup in the console and can repair it or start again.',
 		nonce,
+		true,
 	)
 }
 
-function ownerPage(title: string, body: string, nonce: string): string {
+/** `refused` for a page that says a step failed: its door closes. */
+function ownerPage(title: string, body: string, nonce: string, refused: boolean): string {
 	return `<!doctype html>
 <html lang="en">
 <head>
@@ -213,7 +217,7 @@ function ownerPage(title: string, body: string, nonce: string): string {
 <style nonce="${html(nonce)}">${PAGE_STYLE}</style>
 </head>
 <body>
-${pageBody(`<p class="eyebrow">Source connection</p>\n<h1>${html(title)}</h1>\n<p>${html(body)}</p>`, { runsOn: 'Runs on' })}
+${pageBody(`<p class="eyebrow">Source connection</p>\n<h1>${html(title)}</h1>\n<p>${html(body)}</p>`, { runsOn: 'Runs on', refused })}
 </body>
 </html>`
 }

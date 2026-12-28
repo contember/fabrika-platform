@@ -5,6 +5,7 @@ import { QuerySearch } from '../../../components/QuerySearch'
 import { reloadable } from '../../../components/Reloadable'
 import { fmtAgo, fmtStamp } from '../../../lib/format'
 import type { QueryFilters, QueryLanguage } from '../../../lib/query-search'
+import { tableFrame } from '../../../lib/table-frame'
 import { operationsClient } from '../../../operations/client'
 import { PageHead } from '../../../operations/components/PageHead'
 import { sourceIdNamed, sourceNames } from '../../../operations/views/Errors'
@@ -62,7 +63,7 @@ export default createPage()
 					live
 					aside={`${visible.length} ${visible.length === 1 ? 'release' : 'releases'}`}
 				/>
-				<div className="table-wrap">
+				<div className="table-wrap" ref={tableFrame}>
 					<table aria-label="Operations releases">
 						<thead>
 							<tr>

@@ -112,8 +112,8 @@ describe('the brand in the manifest and on the pages', () => {
 			}" alt=""></picture>`,
 		)
 		const page = errorPage(403, { brand: { light } })
-		expect(page).toContain(`<div class="art" aria-hidden="true"><picture><img src="${brandImageDataUri(light)}" alt=""></picture></div>`)
-		// The footer names fabrika whatever the art shows.
+		expect(page).toContain(`<div class="brand" aria-hidden="true"><picture><img src="${brandImageDataUri(light)}" alt=""></picture></div>`)
+		// The footer names fabrika whatever the brand is.
 		expect(page).toMatch(/<span class="runs-on">Runs on <svg[^>]*>.*?<\/svg> fabrika<\/span>/)
 	})
 })

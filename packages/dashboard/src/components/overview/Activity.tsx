@@ -22,29 +22,32 @@ export function InFlight({ data }: { data: OverviewData }) {
 					{data.activeRuns.data === null ? 'Unknown' : boundedCount(runs.length, data.activeRuns.data.nextCursor !== null)}
 				</span>
 			}
-			aside={<Link to="runs">All deploys →</Link>}
 		>
-			{runs.slice(0, ACTIVE_RUN_LIMIT).map((run) => (
-				<div className="ov-deploy" key={run.id}>
-					<div className="ov-deploy-title">
-						<strong>{run.appId}</strong>
-						<Chip>{run.env}</Chip>
-						<span className="spacer" />
-						<RunStatus status={run.status} />
-					</div>
-					<div className="ov-deploy-ref">
-						<Icon name="branch" size={14} />
-						<span className="truncate">{shortRef(run.ref)}</span>
-						{run.commitSha && <code>{shortSha(run.commitSha)}</code>}
-						<span className="spacer" />
-						{fmtDuration(run.startedAt ?? run.createdAt, Math.floor(data.loadedAt / 1000))}
-					</div>
-					<div className="ov-deploy-bottom">
-						<span>{run.status === 'running' ? 'Deploy in progress' : 'Waiting to start'}</span>
-						<Link to="runs/detail" params={{ id: run.id }}>View run →</Link>
-					</div>
+			{runs.length > 0 && (
+				<div className="sheet">
+					{runs.slice(0, ACTIVE_RUN_LIMIT).map((run) => (
+						<div className="ov-deploy" key={run.id}>
+							<div className="ov-deploy-title">
+								<strong>{run.appId}</strong>
+								<Chip>{run.env}</Chip>
+								<span className="spacer" />
+								<RunStatus status={run.status} />
+							</div>
+							<div className="ov-deploy-ref">
+								<Icon name="branch" size={14} />
+								<span className="truncate">{shortRef(run.ref)}</span>
+								{run.commitSha && <code>{shortSha(run.commitSha)}</code>}
+								<span className="spacer" />
+								{fmtDuration(run.startedAt ?? run.createdAt, Math.floor(data.loadedAt / 1000))}
+							</div>
+							<div className="ov-deploy-bottom">
+								<span>{run.status === 'running' ? 'Deploy in progress' : 'Waiting to start'}</span>
+								<Link to="runs/detail" params={{ id: run.id }}>View run →</Link>
+							</div>
+						</div>
+					))}
 				</div>
-			))}
+			)}
 			{runs.length === 0 && (
 				<p className="ov-empty">{data.activeRuns.data === null ? 'Deploys could not be read.' : 'No deploys are running or queued.'}</p>
 			)}
@@ -53,6 +56,10 @@ export function InFlight({ data }: { data: OverviewData }) {
 					Showing the latest {ACTIVE_RUN_LIMIT} active deploys. <Link to="runs">View all runs</Link>
 				</p>
 			)}
+			{/* Under the list, as the panel beside it: in the heading it would run into that panel's title. */}
+			<div className="ov-changes-foot">
+				<Link to="runs">All deploys →</Link>
+			</div>
 		</Panel>
 	)
 }
@@ -95,20 +102,22 @@ export function RecentChanges({ data }: { data: OverviewData }) {
 	changes.sort((a, b) => b.time - a.time)
 	return (
 		<Panel title="Recent changes" aside={<span className="ov-section-note">Deploys, errors & access</span>}>
-			<div>
-				{changes.slice(0, OVERVIEW_CHANGE_LIMIT).map((change) => (
-					<div className="ov-change" key={change.id}>
-						<span className="ov-change-icon">
-							<Icon name={change.icon} size={16} />
-						</span>
-						<div>
-							{change.title}
-							<small>{change.note}</small>
+			{changes.length > 0 && (
+				<div className="sheet">
+					{changes.slice(0, OVERVIEW_CHANGE_LIMIT).map((change) => (
+						<div className="ov-change" key={change.id}>
+							<span className="ov-change-icon">
+								<Icon name={change.icon} size={16} />
+							</span>
+							<div>
+								{change.title}
+								<small>{change.note}</small>
+							</div>
+							<time>{fmtAgo(change.time, data.loadedAt)}</time>
 						</div>
-						<time>{fmtAgo(change.time, data.loadedAt)}</time>
-					</div>
-				))}
-			</div>
+					))}
+				</div>
+			)}
 			{changes.length === 0 && <p className="ov-empty">No changes in the available history.</p>}
 			{data.audit.data?.limited && <p className="ov-section-note">The audit scan reached its limit; older access changes may be missing.</p>}
 			<div className="ov-changes-foot">

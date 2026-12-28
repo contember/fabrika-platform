@@ -327,7 +327,7 @@ function Brand() {
 	return (
 		<span className="brand-badge">
 			<span className="brand-mark" aria-hidden="true">
-				<BrandMark size={26} />
+				<BrandMark size={21} />
 			</span>
 			<span className="brand-name">fabrika</span>
 		</span>
@@ -568,6 +568,9 @@ function useFoldedHead(pathname: string) {
 			folded = next
 			shell.setAttribute('data-folded', String(next))
 		}
+		// What the head covers at the top of a scrolled page: a table's head sticks right under it, and what is scrolled to
+		// stops below both (`--page-head-h` in `styles.css`).
+		const reserve = (height: number) => document.documentElement.style.setProperty('--page-head-h', `${height}px`)
 		// The fold waits until the work has scrolled up by the height the head gives up, so the work meets the folded
 		// head's edge exactly as it folds, with no empty band under it.
 		const apply = () => {
@@ -582,11 +585,13 @@ function useFoldedHead(pathname: string) {
 			if (head === null) {
 				// Nothing folds here, so no scroll position may fold it.
 				gap = Number.POSITIVE_INFINITY
+				reserve(workspace.querySelector<HTMLElement>(':scope > .page-head')?.offsetHeight ?? 0)
 				return fold(false)
 			}
 			shell.setAttribute('data-folded', 'false')
 			const open = head.offsetHeight
 			shell.setAttribute('data-folded', 'true')
+			reserve(head.offsetHeight)
 			gap = open - head.offsetHeight
 			head.style.setProperty('--fold-gap', `${gap}px`)
 			fold(window.scrollY > 0 && window.scrollY >= gap)
@@ -753,7 +758,7 @@ function Workspace({ session, pathname }: { session: ConsoleSession; pathname: s
 
 export function NoAccess({ session }: { session: ConsoleSession }) {
 	return (
-		<GateScreen icon="lock" title="You have no access to this console yet" context="Console">
+		<GateScreen title="You have no access to this console yet" context="Console">
 			<p>
 				{session.principal === null ? 'You are signed in' : (
 					<>
@@ -768,7 +773,7 @@ export function NoAccess({ session }: { session: ConsoleSession }) {
 
 function NotAvailable() {
 	return (
-		<GateScreen icon="lock" title="This page is not available to you" context="Console">
+		<GateScreen title="This page is not available to you" context="Console">
 			<p>None of your roles in this console includes it. Ask an administrator if you need it.</p>
 		</GateScreen>
 	)

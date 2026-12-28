@@ -148,7 +148,17 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
 
 - **`src/styles.css` is the console's ONLY design system.** `src/access/styles.css` holds styles for the
   Access-only widgets (pickers, grant grid, JSON view) written in these tokens. Do not put base, shell,
-  table, button or badge rules there. The one kit component is `NavDrawer` from `@fabrika/ui`, the rail's navigation
+  table, button or badge rules there. It is monochrome: every surface, rule and ink is one ramp of greys with a
+  trace of the brand's hue (`--neutral-fill` in the surfaces, `--neutral-ink` in the rules and text), and `--brand` is the one colour, for what a person acts on (the filled button, a link, the focus). Only the
+  status lamps stand outside, and only where there is a state. Brand as text on black is too dark: use `--blueprint`.
+  The page and the rail share `--floor`, a hairline between them, and the place in the rail is a light grey fill. A page
+  has two vertical edges. The title, the section headings, their filters and every card stand on the outer one, and
+  nothing reaches past it; what lies in a card starts `--card-pad` further in, a list row's lamp included. A figure, data
+  (a table, a list) or a group one acts on is one card. One rule in `styles.css` draws the card and lists who has it: add
+  a new list there, never a border of its own. Cards are `--card-gap` apart, sections `--s-section`, the first of them
+  `--s-head` below the page's head. At most one level: nothing inside a card is boxed again. Short texts, a form on a
+  page of its own and an empty section stand on the floor.
+  A changed token is copied to `@fabrika/proxy-core/page-style`, whose test compares them. The one kit component is `NavDrawer` from `@fabrika/ui`, the rail's navigation
   below 860px (`_layout.tsx`): `main.tsx` loads the kit's styles for it (every rule `.fui-` scoped), and `styles.css`
   dresses it as the rail (`.console-drawer`).
 - **One copy of each shared piece.** `components/` (`Icon`, `Modal`, `Table`, `Clip`, `ConfirmDialog`, `Status`,
@@ -222,6 +232,10 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   `Clip`: one line, an ellipsis where the column ends, the whole value in its tooltip. A cell with `colSpan` wraps, and
   so does a `td` marked `wrap` (16rem at least): a sentence that has to stand beside its row's value in another column.
   A table wider than the screen scrolls inside `.table-wrap`, with a shade on the cut edge.
+- **A table's column heads stay in view under the page's folded head.** A box that scrolls sideways would catch them, so
+  `tableFrame` (`lib/table-frame.ts`) marks the box of a table that fits, and only that one lets them stick. `Table` does
+  it; a hand-written `.table-wrap` takes `ref={tableFrame}`. In a wider table (most of them on a phone) and in a table
+  inside a card or a dialog the heads scroll away.
 - **A list its service filters by fixed fields searches through `QuerySearch`** (`components/QuerySearch.tsx`,
   `lib/query-search.ts`): one GitHub-style field (`app:notes env:prod`), its qualifiers declared by the page, a closed
   set's values listed so the field refuses others, and bare words a text search only where the service has one. The

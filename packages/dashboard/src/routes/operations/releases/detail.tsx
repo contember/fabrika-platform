@@ -1,6 +1,7 @@
 import { createPage, Link } from '@buzola/router'
 import { reloadable } from '../../../components/Reloadable'
 import { fmtDate } from '../../../lib/format'
+import { tableFrame } from '../../../lib/table-frame'
 import { operationsClient } from '../../../operations/client'
 
 export default createPage()
@@ -36,7 +37,7 @@ export default createPage()
 				<div className="section-head">
 					<h2>Correlated issues</h2>
 				</div>
-				<div className="table-wrap">
+				<div className="table-wrap" ref={tableFrame}>
 					<table aria-label="Release correlated issues">
 						<thead>
 							<tr>

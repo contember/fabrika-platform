@@ -25,7 +25,7 @@ import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from '.
 
 const PORTAL = 'portal@prod'
 const SERVICES = { authentication: { oidc: false, password: true } }
-const MARK = brandMark(160)
+const MARK = brandMark(40)
 const LIGHT_IMG = `<img src="data:image/png;base64,${PNG_BASE64}" alt="">`
 const DARK_SOURCE = `<source media="(prefers-color-scheme: dark)" srcset="data:image/svg+xml;base64,${SVG_BASE64}">`
 

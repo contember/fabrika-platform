@@ -10,19 +10,19 @@ import { PAGE_STYLE, pageBody, WORKSPACE_STYLE, workspaceBody } from '../page-st
 
 const CONSOLE = await Bun.file(join(import.meta.dir, '../../../dashboard/src/styles.css')).text()
 
-/** The page token and the console token it repeats. */
+/** The page token and the console token it repeats. The door's own `--navy` and `--mist` are the pages' alone. */
 const MIRRORED: [page: string, console: string][] = [
 	['floor', 'floor'],
 	['logo', 'rail-logo'],
-	['art-rule', 'rail-rule'],
 	['recess', 'recess'],
-	['tile', 'tile'],
+	['plate', 'plate'],
 	['plate-raised', 'plate-raised'],
 	['rule-soft', 'rule-soft'],
 	['rule', 'rule'],
 	['rule-strong', 'rule-strong'],
 	['control', 'control'],
 	['control-rule', 'control-rule'],
+	['field-rule', 'field-rule'],
 	['control-hover', 'control-hover'],
 	['ink', 'ink'],
 	['ink-2', 'ink-2'],
@@ -166,12 +166,31 @@ describe("the pages' stylesheet", () => {
 })
 
 describe('the frame every page has', () => {
-	test('the content in the panel, the mark on the grid beside it, and the footer under it', () => {
+	test('the mark over the content, the door in the wall beside it, and the footer under both', () => {
 		const body = pageBody('<h1>Title</h1>', { runsOn: 'Runs on', status: 'Status 403' })
-		expect(body).toMatch(/^<main>\n<div class="copy">\n<h1>Title<\/h1>\n<\/div>\n<div class="art" aria-hidden="true"><svg /)
+		expect(body).toMatch(
+			/^<main>\n<div class="copy">\n<div class="brand" aria-hidden="true"><svg [^>]*>.*?<\/svg><\/div>\n<h1>Title<\/h1>\n<\/div>\n<div class="art" aria-hidden="true"><svg class="door door-closes" /,
+		)
 		expect(body).toMatch(
 			/<\/main>\n<footer class="made-with"><span class="runs-on">Runs on <svg[^>]*>.*?<\/svg> fabrika<\/span><span class="status">Status 403<\/span><\/footer>$/,
 		)
+	})
+
+	test('the door opens on arrival, is open on a page shown again, and closes on a refusal, with a status or without', () => {
+		expect(pageBody('', { runsOn: 'Runs on' })).toContain('class="door door-opens"')
+		expect(pageBody('', { runsOn: 'Runs on', again: true })).toContain('class="door door-open"')
+		const refused = pageBody('', { runsOn: 'Runs on', refused: true })
+		expect(refused).toContain('class="door door-closes"')
+		expect(refused).not.toContain('class="status"')
+		expect(pageBody('', { runsOn: 'Runs on', status: 'Status 403' })).toContain('class="door door-closes"')
+	})
+
+	test('the door opens and closes as one movement each: only their shared rules set a time, and nothing moves outside them', () => {
+		expect(PAGE_STYLE.match(/animation: (?!none)[^;]+;/g)).toEqual([
+			'animation: 0.9s cubic-bezier(0.4, 0.2, 0.4, 1) 0.12s backwards;',
+			'animation: 0.75s cubic-bezier(0.4, 0.2, 0.4, 1) 0.12s backwards;',
+		])
+		expect(PAGE_STYLE).not.toMatch(/animation-(duration|delay|timing-function)/)
 	})
 
 	test('the workspace frame: the mark in the bar, the content in the column, the same footer', () => {
