@@ -48,15 +48,14 @@ const setReadable: (this: WeakMap<object, Set<string>>, key: object, value: Set<
  * file's kind is; a file it stored before it became one loses its verified type here, as its download does.
  */
 export function fileReference(meta: StoredFileMeta, holder: object, readable: boolean, opaque: boolean): FileReference {
-	const unverified = opaque || meta.type === OPAQUE_FILE_TYPE
 	const reference: FileReference = freeze({
 		id: meta.id,
 		name: meta.name,
-		type: unverified ? OPAQUE_FILE_TYPE : meta.type,
+		type: opaque ? OPAQUE_FILE_TYPE : meta.type,
 		size: meta.size,
 		status: meta.status,
 		sha256: readable ? meta.sha256 : null,
-		...(unverified ? { opaque: true } : {}),
+		...(opaque ? { opaque: true } : {}),
 	})
 	apply(setHolding, holdings, [reference, freeze({ id: meta.id, kind: meta.kind, holder, readable })])
 	if (readable) {

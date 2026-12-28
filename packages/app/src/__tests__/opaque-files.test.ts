@@ -13,9 +13,9 @@ import { bunSqliteStorage } from '../../../db/src/sqlite-bun'
 import { type StoredFiles, storedFiles } from '../../../db/src/stored-files'
 import { type FileStateRead, FileWork, StoredFileKinds } from '../files/kinds'
 import type { FileScanner, ScanVerdict } from '../files/scan'
-import { FileDownload } from '../files/treatment'
+import { FileDownload, fileResponse } from '../files/treatment'
 import { createCapabilityIssuer } from '../implement/capability'
-import { encryptedZip, zipOf } from './fixtures/scan-samples'
+import { encryptedZip, wordDocument, zipOf } from './fixtures/scan-samples'
 
 /** The artifact of a contract with one file kind, declared with `options`, however wrong they are. */
 function kindOf(options: Readonly<Record<string, unknown>>) {
@@ -93,6 +93,8 @@ async function world() {
 			{ name: 'originals', artifact },
 			{ name: 'scanned', artifact: { ...artifact, scan: true } },
 			{ name: 'pictures', artifact: { types: ['image/png'], maxBytes: 1024 } },
+			{ name: 'documents', artifact: { types: ['application/msword'], maxBytes: 65536 } },
+			{ name: 'ranged', artifact: { ...artifact, ranges: true } },
 		],
 		store,
 		files,
@@ -167,6 +169,62 @@ describe('the files of an opaque kind', () => {
 		const answer = await kinds.download(work, 'api.originals.get', 'originals', reference, ask, alone)
 		expect(answer instanceof FileDownload ? answer.contentType : answer).toBe('application/octet-stream')
 		expect((await kinds.open(work, reference, {}, alone)).type).toBe('application/octet-stream')
+	})
+
+	test('a file kept from before its kind verified types keeps its type, and its reference says what the kind is', async () => {
+		const { kinds } = await world()
+		const work = new FileWork({}, 'request-1')
+		const meta = {
+			id: Bun.randomUUIDv7(),
+			kind: 'pictures',
+			name: 'a',
+			type: 'application/octet-stream',
+			size: 1,
+			status: 'live',
+			sha256: null,
+		} as const
+		const reference = fileReference(meta, work.holder, true, kinds.binding(work).opaque(meta.kind))
+		expect(reference.type).toBe('application/octet-stream')
+		expect(Object.keys(reference)).not.toContain('opaque')
+	})
+
+	test('a whole legacy Word document is stored and answered byte for byte', async () => {
+		const { kinds, status } = await world()
+		const work = new FileWork({}, 'request-1')
+		const document = wordDocument()
+		const part = { filename: 'letter.doc', contentType: 'application/msword', body: new Blob([document]).stream() }
+		const reference = await kinds.receive(work, 'documents', part)
+		status(reference?.id ?? '', 'live')
+		expect(await kinds.open(work, reference, {}, alone)).toMatchObject({ type: 'application/msword', bytes: document })
+	})
+
+	test('every answer reads the state of its file once, through the connection its request gives', async () => {
+		const { kinds, status } = await world()
+		const work = new FileWork({}, 'request-1')
+		const reference = await kinds.put(work, 'ranged', bytesOf('0123456789'), { type: 'text/plain' })
+		let reads = 0
+		// The file is live only inside this read, as one is that the request's own transaction just wrote into a column.
+		const inside: FileStateRead = async (run) => {
+			reads++
+			status(reference.id, 'live')
+			try {
+				return await run(undefined)
+			} finally {
+				status(reference.id, 'pending')
+			}
+		}
+		const statusOf = async (headers: Record<string, string>, method = 'GET') => {
+			const request = new Request('https://app.test/', { method, headers })
+			const answer = await kinds.download(work, 'api.originals.get', 'ranged', reference, request, inside)
+			return (answer instanceof FileDownload ? fileResponse(answer, []) : answer).status
+		}
+		expect([await statusOf({}), await statusOf({ Range: 'bytes=2-4' }), await statusOf({ Range: 'bytes=99-' }), await statusOf({}, 'POST')])
+			.toEqual([200, 206, 416, 200])
+		expect((await kinds.open(work, reference, {}, inside)).size).toBe(10)
+		expect(reads).toBe(5)
+		// Outside of it the file is not ready, and a range past its end is told no more than that.
+		const past = new Request('https://app.test/', { headers: { Range: 'bytes=99-' } })
+		await expect(kinds.download(work, 'api.originals.get', 'ranged', reference, past, alone)).rejects.toMatchObject({ httpStatus: 409 })
 	})
 
 	test('a scan reads one that begins as a ZIP by the rules of an archive, and any other as it is', async () => {
