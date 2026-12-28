@@ -12,7 +12,7 @@ import type { FileObjectStore } from '@fabrika/platform'
 import { createHash } from 'node:crypto'
 import type { OperationsReporter } from '../jobs/report'
 import { type ArchiveRefusal, checkArchive } from './archive'
-import { bytesAreOfType, ZIP_TYPES } from './sniff'
+import { ZIP_TYPES } from './sniff'
 
 export { FILE_SCAN_JOB, FILE_SCAN_SCHEDULE } from './job-names'
 
@@ -203,9 +203,7 @@ class ScanPass {
 			if (!signal.aborted) this.#states.set(file.id, { kind: 'mismatch' })
 			throw new Error('the object differs from its upload')
 		}
-		// An opaque file declares nothing, so one that begins as a ZIP is held to a ZIP's rules, like a declared one.
-		const zipBased = ZIP_TYPES.includes(file.contentType) || (file.contentType === OPAQUE_FILE_TYPE && bytesAreOfType('application/zip', bytes))
-		const archive = checkArchive(bytes, zipBased)
+		const archive = checkArchive(bytes, ZIP_TYPES.includes(file.contentType) ? 'zip' : file.contentType === OPAQUE_FILE_TYPE ? 'opaque' : 'other')
 		if (!archive.ok) {
 			this.#states.set(file.id, { kind: 'unsafe', refusal: archive.refusal })
 			throw new Error('the scanner cannot read this archive in full')

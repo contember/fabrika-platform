@@ -2776,12 +2776,17 @@ function externalChange(name: string, before: true | undefined, after: true | un
 	])
 }
 
+/** What a kind's scan gives: a clean scan of files nobody verified proves nothing of what a container among them holds. */
+function cleanScan(kind: FileKindArtifact): string {
+	return `only after a clean scan${kind.opaque === true ? ', which does not vouch for what an archive or a disk image among them holds' : ''}`
+}
+
 /** `image/png, at most 262144 bytes, served only after a clean scan`, and what else the kind does with its files. */
 function fileKindPhrase(kind: FileKindArtifact): string {
 	return [
 		kind.opaque === true ? 'files of any type, unverified and only downloaded' : listOf(kind.types, 'no types'),
 		`at most ${bytes(kind.maxBytes)}`,
-		...(kind.scan === true ? ['served only after a clean scan'] : []),
+		...(kind.scan === true ? [`served ${cleanScan(kind)}`] : []),
 		...(kind.inline === true ? ['shown inline'] : []),
 		...(kind.ranges === true ? ['readable in byte ranges'] : []),
 	].join(', ')
@@ -2797,7 +2802,11 @@ function fileKindChanges(name: string, from: FileKindArtifact, to: FileKindArtif
 			reopened
 				? [
 					to.opaque === true
-						? widening(`${kind} admits files of any type, unverified and only downloaded, instead of ${listOf(from.types, 'no types')}`)
+						? widening(
+							`${kind} admits files of any type, unverified and only downloaded, instead of ${listOf(from.types, 'no types')}${
+								from.scan === true && to.scan === true ? `; each is served ${cleanScan(to)}` : ''
+							}`,
+						)
 						: narrowing(`${kind} admits only ${listOf(to.types, 'no types')} instead of files of any type`),
 				]
 				: setChanges(kind, from.types, to.types, 'admits', 'no longer admits'),
@@ -2808,7 +2817,7 @@ function fileKindChanges(name: string, from: FileKindArtifact, to: FileKindArtif
 			flagChange(
 				from.scan === true,
 				to.scan === true,
-				narrowing(`${kind} serves a file only after a clean scan`),
+				narrowing(`${kind} serves a file ${cleanScan(to)}`),
 				widening(`${kind} no longer waits for a scan`),
 			),
 		),

@@ -2,7 +2,7 @@
 // file is the reach of the column that holds it ("`deals.write` writes `deal_attachments.file` (attachments)"); a file
 // output names its kind; a scan removed and a larger kind widen.
 
-import type { ContractArtifact } from '@fabrika/auth-core'
+import type { ContractArtifact, FileKindArtifact } from '@fabrika/auth-core'
 import { readContractSource } from '@fabrika/check/contract'
 import { describe, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -83,6 +83,27 @@ describe('files as values in the approval', () => {
 		expect(linesOf({ ...artifact, fileKinds: {} }, opened)).toContain(
 			'neutral: New file kind `catalog`: files of any type, unverified and only downloaded, at most 262144 bytes',
 		)
+	})
+
+	test('a scan of files of any type says what it does not vouch for', () => {
+		const unproven = 'which does not vouch for what an archive or a disk image among them holds'
+		const kindOf = (kind: Partial<FileKindArtifact>): ContractArtifact => ({
+			...artifact,
+			fileKinds: { ...artifact.fileKinds, catalog: { types: ['application/octet-stream'], maxBytes: 262144, opaque: true, ...kind } },
+		})
+		const scanned = kindOf({ scan: true })
+		const verified: ContractArtifact = {
+			...artifact,
+			fileKinds: { ...artifact.fileKinds, catalog: { types: ['image/png'], maxBytes: 262144, scan: true } },
+		}
+		expect(linesOf({ ...artifact, fileKinds: {} }, scanned)).toContain(
+			`neutral: New file kind \`catalog\`: files of any type, unverified and only downloaded, at most 262144 bytes, served only after a clean scan, ${unproven}`,
+		)
+		expect(linesOf(kindOf({}), scanned)).toEqual([`narrows: File kind \`catalog\` serves a file only after a clean scan, ${unproven}`])
+		expect(linesOf(verified, scanned)).toEqual([
+			`widens: File kind \`catalog\` admits files of any type, unverified and only downloaded, instead of \`image/png\`; each is served only after a clean scan, ${unproven}`,
+		])
+		expect(linesOf(artifact, verified)).toEqual(['narrows: File kind `catalog` serves a file only after a clean scan'])
 	})
 
 	test('byte ranges add no reach: each is authorized like the whole file', () => {
