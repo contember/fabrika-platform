@@ -22,7 +22,7 @@ const server = Bun.serve<LiveSocketData>({
 		const { pathname } = new URL(request.url)
 		if (request.method === 'POST') {
 			const name = await request.text()
-			if (pathname === '/publish') await live.publish({ ids: [name], topics: keys.published([name]), origin: null })
+			if (pathname === '/publish') await live.publish({ ids: [name], topics: keys.published([name]), at: Date.now(), origin: null })
 			else await live.remove([{ principal: name }], Date.now())
 			return new Response(null, { status: 204 })
 		}

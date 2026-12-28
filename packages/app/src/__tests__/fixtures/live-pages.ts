@@ -115,7 +115,12 @@ export const grantOf = (principal: string, names: readonly string[], more: Parti
 		topics: held.topics(names),
 		...more,
 	})
-export const changed = (id: string, names: readonly string[], held = keys) => ({ ids: [id], topics: held.published(names), origin: null })
+export const changed = (id: string, names: readonly string[], held = keys) => ({
+	ids: [id],
+	topics: held.published(names),
+	at: Date.now(),
+	origin: null,
+})
 
 /** The first connection a place takes: a process serves nobody until it hears itself on its line. */
 export async function connected(open: () => Page): Promise<Page> {

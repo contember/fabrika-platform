@@ -22,6 +22,8 @@ export class RecordingLive implements LivePort {
 
 	async remove(ends: readonly LiveEnd[]): Promise<void> {
 		for (const { principal: person, connection } of ends) {
+			// Everybody's end is a deploy's, not the application's.
+			if (person === null) continue
 			this.closed.push(Object.freeze({ person, ...(connection === undefined ? {} : { connection }) }))
 		}
 	}

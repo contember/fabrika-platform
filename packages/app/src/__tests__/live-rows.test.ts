@@ -14,6 +14,7 @@ import {
 } from '@fabrika/auth-core'
 import { scoped, type TypedColumnList } from '@fabrika/db'
 import { defineTables } from '@fabrika/db/tables'
+import { testLiveTriggers } from '@fabrika/db/testing-live'
 import { testDatabase } from '@fabrika/db/testing-sqlite'
 import { afterAll, describe, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -30,7 +31,7 @@ const [MINE, THEIRS] = ['m'.repeat(22), 't'.repeat(22)]
 class FakeHub implements LivePort {
 	readonly opened: { readonly caller: LiveCaller; readonly protocol: string | null }[] = []
 	readonly renewed: { readonly connection: string; readonly caller: LiveCaller }[] = []
-	readonly removed: string[] = []
+	readonly removed: (string | null)[] = []
 	away = false
 
 	open(_request: Request, caller: LiveCaller, protocol: string | null): Promise<Response> {
@@ -85,6 +86,8 @@ function booted(hub: FakeHub | null, keys: string | null = KEYS) {
 		...(hub === null ? {} : { live: hub }),
 	})
 }
+// As the deploy of the application does.
+await testLiveTriggers(notes.database, booted(null).liveTables)
 
 describe('the live rows', () => {
 	test('hand the hub the person of the token, until when, since when they are being decided, and whether they are external', async () => {

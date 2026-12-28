@@ -128,6 +128,8 @@ export const contract = app.contract((c) => ({
   may have closed the task since, and writing with the listed version fails the whole attempt with a 409.
 - Paging over a filter the job's own writes change is safe: `after` is a keyset cursor on the key, so a row that
   leaves the filter (`overdue` is now true) moves no other row to an earlier page.
+- With `realtime`, open pages hear of what a job writes as they do of a mutation's: each `ctx.transaction` by itself, once
+  it committed (`references/spa.md`). Nothing is declared for it.
 - A bulk write declares `sql: 'write'` on the job and runs `tx.sql` inside the transaction:
 
   ``ctx.transaction((tx) => tx.sql(Marked)`update tasks set overdue = true, version = version + 1 where (…) returning id`)``

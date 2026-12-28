@@ -8,7 +8,7 @@ import { z } from 'zod/v4'
 
 const bodySchema = z.object({
 	migrations: z.array(z.object({ name: z.string(), sql: z.string() })),
-	triggers: z.array(z.object({ name: z.string(), table: z.string(), reads: z.array(z.string()), sql: z.string() })),
+	triggers: z.array(z.object({ name: z.string(), table: z.string(), standing: z.string(), reads: z.array(z.string()), sql: z.string() })),
 	statements: z.array(z.string()),
 })
 
@@ -34,9 +34,9 @@ export class LiveTriggers {
 		const plan = await planSqliteMigrations(target, bundles, triggers)
 		plan.apply()
 		const told = statements.map((statement) => {
-			storage.sql.exec('delete from fabrika_live_changes')
+			storage.sql.exec("delete from fabrika_live_changes where topic not like '!%'")
 			storage.sql.exec(statement)
-			return storage.sql.exec('select topic from fabrika_live_changes order by topic').toArray().map((row) => row['topic'])
+			return storage.sql.exec("select topic from fabrika_live_changes where topic not like '!%' order by topic").toArray().map((row) => row['topic'])
 		})
 		return Response.json({ wrote: plan.writes, told })
 	}

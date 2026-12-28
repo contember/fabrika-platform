@@ -170,7 +170,7 @@ describe('the object', () => {
 		place.object().webSocketMessage(socket, JSON.stringify({ type: 'sub', grants: [grantOf('ada', ['a'])] }))
 		setSystemTime(Date.now() + LIVE_LIMITS.admittedMs)
 		await place.sleep()
-		await place.live.publish({ ids: ['1'], topics: keys.published(['a']), origin: null })
+		await place.live.publish({ ids: ['1'], topics: keys.published(['a']), at: Date.now(), origin: null })
 		expect([socket.closed, socket.frames]).toEqual([LIVE_CLOSE.expired, ['hello']])
 	})
 
@@ -181,7 +181,7 @@ describe('the object', () => {
 		socket.serializeAttachment({ person: 'ada' })
 		await place.live.remove([{ principal: 'bob' }], Date.now())
 		expect(await place.live.renew('x', caller('ada'))).toBe(false)
-		await place.live.publish({ ids: ['1'], topics: keys.published(['a']), origin: null })
+		await place.live.publish({ ids: ['1'], topics: keys.published(['a']), at: Date.now(), origin: null })
 		expect([socket.closed, whole.closed]).toEqual([LIVE_CLOSE.restart, null])
 	})
 

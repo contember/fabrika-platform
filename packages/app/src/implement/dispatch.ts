@@ -76,7 +76,7 @@ import { FileDownload, fileResponse, withFileTreatment } from '../files/treatmen
 import { ClockWatch } from '../live/clocks'
 import type { LiveCaller } from '../live/hub'
 import type { LivePort } from '../live/port'
-import { LIVE_CONNECTION, LIVE_PROTOCOL_PARAM } from '../live/protocol'
+import { LIVE_CONNECTION, LIVE_CONNECTION_HEADER, LIVE_PROTOCOL_PARAM } from '../live/protocol'
 import { zodSchemaOf } from '../schema/data-schema'
 import { abortedBody, readBodyInTime } from './anonymous'
 import { approvedInput, approvedOutput, approvedStepSchema } from './approved'
@@ -114,7 +114,7 @@ import {
 	undeclaredSql,
 } from './invocation'
 import { renewedConnection } from './live'
-import { endLive, type LiveReach, liveSite } from './live-site'
+import { endLive, type LiveReach, type LiveSite, liveSite } from './live-site'
 import {
 	applicationDirectory,
 	createScope,
@@ -202,6 +202,8 @@ export function admitInvocation(kind: InvocationKind): InvocationAdmission | nul
 
 /** How long a refused caller waits before it tries again, in seconds. */
 const MAINTENANCE_RETRY_AFTER_S = 30
+/** How long an answer waits at most for the hub to let go of whoever lost access by it. */
+const LIVE_ENDED_MS = 2_000
 
 /** 503 with `Retry-After`, the fixed body of every 503. */
 function comeBackIn(seconds: number): Response {
@@ -698,7 +700,8 @@ export class ContractRuntime {
 		}
 		const { perms } = authority
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: false, endpoint: where })
-		const invocation = new Invocation(frame, this.#data(), false)
+		const live = liveSite(this.#parts.live, `'${where}'`, () => {})
+		const invocation = new Invocation(frame, this.#data(), false, live)
 		const subject = publicSubject(relaySite(relay.mount))
 		const app = (action: string): AppCapability<string> => {
 			if (frame.ended) {
@@ -715,7 +718,7 @@ export class ContractRuntime {
 		const budget = deadline(step.approved.timeoutMs, context.signal ?? undefined)
 		const { signal } = budget
 		try {
-			return await enclosed(invocation, this.#hold(where, context.exec), async () => {
+			const answer = await enclosed(invocation, this.#hold(where, context.exec), async () => {
 				let result: unknown
 				try {
 					result = await runInRequest(frame, async () => {
@@ -741,6 +744,8 @@ export class ContractRuntime {
 				await invocation.commit(signal, budget.at)
 				return wire
 			})
+			await this.#sent(live, context.exec)
+			return answer
 		} finally {
 			budget.clear()
 			await invocation.rollback()
@@ -801,9 +806,11 @@ export class ContractRuntime {
 		})
 		const work = new FileWork(frame, frame.id)
 		const site = served.site
-		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), site.kind === 'query' || served.readOnly === true)
+		const live = liveSite(this.#parts.live, `'${served.row.id}'`, boundTo(frame, () => false, 'ctx.live'), originOf(request))
+		const invocation = site === undefined
+			? null
+			: new Invocation(frame, this.#data(), site.kind === 'query' || served.readOnly === true, live)
 		const kicks = kickRecorder(`'${served.row.id}'`, site?.declaration.kicks ?? [])
-		const live = liveSite(this.#parts.live, `'${served.row.id}'`, boundTo(frame, () => false, 'ctx.live'))
 		let outcome: 'open' | 'committing' = 'open'
 		let budget: Deadline | null = null
 		try {
@@ -908,7 +915,7 @@ export class ContractRuntime {
 				return answer
 			})
 			this.#kickAll(kicks.kicked(), exec)
-			this.#inBackground(live.send(), exec)
+			await this.#sent(live, exec)
 			return answer
 		} catch (error) {
 			// A commit refused before its COMMIT is a known rollback, so what the request staged goes now.
@@ -1671,7 +1678,7 @@ export class ContractRuntime {
 		const push = this.#framework().push
 		const principal = caller.subject
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: false, endpoint: served.row.id })
-		const invocation = new Invocation(frame, this.#data(), false)
+		const invocation = new Invocation(frame, this.#data(), false, null)
 		const budget = handlerSignal(request, served.admission.timeoutMs)
 		try {
 			return await enclosedAnswer(invocation, this.#hold(served.row.id, exec), async () => {
@@ -1721,6 +1728,8 @@ export class ContractRuntime {
 			throw new ServerFault('live_unavailable', 'this runtime serves no live connection; its pages refresh by the clock', 503)
 		}
 		const caller = await this.#authorize(served.row, request)
+		// Whoever stays connected comes by every half a minute, so nothing that nobody told waits longer.
+		this.#inBackground(this.#parts.live.teller?.rest() ?? null, exec)
 		if (served.caller !== undefined) {
 			try {
 				await this.#checkCallerRow(served.row, served.caller, caller, request, exec)
@@ -1751,7 +1760,7 @@ export class ContractRuntime {
 		exec: RequestExecutionContext | undefined,
 	): Promise<void> {
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: true, endpoint: row.id })
-		const invocation = new Invocation(frame, this.#data(), true)
+		const invocation = new Invocation(frame, this.#data(), true, null)
 		const budget = handlerSignal(request, PROCEDURE_LIMITS.timeoutMs)
 		try {
 			await enclosed(invocation, this.#hold(row.id, exec), async () => {
@@ -1793,7 +1802,7 @@ export class ContractRuntime {
 		const framework = this.#framework()
 		const principal = caller.subject
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: false, endpoint: served.row.id })
-		const invocation = new Invocation(frame, this.#data(), false)
+		const invocation = new Invocation(frame, this.#data(), false, null)
 		const budget = handlerSignal(request, served.admission.timeoutMs)
 		try {
 			return await enclosedAnswer(invocation, this.#hold(served.row.id, exec), async () => {
@@ -1878,6 +1887,22 @@ export class ContractRuntime {
 		for (const job of new Set(jobs)) this.#inBackground(this.#parts.kick(job), exec)
 	}
 
+	/**
+	 * Tells the hub of what a site committed. The answer waits for one thing: that whoever lost access by it holds nothing any
+	 * more, so that nothing reaches them after the person who took it away saw it done.
+	 */
+	async #sent(live: LiveSite, exec: RequestExecutionContext | undefined): Promise<void> {
+		const telling = live.send()
+		if (telling === null) return
+		this.#inBackground(telling.told, exec)
+		this.#inBackground(telling.after, exec)
+		if (telling.ended === null) return
+		const { promise: late, resolve } = Promise.withResolvers<void>()
+		const timer = setTimeout(resolve, LIVE_ENDED_MS)
+		await Promise.race([telling.ended, late])
+		clearTimeout(timer)
+	}
+
 	/** Work after a commit, which the answer neither waits for nor depends on; it never rejects. */
 	#inBackground(work: Promise<void> | null, exec: RequestExecutionContext | undefined): void {
 		if (work === null) return
@@ -1927,7 +1952,7 @@ export class ContractRuntime {
 		const frame = new RequestFrame(crypto.randomUUID(), { readOnly: served.site.kind === 'query', endpoint: served.row.id })
 		const live = liveSite(this.#parts.live, `'${served.row.id}'`, boundTo(frame, () => false, 'ctx.live'))
 		const work = new FileWork(frame, frame.id)
-		const invocation = new Invocation(frame, this.#data(), served.site.kind === 'query')
+		const invocation = new Invocation(frame, this.#data(), served.site.kind === 'query', live)
 		const subject = publicSubject(served.row.id)
 		const app = (action: string): AppCapability<string> => {
 			if (frame.ended) {
@@ -2003,7 +2028,7 @@ export class ContractRuntime {
 				return answer
 			})
 			this.#kickAll(kicks.kicked(), exec)
-			this.#inBackground(live.send(), exec)
+			await this.#sent(live, exec)
 			return answer
 		} catch (error) {
 			// A commit refused before its COMMIT is a known rollback, so what the request staged goes now.
@@ -2102,9 +2127,9 @@ export class ContractRuntime {
 		const work = new FileWork(frame, frame.id)
 		const site = served.site
 		// The claim stays outside the delivery's transaction, and its completion commits inside it, with the work.
-		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), false)
-		const kicks = kickRecorder(`webhook '${served.webhook}'`, site?.kicks ?? [])
 		const live = liveSite(this.#parts.live, `webhook '${served.webhook}'`, boundTo(frame, () => false, 'ctx.live'))
+		const invocation = site === undefined ? null : new Invocation(frame, this.#data(), false, live)
+		const kicks = kickRecorder(`webhook '${served.webhook}'`, site?.kicks ?? [])
 		// Only its time ends it: a sender that hangs up sends the event again, and would stop the same work at the same point.
 		const budget = deadline(budgetMs)
 		const { signal } = budget
@@ -2171,7 +2196,7 @@ export class ContractRuntime {
 				await invocation?.commit(null)
 			})
 			this.#kickAll(kicks.kicked(), exec)
-			this.#inBackground(live.send(), exec)
+			await this.#sent(live, exec)
 		} catch (error) {
 			await invocation?.rollback()
 			// Only a known rollback deletes what the delivery staged; after a commit that may have happened, the sweep decides.
@@ -2657,6 +2682,12 @@ async function enclosedAnswer<A extends Response | FileDownload>(invocation: Inv
 		}
 		throw error
 	}
+}
+
+/** The live connection of the page that sent `request`, as the page says; only that connection ever hears its own name. */
+function originOf(request: Request): string | null {
+	const connection = request.headers.get(LIVE_CONNECTION_HEADER)
+	return connection !== null && LIVE_CONNECTION.test(connection) ? connection : null
 }
 
 /** Whether a commit was refused before its COMMIT, a known rollback: by the maintenance fence, or past the request's time. */

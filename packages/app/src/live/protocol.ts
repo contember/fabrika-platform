@@ -14,7 +14,7 @@ export const LIVE_PONG = 'pong'
 export const LIVE_CLOSE = Object.freeze({
 	/** The page broke the protocol or its limits. */
 	protocol: 1008,
-	/** The hub lost track of the changes; the page connects again and catches up. */
+	/** The hub lost track of the changes, or of who may hear of them, as when a deploy migrated; the page connects again and catches up. */
 	restart: 1012,
 	/** The application ended it, as for a person it no longer admits: drop what is shown, then ask again. */
 	removed: 4403,
@@ -61,6 +61,12 @@ export const LIVE_TOPIC = /^[A-Za-z0-9_-]{11}$/
 
 /** A connection's id, as `randomId` makes them. */
 export const LIVE_CONNECTION = /^[A-Za-z0-9_-]{22}$/
+
+/**
+ * Names the page's own connection with each of its requests, so the page knows the changes it made itself. The page says
+ * it, so it is not among the `X-Fabrika-` headers, which every proxy deletes from what a client sends.
+ */
+export const LIVE_CONNECTION_HEADER = 'Fabrika-Connection'
 
 const topics = z.array(z.string().regex(LIVE_TOPIC))
 const grants = z.array(z.string())
