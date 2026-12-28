@@ -25,7 +25,14 @@ export class FabrikaApplication extends RealApplication {
 }
 
 const load = () => Promise.resolve({ default: liveApp() })
-const [sqlite, postgres] = [createContractWorker(load, { migrations: [] }), createPostgresContractWorker(load)]
+/** The object puts live triggers on the table, so it has to be there. */
+const notes = `CREATE TABLE notes (
+	id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, title TEXT NOT NULL, created_by TEXT NOT NULL, version INTEGER NOT NULL
+) STRICT;`
+const [sqlite, postgres] = [
+	createContractWorker(load, { migrations: [{ name: '20261022120000_notes.sql', sql: notes }] }),
+	createPostgresContractWorker(load),
+]
 
 export default {
 	fetch(request: Request, env: Readonly<Record<string, unknown>>, exec: Parameters<typeof sqlite.fetch>[2]): Promise<Response> {

@@ -4,7 +4,11 @@
 // Hyperdrive config over the runtime role. No checkout code runs here, and the provisioning URL reaches no sandbox, no
 // log line, no error and no Worker. Bun-only: the deploy half runs in the runner, never in a Worker.
 
+import type { ContractArtifact } from '@fabrika/auth-core'
+import { applicationSchema } from '@fabrika/db'
+import { postgresLiveTriggers } from '@fabrika/db/live-triggers'
 import { FRAMEWORK_MIGRATION_BUNDLE } from '@fabrika/db/migrations'
+import { contractLiveTables } from '@fabrika/db/tables'
 import type {
 	ApplicationRuntimeCredential,
 	PendingRetirement,
@@ -99,6 +103,8 @@ export interface ProvisionDatabaseInput {
 	readonly secret: string
 	readonly provisioningUrl: string | undefined
 	readonly migrations: DatabaseMigrations
+	/** The approved contract, whose live triggers the provisioning puts in place (ADR-0106). */
+	readonly contract: Pick<ContractArtifact, 'tables'>
 	readonly api: WorkerSecretsOptions
 	readonly provisioner: DatabaseProvisioner
 	readonly dryRun: boolean
@@ -224,6 +230,10 @@ export const provisionDatabase = async (input: ProvisionDatabaseInput): Promise<
 		firstProvisioning: existing === null,
 		migrationsDirectory: input.migrations.app.directory,
 		framework: { bundle: FRAMEWORK_MIGRATION_BUNDLE, migrations: framework },
+		liveTriggers: {
+			functions: postgresLiveTriggers(applicationSchema(input.appId), contractLiveTables(input.contract)),
+			log: (line) => log(`  ${line}`),
+		},
 		runtimePassword: existing === null ? 'reset' : 'keep',
 		...(held === null ? {} : { pooledRole: held }),
 		signal,

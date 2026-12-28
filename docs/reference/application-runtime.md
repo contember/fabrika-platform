@@ -1509,6 +1509,45 @@ process's connections. While a process does not hear the others it serves no liv
 `live_line_down`, or `live_line_stuck` when its client could not be closed and it therefore opens no other. Its pages
 refresh by the clock until then.
 
+### What is written down of a change
+
+With `realtime`, triggers write what changed into `fabrika_live_changes`, whoever the writer is
+([ADR-0106](../decisions/0106-a-change-is-told-only-to-whoever-reads-all-of-it.md)). They are worked out of the table
+policies (`tables.*.live` in the contract's artifact), so an application declares nothing. A row there is a transaction
+and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that project changed.
+
+- A topic carries what one right reads. The rows of an action with a condition, the rows a relation narrows and the columns
+  with a read action of their own have topics of their own names, so a change that only some readers may see is not told
+  to the others.
+- `live` of a table's policy: `{ ignore: ['<column>'] }` for columns whose change is no news,
+  `{ person: '<column>' }` for rows that concern one person, `false` for a table nobody hears of,
+  `{ published: { when: { … }, columns: ['<column>'] } }` for what the application shows of the table to people who may
+  not read it, and `{ readers: ['<relation>'] }` for rows that an access view lists.
+- For `readers` the trigger marks the row, `notes%member=<nodes>/<key>`, and the view is asked who reads it once the transaction is
+  committed, so a slow or failing view holds up no write. Where a transaction marked more than 100 rows for one view or
+  wrote 1,000 topics, or the view answers with more than 1,000 pairs of a row and a reader, none of them is told and
+  their pages ask by the clock.
+- The triggers follow the contract, not the migrations: `fabrika db migrate` and the deploy of a Postgres environment on
+  Cloudflare put them in place after the last migration, and a Durable Object when it boots. The log then says
+  `live triggers brought to the contract: <tables>`, and nothing where nothing differed. The object names
+  under `fabrika_live_` are theirs. Another trigger or trigger function found there is dropped and named in the log; a
+  table, a view or anything else stops the deploy with `live_triggers_foreign`. A test kit puts them in place in the
+  database `testDatabase` opened, before its first call.
+- A migration writes nothing down, and one that drops or retypes a column so that a trigger could not run drops the table's
+  live triggers with it. They are back after the last migration. What is written in between is told to nobody.
+- The triggers run with the rights of whoever writes; only for rows that a foreign key deletes or changes in its turn they
+  run as the owner of the table, since Postgres 18. `permission denied for table fabrika_live_changes` on a write means a
+  role made by hand that holds a right to a live table alone; it needs `GRANT SELECT, INSERT ON fabrika_live_changes` as
+  well. With it the role sees the names of the rows that others changed, may tell of a change that was none, and may keep
+  its own writes from being told (`fabrika.live_off`). The runtime role has both grants and could do all of that before.
+- A deploy that would leave a live table without triggers fails before it changes any: with `live_triggers_missing`, which
+  names what the database lacks, usually a column that a migration dropped and the policy still reads, or with
+  `live_triggers_unfit`, where a condition of the policy compares a column with what its type does not take. Only after a
+  rollback, when the database is ahead of the release, is the table left without them, and the log says
+  `no live triggers, since a later release changed what they read`.
+- A release whose contract is missing or does not read is not migrated over a database that has live triggers (`live_triggers_unread`):
+  nothing would say which ones to leave.
+
 ### In the page
 
 `<prefix>/__fabrika-config.json` of such a mount carries `live`: `"socket"` where the environment runs a hub, `"poll"`

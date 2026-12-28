@@ -83,11 +83,28 @@ Read this before moving a service onto this driver.
   same lexer; a qualified name is a schema only where it names a relation, a call or a type
   (`nameReferences`, `sql-names.ts`), so `NEW.x` and `alias.col` stay columns. Inside the migration's
   transaction, before its commit, `databaseCodeCheck` (`database-code.ts`) fails it on an integrity
-  escape or on any database object the manifest folded through that file does not name. The classifier
+  escape or on any database object the manifest folded through that file, and through every file applied before, does not
+  name. The classifier
   feeds the approval (Control cannot reach the database); the catalog check is its runtime witness. Every application
   run also checks the whole manifest once more after the files, with nothing to apply too (`checkDatabaseCode`), so an
   object created outside a migration fails `fabrika db migrate`, the init command, before a version activates.
   `@fabrika/db`'s codegen runs the same `databaseCodeQuery` against the whole manifest.
+- **The live triggers are the one database code that no migration declares** (ADR-0106, `live-triggers.ts`).
+  `installLiveTriggers` runs last, after the runtime role's grants (the version still serving writes through a trigger as
+  soon as it stands, with its own rights), brings the triggers and trigger functions under
+  `fabrika_live_` to what the contract asks for and touches only a table that differs. **Whatever else has that name it
+  never drops**: it fails with `live_triggers_foreign` before it changes anything, and in a database ahead of the release
+  leaves it and logs it. `databaseCodeQuery` leaves that
+  prefix to it, except code that escapes integrity; the functions' fixed `search_path` (`LIVE_SEARCH_PATH`) is the one
+  `SET` clause it passes, so that they find every operator, function and type in `pg_catalog`. `liveTriggers` of the application's migrations carries the functions:
+  `undefined` leaves what stands (a contract that cannot be read), `functions: null` refuses a
+  database that has any (the same in a release), `functions: []` removes all. A migration's
+  transaction writes no topic (`fabrika.live_off`) and ends by running the live function of each table whose
+  columns it wrote over an empty copy of the table and dropping the triggers of one that fails (`dropBrokenLiveTriggers`): a
+  column it reads is gone, or of another type. It does not run the others, as a session keeps the plans of every trigger it
+  ever ran and goes through them at each DDL. So a write of the version still serving never fails. A run that would then leave a live table without triggers fails with
+  `live_triggers_missing` or, where the new function does not run on such a copy, `live_triggers_unfit`; only where the
+  ledger holds a file this release lacks, after a rollback, does it log the table and go on.
 - **No stored code writes an access table.** Access tables are written only by the platform: given
   `ClassifyMigrationsOptions.accessTables` (`accessTables` of `@fabrika/db/tables`, lowercased), the classifier
   refuses a function or procedure body or a rule action whose `INSERT INTO`, `MERGE INTO`, `UPDATE` or

@@ -6,6 +6,7 @@ import type {
 	ColumnPolicyArtifact,
 	ConditionArtifact,
 	ConfersArtifact,
+	ContractArtifact,
 	MemberRevealsArtifact,
 	RevealsArtifact,
 	TableActionArtifact,
@@ -16,6 +17,7 @@ import { type ApplicationRowsPlan, planApplicationRows } from './application-row
 import { freeze, namesOf, ownEntry, ownKeys, setOwn } from './builtins'
 import { conditionArtifact, type ConditionModel } from './conditions'
 import { PolicyError } from './errors'
+import { liveTableOf, type LiveTables } from './live-tables'
 import {
 	type AccessModel,
 	accessTablesOf,
@@ -34,6 +36,7 @@ export { applicationRowRefusalText } from './application-rows'
 export type { ApplicationRowRefusal, ApplicationRowsPlan } from './application-rows'
 export { PolicyError } from './errors'
 export type { FileReference } from './file-references'
+export type { LiveTables } from './live-tables'
 export type {
 	AllOptions,
 	AllQuery,
@@ -153,6 +156,11 @@ export function accessTables<DB, P>(tables: Tables<DB, P>): readonly string[] {
 /** Every table's policy in the form the contract artifact carries, by table name. */
 export type TablePolicies = Readonly<Record<string, TablePolicyArtifact>>
 
+/** What the contract tells of its tables, by table; nothing without `realtime`. */
+export function contractLiveTables(contract: Pick<ContractArtifact, 'tables'>): LiveTables {
+	return Object.fromEntries(Object.entries(contract.tables).flatMap(([table, { live }]) => live === undefined ? [] : [[table, live]]))
+}
+
 /** The artifact form of every policy `defineTables` (or `readTables`) checked. */
 export function tablePolicies<DB, P>(tables: Tables<DB, P>): TablePolicies {
 	const models = tableModels(tables)
@@ -168,6 +176,7 @@ export function tablePolicies<DB, P>(tables: Tables<DB, P>): TablePolicies {
 }
 
 function artifactOf(model: TableModel): TablePolicyArtifact {
+	const live = liveTableOf(model)
 	const columns: Record<string, ColumnPolicyArtifact> = {}
 	const declared = [...ownKeys(model.columnReads), ...ownKeys(model.columnWrites)]
 	for (let index = 0; index < declared.length; index++) {
@@ -202,6 +211,7 @@ function artifactOf(model: TableModel): TablePolicyArtifact {
 		...writeThroughArtifact(model),
 		...(model.memberReveals.length === 0 ? {} : { memberReveals: memberRevealsArtifact(model.memberReveals) }),
 		...(model.access.length === 0 ? {} : { access: accessArtifact(model.access) }),
+		...(live === undefined ? {} : { live }),
 	}
 }
 

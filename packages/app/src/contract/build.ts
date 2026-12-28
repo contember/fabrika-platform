@@ -329,7 +329,7 @@ class ArtifactBuilder {
 			imports,
 			...(Object.keys(this.#services).length === 0 ? {} : { services: this.#services }),
 			csp,
-			tables,
+			tables: realtime ? tables : untold(tables),
 			endpoints: this.#endpoints,
 			reservedPrefixes: this.#reservedPrefixes,
 			...(this.#kit ? { declared: this.#declared } : {}),
@@ -3600,6 +3600,11 @@ type DeclaringSite =
 	| { readonly kind: 'rpc'; readonly readOnly: boolean; readonly access: AccessDeclaration; readonly actions: readonly string[] | null }
 	| { readonly kind: 'job'; readonly readOnly: boolean; readonly actions: readonly string[] }
 	| { readonly kind: 'link' | 'export' | 'webhook' | 'relay'; readonly readOnly: boolean }
+
+/** The policies of a contract without `realtime`, which tells no page of a change and keeps the digest it had. */
+function untold(tables: Readonly<Record<string, TablePolicyArtifact>>): Record<string, TablePolicyArtifact> {
+	return Object.fromEntries(Object.entries(tables).map(([name, { live: _, ...policy }]) => [name, policy]))
+}
 
 /** The prefix a mount serves under, or a health or webhook mount's own path. */
 function mountPath(mount: MountDeclaration<SchemaShape>): string {
