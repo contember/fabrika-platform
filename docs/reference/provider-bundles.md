@@ -1023,6 +1023,19 @@ Control's own requests follow the stores: a files bucket inside is reached at th
 exports the object from its jurisdiction. While a jurisdiction is in force no files bucket is relocated, since a location
 hint lies outside one.
 
+**Moving an environment into the jurisdiction** is a data operation a person starts, one environment at a time
+(ADR-0113 §5). It needs `data.manage`, an environment that is open, serves the data operations and has a domain, a framework
+from `OBJECT_JURISDICTION_SINCE`, and exceptions in force for `durable_object:<app>@<env>` and `r2_bucket:<its files bucket>`:
+
+1. `fabrika env move-into-jurisdiction <app> <env> --wait`. The environment refuses writes while its database is dumped and
+   its files are copied and compared, then every request through two deploys and the import.
+2. `fabrika env operations <app> <env>` follows it. A move that stops before the new object may hold writes ends with the
+   environment open where it was, and its error code says why; delete the bucket `<env>-<app>-files-eu` before the next try.
+   `fabrika env recover` resumes or opens past one that is stuck.
+3. The old object and bucket stay outside, serving nothing. The environment has left them, not erased them: a person empties
+   and deletes the bucket once no way back is wanted. Nothing erases the old object yet.
+4. Remove both exceptions from the file with a commit once nothing of the environment is left outside.
+
 **The setting is a file**, `data-jurisdiction.json` in the root of the installation's own repository.
 `fabrika platform init` writes it into a new repository with `eu`, unless `--data-jurisdiction=none` declines it, and into
 an existing one only with `--data-jurisdiction=eu`. A push of it runs the workflow, and every stage reads it from the

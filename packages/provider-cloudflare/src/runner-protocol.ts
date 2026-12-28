@@ -213,7 +213,19 @@ export interface RunnerApprovedAccess {
 	readonly dataJurisdiction?: DataJurisdictionInForce
 	/** The jurisdiction the environment's objects were created in, as Control records it; absent for none. */
 	readonly objectJurisdiction?: DataJurisdiction
+	/**
+	 * On a move's own deploy: where the Worker it replaces keeps its objects (`ProviderDeployInput.objectsMovedFrom`). A
+	 * runner older than the field refuses the job, since this object is strict.
+	 */
+	readonly objectsMovedFrom?: ObjectsPlace
 }
+
+/** A jurisdiction, or `none` for objects in none. */
+export type ObjectsPlace = DataJurisdiction | 'none'
+
+const OBJECTS_PLACES = [...DATA_JURISDICTIONS, 'none'] as const
+
+export const isObjectsPlace = (value: string): value is ObjectsPlace => OBJECTS_PLACES.some((place) => place === value)
 
 export const runnerApprovedAccessSchema = z.object({
 	kind: z.literal('contract'),
@@ -228,6 +240,7 @@ export const runnerApprovedAccessSchema = z.object({
 	provisioningSecret: z.string().regex(PROVISIONING_SECRET_NAME).optional(),
 	dataJurisdiction: dataJurisdictionInForceSchema.optional(),
 	objectJurisdiction: z.enum(DATA_JURISDICTIONS).optional(),
+	objectsMovedFrom: z.enum(OBJECTS_PLACES).optional(),
 })
 	.strict()
 	.transform((access, context): RunnerApprovedAccess => {
@@ -249,6 +262,7 @@ export const runnerApprovedAccessSchema = z.object({
 			...(access.provisioningSecret === undefined ? {} : { provisioningSecret: access.provisioningSecret }),
 			...(access.dataJurisdiction === undefined ? {} : { dataJurisdiction: access.dataJurisdiction }),
 			...(access.objectJurisdiction === undefined ? {} : { objectJurisdiction: access.objectJurisdiction }),
+			...(access.objectsMovedFrom === undefined ? {} : { objectsMovedFrom: access.objectsMovedFrom }),
 		}
 	})
 

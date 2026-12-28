@@ -92,7 +92,20 @@ export function dataOperationResult(outcome: DataOperationOutcome): DataOperatio
 	if (outcome.reason === 'no_relocation') fail(409, "this installation's provider has no files bucket Control can move or copy files between")
 	if (outcome.reason === 'no_location_hint') fail(409, 'the installation names no location hint: there is nowhere to move the files bucket to')
 	if (outcome.reason === 'already_at_location') fail(409, "the environment's files bucket already sits at the installation's location hint")
-	if (outcome.reason === 'invalid_bucket_name') fail(409, 'the files bucket at the location hint would not have a valid bucket name')
+	if (outcome.reason === 'no_jurisdiction') {
+		fail(409, 'the installation states no data jurisdiction in force: there is nowhere to move the environment to')
+	}
+	if (outcome.reason === 'already_in_jurisdiction') fail(409, "the environment's data already lies in a jurisdiction")
+	if (outcome.reason === 'no_way_back') {
+		fail(
+			409,
+			"no exception in force of data-jurisdiction.json lets the environment's objects and its files bucket lie where they are, so a move that fails could not be taken back: add both, deploy the platform, then start the move",
+		)
+	}
+	if (outcome.reason === 'framework_without_jurisdiction') {
+		fail(409, "the environment's application pins a framework release that cannot keep its data in a jurisdiction: raise its pin and deploy")
+	}
+	if (outcome.reason === 'invalid_bucket_name') fail(409, 'the new files bucket would not have a valid bucket name')
 	if (outcome.reason === 'no_files_bucket') fail(409, 'the environment has no files bucket to move')
 	if (outcome.reason === 'relocation_target_exists') {
 		fail(409, 'a bucket of the name the files bucket would move to exists already: a person deletes it before the move')

@@ -1252,7 +1252,7 @@ const assertOwnedWorkersAndResources = async (env: StepEnv, stateNamespace: stri
 	const owner = { issuer, self: { app: run.appId, env: run.env }, installation: bounds.installation }
 	const state = { namespace: stateNamespace, env: runRemoteEnv(run) }
 	const marked = await assertWorkersOwned(api, owner, own, state, run.signal)
-	assertObjectsKept(marked, run.approved?.objectJurisdiction)
+	assertObjectsKept(marked, run.approved?.objectJurisdiction, run.approved?.objectsMovedFrom)
 	const proxied = own.proxy === null ? undefined : marked.get(own.proxy)
 	if (proxied !== undefined) await assertApplicationWorkerKept(api, owner, own.application, proxied, run.signal)
 	await assertNoForeignReferences(env.foreignReads, env.references, scripts, bounds)

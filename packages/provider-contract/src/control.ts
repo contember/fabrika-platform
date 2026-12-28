@@ -218,6 +218,11 @@ export interface ProviderDeployInput {
 	 */
 	readonly objectJurisdiction?: string
 	/**
+	 * Set on a deploy of a move into a jurisdiction, or back out of one (ADR-0113 §5): the jurisdiction the replaced version
+	 * keeps the environment's objects in, `none` outside any. Such a deploy alone may reach other objects than that version.
+	 */
+	readonly objectsMovedFrom?: string
+	/**
 	 * Present when the deploy brings migration files with a `dataLoss` statement of any kind, which may change stored data, and that the version running does not hold
 	 * (ADR-0050): the provider backs up the application's database, and waits until the backup is stored, before any
 	 * version that can run them starts. A backup that fails or does not finish fails the run with nothing deployed. Where
@@ -947,6 +952,15 @@ export interface ProviderFilesRelocation {
 	 * that bucket again serves nothing.
 	 */
 	seal(bucket: string, object: string, generation: number, signal: AbortSignal): Promise<void>
+	/**
+	 * Why the environment cannot move into `jurisdiction` with a way back, or null: its release `framework` cannot reach
+	 * objects there, or the installation holds no exception that lets it lie where it is, so a deploy back would be refused.
+	 */
+	moveRefusal?(input: {
+		readonly target: { readonly appId: string; readonly env: string }
+		readonly framework: string | undefined
+		readonly source: string
+	}): 'framework_without_jurisdiction' | 'no_way_back' | null
 	/** The bucket the environment's application binds as its files bucket now; null when it binds none. */
 	bound(target: { readonly appId: string; readonly env: string }, signal: AbortSignal): Promise<string | null>
 }

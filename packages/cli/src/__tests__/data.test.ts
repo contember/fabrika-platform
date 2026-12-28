@@ -124,6 +124,7 @@ describe('env routing and help', () => {
 				'env backups schedule <app> <env> [on|off]',
 				'env restore <app> <env> --at=<time>',
 				'env relocate-files <app> <env>',
+				'env move-into-jurisdiction <app> <env>',
 				'env import <app> <env> <file.sqlite>',
 			]
 		) {
@@ -133,7 +134,7 @@ describe('env routing and help', () => {
 
 	test('the top-level usage lists the env area', async () => {
 		const { out } = await captureOutput(() => runCli(['--help']))
-		expect(out).toContain('fabrika env <inspect|maintenance|operations|recover|backups|restore|relocate-files|import>')
+		expect(out).toContain('fabrika env <inspect|maintenance|operations|recover|backups|restore|relocate-files|move-into-jurisdiction|import>')
 	})
 
 	test('routes `fabrika env <command>` to the area, with the key from the process environment', async () => {

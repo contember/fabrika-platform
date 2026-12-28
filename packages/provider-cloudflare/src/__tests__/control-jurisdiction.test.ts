@@ -95,6 +95,9 @@ describe('the job of an installation with a data jurisdiction', () => {
 		const held = control({ dataJurisdiction: EU })
 		await held.provider.deploy({ ...deployInput(), objectJurisdiction: 'eu' })
 		expect(held.jobs[0]?.approvedAccess).toMatchObject({ dataJurisdiction: EU, objectJurisdiction: 'eu' })
+		expect(held.jobs[0]?.approvedAccess).not.toHaveProperty('objectsMovedFrom')
+		await held.provider.deploy({ ...deployInput(), objectJurisdiction: 'eu', objectsMovedFrom: 'none' })
+		expect(held.jobs[1]?.approvedAccess).toMatchObject({ objectJurisdiction: 'eu', objectsMovedFrom: 'none' })
 		expect(cloudflareRunnerJobSchema.safeParse(held.jobs[0]).success).toBe(true)
 	})
 
@@ -126,6 +129,7 @@ describe('the job of an installation with a data jurisdiction', () => {
 		// Whatever the setting: this release would open other, empty objects.
 		expect(await refused(undefined, { ...deployInput('0.9.0-dev.50'), objectJurisdiction: 'eu' })).toContain('cannot reach them there')
 		expect(await refused(EU, { ...deployInput(), objectJurisdiction: 'mars' })).toContain('not one this release knows')
+		expect(await refused(EU, { ...deployInput(), objectJurisdiction: 'eu', objectsMovedFrom: 'mars' })).toContain('does not know that place')
 	})
 })
 
@@ -204,7 +208,7 @@ describe('the buckets Control reaches itself', () => {
 	test('an import finds a source bucket in the jurisdiction, and none where there is none', async () => {
 		const account = { r2: ['prod-notes-files'], jurisdictions: { 'r2_bucket:prod-notes-files': 'eu' } }
 		const { provider } = control({ dataJurisdiction: EU, cloudflareFetch: fakeCloudflareApi(account) })
-		expect(await provider.filesRelocation?.location('prod-notes-files', signal)).toBe('eeur')
+		expect(await provider.filesRelocation?.location('prod-notes-files', signal)).toBe('eu')
 		expect(await provider.filesRelocation?.location('prod-crm-files', signal)).toBeNull()
 	})
 

@@ -59,7 +59,7 @@ import { environmentRemains } from './environment-remains'
 import { removeEnvironment } from './environment-removal'
 import { type FilesLocation, isFilesLocation } from './files-bucket'
 import { createCloudflareFilesRelocation } from './files-relocation'
-import { assertObjectJurisdiction, exceptionsFor } from './jurisdiction-guard'
+import { assertObjectJurisdiction, exceptionsFor, isExcepted } from './jurisdiction-guard'
 import { jurisdictionReport, platformResources, reportedExceptions } from './jurisdiction-report'
 import { environmentObjectJurisdiction } from './object-jurisdiction'
 import { isNamePrefix, PLATFORM_RESOURCE_NAMES, STATE_NAMESPACE_SUFFIX } from './platform-names'
@@ -69,9 +69,11 @@ import {
 	applicationObjectsSchema,
 	isFileRetentionDays,
 	isLocationHint,
+	isObjectsPlace,
 	isTraceSampling,
 	isWorkerName,
 	type LocationHint,
+	type ObjectsPlace,
 	type RunnerApprovedAccess,
 	runnerApprovedAccessSchema,
 	type RunnerIamReconcile,
@@ -448,6 +450,7 @@ const jurisdictionInForce = ({ dataJurisdiction }: CloudflareControlOptions): Da
 interface AccessJurisdiction {
 	readonly dataJurisdiction?: DataJurisdictionInForce
 	readonly objectJurisdiction?: DataJurisdiction
+	readonly objectsMovedFrom?: ObjectsPlace
 }
 
 const runnerApprovedAccess = (
@@ -487,6 +490,10 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 	if (objectJurisdiction !== undefined && !isDataJurisdiction(objectJurisdiction)) {
 		throw new Error("Cloudflare deploy: the recorded jurisdiction of the environment's objects is not one this release knows")
 	}
+	const { objectsMovedFrom } = input
+	if (objectsMovedFrom !== undefined && !isObjectsPlace(objectsMovedFrom)) {
+		throw new Error('Cloudflare deploy: a move names where the objects were, and this release does not know that place')
+	}
 	const storedTarget = decodeEnvelope('target', 'cloudflare', input.environment.target, cloudflareStoredTargetCodec)
 	const artifact = decodeEnvelope('artifact', 'cloudflare', input.environment.artifact, cloudflareArtifactCodec)
 	const ref = input.app.source.ref
@@ -503,6 +510,7 @@ const buildJob = async (options: CloudflareControlOptions, input: ProviderDeploy
 	const approvedAccess = runnerApprovedAccess(input.environment, options.namePrefix ?? '', {
 		...(setting === undefined ? {} : { dataJurisdiction: setting }),
 		...(objectJurisdiction === undefined ? {} : { objectJurisdiction }),
+		...(objectsMovedFrom === undefined ? {} : { objectsMovedFrom }),
 	})
 	const release = input.environment.access === undefined ? undefined : applicationRelease(input.environment.access)
 	// The deployer refuses it again from the contract it serves; this fails before the clone.
@@ -772,6 +780,10 @@ export const createCloudflareControlProvider = (options: CloudflareControlOption
 		...cloudflareApi(options),
 		locationHint: options.locationHint,
 		dataJurisdiction: jurisdictionInForce(options)?.jurisdiction,
+		mayLieOutside: (resource) => {
+			const setting = jurisdictionInForce(options)
+			return setting === undefined || isExcepted({ setting, now: options.now?.() ?? new Date() }, resource)
+		},
 	}),
 	dumpUploads: createCloudflareDumpUploads(cloudflareApi(options)),
 	...(options.databaseExports === undefined

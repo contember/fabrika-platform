@@ -15,6 +15,7 @@ import {
 } from '@fabrika/provider-contract'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { servesObjectJurisdiction } from './contract-support'
 import { type DataJurisdiction, isDataJurisdiction } from './data-jurisdiction'
 import { filesBucketRemote, isFilesLocation, R2_BUCKET_NAME } from './files-bucket'
 import { remoteEnvironment } from './platform-names'
@@ -26,6 +27,8 @@ export interface CloudflareFilesRelocationOptions extends WorkerSecretsOptions {
 	readonly locationHint: LocationHint | undefined
 	/** The installation's data jurisdiction in force: no bucket is then created by a hint, which lies outside (ADR-0113). */
 	readonly dataJurisdiction?: DataJurisdiction | undefined
+	/** Whether the installation's setting lets `resource`, named as an exception names it, lie outside now. */
+	readonly mayLieOutside?: (resource: string) => boolean
 }
 
 // R2's single-request upload limit, which its limits page applies to a copy into a part; a live probe must confirm CopyObject's own before this is raised.
@@ -374,6 +377,12 @@ export function createCloudflareFilesRelocation(relocation: CloudflareFilesReloc
 		bucketName(target, location) {
 			if (location === null) return filesBucketRemote(target.appId, remoteEnv(target.env), null)
 			return isFilesLocation(location) ? filesBucketRemote(target.appId, remoteEnv(target.env), location) : null
+		},
+
+		moveRefusal({ target, framework, source }) {
+			if (framework === undefined || !servesObjectJurisdiction(framework)) return 'framework_without_jurisdiction'
+			const held = [`durable_object:${target.appId}@${target.env}`, `r2_bucket:${source}`]
+			return held.every((resource) => relocation.mayLieOutside?.(resource) === true) ? null : 'no_way_back'
 		},
 
 		async location(bucket, signal) {

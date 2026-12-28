@@ -876,6 +876,14 @@ other environment, before the provider prepares anything, and the write maps a r
   bucket when the new one is bound, records the pointer (`relocatedFiles`), and checks the binding before it opens. A
   successor resuming either at `open` checks the binding before its fence (`checksBinding`), since that fence publishes
   `open`. Nothing deletes either bucket.
+- **A move into the data jurisdiction is a `relocate` operation with a restore's record beside its relocation's**
+  (`startMove`, `data.start` kind `move`, `MOVE_STEPS`, `moveStep`; ADR-0113 §5). `relocations.source_objects` tells it from
+  a files relocation. Two objects of the serving name exist, and which one answers depends on the version that runs: never
+  publish a mode at `point`, `confirm`, `revert` or `check` (`MOVE_AMBIGUOUS`), since `open` there may open the empty one, and
+  seal the new bucket (`inspect`) before the switch. Its deploys carry `DeployPointer.moved`, which alone lets the provider
+  replace a Worker that reaches other objects. A provider that accepted the deploy which points at the clone is the line:
+  before it every failure goes `revert` → `check` → `open`, after it only forward (`recoverMove`).
+  `move-into-jurisdiction.test.ts` stops Control and silences the objects at every step; keep both sweeps passing.
 - **Namespace provisioning is a JOB, not a request** (`src/api/namespaces.ts`, backlog 74). `create` /
   `adopt` / `reconcile` persist the row `pending`, enqueue, audit and return; the worker claims
   `pending`→`provisioning`, runs the provider mutation with its OWN signal, and records `ready`/`failed`.

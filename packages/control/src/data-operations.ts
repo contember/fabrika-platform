@@ -187,6 +187,8 @@ export interface OpsTransport {
 export interface DeployPointer {
 	readonly objects?: ApplicationObjects
 	readonly filesLocation?: string | null
+	/** A move's deploys (ADR-0113 §5): the jurisdiction the replaced version's objects are in, and the one this version's are. */
+	readonly moved?: { readonly from: string | null; readonly to: string | null }
 	readonly verifiesDump?: true
 }
 
@@ -279,6 +281,13 @@ export type DataOperationRefusal =
 	| 'no_relocation'
 	| 'no_location_hint'
 	| 'already_at_location'
+	/** The installation states no jurisdiction to move into (ADR-0113 §5). */
+	| 'no_jurisdiction'
+	| 'already_in_jurisdiction'
+	/** No exception lets the environment lie where it is, so a move that fails could not go back. */
+	| 'no_way_back'
+	/** The environment's release cannot reach objects in a jurisdiction. */
+	| 'framework_without_jurisdiction'
 	| 'invalid_bucket_name'
 	| 'no_files_bucket'
 	| 'relocation_target_exists'
@@ -450,6 +459,47 @@ export const RELOCATION_STEPS = [
 	'open',
 ] as const satisfies readonly DataOperationStep[]
 
+/** The steps of a move into a jurisdiction, in order; `revert`, `check` and `open` take it back (ADR-0113 §5). */
+export const MOVE_STEPS = [
+	'create',
+	'scan',
+	'restrict',
+	'backup',
+	'copy',
+	'verify',
+	'point',
+	'confirm',
+	'import',
+	'promote',
+	'deploy',
+	'serve',
+	'seal',
+] as const satisfies readonly DataOperationStep[]
+
+/** The steps of a move whose passes without progress are counted: from its freeze until the moved object may serve. */
+const MOVE_COUNTED: ReadonlySet<DataOperationStep> = new Set([
+	'restrict',
+	'backup',
+	'copy',
+	'verify',
+	'point',
+	'confirm',
+	'import',
+	'promote',
+	'deploy',
+])
+
+/** The steps of a move that run once a provider may have deployed the version in the jurisdiction. */
+const MOVE_SWITCHED: ReadonlySet<DataOperationStep> = new Set(['import', 'promote', 'deploy', 'serve'])
+
+/** The steps of a move at which either version may answer: a mode published then could open an empty object. */
+const MOVE_AMBIGUOUS: ReadonlySet<DataOperationStep> = new Set(['point', 'confirm', 'revert', 'check'])
+
+/** The deployed version answered with an object that holds data where a move expects a new, empty one. */
+export const OBJECT_NOT_EMPTY_CODE = 'object_not_empty'
+/** A move's own clone did not serve, or its deploy failed; the environment serves from where it was. */
+export const MOVE_FAILED_CODE = 'move_failed'
+
 /** How much of a multipart object one verify `digest` compares: a range, recorded once both sides agree. */
 export const VERIFY_RANGE_BYTES = 64 * 1024 * 1024
 
@@ -497,6 +547,8 @@ const REOPENED_CODES: ReadonlySet<string | null> = new Set([
 	BUCKET_NOT_BOUND_CODE,
 	FILES_REFUSED_CODE,
 	SEAL_REFUSED_CODE,
+	OBJECT_NOT_EMPTY_CODE,
+	MOVE_FAILED_CODE,
 ])
 
 /** The failures after which the clone may have been published `open`, so traffic going back to the original fences it first. */
@@ -968,6 +1020,66 @@ export async function startRelocation(deps: DataOperationDeps, input: StartReloc
 			generation,
 			actor: input.actor,
 			relocation: { sourceBucket: source, sourceLocation: current, targetBucket: target, targetLocation: hint },
+		})
+		return { kind: 'started', operation: created }
+	})
+}
+
+export interface StartMoveInput {
+	readonly appId: string
+	readonly env: string
+	/** An opaque principal id (`runActor`). */
+	readonly actor: string
+	readonly held?: HeldOperation
+}
+
+/**
+ * Record a move of an environment's object and files bucket into the installation's data jurisdiction (ADR-0113 §5): the
+ * files are copied into a new bucket there, and the object's backup is loaded into a new object there, which then serves.
+ * It starts only on an open environment that lies outside, on a release that reaches objects in a jurisdiction, and while
+ * an exception lets it lie where it is, since a move that fails deploys it back there. The maintenance pass drives it.
+ */
+export async function startMove(deps: DataOperationDeps, input: StartMoveInput): Promise<DataOperationOutcome> {
+	const files = deps.files
+	if (files === undefined) return { kind: 'refused', reason: 'no_relocation' }
+	const deploys = deps.deploys
+	if (deploys === undefined) return { kind: 'refused', reason: 'no_deploys' }
+	const jurisdiction = files.jurisdiction ?? null
+	if (jurisdiction === null || files.moveRefusal === undefined) return { kind: 'refused', reason: 'no_jurisdiction' }
+	return await underLease(deps, input, async (driver) => {
+		const latest = await yielded(deps, driver, input)
+		if (latest?.state === 'running') return { kind: 'refused', reason: 'operation_running' }
+		if ((await recordedMaintenance(deps, input)) !== 'open') return { kind: 'refused', reason: 'not_open' }
+		if ((await recordedObjectJurisdiction(deps, input)) !== null) return { kind: 'refused', reason: 'already_in_jurisdiction' }
+		if ((await redeployable(deps, input)) === null) return { kind: 'refused', reason: 'nothing_deployed' }
+		if (!(await deploys.servesDataOperations(input))) return { kind: 'refused', reason: 'not_served' }
+		const current = await recordedFilesLocation(deps, input)
+		const source = files.bucketName(input, current)
+		const target = files.bucketName(input, jurisdiction)
+		if (source === null || target === null) return { kind: 'refused', reason: 'invalid_bucket_name' }
+		const refusal = files.moveRefusal?.({ target: input, framework: await deploys.redeployedFramework(input), source }) ?? null
+		if (refusal !== null) return { kind: 'refused', reason: refusal }
+		const located = await driver.files((signal) => Promise.all([files.location(source, signal), files.location(target, signal)]))
+		if (located.kind !== 'ok') return { kind: 'refused', reason: 'files_unavailable' }
+		const [sourceAt, targetAt] = located.value
+		if (sourceAt === null) return { kind: 'refused', reason: 'no_files_bucket' }
+		if (targetAt !== null) return { kind: 'refused', reason: 'relocation_target_exists' }
+		const probe = await driver.inspect()
+		if (probe.kind !== 'ok') return { kind: 'refused', reason: probe.reason }
+		const objects = await recordedObjects(deps, input)
+		const generation = await deps.repositories.dataOperations.allocateGeneration(input.appId, input.env)
+		const id = input.held?.id ?? uuidv7()
+		const created = await driver.create({
+			id,
+			appId: input.appId,
+			env: input.env,
+			kind: 'relocate',
+			step: 'create',
+			targetMode: 'open',
+			generation,
+			actor: input.actor,
+			relocation: { sourceBucket: source, sourceLocation: current, targetBucket: target, targetLocation: jurisdiction },
+			move: { at: new Date(deps.clock?.() ?? Date.now()).toISOString(), original: objects.object, clone: restoreClone(id), listed: objects.objects },
 		})
 		return { kind: 'started', operation: created }
 	})
@@ -1888,8 +2000,16 @@ class OperationDriver {
 				return await this.driveFrom(checked.row)
 			}
 			let fenced: Published
+			const move = await this.moveUnder(row)
 			if (row.kind === 'restore') {
 				fenced = await this.restoreFence(row)
+			} else if (move !== null && (MOVE_AMBIGUOUS.has(row.step) || (row.kind === 'recovery' && row.step === 'restrict'))) {
+				// Which version answers is not known, and a mode published now could open the empty object of the other place.
+				fenced = { kind: 'acked', row }
+			} else if (move !== null && row.kind === 'relocate') {
+				const published = await this.publishEach(row, moveModes(row.step, move))
+				if (published.kind !== 'ok') return published.step.kind === 'done' ? published.step.result : 'interrupted'
+				fenced = { kind: 'acked', row: published.row }
 			} else if (row.kind === 'recovery' && (row.step === 'restrict' || row.step === 'resume')) {
 				// Its step publishes every mode it needs at the new generation, where one fenced in another mode would be refused.
 				// At `resume` that is the resumed operation's own successor fence, in the modes its step holds; the mode the
@@ -1934,7 +2054,10 @@ class OperationDriver {
 		if (row.kind === 'backup') return await this.backupStep(row)
 		if (row.kind === 'migrate') return await this.migrateStep(row)
 		if (row.kind === 'restore') return await this.restoreStep(row)
-		if (row.kind === 'relocate') return await this.relocateStep(row)
+		if (row.kind === 'relocate') {
+			const move = await this.moveUnder(row)
+			return move === null ? await this.relocateStep(row) : await this.moveStep(row, move)
+		}
 		throw new Error(`data operation step ${row.kind}/${row.step} is not driven by this release`)
 	}
 
@@ -1958,6 +2081,13 @@ class OperationDriver {
 				if (resolution === 'rollback') return await this.rollbackFence(row, interruptedId)
 				const recovered = await this.recovered(interruptedId)
 				if (recovered.kind === 'restore' && resolution === 'open') return await this.recoverRestore(row, recovered)
+				const move = await this.moveUnder(row)
+				if (move !== null && resolution === 'open') return await this.recoverMove(row, move)
+				// A resumed move publishes its own step's modes, and which version answers now is not known here.
+				if (move !== null) {
+					const { target_mode: targetMode } = await this.require(interruptedId)
+					return { kind: 'next', row: await this.advance(row, { step: 'resume', targetMode }) }
+				}
 				const fenced = await this.publish(row, 'closed')
 				if (fenced.kind === 'refused') return await this.failed(row, fenced.code)
 				if (fenced.kind !== 'acked') return { kind: 'done', result: fenced.kind }
@@ -1974,6 +2104,8 @@ class OperationDriver {
 				return { kind: 'next', row: await this.advance(fenced.row, { step: 'resume', targetMode: interrupted.target_mode }) }
 			}
 			case 'revert': {
+				const move = await this.moveUnder(row)
+				if (move !== null) return await this.moveBack(row, move)
 				// A fresh run each time: a rollback run that failed is never resumed.
 				const reverted = await this.revertDeploy(row)
 				if (reverted.status === 'unsettled') return { kind: 'done', result: 'interrupted' }
@@ -1982,6 +2114,9 @@ class OperationDriver {
 			}
 			case 'check': {
 				if ((await this.until(row.deadline_at)) === 'paused') return { kind: 'done', result: 'paused' }
+				if ((await this.moveUnder(row)) !== null) {
+					return { kind: 'next', row: await this.advance(row, { step: 'open', targetMode: 'open', generation: await this.allocate() }) }
+				}
 				return await this.rollbackOpenable(row, interruptedId)
 			}
 			case 'open': {
@@ -2768,6 +2903,7 @@ class OperationDriver {
 		deploy: RestoreDeploy,
 		objects: ApplicationObjects,
 		replaces: string | null = null,
+		moved: Pick<DeployPointer, 'filesLocation' | 'moved'> = {},
 	): Promise<'succeeded' | 'failed' | 'not_started' | 'unsettled'> {
 		const deploys = this.deps.deploys
 		if (deploys === undefined) return 'unsettled'
@@ -2787,7 +2923,7 @@ class OperationDriver {
 		if (run.status === 'pending' || run.status === 'running') {
 			// The listing's version verifies the freeze backup and the clone; the pointer's only the backup of a rewound original.
 			const verifies = deploy === 'list' || (deploy === 'point' && !rewindsNothing(row))
-			await deploys.run(this.lease, runId, { objects, ...(verifies ? { verifiesDump: true } : {}) })
+			await deploys.run(this.lease, runId, { objects, ...moved, ...(verifies ? { verifiesDump: true } : {}) })
 			this.lease.assertHeld()
 			run = await this.deps.repositories.runs.getRun(runId)
 			this.lease.assertHeld()
@@ -3227,6 +3363,300 @@ class OperationDriver {
 		}
 	}
 
+	/** The records of a move `operation` drives (ADR-0113 §5); `null` for a files bucket relocation. */
+	private async moveOf(operation: DataOperationRow): Promise<Move | null> {
+		const relocation = await this.relocationOf(operation)
+		if (relocation.source_objects === null) return null
+		return { relocation, restore: await this.restoreOf(operation), listed: relocation.source_objects.split(',') }
+	}
+
+	/** The move `row` drives, itself or as a recovery of it; `null` for anything else. */
+	private async moveUnder(row: DataOperationRow): Promise<Move | null> {
+		if (row.kind === 'relocate') return await this.moveOf(row)
+		if (row.kind !== 'recovery' || row.recovers_operation_id === null) return null
+		const operation = await this.recovered(row.recovers_operation_id)
+		return operation.kind === 'relocate' ? await this.moveOf(operation) : null
+	}
+
+	/**
+	 * A move into a jurisdiction (ADR-0113 §5). `create` and `scan` prepare the bucket there while the environment is open.
+	 * `restrict` freezes the object `read-only`; `backup` dumps and rehearses it; `copy` and `verify` take the files, the
+	 * dump among them. `point` first writes `inspect` for the serving name into the new bucket, since an object without a
+	 * published mode is open, and the object of that name there is empty; then it deploys what runs now, bound to the new
+	 * bucket and to objects in the jurisdiction. `confirm` reads the binding and waits until nothing runs the replaced
+	 * version. `import` loads the dump into the clone there; `promote`, `deploy` and `serve` move ordinary traffic to it, as a
+	 * restore's do. `seal` makes the old bucket serve nothing. A failure before `point` opens the environment where it is; one
+	 * after it deploys the environment back (`revert`), waits (`check`) and opens it there. What lies outside is only read.
+	 */
+	private async moveStep(row: DataOperationRow, move: Move): Promise<Step> {
+		const files = this.deps.files
+		if (files === undefined) return { kind: 'done', result: 'interrupted' }
+		const { relocation, restore } = move
+		const record = async (code: string): Promise<void> => {
+			if (relocation.failure !== null) return
+			this.lease.assertWritten(await this.deps.repositories.relocations.failed(relocation.operation_id, code, this.lease.fence()))
+		}
+		/** Stops before the switch: the environment opens where it is. */
+		const reopen = async (code: string, refusal?: FilesRefusal): Promise<Step> => {
+			if (refusal !== undefined) await this.recordRefusal(row, refusal)
+			await record(code)
+			return { kind: 'next', row: await this.advance(row, { step: 'open', targetMode: 'open', generation: await this.allocate() }) }
+		}
+		/** Stops after it: the environment goes back where it was. */
+		const back = async (code: string): Promise<Step> => {
+			await record(code)
+			return { kind: 'next', row: await this.advance(row, { step: 'revert', targetMode: 'closed' }) }
+		}
+		const refused = async (refusal: FilesRefusal): Promise<Step> => {
+			await this.recordRefusal(row, refusal)
+			return await this.failed(row, FILES_REFUSED_CODE)
+		}
+		if (relocation.failure !== null) {
+			if (MOVE_SWITCHED.has(row.step)) return await back(relocation.failure)
+			if (row.step === 'copy' || row.step === 'verify' || row.step === 'backup' || row.step === 'point') return await reopen(relocation.failure)
+		}
+		switch (row.step) {
+			case 'create': {
+				const created = await this.files((signal) => files.create(relocation.target_bucket, relocation.target_location, signal))
+				if (created.kind === 'refused') return await refused(created.refusal)
+				if (created.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
+				const located = await this.files((signal) => files.location(relocation.target_bucket, signal))
+				if (located.kind === 'refused') return await refused(located.refusal)
+				if (located.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
+				if (located.value !== relocation.target_location) return await this.failed(row, RELOCATION_LOCATION_MISMATCH_CODE)
+				return { kind: 'next', row: await this.advance(row, { step: 'scan' }) }
+			}
+			case 'scan': {
+				for (const step of [() => this.walkSource(relocation, files, 'scan'), () => this.probeCopy(relocation, files)]) {
+					const done = await step()
+					if (done.kind === 'refused') return await refused(done.refusal)
+					if (done.kind === 'failed') return await this.failed(row, done.code)
+					if (done.kind !== 'ok') return { kind: 'done', result: done.kind }
+				}
+				return { kind: 'next', row: await this.advance(row, { step: 'restrict', targetMode: 'read-only', generation: await this.allocate() }) }
+			}
+			case 'restrict': {
+				const published = await this.publish(row, 'read-only', restore.original)
+				if (published.kind === 'refused') return await this.failed(row, published.code)
+				if (published.kind !== 'acked') return { kind: 'done', result: published.kind }
+				return { kind: 'next', row: await this.advance(published.row, { step: 'backup' }) }
+			}
+			case 'backup': {
+				const backup = await this.backupOf(row)
+				if (backup.state === 'failed') return await reopen(BACKUP_FAILED_CODE)
+				if (backup.state === 'running') {
+					const dumped = await this.dump(row, backup)
+					if (dumped.kind === 'paused' || dumped.kind === 'interrupted') return { kind: 'done', result: dumped.kind }
+					if (dumped.kind === 'failed') {
+						await record(BACKUP_FAILED_CODE)
+						const change = { step: 'open', targetMode: 'open', generation: await this.allocate() } as const
+						return { kind: 'next', row: await this.advance(row, change, failedBackup(backup, dumped.code)) }
+					}
+					const rehearsed = await this.rehearse(row, await this.requireBackup(backup.id))
+					if (rehearsed.kind === 'paused' || rehearsed.kind === 'interrupted') return { kind: 'done', result: rehearsed.kind }
+					const current = await this.require(row.id)
+					if (rehearsed.kind === 'failed') {
+						await record(REHEARSAL_FAILED_CODE)
+						const change = { step: 'open', targetMode: 'open', generation: await this.allocate() } as const
+						return { kind: 'next', row: await this.advance(current, change, { backupId: backup.id, outcome: 'rehearsal_failed', code: rehearsed.code }) }
+					}
+					return { kind: 'next', row: await this.advance(current, { step: 'copy' }, { backupId: backup.id, outcome: 'succeeded' }) }
+				}
+				return { kind: 'next', row: await this.advance(row, { step: 'copy' }) }
+			}
+			case 'copy': {
+				const copied = await this.walkSource(relocation, files, 'copy')
+				if (copied.kind === 'refused') return await reopen(FILES_REFUSED_CODE, copied.refusal)
+				if (copied.kind === 'failed') return await reopen(copied.code)
+				if (copied.kind !== 'ok') return { kind: 'done', result: copied.kind }
+				return { kind: 'next', row: await this.advance(row, { step: 'verify' }) }
+			}
+			case 'verify': {
+				const verified = await this.verifyCopy(relocation, files)
+				if (verified.kind === 'refused') return await reopen(FILES_REFUSED_CODE, verified.refusal)
+				if (verified.kind === 'failed') return await reopen(verified.code)
+				if (verified.kind !== 'ok') return { kind: 'done', result: verified.kind }
+				return { kind: 'next', row: await this.advance(row, { step: 'point', targetMode: 'closed', generation: await this.allocate() }) }
+			}
+			case 'point': {
+				const sealed = await this.files((signal) => files.seal(relocation.target_bucket, restore.original, row.generation, signal))
+				if (sealed.kind === 'refused') return await reopen(FILES_REFUSED_CODE, sealed.refusal)
+				if (sealed.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
+				const deployed = await this.relocationDeploy(row, relocation, {
+					objects: { object: restore.original, objects: movedObjects(restore) },
+					moved: { from: null, to: relocation.target_location },
+					verifiesDump: true,
+				})
+				if (deployed === 'unsettled') return { kind: 'done', result: 'interrupted' }
+				if (deployed === 'not_started') return await reopen(POINT_FAILED_CODE)
+				if (deployed === 'replaced') {
+					this.lease.assertWritten(await this.deps.repositories.relocations.deployed(relocation.operation_id, true, this.lease.fence()))
+				}
+				return { kind: 'next', row: await this.advance(row, { step: 'confirm' }) }
+			}
+			case 'confirm': {
+				let current = row
+				if (current.deadline_at === null) {
+					const bound = await this.files((signal) => files.bound(this.target, signal))
+					if (bound.kind === 'refused') {
+						await this.recordRefusal(row, bound.refusal)
+						return await this.failed(row, FILES_REFUSED_CLOSED_CODE)
+					}
+					if (bound.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
+					// The deploy failed before it replaced the version, which still serves from where it was.
+					if (bound.value === relocation.source_bucket) return await reopen(BUCKET_NOT_BOUND_CODE)
+					if (bound.value !== relocation.target_bucket) return await this.failed(row, UNEXPECTED_BUCKET_CODE)
+					const wait = relocation.replaced_running === 1 ? REPLACED_VERSION_DEADLINE_S : NEW_VERSION_DEADLINE_S
+					current = await this.advance(row, {
+						step: 'confirm',
+						deadlineAt: Math.ceil(this.now() / 1000) + wait,
+						filesLocation: relocation.target_location,
+						objects: { serving: restore.original, listed: movedObjects(restore) },
+						jurisdiction: relocation.target_location,
+					})
+				}
+				if ((await this.until(current.deadline_at)) === 'paused') return { kind: 'done', result: 'paused' }
+				// Only the object in the jurisdiction holds no migration: this answer proves which one the version reaches.
+				const answer = await this.inspectAnswer(restore.original)
+				if (answer.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
+				if (answer.value.view.migrations.length > 0) {
+					await record(OBJECT_NOT_EMPTY_CODE)
+					return { kind: 'next', row: await this.advance(current, { step: 'revert' }) }
+				}
+				return { kind: 'next', row: await this.advance(current, { step: 'import', targetMode: 'inspect', generation: await this.allocate() }) }
+			}
+			case 'import': {
+				const backup = await this.backupOf(row)
+				const imported = await this.importClone(row, restore, { object: backup.object, dump: backup.dump_id }, backup.parts)
+				if (imported.kind === 'paused' || imported.kind === 'interrupted') return { kind: 'done', result: imported.kind }
+				if (imported.kind === 'failed') return await back(IMPORT_FAILED_CODE)
+				const loaded = await this.require(row.id)
+				return { kind: 'next', row: await this.advance(loaded, { step: 'promote', generation: await this.allocate() }) }
+			}
+			case 'promote': {
+				const opened = await this.publish(row, 'open', restore.clone)
+				if (opened.kind === 'refused') return await back(PROMOTE_FAILED_CODE)
+				if (opened.kind !== 'acked') return { kind: 'done', result: opened.kind }
+				// At this generation too: the serving name's object answers `serve` whether traffic still reaches it.
+				const kept = await this.publish(opened.row, 'inspect', restore.original)
+				if (kept.kind === 'refused') return await back(PROMOTE_FAILED_CODE)
+				if (kept.kind !== 'acked') return { kind: 'done', result: kept.kind }
+				return { kind: 'next', row: await this.advance(kept.row, { step: 'deploy' }) }
+			}
+			case 'deploy': {
+				const listed = movedObjects(restore)
+				const deployed = await this.restoreDeploy(row, restore, 'point', { object: restore.clone, objects: listed })
+				if (deployed === 'unsettled') return { kind: 'done', result: 'interrupted' }
+				if (deployed === 'not_started') return await back(POINT_FAILED_CODE)
+				return { kind: 'next', row: await this.advance(row, { step: 'serve', targetMode: 'open', objects: { serving: restore.clone, listed } }) }
+			}
+			case 'serve': {
+				if (restore.target_bookmark === null) {
+					const pointer = await this.pointedPointer(restore, row.generation)
+					if (pointer.kind === 'failed') return await this.failed(row, REWIND_FAILED_CODE)
+					if (pointer.kind !== 'ok') return { kind: 'done', result: pointer.kind }
+					if (pointer.value.kind === 'original') return await back(POINTER_NOT_DEPLOYED_CODE)
+					// Any other answer proves the pointer moved; an object this new may have no bookmark.
+					if (pointer.value.kind === 'prepared') {
+						this.lease.assertWritten(await this.deps.repositories.restores.prepared(restore.operation_id, pointer.value.bookmarks, this.lease.fence()))
+					}
+				}
+				// Traffic reaches the clone, so it may hold writes: from here nothing goes back by itself.
+				const booted = await this.migrate(row, restore.clone)
+				if (booted.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
+				return { kind: 'next', row: await this.advance(row, { step: 'seal' }) }
+			}
+			case 'seal': {
+				const sealed = await this.files((signal) => files.seal(relocation.source_bucket, restore.original, row.generation, signal))
+				if (sealed.kind === 'refused') {
+					await this.recordRefusal(row, sealed.refusal)
+					return await this.failed(row, SEAL_REFUSED_CODE)
+				}
+				if (sealed.kind !== 'ok') return { kind: 'done', result: 'interrupted' }
+				await this.finish(row)
+				return { kind: 'done', result: 'succeeded' }
+			}
+			case 'revert':
+				return await this.moveBack(row, move)
+			case 'check': {
+				if ((await this.until(row.deadline_at)) === 'paused') return { kind: 'done', result: 'paused' }
+				return { kind: 'next', row: await this.advance(row, { step: 'open', targetMode: 'open', generation: await this.allocate() }) }
+			}
+			case 'open': {
+				const stopped = await this.unexpectedBinding(row, files)
+				if (stopped !== null) return stopped
+				const published = await this.publish(row, 'open', restore.original)
+				if (published.kind === 'refused') return await this.failed(row, published.code)
+				if (published.kind !== 'acked') return { kind: 'done', result: published.kind }
+				return await this.failed(published.row, relocation.failure ?? MOVE_FAILED_CODE)
+			}
+			default:
+				throw new Error(`a move has no step ${row.step}`)
+		}
+	}
+
+	/**
+	 * Deploys the environment back to its objects and files outside the jurisdiction, records them, and moves `row`, the
+	 * move's or its recovery's, to the wait after which nothing runs the version in the jurisdiction. Until then a mode
+	 * published for the serving name could open the empty object there.
+	 */
+	private async moveBack(row: DataOperationRow, { relocation, restore, listed }: Move): Promise<Step> {
+		const failedRun = await this.restoreRunOf(restore, 'revert')
+		const replaces = failedRun?.status === 'failed' && failedRun.id < row.id ? failedRun.id : null
+		const deployed = await this.restoreDeploy(row, restore, 'revert', { object: restore.original, objects: listed }, replaces, {
+			filesLocation: relocation.source_location,
+			moved: { from: relocation.target_location, to: null },
+		})
+		if (deployed === 'unsettled') return { kind: 'done', result: 'interrupted' }
+		if (deployed !== 'succeeded') return await this.failed(row, REVERT_FAILED_CODE)
+		return {
+			kind: 'next',
+			row: await this.advance(row, {
+				step: 'check',
+				deadlineAt: Math.ceil(this.now() / 1000) + NEW_VERSION_DEADLINE_S,
+				objects: { serving: restore.original, listed },
+				filesLocation: relocation.source_location,
+				jurisdiction: null,
+			}),
+		}
+	}
+
+	/**
+	 * A recovery that opens past a move keeps the object that may hold writes. The clone, once a provider accepted the
+	 * deploy that moves ordinary traffic to it and the original there answers that it no longer serves. Otherwise the
+	 * environment where it was: at once while no provider accepted the deploy into the jurisdiction, else after a deploy back.
+	 */
+	private async recoverMove(row: DataOperationRow, move: Move): Promise<Step> {
+		const { relocation, restore } = move
+		const switched = relocation.point_run_id === null ? null : await this.deps.repositories.runs.getRun(relocation.point_run_id)
+		this.lease.assertHeld()
+		const pointed = await this.restoreRunOf(restore, 'point')
+		const reverted = await this.restoreRunOf(restore, 'revert')
+		if ([switched, pointed, reverted].some((run) => run?.status === 'pending' || run?.status === 'running')) {
+			return { kind: 'done', result: 'interrupted' }
+		}
+		if (!providerAccepted(switched)) {
+			return { kind: 'next', row: await this.advance(row, { step: 'open', targetMode: 'open', generation: await this.allocate() }) }
+		}
+		if (!providerAccepted(pointed) || relocation.failure !== null || reverted !== null) {
+			return { kind: 'next', row: await this.advance(row, { step: 'revert', targetMode: 'closed' }) }
+		}
+		const published = await this.publishEach(row, [[restore.original, 'inspect'], [restore.clone, 'open']])
+		if (published.kind !== 'ok') return published.step
+		const current = published.row
+		if (restore.target_bookmark === null) {
+			const pointer = await this.pointedPointer(restore, current.generation)
+			if (pointer.kind !== 'ok') return { kind: 'done', result: pointer.kind === 'paused' ? 'paused' : 'interrupted' }
+			if (pointer.value.kind === 'original') return { kind: 'next', row: await this.advance(current, { step: 'revert', targetMode: 'closed' }) }
+		}
+		const files = this.deps.files
+		if (files === undefined) return { kind: 'done', result: 'interrupted' }
+		const sealed = await this.files((signal) => files.seal(relocation.source_bucket, restore.original, current.generation, signal))
+		if (sealed.kind === 'interrupted') return { kind: 'done', result: 'interrupted' }
+		if (sealed.kind === 'refused') await this.recordRefusal(current, sealed.refusal)
+		return await this.settleRecovery(current, { serving: restore.clone, listed: movedObjects(restore) })
+	}
+
 	/**
 	 * The scan or the copy of the old bucket from the recorded cursor. Either fails on an object `copy` cannot take (the
 	 * copy on one written since the scan); the scan copies nothing and records each page, the copy records each object and
@@ -3415,6 +3845,7 @@ class OperationDriver {
 	private async relocationDeploy(
 		row: DataOperationRow,
 		relocation: RelocationRow,
+		pointer: DeployPointer = {},
 	): Promise<'succeeded' | 'replaced' | 'failed' | 'not_started' | 'unsettled'> {
 		const deploys = this.deps.deploys
 		if (deploys === undefined) return 'unsettled'
@@ -3433,7 +3864,7 @@ class OperationDriver {
 		}
 		let replaced = false
 		if (run.status === 'pending' || run.status === 'running') {
-			replaced = (await deploys.run(this.lease, runId, { filesLocation: relocation.target_location })).replacedRunning
+			replaced = (await deploys.run(this.lease, runId, { filesLocation: relocation.target_location, ...pointer })).replacedRunning
 			this.lease.assertHeld()
 			run = await this.deps.repositories.runs.getRun(runId)
 			this.lease.assertHeld()
@@ -4049,8 +4480,9 @@ class OperationDriver {
 		const operation = await this.recovered(current.id)
 		// A pass that died while it ended the restore left the recoveries above it running: this one ends them.
 		if (operation.step === 'check' && operation.kind === 'restore' && operation.error_code === EXPORT_FAILED_CODE) return operation
-		if (!endsWithoutProgress(operation)) return null
-		const restore = operation.kind === 'restore' ? await this.restoreOf(operation) : null
+		const move = operation.kind === 'relocate' && operation.state === 'running' ? await this.moveOf(operation) : null
+		if (move === null ? !endsWithoutProgress(operation) : !MOVE_COUNTED.has(operation.step)) return null
+		const restore = move?.restore ?? (operation.kind === 'restore' ? await this.restoreOf(operation) : null)
 		const backup = operation.step === 'check' ? await this.backups.getRewoundForOperation(operation.id) : await this.backupOf(operation)
 		const parts = backup === null ? [] : await this.backups.parts(backup.id)
 		const progress = sha256Hex(JSON.stringify([
@@ -4062,6 +4494,7 @@ class OperationDriver {
 				: [backup.upload_id !== null || backup.dump_id !== backup.id, parts.length, backup.parts, backup.rehearsal_step, backup.rehearsal_cursor],
 			[parts.filter((part) => part.deferred !== null).length, parts.filter((part) => part.linked === 1).length],
 			restore === null ? null : [restore.import_step, restore.import_part, restore.import_cursor],
+			...(move === null ? [] : [move.relocation.cursor, operation.deadline_at]),
 		]))
 		const counted = restore ?? operation
 		const passes = counted.stalled_at === progress ? counted.stalled_passes : 0
@@ -4295,6 +4728,47 @@ function restoreRun(restore: RestoreRow, deploy: RestoreDeploy): string | null {
 			return restore.point_run_id
 		case 'revert':
 			return restore.revert_run_id
+	}
+}
+
+/** A move's records (ADR-0113 §5): its relocation, its restore, and the objects the environment listed before it. */
+interface Move {
+	readonly relocation: RelocationRow
+	readonly restore: RestoreRow
+	readonly listed: readonly string[]
+}
+
+/** The objects a move's versions in the jurisdiction list: the serving name, which is empty there, the rehearsal and the clone. */
+function movedObjects(restore: RestoreRow): readonly string[] {
+	return [restore.original, OPS_REHEARSAL_OBJECT, restore.clone]
+}
+
+/** Whether a provider accepted the deploy `run` made, so that its version may serve. */
+function providerAccepted(run: RunRow | null): boolean {
+	return run !== null && !changedNothing(run) && (run.status === 'succeeded' || run.external_run_id !== null)
+}
+
+/** The mode each of a move's objects holds at `step`, for the steps at which it is known which version answers. */
+function moveModes(step: DataOperationStep, { restore }: Move): readonly (readonly [string, OpsMode])[] {
+	switch (step) {
+		case 'create':
+		case 'scan':
+		case 'open':
+			return [[restore.original, 'open']]
+		case 'restrict':
+		case 'backup':
+		case 'copy':
+		case 'verify':
+			return [[restore.original, 'read-only']]
+		case 'import':
+			return [[restore.original, 'inspect'], [restore.clone, 'inspect']]
+		case 'promote':
+		case 'deploy':
+		case 'serve':
+		case 'seal':
+			return [[restore.original, 'inspect'], [restore.clone, 'open']]
+		default:
+			throw new Error(`a move publishes no mode at ${step}`)
 	}
 }
 

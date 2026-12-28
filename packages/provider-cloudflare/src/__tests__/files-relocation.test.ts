@@ -8,6 +8,7 @@ import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { createCloudflareControlProvider } from '../control'
 import { createCloudflareFilesRelocation, CROSSING_PART_BYTES, R2_MAX_COPY_BYTES } from '../files-relocation'
+import { OBJECT_JURISDICTION_SINCE } from '../jurisdiction-gate'
 
 const ACCOUNT = '0123456789abcdef0123456789abcdef'
 const TOKEN = 'cf-account-token-of-the-suite'
@@ -96,6 +97,23 @@ describe('naming', () => {
 		})
 		expect(relocation.bucketName({ appId: 'notes', env: 'prod' }, null)).toBe('stg-prod-notes-files')
 		expect(relocation.bucketName({ appId: 'notes', env: 'prod' }, 'weur')).toBe('stg-prod-notes-files-weur')
+	})
+
+	test('a move needs a framework that reaches objects in the jurisdiction, and both exceptions for its way back', () => {
+		const source = 'stage-notes-files'
+		const refusal = (framework: string | undefined, ...excepted: string[]) =>
+			createCloudflareFilesRelocation({
+				accountId: ACCOUNT,
+				apiToken: TOKEN,
+				locationHint: undefined,
+				dataJurisdiction: 'eu',
+				mayLieOutside: (resource) => excepted.includes(resource),
+				fetch: async () => new Response(),
+			}).moveRefusal?.({ target: { appId: 'notes', env: 'stage' }, framework, source })
+		const both = ['durable_object:notes@stage', `r2_bucket:${source}`]
+		expect(refusal(OBJECT_JURISDICTION_SINCE, ...both)).toBeNull()
+		for (const excepted of [[], ...both.map((resource) => [resource])]) expect(refusal(OBJECT_JURISDICTION_SINCE, ...excepted)).toBe('no_way_back')
+		for (const framework of [undefined, '0.9.0-dev.112']) expect(refusal(framework, ...both)).toBe('framework_without_jurisdiction')
 	})
 
 	test('an installation without a hint relocates nothing', () => {

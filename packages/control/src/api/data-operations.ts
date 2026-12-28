@@ -14,6 +14,7 @@ import {
 	startBackup,
 	startImport,
 	startMaintenance,
+	startMove,
 	startRecovery,
 	startRelocation,
 	startRestore,
@@ -111,6 +112,10 @@ export async function startDataOperationUseCase(c: DataUseCaseContext, input: St
 	if (input.kind === 'relocate') {
 		const deps = await deployingDeps(c)
 		return dataOperationResult(await startRelocation(deps, { appId: input.appId, env: input.env, actor: runActor(c.auth), ...held }))
+	}
+	if (input.kind === 'move') {
+		const deps = await deployingDeps(c)
+		return dataOperationResult(await startMove(deps, { appId: input.appId, env: input.env, actor: runActor(c.auth), ...held }))
 	}
 	const outcome = await startMaintenance(operationDeps(c), { appId: input.appId, env: input.env, mode: input.mode, actor: runActor(c.auth), ...held })
 	return dataOperationResult(outcome)

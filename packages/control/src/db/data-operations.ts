@@ -182,7 +182,12 @@ export type DataOperationInput =
 		| { kind: 'recovery'; recovers: { operationId: string; resolution: DataOperationResolution } }
 		| { kind: 'migrate'; runId: string; recordsBookmark: boolean; dataLoss: boolean }
 		| { kind: 'restore'; restore: { at: string; original: string; clone: string }; import?: OperationImport; backup?: { id: string; digest: string } }
-		| { kind: 'relocate'; relocation: RelocationBuckets }
+		| {
+			kind: 'relocate'
+			relocation: RelocationBuckets
+			/** A move into a jurisdiction (ADR-0113 §5): the object it moves, the one it loads there, and what was listed before. */
+			move?: { readonly at: string; readonly original: string; readonly clone: string; readonly listed: readonly string[] }
+		}
 	)
 
 /** The uploaded dump an import loads into its clone (ADR-0099), and the digest of the manifest a person approved. */
@@ -229,6 +234,8 @@ export interface DataOperationAdvance {
 	 * relocation's `confirm`, or a recovery past one); `null` is the bucket it was created with.
 	 */
 	filesLocation?: string | null
+	/** The jurisdiction of `objects`, recorded with them when a move changes it (ADR-0113 §5); `null` is none. */
+	jurisdiction?: string | null
 	/** Unix seconds: the wait of the step it moves to (`deadline_at`). */
 	deadlineAt?: number
 	/** The reason the new version's `migration_failed` named, recorded once with the step it decides. */
@@ -284,25 +291,27 @@ export class DataOperationRepository {
 	async create(input: DataOperationInput, fence: LeaseFence): Promise<DataOperationRow | null> {
 		const key = runLeaseKey(input.appId, input.env)
 		const now = this.now()
-		const restore = input.kind === 'restore'
+		const cloned = input.kind === 'restore' ? input.restore : input.kind === 'relocate' ? input.move : undefined
+		const restore = cloned !== undefined
 			? [
 				this.d1
 					.prepare(`INSERT INTO app_env_restores (operation_id, app_id, env, at, original, clone, arms, created_at)
 						SELECT id, app_id, env, ?, ?, ?, 0, ? FROM app_env_data_operations WHERE id = ?`)
-					.bind(input.restore.at, input.restore.original, input.restore.clone, now, input.id),
+					.bind(cloned.at, cloned.original, cloned.clone, now, input.id),
 			]
 			: []
 		const relocation = input.kind === 'relocate'
 			? [
 				this.d1
 					.prepare(`INSERT INTO app_env_relocations
-						(operation_id, app_id, env, source_bucket, source_location, target_bucket, target_location, replaced_running, created_at)
-						SELECT id, app_id, env, ?, ?, ?, ?, 0, ? FROM app_env_data_operations WHERE id = ?`)
+						(operation_id, app_id, env, source_bucket, source_location, target_bucket, target_location, source_objects, replaced_running, created_at)
+						SELECT id, app_id, env, ?, ?, ?, ?, ?, 0, ? FROM app_env_data_operations WHERE id = ?`)
 					.bind(
 						input.relocation.sourceBucket,
 						input.relocation.sourceLocation,
 						input.relocation.targetBucket,
 						input.relocation.targetLocation,
+						input.move?.listed.join(',') ?? null,
 						now,
 						input.id,
 					),
@@ -473,6 +482,17 @@ export class DataOperationRepository {
 						this.now(),
 						...matchedValues,
 					),
+			)
+		}
+		if (change.jurisdiction !== undefined) {
+			if (change.objects === undefined) throw new Error('a jurisdiction is recorded with the objects in it')
+			pointer.push(
+				this.d1
+					.prepare(`UPDATE app_env_application_objects SET jurisdiction = ?
+						WHERE EXISTS (SELECT 1 FROM app_env_data_operations WHERE ${matched}
+							AND app_env_data_operations.app_id = app_env_application_objects.app_id
+							AND app_env_data_operations.env = app_env_application_objects.env)`)
+					.bind(change.jurisdiction, ...matchedValues),
 			)
 		}
 		const results = await this.d1.batch<{ id: string }>([

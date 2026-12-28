@@ -135,7 +135,7 @@ function operationName(operation: DataOperationDto): string {
 		case 'recovery':
 			return 'Recovery'
 		case 'relocate':
-			return 'Files bucket move'
+			return 'Data move'
 		case 'import':
 			return 'Import'
 	}
