@@ -696,7 +696,12 @@ export interface Kit<A extends string, D extends string, CD extends string> {
 			& (VerifiedFiles | OpaqueFiles)
 			& {
 				readonly maxBytes: number
-				/** Each file is scanned for malware and served only after a clean verdict; until then it answers 409. */
+				/**
+				 * Each file is scanned for malware and served only after a clean verdict; until then it answers 409. A rejected
+				 * file is deleted. Not beside gzip, video, audio or legacy Office `types`, whose good files the scan rejects. On an
+				 * opaque kind a clean verdict does not vouch for what an archive or a disk image holds, and a good legacy Office
+				 * document or a long recording may be rejected.
+				 */
 				readonly scan?: boolean
 				/**
 				 * A `GET` query that answers a file of this kind answers one byte range of it (`Range`, 206 and 416): what a browser

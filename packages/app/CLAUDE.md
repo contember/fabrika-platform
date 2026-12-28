@@ -1281,7 +1281,9 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **The type is the sniffed one.** A file is stored only when its first `SNIFF_BYTES` are the declared type, and the
   recorded type is what a download sends. A file of an `opaque: true` kind has no type: the claimed one is dropped in
   `#stage`, and `#typeOf` and `fileReference` answer `OPAQUE_FILE_TYPE` whatever the row records. Never store, log or
-  answer the type a client claimed for one. `MEDIA_SIGNATURES` stay out of the text rule, so a new signature never
+  answer the type a client claimed for one. The reference's `opaque` follows the kind, never the row's type.
+  A new type whose good files may hold a ZIP signature, or that are large and compressed, goes into
+  `FILE_LIMITS.unscannedTypes`: `checkArchive` rejects such a file and the scan deletes it. `MEDIA_SIGNATURES` stay out of the text rule, so a new signature never
   narrows what a text type admits. The size bound is the object store's (`FileObjectStore.write`), enforced
   while the body streams.
 - **A range is read last.** `StoredFileKinds.download` looks at `Range` only after `#live` let the file be read, so a

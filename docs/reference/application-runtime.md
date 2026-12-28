@@ -916,7 +916,9 @@ deal_attachments: {
   order mark and white space, so a feed in another encoding is refused. Each other type has a signature: the images
   (PNG, JPEG, GIF, WebP, and `image/heic` by its brands), `application/pdf`, ZIP, gzip and Office Open XML, `video/mp4`,
   `video/quicktime` and `video/webm`, `audio/mp4` (also as `audio/x-m4a`), `audio/mpeg` and `audio/wav` (also as
-  `audio/x-wav`), and the legacy `application/msword` and `application/vnd.ms-excel`, which share one signature. A
+  `audio/x-wav`), and the legacy `application/msword` and `application/vnd.ms-excel`, which share the signature of
+  every OLE2 file: an installer (`.msi`) or an Outlook message passes as one too. An MP4 brand does not say whether the
+  file has a picture, so an MP4 sent as `audio/mp4` or `audio/x-m4a` passes with the brands of a video too. A
   browser names an `.m4a` file `audio/x-m4a`, so a kind for uploaded recordings lists both names. An `opaque: true` kind
   drops the declared type, checks no byte and records `application/octet-stream`. The name is cut at 255
   code points and loses its control characters. A `scan: true` kind refuses an empty file (400 `empty`). `put` exists
@@ -1006,14 +1008,24 @@ deal_attachments: {
     XML documents are ZIPs — and rejects one with an entry other than stored or deflated, an encrypted
     entry, ZIP64, a CRC or size that does not match, bytes outside every entry, more than 1000 entries
     or 256 MiB unpacked, or a ZIP nested deeper than one level. Any other archive (gzip, bzip2, xz, 7z,
-    rar, cab, zstd, lzip, lzma, tar), at the top or inside a ZIP, is rejected. ClamAV also finds a ZIP
+    rar, cab, zstd, lzip, lzma, tar), at the top or inside a ZIP, is rejected. In a file of an opaque kind so
+    is every other container with a clear signature at a fixed place (lz4, lzop, compress, lha, ar, xar, a Windows
+    image, SquashFS, an ISO 9660, UDF or Apple disk image, a VHD, VHDX, VMDK or QCOW virtual disk). ClamAV also finds a ZIP
     by its local header at any offset, so the check is coarse and fails closed: a ZIP-based type must
     start with its local header at offset 0, and a file of any other type — or an entry of a ZIP — that
     holds a ZIP local-header, central-header or end-record signature anywhere is rejected
-    (`embedded_archive`). Random binary data holds one by chance about once per 1400 MB, so a rare
-    compressed PDF or image is falsely rejected; that is the accepted cost. The end record must be the
+    (`embedded_archive`). Random binary data holds one by chance about once per 1400 MB, so a harmless
+    compressed PDF or image is falsely rejected, and deleted: one of 1 MB in 1400, about 3.5 % of files of 48 MiB. That is
+    the accepted cost. The end record must be the
     only one in the last 64 KiB, and its comment must end exactly at the end of the file and hold no ZIP
-    signature (`ambiguous_directory`). A `scan: true` kind may not admit `application/gzip`.
+    signature (`ambiguous_directory`).
+  - **The build refuses `scan: true` beside a type whose good files the check would delete or cannot open**
+    (`FILE_LIMITS.unscannedTypes`): `application/gzip`; `application/msword` and `application/vnd.ms-excel`, because Office
+    since 2007 often saves a ZIP package inside them; and every video and audio type, because recordings are large. A public
+    procedure takes only scanning kinds, so it takes none of them.
+  - **A clean verdict of an opaque file does not vouch for a container.** Nobody verified the type, so the file may be of
+    a format neither the check nor ClamAV knows, and ClamAV may answer OK for one it did not open. The check of an opaque
+    file also rejects a legacy Office document with a ZIP inside, and a large file by chance as above.
     PDFs and images are ClamAV's to parse; an archive embedded inside a PDF's streams is a residual
     limit of ClamAV's own coverage.
   - **A rejection** (a `FOUND`: EICAR, an encrypted file, a file past ClamAV's size, recursion or time

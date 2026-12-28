@@ -70,7 +70,7 @@ task_attachments: {
 - A file column is `UUID REFERENCES fabrika_files (id)` with an index on it; the checker's `file-column-migration`
   verifies both for every column the policy names in `files`. `fabrika_files` is the framework's table: never write
   it.
-- A file kind (`c.files({ types, maxBytes, scan?, inline? })`) has no owner, no actions and no endpoint. The table's actions
+- A file kind (`c.files({ types, maxBytes, scan?, inline?, ranges? })`) has no owner, no actions and no endpoint. The table's actions
   are the file's authority, and the approver reads "`tasks.write` writes `task_attachments.file` (attachments)".
 - A file reaches what its row reaches, now: a moved task moves its files. Deleting the row (here with its task, by the
   cascade) or clearing a nullable column removes the reference; the framework's sweep deletes a file no column
@@ -223,7 +223,10 @@ a view that maps them.
 `application/msword`, `application/vnd.ms-excel`, `video/mp4`, `video/quicktime`, `video/webm`, `audio/mp4`,
 `audio/x-m4a`, `audio/mpeg`, `audio/wav`, `audio/x-wav`, the text types and the XML types. An upload is refused (415)
 when the type the browser gave it is not listed, or its bytes are not of it. Browsers call an `.m4a` file `audio/x-m4a`
-and may call a `.wav` one `audio/x-wav`, so list both names of each.
+and may call a `.wav` one `audio/x-wav`, so list both names of each. A sound recorded as MP4 often says the same of
+itself as a video, so an audio type also admits an MP4 video that is sent as audio. The legacy Office types share the
+signature of every OLE2 file: an installer (`.msi`) or an Outlook message passes as `application/msword` and keeps its
+name, so never tell a user that such a file is a Word document.
 
 - `ranges: true` lets a `GET` query that answers the file answer one byte range of it, e.g.
   `c.files({ types: ['video/mp4', 'video/webm', 'audio/mp4', 'audio/x-m4a'], maxBytes: 50331648, ranges: true })`, whose
@@ -234,8 +237,11 @@ and may call a `.wav` one `audio/x-wav`, so list both names of each.
 - `opaque: true` admits any bytes, in place of `types`, e.g. `c.files({ opaque: true, maxBytes: 50331648 })`: the
   claimed type is dropped, the file is always an `application/octet-stream` attachment, and its reference carries
   `opaque: true`. Return that flag in the procedure's output (`opaque: z.optional(z.literal(true))`) and let the screen
-  warn before it offers the download. Never infer a type from the file's name to show it. With `scan: true` an opaque
-  file is served only after a clean scan, like any other.
+  warn before it offers the download. Never infer a type from the file's name to show it.
+- `scan: true` on an opaque kind serves a file only after a clean scan, but **a clean scan does not vouch for what a
+  container holds**: a disk image or an archive of a format the scan does not know reaches ClamAV alone, which may answer
+  clean for one it cannot open. The scan rejects the containers it knows, a disk image among them, except a ZIP it can
+  read in full, and it rejects good files too (see [Malware scan](#malware-scan)). So keep the warning on a scanned file.
 - HEIC images, video and audio are attachments like every other file that is not an inert image: a page embeds a
   recording with `<video>` or `<audio>`, and no browser but Safari shows HEIC.
 
@@ -413,10 +419,15 @@ installs ClamAV and runs the scan job. No scanner runs on Cloudflare: the deploy
 the file is `rejected`; a list shows each file's `status`, so show it rather than a broken link. In a test, the scan runs with
 `kit.runJob(FILE_SCAN_JOB)` and a `scanner` passed to `testKit` (`references/tests.md`).
 
-- A scanning kind admits at most 100 MiB per file (`maxBytes`) and not `application/gzip`; an empty upload is
-  400 `empty`.
+- A scanning kind admits at most 100 MiB per file (`maxBytes`); an empty upload is 400 `empty`. The build refuses
+  `scan: true` beside `application/gzip`, `application/msword`, `application/vnd.ms-excel` and every video and audio
+  type. Put them in a kind of their own without `scan`; each is only ever downloaded. A public procedure takes only
+  scanning kinds, so it takes none of these types.
 - A ZIP or Office document must start with the ZIP header. Any other file that holds a ZIP signature anywhere is
-  rejected, even a rare harmless PDF or image; that is the fail-closed cost.
+  rejected, and **a rejected file is deleted**, even a harmless one; that is the fail-closed cost. Compressed bytes hold a
+  signature by chance once in about 1,400 MB: one PDF or image of 1 MB in 1,400, but about 3.5 % of files of 48 MiB, so
+  keep `maxBytes` of a scanning kind small. Word and Excel since 2007 often save a ZIP inside a `.doc` or `.xls`, so an
+  opaque kind that scans deletes most of those.
 - Turning `scan` on needs no migration: the framework's table holds the scan states.
 - ClamAV holds about 1 GB of signatures in memory. On Zerops the deploy service must declare
   `verticalAutoscaling: { minRam: 2 }` (GB), or the build refuses the application. Zerops ignores a changed `verticalAutoscaling` of an existing service on a re-import:

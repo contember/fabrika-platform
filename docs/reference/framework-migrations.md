@@ -325,6 +325,13 @@ from every agent whose grant names no action**, within five minutes of the deplo
 names it. A registered client whose scope names the action needs a new sign-in too, where the person checks it. An
 application that marks none sees no change.
 
+From the release after `0.9.0-dev.116`, a file kind may admit video, audio, HEIC and legacy Office types, or any bytes with
+`opaque: true` in place of `types`, and may answer byte ranges with `ranges: true`
+([ADR-0061](../decisions/0061-a-file-is-a-value-in-a-table-column.md)). An older Control refuses a contract with `opaque` or `ranges` at
+its artifact schema, so upgrade the platform first, then raise the pin, then declare the field; an older framework refuses the field at its
+build. The new video, audio and legacy Office types are refused beside `scan: true`. An application that declares none of
+this sees no change, and its contract keeps its digest.
+
 A webhook's `bind`, `unbind` and `setSecret` now refuse a `Ref` held through a relation, a member reveal or a secondary
 path (`conditional_binding`): bind with a `Ref` an IAM grant holds.
 

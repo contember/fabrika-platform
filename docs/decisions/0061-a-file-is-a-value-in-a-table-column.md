@@ -71,7 +71,13 @@ deal_attachments: {
   claims is dropped at the door; the file is stored, recorded and served as `application/octet-stream`, always an
   attachment, and its reference says `opaque: true`, so a screen can warn before the download. It names no `types` and is
   never `inline`; the build refuses either. It refuses `application/octet-stream` among `types` too, so `opaque: true`
-  is the only way to admit a file nobody verified.
+  is the only way to admit a file nobody verified. On a kind that also scans, a clean verdict does not vouch for what a
+  container holds: the archive check rejects the containers it knows, a disk image among them, but a file of no verified
+  type may be of any other format, which ClamAV may pass unopened. The approval says so.
+- **The build refuses `scan: true` beside a type whose good files the scan would delete.** The archive check fails closed: it
+  rejects a file that is no ZIP and holds a ZIP signature anywhere, and a rejected file is deleted. Office since 2007 often saves a
+  ZIP package inside a `.doc` or an `.xls`, and a recording of 48 MiB holds a signature by chance in about 3.5 % of cases.
+  So the legacy Office, video and audio types need a kind without `scan`.
 - A **file column** (`files: { <column>: '<kind>' }` in a table policy) holds the id of a row of `fabrika_files`. The
   application's migration writes `<column> uuid references fabrika_files (id)` and an index the column leads; the
   checker's `file-column-migration` rule verifies both for every declared file column.
@@ -254,6 +260,9 @@ does next.
   memory.
 - **Inline display chosen per file at write time** (`ctx.files.put(…, { inline: true })`). The choice would be run-time
   data review never sees, and an upload path could set it. The kind declares it in the contract instead.
+- **Recordings in a scanning kind, with the rate documented.** An upload would be accepted and gone a minute later, with
+  nothing to give back to the person. Refusing them now can be lifted once the check can tell a real ZIP from a chance
+  signature; allowing them first and refusing later would break contracts.
 - **`application/octet-stream` as one more entry of `types`.** Every other type there was verified, and a kind could mix
   it with them, so a reader of the contract, a handler and a screen could not tell which files nobody looked at.
 - **Ranges for every kind.** No contract would change, but every application would start to answer 206 on the day it
