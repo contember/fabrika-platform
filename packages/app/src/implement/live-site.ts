@@ -9,15 +9,20 @@ import type { LiveEnd } from '../live/hub'
 import { LIVE_ENDS, type LivePort } from '../live/port'
 import type { LiveTeller, Telling } from '../live/telling'
 import { CapabilityRefusedError } from './capability'
+import type { LiveAnswers } from './live-query'
 
 /** What `ctx.live` of every site of one `boot` reaches. */
 export interface LiveReach {
 	/** Whether the vocabulary declares `realtime: true`; without it no site has `ctx.live`. */
 	readonly declared: boolean
+	/** The contract's. */
+	readonly dimensions: ReadonlySet<string>
 	/** `null` where the environment runs no hub: nobody holds a connection there. */
 	readonly hub: LivePort | null
 	/** `null` where the contract has no `realtime`. */
 	readonly teller: LiveTeller | null
+	/** `null` where no page could show a grant to a hub. */
+	readonly answers: LiveAnswers | null
 }
 
 /** The ends one transaction asks for. Many more are an application that shuts everybody out, which is its `caller` rule. */

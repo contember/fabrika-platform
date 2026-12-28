@@ -6,6 +6,7 @@
 import { uuidv7 } from '@fabrika/platform'
 import type { OperationNode } from 'kysely'
 import { AndNode, BinaryOperationNode, OperatorNode, ValueNode } from 'kysely'
+import type { RelationSources } from './authority'
 import {
 	defineLazy,
 	freeze,
@@ -33,11 +34,12 @@ import {
 	type SelectState,
 	type TableShape,
 } from './description'
-import { CapabilityError, NotFoundError, type QueryRefusal, QueryRefusedError } from './errors'
+import { CapabilityError, DatabaseError, NotFoundError, type QueryRefusal, QueryRefusedError } from './errors'
 import { answerFiles, type FileBinding } from './file-columns'
 import { databaseNow } from './job-leases'
 import { rearmClaim } from './job-wakes'
 import { cursorKey, type CursorValue, openCursor, signCursor } from './list-cursor'
+import { isLiveRead, type LiveAnswer, liveAnswer, type LiveQuestion, type ReadLog } from './live-reads'
 import {
 	aggregateNode,
 	allOf,
@@ -162,6 +164,8 @@ export interface DataSite {
 	readonly fenced?: DataAccess['transaction']
 	/** The texts the verified signed tokens of a public procedure's request carry: the row ids it may update or remove. */
 	readonly carried?: ReadonlySet<string>
+	/** Hears what the site reads, and by what, where a page may be told that it changed. */
+	readonly reads?: ReadLog
 	/** Throws unless the work running now is the invocation these handles were made for. */
 	check(): void
 	/** The session every statement of the site runs in. */
@@ -202,12 +206,17 @@ export interface DataAccess {
 	/** The handles of one site. Throws for a declaration this layer cannot honour. */
 	handles(site: DataSite): DataHandles
 	/** `ctx.sql` of a site that declares it, running in the site's session on the application's schema. */
-	sql(site: SqlSite): SqlTag
+	sql(site: SqlSite & { readonly reads?: ReadLog }): SqlTag
+	/** What a page that shows the answer of `question`'s reads may be told of. */
+	live(question: LiveQuestion, session: () => Promise<Session>): Promise<LiveAnswer>
+	/** Whether a procedure may name `read` in `live.reads`. */
+	isLiveRead(read: string): boolean
 }
 
 /** What `scoped` hands this module: the layer's tables and the way to its runtime. */
 export interface DataLayerParts {
 	readonly models: TableModels
+	readonly relations: RelationSources
 	contextOf(table: string): TableContext
 	runtime(): DataLayerRuntime
 	newSession(runtime: DataLayerRuntime): Session
@@ -221,7 +230,9 @@ export function dataAccess(parts: DataLayerParts): DataAccess {
 		direct: () => parts.newSession(parts.runtime()),
 		transaction: <T>(work: (session: Session) => Promise<T>) => parts.fenced(parts.runtime(), work),
 		handles: (site: DataSite) => handlesOf(parts, site),
-		sql: (site: SqlSite) => {
+		live: (question: LiveQuestion, session: () => Promise<Session>) => liveAnswer(parts.models, parts.relations, question, session),
+		isLiveRead: (read: string) => isLiveRead(parts.models, read),
+		sql: (site: SqlSite & { readonly reads?: ReadLog }) => {
 			const database = parts.runtime().database
 			return sqlTag(
 				site,
@@ -230,7 +241,11 @@ export function dataAccess(parts: DataLayerParts): DataAccess {
 					if (!hasOwn(parts.models, table)) {
 						throw new QueryRefusedError('unknown_table', `ctx.sql.scope: ${table} is not a table of src/db/tables.ts`)
 					}
-					return scopeTerms(parts.contextOf(table), capability, use, mode)
+					const terms = scopeTerms(parts.contextOf(table), capability, use, mode)
+					const grant = resolved(parts, capability)
+					site.reads?.held(grant)
+					site.reads?.read(table, grant, true)
+					return terms
 				},
 				accessTablesOf(parts.models),
 			)
@@ -252,6 +267,31 @@ function bound<A extends unknown[], R>(site: DataSite, method: (...args: A) => P
 		site.check()
 		return method(...args)
 	}
+}
+
+/** `bound`, for a method that reads rows of `context`'s table: by `capability`, or by none for a table it does not bound. */
+function reading<A extends unknown[], R>(
+	site: DataSite,
+	context: TableContext,
+	capability: unknown,
+	method: (...args: A) => Promise<R>,
+): (...args: A) => Promise<R> {
+	const { reads } = site
+	if (reads === undefined) return bound(site, method)
+	const note = (): void =>
+		reads.read(context.model.name, capability === undefined ? null : runtimeOf(context.connection).capabilities.resolve(capability))
+	return bound(site, async (...args: A) => {
+		try {
+			const answer = await method(...args)
+			note()
+			return answer
+		} catch (error) {
+			// A row that is not there is an answer too, which its coming changes, and so is what a handler makes of a database
+			// that did not answer. What the layer refused read nothing.
+			if (error instanceof NotFoundError || error instanceof DatabaseError) note()
+			throw error
+		}
+	})
 }
 
 /** A method this site may not call: it throws the message its type gives, whatever the arguments. */
@@ -351,6 +391,7 @@ function addTable(handle: Record<string, unknown>, table: string, rows: object):
 
 function scopeTarget(parts: DataLayerParts, site: DataSite, run: Runner, capability: unknown, form: TargetForm): object {
 	const grant = resolved(parts, capability)
+	site.reads?.held(grant)
 	if (grant.kind === 'row' && form === 'on') {
 		return claimedRow(parts.contextOf(grant.table), site, run, capability)
 	}
@@ -395,7 +436,7 @@ function targetRow(
 	form: TargetForm,
 ): Record<string, unknown> {
 	const onOnly = (operation: string) => `${operation} acts on one object: declare access with on`
-	const get = bound(site, async () => {
+	const get = reading(site, context, capability, async () => {
 		const grant = namedRef(context, capability, dimension)
 		return selectOne(context, run, refRows(context, grant), visibleFor(context.model, grant.action), soleReach(grant.action))
 	})
@@ -447,15 +488,15 @@ function childRows(context: TableContext, site: DataSite, run: Runner, capabilit
 	const parent = childScope(context).parent.dimension
 	const key = keyOf(context.model)
 	return freeze({
-		list: bound(site, async (options?: unknown) => {
+		list: reading(site, context, capability, async (options?: unknown) => {
 			const grant = namedRef(context, capability, parent)
 			return listRows(context, run, refRows(context, grant), visibleFor(context.model, grant.action), options, [key], soleReach(grant.action))
 		}),
-		all: bound(site, async (options?: unknown) => {
+		all: reading(site, context, capability, async (options?: unknown) => {
 			const grant = namedRef(context, capability, parent)
 			return allRows(context, run, refRows(context, grant), visibleFor(context.model, grant.action), options, [key], soleReach(grant.action))
 		}),
-		get: bound(site, async (id: unknown) => {
+		get: reading(site, context, capability, async (id: unknown) => {
 			const grant = namedRef(context, capability, parent)
 			if (typeof id !== 'string' || id.length === 0) {
 				throw new QueryRefusedError('row_address', `a ${context.model.name} row is addressed by its ${key}, a non-empty string`)
@@ -484,7 +525,7 @@ function childRows(context: TableContext, site: DataSite, run: Runner, capabilit
 /** A dimension table the target contains: its rows listed in the target, and inserted into it. */
 function containedRows(context: TableContext, site: DataSite, run: Runner, capability: unknown, dimension: string): object {
 	return freeze({
-		list: bound(site, async (options?: unknown) => {
+		list: reading(site, context, capability, async (options?: unknown) => {
 			const grant = namedRef(context, capability, dimension)
 			return listRows(
 				context,
@@ -496,7 +537,7 @@ function containedRows(context: TableContext, site: DataSite, run: Runner, capab
 				soleReach(grant.action),
 			)
 		}),
-		all: bound(site, async (options?: unknown) => {
+		all: reading(site, context, capability, async (options?: unknown) => {
 			const grant = namedRef(context, capability, dimension)
 			return allRows(
 				context,
@@ -529,6 +570,7 @@ function ownerRow(context: TableContext, site: DataSite, run: Runner, capability
 
 function withinTables(parts: DataLayerParts, site: DataSite, run: Runner, capability: unknown): object {
 	const grant = resolved(parts, capability)
+	site.reads?.held(grant)
 	if (grant.kind !== 'within') {
 		throw new CapabilityError('wrong_capability', 'ctx.db.within is built from a Within; an on or in endpoint reaches its rows through ctx.db.target')
 	}
@@ -561,19 +603,19 @@ function listedRows(
 	const visible = () => visibleFor(context.model, heldAction(context, capability))
 	return freeze({
 		claim: claiming(parts, context, site, capability),
-		list: bound(site, async (options?: unknown) => {
+		list: reading(site, context, capability, async (options?: unknown) => {
 			const predicate = scope()
 			return listRows(context, run, predicate, visible(), options, key, soleReach(heldAction(context, capability)))
 		}),
-		all: bound(site, async (options?: unknown) => {
+		all: reading(site, context, capability, async (options?: unknown) => {
 			const predicate = scope()
 			return allRows(context, run, predicate, visible(), options, key, soleReach(heldAction(context, capability)))
 		}),
-		count: bound(site, async (options?: unknown) => {
+		count: reading(site, context, capability, async (options?: unknown) => {
 			const predicate = scope()
 			return countRows(context, run, predicate, visible(), options)
 		}),
-		aggregate: bound(site, async <Row>(spec: AggregateSpec<Row>) => {
+		aggregate: reading(site, context, capability, async <Row>(spec: AggregateSpec<Row>) => {
 			const predicate = scope()
 			return aggregateRows(context, run, predicate, actionShape(context.model, visible()), spec)
 		}),
@@ -582,6 +624,7 @@ function listedRows(
 
 function applicationTables(parts: DataLayerParts, site: DataSite, run: Runner, capability: unknown): object {
 	const grant = resolved(parts, capability)
+	site.reads?.held(grant)
 	if (grant.kind !== 'app') {
 		return scopedApplicationTables(parts, site, run, capability)
 	}
@@ -617,19 +660,19 @@ function appRecordRows(context: TableContext, site: DataSite, run: Runner, capab
 	const model = context.model
 	const key = [keyOf(model)]
 	return freeze({
-		list: bound(site, async (options?: unknown) => {
+		list: reading(site, context, capability, async (options?: unknown) => {
 			const { predicate, reach } = appRecordRead(context, capability, 'rows')
 			return listRows(context, run, predicate, visibleThrough(model, reach), options, key, reach)
 		}),
-		all: bound(site, async (options?: unknown) => {
+		all: reading(site, context, capability, async (options?: unknown) => {
 			const { predicate, reach } = appRecordRead(context, capability, 'rows')
 			return allRows(context, run, predicate, visibleThrough(model, reach), options, key, reach)
 		}),
-		count: bound(site, async (options?: unknown) => {
+		count: reading(site, context, capability, async (options?: unknown) => {
 			const { predicate, reach } = appRecordRead(context, capability, 'counts')
 			return countRows(context, run, predicate, visibleThrough(model, reach), options)
 		}),
-		aggregate: bound(site, async <Row>(spec: AggregateSpec<Row>) => {
+		aggregate: reading(site, context, capability, async <Row>(spec: AggregateSpec<Row>) => {
 			const { predicate, reach } = appRecordRead(context, capability, 'rows')
 			return aggregateRows(context, run, predicate, actionShape(model, visibleThrough(model, reach)), spec)
 		}),
@@ -657,12 +700,24 @@ function scopedApplicationRows(context: TableContext, site: DataSite, run: Runne
 	const key = [keyOf(model)]
 	const scope = () => scopedApplicationRead(context, capability)
 	return freeze({
-		list: bound(site, async (options?: unknown) => listRows(context, run, scope(), visible, options, key, soleReach(heldAction(context, capability)))),
-		all: bound(site, async (options?: unknown) => allRows(context, run, scope(), visible, options, key, soleReach(heldAction(context, capability)))),
-		count: bound(site, async (options?: unknown) => countRows(context, run, scope(), visible, options)),
-		aggregate: bound(site, async <Row>(spec: AggregateSpec<Row>) => aggregateRows(context, run, scope(), context.shape, spec)),
-		get: bound(
+		list: reading(
 			site,
+			context,
+			capability,
+			async (options?: unknown) => listRows(context, run, scope(), visible, options, key, soleReach(heldAction(context, capability))),
+		),
+		all: reading(
+			site,
+			context,
+			capability,
+			async (options?: unknown) => allRows(context, run, scope(), visible, options, key, soleReach(heldAction(context, capability))),
+		),
+		count: reading(site, context, capability, async (options?: unknown) => countRows(context, run, scope(), visible, options)),
+		aggregate: reading(site, context, capability, async <Row>(spec: AggregateSpec<Row>) => aggregateRows(context, run, scope(), context.shape, spec)),
+		get: reading(
+			site,
+			context,
+			capability,
 			async (id: unknown) =>
 				selectOne(
 					context,
@@ -739,23 +794,23 @@ function applicationRows(
 			return row
 		})
 	return {
-		list: bound(site, async (options?: unknown) => {
+		list: reading(site, context, capability, async (options?: unknown) => {
 			const { predicate, reach } = appListRead(context, capability)
 			return listRows(context, run, predicate, visibleThrough(model, reach), options, key, reach)
 		}),
-		all: bound(site, async (options?: unknown) => {
+		all: reading(site, context, capability, async (options?: unknown) => {
 			const { predicate, reach } = appListRead(context, capability)
 			return allRows(context, run, predicate, visibleThrough(model, reach), options, key, reach)
 		}),
-		count: bound(site, async (options?: unknown) => {
+		count: reading(site, context, capability, async (options?: unknown) => {
 			const { predicate, reach } = appListRead(context, capability)
 			return countRows(context, run, predicate, visibleThrough(model, reach), options)
 		}),
-		aggregate: bound(site, async <Row>(spec: AggregateSpec<Row>) => {
+		aggregate: reading(site, context, capability, async <Row>(spec: AggregateSpec<Row>) => {
 			const { predicate, reach } = appListRead(context, capability)
 			return aggregateRows(context, run, predicate, actionShape(model, visibleThrough(model, reach)), spec)
 		}),
-		get: bound(site, async (id: unknown) => {
+		get: reading(site, context, capability, async (id: unknown) => {
 			const { predicate, reach } = namedAppRead(context, capability, id)
 			return selectOne(context, run, predicate, visibleThrough(model, reach), reach)
 		}),
@@ -1107,9 +1162,14 @@ function referenceTables(parts: DataLayerParts, site: DataSite, run: Runner): ob
 				handle,
 				model.name,
 				freeze({
-					list: bound(site, async (options?: unknown) => listRows(context, run, everything(), model.visible, options, model.visible)),
-					all: bound(site, async (options?: unknown) => allRows(context, run, everything(), model.visible, options, model.visible)),
-					count: bound(site, async (options?: unknown) => countRows(context, run, everything(), model.visible, options)),
+					list: reading(
+						site,
+						context,
+						undefined,
+						async (options?: unknown) => listRows(context, run, everything(), model.visible, options, model.visible),
+					),
+					all: reading(site, context, undefined, async (options?: unknown) => allRows(context, run, everything(), model.visible, options, model.visible)),
+					count: reading(site, context, undefined, async (options?: unknown) => countRows(context, run, everything(), model.visible, options)),
 				}),
 			)
 		}
@@ -1176,17 +1236,26 @@ function unscopedRows(context: TableContext, site: DataSite, run: Runner, mode: 
 		return writing(site, operation, method)
 	}
 	return freeze({
-		list: bound(
+		list: reading(
 			site,
+			context,
+			undefined,
 			async (options?: unknown) => listRows(context, run, everything(), visible, options, keyed ? [keyOf(model)] : visible, soleReach(unscopedRead)),
 		),
-		all: bound(
+		all: reading(
 			site,
+			context,
+			undefined,
 			async (options?: unknown) => allRows(context, run, everything(), visible, options, keyed ? [keyOf(model)] : visible, soleReach(unscopedRead)),
 		),
-		count: bound(site, async (options?: unknown) => countRows(context, run, everything(), visible, options)),
-		aggregate: bound(site, async <Row>(spec: AggregateSpec<Row>) => aggregateRows(context, run, everything(), context.shape, spec)),
-		get: bound(site, async (id: unknown) => {
+		count: reading(site, context, undefined, async (options?: unknown) => countRows(context, run, everything(), visible, options)),
+		aggregate: reading(
+			site,
+			context,
+			undefined,
+			async <Row>(spec: AggregateSpec<Row>) => aggregateRows(context, run, everything(), context.shape, spec),
+		),
+		get: reading(site, context, undefined, async (id: unknown) => {
 			const scope = everything()
 			const dialect = dialectOf(context)
 			const node = selectNode(rowState(table, [], [], 1), visible, scope, byKey(id), model.dates, dialect)

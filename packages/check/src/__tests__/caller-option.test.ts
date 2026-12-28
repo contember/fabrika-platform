@@ -83,9 +83,22 @@ describe("defineApp's caller in the static reader", () => {
 			return readContractSource(files.set('fabrika.contract.ts', CONTRACT.replace('=> ({', `$&\n\t${page}`)))
 		}
 		const [declared, plain] = [live(CALLER), live('')]
-		expect(declared.tables['orgs']?.live?.access).toEqual([{ person: 'created_by', through: null, when: null, columns: ['name'], expires: null }])
+		const given = { person: 'created_by', through: null, when: null, columns: ['name'], tells: ['id', 'version'], expires: null }
+		expect(declared.tables['orgs']?.live?.access).toEqual([given])
 		expect(plain.tables['orgs']?.live).not.toHaveProperty('access')
 		expect(contractDigest(declared)).toBe(contractDigest(plain))
+	})
+
+	test('reads `live` of a query without a refusal, and it adds nothing either', () => {
+		const query = (live: string) => {
+			const files = source('', '')
+			const me = files.get('src/me/endpoints.ts') ?? ''
+			files.set('src/me/endpoints.ts', me.replace(/(r\.query\(\{[^\n]*) \}\)/, `$1${live} })`))
+			return canonicalArtifactJson(readContractSource(files))
+		}
+		const plain = query('')
+		expect([query(', live: false'), query(", live: { reads: ['deals'] }")]).toEqual([plain, plain])
+		expect(() => query(', alive: false')).toThrow(/alive/)
 	})
 
 	test('refuses a caller the kit would refuse', () => {

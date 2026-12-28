@@ -15,7 +15,7 @@ import type {
 	KickContext,
 	KitTypes,
 	LinkContext,
-	LiveOf,
+	LiveOfGroup,
 	NotifyOf,
 	PublicContext,
 	ServicesContext,
@@ -45,6 +45,7 @@ import type {
 	SchemaInput,
 	SchemaOutput,
 } from './define'
+import type { LiveField } from './live'
 import type { WithClaims } from './token'
 
 /** Fields a builder sets itself: a definition that carries one does not type-check. */
@@ -256,7 +257,7 @@ export type ProcedureContext<
 	& KickContext<Ks>
 	& TokensContext<K, Sg>
 	& NotifyOf<K, Kind>
-	& LiveOf<K, Kind>
+	& LiveOfGroup<K, Kind, [Acc] extends [PublicAccess] ? true : false>
 
 /** A group without callers holds public procedures only; any other group may hold both. */
 export type GroupAccess<Caller extends RpcCaller, Acc> = [Caller] extends [never] ? PublicAccess : Acc | PublicAccess
@@ -379,6 +380,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 			& EgressField
 			& ServicesField<Sv, Acc>
 			& SessionField<Caller, Acc, Se>
+			& LiveField<K['realtime'], 'query', [Acc] extends [PublicAccess] ? true : false, K['tables']>
 			& CallerOptOutField<K['caller'], [Acc] extends [PublicAccess] ? true : false, Co>,
 	): EndpointBuilder<
 		'query',
@@ -419,6 +421,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 			& ServicesField<Sv, Acc>
 			& SessionField<Caller, Acc, Se>
 			& SignsOutField<K, Acc, Se, So>
+			& LiveField<K['realtime'], 'mutation', [Acc] extends [PublicAccess] ? true : false, K['tables']>
 			& CallerOptOutField<K['caller'], [Acc] extends [PublicAccess] ? true : false, Co>,
 	): EndpointBuilder<
 		'mutation',

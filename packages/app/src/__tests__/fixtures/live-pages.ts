@@ -13,7 +13,7 @@ import { decidedSince } from './live-admitted'
 export { decidedSince }
 
 export const liveKey = (fill: number) => Buffer.alloc(32, fill)
-export const keys = new LiveKeys([liveKey(7)])
+export const keys = new LiveKeys([liveKey(7)], '')
 
 export const caller = (principal: string, more: Partial<LiveCaller> = {}): LiveCaller => ({
 	principal,

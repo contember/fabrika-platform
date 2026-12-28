@@ -31,6 +31,10 @@ export const LIVE_LIMITS = Object.freeze({
 	framesPerSecond: 20,
 	connectionsPerPerson: 20,
 	topicsPerConnection: 1_000,
+	/** The most one answer may be told of: a page then has room for a few of them, and the answer grows by some 7 KB at most. */
+	topicsPerGrant: 500,
+	/** How long an answer is told of at most; the page then asks again, and is decided again. */
+	grantMs: 5 * 60_000,
 	/** The most in one frame, and the most a connection holds. Topics that start and end together count as one. */
 	grantsPerConnection: 100,
 	/** How many changes the hub keeps for a page that comes back, how many topics in them, and for how long. */
@@ -72,6 +76,24 @@ const topics = z.array(z.string().regex(LIVE_TOPIC))
 const grants = z.array(z.string())
 /** Grants as a page sends them: a frame has no more than a connection holds, and each is short enough to be named back in one. */
 const presented = z.array(z.string().max(LIVE_LIMITS.frameBytes / 2).regex(/^[A-Za-z0-9_.-]*$/)).max(LIVE_LIMITS.grantsPerConnection)
+
+/**
+ * What a query's answer says of its own freshness, beside its `result` (ADR-0106): only to a page that named its
+ * connection, or `-` before it has one. `grant` goes into a `sub` or a `resume` as it is.
+ */
+export const liveTicketSchema = z.object({
+	grant: z.string().optional(),
+	/** How long the grant holds from now, in milliseconds: the page's clock may say anything. Ask again a little sooner. */
+	for: z.number().optional(),
+	/** What the answer shows is the person's until then only: drop it, and then ask again. */
+	ends: z.literal(true).optional(),
+	/** Not every change of it is told: ask by the clock as well. */
+	poll: z.literal(true).optional(),
+})
+export type LiveTicket = z.output<typeof liveTicketSchema>
+
+/** `LIVE_CONNECTION_HEADER` of a page that waits for changes and has no connection yet. */
+export const LIVE_NO_CONNECTION = '-'
 
 const clientFrameSchema = z.discriminatedUnion('type', [
 	/**

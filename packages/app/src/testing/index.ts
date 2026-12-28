@@ -51,7 +51,7 @@ export {
 	testKit,
 	type TestKitOptions,
 } from './kit'
-export type { TestLiveEnd } from './live'
+export type { TestLiveEnd, TestLivePoll } from './live'
 export type { SentInvitation, TestMembership, TestSignOuts } from './membership'
 export { statusOf } from './status'
 export type { TestIdentification, TestIdentificationState } from './terminals'

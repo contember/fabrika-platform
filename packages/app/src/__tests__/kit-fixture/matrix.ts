@@ -13,8 +13,10 @@ import type {
 	ExportContext,
 	JobKitContext,
 	KitTypes,
+	LiveAnswerContext,
 	LiveContext,
 	LiveOf,
+	LiveOfGroup,
 	NotificationText,
 	NotifyAbout,
 	NotifyContext,
@@ -338,6 +340,11 @@ export type Live = [
 	Expect<
 		Equal<LiveOf<LiveKit, 'query'>['live'], Unavailable<'a query writes nothing, so it takes no access away: close connections from a mutation'>>
 	>,
+	// A group's query says how long and where its answer holds; a public one has nobody to say it to.
+	Expect<Equal<LiveOfGroup<LiveKit, 'query', false>['live'], LiveAnswerContext<K['dimension']>>>,
+	Expect<Equal<LiveOfGroup<LiveKit, 'query', true>, LiveOf<LiveKit, 'query'>>>,
+	Expect<Equal<LiveOfGroup<LiveKit, 'mutation', false>, LiveOf<LiveKit, 'mutation'>>>,
+	Expect<Equal<LiveOfGroup<K, 'query', false>, LiveContext<K>>>,
 	Expect<Equal<Parameters<LiveOf<LiveKit, 'mutation'>['live']['close']>, [person: string, options?: { readonly connection: string }]>>,
 	Expect<Equal<ReturnType<LiveOf<LiveKit, 'mutation'>['live']['close']>, void>>,
 	Expect<Equal<JobCtx['live'], Unavailable<'a job closes live connections inside ctx.transaction((tx) => …), as tx.live.close'>>>,

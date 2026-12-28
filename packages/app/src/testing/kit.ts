@@ -77,6 +77,7 @@ import type { SpaAssets } from '../implement/dispatch'
 import type { HandlerErrorSink } from '../implement/failures'
 import type { ApplicationEnvironment, ContractImplementation } from '../implement/implement'
 import type { JwksFetch } from '../implement/issuers'
+import { tooWide } from '../implement/live-query'
 import { readTokenKeys, SignedTokens } from '../implement/tokens'
 import type { WorkloadKindOf, WorkloadTokenSource } from '../implement/workload'
 import type { MailKeyScope } from '../jobs/mail'
@@ -96,7 +97,7 @@ import {
 	type TestTerminal,
 } from './caller'
 import { solveChallengeAt } from './challenge'
-import { RecordingLive, type TestLiveEnd } from './live'
+import { LivePolls, RecordingLive, type TestLiveEnd, type TestLivePoll } from './live'
 import {
 	credentialCallers,
 	type JobCredential,
@@ -305,8 +306,12 @@ export interface TestKit<C extends AnyContract> {
 	/**
 	 * What the application ended through `ctx.live.close`, each after its site committed, the oldest first. The hub is told
 	 * in the background, so `await kit.drain()` comes before the look.
+	 *
+	 * `polls` says which queries people called are not live all the way and why, each reason once: their pages ask again
+	 * every 15 seconds. The kit prints each as it comes up. A query that reads at more places than one answer may be told
+	 * of fails here (`live_scope_too_wide`), where a deployed one is asked again by the clock.
 	 */
-	readonly live: { readonly closed: readonly TestLiveEnd[] }
+	readonly live: { readonly closed: readonly TestLiveEnd[]; readonly polls: readonly TestLivePoll[] }
 	/**
 	 * The faults of the kit's IAM at `ctx.signOuts`: `unreachable()` until `heal()`, or `loseAnswers(count)`. A sign-out it
 	 * confirms ends every session of the person this kit signed in so far, and their agents' grants; the next
@@ -428,7 +433,7 @@ interface KitContract {
 const compiled = new WeakMap<object, { readonly tables: object; readonly kit: KitContract }>()
 
 /** `app`'s contract compiled and hashed once per process, and its endpoint table built once, however many test files boot it. */
-function compiledOnce(app: ContractImplementation): KitContract {
+export function compiledOnce(app: ContractImplementation): KitContract {
 	const tables = app.database?.tables ?? NO_TABLES
 	const cached = compiled.get(app.contract)
 	if (cached !== undefined && cached.tables === tables) return cached.kit
@@ -643,6 +648,7 @@ export function bootTestKit<C extends AnyContract>(
 		heldLayers.get(layer)?.retire()
 	}
 	const recordedLive = new RecordingLive()
+	const polls = new LivePolls(name)
 	const application: ContractApp = boot(app, {
 		compiledContract,
 		environment: {
@@ -671,7 +677,17 @@ export function bootTestKit<C extends AnyContract>(
 		// The kit runs on Bun, whose fetch presents a declared client certificate; `env` holds its variables.
 		presentsClientCertificates: true,
 		...(options.pushKey === null ? {} : { pushKey: options.pushKey ?? TEST_PUSH_KEY }),
-		...(artifact.realtime === true ? { live: recordedLive } : {}),
+		...(artifact.realtime === true
+			? {
+				live: recordedLive,
+				liveReport: (report) => {
+					polls.add(report)
+					// `fabrika app dev` shows the page as deployed; a test is where the author has to hear of it.
+					const wide = dev.live === undefined ? tooWide(report) : null
+					if (wide !== null) throw wide
+				},
+			}
+			: {}),
 		...dev,
 		...(options.revealHandlerErrors === undefined ? {} : { revealHandlerErrors: options.revealHandlerErrors }),
 		membership,
@@ -1232,7 +1248,7 @@ export function bootTestKit<C extends AnyContract>(
 			openIdentification,
 			identification: (id: string) => identifications?.stateOf(id),
 			mail,
-			live: Object.freeze({ closed: recordedLive.closed }),
+			live: Object.freeze({ closed: recordedLive.closed, polls: polls.found }),
 			signOuts,
 			mailKeyScope,
 			signToken,

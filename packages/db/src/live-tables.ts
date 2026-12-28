@@ -245,7 +245,9 @@ export interface CallerAccess {
 /**
  * `tables` with the row that `caller` reads as one that gives access. The application compares a value it has read, which
  * the database holds in another form (JSON) or compares in another way (a collation), so any change of one of `columns`
- * takes access away: a person it still admits connects once more. A view has no triggers, so nothing says when a row of one goes.
+ * takes access away: a person it still admits connects once more. Any answer may be made of the rest of the row
+ * (`ctx.caller`), so a change of a column the application tells of at all has the person's pages read again. A view has no
+ * triggers, so nothing says when a row of one changes or goes.
  */
 export function withCallerAccess(
 	tables: Readonly<Record<string, TablePolicyArtifact>>,
@@ -253,7 +255,10 @@ export function withCallerAccess(
 ): Readonly<Record<string, TablePolicyArtifact>> {
 	const policy = ownEntry(tables, table)
 	if (policy === undefined || policy.view === true || policy.scope.mode === 'inbox') return tables
-	const access = { person, through: null, when: null, columns: [...columns].sort(), expires: null }
+	const told = (policy.live?.streams.find((stream) => stream.kind === 'rows')?.columns ?? [])
+		.filter((column) => column !== person && !columns.includes(column))
+	const tells = told.length === 0 ? {} : { tells: told }
+	const access = { person, through: null, when: null, columns: [...columns].sort(), ...tells, expires: null }
 	const key = policy.scope.mode === 'reference' ? null : policy.scope.key
 	return { ...tables, [table]: { ...policy, live: withAccess(policy.live ?? silent(key, []), access) } }
 }

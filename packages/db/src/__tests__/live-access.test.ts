@@ -25,7 +25,7 @@ const actions = { read: 'shop.read' }
 const policies = tablePolicies(readTables(
 	{
 		shops: { columns: ['id', 'name'], foreignKeys: [] },
-		people: { columns: ['id', 'principal_id', 'state', 'name'], foreignKeys: [] },
+		people: { columns: ['id', 'principal_id', 'state', 'name', 'seen_at'], foreignKeys: [] },
 		staff: { columns: ['id', 'shop_id', 'who', 'until', 'role', 'note'], foreignKeys: toShop, timestamps: ['until'] },
 		helpers: { columns: ['id', 'shop_id', 'person_id'], foreignKeys: [...toShop, { columns: ['person_id'], table: 'people', references: ['id'] }] },
 		watchers: {
@@ -45,7 +45,7 @@ const policies = tablePolicies(readTables(
 	},
 	{
 		shops: { scope: { dimension: 'shop' }, actions },
-		people: { scope: { app: 'who works here' }, actions, live: false },
+		people: { scope: { app: 'who works here' }, actions, live: { ignore: ['seen_at'] } },
 		staff: {
 			scope: { child: 'shops' },
 			actions,
@@ -89,7 +89,7 @@ const live = contractLiveTables({
 
 const TABLES = (time: string, loose: string): string =>
 	`create table shops (id text primary key, name text);
-create table people (id text primary key, principal_id text, state text ${loose}, name text);
+create table people (id text primary key, principal_id text, state text ${loose}, name text, seen_at text);
 create table accounts (id text primary key, principal_id text, state text, name text);
 create table members (id text primary key, principal_id text, state text ${loose});
 create table staff (id text primary key, shop_id text not null references shops (id), who text, until ${time}, role text, note text);
@@ -98,7 +98,7 @@ create table watchers (id text primary key, shop_id text not null references sho
 create table customers (id text primary key, shop_id text not null references shops (id) on delete cascade, principal_id text, state text not null, sections text, seen_at text);
 create table guests (id text primary key, shop_id text not null references shops (id), principal_id text, leaves_at ${time});
 insert into shops values ('a', 'A'), ('b', 'B');
-insert into people values ('p1', 'ann', null, 'Ann'), ('p2', 'bob', 'here', 'Bob'), ('p3', null, null, 'Nobody yet');`
+insert into people (id, principal_id, state, name) values ('p1', 'ann', null, 'Ann'), ('p2', 'bob', 'here', 'Bob'), ('p3', null, null, 'Nobody yet');`
 
 const topicRows = z.array(z.object({ topic: z.string() }))
 const frameworkSql = (migrations: readonly { readonly name: string; readonly sql: string }[]): string =>
@@ -347,10 +347,12 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 		test('a relation whose person another row holds: that row is asked who it is, and its own change says so too', async () => {
 			expect(await after("insert into helpers values ('1', 'a', 'p1'), ('2', 'a', 'p2'), ('3', 'a', 'p3')")).toEqual(gained('ann', 'bob'))
 			expect(await after("delete from helpers where id <> '2'")).toEqual(lost('ann'))
-			expect(await after("update people set name = 'Robert' where id = 'p2'")).toEqual(nobody)
+			expect(await after("update people set seen_at = 'now' where id = 'p2'")).toEqual(nobody)
 			expect(await after("update people set principal_id = 'robert' where id = 'p2'")).toEqual({ lost: ['bob'], gained: ['robert'] })
 			// The person and the row that names them go together: by then nothing says who it was but the person's own row.
-			expect(await after("insert into people values ('p4', 'dan', null, null)", "insert into helpers values ('4', 'a', 'p4')")).toEqual(gained('dan'))
+			expect(await after("insert into people values ('p4', 'dan', null, null, null)", "insert into helpers values ('4', 'a', 'p4')")).toEqual(
+				gained('dan'),
+			)
 			expect(await after("delete from helpers where id = '4'", "delete from people where id = 'p4'")).toEqual(lost('dan'))
 			await world.commit("update people set principal_id = 'bob' where id = 'p2'")
 		})
@@ -371,12 +373,14 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 
 		test('the row `caller` reads: any other value of what a rule of it compares, as only the application knows how', async () => {
 			const both = { lost: ['ann'], gained: ['ann'] }
-			expect(await after("update people set name = 'Anna' where id = 'p1'", 'update people set state = state')).toEqual(nobody)
+			// What their pages show may be made of any column of it (`ctx.caller`), which takes nothing away from them.
+			expect(await after("update people set name = 'Anna' where id = 'p1'", 'update people set state = state')).toEqual(gained('ann'))
+			expect(await after("update people set seen_at = 'now', name = name where id = 'p1'")).toEqual(nobody)
 			expect(await after("update people set state = 'LEFT' where id in ('p1', 'p3')")).toEqual(both)
 			// The column's collation takes the two for one, and the rule does not.
 			expect(await after("update people set state = 'left' where id = 'p1'")).toEqual(both)
 			expect(await after("update people set state = null where id = 'p1'")).toEqual(both)
-			expect(await after("insert into people values ('p4', 'dan', 'left', null)")).toEqual(gained('dan'))
+			expect(await after("insert into people values ('p4', 'dan', 'left', null, null)")).toEqual(gained('dan'))
 			expect(await after("delete from people where id = 'p4'")).toEqual(lost('dan'))
 		})
 
@@ -390,7 +394,8 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 			expect(await after("insert into accounts values ('1', 'ann', null, 'Ann'), ('2', 'bob', 'left', 'Bob'), ('3', null, null, 'Nobody yet')")).toEqual(
 				gained('ann', 'bob'),
 			)
-			expect(await after("update accounts set name = 'X'")).toEqual(nobody)
+			expect(await after("update accounts set name = 'X'")).toEqual(gained('ann', 'bob'))
+			expect(await after('update accounts set name = name')).toEqual(nobody)
 			expect(await after("update accounts set state = 'left' where id = '1'")).toEqual({ lost: ['ann'], gained: ['ann'] })
 			expect(await after("update accounts set state = null where id in ('1', '2')")).toEqual({ lost: ['ann', 'bob'], gained: ['ann', 'bob'] })
 			expect(await after("update accounts set principal_id = 'eva' where id = '1'")).toEqual({ lost: ['ann'], gained: ['eva'] })
@@ -453,7 +458,7 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 			expect(await changed("update helpers set person_id = 'p1'")).toEqual(['+people.id.principal_id=p1', '-*'])
 			expect(await changed(`update helpers set person_id = '${long}'`, 'delete from helpers')).toEqual(['-*', '-people.id.principal_id=p1'])
 			// A person's row that holds such an id gives nothing to anybody.
-			await world.commit(`insert into people values ('p9', '${long}', null, 'Nobody')`)
+			await world.commit(`insert into people values ('p9', '${long}', null, 'Nobody', null)`)
 			expect(await toldOf(live, ['-people.id.principal_id=p9', '-people.id.principal_id=p2']).lost?.(sessionOf(world))).toEqual(['bob'])
 			await world.commit("delete from people where id = 'p9'")
 		})
@@ -483,7 +488,7 @@ function suite(dialect: SqlDialect, open: () => World | Promise<World>): void {
 			expect([seen.lost > 100, seen.gained > 100]).toEqual([true, true])
 			await world.commit(
 				'delete from people',
-				"insert into people values ('p1', 'ann', null, 'Ann'), ('p2', 'bob', 'here', 'Bob'), ('p3', null, null, 'Nobody yet')",
+				"insert into people values ('p1', 'ann', null, 'Ann', null), ('p2', 'bob', 'here', 'Bob', null), ('p3', null, null, 'Nobody yet', null)",
 			)
 		}, 120_000)
 
