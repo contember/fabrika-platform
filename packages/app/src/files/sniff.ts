@@ -55,7 +55,7 @@ const HEIC_BRANDS: readonly string[] = ['heic', 'heix']
 /** Any still image of the format; one coded otherwise than HEIC (AVIF) names it too. */
 const HEIF_BRAND = 'mif1'
 
-/** An MP4 video: an MP4 brand, major or compatible, in a file whose major brand names no other type. */
+/** An MP4 file that may hold video: an MP4 brand, major or compatible, in a file whose major brand names no other type. */
 function isMp4Video(head: Uint8Array): boolean {
 	const brands = fileBrands(head)
 	const [major = ''] = brands
@@ -121,7 +121,8 @@ const MEDIA_SIGNATURES: readonly Signature[] = [
 	{ types: ['video/quicktime'], matches: (head) => fileBrands(head)[0] === QUICKTIME_BRAND },
 	{ types: ['video/webm'], matches: isWebm },
 	// Two names of one format: browsers report the `x-` ones for `.m4a` and, in WebKit, for `.wav`.
-	{ types: ['audio/mp4', 'audio/x-m4a'], matches: (head) => MP4_AUDIO_BRANDS.includes(fileBrands(head)[0] ?? '') },
+	// A recorder writes a sound under the brands of a video too, and only the whole file says which it is.
+	{ types: ['audio/mp4', 'audio/x-m4a'], matches: (head) => MP4_AUDIO_BRANDS.includes(fileBrands(head)[0] ?? '') || isMp4Video(head) },
 	{ types: ['audio/mpeg'], matches: (head) => hasId3Tag(head) || hasMp3Frame(head) },
 	{ types: ['audio/wav', 'audio/x-wav'], matches: (head) => asciiAt(head, 0, 'RIFF') && asciiAt(head, 8, 'WAVE') },
 	{ types: ['application/msword', 'application/vnd.ms-excel'], matches: (head) => bytesAt(head, 0, LEGACY_OFFICE) },

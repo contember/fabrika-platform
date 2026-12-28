@@ -62,9 +62,9 @@ describe('sniffing', () => {
 
 /** The types of one real file of each, made for these tests. */
 const SAMPLES: Readonly<Record<string, readonly string[]>> = {
-	'clip.mp4': ['video/mp4'],
+	'clip.mp4': ['video/mp4', 'audio/mp4', 'audio/x-m4a'],
 	// A fragmented file: its major brand is iso5, and mp41 is a compatible one.
-	'frag.mp4': ['video/mp4'],
+	'frag.mp4': ['video/mp4', 'audio/mp4', 'audio/x-m4a'],
 	'clip.mov': ['video/quicktime'],
 	'clip.webm': ['video/webm'],
 	// Matroska, which shares WebM's signature.
@@ -85,7 +85,7 @@ const ftyp = (brands: readonly string[], size = 12 + brands.length * 4): Uint8Ar
 	bytes(...u32(size), ...ascii('ftyp'), ...ascii(brands[0] ?? ''), ...u32(0), ...brands.slice(1).flatMap(ascii), ...u32(8), ...ascii('mdat'))
 
 describe('sniffing video, audio, HEIC and legacy Office', () => {
-	test.each(Object.entries(SAMPLES))('%s is of its type and of no other', async (name, types) => {
+	test.each(Object.entries(SAMPLES))('%s is of its types and of no other', async (name, types) => {
 		const file = await Bun.file(join(import.meta.dir, 'file-samples', name)).bytes()
 		const head = file.subarray(0, SNIFF_BYTES)
 		expect(SNIFFABLE_TYPES.filter((type) => bytesAreOfType(type, head))).toEqual([...types])
@@ -97,9 +97,13 @@ describe('sniffing video, audio, HEIC and legacy Office', () => {
 		}
 	})
 
-	test('an ISO media file is of the type its major brand names', () => {
+	test('an ISO media file is of the types its brands name', () => {
 		const typesOf = (brands: readonly string[], size?: number) => SNIFFABLE_TYPES.filter((type) => bytesAreOfType(type, ftyp(brands, size)))
-		for (const brand of ['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'M4V ']) expect([brand, typesOf([brand])]).toEqual([brand, ['video/mp4']])
+		// The brands do not say whether the file has a picture: a recorder writes a sound under the same ones.
+		const either = ['video/mp4', 'audio/mp4', 'audio/x-m4a']
+		for (const brand of ['isom', 'iso2', 'mp41', 'mp42', 'avc1', 'M4V ']) expect([brand, typesOf([brand])]).toEqual([brand, either])
+		expect(typesOf(['mp42', 'M4A ', 'isom'])).toEqual(either)
+		// A major brand of a sound is never a video.
 		expect(typesOf(['M4B ', 'isom', 'mp42'])).toEqual(['audio/mp4', 'audio/x-m4a'])
 		expect(typesOf(['qt  ', 'mp42'])).toEqual(['video/quicktime'])
 		expect(typesOf(['heix', 'mif1', 'isom'])).toEqual(['image/heic'])
