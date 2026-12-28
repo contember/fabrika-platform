@@ -12,18 +12,26 @@ on:
     # resolves the matching *environment* secret or variable (falling back to a
     # repo-level one of the same name). Callers pass `secrets: inherit`
     # so org/repo secrets remain reachable too. This is what makes the
-    # CANVAS_DEPLOY_CLOUDFLARE_* / SHARE_AUTH_TOKEN values environment-scoped — a prod
-    # token can never be read by a stage deploy and vice versa.
+    # CANVAS_DEPLOY_* / SHARE_AUTH_TOKEN values environment-scoped — a prod
+    # value can never be read by a stage deploy and vice versa.
+    # Each caller grants `id-token: write` to the job that calls this workflow.
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: ${{ inputs.env }}
+    # Only this job asks GitHub for an OIDC token, which opens the deploy's Cloudflare API session. Every step here can
+    # ask for one, so its actions are pinned by commit.
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
 
@@ -38,14 +46,25 @@ jobs:
       - name: Build runtime bundles
         run: bun run --filter agent-canvas build
 
+      # The session lives ten minutes, so it opens right before Wrangler. It exports CLOUDFLARE_API_TOKEN (the session,
+      # not a Cloudflare token), CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_BASE_URL; the job holds no Cloudflare
+      # credential, and the session can deploy only what is registered for this worker. packages/canvas-share pins
+      # Wrangler exactly to 4.176.0, the version the broker's record of Wrangler's calls is made against.
+      - name: Open the Cloudflare API session
+        uses: contember/wrangler-oidc-session@808b14ae9e16d39382e535ae63b925dc63446b43 # v1.0.0
+        with:
+          # A secret, not a variable: Actions masks it in this public repository's logs.
+          broker-url: ${{ secrets.CANVAS_DEPLOY_BROKER_URL }}
+          application: canvas-share@${{ inputs.env }}
+          account-id: ${{ vars.CANVAS_DEPLOY_CLOUDFLARE_ACCOUNT_ID }}
+          working-directory: packages/canvas-share
+
       # Deploys the committed wrangler.<env>.jsonc; resources are provisioned by a person
-      # (README, "Provisioning"), so this token needs no right to create or change them.
+      # (README, "Provisioning"), so the session has no right to create or change them.
       # Secrets ship with the version; one left out keeps its value (open-share mode if never set).
       - name: Deploy worker
         working-directory: packages/canvas-share
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CANVAS_DEPLOY_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CANVAS_DEPLOY_CLOUDFLARE_ACCOUNT_ID }}
           SHARE_AUTH_TOKEN: ${{ secrets.SHARE_AUTH_TOKEN }}
           DEPLOY_ENV: ${{ inputs.env }}
         run: |
