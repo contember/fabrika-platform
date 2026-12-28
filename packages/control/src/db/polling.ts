@@ -78,7 +78,7 @@ export class RepoPollingRepository {
 						e.provider AS e_provider, e.provider_target_json AS e_provider_target_json,
 						e.provider_artifact_json AS e_provider_artifact_json,
 						e.iam_digest AS e_iam_digest, e.suspended_at AS e_suspended_at,
-						e.suspended_from_mode AS e_suspended_from_mode, e.created_at AS e_created_at
+						e.suspended_from_mode AS e_suspended_from_mode, e.mcp AS e_mcp, e.created_at AS e_created_at
 				FROM apps a
 				JOIN app_envs e ON e.app_id = a.id
 				WHERE ${appCondition} AND e.trigger_ref IS NOT NULL
@@ -123,6 +123,7 @@ export class RepoPollingRepository {
 				iam_digest: r.e_iam_digest,
 				suspended_at: r.e_suspended_at,
 				suspended_from_mode: r.e_suspended_from_mode,
+				mcp: r.e_mcp,
 				created_at: r.e_created_at,
 			},
 		}))
@@ -200,5 +201,6 @@ interface PollEligibleJoinRow {
 	e_iam_digest: string | null
 	e_suspended_at: number | null
 	e_suspended_from_mode: 'open' | 'read-only' | null
+	e_mcp: string
 	e_created_at: number
 }

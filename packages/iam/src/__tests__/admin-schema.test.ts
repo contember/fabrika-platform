@@ -178,6 +178,21 @@ describe('PUT/GET /admin/apps/:app/schema', () => {
 		expect(dto.roles['editor']?.permissions).toEqual(['project.read', 'project.write'])
 	})
 
+	test('a schema that says what it needs of IAM is written whole, and one that needs what IAM lacks is not written', async () => {
+		const h = createHarness()
+		const token = await asAdmin(h)
+		const marked = { ...SCHEMA, contract: true, consentActions: [{ action: 'mail.read', description: 'Read mail' }] }
+		const put = async (body: unknown) => (await run(h, req('/admin/apps/opice/schema', 'PUT', token, body))).status
+		const byName = async () => {
+			const dto: AppSchemaDto = await (await run(h, req('/admin/apps/opice/schema', 'GET', token))).json()
+			return dto.actions.filter(({ consent }) => consent === 'explicit').map(({ action }) => action)
+		}
+		expect(await put({ needs: ['consent'], schema: marked })).toBe(200)
+		expect(await byName()).toEqual(['mail.read'])
+		expect(await put({ needs: ['consent', 'other'], schema: SCHEMA })).toBe(400)
+		expect(await byName()).toEqual(['mail.read'])
+	})
+
 	test('the locale and the display name are reconciled, read back, and dropped by a schema without them', async () => {
 		const h = createHarness()
 		const token = await asAdmin(h)

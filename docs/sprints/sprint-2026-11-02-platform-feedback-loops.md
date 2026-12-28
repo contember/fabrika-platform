@@ -151,8 +151,7 @@ sprint schedules is merged and its reference and ADR changes are in.
 
 Filed as backlog, each with its dependencies:
 [266](../backlog/266-fleet-wide-framework-upgrades.md) fleet-wide framework upgrades (after WU3 and WU7),
-[267](../backlog/267-every-application-as-an-mcp-server.md) every application as an MCP server (an ADR on data reaching
-external models first), [268](../backlog/268-opice-journeys-as-a-stage-gate-and-production-checks.md) opice journeys as
+267 every application as an MCP server (shipped, [ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)), [268](../backlog/268-opice-journeys-as-a-stage-gate-and-production-checks.md) opice journeys as
 a stage gate and production checks, [269](../backlog/269-masked-production-data-for-dev-and-stage.md) masked production
 data, [270](../backlog/270-a-self-healing-loop.md) the self-healing loop (after WU2, WU4 and task keys slices 2–5),
 [271](../backlog/271-fast-dev-sandboxes-on-cloudflare.md) fast dev sandboxes on Cloudflare,

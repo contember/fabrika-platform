@@ -155,6 +155,8 @@ for (const engine of mailEngines('account-sign-ins.test.ts')) {
 				agent_label: null,
 				passkey_confirmed_at: null,
 				passkey_credential_id: null,
+				named_actions: null,
+				withheld_actions: null,
 			}, { token_hash: await hashToken(uuidv7()), redirect_uri: 'urn:device', challenge: '', expires_at: now + 60 })
 			expect(await world.repositories.oauth.listLiveForPrincipal(person.id, now, 10)).toHaveLength(1)
 

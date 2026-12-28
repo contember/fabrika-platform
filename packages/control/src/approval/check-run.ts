@@ -150,7 +150,28 @@ function changeSections(changes: readonly AccessChangeDto[]): { readonly summary
 }
 
 function bullet(change: AccessChangeDto): string {
-	return `- ${change.review === 'closer' ? '**Closer review:** ' : ''}${plain(change.line)}`
+	return `- ${change.review === 'closer' ? '**Closer review:** ' : ''}${quotations(change.line)}`
+}
+
+/** A `name`, or outside of one a text of the application in quotation marks, as the diff writes the description of a tool. */
+const NAME_OR_QUOTATION = /(?<!\\)`[^`]+`|(?<![`\\])"(?:[^"\\]|\\.)*"(?!`)/g
+
+/**
+ * The line with each quotation as code. The reviewer approves the very text a model will read, and Markdown would show a
+ * link without its address, an emphasis without its marks and an entity as another character. A line with a backtick that
+ * belongs to neither stays text: that backtick could close the code of a quotation and let its HTML out.
+ */
+function quotations(line: string): string {
+	if (line.replace(NAME_OR_QUOTATION, '').includes('`')) return plain(line)
+	const fence = '`'.repeat(Math.max(0, ...[...line.matchAll(/`+/g)].map(([run]) => run.length)) + 1)
+	let shown = ''
+	let end = 0
+	for (const match of line.matchAll(NAME_OR_QUOTATION)) {
+		const [found] = match
+		shown += plain(line.slice(end, match.index)) + (found.startsWith('"') ? `${fence}${oneLine(found)}${fence}` : plain(found))
+		end = match.index + found.length
+	}
+	return shown + plain(line.slice(end))
 }
 
 /**
@@ -158,7 +179,11 @@ function bullet(change: AccessChangeDto): string {
  * break or an HTML tag (`<details>`, `<!--`) among them would swallow the lines a reviewer must see.
  */
 function plain(text: string): string {
-	return text.replace(/[\r\n\u2028\u2029]+/g, ' ').replaceAll('<', '&lt;')
+	return oneLine(text).replaceAll('<', '&lt;')
+}
+
+function oneLine(text: string): string {
+	return text.replace(/[\r\n\u2028\u2029]+/g, ' ')
 }
 
 /** The blocks joined, cut at a whole line once they would pass `CHECK_RUN_OUTPUT_CHARS`, saying how many lines are left. */

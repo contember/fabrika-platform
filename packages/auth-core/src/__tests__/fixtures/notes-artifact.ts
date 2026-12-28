@@ -348,3 +348,10 @@ export const notesArtifact: ContractArtifact = {
 		'machine.importNotes': { dimension: 'workspace', lists: false },
 	},
 }
+
+/** The notes application whose list an agent may call, as the MCP tool `list_notes` (ADR-0109). */
+export const notesToolsArtifact: ContractArtifact = {
+	...notesArtifact,
+	endpoints: endpoints.map((row) => (row.id === 'api.notes.list' && row.requirement !== null ? { ...row, callers: ['human', 'agent'] } : row)),
+	mcpTools: { 'api.notes.list': { name: 'list_notes', description: 'Lists the notes of your workspaces.' } },
+}

@@ -23,7 +23,14 @@ export interface OAuthGrantRow {
 	passkey_confirmed_at: number | null
 	/** The credential id of the passkey that confirmed it; null when none did, or when it was confirmed before IAM recorded which. */
 	passkey_credential_id: string | null
+	/** JSON array of the actions a client that takes its scopes whole was allowed by name (ADR-0109); null for none. */
+	named_actions: string | null
+	/** JSON array of the actions that asked to be named and that the grant was given without; null for none. */
+	withheld_actions: string | null
 }
+
+/** What an approval answered about the actions that ask to be named, as the grant's columns keep it. */
+export type StoredConsent = Pick<OAuthGrantRow, 'named_actions' | 'withheld_actions'>
 
 export interface OAuthCodeRow {
 	token_hash: string
@@ -68,6 +75,9 @@ export interface OAuthDeviceAuthorizationRow {
 	passkey_confirmed_at: number | null
 	/** The credential id of that passkey, set with `passkey_confirmed_at`. */
 	passkey_credential_id: string | null
+	/** Set by the approval, for the grant's columns of the same names. */
+	named_actions: string | null
+	withheld_actions: string | null
 }
 
 /** The passkey answer that confirmed an approval: when, and which passkey (`passkeys.credential_id`). */
@@ -111,7 +121,8 @@ export class OAuthRepository {
 		}
 		await this.db.batch([
 			this.db.prepare(`INSERT INTO oauth_grants (id, principal_id, session_id, client_id, app, resource, resources, scopes, created_at, expires_at,
-				revoked_at, agent_label, passkey_confirmed_at, passkey_credential_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`).bind(
+				revoked_at, agent_label, passkey_confirmed_at, passkey_credential_id, named_actions, withheld_actions)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`).bind(
 				grant.id,
 				grant.principal_id,
 				grant.session_id,
@@ -125,6 +136,8 @@ export class OAuthRepository {
 				grant.agent_label,
 				grant.passkey_confirmed_at,
 				grant.passkey_credential_id,
+				grant.named_actions,
+				grant.withheld_actions,
 			),
 			this.db.prepare('INSERT INTO oauth_codes (token_hash, grant_id, redirect_uri, challenge, expires_at, used_at) VALUES (?, ?, ?, ?, ?, NULL)')
 				.bind(code.token_hash, grant.id, code.redirect_uri, code.challenge, code.expires_at),
@@ -256,12 +269,19 @@ export class OAuthRepository {
 	 */
 	async approveDeviceAuthorization(
 		userCodeHash: string,
-		approval: { principalId: string; sessionId: string; grantExpiresAt: number; scopes?: string; passkey?: PasskeyConfirmation },
+		approval: {
+			principalId: string
+			sessionId: string
+			grantExpiresAt: number
+			scopes?: string
+			passkey?: PasskeyConfirmation
+			consent?: StoredConsent
+		},
 		now: number,
 	): Promise<boolean> {
 		const update = this.db.prepare(
 			`UPDATE oauth_device_authorizations SET status = 'approved', principal_id = ?, session_id = ?, grant_expires_at = ?,
-			scopes = COALESCE(?, scopes), passkey_confirmed_at = ?, passkey_credential_id = ?
+			scopes = COALESCE(?, scopes), passkey_confirmed_at = ?, passkey_credential_id = ?, named_actions = ?, withheld_actions = ?
 			WHERE user_code_hash = ? AND status = 'pending' AND expires_at > ?
 			AND (CAST(? AS TEXT) IS NULL OR EXISTS (SELECT 1 FROM passkeys WHERE principal_id = ? AND credential_id = ?))
 			RETURNING device_code_hash`,
@@ -273,6 +293,8 @@ export class OAuthRepository {
 				approval.scopes ?? null,
 				approval.passkey?.at ?? null,
 				approval.passkey?.credentialId ?? null,
+				approval.consent?.named_actions ?? null,
+				approval.consent?.withheld_actions ?? null,
 				userCodeHash,
 				now,
 				approval.passkey?.credentialId ?? null,
@@ -340,8 +362,8 @@ export class OAuthRepository {
 		}
 		const grantInsert = guardedInsert(
 			`oauth_grants (id, principal_id, session_id, client_id, app, resource, resources, scopes, created_at, expires_at, revoked_at, agent_label,
-				passkey_confirmed_at, passkey_credential_id)`,
-			'?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?',
+				passkey_confirmed_at, passkey_credential_id, named_actions, withheld_actions)`,
+			'?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?',
 			[
 				grant.id,
 				grant.principal_id,
@@ -356,6 +378,8 @@ export class OAuthRepository {
 				grant.agent_label,
 				grant.passkey_confirmed_at,
 				grant.passkey_credential_id,
+				grant.named_actions,
+				grant.withheld_actions,
 			],
 			claimed,
 		)

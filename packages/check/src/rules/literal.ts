@@ -6,7 +6,8 @@ import { isRelativeSpecifier } from '../layout'
 /**
  * What a call root builds. `surface` is the parameter of a `defineContract` callback (`c`, `l`); `app` is
  * `defineApp`, `kit` a const it returned, `shell` the parameter of `app.contract`'s callback and `endpoints` that of
- * a group's, a link's or an export's; `attachment` is the output `attachment({ … })`, `file` a file field or output;
+ * a group's, a link's or an export's; `attachment` is the output `attachment({ … })`, `file` a file field or output,
+ * `untrusted` a text of an output marked by its source;
  * `value` is a schema the package exports, read as it is (`WebhookSecret`).
  */
 export type BuilderKind =
@@ -25,12 +26,13 @@ export type BuilderKind =
 	| 'value'
 	| 'token'
 	| 'signedToken'
+	| 'untrusted'
 
 /** The only imported names a literal module may use: the builders the platform reads without executing them. */
 export const BUILDER_IMPORTS: Readonly<Record<string, Readonly<Record<string, BuilderKind>>>> = {
 	'zod/v4': { z: 'zod', '*': 'zod' },
 	// The same subset, each schema held as data; the reader reads both alike.
-	'@fabrika/app/schema': { z: 'zod', '*': 'zod' },
+	'@fabrika/app/schema': { z: 'zod', '*': 'zod', untrusted: 'untrusted' },
 	'@fabrika/app/contract': {
 		defineContract: 'contract',
 		defineVocabulary: 'vocabulary',
@@ -367,6 +369,10 @@ const shapeProblem = (kind: BuilderKind, root: AstNode, links: readonly Link[]):
 			return links.length === 1 && calls === 1
 				? undefined
 				: { node: root, message: 'signedToken used other than as one call', allowed: "signedToken('<purpose>')" }
+		case 'untrusted':
+			return links.length === 1 && calls === 1
+				? undefined
+				: { node: root, message: 'untrusted used other than as one call', allowed: "untrusted(z.string().max(200), 'email')" }
 		case 'tables':
 			return calls === links.length && (calls === 1 || calls === 2)
 				? undefined

@@ -339,6 +339,12 @@ other environment, before the provider prepares anything, and the write maps a r
   changed manifest never drops what the operator set; the list a put keeps is judged against the put's domain too. It
   reaches the provider as `ProviderEnvironment.crossOrigins` on every deploy and as `ProviderNamespaceMember.crossOrigins`
   on every republish, absent when empty, and a changed list triggers the same `namespaceProxyChanged` a changed domain does.
+- **`app_envs.mcp` is whether an environment serves its MCP tools, and to whom** (ADR-0109 §1; `off` by default, `cli`),
+  set by `apps.environments.setMcp` alone (`src/api/registry/mcp.ts`): a person signed in to the console who holds
+  `access.approve` GLOBALLY, because a tool's answer reaches a model the installation does not run. No key, agent or
+  approver of one application sets it, and `environments.put` neither takes nor clears it. The provider's
+  `assertServesTools` refuses it before the write; `off` always works. Read it through `appEnvMcp` / `mcpField`: a value
+  this release does not know serves nobody.
 - **A job's, a webhook's and a public procedure's key come from the APPROVED contract (`src/workload-credentials.ts`,
   ADR-0022 "Principal kinds", ADR-0063).** `executeDeploy` reconciles one key per workload `contractWorkloads` lists
   (a job, a webhook, a public procedure under its endpoint id) of
@@ -1098,7 +1104,8 @@ other environment, before the provider prepares anything, and the write maps a r
   `table.access`, a role's `via`): a new `via` action, source table, reveal, read-through or write-through action
   widens, a longer or self delegation widens, an added `when` or `relationWhen` narrows, a removed or changed one
   widens. A job that holds a relation-only action widens on a line of its own (`job.relation-action`), in a first version too; an
-  action that stops being relation-only widens and one that becomes it narrows (`action.held`). An endpoint that loses
+  action that stops being relation-only widens and one that becomes it narrows (`action.held`), and so with an action an
+  agent holds only by name (`action.consent`, ADR-0109), which has no floor: IAM alone applies it. An endpoint that loses
   `session: 'live'` widens, because the person's own key calls it then, and one that gains it narrows
   (`endpoint.session`). A site that signs another person out of the installation and the action in `members.signOut` widen
   with closer review, so does the job that finishes them, and one that signs its own caller out widens (`reach.signs-out`,
@@ -1171,6 +1178,13 @@ other environment, before the provider prepares anything, and the write maps a r
   `AppEnvDto.accessMap` and the approval detail's `ApprovalDto.accessMap` (`access-map.ts`) read the same snapshot by
   role: each role's actions, and once per action its endpoints, tables and member or link reach. They are additive
   fields; a console reads their absence as an older Control.
+- **An MCP tool is part of its endpoint (`compareTools`, `diff.ts`; ADR-0109).** `endpoint.tool` widens for a new tool,
+  in a first version too, narrows for a removed one, and is `neutral` for a changed name, description, hint, label or
+  text of its input. All but the removal are `closer` for `off-road`, neutral ones too, so a protected environment waits;
+  the reason stands on the stored line, which an older Control reads. The
+  description stands in the line whole and as a JSON string, because a model outside the installation reads it. The
+  surface repeats the line under the note topic `tool`, and the endpoint's fragment of a plan entry holds the tool only
+  when there is one, so every other entry keeps its hash.
 - **A migration the environment applied, changed in the commit, fails the snapshot read before the build
   (`AppliedMigrationsChanged`, `read.ts`).** Applied means the stored snapshot of the environment's last succeeded run
   (`appliedMigrations`, `publish.ts`, which `unheldDataChanges` reads too), never the publication: a publication

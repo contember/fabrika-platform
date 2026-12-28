@@ -55,9 +55,12 @@ import {
 	type TablePolicyArtifact,
 	terminalIdentifyProblem,
 	type TupleShape,
+	type UntrustedMarks,
 } from '@fabrika/auth-core'
 import { inlineFileTypes, WORKER_BLOB_SOURCE } from '@fabrika/proxy-core/headers'
 import { z } from 'zod/v4'
+import { UNTRUSTED_SOURCE } from '../schema/untrusted-mark'
+import { consentActionProblems } from './consent-actions'
 import {
 	ALTCHA_LIMITS,
 	altchaSolvable,
@@ -82,6 +85,7 @@ import {
 	RELAY_LIMITS,
 	RELAY_STEP_NAME,
 } from './defaults'
+import { mcpToolProblems } from './mcp-tools'
 import { relationActionProblems } from './relation-actions'
 import { signOutProblems } from './sign-outs'
 import { TOKEN_MAX_DAYS } from './token'
@@ -102,6 +106,19 @@ const fileKindName = name.refine(
 )
 /** IAM's own role keys win over an application role of the same key at resolution. */
 const roleKey = name.refine((key) => !BUILTIN_ROLE_KEYS.includes(key), 'a built-in IAM role key is not a contract role name')
+
+/** The marks of a tool's output. A tree without a source below it marks nothing, so it is refused. */
+const untrustedMarksSchema: z.ZodType<UntrustedMarks> = z.lazy(() =>
+	z.strictObject({
+		source: z.enum({ ...UNTRUSTED_SOURCE, mixed: 'mixed' }).optional(),
+		fields: z.record(z.string(), untrustedMarksSchema).refine((fields) => Object.keys(fields).length > 0, 'an empty fields is absent').optional(),
+		elements: z.array(untrustedMarksSchema.nullable()).min(1).optional(),
+		items: untrustedMarksSchema.optional(),
+		values: untrustedMarksSchema.optional(),
+	}).refine((marks) => Object.keys(marks).length > 0, 'marks nothing')
+		// What follows the last marked element is unmarked already, unless `items` marks it.
+		.refine((marks) => marks.items !== undefined || marks.elements?.at(-1) !== null, 'elements ends with an element that has a mark')
+)
 
 /**
  * The parser of a schema shape. Plain (`shared` null): every constraint present, null when unset, as `canonicalShape`
@@ -564,6 +581,11 @@ const tablePolicy: z.ZodType<TablePolicyArtifact> = z.strictObject({
 	}).refine((live) => live.streams.length > 0 || live.access !== undefined, 'a table that tells nobody of a change has no live').optional(),
 })
 
+/** The names of the actions one mark stands on. */
+const markedActions = actions.nonempty().refine((list) => list.every((entry, index) => index === 0 || (list[index - 1] ?? '') < entry), {
+	message: 'lists distinct actions, sorted',
+})
+
 /** A contract artifact whose schemas `shape` parses. */
 function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArtifact> {
 	return z.strictObject({
@@ -580,9 +602,8 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			valuesFrom: z.string().min(1).optional(),
 		})),
 		actions: z.record(action, z.string()),
-		relationActions: actions.nonempty().refine((list) => list.every((entry, index) => index === 0 || (list[index - 1] ?? '') < entry), {
-			message: 'lists distinct actions, sorted',
-		}).optional(),
+		relationActions: markedActions.optional(),
+		consentActions: markedActions.optional(),
 		roles: z.record(
 			roleKey,
 			z.strictObject({
@@ -742,9 +763,22 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			changesStateOnGet: z.literal(true).optional(),
 		})).optional(),
 		tokens: record(z.strictObject({ claims: shape, maxDays: z.int().positive().max(TOKEN_MAX_DAYS) })).optional(),
+		mcpTools: record(z.strictObject({
+			name: z.string(),
+			description: z.string(),
+			destructive: z.boolean().optional(),
+			idempotent: z.boolean().optional(),
+			untrusted: untrustedMarksSchema.optional(),
+		})).refine((tools) => Object.keys(tools).length > 0, 'an empty mcpTools is absent').optional(),
 	}).superRefine((artifact, context) => {
+		for (const { where, problem } of mcpToolProblems(artifact)) {
+			context.addIssue({ code: 'custom', path: ['mcpTools'], message: `${where}: ${problem}` })
+		}
 		for (const { where, problem } of relationActionProblems(artifact)) {
 			context.addIssue({ code: 'custom', path: ['relationActions'], message: `${where}: ${problem}` })
+		}
+		for (const { where, problem } of consentActionProblems(artifact)) {
+			context.addIssue({ code: 'custom', path: ['consentActions'], message: `${where}: ${problem}` })
 		}
 		for (const { where, problem } of signOutProblems(artifact)) {
 			context.addIssue({ code: 'custom', path: ['declared'], message: `${where} ${problem}` })

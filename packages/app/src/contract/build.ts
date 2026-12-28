@@ -59,6 +59,7 @@ import {
 	MAX_CACHE_AGE_SECONDS,
 	MAX_PUBLIC_WORKLOAD_NAME_LENGTH,
 	MAX_SERVICES,
+	type McpToolArtifact,
 	MESSAGE_KINDS,
 	type MessageKind,
 	type MountArtifact,
@@ -99,6 +100,7 @@ import { z } from 'zod/v4'
 import { isSecretVariableName } from '../jobs/scrub'
 import { CONTRACT_APP_ID_PATTERN as APP_ID } from './app-id'
 import { contractArtifactSchema, relayNesting, RESERVED_FILE_KIND_PREFIX } from './artifact-schema'
+import { consentActionProblems } from './consent-actions'
 import {
 	type AccessDeclaration,
 	type Builder,
@@ -168,6 +170,7 @@ import {
 	WEBHOOK_BINDING_PARAMETER,
 	WEBHOOK_LIMITS,
 } from './defaults'
+import { mcpSizeProblem, mcpToolProblems } from './mcp-tools'
 import { ContractError, Problems } from './problems'
 import { relationActionProblems } from './relation-actions'
 import { signOutProblems, SIGNS_OUT_ALLOWED } from './sign-outs'
@@ -227,6 +230,8 @@ class ArtifactBuilder {
 	readonly #declared: Record<string, DeclaredReach> = {}
 	/** Each procedure of the staged kit's rules, by endpoint id. */
 	readonly #procedureRules: Record<string, ProcedureArtifact> = {}
+	/** The procedures declared as MCP tools (ADR-0109), by endpoint id. */
+	readonly #mcpTools: Record<string, McpToolArtifact> = {}
 	/** Whether any site is the staged kit's, whose reach is only what it declares; `defineContract`'s sites are not. */
 	#kit = false
 	/** The endpoints that declare `connect`, by the import they name. */
@@ -261,6 +266,7 @@ class ArtifactBuilder {
 		}
 		const actions = this.#actions()
 		const relationActions = [...new Set(contract.relationActions ?? [])].sort()
+		const consentActions = [...new Set(contract.consentActions ?? [])].sort()
 		const dimensions = this.#dimensions()
 		const relations = this.#relations()
 		const roles = this.#roles()
@@ -319,6 +325,7 @@ class ArtifactBuilder {
 			dimensions,
 			actions,
 			...(relationActions.length === 0 ? {} : { relationActions }),
+			...(consentActions.length === 0 ? {} : { consentActions }),
 			roles,
 			...(Object.keys(relations).length === 0 ? {} : { relations }),
 			mounts,
@@ -344,8 +351,9 @@ class ArtifactBuilder {
 			...(owned ? { database: 'owned' } : {}),
 			...(Object.keys(this.#procedureRules).length === 0 ? {} : { procedures: this.#procedureRules }),
 			...(Object.keys(tokens).length === 0 ? {} : { tokens }),
+			...(Object.keys(this.#mcpTools).length === 0 ? {} : { mcpTools: this.#mcpTools }),
 		}
-		for (const { where, problem } of [...relationActionProblems(artifact), ...signOutProblems(artifact)]) {
+		for (const { where, problem } of [...relationActionProblems(artifact), ...consentActionProblems(artifact), ...signOutProblems(artifact)]) {
 			this.#problem(where, problem)
 		}
 		if (owned) {
@@ -361,6 +369,11 @@ class ArtifactBuilder {
 			this.#checkIdentifyPage(artifact, terminal)
 		}
 		this.#checkMountFiles(artifact)
+		const toolProblems = mcpToolProblems(artifact)
+		const size = toolProblems.length === 0 ? mcpSizeProblem(artifact) : null
+		for (const { where, problem } of size === null ? toolProblems : [size]) {
+			this.#problem(where, problem)
+		}
 		return artifact
 	}
 
@@ -1578,6 +1591,7 @@ class ArtifactBuilder {
 		const admission = this.#admission(id, procedure, kind, files)
 		const http = this.#http(where, procedure, kind, files)
 		this.#ownPath(where, procedure, kind)
+		this.#mcpTool(id, where, procedure, kind)
 		this.#procedureRules[id] = {
 			rate: admission.rate,
 			challenge: admission.challenge,
@@ -1749,6 +1763,39 @@ class ArtifactBuilder {
 			this.#problem(where, `http.path '${path}' is under ${PLATFORM_PATH_PREFIX}, which the framework reserves`)
 		} else {
 			this.#ownPaths.push({ where, path })
+		}
+	}
+
+	/**
+	 * `mcp`: the procedure as a tool an agent calls. Only the declaration's form is read here; `mcpToolProblems` checks it
+	 * against the finished artifact.
+	 */
+	#mcpTool(id: string, where: string, procedure: ProcedureDeclaration<SchemaShape, unknown>, kind: 'public' | 'credentialed' | 'link'): void {
+		const tool = procedure.mcp
+		if (tool === undefined) {
+			return
+		}
+		const at = `${where} mcp`
+		if (kind !== 'credentialed') {
+			this.#problem(at, `is declared on a ${kind} procedure (allowed: on a procedure of a group whose callers include 'agent')`)
+			return
+		}
+		if (!isRecord(tool) || typeof tool['name'] !== 'string' || typeof tool['description'] !== 'string') {
+			this.#problem(at, "is no tool (allowed: mcp: { name: 'tasks_list', description: 'Lists the tasks of a project.' })")
+			return
+		}
+		this.#keys(at, tool, ['name', 'description', ...(procedure.type === 'mutation' ? ['destructive', 'idempotent'] : [])])
+		const hint = (field: 'destructive' | 'idempotent', fallback: boolean): boolean => {
+			const value = tool[field]
+			if (value === undefined || typeof value === 'boolean') return value ?? fallback
+			this.#problem(at, `${field} is ${JSON.stringify(value) ?? 'no JSON value'} (allowed: true or false)`)
+			return fallback
+		}
+		this.#mcpTools[id] = {
+			name: tool['name'],
+			description: tool['description'],
+			...(procedure.type === 'mutation' ? { destructive: hint('destructive', true), idempotent: hint('idempotent', false) } : {}),
+			...(procedure.untrusted === undefined ? {} : { untrusted: procedure.untrusted }),
 		}
 	}
 

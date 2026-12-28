@@ -33,6 +33,7 @@ import {
 	type IamRevocationRpc,
 	isCanonicalPath,
 	isLivePath,
+	MCP_PATH,
 	planEndpoint,
 	SESSION_COOKIE,
 	SESSION_REQUIRED,
@@ -72,8 +73,9 @@ import {
 	transportPolicy,
 } from './headers'
 import type { DelegationIssuer, IamGateway } from './iam'
-import { type LogFields, type ProxyLogger, redactPath, silentLogger } from './log'
+import { type LogFields, type ProxyLogger, redactPath, requestFields, silentLogger } from './log'
 import { formatOAuthBearerChallenge, isApplicationEntry, type ManifestEndpointRow, type ProxyApp, type ProxyManifest } from './manifest'
+import { createMcpService, type ForwardToUpstream, MCP_SERVICE_PATH, servesMcp } from './mcp'
 import { admitsAgent, AGENT_METADATA_PATH, findOAuthMetadata, OAUTH_METADATA_VERIFY_PATH, oauthMetadataResponse } from './oauth'
 import { accountRefusalPage, errorAnswer, isPageNavigation, type PageContent, pageResponse, renderPage } from './pages'
 
@@ -95,6 +97,8 @@ export interface VerifyServiceConfig {
 	grants?: IamGrantRpc | null
 	/** IAM's revocation feed, without which no cached token is served; see `AuthorizerOptions.revocations`. */
 	revocations?: IamRevocationRpc | null
+	/** Sends the call of an application's tool to the application (ADR-0109). Without it every tool answers that it is unavailable. */
+	forward?: ForwardToUpstream | null
 }
 
 export type VerifyService = (request: Request) => Promise<Response>
@@ -142,6 +146,14 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 		authorizerOptions.revocations = config.revocations
 	}
 	const authorizer = new Authorizer(authorizerOptions)
+	const mcp = createMcpService({
+		authorizer,
+		forward: config.forward ?? null,
+		logger,
+		now: config.now ?? (() => Math.floor(Date.now() / 1000)),
+		allowed: allowHeaders,
+		refuse: (denial, fields) => denied(logger, fields, denial, { asPage: false, brand }),
+	})
 
 	return async (request: Request): Promise<Response> => {
 		// Only the edge may supply this: it is written to IAM's `auth_log` and `audit_events`, and the
@@ -153,10 +165,11 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 			if (url.pathname === healthPath) {
 				return new Response('ok', { status: 200, headers: { 'cache-control': 'no-store' } })
 			}
-			if (url.pathname !== DEFAULT_VERIFY_PATH && url.pathname !== OAUTH_METADATA_VERIFY_PATH) {
+			const toTools = url.pathname === MCP_SERVICE_PATH
+			if (url.pathname !== DEFAULT_VERIFY_PATH && url.pathname !== OAUTH_METADATA_VERIFY_PATH && !toTools) {
 				return withPolicy(textResponse(404, 'not found'), BASE_HEADER_POLICY)
 			}
-			if (request.method !== 'GET' && request.method !== 'HEAD') {
+			if (request.method !== 'GET' && request.method !== 'HEAD' && !toTools) {
 				// `forward_auth` always rewrites to GET; anything else did not come from our config.
 				return withPolicy(textResponse(405, 'method not allowed'), BASE_HEADER_POLICY)
 			}
@@ -189,6 +202,14 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 				return withPolicy(answer, policies.get(resolved.app.id) ?? BASE_HEADER_POLICY)
 			}
 
+			// Where the proxy serves `/mcp` the application never does, whichever way the request came.
+			if (toTools || (servesMcp(resolved.app) && forwarded.url.pathname === MCP_PATH)) {
+				const answer = toTools && servesMcp(resolved.app)
+					? await mcp(resolved, resolved.app, forwarded, request)
+					: textResponse(404, 'not found')
+				return withPolicy(answer, policies.get(resolved.app.id) ?? BASE_HEADER_POLICY)
+			}
+
 			if (url.pathname === OAUTH_METADATA_VERIFY_PATH) {
 				const metadata = findOAuthMetadata(resolved.app, forwarded.url, config.issuer)
 				const policy = policies.get(resolved.app.id) ?? BASE_HEADER_POLICY
@@ -217,34 +238,12 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 				: forwarded.url.pathname === AUTH_SWITCH_ACCOUNT_PATH
 				? await authorizer.switchAccount(resolved, forwarded)
 				: await authorizer.authorize(resolved, forwarded)
-			const fields: LogFields = {
-				requestId,
-				app: resolved.app.id,
-				host: forwarded.url.host,
-				method: forwarded.method,
-				path: redactPath(forwarded.url.pathname),
-			}
+			const fields = requestFields(resolved.app, forwarded)
 			if (decision.outcome === 'allow') {
 				// No line per allowed request: it would be most of a busy app's log volume; deny, login and handoff still log.
-				const headers = new Headers({ 'cache-control': 'no-store', [REQUEST_ID_HEADER]: requestId })
-				if (decision.token !== null) {
-					headers.set(PROXY_TOKEN_HEADER, decision.token)
-				}
-				if (decision.endpoint !== null) {
-					headers.set(ENDPOINT_HEADER, decision.endpoint)
-				}
-				if (decision.delegation !== null) {
-					headers.set(DELEGATION_HEADER, decision.delegation)
-				}
+				const headers = allowHeaders(decision, requestId)
 				if (isLivePath(forwarded.url.pathname)) {
 					headers.set(DECIDED_AT_HEADER, String(decidedAt))
-				}
-				if (decision.forwardsAuthorization) {
-					headers.set(FORWARD_AUTHORIZATION_HEADER, '1')
-				}
-				// The composition writes it onto the application's answer, after the policy deleted the application's own.
-				if (decision.crossOrigin !== null) {
-					applyCrossOriginHeaders(headers, crossOriginHeaders(decision.crossOrigin))
 				}
 				return new Response(null, { status: 204, headers })
 			}
@@ -297,6 +296,28 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 			return BASE_HEADER_POLICY
 		}
 	}
+}
+
+/** What an allow tells the composition: every header only the proxy may assert to the upstream, and how to treat the answer. */
+function allowHeaders(decision: Extract<Decision, { outcome: 'allow' }>, requestId: string): Headers {
+	const headers = new Headers({ 'cache-control': 'no-store', [REQUEST_ID_HEADER]: requestId })
+	if (decision.token !== null) {
+		headers.set(PROXY_TOKEN_HEADER, decision.token)
+	}
+	if (decision.endpoint !== null) {
+		headers.set(ENDPOINT_HEADER, decision.endpoint)
+	}
+	if (decision.delegation !== null) {
+		headers.set(DELEGATION_HEADER, decision.delegation)
+	}
+	if (decision.forwardsAuthorization) {
+		headers.set(FORWARD_AUTHORIZATION_HEADER, '1')
+	}
+	// The composition writes it onto the application's answer, after the policy deleted the application's own.
+	if (decision.crossOrigin !== null) {
+		applyCrossOriginHeaders(headers, crossOriginHeaders(decision.crossOrigin))
+	}
+	return headers
 }
 
 function handoff(logger: ProxyLogger, fields: LogFields, decision: Extract<Decision, { outcome: 'handoff' }>): Response {

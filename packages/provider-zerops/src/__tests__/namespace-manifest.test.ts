@@ -3,7 +3,7 @@ import type { JsonValue, ProviderApprovedAccess, ProviderNamespaceDevSandbox, Pr
 import { contractProxyTable, parseProxyManifest } from '@fabrika/proxy-core/manifest'
 import { describe, expect, test } from 'bun:test'
 import { schemaFromContract } from '../../../app/src/contract/platform'
-import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { notesArtifact, notesToolsArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { defineApp } from '../authoring'
 import { FABRIKA_CHECK_VERSION } from '../execution'
 import { compileFabrikaManifest, zeropsArtifactCodec, type ZeropsArtifactSourceDescriptor } from '../manifest'
@@ -68,6 +68,47 @@ const legacyMember = (appId: string, domain: string): ProviderNamespaceMember =>
 	const target = { ...payload['target'], proxy: { upstream: `${appId}:3000`, gates: { rules: [{ path: '/*', kind: 'public' }] } } }
 	return { ...current, artifact: { ...current.artifact, payload: { ...payload, target } } }
 }
+
+describe('the MCP tools of a member (ADR-0109)', () => {
+	const access = approved(notesToolsArtifact)
+	const tools = member('notes', 'notes.example.com', { access })
+	const served = (of: ProviderNamespaceMember, readsTools: boolean) => {
+		const [entry] = compileNamespaceProxyManifest('apps-prod', [of], { readsTools }).apps
+		return entry !== undefined && 'mcp' in entry ? entry.mcp : undefined
+	}
+
+	test('reach the entry when the environment serves them; without the setting the path is held and serves none', () => {
+		expect(served({ ...tools, mcp: 'cli' }, true)?.tools.map((tool) => [tool.name, tool.endpoint])).toEqual([['list_notes', 'api.notes.list']])
+		expect(served(tools, true)).toEqual({ tools: [] })
+	})
+
+	test('are left out behind a pinned proxy that does not read them, and the entry is what it was', () => {
+		expect(compileNamespaceProxyManifest('apps-prod', [{ ...tools, mcp: 'cli' }], { readsTools: false })).toEqual(
+			compileNamespaceProxyManifest('apps-prod', [tools]),
+		)
+		expect(served({ ...tools, mcp: 'cli' }, false)).toBeUndefined()
+	})
+
+	test('an application that declares none keeps its entry, whatever the setting', () => {
+		const plain = member('notes', 'notes.example.com')
+		expect(compileNamespaceProxyManifest('apps-prod', [{ ...plain, mcp: 'cli' }], { readsTools: true })).toEqual(
+			compileNamespaceProxyManifest('apps-prod', [plain]),
+		)
+	})
+
+	test("a dev member's sandboxes serve the tools of their own bootstrap", () => {
+		const sandbox: ProviderNamespaceDevSandbox = {
+			workspaceId: '3f0c1c1e-7a52-4d0e-9a51-0a6f3c1b2d4e',
+			host: 'sandbox.dev.example.com',
+			upstreamHost: sandboxUpstreamHost('sandbox1'),
+			proxySecret: 'sandbox-secret',
+			access,
+		}
+		const manifest = compileNamespaceProxyManifest('apps-dev', [{ ...tools, env: 'dev', mcp: 'cli', devSandboxes: [sandbox] }], { readsTools: true })
+		expect(manifest.apps.map((entry) => 'mcp' in entry ? entry.mcp?.tools.length : null)).toEqual([1])
+		expect(parseProxyManifest(manifest)).not.toBeNull()
+	})
+})
 
 describe('namespace proxy manifest', () => {
 	test('routes every public member on its lowercased domain over https and skips members without a proxy', () => {

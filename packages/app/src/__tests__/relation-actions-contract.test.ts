@@ -72,10 +72,10 @@ describe('an action held through a relation only', () => {
 		expect(wider.relationActions).toEqual(['mail.read', 'mail.write'])
 	})
 
-	test('an action of another shape is refused with the two allowed forms', () => {
+	test('an action of another shape is refused with the allowed forms', () => {
 		const declared = JSON.parse('{ "label": "Read", "held": "grant" }')
 		expect(problemsOf(() => defineVocabulary({ ...vocabulary, actions: { ...vocabulary.actions, 'mail.read': declared } }))).toEqual([
-			`action 'mail.read': {"label":"Read","held":"grant"} is no action (allowed: '<description>', or { label: '<description>', held: 'relation' })`,
+			`action 'mail.read': {"label":"Read","held":"grant"} is no action (allowed: '<description>', or { label: '<description>' } with held: 'relation', consent: 'explicit' or both)`,
 		])
 	})
 })

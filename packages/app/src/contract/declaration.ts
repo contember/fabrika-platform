@@ -2,7 +2,7 @@
 // once described. `buildArtifact` reads only this shape, so a reader that produces it from source (B1) and
 // `compileContract` normalize through the same code.
 
-import type { CspFeature, CspSource, DimensionValue, MailTemplate, RpcCaller } from '@fabrika/auth-core'
+import type { CspFeature, CspSource, DimensionValue, MailTemplate, RpcCaller, UntrustedMarks } from '@fabrika/auth-core'
 
 export interface ContractDeclaration<S> {
 	readonly app: string
@@ -10,6 +10,8 @@ export interface ContractDeclaration<S> {
 	readonly actions: Readonly<Record<string, string>>
 	/** The names of the actions held through a relation only; absent without any. */
 	readonly relationActions?: readonly string[]
+	/** The names of the actions a grant to an agent must name; absent without any. */
+	readonly consentActions?: readonly string[]
 	readonly roles: Readonly<Record<string, RoleDeclaration>>
 	/** The vocabulary's relations, by name; absent without any. */
 	readonly relations?: Readonly<Record<string, { readonly dimension: string }>>
@@ -102,13 +104,14 @@ export const DECLARED_FIELDS = [
 ] as const
 
 /**
- * A kit procedure's fields that only the runtime reads, never the artifact: `caller: false` opts out of `ctx.caller`,
- * which reads the application's own row and decides nothing the proxy or Control sees. `live` says which tables a page
- * waits for (ADR-0106), and the table policies alone whether its reader may hear of them.
+ * A procedure's fields that only the staged kit takes, so `defineContract` refuses them as unknown. `mcp` declares a tool
+ * (ADR-0109). Only the runtime reads the other two, never the artifact: `caller: false` opts out of `ctx.caller`, which
+ * reads the application's own row and decides nothing the proxy or Control sees, and `live` says which tables a page waits
+ * for (ADR-0106), while the table policies alone say whether its reader may hear of them.
  */
-export const RUNTIME_PROCEDURE_FIELDS = ['caller', 'live'] as const
+export const RUNTIME_PROCEDURE_FIELDS = ['caller', 'live', 'mcp'] as const
 
-/** The keys of a kit site's `options` that are neither `builder`'s option fields nor a declared or runtime field. */
+/** The keys of a kit site's `options` that are neither `builder`'s option fields nor fields of the kit. */
 export function kitUnknownOptions(options: object, builder: Builder): string[] {
 	return unknownOptions(options, builder).filter((key) =>
 		!DECLARED_FIELDS.some((field) => field === key) && !(builder === 'procedure' && RUNTIME_PROCEDURE_FIELDS.some((field) => field === key))
@@ -244,6 +247,8 @@ export interface ProcedureDeclaration<S, Access = AccessDeclaration> extends Opt
 	readonly limits?: unknown
 	/** `{ method?, query?, body?, cache? }`, as written; `buildArtifact` checks the HTTP shape's rules. */
 	readonly http?: unknown
+	/** `{ name, description, destructive?, idempotent? }`, as written; `buildArtifact` checks it (ADR-0109). */
+	readonly mcp?: unknown
 	/** `'live'`: only the session of a person signed in to a browser reaches it (ADR-0104); `buildArtifact` refuses another value. */
 	readonly session?: unknown
 	/** What a procedure of the staged kit declares off the paved road; a `defineContract` procedure has none. */
@@ -255,6 +260,8 @@ export interface ProcedureDeclaration<S, Access = AccessDeclaration> extends Opt
 	readonly attachment?: AttachmentDeclaration
 	/** Set by `describeContract` when the output is a `redirect()`: the procedure answers a redirect to `{ to }`. */
 	readonly redirect?: RedirectDeclaration
+	/** Set by `describeContract` for a procedure with `mcp` whose output holds `untrusted()` texts: where they lie. */
+	readonly untrusted?: UntrustedMarks
 }
 
 /** The origins a `redirect()` output lists, as written; `buildArtifact` checks each. */

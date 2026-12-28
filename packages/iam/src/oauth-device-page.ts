@@ -5,8 +5,10 @@ import {
 	type AgentScopeMode,
 	agentScopeToken,
 	DEFAULT_LOCALE,
-	narrowPermissions,
+	matchAction,
 	narrowToAgentGrant,
+	narrowToClientGrant,
+	NO_CONSENT,
 	parseAgentGrantScope,
 	parseAgentScope,
 	parseAppEnvironmentId,
@@ -32,6 +34,24 @@ import { clearCookie, readCookie, serializeCookie } from './auth/cookies'
 import { readForm, redirectHeaders, sameOrigin } from './auth/http'
 import { ceremonyContext, ceremonyPage, credentialField } from './auth/passkey-pages'
 import { currentSession } from './auth/sessions'
+import {
+	actionWords,
+	allNamed,
+	ASKED_ACTIONS_CHANGED,
+	ASKED_FIELD,
+	type AskedActions,
+	askedActions,
+	askedField,
+	askedId,
+	ASKS_BY_NAME,
+	consentRuleFor,
+	denyButton,
+	namedBoxes,
+	NOT_ALL_NAMED,
+	NOTHING_ASKED,
+	sameAsked,
+	storedConsent,
+} from './consent-boxes'
 import { type PrincipalRow, principalStatus } from './db'
 import { escapeHtml } from './html'
 import { installationBrand } from './installation-brand'
@@ -48,6 +68,7 @@ import {
 } from './oauth-device'
 import { assertionSchema, issueAssertionChallenge, relyingParty, verifyPasskeyAssertion } from './passkeys'
 import { htmlPage } from './password-pages'
+import { type AppActionRow, consentRuleOf } from './repositories/app-schema'
 import type { OAuthDeviceAuthorizationRow, PasskeyConfirmation } from './repositories/oauth'
 import type { SignedInSessionRow } from './repositories/sessions'
 import { unixNow } from './repositories/sql'
@@ -130,6 +151,8 @@ export async function handleDevicePage(request: Request, services: Services, con
 	// An agent's grant is approved at the scope and the actions the page offered, never more than the request (ADR-0090 §2).
 	let scopes: string | undefined
 	let passkey: PasskeyConfirmation | undefined
+	const declaredActions = await services.repositories.appSchema.listAppActions(entry.attempt.app)
+	let consent: AskedActions
 	if (entry.attempt.client_id === AGENT_CLIENT_ID) {
 		const gate = await agentWriteGate(services, entry.attempt.app)
 		const offered = { scope: form?.get('scope') ?? null, actions: form?.getAll('action') ?? [] }
@@ -138,6 +161,11 @@ export async function handleDevicePage(request: Request, services: Services, con
 			return page(services, 'No action chosen', '<p>Allow at least one action, or deny the request. Open the link from your terminal again.</p>', 400)
 		}
 		if (chosen === null) return page(services, 'Not allowed', '<p>That scope cannot be approved for this request.</p>', 400)
+		// A mark that came while the page was open found its action checked in advance, which is no answer to it.
+		const shown = agentAsked(declaredActions, parseAgentGrantScope(asked.scopes)?.actions ?? null)
+		if (!await sameAsked(shown, form?.get(ASKED_FIELD))) return page(services, 'Not allowed', `<p>${ASKED_ACTIONS_CHANGED}</p>`, 409)
+		// A grant that lists its actions says it all; one that does not was given without every action that asks.
+		consent = chosen.actions === null ? shown : NOTHING_ASKED
 		scopes = JSON.stringify(agentGrantScopeTokens(chosen))
 		if (agentModeTakesPasskey(chosen.scope.mode, gate)) {
 			const confirmed = await confirmWithPasskey(services, signedIn.principal.id, form, {
@@ -145,10 +173,15 @@ export async function handleDevicePage(request: Request, services: Services, con
 				userCode: entry.userCode,
 				granted: chosen,
 				lifetime,
+				asked: await askedId(shown),
 			})
 			if (confirmed instanceof Response) return confirmed
 			passkey = confirmed
 		}
+	} else {
+		const resources = cliResources(config, entry.attempt, asked) ?? []
+		consent = askedActions(declaredActions, resources.flatMap((resource) => scopeCeiling(resource, asked.scopes) ?? []))
+		if (!await allNamed(consent, (name) => form?.get(name))) return page(services, 'Not allowed', `<p>${NOT_ALL_NAMED}</p>`, 400)
 	}
 	// The grant stays bound to this IAM session and ends with it, an OIDC login's cap included.
 	const grantExpiresAt = Math.min(now + lifetime, sessionEnd)
@@ -158,6 +191,7 @@ export async function handleDevicePage(request: Request, services: Services, con
 			principalId: signedIn.principal.id,
 			sessionId: signedIn.session.id,
 			grantExpiresAt,
+			consent: storedConsent(consent),
 			...(scopes === undefined ? {} : { scopes }),
 			...(passkey === undefined ? {} : { passkey }),
 		},
@@ -274,16 +308,21 @@ async function consentPage(
 ): Promise<Response> {
 	if (attempt.client_id === AGENT_CLIENT_ID) return agentConsentPage(services, principal, attempt, userCode, sessionEnd)
 	const request = attemptRequest(attempt)
-	const resources = request?.resources.map((uri) =>
-		config.resources.find((entry) => entry.resource === uri && entry.app === attempt.app && servesClient(entry, 'cli'))
-	)
-	if (request === null || resources === undefined || !resources.every((resource): resource is OAuthResourceDto => resource !== undefined)) {
-		return notAvailable(services)
-	}
+	const resources = request === null ? null : cliResources(config, attempt, request)
+	if (request === null || resources === null) return notAvailable(services)
 	const authority = await resolveAuthorityAt(services, principal, attempt.app)
+	const declaredActions = await services.repositories.appSchema.listAppActions(attempt.app)
+	const asked = askedActions(declaredActions, resources.flatMap((resource) => scopeCeiling(resource, request.scopes) ?? []))
+	const rule = consentRuleFor(consentRuleOf(declaredActions), asked.named.map((row) => row.action), [])
 	const sections = resources.map((resource) => {
-		const permissions = narrowPermissions(authority.permissions, scopeCeiling(resource, request.scopes) ?? [])
-		return `<h2>${escapeHtml(resourceLabel(resource))}</h2><p class="uri">${escapeHtml(resource.resource)}</p>${permissionList(permissions)}`
+		const ceiling = scopeCeiling(resource, request.scopes) ?? []
+		const permissions = narrowToClientGrant(authority.permissions, ceiling, rule)
+		// A scope that covers an action by a pattern does not name it.
+		const withheld = withheldActions(declaredActions, narrowToClientGrant(authority.permissions, ceiling, NO_CONSENT))
+			.filter(({ action }) => !permissions.some((permission) => permission.action === action))
+		return `<h2>${escapeHtml(resourceLabel(resource))}</h2><p class="uri">${escapeHtml(resource.resource)}</p>${
+			permissionsAndWithheld(permissions, withheld)
+		}`
 	})
 	const admin = resources.some((resource) => isIamAdminResource(services, resource.resource))
 	const unbounded = request.scopes.filter((token) =>
@@ -309,8 +348,17 @@ async function consentPage(
 		${sections.join('')}
 		<form method="post" action="${OAUTH_DEVICE_PATH}">
 		<input type="hidden" name="user_code" value="${escapeHtml(formatUserCode(userCode))}">
-		${decisionFields(lifetimeBounds(services, attempt.client_id, request), sessionEnd)}</form>`,
+		${await askedField(asked)}
+		${decisionFields(lifetimeBounds(services, attempt.client_id, request), sessionEnd, namedBoxes(asked))}</form>`,
 	)
+}
+
+/** The resources an attempt of the command-line client asks for, as this installation serves them now; null when it no longer does. */
+function cliResources(config: OAuthConfig, attempt: OAuthDeviceAuthorizationRow, request: AttemptRequest): OAuthResourceDto[] | null {
+	const resources = request.resources.flatMap((uri) =>
+		config.resources.find((entry) => entry.resource === uri && entry.app === attempt.app && servesClient(entry, 'cli')) ?? []
+	)
+	return resources.length === request.resources.length ? resources : null
 }
 
 function notAvailable(services: Services): Promise<Response> {
@@ -351,9 +399,9 @@ function lifetimeBounds(services: Services, clientId: string, request: AttemptRe
 /**
  * The lifetime choices up to the longest, the closing note with the end of the approving sign-in, which ends the grant
  * when it comes first, and the two buttons every device consent ends with. Without a requested lifetime the shortest
- * choice is preselected; with one, the longest the request allows.
+ * choice is preselected; with one, the longest the request allows. `boxes` are the ones the person has to check first.
  */
-function decisionFields({ longest, requested }: LifetimeBounds, sessionEnd: number): string {
+function decisionFields({ longest, requested }: LifetimeBounds, sessionEnd: number, boxes = ''): string {
 	const offered = OAUTH_DEVICE_GRANT_LIFETIMES_SECONDS.filter((seconds) => seconds <= longest)
 	const preselected = requested === null ? offered[0] : longest
 	const lifetimes = offered.map((seconds) =>
@@ -370,10 +418,10 @@ function decisionFields({ longest, requested }: LifetimeBounds, sessionEnd: numb
 		: `<p>It asks for access for <strong>${LIFETIME_LABELS[requested]}</strong>.${
 			offered.length > 1 ? ' You can allow that or a shorter time.' : ''
 		}</p>`
-	return `${asked}<fieldset><legend>Access lasts</legend>${lifetimes.join('')}</fieldset>
+	return `${boxes}${asked}<fieldset><legend>Access lasts</legend>${lifetimes.join('')}</fieldset>
 		<p>Access ends earlier if this sign-in ends first, at <strong>${new Date(sessionEnd * 1000).toISOString()}</strong>, and whenever it is revoked.</p>
 		<div class="actions"><button name="decision" value="approve">Allow</button>
-		<button name="decision" value="deny">Deny</button></div>`
+		${denyButton(boxes)}</div>`
 }
 
 /**
@@ -419,7 +467,7 @@ async function confirmWithPasskey(
 	services: Services,
 	principalId: string,
 	form: URLSearchParams | null,
-	decision: { userCodeHash: string; userCode: string; granted: AgentGrantScope; lifetime: number },
+	decision: { userCodeHash: string; userCode: string; granted: AgentGrantScope; lifetime: number; asked: string },
 ): Promise<PasskeyConfirmation | Response> {
 	const rp = relyingParty(services.config)
 	const binding = await devicePasskeyBinding(decision.userCodeHash, decision.granted, decision.lifetime)
@@ -440,6 +488,7 @@ async function confirmWithPasskey(
 				['scope', agentScopeToken(decision.granted.scope)],
 				...(decision.granted.actions ?? []).map((action): [string, string] => ['action', action]),
 				['lifetime', String(decision.lifetime)],
+				[ASKED_FIELD, decision.asked],
 				['challengeId', issued.challengeId],
 			],
 			back: null,
@@ -500,7 +549,12 @@ async function agentConsentPage(
 	const declared = parsePresentation(await services.repositories.appSchema.getPresentation(attempt.app))
 	const name = declared.displayName ?? environment?.app ?? attempt.app
 	const authority = await resolveAuthorityAt(services, principal, attempt.app)
-	const permissions = narrowToAgentGrant(authority.permissions, { scope: offered, actions: requested.actions })
+	const declaredActions = await services.repositories.appSchema.listAppActions(attempt.app)
+	const rule = consentRuleOf(declaredActions)
+	const permissions = narrowToAgentGrant(authority.permissions, { scope: offered, actions: requested.actions }, rule)
+	const withheld = requested.actions === null
+		? withheldActions(declaredActions, narrowToAgentGrant(authority.permissions, { scope: offered, actions: null }, NO_CONSENT))
+		: []
 	const label = attempt.agent_label === null
 		? '<p>The agent gave no name for itself.</p>'
 		: `<p>The agent calls itself <q>${escapeHtml(attempt.agent_label)}</q>. These are its own words; nothing checks them.</p>`
@@ -525,43 +579,75 @@ async function agentConsentPage(
 		${downgrade}
 		<p>It ${AGENT_MODE_WORDS[offered.mode]}.</p>
 		${passkeyNote}
-		${await narrowingNotice(services, attempt.app, { scope: offered, actions: requested.actions })}
+		${await narrowingNotice(services, attempt.app, { scope: offered, actions: requested.actions }, withheld.length > 0)}
 		${
 			requested.actions === null
-				? `<p>The actions it would get now, and only while you hold them yourself:</p>${permissionList(permissions)}`
+				? `<p>The actions it would get now, and only while you hold them yourself:</p>${permissionsAndWithheld(permissions, withheld)}`
 				: '<p>It asks for the actions below and gets no other, and only while you hold them yourself. While you hold at least one of them, it can also call what needs no action, only access to this application.</p>'
 		}
 		<form method="post" action="${OAUTH_DEVICE_PATH}">
-		${requested.actions === null ? '' : await actionChoices(services, attempt.app, requested.actions, permissions)}
+		${requested.actions === null ? '' : actionChoices(declaredActions, requested.actions, permissions)}
 		<input type="hidden" name="user_code" value="${escapeHtml(formatUserCode(userCode))}">
 		<input type="hidden" name="scope" value="${escapeHtml(agentScopeToken(offered))}">
+		${await askedField(agentAsked(declaredActions, requested.actions))}
 		${decisionFields(lifetimeBounds(services, attempt.client_id, request), sessionEnd)}</form>`,
 	)
 }
 
-/** The requested actions, all checked: what the contract says each does, and where the person holds it now. */
-async function actionChoices(
-	services: Services,
-	app: string,
-	actions: readonly string[],
-	permissions: readonly PermissionEntry[],
-): Promise<string> {
-	const descriptions = new Map((await services.repositories.appSchema.listAppActions(app)).map((row) => [row.action, row.description]))
-	const choices = actions.map((action) => {
+/**
+ * What an agent's page asks: of the actions a request lists, those that ask to be named, each unchecked. A request
+ * without a list names none and is given without them all.
+ */
+function agentAsked(declared: readonly AppActionRow[], requested: readonly string[] | null): AskedActions {
+	const asked = askedActions(declared, (requested ?? []).map((action) => ({ action })))
+	return requested === null ? asked : { named: asked.named, withheld: [] }
+}
+
+/**
+ * The requested actions: what the contract says each does, and where the person holds it now. Each is checked, but for
+ * those the application asks a person to allow by name (ADR-0109): checking one of them is that answer.
+ */
+function actionChoices(declared: readonly AppActionRow[], actions: readonly string[], permissions: readonly PermissionEntry[]): string {
+	const rows = new Map(declared.map((row) => [row.action, row]))
+	const choice = (action: string) => {
 		const held = permissions.filter((permission) => permission.action === action).map(scopeWords)
-		const description = descriptions.get(action) ?? null
-		return `<label class="choice"><input type="checkbox" name="action" value="${escapeHtml(action)}" checked> <span><code>${escapeHtml(action)}</code>${
-			description === null ? '' : ` ${escapeHtml(description)}`
-		} <small>(${held.length === 0 ? 'you do not hold it now, so the agent cannot use it' : escapeHtml(held.join(', '))})</small></span></label>`
-	})
-	return `<fieldset><legend>Allow these actions; clear any the agent should not have</legend>${choices.join('')}</fieldset>`
+		return `<label class="choice"><input type="checkbox" name="action" value="${escapeHtml(action)}"${
+			rows.get(action)?.consent === 'explicit' ? '' : ' checked'
+		}> <span>${actionWords(action, rows.get(action)?.description ?? null)} <small>(${
+			held.length === 0 ? 'you do not hold it now, so the agent cannot use it' : escapeHtml(held.join(', '))
+		})</small></span></label>`
+	}
+	const asking = actions.filter((action) => rows.get(action)?.consent === 'explicit')
+	const others = actions.filter((action) => !asking.includes(action))
+	return [
+		others.length === 0 ? '' : fieldset('Allow these actions; clear any the agent should not have', others.map(choice)),
+		asking.length === 0 ? '' : fieldset(`${escapeHtml(ASKS_BY_NAME)}; check one only if the agent needs it`, asking.map(choice)),
+	].join('')
+}
+
+function fieldset(legend: string, choices: readonly string[]): string {
+	return `<fieldset><legend>${legend}</legend>${choices.join('')}</fieldset>`
+}
+
+/** Of what the person holds, the actions the application wants named (ADR-0109), which a request that does not name them leaves out. */
+function withheldActions(declared: readonly AppActionRow[], held: readonly PermissionEntry[]): AppActionRow[] {
+	return declared.filter((row) => row.consent === 'explicit' && held.some((entry) => matchAction(entry.action, row.action)))
+}
+
+/** What the client gets, and beside it what it does not get although the person holds it. */
+function permissionsAndWithheld(permissions: readonly PermissionEntry[], withheld: readonly AppActionRow[]): string {
+	if (withheld.length === 0) return permissionList(permissions)
+	return `${permissions.length === 0 ? '<p>None.</p>' : permissionList(permissions)}
+		<p>It does not get these. The application gives them only to a client that asks for them by name:</p>
+		<ul class="rows">${withheld.map((row) => `<li>${actionWords(row.action, row.description)}</li>`).join('')}</ul>`
 }
 
 /** What a narrowed scope reaches, in words: the dimension and the value, with the value's label where the dimension lists one. */
-async function narrowingNotice(services: Services, app: string, { scope, actions }: AgentGrantScope): Promise<string> {
+async function narrowingNotice(services: Services, app: string, { scope, actions }: AgentGrantScope, withholds: boolean): Promise<string> {
+	const except = withholds ? ', except the actions listed below that it does not get' : ''
 	if (scope.within === null) {
 		return `<p>It is not limited to one scope value: it ${
-			actions === null ? 'reaches everything you can reach here' : 'holds its actions everywhere you hold them'
+			actions === null ? `reaches everything you can reach here${except}` : 'holds its actions everywhere you hold them'
 		}.</p>`
 	}
 	const { type, value } = scope.within
@@ -574,7 +660,7 @@ async function narrowingNotice(services: Services, app: string, { scope, actions
 	const unchecked = listed === undefined ? "<p>Nothing checks that this value exists: it is the agent's word.</p>" : ''
 	return `<p>It is limited to ${
 		escapeHtml(named)
-	} ${shown}: it reaches what your grants at that value reach, and your grants anywhere else do not count.</p>
+	} ${shown}: it reaches what your grants at that value reach${except}, and your grants anywhere else do not count.</p>
 		${unchecked}`
 }
 

@@ -4,13 +4,15 @@
 // harmless.
 
 import { type ReconciledSchema, reconcileSchema, ReconcileSchemaError, type RelationOnlyRemoval } from '@fabrika/auth'
-import type { AppSchema } from '@fabrika/auth-core'
+import { type AppSchema, relationOnlyActions } from '@fabrika/auth-core'
 
 export interface IamSchemaPort {
 	apply(input: {
 		/** The IAM application id, `<app>@<env>`. */
 		readonly app: string
 		readonly schema: AppSchema
+		/** Refuses an IAM that does not know actions an agent's grant has to name, which a schema that marks one does itself. */
+		readonly needsConsent?: boolean
 		/** Replaces IAM's registry for the application; absent leaves it alone, and it is never empty. */
 		readonly returnOrigins?: readonly string[]
 		/** Leaves the grants and policies the schema would take an action from as they are; they give nothing meanwhile. */
@@ -22,7 +24,7 @@ export interface IamSchemaPort {
 }
 
 /** Whether writing `schema` may take an action from grants and policies. */
-export const holdsRelationActions = (schema: AppSchema): boolean => (schema.relationActions ?? []).length > 0
+export const holdsRelationActions = (schema: AppSchema): boolean => relationOnlyActions(schema).length > 0
 
 /**
  * Write a schema to IAM as `port` does, and log what IAM took from grants and custom policies because the schema holds an
@@ -61,6 +63,7 @@ export const iamAdminSchema = (options: { readonly origin: string; readonly prov
 			url: options.origin,
 			app: input.app,
 			schema: input.schema,
+			...(input.needsConsent === true ? { needsConsent: true } : {}),
 			...(input.returnOrigins === undefined ? {} : { returnOrigins: input.returnOrigins }),
 			...(input.keepDirectHolds === true ? { keepDirectHolds: true } : {}),
 			...(options.provisioningKey === undefined ? {} : { adminKey: options.provisioningKey }),

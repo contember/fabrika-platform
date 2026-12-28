@@ -227,7 +227,7 @@ src/
                       then the wakes due within the window moved to the database's now (JobWakes.hasten, test-only),
                       then take and run for each due job; handlers keep real time, and a cron fire already run early
                       is skipped
-    proxy.ts          endpointProxy: proxy-core's verify service over contractProxyTable
+    proxy.ts          endpointProxy: proxy-core's verify service over contractProxyTable, the contract's tools at `/mcp`
     caller.ts         test callers and their grants
     terminals.ts      kitIdentifications, the kit's stand-in for IAM's identifications at a terminal: openIdentification
                       opens one, ctx.terminals inspects, asserts and cancels it under IAM's rules
@@ -259,6 +259,10 @@ src/
     caller.ts         defineApp's `caller`: its types (ctx.caller, caller: false), parseCallerDeclaration, the refusal rules
     define.ts         defineContract, the c.* kit and every type an agent meets
     attachment.ts     attachment(): an output that answers a file of rows (the rows' array schema, marked)
+    untrusted-marks.ts  the marks of an output schema as a tree beside the tool, never in its shape
+    consent-actions.ts consentActionProblems: what `consent: 'explicit'` needs for a grant to name it
+    mcp-tools.ts      mcpToolProblems: what a tool may be; the build and the artifact parser ask it alike
+    url-scalar.ts     how a URL's or a form's parameter is read by its schema; the runtime and mcp-tools ask it alike
     token.ts          token(Claims, { maxDays }) of defineApp's options, signedToken('<purpose>'), the claims types
     declaration.ts    the contract as plain data, generic over its schema type
     schema-shape.ts   a zod 4 schema of the subset → SchemaShape
@@ -274,6 +278,8 @@ src/
     builder.ts        z: the subset's factories, each returning the DataSchema node of its call, typed as zod's
     data-schema.ts    DataSchema, DataObject, DataEnum; zodOf / zodSchemaOf, the bounded cache of builds (BUILT_SCHEMAS)
     replay.ts         replayStep: one factory or method replayed against zod, the checker's refusals word for word
+    untrusted.ts      untrusted(schema, source): a text of outsiders, marked for a tool's result (ADR-0109); here, so src/schemas.ts may use it
+    untrusted-mark.ts   the mark itself: a zod check that checks nothing, so every later check carries it along
   implement/          @fabrika/app/implement — serving a contract (node:async_hooks)
     implement.ts      ContractImplementation; implement, the framework tests' handler tree (not exported)
     serve.ts          serve(contract, { database, deps }) and defineDeps: serving a kit contract
@@ -681,6 +687,11 @@ vocabulary (`packages/db/CLAUDE.md`).
   requirement and access form are authorization; same-origin and content type are
   admission. Neither is the proxy's enforcement decision; never reorder them so that admission or input
   parsing answers a caller the requirement refused.
+- **A mark of `untrusted()` is metadata beside a tool, never part of a shape** (ADR-0109). `SchemaShape` does not hold it,
+  so the rows, an export's description, the snapshots and every comparison of shapes stay as they were. It is read only
+  from the output of a procedure that declares `mcp`, into `ContractArtifact.mcpTools`. Both forms of a schema carry it: a
+  zod schema as a check that checks nothing, a `DataSchema` as a replayed step. `McpField` (`group.ts`) refuses `mcp` in
+  the types where no agent calls; `mcpToolProblems` is the check, because Control reads contracts nobody type-checked.
 - **`ctx.caller` is the caller's row, read by the framework before the handler** (ADR-0079). `defineApp`'s
   `caller: { table, principal, missing, refuse? }` (`contract/caller.ts`, parsed by `parseCallerDeclaration`) is kept
   beside the contract (`withCaller`, `handled.ts`), never in it, and a procedure's `caller: false` beside its site
@@ -716,7 +727,8 @@ vocabulary (`packages/db/CLAUDE.md`).
   mapping the proxy applies too (`presentedBy` only adds the principal): `ptype:
   'user'` is `human`, `ptype: 'service'` is `machine`, `ptype: 'app'` is `app:<workload>`, an
   anonymous token (a share link) is `link`, and a person's token with `act` is `agent` (ADR-0090): the person's
-  `UserPrincipal` plus `ctx.agent`, and only a group that lists `agent` has `ctx.agent`. The dispatcher repeats the
+  `UserPrincipal` plus `ctx.agent` and `ctx.via` (`mcp` for a tool's call, ADR-0109: information, never a check), and only
+  a group that lists `agent` has them. The dispatcher repeats the
   proxy's scope check (`agentScopeAdmits`) after the caller check. A job or webhook token and an OAuth resource token
   are no caller. Never map a token to a caller kind anywhere else. A `human` principal's `email` is the token's
   `email` claim and nothing else (never derived from `label`); a `human` token without it is 401 (`no_mailbox`).
