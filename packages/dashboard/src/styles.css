@@ -44,8 +44,8 @@
 	--recess: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 5.5%, var(--black)));
 	--plate: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 2.4%, var(--black)));
 	--plate-raised: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 7%, var(--black)));
-	--tile: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 5.5%, var(--black)));
-	--tile-hover: light-dark(color-mix(in srgb, var(--neutral-fill) 9%, var(--white)), color-mix(in srgb, var(--neutral-fill) 7.5%, var(--black)));
+	--tile: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 7%, var(--black)));
+	--tile-hover: light-dark(color-mix(in srgb, var(--neutral-fill) 9%, var(--white)), color-mix(in srgb, var(--neutral-fill) 9%, var(--black)));
 	/* The strip of a table's column heads: the page's own tint on the white card in light, a step lighter than the card in
 	   dark. Opaque, because rows slide under it. */
 	--strip: light-dark(var(--floor), color-mix(in srgb, var(--neutral-fill) 5%, var(--black)));
@@ -1055,7 +1055,7 @@ section + p.muted {
 }
 
 .loading {
-	padding: var(--s-6);
+	padding: var(--s-6) 0;
 	color: var(--ink-3);
 	font-size: var(--t-sm);
 }
@@ -3275,7 +3275,8 @@ tr:has(> td > :is(.cell-stack, .app-env-states)) > td {
    nothing, so a phone's layout, where the button fills its row, takes the margin back. */
 :where(:is(td:last-child, .search-aside, .registry-client-head) > button.ghost.small:last-child),
 :where(
-	:is(td:last-child, td:last-child > .row-actions, .user-item-row, .user-item-actions, .section-head) > button.danger.small:not(.strong):last-child
+	:is(td:last-child, td:last-child > .row-actions, .user-item-row, .user-item-actions, .section-head, .page-head-row, .page-head-row > *)
+	> button.danger.small:not(.strong):last-child
 ) {
 	margin-right: calc(-0.4375rem - 1px);
 }
