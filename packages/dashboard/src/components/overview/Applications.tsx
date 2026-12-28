@@ -42,7 +42,7 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 				/>
 			}
 		>
-			<div className="ov-table-scroll">
+			<div className="ov-table-scroll sheet">
 				<table className="ov-app-table" aria-label="Applications and environments">
 					<thead>
 						<tr>
