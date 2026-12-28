@@ -148,8 +148,8 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
 
 - **`src/styles.css` is the console's ONLY design system.** `src/access/styles.css` holds styles for the
   Access-only widgets (pickers, grant grid, JSON view) written in these tokens. Do not put base, shell,
-  table, button or badge rules there. It is monochrome: every surface, rule and ink is `--black` and `--white`
-  mixed, and `--brand` is the one colour, for what a person acts on (the filled button, a link, the focus). Only the
+  table, button or badge rules there. It is monochrome: every surface, rule and ink is one ramp of greys with a
+  trace of the brand's hue (`--neutral-fill` in the surfaces, `--neutral-ink` in the rules and text), and `--brand` is the one colour, for what a person acts on (the filled button, a link, the focus). Only the
   status lamps stand outside, and only where there is a state. Brand as text on black is too dark: use `--blueprint`.
   The page and the rail share `--floor`, a hairline between them, and the place in the rail is a grey fill. Tables and
   cards stand on the floor as plates (`--plate`, a 1px `--rule`, `--r-3`, no shadow), never a plate in a plate.

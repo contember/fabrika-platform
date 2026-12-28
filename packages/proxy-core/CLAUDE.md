@@ -72,7 +72,7 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   footer, "Runs on [mark] fabrika" (IAM's words in its language) with the status at the right where the page has one.
   The door is open, and all but shut on a refusal (`refused`, or a `status`); an IAM page with an error status that
   still offers a form keeps it open, because the person can try again. The wall is the only navy surface fabrika has: the console
-  is neutral grey with one blue. Buttons are the console's: outlined, the brand blue only on a form's first
+  is grey, with a trace of the brand's hue, and one blue. Buttons are the console's: outlined, the brand blue only on a form's first
   button, or the first of its `.actions` row. A page a person works on (IAM's account page) adds `WORKSPACE_STYLE` and
   uses `workspaceBody`: the brand in a bar at the top, the content in the console's wide column on plates, its tables,
   chips, quiet destructive buttons and dialog. It imports nothing and loads nothing, and it repeats the console's tokens (`packages/dashboard/src/styles.css`)

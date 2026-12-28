@@ -25,28 +25,28 @@ export const PAGE_STYLE = `
 	color-scheme: light dark;
 	--navy: #172e72;
 	--mist: #c0cbe3;
-	--floor: #fafafa;
+	--floor: #f8f9fc;
 	--logo: #2844c5;
-	--recess: #f5f5f5;
+	--recess: #f3f4fa;
 	--plate: #ffffff;
 	--plate-raised: #ffffff;
-	--rule-soft: rgba(16, 16, 17, 0.07);
-	--rule: rgba(16, 16, 17, 0.12);
-	--rule-strong: rgba(16, 16, 17, 0.26);
+	--rule-soft: rgba(30, 33, 48, 0.08);
+	--rule: rgba(30, 33, 48, 0.13);
+	--rule-strong: rgba(30, 33, 48, 0.28);
 	--control: #ffffff;
-	--control-rule: rgba(16, 16, 17, 0.24);
-	--field-rule: rgba(16, 16, 17, 0.46);
-	--control-hover: #f5f5f5;
-	--ink: #101011;
-	--ink-2: #404041;
-	--ink-3: #616162;
-	--ink-4: #6b6b6b;
-	--engrave: #616162;
+	--control-rule: rgba(30, 33, 48, 0.26);
+	--field-rule: rgba(30, 33, 48, 0.51);
+	--control-hover: #f3f4fa;
+	--ink: #090a0f;
+	--ink-2: #3e404d;
+	--ink-3: #5d5f6a;
+	--ink-4: #666872;
+	--engrave: #5d5f6a;
 	--brand: #2844c5;
-	--brand-hover: #243ba5;
+	--brand-hover: #223aa4;
 	--brand-on: #ffffff;
 	--blueprint: #2844c5;
-	--blueprint-hover: #233aa1;
+	--blueprint-hover: #2238a1;
 	--blueprint-wash: rgba(40, 68, 197, 0.08);
 	--rule-focus: rgba(40, 68, 197, 0.26);
 	--lamp-stop: #bf2f2f;
@@ -62,23 +62,23 @@ export const PAGE_STYLE = `
 
 @media (prefers-color-scheme: dark) {
 	:root {
-		--floor: #101011;
+		--floor: #090a0f;
 		--logo: #ffffff;
-		--recess: #1e1e1f;
-		--plate: #171718;
-		--plate-raised: #212122;
-		--rule-soft: rgba(255, 255, 255, 0.08);
-		--rule: rgba(255, 255, 255, 0.13);
-		--rule-strong: rgba(255, 255, 255, 0.28);
-		--control: #1c1c1d;
-		--control-rule: rgba(255, 255, 255, 0.24);
-		--field-rule: rgba(255, 255, 255, 0.36);
-		--control-hover: #262626;
-		--ink: #eeeeee;
-		--ink-2: #c3c3c4;
-		--ink-3: #9f9fa0;
-		--ink-4: #939394;
-		--engrave: #9f9fa0;
+		--recess: #181a22;
+		--plate: #12141b;
+		--plate-raised: #1a1c25;
+		--rule-soft: rgba(238, 240, 250, 0.08);
+		--rule: rgba(238, 240, 250, 0.14);
+		--rule-strong: rgba(238, 240, 250, 0.3);
+		--control: #161820;
+		--control-rule: rgba(238, 240, 250, 0.26);
+		--field-rule: rgba(238, 240, 250, 0.38);
+		--control-hover: #1f222c;
+		--ink: #eef0fa;
+		--ink-2: #c0c2cb;
+		--ink-3: #9ea0a8;
+		--ink-4: #92949c;
+		--engrave: #9ea0a8;
 		--blueprint: #8293dd;
 		--blueprint-hover: #a9b4e8;
 		--blueprint-wash: rgba(130, 147, 221, 0.16);
@@ -997,11 +997,11 @@ dialog {
 	background: var(--plate-raised);
 	border: 1px solid var(--rule);
 	border-radius: var(--r-2);
-	box-shadow: 0 1px 2px rgba(16, 16, 17, 0.08), 0 16px 40px -12px rgba(16, 16, 17, 0.2);
+	box-shadow: 0 1px 2px rgba(9, 10, 15, 0.08), 0 16px 40px -12px rgba(9, 10, 15, 0.2);
 }
 
 dialog::backdrop {
-	background: rgba(16, 16, 17, 0.36);
+	background: rgba(9, 10, 15, 0.36);
 }
 
 dialog form {

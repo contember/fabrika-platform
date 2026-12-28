@@ -1,7 +1,7 @@
 /*
  * The fabrika console design system.
  *
- * A work tool in one colour. Surfaces, rules and text are neutral greys in both themes, the rail included, and the
+ * A work tool in one colour. Surfaces, rules and text are greys with a trace of the brand's hue in both themes, the rail included, and the
  * brand blue is the only colour that is not a state: the page's one constructive button, links and focus. The place in
  * the navigation is a grey fill. Status is carried by LAMPS (a small dot) rather than by colouring everything.
  * Status is a lamp, category is a chip: two different things must not look alike.
@@ -20,36 +20,41 @@
 :root {
 	color-scheme: light dark;
 
-	/* ── The palette: white, black and one blue ────────────────────────────── */
-	/* Every surface, rule and ink below is white and black mixed: a neutral grey. The blue is the only colour that is
-	   not a state. Status colours stand outside it, so a state never passes for the brand. */
+	/* ── The palette: one ramp of greys and one blue ───────────────────────── */
+	/* Every surface, rule and ink below is one ramp: white or --black with a share of a neutral mixed in. All of it has
+	   the brand's hue (229°) and so little of it that it still reads as grey; a surface that looks blue has too much.
+	   The surfaces' neutral is the more saturated of the two only because a few percent of it are all that is used.
+	   The blue itself is the only colour that is not a state. Status colours stand outside it, so a state never passes
+	   for the brand. */
 	--brand: #2844c5;
-	--black: #101011;
+	--black: #090a0f;
 	--white: #ffffff;
+	--neutral-fill: light-dark(#5062b4, #c3ceff);
+	--neutral-ink: light-dark(#1e2130, #eef0fa);
 
 	/* ── Surfaces: the elevation ramp ──────────────────────────────────────── */
 	/* The floor (the page, the rail and the phone's top bar) is off-white in light and near-black in dark. The work stands
 	   on it in plates: white in light, a touch lighter than the floor in dark, under a hairline. A recess or a tile is the
 	   quiet grey for what has to read as one piece inside a plate (a chip, a note, an unfolded row). */
-	--floor: light-dark(color-mix(in srgb, var(--black) 2%, var(--white)), var(--black));
-	--recess: light-dark(color-mix(in srgb, var(--black) 4%, var(--white)), color-mix(in srgb, var(--white) 6%, var(--black)));
-	--plate: light-dark(var(--white), color-mix(in srgb, var(--white) 3%, var(--black)));
-	--plate-raised: light-dark(var(--white), color-mix(in srgb, var(--white) 7%, var(--black)));
-	--tile: light-dark(color-mix(in srgb, var(--black) 4%, var(--white)), color-mix(in srgb, var(--white) 6%, var(--black)));
-	--tile-hover: light-dark(color-mix(in srgb, var(--black) 5%, var(--white)), color-mix(in srgb, var(--white) 8%, var(--black)));
+	--floor: light-dark(color-mix(in srgb, var(--neutral-fill) 4%, var(--white)), var(--black));
+	--recess: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 8%, var(--black)));
+	--plate: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 5%, var(--black)));
+	--plate-raised: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 9%, var(--black)));
+	--tile: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 8%, var(--black)));
+	--tile-hover: light-dark(color-mix(in srgb, var(--neutral-fill) 9%, var(--white)), color-mix(in srgb, var(--neutral-fill) 10%, var(--black)));
 
 	/* ── Rules: separation, weakest to strongest ───────────────────────────── */
-	--rule-soft: light-dark(color-mix(in srgb, var(--black) 7%, transparent), color-mix(in srgb, var(--white) 8%, transparent));
-	--rule: light-dark(color-mix(in srgb, var(--black) 12%, transparent), color-mix(in srgb, var(--white) 13%, transparent));
-	--rule-strong: light-dark(color-mix(in srgb, var(--black) 26%, transparent), color-mix(in srgb, var(--white) 28%, transparent));
+	--rule-soft: color-mix(in srgb, var(--neutral-ink) 8%, transparent);
+	--rule: light-dark(color-mix(in srgb, var(--neutral-ink) 13%, transparent), color-mix(in srgb, var(--neutral-ink) 14%, transparent));
+	--rule-strong: light-dark(color-mix(in srgb, var(--neutral-ink) 28%, transparent), color-mix(in srgb, var(--neutral-ink) 30%, transparent));
 	--rule-focus: light-dark(color-mix(in srgb, var(--brand) 26%, transparent), color-mix(in srgb, var(--blueprint) 40%, transparent));
 
 	/* ── Ink: four levels of text, used deliberately ───────────────────────── */
 	/* Each level reads at 4.5:1 or better on the floor, on a tile and on a hovered tile. */
-	--ink: light-dark(var(--black), color-mix(in srgb, var(--white) 93%, var(--black)));
-	--ink-2: light-dark(color-mix(in srgb, var(--black) 80%, var(--white)), color-mix(in srgb, var(--white) 75%, var(--black)));
-	--ink-3: light-dark(color-mix(in srgb, var(--black) 66%, var(--white)), color-mix(in srgb, var(--white) 60%, var(--black)));
-	--ink-4: light-dark(color-mix(in srgb, var(--black) 62%, var(--white)), color-mix(in srgb, var(--white) 55%, var(--black)));
+	--ink: light-dark(var(--black), var(--neutral-ink));
+	--ink-2: light-dark(color-mix(in srgb, var(--neutral-ink) 86%, var(--white)), color-mix(in srgb, var(--neutral-ink) 80%, var(--black)));
+	--ink-3: light-dark(color-mix(in srgb, var(--neutral-ink) 72%, var(--white)), color-mix(in srgb, var(--neutral-ink) 65%, var(--black)));
+	--ink-4: light-dark(color-mix(in srgb, var(--neutral-ink) 68%, var(--white)), color-mix(in srgb, var(--neutral-ink) 60%, var(--black)));
 	/* A small label over a column, a fact or a reading. */
 	--engrave: var(--ink-3);
 
@@ -67,17 +72,17 @@
 	--lamp-ok: light-dark(#146c41, #3fc084);
 	--lamp-run: light-dark(#965808, #efa93f);
 	--lamp-stop: light-dark(#bf2f2f, #f4736f);
-	--lamp-idle: light-dark(color-mix(in srgb, var(--black) 48%, var(--white)), color-mix(in srgb, var(--white) 48%, var(--black)));
+	--lamp-idle: light-dark(color-mix(in srgb, var(--neutral-ink) 52%, var(--white)), color-mix(in srgb, var(--neutral-ink) 50%, var(--black)));
 	--wash-ok: light-dark(rgba(23, 122, 74, 0.1), rgba(63, 192, 132, 0.14));
 	--wash-run: light-dark(rgba(150, 88, 8, 0.1), rgba(239, 169, 63, 0.14));
 	--wash-stop: light-dark(rgba(191, 47, 47, 0.09), rgba(244, 115, 111, 0.14));
 
 	/* ── Controls get their own tokens, tuned apart from layout surfaces ───── */
-	--control: light-dark(var(--white), color-mix(in srgb, var(--white) 5%, var(--black)));
-	--control-rule: light-dark(color-mix(in srgb, var(--black) 24%, transparent), color-mix(in srgb, var(--white) 24%, transparent));
+	--control: light-dark(var(--white), color-mix(in srgb, var(--neutral-fill) 7%, var(--black)));
+	--control-rule: color-mix(in srgb, var(--neutral-ink) 26%, transparent);
 	/* A field has only its border to show where it is, so the border reads at 3:1; a button has its words. */
-	--field-rule: light-dark(color-mix(in srgb, var(--black) 46%, transparent), color-mix(in srgb, var(--white) 36%, transparent));
-	--control-hover: light-dark(color-mix(in srgb, var(--black) 4%, var(--white)), color-mix(in srgb, var(--white) 9%, var(--black)));
+	--field-rule: light-dark(color-mix(in srgb, var(--neutral-ink) 51%, transparent), color-mix(in srgb, var(--neutral-ink) 38%, transparent));
+	--control-hover: light-dark(color-mix(in srgb, var(--neutral-fill) 7%, var(--white)), color-mix(in srgb, var(--neutral-fill) 12%, var(--black)));
 
 	/* ── The rail: the page's own floor, a hairline between them ───────────── */
 	--rail: var(--floor);
@@ -85,7 +90,7 @@
 	--rail-ink-2: var(--ink-2);
 	--rail-ink-3: var(--ink-3);
 	--rail-hover: var(--rule-soft);
-	--rail-active: light-dark(color-mix(in srgb, var(--black) 7%, transparent), color-mix(in srgb, var(--white) 10%, transparent));
+	--rail-active: light-dark(color-mix(in srgb, var(--neutral-ink) 8%, transparent), color-mix(in srgb, var(--neutral-ink) 11%, transparent));
 	--rail-active-icon: var(--ink);
 	--rail-scrollbar: var(--rule-strong);
 	/* The logo: blue on the light rail, white on the dark one. */
@@ -122,10 +127,10 @@
 	--measure: 74ch;
 
 	/* ── Overlay shadow: the only shadow in the system ────────────────────── */
-	--lift: 0 1px 2px light-dark(rgba(16, 16, 17, 0.08), rgba(0, 0, 0, 0.5)),
-		0 16px 40px -12px light-dark(rgba(16, 16, 17, 0.2), rgba(0, 0, 0, 0.7));
+	--lift: 0 1px 2px light-dark(rgba(9, 10, 15, 0.08), rgba(0, 0, 0, 0.5)),
+		0 16px 40px -12px light-dark(rgba(9, 10, 15, 0.2), rgba(0, 0, 0, 0.7));
 	/* What a dialog lays over the page. */
-	--scrim: light-dark(rgba(16, 16, 17, 0.36), rgba(0, 0, 0, 0.6));
+	--scrim: light-dark(rgba(9, 10, 15, 0.36), rgba(0, 0, 0, 0.6));
 
 	--shell-nav: 232px;
 	--shell-bar: 56px;
@@ -3116,7 +3121,7 @@ code + .badge {
 
 @supports (animation-timeline: scroll()) {
 	.table-wrap {
-		--table-edge: light-dark(rgba(16, 16, 17, 0.18), rgba(255, 255, 255, 0.16));
+		--table-edge: color-mix(in srgb, var(--neutral-ink) 19%, transparent);
 		animation: table-scroll-edges linear both;
 		animation-timeline: scroll(self inline);
 	}
@@ -4829,8 +4834,8 @@ iframe {
 	padding: var(--s-4);
 	border: 1px solid var(--rule);
 	border-radius: var(--r-3);
-	/* The light side of --floor. */
-	background: color-mix(in srgb, var(--black) 2%, var(--white));
+	/* The light side of --floor, written out: this tile is light in the dark console too. */
+	background: #f8f9fc;
 	color: var(--brand);
 }
 
@@ -5071,9 +5076,9 @@ iframe {
 	justify-content: space-between;
 	gap: var(--s-3);
 	padding: 0.375rem var(--s-3);
-	background: #1a1a1b;
-	border-bottom: 1px solid #2b2b2c;
-	color: #9f9fa0;
+	background: #181a22;
+	border-bottom: 1px solid #292b34;
+	color: #9ea0a8;
 	font-size: var(--t-xs);
 }
 
@@ -5082,7 +5087,7 @@ iframe {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.4375rem;
-	color: #9f9fa0;
+	color: #9ea0a8;
 	font-size: var(--t-xs);
 }
 
@@ -5097,7 +5102,7 @@ iframe {
 	gap: 0.4375rem;
 	font-size: var(--t-xs);
 	font-weight: 400;
-	color: #9f9fa0;
+	color: #9ea0a8;
 }
 
 .log-body {
@@ -5107,16 +5112,16 @@ iframe {
 	font-family: var(--font-mono);
 	font-size: var(--t-xs);
 	line-height: 1.6;
-	color: #dcdcdc;
+	color: #dcdee7;
 	white-space: pre-wrap;
 	word-break: break-word;
 	scrollbar-width: thin;
-	scrollbar-color: #3a3a3b transparent;
+	scrollbar-color: #383a44 transparent;
 }
 
 .log-empty {
 	padding: var(--s-4) 0;
-	color: #8a8a8b;
+	color: #898b94;
 }
 
 .log-line {
@@ -5130,7 +5135,7 @@ iframe {
 
 .log-ts {
 	flex: 0 0 auto;
-	color: #8a8a8b;
+	color: #898b94;
 	user-select: none;
 }
 
@@ -5149,8 +5154,8 @@ iframe {
 
 .log-view .error-text {
 	padding: 0.375rem var(--s-3);
-	background: #1a1a1b;
-	border-top: 1px solid #2b2b2c;
+	background: #181a22;
+	border-top: 1px solid #292b34;
 }
 
 /* ── Responsive ────────────────────────────────────────────────────────────── */
