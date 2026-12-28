@@ -212,6 +212,30 @@ application on Zerops when its namespace is re-pinned, and one on Cloudflare at 
 ([Deployment namespaces](deployment-namespaces.md)). A browser sends the header only to open a WebSocket, so pages are
 not affected. An HTTP client that offers `h2c` over plain HTTP is: switch the offer off.
 
+### A large contract stored packed
+
+From the release after `v0.9.0-dev.116`, Control stores a contract that does not fit its row plain (1.5 MB with the rest of
+the snapshot) compressed, under the encoding `shared-shapes-gzip`
+([ADR-0050](../decisions/0050-approved-access.md)). The upgrade rewrites nothing: an environment takes the new form at its
+next deploy, and a smaller contract stays as it was.
+
+**A Control rolled back to `v0.9.0-dev.116` or older does not read a packed contract.** It refuses it with a validation
+error that expects the encoding `shared-shapes`; it never reads another contract out of it, and never takes the
+environment for one that published nothing. Until the platform is upgraded again:
+
+- every deploy, backup and registry change of that environment fails;
+- so does every deploy of another application in an environment of the same name, because Control reads the approved
+  contracts there for their connectors, and every republish of a deployment namespace the environment is in;
+- the running versions keep serving, and nothing stored is lost: upgrading again reads it.
+
+Before a rollback, find such environments in Control's database:
+
+```sql
+SELECT app_id, env FROM app_envs WHERE published_snapshot_json LIKE '%"encoding":"shared-shapes-gzip"%';
+```
+
+Without a row, the rollback is safe in this respect. With one, roll back only to a release that reads the form.
+
 ## Cutting a hotfix
 
 A hotfix is the last release plus some commits, not `main`. One command builds it:

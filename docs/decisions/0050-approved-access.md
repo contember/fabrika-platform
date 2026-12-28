@@ -76,6 +76,10 @@ Built in work unit B6 (`packages/control/src/approval/`). Details the sections b
   reads the last succeeded run's snapshot, and a missing object fails it, so nothing may expire or delete `access/` (a
   lifecycle rule may expire `runs/`). Unlike mail content (ADR-0019), a snapshot holds no secret, the bucket is bound on
   every Cloudflare Control, and the digest proves its text, so it needs no bucket of its own.
+- A snapshot that does not fit that bound with its contract written plain holds the contract packed: the shared encoding
+  a build bundles, as canonical JSON, compressed with gzip. It unpacks to the same bytes, so no digest changes.
+  Unpacking stops at 4 MiB, and Control refuses a commit whose contract is larger before it stores anything. A packed
+  contract that is damaged or too large is an error, never an empty baseline.
 - Control reads the snapshot at the provider's `applicationRoot`, the directory the provider executes
   from, with the same normalization (`checkoutRelativeDirectory` on Cloudflare). A root outside the
   repository fails the run.
@@ -786,6 +790,10 @@ never from the words of a line:
   file adoptions, or data loss with its `deletes-data` reason, breaks only the runs whose snapshot or classification
   holds one (a deploy waiting for approval fails when it resumes); the environment's publication never carries them,
   so every other deploy and republish still reads it.
+- Rolling Control back below the version that packs a large contract breaks every environment whose publication holds
+  one, and every deploy that reads it beside its own: the older reader refuses the encoding's name. A contract that fits
+  plain is still stored plain, so an installation without a large one is not affected
+  ([release process](../reference/release-process.md#a-large-contract-stored-packed)).
 - A run classified before lines carried facts keeps its stored lines without `rule`, `subject` or `audience`. The
   approval page shows them in their effect sections as unsorted lines and builds no groups for that run; a parked run
   that is classified again gets facts. No migration rewrites a stored classification.
@@ -805,6 +813,9 @@ never from the words of a line:
 - Control needs the static reader on both runtimes, and the dashboard needs an approval page.
 
 ## Alternatives considered
+
+- **Sharing every repeated object of a stored contract, not only its schemas.** It saves about a fifth, so an application
+  that keeps adding procedures reaches the row's bound again a little later. gzip leaves less than a tenth.
 
 - **Rely on pull-request review.** Rejected: the change is visible only in the pull request, and the
   threat is a person who does not read the diff.

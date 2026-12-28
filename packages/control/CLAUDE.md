@@ -1051,10 +1051,14 @@ other environment, before the provider prepares anything, and the write maps a r
   reads as the empty baseline (`approvedSnapshot`). `runs.pending_access_json` is no longer read or written. The
   published snapshot lives in `app_envs.published_snapshot_json`, and its `framework` beside it in `published_framework`,
   current only while `published_framework_run_id` is the published run (`DATABASE.md`). A snapshot whose plain JSON exceeds
-  `STORED_SNAPSHOT_BYTES` (a D1 row holds 2,000,000 bytes) stores its contract in the shared encoding (`encodeArtifact`),
-  which `parseStoredArtifact` decodes to the same artifact and digests; one that fits stays plain, so a Control rolled
-  back below the encoding still reads it. The encoding still costs each distinct field its name: `readAccessSnapshot`
-  refuses a snapshot whose stored form still exceeds the ceiling as `contract-too-large` (`storedSnapshotFits`). On the Worker
+  `STORED_SNAPSHOT_BYTES` (a D1 row holds 2,000,000 bytes) stores its contract packed (`packed-contract.ts`: the shared
+  encoding of `encodedArtifactJson`, gzip, base64), which `parseStoredArtifact` reads to the same artifact and digests; one
+  that fits stays plain, so a Control rolled back below the packed form still reads it
+  ([release process](../../docs/reference/release-process.md#a-large-contract-stored-packed)). The shared encoding alone, which
+  earlier releases stored, is still read. `readAccessSnapshot` refuses as `contract-too-large` a snapshot whose contract
+  is over `UNPACKED_CONTRACT_BYTES` (4 MiB) in the shared encoding, or whose stored form is still over the ceiling
+  (`storedSnapshotFits`); reading stops decompressing at the same 4 MiB. `node:zlib` is the one `node:` module the shared
+  layer imports: snapshots are read without a promise, and workerd serves it under `nodejs_compat`. On the Worker
   a run's snapshot and classification are objects in `RUN_LOGS` under `access/<sha256>.json` and the row holds
   `sha256:<hex>` (`RunRepository` with `runDocuments`); on Postgres the row holds the text. Read a run's
   `snapshot_json` or `classification_json` only through `runs.document`, never parse the column. Every deploy reads

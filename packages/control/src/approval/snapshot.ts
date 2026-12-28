@@ -2,12 +2,13 @@
 // path that publishes access reads it through.
 
 import { schemaFromContract } from '@fabrika/app/contract'
-import { canonicalJson, type ContractArtifact, encodeArtifact, PROVISIONING_SECRET_NAME, sha256Hex } from '@fabrika/auth-core'
+import { canonicalJson, type ContractArtifact, PROVISIONING_SECRET_NAME, sha256Hex } from '@fabrika/auth-core'
 import type { FileAdoption, MigrationDataLoss, MigrationDeviation } from '@fabrika/platform-node/sql'
 import { FRAMEWORK_RELEASE_PATTERN, type ProviderApprovedAccess } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import type { AppEnvRow } from '../db'
 import { applicationContractDigest, type OlderArtifact, parseStoredArtifact, readArtifactJson } from './formats'
+import { packContract } from './packed-contract'
 
 /** One migration file of the commit, with the SHA-256 of its text (the checksum the application's ledger records). */
 export interface MigrationEntry {
@@ -168,28 +169,39 @@ export function parseSnapshot(raw: string): AccessSnapshot {
 
 /**
  * The stored form: the artifact as the application's release read it, never the upcast. A snapshot whose plain form
- * would not fit `STORED_SNAPSHOT_BYTES` stores this release's artifact in the shared encoding instead; one that fits
- * keeps the plain form, which a Control older than the encoding reads too.
+ * would not fit `STORED_SNAPSHOT_BYTES` stores this release's artifact packed (`packContract`) instead; one that fits
+ * keeps the plain form, which a Control older than the packed one reads too. Throws when neither fits, which
+ * `readAccessSnapshot` refuses before (`storedSnapshotFits`).
  */
 export function serializeSnapshot(snapshot: AccessSnapshot): string {
-	const { older, contract, ...rest } = snapshot
-	const plain = JSON.stringify({ ...rest, contract: older ?? contract })
-	if (older !== undefined || contract === null || utf8Length(plain) <= STORED_SNAPSHOT_BYTES) return plain
-	return JSON.stringify({ ...rest, contract: encodeArtifact(contract) })
+	const stored = storedForm(snapshot)
+	if (stored === null) throw new Error('the access snapshot does not fit its row')
+	return stored
 }
 
 /**
- * The plain stored snapshot's ceiling: a D1 row holds at most 2,000,000 bytes, and the environment's publication
+ * The stored snapshot's ceiling: a D1 row holds at most 2,000,000 bytes, and the environment's publication
  * (`app_envs.published_snapshot_json`) shares its row. A run's copy is an object on D1 (`RunRepository`).
  */
 export const STORED_SNAPSHOT_BYTES = 1_500_000
 
 /**
- * Whether this release's stored form fits `STORED_SNAPSHOT_BYTES`: the shared encoding still costs every distinct
- * field its name. An older release's artifact is stored plain and bounded by its own reader's limits.
+ * Whether this release has a stored form of the snapshot: the plain one or the packed one within
+ * `STORED_SNAPSHOT_BYTES`, the packed contract's text within `UNPACKED_CONTRACT_BYTES`. An older release's artifact is
+ * stored plain and bounded by its own reader's limits.
  */
 export function storedSnapshotFits(snapshot: AccessSnapshot): boolean {
-	return snapshot.older !== undefined || utf8Length(serializeSnapshot(snapshot)) <= STORED_SNAPSHOT_BYTES
+	return storedForm(snapshot) !== null
+}
+
+function storedForm(snapshot: AccessSnapshot): string | null {
+	const { older, contract, ...rest } = snapshot
+	const plain = JSON.stringify({ ...rest, contract: older ?? contract })
+	if (older !== undefined || contract === null || utf8Length(plain) <= STORED_SNAPSHOT_BYTES) return plain
+	const packed = packContract(contract)
+	if (packed === null) return null
+	const stored = JSON.stringify({ ...rest, contract: packed })
+	return utf8Length(stored) <= STORED_SNAPSHOT_BYTES ? stored : null
 }
 
 /** The UTF-8 length of `text`, counted without encoding it. */

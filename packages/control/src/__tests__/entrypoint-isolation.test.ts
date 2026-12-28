@@ -88,9 +88,16 @@ function walk(entry: string): Graph {
 /** Specifiers only a Cloudflare Worker can resolve. */
 const CLOUDFLARE_ONLY = (specifier: string): boolean => specifier.startsWith('cloudflare:') || specifier === '@cloudflare/containers'
 
+/**
+ * The one `node:` module both runtimes serve and the shared layer may import: a stored contract is unpacked where rows
+ * are read without a promise, and `CompressionStream` has only the asynchronous form. workerd provides it under
+ * `nodejs_compat`, which `fabrika.config.ts` sets; `packed-contract.test.ts` runs the module in workerd.
+ */
+const SHARED_NODE_MODULES = new Set(['node:zlib'])
+
 /** Specifiers only a Bun/Node process can resolve (or that pull one in). */
 const PROCESS_ONLY = (specifier: string): boolean =>
-	specifier.startsWith('node:') || specifier.startsWith('bun:') || specifier === '@fabrika/platform-node'
+	(specifier.startsWith('node:') && !SHARED_NODE_MODULES.has(specifier)) || specifier.startsWith('bun:') || specifier === '@fabrika/platform-node'
 
 const PROVIDERS = new Set([
 	'@fabrika/provider-aws',

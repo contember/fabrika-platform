@@ -3,7 +3,7 @@
 // closer review; a moved handler is no change; a refused migration fails the run; an old digest stays what it was.
 // A page capability (the camera, WebAssembly) is gated the same way: only a protected environment waits for it.
 
-import { canonicalArtifactJson, canonicalJson, sha256Hex } from '@fabrika/auth-core'
+import { canonicalArtifactJson, canonicalJson, encodedArtifactJson, sha256Hex } from '@fabrika/auth-core'
 import { readContractSource } from '@fabrika/check/contract'
 import { type AccessChangeDto, type ApprovalCategory, DEFAULT_APPROVAL_CATEGORIES, gate, policyFromCategories } from '@fabrika/control-contract'
 import { uuidv7 } from '@fabrika/platform'
@@ -18,6 +18,7 @@ import { toAppEnvDto } from '../api/registry/registration'
 import { completeApprovalUseCase } from '../approval/api'
 import { snapshotDeviations } from '../approval/diff'
 import { classifyAccess as classifyWithFacts } from '../approval/diff'
+import { UNPACKED_CONTRACT_BYTES } from '../approval/packed-contract'
 import { parseClassification, type StoredClassification } from '../approval/publish'
 import {
 	AppliedMigrationsChanged,
@@ -727,33 +728,30 @@ describe('the files a snapshot may read', () => {
 		await expect(snapshotOf(padded(sizes))).rejects.toEqual(new SnapshotRefused('contract-too-large'))
 	})
 
-	test('a contract the reader accepts whose stored form would not fit its row is refused as too large', async () => {
-		// 24 000 distinct fields of 60-character names: within every reader limit, about 2 MB in the shared encoding.
+	test('a contract the reader accepts whose text is over the unpacked ceiling is refused as too large', async () => {
+		// 2 000 procedures with 700-character names, which each endpoint's id and path repeat: 1.5 MB of source.
 		const files = commitOf()
-		const schemas = Array.from({ length: 24 }, (_, index) => {
-			const fields = Array.from({ length: 1000 }, (_, field) => `\t${`f${index}_${field}_`.padEnd(60, 'x')}: z.string(),`).join('\n')
-			return `export const S${index} = z.strictObject({\n${fields}\n})\n`
-		})
-		const modules = Object.fromEntries(
-			Array.from(
-				{ length: 4 },
-				(_, module) => [`src/wide/s${module}.ts`, `import { z } from 'zod/v4'\n${schemas.slice(module * 6, module * 6 + 6).join('')}`],
-			),
-		)
-		const imports = schemas.map((_, index) => `import { S${index} } from './s${Math.floor(index / 6)}'\n`).join('')
-		const procedures = schemas.map((_, index) =>
-			`\tq${index}: r.query({ input: ById, output: S${index}, access: { action: 'notes.read', on: 'note', from: 'id' } }),`
-		)
-		const wide = `import { z } from 'zod/v4'\nimport { app } from '../app-kit'\n${imports}\nconst ById = z.strictObject({ id: z.uuid() })\n\n`
-			+ `export const wide = app.group({ callers: ['human'] }, (r) => ({\n${procedures.join('\n')}\n}))\n`
-		const contract = (files['fabrika.contract.ts'] ?? '')
-			.replace(
-				"import { notes } from './src/notes/endpoints'\n",
-				"import { notes } from './src/notes/endpoints'\nimport { wide } from './src/wide/endpoints'\n",
+		const groups = Array.from({ length: 20 }, (_, group) => `wide${group}`)
+		const modules = Object.fromEntries(groups.map((group) => {
+			const procedures = Array.from(
+				{ length: 100 },
+				(_, index) =>
+					`\t${`q${index}_`.padEnd(700, 'x')}: r.query({ input: ById, output: ById, access: { action: 'notes.read', on: 'note', from: 'id' } }),`,
 			)
-			.replace("c.rpc('/api', { notes })", "c.rpc('/api', { notes, wide })")
-		const large = { ...files, ...modules, 'src/wide/endpoints.ts': wide, 'fabrika.contract.ts': contract }
-		expect(readContractSource(new Map(Object.entries(large))).endpoints.filter((row) => row.id.startsWith('api.wide.'))).toHaveLength(24)
+			return [
+				`src/wide/${group}.ts`,
+				`import { z } from 'zod/v4'\nimport { app } from '../app-kit'\n\nconst ById = z.strictObject({ id: z.uuid() })\n\n`
+				+ `export const ${group} = app.group({ callers: ['human'] }, (r) => ({\n${procedures.join('\n')}\n}))\n`,
+			]
+		}))
+		const notes = "import { notes } from './src/notes/endpoints'\n"
+		const contract = (files['fabrika.contract.ts'] ?? '')
+			.replace(notes, notes + groups.map((group) => `import { ${group} } from './src/wide/${group}'\n`).join(''))
+			.replace("c.rpc('/api', { notes })", `c.rpc('/api', { notes, ${groups.join(', ')} })`)
+		const large = { ...files, ...modules, 'fabrika.contract.ts': contract }
+		const read = readContractSource(new Map(Object.entries(large)))
+		expect(read.endpoints.filter((row) => row.id.startsWith('api.wide'))).toHaveLength(2000)
+		expect(encodedArtifactJson(read).length).toBeGreaterThan(UNPACKED_CONTRACT_BYTES)
 		await expect(snapshotOf(large)).rejects.toEqual(new SnapshotRefused('contract-too-large'))
 	}, 60_000)
 
