@@ -155,8 +155,9 @@ for (const backend of backends) {
 		/** The test that runs, and its pass in flight. */
 		let current: { ended: boolean; pass: Promise<unknown> } | null = null
 
-		// A test that timed out goes on running. Its pass in flight ends here, and it gets no other, so it neither writes
-		// into the tables of the next test, which are the same ones on Postgres, nor moves its clock.
+		// A test that timed out goes on running. Its pass in flight ends here, and it gets no other, so its passes, where
+		// these tests spend their time, neither write into the tables of the next test, which are the same ones on Postgres,
+		// nor move its clock. Only the passes are held back: one that timed out in another wait goes on to its next pass.
 		afterEach(async () => {
 			if (current !== null) {
 				current.ended = true
