@@ -39,7 +39,7 @@ export interface RelayResult {
 	lineCount: number
 }
 
-/** The container is of another release than Control and refused the job; nothing ran. */
+/** The container is of an older release than Control and refused the job; nothing ran. */
 export class RunnerReleaseRefused extends Error {
 	constructor(readonly reason: string) {
 		super(`runner rejected /run: ${reason}`)

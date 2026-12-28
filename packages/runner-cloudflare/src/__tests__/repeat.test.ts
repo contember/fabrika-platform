@@ -29,7 +29,7 @@ const succeeded: RunnerStatus = { runId: RUN_ID, state: 'succeeded', exitCode: 0
 /** What a container of 0.9.0-dev.116 answers, word for word: it knows no `platformRelease`, and its schema is strict. */
 const DEV_116 =
 	"body is not a valid CloudflareRunnerJob: the job carries a field this runner does not know: Control runs a newer release than the runner; deploy the runner of Control's release"
-const OTHER_RELEASE = `the runner is of another release than Control: the runner is 0.9.0-dev.117, Control ${PLATFORM_RELEASE}`
+const OLDER_RUNNER = `the runner is of an older release than Control: the runner is 0.9.0-dev.117, Control ${PLATFORM_RELEASE}`
 
 const refusing = (error: string): ContainerLike => ({
 	containerFetch: async (input) => {
@@ -76,11 +76,11 @@ async function relay(containers: readonly ContainerLike[], duringWait: (objects:
 	return { result, waits, lines, persisted, opened }
 }
 
-describe('a run whose container is of another release', () => {
+describe('a run whose container is of an older release', () => {
 	test('repeats until a container of the release takes it, and its log keeps every refusal', async () => {
 		const logsWhileWaiting: string[] = []
 		const { result, waits, lines, persisted } = await relay(
-			[refusing(DEV_116), refusing(OTHER_RELEASE), accepting],
+			[refusing(DEV_116), refusing(OLDER_RUNNER), accepting],
 			(objects) => logsWhileWaiting.push(objects.get(logsKey(RUN_ID)) ?? ''),
 		)
 
@@ -89,18 +89,18 @@ describe('a run whose container is of another release', () => {
 		expect(waits).toEqual([REPEAT_INTERVAL_MS, REPEAT_INTERVAL_MS])
 		expect(lines).toHaveLength(3)
 		expect(lines[0]).toContain('Control runs a newer release than the runner')
-		expect(lines[1]).toContain(OTHER_RELEASE)
+		expect(lines[1]).toContain(OLDER_RUNNER)
 		expect(lines[2]).toBe('deployed')
 		// Whoever watches the run reads why it waits while it waits.
 		expect(logsWhileWaiting[0]).toContain('Control runs a newer release than the runner')
 	})
 
-	test('fails with the reason, having changed nothing, once the runner stayed on the other release for the whole bound', async () => {
-		const { result, waits, lines, persisted } = await relay([refusing(OTHER_RELEASE)])
+	test('fails with the reason, having changed nothing, once the runner stayed on the older release for the whole bound', async () => {
+		const { result, waits, lines, persisted } = await relay([refusing(OLDER_RUNNER)])
 
 		expect(waits.reduce((sum, ms) => sum + ms, 0)).toBe(REPEAT_FOR_MS)
 		expect(result.status).toMatchObject({ runId: RUN_ID, state: 'failed', untouched: true })
-		expect(result.status.error).toContain(OTHER_RELEASE)
+		expect(result.status.error).toContain(OLDER_RUNNER)
 		expect(persisted).toEqual(result.status)
 		expect(lines.at(-1)).toContain('nothing was deployed')
 	})

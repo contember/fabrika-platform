@@ -7,6 +7,7 @@ import {
 	parseApplicationObjects,
 	parseFileRetentionDays,
 	PROVISIONING_SECRET_NAME,
+	releaseFrom,
 } from '@fabrika/auth-core'
 import { FRAMEWORK_RELEASE_PATTERN } from '@fabrika/provider-contract'
 import { z } from 'zod'
@@ -175,9 +176,9 @@ export interface RunnerApprovedAccess {
 	 */
 	readonly checker?: string
 	/**
-	 * Control's own release (`PLATFORM_RELEASE`). A container of another release refuses the job, and the runner Worker
-	 * repeats it (`otherReleaseRefusal`). A runner older than the field refuses it too, since this object is strict.
-	 * Absent from an older Control, whose jobs a newer runner takes.
+	 * Control's own release (`PLATFORM_RELEASE`). A container of an older release refuses the job, and the runner Worker
+	 * repeats it (`olderRunnerRefusal`). A runner older than the field refuses it too, since this object is strict.
+	 * Absent from a Control older than the field.
 	 */
 	readonly platformRelease?: string
 	/**
@@ -253,19 +254,22 @@ export const runnerApprovedAccessSchema = z.object({
 
 /** What the refusals of `runnerReleaseRefusal` say. A released container answers them: never change either text. */
 const UNKNOWN_FIELD = 'the job carries a field this runner does not know'
-const OTHER_RELEASE = 'the runner is of another release than Control'
+const OLDER_RUNNER = 'the runner is of an older release than Control'
 
-/** Why a container refuses a well-formed job, or null: a job of another release could be deployed without a part this one lacks. */
-export const otherReleaseRefusal = (job: { readonly approvedAccess?: Pick<RunnerApprovedAccess, 'platformRelease'> }): string | null => {
+/**
+ * Why a container refuses a well-formed job, or null: an older runner could deploy it without a part it does not know. A
+ * newer runner takes it, because an upgrade deploys the runner before Control.
+ */
+export const olderRunnerRefusal = (job: { readonly approvedAccess?: Pick<RunnerApprovedAccess, 'platformRelease'> }): string | null => {
 	const release = job.approvedAccess?.platformRelease
-	return release === undefined || release === PLATFORM_RELEASE
+	return release === undefined || releaseFrom(PLATFORM_RELEASE, release)
 		? null
-		: `${OTHER_RELEASE}: the runner is ${PLATFORM_RELEASE}, Control ${release}`
+		: `${OLDER_RUNNER}: the runner is ${PLATFORM_RELEASE}, Control ${release}`
 }
 
 const refusalSchema = z.object({ error: z.string() })
 
-/** The refusal in a container's answer to `/run` when it is of another release than Control, or null for any other answer. */
+/** The refusal in a container's answer to `/run` when it is of an older release than Control, or null for any other answer. */
 export const runnerReleaseRefusal = (body: string): string | null => {
 	let answer: unknown
 	try {
@@ -274,7 +278,7 @@ export const runnerReleaseRefusal = (body: string): string | null => {
 		return null
 	}
 	const error = refusalSchema.safeParse(answer).data?.error ?? ''
-	const at = [UNKNOWN_FIELD, OTHER_RELEASE].map((text) => error.indexOf(text)).find((index) => index !== -1)
+	const at = [UNKNOWN_FIELD, OLDER_RUNNER].map((text) => error.indexOf(text)).find((index) => index !== -1)
 	return at === undefined ? null : error.slice(at)
 }
 

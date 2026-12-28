@@ -43,7 +43,7 @@ import type { Env } from './worker-env'
 const DISPATCHED_AT = 'dispatchedAt'
 const DRY_RUN = 'dryRun'
 const EXPORT_STATUS = 'exportStatus'
-/** Why this run's last container refused the job as one of another release. */
+/** Why this run's last container refused the job as one of an older release. */
 const REFUSAL = 'refusal'
 // Each container read of a settlement (a tick makes up to three); a wedged container must not hold a tick short of the deadline's stop.
 const SETTLEMENT_READ_MS = 10_000
@@ -85,7 +85,8 @@ export class RunnerContainer extends Container<Env> {
 				await this.ctx.storage.put(REFUSAL, refusal)
 				await this.ctx.storage.delete(DISPATCHED_AT)
 				this.deleteSchedules('backstopCheck')
-				await this.destroy()
+				// Bounded: the gate is held, and a recovery or a cancel queues behind it.
+				await withTimeout(this.destroy(), RUN_REQUEST_TIMEOUT_MS)
 			}
 			return new Response(body, { status: response.status })
 		})

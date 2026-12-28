@@ -107,8 +107,8 @@ same path as any other.
    still import the config beside the token, refuses the job ("Control runs a newer release than the runner") instead
    of running it. A runner that knows the field always builds isolated, with or without it. This also covers a run of a
    workspace branch started by hand. (The job's top level is not strict, so the marker lives in the approved access,
-   which every non-dry job carries.) For the same reason it carries Control's release: a runner's container of another
-   release refuses the job, and the run repeats until a container of that release takes it
+   which every non-dry job carries.) For the same reason it carries Control's release: a runner's container of an
+   older release refuses the job, and the run repeats for up to 10 minutes until a newer one takes it
    ([release process](../reference/release-process.md)).
 8. **Nothing the agent can edit is evaluated by the deploy.** `fabrika.contract.ts`, its schema modules and
    `src/db/tables.ts` are read by Control's static reader, which runs nothing; the deploy takes the contract and digest

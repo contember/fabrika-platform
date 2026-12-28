@@ -1,6 +1,6 @@
 // A platform upgrade replaces the runner's containers gradually, after the Workers already run the new release. A
-// container of another release than Control refuses the job before anything runs (`platformRelease`), and the run waits
-// here for one of Control's release.
+// container of an older release than Control refuses the job before anything runs (`platformRelease`), and the run waits
+// here for a new one.
 
 import type { RunLogLine } from '@fabrika/control-contract'
 import type { CloudflareRunnerJob, RunnerStatus } from '@fabrika/provider-cloudflare/runner'
@@ -8,7 +8,7 @@ import { stampDryRun } from './protocol'
 import { type ContainerLike, logsKey, type R2Like, type RelayOptions, type RelayResult, relayRun, RunnerReleaseRefused, statusKey } from './relay'
 
 export const REPEAT_INTERVAL_MS = 30_000
-/** Control awaits the run in a queue consumer, which Cloudflare ends after 15 minutes; the rest is for what precedes the run. */
+/** Control awaits the run in a queue consumer, which Cloudflare ends after 15 minutes. A run still going then is settled through `recoverRun`. */
 export const REPEAT_FOR_MS = 10 * 60_000
 
 export interface RepeatOptions extends RelayOptions {
@@ -16,7 +16,7 @@ export interface RepeatOptions extends RelayOptions {
 	sleep?: (ms: number) => Promise<void>
 }
 
-/** `relayRun`, repeated while the container is of another release. `open` answers the run's container for one attempt. */
+/** `relayRun`, repeated while the container is of an older release. `open` answers the run's container for one attempt. */
 export const relayUntilAccepted = async (
 	open: () => ContainerLike,
 	bucket: R2Like,

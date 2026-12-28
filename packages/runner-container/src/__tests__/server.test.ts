@@ -99,7 +99,7 @@ describe('runner server protocol', () => {
 		expect(commands).toEqual([])
 	})
 
-	test("a job of another release than the runner's is refused before anything runs, and one of its own or of no release is taken", async () => {
+	test('a job of a newer Control is refused before anything runs, and one of the same, an older or no named release is taken', async () => {
 		const deploy = (platformRelease?: string) => ({
 			...job,
 			dryRun: false,
@@ -111,7 +111,7 @@ describe('runner server protocol', () => {
 				...(platformRelease === undefined ? {} : { platformRelease }),
 			},
 		})
-		for (const other of ['0.8.0', '99.0.0']) {
+		for (const newer of ['99.0.0', '99.0.0-dev.1']) {
 			const commands: string[] = []
 			const env = makeEnv()
 			const server = createServer({
@@ -121,18 +121,18 @@ describe('runner server protocol', () => {
 					return env.spawn(spec, handlers)
 				},
 			})
-			const refused = await server.handle(post(deploy(other)))
+			const refused = await server.handle(post(deploy(newer)))
 			expect(refused.status).toBe(400)
 			const body = await refused.text()
 			expect(body).toContain(PLATFORM_RELEASE)
-			expect(body).toContain(other)
+			expect(body).toContain(newer)
 			// The runner Worker repeats the run on this answer alone.
-			expect(runnerReleaseRefusal(body)).toContain(other)
+			expect(runnerReleaseRefusal(body)).toContain(newer)
 			expect(server.current()).toBeUndefined()
 			expect(commands).toEqual([])
 		}
-		// A Control older than the field names no release; the runner is deployed before it.
-		for (const taken of [PLATFORM_RELEASE, undefined]) {
+		// An upgrade deploys the runner before Control, and a Control older than the field names no release.
+		for (const taken of [PLATFORM_RELEASE, '0.8.0', undefined]) {
 			expect((await createServer(makeEnv()).handle(post(deploy(taken)))).status).toBe(202)
 		}
 	})

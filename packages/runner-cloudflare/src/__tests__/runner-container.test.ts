@@ -248,18 +248,18 @@ describe('RunnerContainer dispatches a run once', () => {
 	})
 })
 
-describe('RunnerContainer whose container is of another release', () => {
+describe('RunnerContainer whose container is of an older release', () => {
 	const refusal = (error: string) => () => Response.json({ error }, { status: 400 })
-	const OTHER_RELEASE = 'the runner is of another release than Control: the runner is 0.9.0-dev.117, Control 0.9.0-dev.118'
+	const OLDER_RUNNER = 'the runner is of an older release than Control: the runner is 0.9.0-dev.117, Control 0.9.0-dev.118'
 
 	test('gives the refused job back, so the next start gets a new container and the job again', async () => {
 		const events: string[] = []
-		const { container } = await inFlightRun(events, undefined, undefined, refusal(OTHER_RELEASE))
+		const { container } = await inFlightRun(events, undefined, undefined, refusal(OLDER_RUNNER))
 		const post = () => container.deployFetch('http://container/run', { method: 'POST', body: '{}' })
 
 		const refused = await post()
 		expect(refused.status).toBe(400)
-		expect(await refused.text()).toContain(OTHER_RELEASE)
+		expect(await refused.text()).toContain(OLDER_RUNNER)
 		// The earlier backstop's deadline would otherwise stop the repeated run.
 		expect(events).toEqual([
 			'storage.put dispatchedAt',
@@ -271,11 +271,37 @@ describe('RunnerContainer whose container is of another release', () => {
 		])
 	})
 
-	test('a run that ends before a container of the release took it says why, and that it changed nothing', async () => {
-		const { container } = await inFlightRun([], undefined, undefined, refusal(OTHER_RELEASE))
+	test('the next start boots a container again and hands it the job once', async () => {
+		const answers = [refusal(OLDER_RUNNER), () => new Response(null, { status: 202 })]
+		const events: string[] = []
+		const { container } = await inFlightRun(events, undefined, undefined, () => (answers.shift() ?? refusal('no more answers'))())
+		const post = () => container.deployFetch('http://container/run', { method: 'POST', body: '{}' })
+
+		await container.startDeploy(RUN_ID, false)
+		expect((await post()).status).toBe(400)
+		events.length = 0
+		await container.startDeploy(RUN_ID, false)
+		expect((await post()).status).toBe(202)
+		expect((await post()).status).toBe(409)
+		expect(events.filter((event) => event === 'container.start' || event === 'fetch /run')).toEqual(['container.start', 'fetch /run'])
+	})
+
+	test('a run cancelled while it waits starts no other container', async () => {
+		const events: string[] = []
+		const { container } = await inFlightRun(events, undefined, undefined, refusal(OLDER_RUNNER))
 		await container.startDeploy(RUN_ID, false)
 		await container.deployFetch('http://container/run', { method: 'POST', body: '{}' })
-		expect(await container.recoverDeploy(RUN_ID)).toMatchObject({ state: 'failed', error: OTHER_RELEASE, untouched: true })
+		await container.cancelDeploy()
+		events.length = 0
+		await expect(container.startDeploy(RUN_ID, false)).rejects.toThrow('run cancelled')
+		expect(events).toEqual([])
+	})
+
+	test('a run that ends before a newer container took it says why, and that it changed nothing', async () => {
+		const { container } = await inFlightRun([], undefined, undefined, refusal(OLDER_RUNNER))
+		await container.startDeploy(RUN_ID, false)
+		await container.deployFetch('http://container/run', { method: 'POST', body: '{}' })
+		expect(await container.recoverDeploy(RUN_ID)).toMatchObject({ state: 'failed', error: OLDER_RUNNER, untouched: true })
 	})
 
 	test('any other refusal keeps the dispatch', async () => {

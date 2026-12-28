@@ -34,10 +34,10 @@ this one import.
   ADR-0086 refuses the job instead of importing the config beside the token. The job's top level is not strict; never
   move the marker there.
 - **Every job's approved access names Control's release** (`platformRelease`, `PLATFORM_RELEASE` in
-  `src/platform-release.ts`: this package's own version, which the runner's image carries too). A container of another
-  release refuses the job (`otherReleaseRefusal`), one older than the field refuses it as an unknown one, and the runner
+  `src/platform-release.ts`: this package's own version, which the runner's image carries too). A container of an older
+  release refuses the job (`olderRunnerRefusal`), one older than the field refuses it as an unknown one, and the runner
   Worker repeats the run on either answer (`runnerReleaseRefusal`). Released containers answer both texts, so never
-  change them. A job without the field comes from an older Control and is taken: the runner deploys before Control.
+  change them. A newer runner takes the job, and so is one without the field taken: the runner deploys before Control.
 - **This package OWNS `CloudflareRunnerJob` and its validator.** The Worker↔container transport
   schemas, types and endpoint constants live in `src/runner-protocol.ts`, re-exported from the oblaka-free
   `./runner` entry; `@fabrika/runner-container` owns the Bun process and

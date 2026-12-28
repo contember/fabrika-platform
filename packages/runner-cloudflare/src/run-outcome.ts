@@ -51,7 +51,7 @@ export interface RunSettlementPorts {
 	readonly dryRun: boolean
 	/** Whether this Durable Object was asked to start the run. One that was not may not be the instance that ran it. */
 	readonly received: boolean
-	/** Why the last container that got the job refused it as one of another release, or null. */
+	/** Why the last container that got the job refused it as one of an older release, or null. */
 	readonly refusal: string | null
 	readonly bucket: R2Store
 	readonly now: () => number

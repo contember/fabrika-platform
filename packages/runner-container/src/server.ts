@@ -14,7 +14,7 @@ import type { RunLogLine } from '@fabrika/control-contract'
 import {
 	cloudflareRunnerJobSchema,
 	DATABASE_EXPORT_PATH,
-	otherReleaseRefusal,
+	olderRunnerRefusal,
 	RUNNER_HEALTH_PATH,
 	RUNNER_LOGS_PATH,
 	RUNNER_PORT,
@@ -60,7 +60,7 @@ export const createServer = (env: RunnerEnv, runExport: ExportRunner): RunnerSer
 		if (!parsed.success) {
 			return json({ error: `body is not a valid CloudflareRunnerJob: ${runnerJobRefusal(parsed.error)}` }, 400)
 		}
-		const refusal = otherReleaseRefusal(parsed.data)
+		const refusal = olderRunnerRefusal(parsed.data)
 		if (refusal !== null) return json({ error: refusal }, 400)
 		const active = new Runner(parsed.data, env)
 		runner = active

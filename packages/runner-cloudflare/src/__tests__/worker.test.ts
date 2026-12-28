@@ -230,10 +230,10 @@ describe('VozkaRunner.startRun relay settlement', () => {
 	})
 })
 
-describe('VozkaRunner.startRun on a container of another release', () => {
+describe('VozkaRunner.startRun on a container of an older release', () => {
 	test('the run waits for another container instead of failing, and its log says why', async () => {
 		const logged = Promise.withResolvers<void>()
-		const refusal = 'the runner is of another release than Control: the runner is 0.9.0-dev.117, Control 0.9.0-dev.118'
+		const refusal = 'the runner is of an older release than Control: the runner is 0.9.0-dev.117, Control 0.9.0-dev.118'
 		const { worker, paths, objects } = relayHarness({ refusal, onPut: logged.resolve })
 		const ended = worker.startRun(job).then(() => 'ended', () => 'ended')
 		expect(await Promise.race([logged.promise, ended])).toBeUndefined()
