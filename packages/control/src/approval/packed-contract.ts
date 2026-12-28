@@ -1,6 +1,7 @@
 // The packed form of a stored contract, for one that fits its row neither plain nor in the shared encoding: the shared
-// encoding as canonical JSON, compressed with gzip, in base64. The approved snapshot of an environment is one text in one row, and the shared encoding still writes everything that is
-// not a schema in full for each procedure, so an application with many of them outgrows the row; that text repeats itself.
+// encoding as canonical JSON, compressed with gzip, in base64. The approved snapshot of an environment is one text in one
+// row, and the shared encoding still writes everything that is not a schema in full for each procedure, so an application
+// with many of them outgrows the row; that text repeats itself.
 
 import { type ContractArtifact, encodedArtifactJson } from '@fabrika/auth-core'
 import { gunzipSync, gzipSync } from 'node:zlib'
