@@ -262,7 +262,8 @@ main {
 	fill: #3b5297;
 }
 
-/* Shut is how the closing door rests, so with reduced motion it is shut at once. */
+/* Shut is how the closing door rests, so with reduced motion it is shut at once. The opening and the light are hidden
+   then, not only narrowed to nothing: Safari leaves a thin line of an opening that is only clipped away. */
 .door-closes .door-edge,
 .door-closes .door-opening,
 .door-closes .door-light {
@@ -270,6 +271,7 @@ main {
 }
 
 .door-closes .door-edge {
+	visibility: hidden;
 	transform: translateX(85px);
 	animation-name: door-edge-shut;
 }
@@ -280,15 +282,18 @@ main {
 }
 
 .door-closes .door-light {
+	visibility: hidden;
 	transform: scaleY(0);
 	animation-name: door-light-shut;
 }
 
 @keyframes door-edge-shut {
 	from {
+		visibility: visible;
 		transform: translateX(1px);
 	}
 	to {
+		visibility: visible;
 		transform: translateX(85px);
 	}
 }
@@ -304,9 +309,11 @@ main {
 
 @keyframes door-light-shut {
 	from {
+		visibility: visible;
 		transform: scaleY(1);
 	}
 	to {
+		visibility: visible;
 		transform: scaleY(0);
 	}
 }
