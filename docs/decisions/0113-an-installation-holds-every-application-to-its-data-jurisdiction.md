@@ -322,7 +322,8 @@ A throwaway installation of 0.9.0-dev.114 with `eu`, and two applications on it,
   needs a reason, an author and an end.
 - **Exceptions in the console.** Faster to write. Rejected: IAM and Operations deploy before Control can answer, and
   whoever deploys an application could then also excuse it.
-- **Only warn.** Rejected: a warning nobody must act on is a hint.
+- **Only warn.** Rejected: a warning nobody must act on is a hint. The end of `workers-logs` is the one exception, for the
+  reason in section 1.
 - **Refuse every old resource at once, without exceptions.** Rejected: turning the setting on would block every deploy
   of an existing installation, security fixes included, until everything moved.
 - **Let each application state it.** Rejected: the operator makes the promise, and an application could forget it.
