@@ -371,12 +371,13 @@ fails if that stops being true — it is the guard, not documentation of one.
   proxy obtains a grant. The caller is still the token in the body. `membershipKeys.issue` (admin RPC) issues a key
   for an `<app>@<env>` id only, ≤30 days, numbered after every earlier key of the id
   (`membership_transport_key_counters`), and deletes only a key numbered below `keep` or issued on top of one below it
-  (none without a known `keep`), so a concurrent issuer's key that may be recorded survives; a reconcile that takes away
-  the app's last delegated endpoint, link mount, dimension that lists its members, people of its own (`app_members`),
-  terminal (`app_terminals`) and job that declares `memberChanges` deletes its keys in the same batch (the schema holds
-  no per-endpoint list fact, so a members-declaring dimension keeps the key). One of an app that had none of them
-  deletes nothing (`dropTransportKeysStatement`): Control issues the key of a first version that uses the transport
-  before it writes what that version narrows.
+  (none without a known `keep`), so a concurrent issuer's key that may be recorded survives. Every reconcile of a whole
+  schema deletes the app's keys in its batch while the app has no use for them (`dropUnusedKeysStatements`): no delegated
+  endpoint, link mount, dimension that lists its members, people of its own (`app_members`), terminal (`app_terminals`),
+  job that finishes sign-outs and job that declares `memberChanges` (the schema holds no per-endpoint list fact, so a
+  members-declaring dimension keeps the key). What Control writes ahead of a publish says so (`?beforePublish=1`) and
+  deletes no key: Control issued the coming version's before, and that write may declare neither its job nor its use of
+  the transport.
 - **`workloads.issueKey` REVOKES ONLY A KEY NO RECORD CAN NAME ANY MORE, never by a clock.** It creates the principal on
   first use and issues a key of at most 30 days under the workload's next number (`workload_principals.key_seq`,
   incremented in the issuing batch, so issuances of one workload take turns on that row; `0055_workload_key_sequence.sql`).
