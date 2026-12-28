@@ -45,6 +45,7 @@ interface CiRun {
 	readonly conclusion: string | null
 	readonly event?: string
 	readonly head_sha?: string
+	readonly head_branch?: string
 }
 
 type Origin = () => Promise<GitHubRepository>
@@ -58,7 +59,9 @@ const github = (runs: readonly CiRun[], pushJobs: readonly object[], pullRequest
 		name: 'owner/name',
 		read: (path) => {
 			if (path.startsWith('actions/workflows/ci.yml/runs?')) {
-				return Promise.resolve({ workflow_runs: runs.map((run) => ({ event: 'push', head_sha: commit, html_url: `https://ci/${run.id}`, ...run })) })
+				return Promise.resolve({
+					workflow_runs: runs.map((run) => ({ event: 'push', head_sha: commit, head_branch: 'main', html_url: `https://ci/${run.id}`, ...run })),
+				})
 			}
 			if (path === 'actions/runs/5/jobs?per_page=100') return Promise.resolve({ jobs: wholeCi })
 			if (path.endsWith('/jobs?per_page=100')) return Promise.resolve({ jobs: pushJobs })
@@ -131,6 +134,11 @@ describe('a release tag', () => {
 
 	test("counts a push run that skipped its jobs as passed when a pull request's run passed the commit's tree", async () => {
 		await tagRelease(request(), github([passed], skippedCi, { tree: git(repository, 'rev-parse', 'HEAD^{tree}') }))
+		expect(tags()).toBe('refs/tags/v0.4.6')
+	})
+
+	test('takes a green hotfix run by its conclusion: its CI may have other jobs than this checkout', async () => {
+		await tagRelease(request(), github([{ ...passed, head_branch: 'hotfix/v0.4.6' }], wholeCi.slice(1)))
 		expect(tags()).toBe('refs/tags/v0.4.6')
 	})
 

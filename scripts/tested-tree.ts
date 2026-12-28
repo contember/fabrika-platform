@@ -70,11 +70,9 @@ const runSchema = z.object({
 })
 
 /**
- * The URL of a pull request's run in which the whole CI passed the tree, at its first attempt.
- *
- * A run can write any artifact name, so the artifact alone proves nothing: GitHub's own record must say that the run's
- * branch is in this repository, not a fork, and that its head has the tree. The artifact adds that the merge with the
- * base, which the jobs test, had the same tree.
+ * The URL of a pull request's run in which the whole CI passed the tree. Any run can write any artifact name, so GitHub's
+ * own record must place the run's branch in this repository and the tree at its head; the artifact adds that the merge
+ * with the base, which the jobs test, had the same tree.
  */
 export const passedPullRequestRun = async (repository: GitHubRepository, tree: string): Promise<string | undefined> => {
 	const name = testedTreeArtifact(tree)

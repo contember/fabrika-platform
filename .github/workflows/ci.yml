@@ -30,9 +30,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Nightly only: a push run of main that already passed this commit ran, or proved passed in its pull request, every job but the extra PostgreSQL majors, the
-  # ClamAV scan and the local stack's walk, so the nightly run then runs only those. An unanswered query counts as not
-  # passed: the nightly run then runs everything.
+  # Nightly only: when main's push run passed this commit, itself or by its pull request's run, the nightly run adds only
+  # the extra PostgreSQL majors, the ClamAV scan and the local stack's walk. An unanswered query counts as not passed: the
+  # nightly run then runs everything.
   nightly-gate:
     name: Nightly gate
     if: github.event_name == 'schedule' || inputs.nightly
@@ -92,12 +92,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/tested-tree.ts
 
-  # What the tree gate looks for. The tree is of the merge commit every job of this run checks out.
+  # What the tree gate looks for. The tree is of the merge commit every job of this run checks out. A failure only costs the
+  # skip on main.
   tested-tree:
     name: Record the tested tree
     if: github.event_name == 'pull_request' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    continue-on-error: true
     steps:
       - name: Read the tree
         id: tree

@@ -1734,6 +1734,7 @@ const ciRunsSchema = z.object({
 		id: z.number(),
 		event: z.string(),
 		head_sha: z.string(),
+		head_branch: z.string().nullable(),
 		status: z.string(),
 		conclusion: z.string().nullable(),
 		html_url: z.string(),
@@ -1752,9 +1753,8 @@ export const readOrigin = async (repository: string): Promise<GitHubRepository> 
 	gitHubRepository(githubRepository((await run(['git', 'remote', 'get-url', '--push', 'origin'], { cwd: repository })).stdout.trim()))
 
 /**
- * Refuses a commit whose newest push run of CI did not succeed, or skipped jobs that no pull request's run passed on the
- * commit's tree. A pull request's run tests a merge, not the commit, so it counts only through the tree. A re-run keeps
- * its run's id, so the highest id is the newest.
+ * Refuses a commit whose newest push run of CI did not succeed, or skipped jobs that no pull request's run passed on its
+ * tree. A re-run keeps its run's id, so the highest id is the newest.
  */
 const assertCiPassed = async (origin: GitHubRepository, commit: string, tree: string): Promise<void> => {
 	const answer = ciRunsSchema.parse(await origin.read(`actions/workflows/ci.yml/runs?event=push&head_sha=${commit}&per_page=100`))
@@ -1769,6 +1769,8 @@ const assertCiPassed = async (origin: GitHubRepository, commit: string, tree: st
 	if (newest.conclusion !== 'success') {
 		throw new Error(`CI of ${commit} ended ${newest.conclusion ?? 'without a conclusion'}: ${newest.html_url}. Tag it only once a re-run is green.`)
 	}
+	// Only main's push runs skip jobs, and an older branch's CI may have other jobs than this checkout lists.
+	if (newest.head_branch !== 'main') return
 	if (await ranWholeCi(origin, newest.id) || await passedPullRequestRun(origin, tree) !== undefined) return
 	throw new Error(
 		`CI of ${commit} did not run every job, and no pull request's run proves that they passed its tree: ${newest.html_url}. Re-run all its jobs: a re-run skips none.`,

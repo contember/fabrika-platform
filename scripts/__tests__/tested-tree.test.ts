@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { resolve } from 'node:path'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { type GitHubRepository, passedPullRequestRun, testedTreeArtifact, WHOLE_CI_JOBS } from '../tested-tree'
 
@@ -67,15 +69,36 @@ describe('a tree passed in a pull request', () => {
 	})
 })
 
-test('the gate reports no run, and does not fail, when GitHub does not answer', async () => {
-	const child = Bun.spawn([process.execPath, resolve(import.meta.dir, '..', 'tested-tree.ts')], {
-		// Without a token `gh` refuses before it sends anything.
-		env: { PATH: Bun.env['PATH'], HOME: '/nonexistent', GITHUB_REPOSITORY: 'owner/name', GITHUB_OUTPUT: '/nonexistent/output' },
-		stdout: 'pipe',
-		stderr: 'pipe',
+describe('the gate outputs no run, and does not fail', () => {
+	const gate = async (gh: string): Promise<{ readonly exitCode: number; readonly output: string; readonly stderr: string }> => {
+		const directory = await mkdtemp(join(tmpdir(), 'fabrika-tree-gate-'))
+		try {
+			await writeFile(join(directory, 'gh'), `#!/bin/sh\n${gh}\n`, { mode: 0o755 })
+			const output = join(directory, 'output')
+			await writeFile(output, '')
+			const child = Bun.spawn([process.execPath, resolve(import.meta.dir, '..', 'tested-tree.ts')], {
+				env: { PATH: `${directory}:${Bun.env['PATH']}`, GITHUB_REPOSITORY: 'owner/name', GITHUB_OUTPUT: output },
+				cwd: resolve(import.meta.dir, '..', '..'),
+				stdout: 'pipe',
+				stderr: 'pipe',
+			})
+			const [exitCode, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
+			return { exitCode, output: await readFile(output, 'utf8'), stderr }
+		} finally {
+			await rm(directory, { recursive: true, force: true })
+		}
+	}
+
+	test('without a record', async () => {
+		expect(await gate(`echo '{"artifacts":[]}'`)).toEqual({ exitCode: 0, output: '', stderr: '' })
 	})
-	expect(await child.exited).toBe(0)
-	expect(await new Response(child.stderr).text()).toContain('::warning::Could not check')
+
+	test('when GitHub does not answer', async () => {
+		const { exitCode, output, stderr } = await gate('echo "HTTP 502" >&2; exit 1')
+		expect({ exitCode, output }).toEqual({ exitCode: 0, output: '' })
+		expect(stderr).toContain('::warning::Could not check')
+		expect(stderr).toContain('HTTP 502')
+	})
 })
 
 describe('ci.yml', async () => {
@@ -85,7 +108,8 @@ describe('ci.yml', async () => {
 		if: z.string().default(''),
 		strategy: z.object({ matrix: z.object({ shard: z.array(z.number()) }) }).optional(),
 		'continue-on-error': z.boolean().default(false),
-		steps: z.array(z.object({ with: z.record(z.unknown()).optional() })),
+		outputs: z.record(z.string()).default({}),
+		steps: z.array(z.object({ id: z.string().optional(), run: z.string().optional(), with: z.record(z.unknown()).optional() })),
 	})
 	const text = await Bun.file(resolve(import.meta.dir, '..', '..', '.github/workflows/ci.yml')).text()
 	const ci = z.object({ jobs: z.record(jobSchema) }).parse(Bun.YAML.parse(text)).jobs
@@ -106,9 +130,12 @@ describe('ci.yml', async () => {
 	test('looks for a proof only for a first push run of main', () => {
 		expect(treeGate?.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1")
 		expect(treeGate?.['continue-on-error']).toBe(true)
+		expect(treeGate?.outputs).toEqual({ run: '${{ steps.gate.outputs.run }}' })
+		expect(treeGate?.steps.find((step) => step.id === 'gate')?.run).toBe('bun scripts/tested-tree.ts')
 	})
 
-	test('records the tree under the name the proof reads', () => {
+	test('records the tree of the commit the jobs check out, under the name the proof reads', () => {
+		expect(testedTree?.steps.find((step) => step.id === 'tree')?.run).toContain('"repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq .tree.sha')
 		expect(testedTree?.steps.map((step) => step.with?.['name'])).toContain(testedTreeArtifact('${{ steps.tree.outputs.tree }}'))
 	})
 
