@@ -8,11 +8,13 @@ import type { Session } from './database'
 import type { WebhookTables } from './framework-tables'
 import type { JobLeases } from './job-leases'
 import type { JobWakes } from './job-wakes'
+import type { LiveChanges } from './live-changes'
 import type { MemberStates } from './member-changes'
 import type { Notifications } from './notifications'
 import type { DataAccess } from './orm'
 import type { PushSubscriptions } from './push-subscriptions'
 import type { RequestReceipts } from './request-receipts'
+import type { SignOutRequests } from './sign-out-requests'
 import type { DataLayerRuntime, TableContext, TableProbe } from './store'
 import type { StoredFiles } from './stored-files'
 
@@ -73,6 +75,10 @@ export interface FrameworkTables {
 	readonly push: PushSubscriptions
 	/** The notifications written for people (ADR-0088 §6), which the inbox answers. */
 	readonly notifications: Notifications
+	/** The requests to end a person's sessions (ADR-0104 §6), kept until IAM decided each. */
+	readonly signOuts: SignOutRequests
+	/** What transactions wrote down of their changes for the open pages, until it is told (ADR-0106). */
+	readonly live: LiveChanges
 	/** Whose access changed, for the job that declares `memberChanges` (ADR-0111), and how far the reading of it got. */
 	readonly members: MemberStates
 }

@@ -1,9 +1,11 @@
 import type { RunLogLine } from '@fabrika/control-contract'
-import type { CloudflareRunnerJob, RunnerStatus } from '@fabrika/provider-cloudflare/runner'
+import { type CloudflareRunnerJob, PLATFORM_RELEASE, runnerReleaseRefusal, type RunnerStatus } from '@fabrika/provider-cloudflare/runner'
 import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
+import { contractDigest } from '../../../auth-core/src/endpoint-digest'
 import type { RunnerEnv, SpawnHandlers, SpawnResult, SpawnSpec } from '../runner'
 import { createServer as serverOf } from '../server'
 import { createSpawner } from '../spawn'
@@ -95,6 +97,44 @@ describe('runner server protocol', () => {
 		expect((await server.handle(post({ ...job, dryRun: false }))).status).toBe(400)
 		expect(server.current()).toBeUndefined()
 		expect(commands).toEqual([])
+	})
+
+	test('a job of a newer Control is refused before anything runs, and one of the same, an older or no named release is taken', async () => {
+		const deploy = (platformRelease?: string) => ({
+			...job,
+			dryRun: false,
+			ref: 'abcdef1234567890abcdef1234567890abcdef12',
+			approvedAccess: {
+				kind: 'contract',
+				contract: notesArtifact,
+				contractDigest: contractDigest(notesArtifact),
+				...(platformRelease === undefined ? {} : { platformRelease }),
+			},
+		})
+		for (const newer of ['99.0.0', '99.0.0-dev.1']) {
+			const commands: string[] = []
+			const env = makeEnv()
+			const server = createServer({
+				...env,
+				spawn: (spec, handlers) => {
+					commands.push(spec.command)
+					return env.spawn(spec, handlers)
+				},
+			})
+			const refused = await server.handle(post(deploy(newer)))
+			expect(refused.status).toBe(400)
+			const body = await refused.text()
+			expect(body).toContain(PLATFORM_RELEASE)
+			expect(body).toContain(newer)
+			// The runner Worker repeats the run on this answer alone.
+			expect(runnerReleaseRefusal(body)).toContain(newer)
+			expect(server.current()).toBeUndefined()
+			expect(commands).toEqual([])
+		}
+		// An upgrade deploys the runner before Control, and a Control older than the field names no release.
+		for (const taken of [PLATFORM_RELEASE, '0.8.0', undefined]) {
+			expect((await createServer(makeEnv()).handle(post(deploy(taken)))).status).toBe(202)
+		}
 	})
 
 	test('a second concurrent /run → 409', async () => {

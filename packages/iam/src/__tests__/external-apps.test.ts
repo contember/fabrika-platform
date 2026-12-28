@@ -181,6 +181,8 @@ async function setup(engine: (typeof ENGINES)[number]) {
 				agent_label: null,
 				passkey_confirmed_at: null,
 				passkey_credential_id: null,
+				named_actions: null,
+				withheld_actions: null,
 			},
 			{ token_hash: uuidv7(), redirect_uri: 'https://ops.example.net/callback', challenge: 'c', expires_at: now + 60 },
 		)

@@ -53,10 +53,12 @@ bun test src/__tests__/multipart.test.ts        # the streaming multipart reader
 bun test src/__tests__/mutation-kick.test.ts    # a mutation's ctx.kick: a run after the commit, nothing on a refusal, stopKicks (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/claim-rearm.test.ts      # a claim re-arms its job from its own eligibility, on Postgres and under the Cloudflare alarm (Postgres half needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/test-kit-due-jobs.test.ts # kit.runDueJobs: wakes due within a window run once through the alarm's scheduler (SQLite; FABRIKA_TEST_POSTGRES_URL adds Postgres)
+bun test src/__tests__/dev-kit-cron.test.ts      # devKit's cronJobs: when each is due, a run beside a kicked one (SQLite)
 bun test src/__tests__/job-mail.test.ts         # ctx.mail: the kit's stand-in, prefixed keys, the installation's and the own transport, an installation without mail, fail-closed boot (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/jobs.test.ts             # the job runner: leases, fenced writes, retries (needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/error-reports.test.ts    # what a report carries: scrubbing, frames, causes, caps; crash reports of both adapters
 bun test src/__tests__/intake.test.ts           # the intake recipe's job: each stop, bad records, batches, locks, keys (needs FABRIKA_TEST_POSTGRES_URL)
+bun test src/__tests__/request-connection.test.ts # deciding access with a caller's row, and reading a stored file, hold one connection at a time; grants and people that end while a request waits (SQLite; FABRIKA_TEST_POSTGRES_URL adds the connections)
 bun test src/__tests__/request-signal.test.ts   # ctx.signal of a request handler: a cancelled request, the budget
 bun test src/__tests__/public-egress.test.ts    # a cron job's egress: 'public': the URL rules, the installation's hosts, redirects, bounds, the resolver, pinning (the job run needs FABRIKA_TEST_POSTGRES_URL)
 bun test src/__tests__/public-egress-pinning.test.ts  # what a pinned hop relies on in Bun: Host, the certificate checked against the TLS serverName, no pooled connection (TLS half needs openssl)
@@ -102,15 +104,20 @@ src/
   cloudflare/         what @fabrika/app/cloudflare runs (ADR-0065)
     application.ts    FabrikaApplication, the environment's one Durable Object: verifies the hop, migrates its SQLite,
                       boots the application once per isolate, serves requests, the alarm and the repair tick; registerApplication
+    bound-object.ts   a named object of a bound namespace, in the environment's jurisdiction and with its location hint
     bindings.ts       the bindings the object boots with, read structurally: IAM (keys, membership, workload tokens),
                       ASSETS (a mount's index for a path that names no file), FABRIKA_CONNECT_<IMPORT>
     r2-files.ts       r2FileObjectStore: the FileObjectStore port over the FABRIKA_FILES bucket (conditional puts,
                       multipart above R2_PART_BYTES, the etag as the version)
     names.ts          the class and binding names the provider shares: FabrikaApplication, FABRIKA_APPLICATION,
                       FABRIKA_FILES, ASSETS, FABRIKA_VERSION, FabrikaService, FABRIKA_SERVICE, FabrikaServiceEgress,
-                      FABRIKA_DATABASE (the Hyperdrive binding of an application on Postgres)
+                      FABRIKA_DATABASE (the Hyperdrive binding of an application on Postgres), FabrikaLiveObject,
+                      FABRIKA_LIVE
     worker.ts         what both Cloudflare Workers share: the proxy secret, the object's name and location hint, the
                       bundled artifact's statics
+    live.ts           the hub of the live connections (ADR-0105): FabrikaLiveObject, one per environment, with hibernating
+                      sockets and its log in its own SQLite; bindingLive, the port `boot` calls it through;
+                      withLiveSocket, which gives an admitted handshake its socket in the Worker
     postgres-runtime.ts  the Postgres Worker's and job object's shared half: the isolate's boot, one postgres.js
                       client per event (connectHyperdrive), the wake notice
   cloudflare-postgres.ts  @fabrika/app/cloudflare-postgres: createPostgresContractWorker (the Worker serves every
@@ -131,6 +138,7 @@ src/
                       data step in its turn (`step`)
     export.ts         the ops operation `export` (ADR-0070 §2–§4): begin, keyset parts as fixed-size gzip members,
                       complete with the manifest; reads sqlite_schema and the PRAGMAs, never boots the application
+    dump-page.ts      one keyset page of a table for both of them, bounded by rows and by the size of their lines
     import.ts         the ops operation `import` (ADR-0070 §6): a consistent backup loaded into a fresh object step by
                       step; the import marker in KV commits with each step's rows; `begin` with `seeded` answers the
                       count, hash and stable hash of the rows the clone's migrations wrote before it changes any; a step that names
@@ -144,6 +152,16 @@ src/
   foreign/            @fabrika/app/foreign — the host of a foreign runtime that owns its database (ADR-0098 rule 7):
                       foreignHost checks the digest and variables at start, admit runs the hop checks of
                       implement/hop.ts and request-checks.ts. PLATFORM PROTOCOL: change it only additively
+  live/               the hub of the live connections (ADR-0105)
+    protocol.ts       the frames, close codes and limits, read by the page and the hub; imports neither
+    grant.ts          LiveKeys: what a page may hear about, signed for one answer; the topics as HMACs; the line's seal
+    hub.ts            LiveHub: who is connected, until when and to what; knows no provider, sends no content
+    clocks.ts         ClockWatch: says in the log that a clock is far from this one's
+    log.ts            what a page that comes back missed: ChangeLog, and MemoryChangeLog
+    line.ts           LiveLine: what the processes of one environment tell each other, sealed, and whether it carries
+    telling.ts        LiveTeller: what a transaction wrote down, told to the hub after its commit, and what others left untold
+    bun.ts            BunLive: the hub over the Bun server's own sockets
+    port.ts           LivePort: what `boot` needs of a hub
   dump-file.ts        @fabrika/app/dump — dumpSqliteFile: a SQLite file's consistent dump under the object `import`,
                       the export's own steps in one read transaction, its parts in memory (ADR-0099); Bun only.
                       dumpSqliteFileWithStoredFiles adds its stored files' keys from the same transaction
@@ -176,21 +194,30 @@ src/
     contract.ts       createClient: the typed client of a contract mount; createGroupClient over groupMount: the same
                       client of some groups of an RPC mount, from the group values alone; download, the call of an
                       attachment procedure; ResultOf, InputOf
+    answer.ts         readAnswer: an answer parsed with the page's own output schema, the fields it does not declare left out
     share.ts          shareKey: the key the share SPA's bootstrap kept
-    caller.ts         parsePageCaller: the caller document an SPA mount serves at <prefix>/__fabrika-me.json
+    caller.ts         parsePageCaller: the caller document an SPA mount serves at <prefix>/__fabrika-me.json; PagePerson:
+                      whether it names another person than before, who is shown nothing of theirs
     locale.ts         rememberSignInLocale: the language the next sign-in its proxy starts speaks (ADR-0077)
     rpc.ts            createRpcClient: the client of the { method, input } wire protocol (exported from the root)
-    error-reporting.ts  the page's uncaught errors as Sentry error events to the DSN of <prefix>/__fabrika-config.json
+    browser-config.ts   withPageConfig: <prefix>/__fabrika-config.json as the page reads it (not exported)
+    error-reporting.ts  the page's uncaught errors as Sentry error events to the DSN of that file
                       (not exported; FabrikaProvider starts it)
+    live.ts           LiveClient: the page's live connection and its 15 s clock (ADR-0105), over ports that a test replaces
+                      (not exported; FabrikaProvider and connectLive start it)
+    live-reads.ts     LiveReads: what the page shows, the grant of each answer, and which key a change has read again (ADR-0106)
+    connect-live.ts   connectLive: the same for a page with a store of its own, without React
     transport.ts      RpcError, the login bounce, reading the { result } / { error } envelope or a file
   react/              @fabrika/app/react — browser-safe; React is an optional peer dependency (ADR-0052)
     provider.tsx      FabrikaProvider: the clients by mount, the cache, the caller document, the page's error reporting
-                      (reportErrors); a procedure's input checked first
+                      (reportErrors) and its live connection (live); a procedure's input checked first
     hooks.ts          useQuery (keepPrevious: an offset list), useInfiniteQuery, useMutation, useAction, useDownload, useFetchFile,
                       useInvalidate, skip
     testing.ts        @fabrika/app/react/testing: installDom (happy-dom over Bun's web platform, no navigation),
                       type, controlByLabel, waitForText; happy-dom's registrator is an optional peer dependency
-    store.ts          the cache without React: entries by procedure and input, pages, sequence numbers, invalidation
+    live.ts           useLiveStatus
+    store.ts          the cache without React: entries by procedure and input, pages, sequence numbers, invalidation,
+                      refresh (behind the view, for the clock) and wipe (nothing read stays)
     errors.ts         FabrikaError: the union every refusal maps to; fieldError
     caller.tsx        useCaller and <Can> over the caller document
     types.ts          ProcedureInput, ProcedureResult, PagedProcedure: the types read off a client procedure
@@ -200,7 +227,7 @@ src/
                       then the wakes due within the window moved to the database's now (JobWakes.hasten, test-only),
                       then take and run for each due job; handlers keep real time, and a cron fire already run early
                       is skipped
-    proxy.ts          endpointProxy: proxy-core's verify service over contractProxyTable
+    proxy.ts          endpointProxy: proxy-core's verify service over contractProxyTable, the contract's tools at `/mcp`
     caller.ts         test callers and their grants
     terminals.ts      kitIdentifications, the kit's stand-in for IAM's identifications at a terminal: openIdentification
                       opens one, ctx.terminals inspects, asserts and cancels it under IAM's rules
@@ -232,6 +259,10 @@ src/
     caller.ts         defineApp's `caller`: its types (ctx.caller, caller: false), parseCallerDeclaration, the refusal rules
     define.ts         defineContract, the c.* kit and every type an agent meets
     attachment.ts     attachment(): an output that answers a file of rows (the rows' array schema, marked)
+    untrusted-marks.ts  the marks of an output schema as a tree beside the tool, never in its shape
+    consent-actions.ts consentActionProblems: what `consent: 'explicit'` needs for a grant to name it
+    mcp-tools.ts      mcpToolProblems: what a tool may be; the build and the artifact parser ask it alike
+    url-scalar.ts     how a URL's or a form's parameter is read by its schema; the runtime and mcp-tools ask it alike
     token.ts          token(Claims, { maxDays }) of defineApp's options, signedToken('<purpose>'), the claims types
     declaration.ts    the contract as plain data, generic over its schema type
     schema-shape.ts   a zod 4 schema of the subset → SchemaShape
@@ -247,6 +278,8 @@ src/
     builder.ts        z: the subset's factories, each returning the DataSchema node of its call, typed as zod's
     data-schema.ts    DataSchema, DataObject, DataEnum; zodOf / zodSchemaOf, the bounded cache of builds (BUILT_SCHEMAS)
     replay.ts         replayStep: one factory or method replayed against zod, the checker's refusals word for word
+    untrusted.ts      untrusted(schema, source): a text of outsiders, marked for a tool's result (ADR-0109); here, so src/schemas.ts may use it
+    untrusted-mark.ts   the mark itself: a zod check that checks nothing, so every later check carries it along
   implement/          @fabrika/app/implement — serving a contract (node:async_hooks)
     implement.ts      ContractImplementation; implement, the framework tests' handler tree (not exported)
     serve.ts          serve(contract, { database, deps }) and defineDeps: serving a kit contract
@@ -262,6 +295,7 @@ src/
     statics.ts        the SPA and link mounts' answers, shared by dispatch and the Worker (answerStatic, ADR-0065 §9)
     capability.ts     Ref, Within, createCapabilityIssuer (a mint and its CapabilityAuthority)
     membership.ts     creates, ctx.members and ctx.links: requests to IAM through IamMembership
+    sign-outs.ts      ctx.signOuts: a mutation's request to end a person's sessions, and the job that finishes it
     terminals.ts      ctx.terminals: the identifications at a terminal (ADR-0067), asked of IAM with the request's credential
     anonymous.ts      the bounded body read, the share bootstrap
     client-address.ts a public procedure's client bucket (`X-Fabrika-Client-Ip` only)
@@ -422,8 +456,8 @@ src/
   `GET <prefix>/*`, and below the root also `GET <prefix>` (row `<mount>.prefix`, `spaPrefixRowId`) under the same
   access, which answers 308 to `<prefix>/` so the bare prefix never falls through to the root SPA; both are anonymous
   (kind `public-spa`, no token) with `access: { public: true }`,
-  which takes no other key, and answers `<prefix>/__fabrika-config.json` itself with `{ dsn, release, environment, public }` (the
-  browser-safe `FABRIKA_OPERATIONS_DSN`, `FABRIKA_RELEASE` and `FABRIKA_ENVIRONMENT`, `null` when unset; `public`, present only when non-empty, the values of
+  which takes no other key, and answers `<prefix>/__fabrika-config.json` itself with `{ dsn, release, environment, live, public }` (the
+  browser-safe `FABRIKA_OPERATIONS_DSN`, `FABRIKA_RELEASE` and `FABRIKA_ENVIRONMENT`, `null` when unset; `live`, `'socket'` or `'poll'`, only on a credentialed mount of a contract with `realtime`; `public`, present only when non-empty, the values of
   every public procedure's challenge `siteKey` and of the mount's own `browserConfig` list, `browserConfigs` in `browser-config.ts`, each one
   required at boot) and nothing else of the environment, and
   `<prefix>/__fabrika-me.json` (`PAGE_CALLER_FILE`) with the caller document (`pageCallerOf` in `principal.ts`) under
@@ -453,13 +487,66 @@ src/
   principal (409 `push_subscription_taken`) and a replacement of one that was not the caller's (409
   `push_replacement_refused`) roll back. The inbox row, `POST /__fabrika/push/inbox` (`PUSH_INBOX_ROW_ID`, the same
   form, `PUSH_INBOX_LIMITS`), takes `{ endpoint }` and answers the worker's `PushInboxAnswer`: for the caller's own
-  subscription, the caller's rows of `@fabrika/db`'s `fabrika_notifications` after its cursor (at most
+  subscription, the caller's rows of `@fabrika/db`'s `fabrika_notifications` it has not read (at most
   `PUSH_INBOX_LIMITS.rows`), of which only those the caller may read now (`#mayRead`: a row about an object takes
-  `#onRef`, the `on` check; an application-wide one the action as a global grant; an undeclared action nothing); the
-  cursor moves past every row read, and `more` counts the rest, unchecked. Another principal's subscription is
+  `#onRef`, the `on` check; an application-wide one the action as a global grant; an undeclared action nothing);
+  every row read is recorded as read (`fabrika_notification_reads`), shown or not, and `more` counts the rest, unchecked. Another principal's subscription is
   deleted and answered `mine: false`, as is one the table does not hold. A notifying contract does not boot without a
   `scoped(tables)` layer. The artifact parser admits exactly those three rows field for field, and only beside
   `notifications: true` and the reserved prefix. No authored path may lie under `/__fabrika`.
+- **`realtime: true` adds the rows of the live connection and `tables.*.live`, what is told of each table (ADR-0106), and
+  nothing else** (ADR-0105, `LIVE_ROWS`). `contractDigest` leaves `live` out, as it is worked out of the policies. The handshake
+  `GET /__fabrika/live/socket` (kind `live`) and `POST /__fabrika/live/renew`, both `human` with requirement `member`.
+  It needs an SPA of signed-in people and tables. `boot` hands an admitted handshake to `BootOptions.live`; without one
+  both rows are the 503 `live_unavailable` and pages refresh by the clock. **The hub sends that a topic changed, never
+  what**: nothing a row holds may reach `HubSocket.send`. A connection ends `LIVE_LIMITS.admittedMs` after the proxy last
+  admitted it (`LiveCaller.askedAt`, from `X-Fabrika-Decided-At`, so a late or replayed renewal extends nothing), and with
+  its token at the latest; the hub asks the page to `renew` before that (`tick`), and asks the end first before every
+  frame it sends (`#tell`), since a wake-up may be late. **One call of the hub reads the clock once** and hands that `now`
+  on, and one frame reads the history once (`#take`): never ask either again in between. An answer of the row never says whether
+  another person's connection exists. `serveContract` opens a hub only with `FABRIKA_LIVE_KEYS`, and the same keys
+  decide `live` in the browser config. On Postgres its line (`live/line.ts`) takes 2 of the process's database
+  connections and the pool keeps at least 2 (`processShare`); a process with fewer than 4 runs none. It is one client for
+  the life of the process, which `Bun.SQL` brings back by itself; only one that fell silent is replaced, and never before
+  its `close` settled, so one that does not close leaves the process without a line. Every wait of the line has an end,
+  because `up` promises that changes of other processes are heard here. A 503 `live_unavailable` is no
+  failure report. A grant's `from` says since when the page was told: a topic it already hears is not told again when its
+  query is read anew.
+- **`ctx.live.close(person, { connection }?)` ends connections at once** (`implement/live-site.ts`), in every site that has
+  `ctx.notify`, a job's transaction included. It records; `beforeCommit` writes a whole person down as `-#<person>`, so
+  that the teller treats it as any loss of access and it survives a hub that is away; `Invocation.commit` opens a
+  transaction for that where the site opened none. Only the end of one connection `send` tells the hub itself after the
+  commit, once. Neither fails the site, and a job's attempt does not count the time. A job in a process of its own reaches
+  the hubs over the line, which it only sends on. **The end carries the time after the commit**, and the hub compares it with when the proxy decided the handshake (`isBefore`): what is not later by
+  `LIVE_LIMITS.clocksMs` ends or does not open, so neither the order nor a repetition of messages matters. Without
+  `realtime` a site has no `ctx.live` at all. A test reads `kit.live.closed`.
+- **`kit.live(person)` and `kit.live.audit()`** (`testing/live.ts`) open no socket and no hub: a page there is a grant and
+  what `RecordingLive` was told since its read. `live-page.test.ts` runs the real client over the kit and the real hub.
+- **A query's answer brings its page a grant** (ADR-0106, `implement/live-query.ts`), and only a page that asks for one:
+  without `Fabrika-Connection` the answer is built as before, to the byte, which a test holds. `LiveQuery` is the
+  `ReadLog` of the site's handles; `LiveAnswers.ticket` runs after the transaction, on `data.direct()`, and nothing in it may
+  fail the query. **It signs nothing unless the release's own triggers have stood since before the query began**
+  (`LiveChanges.stoodSince`): a deploy ends everybody's access once, and what its later migrations take away nobody says. **A reason why something is not told names a table, so it goes to `liveReport` (the test kit) and the log,
+  never into the ticket.** `live` of a query stays beside its site (`withLive`, `handled.ts`), outside the artifact, since it
+  decides nothing that Control approves. Whatever a site may newly read outside its handles counts as `outside` in
+  `liveOfSite`, or its page is told that it hears of everything.
+- **A site tells what it wrote after its commit** (ADR-0106, `live/telling.ts`): `LiveSite.written` reads
+  `fabrika_live_changes` as the last statement of the transaction, `send` tells the hub fingerprints, deletes the rows and
+  then asks the views (`Telling.after`: one round at a time in a process, never again about what failed; whoever asks waits
+  for the round of its own rows alone, and a job's run not at all, only its process). Every new kind of site that commits must do both. **Whoever lost access is ended before anything is
+  published**, and the answer waits for that alone (`Telling.ended`, 2 s at most), never for `told`. `LiveChange.at` is
+  taken after the commit and before the views are asked: the hub tells nothing of a change to a person whose access ended
+  since, so never take it later. **`#publish` looks for ends right before the change, with nothing awaited in between, tells every
+  one, and rejects while one cannot be told. It tells nothing either while the triggers in the database are not those of
+  this release's deploy** (`standing`, from `FABRIKA_LIVE_TRIGGERS` where the platform put them in place), and says so
+  (`FailureReports.silent`) once that lasted ten minutes: never tell a change past it, add no exception, and keep no list of
+  them elsewhere. The promise is that nobody hears of a change whose look began after their access ended.
+  `live-rule.test.ts` puts everything that writes, tells and fails in random order and asks for it after every step; a new
+  way for access to end or a change to be told belongs into it. What the teller remembers only spares work: an isolate may
+  be gone after each request. What was not told is told by the
+  next commit or the next renewal (`rest`), each batch by itself, or the hub could not leave out the one it knows. A trigger's topic may
+  name a person, so nothing of it reaches a log. **`LivePort.publish` on Bun reaches the process's own pages over the line
+  too**, or a page would hear of a change before an end that was told first.
 - **The proxy reads the contract's endpoint table**, `contractProxyTable(artifact)` from
   `@fabrika/proxy-core/manifest`; nothing else describes an application to the proxy, and
   the strict manifest parser refuses any other form (ADR-0022 rule 3).
@@ -596,21 +683,31 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **Per request, in this order** (ADR-0012 §5): proxy secret → canonical path → `planEndpoint` →
   the proxy's endpoint (`X-Fabrika-Endpoint`) → token verification with `@fabrika/jwks`'s shared verifier → caller kind →
   requirement (`satisfies`) → admission → strict input (a string or key holding U+0000, which Postgres `text` cannot
-  store, is a 400 like any other refused value; so is a path parameter holding one) → the caller's row (`ctx.caller`,
-  ADR-0079) → access form → remove the `from` field → a keyed mutation's receipt (ADR-0078) → handler → output projection → the header policy. Caller kind,
+  store, is a 400 like any other refused value; so is a path parameter holding one) → access form → the caller's row (`ctx.caller`,
+  ADR-0079; its refusal answers first, and a `creates` form comes after it) → remove the `from` field → a keyed mutation's receipt (ADR-0078) → handler → output projection → the header policy. Caller kind,
   requirement and access form are authorization; same-origin and content type are
   admission. Neither is the proxy's enforcement decision; never reorder them so that admission or input
   parsing answers a caller the requirement refused.
+- **A mark of `untrusted()` is metadata beside a tool, never part of a shape** (ADR-0109). `SchemaShape` does not hold it,
+  so the rows, an export's description, the snapshots and every comparison of shapes stay as they were. It is read only
+  from the output of a procedure that declares `mcp`, into `ContractArtifact.mcpTools`. Both forms of a schema carry it: a
+  zod schema as a check that checks nothing, a `DataSchema` as a replayed step. `McpField` (`group.ts`) refuses `mcp` in
+  the types where no agent calls; `mcpToolProblems` is the check, because Control reads contracts nobody type-checked.
 - **`ctx.caller` is the caller's row, read by the framework before the handler** (ADR-0079). `defineApp`'s
   `caller: { table, principal, missing, refuse? }` (`contract/caller.ts`, parsed by `parseCallerDeclaration`) is kept
   beside the contract (`withCaller`, `handled.ts`), never in it, and a procedure's `caller: false` beside its site
   (`withoutCaller`); `kitUnknownOptions` lets `caller` through (`RUNTIME_PROCEDURE_FIELDS`) and the static reader
   accepts both, so the artifact is the one the same contract without them compiles to. `serve` gives every RPC group
   procedure that is not public and does not opt out the declaration (`SiteHandler.caller`), and refuses `caller:
-  false` anywhere else. `dispatch` reads the row before the access form, which may ask IAM to create a scope, through
-  `@fabrika/db`'s `rowsNaming` in the invocation's transaction with the request's file binding (`implement/caller.ts`):
-  a `user` principal without a row, or with one a `refuse` rule meets, is a 403 and neither IAM nor the handler runs; two rows are `caller_ambiguous`, a rule naming a column the row lacks
-  `caller_column`; any other principal gets `null`. It decides no access and the proxy sees none of it.
+  false` anywhere else. `dispatch` decides the access form first and then
+  reads the row (`admitted`), through `@fabrika/db`'s `rowsNaming` in the invocation's transaction with the request's
+  file binding (`implement/caller.ts`). Never the other way round: each read of the access form takes a connection of its
+  own, and a request that kept one and waited for a second would wait for ever once as many of them as the pool has
+  connections ran at once (`request-connection.test.ts`). The row's refusal still answers before the access form's. Only
+  a `creates` form comes after the row, because it asks IAM to create a scope and reads no row. A `user` principal without
+  a row, or with one a `refuse` rule meets, is a 403 and neither IAM's scope nor the handler runs; two rows are
+  `caller_ambiguous`, a rule naming a column the row lacks `caller_column`; any other principal gets `null`. It decides
+  no access and the proxy sees none of it.
 - **An endpoint validates with its schema once its shape is the approved one** (`approved.ts`). Boot reads the
   bundled artifact and checks its digest, not the evaluated schemas. So the first time an endpoint takes an input or
   answers JSON, `approvedInput`/`approvedOutput` describe the schema the application evaluated and compare its
@@ -631,7 +728,8 @@ vocabulary (`packages/db/CLAUDE.md`).
   mapping the proxy applies too (`presentedBy` only adds the principal): `ptype:
   'user'` is `human`, `ptype: 'service'` is `machine`, `ptype: 'app'` is `app:<workload>`, an
   anonymous token (a share link) is `link`, and a person's token with `act` is `agent` (ADR-0090): the person's
-  `UserPrincipal` plus `ctx.agent`, and only a group that lists `agent` has `ctx.agent`. The dispatcher repeats the
+  `UserPrincipal` plus `ctx.agent` and `ctx.via` (`mcp` for a tool's call, ADR-0109: information, never a check), and only
+  a group that lists `agent` has them. The dispatcher repeats the
   proxy's scope check (`agentScopeAdmits`) after the caller check. A job or webhook token and an OAuth resource token
   are no caller. Never map a token to a caller kind anywhere else. A `human` principal's `email` is the token's
   `email` claim and nothing else (never derived from `label`); a `human` token without it is 401 (`no_mailbox`).
@@ -657,6 +755,20 @@ vocabulary (`packages/db/CLAUDE.md`).
   the Worker adapter's runtime per environment and a retried boot each have their own. Tests mint through an
   issuer of their own. Never export a runtime's mint, nor a handle on the running request beyond
   `isActiveRequest` (`capability-mint.test.ts`). The checker refuses an application import of `boot`.
+- **An action held through a relation only is refused twice when it arrives as a grant** (ADR-0103). `authorize`
+  (`request-checks.ts`) answers 403 `relation_only` before any read for an endpoint of the action, and hands every other
+  endpoint the token's entries without it, so read a caller's permissions from `Caller.perms`, never from the token again.
+  The mint has the same lock (`createCapabilityIssuer(relationActions)`): outside a job a capability of the action carries
+  a relation and no value, container, reveal or path. The contract refuses it in every place `relation-actions.ts` lists,
+  an application table among them, since a scoped endpoint reads every row of one with its own action. `testKit` keeps the
+  rule; the generated isolation cases boot `directlyHeld` of the contract (`testing/direct-holds.ts`), because each of
+  their callers holds one action in one scope.
+- **`session: 'live'` is checked in `request-checks.ts` too** (ADR-0104), after the caller kind, over the token's claims
+  (`liveSession`): 403 `session_required`. The proxy's check is the first one; this one holds where the proxy is older or
+  missing. `ctx.session` exists only in a handler of such a row, in the types (`SessionContext`) and at run time
+  (`dispatch.ts`), so a value of it is never missing by surprise. Every builder carries the field to `buildArtifact`, the
+  `defineContract` one as well, because a guard a builder drops looks declared and is not. `testKit` signs a session of
+  its own into the token of every person who is not `via: 'key'`; `leakSweep` asks each such procedure with a key.
 - **A capability's facts are frozen at mint, and every resolution is a fresh copy.**
   The chain is stored as frozen pairs, copied into a new `Map` through built-ins
   captured at load, and `resolve` returns a new frozen grant each time. Whoever
@@ -753,8 +865,10 @@ vocabulary (`packages/db/CLAUDE.md`).
   `fetchFile(api.<procedure>, input)` is the same call that saves nothing.
 - **Every handler's `ctx.signal` ends with its request** (`handlerSignal` in `bounded.ts`): the request's own signal
   (the client left, the runtime closed the connection) or `REQUEST_BUDGET_MS`, which equals `Bun.serve`'s default
-  `idleTimeout`. A procedure commits only while it is live (`request_cancelled` otherwise). A webhook delivery gets one
-  too, but commits regardless: its delivery key already decides a redelivery.
+  `idleTimeout`. A procedure commits only while it is live (`request_cancelled` otherwise). A webhook delivery's ends
+  with its time limit alone (`deadline`), and it commits regardless (`commit(null)`): its claim fences a second copy, and a rollback would make the provider
+  send the same slow work again until it gives up. A copy that finds the claim held gets 503 with `Retry-After`; only a
+  completed delivery is answered as received (`webhook-delivery.test.ts`).
 - **Output is projected, then validated:** `project` walks the output's zod schema
   and keeps the fields it declares; a union takes the first branch, in order, whose
   schema accepts the value reduced to it. The strict output schema then validates
@@ -825,6 +939,12 @@ vocabulary (`packages/db/CLAUDE.md`).
   same, so change them together. A `Ref` passed to IAM must be this request's, for the
   endpoint's own dimension and action. A webhook gets neither; a job gets `ctx.links` only as Jobs says. A directory
   does not need the transport to boot: without one only its `list()` and `get()` calls answer 503.
+- **`ctx.signOuts` ends sessions once per request** (ADR-0104 §6, `implement/sign-outs.ts`). `start` writes the framework's row
+  (`@fabrika/db`'s `sign-out-requests.ts`) in the invocation's transaction and asks IAM with the caller's token for two
+  seconds; anything but an answer is `pending`. `finish` reads whom the request names from that row, never from the job's
+  code, asks with the job's token and settles the row under the job's fence. The rules over `signsOut` are one module,
+  `contract/sign-outs.ts`, asked by `build.ts` and `artifact-schema.ts` alike: `session: 'live'`, the action of
+  `members.signOut`, a job that finishes, and no such job where nothing starts. `packages/check`'s reader and `boot.ts` (no membership transport) follow it.
 - **A link procedure re-reads the object's chain on every request** and answers 404 when
   it differs from the chain the key was issued for, so a link stops working once its
   object moves. It admits only a key of its own mount.
@@ -956,11 +1076,11 @@ vocabulary (`packages/db/CLAUDE.md`).
   key. The credential is asked before the key is recorded, so GitHub redelivers a delivery
   that could not run. Never verify the signature after parsing.
 - **Replay protection keys on authenticated content only**: the delivery key is
-  `sha256(bindingId ‖ raw body)`, kept per binding for `WEBHOOK_REPLAY_RETENTION_MS`
+  the SHA-256 of the binding id, the id the scheme signs (if any) and the raw body, kept per binding for `WEBHOOK_REPLAY_RETENTION_MS`
   (30 days). `X-GitHub-Delivery` is unsigned, the caller's word: it decides nothing and reaches no log line. A redelivery of one event therefore has the same key and is ignored.
 - **A webhook handler is at-least-once, and a delivery is recoverable.** The key is claimed before the handler runs,
   outside its transaction, under a lease of the handler's time limit plus `WEBHOOK_CLAIM_GRACE_MS`; a copy that finds
-  the claim held is answered as received at once, without waiting. The handler's transaction completes the claim
+  the claim held is told to come back at once, without waiting. The handler's transaction completes the claim
   (clears the lease, fenced by it) right before it commits, so the work and the completion commit together. A failure
   gives the claim back, so the provider's redelivery runs it again; a crash before the commit leaves the claim to expire,
   and the next redelivery takes it over. A completion that finds its claim taken over fails the delivery
@@ -1095,8 +1215,8 @@ vocabulary (`packages/db/CLAUDE.md`).
   JSON loses or changes into one the schema refuses (`undefined`) is the `step_output_unencodable` fault, and on every
   runtime the relay gets the parsed-back value, whose text (`StepOutcome.body`) is the answer, serialized once. The
   commit passes the step's absolute deadline (`Deadline.at`, `Invocation.commit`'s optional `deadlineAt`), so a step
-  whose synchronous work kept its abort timer from firing rolls back (`request_cancelled`); ordinary procedures pass
-  none yet. The check runs before the commit is requested, so past it the outcome can still be unknown on every
+  whose synchronous work kept its abort timer from firing rolls back (`request_cancelled`); an
+  ordinary procedure passes its own (`request-deadline.test.ts`). The check runs before the commit is requested, so past it the outcome can still be unknown on every
   runtime (a lost commit acknowledgement; on Cloudflare a lost answer, or a deadline the object's frozen clock could
   not see, since a deployed Worker's clock moves only on I/O). `ctx.run` makes one attempt and never retries; a step
   that writes must be safe to run again, its write keyed on something the caller repeats (an id in its input), as a
@@ -1145,9 +1265,14 @@ vocabulary (`packages/db/CLAUDE.md`).
   and the sweep decides from the database, past `FILE_PENDING_GRACE_MS`. Never write an object without a row first.
   On SQLite there is one database, so a put inside a handler's enclosure writes its pending row in that transaction and
   it rolls back with it: the work records each object it wrote (`FileWork.wrote`), and a known rollback deletes an
-  object whose row is gone (`writtenKey`). A commit the maintenance fence refused (`MaintenanceFenceError`) is a known
+  object whose row is gone (`writtenKey`). A commit refused past the request's time or by the maintenance fence (`MaintenanceFenceError`) is a known
   rollback. An incoming file is staged before the enclosure opens, so its pending row commits on its own; such a put's
   object has no durable intent until its commit, and an eviction before it leaks the bytes.
+- **A file's state is read in the transaction the work holds** (`StoredFileSite.read`: the invocation's, or `tx.files` of
+  a job; a job's `ctx.files` is outside its transaction like its `ctx.db`), or on a connection of its own before one is open; the handler may open it meanwhile, so `Invocation.read` orders the two. Never read a file's state
+  on a second connection beside an open transaction: as many such requests at once as the pool has connections wait for
+  each other for ever (`request-connection.test.ts`). The mark of a replaced object is still written there, because the
+  409 it comes with rolls the transaction back (backlog 339).
 - **Every answer of a file output carries the file treatment**, denials and errors included: `ContractRuntime.fetch`
   chooses it by the planned endpoint's row, and a file is a `FileDownload`, never a `Response`, so no handler or store
   can set its headers. Keep the treatment equal to ADR-0022's. Only a kind declared `inline: true` shows a non-image
@@ -1191,8 +1316,8 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **A file without a verdict is retried, alone, with backoff** (`deferScan`, `SCAN_LIMITS.maxAttempts`): the batch
   takes the due files that waited longest first (`dueSince`, across every scanning kind) and scans a file that
   failed before on its own, so neither old failures nor a busy kind starve anything. Installation failures (no scanner;
-  missing, stale or unusable signatures) count no try. A killed scanner only makes its files wait (`#waitUncounted`):
-  a rejection deletes the object, so a failure known to be the installation's never leads to one. A timeout still counts.
+  missing, stale or unusable signatures) count no try. A scanner that was killed
+  or could not write its temporary files only makes its files wait (`#waitUncounted`): a rejection deletes the object, so a failure known to be the installation's never leads to one. A timeout still counts.
 - **A verdict is written only under the scan job's lease.** `StoredFiles.promote`, `reject`, `deferScan` and `postponeScan`
   refuse to run without a fence and are one conditional update each (still quarantined, same digest), so a pass that lost its lease or timed out, or a file removed meanwhile, changes nothing. The scan job is
   a framework job of `bindJobs` (`FrameworkJob`): a reserved name with `-`, which no `c.cron` name can take, no handler
@@ -1200,7 +1325,9 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **The scanner comes from the runtime adapter.** `runContractJob` passes `clamscanScanner()` (ClamAV on `PATH`), which
   runs with only `PATH` in its environment, its own limits alerting (`--alert-exceeds-max`, `--alert-encrypted`), and
   `--fail-if-cvd-older-than=3`; one deadline covers opening and writing the objects, the run and the cleanup, and no
-  scanner is spawned once it passed. `clamscanVerdicts` reads only an exact `<path>: OK` as clean. `boot` without a
+  scanner is spawned once it passed. `clamscanVerdicts` reads only an exact `<path>: OK` as clean, and none once stderr reports a
+  failed temporary file, after which clamscan may still answer OK; `--tempdir` is the batch directory. Every write of
+  the batch is awaited: Bun reports a full disk to no other caller, and a cut file would come back clean. `boot` without a
   scanner still serves: the scan job reports `scanner_missing` and leaves every file quarantined.
 
 ## Who lost access
@@ -1241,6 +1368,12 @@ vocabulary (`packages/db/CLAUDE.md`).
 - **An answer is parsed with the procedure's output schema** before the caller sees
   it. The tree's type is tied to the value by one structural check (`coversTree`),
   not a cast.
+- **A page built before the release that answers it reads the answer without the fields it does not know**
+  (`client/answer.ts`, `client-newer-server.test.ts`): it deletes them from its own decoded value, then the strict schema
+  judges the rest, so it is never loosened. In a plain `z.union` it deletes nothing: no rule that picks a branch there
+  (the first that accepts the reduced value, as the server's `project` does, or the one whose literals match) keeps a new
+  branch or a new enum value refused. One pass, no strict parse before it, which costs more than the whole reading; no
+  value of an answer reaches a zod error map.
 - **A key client sends no cookie** (`credentials: 'omit'`): a request presents one
   credential. A link mount's client requires its key. In a browser (`location` set) a
   client with a key refuses a `baseUrl` of another origin; a script names its target.
@@ -1411,7 +1544,11 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   variables, an older deploy); its `scheduled` sends the repair tick there with the `scheduledTime`. Without
   `FABRIKA_PROXY_SECRET` or the binding it forwards nothing. Every stub it asks for, ops included, carries
   `FABRIKA_APPLICATION_LOCATION_HINT` as `locationHint` when it names a hint `parseApplicationLocationHint` knows, and
-  none otherwise; Cloudflare reads it only when it creates the object. Its `fetch` first records the proxy's
+  none otherwise; Cloudflare reads it only when it creates the object. With `FABRIKA_APPLICATION_JURISDICTION` it sends no hint and asks
+  for the stub in that data jurisdiction (`cloudflare/jurisdiction.ts`, ADR-0113), the private service's too, and every
+  object class refuses to start in another one than the variable says. A value it does not know throws: the same name
+  is another, empty object in each jurisdiction, so never fall back to the plain namespace. Absent, as from an older
+  platform and locally, means none. Its `fetch` first records the proxy's
   `X-Request-Id` on its trace (`recordRequestId`), which the proxy records on its own, so the two traces of one request
   share the attribute.
 - **The Worker answers a relay row itself; the object only runs its steps** (ADR-0100, `cloudflare/relay.ts`). On a
@@ -1480,7 +1617,8 @@ object directly over `bunSqliteStorage` (the IAM binding, the assets, the crash 
   reconciled from its own ledger rows (none `rolled_back`, all `committed`, else `diverged`, which only marks it).
   With files pending it puts a new record (id, the `FABRIKA_VERSION` binding's id or `null`, the bookmark, the files)
   by a conditional put, applies every pending file of both bundles in one `transactionSync` that ends in
-  `PRAGMA foreign_key_check` (`planSqliteMigrations`), puts the outcome, and puts `booted` before the first ordinary
+  `PRAGMA foreign_key_check` (`planSqliteMigrations`, which also brings the live triggers to the contract of the release that
+  boots; a boot where only those differ writes no record), puts the outcome, and puts `booted` before the first ordinary
   event. A failed first put migrates nothing (`record_unwritable`, 503 to traffic); any later put that fails or
   conflicts admits nothing, and the next event reads the record and the ledger again, so it never migrates twice.
   `migrate` acknowledges with the record, or answers the 422 `migration_failed`. A boot that fails elsewhere (the module,

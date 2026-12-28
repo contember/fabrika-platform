@@ -13,7 +13,7 @@ const Window = z.strictObject({ workspaceId: z.string(), limit: z.int().min(1).m
 export const NoteWindow = z.strictObject({ items: z.array(Note), total: z.int() })
 const NotesFile = attachment({ format: 'csv', filename: 'notes.csv', row: z.strictObject({ title: z.string() }), maxBytes: 10_000 })
 
-export const contract = defineContract({
+const words = {
 	app: 'notes',
 	dimensions: { workspace: {}, note: { in: 'workspace' } },
 	actions: { 'notes.read': 'Read notes', 'notes.write': 'Write notes' },
@@ -21,7 +21,9 @@ export const contract = defineContract({
 		editor: { grants: ['notes.read', 'notes.write'], member: { scope: 'workspace', assignableBy: ['editor'] } },
 		reader: { grants: ['notes.read'], member: { scope: 'workspace', assignableBy: ['editor'] } },
 	},
-}, (c) => ({
+} as const
+
+export const contract = defineContract(words, (c) => ({
 	api: c.rpc('/api', { callers: ['human'] }, {
 		notes: {
 			list: c.query({ input: ListNotes, output: NotePage, access: { action: 'notes.read', in: 'workspace', from: 'workspaceId' } }),
@@ -39,3 +41,6 @@ export const contract = defineContract({
 	}),
 	site: c.spa('/', { dir: 'dist/site', access: { member: true } }),
 }))
+
+/** The same application, whose pages learn of changes. */
+export const liveContract = defineContract({ ...words, realtime: true }, () => contract.surface)

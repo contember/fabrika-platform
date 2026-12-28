@@ -102,13 +102,16 @@ async function requireAdministered(admin: PeopleAdministrator, app: string): Pro
 
 /**
  * The application's global roles the administrator may give and take: declared by the application (never a custom
- * policy or a built-in), not a membership role, and granting nothing the administrator lacks globally there.
+ * policy or a built-in), not a membership role, and granting nothing the administrator lacks globally there, but the
+ * actions held through a relation only, which the role alone gives nobody (`delegatedActions`).
  */
 async function grantableRoles(admin: PeopleAdministrator, administered: AdministeredApp): Promise<RoleRow[]> {
-	const roles = await admin.services.repositories.appSchema.listRolesByOrigin(administered.app, 'app')
+	const { appSchema } = admin.services.repositories
+	const roles = await appSchema.listRolesByOrigin(administered.app, 'app')
+	const relationActions = await appSchema.listRelationActions(administered.app)
 	return roles.filter((role) =>
 		role.member_scope === null && !Object.hasOwn(BUILTIN_ROLES, role.role_key)
-		&& delegatedActions(role).every((action) => permits(administered.permissions, action))
+		&& delegatedActions(role, relationActions).every((action) => permits(administered.permissions, action))
 	)
 }
 
@@ -196,8 +199,8 @@ export async function grantAppRole(ctx: IamAppContext, input: GrantAppRoleReques
 	const contract = await contractGrantProblem(appSchema, administered.app, { roleKey: role.role_key, permissions: null, scopeType: null }, false)
 	if (contract !== null) return fail(400, contract)
 	try {
-		// S8: the grant ends no later than the administrator's own grants of `manage` and of every action the role carries.
-		const carried = [administered.people.manage, ...delegatedActions(role)].map(
+		// S8: the grant ends no later than the administrator's own grants of `manage` and of every action giving the role takes.
+		const carried = [administered.people.manage, ...delegatedActions(role, await appSchema.listRelationActions(administered.app))].map(
 			(action): PermissionEntry => ({ action, scope: null, source: 'grant' }),
 		)
 		const expiresAt = authorityDeadline(administered, carried, unixNow())

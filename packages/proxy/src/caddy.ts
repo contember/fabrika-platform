@@ -22,6 +22,7 @@ import {
 	FABRIKA_COOKIE_PREFIX,
 	FABRIKA_HOP_HEADERS,
 	IAM_PROXY_SECRET_VARIABLE,
+	MCP_PATH,
 	PROXY_SECRET_HEADER,
 	proxySecretVariable,
 	SESSION_COOKIE,
@@ -40,11 +41,14 @@ import {
 	FORWARDED_METHOD_HEADER,
 	FORWARDED_URI_HEADER,
 	LOGIN_REDIRECT_PARAM,
+	MCP_SERVICE_PATH,
 	OAUTH_METADATA_VERIFY_PATH,
 	PAGE_CONTENT_TYPE,
 	PREFLIGHT_HEADER,
+	PROXY_ASSERTED_HEADERS,
 	PROXY_TOKEN_HEADER,
 	REQUEST_ID_HEADER,
+	servesMcp,
 	UNTRUSTED_FORWARD_HEADERS,
 } from '@fabrika/proxy-core'
 import type { InstallationBrand } from '@fabrika/proxy-core/brand'
@@ -404,7 +408,8 @@ function proxySecretVariableOf(app: ProxyApp, platformProxy: boolean): string | 
  *   2. `reverse_proxy` to the auth service — the `forward_auth` expansion. Before it, one terminal route
  *      per `oauthResources` entry, and one for an application that admits `agent` (its origin's, ADR-0090), sends
  *      its RFC 9728 metadata path to the auth service's metadata endpoint and returns that answer as-is, so the app
- *      never sees it. Caddy's `path` matcher is
+ *      never sees it. An application whose tools the proxy serves has one more, `/mcp` (ADR-0109): the auth service
+ *      gets the request with its method and body and dials the application itself, once per call. Caddy's `path` matcher is
  *      case-insensitive; the auth service compares host and raw path exactly and 404s anything else.
  *   3. `reverse_proxy` to the app. Reached only when step 2 answered 2xx; it strips every
  *      `__Host-px_*` cookie on that upstream hop, except IAM's login cookie on its owning route. For a
@@ -479,6 +484,9 @@ function appRoute(app: ProxyApp, authUpstream: string, ownsIamSession: boolean, 
 					handle: [authRequest(app, authUpstream, OAUTH_METADATA_VERIFY_PATH)],
 					terminal: true,
 				})),
+				...(servesMcp(app)
+					? [{ match: [{ path: [MCP_PATH] }], handle: [toService(app, authUpstream, { uri: MCP_SERVICE_PATH })], terminal: true } satisfies CaddyRoute]
+					: []),
 				{ handle: [forwardAuth(app, authUpstream)] },
 				...(isApplicationEntry(app) ? contractUpstream(app, policy, upstream) : [{ handle: [upstream()] }]),
 			],
@@ -569,6 +577,26 @@ const DISPOSITION_TYPE = '^[^;]*'
 const INFORMATIONAL_WITHOUT_HEADERS: CaddyHeadersHandler = { handler: 'headers', response: { require: { status_code: [1] }, delete: ['*'] } }
 
 /**
+ * The live connection's row (ADR-0105), recognised as a download is. Its answer is a `101`, a 1xx whose headers are the
+ * handshake, so it is the one informational answer that keeps them; `reverse_proxy` hands the connection over before
+ * its own response operations (v2.10.2), so a deferred handler gives it the policy. On every other row a `101` loses its
+ * headers with the rest, and no client takes it for a connection.
+ */
+function liveRoute(app: ContractProxyApp, policy: HeaderPolicy, upstream: (response: CaddyHeaderOps) => CaddyReverseProxyHandler): CaddyRoute[] {
+	const rows = app.endpoints.filter((row) => row.kind === 'live').map((row) => `${row.id}@*`)
+	const answer: CaddyHeaderOps = { set: headerValues(policy), delete: removedHeaders(app) }
+	return rows.length === 0 ? [] : [{
+		match: [{ header: { [ENDPOINT_HEADER]: rows } }],
+		terminal: true,
+		handle: [
+			{ handler: 'headers', response: { require: { status_code: [100, 102, 103] }, delete: ['*'] } },
+			{ handler: 'headers', response: { require: { status_code: [101] }, ...answer } },
+			upstream(answer),
+		],
+	}]
+}
+
+/**
  * Step 3 of a contract app. A download endpoint is recognised by the `X-Fabrika-Endpoint` the decision asserted
  * (step 1 deleted the client's), so no path is matched here. Its answer gets the file treatment: the upstream's
  * disposition type becomes `attachment` with its parameters kept, an absent one is added, and only an inert image
@@ -619,7 +647,7 @@ function contractUpstream(
 			upstream({ set: headerValues(policy), delete: removedHeaders(app) }),
 		],
 	}
-	return [...cacheRoutes(app), ...[...byInline].map(download), answer]
+	return [...liveRoute(app, policy, upstream), ...cacheRoutes(app), ...[...byInline].map(download), answer]
 }
 
 /**
@@ -792,12 +820,6 @@ function connectionNominationPattern(): string {
 }
 
 /**
- * The headers the auth service asserts to the app, copied back from a 2xx auth response after step 1 deleted the
- * client's own. A gate app never gets the endpoint or the delegation header.
- */
-const PROXY_ASSERTED_HEADERS = [PROXY_TOKEN_HEADER, REQUEST_ID_HEADER, ENDPOINT_HEADER, DELEGATION_HEADER]
-
-/**
  * A contract app's anonymous endpoint mints no token, and the proxy forwards no `px_` key it read nothing from
  * (ADR-0022 rule 3). An allow without a token is exactly that case, so the key header goes, unless the decision marked
  * it as a webhook's own credential to pass on; the session cookie is stripped on every upstream hop anyway. One `vars`
@@ -835,12 +857,17 @@ function mintedInPlaceOfCredential(): CaddyRoute {
 
 /** A subrequest to the auth service describing the original request; without `handle_response` its answer is the response. */
 function authRequest(app: ProxyApp, authUpstream: string, path: string): CaddyReverseProxyHandler {
+	return toService(app, authUpstream, { method: 'GET', uri: path })
+}
+
+/** The request itself to the auth service at `uri`, with its body, and with its method unless `method` replaces it. */
+function toService(app: ProxyApp, authUpstream: string, { method, uri }: { method?: string; uri: string }): CaddyReverseProxyHandler {
 	return {
 		handler: 'reverse_proxy',
 		upstreams: [{ dial: authUpstream }],
 		// The route already knows which app it fronts — pin it rather than have the auth service
 		// re-derive it from a header the client can influence.
-		rewrite: { method: 'GET', uri: `${path}?${APP_QUERY_PARAM}=${encodeURIComponent(app.id)}` },
+		rewrite: { ...(method === undefined ? {} : { method }), uri: `${uri}?${APP_QUERY_PARAM}=${encodeURIComponent(app.id)}` },
 		headers: {
 			request: {
 				set: {
@@ -903,7 +930,9 @@ function logFieldFilters(): Record<string, CaddyLogFilter> {
  *     so nothing else in this file would ever contribute it;
  *   - `?state=…`, an OAuth capability that must never reach request or redirect logs;
  *   - `?redirect=…`, the login bounce's return URL. It is not itself a credential, it is a carrier:
- *     the whole original URL is percent-encoded into it, so a `px_` token in it is still caught.
+ *     the whole original URL is percent-encoded into it, so a `px_` token in it is still caught;
+ *   - `?hd=…`, no credential: Google's name of the organization a person signs in from, which IAM sends to the provider
+ *     and the provider sends back. IAM logs no claim of a person's token, so the proxy in front of it does not either.
  *
  * Every entry reads a key only as a bearer, never from the URL, so the pattern depends on no manifest.
  */
@@ -913,6 +942,7 @@ export function uriRedactionPattern(): string {
 		`[?&]${escapeRe2(AUTH_CODE_PARAM)}=[^&]*`,
 		`[?&]state=[^&]*`,
 		`[?&]${escapeRe2(LOGIN_REDIRECT_PARAM)}=[^&]*`,
+		`[?&]hd=[^&]*`,
 	].join('|')
 }
 

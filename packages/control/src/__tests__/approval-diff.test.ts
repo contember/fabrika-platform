@@ -1,6 +1,6 @@
 // The conservative access diff (ADR-0050 §3): each kind of change, its outcome and its plain-language line.
 
-import type { TablePolicyArtifact } from '@fabrika/auth-core'
+import type { LiveStreamArtifact, TablePolicyArtifact } from '@fabrika/auth-core'
 import { ContractError, readContractSource } from '@fabrika/check/contract'
 import { describe, expect, test } from 'bun:test'
 import { probePaths } from '../approval/diff'
@@ -342,6 +342,204 @@ describe('classifyAccess', () => {
 		expect(classifyAccess(terminal, kiosk).outcome).toBe('no-widening')
 	})
 
+	const realtime = edited("app: 'notes',", "app: 'notes',\n\trealtime: true,")
+	const told = (person: string | null = null, more: readonly LiveStreamArtifact[] = []): Readonly<Record<string, TablePolicyArtifact>> => ({
+		notes: {
+			...NOTES_TABLE,
+			live: {
+				key: 'id',
+				nodes: [],
+				person,
+				version: null,
+				streams: [{ name: 'notes', when: null, columns: ['id'], kind: 'rows', readers: null }, ...more],
+			},
+		},
+	})
+
+	test('a live connection widens with its own line beside its two rows, and dropping it narrows (ADR-0105)', () => {
+		const live = snapshot(realtime, told())
+		expect(live.contract?.realtime).toBe(true)
+		expect(classifyAccess(snapshot(), live)).toEqual({
+			outcome: 'widening',
+			changes: [
+				{
+					effect: 'widens',
+					line: "A signed-in person's open page holds a live connection (`/__fabrika/live`) and hears when something it shows changed, never what",
+				},
+				{
+					effect: 'neutral',
+					line:
+						'The deploy puts triggers in the database that write down which tables changed. A Postgres application goes back to framework release 0.9.0-dev.115 or older only after a deploy without `realtime`, which takes them away',
+				},
+				{ effect: 'widens', line: 'New endpoint `__fabrika.live.renew` (POST /__fabrika/live/renew) for human callers who are members' },
+				{ effect: 'widens', line: 'New endpoint `__fabrika.live.socket` (GET /__fabrika/live/socket) for human callers who are members' },
+				{ effect: 'narrows', line: 'Reserved prefix `/__fabrika/live` is added' },
+			],
+		})
+		expect(classifyAccess(live, snapshot()).changes).toContainEqual({
+			effect: 'narrows',
+			line: "People's open pages no longer hold a live connection",
+		})
+	})
+
+	test('who hears of a table is said where it is not everybody who reads it, and a step to more people widens (ADR-0106)', () => {
+		const said = (from: AccessSnapshot, to: AccessSnapshot) => classifyAccess(from, to).changes.filter((change) => change.line.includes('`notes`'))
+		const [silent, everybody, author, editor] = [{ notes: NOTES_TABLE }, told(), told('author'), told('editor')].map((tables) =>
+			snapshot(realtime, tables)
+		)
+		if (silent === undefined || everybody === undefined || author === undefined || editor === undefined) throw new Error('four snapshots')
+		const alone = (column: string) => `A change of a row of \`notes\` with \`${column}\` filled is told to that person alone`
+
+		expect(said(snapshot(), silent)).toEqual([{ effect: 'neutral', line: 'No open page hears that `notes` changed' }])
+		expect(said(snapshot(), author)).toEqual([{ effect: 'neutral', line: alone('author') }])
+		expect(said(everybody, silent)).toEqual([{ effect: 'narrows', line: 'No open page hears that `notes` changed' }])
+		expect(said(everybody, author)).toEqual([{ effect: 'narrows', line: alone('author') }])
+		expect(said(author, editor)).toEqual([{ effect: 'widens', line: alone('editor') }])
+		expect(said(author, everybody)).toEqual([
+			{
+				effect: 'widens',
+				line: 'A change of a row of `notes` with `author` filled is told to everybody who may read the row, not to that person alone',
+			},
+		])
+		expect(said(silent, everybody)).toEqual([{ effect: 'widens', line: 'An open page hears that a row of `notes` it may read changed' }])
+		expect([said(silent, silent), said(author, author), said(author, snapshot())]).toEqual([[], [], []])
+	})
+
+	test('a table that only says who lost access is one nobody hears of, and no longer saying it widens (ADR-0106)', () => {
+		const access = [{ person: 'who', through: null, when: null, columns: ['workspace_id'], expires: null }]
+		const { notes } = told()
+		if (notes?.live === undefined) throw new Error('notes is told')
+		const giving = (streams: readonly LiveStreamArtifact[], gives = access) =>
+			snapshot(realtime, {
+				notes: { ...notes, live: { key: 'id', nodes: [], person: null, version: null, streams, ...(gives.length === 0 ? {} : { access: gives }) } },
+			})
+		const said = (from: AccessSnapshot, to: AccessSnapshot) => classifyAccess(from, to).changes.filter((change) => change.line.includes('`notes`'))
+		const [quiet, loud, silent] = [giving([]), giving(notes.live.streams), snapshot(realtime, { notes: NOTES_TABLE })]
+		const kept = {
+			effect: 'widens' as const,
+			line: 'Whoever loses access by a row of `notes` hears of changes on an open page until what it read expires',
+		}
+
+		expect(said(snapshot(), quiet)).toEqual([{ effect: 'neutral', line: 'No open page hears that `notes` changed' }])
+		expect([said(silent, quiet), said(quiet, silent)]).toEqual([[], [kept]])
+		expect(said(loud, quiet)).toEqual([{ effect: 'narrows', line: 'No open page hears that `notes` changed' }])
+		expect(said(quiet, loud)).toEqual([{ effect: 'widens', line: 'An open page hears that a row of `notes` it may read changed' }])
+		expect([said(snapshot(realtime, told()), loud), said(loud, giving(notes.live.streams, []))]).toEqual([[], [kept]])
+	})
+
+	test('a loss of access that a row still tells in part widens by the part it no longer tells (ADR-0106)', () => {
+		const { notes } = told()
+		if (notes?.live === undefined) throw new Error('notes is told')
+		const { live } = notes
+		interface Rule {
+			readonly columns?: readonly string[]
+			readonly state?: string
+			readonly person?: string
+		}
+		const related = edited("app: 'notes',", "app: 'notes',\n\trealtime: true,\n\trelations: { works: { dimension: 'workspace' } },")
+		const giving = (rules: readonly Rule[], confers?: TablePolicyArtifact['confers']) =>
+			snapshot(confers === undefined ? realtime : related, {
+				notes: {
+					...notes,
+					...(confers === undefined ? {} : { confers }),
+					live: rules.length === 0 ? live : {
+						...live,
+						access: rules.map(({ columns = [], state, person = 'who' }) => ({
+							person,
+							through: null,
+							when: state === undefined ? null : { state: { eq: state } },
+							columns,
+							expires: null,
+						})),
+					},
+				},
+			})
+		const lost = (from: AccessSnapshot, to: AccessSnapshot) =>
+			classifyAccess(from, to).changes.filter(({ line }) => line.startsWith('Whoever loses')).map(({ effect, line }) => [effect, line])
+		const line = (by: string) => ['widens', `Whoever loses access by ${by} hears of changes on an open page until what it read expires`]
+		const both = giving([{ columns: ['role', 'scope'], state: 'active' }])
+
+		expect(lost(both, giving([{ columns: ['role'], state: 'active' }]))).toEqual([line('a change of `scope` in a row of `notes`')])
+		expect(lost(both, giving([{ columns: ['role', 'scope'], state: 'here' }]))).toEqual([
+			line('a row of `notes` that stops to have `{"state":{"eq":"active"}}`'),
+		])
+		expect(lost(both, giving([{ columns: ['role', 'scope'], state: 'active', person: 'other' }]))).toHaveLength(1)
+		expect(lost(giving([{}, { person: 'other' }]), giving([{ person: 'other' }]))).toEqual([line('a row of `notes`')])
+		// More of it is no loss, however many rules say it.
+		expect(lost(both, giving([{ columns: ['role', 'scope', 'until'], state: 'active' }]))).toEqual([])
+		expect(lost(both, giving([{ columns: ['role'], state: 'active' }, { columns: ['scope'], state: 'active' }]))).toEqual([])
+		// What a relation says of its row changes with the relation, which has its own line.
+		const works = { works: { principal: 'who', node: 'workspace_id', expires: null, assign: null } }
+		expect(lost(giving([{ columns: ['workspace_id'] }], works), giving([]))).toEqual([])
+		expect(lost(giving([{ columns: ['workspace_id'] }, { columns: ['role'] }], works), giving([{ columns: ['workspace_id'] }], works))).toEqual([
+			line('a change of `role` in a row of `notes`'),
+		])
+	})
+
+	test('what is told to people who may not read the table widens as it grows, and a view each write asks is said (ADR-0106)', () => {
+		const shows = (columns: readonly string[], state = 'out') =>
+			snapshot(realtime, told(null, [{ name: 'notes.published', when: { state: { eq: state } }, columns, kind: 'published', readers: null }]))
+		const said = (from: AccessSnapshot, to: AccessSnapshot) => classifyAccess(from, to).changes.filter((change) => change.line.includes('`notes`'))
+		const line = (columns: string, state = 'out') =>
+			`An open page hears that ${columns} of a row with \`{"state":{"eq":"${state}"}}\` of \`notes\` changed, also where its reader may not read the table`
+		const none = snapshot(realtime, told())
+
+		expect(said(none, shows(['title']))).toEqual([{ effect: 'widens', line: line('`title`') }])
+		expect(said(shows(['title']), shows(['body', 'title']))).toEqual([{ effect: 'widens', line: line('`body`, `title`') }])
+		expect(said(shows(['body', 'title']), shows(['title']))).toEqual([{ effect: 'narrows', line: line('`title`') }])
+		expect(said(shows(['title']), shows(['title'], 'draft'))).toEqual([{ effect: 'widens', line: line('`title`', 'draft') }])
+		expect(said(shows(['title']), none)).toEqual([
+			{ effect: 'narrows', line: 'An open page whose reader may not read `notes` no longer hears that what the application shows of it changed' },
+		])
+		expect(said(shows(['title']), shows(['title']))).toEqual([])
+
+		const readers = { view: 'note_readers', row: 'note', principal: 'who' }
+		const asks = (...views: readonly (typeof readers & { readonly of?: string })[]) =>
+			snapshot(
+				realtime,
+				told(
+					null,
+					views.map(({ of, ...readers }, index) => ({
+						name: `notes%reads${index}`,
+						when: of === undefined ? null : { state: { eq: of } },
+						columns: ['id'],
+						kind: 'rows',
+						readers,
+					})),
+				),
+			)
+		const asking = asks(readers)
+		expect(said(none, asking)).toEqual([
+			{
+				effect: 'widens',
+				line:
+					'An open page of whoever view `note_readers` lists in `who` for `note` hears at once that a row of `notes` changed; the view is asked after each write',
+			},
+		])
+		// The people of another column of the same view are others.
+		expect(said(asking, asks(readers, { ...readers, principal: 'editor' }))).toEqual([
+			{
+				effect: 'widens',
+				line:
+					'An open page of whoever view `note_readers` lists in `editor` for `note` hears at once that a row of `notes` changed; the view is asked after each write',
+			},
+		])
+		// So is the news of rows that another relation over the same view does not show.
+		const some = asks({ ...readers, of: 'out' })
+		const rows = 'a row with `{"state":{"eq":"out"}}` of `notes`'
+		expect(said(some, asks({ ...readers, of: 'out' }, readers))).toEqual(said(none, asking))
+		expect(said(some, asking).map(({ effect }) => effect).sort()).toEqual(['narrows', 'widens'])
+		expect(said(none, some)).toEqual([{
+			effect: 'widens',
+			line:
+				`An open page of whoever view \`note_readers\` lists in \`who\` for \`note\` hears at once that ${rows} changed; the view is asked after each write`,
+		}])
+		expect(said(asking, none)).toEqual([{
+			effect: 'narrows',
+			line: 'An open page of whoever view `note_readers` lists in `who` for `note` asks by the clock whether a row of `notes` changed',
+		}])
+	})
+
 	test('the member directory an endpoint reads is recorded: an approval before it was recorded widens, labels for closer review', () => {
 		const members = "workspace: { creator: 'owner', members: { manage: 'notes.delete', list: 'notes.read' } }"
 		const listed = snapshot(edited("workspace: { creator: 'owner' }", members))
@@ -547,9 +745,61 @@ describe('classifyAccess compares output shapes', () => {
 		const secret = 'z.strictObject({ title: z.string(), secret: z.string() })'
 		const reordered = classifyAccess(output(`${plain}, ${secret}`), output(`${secret}, ${plain}`))
 		expect(reordered.outcome).toBe('widening')
-		expect(reordered.changes).toEqual([{ effect: 'widens', line: expect.stringMatching(/^Endpoint `api.get` output changes from /) }])
+		expect(reordered.changes).toEqual([{ effect: 'widens', line: 'Endpoint `api.get` output tries its options in another order' }])
 		expect(classifyAccess(output(`${plain}, ${secret}`), output(secret)).outcome).toBe('widening')
 		expect(classifyAccess(output(`${plain}, ${secret}`), output(plain)).outcome).toBe('widening')
+	})
+
+	test('a change inside a union names each differing path: the option by its literals, else by its position', () => {
+		const output = (branches: string) => snapshot(edited('output: Note', `output: z.union([${branches}])`))
+		const done = `z.strictObject({ kind: z.literal('done'), note: z.strictObject({ id: z.uuid() }) })`
+		const wider = `z.strictObject({ kind: z.literal('done'), note: z.strictObject({ id: z.string(), body: z.string() }) })`
+		const failed = `z.strictObject({ kind: z.literal('failed'), reason: z.string() })`
+		expect(lines(output(`${done}, ${failed}`), output(`${wider}, z.string()`))).toEqual([
+			'Endpoint `api.get` output `(kind: "done").note` gains field `body`',
+			'Endpoint `api.get` output `(kind: "done").note.id` format changes from `uuid` to `null`',
+			'Endpoint `api.get` output loses option `(kind: "failed")` `{ kind: "failed", reason: string }` (any change inside a union counts as widening)',
+			'Endpoint `api.get` output gains option `(option 2)` `string`',
+		])
+		expect(lines(output(done), output(`${failed}, ${done}`))).toEqual([
+			'Endpoint `api.get` output gains option `(kind: "failed")` `{ kind: "failed", reason: string }`',
+		])
+	})
+
+	test('an option whose literals change is still compared field by field, and options that share literals keep their position', () => {
+		const output = (branches: string) => snapshot(edited('output: Note', `output: z.union([${branches}])`))
+		const before = `z.strictObject({ kind: z.literal('a'), note: z.strictObject({ id: z.uuid() }) })`
+		const after = `z.strictObject({ kind: z.enum(['a', 'b']), v: z.literal(2), note: z.strictObject({ id: z.uuid(), secret: z.string() }) })`
+		expect(lines(output(`${before}, z.string()`), output(`${after}, z.string()`))).toEqual([
+			'Endpoint `api.get` output `(kind: "a").kind` admits `b`',
+			'Endpoint `api.get` output `(kind: "a").note` gains field `secret`',
+			'Endpoint `api.get` output `(kind: "a")` gains field `v`',
+		])
+		const twin = (field: string) => `z.strictObject({ ok: z.literal(true), ${field} })`
+		expect(
+			lines(output(`${twin('a: z.string()')}, ${twin('b: z.string()')}`), output(`${twin('a: z.string()')}, ${twin('b: z.string(), c: z.string()')}`)),
+		)
+			.toEqual(['Endpoint `api.get` output `(option 2, ok: true)` gains field `c`'])
+	})
+
+	test('every change of a record or a tuple widens and names its path; a value of another kind shows both types whole', () => {
+		const output = (schema: string) => snapshot(edited('output: Note', `output: z.strictObject({ value: ${schema} })`))
+		const record = (value: string) => output(`z.record(z.string(), z.strictObject({ ${value} }))`)
+		expect(classifyAccess(record('a: z.string(), b: z.string()'), record('a: z.string()')).changes).toEqual([
+			{ effect: 'widens', line: 'Endpoint `api.get` output `value[value]` loses field `b` (any change inside a record counts as widening)' },
+		])
+		expect(lines(output('z.tuple([z.string(), z.int()])'), output('z.tuple([z.string(), z.number()])'))).toEqual([
+			'Endpoint `api.get` output `value[1]` admits non-integers',
+		])
+		expect(lines(output('z.tuple([z.boolean()])'), output('z.tuple([z.string(), z.int()], z.strictObject({ secret: z.string() }))'))).toEqual([
+			'Endpoint `api.get` output `value[0]` changes from `boolean` to `string`',
+			'Endpoint `api.get` output `value` gains item `[1]` `integer`',
+			'Endpoint `api.get` output `value` admits any number of further items `{ secret: string }`',
+		])
+		const item = (field: string) => `z.strictObject({ a: z.strictObject({ id: z.uuid()${field} }) })`
+		expect(lines(output(`z.array(${item('')})`), output(`z.record(z.string(), ${item(', secret: z.string().optional()')})`))).toEqual([
+			'Endpoint `api.get` output `value` changes from `{ a: { id: uuid } }[]` to `{ [string]: { a: { id: uuid, secret?: string } } }`',
+		])
 	})
 
 	test('an output default its own schema refuses is refused, since the endpoint would emit a value the shape does not admit', () => {

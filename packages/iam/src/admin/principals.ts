@@ -1,6 +1,7 @@
 import {
 	type CursorList,
 	ERASE_AFTER_DISABLED_SECONDS,
+	IAM_FEATURES,
 	type InviteRequest,
 	type ListPrincipalsInput,
 	type MeDto,
@@ -10,6 +11,7 @@ import {
 	type PrincipalListItem,
 	type UpdatePrincipalInput,
 } from '@fabrika/iam-contract'
+import { openMailSignIns } from '../auth'
 import { issuedKeysReach } from '../credentials-gate'
 import { type PrincipalRow, principalStatus } from '../db'
 import { normalizeEmailIdentity } from '../email-identity'
@@ -17,6 +19,7 @@ import { resolvePermissionsAt } from '../resolve'
 import { heldReach } from './api-keys'
 import { listRolesUseCase } from './app-schema'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
+import { emailSignInState, requireEmailSignInFor } from './email-sign-in'
 import { grantAuthorLabels, toGrantDtos } from './grant-support'
 import { cursorOf, normalizeLimit } from './pagination'
 import { canManagePrincipal, managesApp, requireActableTarget, requireInvitableMailbox } from './user-admin'
@@ -40,6 +43,7 @@ export function me(c: AdminContext): MeDto {
 		type: c.admin.type,
 		label: c.admin.label ?? c.admin.id,
 		permissions: c.admin.permissions,
+		features: IAM_FEATURES,
 	}
 	return me
 }
@@ -133,6 +137,7 @@ export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInp
 					? 'disabled'
 					: passwordAccount?.state ?? 'disabled',
 			},
+			email: { state: emailSignInState(c.services, row), permitted: row.email_sign_in_at !== null },
 		},
 	}
 	return detail
@@ -147,15 +152,24 @@ export async function invitePrincipalUseCase(c: AdminContext, input: InviteReque
 	if (existing.status !== 'missing') {
 		return fail(409, 'a user with this email already exists')
 	}
+	const affiliation = input.affiliation ?? 'internal'
+	const emailSignIn = input.emailSignIn === true
+	if (emailSignIn) requireEmailSignInFor(c, affiliation)
 	let principal: PrincipalRow
 	try {
 		// The mailbox is what identifies the human; the spelling the admin typed survives as the label.
-		const affiliation = input.affiliation ?? 'internal'
 		principal = await c.services.repositories.principals.inviteUser(
 			normalizedEmail,
 			email,
-			(principalId) => adminEvent(c, { action: 'iam.principal.invite', resourceType: 'principal', resourceId: principalId, metadata: { affiliation } }),
+			(principalId) =>
+				adminEvent(c, {
+					action: 'iam.principal.invite',
+					resourceType: 'principal',
+					resourceId: principalId,
+					metadata: { affiliation, ...(emailSignIn ? { emailSignIn } : {}) },
+				}),
 			affiliation,
+			emailSignIn,
 		)
 	} catch (cause) {
 		if ((await c.services.repositories.passwords.lookupActionUser(normalizedEmail)).status !== 'missing') {
@@ -175,10 +189,15 @@ export async function updatePrincipalUseCase(c: AdminContext, input: UpdatePrinc
 	await requireActableTarget(c, row)
 	// Recorded only when it changes something: disabling a disabled principal is not a change.
 	if (disabled) {
-		await c.services.repositories.principals.disablePrincipal(
-			id,
-			adminEvent(c, { action: 'iam.principal.disable', resourceType: 'principal', resourceId: id }),
-		)
+		const { principals, audit } = c.services.repositories
+		if (row.disabled_at === null) {
+			const disabling = audit.writer.changed(
+				[await openMailSignIns(c.services, row), ...principals.disablePrincipalChanges(id)],
+				adminEvent(c, { action: 'iam.principal.disable', resourceType: 'principal', resourceId: id }),
+			)
+			// The lock first, so the disabling sees every mail opened until then, and none of them signs the person in after it.
+			await audit.commit([...principals.lockStatements(id), ...disabling.statements])
+		}
 	} else {
 		// Re-enabling gives back what a key holds, a workload's being what the schema declares at its own environment, and
 		// what every key the principal issued for others holds (no more than its issuer covers); disabling narrows and is

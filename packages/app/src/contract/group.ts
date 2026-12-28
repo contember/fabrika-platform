@@ -15,9 +15,12 @@ import type {
 	KickContext,
 	KitTypes,
 	LinkContext,
+	LiveOfGroup,
 	NotifyOf,
 	PublicContext,
 	ServicesContext,
+	SessionContext,
+	SignOutsContext,
 	SqlMode,
 	TokensContext,
 	WebhooksContext,
@@ -42,6 +45,7 @@ import type {
 	SchemaInput,
 	SchemaOutput,
 } from './define'
+import type { LiveField } from './live'
 import type { WithClaims } from './token'
 
 /** Fields a builder sets itself: a definition that carries one does not type-check. */
@@ -91,6 +95,7 @@ type OneLiteral<Is> = string extends Is ? Unavailable<"issues names one link mou
 type NoKick = {
 	readonly kicks?: Unavailable<'a query kicks no job: declare kicks on a mutation'>
 	readonly binds?: Unavailable<'a query binds no webhook: declare binds on a mutation'>
+	readonly signsOut?: Unavailable<'a query signs nobody out: declare signsOut on a mutation'>
 }
 
 /** `binds` names one webhook, as a literal. */
@@ -181,6 +186,33 @@ export type AdmissionOption<Acc> = [Acc] extends [PublicAccess] ? {
 		readonly rate?: { readonly perCaller?: Bucket; readonly perEndpoint?: Bucket }
 	}
 
+/**
+ * `session: 'live'` (ADR-0104): the procedure answers only a person signed in to a browser at IAM, never the person's own
+ * `px_` key, and its handler reads the session as `ctx.session`. Only a procedure of a group only people call takes it.
+ * Inferred from its optional field and then required, so an option that may be absent declares nothing `ctx.session` reads.
+ */
+export type SessionField<Caller extends RpcCaller, Acc, Se> = [Acc] extends [PublicAccess]
+	? { readonly session?: Unavailable<'anyone calls a public procedure without signing in: remove session'> }
+	: [Exclude<Caller, 'human'>] extends [never] ? { readonly session?: Se } & ([Se] extends [never] ? unknown : { readonly session: Se })
+	: { readonly session?: Unavailable<"a live session belongs to a group only people call: app.group({ callers: ['human'] }, …)"> }
+
+/**
+ * `signsOut` (ADR-0104 §6): a mutation with `session: 'live'` ends its caller's own sessions in the whole installation
+ * (`'self'`), or another of the application's people's (`'members'`), under `access: { action: <members.signOut>, app: true }`.
+ * Inferred from the optional field and then required, like a declared field.
+ */
+export type SignsOutField<K extends KitTypes, Acc, Se, So> =
+	& { readonly signsOut?: So }
+	& ([So] extends [never] ? unknown : { readonly signsOut: So & NoInfer<SignsOutCheck<K, Acc, Se, So>> })
+
+type SignsOutCheck<K extends KitTypes, Acc, Se, So> = [Se] extends [never]
+	? Unavailable<"signing a person out needs session: 'live' on the same mutation: a key never does">
+	: [So] extends ['members']
+		? K['members'] extends { readonly signOut: infer A extends string } ? Acc extends { readonly action: A; readonly app: true } ? unknown
+			: Unavailable<`signing another person out needs access: { action: '${A}', app: true }`>
+		: Unavailable<"the vocabulary names no action that signs another person out: members: { manage, list, signOut: '<action>' }">
+	: unknown
+
 /** A procedure's bounds: its body in bytes (64 KiB by default, at most 1 MiB) and its handler's time (10 s, at most 60 s). */
 export interface LimitsOption {
 	readonly maxBytes?: number
@@ -211,13 +243,21 @@ export type ProcedureContext<
 	Sg = never,
 	Co = never,
 	Sv = never,
+	Se = never,
+	So = never,
 > =
 	& ([Acc] extends [PublicAccess] ? PublicContext<K, Kind, Acts[number]>
-		: EndpointContext<K, Caller, Kind, CheckedAccess<Acc>, D> & WebhooksContext<Bs> & CallerContext<K['caller'], Caller, Co>)
+		:
+			& EndpointContext<K, Caller, Kind, CheckedAccess<Acc>, D>
+			& WebhooksContext<Bs>
+			& CallerContext<K['caller'], Caller, Co>
+			& SessionContext<Se>
+			& SignOutsContext<So>)
 	& ServicesContext<Sv>
 	& KickContext<Ks>
 	& TokensContext<K, Sg>
 	& NotifyOf<K, Kind>
+	& LiveOfGroup<K, Kind, [Acc] extends [PublicAccess] ? true : false>
 
 /** A group without callers holds public procedures only; any other group may hold both. */
 export type GroupAccess<Caller extends RpcCaller, Acc> = [Caller] extends [never] ? PublicAccess : Acc | PublicAccess
@@ -245,6 +285,28 @@ type HttpField<Q, Acc> = { readonly http?: HttpOption<Q & NoInfer<NotLoose<Q>>> 
  * the application keeps its URL. It lies outside every mount's prefix and under no `/__fabrika`.
  */
 export type OwnPathOption<Acc> = [Acc] extends [PublicAccess] ? { readonly path?: `/${string}` } : unknown
+
+/** A query as a tool an agent calls: the name and the description a model reads. */
+export interface McpQueryTool {
+	/** Lowercase letters, digits and `_`, such as `tasks_list`; one tool per name. */
+	readonly name: string
+	/** What the tool does and when to use it, at most 1024 characters. The approval of a deploy shows all of it. */
+	readonly description: string
+}
+
+/** A mutation as a tool. The two hints decide nothing: a client may ask its user before a destructive call. */
+export interface McpMutationTool extends McpQueryTool {
+	/** It may overwrite or remove what is there; `true` unless declared otherwise. */
+	readonly destructive?: boolean
+	/** Repeated with the same input it changes nothing more; `false` unless declared otherwise. */
+	readonly idempotent?: boolean
+}
+
+/** `mcp`: the procedure as a tool of the application's MCP server (ADR-0109), for a group that admits `agent`. */
+export type McpField<Caller extends RpcCaller, Acc, Tool> = [Acc] extends [PublicAccess]
+	? { readonly mcp?: Unavailable<'a public procedure is no tool: an agent calls as the person who approved it'> }
+	: 'agent' extends Caller ? { readonly mcp?: Tool }
+	: { readonly mcp?: Unavailable<"no agent calls this group: a tool needs callers: ['human', 'agent']"> }
 
 /** The last member of a union, in the order the compiler holds it. */
 type LastOf<U> = (U extends unknown ? (member: () => U) => void : never) extends (member: infer I) => void ? I extends () => infer L ? L : never
@@ -329,6 +391,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		const Sg extends readonly string[] = never,
 		const Co extends false = never,
 		const Sv extends readonly string[] = never,
+		const Se extends 'live' = never,
 	>(
 		def:
 			& EndpointDef<I, O, Acc, S, U, Cn, Is, K['index']>
@@ -338,6 +401,9 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 			& SignsField<Sg, keyof K['tokens'] & string>
 			& EgressField
 			& ServicesField<Sv, Acc>
+			& McpField<Caller, Acc, McpQueryTool>
+			& SessionField<Caller, Acc, Se>
+			& LiveField<K['realtime'], 'query', [Acc] extends [PublicAccess] ? true : false, K['tables']>
 			& CallerOptOutField<K['caller'], [Acc] extends [PublicAccess] ? true : false, Co>,
 	): EndpointBuilder<
 		'query',
@@ -345,7 +411,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		O,
 		Acc,
 		Declared<S, U, Cn, Is>,
-		ProcedureContext<K, Caller, 'query', Acc, Acts, Declared<S, U, Cn, Is>, never, never, Sg, Co, Sv>,
+		ProcedureContext<K, Caller, 'query', Acc, Acts, Declared<S, U, Cn, Is>, never, never, Sg, Co, Sv, Se>,
 		QueryArgs<Q, K['tokens']>,
 		K['tokens']
 	>
@@ -364,6 +430,8 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		const Sg extends readonly string[] = never,
 		const Co extends false = never,
 		const Sv extends readonly string[] = never,
+		const Se extends 'live' = never,
+		const So extends 'self' | 'members' = never,
 	>(
 		def:
 			& EndpointDef<I, O, Acc, S, U, Cn, Is, K['index']>
@@ -374,6 +442,10 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 			& SignsField<Sg, keyof K['tokens'] & string>
 			& EgressField
 			& ServicesField<Sv, Acc>
+			& McpField<Caller, Acc, McpMutationTool>
+			& SessionField<Caller, Acc, Se>
+			& SignsOutField<K, Acc, Se, So>
+			& LiveField<K['realtime'], 'mutation', [Acc] extends [PublicAccess] ? true : false, K['tables']>
 			& CallerOptOutField<K['caller'], [Acc] extends [PublicAccess] ? true : false, Co>,
 	): EndpointBuilder<
 		'mutation',
@@ -381,7 +453,7 @@ export interface GroupKit<K extends KitTypes, Caller extends RpcCaller> {
 		O,
 		Acc,
 		Declared<S, U, Cn, Is>,
-		ProcedureContext<K, Caller, 'mutation', Acc, Acts, Declared<S, U, Cn, Is>, Ks, Bs, Sg, Co, Sv>,
+		ProcedureContext<K, Caller, 'mutation', Acc, Acts, Declared<S, U, Cn, Is>, Ks, Bs, Sg, Co, Sv, Se, So>,
 		QueryArgs<Q, K['tokens']>,
 		K['tokens']
 	>

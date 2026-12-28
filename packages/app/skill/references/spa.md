@@ -6,14 +6,15 @@ write a DOM element builder, a router, a cache or a component set of your own: w
 from the kit's components and the theme's tokens in the application's own stylesheet. `app-setup.md` shows the
 dependencies, `tsconfig.json` (`"jsx": "react-jsx"`) and `build-web.ts`.
 
-| Module                       | Holds                                                                                                                                                                     |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@fabrika/app/client`        | `createClient(contract, 'api')`: one function per procedure, its answer parsed by the output schema                                                                       |
-| `@fabrika/app/client`        | `createGroupClient(groupMount<typeof contract>()('api', { app, prefix }), { tasks })`: some groups; not for the hooks                                                     |
-| `@fabrika/app/react`         | `FabrikaProvider`, `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload`, `useFetchFile`, `useInvalidate`, `skip`, `useCaller`, `Can`, `FabrikaError` |
-| `@fabrika/app/react/testing` | `installDom`, `type`, `controlByLabel`, `waitForText`: a screen test's DOM and typing                                                                                     |
-| `@fabrika/ui`                | the components below, `createRouter`, and `@fabrika/ui/styles.css`                                                                                                        |
-| `@fabrika/ui/challenge`      | `Challenge`: the ALTCHA widget of a public procedure's challenge, at `challengeUrl(api.<procedure>)`; needs the `altcha` package (`public-intake.md`)                     |
+| Module                       | Holds                                                                                                                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@fabrika/app/client`        | `createClient(contract, 'api')`: one function per procedure, its answer parsed by the output schema                                                                                        |
+| `@fabrika/app/client`        | `createGroupClient(groupMount<typeof contract>()('api', { app, prefix }), { tasks })`: some groups; not for the hooks                                                                      |
+| `@fabrika/app/client`        | `connectLive({ spa, refresh, wipe, drop })`: a page's live updates over a store of its own; the hooks need no call (`realtime` below)                                                      |
+| `@fabrika/app/react`         | `FabrikaProvider`, `useQuery`, `useInfiniteQuery`, `useMutation`, `useAction`, `useDownload`, `useFetchFile`, `useInvalidate`, `skip`, `useCaller`, `Can`, `useLiveStatus`, `FabrikaError` |
+| `@fabrika/app/react/testing` | `installDom`, `type`, `controlByLabel`, `waitForText`: a screen test's DOM and typing                                                                                                      |
+| `@fabrika/ui`                | the components below, `createRouter`, and `@fabrika/ui/styles.css`                                                                                                                         |
+| `@fabrika/ui/challenge`      | `Challenge`: the ALTCHA widget of a public procedure's challenge, at `challengeUrl(api.<procedure>)`; needs the `altcha` package (`public-intake.md`)                                      |
 
 ## The provider and the routes
 
@@ -291,7 +292,8 @@ export function shown(error: FabrikaError | null): FormErrorLike | null {
 	if (error === null) return null
 	if (error.kind === 'conflict') {
 		return {
-			message: 'Someone changed this task meanwhile. Check it and save again.',
+			message:
+				'Someone changed this task meanwhile, so nothing was saved. Keep what you need of your text, then open the form again.',
 		}
 	}
 	if (error.kind === 'forbidden') {
@@ -314,7 +316,11 @@ export function EditTask(
 	},
 ) {
 	const edit = useMutation(api.tasks.edit)
-	const form = useForm(TaskForm, { title: task.title, dueOn: task.dueOn ?? '' })
+	const form = useForm(
+		TaskForm,
+		{ title: task.title, dueOn: task.dueOn ?? '' },
+		{ version: task.version },
+	)
 	const close = () => {
 		edit.reset()
 		onClose()
@@ -329,7 +335,7 @@ export function EditTask(
 			onSubmit={async (values) => {
 				const outcome = await edit.mutate({
 					id: task.id,
-					expectVersion: task.version,
+					expectVersion: form.version,
 					...values,
 				})
 				if (outcome.ok) close()
@@ -353,10 +359,7 @@ export function EditTask(
 - `mutate(input)` never throws: it answers `{ ok: true, data }` or `{ ok: false, error }`, and the hook keeps
   `status`, `pending`, `data` and `error`. It first checks the input with the procedure's own schema: a refused input
   is a `validation` error with its field paths, and nothing is sent.
-- After a success, and after a `conflict`, it refetches what its group shows (`api.tasks` for `api.tasks.edit`). A
-  `useForm` whose initial values change starts over from them, so after a conflict the dialog shows the current row,
-  and the next save sends the current `expectVersion`. A plain `Form` that edits a versioned row is keyed by its
-  version (`key={task.version}`) for the same reason.
+- After a success, and after a `conflict`, it refetches what its group shows (`api.tasks` for `api.tasks.edit`).
   `useMutation(api.comments.add, { invalidates: [api.comments, api.tasks.get] })` names other procedures or groups;
   `invalidates: []` refetches nothing. `useInvalidate()(api.tasks)` refetches on demand.
 - `FabrikaError` is one union for every refusal: `unauthenticated` (`loginUrl`: the client made with `bounceOnAuth`
@@ -368,6 +371,14 @@ export function EditTask(
   `null`, a number's text into a number), with messages a person reads. `<Field label="Title" {...form.field('title')}>`
   binds one text field (an `Input`, `DateInput`, `Textarea` or `Select`) and shows its message; `form.set(name, value)`
   sets any other value.
+- **A form that edits a versioned row says its version and saves over the one it holds**: `useForm(schema, initial,
+  { version: task.version })`, then `expectVersion: form.version`. The row may change under an open form at any moment. A
+  form nobody edited then starts over from it; an edited one keeps the typed text and its old `form.version`, so the save
+  ends in a `conflict` the person sees, and so does every later one until they start again: a `FormDialog` does when it
+  opens, any other form when `form.reset()` is called (after a success, and from a button beside the conflict). Never
+  send `task.version` with what was typed: that writes over a change the person never saw. Never key a form by the
+  version: it is mounted anew, and the text is gone. Without `version` a form starts over whenever its initial values
+  change, also when it was edited.
 - `FormDialog` is the dialog of one form: its title, the fields, Cancel and the submit button (`submitLabel`, `Save` by
   default). Submitting checks the values with the schema and calls `onSubmit` with its output only when they pass; the
   first refused field takes the focus. While `onSubmit` runs the button spins and the dialog stays open; each time it
@@ -486,6 +497,61 @@ export function ProjectTasks(
   refused (`forbidden`).
 - A filter goes into the query's input (the server filters, the cache keys by it) when the procedure takes it, as
   `status` and `title` above; filter loaded rows in the page only for what the procedure does not take.
+
+## What other people change: `realtime`
+
+A page shows what it read until something reads it again. With `realtime: true` in `defineVocabulary({ … })`, beside
+`roles`, the pages of a signed-in SPA keep up on their own; the screens do not change. The contract needs an SPA of
+signed-in people (`access: { member: true }`) and tables. It is a change the approver sees.
+
+- What somebody else changes is on the page within about a second: it reads those queries again whose answer the change
+  concerns. What nobody can tell it of it reads every 15 s while the person looks at it, and everything where there is no
+  connection. A view renders again only when the answer differs. Never write a `setInterval` over `refetch`. A read
+  that is refused because the person may not, or because the row is gone, empties the view; any other refusal leaves
+  `data` beside `error`, so show `data` where there is some.
+- A query declares nothing for it, with one exception. What it reads by `ctx.sql`, a view or a service the framework does
+  not see, so name the tables: `r.query({ …, sql: 'read', live: { reads: ['invoices'] } })`, every one of them: a table
+  you leave out, a file that waits for its scan and another application are left to the clock. It widens nothing; the
+  policies still say whose changes the caller hears of. `live: false` leaves a query to the clock, right for a report that
+  nobody watches. Beside `sql` one of the two is required (`live_reads_missing`).
+- Run the tests and read what the kit prints: `'api.board.list' is not live all the way, so its page asks again every
+  15 s: invoices: …` names the table and the reason, and `kit.live.polls` has them all. Fix the ones on a screen people
+  watch, and leave the rest. `kit.live.audit()` finds the table a query forgot to name (`references/tests.md`).
+- `live_scope_too_wide` fails a test whose caller reads at more than 500 places. Name those the query really read, from its
+  rows and not from its input, `ctx.live.nodes('project', items.map((item) => item.project_id))`, or read fewer. One the
+  caller may not read leaves the page to the clock.
+- `ctx.live.until(date)` in a query says that the answer is over at that time, such as an offer that ends at noon: the page
+  drops it then and asks again.
+- The page also holds one connection, which carries no data. When the person's access ends, because they signed out
+  elsewhere or were disabled, it closes within 70 s, and the page drops everything it shows and asks again. So it does
+  when another person signed in in the same browser: `useCaller()` is theirs then, too.
+- A person whose access a row gave loses their connections with that row, before the answer of the request that took it
+  away: a row of `confers`, the row `caller` reads, and one a table declares with `live: { access: … }`
+  (`references/table-and-migration.md`). Their pages drop everything and ask again at once, and have a connection again
+  after about 5 s. Somebody who took their own access away still gets the outcome of that mutation, so leave the screen in
+  its `onSuccess`.
+- For access that no such row gives, end the connections in the handler: `ctx.live.close(input.person)`, the principal's
+  id. It takes effect after the commit, in a mutation, a webhook and a job's `ctx.transaction`; a query closes nothing.
+  A test reads `kit.live.closed`.
+- `useLiveStatus()` answers `{ state, syncedAt, newVersion, connection }` for a status bar. `state` is `live`;
+  `connecting`; `polling` (no connection, the page reads by the clock); `offline`; or `off` (no `realtime`, or nobody is
+  signed in). `syncedAt`: what the page shows is no older than this (ms), `null` before all of it was read. `newVersion`
+  turns true when the application was deployed since the page loaded: offer a reload, never force it on somebody who types.
+  Only a connection tells it, so on a page that polls it stays false.
+- A row changes under a form while the person types. `useForm` with the row's `version` keeps the text and ends the save in
+  a conflict (above, at the forms); without it the text is gone within a second of somebody else's save.
+- `FabrikaProvider` does it by itself. `live={false}` turns it off for a page, as for a kiosk that asks on demand.
+- A page that reads through a store of its own, not through the hooks, starts the same with
+  `connectLive({ spa, refresh, wipe, drop })` of `@fabrika/app/client`; it answers `{ status, subscribe, reading, writing, stop }`.
+  Hand each query of the typed client the options of the key its answer is shown under, `api.tasks.list(input,
+  live.reading(key))`, and each mutation `live.writing()`. `refresh(again, due)` reads those of the keys on the page again
+  for which `due(key)` is true, also where a request for one is still under way (`due` waits a minute for it), and answers
+  whether all of it was answered. Number the reads of a query and drop an answer older than the one the store has. `wipe`
+  drops everything the page read and asks again; an answer to a request from before it must not come back into the store.
+  `drop(key)` does that for one answer whose end came; without it such an end wipes everything. It replaces the store's own
+  timer. A form over a row of that store needs the row's `version` as any other (`useForm` above); one of the
+  application's own keeps the typed text and the version it began with when the row changes, and sends that version.
+  Beside a `FabrikaProvider`, set `live={false}` there.
 
 ## A detail screen
 
@@ -717,7 +783,7 @@ themselves ("Load more", "Clear selection", "Close", "Retry") is a prop with an 
 | `EmptyState({ title, text, action, icon })`, `ErrorState({ text, onRetry })`, `LoadingState`, `Spinner`, `CountBadge` | the states of a region; an empty state's `icon` is a decorative illustration above its title                                                                                                                                                                                                                                                                                                                           |
 | `Stack({ gap })`, `Inline({ gap, align, justify, wrap })`                                                             | layout with the spacing scale                                                                                                                                                                                                                                                                                                                                                                                          |
 | `Form({ onSubmit, error })`, `FormActions`                                                                            | a form that shows a hook's error: the summary and each field's message                                                                                                                                                                                                                                                                                                                                                 |
-| `useForm(schema, initial)`, `FormDialog({ open, title, form, onSubmit, onClose, error })`                             | a form's values checked by its schema, and the dialog around it: fields, Cancel, a pending submit, the server's refusal                                                                                                                                                                                                                                                                                                |
+| `useForm(schema, initial, { version })`, `FormDialog({ open, title, form, onSubmit, onClose, error })`                | a form's values checked by its schema, and the dialog around it: fields, Cancel, a pending submit, the server's refusal                                                                                                                                                                                                                                                                                                |
 | `createRouter(routes, { base })`                                                                                      | `Router`, `Link`, `useRoute`, `href`, `navigate`, typed by the patterns                                                                                                                                                                                                                                                                                                                                                |
 
 ## Theming

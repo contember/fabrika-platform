@@ -2,6 +2,8 @@ import { appSchemaSchema } from '@fabrika/auth'
 import {
 	type AppDelegationDef,
 	type AppLinkMountDef,
+	type DeclaredAction,
+	declaredActions,
 	type DimensionValue,
 	type DimensionValueSource,
 	LOCALES,
@@ -12,15 +14,19 @@ import {
 import {
 	type AppDto,
 	type AppInput,
+	type AppSchemaActionDto,
 	type AppSchemaDto,
 	type ListRolesInput,
+	type PutAppSchemaResponse,
 	type ReturnOriginsDto,
 	type RoleDto,
 	type SetReturnOriginsRequest,
 } from '@fabrika/iam-contract'
-import type { z } from 'zod'
+import { z } from 'zod'
 import { parsePresentation } from '../app-presentation'
 import { normalizeOrigin } from '../handoff'
+import type { AppActionRow, DirectHolds, RelationOnlyRemoval } from '../repositories/app-schema'
+import type { AuditEventInput } from '../repositories/audit'
 import { BUILTIN_ROLES } from '../roles'
 import { parseStoredPermissions, parseStoredValueList, parseStoredValueSource } from '../stored-permissions'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
@@ -98,34 +104,50 @@ function appSchemaError(issues: readonly z.ZodIssue[]): string {
 			: 'workloads must be an array'
 	}
 	if (field === 'members' || field === 'directory') {
-		return issue?.code === 'custom' ? issue.message : "members must be { manage, list } of exact actions, and directory 'labels'"
+		return issue?.code === 'custom' ? issue.message : "members must be { manage, list, signOut? } of exact actions, and directory 'labels'"
 	}
 	if (field === 'locale') return `locale must be one of ${LOCALES.map((locale) => `'${locale}'`).join(', ')}`
 	if (field === 'displayName') return issue?.code === 'custom' ? issue.message : 'displayName must be a string'
 	if (field === 'terminal') return issue?.code === 'custom' ? issue.message : "terminal must be { identify: '/path' }"
+	if (field === 'relationActions') return 'relationActions must be an array of { action, description? }'
+	if (field === 'consentActions') return "consentActions must be an array of { action, description?, held?: 'relation' }"
 	if (key === undefined) return 'scopes and actions must be arrays'
 	return field === 'scopes'
 		? 'each scope needs a non-empty `type` and, when present, a non-empty `label`, `in`, `creator` and `members`'
 		: 'each action needs a non-empty `action` and, when present, a non-empty `description`'
 }
 
+/** `consent`: the marks of `consentActions` (ADR-0109). */
+const needingSchema = z.strictObject({ needs: z.array(z.enum(['consent'])), schema: z.unknown() })
+
 /**
  * Reconcile an app's declared vocabulary (idempotent): upsert its scopes/actions and
  * origin='app' roles, delete app-origin rows absent from the body, and NEVER touch
  * origin='custom' roles. Every role's patterns are validated against the body's own
  * action catalog. The `:app` path segment is the app id this vocabulary belongs to.
+ *
+ * `?directHolds=keep` leaves stored grants and policies as they are where the schema declares an action they name held
+ * through a relation only (ADR-0103): they give nothing, and a deploy that may still return to the schema before it
+ * loses nothing. The same body without it takes them away.
+ *
+ * `{ needs, schema }` is the same write from a caller whose schema an older IAM would store without a part of it: that one
+ * finds no schema in the body and answers 400. An IAM that lacks one of the named needs answers 400 too.
  */
 export async function putAppSchema(c: AdminContext, app: string): Promise<Response> {
 	// No knownApps gate: an app's FIRST schema reconcile is how it REGISTERS itself (this endpoint is
 	// admin-gated). After this, `db.listKnownApps()` surfaces the app id across the schema tables.
 	const body = await readJson(c.request)
-	const parsed = appSchemaSchema.safeParse(body)
+	const needing = needingSchema.safeParse(body)
+	const parsed = appSchemaSchema.safeParse(needing.success ? needing.data.schema : body)
 	if (!parsed.success) {
 		return error(400, appSchemaError(parsed.error.issues))
 	}
 	const schema = parsed.data
+	const query = new URL(c.request.url).searchParams
+	const directHolds = query.get('directHolds')
+	if (directHolds !== null && directHolds !== 'keep') return error(400, "directHolds must be 'keep' when given")
 	// Beside the schema and not in it: an IAM that does not know the flag ignores it.
-	const beforePublish = new URL(c.request.url).searchParams.get(SCHEMA_BEFORE_PUBLISH_PARAMETER) === '1'
+	const beforePublish = query.get(SCHEMA_BEFORE_PUBLISH_PARAMETER) === '1'
 	// A role's holders, keys among them, gain what the role gains at once. Whether this vocabulary widens a key is not
 	// judged: a machine caller other than the provisioning key, which every deploy reconciles with, is refused wherever
 	// the application's `credentials` mode is not `off` (ADR-0083 §8).
@@ -185,7 +207,20 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 				+ 'Delete those grants first, or keep the role external.',
 		)
 	}
-	await c.services.repositories.appSchema.reconcileAppSchema(
+	// A direct hold of an action the schema holds through a relation only gives nothing any more. Unless the caller keeps
+	// them, each grant and custom policy that names one loses it in the reconcile's own transaction, with its own record.
+	const declared = declaredActions(schema)
+	const written = ({ action, description, consent }: DeclaredAction) => ({ action, description: description ?? null, consent: consent ?? null })
+	const relationActions = declared.filter((action) => action.held === 'relation')
+	const consentActions = declared.filter((action) => action.consent === 'explicit').map(({ action }) => action)
+	const removals: DirectHolds = directHolds === 'keep' ? 'keep' : {
+		holds: () => c.services.repositories.appSchema.listDirectHolds(app, relationActions.map((action) => action.action)),
+		event: (hold) => relationOnlyEvent(c, app, hold),
+	}
+	const signOutJobs = (schema.workloads ?? []).filter((workload) => workload.kind === 'job' && workload.finishesSignOuts === true).map((job) =>
+		job.name
+	)
+	const taken = await c.services.repositories.appSchema.reconcileAppSchema(
 		{
 			app,
 			scopes: schema.scopes.map((s) => ({
@@ -199,7 +234,8 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 				values: s.values ?? null,
 				valueSource: s.valueSource ?? null,
 			})),
-			actions: schema.actions.map((a) => ({ action: a.action, description: a.description ?? null })),
+			actions: declared.filter((action) => action.held === undefined).map(written),
+			relationActions: relationActions.map(written),
 			roles: Object.entries(schema.roles).map(([roleKey, def]) => ({
 				roleKey,
 				name: def.name,
@@ -218,7 +254,12 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 			mail: Object.entries(schema.mail ?? {}).flatMap(([kind, byLocale]) =>
 				Object.entries(byLocale ?? {}).flatMap(([locale, template]) => (template === undefined ? [] : [{ kind, locale, ...template }]))
 			),
-			members: schema.members === undefined ? null : { ...schema.members, directory: schema.directory ?? null },
+			members: schema.members === undefined ? null : {
+				manage: schema.members.manage,
+				list: schema.members.list,
+				directory: schema.directory ?? null,
+				signOut: schema.members.signOut ?? null,
+			},
 			terminal: schema.terminal ?? null,
 			agentCallers: schema.agentCallers === true,
 			beforePublish,
@@ -229,7 +270,9 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 			resourceId: app,
 			metadata: {
 				scopes: schema.scopes.length,
-				actions: schema.actions.length,
+				actions: declared.length - relationActions.length,
+				...(relationActions.length === 0 ? {} : { relationActions: relationActions.map((action) => action.action) }),
+				...(consentActions.length === 0 ? {} : { consentActions }),
 				roles: Object.keys(schema.roles),
 				contract: schema.contract === true,
 				links: Object.keys(schema.links ?? {}),
@@ -239,13 +282,43 @@ export async function putAppSchema(c: AdminContext, app: string): Promise<Respon
 				displayName: schema.displayName ?? null,
 				mail: Object.entries(schema.mail ?? {}).flatMap(([kind, byLocale]) => Object.keys(byLocale ?? {}).map((locale) => `${kind}.${locale}`)),
 				members: schema.members ?? null,
+				...(signOutJobs.length === 0 ? {} : { signOutJobs }),
 				terminal: schema.terminal ?? null,
 				agentCallers: schema.agentCallers === true,
 				...(beforePublish ? { beforePublish } : {}),
 			},
 		}),
+		removals,
 	)
-	return json(await readAppSchemaDto(c, app))
+	const answer: PutAppSchemaResponse = {
+		...await readAppSchemaDto(c, app),
+		...(taken.length === 0
+			? {}
+			: {
+				relationOnlyRemovals: taken.map(({ kind, id, principalId, actions, left }) => ({
+					kind,
+					id,
+					principalId,
+					actions: [...actions],
+					left: [...left],
+				})),
+			}),
+	}
+	return json(answer)
+}
+
+/**
+ * The record of one grant or custom policy that lost the actions its application now holds through a relation only. One
+ * event name for all of them, whole or in part, so that one filter lists what the schema took from anybody.
+ */
+function relationOnlyEvent(c: AdminContext, app: string, hold: RelationOnlyRemoval): AuditEventInput {
+	const metadata = { app, reason: 'action_relation_only', actions: hold.actions, permissions: hold.left }
+	return adminEvent(c, {
+		action: 'iam.grant.revoke',
+		...(hold.kind === 'policy'
+			? { resourceType: 'policy', resourceId: `${app}/${hold.id}`, metadata: { ...metadata, key: hold.id } }
+			: { resourceType: 'grant', resourceId: hold.id, metadata: { ...metadata, principalId: hold.principalId } }),
+	})
 }
 
 /** Read the app's scopes, actions, and origin='app' roles into a DTO (no auth gate). */
@@ -281,15 +354,26 @@ async function readAppSchemaDto(c: AdminContext, app: string): Promise<AppSchema
 			...valueListOf(r.value_list),
 			...valueSourceOf(r.value_source),
 		})),
-		actions: actionRows.map((r) => ({ action: r.action, ...(r.description !== null ? { description: r.description } : {}) })),
+		actions: actionRows.filter((r) => r.held === null).map(actionOf),
+		...(actionRows.some((r) => r.held === 'relation') ? { relationActions: actionRows.filter((r) => r.held === 'relation').map(actionOf) } : {}),
 		roles,
 		...(Object.keys(links).length > 0 ? { links } : {}),
 		...(Object.keys(delegations).length > 0 ? { delegations } : {}),
 		...(presentation.locale === null ? {} : { locale: presentation.locale }),
 		...(presentation.displayName === null ? {} : { displayName: presentation.displayName }),
-		...(members === null ? {} : { members: { manage: members.manage, list: members.list } }),
+		...(members === null ? {} : {
+			members: { manage: members.manage, list: members.list, ...(members.sign_out === null ? {} : { signOut: members.sign_out }) },
+		}),
 		...(members?.directory === 'labels' ? { directory: 'labels' } : {}),
 		...(identify === null ? {} : { terminal: { identify } }),
+	}
+}
+
+function actionOf(row: AppActionRow): AppSchemaActionDto {
+	return {
+		action: row.action,
+		...(row.description !== null ? { description: row.description } : {}),
+		...(row.consent === null ? {} : { consent: row.consent }),
 	}
 }
 

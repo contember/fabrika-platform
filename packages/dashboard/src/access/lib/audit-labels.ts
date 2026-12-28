@@ -8,6 +8,7 @@ const ACTION_LABELS = new Map<string, string>([
 	['iam.admin.access', 'Administration request'],
 	['iam.principal.invite', 'Account created by an administrator'],
 	['iam.principal.create', 'Account created'],
+	['iam.principal.activate', 'First sign-in by e-mail'],
 	['iam.principal.bootstrap', 'Bootstrap account created'],
 	['iam.principal.claim', 'Organization identity linked'],
 	['iam.principal.refresh', 'Identity updated from the organization'],
@@ -45,6 +46,11 @@ const ACTION_LABELS = new Map<string, string>([
 	['iam.password.reset.delivery_failed', 'Password reset email failed'],
 	['iam.mail.relay_fallback', "Email sent past Control's mail relay"],
 	['iam.password.disable', 'Password sign-in disabled'],
+	['iam.email_sign_in.enable', 'E-mail sign-in allowed'],
+	['iam.email_sign_in.enable_externals', 'E-mail sign-in allowed for every external person'],
+	['iam.email_sign_in.disable', 'E-mail sign-in withdrawn'],
+	['iam.email_sign_in.send', 'Sign-in link sent'],
+	['iam.email_sign_in.delivery_failed', 'Sign-in link could not be sent'],
 	['iam.password.rehash', 'Password hash upgraded'],
 	['iam.second_factor.enrol', 'Two-step sign-in turned on'],
 	['iam.second_factor.recovery_code.use', 'Recovery code used to sign in'],
@@ -89,6 +95,7 @@ const CONTROL_ACTION_LABELS = new Map<string, string>([
 	['app.env.delete', 'Environment deleted'],
 	['app.env.suspend', 'Environment taken offline'],
 	['app.env.resume', 'Environment back online'],
+	['app.env.mcp', 'Tools for AI agents changed'],
 	['app.env.token_key.rotate', 'Token key rotation requested'],
 	['app.secret.set', 'Secret set'],
 	['app.secret.upsert', 'Secret set'],
@@ -158,6 +165,8 @@ const controlMetadata = z.object({
 	daily: z.boolean().optional().catch(undefined),
 	from: z.boolean().optional().catch(undefined),
 	to: z.boolean().optional().catch(undefined),
+	mcp: z.string().optional().catch(undefined),
+	previous: z.string().optional().catch(undefined),
 	state: z.string().optional().catch(undefined),
 })
 
@@ -182,6 +191,11 @@ function controlOutcomeLabel(action: string, label: string, metadata: ControlMet
 			if (metadata.from === false && metadata.to === true) return 'Approval turned on'
 			if (metadata.from === true && metadata.to === false) return 'Approval turned off'
 			return null
+		case 'app.env.mcp':
+			// A repeated call publishes the same setting again.
+			if (metadata.mcp !== undefined && metadata.mcp === metadata.previous) return 'Tools for AI agents published again'
+			if (metadata.mcp === 'off') return 'Tools for AI agents turned off'
+			return metadata.mcp === 'cli' ? 'Tools for AI agents turned on' : null
 		case 'data.backups.schedule':
 			return metadata.daily === undefined ? null : metadata.daily ? 'Daily backups turned on' : 'Daily backups turned off'
 		// Audited before the use case answers; the data operation's state says whether the mode took effect.

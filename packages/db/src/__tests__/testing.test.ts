@@ -220,7 +220,7 @@ describe.skipIf(!hasPostgres)('a test database on Postgres', () => {
 		const dead = await opened()
 		const live = await opened()
 		try {
-			expect(dead.schema).toMatch(/^app_test_[0-9a-f]{16}$/)
+			expect(dead.schema).toMatch(/^app_test_[0-9a-f]{8}_[0-9a-f]{16}$/)
 			dead.child.kill('SIGKILL')
 			await dead.child.exited
 			expect(await testSchemas(sql)).toContain(dead.schema)
@@ -238,7 +238,7 @@ describe.skipIf(!hasPostgres)('a test database on Postgres', () => {
 	})
 
 	test("is a fresh app_ schema the real runner migrated, the framework's tables first, ledger included", async () => {
-		expect(postgres.schema).toMatch(/^app_test_[0-9a-f]{16}$/)
+		expect(postgres.schema).toMatch(/^app_test_[0-9a-f]{8}_[0-9a-f]{16}$/)
 		const sql = new SQL({ url, adapter: 'postgres', max: 1 })
 		try {
 			const ledger: unknown = await sql.unsafe(`SELECT bundle, name FROM ${postgres.schema}.fabrika_migrations ORDER BY bundle DESC, name`)
@@ -259,7 +259,10 @@ describe.skipIf(!hasPostgres)('a test database on Postgres', () => {
 				{ bundle: 'fabrika', name: '0014_job_schedule_declared.sql' },
 				{ bundle: 'fabrika', name: '0015_push_subscriptions.sql' },
 				{ bundle: 'fabrika', name: '0016_notifications.sql' },
-				{ bundle: 'fabrika', name: '0019_member_changes.sql' },
+				{ bundle: 'fabrika', name: '0017_notification_reads.sql' },
+				{ bundle: 'fabrika', name: '0018_sign_outs.sql' },
+				{ bundle: 'fabrika', name: '0019_live_changes.sql' },
+				{ bundle: 'fabrika', name: '0020_member_changes.sql' },
 				{ bundle: 'app', name: '20261009120000_init.sql' },
 			])
 		} finally {

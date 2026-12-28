@@ -101,7 +101,9 @@ and it can never be downgraded again.
 
 **5. Sign-in method** (`platform install --auth-methods`, step 1). Free either way. `password` (the default)
 needs nothing else: each person sets a password from an enrollment link. `oidc,password` adds single sign-on through
-the organization's OpenID Connect identity provider beside it, and `oidc` alone removes passwords. Single sign-on
+the organization's OpenID Connect identity provider beside it, and `oidc` alone removes passwords. `email` beside
+either (`password,email`) lets people sign in with a link or a code sent by e-mail; it needs a mail provider, and an
+administrator allows it in the console, for one person or for every external one. Single sign-on
 needs the provider's client (see Before you start). Who it admits is step 4 of "Turn on single sign-on" below,
 which also turns it on or off later by hand.
 
@@ -169,7 +171,8 @@ fabrika platform install --provider=zerops --create-project --client-id=<clientI
 - Sign-in is password only unless `--auth-methods` says otherwise. For single sign-on from the start, add
   `--auth-methods=oidc,password --oidc-issuer=<issuer URL> --oidc-client-id=<client id>` and export
   `FABRIKA_IAM_OIDC_CLIENT_SECRET` from its own `0600` file; it has no flag. The install writes the client on `iam`,
-  the secret sensitive and not into the secrets file. The IAM host exists only once pass 1 has run, so the log
+  the secret sensitive and not into the secrets file. To admit accounts of one organization only, export
+  `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` as well, for Google `{"hd":"example.com"}`. The IAM host exists only once pass 1 has run, so the log
   ends with a `REGISTER THE REDIRECT URI` box: register that URI at the identity provider. `--auth-methods=oidc`
   turns password sign-in off, and step 2 then admits the administrator without an enrollment. To add single sign-on later, see
   "Turn on single sign-on" below.
@@ -597,11 +600,16 @@ below and remove none, so what you set survives every later deploy and upgrade. 
    | `OIDC_CLIENT_ID`               | the client id                                                           |
    | `OIDC_CLIENT_SECRET`           | the client secret, stored SENSITIVE                                     |
 
+   To admit accounts of one organization only, add `OIDC_REQUIRED_CLAIMS`: a JSON object of claims the provider's token
+   must carry, with their exact values. For Google Workspace it is `{"hd":"example.com"}`, for several organizations
+   `{"hd":["example.com","example.org"]}`, for one Entra ID tenant `{"tid":"<tenant id>"}`. It holds for everyone,
+   people IAM knows included. Sessions already open run to their end, 12 hours after the sign-in unless you changed it.
+
    A readable `OIDC_CLIENT_SECRET` is read by every member of the project, and `platform deploy` refuses to run while it
    is readable. A variable already stored readable does not become sensitive through `zops env set --sensitive`: delete
    it and add it again as a secret one in the GUI.
 3. Restart `iam`. It reads these at boot, and with `FABRIKA_IAM_OIDC_ENABLED=true` it refuses to start while any of the
-   three `OIDC_*` is missing, which takes sign-in down: read its log until it serves again. The sign-in page then
+   three `OIDC_*` of the table is missing, or while `OIDC_REQUIRED_CLAIMS` is not such an object, which takes sign-in down: read its log until it serves again. The sign-in page then
    offers single sign-on beside the password form, or, with password off, goes straight to the provider.
 4. Single sign-on admits only someone IAM already knows: an invited address or an existing user, matched by the e-mail
    the provider verified. Anyone else is refused (`not_admitted`). The first sign-in links the person to the provider's
@@ -612,6 +620,22 @@ below and remove none, so what you set survives every later deploy and upgrade. 
 
 To turn single sign-on off again, set `FABRIKA_IAM_OIDC_ENABLED=false` with `FABRIKA_IAM_PASSWORD_ENABLED=true` and
 restart `iam`; it refuses to start with both off.
+
+## Turn on signing in by e-mail
+
+People then sign in with a link or an eight-digit code sent to their mailbox, without a password. The installation needs
+mail (`FABRIKA_EMAIL_*` on `iam` and `control`), and single sign-on or passwords stay on beside it for the
+administrators. On an existing installation, set these on the `iam` service and restart it:
+
+| Variable                            | Value                                                                       |
+| ----------------------------------- | --------------------------------------------------------------------------- |
+| `FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED` | `true`                                                                      |
+| `FABRIKA_IAM_EMAIL_SIGN_IN_FOR`     | optional: `external` (the default) or `everyone`                            |
+| `FABRIKA_IAM_EMAIL_SESSION_DAYS`    | optional: 1 to 365, how long a sign-in lasts after the last visit; 90 unset |
+
+`iam` refuses to start on another value, without mail, or with neither single sign-on nor passwords. The variable lets
+nobody in by itself: allow it in the console, for one person on their Sign-in tab or for every external person at
+Settings → Sign-in by e-mail. Setting it back to `false` ends the sign-ins made by e-mail.
 
 ## When something fails
 

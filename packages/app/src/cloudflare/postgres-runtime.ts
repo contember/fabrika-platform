@@ -31,10 +31,19 @@ import {
 	type ImplementationLoader,
 	logBootFailure,
 } from './application.js'
-import { bindingAssets, bindingKeySource, bindingMembership, bindingTerminals, bindingWorkloadTokens, connectBindings } from './bindings.js'
+import {
+	bindingAssets,
+	bindingKeySource,
+	bindingMembership,
+	bindingTerminals,
+	bindingWorkloadTokens,
+	connectBindings,
+	proxySecretOf,
+} from './bindings.js'
+import { bindingLive } from './live.js'
 import { CLOUDFLARE_ASSETS_BINDING, CLOUDFLARE_DATABASE_BINDING, CLOUDFLARE_FILES_BINDING } from './names.js'
 import { r2FileObjectStore } from './r2-files.js'
-import { applicationObject, applicationObjects, proxySecretOf } from './worker.js'
+import { applicationObject, applicationObjects } from './worker.js'
 
 /** One event's postgres.js client, which the runtime ends after the event's tracked work settled. */
 export interface PostgresEventClient extends HyperdriveClient {
@@ -345,6 +354,7 @@ export class PostgresApplication {
 			terminals: bindingTerminals(env['IAM']),
 			workloadTokens: bindingWorkloadTokens(env['IAM']),
 			connectBindings: connectBindings(env),
+			...bindingLive(env),
 			database,
 			files: r2FileObjectStore(env[CLOUDFLARE_FILES_BINDING]),
 			// A removed file's object outlives its row for the window, as on the object's SQLite.

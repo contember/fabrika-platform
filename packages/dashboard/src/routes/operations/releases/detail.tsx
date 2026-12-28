@@ -1,12 +1,14 @@
 import { createPage, Link } from '@buzola/router'
+import { reloadable } from '../../../components/Reloadable'
 import { fmtDate } from '../../../lib/format'
+import { tableFrame } from '../../../lib/table-frame'
 import { operationsClient } from '../../../operations/client'
 
 export default createPage()
 	.params({ releaseId: 'string' })
 	.loader(async ({ params }) => ({ detail: await operationsClient.release({ releaseId: params.releaseId }) }))
 	.route('/operations/releases/:releaseId')
-	.render(({ data }) => (
+	.render(reloadable(({ data }) => (
 		<>
 			<Link to="operations/releases" className="back-link">← All releases</Link>
 			<div className="page-head">
@@ -35,7 +37,7 @@ export default createPage()
 				<div className="section-head">
 					<h2>Correlated issues</h2>
 				</div>
-				<div className="table-wrap">
+				<div className="table-wrap" ref={tableFrame}>
 					<table aria-label="Release correlated issues">
 						<thead>
 							<tr>
@@ -68,7 +70,7 @@ export default createPage()
 				</div>
 			</section>
 		</>
-	))
+	)))
 
 function Fact({ label, value }: { label: string; value: string }) {
 	return (

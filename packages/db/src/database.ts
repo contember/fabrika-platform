@@ -1,4 +1,14 @@
-import { CompiledQuery, createQueryId, type Dialect, Kysely, PostgresQueryCompiler, type QueryCompiler, type RootOperationNode } from 'kysely'
+import {
+	CompiledQuery,
+	createQueryId,
+	type Dialect,
+	Kysely,
+	type OperationNode,
+	PostgresQueryCompiler,
+	type QueryCompiler,
+	RawNode,
+	type RootOperationNode,
+} from 'kysely'
 import { databaseError, QueryRefusedError } from './errors'
 import { assertAllowedTree, type GuardContext } from './guard'
 import { isPlainIdentifier } from './identifier'
@@ -193,6 +203,8 @@ interface SessionHooks {
 	readonly failed?: () => void
 	/** Whether the transaction is still the work's: a session kept past it runs nothing on a connection given back. */
 	readonly open?: () => boolean
+	/** Whether a statement of the transaction failed, so nothing it wrote commits. */
+	readonly hasFailed?: () => boolean
 }
 
 /** `work`, or the abort of `signal`, whichever comes first; a `work` left behind still has its rejection handled. */
@@ -249,6 +261,11 @@ export class Session {
 		this.#hooks.failed?.()
 	}
 
+	/** Whether a statement of this session's transaction failed: it commits nothing, and Postgres refuses every further one. */
+	get failed(): boolean {
+		return this.#hooks.hasFailed?.() ?? false
+	}
+
 	async #execute<O>(compiled: CompiledQuery<O>, executor: Executor = this.#executor): Promise<{ readonly rows: O[] }> {
 		if (this.#hooks.open?.() === false) {
 			throw new QueryRefusedError('ended', 'the transaction of this session has ended; it runs nothing more')
@@ -300,6 +317,7 @@ export class Session {
 						failed: () => {
 							failed = true
 						},
+						hasFailed: () => failed,
 					}
 					const result = await untilAborted(work(new Session(executor, this.#engine, true, this.#readOnly, hooks)), signal)
 					// A failure the work caught: Postgres would answer the COMMIT of an aborted transaction with a silent ROLLBACK.
@@ -375,6 +393,8 @@ export class InvocationTransaction {
 	readonly #now: () => number
 	readonly #decision = Promise.withResolvers<'commit' | 'rollback'>()
 	#opened: Promise<Session> | undefined
+	/** The framework's reads that run on a connection of their own; the transaction opens after them. */
+	readonly #outside = new Set<Promise<void>>()
 	#run: Promise<void> | undefined
 	#released: Promise<void> = Promise.resolve()
 	#isReleased = true
@@ -399,6 +419,24 @@ export class InvocationTransaction {
 	/** Whether the transaction was opened: an invocation that reached no data commits nothing. */
 	get opened(): boolean {
 		return this.#opened !== undefined
+	}
+
+	/**
+	 * Runs a read of the framework's own: in the transaction while it is open, else with no session, on a connection of
+	 * its own. A transaction opened meanwhile takes its connection only once that read is done, so an invocation never
+	 * holds one connection and waits for another, however its handler orders the two.
+	 */
+	async read<T>(work: (using: Session | undefined) => Promise<T>): Promise<T> {
+		const session = this.#ended ? undefined : this.#opened
+		if (session !== undefined) return work(await session)
+		const answer = work(undefined)
+		const done = answer.then(() => undefined, () => undefined)
+		this.#outside.add(done)
+		try {
+			return await answer
+		} finally {
+			this.#outside.delete(done)
+		}
 	}
 
 	/** Marks it failed, so it commits nothing: a statement refused before it was sent, even when the handler caught it. */
@@ -447,6 +485,7 @@ export class InvocationTransaction {
 						this.#failed = true
 					},
 					open: () => !this.#ended,
+					hasFailed: () => this.#failed,
 				})
 				this.#opened = Promise.resolve(session)
 				result = { value: await work() }
@@ -489,18 +528,21 @@ export class InvocationTransaction {
 		this.#isReleased = false
 		const engine = engineOf(this.#database)
 		const options: TransactionOptions = { readOnly: this.#readOnly, idleTimeoutMs: INVOCATION_IDLE_TIMEOUT_MS }
-		const run = engine.transaction(options, async (executor) => {
-			const session = new Session(executor, engine, true, this.#readOnly, {
-				failed: () => {
-					this.#failed = true
-				},
-				open: () => !this.#ended,
+		const begin = () =>
+			engine.transaction(options, async (executor) => {
+				const session = new Session(executor, engine, true, this.#readOnly, {
+					failed: () => {
+						this.#failed = true
+					},
+					open: () => !this.#ended,
+					hasFailed: () => this.#failed,
+				})
+				ready.resolve(session)
+				if ((await this.#decision.promise) === 'rollback') {
+					throw new RolledBack()
+				}
 			})
-			ready.resolve(session)
-			if ((await this.#decision.promise) === 'rollback') {
-				throw new RolledBack()
-			}
-		})
+		const run = this.#outside.size === 0 ? begin() : Promise.all(this.#outside).then(begin)
 		this.#run = run
 		this.#released = run.then(() => undefined, () => undefined).finally(() => {
 			this.#isReleased = true
@@ -575,6 +617,11 @@ export function runFixedStatement(session: Session, text: string, parameters: re
 
 /** A bound parameter of an application's own statement (`sql.ts`), after its value was encoded for the driver. */
 export type SqlParameter = string | number | boolean | bigint | null
+
+/** A predicate alone, as `database`'s compiler writes it inside a guarded tree. `scope-text.ts` guards it first. */
+export function compilePredicate(database: Database, predicate: OperationNode): CompiledQuery {
+	return engineOf(database).compiler.compileQuery(RawNode.createWithChildren([predicate]), createQueryId())
+}
 
 /**
  * One `ctx.sql` statement, whose text `sql.ts` classified and whose values are bound parameters only. It runs through the

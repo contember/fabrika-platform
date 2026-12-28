@@ -29,6 +29,7 @@ import type {
 	IamRevocationRpc,
 	IamRpc,
 	IamSignInSignalsRpc,
+	IamSignOutRpc,
 	IamTerminalRpc,
 	IssueKeyInput,
 	IssueKeyResult,
@@ -52,7 +53,7 @@ import type {
 import { IAM_APP } from './admin/router'
 import { mintFromGrant } from './agent-grant'
 import { resolveCaller, verifiedTokenAuthor } from './auth'
-import { auditLabelOf } from './db'
+import { agentActor, auditLabelOf } from './db'
 import { approveDeviceAuthorization, denyDeviceAuthorization, inspectDeviceAuthorization, listOwnDeviceAuthorizations } from './device'
 import type { Env, RequestContext } from './env'
 import { exchangeAuthCode } from './handoff'
@@ -75,6 +76,7 @@ import { acceptRequestId } from './request-id'
 import { revocations } from './revocation-feed'
 import { buildServices, type Services } from './services'
 import { signInSignals } from './sign-in-signals'
+import { signOut } from './sign-outs'
 import { getSigner } from './signing'
 import { mintFromKey, mintToken } from './tokens'
 
@@ -82,7 +84,17 @@ import { mintFromKey, mintToken } from './tokens'
 export function createIamRpc(
 	env: Env,
 	ctx: RequestContext,
-): IamRpc & IamHandoffRpc & IamGrantRpc & IamRevocationRpc & IamMembershipRpc & IamMemberChangesRpc & IamTerminalRpc & IamSignInSignalsRpc {
+):
+	& IamRpc
+	& IamHandoffRpc
+	& IamGrantRpc
+	& IamRevocationRpc
+	& IamMembershipRpc
+	& IamMemberChangesRpc
+	& IamSignOutRpc
+	& IamTerminalRpc
+	& IamSignInSignalsRpc
+{
 	// Built ONCE per RPC surface, not once per call (ARCH-1). It was constructed inside every method
 	// and, in `audit`, OUTSIDE the fail-closed try — so a configuration error there threw to the
 	// caller instead of failing closed. It also allocated an `OidcClient` and an email sender on the
@@ -113,6 +125,16 @@ export function createIamRpc(
 		issueLink: membership('issueLink', issueLink),
 		revokeLink: membership('revokeLink', revokeLink),
 		memberChanges: membership('memberChanges', memberChanges),
+		/** An unexpected failure decides nothing about the request, so its application asks again; a refusal would end it. */
+		async signOut(raw) {
+			const input = withAcceptedRequestId(raw)
+			try {
+				return await signOut(services, env, input)
+			} catch (err) {
+				logError(`signOut failed for request '${input.requestId}'`, err)
+				return { ok: true, state: 'pending' }
+			}
+		},
 		/** The identification operations (ADR-0067 §3) never throw to the application; an unexpected failure is a logged refusal. */
 		async inspectIdentification(raw) {
 			const input = withAcceptedRequestId(raw)
@@ -208,7 +230,8 @@ export function createIamRpc(
 		async mintToken(raw: MintTokenInput): Promise<MintTokenResult> {
 			const input = withAcceptedRequestId(raw)
 			try {
-				const { result, principalId, terminal } = await mintToken(services, env, input)
+				const { result, principalId, terminal, visit } = await mintToken(services, env, input)
+				if (visit !== undefined) ctx.waitUntil(visit())
 				ctx.waitUntil(
 					services.repositories.audit.writeAuthLog({
 						requestId: input.requestId,
@@ -370,8 +393,7 @@ export function createIamRpc(
 							resourceId: event.resourceId ?? null,
 							diff: event.diff,
 							metadata: event.metadata,
-							actorId: author.act === undefined ? null : `oauth:${author.act.grant}`,
-							actorLabel: author.act?.label ?? null,
+							...agentActor(author.act ?? null),
 						})
 					})
 					.catch((err: unknown) => {

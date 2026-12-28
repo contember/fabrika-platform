@@ -6,10 +6,13 @@ import ts from 'typescript-platform'
 import { z } from 'zod'
 import { type AppAgentSkill, readAppAgentSkill, renderAgentsFile } from '../packages/app/src/agent-skill'
 import { PUBLISH_FLOORS } from '../packages/control/src/approval/floors'
+import { OBJECT_JURISDICTION_SINCE } from '../packages/provider-cloudflare/src/jurisdiction-gate'
+import { LIVE_SINCE } from '../packages/provider-cloudflare/src/live-gate'
 import { MIGRATION_BOOKMARK_SINCE } from '../packages/provider-cloudflare/src/migration-bookmark-gate'
 import { POSTGRES_DATABASE_SINCE, STORAGE_FIELD_SINCE } from '../packages/provider-cloudflare/src/postgres-gate'
 import { SERVICES_SINCE } from '../packages/provider-cloudflare/src/service-gate'
 import { checkConsumerDeclarations, declarationManifest, emitDeclarations, shipsDeclarations, tsconfigTypes } from './declarations'
+import { type GitHubRepository, gitHubRepository, passedPullRequestRun, ranWholeCi } from './tested-tree'
 
 const ROOT = resolve(import.meta.dir, '..')
 type DependencyField = 'dependencies' | 'optionalDependencies' | 'peerDependencies'
@@ -262,7 +265,7 @@ export const packageGraph = (
 export const assertTagMatchesSource = (tag: string, version: string, sourceVersion: string): void => {
 	if (version === sourceVersion) return
 	throw new Error(
-		`${tag} does not match the source version ${sourceVersion}. Run \`bun run release:bump --tag=${tag}\`, commit the result, and tag that commit.`,
+		`${tag} does not match the source version ${sourceVersion}. Run \`bun run release:bump --tag=${tag}\`, commit and push the result, and tag that commit with \`bun run release:tag\`.`,
 	)
 }
 
@@ -322,6 +325,29 @@ export const SERVICE_CLASS_MARKERS: readonly { readonly path: string; readonly t
 	{ path: 'packages/app/src/build.ts', text: 'export const { FabrikaService, FabrikaServiceEgress } = serviceClasses(approvedContract)' },
 ]
 
+/** What the framework source holds when it ships the hub of the live connections on Cloudflare (ADR-0105), in both entries. */
+export const LIVE_CLASS_MARKERS: readonly { readonly path: string; readonly text: string }[] = [
+	{ path: 'packages/app/src/cloudflare/names.ts', text: "CLOUDFLARE_LIVE_CLASS = 'FabrikaLiveObject'" },
+	{ path: 'packages/app/src/cloudflare/live.ts', text: 'export class FabrikaLiveObject' },
+	{ path: 'packages/app/src/build.ts', text: "export { FabrikaLiveObject } from '@fabrika/app/cloudflare'" },
+	{ path: 'packages/app/src/build.ts', text: "export { FabrikaLiveObject } from '@fabrika/app/cloudflare-postgres'" },
+]
+
+/** What the framework source holds when it keeps its Durable Objects in the jurisdiction the platform names (ADR-0113). */
+export const OBJECT_JURISDICTION_MARKERS: readonly { readonly path: string; readonly text: string }[] = [
+	{ path: 'packages/app/src/cloudflare/bound-object.ts', text: 'inJurisdiction(env, namespace, binding)' },
+	{ path: 'packages/app/src/cloudflare/service.ts', text: 'inJurisdiction(' },
+	{ path: 'packages/app/src/cloudflare/application.ts', text: 'assertObjectJurisdiction(' },
+	{ path: 'packages/app/src/cloudflare/live.ts', text: 'assertObjectJurisdiction(' },
+]
+
+/** The same in the source of v0.9.0-dev.114, the gate's own release: the call moved since, and the hub came after it. */
+export const OBJECT_JURISDICTION_GATE_MARKERS: typeof OBJECT_JURISDICTION_MARKERS = [
+	{ path: 'packages/app/src/cloudflare/worker.ts', text: 'inJurisdiction(env, binding, CLOUDFLARE_APPLICATION_BINDING)' },
+	{ path: 'packages/app/src/cloudflare/service.ts', text: 'inJurisdiction(' },
+	{ path: 'packages/app/src/cloudflare/application.ts', text: 'assertObjectJurisdiction(' },
+]
+
 /**
  * What the framework source holds when it ships the Postgres runtime on Cloudflare (ADR-0065 §10): the published
  * `@fabrika/app/cloudflare-postgres` entry and the job object it exports. From the gate the deploy binds `FABRIKA_DATABASE` instead of running on the object's
@@ -371,6 +397,8 @@ interface ReleaseGate {
 	readonly constant: string
 	readonly what: string
 	readonly markers: readonly { readonly path: string; readonly text: string }[]
+	/** What the gate's own tag holds of it, where the code moved or grew since that release; `markers` by default. */
+	readonly gateMarkers?: readonly { readonly path: string; readonly text: string }[]
 }
 
 /** The input of a gate check. `gateSource` reads the gate's tag, or is null when no such tag exists or it is the release being validated. */
@@ -383,7 +411,7 @@ interface GateInput {
 }
 
 /** A release at or above `gate` must ship what it names, and the gate must not name a release already tagged without it. */
-const assertReleaseGate = async ({ name, constant, what, markers }: ReleaseGate, input: GateInput): Promise<void> => {
+const assertReleaseGate = async ({ name, constant, what, markers, gateMarkers = markers }: ReleaseGate, input: GateInput): Promise<void> => {
 	if (compareVersions(input.version, input.gate, name) >= 0) {
 		const missing = await missingMarkers(markers, input.source)
 		if (missing.length > 0) {
@@ -395,7 +423,7 @@ const assertReleaseGate = async ({ name, constant, what, markers }: ReleaseGate,
 		}
 	}
 	if (input.gateSource === null) return
-	const missing = await missingMarkers(markers, input.gateSource)
+	const missing = await missingMarkers(gateMarkers, input.gateSource)
 	if (missing.length > 0) {
 		throw new Error(
 			`the ${name} ${input.gate} names a release already tagged without ${what}:\n${
@@ -424,6 +452,29 @@ export const assertMigrationBookmarkGate = (input: GateInput): Promise<void> =>
 export const assertServicesGate = (input: GateInput): Promise<void> =>
 	assertReleaseGate(
 		{ name: 'services gate', constant: 'SERVICES_SINCE', what: "the private service's classes", markers: SERVICE_CLASS_MARKERS },
+		input,
+	)
+
+/** From this gate the deploy trusts a release to open its objects in the jurisdiction, never other ones outside (ADR-0113). */
+export const assertObjectJurisdictionGate = (input: GateInput): Promise<void> =>
+	assertReleaseGate(
+		{
+			name: 'object jurisdiction gate',
+			constant: 'OBJECT_JURISDICTION_SINCE',
+			what: 'the objects of a jurisdiction',
+			markers: OBJECT_JURISDICTION_MARKERS,
+			gateMarkers: OBJECT_JURISDICTION_GATE_MARKERS,
+		},
+		input,
+	)
+
+/**
+ * From `servesLive`' gate the deploy writes the `v0003` that creates `FabrikaLiveObject` into every application Worker,
+ * so the release must export the class, or its Worker fails to deploy (ADR-0105).
+ */
+export const assertLiveGate = (input: GateInput): Promise<void> =>
+	assertReleaseGate(
+		{ name: 'live gate', constant: 'LIVE_SINCE', what: "the live connections' class", markers: LIVE_CLASS_MARKERS },
 		input,
 	)
 
@@ -1541,13 +1592,15 @@ const bump = async (options: Options, packages: readonly PackageInfo[], sourceVe
 	const lockAfter = rewriteLockfileExamplePins(lockBefore, options.version)
 	if (lockAfter !== lockBefore) await writeFile(lockfile, lockAfter)
 	await run(['bun', 'install'])
-	console.info(`the source is now ${options.version}; review the diff, commit it, and tag that commit ${options.tag}`)
+	console.info(
+		`the source is now ${options.version}; review the diff, commit and push it, and run release:tag --tag=${options.tag} once CI of that commit is green`,
+	)
 }
 
 // ── a hotfix release ────────────────────────────────────────────────────────────
 
 export interface HotfixRequest {
-	/** The repository that receives the branch and the tag. Its checkout is never touched. */
+	/** The repository that receives the branch. Its checkout is never touched. */
 	readonly repository: string
 	readonly from: string
 	readonly tag: string
@@ -1585,7 +1638,7 @@ export const parseHotfixRequest = (argv: readonly string[], repository: string):
 
 export const hotfixBranch = (tag: string): string => `hotfix/${tag}`
 
-export const hotfixPushCommand = (tag: string): readonly string[] => ['git', 'push', 'origin', hotfixBranch(tag), tag]
+export const hotfixPushCommand = (tag: string): readonly string[] => ['git', 'push', '--no-follow-tags', 'origin', hotfixBranch(tag)]
 
 const refExists = async (repository: string, ref: string): Promise<boolean> => {
 	const child = Bun.spawn(['git', 'rev-parse', '--verify', '--quiet', ref], { cwd: repository, stdout: 'ignore', stderr: 'ignore' })
@@ -1604,9 +1657,9 @@ export const worktreeHotfixSteps: HotfixSteps = {
 }
 
 /**
- * Cut `tag` from the release `from` plus the given commits, in a temporary worktree: branch `hotfix/<tag>`,
- * cherry-pick, bump, commit `chore: release <tag>`, validate, tag. Any failure removes the branch again,
- * so a re-run starts clean. Pushes only when asked.
+ * Cut the release commit of `tag` from the release `from` plus the given commits, in a temporary worktree: branch
+ * `hotfix/<tag>`, cherry-pick, bump, commit `chore: release <tag>`, validate. Any failure removes the branch again,
+ * so a re-run starts clean. Pushes only when asked. `tagRelease` tags the commit once its CI is green.
  */
 export const hotfix = async (request: HotfixRequest, steps: HotfixSteps): Promise<void> => {
 	const { repository, from, tag } = request
@@ -1639,7 +1692,6 @@ export const hotfix = async (request: HotfixRequest, steps: HotfixSteps): Promis
 		await git(['commit', '--all', '--message', `chore: release ${tag}`], worktree)
 		console.info(`validating ${tag}`)
 		await steps.validate(worktree, tag)
-		await git(['tag', '--annotate', tag, '--message', tag], worktree)
 	} catch (error) {
 		await removeWorktree()
 		await git(['branch', '--delete', '--force', branch])
@@ -1648,19 +1700,114 @@ export const hotfix = async (request: HotfixRequest, steps: HotfixSteps): Promis
 	await removeWorktree()
 
 	const push = hotfixPushCommand(tag)
-	console.info(`${branch} is ${from} plus ${commits.length} commit(s) and the release commit, tagged ${tag}`)
-	if (!request.push) {
-		console.info(`publish it: ${push.join(' ')}`)
-		return
+	console.info(`${branch} is ${from} plus ${commits.length} commit(s) and the release commit of ${tag}`)
+	if (request.push) await run(push, { cwd: repository })
+	else console.info(`push it: ${push.join(' ')}`)
+	console.info(`once CI of the pushed ${branch} is green, publish it: bun run release:tag --tag=${tag} ${branch}`)
+}
+
+// ── a release tag ───────────────────────────────────────────────────────────────
+
+export interface TagRequest {
+	readonly repository: string
+	readonly tag: string
+	/** The release commit: any name git resolves. */
+	readonly commit: string
+}
+
+const TAG_USAGE = 'Usage: bun run release:tag --tag=v1.2.3 [<commit>]'
+
+export const parseTagRequest = (argv: readonly string[], repository: string): TagRequest => {
+	let tag: string | undefined
+	const commits: string[] = []
+	for (const argument of argv) {
+		if (argument.startsWith('--tag=')) tag = argument.slice('--tag='.length)
+		else if (!argument.startsWith('-')) commits.push(argument)
+		else throw new Error(`Unknown option: ${argument}`)
 	}
-	await run(push, { cwd: repository })
-	console.info(`pushed ${branch} and ${tag}; .github/workflows/release.yml verifies and publishes it`)
+	if (tag === undefined || commits.length > 1) throw new Error(TAG_USAGE)
+	return { repository, tag: parseReleaseTag(tag).tag, commit: commits[0] ?? 'HEAD' }
+}
+
+const ciRunsSchema = z.object({
+	workflow_runs: z.array(z.object({
+		id: z.number(),
+		event: z.string(),
+		head_sha: z.string(),
+		head_branch: z.string().nullable(),
+		status: z.string(),
+		conclusion: z.string().nullable(),
+		html_url: z.string(),
+	})),
+})
+
+/** `<owner>/<name>` of a GitHub remote's URL, over HTTPS or SSH. */
+export const githubRepository = (url: string): string => {
+	const name = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url)?.[1]
+	if (name === undefined) throw new Error('origin is not a GitHub repository, so its CI cannot be read')
+	return name
+}
+
+/** The repository the tag is pushed to: `gh` would pick its own (`GH_REPO`, a fork's parent). */
+export const readOrigin = async (repository: string): Promise<GitHubRepository> =>
+	gitHubRepository(githubRepository((await run(['git', 'remote', 'get-url', '--push', 'origin'], { cwd: repository })).stdout.trim()))
+
+/**
+ * Refuses a commit whose newest push run of CI did not succeed, or skipped jobs that no pull request's run passed on its
+ * tree. A re-run keeps its run's id, so the highest id is the newest.
+ */
+const assertCiPassed = async (origin: GitHubRepository, commit: string, tree: string): Promise<void> => {
+	const answer = ciRunsSchema.parse(await origin.read(`actions/workflows/ci.yml/runs?event=push&head_sha=${commit}&per_page=100`))
+	const runs = answer.workflow_runs.filter((item) => item.event === 'push' && item.head_sha === commit)
+	const [newest] = runs.toSorted((left, right) => right.id - left.id)
+	if (newest === undefined) {
+		throw new Error(
+			`CI has no push run of ${commit}. Tag the newest commit of a push to main, a channel/ or a hotfix/ branch: after a pull request, its merge commit.`,
+		)
+	}
+	if (newest.status !== 'completed') throw new Error(`CI of ${commit} has not finished: ${newest.html_url}`)
+	if (newest.conclusion !== 'success') {
+		throw new Error(`CI of ${commit} ended ${newest.conclusion ?? 'without a conclusion'}: ${newest.html_url}. Tag it only once a re-run is green.`)
+	}
+	// Only main's push runs skip jobs, and an older branch's CI may have other jobs than this checkout lists.
+	if (newest.head_branch !== 'main') return
+	if (await ranWholeCi(origin, newest.id) || await passedPullRequestRun(origin, tree) !== undefined) return
+	throw new Error(
+		`CI of ${commit} did not run every job, and no pull request's run proves that they passed its tree: ${newest.html_url}. Re-run all its jobs: a re-run skips none.`,
+	)
+}
+
+/**
+ * Tags the release commit and pushes the tag, which starts `release.yml`. Refuses a commit whose source has another
+ * version or whose CI is not green. A failed push removes the tag again, so a re-run starts clean.
+ */
+export const tagRelease = async (request: TagRequest, readRepository: typeof readOrigin): Promise<void> => {
+	const { repository, tag } = request
+	const git = (args: readonly string[]) => run(['git', ...args], { cwd: repository })
+	const commit = (await git(['rev-parse', '--verify', '--end-of-options', `${request.commit}^{commit}`])).stdout.trim()
+	const manifest = `${commit}:packages/app/package.json`
+	const source = packageIdentitySchema.parse(parseJson((await git(['show', manifest])).stdout, manifest)).version
+	assertTagMatchesSource(tag, parseReleaseTag(tag).version, source)
+	const tree = (await git(['rev-parse', '--verify', `${commit}^{tree}`])).stdout.trim()
+	await assertCiPassed(await readRepository(repository), commit, tree)
+	await git(['tag', '--annotate', tag, '--message', tag, commit])
+	try {
+		await git(['push', '--no-follow-tags', 'origin', `refs/tags/${tag}`])
+	} catch (error) {
+		await git(['tag', '--delete', tag])
+		throw error
+	}
+	console.info(`pushed ${tag} at ${commit}; .github/workflows/release.yml verifies and publishes it`)
 }
 
 const main = async (): Promise<void> => {
 	const argv = Bun.argv.slice(2)
 	if (argv[0] === 'hotfix') {
 		await hotfix(parseHotfixRequest(argv.slice(1), ROOT), worktreeHotfixSteps)
+		return
+	}
+	if (argv[0] === 'tag') {
+		await tagRelease(parseTagRequest(argv.slice(1), ROOT), readOrigin)
 		return
 	}
 	const options = await parseOptions(argv)
@@ -1687,6 +1834,20 @@ const main = async (): Promise<void> => {
 			gate: SERVICES_SINCE,
 			source: checkoutSource,
 			gateSource: options.version === SERVICES_SINCE ? null : await gateTagSource(SERVICES_SINCE),
+		})
+		await assertLiveGate({
+			tag: options.tag,
+			version: options.version,
+			gate: LIVE_SINCE,
+			source: checkoutSource,
+			gateSource: options.version === LIVE_SINCE ? null : await gateTagSource(LIVE_SINCE),
+		})
+		await assertObjectJurisdictionGate({
+			tag: options.tag,
+			version: options.version,
+			gate: OBJECT_JURISDICTION_SINCE,
+			source: checkoutSource,
+			gateSource: options.version === OBJECT_JURISDICTION_SINCE ? null : await gateTagSource(OBJECT_JURISDICTION_SINCE),
 		})
 		await assertStorageFieldGate({
 			tag: options.tag,

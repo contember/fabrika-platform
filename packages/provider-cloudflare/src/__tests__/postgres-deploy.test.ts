@@ -2,6 +2,7 @@ import {
 	type ContractArtifact,
 	contractDigest,
 	FABRIKA_APPLICATION_OBJECT,
+	FABRIKA_LIVE_TRIGGERS,
 	FABRIKA_SUSPENDED,
 	parseManagedEnvironment,
 	SUSPENDED_VALUE,
@@ -19,11 +20,13 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Worker } from 'oblaka-iac'
+import { z } from 'zod'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import type { CloudflareAppConfig, CloudflareCollaborators, CommandResult, CommandSpec } from '..'
 import { createCloudflareDeployer, defineApp, generateWranglerConfigs } from '..'
 import { defaultCloudflareCollaborators } from '../collaborators'
 import { PENDING_HYPERDRIVE_ID } from '../database'
+import { LIVE_SINCE } from '../live-gate'
 import { buildPlan } from '../plan'
 import { POSTGRES_DATABASE_SINCE } from '../postgres-gate'
 import type { DatabaseProvisioner, RetireStandbyInput } from '../provision-database'
@@ -271,6 +274,19 @@ describe('a Postgres environment deploys', () => {
 		})
 	})
 
+	test('the application is told which live triggers the deploy puts in place, once its contract declares `realtime`', async () => {
+		const { notes, ...tables } = notesArtifact.tables
+		if (notes === undefined) throw new Error('the fixture has notes')
+		const streams = [{ name: 'notes', when: null, columns: ['body', 'id'], kind: 'rows', readers: null }] as const
+		const live = { key: 'id', nodes: [], person: null, version: null, streams }
+		const realtime: ContractArtifact = { ...notesArtifact, realtime: true, tables: { ...tables, notes: { ...notes, live } } }
+		expect(failure(await deploy({ contract: realtime, framework: LIVE_SINCE }))).toBe('')
+		expect(failure(await deploy())).toBe('')
+		const vars = z.array(z.object({ vars: z.record(z.string(), z.unknown()) })).parse(rec.deployed)
+		const [standing] = rec.provisioned[0]?.liveTriggers?.functions ?? []
+		expect(vars.map((of) => of.vars[FABRIKA_LIVE_TRIGGERS])).toEqual([standing?.standing ?? 'none', undefined])
+	})
+
 	test("asks the application's CLI for the Postgres entry, and runs its `db migrate` on the check's throwaway cluster only", async () => {
 		await deploy()
 		const lines = rec.commands.map((spec) => [spec.command.endsWith('fabrika') ? 'fabrika' : spec.command, ...spec.args].join(' '))
@@ -326,6 +342,20 @@ describe('a Postgres environment deploys', () => {
 		expect(rec.provisioned[1]).toMatchObject({ firstProvisioning: false, runtimePassword: 'keep' })
 		expect(account.hyperdriveWrites?.map(({ method, id }) => [method, id])).toEqual([['PUT', EXISTING]])
 		expect(rec.deployed.at(-1)).toMatchObject({ hyperdrive: [{ binding: 'FABRIKA_DATABASE', id: EXISTING }] })
+	})
+
+	test('on a service that routes by the login, the slot the config holds is read without the suffix, and SQL and the retirement get the bare role', async () => {
+		const url = 'postgresql://owner.k3xv9qd2ma7t:provision-secret-0123456789@eu-central-1.pg.psdb.cloud:5432/notes?sslmode=verify-full'
+		const at = (user: string): FakeCloudflareAccount => ({
+			hyperdrive: [{ id: EXISTING, name: 'stage-notes-database', caching: { disabled: true }, user }],
+		})
+		expect(failure(await deploy({ provisioningUrl: url, account: at(`${RUNTIME_ROLE}.k3xv9qd2ma7t`) }))).toBe('')
+		expect(rec.provisioned[0]?.pooledRole).toBe(RUNTIME_ROLE)
+		expect(rec.retired[0]?.runtimeRole).toBe(RUNTIME_ROLE)
+		// The same role of another branch is another database's: it says nothing about this one.
+		await deploy({ provisioningUrl: url, account: at(`${RUNTIME_ROLE}.another0branch`) })
+		expect(rec.provisioned[1]).toBeDefined()
+		expect(rec.provisioned[1]?.pooledRole).toBeUndefined()
 	})
 
 	test("the marker's installation is the IAM issuer's host, a DNS name of up to 253 characters", async () => {
@@ -621,8 +651,38 @@ describe('what a Postgres deploy refuses before anything runs', () => {
 		expect(rec.provisioned).toEqual([])
 	})
 
+	test("a PlanetScale URL of the pooler's port or of a login without its branch, before Cloudflare or the database is reached", async () => {
+		const url = (user: string, port: number): string =>
+			`postgresql://${user}:provision-secret-0123456789@eu.pg.psdb.cloud:${port}/notes?sslmode=require`
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		for (
+			const [provisioningUrl, reason] of [[url('owner.k3xv9qd2ma7t', 6432), 'the direct connection, port 5432'], [
+				url('owner', 5432),
+				'`<role>.<branch id>`',
+			]] as const
+		) {
+			const refused = await refusal({ account, provisioningUrl })
+			expect(refused).toContain(reason)
+			expect(refused).toContain('`DATABASE_URL`')
+			expect(refused).not.toContain('provision-secret')
+		}
+		expect(rec.provisioned).toEqual([])
+		expect(account.hyperdriveWrites).toEqual([])
+	})
+
 	test('a provisioning secret with no value for the environment', async () => {
 		expect(await refusal({ provisioningUrl: null })).toContain('the application secret `DATABASE_URL` (`database.provisioningSecret`) is not set')
+	})
+
+	test('an application Worker named outside the application, whose environment Control could not take offline', async () => {
+		// Control writes to no Worker of a name longer than Cloudflare's 63 characters, nor of one with other characters.
+		for (const name of ['web', 'notesweb', 'notes-web_ui', `notes-${'a'.repeat(60)}`]) {
+			expect(await refusal({ config: appConfig({ worker: appWorker({ name }) }) })).toContain(`the application Worker \`${name}\` would run as`)
+		}
+		expect(rec.order).toEqual([])
+		for (const name of ['notes', 'notes-web']) {
+			expect(await refusal({ config: appConfig({ worker: appWorker({ name }) }), dryRun: true })).toBe('')
+		}
 	})
 
 	test('an authored Hyperdrive binding or placement', async () => {

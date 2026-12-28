@@ -17,6 +17,7 @@ import type {
 	RelayContext,
 	RelayStepContext,
 	ServicesContext,
+	SignOutsContext,
 	SqlMode,
 	TokensContext,
 	WebhookKitContext,
@@ -58,6 +59,7 @@ import {
 	peopleOf,
 	presentationOf,
 	type ProcedureTree,
+	realtimeOf,
 	type RelayIssuers,
 	type RelayMount,
 	type RelayStep,
@@ -89,7 +91,8 @@ import type {
 	ServicesField,
 	SignsField,
 } from './group'
-import { withCaller, withHandler, withKitOrigin, withoutCaller, withSnapshots } from './handled'
+import { withCaller, withHandler, withKitOrigin, withLive, withoutCaller, withSnapshots } from './handled'
+import { type LiveDeclaration, parseLiveDeclaration } from './live'
 import { ContractError } from './problems'
 import type { TokenPurposes } from './token'
 import type { AnyAppVocabulary, AppVocabulary } from './vocabulary'
@@ -102,7 +105,7 @@ type Owned<K extends string> = { readonly [P in K]?: never }
  * of the caller's row.
  */
 export type KitOf<V, Ix, Imp extends KitImports, Tk extends TokenPurposes = Record<never, never>, Cr extends string = never> = V extends
-	AppVocabulary<infer A, infer D, infer R, infer Dims, infer M, infer T, infer N> ? {
+	AppVocabulary<infer A, infer D, infer R, infer Dims, infer M, infer T, infer N, infer L> ? {
 		readonly action: A
 		readonly dimension: D
 		readonly creatable: CreatableDimension<Dims>
@@ -111,6 +114,7 @@ export type KitOf<V, Ix, Imp extends KitImports, Tk extends TokenPurposes = Reco
 		readonly members: M
 		readonly terminal: [T] extends [never] ? false : true
 		readonly notifications: [N] extends [never] ? false : true
+		readonly realtime: [L] extends [never] ? false : true
 		readonly index: Ix
 		readonly tables: Ix extends { readonly tables: infer T } ? keyof T & string : never
 		readonly imports: Imp
@@ -130,6 +134,7 @@ export type CronOptions<
 	Sg = never,
 	Purposes extends string = never,
 	Sv = never,
+	So = never,
 	Mc = never,
 > =
 	& Owned<'kind' | 'schedule'>
@@ -141,6 +146,12 @@ export type CronOptions<
 	& SignsField<Sg, Purposes>
 	& JobEgressField
 	& ServicesField<Sv>
+	& FinishesField<So>
+
+/** `signsOut: 'finish'`: the job asks IAM again for a sign-out it did not answer, inferred and then required (ADR-0104 §6). */
+type FinishesField<So> =
+	& { readonly signsOut?: So }
+	& ([So] extends [never] ? unknown : { readonly signsOut: So })
 
 /** The mail transport a job reaches, inferred from its optional field and then required, like a declared field. */
 type MailerField<M> =
@@ -174,10 +185,13 @@ export interface CronBuilder<
 	Ks = never,
 	Sg = never,
 	Sv = never,
+	So = never,
 > {
 	handle(
 		handler: (
-			args: { readonly ctx: JobKitContext<K, Acts, D> & KickContext<Ks> & TokensContext<K, Sg> & ServicesContext<Sv> },
+			args: {
+				readonly ctx: JobKitContext<K, Acts, D> & KickContext<Ks> & TokensContext<K, Sg> & ServicesContext<Sv> & SignOutsContext<So>
+			},
 		) => void | Promise<void>,
 	): KitCronJob<Acts, D>
 }
@@ -368,11 +382,12 @@ export interface App<K extends KitTypes> {
 		const Ks extends readonly string[] = never,
 		const Sg extends readonly string[] = never,
 		const Sv extends readonly string[] = never,
+		const So extends 'finish' = never,
 		const Mc extends true = never,
 	>(
 		schedule: string,
-		options: CronOptions<Acts, S, U, Is, K['index'], M, Ks, Sg, keyof K['tokens'] & string, Sv, Mc>,
-	): CronBuilder<K, Acts[number], Declared<S, U, never, Is, M, Mc>, Ks, Sg, Sv>
+		options: CronOptions<Acts, S, U, Is, K['index'], M, Ks, Sg, keyof K['tokens'] & string, Sv, So, Mc>,
+	): CronBuilder<K, Acts[number], Declared<S, U, never, Is, M, Mc>, Ks, Sg, Sv, So>
 	/**
 	 * A webhook whose deliveries `scheme` verifies, bound per value of `boundTo` or once for the application (`'app'`);
 	 * the contract mounts it by name.
@@ -518,24 +533,31 @@ export interface KitOptions {
 /** A site before `.handle`: its declaration as own fields, and `handle` on the prototype, so a spread copies only them. */
 class Pending<T extends object> {
 	readonly #declaration: T
-	readonly #withoutCaller: boolean
+	readonly #options: RuntimeOptions
 
-	constructor(declaration: T, withoutCallerRow: boolean) {
+	constructor(declaration: T, options: RuntimeOptions) {
 		this.#declaration = declaration
-		this.#withoutCaller = withoutCallerRow
+		this.#options = options
 	}
 
 	/** A copy of the declaration that carries `handler`; the pending site itself stays without one. */
 	handle(handler: unknown): T {
 		const handled = withHandler({ ...this.#declaration }, handler)
-		return this.#withoutCaller ? withoutCaller(handled) : handled
+		if (this.#options.withoutCaller === true) withoutCaller(handled)
+		return this.#options.live === undefined ? handled : withLive(handled, this.#options.live)
 	}
 }
 
 type PendingSite<T extends object> = Pending<T> & T
 
-const pending = <T extends object>(declaration: T, withoutCallerRow = false): PendingSite<T> =>
-	Object.assign(new Pending(declaration, withoutCallerRow), declaration)
+/** What `RUNTIME_PROCEDURE_FIELDS` said. */
+interface RuntimeOptions {
+	readonly withoutCaller?: boolean
+	readonly live?: LiveDeclaration
+}
+
+const pending = <T extends object>(declaration: T, options: RuntimeOptions = {}): PendingSite<T> =>
+	Object.assign(new Pending(declaration, options), declaration)
 
 interface EndpointOptions<Access> extends DeclaredDeclaration {
 	readonly input?: Schema | null
@@ -545,8 +567,12 @@ interface EndpointOptions<Access> extends DeclaredDeclaration {
 	readonly admission?: object
 	readonly limits?: object
 	readonly http?: object
+	readonly mcp?: object
+	readonly session?: unknown
 	/** `false`: the procedure runs without `ctx.caller`. */
 	readonly caller?: unknown
+	/** A query's: which tables its page waits for (`parseLiveDeclaration`). */
+	readonly live?: unknown
 }
 
 function endpoint<Access>(type: ProcedureType, def: EndpointOptions<Access>): PendingSite<ProcedureDeclaration<Schema, Access>> {
@@ -560,13 +586,20 @@ function endpoint<Access>(type: ProcedureType, def: EndpointOptions<Access>): Pe
 		...(def.admission === undefined ? {} : { admission: def.admission }),
 		...(def.limits === undefined ? {} : { limits: def.limits }),
 		...(def.http === undefined ? {} : { http: def.http }),
+		...(def.mcp === undefined ? {} : { mcp: def.mcp }),
+		...(def.session === undefined ? {} : { session: def.session }),
 		declared: declaredOf(def),
 		unknownOptions: kitUnknownOptions(def, 'procedure'),
 	}
 	if (def.caller !== undefined && def.caller !== false) {
 		throw new ContractError([`caller is ${JSON.stringify(def.caller)}; a procedure opts out of ctx.caller with caller: false`])
 	}
-	return pending(declaration, def.caller === false)
+	const live = def.live === undefined ? undefined : parseLiveDeclaration(def.live)
+	if (typeof live === 'string') throw new ContractError([live])
+	if (live !== undefined && type === 'mutation') {
+		throw new ContractError(['only a query declares live: a mutation answers no page that waits for changes'])
+	}
+	return pending(declaration, { withoutCaller: def.caller === false, ...(live === undefined ? {} : { live }) })
 }
 
 interface RuntimeEndpointKit<Access> {
@@ -764,12 +797,15 @@ function runtimeApp(vocabulary: AnyAppVocabulary, options: KitOptions | undefine
 					app: vocabulary.app,
 					dimensions: vocabulary.dimensions,
 					actions: vocabulary.actions,
+					...(vocabulary.relationActions === undefined ? {} : { relationActions: vocabulary.relationActions }),
+					...(vocabulary.consentActions === undefined ? {} : { consentActions: vocabulary.consentActions }),
 					roles: vocabulary.roles,
 					...(vocabulary.relations === undefined ? {} : { relations: vocabulary.relations }),
 					...presentationOf(vocabulary),
 					...peopleOf(vocabulary),
 					...terminalOf(vocabulary),
 					...notificationsOf(vocabulary),
+					...realtimeOf(vocabulary),
 				},
 				dimensions: vocabulary.dimensions,
 				surface: declared,

@@ -53,6 +53,28 @@ describe('the IAM Bun runtime environment', () => {
 		await expect(createRuntime({ ...source, FABRIKA_IAM_DATA_KEY: 'c2hvcnQ=' })).rejects.toThrow('FABRIKA_IAM_DATA_KEY must be 32 bytes')
 	})
 
+	test('passes the required claims through, and stops the start on a value that would check nothing or something else', async () => {
+		const source = { ...base, FABRIKA_IAM_DATABASE_URL: DATABASE_URL }
+		const runtime = await createRuntime({ ...source, OIDC_REQUIRED_CLAIMS: '{"hd":"example.com"}' })
+		try {
+			expect(runtime.env.OIDC_REQUIRED_CLAIMS).toBe('{"hd":"example.com"}')
+			// All the way to the client that verifies a sign-in's token.
+			expect([...(buildServices(runtime.env).oidc?.requiredClaims ?? [])]).toEqual([['hd', ['example.com']]])
+		} finally {
+			await runtime.shutdown()
+		}
+		for (const raw of ['{hd: example.com}', '{}', '{"sub":"s"}', '{"hd":1}']) {
+			await expect(createRuntime({ ...source, OIDC_REQUIRED_CLAIMS: raw })).rejects.toThrow('OIDC_REQUIRED_CLAIMS')
+			// A password-only installation is told now, not on the day single sign-on is turned on.
+			const passwordOnly = { ...source, FABRIKA_IAM_OIDC_ENABLED: 'false', FABRIKA_IAM_PASSWORD_ENABLED: 'true' }
+			await expect(createRuntime({ ...passwordOnly, OIDC_REQUIRED_CLAIMS: raw })).rejects.toThrow('OIDC_REQUIRED_CLAIMS')
+		}
+		// The Cloudflare spelling would be read by nobody here, and the check would be off.
+		await expect(createRuntime({ ...source, FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: '{"hd":"example.com"}' })).rejects.toThrow(
+			'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS has no effect on this runtime: name it OIDC_REQUIRED_CLAIMS',
+		)
+	})
+
 	test('names the variable it needs when the database URL is unset', async () => {
 		await expect(createRuntime(base)).rejects.toThrow('FABRIKA_IAM_DATABASE_URL is required')
 	})
@@ -186,6 +208,35 @@ describe('the IAM Bun runtime environment', () => {
 		await expect(createRuntime({ ...source, FABRIKA_IAM_AUDIT_RETENTION_DAYS: '0' })).rejects.toThrow(
 			'FABRIKA_IAM_AUDIT_RETENTION_DAYS must be a whole number',
 		)
+	})
+
+	test('maps signing in by mail, and refuses the boot with it on and no transport, or with a bad value', async () => {
+		const source = {
+			...base,
+			FABRIKA_IAM_DATABASE_URL: DATABASE_URL,
+			FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'true',
+			FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone',
+			FABRIKA_IAM_EMAIL_SESSION_DAYS: '30',
+		}
+		const provider = { FABRIKA_EMAIL_PROVIDER: 'resend', FABRIKA_EMAIL_FROM: 'auth@example.com', FABRIKA_EMAIL_RESEND_API_KEY: 'private-resend-key' }
+		const runtime = await createRuntime({ ...source, ...provider })
+		try {
+			expect(buildServices(runtime.env).config.authentication.email).toEqual({ enabled: true, audience: 'everyone', sessionSeconds: 30 * 86_400 })
+		} finally {
+			await runtime.shutdown()
+		}
+		await expect(createRuntime(source)).rejects.toThrow('FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED needs an e-mail transport')
+		await expect(createRuntime({ ...source, FABRIKA_EMAIL_PROVIDER: 'none' })).rejects.toThrow(
+			'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED needs an e-mail transport',
+		)
+		await expect(createRuntime({ ...source, ...provider, FABRIKA_IAM_EMAIL_SESSION_DAYS: '0' })).rejects.toThrow('FABRIKA_IAM_EMAIL_SESSION_DAYS')
+
+		const off = await createRuntime({ ...base, FABRIKA_IAM_DATABASE_URL: DATABASE_URL })
+		try {
+			expect(buildServices(off.env).config.authentication.email.enabled).toBe(false)
+		} finally {
+			await off.shutdown()
+		}
 	})
 
 	test('maps the OIDC session cap, and a value outside 1 to 720 hours refuses the boot', async () => {

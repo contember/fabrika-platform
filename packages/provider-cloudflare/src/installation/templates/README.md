@@ -45,16 +45,17 @@ leaves the account. Such a token usually cannot list its own account: pass `--ac
 ```sh
 fabrika platform init --provider=cloudflare {{ACCOUNT}} \
   --console-host=<host> --operations-host=<host> --iam-host=<host> \
-  --auth-methods=<oidc|password|oidc,password> --email-provider=<none|{{EMAIL_PROVIDER_NAMES}}>
+  --auth-methods=<oidc|password|oidc,password[,email]> --email-provider=<none|{{EMAIL_PROVIDER_NAMES}}>
 ```
 
 `fabrika platform init --provider=cloudflare --help` lists the optional flags. It creates this repo,
 the Environment with its secrets and variables, and triggers the workflow. The run builds and pushes the
 runner container image into the account.
 
-Public repositories deploy without a GitHub App. To deploy private repositories, connect GitHub from the
-control plane at **Settings → Source**: each connection is a GitHub App owned by an organization or a personal account, whose key
-Control keeps in its encrypted vault, never in this Environment.
+Before the first application, connect GitHub from the control plane at **Settings → Source**. Every repository needs it,
+a public one too, because on Cloudflare the control plane reads no source anonymously. Each connection is a GitHub App
+owned by an organization or a personal account, whose key Control keeps in its encrypted vault, never in this
+Environment.
 
 The `--admins` of init are admitted through a bootstrap escape hatch, with no IAM grant. Before you close
 it, grant yourself IAM's cross-app admin role, or the installation is left without an administrator:
@@ -69,8 +70,24 @@ grant, set the `{{ACCOUNT}}` Environment variables `FABRIKA_CONTROL_BOOTSTRAP_AD
 
 IAM authentication methods are independent Environment switches: `FABRIKA_IAM_OIDC_ENABLED` and
 `FABRIKA_IAM_PASSWORD_ENABLED`. At least one must be `true`. Password enrollment is managed through
-IAM provisioning and its admin surface. Email delivery is optional; `FABRIKA_EMAIL_PROVIDER=none`
-keeps password enrollment and reset admin-driven. A provider also needs the sender variable
+IAM provisioning and its admin surface. `FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED=true` adds signing in with a link or a
+code sent by e-mail, beside either of them and with an e-mail provider: for external people, or for everybody with
+`FABRIKA_IAM_EMAIL_SIGN_IN_FOR=everyone`, and for `FABRIKA_IAM_EMAIL_SESSION_DAYS` days (90) after a person's last
+visit. It lets nobody in by itself: in the console, Settings → Sign-in by e-mail allows it. A later
+`fabrika platform init` writes the three `FABRIKA_IAM_EMAIL_*` variables again, over a change made here: name `email` in
+`--auth-methods` and the other two in its environment every time, because one left out goes back to its default. Email delivery is optional; `FABRIKA_EMAIL_PROVIDER=none`
+keeps password enrollment and reset admin-driven. With OIDC, the variable `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` names the
+claims every sign-in's token must carry, so accounts of other organizations are refused: `{"hd":"example.com"}` for one
+Google organization, a list for several. Set it and re-run the workflow, which redeploys IAM:
+
+```sh
+gh variable set FABRIKA_IAM_OIDC_REQUIRED_CLAIMS --env {{ACCOUNT}} --body '{"hd":"example.com"}'
+```
+
+A later `fabrika platform init` keeps the variable as it is here unless its own environment names another. It stops when
+the installer env file still holds other claims: name the right ones in its environment. To require no claim again, delete the variable and its line in the installer env file, then re-run the workflow.
+
+A mail provider also needs the sender variable
 `FABRIKA_EMAIL_FROM` (optionally `FABRIKA_EMAIL_FROM_NAME`) and its own Environment secrets and variables:
 
 {{EMAIL_PROVIDER_VARIABLES}}
@@ -105,6 +122,42 @@ for worker in prod-propustka-worker prod-vozka; do
   bunx wrangler secret delete FABRIKA_EMAIL_SMARTEMAILING_API_KEY --name "$worker"
 done
 ```
+
+## Where the data lies
+
+`data-jurisdiction.json` in the root of this repository holds the installation and every application it deploys to one
+place. `fabrika platform init` writes it for a new installation, unless `--data-jurisdiction=none` declines it, and for an
+existing one only with `--data-jurisdiction=eu`. Every stage reads it:
+
+```json
+{
+	"jurisdiction": "eu",
+	"exceptions": [
+		{
+			"resource": "workers-logs",
+			"reason": "Needed to find faults. Cloudflare may store Workers logs outside the EU",
+			"by": "the operator's name",
+			"until": "2027-06-30"
+		}
+	]
+}
+```
+
+It promises that the data is **stored** in the EU, not that everything is processed there. A store outside, a
+configured mail provider (`email:<provider>`) and Workers logs (`workers-logs`) each need an exception; `init` writes these
+two. **Workers logs may lie outside the EU**, because Cloudflare keeps them in no jurisdiction. Traces are always off.
+Nothing is moved.
+
+An application on Postgres needs an exception of its own, and so does one with a KV namespace. One on a framework older than
+0.9.0-dev.114 cannot keep its objects in `eu`, and its deploy is refused. Each refusal names the exception it asks for.
+
+From 30 days before an exception's `until` day every deploy that needs it warns. After it those deploys are refused
+until the exception gets a later day or is deleted. What runs keeps running. `workers-logs` alone never refuses: after its
+day every deploy, the applications' included, and the console warn, and the logs stay on. Give it a later day, or delete
+it: without `workers-logs` the logs go off with each Worker's next deploy.
+
+Before the first deploy the file may simply be deleted. After it, to end the setting, state `"jurisdiction": null` and keep the
+file: the control plane reads from it that stores left inside may still exist, and a stage without it is refused.
 
 ## Routine redeploy or version bump
 

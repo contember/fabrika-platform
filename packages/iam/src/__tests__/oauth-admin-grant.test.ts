@@ -319,6 +319,8 @@ describe('the admin device grant', () => {
 			agent_label: null,
 			passkey_confirmed_at: null,
 			passkey_credential_id: null,
+			named_actions: null,
+			withheld_actions: null,
 		}
 		const services = makeServicesFor(f.repositories, {
 			issuer: ORIGIN,

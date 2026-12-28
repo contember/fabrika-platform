@@ -25,6 +25,7 @@ const ENV_NAMES = [
 	'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS',
 	'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 	'FABRIKA_IAM_OIDC_SESSION_HOURS',
+	'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS',
 	'FABRIKA_IAM_OIDC_REQUIRE_VERIFIED_EMAIL',
 	'FABRIKA_EMAIL_FROM',
 	'FABRIKA_EMAIL_FROM_NAME',
@@ -70,8 +71,12 @@ describe('IAM resource graph', () => {
 			'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS',
 			'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 			'FABRIKA_IAM_OIDC_SESSION_HOURS',
+			'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS',
 			'FABRIKA_IAM_OIDC_ENABLED',
 			'FABRIKA_IAM_PASSWORD_ENABLED',
+			'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED',
+			'FABRIKA_IAM_EMAIL_SIGN_IN_FOR',
+			'FABRIKA_IAM_EMAIL_SESSION_DAYS',
 			'FABRIKA_EMAIL_PROVIDER',
 			'FABRIKA_CONTROL_URL',
 			'FABRIKA_IAM_HUMAN_EMAIL_DOMAINS',
@@ -217,6 +222,17 @@ describe('IAM resource graph', () => {
 		expect(named.options.vars?.['OIDC_SESSION_HOURS']).toBe('8')
 	})
 
+	test("hands IAM's Worker the required claims as given, only where set, and refuses a value IAM would not start with", () => {
+		const vars = (raw: string | undefined) =>
+			buildIamWorker({ env: 'stage', domain: REMOTE_DOMAIN }, { ...REMOTE_SOURCE, FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: raw }).options.vars ?? {}
+		expect(vars('{"hd":"example.com"}')['OIDC_REQUIRED_CLAIMS']).toBe('{"hd":"example.com"}')
+		// The workflow passes an unset Environment variable as an empty string.
+		for (const unset of [undefined, '']) expect(Object.keys(vars(unset))).not.toContain('OIDC_REQUIRED_CLAIMS')
+		for (const raw of ['{hd: example.com}', '{}', '{"email":"a@example.com"}']) {
+			expect(() => vars(raw)).toThrow('FABRIKA_IAM_OIDC_REQUIRED_CLAIMS')
+		}
+	})
+
 	test('supports password-only authentication without OIDC configuration', () => {
 		const source = {
 			FABRIKA_IAM_OIDC_ENABLED: 'false',
@@ -234,8 +250,12 @@ describe('IAM resource graph', () => {
 			'FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS',
 			'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 			'FABRIKA_IAM_OIDC_SESSION_HOURS',
+			'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS',
 			'FABRIKA_IAM_OIDC_ENABLED',
 			'FABRIKA_IAM_PASSWORD_ENABLED',
+			'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED',
+			'FABRIKA_IAM_EMAIL_SIGN_IN_FOR',
+			'FABRIKA_IAM_EMAIL_SESSION_DAYS',
 			'FABRIKA_EMAIL_PROVIDER',
 			'FABRIKA_CONTROL_URL',
 		])
@@ -252,6 +272,37 @@ describe('IAM resource graph', () => {
 		).toThrow('At least one IAM authentication method must be enabled')
 		expect(() => iamPipelineVars({ ...REMOTE_SOURCE, FABRIKA_IAM_PASSWORD_ENABLED: 'yes' })).toThrow(
 			'FABRIKA_IAM_PASSWORD_ENABLED must be true or false',
+		)
+	})
+
+	test('deploys the settings of signing in by mail only where it is on, and refuses it without a provider', () => {
+		const names = ['EMAIL_SIGN_IN_ENABLED', 'EMAIL_SIGN_IN_FOR', 'EMAIL_SESSION_DAYS']
+		const deployed = (source: Record<string, string>) => {
+			const vars = buildIamWorker({ env: 'stage', domain: REMOTE_DOMAIN }, { ...REMOTE_SOURCE, ...source }).options.vars ?? {}
+			return Object.fromEntries(names.filter((name) => name in vars).map((name) => [name, vars[name]]))
+		}
+		const provider = {
+			FABRIKA_EMAIL_PROVIDER: 'resend',
+			FABRIKA_EMAIL_FROM: 'auth@example.com',
+			FABRIKA_EMAIL_RESEND_API_KEY: 'private-resend-key',
+		}
+		expect(deployed({})).toEqual({})
+		expect(deployed({ ...provider, FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'false' })).toEqual({})
+		expect(deployed({ ...provider, FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'true' })).toEqual({
+			EMAIL_SIGN_IN_ENABLED: 'true',
+			EMAIL_SIGN_IN_FOR: 'external',
+		})
+		expect(deployed({
+			...provider,
+			FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'true',
+			FABRIKA_IAM_EMAIL_SIGN_IN_FOR: 'everyone',
+			FABRIKA_IAM_EMAIL_SESSION_DAYS: '30',
+		})).toEqual({ EMAIL_SIGN_IN_ENABLED: 'true', EMAIL_SIGN_IN_FOR: 'everyone', EMAIL_SESSION_DAYS: '30' })
+		expect(() => deployed({ FABRIKA_EMAIL_PROVIDER: 'none', FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: 'true' })).toThrow(
+			'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED needs an e-mail transport',
+		)
+		expect(() => deployed({ FABRIKA_IAM_EMAIL_SESSION_DAYS: '366' })).toThrow(
+			'FABRIKA_IAM_EMAIL_SESSION_DAYS must be a whole number of days from 1 to 365',
 		)
 	})
 

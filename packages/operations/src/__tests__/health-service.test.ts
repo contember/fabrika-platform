@@ -1,3 +1,4 @@
+import type { Database } from 'bun:sqlite'
 import { describe, expect, test } from 'bun:test'
 import { SqliteHealthRepository } from '../health-repository.js'
 import { OperationsHealthExecution } from '../health-service.js'
@@ -29,6 +30,14 @@ async function setup(now: () => number) {
 		staleAfterMs: 300,
 	})
 	return { harness, health }
+}
+
+function refuseOutboxWrites(sqlite: Database): void {
+	sqlite.exec("CREATE TRIGGER refuse_outbox BEFORE INSERT ON notification_outbox BEGIN SELECT RAISE(ABORT, 'refused'); END")
+}
+
+function count(sqlite: Database, table: 'health_transitions' | 'notification_outbox'): number | undefined {
+	return sqlite.query<{ count: number }, []>(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count
 }
 
 describe('Operations health execution', () => {
@@ -79,6 +88,39 @@ describe('Operations health execution', () => {
 				'SELECT COUNT(*) AS count FROM notification_attempts WHERE delivered = 0',
 			).get()?.count,
 		).toBe(2)
+	})
+
+	test('stores a transition only together with its alert, so a failed outbox write leaves both to the next pass', async () => {
+		let now = 1_000
+		const { harness, health } = await setup(() => now)
+		await harness.repositories.alerts.setRule('source-a', 'failed_check', true)
+		await harness.repositories.alerts.upsertChannel({
+			id: 'channel-failed',
+			sourceId: 'source-a',
+			scope: 'failed_check',
+			type: 'webhook',
+			target: 'https://example.test/hook',
+			enabled: true,
+		})
+		let nextId = 0
+		const execution = new OperationsHealthExecution(health, {
+			now: () => now,
+			id: () => `health-id-${++nextId}`,
+			errorRetryMs: 25,
+			fetch: () => Promise.resolve(new Response(null, { status: 503 })),
+		})
+		refuseOutboxWrites(harness.sqlite)
+		expect(await execution.run()).toMatchObject({ recordedChecks: 0, transitions: 0, enqueuedAlerts: 0, errors: 1 })
+		expect(await health.getCurrent('check-a')).toBeNull()
+		expect(count(harness.sqlite, 'health_transitions')).toBe(0)
+
+		harness.sqlite.exec('DROP TRIGGER refuse_outbox')
+		now = 1_025
+		expect(await execution.run()).toMatchObject({ recordedChecks: 1, transitions: 1, enqueuedAlerts: 1, errors: 0 })
+		expect((await health.getCurrent('check-a'))?.state).toBe('failed')
+		expect(count(harness.sqlite, 'notification_outbox')).toBe(1)
+		const alert = harness.sqlite.query<{ payload: string }, []>('SELECT payload FROM notification_outbox').get()
+		expect(JSON.parse(alert?.payload ?? '')).toMatchObject({ checkId: 'check-a' })
 	})
 
 	test('releases a claimed check on persistence failure and schedules a bounded retry', async () => {
@@ -290,6 +332,12 @@ describe('dead-letter telemetry', () => {
 		expect(await health.getTelemetryState('source-a')).toBe('healthy')
 
 		await deadEvent(harness, 'dead-a', 'source-a', now)
+		now += 1_000
+		refuseOutboxWrites(harness.sqlite)
+		expect(await execution.run()).toMatchObject({ recordedTelemetry: 0, transitions: 0, enqueuedAlerts: 0, errors: 1 })
+		expect(await health.getTelemetryState('source-a')).toBe('healthy')
+		harness.sqlite.exec('DROP TRIGGER refuse_outbox')
+
 		now += 1_000
 		expect(await execution.run()).toMatchObject({ recordedTelemetry: 1, transitions: 1, enqueuedAlerts: 1, errors: 0 })
 		expect(await health.getTelemetryState('source-a')).toBe('failed')

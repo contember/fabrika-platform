@@ -16,6 +16,7 @@ import {
 	type AccessTokenClaims,
 	buildAccessClaims,
 	DEFAULT_TOKEN_TTL_SECONDS,
+	directRelationActions,
 	isReservedScopeType,
 	type KeyGrant,
 	type LinkTokenClaims,
@@ -27,20 +28,28 @@ import {
 	narrowPermissions,
 	type PermissionEntry,
 	permits,
+	type PrincipalAffiliation,
 	type Scope,
 	signAccessClaims,
 	type TokenPrincipalType,
 } from '@fabrika/auth-core'
-import { sessionEndsAt, sessionUsable } from './auth'
-import type { CredentialGrantRow, CredentialRow, PrincipalRow, SessionTerminal } from './db'
+import { sessionAllowed, sessionEndsAt, sessionUsable } from './auth'
+import type { AuthorityRepositories, CredentialGrantRow, CredentialRow, PrincipalRow, SessionTerminal, SignedInSessionRow } from './db'
 import { prefetchedRepositories, principalStatus, sessionTerminal } from './db'
 import { issuerAuthority, issuerCoverage } from './delegation'
+import { EMAIL_SESSION_CAP_SECONDS, visitStaleSeconds } from './email-sign-in-config'
 import type { Env } from './env'
 import { authorityDeadline, type AuthorityServices, reachesCrossAppAuthority, resolveAuthorityAt, type ResolvedAuthority } from './resolve'
 import { hashToken } from './secret'
 import type { Services } from './services'
 import { getSigner } from './signing'
 import { parseStoredChain } from './stored-chain'
+
+/** What signing reads: the application's actions held through a relation only, and the issuer. */
+export interface SigningServices {
+	readonly repositories: { readonly appSchema: Pick<AuthorityRepositories['appSchema'], 'listRelationActions'> }
+	readonly config: Pick<Services['config'], 'issuer'>
+}
 
 /** The env slice minting needs (the signing keys + environment for `getSigner`). */
 type MintEnv = Pick<Env, 'FABRIKA_IAM_SIGNING_KEYS' | 'ENVIRONMENT'>
@@ -53,6 +62,8 @@ export interface MintOutcome {
 	result: MintTokenResult
 	principalId: string | null
 	terminal: SessionTerminal | null
+	/** What the visit itself writes, for the caller to run after its answer (`recordVisit`). */
+	visit?: () => Promise<void>
 }
 
 export async function mintToken(services: Services, env: MintEnv, input: MintTokenInput): Promise<MintOutcome> {
@@ -103,6 +114,9 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 	if (principalStatus(principal) === 'disabled') {
 		return refused('disabled', principal.id)
 	}
+	if (!sessionAllowed(session, principal, services.config)) {
+		return refused('invalid_session', principal.id)
+	}
 
 	// Resolve permissions for the requesting app. Sessions are a USER credential (OIDC login).
 	const authority = await resolveAuthorityAt(reads, principal, input.app)
@@ -127,13 +141,16 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 	)
 	const bound = await proxyMintedBound(reads, input.app)
 	const token = await boundedToken(
-		signAccessToken(services, env, {
+		signAccessToken({ repositories: reads.repositories, config: services.config }, env, {
 			app: input.app,
 			subject: principal.id,
 			type: principal.type,
 			label: principal.label,
 			...mailboxClaim(principal),
+			...affiliationClaim(principal),
 			session: true,
+			// The application's own session. A login at IAM may mint too (ADR-0023), and its id would be the same at every application.
+			...(principal.type === 'user' && session.app !== null ? { sessionId: session.id } : {}),
 			...(onTerminal === null ? {} : { terminal: { id: onTerminal.id, label: onTerminal.label } }),
 			permissions,
 			issuedAt: now,
@@ -144,7 +161,33 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 	if (token === null) {
 		return refused('token_too_large', principal.id)
 	}
-	return { result: { ok: true, token, expiresAt }, principalId: principal.id, terminal }
+	const visit = recordVisit(services, session, now)
+	return { result: { ok: true, token, expiresAt }, principalId: principal.id, terminal, ...(visit === null ? {} : { visit }) }
+}
+
+/**
+ * The write a visit asks for, or null when it asks for none. The visit is recorded for the person's own list of sign-ins,
+ * and only when the last recorded one of the session or of its login is stale (`visitStaleSeconds`), so a day of work writes
+ * once. The end of a mail sign-in on the person's own computer moves with it, never past `EMAIL_SESSION_CAP_SECONDS` after
+ * the sign-in, and so does the one an application's new session took over from a login not visited for that long: it may
+ * have hours left. Losing the write loses nothing: the next token tries again.
+ */
+function recordVisit(services: Services, session: SignedInSessionRow, now: number): (() => Promise<void>) | null {
+	const { email } = services.config.authentication
+	const stale = visitStaleSeconds(session.authentication_method === 'email' ? email.sessionSeconds : null)
+	const uncapped = now + email.sessionSeconds
+	const expiresAt = Math.min(uncapped, session.signed_in_at + EMAIL_SESSION_CAP_SECONDS)
+	const usedBefore = now - stale
+	// Measured before the cap: near it, an end hours short of the cap is as stale as any, and still moves the rest of the way.
+	const endsBefore = Math.min(uncapped - stale, expiresAt - 1)
+	const recorded = Math.min(session.last_used_at ?? session.created_at, session.visited_at) > usedBefore
+	// Another application's token may have moved the login already, and this session took its end over before that.
+	const endsSoon = session.authentication_method === 'email' && session.ephemeral === 0 && session.expires_at <= endsBefore
+	if (recorded && !endsSoon) return null
+	const ids = session.parent_session_id === null ? [session.id] : [session.id, session.parent_session_id]
+	return async () => {
+		await services.repositories.sessions.recordVisit({ ids, expiresAt, usedBefore, endsBefore, now })
+	}
 }
 
 /** What a terminal brings to a session on it at one application: its ceiling and its own grants there. */
@@ -263,13 +306,14 @@ export async function mintFromKey(
 	)
 	const bound = await proxyMintedBound(reads, input.app)
 	const token = await boundedToken(
-		signAccessToken(services, env, {
+		signAccessToken({ repositories: reads.repositories, config: services.config }, env, {
 			app: input.app,
 			subject: effective.subject,
 			...(effective.type === undefined ? {} : { type: effective.type }),
 			...(effective.workload === undefined ? {} : { workload: effective.workload }),
 			label: effective.label,
 			...(effective.email === undefined ? {} : { email: effective.email }),
+			...(effective.affiliation === undefined ? {} : { affiliation: effective.affiliation }),
 			permissions: effective.permissions,
 			...(effective.link === undefined ? {} : { link: effective.link }),
 			issuedAt: now,
@@ -339,6 +383,8 @@ export type ResolvedCredential =
 		label: string | null
 		/** A user principal's mailbox. */
 		email?: string
+		/** A user principal's affiliation. */
+		affiliation?: PrincipalAffiliation
 		permissions: PermissionEntry[]
 		/** When the earliest carried permission loses its last supporting grant; `null` when none expires. */
 		expiresAt: number | null
@@ -370,9 +416,15 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
 	}
 
 	const rows = await services.repositories.credentials.getCredentialGrants(cred.id)
-	const inline = rows.flatMap(credentialGrantToEntry)
+	const stored = rows.flatMap(credentialGrantToEntry)
 
 	if (cred.principal_id === null) {
+		// An action declared held through a relation only after the key was issued leaves it (ADR-0103): no row names an
+		// anonymous holder. The key keeps its other actions, and one left with none is refused.
+		const inline = await withoutRelationActions(services, app, stored)
+		if (inline.length === 0 && stored.length > 0) {
+			return { ok: false, reason: 'issuer_unauthorized' }
+		}
 		// Anonymous: the frozen inline grants ARE the permission set, delegated by the issuer, who must still hold them.
 		if (cred.link_mount === null) {
 			const issuer = await issuerAuthority(services, cred.issued_by, app, null, inline.map((entry) => ({ action: entry.action, on: [entry.scope] })))
@@ -418,7 +470,9 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
 			return { ok: false, reason: 'wrong_app' }
 		}
 		const actions = (await services.repositories.workloads.declaration(workload.app, workload.kind, workload.name))?.actions ?? []
-		const declared = actions.map((action): PermissionEntry => ({ action, scope: null, source: 'grant' }))
+		const entries = actions.map((action): PermissionEntry => ({ action, scope: null, source: 'grant' }))
+		// A job alone runs without a person whom a row could name, so it alone holds such an action by itself (ADR-0103).
+		const declared = workload.kind === 'job' ? entries : await withoutRelationActions(services, app, entries)
 		return {
 			ok: true,
 			subject: principal.id,
@@ -435,7 +489,7 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
 
 	// Inline grants on a bound credential are a DOWNSCOPE restriction: keep only what the principal
 	// actually holds (effective = resolve(principal) ∩ inline). No inline → the principal's full set.
-	const held = rows.length === 0 ? resolved : inline.filter((e) => permits(resolved, e.action, e.scope ?? undefined))
+	const held = rows.length === 0 ? resolved : stored.filter((e) => permits(resolved, e.action, e.scope ?? undefined))
 	const heldUntil = authorityDeadline(authority, held, Math.floor(Date.now() / 1000))
 	if (cred.issued_by === null || cred.issued_by === principal.id) {
 		return {
@@ -444,6 +498,7 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
 			type: principal.type,
 			label: principal.label,
 			...mailboxClaim(principal),
+			...affiliationClaim(principal),
 			permissions: held,
 			expiresAt: heldUntil,
 		}
@@ -458,9 +513,16 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
 		type: principal.type,
 		label: principal.label,
 		...mailboxClaim(principal),
+		...affiliationClaim(principal),
 		permissions: issued.permissions,
 		expiresAt,
 	}
+}
+
+/** `entries` without any that would hold an action of `app` directly which is held through a relation only (ADR-0103). */
+async function withoutRelationActions(services: AuthorityServices, app: string, entries: PermissionEntry[]): Promise<PermissionEntry[]> {
+	const relationActions = await services.repositories.appSchema.listRelationActions(app)
+	return entries.filter((entry) => directRelationActions([entry], relationActions).length === 0)
 }
 
 /**
@@ -469,6 +531,11 @@ export async function resolveCredential(services: AuthorityServices, cred: Crede
  */
 export function mailboxClaim(principal: PrincipalRow): { email?: string } {
 	return principal.type === 'user' && principal.email !== null ? { email: principal.email } : {}
+}
+
+/** A user's affiliation for its token (`aff`, ADR-0105): whether an application treats the person as external. */
+export function affiliationClaim(principal: PrincipalRow): { affiliation?: PrincipalAffiliation } {
+	return principal.type === 'user' ? { affiliation: principal.affiliation } : {}
 }
 
 /**
@@ -510,14 +577,37 @@ export async function boundedToken(
 /**
  * Sign an access token with the isolate's active signing key, in the compact layout only when the entries layout is
  * above `bound` (`signAccessClaims`); `boundedToken` refuses one still above it. Shared by every mint front.
+ *
+ * The last lock on an action held through a relation only (ADR-0103): resolution never gives one directly, and a token
+ * that carries one anyway, a job's excepted, is a defect of this service. It is logged and never signed.
  */
 export async function signAccessToken(
-	services: Services,
+	services: SigningServices,
 	env: MintEnv,
 	params: Omit<Parameters<typeof buildAccessClaims>[0], 'iss'>,
 	bound: number,
 ): Promise<string> {
+	if (params.type !== 'job') {
+		const direct = directRelationActions(params.permissions, await services.repositories.appSchema.listRelationActions(params.app))
+		if (direct.length > 0) {
+			const message = `the token of '${params.subject}' at app '${params.app}' would carry ${
+				direct.map((action) => `'${action}'`).join(', ')
+			}, held through a relation only, without a relation`
+			console.error(`${message}; not signed`)
+			throw new Error(message)
+		}
+	}
 	const signer = await getSigner(env)
 	const claims: AccessTokenClaims = buildAccessClaims({ ...params, iss: services.config.issuer })
-	return signAccessClaims(claims, bound, (payload) => signer.sign(payload))
+	let named = false
+	const token = await signAccessClaims(claims, bound, (payload) => {
+		named = payload.sid !== undefined
+		return signer.sign(payload)
+	})
+	if (claims.sid !== undefined && !named && token.length <= bound) {
+		console.warn(
+			`access token for '${params.subject}' at app '${params.app}' has no room for its session id; an endpoint that needs a live session refuses it`,
+		)
+	}
+	return token
 }

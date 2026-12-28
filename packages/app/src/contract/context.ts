@@ -25,13 +25,15 @@ import type { StoredFilesHandle, StoredFilesReadHandle } from '../files/handle'
 import type { AppCapability, Ref, Within } from '../implement/capability'
 import type { ApplicationDirectory, LinkIssuing, MemberDirectory, MemberLookup, MemberManagement } from '../implement/membership'
 import type { AppPrincipal, PrincipalOf, PublicPrincipal, ServicePrincipal } from '../implement/principal'
+import type { MemberSignOut, SelfSignOut, SignOutFinishing } from '../implement/sign-outs'
 import type { TerminalIdentification } from '../implement/terminals'
-import type { AgentContext, CapabilityOf, ConnectCall, RequestContext } from '../implement/types'
+import type { AgentContext, CapabilityOf, ConnectCall, LiveSession, RequestContext } from '../implement/types'
 import type { WebhookDelivery, WebhookPrincipal } from '../implement/webhook'
 import type { AppMail, HandledMemberChanges, JobContext, PendingMemberChanges } from '../jobs/types'
 import type { ConnectSnapshot } from './connect'
 import type { MemberAccess, RelayIssuers, RelayStep, RelaySteps, Schema, SchemaInput, SchemaOutput } from './define'
 import type { App } from './kit'
+import type { LiveAnswerContext } from './live'
 import type { TokenPurposes, TokenSigning } from './token'
 import type { WebhookBindings } from './webhook-binding'
 
@@ -56,11 +58,13 @@ export interface KitTypes {
 	/** The dimension definitions as written, for `ctx.members`. */
 	readonly dimensions: unknown
 	/** The actions of the application's own people, as written; `never` when the vocabulary declares none. */
-	readonly members: { readonly manage: string; readonly list: string }
+	readonly members: { readonly manage: string; readonly list: string; readonly signOut?: string }
 	/** Whether the vocabulary declares `terminal: { identify }`, which gives `ctx.terminals`. */
 	readonly terminal: boolean
 	/** Whether the vocabulary declares `notifications: true`, which gives a writing site `ctx.notify`. */
 	readonly notifications: boolean
+	/** Whether the vocabulary declares `realtime: true`, which gives a writing site `ctx.live`. */
+	readonly realtime: boolean
 	readonly index: AnyDbIndex
 	/** The table names of `src/db/tables.ts`. */
 	readonly tables: string
@@ -610,6 +614,28 @@ export type NoNotify = { readonly notify: Unavailable<'a query writes nothing, s
 /** `ctx.notify` by the site's kind: a mutation's, a query's refusal. */
 export type NotifyOf<K extends KitTypes, Kind> = Kind extends 'query' ? NoNotify : NotifyContext<K>
 
+/**
+ * `ctx.live` of a writing site in a vocabulary that declares `realtime`. `ctx.live.close(person)` ends every live
+ * connection of the person, a principal id (`ctx.principal.id`, a member's id from `ctx.members`), as soon as the site
+ * committed, and none on a rollback; with `{ connection }` only that one, if it is theirs. The pages drop what they
+ * show, and each asks the proxy whether it may come back. Without it a connection of somebody the application or IAM no
+ * longer admits ends by itself within 70 s. Where it cannot be sent, that is what ends it.
+ */
+export type LiveContext<K extends KitTypes> = K['realtime'] extends true
+	? { readonly live: { close(person: string, options?: { readonly connection: string }): void } }
+	: { readonly live: Unavailable<'the vocabulary declares no live connections: add realtime: true to defineVocabulary'> }
+
+/** `ctx.live` by the site's kind: a mutation's, a refusal in a query no page waits on (a share link's, an export's). */
+export type LiveOf<K extends KitTypes, Kind> = Kind extends 'query'
+	? { readonly live: Unavailable<'a query writes nothing, so it takes no access away: close connections from a mutation'> }
+	: LiveContext<K>
+
+/** `ctx.live` of a group's procedure: a query's says how long and where its answer holds, for the page that shows it. */
+export type LiveOfGroup<K extends KitTypes, Kind, Public extends boolean> = Kind extends 'query' ? Public extends true ? LiveOf<K, 'query'>
+	: K['realtime'] extends true ? { readonly live: LiveAnswerContext<K['dimension']> }
+	: LiveContext<K>
+	: LiveContext<K>
+
 /** `ctx.tokens.sign('<purpose>', claims, { days })` of a site that declares `signs`: a token of one of those purposes. */
 export type TokensContext<K extends KitTypes, Sg> = [Sg] extends [never]
 	? { readonly tokens: Unavailable<"declare signs: ['<token purpose>'] on this site to sign its tokens"> }
@@ -623,6 +649,23 @@ export type TokensContext<K extends KitTypes, Sg> = [Sg] extends [never]
 export type WebhooksContext<Bs> = [Bs] extends [never]
 	? { readonly webhooks: Unavailable<"declare binds: '<webhook>' on this mutation to create and remove its bindings"> }
 	: { webhooks(name: Bs): WebhookBindings }
+
+/** `ctx.session` of a procedure that declares `session: 'live'`: the browser session the person made this request with. */
+export type SessionContext<Se> = [Se] extends [never]
+	? { readonly session: Unavailable<"declare session: 'live' on this procedure to read the caller's session"> }
+	: { readonly session: LiveSession }
+
+/**
+ * `ctx.signOuts` of a site that declares `signsOut` (ADR-0104 §6): a procedure starts the sign-out of its caller
+ * (`'self'`) or of one of the application's people (`'members'`), a job finishes what IAM did not answer (`'finish'`).
+ */
+export type SignOutsContext<So> = [So] extends [never] ? {
+		readonly signOuts: Unavailable<"declare signsOut on this site to end a person's sessions: 'self' or 'members' on a mutation, 'finish' on a job">
+	}
+	: [So] extends ['self'] ? { readonly signOuts: SelfSignOut }
+	: [So] extends ['members'] ? { readonly signOuts: MemberSignOut }
+	: [So] extends ['finish'] ? { readonly signOuts: SignOutFinishing }
+	: { readonly signOuts: Unavailable<'signsOut is one reach, as a literal'> }
 
 /** A link procedure acts on the one object its key is bound to. */
 export type LinkContext<
@@ -640,6 +683,7 @@ export type LinkContext<
 		readonly db: DataOf<K['index'], EndpointData<K['index'], Kind, { readonly action: A; readonly on: LD; readonly from: string }, Of<D, 'unscoped'>>>
 	}
 	& NotifyOf<K, Kind>
+	& LiveOf<K, Kind>
 	& NoMail
 
 /** An export procedure runs read-only, for a consumer application: its capability and data, nothing that writes. */
@@ -649,6 +693,7 @@ export type ExportContext<K extends KitTypes, Acc, D extends Declared<'read', un
 	& SqlContext<Of<D, 'sql'>, K['index']>
 	& { readonly db: DataOf<K['index'], EndpointData<K['index'], 'query', Acc, Of<D, 'unscoped'>>> }
 	& { readonly notify: Unavailable<'an export only reads, so it notifies no one: notify from a mutation'> }
+	& LiveOf<K, 'query'>
 	& NoMail
 
 /**
@@ -683,6 +728,7 @@ export type JobTransaction<K extends KitTypes, A extends string, D extends Decla
 	& FilesContext<K['index'], 'transaction'>
 	& NotifyContext<K>
 	& MemberChangesDone<Of<D, 'memberChanges'>>
+	& LiveContext<K>
 	& {
 		/**
 		 * `ctx.ref`, located in this transaction: an object it wrote is found before the commit, so the same transaction
@@ -723,6 +769,7 @@ export type JobKitContext<K extends KitTypes, A extends string, D extends Declar
 	& { readonly db: SiteData<K['index'], 'job', A, Of<D, 'unscoped'>> & WorkloadAppData<K['index'], 'job', A> }
 	& { readonly sql: Unavailable<'a job runs ctx.sql inside ctx.transaction((tx) => …), as tx.sql'> }
 	& { readonly notify: Unavailable<'a job notifies inside ctx.transaction((tx) => …), as tx.notify'> }
+	& { readonly live: Unavailable<'a job closes live connections inside ctx.transaction((tx) => …), as tx.live.close'> }
 	& FilesContext<K['index'], 'job'>
 	& JobLinksContext<K['dimension'], A, Of<D, 'issues'>>
 	& JobMailContext<Of<D, 'mailer'>>
@@ -756,6 +803,7 @@ export type WebhookKitContext<K extends KitTypes, B extends string, Acts extends
 		readonly files: StoredFilesHandle
 	}
 	& NotifyContext<K>
+	& LiveContext<K>
 	& NoMail
 
 type IndexOf<A> = A extends App<infer K> ? K['index'] : never

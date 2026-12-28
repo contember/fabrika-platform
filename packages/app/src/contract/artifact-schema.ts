@@ -8,6 +8,7 @@ import {
 	type ArrayShape,
 	type AttachmentShape,
 	BUILTIN_ROLE_KEYS,
+	canonicalJson,
 	clientCertificateProblem,
 	type ColumnTestArtifact,
 	type ConditionArtifact,
@@ -24,11 +25,13 @@ import {
 	isRelayPath,
 	JOB_MAILERS,
 	JOB_SITE_PREFIX,
+	LIVE_PREFIX,
 	LOCALES,
 	mailTemplateFormProblems,
 	MAX_ANY_OF,
 	MAX_CACHE_AGE_SECONDS,
 	MAX_SERVICES,
+	mayRequireLiveSession,
 	type MessageKind,
 	type NumberShape,
 	type OutputShape,
@@ -47,13 +50,17 @@ import {
 	type SchemaShape,
 	serviceProblem,
 	SHARED_SHAPES_ENCODING,
+	SIGN_OUT_REACHES,
 	type StringShape,
 	type TablePolicyArtifact,
 	terminalIdentifyProblem,
 	type TupleShape,
+	type UntrustedMarks,
 } from '@fabrika/auth-core'
 import { inlineFileTypes, WORKER_BLOB_SOURCE } from '@fabrika/proxy-core/headers'
 import { z } from 'zod/v4'
+import { UNTRUSTED_SOURCE } from '../schema/untrusted-mark'
+import { consentActionProblems } from './consent-actions'
 import {
 	ALTCHA_LIMITS,
 	altchaSolvable,
@@ -63,6 +70,7 @@ import {
 	challengeRowId,
 	JOB_LIMITS,
 	joinPath,
+	LIVE_ROWS,
 	PROCEDURE_LIMITS,
 	PUSH_INBOX_LIMITS,
 	PUSH_INBOX_PATH,
@@ -77,6 +85,9 @@ import {
 	RELAY_LIMITS,
 	RELAY_STEP_NAME,
 } from './defaults'
+import { mcpToolProblems } from './mcp-tools'
+import { relationActionProblems } from './relation-actions'
+import { signOutProblems } from './sign-outs'
 import { TOKEN_MAX_DAYS } from './token'
 import { webhookSchemeSchema } from './webhook-scheme'
 
@@ -95,6 +106,19 @@ const fileKindName = name.refine(
 )
 /** IAM's own role keys win over an application role of the same key at resolution. */
 const roleKey = name.refine((key) => !BUILTIN_ROLE_KEYS.includes(key), 'a built-in IAM role key is not a contract role name')
+
+/** The marks of a tool's output. A tree without a source below it marks nothing, so it is refused. */
+const untrustedMarksSchema: z.ZodType<UntrustedMarks> = z.lazy(() =>
+	z.strictObject({
+		source: z.enum({ ...UNTRUSTED_SOURCE, mixed: 'mixed' }).optional(),
+		fields: z.record(z.string(), untrustedMarksSchema).refine((fields) => Object.keys(fields).length > 0, 'an empty fields is absent').optional(),
+		elements: z.array(untrustedMarksSchema.nullable()).min(1).optional(),
+		items: untrustedMarksSchema.optional(),
+		values: untrustedMarksSchema.optional(),
+	}).refine((marks) => Object.keys(marks).length > 0, 'marks nothing')
+		// What follows the last marked element is unmarked already, unless `items` marks it.
+		.refine((marks) => marks.items !== undefined || marks.elements?.at(-1) !== null, 'elements ends with an element that has a mark')
+)
 
 /**
  * The parser of a schema shape. Plain (`shared` null): every constraint present, null when unset, as `canonicalShape`
@@ -251,13 +275,25 @@ function endpointRowOf(shape: z.ZodType<SchemaShape>): z.ZodType<EndpointRow> {
 	const output = outputShapeSchemaOf(shape)
 	const rowBase = rowBaseOf(shape, output)
 	return z.union([
+		// The framework's own rows; `superRefine` holds them to the one form `LIVE_ROWS` writes.
+		z.strictObject({
+			...rowBase,
+			source: z.strictObject({ kind: z.literal('live'), name }),
+			kind: z.enum(['live', 'mutation']),
+			callers: z.tuple([caller], caller),
+			requirement,
+		}),
 		z.strictObject({
 			...rowBase,
 			kind: z.enum(['query', 'mutation', 'spa', 'upload', 'download']),
 			callers: z.tuple([caller], caller),
 			requirement,
 			crossOrigin: z.literal('environment').optional(),
-		}),
+			session: z.literal('live').optional(),
+		}).refine(
+			(row) => row.session === undefined || (row.source.kind === 'mount' && mayRequireLiveSession(row)),
+			"only a mount's query or mutation whose one caller is 'human', called from its own origin, requires a live session",
+		),
 		z.strictObject({
 			...rowBase,
 			kind: z.enum(['health', 'form', 'webhook', 'link-spa']),
@@ -522,6 +558,32 @@ const tablePolicy: z.ZodType<TablePolicyArtifact> = z.strictObject({
 			'an access view binds the principal, a member node or both (ADR-0076)',
 		),
 	).optional(),
+	live: z.strictObject({
+		key: nullableName,
+		nodes: z.array(z.strictObject({ dimension: name, column: name })),
+		person: nullableName,
+		version: z.strictObject({ column: name, unless: names.nonempty() }).nullable(),
+		streams: z.array(z.strictObject({
+			name,
+			when: condition.nullable(),
+			columns: names,
+			kind: z.enum(['rows', 'published', 'columns']),
+			readers: z.strictObject({ view: name, row: name, principal: name }).nullable(),
+		})),
+		access: z.array(z.strictObject({
+			person: name,
+			through: z.strictObject({ table: name, key: name, column: name }).nullable(),
+			when: condition.nullable(),
+			columns: names,
+			tells: names.nonempty().optional(),
+			expires: nullableName,
+		})).nonempty().optional(),
+	}).refine((live) => live.streams.length > 0 || live.access !== undefined, 'a table that tells nobody of a change has no live').optional(),
+})
+
+/** The names of the actions one mark stands on. */
+const markedActions = actions.nonempty().refine((list) => list.every((entry, index) => index === 0 || (list[index - 1] ?? '') < entry), {
+	message: 'lists distinct actions, sorted',
 })
 
 /** A contract artifact whose schemas `shape` parses. */
@@ -540,6 +602,8 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			valuesFrom: z.string().min(1).optional(),
 		})),
 		actions: z.record(action, z.string()),
+		relationActions: markedActions.optional(),
+		consentActions: markedActions.optional(),
 		roles: z.record(
 			roleKey,
 			z.strictObject({
@@ -649,6 +713,7 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			signs: z.array(name).nonempty().optional(),
 			egress: z.union([z.array(z.string().refine((origin) => parseEgressEntry(origin).ok)).nonempty(), z.literal(PUBLIC_EGRESS)]).optional(),
 			services: z.array(name).nonempty().optional(),
+			signsOut: z.enum(SIGN_OUT_REACHES).optional(),
 			clientCertificates: record(z.strictObject({ cert: name, key: name, passphrase: name.optional(), ca: name.optional() }))
 				.refine((certificates) => Object.keys(certificates).length > 0, 'an empty clientCertificates is absent')
 				.optional(),
@@ -678,13 +743,19 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		directories: record(z.strictObject({ dimension: name, lists: z.boolean() })).optional(),
 		locale: z.enum(LOCALES).optional(),
 		displayName: z.string().refine((value) => displayNameProblem(value) === null, 'not a display name').optional(),
-		mail: z.strictObject({ invitation: mailLocales('invitation'), enrollment: mailLocales('enrollment'), reset: mailLocales('reset') }).partial()
+		mail: z.strictObject({
+			invitation: mailLocales('invitation'),
+			enrollment: mailLocales('enrollment'),
+			reset: mailLocales('reset'),
+			signIn: mailLocales('signIn'),
+		}).partial()
 			.optional(),
-		members: z.strictObject({ manage: action, list: action }).optional(),
+		members: z.strictObject({ manage: action, list: action, signOut: action.optional() }).optional(),
 		directory: z.literal('labels').optional(),
 		terminal: z.strictObject({ identify: z.string().refine((path) => terminalIdentifyProblem(path) === null, 'not an identification path') })
 			.optional(),
 		notifications: z.literal(true).optional(),
+		realtime: z.literal(true).optional(),
 		database: z.literal('owned').optional(),
 		procedures: record(z.strictObject({
 			rate: z.strictObject({
@@ -699,7 +770,26 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 			changesStateOnGet: z.literal(true).optional(),
 		})).optional(),
 		tokens: record(z.strictObject({ claims: shape, maxDays: z.int().positive().max(TOKEN_MAX_DAYS) })).optional(),
+		mcpTools: record(z.strictObject({
+			name: z.string(),
+			description: z.string(),
+			destructive: z.boolean().optional(),
+			idempotent: z.boolean().optional(),
+			untrusted: untrustedMarksSchema.optional(),
+		})).refine((tools) => Object.keys(tools).length > 0, 'an empty mcpTools is absent').optional(),
 	}).superRefine((artifact, context) => {
+		for (const { where, problem } of mcpToolProblems(artifact)) {
+			context.addIssue({ code: 'custom', path: ['mcpTools'], message: `${where}: ${problem}` })
+		}
+		for (const { where, problem } of relationActionProblems(artifact)) {
+			context.addIssue({ code: 'custom', path: ['relationActions'], message: `${where}: ${problem}` })
+		}
+		for (const { where, problem } of consentActionProblems(artifact)) {
+			context.addIssue({ code: 'custom', path: ['consentActions'], message: `${where}: ${problem}` })
+		}
+		for (const { where, problem } of signOutProblems(artifact)) {
+			context.addIssue({ code: 'custom', path: ['declared'], message: `${where} ${problem}` })
+		}
 		for (const row of artifact.endpoints) {
 			if (row.callers.some((caller) => caller === AGENT_CALLER)) {
 				const mount = row.source.kind === 'mount' ? artifact.mounts[row.source.name] : undefined
@@ -793,6 +883,23 @@ function artifactSchemaOf(shape: z.ZodType<SchemaShape>): z.ZodType<ContractArti
 		if (pushRows.length > 0 && !artifact.reservedPrefixes.includes(PUSH_PREFIX)) {
 			context.addIssue({ code: 'custom', path: ['reservedPrefixes'], message: `a push row reserves ${PUSH_PREFIX}` })
 		}
+		const liveRows = artifact.endpoints.filter((row) => row.source.kind === 'live').sort((a, b) => (a.id < b.id ? -1 : 1))
+		if (canonicalJson(liveRows) !== canonicalJson(artifact.realtime === true ? LIVE_ROWS : [])) {
+			context.addIssue({
+				code: 'custom',
+				path: ['realtime'],
+				message: "declared realtime has exactly the live connection's rows, as the framework writes them",
+			})
+		}
+		if (artifact.realtime !== true) {
+			for (const [table, policy] of Object.entries(artifact.tables)) {
+				if (policy.live === undefined) continue
+				context.addIssue({ code: 'custom', path: ['tables', table, 'live'], message: 'only a contract with realtime tells of a change' })
+			}
+		}
+		if (artifact.realtime === true && !artifact.reservedPrefixes.includes(LIVE_PREFIX)) {
+			context.addIssue({ code: 'custom', path: ['reservedPrefixes'], message: `realtime reserves ${LIVE_PREFIX}` })
+		}
 		// A declared service is called by a site, and a site calls only a declared service (ADR-0097).
 		const called = new Set(Object.values(artifact.declared ?? {}).flatMap((reach) => reach.services ?? []))
 		for (const name of called) {
@@ -849,8 +956,7 @@ function relayIssues(
 	} else if (
 		reach.sql !== null || Object.keys(reach.unscoped).length > 0 || reach.connect.length > 0 || reach.issues !== null || reach.then !== undefined
 		|| reach.mailer !== undefined || reach.memberChanges !== undefined || reach.kicks !== undefined || reach.binds !== undefined
-		|| reach.signs !== undefined || reach.services !== undefined
-		|| reach.egress === PUBLIC_EGRESS
+		|| reach.signs !== undefined || reach.services !== undefined || reach.signsOut !== undefined || reach.egress === PUBLIC_EGRESS
 	) {
 		issue(`relay '${name}' declares only its actions and its egress`, ['declared', site])
 	}

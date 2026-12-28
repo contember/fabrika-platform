@@ -28,6 +28,7 @@ import {
 	endpointMembers,
 	type EndpointRequirement,
 	type EndpointRow,
+	type EndpointSession,
 	type FileCollectionArtifact,
 	type FileKindArtifact,
 	type FileShape,
@@ -38,7 +39,11 @@ import {
 	isSchemaOutput,
 	JOB_SITE_PREFIX,
 	type JobMailer,
+	type LiveStreamArtifact,
+	type LiveTableArtifact,
 	LOCALES,
+	MAX_SIGN_OUTS_PER_HOUR,
+	type McpToolArtifact,
 	MESSAGE_KINDS,
 	type MountArtifact,
 	type MountCompatibility,
@@ -58,10 +63,13 @@ import {
 	type RoleArtifact,
 	type SchemaShape,
 	type ServiceArtifact,
+	type SignOutReach,
 	type StringShape,
 	type TableActionArtifact,
 	tableActions,
 	type TablePolicyArtifact,
+	type TupleShape,
+	type UntrustedMarks,
 	type WebhookScheme,
 } from '@fabrika/auth-core'
 import {
@@ -282,6 +290,8 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	changes.add(application, ...peopleChanges(baseline, candidate))
 	changes.add(application, ...terminalChanges(baseline, candidate))
 	changes.add(application, ...notificationsChanges(baseline, candidate))
+	changes.add(application, ...realtimeChanges(baseline, candidate))
+	for (const [name, lines] of liveTableChanges(baseline, candidate)) changes.add(subjectOf('table', name), ...lines)
 	changes.add(application, ...databaseChanges(baseline, candidate))
 	const mountsShown = compareEndpoints(changes, baseline, candidate)
 	changes.add(
@@ -316,10 +326,23 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 		changes.add(subjectOf('dimension', name), ...opaqueRootChange(name, baseline, candidate))
 	}
 	compareKeyed(changes, 'action', record(baseline.actions), record(candidate.actions), {
-		added: (name) => `New action \`${name}\``,
+		added: (name) =>
+			`New action \`${name}\`${candidate.relationActions?.includes(name) === true ? ', held through a relation only' : ''}${
+				candidate.consentActions?.includes(name) === true ? ', which an agent holds only when a person allows it by name' : ''
+			}`,
 		removed: (name) => `Action \`${name}\` is removed`,
-		changed: () => [],
+		// The words of a marked action are what a person consents to on IAM's page.
+		changed: (name, before, after) =>
+			candidate.consentActions?.includes(name) !== true || before === after
+				? []
+				: ruled('action.label', [neutral(`Action \`${name}\`, which a person allows by name, is now labelled ${quoted(after)}, not ${quoted(before)}`)]),
 	})
+	for (const [name, line] of heldChanges(baseline, candidate)) {
+		changes.add(subjectOf('action', name), ...ruled('action.held', [line]))
+	}
+	for (const [name, line] of consentChanges(baseline, candidate)) {
+		changes.add(subjectOf('action', name), ...ruled('action.consent', [line]))
+	}
 	compareKeyed(changes, 'role', record(baseline.roles), record(candidate.roles), {
 		added: (name, role) => `New role \`${name}\` with ${listOf(role.grants, 'no actions')}`,
 		removed: (name) => `Role \`${name}\` is removed`,
@@ -361,6 +384,15 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 			...ruled('job.time-limit', timeLimitChange(`Job \`${name}\``, from.timeoutMs, to.timeoutMs)),
 		],
 	})
+	for (const [name, action] of relationOnlyHolds(candidate)) {
+		if (relationOnlyHolds(baseline).some(([job, held]) => job === name && held === action)) continue
+		changes.add(
+			subjectOf('job', name),
+			...ruled('job.relation-action', [
+				widening(`Job \`${name}\` holds the relation-only action \`${action}\`: it runs without a person, so it reaches the rows of everyone`),
+			]),
+		)
+	}
 	compareKeyed(changes, 'export', record(baseline.exports), record(candidate.exports), {
 		added: (name, declaration) => `New export \`${name}\` for ${listOf(declaration.consumers, 'no consumers')}${ownedExport(candidate)}`,
 		removed: (name) => `Export \`${name}\` is removed`,
@@ -452,6 +484,7 @@ function compareContracts(changes: Changes, before: ContractArtifact | null, aft
 	compareServices(changes, baseline.services ?? {}, candidate.services ?? {})
 	compareDeclared(changes, application, baseline.declared, candidate.declared, new Set([...relaySites(baseline), ...relaySites(candidate)]))
 	compareProcedures(changes, baseline, candidate)
+	compareTools(changes, baseline, candidate)
 	compareDirectories(changes, baseline, candidate)
 }
 
@@ -565,6 +598,173 @@ function compareProcedures(changes: Changes, baseline: ContractArtifact, candida
 		}
 		changes.add(subject, ...named(name, procedureChanges(name, from, rules)))
 	}
+}
+
+/**
+ * The procedures an agent calls as MCP tools (ADR-0109). Whoever holds the endpoint's action reaches the same data with
+ * or without the tool, but a tool hands its answers to the model of whichever client the person works in, so a new one
+ * widens. Its description is what that model reads, so the line holds all of it, never a shortened form.
+ *
+ * What leaves the application for somebody else's model is a step off the paved road, as an origin a site calls is
+ * (`egress`), so a new tool and every change of what a model reads of one need closer review, a change that widens nothing
+ * too: a protected environment waits for them. The reason stands on the stored line, which a Control released before the
+ * tools reads the same way.
+ *
+ * No line of a tool has `states`: a stored line outlives a rollback of Control, and the parser of the release before
+ * refuses a topic it does not know, with the whole list of approvals. The page tells by the rule instead.
+ */
+function compareTools(changes: Changes, baseline: ContractArtifact, candidate: ContractArtifact): void {
+	const before = baseline.mcpTools ?? {}
+	const after = candidate.mcpTools ?? {}
+	for (const id of union(Object.keys(before), Object.keys(after))) {
+		const from = Object.hasOwn(before, id) ? before[id] : undefined
+		const to = Object.hasOwn(after, id) ? after[id] : undefined
+		const name = `Endpoint \`${id}\``
+		const lines = to === undefined
+			? from === undefined ? [] : [narrowing(`${name} is no longer the tool \`${from.name}\` for agents`)]
+			: from === undefined
+			? [closer('off-road', `${name} becomes callable by agents as the tool \`${to.name}\`${toolPhrase(candidate, id, to)}`)]
+			: toolChanges(name, from, to, inputPhrase(baseline, id), inputPhrase(candidate, id))
+		changes.add(subjectOf('endpoint', id), ...named(name, ruled('endpoint.tool', lines)))
+	}
+}
+
+function toolChanges(name: string, from: McpToolArtifact, to: McpToolArtifact, inputBefore: string, inputAfter: string): Line[] {
+	const lines: string[] = []
+	if (from.name !== to.name) lines.push(`${name} is called by agents as the tool \`${to.name}\` instead of \`${from.name}\``)
+	if (from.description !== to.description) {
+		lines.push(`${name} describes its tool to a model as ${quoted(to.description)} instead of ${quoted(from.description)}`)
+	}
+	if (inputBefore !== inputAfter) lines.push(`${name} tells a model that its tool ${inputAfter}`)
+	if (hintPhrase(from) !== hintPhrase(to)) lines.push(`${name} says of its tool that it ${hintPhrase(to)}`)
+	if (untrustedPhrase(from.untrusted) !== untrustedPhrase(to.untrusted)) {
+		lines.push(`${name} ${untrustedPhrase(to.untrusted)} in its tool's results`)
+	}
+	return lines.map((line) => closer('off-road', line, 'neutral'))
+}
+
+/**
+ * `, which only reads and takes \`task\`. It is described to a model as "…"`, with the texts its results label and what it
+ * calls outside the application, which no hint says.
+ */
+export function toolPhrase(contract: ContractArtifact, id: string, tool: McpToolArtifact): string {
+	const reach = contract.declared?.[id]
+	const calls = [
+		...(reach?.egress === undefined ? [] : reach.egress === PUBLIC_EGRESS ? ['any public host'] : reach.egress.map((origin) => `\`${origin}\``)),
+		...(reach?.services ?? []).map((service) => `service \`${service}\``),
+	]
+	const parts = [
+		hintPhrase(tool),
+		inputPhrase(contract, id),
+		...(calls.length === 0 ? [] : [`calls ${andList(calls)}`]),
+		...(tool.untrusted === undefined ? [] : [untrustedPhrase(tool.untrusted)]),
+	]
+	return `, which ${parts.slice(0, -1).join(', ')}${parts.length > 2 ? ',' : ''} and ${parts.at(-1)}. It is described to a model as ${
+		quoted(tool.description)
+	}`
+}
+
+/**
+ * What the tool says it does to data. Nothing checks what a mutation says of itself, so the line gives it as its author's
+ * word. A client may ask its person before a destructive call; no hint decides anything.
+ */
+function hintPhrase(tool: McpToolArtifact): string {
+	if (tool.destructive === undefined) return 'only reads'
+	const said = [
+		...(tool.destructive ? [] : ['overwrites and removes nothing']),
+		...(tool.idempotent === true ? ['does the same again when repeated'] : []),
+	]
+	return `${tool.destructive ? 'may overwrite or remove data' : 'changes data'}${
+		said.length === 0 ? '' : ` (its author says that it ${said.join(' and ')})`
+	}`
+}
+
+/** `takes \`task\` and \`state\` (one of "done", "open")`: every name and text of the input that its author wrote and a model reads. */
+function inputPhrase(contract: ContractArtifact, id: string): string {
+	const input = contract.endpoints.find((row) => row.id === id)?.input ?? null
+	const places = new Map<string, Set<string>>()
+	if (input !== null) inputPlaces(input, '', places)
+	// In order of their paths, as the marks are.
+	const texts = [...places].sort(([a], [b]) => compareText(a, b)).map(([path, rules]) => {
+		const place = path === '' ? 'one value' : `\`${path}\``
+		return rules.size === 0 ? place : `${place} (${[...rules].join('; ')})`
+	})
+	return texts.length === 0 ? 'takes no input' : `takes ${andList(texts)}`
+}
+
+/** The texts the author wrote at each place of an input: a length, a range and a format are the platform's own words. */
+function inputPlaces(shape: SchemaShape, path: string, places: Map<string, Set<string>>): void {
+	const says = (...rules: readonly string[]) => {
+		const held = places.get(path) ?? new Set<string>()
+		for (const rule of rules) held.add(rule)
+		places.set(path, held)
+	}
+	switch (shape.type) {
+		case 'object':
+			for (const [name, field] of Object.entries(shape.fields)) inputPlaces(field, fieldPath(path, name), places)
+			if (path !== '' && Object.keys(shape.fields).length === 0) says()
+			return
+		case 'array':
+			return inputPlaces(shape.items, `${path}[]`, places)
+		case 'tuple':
+			shape.items.forEach((item, position) => inputPlaces(item, `${path}[${position}]`, places))
+			if (shape.rest !== null) inputPlaces(shape.rest, `${path}[${shape.items.length}...]`, places)
+			return
+		case 'record':
+			inputPlaces(shape.key, `${path}.<key>`, places)
+			return inputPlaces(shape.value, `${path}.*`, places)
+		case 'optional':
+		case 'nullable':
+			return inputPlaces(shape.inner, path, places)
+		case 'union':
+			for (const option of shape.options) inputPlaces(option, path, places)
+			return
+		case 'enum':
+			return says(`one of ${shape.values.map(quoted).join(', ')}`)
+		case 'literal':
+			return says(`one of ${quoted(shape.value)}`)
+		case 'string':
+			return says(
+				...(shape.pattern === null ? [] : [`matches ${quoted(shape.pattern)}`]),
+				...(shape.startsWith === null ? [] : [`starts with ${quoted(shape.startsWith)}`]),
+				...(shape.endsWith === null ? [] : [`ends with ${quoted(shape.endsWith)}`]),
+				...(shape.includes === null ? [] : [`contains ${quoted(shape.includes)}`]),
+			)
+		default:
+			return says()
+	}
+}
+
+/** A field's path under another; a name that is no identifier stands in brackets, so two paths never read alike. */
+function fieldPath(path: string, name: string): string {
+	if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return `${path}[${quoted(name)}]`
+	return path === '' ? name : `${path}.${name}`
+}
+
+function untrustedPhrase(marks: UntrustedMarks | undefined): string {
+	// In order of their paths: the order an output declares its fields in says nothing.
+	const places = marks === undefined ? [] : untrustedPlaces(marks, '').sort(compareText)
+	return places.length === 0 ? 'labels no text as written by outsiders' : `labels ${andList(places)} as written by outsiders`
+}
+
+/** `\`items[].brief\` (email)` for each marked text; the whole answer has no path. Two places never read alike. */
+function untrustedPlaces(marks: UntrustedMarks, path: string): string[] {
+	const elements = marks.elements ?? []
+	return [
+		...(marks.source === undefined ? [] : [`${path === '' ? 'its whole answer' : `\`${path}\``} (${marks.source})`]),
+		...Object.entries(marks.fields ?? {}).flatMap(([name, inner]) => untrustedPlaces(inner, fieldPath(path, name))),
+		...elements.flatMap((inner, position) => (inner === null ? [] : untrustedPlaces(inner, `${path}[${position}]`))),
+		...(marks.items === undefined ? [] : untrustedPlaces(marks.items, elements.length === 0 ? `${path}[]` : `${path}[${elements.length}...]`)),
+		...(marks.values === undefined ? [] : untrustedPlaces(marks.values, path === '' ? '*' : `${path}.*`)),
+	]
+}
+
+/**
+ * A text, or another literal, in full, its line breaks, quotes and backticks escaped, so it cannot pass for the words around it nor for a name
+ * the dashboard sets as code.
+ */
+function quoted(value: string | number | boolean | null): string {
+	return JSON.stringify(value).replaceAll('`', '\\`')
 }
 
 const BUCKETS = [
@@ -802,6 +1002,7 @@ function compareDeclared(
 				...workloadActionChanges(name, sites[site]?.actions ?? [], after[site]?.actions ?? []),
 				...bindsChange(name, sites[site]?.binds, after[site]?.binds),
 				...signsChanges(name, sites[site]?.signs ?? [], after[site]?.signs ?? []),
+				...signsOutChange(name, sites[site]?.signsOut, after[site]?.signsOut),
 				...egressChanges(name, sites[site]?.egress ?? [], after[site]?.egress ?? []),
 				...clientCertificateChanges(name, sites[site]?.clientCertificates ?? {}, after[site]?.clientCertificates ?? {}),
 			]),
@@ -889,6 +1090,33 @@ function signsChanges(name: string, from: readonly string[], to: readonly string
 			return []
 		}),
 	)
+}
+
+/**
+ * Whose sessions a site ends (`signsOut`, ADR-0104 §6). It reaches past the application: the person is signed out of
+ * every application of the installation, so another person's is closer review. So is the job that finishes such requests:
+ * the framework hands it only what a person asked for, and IAM has nothing but the application's word for that.
+ */
+function signsOutChange(name: string, before: SignOutReach | undefined, after: SignOutReach | undefined): RuledLine[] {
+	if (before === after) return []
+	const gained = after === undefined ? [] : [
+		after === 'members'
+			? closer('people', `${name} signs another person of the application out of every application of the installation`)
+			: after === 'self'
+			? widening(`${name} signs its caller out of every application of the installation`)
+			: closer(
+				'people',
+				`${name} finishes sign-outs IAM did not answer: on the application's word that a person asked, it signs one of the application's people out of every application of the installation, at most ${MAX_SIGN_OUTS_PER_HOUR} times an hour each`,
+			),
+	]
+	const lost = before === undefined ? [] : [
+		before === 'members'
+			? narrowing(`${name} no longer signs another person out`)
+			: before === 'self'
+			? narrowing(`${name} no longer signs its caller out of the installation`)
+			: narrowing(`${name} no longer finishes sign-outs IAM did not answer`),
+	]
+	return ruled('reach.signs-out', [...gained, ...lost])
 }
 
 /**
@@ -1200,8 +1428,8 @@ function compareFileAdoptions(changes: Changes, baseline: AccessSnapshot, candid
 /**
  * The statements of a new or changed migration file that delete or overwrite stored data, or that are not known to keep
  * every stored value, each its own line: access is unchanged, but no later deploy brings the data back, so a person approves it on a
- * protected environment and the platform backs the data up before it runs. A file the baseline holds unchanged has run
- * already.
+ * protected environment, and the platform backs an environment that holds data up, or records a restore point, before it
+ * runs. A file the baseline holds unchanged has run already.
  */
 function compareDataLoss(changes: Changes, baseline: AccessSnapshot, candidate: AccessSnapshot): void {
 	// On Postgres through Hyperdrive no platform backup runs first (ADR-0065 §10): the line says whose backups there are.
@@ -1614,6 +1842,8 @@ const ADMITS_NO_MORE: { readonly [Field in keyof EndpointRow]-?: (after: Endpoin
 	cache: (after, before) => canonicalJson(after.cache ?? null) === canonicalJson(before.cache ?? null),
 	// A forwarded `Authorization` reaches application code: a row that forwards where the removed one did not is shown.
 	authorization: (after, before) => after.authorization === undefined || after.authorization === before.authorization,
+	// A row that asks for a browser session turns a person's own key and a terminal away.
+	session: (after, before) => before.requirement === null || before.session === undefined || after.session === before.session,
 	// The rows that answer the removed row's paths now were selected by its method; the paths are the removed row's.
 	method: (after, before) => after.method === before.method,
 	path: () => true,
@@ -1683,6 +1913,8 @@ function endpointChanges(id: string, from: EndpointRow, to: EndpointRow): RuledL
 		...ruled('endpoint.route', valueChange(`${name} route`, `${from.method} ${from.path}`, `${to.method} ${to.path}`)),
 		...ruled('endpoint.callers', setChanges(name, from.callers, to.callers, 'gains caller', 'loses caller')),
 		...ruled('endpoint.requirement', requirementChanges(name, from.requirement, to.requirement)),
+		// Where people no longer call, or anyone does, the line of the callers says it: the session went with the person.
+		...ruled('endpoint.session', to.requirement === null || !to.callers.includes('human') ? [] : sessionChange(name, from.session, to.session)),
 		...admissionChanges(name, from, to),
 		...ruled('endpoint.cross-origin', crossOriginChanges(name, from.crossOrigin, to.crossOrigin)),
 		...ruled('endpoint.cache', cacheChange(name, from.cache, to.cache)),
@@ -1712,6 +1944,14 @@ function requirementChanges(name: string, from: EndpointRequirement | null, to: 
 function globalActions(requirement: EndpointRequirement | null): readonly string[] | null {
 	if (requirement?.kind === 'anyOf') return requirement.actions
 	return requirement?.kind === 'action' && requirement.access.form === 'app' ? [requirement.action] : null
+}
+
+/** `session: 'live'` (ADR-0104): without it a person's own `px_` key, and so a script that holds it, calls the endpoint too. */
+function sessionChange(name: string, from: EndpointSession | undefined, to: EndpointSession | undefined): Line[] {
+	if (from === to) return []
+	return to === undefined
+		? [widening(`${name} no longer needs a signed-in browser session: a person's own key calls it too`)]
+		: [narrowing(`${name} needs a signed-in browser session: a person's own key no longer calls it`)]
 }
 
 /**
@@ -1882,7 +2122,7 @@ function itemsSite(site: SchemaSite): SchemaSite {
  */
 function schemaChanges(site: SchemaSite, from: SchemaShape | null, to: SchemaShape | null): Line[] {
 	if (canonicalJson(from) === canonicalJson(to)) return []
-	if (from === null || to === null) return valueChange(siteLabel(site), from, to)
+	if (from === null || to === null) return shapeChange(siteLabel(site), from, to)
 	const before = unwrapped(from)
 	const after = unwrapped(to)
 	const label = siteLabel(site)
@@ -1931,9 +2171,156 @@ function coreChanges(site: SchemaSite, from: SchemaShape, to: SchemaShape): Line
 			...schemaChanges(itemsSite(site), from.items, to.items),
 		]
 	}
-	// Every union change widens, a removed or reordered option too: the first option that accepts a value decides what
-	// projection keeps of it, so another option can pass on fields the old one stripped.
-	return valueChange(label, from, to)
+	if (from.type === 'union' || to.type === 'union') {
+		// The first option that accepts a value decides what projection keeps of it, so another option can pass on fields the
+		// old one stripped: a removed or reordered option widens too.
+		return countedAsWidening(label, 'union', optionChanges(site, optionsOf(from), optionsOf(to)))
+	}
+	if (from.type === 'record' && to.type === 'record') {
+		return countedAsWidening(label, 'record', [
+			...schemaChanges({ ...site, path: `${site.path}[key]` }, from.key, to.key),
+			...schemaChanges({ ...site, path: `${site.path}[value]` }, from.value, to.value),
+		])
+	}
+	if (from.type === 'tuple' && to.type === 'tuple') return countedAsWidening(label, 'tuple', tupleChanges(site, from, to))
+	return shapeChange(label, from, to)
+}
+
+/**
+ * The lines of a change inside a shape whose every change widens: each names its own path, and one that only takes
+ * something away says why it widens. A rewrite the comparison finds no difference in widens too.
+ */
+function countedAsWidening(label: string, shape: 'record' | 'tuple' | 'union', lines: readonly Line[]): Line[] {
+	if (lines.length === 0) return [widening(`${label} declares its ${shape} in another form`)]
+	return lines.map((change) => change.effect === 'widens' ? change : widening(`${change.line} (any change inside a ${shape} counts as widening)`))
+}
+
+function optionsOf(shape: SchemaShape): readonly SchemaShape[] {
+	return shape.type === 'union' ? shape.options : [shape]
+}
+
+/** Two tuples, position by position, then the values admitted after the last one. */
+function tupleChanges(site: SchemaSite, from: TupleShape, to: TupleShape): Line[] {
+	const label = siteLabel(site)
+	const at = (position: string): SchemaSite => ({ ...site, path: `${site.path}[${position}]` })
+	const shared = Math.min(from.items.length, to.items.length)
+	const rest = from.rest !== null && to.rest !== null
+		? schemaChanges(at('rest'), from.rest, to.rest)
+		: from.rest !== null
+		? [narrowing(`${label} no longer admits further items ${shapeText(from.rest)}`)]
+		: to.rest !== null
+		? [widening(`${label} admits any number of further items ${shapeText(to.rest)}`)]
+		: []
+	return [
+		...from.items.slice(0, shared).flatMap((item, index) => schemaChanges(at(`${index}`), item, to.items[index] ?? null)),
+		...from.items.slice(shared).map((item, index) => narrowing(`${label} loses item \`[${shared + index}]\` ${shapeText(item)}`)),
+		...to.items.slice(shared).map((item, index) => widening(`${label} gains item \`[${shared + index}]\` ${shapeText(item)}`)),
+		...rest,
+	]
+}
+
+/**
+ * Two unions, option by option: an option is the same one when it is equal, else when it has the same type and literal
+ * fields (a discriminated union's `kind`), else the next one left of its type. Any other is a removed or a new option.
+ */
+function optionChanges(site: SchemaSite, from: readonly SchemaShape[], to: readonly SchemaShape[]): Line[] {
+	const pairs = new Map<number, number>()
+	const taken = new Set<number>()
+	for (const identity of [canonicalJson, optionIdentity, (option: SchemaShape) => unwrapped(option).core.type]) {
+		for (const [index, option] of from.entries()) {
+			if (pairs.has(index)) continue
+			const match = to.findIndex((candidate, at) => !taken.has(at) && identity(candidate) === identity(option))
+			if (match === -1) continue
+			pairs.set(index, match)
+			taken.add(match)
+		}
+	}
+	const label = siteLabel(site)
+	const order = from.flatMap((_, index) => pairs.get(index) ?? [])
+	return [
+		...from.flatMap((option, index) => {
+			const match = pairs.get(index)
+			return match === undefined
+				? [narrowing(`${label} loses option \`${optionName(from, index)}\` ${shapeText(option)}`)]
+				: schemaChanges({ ...site, path: `${site.path}${optionName(from, index)}` }, option, to[match] ?? null)
+		}),
+		...to.flatMap((option, index) => taken.has(index) ? [] : [widening(`${label} gains option \`${optionName(to, index)}\` ${shapeText(option)}`)]),
+		...(order.some((match, index) => match < (order[index - 1] ?? 0)) ? [widening(`${label} tries its options in another order`)] : []),
+	]
+}
+
+/** The fields of an option that hold one literal each, as `kind: "a"`: what tells it from the other options. */
+function literalFields(option: SchemaShape): string[] {
+	const { core } = unwrapped(option)
+	if (core.type !== 'object') return []
+	return union(Object.keys(core.fields), []).flatMap((field) => {
+		const shape = core.fields[field]
+		return shape?.type === 'literal' ? [`${field}: ${canonicalJson(shape.value)}`] : []
+	})
+}
+
+function optionIdentity(option: SchemaShape): string {
+	return canonicalJson([unwrapped(option).core.type, ...literalFields(option)])
+}
+
+/** `(kind: "a")`; `(option 2)` by its position when no literal names it, and `(option 2, kind: "a")` when another shares them. */
+function optionName(options: readonly SchemaShape[], index: number): string {
+	const names = options.map((option) => literalFields(option).join(', '))
+	const name = names[index] ?? ''
+	const unique = name !== '' && names.filter((other) => other === name).length === 1
+	return `(${unique ? name : [`option ${index + 1}`, ...(name === '' ? [] : [name])].join(', ')})`
+}
+
+/** A value of one kind that becomes another, both in the notation of `typeText`, without their bounds and patterns. */
+function shapeChange(label: string, from: SchemaShape | null, to: SchemaShape | null): Line[] {
+	const [before, after] = [from, to].map((shape) => shape === null ? 'none' : typeText(shape))
+	return [widening(`${label} changes from ${shownPair(before ?? '', after ?? '', SHAPE_MAX)}`)]
+}
+
+/** The longest text of one whole shape on a line; a longer one ends in `…`. */
+const SHAPE_MAX = 400
+
+function shapeText(shape: SchemaShape): string {
+	return shown(typeText(shape), 0, SHAPE_MAX)
+}
+
+/** A schema as a TypeScript-like type, with every field at any depth: `{ id: uuid, tags?: string[] }`. */
+function typeText(shape: SchemaShape): string {
+	switch (shape.type) {
+		case 'string':
+			return shape.format ?? 'string'
+		case 'number':
+			return shape.int ? 'integer' : 'number'
+		case 'boolean':
+		case 'null':
+			return shape.type
+		case 'literal':
+			return canonicalJson(shape.value)
+		case 'enum':
+			return `(${shape.values.map((value) => canonicalJson(value)).join(' | ')})`
+		case 'array':
+			return `${typeText(shape.items)}[]`
+		case 'tuple':
+			return `[${[...shape.items.map(typeText), ...(shape.rest === null ? [] : [`...${typeText(shape.rest)}[]`])].join(', ')}]`
+		case 'record':
+			return `{ [${typeText(shape.key)}]: ${typeText(shape.value)} }`
+		case 'object': {
+			const fields = [...record(shape.fields)].map(([field, value]) =>
+				value.type === 'optional' ? `${field}?: ${typeText(value.inner)}` : `${field}: ${typeText(value)}`
+			)
+			return fields.length === 0 ? '{}' : `{ ${fields.join(', ')} }`
+		}
+		case 'optional':
+			return `(${typeText(shape.inner)} | undefined)`
+		case 'nullable':
+			return `(${typeText(shape.inner)} | null)`
+		case 'union':
+			return `(${shape.options.map(typeText).join(' | ')})`
+		case 'token':
+			return `signedToken(${canonicalJson(shape.purpose)})`
+		case 'file':
+			return `file(${canonicalJson(shape.kind)})`
+	}
 }
 
 function fieldChanges(site: SchemaSite, from: Readonly<Record<string, SchemaShape>>, to: Readonly<Record<string, SchemaShape>>): Line[] {
@@ -2035,7 +2422,7 @@ function segmentsOf(path: string): string[] {
 function audience(row: EndpointRow): string {
 	if (row.kind === 'public-spa' || row.kind === 'public') return 'for anyone, without signing in'
 	if (row.requirement === null) return `for anonymous ${row.kind} requests`
-	return `for ${row.callers.join(', ')} callers ${requirementPhrase(row.requirement)}`
+	return `for ${row.callers.join(', ')} callers ${requirementPhrase(row.requirement)}${row.session === undefined ? '' : ', signed in to a browser'}`
 }
 
 /** What a credentialed caller must hold: `who are members`, or `` with `notes.read` (on `note`) ``. */
@@ -2073,6 +2460,51 @@ function roleChanges(name: string, from: RoleArtifact, to: RoleArtifact): RuledL
 		),
 		...external,
 	]
+}
+
+/**
+ * The actions of both contracts that change how they are held (ADR-0103). One no longer held through a relation only is
+ * one more action of every administrator of the application, and any role, grant or key may carry it.
+ */
+function heldChanges(baseline: ContractArtifact, candidate: ContractArtifact): [action: string, line: Line][] {
+	const before = baseline.relationActions ?? []
+	const after = candidate.relationActions ?? []
+	return Object.keys(candidate.actions).filter((action) => Object.hasOwn(baseline.actions, action)).flatMap((action): [string, Line][] => {
+		if (before.includes(action) === after.includes(action)) return []
+		const line = after.includes(action)
+			? narrowing(`Action \`${action}\` is held through a relation only: IAM takes it from every grant, policy and key that names it`)
+			: widening(
+				`Action \`${action}\` is no longer held through a relation only: the application's administrators hold it, and a grant may give it to anyone`,
+			)
+		return [[action, line]]
+	})
+}
+
+/**
+ * The actions of both contracts that change whether an agent's grant must name them (ADR-0109). One that need not be named
+ * any more is in every grant that names no action, but for those given while it had to be named, which say that they lack it.
+ */
+function consentChanges(baseline: ContractArtifact, candidate: ContractArtifact): [action: string, line: Line][] {
+	const before = baseline.consentActions ?? []
+	const after = candidate.consentActions ?? []
+	return Object.keys(candidate.actions).filter((action) => Object.hasOwn(baseline.actions, action)).flatMap((action): [string, Line][] => {
+		if (before.includes(action) === after.includes(action)) return []
+		return [[
+			action,
+			after.includes(action)
+				? narrowing(`Action \`${action}\` is held by an agent only when a person allows it by name: an agent whose grant names no action loses it`)
+				: widening(
+					`Action \`${action}\` no longer has to be allowed by name: an agent whose grant names no action holds it for its person, unless the grant was given while the name was asked for`,
+				),
+		]]
+	})
+}
+
+/** Each job of `contract` with an action held through a relation only: the only holder that needs no row (ADR-0103). */
+function relationOnlyHolds(contract: ContractArtifact): [job: string, action: string][] {
+	return Object.entries(contract.jobs).flatMap(([job, { actions }]) =>
+		actions.filter((action) => contract.relationActions?.includes(action)).map((action): [string, string] => [job, action])
+	)
 }
 
 /** A relation a role holds actions through: each action held where a row names the holder widens, as a grant does. */
@@ -2674,13 +3106,13 @@ function presentationChanges(baseline: ContractArtifact, candidate: ContractArti
 
 /**
  * The application's own people: who administers its global roles in IAM's console, who lists everyone holding one of
- * its roles, and whether that list shows labels, which spell users' addresses.
+ * its roles, whether that list shows labels, which spell users' addresses, and who signs one of them out.
  */
 function peopleChanges(baseline: ContractArtifact, candidate: ContractArtifact): RuledLine[] {
 	const changes: RuledLine[] = []
 	const before = baseline.members
 	const after = candidate.members
-	if (canonicalJson(before ?? null) !== canonicalJson(after ?? null)) {
+	if (before?.manage !== after?.manage || before?.list !== after?.list) {
 		changes.push(
 			...ruled('application.people', [
 				after === undefined
@@ -2688,6 +3120,18 @@ function peopleChanges(baseline: ContractArtifact, candidate: ContractArtifact):
 					: closer(
 						'people',
 						`Holders of \`${after.manage}\` grant and revoke the application's global roles in IAM's console, and holders of \`${after.list}\` list everyone holding one of its roles`,
+					),
+			]),
+		)
+	}
+	if (before?.signOut !== after?.signOut) {
+		changes.push(
+			...ruled('application.sign-out', [
+				after?.signOut === undefined
+					? narrowing('The application no longer signs its people out of the installation for anybody else')
+					: closer(
+						'people',
+						`Holders of \`${after.signOut}\` in the whole application sign any person holding one of its roles out of every application of the installation`,
 					),
 			]),
 		)
@@ -2736,6 +3180,128 @@ function notificationsChanges(baseline: ContractArtifact, candidate: ContractArt
 			)
 			: narrowing('The application no longer notifies people through Web Push'),
 	])
+}
+
+/**
+ * A live connection (ADR-0105): the declaration gives the application the framework's rows under `/__fabrika/live`. Its
+ * open pages hear that something they show changed, and read it again under the same access.
+ */
+function realtimeChanges(baseline: ContractArtifact, candidate: ContractArtifact): RuledLine[] {
+	const before = baseline.realtime === true
+	const after = candidate.realtime === true
+	if (before === after) return []
+	return ruled('application.realtime', [
+		after
+			? widening(
+				"A signed-in person's open page holds a live connection (`/__fabrika/live`) and hears when something it shows changed, never what",
+			)
+			: narrowing("People's open pages no longer hold a live connection"),
+		...(after && Object.values(candidate.tables).some((table) => table.live !== undefined)
+			? [neutral(
+				'The deploy puts triggers in the database that write down which tables changed. A Postgres application goes back to framework release 0.9.0-dev.115 or older only after a deploy without `realtime`, which takes them away',
+			)]
+			: []),
+	])
+}
+
+/**
+ * Who hears of a table's changes (ADR-0106). Whoever may read a row there does, so only an exception has a line: a table
+ * nobody hears of, and one whose rows for one person are told to that person alone. Between two contracts with `realtime`,
+ * a step to more people widens.
+ */
+function liveTableChanges(baseline: ContractArtifact, candidate: ContractArtifact): readonly (readonly [string, RuledLine[]])[] {
+	if (candidate.realtime !== true) return []
+	return Object.entries(candidate.tables).flatMap(([name, table]) => {
+		if (table.view === true) return []
+		const known = baseline.realtime === true && Object.hasOwn(baseline.tables, name)
+		return [[name, ruled('table.live', liveChanges(name, known ? baseline.tables[name] : undefined, table))]]
+	})
+}
+
+function liveChanges(name: string, from: TablePolicyArtifact | undefined, to: TablePolicyArtifact): Line[] {
+	const [was, live] = [toldOf(from), toldOf(to)]
+	const kept = keptAccess(name, from, to)
+	const silent = `No open page hears that \`${name}\` changed`
+	if (live === undefined) return [...kept, ...(from === undefined ? [neutral(silent)] : was === undefined ? [] : [narrowing(silent)])]
+	const lines = [
+		...kept,
+		...(from !== undefined && was === undefined ? [widening(`An open page hears that a row of \`${name}\` it may read changed`)] : []),
+		...publishedChanges(name, publishedOf(was), publishedOf(live)),
+		...readerChanges(name, was, live),
+	]
+	const before = was?.person ?? null
+	if (live.person === before) return lines
+	const filled = `A change of a row of \`${name}\` with \`${live.person ?? before}\` filled is told to`
+	if (live.person === null) return [...lines, widening(`${filled} everybody who may read the row, not to that person alone`)]
+	return [...lines, (from === undefined ? neutral : before === null ? narrowing : widening)(`${filled} that person alone`)]
+}
+
+/**
+ * A loss of access that a row said before, and that nothing says any more: the person's open pages hear of changes until
+ * their grants end. A relation's own line says that its row confers something else, so that is none of these.
+ */
+function keptAccess(name: string, from: TablePolicyArtifact | undefined, to: TablePolicyArtifact): Line[] {
+	const now = to.live?.access ?? []
+	const conferred = Object.values(from?.confers ?? {})
+	const same = (one: unknown, other: unknown) => canonicalJson(one) === canonicalJson(other)
+	const lost = (from?.live?.access ?? []).flatMap((rule) => {
+		const { person, through, when, columns, expires } = rule
+		const relation = conferred.some(({ principal, node, expires: until }) =>
+			principal.split('.')[0] === person && same(columns, [node]) && until === expires
+		)
+		const alike = now.filter((other) => other.person === person && same(other.through, through) && other.expires === expires && same(other.when, when))
+		const unsaid = columns.filter((column) => !alike.some((other) => other.columns.includes(column)))
+		if (relation || (alike.length > 0 && unsaid.length === 0)) return []
+		if (alike.length > 0) return [`a change of ${listOf(unsaid, '')} in a row of \`${name}\``]
+		return [`a row of \`${name}\`${now.length === 0 || when === null ? '' : ` that stops to have ${shown(canonicalJson(when))}`}`]
+	})
+	return [...new Set(lost)].map((by) => widening(`Whoever loses access by ${by} hears of changes on an open page until what it read expires`))
+}
+
+/** What is told of the table. The triggers of one that nobody hears of may still tell who lost access by its rows. */
+const toldOf = (table: TablePolicyArtifact | undefined): LiveTableArtifact | undefined => table?.live?.streams.length === 0 ? undefined : table?.live
+
+const publishedOf = (live: TablePolicyArtifact['live']): LiveStreamArtifact | undefined => live?.streams.find((stream) => stream.kind === 'published')
+
+/** `live.published`: who learns of these changes need not read the table, so more of it told is more shown. */
+function publishedChanges(name: string, was: LiveStreamArtifact | undefined, is: LiveStreamArtifact | undefined): Line[] {
+	if (is === undefined) {
+		return was === undefined
+			? []
+			: [narrowing(`An open page whose reader may not read \`${name}\` no longer hears that what the application shows of it changed`)]
+	}
+	const rows = is.when === null ? 'any row' : `a row with ${shown(canonicalJson(is.when))}`
+	const line = `An open page hears that ${
+		listOf(is.columns, 'nothing')
+	} of ${rows} of \`${name}\` changed, also where its reader may not read the table`
+	if (was === undefined) return [widening(line)]
+	const same = canonicalJson(was.when) === canonicalJson(is.when)
+	const gained = is.columns.some((column) => !was.columns.includes(column))
+	if (same && !gained) return was.columns.length === is.columns.length ? [] : [narrowing(line)]
+	return [widening(line)]
+}
+
+/** `live.readers`: whom the view lists is the relation's own line; here that they now hear of a write, and when it was. */
+function readerChanges(name: string, from: TablePolicyArtifact['live'], to: LiveTableArtifact): Line[] {
+	// Relations may share a view and read other columns of it, or be told of other rows.
+	const views = (live: TablePolicyArtifact['live']): ReadonlyMap<string, readonly [view: string, rows: string]> =>
+		new Map((live?.streams ?? []).flatMap(({ readers, when }) =>
+			readers === null ? [] : [[
+				canonicalJson([readers.view, readers.principal, readers.row, when]),
+				[
+					`\`${readers.view}\` lists in \`${readers.principal}\` for \`${readers.row}\``,
+					`${when === null ? 'a row' : `a row with ${shown(canonicalJson(when))}`} of \`${name}\``,
+				],
+			]]
+		))
+	const [before, after] = [views(from), views(to)]
+	const only = (one: typeof before, other: typeof before) => [...one].filter(([key]) => !other.has(key)).map(([, told]) => told).sort()
+	return [
+		...only(after, before).map(([view, rows]) =>
+			widening(`An open page of whoever view ${view} hears at once that ${rows} changed; the view is asked after each write`)
+		),
+		...only(before, after).map(([view, rows]) => narrowing(`An open page of whoever view ${view} asks by the clock whether ${rows} changed`)),
+	]
 }
 
 /**
@@ -3101,7 +3667,7 @@ function compatibilityChange(name: string, before: MountCompatibility | undefine
 function valueChange(subject: string, before: unknown, after: unknown): Line[] {
 	const from = canonicalJson(before)
 	const to = canonicalJson(after)
-	return from === to ? [] : [widening(`${subject} changes from ${shown(from)} to ${shown(to)}`)]
+	return from === to ? [] : [widening(`${subject} changes from ${shownPair(from, to, SHOWN_MAX)}`)]
 }
 
 /** A larger or removed limit widens; a smaller one narrows. `null` is no limit. */
@@ -3112,9 +3678,22 @@ function limitChange(subject: string, before: number | null, after: number | nul
 }
 
 const SHOWN_MAX = 120
+/** How much of what both values share stays before the first difference of a cut value. */
+const SHOWN_BEFORE = 40
 
-function shown(json: string): string {
-	return `\`${json.length > SHOWN_MAX ? `${json.slice(0, SHOWN_MAX)}…` : json}\``
+/** `\`a\` to \`b\``: two different texts, each longer one cut around where they first differ. */
+function shownPair(before: string, after: string, max: number): string {
+	let same = 0
+	while (same < before.length && before[same] === after[same]) same++
+	return `${shown(before, same, max)} to ${shown(after, same, max)}`
+}
+
+/** A text longer than `max` is cut to that length around `at`, the start by default. */
+function shown(text: string, at = 0, max = SHOWN_MAX): string {
+	if (text.length <= max) return `\`${text}\``
+	const start = Math.max(0, at - SHOWN_BEFORE)
+	const end = start + max
+	return `\`${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}\``
 }
 
 function bytes(value: number | null): string {

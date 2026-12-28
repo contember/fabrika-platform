@@ -6,7 +6,8 @@
 
 import { compileContract, ContractError, defineApp } from '@fabrika/app/contract'
 import { BootError, type JobRunResult, MEMBER_CHANGES_JOB, type MemberChange, type OperationsReport, serve } from '@fabrika/app/implement'
-import { type IamMembershipTransport, testKit } from '@fabrika/app/testing'
+import { testKit } from '@fabrika/app/testing'
+import type { IamMembershipBinding } from '@fabrika/auth'
 import type { MemberAccess, MemberChangesInput, MemberChangesResult, MembershipFailure } from '@fabrika/auth-core'
 import { memberChangesJob } from '@fabrika/auth-core'
 import { applicationSchema, type Database, scoped } from '@fabrika/db'
@@ -148,7 +149,7 @@ class ScriptedIam {
 		return { ...answer, changes: [...answer.changes] }
 	}
 
-	rpc(): IamMembershipTransport {
+	rpc(): IamMembershipBinding {
 		const refused = () => Promise.resolve({ ok: false, reason: 'not_allowed' } as const)
 		return {
 			memberChanges: (input) => this.memberChanges(input),

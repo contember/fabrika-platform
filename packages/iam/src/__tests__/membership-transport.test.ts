@@ -147,6 +147,31 @@ describe('the membership transport', () => {
 		expect(found).toEqual({ ok: false, reason: 'not_allowed' })
 	})
 
+	test('a job finishes a sign-out over it, for its own application only', async () => {
+		const t = await transport()
+		const workloads: AppSchema['workloads'] = [{ kind: 'job', name: 'finisher', actions: [], finishesSignOuts: true }]
+		for (const app of [APP, 'tasks@prod']) expect((await t.f.putSchema({ ...NOTES_SCHEMA, workloads }, app)).status).toBe(200)
+		const person = await t.f.person('person')
+		await t.f.repositories.grants.createGrant({ principalId: person.id, app: APP, roleKey: 'staff' })
+		const credential = await (await t.f.workload('job', 'finisher')).token()
+		const request = { id: 'request-1', principalId: person.id, requestedBy: person.id, requestedAt: Math.floor(Date.now() / 1000) }
+		const asked = { app: APP, credential, requestId: 'transport-sign-out', ...request }
+		const client = t.client((await t.issue()).key)
+		const answer = await client.signOut(asked)
+		expect(answer).toMatchObject({ ok: true, state: 'confirmed' })
+		expect(await client.signOut(asked)).toEqual(answer)
+		// The key of another application carries no request of this one.
+		expect(await t.client((await t.issue('tasks@prod')).key).signOut({ ...asked, id: 'request-2' })).toEqual({ ok: false, reason: 'not_allowed' })
+		const malformed = await t.fetch(
+			new Request(`${ORIGIN}/membership/signOut`, {
+				method: 'POST',
+				headers: { authorization: `Bearer ${(await t.issue()).key}`, 'content-type': 'application/json' },
+				body: JSON.stringify({ app: APP, credential, requestId: 'r', id: 'request-3', principalId: person.id, requestedBy: person.id }),
+			}),
+		)
+		expect(malformed.status).toBe(400)
+	})
+
 	test('a write without the delegation grant the proxy obtained is refused', async () => {
 		const t = await transport()
 		const client = t.client((await t.issue()).key)
@@ -378,7 +403,7 @@ describe('membershipKeys.issue', () => {
 		const { key } = await t.issue()
 		// What a deploy writes ahead of its publish: the running schema with a role the new version narrows.
 		const narrowed = { ...none, roles: Object.fromEntries(Object.entries(none.roles).slice(1)) }
-		expect((await t.f.putSchema(narrowed, APP, { beforePublish: true })).status).toBe(200)
+		expect((await t.f.putSchema(narrowed, APP, 'beforePublish=1')).status).toBe(200)
 		const workloads: AppSchema['workloads'] = [{ kind: 'job', name: 'personAccess', actions: [], memberChanges: true }]
 		expect((await t.f.putSchema({ ...none, workloads })).status).toBe(200)
 		const request = { app: APP, credential: await (await t.f.workload('job', 'personAccess')).token(), requestId: 'job-3', since: null }
@@ -399,7 +424,7 @@ describe('membershipKeys.issue', () => {
 			t.client(key).listMembers({ ...(await caller(owner)), scope: { type: 'workspace', value: 'w' } }).then(() => true, () => false)
 		// The deploy the key was issued for fails after what it writes ahead, and the next version needs no transport either.
 		for (const _deploy of ['the failed one', 'the next one']) {
-			expect((await t.f.putSchema(none, APP, { beforePublish: true })).status).toBe(200)
+			expect((await t.f.putSchema(none, APP, 'beforePublish=1')).status).toBe(200)
 			expect(await answers()).toBe(true)
 		}
 		expect((await t.f.putSchema(none)).status).toBe(200)

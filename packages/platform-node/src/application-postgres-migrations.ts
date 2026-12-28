@@ -10,6 +10,7 @@ import {
 	withActiveRuntime,
 } from './application-postgres-roles'
 import { applicationDatabaseSchema, environmentRoleHashInput, environmentRoleNames, validateApplicationId } from './application-schema'
+import type { LiveTriggersStep } from './live-triggers'
 import { classifyMigrations, type DatabaseObject } from './migration-classify'
 import {
 	applyPostgresMigrations,
@@ -46,6 +47,11 @@ export interface PostgresApplicationMigrationsConfig {
 	 * application's, in the same ledger and under the same checksum rule.
 	 */
 	readonly framework?: { readonly bundle: string; readonly migrations: readonly PostgresMigration[] }
+	/**
+	 * The live triggers of the contract these migrations deploy with (`postgresLiveTriggers` of `@fabrika/db`), none for a
+	 * contract without `realtime`. Absent, the ones in place stay.
+	 */
+	readonly liveTriggers?: LiveTriggersStep
 	/**
 	 * Names the roles after one environment (`environmentDatabaseRoles`) instead of the application: the platform's
 	 * provisioning of an environment whose cluster other environments of the application may share (Cloudflare over
@@ -176,6 +182,7 @@ export function definePostgresApplicationMigrations(config: PostgresApplicationM
 				lockTimeoutMs: config.lockTimeoutMs ?? DEFAULT_MIGRATION_LOCK_TIMEOUT_MS,
 				statementTimeoutMs: config.statementTimeoutMs ?? DEFAULT_MIGRATION_STATEMENT_TIMEOUT_MS,
 				...(config.framework === undefined ? {} : { frameworkBundle: config.framework.bundle }),
+				...(config.liveTriggers === undefined ? {} : { liveTriggers: config.liveTriggers }),
 				...(runtime === undefined ? {} : { runtimeRole: runtime.runtime, advisoryLockTimeoutMs }),
 				...(runtime?.standby === undefined ? {} : { standbyRole: runtime.standby }),
 			},

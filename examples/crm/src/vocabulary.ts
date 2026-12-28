@@ -27,4 +27,6 @@ export const vocabulary = defineVocabulary({
 		sales: { grants: ['crm.read', 'deals.write', 'tasks.write', 'activities.write'], member: { scope: 'org', assignableBy: ['manager'] } },
 		viewer: { grants: ['crm.read'], member: { scope: 'org', assignableBy: ['manager'] } },
 	},
+	// An open page shows what somebody else changed within a second or so.
+	realtime: true,
 })

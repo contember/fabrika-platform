@@ -11,13 +11,13 @@ import { type ControlRepositories } from '../db'
 import type { IamSchemaPort } from '../iam-schema'
 import { type CloudflareRunnerService, recoverRunOnRunner, startRunOnRunner } from '../platform-cf'
 import { reconcileProviderRuns } from '../provider-reconcile'
-import { executeDeploy, type RunDeps } from '../run-lifecycle'
+import { controlLogKey, executeDeploy, type RunDeps } from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
 import { memoryCommits } from './helpers/commits'
 import { BASE } from './helpers/contracts'
 import { createHarness, type Harness } from './helpers/harness'
 import { fixtureProtect, fixtureRuns, makeFakeLock } from './helpers/lock'
-import { noRunLogs } from './helpers/run-logs'
+import { mapRunLogs, noRunLogs } from './helpers/run-logs'
 import { fixedProxySecrets } from './helpers/vault'
 
 // Control is the only writer of a Cloudflare run's row (ADR-0044). The runner persists its terminal
@@ -171,6 +171,33 @@ describe('Cloudflare run outcome through Control', () => {
 		expect(await executeDeploy(deps(db, restarted, iam(iamCalls)), { runId })).toEqual({ runId, status: 'skipped' })
 		expect(iamCalls).toEqual(['notes@prod'])
 		expect(await db.runs.getRun(runId)).toEqual(settled)
+	})
+
+	test('a run the runner never started says why in its log, before and after its recovery, and ends as one that changed nothing', async () => {
+		const { db, sqlite } = createHarness()
+		const runId = await seedCloudflareRun(db, sqlite)
+		const { service, persisted } = fakeRunner({ callerLost: false })
+		const unstarted: CloudflareRunnerService = {
+			...service,
+			startRun: () => Promise.reject(new Error('timed out after 120000 ms: https://user:hunter2@runner.test/run')),
+			recoverRun: async (id) => {
+				persisted.set(id, { runId: id, state: 'failed', error: 'runner never dispatched the run', untouched: true, startedAt: 1, finishedAt: 2 })
+				return persisted.get(id) ?? null
+			},
+		}
+		const objects = new Map<string, string>()
+		const logs = mapRunLogs(objects)
+		const lastLine = () => (objects.get(controlLogKey(runId)) ?? '').trimEnd().split('\n').at(-1)
+		const run = { ...deps(db, cloudflareProvider(unstarted), iam([])), logs, runLogs: logs }
+
+		expect(await executeDeploy(run, { runId })).toEqual({ runId, status: 'running' })
+		expect(lastLine()).toContain(
+			'"Control stopped following the run after the provider accepted it, and will settle it by its recorded outcome: timed out after 120000 ms: https://runner.test/run"',
+		)
+
+		expect(await reconcileProviderRuns(run)).toMatchObject({ checked: 1, failed: 1 })
+		expect(lastLine()).toContain('"the runner ended the run: runner never dispatched the run"')
+		expect(await db.runs.getRun(runId)).toMatchObject({ status: 'failed', failure_cause: 'untouched' })
 	})
 
 	test('a reconcile of a run still in flight leaves it running and applies nothing', async () => {

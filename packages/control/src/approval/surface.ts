@@ -19,6 +19,7 @@ import {
 	runPhrase,
 	seconds,
 	storedFileName,
+	toolPhrase,
 } from './diff'
 import { type AccessSnapshot, compareText } from './snapshot'
 
@@ -57,6 +58,7 @@ function notesOf(contract: ContractArtifact, roots: ReadonlySet<string>, row: En
 	for (const dimension of assertedValues(row)) {
 		if (roots.has(dimension)) note('opaque-root', `takes any \`${dimension}\` value under an application-wide grant: an opaque root, unchecked`)
 	}
+	if (row.session !== undefined) note('guards', 'needs a signed-in browser session, not a personal key')
 	if (row.crossOrigin !== undefined) note('cross-origin', `callable from ${crossOriginReach(row.crossOrigin)}`)
 	const file = attachmentName(row)
 	if (file !== null) note('answers-file', `answers ${file}`)
@@ -64,6 +66,8 @@ function notesOf(contract: ContractArtifact, roots: ReadonlySet<string>, row: En
 	const taken = inputFileKinds(row.input)
 	if (taken.length > 0) note('takes-files', `takes files of kind ${taken.map((kind) => `\`${kind}\``).join(', ')}`)
 	if (row.kind === 'upload' && row.admission !== null) note('body-limit', uploadLimit(row.admission.maxBytes))
+	const tool = contract.mcpTools?.[row.id]
+	if (tool !== undefined) note('tool', `callable by agents as the tool \`${tool.name}\`${toolPhrase(contract, row.id, tool)}`)
 	const mount = row.source.kind === 'mount' ? contract.mounts[row.source.name] : undefined
 	if (mount?.kind === 'form') { for (const text of formProtection(mount)) note('form', text) }
 	const rules = contract.procedures?.[row.id]

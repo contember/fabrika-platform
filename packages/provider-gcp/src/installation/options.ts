@@ -21,6 +21,8 @@ import {
 	parseMcpAuthoring,
 	readInstallationAuthentication,
 	readInstallationEmail,
+	readRequiredClaimsRemoval,
+	REMOVE_OIDC_REQUIRED_CLAIMS_FLAG,
 	requiredSetting,
 	setting,
 	UNATTENDED_FLAG,
@@ -99,21 +101,24 @@ function readOperation(kind: GcpPlatformOperation['kind'], argv: readonly string
 	const environment = requiredGcpOption(argv, env, ENVIRONMENT)
 	if (!ENVIRONMENT_NAME.test(environment)) throw new Error(`${ENVIRONMENT[0]} is not an environment name (a-z, 0-9, -)`)
 	const host = (option: readonly [string, string]): string => requiredGcpOption(argv, env, option).toLowerCase()
+	const email = readEmail(argv, env)
 	return {
 		kind,
 		choices: {
 			environment,
 			hosts: { iam: host(HOSTS.iam), control: host(HOSTS.control), operations: host(HOSTS.operations) },
 			mcp: mcp ?? false,
-			authentication: readInstallationAuthentication(argv, env),
-			email: readEmail(argv, env),
+			authentication: readInstallationAuthentication(argv, env, email),
+			email,
 		},
+		...readRequiredClaimsRemoval(argv, env),
 	}
 }
 
 /** The arguments and environment of `install` or `upgrade`. */
 export function parseGcpPlatformArgs(kind: GcpPlatformOperation['kind'], argv: readonly string[], env: CommandEnv): GcpPlatformOptions {
-	checkGcpArguments(argv, kind === 'install' ? INSTALL_FLAGS : UPGRADE_FLAGS)
+	const install = kind === 'install'
+	checkGcpArguments(argv, install ? INSTALL_FLAGS : UPGRADE_FLAGS, install ? [UNATTENDED_FLAG, REMOVE_OIDC_REQUIRED_CLAIMS_FLAG] : [UNATTENDED_FLAG])
 	const baseImage = requiredGcpBaseImage(argv, env)
 	return {
 		coordinatesFile: requiredGcpOption(argv, env, GCP_COORDINATES_OPTION),

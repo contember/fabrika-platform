@@ -62,6 +62,8 @@ async function grant(
 			agent_label: null,
 			passkey_confirmed_at: null,
 			passkey_credential_id: null,
+			named_actions: null,
+			withheld_actions: null,
 			...values,
 		},
 		{ token_hash: await hashToken(randomToken(32)), redirect_uri: 'urn:device', challenge: '', expires_at: now + 60 },
@@ -250,6 +252,8 @@ for (const engine of engines) {
 					agent_label: label,
 					passkey_confirmed_at: at,
 					passkey_credential_id: credentialId,
+					named_actions: null,
+					withheld_actions: null,
 				})
 			await confirmed(passkey?.credential_id ?? 'none', 'held')
 			await confirmed('a-passkey-removed-earlier', 'removed')
@@ -370,7 +374,8 @@ for (const engine of engines) {
 			expect(html).toContain(`aria-label="Revoke Agent “release bot” at ${app}, allowed ${when}">Revoke</button>`)
 			expect(html).toContain('<dialog id="revoke-dialog"')
 			// Revoke is quiet: no revoke button is the page's filled one, which is the passkey form's.
-			expect(html.match(/<button type="submit" class="danger small"/g)).toHaveLength(2)
+			const connections = html.slice(html.indexOf('id="connections"'))
+			expect(connections.match(/<button type="submit" class="danger small"/g)).toHaveLength(2)
 			expect(html.indexOf('id="passkeys"')).toBeLessThan(html.indexOf('id="connections"'))
 			expect(html).toContain('<a href="#passkeys">Passkeys <span class="count">0</span></a>')
 			expect(html).toContain('<main class="workspace">')

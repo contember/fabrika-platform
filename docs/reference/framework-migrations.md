@@ -102,6 +102,26 @@ reads none of that. A fragment it refused for its place (under an `OR`, in paren
 the approver's to review: keep each fragment a top-level conjunct of its WHERE or JOIN … ON. A write of a reference
 table is no longer refused by the tag; write none. `ctx.sql` now runs on Cloudflare too (step 3 below).
 
+From the release after `0.9.0-dev.113`, `ctx.sql.scope` on a `sql: 'read'` site answers the rows `ctx.db` lists for the
+same capability also where it was refused before: a capability held through a relation, a reveal or `readThrough`, a
+view, and an action with a `when`. A call that failed for some callers succeeds for them. A `Within` whose node a
+`memberReveals` row also reveals used to answer fewer rows than `ctx.db`, without an error; it now answers them all.
+A read fragment of an application table takes the table's read action, as `ctx.db.app` lists it. One under an action that
+only writes the table is refused with `wrong_action`, and is a type error on a `sql: 'read'` site. On a `sql: 'write'`
+site an action that updates or deletes the table still passes the types, for a fragment with that `use`, so look there
+for one without a `use`. Declare the endpoint under the table's read action. Nothing else in the application needs to
+change.
+
+From the release after `0.9.0-dev.113`, `fabrika app dev` runs the contract's cron jobs on their schedules while it
+serves ([Application runtime](application-runtime.md#testing-a-contract-application)). They run with the variables of your shell, under those of
+`dev/dev.env`, so a job that calls a real service now does so from your machine. Put stand-in values in `dev/dev.env` first, or start with `--no-cron`; a
+script that starts `app dev` for its own tests passes `--no-cron` too.
+
+From `0.9.0-dev.115`, on Postgres a request may read a file it has just written into a column (`ctx.files.open`, a file
+answer), and so may a job's transaction through `tx.files.open`. Before, that answered 409 `file_not_ready`; on SQLite it
+always gave the file. A file of a kind that scans still answers 409 until its scan. Only code or a test that relies on
+that 409 changes.
+
 A dimension, child or application table with a `version` column is versioned, and one with a `created_by` column has
 its writer stamped there, without `version: 'version'` or `createdBy: 'created_by'` in its policy. Those lines may go:
 the contract and its digest do not change. A table that has such a column without stating it changes at the pin raise:
@@ -131,7 +151,9 @@ An application on Cloudflare that raises its pin to 0.9:
    `fabrika db codegen`, which needs no database URL, and serves `scoped(tables)` from `defineApp(vocabulary, tables)`
    as on Zerops. There is no `fabrika db migrate`: the object applies the framework's tables and then the
    application's migrations when it boots. The application's own tests import `testDatabase` from
-   `@fabrika/db/testing-sqlite`, which runs in memory.
+   `@fabrika/db/testing-sqlite`, which runs in memory. From the release after `0.9.0-dev.114` it refuses a `LIKE` or
+   `GLOB` pattern over 50 bytes, as the object does: a test that fails with `LIKE or GLOB pattern too complex` shows a
+   search that already failed on Cloudflare. Limit the length of the search text.
    An application without tables skips this step.
 3. Keeps every procedure's and webhook's `limits.timeoutMs` at or below 25 s and declares no file kind with
    `scan: true`: a handler holds the object's transaction, and no scanner runs there. The checker (`cloudflare-scan`),
@@ -149,7 +171,8 @@ An application on Cloudflare that raises its pin to 0.9:
    declares `schema: schemaFromContract(artifact)` deploys as before. Without `schema`, Control writes the approved
    contract's schema, as it already did. Without `resources`, `defineApp` names the application Worker `<app>`: an
    environment already deployed under another Worker name keeps `resources` and its name, because a Worker of a new
-   name binds a new Durable Object namespace, whose database starts empty. A local run takes its proxy and application
+   name binds a new Durable Object namespace, whose database starts empty. The deploy refuses that rename once the
+   environment runs in the object. A local run takes its proxy and application
    Worker from `composeLocalApplication` (`@fabrika/provider-cloudflare`) instead of composing them by hand. A contract
    with an SPA or link mount stages its files first, at the top of `oblaka.ts`, with
    `const assets = await stageLocalAssets(contract, import.meta.dir)`, and passes `assets` to `composeLocalApplication`.
@@ -175,6 +198,24 @@ migrating instance can wait up to about 2.5 s and then get a 503 (a demo measure
 read-only migration phase. An application that stays on 0.8 keeps its stateless Worker: Control
 names the release it read the application with, and the deployer gives that Worker no object, bucket, tick or proxy
 secret, and refuses its jobs, webhooks, public procedures, installation mail and token purposes as before.
+
+From `0.9.0-dev.116`, the generated entry on Cloudflare also exports `FabrikaLiveObject`, the hub of
+the live connections ([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)), and the
+first deploy on that release creates the class (`v0003`) for every application, whether or not its contract declares
+`realtime`. Cloudflare refuses a later script without the class, so from then on the application cannot lower its pin
+below that release: the deploy refuses it before any upload and names the release it needs.
+
+From the same release a page whose contract declares `realtime` reads its rows again on its own, so a row may change under
+an open form. Before you declare it, pass the row's version to each form that edits one, `useForm(schema, initial,
+{ version: row.version })`, send `form.version` as `expectVersion`, and take away every `key` made of a version. An edited
+form then keeps its text and its save ends in a conflict. Without the version it starts over when the row changes, as
+before.
+
+A deploy of a contract that declares `realtime` also puts triggers on its tables
+([ADR-0106](../decisions/0106-a-change-is-told-only-to-whoever-reads-all-of-it.md)), and an older release knows nothing
+of them. So the way back below the release that brought them takes two deploys: first one of the present release without
+`realtime`, which takes the triggers away, and then the one that lowers the pin. Lowered in one step, the triggers stay
+and go on writing rows that nobody reads. On Cloudflare the pin does not go below that release at all, as above.
 
 `EndpointBuilder` (`@fabrika/app/contract`), an endpoint before `.handle`, is invariant in each of its type parameters.
 On 0.8 a builder was assignable to some builders of other type arguments, for example one with a wider procedure type
@@ -222,6 +263,14 @@ the child rows) or fails the migration: copy each referencing table aside first 
 the same migration. A relation's source or path table cannot be rebuilt this way: Control refuses a rename to its
 name.
 
+From `0.9.0-dev.91`, an application on Cloudflare cannot go back to an older release, with a private service or without
+one: the first deploy adds a second Durable Object class to its Worker (`FabrikaService`, migration `v0002`), an older
+release's entry does not export it, and Cloudflare refuses a Worker that drops a class, so the deploy refuses an older
+pin before it uploads anything
+([ADR-0097](../decisions/0097-an-application-calls-a-private-service-container-the-platform-owns.md)). Raise the pin in
+a deploy without a pending migration: Control's rollback deploy of a failed one would return to the older pin, and be
+refused too.
+
 From the release after `0.9.0-dev.90`, an action never updates a column its own condition follows a path from: the
 parse refuses a table whose `when.<action>` or `relationWhen.<relation>.<action>` starts a path at a column that
 `<action>` writes, through the `update` list (when it is the table's update action) or a column's own `write`. Such
@@ -246,6 +295,35 @@ pinned before `0.9.0-dev.14` ignores the entry. Review the scoped grants of each
 
 A table's `relationWhen` (a condition on what one relation reaches) needs `0.9.0-dev.14` or later: Control refuses to
 publish it for an application pinned to an earlier release, which would ignore it and reach more.
+
+An action declared `{ label, held: 'relation' }` ([ADR-0103](../decisions/0103-an-action-may-be-held-through-a-relation-only.md))
+needs `0.9.0-dev.114` or later, and an IAM and a Control of the same release or later: upgrade the platform, then raise the
+pin, then mark the action. The deploy that marks an action which was an ordinary one removes the stored grants of it and
+takes it out of the application's policies, and lists them, once its migrations succeeded; a role that grants it must name it under `via` first. An
+application that marks none sees no change.
+
+A procedure declared `session: 'live'` ([ADR-0104](../decisions/0104-an-endpoint-may-need-a-live-browser-session.md))
+needs `0.9.0-dev.115` or later, and an IAM, a proxy and a Control of the same release or later: upgrade the platform, then
+raise the pin, then declare the field. An older proxy refuses the manifest of the deploy, and Control refuses the deploy under
+an older IAM, or while IAM does not answer; the running version serves on. From the first deploy a person's own `px_` key is
+refused there, so move a script that calls it to another procedure first. An application that declares none sees no change.
+
+`signsOut` and `members.signOut` (ADR-0104 §6) need `0.9.0-dev.115` or later too, and the same order of upgrades. The
+framework adds the table `fabrika_sign_outs` (`0018_sign_outs.sql`, `0012_sign_outs.sql` on SQLite) to every application at its next deploy; it
+stays empty where nothing is declared.
+
+From `0.9.0-dev.116`, a procedure may declare the MCP tool it is and an output may mark a text of
+outsiders with `untrusted()` ([ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md),
+[MCP tools](application-runtime.md#mcp-tools)). An older Control refuses a contract with `mcp` at its artifact schema, so
+upgrade the platform first. An application that declares no tool sees no change, and its contract keeps its digest. A
+group that lists `agent` also has `ctx.via`: `'mcp'` when the agent called a tool, `'http'` otherwise.
+
+From the same release an action may be declared `{ label, consent: 'explicit' }`, so an agent holds it only when its person
+allowed it by name ([the device grant](cli-device-grant.md#an-application-environment)). Upgrade the platform, IAM included,
+then raise the pin, then mark the action: an older IAM refuses the schema. **Marking an action that is deployed takes it
+from every agent whose grant names no action**, within five minutes of the deploy; those people approve a new grant that
+names it. A registered client whose scope names the action needs a new sign-in too, where the person checks it. An
+application that marks none sees no change.
 
 A webhook's `bind`, `unbind` and `setSecret` now refuse a `Ref` held through a relation, a member reveal or a secondary
 path (`conditional_binding`): bind with a `Ref` an IAM grant holds.

@@ -51,12 +51,24 @@ async function deployedRoot(): Promise<Worker | undefined> {
 }
 
 describe('the example application', () => {
+	test('declares no action held through a relation only, so its artifact carries no key for one', () => {
+		expect(Object.keys(artifact)).not.toContain('relationActions')
+	})
+
 	test('deploys behind the proxy Worker the platform builds from the endpoint table it read in the checkout', async () => {
 		const root = await deployedRoot()
 		expect(root?.options).toMatchObject({ name: 'example-app-proxy', dir: CLOUDFLARE_PROXY_WORKER_DIR })
 		const manifest = root === undefined ? null : proxyManifestJson(root)
 		const apps = typeof manifest === 'string' ? parseProxyManifestJson(manifest)?.apps : undefined
-		expect(apps).toEqual([{ id: 'example-app@stage', hosts: ['app.example.com'], upstream: 'APP', scheme: 'https', ...contractProxyTable(artifact) }])
+		// It declares tools, and an environment serves none until a person says so (ADR-0109).
+		expect(apps).toEqual([{
+			id: 'example-app@stage',
+			hosts: ['app.example.com'],
+			upstream: 'APP',
+			scheme: 'https',
+			...contractProxyTable(artifact),
+			mcp: { tools: [] },
+		}])
 	})
 
 	test('its application Worker starts the generated entrypoint as the contract the deploy read', async () => {

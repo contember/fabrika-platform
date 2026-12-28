@@ -141,6 +141,15 @@ person holds at least one of the actions. An IAM that
 serves this says `agent_action_scopes_supported: true` in its authorization server metadata; an older one refuses the
 request with `invalid_scope`.
 
+**An action may ask to be named.** The application declares it with `consent: 'explicit'`
+([ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)). A grant that names no action does
+not hold it, and the page lists what the grant leaves out. A request that names it shows it in a list of its own,
+unchecked, and the grant holds it only when the person checks it. IAM applies this at every exchange, so when an
+application starts to ask, a grant given before that does not name the action loses it, and needs a new login with
+`action:<action>`; one that names it keeps it. A grant given while the application asked keeps the names it was given
+without: when the application stops asking, that grant still does not hold them, and a new login does. A mark that comes or
+goes while the page is open makes the page ask to be opened again.
+
 The device page shows the scope, and the actions the agent would get. The person picks the grant's lifetime: an
 hour, a day, a week or thirty days, for `read` and `write` alike. The grant ends earlier when the approving login ends,
 and the page shows when that is. The agent refreshes with rotating refresh tokens and gets a 300 s access token each time.
@@ -158,19 +167,32 @@ next token (`write_refused`).
 export FABRIKA_CONTROL_CREDENTIAL_HELPER=<your helper>
 fabrika agent login https://<host> --scope=write:project=p-1 --action=deals.update --lifetime=7d --label='Import agent'
 fabrika agent call https://<host> /api/deals.update --scope=write:project=p-1 --action=deals.update --input=deal.json
+fabrika agent mcp https://<host> --scope=write:project=p-1 --action=deals.update
 ```
 
 `login` prints the page and the code on stderr, waits for the person and stores the refresh token through the
 [credential helper](#the-credential-helper). `--scope` is `read` when omitted. `--action` may be repeated;
-without it the grant is not cut. When the person approves less than was asked, the command says what. Both commands
-refuse `--action` where IAM does not announce it.
+without it the grant is not cut. When the person approves less than was asked, the command says what. Every command
+refuses `--action` where IAM does not announce it.
 
 `call` refreshes an access token, sends one request and prints the procedure's `result` as JSON on stdout. The access
 token stays in the process. It posts the JSON of `--input` (a file, or `-` for stdin), or `{}` without it; `--get`
 calls a procedure served over GET, with its input in the path's query string. A refusal goes to stderr and exits 1.
 `call` neither sends nor receives files.
 
-**An application may have one grant per scope and set of actions on one machine.** `call` uses the grant that `login` asked
+`mcp` is the stdio server of an MCP client. It hands each message the client writes to `POST https://<host>/mcp`
+([MCP tools](application-runtime.md#mcp-tools)) with the grant's access token, which stays in the process, and each answer
+back; it knows no tool itself. It runs until the client closes it and refreshes the token as it needs. In Claude Code,
+with the helper's variable in the environment:
+
+```bash
+claude mcp add notes -- fabrika agent mcp https://<host> --scope=write
+```
+
+Without a grant it ends at once and names the login on stderr. An environment that serves no tools, a grant that ended and
+too many calls come back as the error of the call, in words.
+
+**An application may have one grant per scope and set of actions on one machine.** `call` and `mcp` use the grant that `login` asked
 for with the same `--scope` and `--action`s, in any order. The CLI stores each under its own `origin`, `https://<host>.<hash of IAM, origin, scope and actions>.fabrika-agent.invalid`
 (a port's colon becomes a dash), so a helper that knows only an origin keeps them apart and needs no change. `.invalid` is
 no real domain. A second `login` with the same scope and actions replaces the stored grant; the older one stays valid until it ends

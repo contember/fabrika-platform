@@ -5,6 +5,7 @@ import { ActionPicker } from '../../../../access/components/ActionPicker'
 import { api } from '../../../../access/lib/api'
 import { AppName } from '../../../../access/lib/app-names'
 import { Icon } from '../../../../components/Icon'
+import { reloadable } from '../../../../components/Reloadable'
 import { ApiError } from '../../../../lib/api'
 
 /**
@@ -19,7 +20,7 @@ export default createPage()
 		return { app: params.app, actions: schema.actions }
 	})
 	.route('/access/permissions/policies/new')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const navigate = useNavigate()
 		const [key, setKey] = useState('')
 		const [name, setName] = useState('')
@@ -91,4 +92,4 @@ export default createPage()
 				</form>
 			</>
 		)
-	})
+	}))

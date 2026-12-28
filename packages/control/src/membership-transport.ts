@@ -71,10 +71,10 @@ export interface HandedMembershipKey {
  * Whether the contract calls a membership operation: an endpoint that spends a delegation grant (`creates`, or a
  * dimension's `members.manage`), an endpoint on or in a dimension below a member directory (`ctx.members.get`, and
  * `list` for its `members.list`), an `app` endpoint of the application's own `members.list`, a share-link mount, a
- * terminal, whose identifications travel on the same transport (ADR-0067), or a job that declares `memberChanges`, which
- * the framework asks IAM for (ADR-0111). IAM keeps the key while the schema they
- * compile to has a delegation, a link mount, a dimension that lists its members, people of its own, a terminal or a
- * job that reads those changes.
+ * terminal, whose identifications travel on the same transport (ADR-0067), a site that ends a person's sessions
+ * (ADR-0104 §6), or a job that declares `memberChanges`, which the framework asks IAM for (ADR-0111). IAM keeps the key
+ * while the schema they compile to has a delegation, a link mount, a dimension that lists its members, people of its own,
+ * a terminal, or a job that finishes sign-outs or reads those changes.
  */
 export function needsMembershipTransport(artifact: ContractArtifact | null): boolean {
 	if (artifact === null) {
@@ -85,6 +85,7 @@ export function needsMembershipTransport(artifact: ContractArtifact | null): boo
 	)
 		|| Object.values(artifact.mounts).some((mount) => mount.kind === 'link')
 		|| artifact.terminal !== undefined
+		|| Object.values(artifact.declared ?? {}).some((reach) => reach.signsOut !== undefined)
 		|| memberChangesJob(artifact) !== null
 }
 

@@ -2,17 +2,18 @@ import {
 	type AccessTokenClaims,
 	accessTokenPayload,
 	DEFAULT_TOKEN_TTL_SECONDS,
+	isExternalPerson,
 	MAX_ACCESS_TOKEN_BYTES,
 	MAX_APPLICATION_TOKEN_BYTES,
 	parseAccessClaims,
 	permits,
 	satisfies,
 } from '@fabrika/auth-core'
-import { describe, expect, test } from 'bun:test'
-import { createLocalJWKSet, jwtVerify } from 'jose'
+import { describe, expect, spyOn, test } from 'bun:test'
+import { createLocalJWKSet, decodeJwt, jwtVerify } from 'jose'
 import { hashToken } from '../secret'
 import { getSigner } from '../signing'
-import { mintFromKey, mintToken } from '../tokens'
+import { mintFromKey, mintToken, signAccessToken } from '../tokens'
 import { createHarness, seedGrant, seedInlineGrant, seedService, seedUser } from './helpers/harness'
 
 const ENV = { FABRIKA_IAM_SIGNING_KEYS: '', ENVIRONMENT: 'local' }
@@ -307,6 +308,32 @@ describe('the access token size bound', () => {
 		expect(result).toEqual({ ok: false, reason: 'token_too_large' })
 	})
 
+	test("a person's token that has no room for the session id is signed without it, as before the claim existed", async () => {
+		const services = createHarness().makeServices({ issuer: 'https://iam.test' })
+		const person = {
+			app: 'example-app',
+			subject: 'user-1',
+			type: 'user' as const,
+			label: 'a@b.cz',
+			session: true as const,
+			permissions: [],
+			issuedAt: 1000,
+			expiresAt: 1300,
+		}
+		const before = await signAccessToken(services, ENV, person, MAX_ACCESS_TOKEN_BYTES)
+		const warn = spyOn(console, 'warn').mockImplementation(() => {})
+		try {
+			const named = await signAccessToken(services, ENV, { ...person, sessionId: 'session-1' }, MAX_ACCESS_TOKEN_BYTES)
+			expect(parseAccessClaims(decodeJwt(named))).toMatchObject({ sid: 'session-1' })
+			expect(warn).not.toHaveBeenCalled()
+			const tight = await signAccessToken(services, ENV, { ...person, sessionId: 'session-1' }, before.length)
+			expect(parseAccessClaims(decodeJwt(tight))).toEqual(parseAccessClaims(decodeJwt(before)))
+			expect(warn.mock.calls.flat().join()).toContain('has no room for its session id')
+		} finally {
+			warn.mockRestore()
+		}
+	})
+
 	test('mintFromKey refuses the same token for a key of that principal', async () => {
 		const { h, principalId } = await memberOfManyWorkspaces()
 		const key = 'px_wide-key'
@@ -469,6 +496,39 @@ describe('a person holding the built-in admin at a contract application with 300
 		if (claims === null) throw new Error('expected access claims')
 		expect(permits(claims.perms, 'orders.row150.edit')).toBe(false)
 		expect(ACTIONS.filter((action) => !permits(claims.perms, action))).toEqual([PUBLIC_ACTION, 'orders.row150.edit'])
+	})
+})
+
+describe("a user token carries the person's affiliation (ADR-0105)", () => {
+	test('from a session and from their own key, internal and external', async () => {
+		for (const affiliation of ['internal', 'external'] as const) {
+			const h = createHarness()
+			const person = await h.repositories.principals.inviteUser(`${affiliation}@b.cz`, affiliation, undefined, affiliation)
+			const key = `px_${affiliation}-key`
+			await h.repositories.credentials.createCredential({ tokenHash: await hashToken(key), principalId: person.id, issuedBy: person.id, grants: [] })
+			const services = h.makeServices({ issuer: 'https://iam.test' })
+			for (
+				const { result } of [
+					await mintToken(services, ENV, { app: 'example-app', session: await h.signSession(person.id), requestId: 'r' }),
+					await mintFromKey(services, ENV, { app: 'example-app', key, requestId: 'r' }),
+				]
+			) {
+				const claims = result.ok ? parseAccessClaims(decodeJwt(result.token)) : null
+				expect([claims?.ptype, claims?.aff]).toEqual(['user', affiliation])
+			}
+		}
+	})
+
+	test("a service's token has none, and is not an external person's", async () => {
+		const h = createHarness()
+		const issuer = seedUser(h.sqlite, { sub: 'g-issuer', email: 'issuer@b.cz' })
+		const machine = seedService(h.sqlite, { commonName: 'ci' })
+		await h.repositories.credentials.createCredential({ tokenHash: await hashToken('px_ci'), principalId: machine, issuedBy: issuer, grants: [] })
+		const { result } = await mintFromKey(h.makeServices({ issuer: 'https://iam.test' }), ENV, { app: 'example-app', key: 'px_ci', requestId: 'r' })
+		const claims = result.ok ? parseAccessClaims(decodeJwt(result.token)) : null
+		expect(claims?.ptype).toBe('service')
+		expect(claims?.aff).toBeUndefined()
+		expect(claims !== null && isExternalPerson(claims)).toBe(false)
 	})
 })
 

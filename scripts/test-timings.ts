@@ -1,4 +1,4 @@
-// `bun run test:timings` runs the main suite in CI's shards, as many at once as `check:ci` runs, each against throwaway
+// `bun run test:timings` runs the main suite in CI's shards, one per CPU it may use, each against throwaway
 // PostgreSQL and SeaweedFS containers of its own, and writes each file's measured duration to `test-timings.json`. CI's
 // shards pass that file to `bun test --timings`, which splits the files by total time instead of by count. Nothing
 // regenerates it on its own: run this when the suite's files or their durations have changed enough to unbalance the
@@ -18,7 +18,7 @@ import {
 	TEST_SHARDS,
 	TEST_TIMINGS_FILE,
 	testJobWorkers,
-} from './check-ci'
+} from './test-backends'
 
 const ROOT = resolve(import.meta.dir, '..')
 

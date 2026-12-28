@@ -8,6 +8,7 @@ import { Attention, attentionItems } from '../components/overview/Attention'
 import { Trends } from '../components/overview/Trends'
 import { Welcome } from '../components/overview/Welcome'
 import { Reading } from '../components/Reading'
+import { reloadable } from '../components/Reloadable'
 import { Snapshot } from '../components/Snapshot'
 import { Status } from '../components/Status'
 import { mayOpen } from '../lib/console-access'
@@ -42,7 +43,7 @@ export default createPage()
 		return data
 	})
 	.route('/')
-	.render(({ data, invalidate }) => <Overview data={data} refresh={invalidate} />)
+	.render(reloadable(({ data, invalidate }) => <Overview data={data} refresh={invalidate} />))
 
 export function Overview({ data, refresh }: { data: OverviewData; refresh: () => void | Promise<unknown> }) {
 	useEffect(() => {
@@ -163,7 +164,7 @@ export function Readings({ data }: { data: OverviewData }) {
 							? 'Approvals not readable'
 							: waiting.total === 0
 							? 'Nothing waits for your decision'
-							: <Status lamp="run">{waitingBreakdown(waiting)}</Status>}
+							: waitingBreakdown(waiting)}
 					/>
 				</Link>
 			)}
@@ -180,7 +181,7 @@ export function Readings({ data }: { data: OverviewData }) {
 							value={production.monitored === 0 ? <small>Not monitored</small> : production.incidents}
 							note={production.monitored === 0
 								? 'No visible production environment has a health check'
-								: <Status lamp={production.incidents > 0 ? 'stop' : 'idle'}>{production.monitored} visible environments monitored</Status>}
+								: <Status lamp={production.incidents > 0 ? 'stop' : 'ok'}>{production.monitored} visible environments monitored</Status>}
 						/>
 					</Link>
 				)}
@@ -196,7 +197,7 @@ export function Readings({ data }: { data: OverviewData }) {
 							label="Open errors"
 							value={issues.summary.open}
 							note={
-								<Status lamp={issueRegressions > 0 ? 'stop' : 'idle'}>
+								<Status lamp={issueRegressions > 0 ? 'stop' : 'ok'}>
 									{boundedCount(issueRegressions, issues.nextCursor !== null)}{' '}
 									{issueRegressions === 1 && issues.nextCursor === null ? 'regression' : 'regressions'} · visible sources
 								</Status>
@@ -212,7 +213,7 @@ export function Readings({ data }: { data: OverviewData }) {
 						? 'Deploys not readable'
 						: inFlight === 0
 						? 'No deploy queued or running'
-						: <Status lamp="run">Deploys queued or running</Status>}
+						: 'Deploys queued or running'}
 				/>
 			</Link>
 			{!mailKnown

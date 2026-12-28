@@ -41,6 +41,14 @@ describe('the connections of each process', () => {
 		expect(zeropsProcessConnections(20, { maxContainers: 4, jobs: 0 })).toBeNull()
 	})
 
+	test('are none below four with a live line, which holds two beside them', () => {
+		expect(zeropsProcessConnections(50, { maxContainers: 4, jobs: 2, realtime: true })).toBe(4)
+		expect(zeropsProcessConnections(50, { maxContainers: 4, jobs: 3, realtime: true })).toBeNull()
+		expect(zeropsProcessConnections(50, { maxContainers: 4, jobs: 3, realtime: false })).toBe(3)
+		expect(zeropsDatabaseMinRam({ maxContainers: 1, jobs: 0, realtime: true }, 'oltp-hobby')).toBe(0.25)
+		expect(zeropsDatabaseMinRam({ maxContainers: 1, jobs: 2, realtime: true }, 'oltp-hobby')).toBe(0.5)
+	})
+
 	test('need the smallest RAM step at which each process gets two', () => {
 		expect(zeropsDatabaseMinRam({ maxContainers: 1, jobs: 0 }, 'oltp-hobby')).toBe(0.25)
 		expect(zeropsDatabaseMinRam({ maxContainers: 2, jobs: 2 }, 'oltp-hobby')).toBe(0.25)

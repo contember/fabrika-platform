@@ -20,15 +20,15 @@ import { type BlobStore, type SqlDatabase, SqlDeployLocks, uuidv7 } from '@fabri
 import { checkoutRelativeDirectory } from '@fabrika/provider-cloudflare/runner'
 import { type ControlProvider, type ProviderDumpUploads, ProviderFilesRefusedError, type ProviderFilesRelocation } from '@fabrika/provider-contract'
 import { Database } from 'bun:sqlite'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DATA_IMPORT_SINCE } from '../approval/floors'
 import type { RequestExecutionContext } from '../approval/requests/kind'
 import { startDataOperationKind } from '../approval/requests/kinds/data'
 import { approvedSnapshot } from '../approval/snapshot'
-import { runBackupSchedule } from '../backups'
-import { IMPORT_UPLOAD_WINDOW_MS, importDumpKeys } from '../data-import'
+import { BACKUP_PASS_MS, runBackupSchedule } from '../backups'
+import { importDumpKeys, importUploadEnds } from '../data-import'
 import {
 	advanceDataOperation,
 	BACKUP_FAILED_CODE,
@@ -45,6 +45,7 @@ import {
 	IMPORT_MISMATCH_CODE,
 	LIST_FAILED_CODE,
 	NEW_VERSION_DEADLINE_S,
+	NO_PROGRESS_CODE,
 	NO_SOURCE_FILES_CODE,
 	OBJECT_TOO_LARGE_CODE,
 	OBJECTS_NOT_DEPLOYED_CODE,
@@ -53,11 +54,14 @@ import {
 	POINTER_NOT_DEPLOYED_CODE,
 	recordedMaintenance,
 	recordedObjects,
+	recoveryTarget,
 	REHEARSAL_FAILED_CODE,
 	RESTORE_BACKUP_EXPIRED_CODE,
 	restoreClone,
+	REVERT_FAILED_CODE,
 	REWIND_FAILED_CODE,
 	startImport,
+	startMaintenance,
 	startRecovery,
 	startRestore,
 	toDataOperationDto,
@@ -95,6 +99,12 @@ const NEXT_ROOT = 'next'
 const PURGE = '20261026000000_purge.sql'
 
 const vault = await createTestVault()
+
+/**
+ * A time after the upload window of every dump named so far. A window counts from the time in the dump's id, and ids never go
+ * back (`uuidv7`): in a process where another file's test moved the clock ahead, that time is later than now.
+ */
+const afterUploads = (): number => importUploadEnds(uuidv7())
 
 /** Thrown from a request or a deploy to stand for Control dying there: nothing after it runs, the lease is released. */
 class Crash extends Error {}
@@ -256,9 +266,10 @@ const backends: { name: string; skip: boolean; open(): Promise<Backend> }[] = [
 
 /**
  * What the provider double does with one deploy: succeed, fail after accepting it with the version it replaced still
- * running, fail after the new version went live, or refuse it before accepting it.
+ * running, say of such a failure that it changed nothing, fail after the new version went live, or refuse it before
+ * accepting it.
  */
-type Verdict = 'succeeded' | 'failed' | 'failed_live' | 'not_accepted'
+type Verdict = 'succeeded' | 'failed' | 'untouched' | 'failed_live' | 'not_accepted'
 
 for (const backend of backends) {
 	describe.skipIf(backend.skip)(`a side restore (${backend.name})`, () => {
@@ -302,7 +313,7 @@ for (const backend of backends) {
 				/** The `@fabrika/app` release the commit's lockfile pins; by default the release whose importer an import needs. */
 				framework: DATA_IMPORT_SINCE.text,
 				/** Where in the object's requests each deploy happened, and the pointer it was handed. */
-				deploys: [] as { at: number; objects: ApplicationObjects | undefined }[],
+				deploys: [] as { at: number; objects: ApplicationObjects | undefined; verifiesDump: boolean }[],
 				verdict: (_objects: ApplicationObjects | undefined): Verdict => 'succeeded',
 				/** Whether the clone boots once a request reaches it. */
 				cloneBoots: true,
@@ -346,11 +357,12 @@ for (const backend of backends) {
 				filesRelocation: files,
 				dumpUploads: uploads,
 				deploy: async (input) => {
-					state.deploys.push({ at: fake.requests().length, objects: input.applicationObjects })
+					state.deploys.push({ at: fake.requests().length, objects: input.applicationObjects, verifiesDump: input.verifiesDump === true })
 					const verdict = state.verdict(input.applicationObjects)
 					if (verdict === 'not_accepted') throw new Error('the provider refused the deploy')
 					await input.events.externalId(`${input.runId}-external`)
 					if (verdict === 'failed') return { state: 'failed' }
+					if (verdict === 'untouched') return { state: 'failed', untouched: true }
 					const written = state.forwards ? (input.applicationObjects ?? DEFAULTS) : DEFAULTS
 					fake.listed = new Set(written.objects)
 					if (!state.ignoresServing) fake.serving = written.object
@@ -542,6 +554,8 @@ for (const backend of backends) {
 				{ object: 'application', objects: ['application', 'rehearsal', clone] },
 				{ object: clone, objects: ['application', 'rehearsal', clone] },
 			])
+			// The listing's version verifies the clone, the pointer's the backup of the rewound original.
+			expect(f.state.deploys.map((deploy) => deploy.verifiesDump)).toEqual([true, true])
 			expect(await f.operations()).toMatchObject([{ kind: 'restore', state: 'succeeded', step: 'check', target_mode: 'open', generation: 5 }])
 			expect(await f.restoreRow()).toMatchObject({
 				current_bookmark: 'bookmark-0009',
@@ -566,7 +580,7 @@ for (const backend of backends) {
 			f.state.deploys.length = 0
 			const later = await f.run()
 			expect(await executeDeploy(f.runDeps(), { runId: later })).toEqual({ runId: later, status: 'succeeded' })
-			expect(f.state.deploys.map((deploy) => deploy.objects)).toEqual([{ object: clone, objects: ['application', 'rehearsal', clone] }])
+			expect(f.state.deploys).toMatchObject([{ objects: { object: clone, objects: ['application', 'rehearsal', clone] }, verifiesDump: false }])
 		})
 
 		test("a key's restore of a protected environment redeploys, since its record names its runs; the key's own run does not", async () => {
@@ -676,6 +690,386 @@ for (const backend of backends) {
 			expect(await recordedObjects(f.b, TARGET)).toEqual({ object: clone, objects: ['application', 'rehearsal', clone] })
 			expect(f.mode(clone)?.mode).toBe('open')
 			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+		})
+
+		// The last step the clone answers, the one it then leaves unanswered, and what the next pass sends.
+		for (
+			const [last, next, rest] of [
+				['part 2', 'part 3', ['part 3', 'link 2', 'verify', 'verify', 'complete']],
+				['part 3', 'link 2', ['link 2', 'verify', 'verify', 'complete']],
+				['link 2', 'verify', ['verify', 'verify', 'complete']],
+				['verify', 'verify', ['verify', 'complete']],
+				['verify, verify', 'complete', ['complete']],
+			] as const
+		) {
+			test(`an import cut after ${last} goes on at ${next} in the next pass, repeating nothing the clone answered`, async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				const importSteps = () =>
+					f.fake.sent.flatMap((sent) =>
+						sent.op === 'import' && sent.object === clone ? [`${sent.step}${sent.part === undefined ? '' : ` ${sent.part}`}`] : []
+					)
+				let answered: string[] = []
+				f.fake.fault = (sent) => {
+					if (sent.op !== 'import' || sent.object !== clone) return undefined
+					const request = `${sent.step}${sent.part === undefined ? '' : ` ${sent.part}`}`
+					if (answered.join(', ').endsWith(last) && request === next) return 'down'
+					answered.push(request)
+					return undefined
+				}
+				expect(await f.drive(id)).toMatchObject({ result: 'interrupted', operation: { state: 'running', step: 'import' } })
+				expect(answered).toEqual(['begin', 'part 1', 'part 2', 'part 3', 'link 2', 'verify', 'verify', 'complete'].slice(0, -rest.length))
+
+				answered = []
+				const before = importSteps().length
+				f.fake.fault = () => undefined
+				expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { state: 'succeeded', step: 'check' } })
+				expect(importSteps().slice(before)).toEqual([...rest])
+			})
+		}
+
+		describe('without progress', () => {
+			const verifiesClone = (sent: Sent, clone: string) => sent.op === 'import' && sent.object === clone && sent.step === 'verify'
+
+			for (const step of ['backup', 'verify', 'import'] as const) {
+				test(`a restore whose ${step} step is never answered is opened past, as a person's recovery would`, async () => {
+					const f = await open()
+					await f.deployFirst()
+					const id = await f.start()
+					const clone = restoreClone(id)
+					// Everything before it is answered, the first verification step too, which the next passes go on from.
+					let verified = 0
+					f.fake.fault = (sent) => {
+						const never = step === 'backup'
+							? sent.op === 'export' && sent.step === 'part'
+							: sent.op === 'import' && sent.object === (step === 'verify' ? 'rehearsal' : clone) && sent.step === 'verify' && verified++ > 0
+						return never ? 'down' : undefined
+					}
+					// The pass that reaches the step, then twelve that begin at it.
+					for (let pass = 0; pass <= 12; pass++) {
+						expect(await f.drive(id)).toMatchObject({ result: 'interrupted', operation: { id, state: 'running', step } })
+					}
+					expect(f.mode('application')?.mode).toBe('read-only')
+					const deploys = f.timeline().filter((request) => request.startsWith('deploy')).length
+					expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { kind: 'recovery', actor: 'schedule', target_mode: 'open' } })
+					expect(f.timeline().filter((request) => request.startsWith('deploy')).length).toBe(deploys)
+					expect(await f.operations()).toMatchObject([
+						{ kind: 'recovery', state: 'succeeded', recovers_operation_id: id },
+						{ id, state: 'failed', error_code: NO_PROGRESS_CODE },
+					])
+					expect(f.mode('application')?.mode).toBe('open')
+					expect(f.mode(clone)?.mode).toBe('inspect')
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+					expect(await recoveryTarget(f.b, TARGET)).toBeNull()
+					expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: 'application' })
+					// Nothing is stuck: another restore starts.
+					f.fake.fault = () => undefined
+					expect(await f.drive(await f.start())).toMatchObject({ result: 'succeeded' })
+				})
+			}
+
+			test('one answered step starts the count again, also when the pass that recorded it died', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				let last = false
+				let answered = false
+				f.fake.fault = (sent) => {
+					if (!verifiesClone(sent, clone)) return undefined
+					if (!last) return 'down'
+					if (answered) throw new Crash()
+					answered = true
+					return undefined
+				}
+				for (let pass = 0; pass < 12; pass++) await f.drive(id)
+				last = true
+				await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+				expect(await f.restoreRow()).toMatchObject({ stalled_passes: 12 })
+				last = false
+				for (let pass = 1; pass <= 12; pass++) {
+					expect(await f.drive(id)).toMatchObject({ result: 'interrupted', operation: { id } })
+					expect(await f.restoreRow()).toMatchObject({ stalled_passes: pass })
+				}
+				f.fake.fault = () => undefined
+				expect(await f.drive(id)).toMatchObject({ operation: { kind: 'recovery', state: 'succeeded' } })
+			})
+
+			test('a dump that begins only in the last pass allowed goes on', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				let down = 'begin'
+				f.fake.fault = (sent) => sent.op === 'export' && sent.step === down ? 'down' : undefined
+				for (let pass = 0; pass < 12; pass++) await f.drive(id)
+				down = 'part'
+				await f.drive(id)
+				expect(await f.restoreRow()).toMatchObject({ stalled_passes: 12 })
+				f.fake.fault = () => undefined
+				expect(await f.drive(id)).toMatchObject({ result: 'succeeded', operation: { id, kind: 'restore' } })
+			})
+
+			test('a dump that starts again every other pass, and never records a part, does not count as progress', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				let begun = false
+				let refused = false
+				f.fake.fault = (sent) => {
+					if (sent.op !== 'export') return undefined
+					if (sent.step === 'part' || refused) return 'down'
+					if (begun) {
+						begun = false
+						refused = true
+						return { refused: 'ledger_mismatch' }
+					}
+					begun = true
+					return undefined
+				}
+				let passes = 0
+				for (; passes < 30 && (await f.operations())[0]?.kind === 'restore'; passes++) {
+					refused = false
+					await f.drive(id)
+				}
+				expect(passes).toBeLessThan(20)
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'succeeded' }, { id, error_code: NO_PROGRESS_CODE }])
+				expect(f.mode('application')?.mode).toBe('open')
+			})
+
+			test('a pass that died once the original was open leaves the same reason to the next one', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				f.fake.fault = (sent) => verifiesClone(sent, clone) ? 'down' : undefined
+				for (let pass = 0; pass <= 12; pass++) await f.drive(id)
+				const died = spyOn(f.b.repositories.dataOperations, 'fail').mockImplementationOnce(() => Promise.reject(new Crash()))
+				await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+				died.mockRestore()
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'running', step: 'open' }, { id, state: 'running' }])
+				expect(f.mode('application')?.mode).toBe('open')
+				await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'succeeded' }, { id, state: 'failed', error_code: NO_PROGRESS_CODE }])
+			})
+
+			test('a restore that gets one answer in each pass never comes near the limit', async () => {
+				const f = await open()
+				await f.deployFirst()
+				f.fake.parts = 8
+				f.fake.deferred = new Set([2, 5])
+				const id = await f.start()
+				let answers = 0
+				// A resumed dump sends its `begin` again, which records nothing.
+				f.fake.fault = (sent) => {
+					if ((sent.op === 'export' || sent.op === 'import') && sent.step !== 'begin') answers++
+					return undefined
+				}
+				const counts: number[] = []
+				while ((await f.operations())[0]?.state === 'running' && counts.length < 100) {
+					answers = 0
+					await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider, passSpent: () => answers > 0 })
+					counts.push((await f.restoreRow())?.stalled_passes ?? 0)
+				}
+				expect(await f.operations()).toMatchObject([{ id, state: 'succeeded' }])
+				expect(counts.length).toBeGreaterThan(25)
+				expect(Math.max(...counts)).toBeLessThanOrEqual(1)
+			})
+
+			test('a restore a person resumed has its own hour, and is then opened past through the resumption', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				f.fake.fault = (sent) => verifiesClone(sent, clone) ? 'down' : undefined
+				for (let pass = 0; pass <= 12; pass++) await f.drive(id)
+				expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'resume', actor: 'user:ops' })).toMatchObject({ kind: 'started' })
+				const pass = async () => await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+				for (let passes = 0; passes < 12; passes++) await pass()
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'running', actor: 'user:ops' }, { id, state: 'running' }])
+				await pass()
+				expect(await f.operations()).toMatchObject([
+					{ kind: 'recovery', state: 'succeeded', actor: 'schedule' },
+					{ kind: 'recovery', state: 'failed', error_code: NO_PROGRESS_CODE },
+					{ id, state: 'failed', error_code: NO_PROGRESS_CODE },
+				])
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test('an original that does not answer its opening is opened by a later pass, with the same reason', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				f.fake.fault = (sent) => verifiesClone(sent, clone) ? 'down' : undefined
+				for (let pass = 0; pass <= 12; pass++) await f.drive(id)
+				f.fake.fault = () => 'down'
+				expect(await f.drive(id)).toMatchObject({ result: 'interrupted', operation: { kind: 'recovery', state: 'running' } })
+				f.fake.fault = () => undefined
+				await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'succeeded' }, { id, state: 'failed', error_code: NO_PROGRESS_CODE }])
+				expect(f.mode('application')?.mode).toBe('open')
+			})
+
+			// What the rewound original never answers, and the backup that leaves: only a complete dump can be downloaded later.
+			for (
+				const [name, never, backup] of [
+					['a part of its dump', (sent: Sent) => sent.op === 'export' && sent.step === 'part', { rehearsal: 'pending', error_code: NO_PROGRESS_CODE }],
+					[
+						'the rehearsal of its dump',
+						(sent: Sent) => sent.op === 'import' && sent.object === 'rehearsal' && sent.step === 'verify',
+						{ rehearsal: 'failed', error_code: REHEARSAL_FAILED_CODE, rehearsal_code: NO_PROGRESS_CODE, parts: 3 },
+					],
+					['anything', (sent: Sent) => 'object' in sent && sent.object === 'application', null],
+				] as const
+			) {
+				test(`a restore whose rewound original never answers ${name} ends export_failed with the clone serving`, async () => {
+					const f = await open()
+					await f.deployFirst()
+					const id = await f.start()
+					const clone = restoreClone(id)
+					f.fake.fault = async (sent) => (await f.operations())[0]?.step === 'check' && never(sent) ? 'down' : undefined
+					for (let pass = 0; pass <= 12; pass++) {
+						expect(await f.drive(id)).toMatchObject({ result: 'interrupted', operation: { id, state: 'running', step: 'check' } })
+					}
+					const sent = f.fake.sent.length
+					expect(await f.drive(id)).toMatchObject({ result: 'failed', operation: { id, state: 'failed', error_code: EXPORT_FAILED_CODE } })
+					// It ends without the object that does not answer: only the clone is asked, to be open.
+					expect(f.fake.sent.slice(sent)).toMatchObject([{ op: 'state', object: clone, mode: 'open' }])
+					expect(f.mode(clone)?.mode).toBe('open')
+					expect(f.mode('application')?.mode).toBe('inspect')
+					expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: clone })
+					const rewound = (await f.backups()).filter((row) => row.rewound === 1)
+					expect(rewound).toMatchObject(backup === null ? [] : [{ state: 'failed', ...backup }])
+					// Nothing is stuck: deploys and another restore start.
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+					expect(await recoveryTarget(f.b, TARGET)).toMatchObject({ operation: { id }, resolutions: ['open'] })
+					f.fake.fault = () => undefined
+					expect(await f.drive(await f.start())).toMatchObject({ result: 'succeeded' })
+				})
+			}
+
+			test('a rewound backup that gets one answer in each pass is taken to its end', async () => {
+				const f = await open()
+				await f.deployFirst()
+				f.fake.parts = 8
+				const id = await f.start()
+				let answers = 0
+				f.fake.fault = async (sent) => {
+					if ((await f.operations())[0]?.step !== 'check') return undefined
+					if ((sent.op === 'export' || sent.op === 'import') && sent.step !== 'begin' && answers++ > 0) return 'down'
+					return undefined
+				}
+				let passes = 0
+				for (; passes < 60 && (await f.operations())[0]?.state === 'running'; passes++) {
+					answers = 0
+					await f.drive(id)
+				}
+				expect(passes).toBeGreaterThan(13)
+				expect(await f.operations()).toMatchObject([{ id, state: 'succeeded' }])
+			})
+
+			for (const died of [false, true]) {
+				test(`a resumed opening the rewound original never answers ends with the clone open${died ? ', also after a pass that died in it' : ''}`, async () => {
+					const f = await open()
+					await f.deployFirst()
+					const id = await f.start()
+					const clone = restoreClone(id)
+					let silent = false
+					f.fake.fault = async (sent) => {
+						silent ||= (await f.operations())[0]?.step === 'check'
+						return silent && 'object' in sent && sent.object === 'application' ? 'down' : undefined
+					}
+					await f.drive(id)
+					// The opening waits for the original; its resumption closes the clone first and then waits for the same.
+					const opening = await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })
+					expect(opening).toMatchObject({ kind: 'driven', result: 'interrupted' })
+					const openingId = (await f.operations())[0]?.id ?? ''
+					expect(await startRecovery(f.deps(), { ...TARGET, operationId: openingId, resolution: 'resume', actor: 'user:ops' })).toMatchObject({
+						kind: 'started',
+					})
+					const pass = async () => await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+					for (let passes = 0; passes < 12; passes++) await pass()
+					expect(f.mode(clone)?.mode).toBe('closed')
+					if (died) {
+						const records = f.b.repositories.dataOperations
+						const fail = records.fail.bind(records)
+						const crash = spyOn(records, 'fail').mockImplementationOnce(fail).mockImplementationOnce(() => Promise.reject(new Crash()))
+						await pass()
+						crash.mockRestore()
+						expect(await f.operations()).toMatchObject([{ state: 'running' }, { id: openingId, state: 'running' }, { id, state: 'failed' }])
+					}
+					await pass()
+					expect(await f.operations()).toMatchObject([
+						{ kind: 'recovery', state: 'failed', error_code: EXPORT_FAILED_CODE },
+						{ id: openingId, state: 'failed', error_code: EXPORT_FAILED_CODE },
+						{ id, state: 'failed', error_code: EXPORT_FAILED_CODE },
+					])
+					expect(f.mode(clone)?.mode).toBe('open')
+					expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				})
+			}
+
+			test('a rewound backup a person resumed ends with its resumption, and the environment stays open', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				f.fake.fault = async (sent) => {
+					const [newest] = await f.operations()
+					const restore = newest?.kind === 'recovery' ? (await f.operations())[1] : newest
+					return restore?.step === 'check' && sent.op === 'export' && sent.step === 'part' ? 'down' : undefined
+				}
+				for (let pass = 0; pass <= 12; pass++) await f.drive(id)
+				expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'resume', actor: 'user:ops' })).toMatchObject({ kind: 'started' })
+				const pass = async () => await runBackupSchedule({ ...f.deps(), repositories: f.b.repositories, provider: f.provider })
+				for (let passes = 0; passes < 12; passes++) await pass()
+				expect(await f.operations()).toMatchObject([{ kind: 'recovery', state: 'running' }, { id, state: 'running' }])
+				await pass()
+				expect(await f.operations()).toMatchObject([
+					{ kind: 'recovery', state: 'failed', error_code: EXPORT_FAILED_CODE },
+					{ id, state: 'failed', error_code: EXPORT_FAILED_CODE },
+				])
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+			})
+
+			test('a restore whose clone may already serve is left to a person', async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				const clone = restoreClone(id)
+				f.fake.fault = (sent) => sent.op !== 'export' && f.mode(clone)?.mode === 'open' && sent.object === clone ? 'down' : undefined
+				for (let pass = 0; pass < 20; pass++) await f.drive(id)
+				expect(await f.operations()).toMatchObject([{ id, kind: 'restore', state: 'running' }])
+				expect(await f.restoreRow()).toMatchObject({ stalled_passes: 0 })
+			})
+		})
+
+		test('a restore whose verification takes longer than a pass ends', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			let ms = NOW * 1000
+			f.fake.fault = (sent) => {
+				ms += 500
+				if (sent.op === 'import' && sent.object === restoreClone(id) && sent.step === 'verify') ms += BACKUP_PASS_MS
+				return undefined
+			}
+			let passes = 0
+			for (; passes < 20 && (await f.operations())[0]?.state === 'running'; passes++) {
+				await runBackupSchedule({
+					...f.deps(),
+					clock: () => ms,
+					wait: (waited) => {
+						ms += waited
+						return Promise.resolve()
+					},
+					repositories: f.b.repositories,
+					provider: f.provider,
+				})
+			}
+			expect((await f.operations()).find((operation) => operation.id === id)).toMatchObject({ state: 'succeeded' })
+			expect(f.mode(restoreClone(id))?.mode).toBe('open')
 		})
 
 		test('an environment without a recorded pointer deploys the defaults', async () => {
@@ -789,6 +1183,83 @@ for (const backend of backends) {
 			expect(await recordedObjects(f.b, TARGET)).toEqual({ object: 'application', objects: ['application', 'rehearsal', clone] })
 			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 		})
+
+		test('a pointer deploy whose accepted run changed nothing opens the original at once, with no wait and no deploy back', async () => {
+			const f = await open()
+			await f.deployFirst()
+			f.state.verdict = (objects) => objects?.object === 'application' ? 'succeeded' : 'untouched'
+			const started = f.clock.ms
+			expect(await f.restore()).toMatchObject({
+				result: 'failed',
+				operation: { state: 'failed', step: 'open', generation: 5, error_code: POINT_FAILED_CODE },
+			})
+			const clone = restoreClone((await f.operations())[0]?.id ?? '')
+			expect(f.timeline().slice(-3)).toEqual([`deploy ${clone}`, `state ${clone} inspect @5`, 'state application open @5'])
+			expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual(['application', clone])
+			expect(f.clock.ms - started).toBeLessThan(60_000)
+			expect(await recordedObjects(f.b, TARGET)).toEqual({ object: 'application', objects: ['application', 'rehearsal', clone] })
+			expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+		})
+
+		test('a recovery after a pointer deploy that changed nothing opens the original without a deploy back', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			f.state.verdict = (objects) => objects?.object === 'application' ? 'succeeded' : 'untouched'
+			f.setCrash('point')
+			await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+			const crashed = f.clock.ms
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({
+				result: 'succeeded',
+			})
+			expect(f.clock.ms - crashed).toBeLessThan(60_000)
+			expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual(['application', restoreClone(id)])
+			expect(f.mode('application')?.mode).toBe('open')
+			expect(f.mode(restoreClone(id))?.mode).toBe('inspect')
+		})
+
+		for (const live of [false, true]) {
+			test(`a recovery after a failed deploy back starts a new one and opens the original when it succeeds: failed ${live ? 'after' : 'before'} it went live`, async () => {
+				const f = await open()
+				await f.deployFirst()
+				let broken = false
+				f.state.verdict = (objects) => {
+					if (objects?.object !== 'application') broken = true
+					return broken ? 'failed' : 'succeeded'
+				}
+				expect(await f.restore()).toMatchObject({ result: 'failed', operation: { step: 'revert', error_code: REVERT_FAILED_CODE } })
+				const id = (await f.operations())[0]?.id ?? ''
+				const clone = restoreClone(id)
+				const recover = async () => {
+					const target = await recoveryTarget(f.b, TARGET)
+					if (target === null) throw new Error('nothing to recover')
+					return await startRecovery(f.deps(), { ...TARGET, operationId: target.operation.id, resolution: 'open', actor: 'user:ops' })
+				}
+				const revertRun = async () => (await f.b.repositories.restores.get(id))?.revert_run_id
+				const runs = [await revertRun()]
+				// The provider deployed it, then a later step of the run failed, as an unavailable IAM does.
+				if (live) await f.b.db.prepare('UPDATE runs SET deployed_at = finished_at WHERE id = ?').bind(runs[0] ?? '').run()
+				// The deploys still fail: the recovery tries one of its own and leaves the environment closed, to be recovered again.
+				expect(await recover()).toMatchObject({ result: 'failed', operation: { error_code: REVERT_FAILED_CODE } })
+				runs.push(await revertRun())
+				expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual(['application', clone, 'application', 'application'])
+				expect(f.mode('application')?.mode).toBe('inspect')
+
+				f.state.verdict = () => 'succeeded'
+				expect(await recover()).toMatchObject({ result: 'succeeded' })
+				runs.push(await revertRun())
+				expect(new Set(runs).size).toBe(3)
+				expect(f.state.deploys).toHaveLength(5)
+				expect(f.fake.serving).toBe('application')
+				expect(await recordedObjects(f.b, TARGET)).toEqual({ object: 'application', objects: ['application', 'rehearsal', clone] })
+				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
+				expect(f.mode('application')?.mode).toBe('open')
+				expect(f.mode(clone)?.mode).toBe('inspect')
+				expect(await recoveryTarget(f.b, TARGET)).toBeNull()
+				expect(await executeDeploy(f.runDeps(), { runId: await f.run() })).toMatchObject({ status: 'succeeded' })
+				expect(f.fake.serving).toBe('application')
+			})
+		}
 
 		for (const variant of ['failed', 'ignored'] as const) {
 			test(`a pointer deploy that left the original serving is refuted by prepare and pointed back before anything is armed: ${variant}`, async () => {
@@ -1206,6 +1677,8 @@ for (const backend of backends) {
 				expect(f.mode(clone)?.mode).toBe('inspect')
 				expect(f.mode('application')?.mode).toBe('open')
 				expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual(['application', clone, 'application'])
+				// The deploy that takes the pointer back verifies nothing.
+				expect(f.state.deploys.map((deploy) => deploy.verifiesDump)).toEqual([true, true, false])
 			})
 		}
 
@@ -1295,6 +1768,200 @@ for (const backend of backends) {
 			expect(await executeDeploy(f.runDeps(), { runId: fixed })).toEqual({ runId: fixed, status: 'succeeded' })
 			expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual([clone])
 		})
+
+		/** The pointer, both objects' modes and the deploys of an environment a second restore serves from `clone`. */
+		const served = async (f: Awaited<ReturnType<typeof open>>, clone: string) => ({
+			objects: await recordedObjects(f.b, TARGET),
+			serving: f.fake.serving,
+			clone: f.mode(clone)?.mode,
+			original: f.mode('application')?.mode,
+			deploys: f.state.deploys.length,
+			operations: (await f.operations()).length,
+		})
+
+		test('a failed restore is no longer recovered once a later one succeeded: the environment keeps the data it serves', async () => {
+			const f = await open()
+			await f.deployFirst()
+			f.state.verdict = () => 'failed'
+			const failed = await f.restore()
+			expect(failed).toMatchObject({ result: 'failed', operation: { kind: 'restore', state: 'failed' } })
+			const failedId = failed?.kind === 'driven' ? failed.operation.id : ''
+			f.state.verdict = () => 'succeeded'
+			const id = await f.start()
+			expect(await f.drive(id)).toMatchObject({ result: 'succeeded' })
+			const clone = restoreClone(id)
+			const before = await served(f, clone)
+			expect(before).toMatchObject({ serving: clone, clone: 'open', original: 'inspect' })
+
+			expect(await recoveryTarget(f.b, TARGET)).toBeNull()
+			for (const resolution of ['open', 'resume'] as const) {
+				const outcome = await startRecovery(f.deps(), { ...TARGET, operationId: failedId, resolution, actor: 'user:ops' })
+				expect({ outcome: outcome.kind, ...await served(f, clone) }).toEqual({ outcome: 'refused', ...before })
+				expect(outcome).toEqual({ kind: 'refused', reason: 'not_recoverable' })
+			}
+
+			// Nor once a newer operation failed: that one is what a recovery acts on.
+			f.fake.fault = (sent) => sent.op === 'state' ? 'not_served' : undefined
+			const maintenance = await startMaintenance(f.deps(), { ...TARGET, mode: 'closed', actor: 'user:ops' })
+			f.fake.fault = () => undefined
+			const maintenanceId = maintenance.kind === 'driven' ? maintenance.operation.id : ''
+			expect(await recoveryTarget(f.b, TARGET)).toMatchObject({ operation: { id: maintenanceId }, resolutions: ['open'] })
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: failedId, resolution: 'open', actor: 'user:ops' })).toEqual({
+				kind: 'refused',
+				reason: 'not_recoverable',
+			})
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: maintenanceId, resolution: 'open', actor: 'user:ops' })).toMatchObject({
+				result: 'succeeded',
+			})
+			expect(await served(f, clone)).toMatchObject({ objects: before.objects, serving: clone, clone: 'open', original: 'inspect' })
+		})
+
+		test('a restore an open overtook while its record still runs is neither opened nor resumed once a later one succeeded', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const leftId = await f.start()
+			f.setCrash('list')
+			await expect(f.drive(leftId)).rejects.toBeInstanceOf(Crash)
+			// A recovery of it that fails leaves its record running, and a plain open then settles the environment.
+			f.fake.fault = (sent) => sent.op === 'state' ? 'not_served' : undefined
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: leftId, resolution: 'open', actor: 'user:ops' })).toMatchObject({
+				result: 'failed',
+			})
+			f.fake.fault = () => undefined
+			expect(await startMaintenance(f.deps(), { ...TARGET, mode: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+			expect(await f.b.repositories.dataOperations.get(leftId)).toMatchObject({ state: 'running' })
+			const id = await f.start()
+			expect(await f.drive(id)).toMatchObject({ result: 'succeeded' })
+			const clone = restoreClone(id)
+			const before = await served(f, clone)
+			expect(before).toMatchObject({ serving: clone, clone: 'open', original: 'inspect' })
+
+			for (const resolution of ['open', 'resume'] as const) {
+				const outcome = await startRecovery(f.deps(), { ...TARGET, operationId: leftId, resolution, actor: 'user:ops' })
+				expect({ outcome: outcome.kind, ...await served(f, clone) }).toEqual({ outcome: 'refused', ...before })
+				expect(outcome).toEqual({ kind: 'refused', reason: 'not_recoverable' })
+			}
+		})
+
+		/** A restore whose pointer deploy moved the traffic to its clone, and whose holder died before it recorded that. */
+		const pointed = async (f: Awaited<ReturnType<typeof open>>): Promise<string> => {
+			await f.deployFirst()
+			const id = await f.start()
+			f.setCrash('point')
+			await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+			f.fake.fault = (sent) => sent.op === 'state' ? 'not_served' : undefined
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'failed' })
+			return id
+		}
+
+		for (const maintenance of ['closed', 'open', 'failed'] as const) {
+			test(`a restore that moved the traffic is still recovered after a maintenance: ${maintenance}`, async () => {
+				const f = await open()
+				const id = await pointed(f)
+				if (maintenance !== 'failed') f.fake.fault = () => undefined
+				const mode = maintenance === 'failed' ? 'closed' : maintenance
+				const set = await startMaintenance(f.deps(), { ...TARGET, mode, actor: 'user:ops' })
+				expect(set).toMatchObject({ result: maintenance === 'failed' ? 'failed' : 'succeeded' })
+				f.fake.fault = () => undefined
+				expect(await recoveryTarget(f.b, TARGET)).toMatchObject({ operation: { id }, resolutions: ['open'] })
+				expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'resume', actor: 'user:ops' })).toEqual({
+					kind: 'refused',
+					reason: 'not_recoverable',
+				})
+				// The CLI prints the id of the operation that failed, here the maintenance.
+				const operationId = maintenance === 'failed' && set.kind === 'driven' ? set.operation.id : id
+				expect(await startRecovery(f.deps(), { ...TARGET, operationId, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+				expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: restoreClone(id) })
+				expect(await recoveryTarget(f.b, TARGET)).toBeNull()
+			})
+		}
+
+		test('a restore is opened, never resumed, once a maintenance opened the environment after it, also after another recovery failed', async () => {
+			const f = await open()
+			const id = await pointed(f)
+			f.fake.fault = () => undefined
+			expect(await startMaintenance(f.deps(), { ...TARGET, mode: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+			f.fake.fault = (sent) => sent.op === 'state' ? 'not_served' : undefined
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'failed' })
+			f.fake.fault = () => undefined
+			expect(await recoveryTarget(f.b, TARGET)).toMatchObject({ operation: { id }, resolutions: ['open'] })
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'resume', actor: 'user:ops' })).toEqual({
+				kind: 'refused',
+				reason: 'not_recoverable',
+			})
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+			expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: restoreClone(id) })
+		})
+
+		test('a restore opened past by a maintenance is not resumed through a recovery of it that still runs', async () => {
+			const f = await open()
+			await f.deployFirst()
+			const id = await f.start()
+			f.setCrash('point')
+			await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+			f.fake.fault = (sent) => sent.op === 'restore' && sent.step === 'prepare' ? 'down' : undefined
+			const first = await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })
+			expect(first).toMatchObject({ result: 'interrupted', operation: { state: 'running' } })
+			const firstId = first.kind === 'driven' ? first.operation.id : ''
+			const failRecoveryOfFirst = async () => {
+				f.fake.fault = (sent) => sent.op === 'state' ? 'not_served' : undefined
+				expect(await startRecovery(f.deps(), { ...TARGET, operationId: firstId, resolution: 'open', actor: 'user:ops' })).toMatchObject({
+					result: 'failed',
+				})
+				f.fake.fault = () => undefined
+			}
+			await failRecoveryOfFirst()
+			expect(await startMaintenance(f.deps(), { ...TARGET, mode: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+			await failRecoveryOfFirst()
+
+			expect(await recoveryTarget(f.b, TARGET)).toMatchObject({ operation: { id: firstId }, resolutions: ['open'] })
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'resume', actor: 'user:ops' })).toEqual({
+				kind: 'refused',
+				reason: 'not_recoverable',
+			})
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+		})
+
+		test('a restore that moved the traffic is no longer recovered once a later deploy moved it back', async () => {
+			const f = await open()
+			const id = await pointed(f)
+			f.fake.fault = () => undefined
+			expect(await startMaintenance(f.deps(), { ...TARGET, mode: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+			const run = await f.run()
+			expect(await executeDeploy(f.runDeps(), { runId: run })).toEqual({ runId: run, status: 'succeeded' })
+			const before = await served(f, restoreClone(id))
+			expect(before).toMatchObject({ serving: 'application', original: 'open' })
+
+			expect(await recoveryTarget(f.b, TARGET)).toBeNull()
+			expect(await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })).toEqual({
+				kind: 'refused',
+				reason: 'not_recoverable',
+			})
+			expect(await served(f, restoreClone(id))).toEqual(before)
+		})
+
+		for (const named of ['stuck', 'earlier', 'newest'] as const) {
+			test(`an open after two failed recoveries of a stuck restore recovers it, whichever of them it names: ${named}`, async () => {
+				const f = await open()
+				await f.deployFirst()
+				const id = await f.start()
+				f.setCrash('point')
+				await expect(f.drive(id)).rejects.toBeInstanceOf(Crash)
+				f.fake.fault = (sent) => sent.op === 'state' ? 'not_served' : undefined
+				const failedRecovery = async (): Promise<string> => {
+					const recovery = await startRecovery(f.deps(), { ...TARGET, operationId: id, resolution: 'open', actor: 'user:ops' })
+					expect(recovery).toMatchObject({ result: 'failed', operation: { kind: 'recovery', state: 'failed' } })
+					return recovery.kind === 'driven' ? recovery.operation.id : ''
+				}
+				const earlier = await failedRecovery()
+				const newest = await failedRecovery()
+				f.fake.fault = () => undefined
+				expect(await recoveryTarget(f.b, TARGET)).toMatchObject({ operation: { id }, stoppedBy: { id: newest } })
+				const operationId = { stuck: id, earlier, newest }[named]
+				expect(await startRecovery(f.deps(), { ...TARGET, operationId, resolution: 'open', actor: 'user:ops' })).toMatchObject({ result: 'succeeded' })
+				expect(await recordedObjects(f.b, TARGET)).toMatchObject({ object: restoreClone(id) })
+			})
+		}
 
 		test('a recovery does not decide while the pointer deploy has no outcome', async () => {
 			const f = await open()
@@ -1446,7 +2113,7 @@ for (const backend of backends) {
 					const uploaded = await startUploaded(f, { keys })
 					if (uploaded.started.kind !== 'started') throw new Error(`the import did not start: ${JSON.stringify(uploaded.started)}`)
 					f.fake.importDigest = opsImportDigest(uploaded.manifest)
-					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					f.clock.ms = afterUploads()
 					return { ...uploaded, id: uploaded.started.operation.id }
 				}
 
@@ -1464,7 +2131,7 @@ for (const backend of backends) {
 					// Nothing is copied while the upload links still take a PUT.
 					await f.drive(id)
 					expect(f.stored.copies).toEqual([])
-					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					f.clock.ms = afterUploads()
 					await f.drive(id)
 
 					expect(f.stored.copies.map((copy) => [copy.from, copy.to, copy.key])).toEqual([
@@ -1496,7 +2163,7 @@ for (const backend of backends) {
 					f.fake.importDigest = opsImportDigest(manifest)
 					const id = started.operation.id
 					f.stored.failCopy = 'avatar/b'
-					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					f.clock.ms = afterUploads()
 
 					expect(await f.drive(id)).toMatchObject({ kind: 'driven', result: 'interrupted' })
 					expect(await f.operations()).toMatchObject([{ state: 'running', step: 'copy', files_after: 'avatar/a', files_copied: 1 }])
@@ -1515,7 +2182,7 @@ for (const backend of backends) {
 					f.stored.tooLarge.add('avatar/b')
 					const { started } = await startUploaded(f, { keys: ['avatar/a', 'avatar/b'] })
 					if (started.kind !== 'started') throw new Error('the import did not start')
-					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					f.clock.ms = afterUploads()
 					await f.drive(started.operation.id)
 					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: OBJECT_TOO_LARGE_CODE }])
 					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: OBJECT_TOO_LARGE_CODE }])
@@ -1533,7 +2200,7 @@ for (const backend of backends) {
 					const { dump, started } = await startUploaded(f, { keys: ['avatar/a'] })
 					if (started.kind !== 'started') throw new Error('the import did not start')
 					uploadKeys(f, dump, ['avatar/a', 'avatar/b'])
-					f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+					f.clock.ms = afterUploads()
 					await f.drive(started.operation.id)
 					expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'copy', error_code: FILES_KEYS_MISMATCH_CODE }])
 					expect(await f.backups()).toMatchObject([{ state: 'failed', error_code: FILES_KEYS_MISMATCH_CODE }])
@@ -1852,7 +2519,7 @@ for (const backend of backends) {
 				expect(f.state.deploys).toEqual([])
 				expect(await f.operations()).toMatchObject([{ id, state: 'running', step: 'list' }])
 
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				f.fake.sent.length = 0
 				await f.drive(id)
 				expect(f.timeline()).toEqual([
@@ -1883,7 +2550,7 @@ for (const backend of backends) {
 				await f.deployFirst()
 				const { dump, started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error(`the import did not start: ${JSON.stringify(started)}`)
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				f.fake.bookmarkUnavailable = true
 				const clone = restoreClone(started.operation.id)
 				expect(await f.drive(started.operation.id)).toMatchObject({ result: 'succeeded' })
@@ -1901,7 +2568,7 @@ for (const backend of backends) {
 				f.fake.seededRows = 0
 				const { started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error('the import did not start')
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				const clone = restoreClone(started.operation.id)
 				expect(await f.operations()).toMatchObject([{
@@ -1925,7 +2592,7 @@ for (const backend of backends) {
 				if (started.kind !== 'started') throw new Error('the import did not start')
 				const clone = restoreClone(started.operation.id)
 				f.fake.fault = (sent) => sent.op === 'import' && sent.object === clone && sent.step === 'begin' ? { refused: 'schema_mismatch' } : undefined
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				expect(await f.operations()).toMatchObject([{
 					state: 'failed',
@@ -1951,7 +2618,7 @@ for (const backend of backends) {
 					if (sent.step === 'begin') return { refused: 'not_fresh' }
 					return sent.step === 'complete' ? { refused: 'no_import' } : undefined
 				}
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: IMPORT_FAILED_CODE, import_refusal: 'not_fresh' }])
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
@@ -1963,7 +2630,7 @@ for (const backend of backends) {
 				f.fake.seededEdited = true
 				const { started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error('the import did not start')
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				const clone = restoreClone(started.operation.id)
 				expect(await f.operations()).toMatchObject([{
@@ -1984,7 +2651,7 @@ for (const backend of backends) {
 				const { manifest, started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error('the import did not start')
 				f.fake.importDigest = opsImportDigest(manifest)
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				const clone = restoreClone(started.operation.id)
 				expect(await f.operations()).toMatchObject([{ state: 'succeeded', import_refusal: null }])
@@ -1998,7 +2665,7 @@ for (const backend of backends) {
 				f.fake.seededStableEdited = true
 				const { started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error('the import did not start')
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				expect(await f.operations()).toMatchObject([{ state: 'failed', import_refusal: HOLDS_ROWS_CODE, import_refusal_table: 't1' }])
 			})
@@ -2010,7 +2677,7 @@ for (const backend of backends) {
 				if (started.kind !== 'started') throw new Error('the import did not start')
 				// The upload was replaced after Control checked it: the importer reads another manifest at its own step.
 				f.fake.importDigest = 'f'.repeat(64)
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				const clone = restoreClone(started.operation.id)
 				expect(await f.operations()).toMatchObject([{ state: 'failed', error_code: IMPORT_MISMATCH_CODE }])
@@ -2047,7 +2714,7 @@ for (const backend of backends) {
 				f.fake.seededRows = null
 				const { started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error('the import did not start')
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				expect(await f.operations()).toMatchObject([{
 					state: 'failed',
@@ -2090,7 +2757,7 @@ for (const backend of backends) {
 				const { dump, started } = await startUploaded(f)
 				if (started.kind !== 'started') throw new Error('the import did not start')
 				upload(f, importManifest(dump, 2))
-				f.clock.ms = Date.now() + IMPORT_UPLOAD_WINDOW_MS
+				f.clock.ms = afterUploads()
 				await f.drive(started.operation.id)
 				expect(await f.operations()).toMatchObject([{ state: 'failed', step: 'list', error_code: IMPORT_MISMATCH_CODE }])
 				expect(f.state.deploys).toEqual([])
@@ -2266,6 +2933,8 @@ for (const backend of backends) {
 				expect(f.mode(previous)?.mode).toBe('inspect')
 				expect(f.mode(clone)?.mode).toBe('open')
 				expect(f.state.deploys.map((deploy) => deploy.objects?.object)).toEqual([previous, clone])
+				// Nothing is rewound, so nothing is verified once the pointer moved.
+				expect(f.state.deploys.map((deploy) => deploy.verifiesDump)).toEqual([true, false])
 				expect(await recordedObjects(f.b, TARGET)).toEqual({ object: clone, objects: ['application', 'rehearsal', previous, clone] })
 				expect(await recordedMaintenance(f.b, TARGET)).toBe('open')
 			})

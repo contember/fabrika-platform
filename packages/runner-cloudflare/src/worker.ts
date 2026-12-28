@@ -26,7 +26,8 @@ import {
 } from '@fabrika/provider-cloudflare/runner'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { dispatchingContainer, type RunContainerStub } from './dispatch'
-import { type RelayResult, relayRun } from './relay'
+import type { RelayResult } from './relay'
+import { relayUntilAccepted } from './repeat'
 import { readTerminalStatus } from './run-outcome'
 import { assertRunnerKey, runnerInstanceId } from './runner-key'
 import type { RunnerContainer } from './RunnerContainer'
@@ -39,13 +40,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 // A module function, not a method: workerd's RPC reaches every method of an entrypoint, private ones included.
 const runContainer = async (env: Env, runId: string): Promise<DurableObjectStub<RunnerContainer>> =>
-	env.RUNNER.get(await runnerInstanceId(env.RUNNER, env.FABRIKA_RUNNER_KEY, runId))
+	env.RUNNER.get(await runnerInstanceId(env.RUNNER, env.FABRIKA_RUNNER_KEY, runId, env.FABRIKA_DATA_JURISDICTION))
 
 export class VozkaRunner extends WorkerEntrypoint<Env> {
 	/**
 	 * Execute one deploy run: address the container instance keyed to this `runId`, wait for its server
 	 * to come up, relay the job through it (logs + status → R2), and return the terminal status. Until the
-	 * container answers the job, a stub that gets no answer is replaced once (`dispatch.ts`). The
+	 * container answers the job, a stub that gets no answer is replaced once (`dispatch.ts`), and a container of
+	 * an older release than Control is replaced until a newer one takes the job (`repeat.ts`). The
 	 * caller may have been reset mid-deploy; the persisted status and the container's backstop are what
 	 * let the control plane settle the run on its next reconcile.
 	 *
@@ -74,7 +76,7 @@ export class VozkaRunner extends WorkerEntrypoint<Env> {
 				heartbeat: () => container.heartbeat(),
 			}
 		}
-		return relayRun(dispatchingContainer(job.runId, open), env.RUN_LOGS, job)
+		return relayUntilAccepted(() => dispatchingContainer(job.runId, open), env.RUN_LOGS, job)
 	}
 
 	/**

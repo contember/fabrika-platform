@@ -2,18 +2,23 @@ import type {
 	AssignMemberResult,
 	CreateScopeResult,
 	FindMemberResult,
-	IamMembershipTransport,
+	IamMemberChangesRpc,
+	IamMembershipRpc,
+	IamSignOutRpc,
 	InvitationOptions,
 	IssueLinkResult,
 	ListAppMembersResult,
 	ListMembersResult,
 	MemberChangesResult,
+	MembershipCaller,
 	MemberTarget,
 	RequestDelegationResult,
 	RevokeLinkResult,
 	RevokeMemberInput,
 	RevokeMemberResult,
 	Scope,
+	SignOutInput,
+	SignOutResult,
 } from '@fabrika/auth-core'
 
 /**
@@ -26,10 +31,13 @@ export interface MembershipRequestCaller {
 	readonly requestId: string
 }
 
+/** The transport to IAM: the membership operations, and the sign-outs and the question of who lost access where it knows them. */
+export type IamMembershipBinding = IamMembershipRpc & Partial<IamSignOutRpc> & Partial<IamMemberChangesRpc>
+
 /** The env `createIamMembership` reads; an application's `env` satisfies it structurally. */
 export interface IamMembershipEnv {
 	/** IAM's application entrypoint on Cloudflare, or `HttpIamRpc` off it. */
-	IAM?: IamMembershipTransport
+	IAM?: IamMembershipBinding
 	FABRIKA_IAM_APP_ID?: string
 }
 
@@ -40,7 +48,7 @@ export interface IamMembershipEnv {
  */
 export class IamMembership {
 	constructor(
-		private readonly binding: IamMembershipTransport,
+		private readonly binding: IamMembershipBinding,
 		private readonly appId: string,
 	) {}
 
@@ -57,7 +65,7 @@ export class IamMembership {
 		return this.binding.createScope({ ...this.caller(caller), delegation, dimension })
 	}
 
-	/** `invitation` goes with an address only: its label, message, locale and resend (`InvitationOptions`). */
+	/** `invitation` goes with an address only: its name of the person, label, message, locale and resend (`InvitationOptions`). */
 	assignMember(
 		caller: MembershipRequestCaller,
 		delegation: string,
@@ -100,6 +108,20 @@ export class IamMembership {
 	memberChanges(caller: MembershipRequestCaller, since: number | null, after?: string): Promise<MemberChangesResult> {
 		return this.binding.memberChanges?.({ ...this.caller(caller), since, ...(after === undefined ? {} : { after }) })
 			?? Promise.reject(new Error('this IAM membership transport has no memberChanges'))
+	}
+
+	/** Whether the transport knows the sign-outs of ADR-0104 §6; one that predates them does not. */
+	get signsOut(): boolean {
+		return this.binding.signOut !== undefined
+	}
+
+	/** Ends every session the person of `request` holds in the installation, once per request id. */
+	signOut(caller: MembershipRequestCaller, request: Omit<SignOutInput, keyof MembershipCaller>): Promise<SignOutResult> {
+		const { id, principalId, requestedBy, requestedAt } = request
+		if (this.binding.signOut === undefined) {
+			return Promise.reject(new Error('the IAM transport signs nobody out'))
+		}
+		return this.binding.signOut({ ...this.caller(caller), id, principalId, requestedBy, requestedAt })
 	}
 
 	private caller(caller: MembershipRequestCaller): { app: string; credential: string; requestId: string } {

@@ -1,8 +1,10 @@
 import { createPage, Link } from '@buzola/router'
 import { INSTALLATION_ENVIRONMENT, type OperationsSourceHealthDto } from '@fabrika/operations-contract/operator-api'
+import { reloadable } from '../../../components/Reloadable'
 import { type Lamp, Status } from '../../../components/Status'
 import { fmtDate } from '../../../lib/format'
 import { healthLamp, runtimeHealth } from '../../../lib/health'
+import { tableFrame } from '../../../lib/table-frame'
 import { operationsClient } from '../../../operations/client'
 import { PageHead } from '../../../operations/components/PageHead'
 
@@ -64,13 +66,13 @@ export function sortedRows(sources: readonly OperationsSourceHealthDto[], now: n
 export default createPage()
 	.loader(async () => ({ health: await operationsClient.health(), loadedAt: Date.now() }))
 	.route('/operations/health')
-	.render(({ data }) => (
+	.render(reloadable(({ data }) => (
 		<>
 			<PageHead
 				title="Health and telemetry"
 				description="Every visible source, the ones in trouble first: its state and why, then its telemetry and HTTP checks."
 			/>
-			<div className="table-wrap">
+			<div className="table-wrap" ref={tableFrame}>
 				<table aria-label="Operations health">
 					<thead>
 						<tr>
@@ -121,4 +123,4 @@ export default createPage()
 				</table>
 			</div>
 		</>
-	))
+	)))

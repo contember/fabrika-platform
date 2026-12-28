@@ -303,6 +303,21 @@ describe('a break of platform integrity is a refusal', () => {
 		expect(findings).toEqual(['web/start.tsx:6:1 refusal spa-server-import', 'web/start.tsx:7:1 refusal spa-server-import'])
 	})
 
+	test('src/schemas.ts marks a text untrusted() and stays a module the SPA, logic and shared code may load', async () => {
+		const findings = await structureFindings({
+			...ARCHITECTURE_APP,
+			'src/schemas.ts': withImport('src/schemas.ts', "import { untrusted } from '@fabrika/app/schema'")
+				+ "export const Brief = z.strictObject({ text: untrusted(z.string(), 'email') })\n",
+			'src/shared/note.ts': "import { untrusted } from '@fabrika/app/schema'\nimport { z } from 'zod/v4'\n\n"
+				+ "export const Note = untrusted(z.string(), 'chat')\n",
+			'src/deals/logic.ts': withImport('src/deals/logic.ts', "import { Brief } from '../schemas'")
+				+ 'export const briefOf = (value: unknown) => Brief.parse(value)\n',
+			'web/view.ts': withImport('web/view.ts', "import { Brief } from '../src/schemas'")
+				+ 'export const shown = (value: unknown) => Brief.parse(value)\n',
+		})
+		expect(findings).toEqual([])
+	})
+
 	test('a shared module imports nothing but zod/v4 and other shared modules', async () => {
 		const findings = await structureFindings({
 			...ARCHITECTURE_APP,

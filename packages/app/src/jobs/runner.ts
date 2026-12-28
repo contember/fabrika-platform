@@ -19,6 +19,7 @@ import {
 	LeaseLostError,
 	type Notifications,
 	type Session,
+	type SignOutRequests,
 	type Wake,
 } from '@fabrika/db/framework'
 import { EmailDeliveryError, type EmailSenderCapabilities, mayRetryDelivery } from '@fabrika/email'
@@ -53,9 +54,11 @@ import {
 	type SiteDeclaration,
 	undeclaredSql,
 } from '../implement/invocation'
+import { type LiveReach, type LiveSite, liveSite } from '../implement/live-site'
 import { jobLinkIssuing, type JobLinkMount } from '../implement/membership'
 import { notifier, type NotifyRules } from '../implement/notify'
 import { servicesContext, type ServiceTransport } from '../implement/services'
+import { signOutFinish, type SignOutFinishing } from '../implement/sign-outs'
 import type { SignedTokens } from '../implement/tokens'
 import { type AppUrl, appUrl } from '../implement/urls'
 import { type WorkloadAuthority, type WorkloadCredential, workloadSite } from '../implement/workload'
@@ -144,6 +147,13 @@ export interface JobRunOptions {
 	readonly clock?: JobClock
 	/** Where failures and missed runs go; by default the one `boot` built from `FABRIKA_OPERATIONS_DSN`. */
 	readonly reporter?: OperationsReporter
+	/**
+	 * Stops the run when it aborts, as the process's own stop does: the result is `failed` with the code `stopped`, or
+	 * `skipped` when the run had not taken its lease yet.
+	 */
+	readonly signal?: AbortSignal
+	/** Prints no line when another run holds the lease: the caller reads `skipped` from the result and says it itself. */
+	readonly quietSkip?: boolean
 }
 
 /**
@@ -271,6 +281,8 @@ interface BoundJob {
 	readonly links: JobLinkMount | null
 	/** The mail transport the approved artifact says the job reaches: its `ctx.mail`. */
 	readonly mailer: JobMailer | null
+	/** Whether the approved artifact says the job finishes sign-outs: its `ctx.signOuts`. */
+	readonly finishesSignOuts: boolean
 	/** Whether the approved artifact says the job reads the changes of people's access: its `ctx.memberChanges`. */
 	readonly memberChanges: boolean
 }
@@ -313,6 +325,14 @@ interface RunnerContext {
 	readonly notifications: Notifications
 	/** What `ctx.memberChanges` reads and marks handled (ADR-0111). */
 	readonly members: FrameworkTables['members']
+	/** The hub `tx.live` reaches (ADR-0105). */
+	readonly live: LiveReach
+	/** What the run's transactions still tell the hub: the run ends after it, its attempts do not wait. It never rejects. */
+	readonly telling?: Promise<void>[]
+	/** The requests `ctx.signOuts.finish` reads and settles (ADR-0104 §6). */
+	readonly signOuts: SignOutRequests
+	/** What is done besides (`Telling.after`): no run waits for it, only the process or the event that ran them. */
+	readonly after?: Promise<void>[]
 }
 
 export interface JobBindingInput {
@@ -324,6 +344,7 @@ export interface JobBindingInput {
 	readonly framework: FrameworkTables | null
 	/** What a job's `tx.notify` may be about and open: the rules every site of the boot shares. */
 	readonly notify: NotifyRules
+	readonly live: LiveReach
 	readonly ownedDimensions: ReadonlySet<string>
 	/** Where failures and missed runs go: Operations, or the server log without a DSN. */
 	readonly reporter: OperationsReporter
@@ -337,7 +358,7 @@ export interface JobBindingInput {
 	readonly fileKinds?: StoredFileKinds | null
 	/** The framework's own jobs this contract needs: the scan of its `scan: true` file kinds, and the file sweep. */
 	readonly frameworkJobs?: readonly FrameworkJob[]
-	/** IAM's membership operations, which a job that `issues` links asks; `null` when the adapter supplies none. */
+	/** IAM's membership operations, which a job that `issues` links or finishes sign-outs asks; `null` when the adapter supplies none. */
 	readonly membership: IamMembership | null
 	/** The runtime's authority, which a `Ref` passed to IAM must resolve with. */
 	readonly capabilities: CapabilityAuthority
@@ -413,6 +434,12 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 		const credential = input.credentials.get(workloadSite('job', name))
 		const links = jobLinks(where, `${JOB_SITE_PREFIX}${name}`, site, input, problems)
 		const { mailer = null, memberChanges = false } = input.artifact.declared?.[`${JOB_SITE_PREFIX}${name}`] ?? {}
+		const finishesSignOuts = input.artifact.declared?.[`${JOB_SITE_PREFIX}${name}`]?.signsOut === 'finish'
+		if (finishesSignOuts && input.membership === null) {
+			problems.push(
+				`${where} finishes sign-outs, and the runtime adapter supplies no IAM membership transport (the IAM binding on Cloudflare; FABRIKA_IAM_RPC_URL and FABRIKA_IAM_RPC_KEY on Bun)`,
+			)
+		}
 		if (typeof handler !== 'function') {
 			problems.push(`${where} has no handler; add it to handlers.jobs`)
 		} else if (site !== null && input.data === null) {
@@ -429,6 +456,7 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 				links,
 				mailer,
 				memberChanges,
+				finishesSignOuts,
 			})
 		}
 	}
@@ -477,20 +505,30 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 		kick: (name: string) => kick(name),
 		guardsNextFire: input.schedule !== undefined,
 		notify: input.notify,
+		live: input.live,
 		notifications: tables.notifications,
 		members: tables.members,
+		signOuts: tables.signOuts,
 	})
 	const jobs: ContractJobs = Object.freeze({
 		names,
 		scheduled: Object.freeze([...bound.values(), ...frameworkJobs.values()].map(({ name, schedule }) => ({ name, schedule }))),
 		run(name: string, options: JobRunOptions = {}): Promise<JobRunResult> {
+			const told = (result: JobRunResult): JobRunResult => {
+				if (result.status === 'skipped' && options.signal?.aborted !== true && options.quietSkip !== true) {
+					console.error(`fabrika: a previous run of job '${name}' still holds its lease; this run does not start`)
+				}
+				return result
+			}
 			const own = frameworkJobs.get(name)
 			if (own !== undefined && framework !== null) {
 				return admitted(
 					'framework-job',
 					name,
-					(control) => runFrameworkJob(own, contextFor(framework, options.reporter), options.clock ?? systemClock, control, null),
+					(control) =>
+						runFrameworkJob(own, contextFor(framework, options.reporter), options.clock ?? systemClock, stoppedToo(control, options.signal), null),
 				)
+					.then(told)
 			}
 			const job = bound.get(name)
 			if (job === undefined || framework === null) {
@@ -499,14 +537,10 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 			return admitted(
 				'job',
 				name,
-				(control) => runJob(job, contextFor(framework, options.reporter), options.clock ?? systemClock, 'wait', control, 'inline'),
+				(control) =>
+					runJob(job, contextFor(framework, options.reporter), options.clock ?? systemClock, 'wait', stoppedToo(control, options.signal), 'inline'),
 			)
-				.then((result) => {
-					if (result.status === 'skipped') {
-						console.error(`fabrika: a previous run of job '${name}' still holds its lease; this run does not start`)
-					}
-					return result
-				})
+				.then(told)
 		},
 		async check(options: Pick<JobRunOptions, 'reporter'> = {}): Promise<void> {
 			const admission = framework === null ? null : admitInvocation('framework-job')
@@ -565,13 +599,13 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 				const context = contextFor(framework, options.reporter)
 				const own = frameworkJobs.get(name)
 				if (own !== undefined) {
-					return admitted('framework-job', name, (control) => runFrameworkJob(own, context, clock, control, fence))
+					return admitted('framework-job', name, (control) => runFrameworkJob(own, context, clock, stoppedToo(control, options.signal), fence))
 				}
 				const job = bound.get(name)
 				if (job === undefined) {
 					throw new JobError(`no job '${name}' in the contract (jobs: ${names.length === 0 ? 'none' : names.join(', ')})`)
 				}
-				return admitted('job', name, (control) => runJob(job, context, clock, { fence }, control, 'durable'))
+				return admitted('job', name, (control) => runJob(job, context, clock, { fence }, stoppedToo(control, options.signal), 'durable'))
 			},
 		}),
 	})
@@ -599,15 +633,14 @@ export function bindJobs(input: JobBindingInput, problems: string[]): BoundJobs 
 	/** A run of `name` under the lease `takeDue` took, with durable retries, stopped with the process's kicks. */
 	const runTaken = (tables: FrameworkTables, name: string, fence: LeaseFence): Promise<void> => {
 		const context = contextFor(tables, undefined)
-		// The admission's signal is the object's on Cloudflare; on Bun only the process's stop ends the run early.
-		const stoppable = (control: RunControl): RunControl => ({ signal: AbortSignal.any([control.signal, stopping.signal]), track: control.track })
 		const own = frameworkJobs.get(name)
 		const job = bound.get(name)
+		// The admission's signal is the object's on Cloudflare; on Bun only the process's stop ends the run early.
 		const ran: Promise<unknown> = own !== undefined
-			? admitted('framework-job', name, (control) => runFrameworkJob(own, context, systemClock, stoppable(control), fence))
+			? admitted('framework-job', name, (control) => runFrameworkJob(own, context, systemClock, stoppedToo(control, stopping.signal), fence))
 			: job === undefined
 			? tables.jobs.finish(fence, 'failed')
-			: admitted('job', name, (control) => runJob(job, context, systemClock, { fence }, stoppable(control), 'durable'))
+			: admitted('job', name, (control) => runJob(job, context, systemClock, { fence }, stoppedToo(control, stopping.signal), 'durable'))
 		return ran.then(
 			() => undefined,
 			() => {
@@ -678,6 +711,10 @@ async function takeDue(tables: FrameworkTables, job: Scheduled & { readonly time
  * object's barrier, which a drain aborts, and for a kick also the process's stop.
  */
 type RunControl = Pick<InvocationAdmission, 'signal' | 'track'>
+
+/** `control`, which `signal` stops as well. */
+const stoppedToo = (control: RunControl, signal: AbortSignal | undefined): RunControl =>
+	signal === undefined ? control : { signal: AbortSignal.any([control.signal, signal]), track: control.track }
 
 /** A run admitted at the current event's gate, released once it ended; a refused one is `stopped` and starts nothing. */
 async function admitted(kind: 'job' | 'framework-job', name: string, run: (control: RunControl) => Promise<JobRunResult>): Promise<JobRunResult> {
@@ -1038,11 +1075,28 @@ type Acquisition = 'wait' | 'try' | { readonly fence: LeaseFence }
  */
 type Retries = 'inline' | 'durable'
 
+/** `runs`, and what is told besides of what they committed: every lease is free by then, and only the process waits for it. */
+async function runJob(
+	job: BoundJob,
+	context: RunnerContext,
+	clock: JobClock,
+	acquisition: Acquisition,
+	control: RunControl,
+	retries: Retries,
+): Promise<JobRunResult> {
+	const after: Promise<void>[] = []
+	try {
+		return await runs(job, { ...context, after }, clock, acquisition, control, retries)
+	} finally {
+		await Promise.all(after)
+	}
+}
+
 /**
  * A run of the job, then one more while a kick arrived after the last one started and it succeeded. Once the run's
  * control aborted, no follow-up run starts: the pending flag stays for the schedule.
  */
-async function runJob(
+async function runs(
 	job: BoundJob,
 	context: RunnerContext,
 	clock: JobClock,
@@ -1083,8 +1137,9 @@ async function runOnce(
 	retries: Retries,
 ): Promise<JobRunResult> {
 	const progress: Progress = { attempts: 0 }
+	const telling: Promise<void>[] = []
 	try {
-		return await runLeased(job, context, clock, progress, acquisition, control, retries)
+		return await runLeased(job, { ...context, telling }, clock, progress, acquisition, control, retries)
 	} catch {
 		if (control.signal.aborted) {
 			// A stopped run's lease write is refused by the object's write fence; the lease expires and the schedule runs it.
@@ -1093,6 +1148,8 @@ async function runOnce(
 		}
 		// Only the lease store throws here: the handler's errors stay inside its attempt. Its message may quote the URL.
 		return failed(job, progress.attempts, failure('driver_failed'), context.reporter)
+	} finally {
+		await Promise.all(telling)
 	}
 }
 
@@ -1117,6 +1174,9 @@ async function runLeased(
 		}
 		if (acquisition === 'wait') {
 			await surveil(job, context)
+			if (isStopped(control)) {
+				return { status: 'skipped' }
+			}
 			fence = await leases.acquire(job.name, attemptId(), job.timeoutMs, leaseMs)
 		} else {
 			fence = await leases.tryAcquire(job.name, attemptId(), job.timeoutMs, leaseMs)
@@ -1265,13 +1325,15 @@ async function runFrameworkJob(
 		if (fence === null) {
 			await leases.register(bound.name)
 			await surveil(bound, context)
+			if (isStopped(control)) {
+				return { status: 'skipped' }
+			}
 			fence = await leases.acquire(bound.name, attemptId(), bound.job.timeoutMs, bound.job.timeoutMs + LEASE_GRACE_MS)
 		}
 	} catch {
 		return failed(bound, 0, failure('driver_failed'), context.reporter)
 	}
 	if (fence === null) {
-		console.error(`fabrika: a previous run of job '${bound.name}' still holds its lease; this run does not start`)
 		return { status: 'skipped' }
 	}
 	// A run the alarm took the lease for has one segment, whose end is kept for the finish, as a contract job's.
@@ -1538,6 +1600,9 @@ function jobContext(
 			)),
 		...(job.links === null || context.membership === null ? {} : { links: jobLinksOf(job, job.links, context.membership, frame, context) }),
 		...(job.mailer === null ? {} : { mail: jobMailOf(job, job.mailer, frame, signal, context) }),
+		...(!job.finishesSignOuts || context.membership === null || context.data === null
+			? {}
+			: { signOuts: jobSignOutsOf(job, context.membership, context.data, frame, context) }),
 		...(job.site === null || job.site.signs.length === 0 || context.tokens === null
 			? {}
 			: { tokens: context.tokens.context(`job '${job.name}'`, job.site.signs) }),
@@ -1582,6 +1647,27 @@ function jobLinksOf(job: BoundJob, mount: JobLinkMount, iam: IamMembership, fram
 	})
 }
 
+/** `ctx.signOuts` of a job that finishes them: IAM is asked with the job's current token, under the attempt's id. */
+function jobSignOutsOf(job: BoundJob, iam: IamMembership, data: DataAccess, frame: RequestFrame, context: RunnerContext): SignOutFinishing {
+	return signOutFinish({
+		iam,
+		requests: context.signOuts,
+		assertLive: boundTo(frame, () => false, 'ctx.signOuts'),
+		async caller() {
+			const authority = await job.credential.authority()
+			if (authority.ok) {
+				return { credential: authority.token, requestId: frame.id }
+			}
+			if (authority.reason === 'unavailable') {
+				return null
+			}
+			throw new ServerFault('workload_unauthorized', `IAM signs no token for the key of job '${job.name}'`, 503)
+		},
+		read: () => data.direct(),
+		write: (work) => data.transaction(work),
+	})
+}
+
 /** `ctx.mail` of a job that declares `mailer`: the transport `boot` resolved for it, until the attempt ends. */
 function jobMailOf(job: BoundJob, mailer: JobMailer, frame: RequestFrame, signal: AbortSignal, context: RunnerContext): AppMail {
 	const transport = context.mail[mailer]
@@ -1594,7 +1680,12 @@ function jobMailOf(job: BoundJob, mailer: JobMailer, frame: RequestFrame, signal
 		}
 	}
 	// The attempt's holdings belong to its frame, so this work opens what `ctx.files.open` of the attempt opens.
-	const files = storedFilesHandle(context.fileKinds, new FileWork(frame, frame.id), { where: `job '${job.name}'`, check: assertLive, writes: false })
+	const files = storedFilesHandle(context.fileKinds, new FileWork(frame, frame.id), {
+		where: `job '${job.name}'`,
+		check: assertLive,
+		writes: false,
+		read: (run) => run(undefined),
+	})
 	return jobMail({ transport, keyPrefix: context.mail.keyPrefix, signal, assertLive, open: files.open })
 }
 
@@ -1619,13 +1710,29 @@ function kitJobContext(
 	// One attempt's files: what it reads, puts and writes, inside its transactions and outside them, belongs to it.
 	const work = new FileWork(frame, frame.id)
 	const binding = kinds?.binding(work)
-	const reads = jobHandles(frame, data, site, principal, 'job', async () => data.direct(), () => false, tickMs, binding, holds)
 	const job = `job '${name}'`
-	const putAndOpen = (check: () => void) => storedFilesHandle(kinds, work, { where: job, check, writes: true })
+	/** One transaction, fenced by the lease, and what the hub hears of it after its commit. */
+	const committing = async <R>(live: LiveSite, work: (session: Session) => Promise<R>): Promise<R> => {
+		const result = await data.transaction(async (session) => {
+			const answer = await work(session)
+			await live.beforeCommit(session)
+			return answer
+		})
+		// Not a part of the attempt: a hub that answers late must not run again what was committed.
+		const telling = live.send()
+		if (telling !== null) {
+			context.telling?.push(telling.told)
+			context.after?.push(telling.after)
+		}
+		return result
+	}
+	const claims = <R>(work: (session: Session) => Promise<R>) => committing(liveSite(context.live, job, () => {}), work)
+	const reads = jobHandles(frame, data, site, principal, 'job', async () => data.direct(), () => false, tickMs, binding, holds, claims)
 	return {
 		db: siteData(reads, (action) => reads.app(app(action))),
 		sql: site.sql === null ? undeclaredSql(job, 'job') : jobSqlOutsideTransaction(job),
-		files: putAndOpen(boundTo(frame, () => false, 'ctx.files')),
+		// Outside the transaction, like `ctx.db`: what it reads, each on a connection of its own.
+		files: storedFilesHandle(kinds, work, { where: job, check: boundTo(frame, () => false, 'ctx.files'), writes: true, read: (run) => run(undefined) }),
 		...(memberChanges
 			? { memberChanges: pendingMemberChanges(context.members, () => data.direct(), boundTo(frame, () => false, 'ctx.memberChanges')) }
 			: {}),
@@ -1635,9 +1742,10 @@ function kitJobContext(
 			// Its own files: a rollback releases only what this transaction staged, never a file of a concurrent one.
 			const own = new FileWork(frame, frame.id)
 			let rolledBack = false
+			let open = true
+			const live = liveSite(context.live, job, boundTo(frame, () => !open, 'tx.live'))
 			try {
-				return await data.transaction(async (session) => {
-					let open = true
+				return await committing(live, async (session) => {
 					const writes = jobHandles(frame, data, site, principal, 'mutation', async () => session, () => !open, undefined, binding)
 					try {
 						const sql = site.sql === null ? undeclaredSql(job, 'job', 'tx.sql') : jobSql(frame, data, site.sql, session, () => !open)
@@ -1646,7 +1754,12 @@ function kitJobContext(
 							boundTo(frame, () => !open, 'tx.ref')()
 							return ref(action, dimension, id, session)
 						}
-						const files = storedFilesHandle(kinds, own, { where: job, check: boundTo(frame, () => !open, 'tx.files'), writes: true })
+						const files = storedFilesHandle(kinds, own, {
+							where: job,
+							check: boundTo(frame, () => !open, 'tx.files'),
+							writes: true,
+							read: (run) => run(session),
+						})
 						// In this transaction, fenced by the lease like every write of it: a lost lease writes no notification.
 						const notify = notifier(context.notify, {
 							site: job,
@@ -1658,7 +1771,7 @@ function kitJobContext(
 							? { memberChanges: handledMemberChanges(context.members, session, boundTo(frame, () => !open, 'tx.memberChanges')) }
 							: {}
 						return await body(
-							Object.freeze({ db: siteData(writes, (action) => writes.app(app(action))), sql, files, ref: located, notify, ...handled }),
+							Object.freeze({ db: siteData(writes, (action) => writes.app(app(action))), sql, files, ref: located, notify, ...live.context, ...handled }),
 						)
 					} catch (error) {
 						rolledBack = true

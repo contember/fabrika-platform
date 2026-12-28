@@ -340,7 +340,12 @@ reads anything.
 3. **`link`** _n_, once every part is loaded, sets the deferred keys of part _n_'s rows by their keyset, in one
    `transactionSync` that records its receipt. Control calls it only for the parts that reported deferred rows.
 4. **`verify`** reads the tables back from a cursor with the producer's projection and fold, and compares each
-   finished table's count and hash with the manifest (`verify_mismatch`, naming the table). It records in the marker
+   finished table's count and hash with the manifest (`verify_mismatch`, naming the table). A step reads at most 50 000
+   rows and about 128 MiB of lines, in pages of at most 1 000 rows and 16 MiB. The rows alone do not bound it: 50 000
+   rows of 20 kB took a Durable Object 28 to 32 seconds of CPU, and a request gets 30. An application on a framework
+   release before this bound has the rows' alone, so a restore's deploy whose version verifies raises that version's CPU
+   limit to 120 seconds, as long as Control waits (§9). No other deploy names a limit, so the next one returns the
+   Worker to the default. The step records in the marker
    the cursor it handed out, and the last step's cursor with its answer, so a step retried after a lost answer answers
    the same. Any other cursor, or a mismatch, clears that progress, and so does any later part or link.
 5. **`complete`** refuses as `part_mismatch` unless every part and every needed link has its receipt, and as
@@ -399,8 +404,9 @@ passed and flags one older than 30 days.
 - **A failed backup never falls back to `read-only`.** It is tried again an hour after it ended, at a new bookmark. From
   twelve hours after the first failure since the last good backup, which is then at least 36 hours old, each further
   attempt reports to the environment's own Operations as one issue (`BackupFailing`). A backup that cannot even start
-  leaves no record; it is reported hourly once the last good one is 36 hours old, unless a person closed the
-  environment. Until a backup succeeds, the 30-day
+  leaves no record; it is reported at most hourly once the last good one is 36 hours old, unless a person closed the
+  environment. While a restore, a relocation or a migration runs, every second pass begins with the backups, and the
+  environments take turns, so neither holds up the other. Until a backup succeeds, the 30-day
   point-in-time recovery Cloudflare keeps (§9) and the earlier backups cover the data. That history belongs to one
   object, so it starts again with the clone of each restore or import; the frozen original keeps what came before.
 - **By a person.** `data.start` with kind `backup` (`data.manage`, the console's "Back up now") records the same
@@ -451,7 +457,9 @@ write; Control's maintenance pass owns it and drives it a bounded stretch at a t
    runner that does not forward the pointer, fails the operation before anything is frozen.
 2. **Freeze** the serving object: `read-only`, then the acknowledged drain.
 3. **Back up** consistently, and rehearse the backup.
-4. **Import** the backup into `application-<op>`, published `inspect`, and verify it.
+4. **Import** the backup into `application-<op>`, published `inspect`, and verify it. Control records each step the
+   clone answered, so an import that takes several maintenance passes, or whose step was cut, goes on from there: it
+   loads no part twice and verifies from the last recorded cursor, however long the whole verification takes.
 5. **Make the clone authoritative.** Publish the clone `open` and the original `inspect`, so the original never boots
    again. The operation's pointer deploy then writes `FABRIKA_APPLICATION_OBJECT=application-<op>` and keeps both names
    in `FABRIKA_APPLICATION_OBJECTS`. The clone boots, finds an equal ledger, repairs its scheduler and serves. Before
@@ -546,7 +554,8 @@ interrupted recovery, keeps the object that may hold writes, and only where traf
 accepted the pointer deploy, nothing showed the clone served no request, and `prepare` proves the pointer moved off the
 original (or `serve` recorded that it did). It does not wait for the clone's boot: once the clone is `open` and the
 original `inspect`, the environment is open on a broken deploy, which an ordinary deploy of a fixed version repairs.
-Only the rewind needs the boot answer. Otherwise the original, pointed back first. While a restore's deploy has no
+Only the rewind needs the boot answer. Otherwise the original, pointed back first; a recovery after a failed deploy back
+starts a new one. While a restore's deploy has no
 outcome, or an answer is unclear, the recovery waits.
 
 **Invariant: point-in-time recovery never touches the object of ordinary traffic, except to rewind a migration that
@@ -559,10 +568,12 @@ committed and never booted.** The object refuses `prepare` and `arm` as `serving
 | The listing deploy fails                         | Nothing is frozen; the operation fails and the environment is as before                                                                                                      |
 | The backup or its rehearsal fails                | The original reopens at a new generation; the operation fails                                                                                                                |
 | The import into the clone fails                  | The clone is discarded and the original reopens; the operation fails: a retry of that backup would too                                                                       |
+| The frozen restore records no progress           | After 12 passes that began at the same record, about an hour, the pass opens past it as an `open` recovery does (`no_progress`); the clone stays listed                      |
+| The rewound original's backup records none       | After the same 12 passes the restore ends `export_failed`, the backup `no_progress`: the clone, asked once more to be `open`, serves on, and the original stays `inspect`    |
 | A chosen backup no longer describes its parts    | Refused at the start; found at step 4, it fails the import as above                                                                                                          |
 | A chosen backup's manifest is replaced           | Found by Control at step 4 (another digest), or by the importer at its own read (`digest_mismatch`): it fails the import as above                                            |
 | A chosen backup expires before step 4            | Found at step 4 before anything loads (`backup_expired`): it fails the import as above                                                                                       |
-| The pointer deploy fails                         | Not accepted: the original opens again, the clone `inspect`. Accepted: the confirmation decides                                                                              |
+| The pointer deploy fails                         | Not accepted, or reported as changing nothing: the original opens again, the clone `inspect`. Else the confirmation decides                                                  |
 | The clone does not boot after the pointer deploy | Traffic stays, nothing is rewound; an `open` recovery settles on the clone, a fixed deploy repairs it                                                                        |
 | Traffic did not move after the pointer deploy    | `prepare` is refused as `serving_object` past the deadline, the original `inspect` until then; the same deploy back, and the original opens                                  |
 | T lies outside the recovery window               | `prepare` is refused as `bookmark_unavailable`; the clone keeps serving; nothing is lost. A restore of a backup or an import names now as T, and goes on to the clone's boot |

@@ -114,11 +114,11 @@ channel, in memory, and is off again after an eviction. It needs no variable.
 
 Control authorizes three actions, each scoped by application and environment unless stated:
 
-| Action              | Allows                                                                                        |
-| ------------------- | --------------------------------------------------------------------------------------------- |
-| `data.read`         | the projection: sizes, counts, state, the backup list                                         |
-| `data.content.read` | row contents, exports and backup downloads of every tenant, content fields. Global grant only |
-| `data.manage`       | maintenance transitions, backups, restores, and recovery of an interrupted operation          |
+| Action              | Allows                                                                                             |
+| ------------------- | -------------------------------------------------------------------------------------------------- |
+| `data.read`         | the projection: sizes, counts, state, the backup list; the names of the environments it is held at |
+| `data.content.read` | row contents, exports and backup downloads of every tenant, content fields. Global grant only      |
+| `data.manage`       | maintenance transitions, backups, restores, and recovery of an interrupted operation               |
 
 **Invariant: content is for the installation's operators.** `data.content.read` is checked as a global grant, like
 `mail.content.read`, so an application owner's grant scoped to the application never carries it.
@@ -358,7 +358,8 @@ fixes forward.
 **The read-only migration phase.** A candidate whose release serves the barrier but does not record the bookmark keeps
 the earlier phase: `read-only`, a consistent backup and its rehearsal, the operation's own deploy, `migrate` under that
 generation (the only writes the fence admits in a restricted mode), then `open` at a new generation. Its `migrate`
-answer is read by the same version rule.
+answer is read by the same version rule. A backup or a rehearsal that records no progress over 12 maintenance passes,
+about an hour, is opened past as an `open` recovery does (`no_progress`): the deploy it belonged to has already failed.
 
 **Leases.** An operation holds the environment's deploy lease. Each step it records and each deploy it starts checks
 first that the lease is still its own; a lost lease stops the operation at its next check. Control refuses a deploy of

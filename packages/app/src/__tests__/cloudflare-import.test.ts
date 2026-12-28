@@ -638,7 +638,9 @@ describe('a consistent backup written into a SQLite file', () => {
 
 			const written = await writeDumpSqliteFile(manifest, dataPath, path)
 
-			expect(written.tables).toEqual(manifest.tables.map(({ name, rows }) => ({ name, rows })).sort((a, b) => a.name < b.name ? -1 : 1))
+			// Loaded parents first, so in another order than the manifest's.
+			const byName = (a: { readonly name: string }, b: { readonly name: string }) => a.name < b.name ? -1 : 1
+			expect([...written.tables].sort(byName)).toEqual(manifest.tables.map(({ name, rows }) => ({ name, rows })).sort(byName))
 			const restored = bunSqliteStorage(new BunDatabase(path))
 			expect(tablesOf(restored)).toEqual(tablesOf(source.storage))
 			expect(ddlOf(restored)).toEqual(ddlOf(source.storage))
@@ -1087,6 +1089,58 @@ describe('complete', () => {
 		expect(await step(target, { ...scope(), step: 'verify', cursor })).toEqual(last)
 		expect((await step(target, { ...scope(), step: 'complete' })).status).toBe(200)
 	})
+
+	test('reads large rows in several steps of a bounded size, no page of them whole in memory, and verifies them all', async () => {
+		const objects = new Map<string, Uint8Array>()
+		const source = await sourceDatabase()
+		const megabytes = 2 * 1024 * 1024 - 100
+		source.database.run(
+			`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40) INSERT INTO notes (id, employee_id, payload) SELECT 100 + i, 1, x'00' FROM n`,
+		)
+		const fill = `UPDATE notes SET payload = zeroblob(${megabytes}) WHERE id > 100`
+		source.database.run(fill)
+		// The parts carry small rows, grown once they are loaded: the manifest lists the large ones.
+		writeDump(objects, source.storage, {
+			lines: (lines) =>
+				lines.map(({ table, row }) => ({ table, row: row.map((value) => value?.type === 'blob' && value.value.length > 100 ? null : value) })),
+		})
+		const target = freshTarget(objects)
+		await step(target, { ...scope(), step: 'begin' })
+		await step(target, { ...scope(), step: 'part', part: 1 })
+		await step(target, { ...scope(), step: 'link', part: 1 })
+		target.database().run(fill)
+
+		let largestRead = 0
+		const { exec } = target.storage.sql
+		const measured: Target = {
+			...target,
+			storage: {
+				...target.storage,
+				sql: {
+					exec(query, ...bindings) {
+						const cursor = exec(query, ...bindings)
+						const rows = cursor.toArray()
+						largestRead = Math.max(largestRead, rows.reduce((size, row) => size + Object.values(row).join('').length, 0))
+						return { toArray: () => rows, rowsWritten: cursor.rowsWritten }
+					},
+				},
+			},
+		}
+		const finished: string[] = []
+		let steps = 0
+		let cursor: OpsDumpCursor | null = null
+		do {
+			const answer = parseOpsImportVerifyAck((await step(measured, { ...scope(), step: 'verify', cursor })).body)
+			if (answer === null) throw new Error('verify did not answer its acknowledgement')
+			finished.push(...answer.tables.map((table) => table.name))
+			cursor = answer.next
+			steps++
+		} while (cursor !== null)
+		expect(steps).toBe(2)
+		expect(largestRead).toBeLessThan(OPS_DUMP_PART_MAX_RAW_BYTES)
+		expect(finished).toEqual(planOf(source.storage).map((table) => table.name))
+		expect((await step(target, { ...scope(), step: 'complete' })).status).toBe(200)
+	}, 30_000)
 
 	test('replays no verify answer once a later write reset the verification', async () => {
 		const { target, unlinked } = await largeLoad()

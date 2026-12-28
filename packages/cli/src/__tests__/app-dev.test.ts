@@ -44,9 +44,12 @@ async function exited(cwd: string, env: Readonly<Record<string, string>>, args: 
 	return { code, output: `${stdout}${stderr}` }
 }
 
-/** `fabrika app dev` serving `cwd` until `stop`, which answers its exit code and whole output. */
+/**
+ * `fabrika app dev` serving `cwd` until `stop`, which answers its exit code and whole output. Its jobs run only when a
+ * test or the seed starts them: an hour that begins meanwhile would send a mail no test expects.
+ */
 async function served(cwd: string): Promise<{ readonly origin: string; stop(): Promise<{ readonly code: number; readonly output: string }> }> {
-	const child: Subprocess<'ignore', 'pipe', 'pipe'> = Bun.spawn(['bun', CLI, 'app', 'dev', '--port=0'], {
+	const child: Subprocess<'ignore', 'pipe', 'pipe'> = Bun.spawn(['bun', CLI, 'app', 'dev', '--port=0', '--no-cron'], {
 		cwd,
 		stdin: 'ignore',
 		stdout: 'pipe',
@@ -109,8 +112,13 @@ describe('fabrika app dev refuses before it serves', () => {
 		expect(() => parseAppDevArgs(['--host=192.168.1.10'])).toThrow('not 192.168.1.10')
 		expect(() => parseAppDevArgs(['--port=70000'])).toThrow('--port is 0 to 65535')
 		expect(() => parseAppDevArgs(['--seed'])).toThrow('--seed names a module')
-		expect(parseAppDevArgs([])).toEqual({ port: 3000, host: '127.0.0.1', seed: null })
-		expect(parseAppDevArgs(['--port=0', '--host=::1', '--seed', 'dev/other.ts'])).toEqual({ port: 0, host: '::1', seed: 'dev/other.ts' })
+		expect(parseAppDevArgs([])).toEqual({ port: 3000, host: '127.0.0.1', seed: null, cron: 'all' })
+		expect(parseAppDevArgs(['--port=0', '--host=::1', '--seed', 'dev/other.ts'])).toEqual({
+			port: 0,
+			host: '::1',
+			seed: 'dev/other.ts',
+			cron: 'all',
+		})
 		expect(parseAppDevArgs(['--seed=dev/other.ts']).seed).toBe('dev/other.ts')
 	})
 
@@ -560,6 +568,24 @@ describe.skipIf(url === '')('fabrika app dev on an application with a share link
 		expect(message).toContain('Вас запрошено до застосунку Cards з роллю member (board).')
 		expect(message).toContain(`${origin}__fabrika/dev/accept?invitation=${id}`)
 		expect((await fetch(`${origin}__fabrika/dev/mail/invitation-unknown`)).status).toBe(404)
+	})
+
+	test('a person who signed out everywhere is sent to the picker, and choosing them there signs them in again', async () => {
+		const choice = `${origin}__fabrika/dev/as?persona=Lena&next=/`
+		const lena = await chosen(choice, '/')
+		const signOut = async (cookie: string) => {
+			const answer = await fetch(`${origin}api/me.signOut`, json({}, cookie))
+			expect(answer.status).toBe(200)
+			return z.object({ result: z.object({ state: z.literal('confirmed'), session: z.uuid() }) }).parse(await answer.json()).result.session
+		}
+		const first = await signOut(lena)
+		const refused = await fetch(`${origin}api/cards.list`, json({}, lena))
+		expect(refused.status).toBe(401)
+		expect(await refused.json()).toMatchObject({ error: { loginUrl: '/__fabrika/dev?next=%2Fapi%2Fcards.list' } })
+		const again = await chosen(choice, '/')
+		expect((await fetch(`${origin}api/cards.list`, json({}, again))).status).toBe(200)
+		expect(await signOut(again)).not.toBe(first)
+		await chosen(choice, '/')
 	})
 
 	test("the built SPA page has the toolbar before its </body> under app dev, and none from the kit's own browser", async () => {

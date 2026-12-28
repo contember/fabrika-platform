@@ -20,11 +20,14 @@ import {
 	JOB_SCHEDULE_TABLE,
 	JOB_WAKES_TABLE,
 	LIST_CURSOR_KEY_TABLE,
+	LIVE_CHANGES_TABLE,
 	MEMBER_CURSOR_TABLE,
 	MEMBER_STATES_TABLE,
+	NOTIFICATION_READS_TABLE,
 	NOTIFICATIONS_TABLE,
 	PUSH_SUBSCRIPTIONS_TABLE,
 	REQUEST_RECEIPTS_TABLE,
+	SIGN_OUTS_TABLE,
 	WEBHOOK_BINDINGS_TABLE,
 	WEBHOOK_DELIVERIES_TABLE,
 } from './migrations'
@@ -256,9 +259,49 @@ CREATE INDEX ${NOTIFICATIONS_TABLE}_created_at ON ${NOTIFICATIONS_TABLE} (create
 `,
 	}),
 	Object.freeze({
-		name: '0013_member_changes.sql',
+		name: '0011_notification_reads.sql',
+		sql: `-- The notifications the inbox answered for a subscription (ADR-0088 §5); see the Postgres bundle's 0017.
+CREATE TABLE ${NOTIFICATION_READS_TABLE} (
+	subscription_id TEXT NOT NULL REFERENCES ${PUSH_SUBSCRIPTIONS_TABLE} (id) ON DELETE CASCADE,
+	notification_id TEXT NOT NULL REFERENCES ${NOTIFICATIONS_TABLE} (id) ON DELETE CASCADE,
+	PRIMARY KEY (subscription_id, notification_id)
+) STRICT;
+CREATE INDEX ${NOTIFICATION_READS_TABLE}_notification ON ${NOTIFICATION_READS_TABLE} (notification_id);
+`,
+	}),
+	Object.freeze({
+		name: '0012_sign_outs.sql',
+		sql: `-- A person's request to end the sessions of one of the application's people (ADR-0104 §6); see the Postgres bundle's 0018.
+CREATE TABLE ${SIGN_OUTS_TABLE} (
+	id TEXT PRIMARY KEY,
+	principal_id TEXT NOT NULL,
+	requested_by TEXT NOT NULL,
+	requested_at INTEGER NOT NULL,
+	confirmed_at INTEGER,
+	refused TEXT,
+	CONSTRAINT ${SIGN_OUTS_TABLE}_outcome CHECK (confirmed_at IS NULL OR refused IS NULL)
+) STRICT;
+CREATE INDEX ${SIGN_OUTS_TABLE}_requested_at ON ${SIGN_OUTS_TABLE} (requested_at);
+`,
+	}),
+	Object.freeze({
+		name: '0013_live_changes.sql',
+		sql: `-- What changed, for the open pages (see the Postgres bundle's 0019). A commit takes every topic that waits, since only one
+-- transaction writes at a time, and names them its batch; a later change of the same topic waits anew.
+CREATE TABLE ${LIVE_CHANGES_TABLE} (
+	topic TEXT NOT NULL,
+	at INTEGER NOT NULL,
+	batch TEXT
+) STRICT;
+CREATE UNIQUE INDEX ${LIVE_CHANGES_TABLE}_waiting ON ${LIVE_CHANGES_TABLE} (topic) WHERE batch IS NULL;
+CREATE INDEX ${LIVE_CHANGES_TABLE}_batch ON ${LIVE_CHANGES_TABLE} (batch) WHERE batch IS NOT NULL;
+CREATE INDEX ${LIVE_CHANGES_TABLE}_ends ON ${LIVE_CHANGES_TABLE} (batch) WHERE substr(topic, 1, 1) = '-';
+`,
+	}),
+	Object.freeze({
+		name: '0014_member_changes.sql',
 		sql: `-- Where each person's access to the application stands, and which changes the job that declares memberChanges has still
--- to handle (ADR-0111); see the Postgres bundle's 0019.
+-- to handle (ADR-0111); see the Postgres bundle's 0020.
 CREATE TABLE ${MEMBER_STATES_TABLE} (
 	principal_id TEXT PRIMARY KEY,
 	state TEXT NOT NULL,
@@ -270,7 +313,7 @@ CREATE TABLE ${MEMBER_STATES_TABLE} (
 	CONSTRAINT ${MEMBER_STATES_TABLE}_initial CHECK (initial = 0 OR (initial = 1 AND handled_at IS NOT NULL))
 ) STRICT;
 CREATE INDEX ${MEMBER_STATES_TABLE}_waiting ON ${MEMBER_STATES_TABLE} (changed_at, principal_id) WHERE handled_at IS NULL;
--- How far the reading got: one row (see the Postgres bundle's 0019).
+-- How far the reading got: one row (see the Postgres bundle's 0020).
 CREATE TABLE ${MEMBER_CURSOR_TABLE} (
 	id INTEGER PRIMARY KEY CHECK (id = 1),
 	started_at INTEGER NOT NULL,

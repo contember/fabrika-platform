@@ -2,12 +2,16 @@
 // once described. `buildArtifact` reads only this shape, so a reader that produces it from source (B1) and
 // `compileContract` normalize through the same code.
 
-import type { CspFeature, CspSource, DimensionValue, MailTemplate, RpcCaller } from '@fabrika/auth-core'
+import type { CspFeature, CspSource, DimensionValue, MailTemplate, RpcCaller, UntrustedMarks } from '@fabrika/auth-core'
 
 export interface ContractDeclaration<S> {
 	readonly app: string
 	readonly dimensions: Readonly<Record<string, DimensionDeclaration>>
 	readonly actions: Readonly<Record<string, string>>
+	/** The names of the actions held through a relation only; absent without any. */
+	readonly relationActions?: readonly string[]
+	/** The names of the actions a grant to an agent must name; absent without any. */
+	readonly consentActions?: readonly string[]
 	readonly roles: Readonly<Record<string, RoleDeclaration>>
 	/** The vocabulary's relations, by name; absent without any. */
 	readonly relations?: Readonly<Record<string, { readonly dimension: string }>>
@@ -26,14 +30,16 @@ export interface ContractDeclaration<S> {
 	readonly displayName?: string
 	/** Message kind → locale → template; `buildArtifact` refuses an unknown kind or locale and a bad template. */
 	readonly mail?: Readonly<Record<string, Readonly<Record<string, MailTemplate>>>>
-	/** The actions that manage and list the application's own people. */
-	readonly members?: { readonly manage: string; readonly list: string }
+	/** The actions that manage and list the application's own people, and the one that signs one of them out everywhere. */
+	readonly members?: { readonly manage: string; readonly list: string; readonly signOut?: string }
 	/** `'labels'` only; `buildArtifact` refuses another value, and refuses it without `members`. */
 	readonly directory?: string
 	/** The identification page of a terminal; `buildArtifact` refuses a path a public SPA mount does not serve. */
 	readonly terminal?: { readonly identify: string }
 	/** `true`: the application notifies people through Web Push (ADR-0088); `buildArtifact` refuses another value. */
 	readonly notifications?: unknown
+	/** `true`: an open page learns of a change over a live connection (ADR-0105); `buildArtifact` refuses another value. */
+	readonly realtime?: unknown
 	/** `'owned'`: the application owns its database (ADR-0098); `buildArtifact` refuses another value. */
 	readonly database?: unknown
 }
@@ -59,7 +65,7 @@ export interface BuilderFields {
 }
 
 export const BUILDER_FIELDS: Readonly<Record<Builder, BuilderFields>> = {
-	procedure: { options: ['input', 'output', 'access', 'actions', 'admission', 'limits', 'http'], owned: ['~kind', 'type'] },
+	procedure: { options: ['input', 'output', 'access', 'actions', 'admission', 'limits', 'http', 'session'], owned: ['~kind', 'type'] },
 	rpc: { options: ['callers'], owned: ['kind', 'prefix', 'procedures'] },
 	link: { options: ['spa', 'dimension', 'grants', 'issuedBy', 'maxDays', 'procedures'], owned: ['kind', 'prefix'] },
 	spa: { options: ['dir', 'access', 'browserConfig'], owned: ['kind', 'prefix'] },
@@ -95,15 +101,18 @@ export const DECLARED_FIELDS = [
 	'egress',
 	'clientCertificates',
 	'services',
+	'signsOut',
 ] as const
 
 /**
- * A kit procedure's fields that only the runtime reads, never the artifact: `caller: false` opts out of `ctx.caller`,
- * which reads the application's own row and decides nothing the proxy or Control sees.
+ * A procedure's fields that only the staged kit takes, so `defineContract` refuses them as unknown. `mcp` declares a tool
+ * (ADR-0109). Only the runtime reads the other two, never the artifact: `caller: false` opts out of `ctx.caller`, which
+ * reads the application's own row and decides nothing the proxy or Control sees, and `live` says which tables a page waits
+ * for (ADR-0106), while the table policies alone say whether its reader may hear of them.
  */
-export const RUNTIME_PROCEDURE_FIELDS = ['caller'] as const
+export const RUNTIME_PROCEDURE_FIELDS = ['caller', 'live', 'mcp'] as const
 
-/** The keys of a kit site's `options` that are neither `builder`'s option fields nor a declared or runtime field. */
+/** The keys of a kit site's `options` that are neither `builder`'s option fields nor fields of the kit. */
 export function kitUnknownOptions(options: object, builder: Builder): string[] {
 	return unknownOptions(options, builder).filter((key) =>
 		!DECLARED_FIELDS.some((field) => field === key) && !(builder === 'procedure' && RUNTIME_PROCEDURE_FIELDS.some((field) => field === key))
@@ -111,8 +120,8 @@ export function kitUnknownOptions(options: object, builder: Builder): string[] {
 }
 
 /**
- * The reach a site of the staged kit declares, as written (`sql`, `unscoped`, `connect`, `issues`, `mailer`, `memberChanges`, `kicks`, `binds`, `signs`, `egress`,
- * `clientCertificates`, `services`): only the fields
+ * The reach a site of the staged kit declares, as written (`sql`, `unscoped`, `connect`, `issues`, `mailer`,
+ * `memberChanges`, `kicks`, `binds`, `signs`, `egress`, `clientCertificates`, `services`, `signsOut`): only the fields
  * its options carry. Unchecked here: the static reader copies what the source holds, and `buildArtifact` parses it.
  */
 export interface DeclaredDeclaration {
@@ -128,6 +137,7 @@ export interface DeclaredDeclaration {
 	readonly egress?: unknown
 	readonly clientCertificates?: unknown
 	readonly services?: unknown
+	readonly signsOut?: unknown
 }
 
 /** The declared fields of a kit site's options, each one only when the options carry it. */
@@ -145,6 +155,7 @@ export function declaredOf(options: DeclaredDeclaration): DeclaredDeclaration {
 		...(options.egress === undefined ? {} : { egress: options.egress }),
 		...(options.clientCertificates === undefined ? {} : { clientCertificates: options.clientCertificates }),
 		...(options.services === undefined ? {} : { services: options.services }),
+		...(options.signsOut === undefined ? {} : { signsOut: options.signsOut }),
 	}
 }
 
@@ -239,6 +250,10 @@ export interface ProcedureDeclaration<S, Access = AccessDeclaration> extends Opt
 	readonly limits?: unknown
 	/** `{ method?, query?, body?, cache? }`, as written; `buildArtifact` checks the HTTP shape's rules. */
 	readonly http?: unknown
+	/** `{ name, description, destructive?, idempotent? }`, as written; `buildArtifact` checks it (ADR-0109). */
+	readonly mcp?: unknown
+	/** `'live'`: only the session of a person signed in to a browser reaches it (ADR-0104); `buildArtifact` refuses another value. */
+	readonly session?: unknown
 	/** What a procedure of the staged kit declares off the paved road; a `defineContract` procedure has none. */
 	readonly declared?: unknown
 	/**
@@ -248,6 +263,8 @@ export interface ProcedureDeclaration<S, Access = AccessDeclaration> extends Opt
 	readonly attachment?: AttachmentDeclaration
 	/** Set by `describeContract` when the output is a `redirect()`: the procedure answers a redirect to `{ to }`. */
 	readonly redirect?: RedirectDeclaration
+	/** Set by `describeContract` for a procedure with `mcp` whose output holds `untrusted()` texts: where they lie. */
+	readonly untrusted?: UntrustedMarks
 }
 
 /** The origins a `redirect()` output lists, as written; `buildArtifact` checks each. */

@@ -208,15 +208,18 @@ export const app = defineApp(vocabulary, tables, {
 })
 ```
 
-Every procedure of a group that names callers then reads the person's row before the access form, so a refused person
-never makes IAM create a scope, and so before the handler. It reads in the request's transaction, as an unscoped read
-of `table` where `principal` is the token's principal id, with the columns of the table's read action. No row is a 403
-with `missing`; a row that meets a `refuse` rule (`equals` or `not` a value; the first that matches) is a 403 with its
-message; two rows are a 500. The handler reads the row as `ctx.caller`; a file column of it is a reference the request
-may serve and open, as one read through `ctx.db` is. A `machine` caller of a group that admits one gets `ctx.caller === null`. A procedure that must run
-without a row, such as the one that binds an account to its row, declares `caller: false`; a public, link or export
-procedure, a job and a webhook read none. Nothing of it reaches the contract artifact or the proxy: it is the
-application's own authorization, like `.require()`.
+Every procedure of a group that names callers then reads the person's row before the handler. It reads in the request's
+transaction, as an unscoped read of `table` where `principal` is the token's principal id, with the columns of the
+table's read action. The access form is decided before that, while no transaction is open, so deciding access never holds
+one connection while it waits for another. The row's refusal answers first all the same: a refused person gets its 403
+whether the object exists or not. Only a `creates` form waits for the row, so a refused person never makes IAM create a
+scope. No row is a 403 with `missing`; a row that meets a `refuse` rule (`equals` or `not` a value; the first that
+matches) is a 403 with its message; two rows are a 500. A person archived after the read is still served that request,
+and refused at the next. The handler reads the row as `ctx.caller`; a file column of it is a reference the request may
+serve and open, as one read through `ctx.db` is. A `machine` caller of a group that admits one gets
+`ctx.caller === null`. A procedure that must run without a row, such as the one that binds an account to its row,
+declares `caller: false`; a public, link or export procedure, a job and a webhook read none. Nothing of it reaches the
+contract artifact or the proxy: it is the application's own authorization, like `.require()`.
 
 The token a contract application receives is at most `MAX_APPLICATION_TOKEN_BYTES` (24 KiB). On a bearer request it
 arrives twice, in `X-Fabrika-Token` and in `Authorization`. On Zerops the platform's start script runs the application's
@@ -293,8 +296,8 @@ manifest that still declares `gates`.
 
 - `contractProxyTable(artifact)` (`@fabrika/proxy-core/manifest`) emits every endpoint row's
   rules — kind, method, path, callers, requirement, admission and, only where declared, its cross-origin form
-  (`crossOrigin`), its file-response profile (`response: 'file'`, or `'inline-file'` for an inline kind) and its
-  `cache` — with its delegation and
+  (`crossOrigin`), its file-response profile (`response: 'file'`, or `'inline-file'` for an inline kind), its
+  `cache` and the live session it needs (`session: 'live'`) — with its delegation and
   `requirementDigest`, the reserved prefixes, and the contract digest as `snapshot`. A field absent unless declared
   keeps the digest of every row without it, and an older proxy's strict parser refuses a row that carries one. The
   proxy selects one endpoint per request with `planEndpoint` and decides there
@@ -344,7 +347,9 @@ in a launcher: handed `FABRIKA_APP_DATABASE_URL`, `serveContract` and `runContra
 run the same command again with `FABRIKA_APP_RUNTIME_DATABASE_URL` in its place, so the application's process never
 holds the provisioning credential. Each process opens at most `FABRIKA_APP_DATABASE_CONNECTIONS` connections (10
 without it), which a Zerops deploy sizes from the database's connection limit
-([ADR-0043](../decisions/0043-validate-and-render-one-zerops-descriptor-meaning.md));
+([ADR-0043](../decisions/0043-validate-and-render-one-zerops-descriptor-meaning.md)). With `realtime`, two of them are
+the live line's, and a process with fewer than four has no hub
+([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md));
 `boot` binds the layer to it and to its runtime's capability authority, once, and keeps the locator the
 bind answers; the application receives neither. Only an object `scoped` created is bound.
 Without a connection,
@@ -417,8 +422,8 @@ Per request, in this order:
    charged whatever follows (429);
 9. read the body within `limits.maxBytes` (413) and its deadline (408), parse it strictly (400), verify each
    signed token in it as it is parsed ([Signed tokens](#signed-tokens)), stage its file parts
-   ([Stored files](#stored-files)), read the caller's row (403 when it refuses the person;
-   [The caller's row](#the-callers-row)), run the access form, remove the `from` field, call the handler, project the output
+   ([Stored files](#stored-files)), run the access form, read the caller's row (403 when it refuses the person, before
+   any refusal of the access form; with `creates` the row comes first; [The caller's row](#the-callers-row)), remove the `from` field, call the handler, project the output
    through its schema (a union through its first branch that accepts the value), answer `{ result }`. The handler's
    `ctx.signal` aborts when the client leaves or `limits.timeoutMs` passed, counted from the last body byte. A
    `file('<kind>')` output answers the stored file the handler returned, and a `redirect()` output answers its target
@@ -467,8 +472,8 @@ row alone. A file column with its own read action follows the column rule above.
 layer's `wrong_action` refusal answers 403 when the caller holds only some of the listed actions, because a holder of
 more might have been allowed; a caller holding every listed action gets a 500, since no caller could be allowed and the
 fault is the handler's code, and so is it outside `anyOf`. An insert under several
-held actions with a `when` that follows a foreign key is refused (`unenforceable`), `ctx.sql.scope` is refused when a
-held action has a `when`, and a claim or a join needs a capability of one action. The types allow an operation one
+held actions with a `when` that follows a foreign key is refused (`unenforceable`), `ctx.sql.scope` is refused on a
+`sql: 'write'` site when a held action has a `when`, and a claim or a join needs a capability of one action. The types allow an operation one
 listed action allows, and show a column with its own read actions only when every listed action is one of them and
 none has a `when` (every set of them a caller may hold then reads it at run time); otherwise they hide it; `ctx.app.action` is unavailable (read
 `ctx.app.actions` or `ctx.holds`), and at runtime it throws on a capability of several actions. An
@@ -502,7 +507,8 @@ Errors share one envelope, `{ error: { type, message, issues? } }`: 400, 401, 40
 with no metadata; the server log gets one short line without the error object.
 Every response carries the header policy of ADR-0022, and the proxy sets it again on the way out,
 replacing whatever the application sent (`@fabrika/proxy-core/headers` is the one definition). Both drop a
-report-only CSP, `Report-To`, `Reporting-Endpoints` and `NEL`; the proxy strips every header of a `1xx`.
+report-only CSP, `Report-To`, `Reporting-Endpoints` and `NEL`; the proxy strips every header of a `1xx`,
+except the handshake's own on the `101` of a live connection ([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)).
 
 ### On Cloudflare
 
@@ -687,8 +693,8 @@ names the same fix at runtime.
 - **`insert(values, { onConflict: { columns, do } })`** writes idempotently on every insert handle: `columns` name a
   unique index the migrations create (the checker's `on-conflict-index` verifies it), `'nothing'` needs the insert
   action and writes nothing on a conflict, and `'update'` also needs the update action and updates the table's update
-  columns in the same transaction, within the insert's own containment. It answers whether the row was inserted
-  (`{ inserted }`).
+  columns in the same transaction, within the insert's own containment and under the conditions of an update of that
+  row, relations included. A stored row outside them is a 409. It answers whether the row was inserted (`{ inserted }`).
 
 - **A capability reads its own target.** A `Ref` of any action the table names reads its row and the rows of its
   subtree; every column that declares a read action other than exactly the capability's is left out of the
@@ -770,8 +776,9 @@ names the same fix at runtime.
 - **`fromRow(Schema, row)`** (`@fabrika/app`) turns a row into an output object: snake_case columns become the
   schema's camelCase fields, a `Date` its ISO text, an undeclared column is dropped, and the schema parses the rest,
   so a literal-string field the row types as text is checked.
-- **A statement the database refuses** throws `DatabaseError` with its SQLSTATE only: the driver's message and detail,
-  which can quote the failing row and its hidden columns, never leave the data layer.
+- **A statement the database refuses** throws `DatabaseError` with its SQLSTATE: the Postgres driver's message and detail,
+  which can quote the failing row and its hidden columns, never leave the data layer. On SQLite the error also carries
+  SQLite's result code (`sqliteCode`) and, where it quotes no value, its message (`sqliteMessage`).
 - **Errors come from `@fabrika/app`** (`ConflictError`, `NotFoundError`, `BadRequestError`). `@fabrika/db`'s own
   `ConflictError` and `NotFoundError` stay internal and answer 409 and 404 by name, and its `QueryRefusedError`
   `list_cursor` answers 400 `list_cursor`.
@@ -783,7 +790,7 @@ loses them. It commits after the handler returned, its output passed validation 
 encoded; a throw, a refused output, a file over its limit, a cancelled request or a statement the database refused
 rolls it back, and nothing the handler wrote is kept. A request handler's `ctx.signal` aborts when the client leaves
 or the handler runs past its `limits.timeoutMs` (10 s by default, at most 60 s, counted from the last body byte); its
-transaction then cannot commit (`request_cancelled`). An endpoint calls no
+transaction then cannot commit (`request_cancelled`), except a webhook delivery's (below). An endpoint calls no
 outside service: it records an outbox row in its transaction and a job makes the call, because a call does not roll
 back. A call that is the request's whole purpose lives in a `{ member: true }` endpoint, which takes
 `ctx.signal`. No endpoint sends
@@ -799,7 +806,13 @@ work first and the external call after. `ctx.sql` (`sql: 'read' | 'write'`) runs
   `ctx.sql` has no scope predicate of its own: `${ctx.sql.scope(capability, table, { alias, use })}` interpolates the
   capability's whole predicate on that table, as the handles apply it — a `Ref`'s object and every link of its chain,
   a `Within`'s values, its container grants on their own columns, every row for `all`, none when empty, an `app`
-  capability's every row — with each value a bound parameter. `use` states what the statement does with the table:
+  capability's every row — with each value a bound parameter. A read held through more than the table's own columns (a
+  relation, an access view, a member reveal, a secondary path, a view's parent row) or under an action's `when` renders
+  the predicate `ctx.db` lists by: subqueries that name their tables with the schema, so no alias or CTE of the statement
+  stands in for one. All fragments of one statement judge an expiry by one clock. Only a `sql: 'read'` site renders such
+  a read; a `'write'` site is refused it (`unenforceable`), because its statement never names a table that hands out
+  access. A `Within` whose node a `memberReveals` row also reveals is not refused there and leaves the revealed rows
+  out. `use` states what the statement does with the table:
   `'read'` (the default), `'update'` or `'delete'`. `scope` checks it against the capability's action when the
   fragment is built, before anything is sent: a write use needs a `'write'` site and the operation's own action from
   the table's policy (for `'update'` a column's own write action too, as a handle's `update` takes one), and an `app`
@@ -839,7 +852,11 @@ work first and the external call after. `ctx.sql` (`sql: 'read' | 'write'`) runs
   handler's time limit plus 30 s); the handler's transaction completes the claim right before it commits. A handler
   that throws rolls its transaction back and gives the claim back, so the provider's redelivery runs it again from
   nothing. A claim whose lease passed without completion (a process that died before its commit) is taken over by the
-  next redelivery; a completion that a takeover fenced out commits nothing (`webhook_claim_lost`).
+  next redelivery, and one that arrives before gets 503 with `Retry-After`. A delivery commits also past its
+  `limits.timeoutMs` or after the sender left: a rollback would only make the provider send the same slow work again. Its
+  `ctx.signal` aborts on the time limit alone, and a handler that stops on it with work left throws. Two bounds stay: the
+  idle limit of a transaction (30 s), and the claim's lease, since a completion that a takeover fenced out commits
+  nothing (`webhook_claim_lost`).
 - **A job reads outside its transaction and writes inside it.** `ctx.db` of a job attempt reads, each statement on its
   own; every write and `tx.sql` runs in `ctx.transaction((tx) => …)`, fenced by the attempt's lease. An attempt
   retries, so its writes are idempotent. There is no `ctx.jobs.enqueue`: work for later is a row a run claims
@@ -899,7 +916,9 @@ deal_attachments: {
   order mark and white space, so a feed in another encoding is refused. The name is cut at 255
   code points and loses its control characters. A `scan: true` kind refuses an empty file (400 `empty`). `put` exists
   in a mutation, a job, a public mutation and a webhook, never in a query; it works inside a transaction too, and its
-  connection counts against the pool. A job puts a large file before its transaction, so the upload holds no row lock.
+  connection counts against the pool: a handler that puts after its first statement, or under a declared `caller`, whose
+  row opened the transaction, holds two connections while the file's rows are written. A job puts a large file before
+  its transaction, so the upload holds no row lock.
   After a known rollback the request deletes what it staged and nothing claimed; after an uncertain outcome (a lost
   commit answer, a crash) it deletes nothing, and the sweep decides.
 - **Writing a column.** A file column takes exactly four values: an incoming file of this request's input, a file a
@@ -923,7 +942,11 @@ deal_attachments: {
   returns the reference, never a `Response`, and a file of another kind is a 500. Every byte consumer (a file answer,
   `open`, a mail attachment) reads only a reference the request holds and may read, and only a `live` file, by its
   scanned object version: a `pending` or `quarantined` file is 409 `file_not_ready`, a `rejected` one 409
-  `file_rejected`, and one the sweep deleted since the read 404. Downloads always go through the application: there
+  `file_rejected`, and one the sweep deleted since the read 404. The state is read in the transaction the request holds,
+  or in a job's `ctx.transaction` through `tx.files`, so a file it just wrote into a column is `live` to it already,
+  unless its kind scans. A job's `ctx.files` and the attachments of its `ctx.mail` read on a connection of their own,
+  like its `ctx.db`: inside `ctx.transaction` that is a second one.
+  Downloads always go through the application: there
   are no presigned URLs.
 - **The file treatment** is on every answer of a row with the file-response profile (`response: 'file'` or
   `'inline-file'`), its denials
@@ -984,7 +1007,11 @@ deal_attachments: {
     staged ones — counts a try: the file waits one minute, doubled per try up to an hour, is then scanned
     alone, and is rejected after five tries. Missing, damaged or stale (older than three days) signatures and a
     missing scanner count no try. Neither does a scanner that was killed (`scanner_killed`, usually for memory): its
-    files wait a minute, then an hour after each further kill, are scanned alone, and are never rejected for it.
+    files wait a minute, then an hour after each further kill, are scanned alone, and are never rejected for it. A
+    scan that could not write its temporary files, on a full disk for example (`temporary_files_failed`), is treated
+    the same way, because `clamscan` may then answer OK for files it did not read in full. The scan recognizes this by
+    ClamAV's error output. ClamAV reports nothing when it runs out of inodes in some parsers, so keep free inodes in
+    the application's temporary directory.
     Every outcome is reported to Operations under a fixed code.
   - **A byte consumer reads only the scanned version**: one conditional read (`If-Match` on the recorded
     ETag) answers the bytes, so a replaced object answers 409 without a byte, and the file is quarantined
@@ -1128,6 +1155,20 @@ request the schema cannot express); an IAM that cannot be asked is 503.
   only links it issued. The job is app-wide for that mount: the link is bound to one object,
   the job is not. A webhook issues nothing. The `url` is a path: the job prepends the
   application's public origin from its own configuration before it e-mails the link.
+- **Signing a person out** ([ADR-0104](../decisions/0104-an-endpoint-may-need-a-live-browser-session.md) §6). A mutation
+  with `session: 'live'` that declares `signsOut: 'self'` gets `ctx.signOuts.start()`; one that declares
+  `signsOut: 'members'`, under the vocabulary's `members.signOut` held `app: true`, gets `start({ principalId })` for a
+  person holding a role of the application (404 for anybody else). IAM ends every session of the person in the
+  installation and the agents working for them; their own keys stay. `start` records the request in
+  `fabrika_sign_outs` with the handler's transaction, waits two seconds for IAM and answers
+  `{ requestId, state: 'confirmed', confirmedAt }` or `{ requestId, state: 'pending' }`; a refusal is thrown. A cron job
+  that declares `signsOut: 'finish'`, which such a contract must have, gets `ctx.signOuts.finish(requestId)`: the
+  same two answers or `{ state: 'refused', reason }` (`not_allowed`, `not_a_member`, `expired` after seven days,
+  `unknown_request`). A decided request answers what was decided and ends nothing again, and one asked before a later
+  sign-out of the same person answers that one's time. The contract refuses such a job where no mutation starts a
+  sign-out. `confirmedAt` is unix seconds by IAM's clock; the proxy may serve a token it holds for up to 30 seconds longer. After a timeout the job
+  finds out what IAM did: the request may have been carried out and only its answer lost. On Cloudflare the two seconds
+  are spent inside the object's transaction, so the environment waits with the person who clicked.
 - **A terminal** ([ADR-0067](../decisions/0067-a-terminal-signs-a-person-in-on-an-application-s-word.md)). A
   vocabulary that declares `terminal: { identify: '/path' }` names its identification page: an absolute path that a
   public SPA mount serves, where IAM sends an enrolled terminal's browser with `?identification=<id>`. Its RPC and
@@ -1443,6 +1484,200 @@ A mutation (of an RPC, link or public procedure), a webhook or a cron job declar
   `declared[<site>].kicks`, absent unless declared. The approval shows a new edge; from a public procedure it widens
   with closer review, because anyone who calls it then decides when the job runs.
 
+## An open page that keeps up
+
+A contract with `realtime: true` in its vocabulary gives the pages of its signed-in SPAs a live connection
+([ADR-0105](../decisions/0105-an-open-page-learns-of-a-change-over-a-live-connection.md)). It adds two rows under
+`/__fabrika/live`, decided by the proxy as every other row, and one key per environment, which Control keeps. A contract
+without it compiles to the artifact and the digest it had, and its sites have no `ctx.live`.
+
+The connection says that something changed, never what. It ends within 70 s of the session it lives on, and at once with
+`ctx.live.close(person, { connection }?)`, which every site that writes has and which takes effect with the commit:
+
+- It ends what the proxy admitted up to the commit, and nothing the person opened later, however late or often the hub is
+  told. Two machines tell the two times, so the 5 s after the commit count as before it: whoever may still come in gets a
+  connection again after that.
+- After the end of a connection or of what it was granted, the page hears at most that something changed, from a message
+  the hub began to handle before that end. After a `close` it hears nothing more.
+- The answer waits for it, for two seconds at most, and nobody hears of what the site changed before that.
+- When the hub cannot be told, the write stands, the log says `live_publish_failed`, and the 70 s apply. Nobody is told of
+  any change until the hub took the end, which every later write and renewal tries again; the pages refresh as their grants
+  run out. For a single connection the log says `live_close_failed` and nobody tries again. The 70 s apply too when the
+  clock of the process that closes is too far behind the hub's. When it is far ahead, the person gets no connection until
+  then. The log says `live_clocks_apart` for a clock, also the proxy's, that is more than 30 s off.
+- A person holds at most 20 connections in one hub. One more closes the one the proxy admitted first.
+
+On Bun with Postgres the processes of an environment tell each other over one database client each, which holds two of the
+process's connections. While a process does not hear the others it serves no live connection and says why once:
+`live_line_down`, or `live_line_stuck` when its client could not be closed and it therefore opens no other. Its pages
+refresh by the clock until then. All of them hear of ends and changes in one order, so nothing told after an end reaches
+the person. A change whose look for ends began before the end was committed may still be on its way to another process when
+the answer is given.
+
+### What is written down of a change
+
+With `realtime`, triggers write what changed into `fabrika_live_changes`, whoever the writer is
+([ADR-0106](../decisions/0106-a-change-is-told-only-to-whoever-reads-all-of-it.md)). They are worked out of the table
+policies (`tables.*.live` in the contract's artifact), so an application declares nothing. A row there is a transaction
+and a _topic_, such as `notes@project/o1/p1`: something of `notes` in that project changed.
+
+- A topic carries what one right reads. The rows of an action with a condition, the rows a relation narrows and the columns
+  with a read action of their own have topics of their own names, so a change that only some readers may see is not told
+  to the others.
+- `live` of a table's policy: `{ ignore: ['<column>'] }` for columns whose change is no news,
+  `{ person: '<column>' }` for rows that concern one person, `false` for a table nobody hears of,
+  `{ published: { when: { … }, columns: ['<column>'] } }` for what the application shows of the table to people who may
+  not read it, and `{ readers: ['<relation>'] }` for rows that an access view lists.
+- For `readers` the trigger marks the row, `notes%member=<nodes>/<key>`, and the view is asked who reads it once the transaction is
+  committed, so a slow or failing view holds up no write. Where a transaction marked more than 100 rows for one view or
+  wrote 1,000 topics, or the view answers with more than 1,000 pairs of a row and a reader, none of them is told and
+  their pages ask by the clock.
+- The triggers follow the contract, not the migrations: `fabrika db migrate` and the deploy of a Postgres environment on
+  Cloudflare put them in place after the last migration, and a Durable Object when it boots. The log then says
+  `live triggers brought to the contract: <tables>`, and nothing where nothing differed. The object names
+  under `fabrika_live_` are theirs. Another trigger or trigger function found there is dropped and named in the log; a
+  table, a view or anything else stops the deploy with `live_triggers_foreign`. A test kit puts them in place in the
+  database `testDatabase` opened, before its first call.
+- What nobody told within 5 s, because the process died or the hub was away, the next write or renewal of any process
+  tells. After ten minutes it is deleted, whether or not anything can be told, but for whose access ended.
+- The views of `readers` are asked by one round at a time in a process, after the rest was told and for two seconds each at
+  most. A view that fails or takes longer is not asked again: the log says `live_readers_failed`, and its readers' pages
+  find out by the clock.
+- **A deploy that migrates, or changes a trigger, closes every live connection.** Nobody knows whose access a migration took
+  away, so everybody's grants end with it. The pages keep what they show, connect again after 5 to 8 s and read. The release
+  that still serves tells of no change from then on, and its pages refresh by the clock until they load the next one. After
+  a rollback the same happens in the other direction.
+- **Restored a Postgres database yourself? Write down that everybody's access ended**, before the application serves again:
+  `INSERT INTO fabrika_live_changes (tx, topic) VALUES (pg_current_xact_id(), '-*')`, in the application's schema. The rows
+  are of another time and no trigger says so, while a hub that went on running remembers the time before. Without it a page
+  may hear, for up to five minutes, that something changed where its person may no longer look. A restore or an import on
+  Cloudflare's SQLite writes it itself when the object opens.
+- **An application tells of a change only while the triggers in its database are those of its own deploy.** On Cloudflare
+  with Postgres the deploy names them in `FABRIKA_LIVE_TRIGGERS`, elsewhere the application puts them in place itself. When
+  others have stood for ten minutes, the log says `live_triggers_not_ours`, and Operations gets a `LiveTriggersNotOurs`
+  issue, once an hour from each process. Writes work, and the pages refresh by the clock. The reason is in the message and
+  in the tag `why`:
+  - `none`: no deploy put any there. Deploy again with a platform that knows `realtime`.
+  - `unfinished`: the last deploy took them away and put none back. Either it failed, and its log says where: deploy again.
+    Or it went back to a version whose triggers the tables no longer fit, and its log says
+    `no live triggers, since a later release changed what they read`: that lasts until a version that fits them is deployed.
+  - `other`: they are of another deploy. An old process is left, or the last deploy ended before it started the new version.
+  - `form`: the platform and the application are of releases that write changes down differently. Update the older one.
+- A migration writes no change down, and one that drops or retypes a column so that a trigger could not run drops the table's
+  live triggers with it. They are back after the last migration. What is written in between is told to nobody.
+- The triggers run with the rights of whoever writes; only for rows that a foreign key deletes or changes in its turn they
+  run as the owner of the table, since Postgres 18. `permission denied for table fabrika_live_changes` on a write means a
+  role made by hand that holds a right to a live table alone; it needs `GRANT SELECT, INSERT ON fabrika_live_changes` as
+  well. With it the role sees the names of the rows that others changed, may tell of a change or of an end of somebody's
+  access that was none, whose page then connects once more, and may keep its own writes from being told
+  (`fabrika.live_off`). The runtime role has both grants and could do all of that before.
+- A deploy that would leave a live table without triggers fails before it changes any: with `live_triggers_missing`, which
+  names what the database lacks, usually a column that a migration dropped and the policy still reads, or with
+  `live_triggers_unfit`, where a condition of the policy compares a column with what its type does not take. Only after a
+  rollback, when the database is ahead of the release, is the table left without them, and the log says
+  `no live triggers, since a later release changed what they read`.
+- A release whose contract is missing or does not read is not migrated over a database that has live triggers (`live_triggers_unread`):
+  nothing would say which ones to leave.
+
+### What an answer says of its own freshness
+
+The answer of a query brings its page a grant to hear of changes, beside `result`: `{ result, live }`. Only a person's
+request that carries `Fabrika-Connection` gets it, with the name of its page's connection or `-` before there is one. Any
+other answer is what it is without `realtime`, to the byte, and so are an error, a file, and the answers of a mutation, an
+agent, a share link and an export.
+
+| `live`  | What it says                                                                                             |
+| ------- | -------------------------------------------------------------------------------------------------------- |
+| `grant` | Goes into a `sub` or a `resume` frame as it is. It names no table, no id and no reason                   |
+| `for`   | How long it holds, in milliseconds from now: five minutes at most, and no longer than the person's token |
+| `ends`  | What the page shows is the person's only until then: drop it, and then ask again                         |
+| `poll`  | Not every change is told: ask by the clock as well. Without a `grant` the clock is all there is          |
+
+- The tables come from what the query read through its own handles, and which of their changes may be told from the
+  capability it read by. An endpoint declares `live` only for what the handles do not see:
+  `live: { reads: ['notes', 'notes.published'] }` beside `ctx.sql`, a view or a service, and `live: false` for a page that
+  the clock is enough for. A query that people call and that declares `sql` says one of the two, or the application does not
+  start (`live_reads_missing`). `reads` widens nothing: the capability still says which rows of `notes` are told. It settles
+  the tables it names, a view and a service: an unscoped read of another table is asked by the clock, and so are another
+  application (`connect`), an address outside (`egress`) and a file that waits for its scan. An endpoint
+  with `ctx.caller` reads that row too: from a view, or from a table that says `live: false`, it is asked by the clock,
+  unless `live.reads` names the tables. One that asks IAM for members is asked by the clock whatever it declares.
+- `ctx.live.until(date)` ends the answer at a time the query knows. `ctx.live.nodes('project', ids)` narrows it to the
+  nodes it read, those of every call together; one the caller reads nothing at has the page ask by the clock, whether there
+  is such a node or not. A person from outside, to whom a query without a target shows
+  `<table>.published`, is told of these alone, or of those their capability names.
+- An answer is granted 500 topics at most. Thirty projects over five tables are some 180. A person who reaches more than 500
+  nodes, or an answer of more topics, hears only of access gained, and the page asks by the clock. Five minutes, the
+  person's token, the end of a relation it took to ask (`confers.expires`) and `ctx.live.until` end it.
+- **A query that is not live all the way** is asked by the clock too. The test kit prints each one with the table and the
+  reason, once for a run, and keeps them in `kit.live.polls`. One that reads at too many places fails there with
+  `live_scope_too_wide`.
+- **Of a change of many rows the page of one hears through all of them:** where a transaction changed more than 200 tasks of
+  a project, each of them is told as `tasks@task/<org>/<project>/~`, which is granted to whoever may read all tasks there
+  (`LIVE_MANY`, `manyOf` of `@fabrika/db`). The page of somebody who may read a single one reads when its grant ends. One
+  transaction tells 10,000 topics at most (`LIVE_MOST`), and what lies deepest is left out first.
+- The question what may be told is asked after the query's transaction, and never fails the query: the log says
+  `live_answer_failed`, and the page asks by the clock. It may take two seconds, and after one that took longer nobody asks
+  for five. So the page does without a grant while the triggers in the database are not
+  this release's, or were put there while the query ran.
+
+### In the page
+
+`<prefix>/__fabrika-config.json` of such a mount carries `live`: `"socket"` where the environment runs a hub, `"poll"`
+where it does not (AWS, Azure, Google Cloud, a database with too few connections, an older deploy). `FabrikaProvider`
+(`src/client/live.ts`) then:
+
+- reads what nobody would tell it of again every 15 s while it is visible, and at once when it becomes visible or the
+  network returns: every query without a connection, and with one those whose answer says `poll` or whose grant is about to
+  end. A view changes only when the answer does;
+- with `"socket"`, shows the hub the grant of each answer and reads a query again when one of its topics changed
+  (`src/client/live-reads.ts`): within 0.1 s, one query at most once a second, and once more where the change came while a
+  request was under way. What the page changed itself comes back marked with its own connection; it reads nothing for it
+  that the store read after the write anyway. An answer that says `ends` is dropped at that time, and until a new one is there in full, that
+  end counts. So it does for data that `keepPrevious` leaves on the screen;
+- with `"socket"`, holds one connection. The hub asks it to renew, and the page answers with a request to the proxy.
+  Refused, it drops everything it read and asks again, which offers the sign-in. Closed by the application, it does the
+  same and connects again after the 5 s above. A connection that fails is tried again within 3 s, then after about 5, 15,
+  30 and 60 s. Once it is back the page shows its grants again, and the hub says what changed since each was read; a person
+  from outside is not told that something did, so their page reads. A WebSocket that a network blocks leaves the page with the clock;
+- reads the caller document (`<prefix>/__fabrika-me.json`) again when a connection or the person comes back, and before
+  each round of the clock while there is no connection. Is it another person's, everything the page read goes before
+  anything of theirs is shown. A page that looks at an open connection hears it from the renewal. A grant names its person
+  too, so an answer to another one than the answers before empties the page by itself. That is never a check: the page only
+  drops by it. Without a connection there are no grants, so what a page asks for between two rounds, or while the caller
+  document does not answer, may stand beside what the person before read, for 15 s or until it answers. The document has no
+  id: a person is their mailbox and name, and who is renamed reads everything anew;
+- answers `useLiveStatus()`: the state, `syncedAt` (what the page shows is no older), whether a newer release is deployed,
+  and the connection's id.
+
+An application whose page keeps what it read in a store of its own starts the same with `connectLive` of
+`@fabrika/app/client` (`src/client/connect-live.ts`), without React:
+
+```ts
+const live = connectLive({
+	spa: '/', // the prefix of the mount
+	refresh: async (again, due) =>
+		await store.readAgain({ alsoUnauthenticated: again, only: due }),
+	wipe: () => store.dropAll(),
+	drop: (key) => store.drop(key), // one answer that is over; without it such an end wipes everything
+})
+const list = await api.tasks.list(input, live.reading('tasks')) // any name the store gives what it shows
+await api.tasks.close({ id }, live.writing())
+live.status // { state, syncedAt, newVersion, connection }: another object whenever something changed
+const unsubscribe = live.subscribe(() => render(live.status))
+live.stop()
+```
+
+`refresh` reads again what the page shows, of it only the keys for which `due(key)` is true, and answers whether all of it
+was answered; a rejection counts as not. A query without `reading` is read by the clock. `live.reading(key, { more: true })`
+is for the next page of a list under one key. `drop(key)` drops one answer that ended and asks for it again. `wipe`
+drops everything the page read, because the person may read none of it any more, and asks again for what it shows; the
+store must also drop the answer to a request it sent before. A round of `refresh` that takes longer than a minute does
+not hold back the next one, so an older answer may come after a newer one, and the store must keep the newer. The rows
+it hands to a form may change while somebody types: the form keeps its text and saves over the version it began with.
+What `wipe` throws is reported as an uncaught error, and the connection goes on. A page that has a `FabrikaProvider` too
+gives it `live={false}`, or it holds two connections.
+
 ## Repeated requests
 
 A mutation whose request carries `Idempotency-Key` is answered from a receipt when it is repeated
@@ -1471,6 +1706,94 @@ A mutation whose request carries `Idempotency-Key` is answered from a receipt wh
 - **Retention.** Each receipt write deletes up to 32 receipts older than 7 days; a receipt that still exists answers.
 - `request-receipts.test.ts` (`@fabrika/app`) holds each rule with its negative control; the `@fabrika/db` test of the
   same name runs the statements on both dialects.
+
+## MCP tools
+
+A procedure of a group that admits `agent` may declare that it is a tool of an MCP client
+([ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)). The contract holds and checks the
+declaration, the approval shows it, and the proxy serves the tools of an environment that was told to.
+
+```ts
+get: r.query({
+	input: z.strictObject({ task: TaskId }),
+	output: z.strictObject({
+		id: TaskId,
+		brief: untrusted(z.string().max(4000), 'email'),
+	}),
+	access: { action: 'work.read', on: 'task', from: 'task' },
+	mcp: {
+		name: 'get_task',
+		description: 'Reads one task: its brief and its state.',
+	},
+})
+```
+
+- **`mcp`** holds the tool's `name` (3 to 64 lowercase letters, digits and `_`, a letter first, unique in the
+  application) and its `description` (1 to 1,024 characters, a line break allowed), which the model reads. Neither it nor
+  the names, values and checks of the input and the output hold an invisible character. A mutation also takes `destructive` (`true` without it) and `idempotent` (`false` without it); that a
+  query only reads follows from its kind.
+- **What is no tool.** The build refuses `mcp`, naming the procedure, on a group without `agent`, a public procedure, a
+  link, an export and `defineContract`; on a procedure that takes or answers a file, answers an attachment or a redirect,
+  takes a urlencoded body or reads `http.query`; on a query that declares `issues`; on one whose input is no object or has a
+  field `idempotency_key`; on a `GET` with a field that takes a value its URL gives back as another one, `null` of
+  `z.string().nullable()` for one; and on a
+  mutation whose output holds an `untrusted()` text or a `.default()`. It refuses a second tool of a name, a 65th tool, more than 256 KiB of
+  definitions, and an endpoint of the application that serves `/mcp` in any letter case. The page of the root SPA does not count: it answers
+  what nothing else claims.
+- **`untrusted(schema, source)`**, from `@fabrika/app/schema`, marks a text somebody outside wrote: `'email'`, `'call'`, `'chat'`, `'form'`, `'file'` or
+  `'web'`. It takes a `z.string()` or a string format of either `z`, and goes around each text, inside a list, an optional
+  value or a union. Write the checks inside it, `untrusted(z.string().max(200), 'email')`: the checker refuses a check after
+  the call, except on a const that holds the marked text (`Chat.max(200)`), where the mark stays. It changes no answer of the API, no shape and no export's
+  description. In a tool's result the text is `{ "untrusted": "email", "text": "…" }`, and the output schema says so under
+  `x-fabrika-untrusted`. Two options of a union that mark one place differently are labelled `mixed`, and a plain text of
+  one option is labelled where another option marks one; a record's mark covers each field of the other options.
+- **The artifact** holds the tools under `mcpTools`, by endpoint id: name, description, hints and the marks of the output.
+  It is absent without a tool, so every other contract keeps its digest. `mcpToolDefinitions` (`@fabrika/auth-core`)
+  derives what a client reads. The input schema checks structure, an enum, a number's range and a text's longest length; a
+  format, a pattern, a shortest length over 1 and a fractional step stand in the field's `description`, because clients
+  check them by other rules than the application, which checks them all. The output schema states structure only. An
+  answer that is no object stands under `result`. `idempotency_key` is offered where the application answers a repeat from
+  its receipt ([Repeated requests](#repeated-requests)); not where the answer may hold a list with an element left out or a
+  URL in a union.
+- **Where they are served.** An environment serves its tools once a person signed in to the console says so on the
+  application's Access page: `apps.environments.setMcp` with `access.approve` for the whole installation, `off` or `cli` (the
+  agents people approve for the command line), `app.env.mcp` in the audit log. No key, agent or approver of one application
+  sets it, and a deploy keeps it. Off is the default, and `/mcp` of an application that declares a tool then answers 404, to
+  a valid token too. Behind a namespace proxy the change republishes it; on Cloudflare a deploy started after
+  it carries it ([deployment namespaces](deployment-namespaces.md)). The proxies of AWS, Azure and GCP serve no tools yet, and
+  turning them on there is a 409. A local run (`composeLocalApplication`, `testKit`) always serves them.
+- **A call.** `POST /mcp` of the application's host is stateless Streamable HTTP in protocol versions `2025-11-25` and
+  `2026-07-28`, one JSON-RPC message in a request, with an agent's token as the bearer. The proxy answers it. A tool's
+  call becomes an ordinary request for its procedure and passes the decision every request passes, so the list shows what
+  the grant could call and the application checks the input. The application receives what the same request sent directly
+  would carry, plus `X-Fabrika-Via: mcp`, which a group that lists `agent` reads as `ctx.via` (`'mcp'` or `'http'`).
+- **A client** connects with `fabrika agent mcp <origin>`, a stdio server that relays to `/mcp` with the grant
+  `fabrika agent login` asked for ([the CLI](cli-device-grant.md#with-the-cli)), or sends the bearer itself.
+- **The key of a repeat.** The proxy takes `idempotency_key` out of the input and sends `Idempotency-Key: mcp-<digest>` of
+  the grant, the tool and the key. A request that comes no other way than before keeps the key it sent.
+- **What a call answers.** The answer as `structuredContent` and the same JSON as text. A tool that does not exist and one
+  outside the grant are both `-32602`, `unknown tool`, and a grant that is no longer valid is a 401 whatever the name. A 4xx of the application is a result with `isError`: its error's
+  type and message, or the fields its input schema refused and what is wrong with each by the schema's code, never its
+  message: one the application wrote may repeat the refused value. A 5xx, a redirect or no answer is `unavailable`, and a
+  mutation's says that the change may have been made. A procedure that answered nothing (an optional output) is a result
+  without a `result`. A refused credential is an HTTP 401 with the challenge, as on every other path.
+- **Limits.** The input of a call holds at most 256 KiB, its result 1 MiB with the labels counted, and a call waits 120 s; past
+  either size the tool's error says to ask for less. A message over 1 MiB is a 413. A grant sends at most 120 requests
+  and 30 mutations a minute, counted in the memory of each proxy instance, so a proxy of several instances lets more
+  through; over it the answer is a 429 with `Retry-After`.
+- **The proxy's log.** A refused call is a `deny` line as the same request sent directly is, with the method and path of the
+  procedure, the tool, the grant and the reason, which the client is not told. A 429 is a line of its own.
+- **In a test**, `kit.fetch` of `/mcp` with the token of `kit.agentGrant` is answered by the same service.
+- **An action an agent holds only by name**: `'finance.read': { label: 'Read finances', consent: 'explicit' }` in the
+  vocabulary, beside `held: 'relation'` or without it. A person's grant to an agent, or to another OAuth client, holds it
+  only when the grant names it: `read` alone does not, and neither does a pattern of a client's scope (`finance.*`, `*`).
+  Its tools and endpoints are then outside the grant. The person holds the action as before. IAM applies the rule at every
+  exchange, to grants given before the mark too. A grant given without the action does not get it when the mark goes. `kit.agentGrant` and the approval follow it: asking for the name narrows
+  and no longer asking widens (`action.consent`). The build refuses the mark on an action longer than an agent's grant can
+  name (193 characters).
+- **The approval** shows a new tool as a widening with its whole description, the names and texts of its input and the
+  origins and services it calls, a changed one as a line that widens nothing, and a removed one as a narrowing. A new tool
+  and a changed one belong to the category `off-road`, so a protected environment waits for them by default.
 
 ## Webhooks
 
@@ -1528,10 +1851,12 @@ export const stripe = app.webhook('/hooks/stripe', {
 - **A delivery** is checked in order: the binding (404), the signature (401), for `github-sha256` the account its
   payload names (403), the input, parsed with its schema after every undeclared field is dropped (400), and the
   webhook's credential (503 when IAM refuses its key, cannot be asked, or signs a token without a declared action; a
-  delivery that cannot run is one the provider must redeliver). Then the delivery key, `sha256(bindingId ‖ raw body)`,
-  is claimed under a lease ([The staged kit's data handles](#the-staged-kits-data-handles-ctxdb)): a key the binding
-  completed in the last 30 days, or one another delivery holds, is answered 200 and not run again, whatever the
-  provider's unsigned delivery header says. The handler gets `ctx.delivery.key`, and `ctx.files` to put and open
+  delivery that cannot run is one the provider must redeliver). Then the delivery key is
+  claimed under a lease ([The staged kit's data handles](#the-staged-kits-data-handles-ctxdb)). It is the SHA-256 of the
+  binding id, the event's id where the scheme signs one (`standard-webhooks`, an `hmac` with `id`), and the raw body; under
+  any other scheme two events with the same body count as one. A key the binding completed in the last 30 days is
+  answered 200 and not run again, whatever the provider's unsigned delivery header says. A key another copy holds is
+  answered 503 with `Retry-After`: that copy may still fail, and a 200 would lose the event with it. The handler gets `ctx.delivery.key`, and `ctx.files` to put and open
   stored files. **It runs at least once**, so it writes idempotently: `insert(…, { onConflict })` needs no `sql`.
 - **Limits.** `limits.maxBytes` is 1 MiB by default and at most 48 MiB, so an inbound mail can carry its attachments
   for `ctx.files.put` (each within its kind's `maxBytes`); the body is read within the deadline it derives.
@@ -2260,6 +2585,18 @@ const shared = createClient(contract, 'shared', { key }) // POST /s/api/<procedu
 - Only declared procedures exist, the input is typed by the input schema, and the
   answer is parsed with the output schema; an answer it refuses is an `RpcError` of
   type `invalid-response`, never a value.
+- **A page older than the server.** A page left open across a deploy parses the new release's answers with the output
+  schemas it was built with. A field they do not declare is left out, at any depth: in a nested object, an array item,
+  a record's value, the branch a discriminator names, under `optional` and `nullable`. It is in no value and in no
+  error. A missing field, another type, an unknown enum value, an unknown discriminator and an unknown key of a record
+  keyed by an enum are still `invalid-response`. The server stays strict: it answers only what its contract declares and
+  refuses an input field it does not know, and the contract and its digest are the same.
+- **A plain `z.union` in such an answer.** Nothing is left out in it, at any depth below it, so an answer with an
+  undeclared field there is refused. The wire does not tell a field added to one branch from a new branch, or from a new
+  enum value of another one: `{ id, status: '<new value>' }` would read as a branch `{ id }`. Write a union of objects
+  as `z.discriminatedUnion`; the same branches have the same digest either way. Where the page's schema has one object
+  and no union, a branch the server's contract put beside it reads as that object with undeclared fields. Add a field or
+  a procedure instead, or declare the union in one release and answer its new branch in the second.
 - `key` sends a `px_` key as `Authorization: Bearer` and no cookie. A link mount's
   client needs it: the share key is the caller. In a browser, a client with a key
   refuses a `baseUrl` of another origin. Without a key the request is same-origin and
@@ -2375,7 +2712,14 @@ const api = createClient(contract, 'api', { fetch: kit.browser(editor) })
   language or IAM's own wording, with the dev accept route as its link and this server's address as `{{appUrl}}`. The
   page around it keeps the application's language and offers the row's accept (or continue-as) button, since a link
   inside the frame opens nothing. Every request the process sends to `https://outbox.invalid` (`DEV_OUTBOX_ORIGIN`, the dev outbox, for another outside service) is captured, answered
-  200 and listed in a section of its own. A `ctx.kick` starts its job; cron schedules do not run.
+  200 and listed in a section of its own. A `ctx.kick` starts its job.
+  Once the seed is done, the contract's cron jobs run in the UTC minute their schedules name (`devKit`'s `cronJobs()`,
+  `packages/cli/src/app-dev-cron.ts`), each run as `kit.runJob` runs it, but beside a kicked run instead of after it:
+  one run of a job at a time, two jobs at once, a due job waiting for a place until its minute ends, and no catching up
+  on minutes the machine slept through. `--cron=<job>`, repeatable, runs the named jobs only and `--no-cron` none. A stop
+  waits five seconds for running jobs, kicked ones too, and then aborts them (`JobRunOptions.signal`); the process ends
+  within six seconds. The framework's own file jobs do not
+  run.
   What the seed throws is printed with its stack, and so is what a request's 5xx or a job attempt threw
   (`BootOptions.revealHandlerErrors`), after the log line that names its code and reason. A seed module (`--seed`, or `dev/seed.ts`)
   default-exports a `DevSeed`: it gets the kit and `DevOutside`, whose `outbox()` reads the dev outbox and `mails()`
@@ -2393,6 +2737,10 @@ const api = createClient(contract, 'api', { fetch: kit.browser(editor) })
   tokens the kit signs for it, are its credential at the stand-in's link operations, as at IAM's: its declared actions
   app-wide, its declared `issues` mount only, and only links it issued; so a job's `ctx.links` works in a plain kit and
   under `fabrika app dev`.
+- The stand-in ends a person's sessions as IAM does: after `ctx.signOuts` confirmed, every caller the test made for that
+  person before it is signed out (401), a new `testCaller` of the same id is a new sign-in, and their `via: 'key'` caller
+  goes on. `kit.signOuts.unreachable()` makes IAM miss the requests, `loseAnswers(n)` makes it carry the next `n` out and
+  lose the answers, `heal()` brings it back. A kit with a `membership` of its own has none of it.
 - `kit.fetch` takes a request as it reaches the proxy; `kit.browser(caller?)` adds
   what a page of the application sends: `Sec-Fetch-Site: same-origin` and, unless the
   request's credentials are `omit`, the caller's session cookie. Both refuse a host
@@ -2437,8 +2785,11 @@ seeder cannot write, an own answer that is a refusal or a 5xx, a query whose ans
 an endpoint that declares `unscoped`. `options.inputs` lays fields over an endpoint's sample and `options.seeds` gives
 the addressed row's state.
 
+The same call asks every procedure that declares `session: 'live'` with the own key of a person who holds its actions, and
+fails unless the answer is 403 `session_required`. This case has no hint: the refusal comes before the input is read.
+
 An application's Postgres-backed test opens a test database with `@fabrika/db/testing`'s `testDatabase`: a fresh
-schema `app_test_<hex>` that the real migration runner fills with the framework's tables and then `db/migrations/`, as
+schema `app_test_<database>_<hex>` that the real migration runner fills with the framework's tables and then `db/migrations/`, as
 `fabrika db migrate` does. Without `FABRIKA_TEST_POSTGRES_URL` it prints the standard skip message and the file
 registers no test; `FABRIKA_TEST_POSTGRES_REQUIRED=1` turns that into a failure. The Zerops build runs the tests
 before any database: it counts those skip lines and reports `fabrika-tests: N Postgres-backed test files did not run`,
@@ -2447,7 +2798,10 @@ and no later step runs them.
 - **Throwaway schemas.** A schema is held by a session-level advisory lock derived from its
   name, taken before it exists and kept for its whole life. Every test database first drops
   the `app_test_*` schemas whose lock it can take (a run that crashed or was killed) and
-  never one whose lock is held (a live run, in any process). A schema is dropped again when
+  never one whose lock is held (a live run, in any process). The lock is one database's and
+  roles are the whole server's, so the name carries the database's OID: a run leaves the
+  roles of another database alone, unless that database is gone. Several working copies may
+  test on one server, each in a database of its own. A schema is dropped again when
   its migrations fail, and `close` runs every cleanup step. Every application plan refuses a
   migration that names `public`, an `app_…` or a `fabrika…` schema, quoted or not, so neither
   the test run nor `fabrika db migrate` can reach a live schema; names resolve through the
@@ -2572,6 +2926,24 @@ never a check: every endpoint decides again. A public SPA answers it 401, becaus
 forwards no token to an anonymous kind. The test kit serves it for a test caller, whose
 `email` is `<kind>-<n>@<app>.test` or the `email` option, lower-cased.
 
+### A procedure only a live session reaches
+
+`session: 'live'` on a query or a mutation of a group whose one caller is `human`
+([ADR-0104](../decisions/0104-an-endpoint-may-need-a-live-browser-session.md)) admits a person signed in to a browser at
+IAM and nobody else. The proxy refuses the person's own `px_` key and a session asserted at a terminal with 403
+`session_required`, right after the caller kind; `request-checks.ts` repeats it over the token (`liveSession` of
+`@fabrika/auth-core`), so an application behind an older proxy refuses the key too. The contract build refuses the field
+beside another caller, on a public, link or export procedure, on a `defineContract` one, and with
+`admission.origins` other than `'same-origin'`.
+
+The handler has `ctx.session: { id }`, the token's `sid`: the application's own session at IAM. It is stable for as long as
+that session lives and another one on every device. It is an id, never a credential, so it may be stored to compare a
+later request with ("show the value only where it was asked for"). A browser that lost the application's cookie gets a new
+session from IAM's sign-in, so treat a mismatch as "ask again", not as an attack. No other handler has `ctx.session`.
+
+It proves the session of a person who signed in, not that a person sits at the browser: an agent that drives the browser
+passes.
+
 ## Installing an SPA as an application
 
 Every credentialed SPA mount (access `member`, an action or `app`) can be installed by a browser as an application in
@@ -2617,13 +2989,14 @@ Every SPA mount of a contract application (`c.spa`, member or public) serves
 `<prefix>/__fabrika-config.json` with these three values, `{ "dsn": …, "release": …, "environment": … }`
 (`null` when unset), and under `public` (present only when there is one) the public values the contract names: each
 public procedure challenge's `siteKey` on every SPA mount, and the variables the mount lists in
-`c.spa(prefix, { browserConfig: […] })` on that mount only, by variable name. Nothing else of the environment reaches it. A named variable
+`c.spa(prefix, { browserConfig: […] })` on that mount only, by variable name. A signed-in mount of a contract with
+`realtime` adds `live` ([above](#in-the-page)). Nothing else of the environment reaches it. A named variable
 that is not set refuses the boot, and the contract refuses a variable that is both a challenge's
 secret and public; a member SPA's answer needs a
 member's session like every file of its mount.
 
 `FabrikaProvider` (`@fabrika/app/react`, `src/client/error-reporting.ts`) reads that file
-when it mounts. With a DSN, it sends every uncaught error and unhandled rejection of the
+when it mounts, and again after a while when no answer came. With a DSN, it sends every uncaught error and unhandled rejection of the
 page to the ingest as one Sentry error event: the exception's type, message and stack
 frames, the release, the environment, and the page's address without its query and
 fragment. It sends a simple request (the DSN's key in the query, a `text/plain` body), so

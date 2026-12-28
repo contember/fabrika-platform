@@ -29,6 +29,13 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
 				match: '/settings/backups',
 			},
 			{
+				to: 'settings/jurisdiction',
+				title: 'Data jurisdiction',
+				description: 'Where the data must lie, where it lies, and the exceptions',
+				icon: 'globe',
+				match: '/settings/jurisdiction',
+			},
+			{
 				to: 'settings/source',
 				title: 'Source connection',
 				description: 'The GitHub App that gives deploys access to repositories',
@@ -53,6 +60,13 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
 				description: 'The minimum length of every password',
 				icon: 'key',
 				match: '/settings/passwords',
+			},
+			{
+				to: 'settings/email-sign-in',
+				title: 'Sign-in by e-mail',
+				description: 'Who signs in with a link or a code instead of a password',
+				icon: 'mail',
+				match: '/settings/email-sign-in',
 			},
 			{
 				to: 'settings/provisioning',

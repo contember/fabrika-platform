@@ -64,6 +64,7 @@ const NAV: NavSection[] = [
 			{ to: 'runs', label: 'Deploy runs', description: 'Build and release log', icon: 'runs', match: '/runs' },
 			{ to: 'approvals', label: 'Approvals', description: 'Changes waiting for a person to decide', icon: 'stamp', match: '/approvals' },
 			{ to: 'mail', label: 'Mail', description: 'Relayed mail and its gate', icon: 'mail', match: '/mail' },
+			{ to: 'data', label: 'Data', description: 'The environments whose data you may read', icon: 'database', match: '/data' },
 		],
 	},
 	{
@@ -136,12 +137,16 @@ function isActive(item: NavItem, pathname: string): boolean {
 	return under(item.match, pathname) || (item.also ?? []).some((match) => under(match, pathname))
 }
 
-/** The rail as this caller may use it: a section with no usable page is left out, and Settings when no tile opens. */
+/**
+ * The rail as this caller may use it: a section with no usable page is left out, and Settings when no tile opens. Data is
+ * only in the rail of a caller who cannot open the overview: whoever can reaches data through it and the applications.
+ */
 export function visibleNav(caller: ConsoleCaller): { lead: NavItem | null; sections: NavSection[]; settings: NavItem | null } {
+	const lead = mayOpen(caller, LEAD.to) ? LEAD : null
 	const sections = NAV
-		.map((section) => ({ ...section, items: section.items.filter((item) => mayOpen(caller, item.to)) }))
+		.map((section) => ({ ...section, items: section.items.filter((item) => mayOpen(caller, item.to) && (item.to !== 'data' || lead === null)) }))
 		.filter((section) => section.items.length > 0)
-	return { lead: mayOpen(caller, LEAD.to) ? LEAD : null, sections, settings: mayOpen(caller, SETTINGS.to) ? SETTINGS : null }
+	return { lead, sections, settings: mayOpen(caller, SETTINGS.to) ? SETTINGS : null }
 }
 
 export default function RootLayout() {
@@ -322,7 +327,7 @@ function Brand() {
 	return (
 		<span className="brand-badge">
 			<span className="brand-mark" aria-hidden="true">
-				<BrandMark size={26} />
+				<BrandMark size={21} />
 			</span>
 			<span className="brand-name">fabrika</span>
 		</span>
@@ -563,6 +568,9 @@ function useFoldedHead(pathname: string) {
 			folded = next
 			shell.setAttribute('data-folded', String(next))
 		}
+		// What the head covers at the top of a scrolled page: a table's head sticks right under it, and what is scrolled to
+		// stops below both (`--page-head-h` in `styles.css`).
+		const reserve = (height: number) => document.documentElement.style.setProperty('--page-head-h', `${height}px`)
 		// The fold waits until the work has scrolled up by the height the head gives up, so the work meets the folded
 		// head's edge exactly as it folds, with no empty band under it.
 		const apply = () => {
@@ -577,11 +585,13 @@ function useFoldedHead(pathname: string) {
 			if (head === null) {
 				// Nothing folds here, so no scroll position may fold it.
 				gap = Number.POSITIVE_INFINITY
+				reserve(workspace.querySelector<HTMLElement>(':scope > .page-head')?.offsetHeight ?? 0)
 				return fold(false)
 			}
 			shell.setAttribute('data-folded', 'false')
 			const open = head.offsetHeight
 			shell.setAttribute('data-folded', 'true')
+			reserve(head.offsetHeight)
 			gap = open - head.offsetHeight
 			head.style.setProperty('--fold-gap', `${gap}px`)
 			fold(window.scrollY > 0 && window.scrollY >= gap)
@@ -708,11 +718,13 @@ export type WorkspaceGate =
 
 /**
  * What the workspace shows at `pathname`. Hiding is presentation only: each procedure behind a page still decides. The
- * overview needs the whole Delivery plane, so a caller without it starts on the first page they may use.
+ * overview needs the whole Delivery plane, so a caller without it starts on the first page they may use, on Data only
+ * when no other page opens to them.
  */
 export function workspaceGate(caller: ConsoleCaller, pathname: string): WorkspaceGate {
 	const { lead, sections, settings } = visibleNav(caller)
-	const first = lead ?? sections[0]?.items[0] ?? settings
+	const pages = sections.flatMap((section) => section.items)
+	const first = lead ?? pages.find((item) => item.to !== 'data') ?? settings ?? pages[0] ?? null
 	const dataView = DATA_VIEW_PATH.test(pathname)
 	if (dataView && opensDataView(caller.access)) return { kind: 'page' }
 	if (!dataView && managesAppAt(caller, pathname)) return { kind: 'page' }
@@ -746,7 +758,7 @@ function Workspace({ session, pathname }: { session: ConsoleSession; pathname: s
 
 export function NoAccess({ session }: { session: ConsoleSession }) {
 	return (
-		<GateScreen icon="lock" title="You have no access to this console yet" context="Console">
+		<GateScreen title="You have no access to this console yet" context="Console">
 			<p>
 				{session.principal === null ? 'You are signed in' : (
 					<>
@@ -761,7 +773,7 @@ export function NoAccess({ session }: { session: ConsoleSession }) {
 
 function NotAvailable() {
 	return (
-		<GateScreen icon="lock" title="This page is not available to you" context="Console">
+		<GateScreen title="This page is not available to you" context="Console">
 			<p>None of your roles in this console includes it. Ask an administrator if you need it.</p>
 		</GateScreen>
 	)

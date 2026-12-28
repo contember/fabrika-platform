@@ -15,7 +15,8 @@ export interface WorkloadPrincipalRow {
 
 /**
  * One workload a schema reconcile declared (the `app_workloads` table). `actions` is a JSON array of exact actions;
- * `issues` the link mount a job may issue links of, or null; `member_changes` 1 for the job that hears of the app's people.
+ * `issues` the link mount a job may issue links of, or null; `finishes_sign_outs` 1 for a job that finishes sign-outs,
+ * `member_changes` 1 for the job that hears of the app's people.
  */
 export interface AppWorkloadRow {
 	app: string
@@ -23,6 +24,7 @@ export interface AppWorkloadRow {
 	name: string
 	actions: string
 	issues: string | null
+	finishes_sign_outs: number
 	member_changes: number
 }
 
@@ -30,6 +32,8 @@ export interface AppWorkloadRow {
 export interface WorkloadDeclaration {
 	actions: string[]
 	issues: string | null
+	/** The job asks again for the sign-outs IAM did not answer (ADR-0104 §6). */
+	finishesSignOuts: boolean
 	memberChanges: boolean
 }
 
@@ -155,11 +159,24 @@ export class WorkloadRepository {
 			await this.db.prepare('SELECT * FROM app_workloads WHERE app = ? AND kind = ? AND name = ?').bind(app, kind, name).first<AppWorkloadRow>(),
 		)
 	}
+
+	/** Whether a job of the app finishes sign-outs, so the app's procedures may start them (ADR-0104 §6). */
+	async finishesSignOuts(app: string): Promise<boolean> {
+		return (await this.db
+			.prepare(`SELECT app FROM app_workloads WHERE app = ? AND kind = 'job' AND finishes_sign_outs = 1 LIMIT 1`)
+			.bind(app)
+			.first<{ app: string }>()) !== null
+	}
 }
 
 /** What `WorkloadRepository.declaration` answers from the workload's `app_workloads` row. */
 export function declarationOf(row: AppWorkloadRow | null): WorkloadDeclaration | null {
-	return row === null ? null : { actions: parseJsonStringArray(row.actions), issues: row.issues, memberChanges: row.member_changes === 1 }
+	return row === null ? null : {
+		actions: parseJsonStringArray(row.actions),
+		issues: row.issues,
+		finishesSignOuts: row.finishes_sign_outs === 1,
+		memberChanges: row.member_changes === 1,
+	}
 }
 
 /**

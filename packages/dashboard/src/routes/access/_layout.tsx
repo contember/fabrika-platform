@@ -13,7 +13,7 @@ export default function AccessLayout() {
 	const administration = me.status === 'ok' ? iamAdministrationScope(me.me.permissions) : null
 	if (me.status === 'forbidden' || (me.status === 'ok' && administration === null)) {
 		return (
-			<GateScreen icon="shield" title="IAM admin access required" context="Access plane">
+			<GateScreen title="IAM admin access required" context="Access plane">
 				<p>
 					Your session is valid, but it holds neither <code>iam.admin</code> nor{' '}
 					<code>iam.users.manage</code>. Ask an installation administrator to grant the <code>admin</code> role, or <code>user-admin</code> at Access.

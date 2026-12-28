@@ -7,6 +7,7 @@ import { api } from '../../../access/lib/api'
 import { appOptionLabel } from '../../../access/lib/app-names'
 import { ConfirmDialog } from '../../../components/ConfirmDialog'
 import { Icon } from '../../../components/Icon'
+import { reloadable } from '../../../components/Reloadable'
 import { EmptyState, Table } from '../../../components/Table'
 import { ApiError } from '../../../lib/api'
 import { fmtDate } from '../../../lib/format'
@@ -59,7 +60,7 @@ export default createPage()
 		return { apps: apps.items, app, roles: roles.items, policies: policies.items, schema }
 	})
 	.route('/access/permissions')
-	.render(({ data, invalidate }) => {
+	.render(reloadable(({ data, invalidate }) => {
 		const navigate = useNavigate()
 		// `/roles` already returns the custom ones, but flat and read-only. Drop them and render the
 		// policy rows instead, which carry what it takes to edit them.
@@ -164,7 +165,7 @@ export default createPage()
 								</p>
 								<Table
 									colSpan={2}
-									isEmpty={data.schema.actions.length === 0}
+									isEmpty={data.schema.actions.length === 0 && (data.schema.relationActions ?? []).length === 0}
 									empty={<EmptyState title="No actions declared" body="This app has not reconciled a vocabulary yet." />}
 									head={
 										<tr>
@@ -178,7 +179,24 @@ export default createPage()
 											<td>
 												<code>{action.action}</code>
 											</td>
-											<td>{action.description ?? <span className="muted">none</span>}</td>
+											<td>
+												{action.description ?? <span className="muted">none</span>}
+												{action.consent === 'explicit' && <ByNameNote />}
+											</td>
+										</tr>
+									))}
+									{(data.schema.relationActions ?? []).map((action) => (
+										<tr key={action.action}>
+											<td>
+												<code>{action.action}</code>
+											</td>
+											<td>
+												{action.description ?? <span className="muted">none</span>}
+												<div className="muted small">
+													Held through a relation only: no grant, policy or key names it, and an administrator does not hold it.
+												</div>
+												{action.consent === 'explicit' && <ByNameNote />}
+											</td>
 										</tr>
 									))}
 								</Table>
@@ -215,7 +233,12 @@ export default createPage()
 					)}
 			</>
 		)
-	})
+	}))
+
+/** An action of the catalog an agent's grant must name (ADR-0109). */
+function ByNameNote() {
+	return <div className="muted small">An agent holds it only when its person allows it by name.</div>
+}
 
 function PolicyRow({ app, policy, actions, onDone }: { app: string; policy: PolicyDto; actions: AppSchemaDto['actions']; onDone: () => void }) {
 	const [editing, setEditing] = useState(false)

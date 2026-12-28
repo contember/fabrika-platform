@@ -11,6 +11,10 @@ import {
 	CHECKOUT_FLAG,
 	type CommandEnv,
 	EMAIL_FLAGS,
+	EMAIL_SIGN_IN_DEFAULTS,
+	EMAIL_SIGN_IN_ENABLED_VARIABLE,
+	type EmailSignInSettings,
+	emailSignInVariables,
 	type InstallationEmail,
 	OIDC_CLIENT_ID_FLAG,
 	OIDC_CLIENT_ID_INPUT,
@@ -21,19 +25,28 @@ import {
 	readEnv,
 	readFlag,
 	readInstallationEmail,
+	readRequiredClaims,
 	refuseFlags,
 	requiredSetting,
+	requireMailForEmailSignIn,
 	setting,
 	shellWord,
 	sidecarCheckoutDir,
 	UNATTENDED_FLAG,
 } from '@fabrika/installation-init'
 import { z } from 'zod'
+import { DATA_JURISDICTIONS, type DataJurisdiction, isDataJurisdiction, isDay } from '../data-jurisdiction'
 import { cloudflareEmailProviders } from '../email'
 import { NAME_PREFIX_ENV, parseNamePrefix } from '../platform-names'
 
 /** The flag beside `NAME_PREFIX_ENV`. */
 export const NAME_PREFIX_FLAG = '--name-prefix'
+
+const DATA_JURISDICTION_FLAG = '--data-jurisdiction'
+const EXCEPTIONS_UNTIL_FLAG = '--jurisdiction-exceptions-until'
+
+/** `none` declines the jurisdiction a new installation gets otherwise. */
+export type DataJurisdictionChoice = DataJurisdiction | 'none'
 
 /**
  * Placeholder OIDC — the client id an operator gets by naming none, to bring the base up BEFORE wiring
@@ -74,11 +87,25 @@ export interface InitInput {
 	readonly namePrefix: string
 	/** Absent when OIDC login is not enabled. */
 	readonly oidc?: OidcInput
+	/**
+	 * The claims every OIDC sign-in's id_token must carry, as the Environment stores them. Environment only; absent for
+	 * none. Read with OIDC off as well: IAM reads the Environment's value then too, and refuses one it cannot read.
+	 */
+	readonly requiredClaims?: string
 	readonly passwordEnabled: boolean
+	/**
+	 * Signing in by e-mail beside them, with every setting stated: one the run's environment leaves out is its default here,
+	 * whatever an earlier run chose. Absent when the method is off.
+	 */
+	readonly emailSignIn?: Required<EmailSignInSettings>
 	/** IAM's mail transport; the provider's variables come from the environment only. */
 	readonly email: InstallationEmail
 	/** First-admin emails for the escape hatch, admitted to both control and IAM. */
 	readonly bootstrapAdmins: readonly string[]
+	/** `--data-jurisdiction` (ADR-0113). Absent: a new installation states `eu`, and an existing one is left as it is. */
+	readonly dataJurisdiction?: DataJurisdictionChoice
+	/** `--jurisdiction-exceptions-until`: the last day (UTC) of the exceptions init writes; absent, a year from the run. */
+	readonly jurisdictionExceptionsUntil?: string
 	/** `--yes`: answer every confirmation yes. */
 	readonly unattended: boolean
 }
@@ -95,6 +122,8 @@ const FLAGS = [
 	'--oidc-client-id',
 	'--human-email-domains',
 	NAME_PREFIX_FLAG,
+	DATA_JURISDICTION_FLAG,
+	EXCEPTIONS_UNTIL_FLAG,
 	...EMAIL_FLAGS,
 	CHECKOUT_FLAG,
 ] as const
@@ -204,6 +233,21 @@ const readOidc = (argv: readonly string[], env: CommandEnv): OidcInput => {
 	return { issuer, clientId, clientSecret, humanEmailDomains }
 }
 
+const readDataJurisdiction = (argv: readonly string[]): DataJurisdictionChoice | undefined => {
+	const value = readFlag(argv, DATA_JURISDICTION_FLAG)
+	if (value === undefined || value === 'none' || isDataJurisdiction(value)) return value
+	throw new Error(`${DATA_JURISDICTION_FLAG} must be one of ${DATA_JURISDICTIONS.join(', ')}, none`)
+}
+
+const readExceptionsUntil = (argv: readonly string[]): string | undefined => {
+	const value = readFlag(argv, EXCEPTIONS_UNTIL_FLAG)
+	if (value === undefined) return undefined
+	if (!isDay(value) || value < new Date().toISOString().slice(0, 10)) {
+		throw new Error(`${EXCEPTIONS_UNTIL_FLAG} must be a day such as 2027-06-30, today or later`)
+	}
+	return value
+}
+
 const readRepo = (argv: readonly string[], account: string): string => {
 	const repo = readFlag(argv, '--repo')
 	if (repo === undefined) {
@@ -223,10 +267,18 @@ const readRepo = (argv: readonly string[], account: string): string => {
 export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: string = process.cwd()): InitInput => {
 	const account = parseInitAccount(argv)
 	const methods = readAuthMethods(argv, env)
+	const email = readInstallationEmail(argv, env, { registry: cloudflareEmailProviders, required: true })
+	requireMailForEmailSignIn(methods.emailSignIn, email)
 	const accountId = setting(argv, env, '--account-id', 'CLOUDFLARE_ACCOUNT_ID')
 	if (!methods.oidcEnabled) {
 		refuseFlags(argv, ['--oidc-issuer', '--oidc-client-id', '--human-email-domains'], 'OIDC is not among the IAM authentication methods')
 	}
+	// Checked here, so a value Operations would refuse stops the run before it writes anything.
+	const operationsSyncKey = readEnv(env, 'OPERATIONS_SYNC_KEY')
+	if (operationsSyncKey !== undefined && operationsSyncKey.length < 32) throw new Error('OPERATIONS_SYNC_KEY must be at least 32 characters.')
+	const dataJurisdiction = readDataJurisdiction(argv)
+	if (dataJurisdiction === 'none') refuseFlags(argv, [EXCEPTIONS_UNTIL_FLAG], 'an installation without a data jurisdiction has no exceptions')
+	const exceptionsUntil = readExceptionsUntil(argv)
 	return {
 		account,
 		apiToken: credential(env, 'CLOUDFLARE_API_TOKEN', "the Cloudflare account API token; it also becomes the control plane's runtime token"),
@@ -239,7 +291,7 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 		},
 		namePrefix: parseNamePrefix(setting(argv, env, NAME_PREFIX_FLAG, NAME_PREFIX_ENV)),
 		passwordEnabled: methods.passwordEnabled,
-		email: readInstallationEmail(argv, env, { registry: cloudflareEmailProviders, required: true }),
+		email,
 		bootstrapAdmins: parseList(
 			setting(argv, env, '--admins', 'FABRIKA_CONTROL_BOOTSTRAP_ADMINS'),
 			'--admins',
@@ -247,7 +299,11 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 		),
 		unattended: argv.includes(UNATTENDED_FLAG),
 		...(methods.oidcEnabled ? { oidc: readOidc(argv, env) } : {}),
+		...(methods.emailSignIn === undefined ? {} : { emailSignIn: { ...EMAIL_SIGN_IN_DEFAULTS, ...methods.emailSignIn } }),
+		...readRequiredClaims(env),
 		...(accountId === undefined ? {} : { accountId }),
+		...(dataJurisdiction === undefined ? {} : { dataJurisdiction }),
+		...(exceptionsUntil === undefined ? {} : { jurisdictionExceptionsUntil: exceptionsUntil }),
 	}
 }
 
@@ -266,9 +322,20 @@ const emailFlags = (email: InstallationEmail): string[] => {
 	})
 }
 
+/** The value of `--auth-methods` that repeats `input`. */
+const authMethodsValue = ({ oidc, passwordEnabled, emailSignIn }: InitInput): string =>
+	[...(oidc === undefined ? [] : ['oidc']), ...(passwordEnabled ? ['password'] : []), ...(emailSignIn === undefined ? [] : ['email'])].join(',')
+
+/** The e-mail method's settings as assignments before the command: they have no flag, and the installer env file does not keep them. */
+const emailSignInAssignments = (settings: InitInput['emailSignIn']): string[] =>
+	Object.entries(emailSignInVariables(settings))
+		.filter(([name]) => name !== EMAIL_SIGN_IN_ENABLED_VARIABLE)
+		.map(([name, value]) => `${name}=${value}`)
+
 /** The command that repeats this run, with every value but the credentials, which stay in the environment. */
 export const rerunCommand = (input: InitInput, accountId: string): string =>
 	[
+		...emailSignInAssignments(input.emailSignIn),
 		'fabrika platform init --provider=cloudflare',
 		...[
 			input.account,
@@ -278,7 +345,9 @@ export const rerunCommand = (input: InitInput, accountId: string): string =>
 			`--operations-host=${input.hosts.operations}`,
 			`--iam-host=${input.hosts.iam}`,
 			...(input.namePrefix === '' ? [] : [`${NAME_PREFIX_FLAG}=${input.namePrefix}`]),
-			`--auth-methods=${[...(input.oidc === undefined ? [] : ['oidc']), ...(input.passwordEnabled ? ['password'] : [])].join(',')}`,
+			...(input.dataJurisdiction === undefined ? [] : [`${DATA_JURISDICTION_FLAG}=${input.dataJurisdiction}`]),
+			...(input.jurisdictionExceptionsUntil === undefined ? [] : [`${EXCEPTIONS_UNTIL_FLAG}=${input.jurisdictionExceptionsUntil}`]),
+			`--auth-methods=${authMethodsValue(input)}`,
 			...(input.oidc === undefined ? [] : [
 				`--oidc-issuer=${input.oidc.issuer}`,
 				...(input.oidc.clientId === PLACEHOLDER_OIDC_CLIENT_ID ? [] : [`--oidc-client-id=${input.oidc.clientId}`]),

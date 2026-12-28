@@ -94,6 +94,7 @@
 import type { ZeropsHealthCheckSpec, ZeropsReadinessCheckSpec, ZeropsYamlSetupSpec, ZeropsYamlSpec } from '../../index'
 import {
 	FABRIKA_PROXY_MANIFEST_BRAND,
+	FABRIKA_PROXY_MANIFEST_MCP,
 	FABRIKA_PROXY_MANIFEST_SANDBOXES,
 	FABRIKA_PROXY_MANIFEST_SANDBOXES_VALUE,
 	FABRIKA_PROXY_MANIFEST_SUSPEND,
@@ -189,7 +190,7 @@ const WORKSPACE_INSTALL = "bun install --frozen-lockfile --filter './packages/*'
  * enabled: `platform install --email-provider` writes `FABRIKA_EMAIL_PROVIDER`, `FABRIKA_EMAIL_FROM`,
  * `FABRIKA_EMAIL_FROM_NAME` and the provider's variables on `iam` and `control`, the provider's secret ones
  * sensitive. OIDC-enabled installations also set `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_SCOPES`,
- * `OIDC_REQUIRE_VERIFIED_EMAIL`.
+ * `OIDC_REQUIRE_VERIFIED_EMAIL`, and `OIDC_REQUIRED_CLAIMS` where only one organization's accounts may sign in.
  *
  * Secrets (`envSecrets`): `FABRIKA_IAM_SIGNING_KEYS` (ES256 private JWKs — an empty value is refused at
  * boot rather than silently issuing ephemeral tokens), `OIDC_CLIENT_SECRET` when OIDC is enabled,
@@ -390,6 +391,8 @@ const proxy: ZeropsYamlSetupSpec = {
 			// The same kind of marker for a suspended entry (`zeropsProxyAcceptsSuspension`): Control suspends an environment
 			// only behind a proxy whose parser reads the flag and answers it 503.
 			[FABRIKA_PROXY_MANIFEST_SUSPEND]: '1',
+			// The same kind of marker for an entry's MCP tools (`zeropsProxyServesTools`): an older pin's manifest leaves them out.
+			[FABRIKA_PROXY_MANIFEST_MCP]: '1',
 		},
 		// CGO off makes the binary static, which is what lets it run on Alpine/musl.
 		prepareCommands: ['CGO_ENABLED=0 GOBIN=/tmp/gobin go install github.com/caddyserver/caddy/v2/cmd/caddy@v2.10.2'],

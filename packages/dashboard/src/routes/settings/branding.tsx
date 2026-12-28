@@ -5,6 +5,7 @@ import { type BrandImage, brandImageDataUri } from '@fabrika/proxy-core/brand'
 import { useRef, useState } from 'react'
 import { api as iam } from '../../access/lib/api'
 import { BrandMark } from '../../components/Icon'
+import { reloadable } from '../../components/Reloadable'
 import { SettingsBackLink } from '../../components/SettingsBackLink'
 import { api, ApiError } from '../../lib/api'
 import { type BrandDraft, chosenImage, draftImages, UNCHANGED_BRAND } from '../../lib/branding'
@@ -23,7 +24,7 @@ export default createPage()
 		return { current, republishes: mayDo(access, CONTROL_ACTIONS.NAMESPACE_MANAGE) }
 	})
 	.route('/settings/branding')
-	.render(({ data, invalidate }) => (
+	.render(reloadable(({ data, invalidate }) => (
 		<>
 			<div className="page-head">
 				<SettingsBackLink />
@@ -34,7 +35,7 @@ export default createPage()
 			</div>
 			<BrandingEditor current={data.current} republishes={data.republishes} onSaved={invalidate} />
 		</>
-	))
+	)))
 
 type Outcome =
 	| { readonly kind: 'saved'; readonly namespaces: readonly string[] | null }
@@ -205,7 +206,7 @@ function OutcomeNotice({ outcome }: { outcome: Outcome }) {
 	)
 }
 
-/** The grid of fabrika's pages as a light or a dark page draws it, with the logo or, without one, the fabrika mark. */
+/** The floor of fabrika's pages, light or dark, with the logo on it or, without one, the fabrika mark. */
 function BrandTile({ scheme, image }: { scheme: 'light' | 'dark'; image: BrandImage | null }) {
 	return (
 		<figure className="brand-tile" data-scheme={scheme}>

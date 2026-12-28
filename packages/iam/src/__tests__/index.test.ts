@@ -4,6 +4,7 @@ import { CLOUDFLARE_BINDING_EMAIL_PROVIDER, type SendEmailBuilder } from '@fabri
 import { installationMailKey, PLATFORM_MAIL_SEND_PATH } from '@fabrika/email/platform'
 import { builtinEmailProviders } from '@fabrika/email/providers'
 import { ResendEmailSender } from '@fabrika/email/resend'
+import { refuseOverD1Limit } from '@fabrika/platform/testing'
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import { PROVISIONING_ADMIN_ID } from '../auth'
@@ -59,6 +60,7 @@ class SqliteStatement implements D1PreparedStatement {
 	constructor(private readonly db: Database, private readonly sql: string, private readonly args: unknown[] = []) {}
 
 	bind(...values: unknown[]): D1PreparedStatement {
+		refuseOverD1Limit(values)
 		return new SqliteStatement(this.db, this.sql, values)
 	}
 
@@ -294,6 +296,20 @@ describe('Propustka RPC entrypoint (TEST-4)', () => {
 	beforeEach(() => {
 		db = freshDb()
 		db.run("INSERT INTO app_actions (app, action, description) VALUES ('operations', 'report.read', NULL)")
+	})
+
+	test('scheduled() prunes past the retention, through waitUntil', async () => {
+		const now = Math.floor(Date.now() / 1000)
+		for (const [request, createdAt] of [['old', now - 40 * 86_400], ['recent', now - 86_400]] as const) {
+			db.run(`INSERT INTO auth_log (request_id, app, kind, decision, created_at) VALUES (?, 'operations', 'authenticate', 'allow', ?)`, [
+				request,
+				createdAt,
+			])
+		}
+		const ctx = makeCtx()
+		await makeEntrypoint(ctx, makeEnv(db)).scheduled({ cron: '0 3 * * *', scheduledTime: now * 1000, noRetry: () => {} })
+		await settle(ctx)
+		expect(db.query('SELECT request_id FROM auth_log').all()).toEqual([{ request_id: 'recent' }])
 	})
 
 	test('device management on the Worker binding matches the shared RPC implementation', async () => {
@@ -674,12 +690,30 @@ describe('the IAM Worker environment', () => {
 		expect(buildServices(iamEnv({ ...workerBindings(freshDb()), ...RELAYED, FABRIKA_EMAIL_PROVIDER: 'none' })).email).toBeNull()
 	})
 
+	test('REFUSES signing in by mail with no transport to send it with', () => {
+		const on = { EMAIL_SIGN_IN_ENABLED: 'true', EMAIL_SESSION_DAYS: '30' }
+		const transportless = iamEnv({ ...workerBindings(freshDb()), ...on, FABRIKA_EMAIL_PROVIDER: 'none' })
+		expect(() => buildServices(transportless)).toThrow('EMAIL_SIGN_IN_ENABLED needs an e-mail transport')
+		expect(buildServices(iamEnv({ ...workerBindings(freshDb()), ...RELAYED, ...on })).config.authentication.email).toEqual({
+			enabled: true,
+			audience: 'external',
+			sessionSeconds: 30 * 86_400,
+		})
+	})
+
 	// A Worker has no boot, so `local` from a public issuer fails where a Worker fails everything else:
 	// on the request. The Bun half of this witness is in fail-closed-boot.test.ts.
 	test('REFUSES ENVIRONMENT=local when the issuer it mints for is a public origin', () => {
 		const worker = makeEntrypoint(makeCtx(), { ...makeEnv(freshDb()), ISSUER: 'https://iam-abcd-3000.prg1.zerops.app' })
 
 		expect(() => worker.getJwks()).toThrow(/ENVIRONMENT=local is refused/)
+	})
+
+	test('refuses to serve under required claims it cannot read, or that name a claim it checks on its own', () => {
+		for (const raw of ['{hd: example.com}', '{}', '{"iss":"https://idp.test"}', '{"hd":[]}']) {
+			const worker = makeEntrypoint(makeCtx(), { ...makeEnv(freshDb()), OIDC_REQUIRED_CLAIMS: raw })
+			expect(() => worker.getJwks()).toThrow('OIDC_REQUIRED_CLAIMS')
+		}
 	})
 
 	test('still serves a genuinely local Worker — `wrangler dev` issues on localhost', async () => {
@@ -761,6 +795,7 @@ describe('the entrypoint an application binds', () => {
 		'revocations',
 		'revokeLink',
 		'revokeMember',
+		'signOut',
 	]
 
 	// The name `@fabrika/provider-cloudflare` binds (`IAM_APPLICATION_ENTRYPOINT`); its tests pin the same literal.

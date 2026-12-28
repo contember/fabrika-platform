@@ -1,16 +1,23 @@
 name: Deploy worker to prod
 
+# By hand only, from a release tag (the `prod` environment admits no other ref): a release deploys the worker itself, in
+# release.yml, once its CI is green.
 on:
-  # Triggered by version tags so the worker deploys alongside the npm
-  # release. This keeps the runtime bundles served by the worker in
-  # lockstep with the agent-canvas package version users install.
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    # ci.yml's nightly gate reads Actions runs; a called workflow's jobs may not ask for more than the caller grants.
+    permissions:
+      contents: read
+      actions: read
+
   deploy:
+    needs: verify
     uses: ./.github/workflows/canvas-share-deploy.yml
     with:
       env: prod

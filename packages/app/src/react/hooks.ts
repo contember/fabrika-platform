@@ -8,7 +8,7 @@ import type { AttachmentProcedure, DownloadedFile, DownloadInput, FileProcedure 
 import type { Schema, SchemaOutput } from '../contract/define'
 import { zodOf } from '../schema/data-schema'
 import { type FabrikaError, toFabrikaError } from './errors'
-import { parentOf, prefixOf, useFabrika } from './provider'
+import { type Fabrika, parentOf, prefixOf, useFabrika } from './provider'
 import type { PagesEntry, QueryEntry } from './store'
 import type { InputArgument, InvalidateTarget, PagedProcedure, PageInput, TypedProcedure } from './types'
 
@@ -21,7 +21,7 @@ export type QueryState<T> =
 		| { readonly status: 'idle'; readonly data: undefined; readonly error: null }
 		| { readonly status: 'loading'; readonly data: undefined; readonly error: null }
 		| { readonly status: 'success'; readonly data: T; readonly error: null }
-		/** `data` keeps the last answer when a refetch failed. */
+		/** `data` keeps the last answer when a refetch failed, unless nobody is signed in any more. */
 		| { readonly status: 'error'; readonly data: T | undefined; readonly error: FabrikaError }
 	)
 
@@ -93,11 +93,16 @@ export function useQuery<I, O extends Schema>(
 			? { status: 'loading', data: undefined, error: null, fetching, refetch }
 			: { status: 'success', data, error: null, fetching, refetch }
 	}, [snapshot, procedure, refetch])
-	const previous = useRef<SchemaOutput<O> | undefined>(undefined)
+	const wipes = useSyncExternalStore((listener) => fabrika.store.onWipe(listener), () => fabrika.store.wipes, () => fabrika.store.wipes)
+	const previous = useRef<{ readonly data: SchemaOutput<O>; readonly wipes: number; readonly entry: QueryEntry | null } | null>(null)
 	useEffect(() => {
-		if (state.status === 'success') previous.current = state.data
-	}, [state])
-	const kept = previous.current
+		if (state.status === 'success') previous.current = { data: state.data, wipes, entry }
+		// The person was refused what they saw.
+		else if (state.status === 'error' && state.data === undefined && (previous.current?.entry === entry || state.error.kind === 'unauthenticated')) {
+			previous.current = null
+		}
+	}, [state, wipes, entry])
+	const kept = previous.current?.wipes === wipes ? previous.current.data : undefined
 	if (options.keepPrevious === true && state.status === 'loading' && kept !== undefined) {
 		return { status: 'success', data: kept, error: null, fetching: true, refetch }
 	}
@@ -174,7 +179,7 @@ export type DownloadArgument<I> = DownloadInput<I>[0]
 export function useDownload<I>(procedure: AttachmentProcedure<I> | FileProcedure<I>): MutationState<DownloadArgument<I>, DownloadedFile> {
 	const fabrika = useFabrika('useDownload')
 	const run = useMemo(() => fabrika.attachment(procedure, 'useDownload'), [fabrika, procedure])
-	return useRun(run, NOTHING_AFTER)
+	return useRun(fabrika, run, NOTHING_AFTER)
 }
 
 /**
@@ -213,18 +218,50 @@ export interface MutationOptions<T> {
 
 type RunState<T> = Pick<MutationState<unknown, T>, 'status' | 'data' | 'error'>
 
+const NOT_RUN = Object.freeze({ status: 'idle', data: undefined, error: null } as const)
+
+const NOT_TOLD: FabrikaError = {
+	kind: 'other',
+	message: 'the page was emptied while the call was under way and is not known to be the same person’s, so what became of it is not told',
+	status: 0,
+}
+
 /**
  * The state machine of a call a person starts: pending, then its answer or its refusal, then what it invalidates. When
- * calls overlap, only the latest one's outcome becomes the state, and `pending` holds while any of them runs.
+ * calls overlap, only the latest one's outcome becomes the state, and `pending` holds while any of them runs. Once the
+ * page is emptied, nothing shows of a call that began before until its outcome is there, and then only to the same person.
+ * They get it also where the page is nobody's by then, as after their last access ended; another person never does. While
+ * nobody answers whose the page is, the outcome waits.
  */
-function useRun<I, T>(run: (input: I) => Promise<T>, after: () => Promise<void>, onSuccess?: (data: T) => void): MutationState<I, T> {
-	const [state, setState] = useState<RunState<T>>({ status: 'idle', data: undefined, error: null })
-	const [running, setRunning] = useState(0)
+function useRun<I, T>(
+	{ store, caller }: Fabrika,
+	run: (input: I) => Promise<T>,
+	after: () => Promise<void>,
+	onSuccess?: (data: T) => void,
+): MutationState<I, T> {
+	const subscribe = useCallback((listener: () => void) => store.onWipe(listener), [store])
+	const emptied = useSyncExternalStore(subscribe, () => store.emptied, () => store.emptied)
+	// Both of the time since the page was emptied `of` times.
+	const [state, setState] = useState<RunState<T> & { readonly of: number }>({ ...NOT_RUN, of: emptied })
+	const [running, setRunning] = useState({ calls: 0, of: emptied })
 	const latest = useRef(0)
 	const mutate = useCallback(async (input: I): Promise<MutationResult<T>> => {
 		const call = ++latest.current
-		setRunning((count) => count + 1)
-		setState({ status: 'pending', data: undefined, error: null })
+		const of = store.emptied
+		const by = caller.person.holder
+		/** Which filling of the page shows the outcome: `null` for none, `undefined` where it is not told at all. */
+		const shownAt = async (): Promise<number | null | undefined> => {
+			if (of === store.emptied) return of
+			let reaches = caller.person.reaches(by)
+			while (reaches === null) {
+				await caller.person.answered()
+				reaches = caller.person.reaches(by)
+			}
+			if (reaches === 'never') return undefined
+			return reaches === 'here' ? store.emptied : null
+		}
+		setRunning((before) => ({ calls: (before.of === of ? before.calls : 0) + 1, of }))
+		setState({ status: 'pending', data: undefined, error: null, of })
 		try {
 			let data: T
 			try {
@@ -233,23 +270,28 @@ function useRun<I, T>(run: (input: I) => Promise<T>, after: () => Promise<void>,
 				const error = toFabrikaError(refusal)
 				// A conflict means the rows changed under the page: refetch them, so a form reseeds from the current version.
 				if (error.kind === 'conflict') await after()
-				if (call === latest.current) setState({ status: 'error', data: undefined, error })
+				const at = await shownAt()
+				if (at === undefined) return { ok: false, error: NOT_TOLD }
+				if (at !== null && call === latest.current) setState({ status: 'error', data: undefined, error, of: at })
 				return { ok: false, error }
 			}
 			await after()
-			if (call === latest.current) setState({ status: 'success', data, error: null })
+			const at = await shownAt()
+			if (at === undefined) return { ok: false, error: NOT_TOLD }
+			if (at !== null && call === latest.current) setState({ status: 'success', data, error: null, of: at })
 			onSuccess?.(data)
 			return { ok: true, data }
 		} finally {
-			setRunning((count) => count - 1)
+			setRunning((before) => before.of === of ? { calls: before.calls - 1, of } : before)
 		}
-	}, [run, after, onSuccess])
+	}, [store, caller, run, after, onSuccess])
 	const reset = useCallback(() => {
 		latest.current++
-		setState({ status: 'idle', data: undefined, error: null })
-	}, [])
-	const status = running > 0 ? 'pending' : state.status
-	return { ...state, status, pending: running > 0, mutate, reset }
+		setState({ ...NOT_RUN, of: store.emptied })
+	}, [store])
+	const pending = running.of === emptied && running.calls > 0
+	const { status, data, error } = state.of === emptied ? state : NOT_RUN
+	return { status: pending ? 'pending' : status, data, error, pending, mutate, reset }
 }
 
 /**
@@ -263,16 +305,16 @@ export function useMutation<I, O extends Schema>(
 	const fabrika = useFabrika('useMutation')
 	const target = useMemo(() => fabrika.target(procedure, 'useMutation'), [fabrika, procedure])
 	const run = useCallback(async (input: InputArgument<I>): Promise<SchemaOutput<O>> => {
-		const read = readBack(procedure.output, await target.run(input ?? undefined))
+		const read = readBack(procedure.output, await target.run(input ?? undefined, fabrika.live.writing()))
 		if (!read.ok) throw new Error(`'${target.id}' answered a value its output schema refuses`)
 		return read.data
-	}, [procedure, target])
+	}, [fabrika, procedure, target])
 	const prefixes = useMemo(() => (options.invalidates === undefined ? [parentOf(target.node)] : options.invalidates.map(prefixOf)), [
 		target,
 		options.invalidates,
 	])
 	const after = useCallback(() => fabrika.store.invalidate(prefixes), [fabrika, prefixes])
-	return useRun(run, after, options.onSuccess)
+	return useRun(fabrika, run, after, options.onSuccess)
 }
 
 /**
@@ -283,7 +325,7 @@ export function useAction<I, T>(run: (input: I) => Promise<T>, options: Mutation
 	const fabrika = useFabrika('useAction')
 	const prefixes = useMemo(() => (options.invalidates ?? []).map(prefixOf), [options.invalidates])
 	const after = useCallback(() => fabrika.store.invalidate(prefixes), [fabrika, prefixes])
-	return useRun(run, after, options.onSuccess)
+	return useRun(fabrika, run, after, options.onSuccess)
 }
 
 /** Refetches every shown query under the procedures or groups given, and forgets the cached rest. */

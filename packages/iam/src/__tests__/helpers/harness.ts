@@ -2,11 +2,13 @@ import { accessTokenPayload, buildAccessClaims, isWorkloadKind, TOKEN_ALG } from
 import type { EmailSender } from '@fabrika/email'
 import { PASSWORD_MIN_LENGTH_FLOOR } from '@fabrika/iam-contract'
 import type { SqlDatabase, SqlQueryResult, SqlRunResult, SqlStatement } from '@fabrika/platform'
+import { refuseOverD1Limit } from '@fabrika/platform/testing'
 import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { exportJWK, generateKeyPair } from 'jose'
 import type { DataKeyring } from '../../data-key'
 import { type AuthenticationMethod, createIamRepositories, type IamRepositories, type RequestClient } from '../../db'
 import { normalizeEmailIdentity } from '../../email-identity'
+import { DEFAULT_EMAIL_SESSION_DAYS, type EmailSignInConfig } from '../../email-sign-in-config'
 import { BUN_PASSWORD_HASHING } from '../../node/password-hashing'
 import type { OAuthConfig } from '../../oauth-config'
 import { OidcClient, type OidcMetadata } from '../../oidc'
@@ -52,6 +54,7 @@ class TestSqlStatement implements SqlStatement {
 	constructor(private readonly db: Database, private readonly sql: string) {}
 
 	bind(...values: unknown[]): SqlStatement {
+		refuseOverD1Limit(values)
 		const next = new TestSqlStatement(this.db, this.sql)
 		next.params = values.map((v) => toBinding(v))
 		return next
@@ -190,7 +193,7 @@ export interface MakeServicesOptions {
 	/** OIDC client. Defaults to one with injected (offline) discovery metadata; tests override for the callback flow. */
 	oidc?: OidcClient
 	/** Independent auth method switches. Defaults to the legacy OIDC-only mode. */
-	authentication?: { oidc: boolean; password: boolean }
+	authentication?: { oidc: boolean; password: boolean; email?: Partial<EmailSignInConfig> }
 	/** How long an OIDC login is usable after its sign-in, in seconds. Defaults to IAM's 12 hours. */
 	oidcSessionCapSeconds?: number
 	passwordHasher?: PasswordHasher
@@ -232,6 +235,7 @@ export function makeServicesFor(repositories: IamRepositories, options: MakeServ
 				sessionCapSeconds: options.oidcSessionCapSeconds ?? DEFAULT_OIDC_SESSION_HOURS * 3600,
 			},
 			password: { enabled: options.authentication?.password ?? false, minLengthFloor: options.passwordMinLengthFloor ?? PASSWORD_MIN_LENGTH_FLOOR },
+			email: { enabled: false, audience: 'external', sessionSeconds: DEFAULT_EMAIL_SESSION_DAYS * 86_400, ...options.authentication?.email },
 		},
 		oauth: options.oauth ?? null,
 		retention: options.retention ?? { authLogDays: DEFAULT_AUTH_LOG_RETENTION_DAYS, auditDays: null },
@@ -247,6 +251,7 @@ export function makeServicesFor(repositories: IamRepositories, options: MakeServ
 				redirectUri: `${issuer}/auth/callback`,
 				scopes: '',
 				requireVerifiedEmail: true,
+				requiredClaims: new Map(),
 			},
 			{ metadata: HARNESS_OIDC_METADATA },
 		),

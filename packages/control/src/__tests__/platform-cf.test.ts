@@ -287,6 +287,22 @@ describe("the installation's deploy settings", () => {
 	})
 })
 
+describe('the data jurisdiction the deploy baked in', () => {
+	test('reaches the provider with its exceptions; none is a Control that never heard of one, and null an ended one', () => {
+		const harness = createHarness()
+		try {
+			const bindings = workerBindings(harness)
+			const setting = { jurisdiction: 'eu' as const, exceptions: [{ resource: 'workers-logs', reason: 'r', by: 'b', until: '2027-06-30' }] }
+			expect(installationDeploySettings(bindings, JSON.stringify(setting))).toEqual({ fileRetentionDays: 60, dataJurisdiction: setting })
+			expect(installationDeploySettings(bindings, '{"jurisdiction":null}').dataJurisdiction).toEqual({ jurisdiction: null, exceptions: [] })
+			expect(installationDeploySettings(bindings)).not.toHaveProperty('dataJurisdiction')
+			expect(() => installationDeploySettings(bindings, '{"jurisdiction":"mars"}')).toThrow('data-jurisdiction.json is not valid')
+		} finally {
+			harness.sqlite.close()
+		}
+	})
+})
+
 describe('the Cloudflare source composition', () => {
 	test('resolves the recorded commit or requested ref anonymously; a missing runner binding refuses acceptance', async () => {
 		const harness = createHarness()

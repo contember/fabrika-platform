@@ -61,7 +61,7 @@ function fakeApplication(
 }
 
 /** `run` invokes one command as its own process would: with nothing kept from the last one but the helper's store. */
-function commandLine(application: ReturnType<typeof fakeApplication>, inputs: Readonly<Record<string, string>> = {}) {
+function commandLine(application: ReturnType<typeof fakeApplication>, inputs: Readonly<Record<string, string>> = {}, lines: readonly unknown[] = []) {
 	const stored = new Map<string, string>()
 	const notes: string[] = []
 	const output: string[] = []
@@ -80,6 +80,13 @@ function commandLine(application: ReturnType<typeof fakeApplication>, inputs: Re
 	const deps: AgentCommandDependencies = {
 		oauth,
 		readInput: async (path) => inputs[path] ?? '',
+		lines: async function*() {
+			for (const line of lines) {
+				yield typeof line === 'string' ? line : JSON.stringify(line)
+				// A client writes its next message once it has read the answer it needs.
+				await Bun.sleep(1)
+			}
+		},
 		write: (text) => output.push(text),
 	}
 	return { stored, notes, output, run: (...argv: string[]) => runAgentCommand(argv[0], argv.slice(1), deps) }
@@ -275,5 +282,102 @@ describe('fabrika agent call', () => {
 			await expect(cli.run('call', APP, '/api/echo')).rejects.toThrow("The application's answer carried the access token; it was dropped")
 		}
 		expect(cli.output).toEqual([])
+	})
+})
+
+describe('fabrika agent mcp', () => {
+	const rpc = (id: number, method: string, params: Record<string, unknown> = {}) => ({ jsonrpc: '2.0', id, method, params })
+	const said = (output: readonly string[]): unknown[] => output.map((line) => JSON.parse(line))
+
+	/** Signs in, then relays `lines` to an application that gives `answer`. */
+	async function relay(lines: readonly unknown[], answer: (request: Request) => Response) {
+		const application = fakeApplication({ answer })
+		const cli = commandLine(application, {}, lines)
+		await cli.run('login', APP, '--scope=write')
+		await cli.run('mcp', APP, '--scope=write')
+		return { output: said(cli.output), raw: cli.output, calls: application.calls, notes: cli.notes }
+	}
+
+	test('hands each message to /mcp of the origin with one access token, and each answer back in a line', async () => {
+		const { output, raw, calls } = await relay([
+			rpc(1, 'initialize', { protocolVersion: '2025-11-25' }),
+			{ jsonrpc: '2.0', method: 'notifications/initialized' },
+			'',
+			rpc(2, 'tools/list'),
+		], () => Response.json({ jsonrpc: '2.0', id: 9, result: { protocolVersion: '2025-11-25', text: 'two\nlines' } }))
+		expect(calls.map((request) => [request.method, request.url, request.redirect])).toEqual(
+			Array.from({ length: 3 }, () => ['POST', `${APP}/mcp`, 'manual']),
+		)
+		expect(new Set(calls.map(bearer)).size).toBe(1)
+		expect(bearer(calls[0])).toBe('Bearer at-2-write')
+		// `initialize` names no version yet; every later message carries the one the server answered.
+		expect(calls.map((request) => request.headers.get('mcp-protocol-version'))).toEqual([null, '2025-11-25', '2025-11-25'])
+		expect(await calls[2]?.json()).toEqual(rpc(2, 'tools/list'))
+		expect(output).toHaveLength(2)
+		expect(raw.every((line) => line.endsWith('}\n') && line.indexOf('\n') === line.length - 1)).toBe(true)
+		expect(raw.join('')).not.toContain('at-2')
+	})
+
+	test('a message of the stateless protocol gets the headers it asks for from its own content', async () => {
+		const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' }
+		const { calls } = await relay(
+			[rpc(1, 'tools/call', { name: 'list_notes', arguments: {}, _meta: meta }), rpc(2, 'tools/list', { _meta: meta })],
+			() => Response.json({ jsonrpc: '2.0', id: 1, result: {} }),
+		)
+		expect(calls.map((request) => ['mcp-protocol-version', 'mcp-method', 'mcp-name'].map((name) => request.headers.get(name)))).toEqual([
+			['2026-07-28', 'tools/call', 'list_notes'],
+			['2026-07-28', 'tools/list', null],
+		])
+	})
+
+	test('an answer that is no message becomes an error the person can act on; a notification gets none', async () => {
+		const answers = [
+			new Response('unauthorized', { status: 401 }),
+			new Response('not found', { status: 404 }),
+			new Response('slow down', { status: 429, headers: { 'Retry-After': '17' } }),
+			new Response('<html>', { status: 503 }),
+			new Response('gone', { status: 503 }),
+		]
+		const { output } = await relay(
+			[rpc(1, 'tools/list'), rpc(2, 'tools/list'), rpc(3, 'tools/list'), rpc(4, 'tools/list'), { jsonrpc: '2.0', method: 'notifications/cancelled' }],
+			() => answers.shift() ?? Response.json({}),
+		)
+		expect(output).toEqual([
+			`${APP} refused the agent's token. The grant ended, or the environment no longer lets an agent write; run \`fabrika agent login ${APP} --scope=write\` again`,
+			`${APP} serves no tools. A person with access.approve for the whole installation turns them on in the console`,
+			'too many calls; wait 17 s',
+			`${APP} answered HTTP 503`,
+		].map((message, index) => ({ jsonrpc: '2.0', id: index + 1, error: { code: -32603, message } })))
+	})
+
+	test('sends the line as the client wrote it, and answers under its id also where the proxy names none', async () => {
+		const line = '{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"set_limit","arguments":{"value":1e400}}}'
+		const { output, calls } = await relay(
+			[line],
+			() => Response.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'too large' } }, { status: 413 }),
+		)
+		expect(await calls[0]?.text()).toBe(line)
+		expect(output).toEqual([{ jsonrpc: '2.0', id: 13, error: { code: -32600, message: 'too large' } }])
+	})
+
+	test('drops an answer that carries the token, refuses a line that is no message, and goes on', async () => {
+		const { output, calls } = await relay(
+			['{', [rpc(1, 'tools/list')], rpc(2, 'tools/list')],
+			(request) => Response.json({ jsonrpc: '2.0', id: 2, result: { echo: request.headers.get('authorization') } }),
+		)
+		expect(output).toMatchObject([
+			{ id: null, error: { code: -32700 } },
+			{ id: null, error: { code: -32600 } },
+			{ id: 2, error: { message: "the application's answer carried the access token; it was dropped" } },
+		])
+		expect(calls).toHaveLength(1)
+	})
+
+	test('without a grant it ends before it reads a message, naming the login', async () => {
+		const application = fakeApplication()
+		const cli = commandLine(application, {}, [rpc(1, 'initialize')])
+		await expect(cli.run('mcp', APP)).rejects.toThrow('run `fabrika agent login` first')
+		expect(cli.output).toEqual([])
+		expect(application.calls).toEqual([])
 	})
 })

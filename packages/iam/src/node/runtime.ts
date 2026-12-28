@@ -15,6 +15,7 @@ import {
 	IAM_CLIENT_ADDRESS_HEADER_VARIABLE,
 	IAM_PROXY_SECRET_VARIABLE,
 	LOCAL_ENVIRONMENT,
+	parseOidcRequiredClaims,
 	readEnvironmentName,
 } from '@fabrika/auth-core'
 import { type EmailProviderRegistry, type EmailSender, emailSenderFromEnv, pickEmailEnvironment, readEmailTransportConfig } from '@fabrika/email'
@@ -23,6 +24,7 @@ import { builtinEmailProviders } from '@fabrika/email/providers'
 import { createBackgroundTasks, PostgresDatabase } from '@fabrika/platform-node'
 import { parseDataKeys } from '../data-key'
 import { createPostgresIamRepositories } from '../db'
+import { emailSignInConfig, type EmailSignInVariables } from '../email-sign-in-config'
 import type { Env, RequestContext } from '../env'
 import { parseOAuthConfig, withIamAdminResource } from '../oauth-config'
 import { parseOidcSessionSeconds } from '../oidc-session'
@@ -114,6 +116,12 @@ export async function createRuntime(source: Record<string, string | undefined> =
 	}
 	// Built once here as well as per request in `buildServices`, for the same readiness-probe reason as above.
 	emailSenderFromEnv(emailConfig, emailProviders)
+	const emailSignIn: EmailSignInVariables = {
+		enabled: source['FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED'],
+		audience: source['FABRIKA_IAM_EMAIL_SIGN_IN_FOR'],
+		sessionDays: source['FABRIKA_IAM_EMAIL_SESSION_DAYS'],
+	}
+	emailSignInConfig(emailSignIn, { otherMethod: true, transport: emailConfigured || overrides.emailSender !== undefined }, 'FABRIKA_IAM_')
 	const controlUrl = httpOrigin(source, 'FABRIKA_CONTROL_URL')
 
 	// Parsed here as well as per request in `buildServices`, for the same readiness-probe reason as above.
@@ -127,6 +135,12 @@ export async function createRuntime(source: Record<string, string | undefined> =
 	)
 	const oidcSessionHours = source['FABRIKA_IAM_OIDC_SESSION_HOURS']
 	parseOidcSessionSeconds(oidcSessionHours, 'FABRIKA_IAM_OIDC_SESSION_HOURS')
+	const oidcRequiredClaims = source['OIDC_REQUIRED_CLAIMS']
+	parseOidcRequiredClaims(oidcRequiredClaims)
+	// The `OIDC_*` names carry no prefix here. A claim check under the deploy variable's name would be silently off.
+	if ((source['FABRIKA_IAM_OIDC_REQUIRED_CLAIMS'] ?? '') !== '') {
+		throw new Error('FABRIKA_IAM_OIDC_REQUIRED_CLAIMS has no effect on this runtime: name it OIDC_REQUIRED_CLAIMS')
+	}
 	parseDataKeys(source['FABRIKA_IAM_DATA_KEY'])
 
 	const proxySecret = sharedSecret(source, IAM_PROXY_SECRET_VARIABLE)
@@ -166,11 +180,15 @@ export async function createRuntime(source: Record<string, string | undefined> =
 		FABRIKA_IAM_DATA_KEY: source['FABRIKA_IAM_DATA_KEY'],
 		OIDC_ENABLED: String(oidcEnabled),
 		PASSWORD_ENABLED: String(passwordEnabled),
+		EMAIL_SIGN_IN_ENABLED: emailSignIn.enabled,
+		EMAIL_SIGN_IN_FOR: emailSignIn.audience,
+		EMAIL_SESSION_DAYS: emailSignIn.sessionDays,
 		OIDC_ISSUER: oidcIssuer,
 		OIDC_CLIENT_ID: oidcClientId,
 		OIDC_CLIENT_SECRET: oidcClientSecret,
 		OIDC_SCOPES: source['OIDC_SCOPES'] ?? '',
 		OIDC_REQUIRE_VERIFIED_EMAIL: source['OIDC_REQUIRE_VERIFIED_EMAIL'] ?? 'true',
+		OIDC_REQUIRED_CLAIMS: oidcRequiredClaims,
 		EMAIL_CONFIG: emailConfig,
 		EMAIL_PROVIDERS: emailProviders,
 		PASSWORD_HASHING: BUN_PASSWORD_HASHING,

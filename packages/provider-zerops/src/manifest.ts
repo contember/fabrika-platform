@@ -355,6 +355,7 @@ const contractRunSchema = z.object({
 	scan: z.literal(true).optional(),
 	memberChanges: z.literal(true).optional(),
 	owned: z.literal(true).optional(),
+	realtime: z.literal(true).optional(),
 }).strict()
 
 const runtimePackagesSchema = z.array(z.enum(ZEROPS_RUNTIME_PACKAGES)).refine((packages) => new Set(packages).size === packages.length)

@@ -1,7 +1,7 @@
-import type { AppMemberItem, IamMembershipTransport, MemberItem } from '@fabrika/auth-core'
+import type { AppMemberItem, MemberItem } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { buildAuthContext } from '../client'
-import { createIamMembership, IamMembership } from '../membership'
+import { createIamMembership, IamMembership, type IamMembershipBinding } from '../membership'
 import { DecodedIamMembership, HttpIamRpc, IamTransportError } from '../rpc-http'
 
 // The SDK half of the membership operations requests and decides nothing: it forwards the caller's own
@@ -23,6 +23,8 @@ function http(body: unknown): { rpc: HttpIamRpc; calls: { url: string; body: unk
 	})
 	return { rpc, calls }
 }
+
+const asked = { id: 'request-1', principalId: 'p1', requestedBy: 'p2', requestedAt: 5 }
 
 describe('IamMembership', () => {
 	test('forwards the app id, the caller token and the request id, and names no actor', async () => {
@@ -54,7 +56,7 @@ describe('IamMembership', () => {
 	})
 
 	test('a binding passes straight through', async () => {
-		const answered: IamMembershipTransport = {
+		const answered: IamMembershipBinding = {
 			requestDelegation: (input) => Promise.resolve({ ok: true, grant: `g-${input.endpoint}`, expiresAt: 1 }),
 			createScope: () => Promise.resolve({ ok: true, scope, role: 'owner' }),
 			assignMember: () => Promise.resolve({ ok: false, reason: 'not_allowed' }),
@@ -68,6 +70,9 @@ describe('IamMembership', () => {
 			memberChanges: (input) => Promise.resolve({ ok: true, now: 5, changes: [], next: input.after ?? null }),
 		}
 		const membership = new IamMembership(answered, 'notes@prod')
+		// A transport from before the sign-outs still serves everything else, and says that it has none.
+		expect(membership.signsOut).toBe(false)
+		await expect(membership.signOut(caller, asked)).rejects.toThrow('signs nobody out')
 		expect(await membership.requestDelegation(caller, 'api.invite')).toEqual({ ok: true, grant: 'g-api.invite', expiresAt: 1 })
 		expect(await membership.createScope(caller, 'g', 'workspace')).toEqual({ ok: true, scope, role: 'owner' })
 		expect(await membership.revokeMember(caller, 'g', scope, { principalId: 'p1' })).toEqual({ ok: false, reason: 'last_creator' })
@@ -112,11 +117,39 @@ describe('HttpIamRpc — the membership methods', () => {
 				IamTransportError,
 			)
 			await expect(http(body).rpc.revokeLink({ ...base, id: 'c' })).rejects.toBeInstanceOf(IamTransportError)
+			await expect(http(body).rpc.signOut({ ...base, ...asked })).rejects.toBeInstanceOf(IamTransportError)
 		}
 		await expect(http({ grant: 'g', expiresAt: 1 }).rpc.requestDelegation({ ...base, endpoint: 'e' })).rejects.toBeInstanceOf(IamTransportError)
 		await expect(http({ ok: true, key: 'px_k', id: 'c' }).rpc.issueLink({ ...base, mount: 'm', chain: [scope], days: 1 })).rejects.toBeInstanceOf(
 			IamTransportError,
 		)
+	})
+
+	test('a sign-out decodes each of its states, and a state or a time that is none is a transport failure', async () => {
+		const base = { app: 'a', credential: 't', requestId: 'r', ...asked }
+		const { rpc } = http({ ok: true, state: 'confirmed', confirmedAt: 7 })
+		expect(new IamMembership(rpc, 'notes@prod').signsOut).toBe(true)
+		expect(await new IamMembership(rpc, 'notes@prod').signOut({ credential: 't', requestId: 'r' }, asked)).toEqual({
+			ok: true,
+			state: 'confirmed',
+			confirmedAt: 7,
+		})
+		expect(await http({ ok: true, state: 'pending' }).rpc.signOut(base)).toEqual({ ok: true, state: 'pending' })
+		for (const reason of ['not_allowed', 'not_a_member', 'expired'] as const) {
+			expect(await http({ ok: true, state: 'refused', reason }).rpc.signOut(base)).toEqual({ ok: true, state: 'refused', reason })
+		}
+		// A refusal of the caller is no decision about the request.
+		expect(await http({ ok: false, reason: 'invalid_token' }).rpc.signOut(base)).toEqual({ ok: false, reason: 'invalid_token' })
+		for (
+			const body of [
+				{ ok: true, state: 'confirmed' },
+				{ ok: true, state: 'confirmed', confirmedAt: 1.5 },
+				{ ok: true, state: 'done', confirmedAt: 7 },
+				{ ok: true, state: 'refused', reason: 'no' },
+			]
+		) {
+			await expect(http(body).rpc.signOut(base)).rejects.toBeInstanceOf(IamTransportError)
+		}
 	})
 
 	test('every success decodes, and a body that breaks the contract throws', async () => {

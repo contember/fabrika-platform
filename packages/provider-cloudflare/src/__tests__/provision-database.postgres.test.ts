@@ -2,6 +2,10 @@
 // Cloudflare's Hyperdrive API faked. Skips without FABRIKA_TEST_POSTGRES_URL, which must be a superuser's; no URL is
 // ever printed.
 
+import type { TablePolicyArtifact } from '@fabrika/auth-core'
+import { liveStanding } from '@fabrika/db/live-triggers'
+import { FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations'
+import { contractLiveTables } from '@fabrika/db/tables'
 import { applicationMigrationLockKey, dropApplicationDatabase, PostgresDatabase } from '@fabrika/platform-node'
 import { SQL } from 'bun'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
@@ -23,6 +27,23 @@ const provisioningUrl = process.env[URL_VAR] ?? null
 if (provisioningUrl === null) console.warn(`provision-database.postgres.test.ts skipped: set ${URL_VAR} to run it`)
 
 const FRAMEWORK = [{ name: '0001_framework.sql', sql: 'CREATE TABLE fabrika_marker (id TEXT PRIMARY KEY);\n' }]
+/** The policy of `notes` as a contract with `realtime` compiles it. */
+const NOTES_TABLE: TablePolicyArtifact = {
+	scope: { mode: 'reference', reason: 'one list for everybody' },
+	actions: { read: 'notes.read', insert: null, update: null, delete: null },
+	insert: [],
+	update: [],
+	version: null,
+	createdBy: null,
+	columns: {},
+	live: {
+		key: 'id',
+		nodes: [],
+		person: null,
+		version: null,
+		streams: [{ name: 'notes', when: null, columns: ['body', 'id'], kind: 'rows', readers: null }],
+	},
+}
 const created: { readonly appId: string; readonly scope: string }[] = []
 const roles: string[] = []
 const dirs: string[] = []
@@ -87,6 +108,7 @@ const input = (
 	secret: 'DATABASE_URL',
 	provisioningUrl: url,
 	migrations: { app: { directory, names }, framework: { migrations: FRAMEWORK } },
+	contract: { tables: {} },
 	api: { accountId: 'acc-1', apiToken: 'tok-1', fetch: fakeCloudflareApi(account) },
 	provisioner: platformDatabaseProvisioner,
 	dryRun: false,
@@ -218,6 +240,40 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 			})
 		} finally {
 			await admin.close()
+		}
+	})
+
+	test("a deploy puts the approved contract's live triggers in place, and the login writes a change through them (ADR-0106)", async () => {
+		const appId = `pd${randomBytes(4).toString('hex')}`
+		created.push({ appId, scope: 'stage' }, { appId, scope: 'prod' })
+		const account: FakeCloudflareAccount = { hyperdrive: [], hyperdriveWrites: [] }
+		const directory = await migrationsDir()
+		const logs: string[] = []
+		const deploy = (tables: ProvisionDatabaseInput['contract']['tables']) =>
+			provisionDatabase({
+				...input(url, appId, directory, account),
+				migrations: { ...input(url, appId, directory, account).migrations, framework: { migrations: FRAMEWORK_MIGRATIONS } },
+				contract: { tables },
+				log: (line) => logs.push(line),
+			})
+		await deploy({ notes: NOTES_TABLE })
+		expect(logs.filter((line) => line.includes('live triggers'))).toEqual(['  live triggers brought to the contract: notes'])
+
+		const runtime = PostgresDatabase.connect(originUrl(account, 0), { max: 1 })
+		try {
+			await runtime.prepare("INSERT INTO notes (id, body) VALUES ('n1', 'hello')").run()
+			const told = `SELECT count(*) FILTER (WHERE topic LIKE 'notes@%')::int AS changes, max(topic) FILTER (WHERE topic LIKE '!%') AS standing,
+count(*) FILTER (WHERE topic = '-*')::int AS ends FROM fabrika_live_changes`
+			expect(await runtime.prepare(told).first()).toEqual({
+				changes: 1,
+				standing: liveStanding(contractLiveTables({ tables: { notes: NOTES_TABLE } })),
+				ends: 0,
+			})
+			await deploy({ notes: { ...NOTES_TABLE, live: undefined } })
+			await runtime.prepare("INSERT INTO notes (id, body) VALUES ('n2', 'quietly')").run()
+			expect(await runtime.prepare(told).first()).toEqual({ changes: 1, standing: '!', ends: 1 })
+		} finally {
+			await runtime.close()
 		}
 	})
 
@@ -613,6 +669,13 @@ describe.skipIf(provisioningUrl === null)('provision-database on a real Postgres
 			['CREATE UNIQUE INDEX notes_email ON notes (email)', 'could not create unique index "notes_email" (SQLSTATE 23505)'],
 			// Here the message itself quotes the row's value.
 			['ALTER TABLE notes ALTER COLUMN email TYPE INTEGER USING email::integer', 'invalid input syntax for type integer: "…" (SQLSTATE 22P02)'],
+			// A cast to a name, and a parser of the value, quote it under the SQLSTATE of a mistyped name and of a syntax error.
+			['UPDATE notes SET email = email::regclass::text', 'relation "…" does not exist (SQLSTATE 42P01)'],
+			["ALTER TABLE notes ALTER COLUMN email TYPE tsquery USING to_tsquery('simple', 'a ' || email)", 'syntax error in tsquery: "…" (SQLSTATE 42601)'],
+			// A name the migration itself says is no value: the author needs it.
+			['ALTER TABLE note ADD COLUMN extra TEXT', 'relation "note" does not exist (SQLSTATE 42P01)'],
+			['ALTER TABLE notes DROP COLUMN missing', 'column "missing" of relation "notes" does not exist (SQLSTATE 42703)'],
+			['CREATE INDEX notes_email ON notes email', 'syntax error at or near "email" (SQLSTATE 42601)'],
 		]
 		for (const [sql, server] of causes) {
 			await writeFile(join(directory, failing), `${sql};\n`)

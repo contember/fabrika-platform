@@ -6,6 +6,7 @@ import { api } from '../../../../access/lib/api'
 import { appOptionLabel } from '../../../../access/lib/app-names'
 import { type GrantRow, parseShareLinkForm } from '../../../../access/lib/share-link-form'
 import { Icon } from '../../../../components/Icon'
+import { reloadable } from '../../../../components/Reloadable'
 import { ApiError } from '../../../../lib/api'
 
 const EMPTY_ROW: GrantRow = { action: '', scopeType: '', scopeValue: '' }
@@ -20,7 +21,7 @@ const EMPTY_ROW: GrantRow = { action: '', scopeType: '', scopeValue: '' }
 export default createPage()
 	.loader(async () => ({ apps: (await api.apps.list()).items }))
 	.route('/access/credentials/links/new')
-	.render(({ data }) => {
+	.render(reloadable(({ data }) => {
 		const navigate = useNavigate()
 		const [rows, setRows] = useState<GrantRow[]>([{ ...EMPTY_ROW }])
 		const [app, setApp] = useState('')
@@ -153,4 +154,4 @@ export default createPage()
 				)}
 			</>
 		)
-	})
+	}))

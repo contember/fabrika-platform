@@ -23,8 +23,8 @@ on:
         default: ''
   push:
     branches: [main]
-    # Only a version bump (or a workflow edit) redeploys — not a README tweak.
-    paths: ['fabrika.ref', '.github/workflows/platform.yml']
+    # Only a version bump, a change of the data jurisdiction or a workflow edit redeploys — not a README tweak.
+    paths: ['fabrika.ref', 'data-jurisdiction.json', '.github/workflows/platform.yml']
 
 concurrency:
   group: platform-deploy
@@ -119,6 +119,22 @@ jobs:
             exit 1
           fi
 
+      # A release before 0.9.0-dev.114 does not know data-jurisdiction.json: it would pass and create stores outside.
+      - name: Refuse a release that ignores the data jurisdiction
+        env:
+          PINNED_REF: ${{ steps.ref.outputs.fabrika }}
+        run: |
+          if [ ! -f data-jurisdiction.json ]; then
+            exit 0
+          fi
+          version="$(node -p "require('./fabrika-platform/packages/provider-cloudflare/package.json').version")"
+          # Text that is no version at all throws, which refuses too.
+          if ! bun -e 'process.exit(Bun.semver.order(process.argv[1], "0.9.0-dev.114") < 0 ? 1 : 0)' "$version"; then
+            echo "fabrika-platform@$PINNED_REF is version $version, which ignores data-jurisdiction.json and would create stores outside it." >&2
+            echo "Pin 0.9.0-dev.114 or newer in fabrika.ref." >&2
+            exit 1
+          fi
+
       - name: Install fabrika
         working-directory: fabrika-platform
         run: bun install --frozen-lockfile
@@ -168,10 +184,16 @@ jobs:
           FABRIKA_IAM_BOOTSTRAP_ADMINS: ${{ vars.FABRIKA_IAM_BOOTSTRAP_ADMINS }}
           FABRIKA_IAM_OIDC_ENABLED: ${{ vars.FABRIKA_IAM_OIDC_ENABLED }}
           FABRIKA_IAM_PASSWORD_ENABLED: ${{ vars.FABRIKA_IAM_PASSWORD_ENABLED }}
+          # Signing in by e-mail (ADR-0102); an unset variable keeps IAM's default, which is off.
+          FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED: ${{ vars.FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED }}
+          FABRIKA_IAM_EMAIL_SIGN_IN_FOR: ${{ vars.FABRIKA_IAM_EMAIL_SIGN_IN_FOR }}
+          FABRIKA_IAM_EMAIL_SESSION_DAYS: ${{ vars.FABRIKA_IAM_EMAIL_SESSION_DAYS }}
           FABRIKA_IAM_OIDC_ISSUER: ${{ vars.FABRIKA_IAM_OIDC_ISSUER }}
           FABRIKA_IAM_OIDC_CLIENT_ID: ${{ vars.FABRIKA_IAM_OIDC_CLIENT_ID }}
           FABRIKA_IAM_OIDC_SCOPES: ${{ vars.FABRIKA_IAM_OIDC_SCOPES }}
           FABRIKA_IAM_OIDC_REQUIRE_VERIFIED_EMAIL: ${{ vars.FABRIKA_IAM_OIDC_REQUIRE_VERIFIED_EMAIL }}
+          # The claims every OIDC sign-in's token must carry, such as {"hd":"example.com"}; unset checks none.
+          FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: ${{ vars.FABRIKA_IAM_OIDC_REQUIRED_CLAIMS }}
           FABRIKA_EMAIL_PROVIDER: ${{ vars.FABRIKA_EMAIL_PROVIDER }}
           FABRIKA_EMAIL_FROM: ${{ vars.FABRIKA_EMAIL_FROM }}
           FABRIKA_EMAIL_FROM_NAME: ${{ vars.FABRIKA_EMAIL_FROM_NAME }}

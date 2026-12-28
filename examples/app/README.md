@@ -20,7 +20,7 @@ The rules an agent follows when it changes this application are `@fabrika/app`'s
 | `src/app-kit.ts`                | `defineApp(vocabulary, tables)`: the kit.                                                                           |
 | `src/schemas.ts`                | The input and output schemas.                                                                                       |
 | `src/access/endpoints.ts`       | The endpoints that answer from the caller's own grants, each with its callers, access form and `.handle(…)`.        |
-| `src/notes/endpoints.ts`        | A project's notes: a write that may carry a file, a read, the file's download, and the `review` job.                |
+| `src/notes/endpoints.ts`        | A project's notes: a write that may carry a file, a read, a rename, the file's download, and the `review` job.      |
 | `fabrika.contract.ts`           | `app.contract(…)`: the `/api` and `/notes` mounts, the SPA, the health check, the `attachments` file kind, the job. |
 | `web/`, `build-web.ts`          | The SPA (`site`, at `/`, for every member): a page that names the signed-in person; `bun run build:web` builds it.  |
 | `src/app.ts`                    | `serve(contract, { database: scoped(tables) })`.                                                                    |
@@ -35,6 +35,10 @@ The application runs in one Durable Object per environment, over its SQLite
 may read in). The `/notes` endpoints write and read the `notes` table through `ctx.db`; a note may carry one file of
 the `attachments` kind, stored in the environment's R2 bucket; the `review` job runs hourly on the object's
 alarm and stamps `reviewed_at` on every note it has not reviewed yet.
+
+`list_projects`, `list_notes` and `rename_note` are MCP tools
+([ADR-0109](../../docs/decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)): the three procedures declare
+`mcp`. The local proxy serves them at `/mcp`; a deployed environment serves none until a person turns them on in the console.
 
 ## How it deploys
 

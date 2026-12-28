@@ -52,6 +52,14 @@ export function redactPath(pathname: string): string {
 		.join('/')
 }
 
+/** What every line about a request says of it. */
+export function requestFields(
+	app: { readonly id: string },
+	request: { readonly requestId: string; readonly method: string; readonly url: URL },
+): LogFields {
+	return { requestId: request.requestId, app: app.id, host: request.url.host, method: request.method, path: redactPath(request.url.pathname) }
+}
+
 /** Origin + redacted path. Never the query string. */
 export function redactUrl(url: URL): string {
 	return `${url.origin}${redactPath(url.pathname)}`

@@ -38,7 +38,7 @@ interface Fixture {
 
 const fixture = (
 	observed: RunnerStatus | null,
-	options: { dryRun?: boolean; failPut?: boolean; failStop?: boolean; persisted?: string } = {},
+	options: { dryRun?: boolean; received?: boolean; failPut?: boolean; failStop?: boolean; persisted?: string } = {},
 ): Fixture => {
 	const objects = new Map<string, string>()
 	if (options.persisted !== undefined) objects.set(statusKey(RUN_ID), options.persisted)
@@ -50,6 +50,8 @@ const fixture = (
 		ports: {
 			runId: RUN_ID,
 			dryRun: options.dryRun === true,
+			received: options.received !== false,
+			refusal: null,
 			bucket: {
 				get: bucket.get,
 				put: async (key, value) => {
@@ -157,11 +159,30 @@ describe('recoverDispatched', () => {
 	test('a never-dispatched run is persisted failed, unless a status is already persisted', async () => {
 		const { ports, objects } = fixture(null, { dryRun: true })
 		const recovered = await recoverDispatched(ports, null)
-		expect(recovered).toEqual({ runId: RUN_ID, state: 'failed', error: NEVER_DISPATCHED, startedAt: NOW, finishedAt: NOW, dryRun: true })
+		expect(recovered).toEqual({
+			runId: RUN_ID,
+			state: 'failed',
+			error: NEVER_DISPATCHED,
+			untouched: true,
+			startedAt: NOW,
+			finishedAt: NOW,
+			dryRun: true,
+		})
 		expect(persistedStatus(objects)).toEqual(recovered)
 
 		const settled = fixture(null, { persisted: JSON.stringify(status('failed', { error: 'settled earlier' })) })
 		expect(await recoverDispatched(settled.ports, null)).toEqual(status('failed', { error: 'settled earlier' }))
+	})
+
+	test('an instance that never received the run does not say it changed nothing: another may have started it', async () => {
+		const { ports } = fixture(null, { received: false })
+		expect(await recoverDispatched(ports, null)).toEqual({
+			runId: RUN_ID,
+			state: 'failed',
+			error: NEVER_DISPATCHED,
+			startedAt: NOW,
+			finishedAt: NOW,
+		})
 	})
 
 	test('a dispatched run is settled from the container itself, with the deadline counted from dispatch', async () => {

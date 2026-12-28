@@ -98,6 +98,8 @@ export interface ZeropsContractRun {
 	readonly memberChanges?: true
 	/** Present when the contract declares `database: 'owned'`: the application's own commands run (ADR-0098 rule 8). */
 	readonly owned?: true
+	/** Present when the contract declares `realtime`: each process holds a live line beside its pool (ADR-0105). */
+	readonly realtime?: true
 }
 
 /** The run of an application that owns its database: its commands, and its two logins' URLs as `${…}` references. */
@@ -171,6 +173,7 @@ export function zeropsContractRun(artifact: ContractArtifact, digest: string): Z
 		...([...Object.values(artifact.files), ...fileKinds].some((declared) => declared.scan === true) ? { scan: true } : {}),
 		...(memberChangesJob(artifact) === null ? {} : { memberChanges: true }),
 		...(artifact.database === 'owned' ? { owned: true } : {}),
+		...(artifact.realtime === true ? { realtime: true } : {}),
 	}
 }
 

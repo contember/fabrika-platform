@@ -27,6 +27,7 @@ import {
 	type DatabaseExportStatus,
 	databaseExportStatusSchema,
 	type InstallationDeployment,
+	parseDataJurisdiction,
 	parseFileRetention,
 	parseLocationHint,
 	parseNamePrefix,
@@ -35,6 +36,7 @@ import {
 import type { ControlProvider, ProviderSourceBinding } from '@fabrika/provider-contract'
 import { type RelayResult, type RunnerStatus, runnerStatusSchema, type VozkaRunner } from '@fabrika/runner-cloudflare'
 import { z } from 'zod'
+import { redactNamespaceErrorText } from './api/namespaces'
 import { parseStoredEnvelope } from './api/provider-envelope'
 import { type ControlRepositories, createControlRepositories } from './db'
 import type { Env } from './env'
@@ -254,6 +256,7 @@ const runOutcome = (status: RunnerStatus): CloudflareRunRecovery => {
 		...(status.artifactState === undefined ? {} : { artifactState: status.artifactState }),
 		...(status.iamReconcile === undefined ? {} : { iamReconcile: status.iamReconcile }),
 		...(status.state === 'failed' && status.untouched === true ? { untouched: true } : {}),
+		...(status.state === 'failed' && status.error !== undefined ? { error: redactNamespaceErrorText(status.error) } : {}),
 		...(status.codeUpdateDelaySeconds === undefined ? {} : { codeUpdateDelaySeconds: status.codeUpdateDelaySeconds }),
 		...(status.dryRun === true ? { dryRun: true } : {}),
 	}
@@ -395,10 +398,19 @@ export async function cloudflareDeployments(repositories: Pick<ControlRepositori
 	}))
 }
 
-/** The installation's settings every application deploy carries, read from the Worker's vars. */
+/**
+ * What the installation's `data-jurisdiction.json` states, as JSON (ADR-0113): a variable holds 5 KB, so `fabrika.config.ts`
+ * has wrangler replace this identifier. Never defined without the file.
+ */
+declare const __FABRIKA_DATA_JURISDICTION__: string
+
+const bakedDataJurisdiction = (): string | undefined => typeof __FABRIKA_DATA_JURISDICTION__ === 'string' ? __FABRIKA_DATA_JURISDICTION__ : undefined
+
+/** The installation's settings every application deploy carries, read from the Worker's vars and from what its deploy baked in. */
 export function installationDeploySettings(
 	bindings: WorkerBindings,
-): Pick<CloudflareControlOptions, 'iamService' | 'traceSampling' | 'locationHint' | 'fileRetentionDays' | 'namePrefix'> {
+	dataJurisdiction: string | undefined = bakedDataJurisdiction(),
+): Pick<CloudflareControlOptions, 'dataJurisdiction' | 'iamService' | 'traceSampling' | 'locationHint' | 'fileRetentionDays' | 'namePrefix'> {
 	const traceSampling = parseTraceSampling(bindings.FABRIKA_CLOUDFLARE_TRACE_SAMPLING)
 	const locationHint = parseLocationHint(bindings.FABRIKA_CLOUDFLARE_LOCATION_HINT)
 	const fileRetentionDays = parseFileRetention(bindings.FABRIKA_CLOUDFLARE_FILE_RETENTION_DAYS)
@@ -409,6 +421,7 @@ export function installationDeploySettings(
 		...(traceSampling === undefined ? {} : { traceSampling }),
 		...(locationHint === undefined ? {} : { locationHint }),
 		fileRetentionDays,
+		...(dataJurisdiction === undefined ? {} : { dataJurisdiction: parseDataJurisdiction(dataJurisdiction) }),
 	}
 }
 

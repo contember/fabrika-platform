@@ -6,6 +6,7 @@ import { AuditRepository, AuditWriter, type SqlDialect } from './repositories/au
 import { InstallationBrandRepository } from './repositories/brand'
 import { CredentialRepository } from './repositories/credentials'
 import { DeviceAuthorizationRepository } from './repositories/device'
+import { EmailSignInRepository } from './repositories/email-sign-in'
 import { GitHubAccountRepository } from './repositories/github-accounts'
 import { GrantRequestRepository } from './repositories/grant-requests'
 import { GrantRepository } from './repositories/grants'
@@ -22,6 +23,7 @@ import { RevocationRepository } from './repositories/revocations'
 import { ScimRepository } from './repositories/scim'
 import { SecondFactorRepository } from './repositories/second-factors'
 import { SessionRepository } from './repositories/sessions'
+import { SignOutRepository } from './repositories/sign-outs'
 import { TerminalRepository } from './repositories/terminals'
 import { WorkloadRepository } from './repositories/workloads'
 
@@ -33,9 +35,11 @@ export {
 	type AppScopeRow,
 	type DelegatedEndpointRow,
 	type LinkMountRow,
+	type RelationOnlyRemoval,
 	type RoleRow,
 } from './repositories/app-schema'
 export {
+	agentActor,
 	type AuditedChange,
 	type AuditEventInput,
 	type AuditEventRow,
@@ -54,6 +58,7 @@ export {
 export { type InstallationBrandImages, InstallationBrandRepository, type InstallationBrandRow } from './repositories/brand'
 export { type CredentialGrantRow, CredentialRepository, type CredentialRow, type RequestedApiKeyRow } from './repositories/credentials'
 export { DeviceAuthorizationRepository, type DeviceAuthorizationRow, type DeviceReceiptRow } from './repositories/device'
+export { type EmailSignInAttemptRow, type EmailSignInProof, EmailSignInRepository, type NewEmailSignInAttempt } from './repositories/email-sign-in'
 export { type GitHubAccountLinkRefusal, GitHubAccountRepository, type GitHubAccountRow } from './repositories/github-accounts'
 export { type CreateGrantRequestInput, GrantRequestRepository, type GrantRequestRow } from './repositories/grant-requests'
 export { type DelegatedAuthority, ExternalGrantError, GrantRepository, type GrantRow, type GrantSetRead } from './repositories/grants'
@@ -82,6 +87,7 @@ export {
 	OAuthRegistryRepository,
 	type RegistryEvents,
 } from './repositories/oauth-registry'
+export { RefusedWriteError, RelationOnlyActionError, type StoredActions } from './repositories/ordinary-actions'
 export { PasskeyRepository, type PasskeyRow } from './repositories/passkeys'
 export { PasswordPolicyRepository, type PasswordPolicyRow } from './repositories/password-policy'
 export { PrincipalRepository, type PrincipalRow, type PrincipalStatus, principalStatus } from './repositories/principals'
@@ -96,6 +102,7 @@ export {
 	sessionTerminal,
 	type SignedInSessionRow,
 } from './repositories/sessions'
+export { type AppSignOutRow, SignOutRepository } from './repositories/sign-outs'
 export {
 	DEFAULT_TERMINAL_SESSION_TTL_SECONDS,
 	MAX_TERMINAL_SESSION_TTL_SECONDS,
@@ -130,16 +137,18 @@ export interface IamRepositories {
 	passwordPolicy: PasswordPolicyRepository
 	secondFactors: SecondFactorRepository
 	passkeys: PasskeyRepository
+	emailSignIn: EmailSignInRepository
 	githubAccounts: GitHubAccountRepository
 	scim: ScimRepository
 	revocations: RevocationRepository
+	signOuts: SignOutRepository
 	accessChanges: AccessChangeRepository
 }
 
 /**
  * The portable repository bundle. A composition root may replace one complete capability. `dialect` picks how a
- * guarded change writes its record (`AuditWriter`) and whether a mint prefetches its reads (`MintReadRepository`);
- * everything else is the same SQL on both engines. On D1 `mintToken` and `mintFromKey` read through
+ * guarded change writes its record (`AuditWriter`), whether a mint prefetches its reads (`MintReadRepository`) and which
+ * rows a write locks; everything else is the same SQL on both engines. On D1 `mintToken` and `mintFromKey` read through
  * `MintReadRepository`'s own SQL, so a replaced principals, grants, credentials, sessions, workloads, terminals or
  * app-schema capability is not consulted for what that batch carries: a root that replaces one replaces `mintReads` too.
  */
@@ -151,7 +160,7 @@ export function createIamRepositories(
 	const writer = new AuditWriter(db, dialect)
 	const appSchema = replacements.appSchema ?? new AppSchemaRepository(db, writer)
 	return {
-		device: replacements.device ?? new DeviceAuthorizationRepository(db),
+		device: replacements.device ?? new DeviceAuthorizationRepository(db, dialect),
 		principals: replacements.principals ?? new PrincipalRepository(db, writer),
 		grants: replacements.grants ?? new GrantRepository(db, writer),
 		grantRequests: replacements.grantRequests ?? new GrantRequestRepository(db, writer),
@@ -172,9 +181,11 @@ export function createIamRepositories(
 		passwordPolicy: replacements.passwordPolicy ?? new PasswordPolicyRepository(db, writer),
 		secondFactors: replacements.secondFactors ?? new SecondFactorRepository(db, writer),
 		passkeys: replacements.passkeys ?? new PasskeyRepository(db, writer),
+		emailSignIn: replacements.emailSignIn ?? new EmailSignInRepository(db, dialect),
 		githubAccounts: replacements.githubAccounts ?? new GitHubAccountRepository(db, writer),
 		scim: replacements.scim ?? new ScimRepository(db, writer),
 		revocations: replacements.revocations ?? new RevocationRepository(db),
+		signOuts: replacements.signOuts ?? new SignOutRepository(db, writer),
 		accessChanges: replacements.accessChanges ?? new AccessChangeRepository(db),
 	}
 }

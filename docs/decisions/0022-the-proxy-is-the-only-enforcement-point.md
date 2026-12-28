@@ -298,12 +298,14 @@ Besides its entries a manifest carries one presentation field, `brand`, the inst
 reservedPrefixes, snapshot, csp, operationsOrigin?, crossOrigins?, audience?, upstreamHost? }` per application;
 `snapshot` is the contract digest, `csp` the contract's named origins and `crossOrigins` the environment's.
 `audience` and `upstreamHost` are a dev sandbox entry's (below). Each endpoint row is `{ id, kind,
-method, path, callers, requirement, admission, delegation, crossOrigin?, response?, cache?, authorization?, digest }`,
-and the manifest parser refuses a row whose digest does not describe its rules. `response`, `cache` and
-`authorization` are absent unless declared, so every other row keeps its digest. Array order has no meaning. An
+method, path, callers, requirement, admission, delegation, crossOrigin?, response?, cache?, authorization?, session?,
+digest }`, and the manifest parser refuses a row whose digest does not describe its rules. `response`, `cache`,
+`authorization` and `session` are absent unless declared, so every other row keeps its digest. Array order has no meaning. An
 application row's method is `GET` or `POST`; `PUT`, `PATCH` and `DELETE` exist only on a relay row
 ([ADR-0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)). The proxy makes one pass over one selected
-endpoint:
+endpoint. A WebSocket upgrade is admitted on the row of kind `live` alone and only from the application's own origin; the
+connection it opens lives on renewals this pass decides like any other request
+([ADR-0105](0105-an-open-page-learns-of-a-change-over-a-live-connection.md)):
 
 1. **Canonical path.** The raw path must have no empty segment, no `.` or `..`, no encoded `/` or `\`
    and no literal `\`. Otherwise the answer is 400. A request without a method is denied. A trailing
@@ -324,6 +326,9 @@ endpoint:
    equally terminal. On every other application row such a bearer is refused without asking IAM.
 4. **No key.** When `human` is a caller, the proxy uses the session, or answers with the login
    redirect of rule 4. When `human` is not a caller, the answer is 401, never a login redirect.
+   On a row with `session: 'live'` ([ADR-0104](0104-an-endpoint-may-need-a-live-browser-session.md)) the credential must
+   be this session, and its token must name it: a person's own key and a session asserted at a terminal get 403
+   `session_required`, before the requirement is read. It is the one denial whose reason the caller is told.
 5. **Requirement.** The token must satisfy the endpoint's requirement: `member` (any permission of this
    application), the action in some scope, for the `app` access form the action held as a global grant (an
    entry without a scope), because the endpoint reaches data of the whole application, for `anyOf` any one of its
@@ -447,8 +452,9 @@ form.
 
 **Principal kinds.** A `px_` key has its own principal kind. The kinds are `user` and `service`, plus
 `link`, `app`, `job`, `webhook` and `public`, each added with the feature that needs it. The caller `human`
-admits a session or a `user` key; `machine` a `service` key; `link` a `link` key; `app:<id>` the
-connector key of application `<id>`, and only on export paths. Job, webhook and public keys are accepted by no
+admits a session or a `user` key, and on a row with `session: 'live'`
+([ADR-0104](0104-an-endpoint-may-need-a-live-browser-session.md)) the session alone; `machine` a `service` key; `link` a
+`link` key; `app:<id>` the connector key of application `<id>`, and only on export paths. Job, webhook and public keys are accepted by no
 mount. The proxy refuses an unknown kind, on cached paths too. An OAuth resource token is no `px_` key:
 `callerOf` maps it to the caller `oauth`, which only an installation entry's row may admit, so no
 application endpoint admits it as its credential. On an application row that lists the caller `agent`, the proxy
@@ -461,7 +467,9 @@ webhook's name, a public procedure's endpoint id, a relay's `<mount>.relay` (a `
 [ADR-0100](0100-an-application-relays-a-streamed-request-outside-its-transaction.md)), or for `app` the consuming
 application's id. `callerOf` maps `app` to `app:<workload>` and `job`, `webhook` and `public` to no caller;
 `callerAdmittedAt` admits `app:<id>` only under `/__fabrika/connect/`. The caller `machine` refuses a workload token too, and neither `@fabrika/auth` nor
-IAM's management and membership operations accept one, with one exception: a **job** that the approved contract
+IAM's management and membership operations accept one, with two exceptions, both for a **job**: one that the approved
+contract declares `signsOut: 'finish'` calls `signOut` for a request a person of its application made
+([ADR-0104](0104-an-endpoint-may-need-a-live-browser-session.md) §6), and one that it
 declares `issues: '<link mount>'` calls `issueLink` for that mount and `revokeLink` for a link it issued. The schema
 reconcile records the mount with the job (`AppSchema.workloads[].issues`, from the approved artifact); IAM reads that
 declaration at every call and refuses a job without it, another mount, another application, and every webhook,
@@ -653,7 +661,7 @@ For a contract application, the hop carries more facts, and the application chec
   (rule 1).
 - **The endpoint.** The allow response carries `X-Fabrika-Endpoint: <id>@<digest>`. The digest covers
   the endpoint's kind, method, path, callers, requirement, admission, delegation, cross-origin form, file-response
-  profile and cache. The application serves the
+  profile, cache and the live session it needs. The application serves the
   endpoint the id names, and only when its own `planEndpoint` selects the same endpoint and the digest
   equals its own; a missing header or any disagreement is a 503. A request is therefore never served by
   code that expects different rules than the proxy applied. A health endpoint alone may arrive without
@@ -770,8 +778,9 @@ still refuses any `Authorization` header, as authorization.
   application's schema lists under `delegations`, to a user principal, and consumes it like a handoff
   code: once, before its binding to the caller, the endpoint and the request id is compared.
 - **Who assigns a membership role.** IAM lets a user assign or revoke a membership role in a value only when it holds
-  the dimension's `members.manage` there, every action of that role there, and a role that the role's `assignableBy`
-  names. `assignableBy` names membership roles of the same dimension, held in that value, or application-wide roles
+  the dimension's `members.manage` there, every action of that role there but one held through a relation only
+  ([ADR-0103](0103-an-action-may-be-held-through-a-relation-only.md)), which the role alone gives to nobody, and a role
+  that the role's `assignableBy` names. `assignableBy` names membership roles of the same dimension, held in that value, or application-wide roles
   (roles with no `member`), held in that value or globally. So a staff member with a global role invites into any
   value. The grant expires no later than the earliest expiry among the grants that authorize it (the assigning role,
   `members.manage` and every action of the role), whoever the target is, the assigner itself included; a scope's
@@ -785,7 +794,8 @@ still refuses any `Authorization` header, as authorization.
   or in a value. A user holding `manage` globally at the application grants and revokes the application's global roles
   through IAM's administration API (`appPeople.*` of `/admin/rpc`, reached through the console's gateway) without being
   an installation administrator: only roles the application declares with no `member`, never a built-in or a custom
-  policy, only a role whose every action that user holds globally there, and only to a person IAM already has (by
+  policy, only a role whose every action that user holds globally there (one held through a relation only excepted, as
+  above), and only to a person IAM already has (by
   address; inviting a person stays an IAM administrator's). Each change writes its `audit_events` row under the
   application, in the change's own transaction, and writes only under the authority its check read: the user still
   enabled, the user's grant revision and the application's schema revision unchanged, so a reconcile or the removal of
@@ -823,7 +833,9 @@ still refuses any `Authorization` header, as authorization.
   every write path, and resolves none: a pattern stored before the rule contributes nothing to its token, so no grant
   tracks the catalog beyond the approved revision. The built-in `admin` is the one role with a wildcard IAM writes
   there, and only for an internal user's grant at that application: it resolves to the application's declared
-  actions, those of its public procedures excepted, as named entries, never `*`. So the token still carries no action
+  actions, those of its public procedures and those held through a relation only excepted, as named entries, never `*`.
+  An action held through a relation only (ADR-0103) is refused on every one of these write paths, and a stored grant of
+  it resolves to nothing. So the token still carries no action
   the approved contract does not declare; what the grant tracks is the approved catalog, which is what an
   administrator of the application is. A service principal (a provisioned API key) is refused it, because such a key never
   grows with the catalog; a person's own key without inline grants carries the person's live set, this one included,
@@ -979,15 +991,15 @@ mints nothing. The surface serves no `requestDelegation`: only the proxy obtains
   application environment. The bound (30 s, formerly 5 s) is the proxy's own constant: a proxy keeps the bound of its
   release until it is redeployed, and no protocol, variable or IAM state changes with it.
 - **A new row form needs a proxy that reads it.** A `public` row, a `capabilities` requirement, an `anyOf`
-  requirement, a file-response profile, a `cache` field, a webhook's `authorization: 'forward'` and a relay row (its
-  kind, its methods `PUT`, `PATCH` and `DELETE`, and its content type `*/*`) are each refused by an older proxy's strict parser, so a manifest that holds one never
+  requirement, a file-response profile, a `cache` field, a webhook's `authorization: 'forward'`, a relay row (its
+  kind, its methods `PUT`, `PATCH` and `DELETE`, and its content type `*/*`) and a `live` row are each refused by an older proxy's strict parser, so a manifest that holds one never
   reaches a proxy that would serve it without its rule. **Rollout:** a contract without them keeps every digest byte
   for byte. On Cloudflare the runner deploys the proxy Worker with the application. On Zerops Control refuses, before
   any effect, a deploy whose contract holds a row that no older release's proxy parses, while the namespace's proxy
   source is another than the one it deploys new placements from, and names the re-pin
   (`fabrika control namespaces update --namespace=<id> --proxy-source=current`). It judges each row with the strict
   row parser of 0.4.8, 0.5.5 and 0.6.0, the newest patch of each minor before 0.7 in the window
-  ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)), so the seven forms above are refused, and so
+  ([ADR-0062](0062-a-platform-release-serves-older-framework-releases.md)), so the eight forms above are refused, and so
   is any later one, without a list to keep. 0.7.0's parser is not a judge: Control does not record a pin's release, and
   a form only 0.7 reads would then reach a namespace pinned to 0.4–0.6, whose parser refuses the whole manifest. A row
   one of the judges parses deploys: every row of a 0.4, 0.5 or 0.6 application, and every row of a 0.7 or 0.8 one that

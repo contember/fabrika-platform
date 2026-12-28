@@ -37,8 +37,16 @@ function publicationContract(database: () => SqlDatabase): void {
 
 	/** An approved plan on `env` with one entry, active until `days` from now; its entry's id. */
 	async function approvedEntry(env: string, days = 30): Promise<{ plan: string; entry: string }> {
+		const { plan, entries } = await approvedEntries(env, 1, days)
+		const [entry] = entries
+		if (entry === undefined) throw new Error('the plan has its entry')
+		return { plan, entry }
+	}
+
+	/** The same with `count` entries. */
+	async function approvedEntries(env: string, count: number, days = 30): Promise<{ plan: string; entries: string[] }> {
 		const plan = uuidv7()
-		const entry = uuidv7()
+		const entries = Array.from({ length: count }, () => uuidv7())
 		await repositories.approvalPlans.create({
 			id: plan,
 			appId,
@@ -51,10 +59,10 @@ function publicationContract(database: () => SqlDatabase): void {
 			baselineDigest: HASH,
 			baselineRunId: null,
 			ttlSeconds: DAY,
-			entries: [{ id: entry, subject: 'role:editor', beforeHash: HASH, afterHash: HASH, lines: [HASH] }],
+			entries: entries.map((id, index) => ({ id, subject: `role:r${index}`, beforeHash: HASH, afterHash: HASH, lines: [HASH] })),
 		})
 		expect(await repositories.approvalPlans.approve(plan, ADA, null, clock + days * DAY)).toBe(true)
-		return { plan, entry }
+		return { plan, entries }
 	}
 
 	/** A running run of `prod` with a snapshot, holding the environment's lease; its id and fence. */
@@ -137,6 +145,19 @@ function publicationContract(database: () => SqlDatabase): void {
 		expect(rest.map((row) => row.id).filter((id) => plans.includes(id))).toEqual(newest.slice(2))
 	})
 
+	test('a plan of more entries than D1 binds to one statement publishes, and one revoked entry of it still fails the swap', async () => {
+		const large = await approvedEntries('prod', 250)
+		const revoked = await approvedEntry('prod')
+		expect(await repositories.approvalPlans.revoke(revoked.plan, ADA)).toBe(true)
+		expect((await publish([...large.entries, revoked.entry])).published).toBe(false)
+		expect(new Set((await entryState(large.plan)).map((entry) => entry.state))).toEqual(new Set(['active']))
+		const { published, run } = await publish(large.entries)
+		expect(published).toBe(true)
+		const states = await entryState(large.plan)
+		expect(states).toHaveLength(250)
+		expect(states.every((entry) => entry.state === 'consumed' && entry.consumed_by_run === run)).toBe(true)
+	})
+
 	test('one entry that fails fails the swap for all: the good one stays active', async () => {
 		const good = await approvedEntry('prod')
 		const revoked = await approvedEntry('prod')
@@ -154,6 +175,57 @@ describe('the publication with plan entries on SQLite', () => {
 	afterEach(() => harness.sqlite.close())
 
 	publicationContract(() => harness.d1)
+
+	test('a failure while the entries are consumed takes the publication back with it', async () => {
+		const repositories = createControlRepositories(harness.d1, { now: () => T0 })
+		await repositories.registry.createApp({ id: 'notes', repoUrl: 'github.com/acme/notes' })
+		await repositories.registry.upsertAppEnv({
+			appId: 'notes',
+			env: 'prod',
+			namespaceId: null,
+			provider: 'test',
+			providerTargetJson: '{}',
+			providerArtifactJson: '{}',
+		})
+		const entries = Array.from({ length: 120 }, () => uuidv7())
+		const plan = uuidv7()
+		await repositories.approvalPlans.create({
+			id: plan,
+			appId: 'notes',
+			env: 'prod',
+			commitSha: 'a'.repeat(40),
+			requester: { id: 'p-ada', type: 'user', label: 'ada', credential: 'console', clientId: null, grantId: null },
+			outcome: 'widening',
+			changesJson: '[]',
+			candidateDigest: HASH,
+			baselineDigest: HASH,
+			baselineRunId: null,
+			ttlSeconds: DAY,
+			entries: entries.map((id, index) => ({ id, subject: `role:r${index}`, beforeHash: HASH, afterHash: HASH, lines: [HASH] })),
+		})
+		expect(await repositories.approvalPlans.approve(plan, ADA, null, T0 + DAY)).toBe(true)
+		const run = uuidv7()
+		await repositories.runs.createRun({ id: run, appId: 'notes', env: 'prod', ref: 'refs/heads/main', trigger: 'manual', actor: 'user:p-ada' })
+		harness.sqlite.run(`UPDATE runs SET status = 'running', snapshot_json = '{}' WHERE id = ?`, [run])
+		harness.sqlite.run('INSERT INTO deploy_locks (lock_key, holder, expires_at) VALUES (?, ?, ?)', ['notes:prod', 'holder', T0 * 1000 + 90_000])
+		harness.sqlite.run(`CREATE TRIGGER dies_midway BEFORE UPDATE ON approval_plan_entries
+			WHEN NEW.state = 'consumed' AND NEW.id = '${entries[60]}' BEGIN SELECT RAISE(FAIL, 'died midway'); END`)
+		const before = await repositories.registry.getAppEnv('notes', 'prod')
+		if (before === null) throw new Error('prod exists')
+		const publish = () =>
+			repositories.runs.publishRunSnapshot(
+				run,
+				{ generation: before.generation, protectionRevision: before.protection_revision },
+				{ json: '{"published":true}', framework: null, storage: null },
+				{ holder: 'holder', nowMs: T0 * 1000 },
+				entries,
+			)
+		await expect(publish()).rejects.toThrow('died midway')
+		expect(await repositories.registry.getAppEnv('notes', 'prod')).toEqual(before)
+		expect(new Set((await repositories.approvalPlans.entries(plan)).map((entry) => entry.state))).toEqual(new Set(['active']))
+		harness.sqlite.run('DROP TRIGGER dies_midway')
+		expect(await publish()).toBe(true)
+	})
 })
 
 if (!hasPostgres) console.warn(`approval-plans-repository.test.ts ${skipReason}`)

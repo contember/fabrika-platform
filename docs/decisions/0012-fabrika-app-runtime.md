@@ -116,7 +116,9 @@ errors; a returned field the output does not declare is dropped from the answer,
   takes only the object `app.contract` returned and refuses an endpoint, job or webhook without `.handle(…)`.
   `database` is `scoped(tables)` of `@fabrika/db`, or `null` for an application without tables; `deps` is
   `defineDeps(build)`, built at each boot from the application's own variables.
-- There is no slot for middleware, raw routes, `authenticate`, a custom server or a WebSocket upgrade.
+- There is no slot for middleware, raw routes, `authenticate`, a custom server or a WebSocket of the application's own:
+  the one connection a page holds is the framework's
+  ([ADR-0105](0105-an-open-page-learns-of-a-change-over-a-live-connection.md)).
   An application cannot add surface that the contract does not declare.
 - **The reader slices the handlers off.** Control, the checker and the SPA build (`@fabrika/check/bun-plugin`) read
   every shell module as its slice, so they never fetch, parse or run a module that only a handler imports. A
@@ -541,7 +543,7 @@ idempotently without `sql`.
   - `basic` and `bearer` read `Authorization`, so their row declares `authorization: 'forward'` and the proxy passes
     the header on, never reading it as a platform credential and never passing one that carries a `px_` key
     ([ADR-0022](0022-the-proxy-is-the-only-enforcement-point.md) rule 3).
-  - A replay is ignored by the delivery claim below, which keys on the binding and the body; without a signed
+  - A replay is ignored by the delivery claim below, which keys on the binding, the signed id if any, and the body; without a signed
     timestamp (GitHub, Twilio, `basic`, `bearer`, an `hmac` over the body) a key is kept 30 days.
 - **`boundTo`** is a dimension or `'app'`. One binding of an `'app'` webhook serves the whole application, and its
   handler mints `ctx.app('<action>')` like a job.
@@ -556,7 +558,9 @@ idempotently without `sql`.
   webhook of an older framework release keeps generated binding endpoints, which the platform still serves.
 - **The delivery claim is recoverable.** The replay key is claimed with a lease (the handler's time limit plus 30 s)
   and completed in the handler's transaction, right before it commits. A failure gives the claim back; a claim whose
-  lease passed without completion is taken over by the provider's redelivery. Delivery stays at-least-once, so a
+  lease passed without completion is taken over by the provider's redelivery, and a copy that arrives before is told to
+  come back (503 with `Retry-After`), because only a completed delivery is received. A delivery past its time limit
+  commits: a rollback would make the provider repeat the same slow work until it gives up. Delivery stays at-least-once, so a
   handler writes idempotently (§12).
 - A webhook handler may `put` files ([ADR-0061](0061-a-file-is-a-value-in-a-table-column.md)).
 

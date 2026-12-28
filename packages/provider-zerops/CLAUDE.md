@@ -240,7 +240,9 @@ bun test
   container count (10 when it reads none) and one process per crontab job (`zeropsJobProcesses`, the same list the
   crontab is rendered from), at most 10 each. Below 2 the step raises the application's OWN database through the same
   read-modify-write as `raise-start-memory` (`raiseMinRam`); measured live, `max_connections` follows in ~15 s through
-  one restart of a single-node database. A namespace's shared `postgres` is never raised. The count is the literal
+  one restart of a single-node database. A namespace's shared `postgres` is never raised. A contract with `realtime` needs
+  4 each, because the live line of a process holds 2 beside its pool (ADR-0105); on a shared database that cannot give
+  them the line is left out, and pages refresh by the clock. The count is the literal
   `FABRIKA_APP_DATABASE_CONNECTIONS` of the generated run section (`sizedExecution`); a build of an application with a
   database is never sent without it. Change the budget's constants only with a measurement.
 - **A deploy handed `backupBeforeMigrations` backs up the application's database before anything else changes
@@ -345,6 +347,10 @@ bun test
   key, so the build would fail and the previous manifest would keep serving the environment. `assertSuspendable`
   refuses such a namespace for Control before it records anything, and `deployProxy` refuses a republish carrying one
   before any platform write (`ZEROPS_PROXY_SUSPENSION_UNSUPPORTED`). Never drop the marker from the generated proxy setup.
+- **MCP tools reach only a proxy that parses them** (ADR-0109). `compileNamespaceProxyManifest` writes an entry's `mcp`
+  only with `readsTools`, which `deployProxy` takes from `FABRIKA_PROXY_MANIFEST_MCP: "1"` in the pin's proxy build
+  (`zeropsProxyServesTools`). Behind an older pin the field is left out and the republish goes on: refusing it would stop
+  every deploy of the namespace once one application declares a tool. `assertServesTools` refuses the setting there.
 - **`fabrika app build` refuses a credential in plain configuration** (`src/plain-credentials.ts`): a `zerops.yaml`
   `envVariables` or `routing.headers` value that `plainCredentialFinding` flags, unless `target.notSecret` names it. It
   runs in `compileFabrikaManifest` after the parse and NEVER in `parseFabrikaManifest`: a decode-time refusal would stop
@@ -526,8 +532,9 @@ Invariants:
   `platform-artifacts`' `proxy-manifest.test.ts` pins the resolved tables to `controlServiceContract({ mcp, cli })`.
 - **The sign-in methods are the bring-up's alone.** `install` writes `FABRIKA_IAM_OIDC_ENABLED`,
   `FABRIKA_IAM_PASSWORD_ENABLED` and, with `--auth-methods` naming `oidc`, `OIDC_ISSUER`, `OIDC_CLIENT_ID` and
-  `OIDC_CLIENT_SECRET` (sensitive, the operator's own, so neither a generated key nor in the secrets file) on `iam`,
-  password only by default. `deployedServiceEnvironment` writes none of them, so single sign-on an operator turns on by
+  `OIDC_CLIENT_SECRET` (sensitive, the operator's own, so neither a generated key nor in the secrets file) on `iam`, with
+  `OIDC_REQUIRED_CLAIMS` where the operator names the claims a sign-in must carry,
+  password only by default; with `email` also `FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED` and the settings named beside it. `deployedServiceEnvironment` writes none of them, so single sign-on an operator turns on by
   hand (the guide's "Turn on single sign-on") survives every `deploy` and `upgrade`; never add them to a deploy.
 - **There is no `source` service (ADR-0029).** A leftover one is ignored with one warning and never deleted.
 - **The platform proxy's manifest is the platform's composition alone, shipped in the proxy's archive.** No

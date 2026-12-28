@@ -178,6 +178,21 @@ describe('PUT/GET /admin/apps/:app/schema', () => {
 		expect(dto.roles['editor']?.permissions).toEqual(['project.read', 'project.write'])
 	})
 
+	test('a schema that says what it needs of IAM is written whole, and one that needs what IAM lacks is not written', async () => {
+		const h = createHarness()
+		const token = await asAdmin(h)
+		const marked = { ...SCHEMA, contract: true, consentActions: [{ action: 'mail.read', description: 'Read mail' }] }
+		const put = async (body: unknown) => (await run(h, req('/admin/apps/opice/schema', 'PUT', token, body))).status
+		const byName = async () => {
+			const dto: AppSchemaDto = await (await run(h, req('/admin/apps/opice/schema', 'GET', token))).json()
+			return dto.actions.filter(({ consent }) => consent === 'explicit').map(({ action }) => action)
+		}
+		expect(await put({ needs: ['consent'], schema: marked })).toBe(200)
+		expect(await byName()).toEqual(['mail.read'])
+		expect(await put({ needs: ['consent', 'other'], schema: SCHEMA })).toBe(400)
+		expect(await byName()).toEqual(['mail.read'])
+	})
+
 	test('the locale and the display name are reconciled, read back, and dropped by a schema without them', async () => {
 		const h = createHarness()
 		const token = await asAdmin(h)
@@ -240,6 +255,35 @@ describe('PUT/GET /admin/apps/:app/schema', () => {
 		expect((await run(h, req('/admin/apps/opice/schema', 'PUT', token, { ...SCHEMA, terminal: { identify: '/identify' } }))).status).toBe(200)
 		expect(await h.repositories.membershipTransport.appOfKey('h1', now)).toBe('opice')
 		expect((await run(h, req('/admin/apps/opice/schema', 'PUT', token, SCHEMA))).status).toBe(200)
+		expect(await h.repositories.membershipTransport.appOfKey('h1', now)).toBeNull()
+	})
+
+	test('an app whose job finishes sign-outs keeps its transport key, and IAM records the job and the action', async () => {
+		const h = createHarness()
+		const token = await asAdmin(h)
+		const now = Math.floor(Date.now() / 1000)
+		const workloads = [{ kind: 'job', name: 'finisher', actions: [], finishesSignOuts: true }, { kind: 'job', name: 'nightly', actions: [] }]
+		const base = { ...SCHEMA, contract: true, roles: {}, workloads }
+		const action = SCHEMA.actions[0]?.action ?? ''
+		const members = { manage: action, list: action, signOut: action }
+		await h.repositories.membershipTransport.issue({ app: 'opice', keyHash: 'h1', expiresAt: now + 3600, keep: null, now })
+		const put = await run(h, req('/admin/apps/opice/schema', 'PUT', token, base))
+		expect(put.status).toBe(200)
+		expect(await h.repositories.membershipTransport.appOfKey('h1', now)).toBe('opice')
+		expect(await h.repositories.workloads.finishesSignOuts('opice')).toBe(true)
+
+		const named = await run(h, req('/admin/apps/opice/schema', 'PUT', token, { ...base, members }))
+		expect(await named.json()).toMatchObject({ members })
+		expect((await h.repositories.appSchema.getAppMembers('opice'))?.sign_out).toBe(action)
+
+		// Without the job, nothing would finish a request IAM missed, so the action goes with it.
+		const unfinished = await run(h, req('/admin/apps/opice/schema', 'PUT', token, { ...base, workloads: [], members }))
+		expect(unfinished.status).toBe(400)
+		expect(await unfinished.text()).toContain('declares no job that finishes a sign-out')
+
+		const dropped = await run(h, req('/admin/apps/opice/schema', 'PUT', token, { ...base, workloads: [] }))
+		expect(dropped.status).toBe(200)
+		expect(await h.repositories.workloads.finishesSignOuts('opice')).toBe(false)
 		expect(await h.repositories.membershipTransport.appOfKey('h1', now)).toBeNull()
 	})
 

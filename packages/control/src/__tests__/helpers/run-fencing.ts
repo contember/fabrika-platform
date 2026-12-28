@@ -21,7 +21,7 @@ export function runFencingContract(database: () => SqlDatabase): void {
 		const locks = (now: number) => new SqlDeployLocks(sql, { now: () => now })
 		const key = `${appId}:prod`
 		const fence: LeaseFence = { holder: 'first-delivery', nowMs: 100 }
-		return { sql, runs, first, second, stage, locks, fence, key }
+		return { sql, runs, registry: repositories.registry, first, second, stage, locks, fence, key }
 	}
 
 	test('initial reservation after cancellation requires the exact live owner, never a stale holder', async () => {
@@ -55,6 +55,25 @@ export function runFencingContract(database: () => SqlDatabase): void {
 		expect(await sql.prepare('SELECT holder FROM deploy_locks WHERE lock_key = ?').bind(key).first<{ holder: string }>()).toEqual({
 			holder: 'next-delivery',
 		})
+	})
+
+	test("under the environment's lease only its holder records or clears a suspension, whatever the comparison says", async () => {
+		const { registry, locks, fence, key } = await seed('suspension-fence')
+		const suspend = (at: number | null, expectedAt: number | null, by?: LeaseFence) =>
+			registry.setAppEnvSuspension('suspension-fence', 'prod', at === null ? null : { at, fromMode: null }, expectedAt, by)
+		expect(await suspend(100, null, fence)).toBeNull()
+		await locks(100).acquire(key, fence.holder, 100)
+		expect(await suspend(100, null, { ...fence, holder: 'foreign' })).toBeNull()
+		expect(await suspend(100, null, fence)).toMatchObject({ suspended_at: 100 })
+		expect(await suspend(200, null, fence)).toBeNull()
+		// Its successor suspended again, which keeps the time: the comparison still holds, the lease does not.
+		await locks(200).acquire(key, 'takeover', 100)
+		expect(await suspend(null, 100, fence)).toBeNull()
+		const takeover = { holder: 'takeover', nowMs: 200 }
+		expect(await suspend(null, 100, { ...takeover, nowMs: 300 })).toBeNull()
+		expect(await suspend(null, 100, takeover)).toMatchObject({ suspended_at: null })
+		// A caller that works under no lease is held to the comparison alone.
+		expect(await suspend(300, null)).toMatchObject({ suspended_at: 300 })
 	})
 
 	test('no write path skips the holder check: a foreign fence changes nothing', async () => {

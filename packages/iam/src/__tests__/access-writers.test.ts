@@ -12,7 +12,10 @@ const SOURCE = new URL('../', import.meta.url).pathname
 
 /** The columns an update may write without ending or returning anybody's access, and why. */
 const HARMLESS: Record<string, Record<string, string>> = {
-	grants: { granted_by: 'who gave the grant, not whether it holds' },
+	grants: {
+		granted_by: 'who gave the grant, not whether it holds',
+		permissions: 'a grant that loses an action and keeps another; one left with none is deleted',
+	},
 	roles: {
 		name: 'display text',
 		description: 'display text',
@@ -26,6 +29,8 @@ const HARMLESS: Record<string, Record<string, string>> = {
 		external_id: 'the subject a first login claims',
 		activated_at: 'a first login; what the person holds, an invited one held before',
 		grant_revision: 'moved by the statement that locks the principal before a removal',
+		email_sign_in_at: 'a way to sign in, not what the person holds',
+		sign_in_revision: 'ends a sign-in that waits for its second factor',
 		affiliation: 'only from external to internal, which ends nothing',
 	},
 }
