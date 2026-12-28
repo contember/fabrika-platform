@@ -103,4 +103,30 @@ describe('the access check run', () => {
 		expect(output.summary).toContain('- New migration `0002.sql &lt;details>&lt;summary>x&lt;/summary> - `')
 		expect(output.summary).toContain('- New migration `0003_hidden.sql`')
 	})
+
+	test('a text the application quotes is shown as it is written, never as the Markdown it could be', () => {
+		const described = (description: string) => {
+			const line = `Endpoint \`api.get\` becomes callable by agents as the tool \`get\`. It is described to a model as ${description}`
+			const changes: AccessChangeDto[] = [{ effect: 'widens', line }]
+			const { summary } = renderAccessCheck(stage, { kind: 'classified', outcome: 'widening', changes, waits: false, candidateDigest: CANDIDATE })
+			return summary.split('It is described to a model as ')[1]
+		}
+		expect(described('"Read [one](https://example.org/tasks) by __id__ &amp; <b>."')).toBe(
+			'``"Read [one](https://example.org/tasks) by __id__ &amp; <b>."``',
+		)
+		expect(described('"Say \\"*all*\\"" instead of "Read *one*"')).toBe('``"Say \\"*all*\\""`` instead of ``"Read *one*"``')
+		expect(described('"Between \\` and \\`\\` it _ends_" and `a"b` with `c"d`')).toBe('``"Between \\` and \\`\\` it _ends_"`` and `a"b` with `c"d`')
+	})
+
+	test('a stray backtick of a name cannot let a quoted text out of its code', () => {
+		const line = 'File `a`b.sql` says "<details>x" and ` "<!--" and `"<b>"'
+		const output = renderAccessCheck(stage, {
+			kind: 'classified',
+			outcome: 'widening',
+			changes: [{ effect: 'widens', line }],
+			waits: false,
+			candidateDigest: CANDIDATE,
+		})
+		expect(Bun.markdown.html(output.summary)).not.toMatch(/<(?:details|b>|!--)/)
+	})
 })

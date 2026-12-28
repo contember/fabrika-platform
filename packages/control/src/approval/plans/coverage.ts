@@ -92,11 +92,14 @@ export function subjectFragmentHash(snapshot: AccessSnapshot, subject: ChangeSub
 		case 'endpoint': {
 			const rows = contract.endpoints.filter((row) => row.id === name)
 			const mounts = rows.flatMap((row) => (row.source.kind === 'mount' ? [row.source.name] : []))
+			const tool = contract.mcpTools?.[name]
 			return digestOf({
 				rows,
 				procedure: contract.procedures?.[name] ?? null,
 				declared: contract.declared?.[name] ?? null,
 				mounts: mounts.map((mount) => contract.mounts[mount] ?? null),
+				// Present only on a tool, so the fragment of every other endpoint stays what it was.
+				...(tool === undefined ? {} : { tool }),
 			})
 		}
 		case 'job': {

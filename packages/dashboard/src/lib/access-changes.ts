@@ -8,6 +8,7 @@ import {
 	type ChangeSubjectKind,
 	type SurfaceEndpointDto,
 	type SurfaceNoteDto,
+	type SurfaceNoteTopic,
 	type SurfaceReach,
 } from '@fabrika/control-contract'
 import { type Lamp, runLamp } from '../components/Status'
@@ -71,6 +72,14 @@ export function surfaceNotes(endpoint: SurfaceEndpointDto): ShownNote[] {
 	return endpoint.noteFacts ?? endpoint.notes.map((text) => ({ text }))
 }
 
+/**
+ * The surface notes a line says already. The line of a new MCP tool holds the whole tool and lists no topic itself: a
+ * Control released before the topic would refuse to read the stored line.
+ */
+export function statedTopics({ rule, effect, states = [] }: AccessChangeDto): readonly SurfaceNoteTopic[] {
+	return rule === 'endpoint.tool' && effect === 'widens' ? [...states, 'tool'] : states
+}
+
 /** The same, inside a sentence: `reached by machines and signed-in people`. */
 export function callerGroupPhrase(reach: SurfaceReach, mount?: string, people?: true): string {
 	return reach === 'anyone' ? 'anyone without signing in' : callerGroupTitle(reach, mount, people).replace(/^\w/, (first) => first.toLowerCase())
@@ -101,6 +110,9 @@ export const SUBJECT_TITLES: Record<ChangeSubjectKind, string> = {
  */
 export function reviewReason(change: AccessChangeDto): string | null {
 	if (change.review !== 'closer') return null
+	if (change.rule === 'endpoint.tool') {
+		return "A model outside the installation reads these words and the tool's answers: read what the procedure answers."
+	}
 	switch (change.reason) {
 		case 'off-road':
 			return 'A step off the paved road: read the code behind it, not only this line.'

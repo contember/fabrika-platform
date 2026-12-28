@@ -16,3 +16,4 @@ export {
 	zodSchemaOf,
 } from './data-schema'
 export { type ReplayArg, type ReplayStep, replayStep, SCHEMA_SUBSET, SchemaRefusal, Unreadable } from './replay'
+export { untrusted, type UntrustedSource } from './untrusted'
