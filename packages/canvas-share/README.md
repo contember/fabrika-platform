@@ -30,8 +30,7 @@ oblaka for env `prod` without `--remote` writes placeholder names and ids into i
 
 ### Provisioning
 
-Creating or changing Cloudflare resources is a separate, manual step, so the CI deploy token never needs the right to
-do it. After a change to `oblaka.ts` that adds or changes a resource, someone with that right runs, from this directory:
+Creating or changing Cloudflare resources is a separate, manual step, so the CI deploy never needs the right to do it. After a change to `oblaka.ts` that adds or changes a resource, someone with that right runs, from this directory:
 
 ```bash
 CLOUDFLARE_ACCOUNT_ID=<account id> bun run provision:prod   # credentials: CLOUDFLARE_API_TOKEN or `wrangler login`
@@ -45,6 +44,10 @@ placeholder id.
 
 `oblaka-iac` prefixes the Worker, R2 bucket and KV namespace names with the env (e.g. `canvas-share-blobs` becomes
 `prod-canvas-share-blobs`).
+
+The CI deploy's API session serves only what is registered for the `canvas-share@<env>` application: the Worker, its KV
+namespace, R2 bucket and Durable Object classes. A new resource or Durable Object class is registered there before the
+first deploy that binds it, or that deploy is refused.
 
 ## Local development
 
@@ -85,7 +88,10 @@ full CI. A tag up to v0.9.0-dev.112 carries the older workflow, which does not w
 the reusable `canvas-share-deploy.yml`, which:
 
 1. Installs deps + builds the daemon runtime bundles (auto-mirrored into `public/assets/`)
-2. Runs `bunx wrangler deploy --config wrangler.<env>.jsonc --secrets-file <file>`. The file carries
+2. Opens a 10-minute Cloudflare API session with the job's GitHub OIDC token
+   ([`contember/wrangler-oidc-session`](https://github.com/contember/wrangler-oidc-session)); the job holds no
+   Cloudflare token. The session needs Wrangler 4.176 or later, which this package pins.
+3. Runs `bunx wrangler deploy --config wrangler.<env>.jsonc --secrets-file <file>`. The file carries
    `SHARE_AUTH_TOKEN` when it is configured for the env; a secret left out keeps its previous value.
 
 It does not create or change any resource; see [Provisioning](#provisioning).
@@ -96,7 +102,7 @@ Set on the GitHub environment the deploy runs in (`prod`):
 
 | Name                                  | Kind     | Purpose                                                         |
 | ------------------------------------- | -------- | --------------------------------------------------------------- |
-| `CANVAS_DEPLOY_CLOUDFLARE_API_TOKEN`  | secret   | Account-owned token that can deploy this Worker                 |
+| `CANVAS_DEPLOY_BROKER_URL`            | secret   | Origin of the API broker the deploy opens its session against   |
 | `CANVAS_DEPLOY_CLOUDFLARE_ACCOUNT_ID` | variable | Account id the worker deploys to                                |
 | `SHARE_AUTH_TOKEN`                    | secret   | Bearer token daemons must use to POST (optional; open if unset) |
 

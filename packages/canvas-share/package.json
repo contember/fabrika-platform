@@ -18,6 +18,6 @@
 		"@cloudflare/workers-types": "^4.20260702.1",
 		"lopata": "^0.21.0",
 		"oblaka-iac": "^0.0.24",
-		"wrangler": "^4.24.0"
+		"wrangler": "4.176.0"
 	}
 }

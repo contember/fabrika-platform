@@ -19,6 +19,10 @@ jobs:
   deploy:
     needs: verify
     uses: ./.github/workflows/canvas-share-deploy.yml
+    # The called deploy job opens its Cloudflare API session with an OIDC token; a called job gets no more than this.
+    permissions:
+      contents: read
+      id-token: write
     with:
       env: prod
     # inherit so the reusable workflow can resolve secrets; the env-scoped
