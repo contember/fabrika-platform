@@ -124,8 +124,6 @@ export class StoredFileKinds {
 	readonly #files: StoredFiles
 	readonly #columns: readonly FileColumnRef[]
 	readonly #retentionMs: number
-	/** Serializes each object deletion of the sweep with a cancel, so no deletion is in flight once a cancel resolves. */
-	#deletions: Promise<void> = Promise.resolve()
 
 	constructor(kinds: readonly Kind[], store: FileObjectStore, files: StoredFiles, columns: readonly FileColumnRef[], retentionMs: number) {
 		this.#kinds = new Map(kinds.map((kind) => [kind.name, kind]))
@@ -350,20 +348,6 @@ export class StoredFileKinds {
 		return new FileDownload({ body: object.body, size: file.size, contentType: file.type, name: file.name })
 	}
 
-	#serialized<T>(work: () => Promise<T>): Promise<T> {
-		const result = this.#deletions.then(work)
-		this.#deletions = result.then(() => undefined, () => undefined)
-		return result
-	}
-
-	/**
-	 * Cancels the tombstones of `objectKeys`, so their objects stay; no flow calls it (ADR-0070 §5). Once it resolves,
-	 * no deletion of this sweep is in flight. Answers how many it cancelled.
-	 */
-	cancelDeletions(objectKeys: readonly string[]): Promise<number> {
-		return this.#serialized(() => this.#files.cancelDeletions(objectKeys))
-	}
-
 	/**
 	 * The sweep: it adopts the migrated files a declared column references, then walks the files past the grace once, a
 	 * window at a time, and removes every one that no declared column references: its row and the record of its object in
@@ -393,14 +377,12 @@ export class StoredFileKinds {
 				step = 'rows_read_failed'
 				const keys = await this.#files.dueDeletions(SWEEP_BATCH, cutoff)
 				for (const key of keys) {
-					await this.#serialized(async () => {
-						step = 'deletion_claim_failed'
-						// A crash or a failed delete after the claim leaks this object's bytes; it loses no data.
-						if (await this.#files.claimDeletion(key, cutoff)) {
-							step = 'object_delete_failed'
-							await this.#store.delete(key)
-						}
-					})
+					step = 'deletion_claim_failed'
+					// A crash or a failed delete after the claim leaks this object's bytes; it loses no data.
+					if (await this.#files.claimDeletion(key, cutoff)) {
+						step = 'object_delete_failed'
+						await this.#store.delete(key)
+					}
 				}
 				more = keys.length === SWEEP_BATCH
 			}

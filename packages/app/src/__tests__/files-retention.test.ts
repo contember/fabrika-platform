@@ -1,7 +1,6 @@
 // The sweep's retention window over a bun:sqlite stand-in for a Durable Object's storage: a removed file's object
-// outlives its row by the window, so a rewound state's rows still find it, and a cancelled tombstone keeps its object,
-// even one the sweep already read as due. With no window, as on Bun, the sweep deletes the object in the run that
-// removes the row. A sweep over more files than one window walks them all and yields between windows.
+// outlives its row by the window, so a rewound state's rows still find it. With no window, as on Bun, the sweep deletes
+// the object in the run that removes the row. A sweep over more files than one window walks them all and yields between windows.
 
 import { FILE_RETENTION_DEFAULT_DAYS } from '@fabrika/auth-core'
 import { SQLITE_FRAMEWORK_MIGRATIONS } from '@fabrika/db/migrations-sqlite'
@@ -19,32 +18,14 @@ const KIND = { name: 'attachments', artifact: { types: ['application/pdf'], maxB
 const days = (count: number): number => count * 86_400_000
 const MONTH = days(30)
 
-/** An object store whose deletion of one key waits until the test lets it finish. */
-class GatedObjects extends MemoryFileObjects {
-	readonly #gated: { key: string; reached: () => void; release: Promise<void> } | null
-
-	constructor(gated: { key: string; reached: () => void; release: Promise<void> } | null = null) {
-		super()
-		this.#gated = gated
-	}
-
-	override async delete(key: string): Promise<void> {
-		if (this.#gated?.key === key) {
-			this.#gated.reached()
-			await this.#gated.release
-		}
-		await super.delete(key)
-	}
-}
-
 interface World {
 	readonly files: StoredFiles
-	readonly store: GatedObjects
+	readonly store: MemoryFileObjects
 	readonly kinds: StoredFileKinds
 	readonly exec: (query: string, ...bindings: string[]) => void
 }
 
-async function world(retentionMs: number, store = new GatedObjects(), columns: readonly FileColumnRef[] = []): Promise<World> {
+async function world(retentionMs: number, store = new MemoryFileObjects(), columns: readonly FileColumnRef[] = []): Promise<World> {
 	const storage = bunSqliteStorage()
 	await migrateSqlite({ exec: storage.sql.exec, transactionSync: (fn) => storage.transactionSync(fn) }, [
 		{ bundle: 'fabrika', migrations: SQLITE_FRAMEWORK_MIGRATIONS },
@@ -95,57 +76,11 @@ describe('the sweep with a retention window', () => {
 		expect(await queued(at)).toEqual([])
 	})
 
-	test('keeps the object of a cancelled tombstone past the window', async () => {
-		const at = await world(MONTH)
-		const cancelled = await orphan(at)
-		const deleted = await orphan(at)
-		await at.kinds.sweep(new AbortController().signal)
-		backdateDeletion(at, cancelled, 31)
-		backdateDeletion(at, deleted, 31)
-		expect(await at.files.cancelDeletions([cancelled])).toBe(1)
-		await at.kinds.sweep(new AbortController().signal)
-		expect(at.store.objects.has(cancelled)).toBe(true)
-		expect(at.store.objects.has(deleted)).toBe(false)
-	})
-
 	test('with no window, as on Bun, deletes the object in the run that removes the row', async () => {
 		const at = await world(0)
 		const key = await orphan(at)
 		await at.kinds.sweep(new AbortController().signal)
 		expect(at.store.objects.has(key)).toBe(false)
-		expect(await queued(at)).toEqual([])
-	})
-
-	test('a cancel that lands while the sweep deletes another due object keeps its own object', async () => {
-		let reached = () => {}
-		const atDelete = new Promise<void>((resolve) => {
-			reached = resolve
-		})
-		let release = () => {}
-		const released = new Promise<void>((resolve) => {
-			release = resolve
-		})
-		const at = await world(MONTH, new GatedObjects({ key: 'attachments/first', reached: () => reached(), release: released }))
-		const first = await orphan(at, 'attachments/first')
-		const second = await orphan(at)
-		await at.kinds.sweep(new AbortController().signal)
-		backdateDeletion(at, first, 40)
-		backdateDeletion(at, second, 31)
-		const sweeping = at.kinds.sweep(new AbortController().signal)
-		await atDelete
-		let cancelled = false
-		const cancelling = at.kinds.cancelDeletions([second]).then((count) => {
-			cancelled = true
-			return count
-		})
-		await Bun.sleep(5)
-		// No deletion is in flight once a cancel resolves: this one waits for the deletion of the first object.
-		expect(cancelled).toBe(false)
-		release()
-		expect(await cancelling).toBe(1)
-		await sweeping
-		expect(at.store.objects.has(first)).toBe(false)
-		expect(at.store.objects.has(second)).toBe(true)
 		expect(await queued(at)).toEqual([])
 	})
 
@@ -193,7 +128,7 @@ describe("the sweep under the installation's retention", () => {
 
 describe('the sweep over more files than one window', () => {
 	test('walks past a window of referenced files to the orphan behind it, and serves a timer between windows', async () => {
-		const at = await world(0, new GatedObjects(), [{ table: 'sweep_refs', column: 'file' }])
+		const at = await world(0, new MemoryFileObjects(), [{ table: 'sweep_refs', column: 'file' }])
 		at.exec(`create table sweep_refs (id integer primary key, file text not null references fabrika_files (id))`)
 		const referenced: string[] = []
 		for (let n = 0; n < 600; n++) {

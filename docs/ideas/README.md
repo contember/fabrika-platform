@@ -27,6 +27,3 @@ decided work or status.
   namespace, Tigris over S3, and Managed Postgres, which refuses the `CREATEROLE` application roles need.
 - [A dev environment for MCP authoring](mcp-dev-containers.md) — a `dev` environment that takes each workspace
   commit in about two seconds through an in-container launcher that pulls from Control; measured on Zerops.
-- [Approvals an agent asks for](agent-requested-approvals.md) — one approval gate with a mode per environment and change
-  category (off, plan, person, refuse): one-off requests a person approves from one link, and plans approved with the
-  pull request and matched at deploy; decided defaults, the settings for the alternatives and a ten-PR plan.

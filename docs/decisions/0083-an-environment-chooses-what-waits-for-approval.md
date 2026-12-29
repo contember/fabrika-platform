@@ -204,7 +204,8 @@ names none for is asked by the number its subject gives (`Merge pull request #N`
 when that pull request's merge commit is the commit. A pull request's review counts when it is its reviewer's latest
 that sets a state, approves, is not by a bot or by the pull request's author, and its reviewer's GitHub account is
 linked to a person who holds `access.approve` at the coordinates when the deploy runs (IAM's
-`githubAccounts.reviewers`). It approves the plan of the access check that the reviewed commit's check run showed for the
+`githubAccounts.reviewers`). An agent that holds its person's own GitHub token can still submit a review GitHub
+attributes to that person, and no GitHub signal tells the two apart: a team that turns GitHub reviews on accepts that. It approves the plan of the access check that the reviewed commit's check run showed for the
 environment when the review was submitted, and only when that check compared with the snapshot the environment publishes
 now. `pull_request_access_checks` records when GitHub accepted each check's post and when another post on the head
 replaced it (a new baseline, a re-run, an unreadable head), marked before that post goes out. One job at a time posts
