@@ -105,11 +105,9 @@ export interface StoredFiles {
 	// The sweep. A queued object key is a tombstone: its object outlives its row by the retention window.
 	/** At most `limit` queued object keys recorded at or before `cutoff` (equality is due), oldest first. */
 	dueDeletions(limit: number, cutoff: Date): Promise<readonly string[]>
-	/** Takes a due key out of the queue before its object is deleted; `false` when a cancel or a requeue got there first. */
+	/** Takes a due key out of the queue before its object is deleted; `false` when a requeue got there first. */
 	claimDeletion(objectKey: string, cutoff: Date): Promise<boolean>
 	forgetDeletion(objectKey: string): Promise<void>
-	/** Takes `objectKeys` out of the queue, so their objects stay; no flow calls it (ADR-0070 §5). The number taken. */
-	cancelDeletions(objectKeys: readonly string[]): Promise<number>
 	/** Clears the legacy marker of every migrated file that one of `columns` references: it is an ordinary file now. */
 	adoptReferenced(columns: readonly FileColumnRef[]): Promise<number>
 	/**
@@ -235,12 +233,6 @@ const SQL_CLAIM_DELETION: DialectTexts = {
 const SQL_FORGET: DialectTexts = {
 	postgres: `delete from ${D} where object_key = $1`,
 	sqlite: `delete from ${D} where object_key = ?1`,
-}
-
-// The keys are one parameter, a JSON array.
-const SQL_CANCEL: DialectTexts = {
-	postgres: `delete from ${D} where object_key in (select jsonb_array_elements_text($1::jsonb)) returning object_key`,
-	sqlite: `delete from ${D} where object_key in (select value from json_each(?1)) returning object_key`,
 }
 
 const SQL_REMOVE = `with gone as (
@@ -557,13 +549,6 @@ export function storedFiles(runtime: () => DataLayerRuntime): StoredFiles {
 
 		async forgetDeletion(objectKey: string): Promise<void> {
 			await run(session(), SQL_FORGET, [objectKey])
-		},
-
-		async cancelDeletions(objectKeys: readonly string[]): Promise<number> {
-			if (objectKeys.length === 0) {
-				return 0
-			}
-			return (await run(session(), SQL_CANCEL, [JSON.stringify(objectKeys)])).length
 		},
 
 		async adoptReferenced(columns: readonly FileColumnRef[]): Promise<number> {
