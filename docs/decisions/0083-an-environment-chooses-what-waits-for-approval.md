@@ -545,7 +545,19 @@ deploy IAM before Control, but IAM can still be older than Control: rolled back 
 Such an IAM refuses the `credentials` field as unknown; Control then writes the grant gates without it, logs one line
 per pass, and records nothing, so the pass writes the mode once IAM is upgraded (ADR-0062). After an IAM rollback and
 re-upgrade, a tightening made while IAM was older is missing from IAM, which reads the mode it held before, until the
-next pass writes it. An installation without the provisioning
+next pass writes it: an IAM without the mode answers none, so Control recorded nothing for it, and the pass writes every
+environment again once IAM takes the mode. The window is at most one pass after the upgrade.
+
+IAM does not guard the mode with the revision it was written at, as it guards the `agent-write` gate (ADR-0090 §5).
+That gate came with its stamp, but every release since the mode came writes it without one, so a stamp cannot tell a
+mode a rolled-back IAM left stale from one such a release kept current. A guard would read the current mode as `person`
+after a rollback to such a release, and Control, which recorded that mode as taken, would not write it again: the
+environment would stay at `person` until its next protection change. It would still miss a stale mode on a row such a
+release created, one a migration stamped while a rolled-back IAM was being upgraded, and one whose revision a retried
+protection change reused, so the window would stay open there. Closing it needs Control to write every environment
+again after IAM is upgraded, which nothing tells Control today.
+
+An installation without the provisioning
 key cannot write the mirror, and its IAM keeps reading `person`; an installation with IAM and no Control has the operator
 write it with the provisioning key ([`security-deployment.md`](../reference/security-deployment.md)). From then on, a machine caller's `apiKeys.provision` takes an
 expiry at most 30 days ahead; existing keys keep theirs.
