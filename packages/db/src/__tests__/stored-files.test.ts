@@ -452,6 +452,7 @@ describeDb('the sweep', () => {
 		expect(await files.dueDeletions(10, cutoff(end + 1))).toEqual([key])
 		expect(await files.claimDeletion(key, cutoff(end - 1))).toBe(false)
 		expect(await files.claimDeletion(key, cutoff(end))).toBe(true)
+		expect(await files.claimDeletion(key, cutoff(end))).toBe(false)
 		expect(await due(10, 0)).toEqual([])
 	})
 

@@ -105,7 +105,7 @@ export interface StoredFiles {
 	// The sweep. A queued object key is a tombstone: its object outlives its row by the retention window.
 	/** At most `limit` queued object keys recorded at or before `cutoff` (equality is due), oldest first. */
 	dueDeletions(limit: number, cutoff: Date): Promise<readonly string[]>
-	/** Takes a due key out of the queue before its object is deleted; `false` when a requeue got there first. */
+	/** Takes a due key out of the queue before its object is deleted; `false` when it is gone or not yet due. */
 	claimDeletion(objectKey: string, cutoff: Date): Promise<boolean>
 	forgetDeletion(objectKey: string): Promise<void>
 	/** Clears the legacy marker of every migrated file that one of `columns` references: it is an ordinary file now. */
