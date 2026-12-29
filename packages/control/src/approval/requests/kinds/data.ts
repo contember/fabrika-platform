@@ -21,7 +21,7 @@ import { type DataUseCaseContext, recoverDataOperationUseCase, requireFilesSourc
 import { fail } from '../../../api/domain'
 import { resumeAppEnvUseCase, suspendAppEnvUseCase, type SuspensionUseCaseContext } from '../../../api/registry/suspension'
 import { dailyBackups } from '../../../backups'
-import { recordedMaintenance, recordedObjects, toDataOperationDto } from '../../../data-operations'
+import { recordedMaintenance, recordedObjects, RECOVERED_OPEN_CODE, toDataOperationDto } from '../../../data-operations'
 import type { AppEnvRow, BackupRow, DataOperationRow } from '../../../db'
 import { providerEnvironment } from '../../../run-lifecycle'
 import {
@@ -132,7 +132,17 @@ async function followSuspension(
 	const operation = await c.repositories.dataOperations.get(execution.operationId)
 	if (operation !== null) {
 		if (operation.state === 'running') return { state: 'unknown' }
-		if (operation.state === 'failed') {
+		// A recovery opened the environment past the operation: the object serves, and nothing is left to recover.
+		const openedPast = operation.state === 'failed' && operation.error_code === RECOVERED_OPEN_CODE
+		if (openedPast && suspend) {
+			return {
+				state: 'failed',
+				error: recorded
+					? `a recovery opened the environment past operation ${operation.id}: the object serves, though Control records the suspension; suspend again, or resume to clear it`
+					: `a recovery opened the environment past operation ${operation.id}: the object serves; suspend again`,
+			}
+		}
+		if (operation.state === 'failed' && !openedPast) {
 			return {
 				state: 'failed',
 				error: `the environment's object did not acknowledge \`${operation.target_mode}\`: operation ${operation.id} failed; recover it`,

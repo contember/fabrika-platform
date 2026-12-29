@@ -418,6 +418,8 @@ export const HOLDS_ROWS_CODE = 'holds_rows'
 export const PASS_ACTOR = 'schedule'
 /** The maintenance pass ended a restore, a migration's backup or a rewound original's that recorded no progress over `NO_PROGRESS_PASSES`. */
 export const NO_PROGRESS_CODE = 'no_progress'
+/** A recovery opened the environment past this operation, which nothing drives on. */
+export const RECOVERED_OPEN_CODE = 'recovered_open'
 /** A pass runs every five minutes, so this is about an hour in which the operation recorded nothing new. */
 export const NO_PROGRESS_PASSES = 12
 /** The steps of a restore that work on data while the original is frozen and before the clone serves or opens. */
@@ -1495,7 +1497,7 @@ async function unsettledPointerMove(deps: { repositories: RecoveryRecords }, tar
 
 /** The code of what `recovery` opened past: the maintenance pass starts one by itself only for an operation without progress. */
 function openedPastCode(recovery: DataOperationRow): string {
-	return recovery.actor === PASS_ACTOR ? NO_PROGRESS_CODE : 'recovered_open'
+	return recovery.actor === PASS_ACTOR ? NO_PROGRESS_CODE : RECOVERED_OPEN_CODE
 }
 
 /** An operation other than a migration that the rewind gate refused, which records no link to the migration under it. */
@@ -2163,7 +2165,7 @@ class OperationDriver {
 				if (published.kind === 'refused') return await this.failed(row, published.code)
 				if (published.kind !== 'acked') return { kind: 'done', result: published.kind }
 				await this.retireChain(row, openedPastCode(row))
-				await this.retireOpenedPast(row, openedPastCode(row))
+				await this.retireOpenedPast(row)
 				// Only a refused seal lets a recovery open with a refusal recorded: it fails once open on the new bucket.
 				if (published.row.files_refusal_status !== null) return await this.failed(published.row, SEAL_REFUSED_CODE)
 				await this.finish(published.row)
@@ -2177,6 +2179,7 @@ class OperationDriver {
 				const interrupted = await this.require(interruptedId)
 				const settled = await this.advance(row, { step: 'resume', targetMode: interrupted.target_mode })
 				await this.retireChain(row, 'superseded')
+				if (settled.target_mode === 'open') await this.retireOpenedPast(settled)
 				await this.finish(settled)
 				return { kind: 'done', result: 'succeeded' }
 			}
@@ -2912,7 +2915,7 @@ class OperationDriver {
 	private async settleRecovery(row: DataOperationRow, objects: { readonly serving: string; readonly listed: readonly string[] }): Promise<Step> {
 		const settled = await this.advance(row, { step: 'open', targetMode: 'open', objects })
 		await this.retireChain(settled, openedPastCode(settled))
-		await this.retireOpenedPast(settled, openedPastCode(settled))
+		await this.retireOpenedPast(settled)
 		await this.finish(settled)
 		return { kind: 'done', result: 'succeeded' }
 	}
@@ -4553,9 +4556,9 @@ class OperationDriver {
 	 * Retire every older maintenance whose record still runs when `recovery` opens the environment past it. Only the newest
 	 * operation is driven, so nothing would end such a record, and a request that follows it would wait for good.
 	 */
-	private async retireOpenedPast(recovery: DataOperationRow, code: string): Promise<void> {
+	private async retireOpenedPast(recovery: DataOperationRow): Promise<void> {
 		for (const maintenance of await this.records.runningMaintenancesBefore(recovery.app_id, recovery.env, recovery.id)) {
-			await this.fail(maintenance, code)
+			await this.fail(maintenance, RECOVERED_OPEN_CODE)
 		}
 	}
 
