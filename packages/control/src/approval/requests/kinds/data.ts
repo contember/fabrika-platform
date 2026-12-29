@@ -132,14 +132,19 @@ async function followSuspension(
 	const operation = await c.repositories.dataOperations.get(execution.operationId)
 	if (operation !== null) {
 		if (operation.state === 'running') return { state: 'unknown' }
-		// A recovery opened the environment past the operation: the object serves, and nothing is left to recover.
+		// A recovery opened the environment past the operation, so nothing is left to recover.
 		const openedPast = operation.state === 'failed' && operation.error_code === RECOVERED_OPEN_CODE
 		if (openedPast && suspend) {
+			// A later operation may have moved the object since, so the advice follows the mode recorded now.
+			const now = await recordedMaintenance(c, input)
+			const opened = `a recovery opened the environment past operation ${operation.id}`
 			return {
 				state: 'failed',
-				error: recorded
-					? `a recovery opened the environment past operation ${operation.id}: the object serves, though Control records the suspension; suspend again, or resume to clear it`
-					: `a recovery opened the environment past operation ${operation.id}: the object serves; suspend again`,
+				error: now !== 'open'
+					? `${opened}; a later operation now records the object \`${now}\``
+					: recorded
+					? `${opened}: the object serves, though Control records the suspension; suspend again, or resume to clear it`
+					: `${opened}: the object serves; suspend again`,
 			}
 		}
 		if (operation.state === 'failed' && !openedPast) {
