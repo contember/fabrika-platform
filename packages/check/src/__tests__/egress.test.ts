@@ -148,10 +148,11 @@ describe('a contract only its tables refuse', () => {
 	}
 
 	test('still matches its declared egress and its procedures, beside the refusal', async () => {
+		// The fixture's own link stays beside a misspelled one, so an empty set of procedures would refuse both.
 		const found = await refusedByTables((text) =>
 			calling("'https://api.example.com'", 'https://api.example.com/v1/lists', 'https://other.example.com/x')(text).replace(
-				LINK,
-				"ctx.url('api.mail.unsubscrbe', { query: { t } })",
+				'await ctx.mail.send({',
+				"const typo = ctx.url('api.mail.unsubscrbe', { query: { t } })\n\t\tawait ctx.mail.send({",
 			)
 		)
 		expect(found.get('contract')).toEqual([expect.stringContaining("names the file kind 'receipts', which the contract does not declare")])

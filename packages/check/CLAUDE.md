@@ -448,9 +448,10 @@ Each has a fixture in `direct-forms.test.ts` that asserts it passes, so that clo
   `@fabrika/auth-core` admit, or one whose host is not complete yet (`` `https://${host}/` ``), and still refuses
   `http://localhost/` or an IP address: the installation's hosts and resolved addresses are the runtime guard's to judge.
 - `cross-app-fetch` and `url-endpoint` wait for the contract: the checker compiles it against `src/db/tables.ts` once
-  the contract rules pass. A contract only its tables refuse (a table names a file kind it does not declare) still
-  gives them its own procedures and origins, from a compile without the tables, beside its `contract` refusal. Without
-  a contract that compiles even so, every absolute `fetch` stands and no `ctx.url` is checked.
+  the contract rules pass. When that compile fails, the checker compiles the contract once more without the tables;
+  if that compiles (a table names a file kind the contract does not declare), it gives them the contract's own
+  procedures and origins, beside the `contract` refusal. If it does not (a contract with `realtime` or an `unscoped`
+  declaration needs its tables), every absolute `fetch` stands and no `ctx.url` is checked.
 - A setup in `zerops.yaml` without a `run` section is not checked for jobs; every other setup carries them all.
 - The checker runs the reader without table policies, so `buildArtifact`'s checks (unknown actions, paths, table
   links) run only where the tables are known: in Control and `compileContract`. The reader reads `src/db/tables.ts`
