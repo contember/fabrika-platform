@@ -77,7 +77,7 @@ describe('controlValues', () => {
 			process.env['FABRIKA_RUNNER_FILES_LOCATION'] = 'eeur'
 			expect(controlValues()).toMatchObject({ filesLocation: 'eeur' })
 			process.env['FABRIKA_RUNNER_FILES_LOCATION'] = 'mars'
-			expect(() => controlValues()).toThrow('FABRIKA_RUNNER_FILES_LOCATION is not an R2 location hint')
+			expect(() => controlValues()).toThrow('FABRIKA_RUNNER_FILES_LOCATION is neither an R2 location hint nor a data jurisdiction')
 		} finally {
 			if (saved === undefined) delete process.env['FABRIKA_RUNNER_FILES_LOCATION']
 			else process.env['FABRIKA_RUNNER_FILES_LOCATION'] = saved
@@ -269,13 +269,14 @@ describe('parseApplicationObjectsEnvironment', () => {
 describe('parseFilesLocationEnvironment', () => {
 	test('decodes where a relocation moved the files bucket; absent or empty binds the original one', () => {
 		expect(parseFilesLocationEnvironment('eeur')).toBe('eeur')
+		expect(parseFilesLocationEnvironment('eu')).toBe('eu')
 		expect(parseFilesLocationEnvironment('')).toBeUndefined()
 		expect(parseFilesLocationEnvironment(undefined)).toBeUndefined()
 	})
 
-	test('anything but a location hint fails the deploy rather than bind another bucket', () => {
-		for (const raw of ['EEUR', ' eeur', 'eu', 'eeur-x', '../eeur']) {
-			expect(() => parseFilesLocationEnvironment(raw)).toThrow('FABRIKA_RUNNER_FILES_LOCATION is not an R2 location hint')
+	test('anything but a location hint or a data jurisdiction fails the deploy rather than bind another bucket', () => {
+		for (const raw of ['EEUR', ' eeur', 'EU', 'us', 'eeur-x', '../eeur']) {
+			expect(() => parseFilesLocationEnvironment(raw)).toThrow('FABRIKA_RUNNER_FILES_LOCATION is neither an R2 location hint nor a data jurisdiction')
 		}
 	})
 })

@@ -1452,7 +1452,11 @@ async function deployUnder(
 		const filesLocation = pointer.filesLocation !== undefined
 			? pointer.filesLocation
 			: await recordedFilesLocation(deps, { appId: app.id, env: appEnv.env })
-		const objectJurisdiction = sandbox === null ? await placeObjects(deps, registration.environment, dryRun, invocation) : null
+		const objectJurisdiction = sandbox !== null
+			? null
+			: pointer.moved === undefined
+			? await placeObjects(deps, registration.environment, dryRun, invocation)
+			: pointer.moved.to
 		const deployRun = async (): Promise<DeployStatus> => {
 			let outcome: ProviderDeployOutcome
 			try {
@@ -1495,6 +1499,7 @@ async function deployUnder(
 					...(filesLocation === null ? {} : { filesLocation }),
 					...(pointer.verifiesDump === undefined ? {} : { verifiesDump: true }),
 					...(objectJurisdiction === null ? {} : { objectJurisdiction }),
+					...(pointer.moved === undefined ? {} : { objectsMovedFrom: pointer.moved.from ?? 'none' }),
 					...(backupBeforeMigrations === null ? {} : { backupBeforeMigrations }),
 					// The replaced version of a relocation's deploy must stop binding the old bucket at once.
 					...(reverting === null && !relocationDeploy ? {} : { rollback: true }),

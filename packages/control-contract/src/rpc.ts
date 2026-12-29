@@ -668,7 +668,8 @@ export type DataOperationListInput = z.infer<typeof dataOperationListInputSchema
  * An operation a person starts. A migration starts inside a deploy and a recovery has its own request, so neither is
  * started here. A restore names either the time `at` (ISO 8601 with an offset) its environment's data is recovered as
  * of, or `backup`, one of the environment's recorded backups (`DataBackupDto.id`) the environment serves again. A
- * relocation moves the environment's files bucket to the installation's location hint and names nothing else.
+ * relocation moves the environment's files bucket to the installation's location hint and names nothing else; a `move`
+ * takes its database and files bucket into the installation's data jurisdiction (ADR-0113), recorded as a `relocate`.
  */
 /** A dump id Control assigned to an import's upload: a UUIDv7 (ADR-0099). */
 export const IMPORT_DUMP_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -698,6 +699,7 @@ export const startDataOperationInputSchema = z.discriminatedUnion('kind', [
 		backup: z.string().uuid().optional(),
 	}).strict(),
 	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('relocate') }).strict(),
+	z.object({ appId: nonEmpty, env: nonEmpty, kind: z.literal('move') }).strict(),
 	z.object({
 		appId: nonEmpty,
 		env: nonEmpty,

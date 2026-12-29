@@ -43,8 +43,8 @@ Three choices shape the rest:
 - **The scope is storage and where the database runs.** An operator may then promise "data is stored in the EU". It may
   not promise "everything is processed only in the EU": section 2 lists what stays outside.
 - **Existing storage outside needs an exception with a reason and an end date.** After that date the deploy is refused.
-- **The first delivery holds what is new and lists what is old.** It moves nothing. Section 5 describes how a move would
-  work, and no move command is part of this decision.
+- **The first delivery holds what is new and lists what is old.** It moves nothing. Section 5 describes the move of an
+  application environment, delivered after it.
 
 ### 1. The setting
 
@@ -221,19 +221,45 @@ gets its check, before its first production installation. Logs and e-mail need t
 
 ### 5. Moving what exists
 
-**Not part of the first delivery.** This section records how a move would work, so that the first delivery does not stand
-in its way. Nothing moves by itself, an upgrade never moves data, and each move would be one operation a person starts.
+Nothing moves by itself, and an upgrade never moves data. An application environment moves by one operation a person
+starts, described first. The rest of the table records how the platform's own stores would move; no command does that.
 
-| What                                | How                                                                                                                                                                                                                                                                        | Outage                                                                                     | Way back                                                                           | What stays behind                                          |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| Application's files bucket          | `relocate-files` (ADR-0070 §12) into a bucket created in `eu`. Its copy inside R2 cannot be used, because the [`eu` S3 host reaches only `eu` buckets](https://developers.cloudflare.com/r2/reference/data-location/). The bytes go through the runner's container in `eu` | Closed for the copy and its check. Copying ahead and closing only for the rest shortens it | Before the pointer moves: open on the source. After: a move in the other direction | The old bucket, sealed, until a person deletes it          |
-| Application's object                | A side restore (ADR-0070 §9) whose clone is in `eu`: freeze, back up, rehearse, import, point                                                                                                                                                                              | Read-only from the freeze to the switch, then the wait for old instances (30 to 360 s)     | A side restore back                                                                | The old object in `inspect`. Backups in the old bucket too |
-| Control's, IAM's and Operations' D1 | Export, import into a new database, compare, bind it                                                                                                                                                                                                                       | That plane is down. Without Control no deploys, without IAM no new sign-ins                | Bind the old database again. Writes since the switch are lost                      | The old database until a person deletes it                 |
-| Run logs, mail content, payloads    | A new bucket for new writes, a copy of the old one, reads from both until it is done                                                                                                                                                                                       | None                                                                                       | Bind the old bucket                                                                | The old bucket until a person deletes it                   |
-| Queues                              | A new queue for producers. The old consumer stays until the old queue is empty                                                                                                                                                                                             | None                                                                                       | Point the producers back                                                           | Nothing once it is empty                                   |
-| Runner's objects and containers     | Each run has its own object, so new runs start in `eu`. The constraint goes on the container application                                                                                                                                                                   | None                                                                                       | Remove the constraint                                                              | Old objects hold a run's status only                       |
+**`fabrika env move-into-jurisdiction <app> <env>`** moves the environment's files bucket and its object together:
 
-- **The files bucket and the object move in one closed window**, the bucket first, because the bucket holds the
+1. While the environment is open: create `<env>-<app>-files-eu` in the jurisdiction, look for an object that cannot be
+   copied, and copy one for real.
+2. Freeze the environment `read-only`, dump its object and rehearse the dump, copy every file and compare the copies.
+3. Write `inspect` for the serving name into the new bucket, then deploy what runs now, bound to the new bucket and to
+   objects in the jurisdiction. The order matters: an object with no published mode is open, and the object of the serving
+   name in the jurisdiction is empty. No mode is published until the replaced version is surely gone, because either
+   version could receive it.
+4. Check that the object now reached holds no migration, load the dump into a new object there and compare it.
+5. Deploy again with ordinary traffic going to that object, check that it does, and seal the old bucket.
+
+- **The way back.** A move that stops before the deploy of step 5 is accepted deploys the environment back to its old
+  object and bucket, which it only read. From that deploy on the new object may hold writes, so nothing goes back by itself
+  and a recovery goes forward. Before that line a move with no progress for about an hour (twelve passes) goes back too;
+  past it, it waits for the object to answer.
+- **A deploy back that ended before it changed anything** is tried again by the move's next passes, twelve at most: the
+  runner may have had no container for it, and the environment is closed meanwhile.
+- **A deploy back that fails** leaves traffic on the empty object, which stays shut: until the move is recovered,
+  maintenance may close the environment and may not open it, not even for reads.
+- **The exceptions stay until the move is done**: a move starts only while exceptions let both the object and the old
+  bucket lie outside, because the deploy back needs them. It asks for a day more than now, and again before the switch.
+- **The bytes of the files go through Control's Worker**, whose place of processing the setting does not promise. A large
+  object crosses in recorded steps of 64 MiB, so no pass has to carry it whole.
+- A bucket left by a move that failed is deleted by a person before the next try.
+
+| What                                | How                                                                                                                                                                       | Outage                                                                                   | Way back                                                      | What stays behind                                          |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------- |
+| Application's files bucket          | The operation above. A copy inside R2 cannot be used, because the [`eu` S3 host reaches only `eu` buckets](https://developers.cloudflare.com/r2/reference/data-location/) | Read-only for the copy and its check, closed from the switch until the new object serves | By itself, until the new object may hold writes               | The old bucket, sealed, until a person deletes it          |
+| Application's object                | The operation above, in the same window                                                                                                                                   | The same                                                                                 | The same                                                      | The old object in `inspect`. Backups in the old bucket too |
+| Control's, IAM's and Operations' D1 | Export, import into a new database, compare, bind it                                                                                                                      | That plane is down. Without Control no deploys, without IAM no new sign-ins              | Bind the old database again. Writes since the switch are lost | The old database until a person deletes it                 |
+| Run logs, mail content, payloads    | A new bucket for new writes, a copy of the old one, reads from both until it is done                                                                                      | None                                                                                     | Bind the old bucket                                           | The old bucket until a person deletes it                   |
+| Queues                              | A new queue for producers. The old consumer stays until the old queue is empty                                                                                            | None                                                                                     | Point the producers back                                      | Nothing once it is empty                                   |
+| Runner's objects and containers     | Each run has its own object, so new runs start in `eu`. The constraint goes on the container application                                                                  | None                                                                                     | Remove the constraint                                         | Old objects hold a run's status only                       |
+
+- **The files bucket and the object move in one window**, the bucket first, because the bucket holds the
   object's maintenance state and its dumps.
 - **The old copy is still a copy outside.** An environment counts as moved only once the old object, bucket and
   database are gone. Until then the console shows what remains. Deleting is a separate, confirmed step. Emptying an old
@@ -251,7 +277,7 @@ in its way. Nothing moves by itself, an upgrade never moves data, and each move 
 Sections 1 to 3 on Cloudflare: the file, the refusal, the platform's own storage under the same file, the exceptions,
 and the list of every resource with where it lies. An installation without the file deploys exactly as before.
 
-Not in it: any move, the check of objects from outside the application (section 3), and the checks of the other
+Not in it: any move (section 5 came later), the check of objects from outside the application (section 3), and the checks of the other
 providers, which refuse the file until they have one. Everything old therefore stays where it is, under an exception, and so do the limits listed under "What `eu` does not promise".
 
 ## Consequences

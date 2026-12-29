@@ -266,6 +266,8 @@ const startInput = z.discriminatedUnion('kind', [
 		backup: z.string().uuid().optional(),
 	}),
 	z.object({ appId: appIdField, env: envField, kind: z.literal('relocate') }),
+	// A kind of its own, not a field of `relocate`: an older release would drop the field and relocate the bucket instead.
+	z.object({ appId: appIdField, env: envField, kind: z.literal('move') }),
 	z.object({
 		appId: appIdField,
 		env: envField,
@@ -424,11 +426,11 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 	admit: async (c, input, requester) => {
 		requireOperations(c)
 		await refuseOperatorDatabase(c.repositories, input.appId, input.env)
-		if (input.kind === 'restore' || input.kind === 'relocate' || input.kind === 'import') {
+		if (input.kind === 'restore' || input.kind === 'relocate' || input.kind === 'move' || input.kind === 'import') {
 			if (c.deploys === undefined) fail(503, NO_DEPLOYS)
 		}
 		if (input.kind === 'restore' && 'at' in input && !(Date.parse(input.at) < Date.now())) fail(400, 'the restore time must lie in the past')
-		if (input.kind === 'relocate' && c.provider.filesRelocation === undefined) {
+		if ((input.kind === 'relocate' || input.kind === 'move') && c.provider.filesRelocation === undefined) {
 			fail(409, "this installation's provider has no files bucket Control can move")
 		}
 		if (input.kind === 'import' && (c.provider.filesRelocation === undefined || c.provider.dumpUploads === undefined)) {
@@ -528,6 +530,28 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 					...objectFacts(before),
 					{ label: 'Closed', value: ownText('the environment serves nothing while its files are copied and verified') },
 					{ label: 'Kept', value: ownText('the old bucket stays, serving nothing, until a person deletes it') },
+				],
+			}
+		}
+		if (input.kind === 'move') {
+			return {
+				summary: [ownText(`Move the database and the files bucket of ${input.appId}@${input.env} into the installation's data jurisdiction`)],
+				facts: [
+					...objectFacts(before),
+					{
+						label: 'Meanwhile',
+						value: ownText(
+							'the environment refuses writes while its database is dumped and its files are copied, then every request until the copy serves',
+						),
+					},
+					{
+						label: 'Undone',
+						value: ownText('a move that fails before the copy serves opens the environment where it was; writes made after that stay in the jurisdiction'),
+					},
+					{
+						label: 'Kept',
+						value: ownText('the old database and the old bucket stay outside the jurisdiction, serving nothing, until a person deletes them'),
+					},
 				],
 			}
 		}

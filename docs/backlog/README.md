@@ -202,3 +202,4 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [345](345-mcp-tools-behind-the-aws-azure-and-gcp-proxies.md): AWS, Azure and GCP cannot tell whether a pinned proxy reads MCP tools, so turning them on there is refused.
 - [346](346-cut-the-value-a-failed-migration-names-without-quotes.md): the report of a failed Postgres migration prints a value that the server's message names without quotes.
 - [348](348-loose-ends-of-the-data-jurisdiction.md): an exception by object id does nothing, and the console and the CLI leave out two limits on Cloudflare.
+- [349](349-a-rate-limited-read-is-refused-while-an-environment-is-read-only.md): a public query with a rate limit answers 503 while its environment is read-only, because its counter is a write.

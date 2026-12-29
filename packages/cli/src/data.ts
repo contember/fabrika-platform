@@ -40,6 +40,7 @@ Usage:
   fabrika env restore <app> <env> --at=<time> [--wait] [--json]
   fabrika env restore <app> <env> --backup=<id> [--wait] [--json]
   fabrika env relocate-files <app> <env> [--wait] [--json]
+  fabrika env move-into-jurisdiction <app> <env> [--wait] [--json]
   fabrika env import <app> <env> <file.sqlite> [--files-from=<env>] [--wait] [--json]
 
 \`inspect\` prints the environment's data view: the object's maintenance mode and generation, the database size and
@@ -103,6 +104,14 @@ deployed again bound to the new bucket. The environment is closed, serving no re
 copy until it opens: through the copy, the verification, the deploy and up to six minutes after it while the old
 version drains. The old bucket is kept, sealed so that it serves nothing, until a person deletes it; so is the new
 one when the move fails, and a later move needs it deleted first. It starts a data operation and prints it;
+\`operations\` follows it, and \`recover\` acts on one that stops. It needs \`data.manage\`.
+
+\`move-into-jurisdiction\` takes an environment whose data lies outside the installation's data jurisdiction into it
+(ADR-0113): its files are copied into a new bucket there and verified, and a dump of its database is loaded into a new
+object there, which then serves. The environment is read-only from the freeze through the copy, then closed until the
+new object serves. A move that fails before that opens the environment where it was. The old database and bucket are
+kept outside, serving nothing, until a person deletes them. It starts only while exceptions in
+\`data-jurisdiction.json\` let both lie outside, since a way back needs them. It starts a data operation and prints it;
 \`operations\` follows it, and \`recover\` acts on one that stops. It needs \`data.manage\`.
 
 \`import\` replaces the environment's data with the rows of a SQLite file, such as the database a local run of the
@@ -171,6 +180,7 @@ const COMMAND_FORMS: Readonly<Record<string, string>> = {
 	'backups schedule': '<app> <env> [on|off] [--wait] [--json]',
 	restore: '<app> <env> --at=<time> | --backup=<id> [--wait] [--json]',
 	'relocate-files': '<app> <env> [--wait] [--json]',
+	'move-into-jurisdiction': '<app> <env> [--wait] [--json]',
 	import: '<app> <env> <file.sqlite> [--files-from=<env>] [--wait] [--json]',
 }
 
@@ -592,10 +602,10 @@ const runRestoreBackup = async (args: EnvArgs, env: Environment, target: Target,
 	emitOperation(args, parseOperation(result, target))
 }
 
-const runRelocateFiles = async (args: EnvArgs, env: Environment): Promise<void> => {
-	const [appId = '', environment = ''] = words('relocate-files', args, 2)
+const runRelocation = (command: string, kind: 'relocate' | 'move') => async (args: EnvArgs, env: Environment): Promise<void> => {
+	const [appId = '', environment = ''] = words(command, args, 2)
 	const client = controlClient(args, env)
-	const result = await directWrite(client, args, () => client.data.start({ appId, env: environment, kind: 'relocate' }))
+	const result = await directWrite(client, args, () => client.data.start({ appId, env: environment, kind }))
 	if (result === null) return
 	emitOperation(args, parseOperation(result, { appId, env: environment }))
 }
@@ -713,7 +723,9 @@ const commandRun = (command: string): ((args: EnvArgs, env: Environment) => Prom
 		case 'restore':
 			return runRestore
 		case 'relocate-files':
-			return runRelocateFiles
+			return runRelocation(command, 'relocate')
+		case 'move-into-jurisdiction':
+			return runRelocation(command, 'move')
 		case 'import':
 			return runImport
 		default:

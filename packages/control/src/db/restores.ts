@@ -11,7 +11,7 @@ export interface ApplicationObjectsRow {
 	listed: string
 	/** The location a relocation moved the files bucket to (ADR-0070 §12); `null`: the bucket it was created with. */
 	files_location: string | null
-	/** The jurisdiction the environment's objects were created in (ADR-0113), never changed; `null`: none recorded. */
+	/** The jurisdiction the environment's objects were created in (ADR-0113), which only a move changes; `null`: none recorded. */
 	jurisdiction: string | null
 	updated_at: number
 }

@@ -53,7 +53,7 @@ the parameter ignores it and does the same.
 
 A token never holds more than the person who approved it. No preset carries access approval (`access.approve`),
 namespaces, source connections, mail or data content, and Control refuses a delegated token in every flow that needs the person
-themselves (`isPerson`). `data` runs `fabrika env maintenance`, `restore`, `recover`, `relocate-files`, `import` and
+themselves (`isPerson`). `data` runs `fabrika env maintenance`, `restore`, `recover`, `relocate-files`, `move-into-jurisdiction`, `import` and
 `backups schedule`. Its token is no person, so on a protected environment whose `data` category waits for a person the
 write becomes an approval request, as for a `px_` key ([ADR-0083](../decisions/0083-an-environment-chooses-what-waits-for-approval.md)).
 `import` always becomes an approval request, on any environment, and the person who approves it needs
