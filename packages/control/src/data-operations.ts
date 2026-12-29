@@ -2163,6 +2163,7 @@ class OperationDriver {
 				if (published.kind === 'refused') return await this.failed(row, published.code)
 				if (published.kind !== 'acked') return { kind: 'done', result: published.kind }
 				await this.retireChain(row, openedPastCode(row))
+				await this.retireOpenedPast(row, openedPastCode(row))
 				// Only a refused seal lets a recovery open with a refusal recorded: it fails once open on the new bucket.
 				if (published.row.files_refusal_status !== null) return await this.failed(published.row, SEAL_REFUSED_CODE)
 				await this.finish(published.row)
@@ -2911,6 +2912,7 @@ class OperationDriver {
 	private async settleRecovery(row: DataOperationRow, objects: { readonly serving: string; readonly listed: readonly string[] }): Promise<Step> {
 		const settled = await this.advance(row, { step: 'open', targetMode: 'open', objects })
 		await this.retireChain(settled, openedPastCode(settled))
+		await this.retireOpenedPast(settled, openedPastCode(settled))
 		await this.finish(settled)
 		return { kind: 'done', result: 'succeeded' }
 	}
@@ -4544,6 +4546,16 @@ class OperationDriver {
 			const operation = await this.require(next)
 			if (operation.state === 'running') await this.fail(operation, code)
 			next = operation.recovers_operation_id
+		}
+	}
+
+	/**
+	 * Retire every older maintenance whose record still runs when `recovery` opens the environment past it. Only the newest
+	 * operation is driven, so nothing would end such a record, and a request that follows it would wait for good.
+	 */
+	private async retireOpenedPast(recovery: DataOperationRow, code: string): Promise<void> {
+		for (const maintenance of await this.records.runningMaintenancesBefore(recovery.app_id, recovery.env, recovery.id)) {
+			await this.fail(maintenance, code)
 		}
 	}
 

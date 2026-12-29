@@ -587,7 +587,9 @@ other environment, before the provider prepares anything, and the write maps a r
   repeats the same generation and mode. A successor (`advanceDataOperation`, or a recovery's resumed operation) first
   publishes a generation above every reserved one in the recorded mode. `advanceDataOperation` drives only the
   environment's newest running operation, and a succeeding recovery retires every operation still running in the chain
-  it recovers, so the newest record is the object's mode. A pass that finds a restore's recorded progress unchanged over
+  it recovers, so the newest record is the object's mode; one that opens the environment also retires every older
+  maintenance still running outside that chain (`retireOpenedPast`), which nothing would drive on and whose record an
+  interrupted suspension's request follows. A pass that finds a restore's recorded progress unchanged over
   `NO_PROGRESS_PASSES` with the original frozen starts the `open` recovery itself (`stalled`), as one that finds a
   migration's read-only backup so does; at `check`, where the clone serves, it fails the restore `export_failed` instead,
   with no request to the original (`failRewoundBackup`). A 409 naming a higher generation is adopted once, behind a
