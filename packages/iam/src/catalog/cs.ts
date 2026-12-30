@@ -12,7 +12,8 @@ export const cs: Catalog = {
 			password: 'Heslo',
 			submit: 'Přihlásit se',
 			forgot: 'Zapomenuté heslo?',
-			singleSignOn: 'Pokračovat přes jednotné přihlášení',
+			singleSignOn: (provider) => (provider === null ? 'Pokračovat přes jednotné přihlášení' : `Přihlásit se přes ${provider}`),
+			withPassword: 'Přihlásit se heslem',
 			invalidCredentials: 'Neplatný e-mail nebo heslo.',
 		},
 		emailSignIn: {

@@ -30,7 +30,14 @@ const choices: GcpInstallationChoices = {
 	mcp: false,
 	authentication: {
 		passwordEnabled: true,
-		oidc: { issuer: 'https://sso.example.com', clientId: 'fabrika', clientSecret: 'oidc-secret', requiredClaims: '{"hd":"example.com"}' },
+		oidc: {
+			issuer: 'https://sso.example.com',
+			clientId: 'fabrika',
+			clientSecret: 'oidc-secret',
+			requiredClaims: '{"hd":"example.com"}',
+			first: true,
+			displayName: 'Example',
+		},
 		emailSignIn: { audience: 'everyone', sessionDays: 30 },
 	},
 	email,

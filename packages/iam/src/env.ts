@@ -58,6 +58,13 @@ export interface Env {
 	 * Anything but a whole number of hours from 1 to 720 fails the boot.
 	 */
 	OIDC_SESSION_HOURS?: string
+	/**
+	 * `true` puts the identity provider first on the sign-in page, with the password form folded under it. Presentation
+	 * only. Deploy var `FABRIKA_IAM_OIDC_FIRST`; `true` with OIDC off fails the boot.
+	 */
+	OIDC_FIRST?: string
+	/** The identity provider's name on its button; unset keeps the generic words. Deploy var `FABRIKA_IAM_OIDC_DISPLAY_NAME`. */
+	OIDC_DISPLAY_NAME?: string
 	/** `local` / `stage` / `prod`. */
 	ENVIRONMENT: string
 	/** Explicit local-only human login bypass. Ignored unless `ENVIRONMENT=local`. */

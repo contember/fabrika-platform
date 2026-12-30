@@ -62,7 +62,7 @@ describe('sessionUsable', () => {
 	const config = (oidc: boolean, password: boolean, localDevLogin: boolean, email = false) => ({
 		authentication: {
 			email: { enabled: email, audience: 'external' as const, sessionSeconds: 90 * 86_400 },
-			oidc: { enabled: oidc, sessionCapSeconds: 12 * 3600 },
+			oidc: { enabled: oidc, sessionCapSeconds: 12 * 3600, first: false, displayName: null, microsoft: false },
 			password: { enabled: password, minLengthFloor: PASSWORD_MIN_LENGTH_FLOOR },
 		},
 		localDevLogin,

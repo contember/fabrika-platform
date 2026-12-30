@@ -142,7 +142,7 @@ async function handleStart(context: Context): Promise<Response> {
 			presentation,
 			redirect: destination.returnUrl,
 			passwordEnabled: false,
-			oidcEnabled: false,
+			oidc: null,
 			forgotEnabled: false,
 			email: { known: null, invalidAddress: asked === null, notMyComputer },
 			...(destination.app === null ? {} : { app: destination.app }),

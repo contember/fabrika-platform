@@ -1090,6 +1090,9 @@ fails if that stops being true — it is the guard, not documentation of one.
   of the rule the token met (`claimRule`), and a changed rule ends the held sign-in as expired, so the five minutes of the
   code form do not go around a rule set meanwhile. The deploy var is `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` on
   Cloudflare; the Bun runtime reads the unprefixed name and refuses to start with the prefixed one.
+- **`OIDC_FIRST` AND `OIDC_DISPLAY_NAME` ARE PRESENTATION.** Only `loginPage` reads them: the provider's button first, the
+  password form in a `<details>` under it (open again after a refused password). No route accepts or refuses anything by
+  them. `parseOidcPresentation` in `@fabrika/auth-core` refuses the first with OIDC off, at boot, deploy and install.
 - **IAM IS THE OAUTH 2.1 AUTHORIZATION SERVER FOR MCP CLIENTS, AND ONLY FOR REGISTERED ONES (ADR-0049).**
   `OAUTH_CONFIG` (on Bun the deploy var `FABRIKA_IAM_OAUTH_CONFIG`; on Cloudflare computed by `fabrika.config.ts` from
   the console's origin and hosts, with the console's `/mcp` while `FABRIKA_PLATFORM_MCP_AUTHORING` is on, checked with `parseOAuthConfig` at deploy; unset = every OAuth path 404s, malformed

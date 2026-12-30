@@ -12,7 +12,8 @@ export const en: Catalog = {
 			password: 'Password',
 			submit: 'Sign in',
 			forgot: 'Forgot password?',
-			singleSignOn: 'Continue with single sign-on',
+			singleSignOn: (provider) => (provider === null ? 'Continue with single sign-on' : `Sign in with ${provider}`),
+			withPassword: 'Sign in with a password',
 			invalidCredentials: 'Invalid email or password.',
 		},
 		emailSignIn: {

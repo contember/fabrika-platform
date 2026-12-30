@@ -194,6 +194,9 @@ jobs:
           FABRIKA_IAM_OIDC_REQUIRE_VERIFIED_EMAIL: ${{ vars.FABRIKA_IAM_OIDC_REQUIRE_VERIFIED_EMAIL }}
           # The claims every OIDC sign-in's token must carry, such as {"hd":"example.com"}; unset checks none.
           FABRIKA_IAM_OIDC_REQUIRED_CLAIMS: ${{ vars.FABRIKA_IAM_OIDC_REQUIRED_CLAIMS }}
+          # How the sign-in page offers the provider: `true` puts it first, and the name goes on its button.
+          FABRIKA_IAM_OIDC_FIRST: ${{ vars.FABRIKA_IAM_OIDC_FIRST }}
+          FABRIKA_IAM_OIDC_DISPLAY_NAME: ${{ vars.FABRIKA_IAM_OIDC_DISPLAY_NAME }}
           FABRIKA_EMAIL_PROVIDER: ${{ vars.FABRIKA_EMAIL_PROVIDER }}
           FABRIKA_EMAIL_FROM: ${{ vars.FABRIKA_EMAIL_FROM }}
           FABRIKA_EMAIL_FROM_NAME: ${{ vars.FABRIKA_EMAIL_FROM_NAME }}

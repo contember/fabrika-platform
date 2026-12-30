@@ -2,7 +2,7 @@
 // settings of signing in by e-mail, and the OIDC client's coordinates. What a provider writes for them, and what it defaults to when the operator
 // names none, is the provider's own.
 
-import { parseOidcRequiredClaims } from '@fabrika/auth-core'
+import { parseOidcPresentation, parseOidcRequiredClaims } from '@fabrika/auth-core'
 import type { InstallationEmail } from './email'
 import { type CommandEnv, readEnv, readFlag, requiredSetting, setting } from './options'
 import type { InstallationAuthentication } from './service-environment'
@@ -18,6 +18,10 @@ export const OIDC_CLIENT_ID_INPUT = 'FABRIKA_IAM_OIDC_CLIENT_ID'
 export const OIDC_CLIENT_SECRET_INPUT = 'FABRIKA_IAM_OIDC_CLIENT_SECRET'
 /** Optional JSON (`parseOidcRequiredClaims`), so environment only as well: no shell has to quote it on a command line. */
 export const OIDC_REQUIRED_CLAIMS_INPUT = 'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS'
+
+/** How the sign-in page offers the provider, under IAM's own names. Optional and without a flag, as the claims are. */
+export const OIDC_FIRST_VARIABLE = 'FABRIKA_IAM_OIDC_FIRST'
+export const OIDC_DISPLAY_NAME_VARIABLE = 'FABRIKA_IAM_OIDC_DISPLAY_NAME'
 
 /** Bare: this install takes away the claims an earlier run of it required. */
 export const REMOVE_OIDC_REQUIRED_CLAIMS_FLAG = '--remove-oidc-required-claims'
@@ -67,6 +71,10 @@ export interface OidcClient {
 	readonly clientSecret: string
 	/** The claims every sign-in's id_token must carry, as IAM reads them (`OIDC_REQUIRED_CLAIMS`); absent for none. */
 	readonly requiredClaims?: string
+	/** The provider comes first on the sign-in page; absent keeps it under the password form. */
+	readonly first?: true
+	/** The provider's name on its button; absent keeps the generic words. */
+	readonly displayName?: string
 }
 
 const authMethods = (oidcEnabled: boolean, passwordEnabled: boolean): AuthMethods => {
@@ -161,6 +169,13 @@ export const readRequiredClaims = (env: CommandEnv): { readonly requiredClaims?:
 	return { requiredClaims: JSON.stringify(JSON.parse(given)).replaceAll("'", '\\u0027') }
 }
 
+/** How the sign-in page offers the provider. Refused where IAM would refuse to boot: the provider first with OIDC off. */
+const readOidcPresentation = (env: CommandEnv, oidcEnabled: boolean): Pick<OidcClient, 'first' | 'displayName'> => {
+	const raw = { first: env[OIDC_FIRST_VARIABLE], displayName: env[OIDC_DISPLAY_NAME_VARIABLE] }
+	const { first, displayName } = parseOidcPresentation(raw, oidcEnabled, 'FABRIKA_IAM_')
+	return { ...(first ? { first } : {}), ...(displayName === null ? {} : { displayName }) }
+}
+
 /** Whether the operator said that this install takes the required claims away. */
 export const readRequiredClaimsRemoval = (argv: readonly string[], env: CommandEnv): { readonly removesRequiredClaims?: true } => {
 	if (!argv.includes(REMOVE_OIDC_REQUIRED_CLAIMS_FLAG)) return {}
@@ -199,6 +214,7 @@ export const readInstallationAuthentication = (argv: readonly string[], env: Com
 	const methods = readAuthMethods(argv, env, { oidcEnabled: false, passwordEnabled: true })
 	requireMailForEmailSignIn(methods.emailSignIn, email)
 	const beside = methods.emailSignIn === undefined ? {} : { emailSignIn: methods.emailSignIn }
+	const presentation = readOidcPresentation(env, methods.oidcEnabled)
 	if (!methods.oidcEnabled) {
 		refuseFlags(argv, [OIDC_ISSUER_FLAG, OIDC_CLIENT_ID_FLAG], 'OIDC is not among the IAM authentication methods')
 		return { passwordEnabled: methods.passwordEnabled, ...beside }
@@ -210,6 +226,7 @@ export const readInstallationAuthentication = (argv: readonly string[], env: Com
 		clientId: requiredSetting(setting(argv, env, OIDC_CLIENT_ID_FLAG, OIDC_CLIENT_ID_INPUT), OIDC_CLIENT_ID_FLAG, OIDC_CLIENT_ID_INPUT),
 		clientSecret,
 		...readRequiredClaims(env),
+		...presentation,
 	}
 	return methods.passwordEnabled ? { passwordEnabled: true, oidc, ...beside } : { passwordEnabled: false, oidc, ...beside }
 }

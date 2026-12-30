@@ -87,6 +87,15 @@ gh variable set FABRIKA_IAM_OIDC_REQUIRED_CLAIMS --env {{ACCOUNT}} --body '{"hd"
 A later `fabrika platform init` keeps the variable as it is here unless its own environment names another. It stops when
 the installer env file still holds other claims: name the right ones in its environment. To require no claim again, delete the variable and its line in the installer env file, then re-run the workflow.
 
+To put the provider first on the sign-in page, with the password form behind a link under it, set these and re-run the
+workflow. The name goes on the button and is optional. Password sign-in stays allowed. Delete `FABRIKA_IAM_OIDC_FIRST`
+before turning OIDC off, because IAM's deploy refuses one without the other.
+
+```sh
+gh variable set FABRIKA_IAM_OIDC_FIRST --env {{ACCOUNT}} --body true
+gh variable set FABRIKA_IAM_OIDC_DISPLAY_NAME --env {{ACCOUNT}} --body Microsoft
+```
+
 A mail provider also needs the sender variable
 `FABRIKA_EMAIL_FROM` (optionally `FABRIKA_EMAIL_FROM_NAME`) and its own Environment secrets and variables:
 

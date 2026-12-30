@@ -610,7 +610,9 @@ below and remove none, so what you set survives every later deploy and upgrade. 
    it and add it again as a secret one in the GUI.
 3. Restart `iam`. It reads these at boot, and with `FABRIKA_IAM_OIDC_ENABLED=true` it refuses to start while any of the
    three `OIDC_*` of the table is missing, or while `OIDC_REQUIRED_CLAIMS` is not such an object, which takes sign-in down: read its log until it serves again. The sign-in page then
-   offers single sign-on beside the password form, or, with password off, goes straight to the provider.
+   offers single sign-on beside the password form, or, with password off, goes straight to the provider. To put the
+   provider first, with the password form behind a link under it, set `FABRIKA_IAM_OIDC_FIRST=true`, and
+   `FABRIKA_IAM_OIDC_DISPLAY_NAME` (such as `Microsoft`) to name it on its button. Password sign-in stays allowed.
 4. Single sign-on admits only someone IAM already knows: an invited address or an existing user, matched by the e-mail
    the provider verified. Anyone else is refused (`not_admitted`). The first sign-in links the person to the provider's
    subject. With password off, `platform admin` admits the address and grants it the admin role without an enrollment;
@@ -619,7 +621,8 @@ below and remove none, so what you set survives every later deploy and upgrade. 
    a JSON array such as `["example.com"]` (unprefixed, like the `OIDC_*` names) and restart it.
 
 To turn single sign-on off again, set `FABRIKA_IAM_OIDC_ENABLED=false` with `FABRIKA_IAM_PASSWORD_ENABLED=true` and
-restart `iam`; it refuses to start with both off.
+restart `iam`; it refuses to start with both off. Delete `FABRIKA_IAM_OIDC_FIRST` first where it is set: `iam` refuses to
+start with it `true` and single sign-on off.
 
 ## Turn on signing in by e-mail
 

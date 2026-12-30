@@ -3,7 +3,7 @@ import { INSTALLATION_PRESENTATION as presentation } from '../app-presentation'
 import { invalidActionPage, loginPage, wrongAccountPage } from '../password-pages'
 
 const login = (invalidCredentials: boolean): Response =>
-	loginPage({ presentation, redirect: null, passwordEnabled: true, oidcEnabled: false, forgotEnabled: false, invalidCredentials })
+	loginPage({ presentation, redirect: null, passwordEnabled: true, oidc: null, forgotEnabled: false, invalidCredentials })
 
 describe("the door on IAM's pages", () => {
 	test('closes on a refusal', async () => {
