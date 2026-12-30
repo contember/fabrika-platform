@@ -1,4 +1,4 @@
-import { SESSION_COOKIE } from '@fabrika/auth-core'
+import { type OidcPresentation, SESSION_COOKIE } from '@fabrika/auth-core'
 import type { EmailDeliveryResult, EmailMessage, EmailSender } from '@fabrika/email'
 import { describe, expect, test } from 'bun:test'
 import { INSTALLATION_PRESENTATION } from '../app-presentation'
@@ -161,6 +161,49 @@ describe('password login modes and CSRF', () => {
 			const html = await page(named, 'en')
 			expect(html).not.toContain('<details')
 			expect(html.indexOf('>Sign in with Microsoft</a>')).toBeGreaterThan(html.indexOf('type="password"'))
+		})
+	})
+
+	describe("Microsoft's mark on the provider's button", () => {
+		const MICROSOFT = 'https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0'
+		const button = async (oidcIssuer: string, oidcPresentation?: OidcPresentation) => {
+			const services = createHarness().makeServices({
+				issuer: ISSUER,
+				authentication: { oidc: true, password: true },
+				oidcIssuer,
+				...(oidcPresentation === undefined ? {} : { oidcPresentation }),
+			})
+			const request = new Request(`${ISSUER}/auth/login`, { headers: { 'Accept-Language': 'en' } })
+			const response = await handleAuth(request, services, AUTH_ENV, new TestContext())
+			expect(response.headers.get('Content-Security-Policy')).toContain('img-src data:;')
+			return /<a class="button[^>]*>.*?<\/a>/s.exec(await response.text())?.[0] ?? ''
+		}
+		const plain = (words: string) => `<a class="button" href="/auth/oidc/start?redirect=">${words}</a>`
+
+		test('is there for a Microsoft issuer named Microsoft, hidden from the accessible name', async () => {
+			for (const first of [true, false]) {
+				const html = await button(MICROSOFT, { first, displayName: 'Microsoft' })
+				expect(html).toMatch(/^<a class="button microsoft" [^>]*><svg aria-hidden="true" [^]*<\/svg>Sign in with Microsoft<\/a>$/)
+			}
+		})
+
+		test('is not there for another issuer, whatever it is called', async () => {
+			const lookalikes = [
+				'https://idp.test',
+				'https://login.microsoftonline.com.idp.test/v2.0',
+				'https://idp.test/login.microsoftonline.com',
+				'http://login.microsoftonline.com/v2.0',
+				'https://customer.ciamlogin.com/v2.0',
+			]
+			for (const issuer of lookalikes) {
+				expect(await button(issuer, { first: true, displayName: 'Microsoft' })).toBe(plain('Sign in with Microsoft'))
+			}
+		})
+
+		test('is not there under another name, and a page without the settings is as it was', async () => {
+			expect(await button(MICROSOFT, { first: true, displayName: 'Example' })).toBe(plain('Sign in with Example'))
+			expect(await button(MICROSOFT, { first: true, displayName: null })).toBe(plain('Continue with single sign-on'))
+			expect(await button(MICROSOFT)).toBe(plain('Continue with single sign-on'))
 		})
 	})
 

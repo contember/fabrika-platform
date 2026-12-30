@@ -107,7 +107,7 @@ describe('parseOidcSessionSeconds', () => {
 describe('sessionUsable and the OIDC cap', () => {
 	const config = {
 		authentication: {
-			oidc: { enabled: true, sessionCapSeconds: CAP, first: false, displayName: null },
+			oidc: { enabled: true, sessionCapSeconds: CAP, first: false, displayName: null, microsoft: false },
 			password: { enabled: true, minLengthFloor: PASSWORD_MIN_LENGTH_FLOOR },
 			email: { enabled: false, audience: 'external' as const, sessionSeconds: 90 * 86_400 },
 		},

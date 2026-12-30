@@ -7,6 +7,7 @@ import type { Handoff } from './auth/handoff'
 import { catalogFor, type PageText } from './catalog'
 import { emailRequestForm, OTHER_ADDRESS_PARAM, requestFields } from './email-sign-in-form'
 import { escapeHtml } from './html'
+import { MICROSOFT_MARK, showsMicrosoftMark } from './microsoft-sign-in'
 import { SELECT_ACCOUNT_PROMPT } from './oidc'
 import { PASSWORD_MAX_CODE_POINTS, type PasswordProblem } from './password-policy'
 import { MAX_TERMINAL_LABEL_LENGTH } from './terminals'
@@ -58,7 +59,7 @@ export function loginPage(
 	input: SignInDestination & {
 		readonly passwordEnabled: boolean
 		/** The identity provider and how the page offers it (`parseOidcPresentation`); null while OIDC is off. */
-		readonly oidc: OidcPresentation | null
+		readonly oidc: (OidcPresentation & { readonly microsoft: boolean }) | null
 		readonly forgotEnabled: boolean
 		/** Signing in by mail, while it is on (ADR-0102): offered first. */
 		readonly email?: LoginPageEmail | null
@@ -105,9 +106,10 @@ export function loginPage(
 		: input.email?.invalidAddress === true
 		? text.emailSignIn.invalidAddress
 		: undefined
+	const [look, mark] = input.oidc !== null && showsMicrosoftMark(input.oidc) ? ['button microsoft', MICROSOFT_MARK] : ['button', '']
 	const button = input.oidc === null
 		? ''
-		: `<a class="button" href="${escapeHtml(oidcUrl)}">${escapeHtml(text.signIn.singleSignOn(input.oidc.displayName))}</a>`
+		: `<a class="${look}" href="${escapeHtml(oidcUrl)}">${mark}${escapeHtml(text.signIn.singleSignOn(input.oidc.displayName))}</a>`
 	// The provider first: its button is the page's constructive step, and the password form is folded under it. `<details>`
 	// unfolds without a script; a refused password comes back unfolded, with what was wrong right over the form.
 	const refused = input.invalidCredentials === true

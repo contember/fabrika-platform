@@ -15,6 +15,7 @@ import type { IamRepositories } from './db'
 import { normalizeEmailIdentity } from './email-identity'
 import { type EmailSignInConfig, emailSignInConfig } from './email-sign-in-config'
 import type { Env } from './env'
+import { isMicrosoftIssuer } from './microsoft-sign-in'
 import { type OAuthConfig, parseOAuthConfig, withIamAdminResource } from './oauth-config'
 import { OidcClient } from './oidc'
 import { parseOidcSessionSeconds } from './oidc-session'
@@ -68,6 +69,8 @@ export interface Config {
 			readonly enabled: boolean
 			/** How long after its sign-in an OIDC login is usable (`OIDC_SESSION_HOURS`); then the provider is asked again. */
 			readonly sessionCapSeconds: number
+			/** The issuer is Microsoft's own (`isMicrosoftIssuer`), so its button may carry Microsoft's mark. */
+			readonly microsoft: boolean
 		}
 		readonly password: {
 			readonly enabled: boolean
@@ -172,6 +175,7 @@ export function buildServices(env: Env): Services {
 				oidc: {
 					enabled: oidcEnabled,
 					sessionCapSeconds: parseOidcSessionSeconds(env.OIDC_SESSION_HOURS),
+					microsoft: isMicrosoftIssuer(env.OIDC_ISSUER),
 					...parseOidcPresentation({ first: env.OIDC_FIRST, displayName: env.OIDC_DISPLAY_NAME }, oidcEnabled),
 				},
 				password: { enabled: passwordEnabled, minLengthFloor: PASSWORD_MIN_LENGTH_FLOOR },

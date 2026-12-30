@@ -631,6 +631,64 @@ h1 + .actions:has(+ .otherwise) {
 	margin-top: 1.75rem;
 }
 
+/*
+ * "Sign in with Microsoft" as Microsoft's branding guidelines measure and colour it. They allow a light and a dark button:
+ * beside another first step it takes the page's scheme, and as the page's first step the one that stands out from it.
+ */
+.button.microsoft {
+	--ms-ink: #5e5e5e;
+	--ms-fill: #ffffff;
+	--ms-fill-hover: #f3f3f3;
+	--ms-edge: #8c8c8c;
+	gap: 12px;
+	min-height: 41px;
+	padding: 0 12px;
+	font-family: 'Segoe UI', var(--font-ui);
+	font-size: 15px;
+	font-weight: 600;
+}
+
+.button.microsoft > svg {
+	flex: none;
+}
+
+.actions > .button.microsoft {
+	--ms-ink: #ffffff;
+	--ms-fill: #2f2f2f;
+	--ms-fill-hover: #454545;
+	--ms-edge: #2f2f2f;
+}
+
+@media (prefers-color-scheme: dark) {
+	.button.microsoft {
+		--ms-ink: #ffffff;
+		--ms-fill: #2f2f2f;
+		--ms-fill-hover: #454545;
+		--ms-edge: #2f2f2f;
+	}
+
+	.actions > .button.microsoft {
+		--ms-ink: #5e5e5e;
+		--ms-fill: #ffffff;
+		--ms-fill-hover: #f3f3f3;
+		--ms-edge: #8c8c8c;
+	}
+}
+
+.button.microsoft,
+.actions > a.button.microsoft:first-child {
+	color: var(--ms-ink);
+	background: var(--ms-fill);
+	border-color: var(--ms-edge);
+}
+
+.button.microsoft:hover,
+.actions > a.button.microsoft:first-child:hover {
+	color: var(--ms-ink);
+	background: var(--ms-fill-hover);
+	border-color: var(--ms-edge);
+}
+
 .otherwise form > button:first-of-type {
 	color: var(--ink);
 	background: var(--control);

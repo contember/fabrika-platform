@@ -62,6 +62,10 @@ settings change that:
   on, stays in sight under the provider's button.
 - The name works without the first setting too. It is 1 to 40 letters, digits, spaces and `. & + -`, and starts with a
   letter or a digit.
+- Named exactly `Microsoft`, with an issuer on Microsoft's own host (such as `login.microsoftonline.com`), the button
+  carries Microsoft's mark and colours, after its
+  [branding guidelines](https://learn.microsoft.com/entra/identity-platform/howto-add-branding-in-apps). Every other
+  provider and name has a button without a mark.
 - `FABRIKA_IAM_OIDC_FIRST=true` with OIDC off is refused: IAM does not start (on Cloudflare the deploy fails), and an
   installer stops before it writes anything. **Remove it before you turn OIDC off.**
 - Every way back to signing in (another account, an invitation, the console, a refused account) opens this same page.

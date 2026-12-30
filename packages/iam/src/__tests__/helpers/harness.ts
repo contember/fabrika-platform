@@ -9,6 +9,7 @@ import type { DataKeyring } from '../../data-key'
 import { type AuthenticationMethod, createIamRepositories, type IamRepositories, type RequestClient } from '../../db'
 import { normalizeEmailIdentity } from '../../email-identity'
 import { DEFAULT_EMAIL_SESSION_DAYS, type EmailSignInConfig } from '../../email-sign-in-config'
+import { isMicrosoftIssuer } from '../../microsoft-sign-in'
 import { BUN_PASSWORD_HASHING } from '../../node/password-hashing'
 import type { OAuthConfig } from '../../oauth-config'
 import { OidcClient, type OidcMetadata } from '../../oidc'
@@ -198,6 +199,8 @@ export interface MakeServicesOptions {
 	oidcSessionCapSeconds?: number
 	/** How the sign-in page offers the provider. Defaults to unnamed, under the password form. */
 	oidcPresentation?: OidcPresentation
+	/** The provider's issuer URL. Defaults to `https://idp.test`. */
+	oidcIssuer?: string
 	passwordHasher?: PasswordHasher
 	/** The lowest minimum password length an administrator may set. Defaults to the Bun runtime's. */
 	passwordMinLengthFloor?: number
@@ -235,6 +238,7 @@ export function makeServicesFor(repositories: IamRepositories, options: MakeServ
 			oidc: {
 				enabled: options.authentication?.oidc ?? true,
 				sessionCapSeconds: options.oidcSessionCapSeconds ?? DEFAULT_OIDC_SESSION_HOURS * 3600,
+				microsoft: isMicrosoftIssuer(options.oidcIssuer),
 				...(options.oidcPresentation ?? { first: false, displayName: null }),
 			},
 			password: { enabled: options.authentication?.password ?? false, minLengthFloor: options.passwordMinLengthFloor ?? PASSWORD_MIN_LENGTH_FLOOR },
@@ -248,7 +252,7 @@ export function makeServicesFor(repositories: IamRepositories, options: MakeServ
 		repositories,
 		oidc: options.authentication?.oidc === false ? null : options.oidc ?? new OidcClient(
 			{
-				issuer: 'https://idp.test',
+				issuer: options.oidcIssuer ?? 'https://idp.test',
 				clientId: 'dummy',
 				clientSecret: 'dummy',
 				redirectUri: `${issuer}/auth/callback`,
