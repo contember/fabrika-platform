@@ -26,6 +26,8 @@ const ENV_NAMES = [
 	'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 	'FABRIKA_IAM_OIDC_SESSION_HOURS',
 	'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS',
+	'FABRIKA_IAM_OIDC_FIRST',
+	'FABRIKA_IAM_OIDC_DISPLAY_NAME',
 	'FABRIKA_IAM_OIDC_REQUIRE_VERIFIED_EMAIL',
 	'FABRIKA_EMAIL_FROM',
 	'FABRIKA_EMAIL_FROM_NAME',
@@ -72,6 +74,8 @@ describe('IAM resource graph', () => {
 			'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 			'FABRIKA_IAM_OIDC_SESSION_HOURS',
 			'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS',
+			'FABRIKA_IAM_OIDC_FIRST',
+			'FABRIKA_IAM_OIDC_DISPLAY_NAME',
 			'FABRIKA_IAM_OIDC_ENABLED',
 			'FABRIKA_IAM_PASSWORD_ENABLED',
 			'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED',
@@ -233,6 +237,21 @@ describe('IAM resource graph', () => {
 		}
 	})
 
+	test("hands IAM's Worker how the sign-in page offers the provider, only where set, and refuses the provider first without OIDC", () => {
+		const vars = (source: Record<string, string>) =>
+			buildIamWorker({ env: 'stage', domain: REMOTE_DOMAIN }, { ...REMOTE_SOURCE, ...source }).options.vars ?? {}
+		expect(vars({ FABRIKA_IAM_OIDC_FIRST: 'true', FABRIKA_IAM_OIDC_DISPLAY_NAME: 'Microsoft' })).toMatchObject({
+			OIDC_FIRST: 'true',
+			OIDC_DISPLAY_NAME: 'Microsoft',
+		})
+		// The workflow passes an unset Environment variable as an empty string.
+		for (const unset of [{}, { FABRIKA_IAM_OIDC_FIRST: '', FABRIKA_IAM_OIDC_DISPLAY_NAME: '' }]) {
+			expect(Object.keys(vars(unset)).filter((name) => name === 'OIDC_FIRST' || name === 'OIDC_DISPLAY_NAME')).toEqual([])
+		}
+		const passwordOnly = { FABRIKA_IAM_OIDC_ENABLED: 'false', FABRIKA_IAM_PASSWORD_ENABLED: 'true' }
+		expect(() => vars({ ...passwordOnly, FABRIKA_IAM_OIDC_FIRST: 'true' })).toThrow('FABRIKA_IAM_OIDC_FIRST needs OIDC enabled')
+	})
+
 	test('supports password-only authentication without OIDC configuration', () => {
 		const source = {
 			FABRIKA_IAM_OIDC_ENABLED: 'false',
@@ -251,6 +270,8 @@ describe('IAM resource graph', () => {
 			'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 			'FABRIKA_IAM_OIDC_SESSION_HOURS',
 			'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS',
+			'FABRIKA_IAM_OIDC_FIRST',
+			'FABRIKA_IAM_OIDC_DISPLAY_NAME',
 			'FABRIKA_IAM_OIDC_ENABLED',
 			'FABRIKA_IAM_PASSWORD_ENABLED',
 			'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED',

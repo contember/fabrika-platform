@@ -1,4 +1,4 @@
-import type { Locale } from '@fabrika/auth-core'
+import type { Locale, OidcPresentation } from '@fabrika/auth-core'
 import type { InstallationBrand } from '@fabrika/proxy-core/brand'
 import { PAGE_STYLE, pageBody, WORKSPACE_STYLE, workspaceBody } from '@fabrika/proxy-core/page-style'
 import { type AppPresentation, appQuery, landingUrl, localeQuery } from './app-presentation'
@@ -57,7 +57,8 @@ function oidcStartUrl(input: SignInDestination): string {
 export function loginPage(
 	input: SignInDestination & {
 		readonly passwordEnabled: boolean
-		readonly oidcEnabled: boolean
+		/** The identity provider and how the page offers it (`parseOidcPresentation`); null while OIDC is off. */
+		readonly oidc: OidcPresentation | null
 		readonly forgotEnabled: boolean
 		/** Signing in by mail, while it is on (ADR-0102): offered first. */
 		readonly email?: LoginPageEmail | null
@@ -104,14 +105,26 @@ export function loginPage(
 		: input.email?.invalidAddress === true
 		? text.emailSignIn.invalidAddress
 		: undefined
+	const button = input.oidc === null
+		? ''
+		: `<a class="button" href="${escapeHtml(oidcUrl)}">${escapeHtml(text.signIn.singleSignOn(input.oidc.displayName))}</a>`
+	// The provider first: its button is the page's constructive step, and the password form is folded under it. `<details>`
+	// unfolds without a script; a refused password comes back unfolded, with what was wrong right over the form.
+	const refused = input.invalidCredentials === true
+	const summary = `<summary>${escapeHtml(text.signIn.withPassword)}</summary>`
+	const folded = `<details${refused ? ' open' : ''}>${summary}${refused ? message(problem) : ''}${password}</details>`
+	const otherwise = `${email === '' ? '' : `<hr>${email}`}${input.passwordEnabled ? folded : ''}`
+	const choices = input.oidc?.first === true
+		? `${refused ? '' : message(problem)}<p class="actions">${button}</p><div class="otherwise">${otherwise}</div>`
+		: `${message(problem)}
+		${email}${email !== '' && input.passwordEnabled ? '<hr>' : ''}${input.passwordEnabled ? password : ''}${
+			button === '' ? '' : `<hr><p>${button}</p>`
+		}`
 	return htmlPage({
 		locale: input.presentation.locale,
 		brand: input.presentation.brand,
 		title,
-		content: `<h1>${escapeHtml(title)}</h1>${message(problem)}
-		${email}${email !== '' && input.passwordEnabled ? '<hr>' : ''}${input.passwordEnabled ? password : ''}${
-			input.oidcEnabled ? `<hr><p><a class="button" href="${escapeHtml(oidcUrl)}">${escapeHtml(text.signIn.singleSignOn)}</a></p>` : ''
-		}`,
+		content: `<h1>${escapeHtml(title)}</h1>${choices}`,
 		status: input.invalidCredentials === true ? 401 : input.email?.invalidAddress === true ? 400 : 200,
 		formActionOrigin: input.redirectOrigin,
 	})

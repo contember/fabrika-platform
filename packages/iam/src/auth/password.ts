@@ -122,11 +122,12 @@ export async function handlePasswordLogin(
 	}
 	const handoff = handoffOf(reading)
 	const redirect = handoffRedirectOr(handoff, stringValue(form.get('redirect')), services)
+	const { oidc } = services.config.authentication
 	const retry = {
 		presentation: await presentationFor(services, handoff?.app ?? null, { request }),
 		redirect,
 		passwordEnabled: true,
-		oidcEnabled: services.config.authentication.oidc.enabled,
+		oidc: oidc.enabled ? oidc : null,
 		forgotEnabled: services.email !== null,
 		email: await loginPageEmail(request, services, env),
 		selectAccount: selectsAccount(new URL(request.url)),

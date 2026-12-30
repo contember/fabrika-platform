@@ -12,7 +12,8 @@ export const uk: Catalog = {
 			password: 'Пароль',
 			submit: 'Увійти',
 			forgot: 'Забули пароль?',
-			singleSignOn: 'Продовжити через єдиний вхід',
+			singleSignOn: (provider) => (provider === null ? 'Продовжити через єдиний вхід' : `Увійти через ${provider}`),
+			withPassword: 'Увійти за допомогою пароля',
 			invalidCredentials: 'Неправильна електронна адреса або пароль.',
 		},
 		emailSignIn: {

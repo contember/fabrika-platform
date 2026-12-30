@@ -239,6 +239,17 @@ describe('the IAM Bun runtime environment', () => {
 		}
 	})
 
+	test('maps how the sign-in page offers the provider, and refuses the boot with it first and OIDC off', async () => {
+		const source = { ...base, FABRIKA_IAM_DATABASE_URL: DATABASE_URL, FABRIKA_IAM_PASSWORD_ENABLED: 'true', FABRIKA_IAM_OIDC_FIRST: 'true' }
+		const runtime = await createRuntime({ ...source, FABRIKA_IAM_OIDC_DISPLAY_NAME: 'Microsoft' })
+		try {
+			expect(buildServices(runtime.env).config.authentication.oidc).toMatchObject({ first: true, displayName: 'Microsoft' })
+		} finally {
+			await runtime.shutdown()
+		}
+		await expect(createRuntime({ ...source, FABRIKA_IAM_OIDC_ENABLED: 'false' })).rejects.toThrow('FABRIKA_IAM_OIDC_FIRST needs OIDC enabled')
+	})
+
 	test('maps the OIDC session cap, and a value outside 1 to 720 hours refuses the boot', async () => {
 		const runtime = await createRuntime({ ...base, FABRIKA_IAM_DATABASE_URL: DATABASE_URL, FABRIKA_IAM_OIDC_SESSION_HOURS: '8' })
 		try {

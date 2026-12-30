@@ -6,7 +6,7 @@
 // them as plaintext. The Custom Domain route comes from `ctx.domain` (`FABRIKA_IAM_HOSTNAME` in the
 // standalone Oblaka adapter).
 
-import { isLoopbackHost, parseOidcRequiredClaims } from '@fabrika/auth-core'
+import { isLoopbackHost, parseOidcPresentation, parseOidcRequiredClaims } from '@fabrika/auth-core'
 import { CONTROL_APP_ID, CONTROL_CLI_RESOURCES, CONTROL_MCP_RESOURCE } from '@fabrika/control-contract'
 import { type EmailTransportConfig, readEmailTransportConfig } from '@fabrika/email'
 import { isHttpOrigin } from '@fabrika/email/platform'
@@ -213,6 +213,11 @@ const remoteConfig = (env: string, domain: string | undefined, source: Environme
 	// What IAM would refuse to boot with stops the deploy instead.
 	parseAdminAudiences(adminAudiences)
 	parseOidcRequiredClaims(source['FABRIKA_IAM_OIDC_REQUIRED_CLAIMS'], 'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS')
+	parseOidcPresentation(
+		{ first: source['FABRIKA_IAM_OIDC_FIRST'], displayName: source['FABRIKA_IAM_OIDC_DISPLAY_NAME'] },
+		authentication.oidcEnabled,
+		'FABRIKA_IAM_',
+	)
 	const missing: string[] = []
 	if (authentication.oidcEnabled) {
 		if (!humanEmailDomains) missing.push('FABRIKA_IAM_HUMAN_EMAIL_DOMAINS')
@@ -306,19 +311,23 @@ const emailSignInVars = (source: EnvironmentSource, email: EmailTransportConfig)
 }
 
 /**
- * The operator's retention, OIDC session and required claims settings, only where set: unset keeps IAM's defaults
- * (30 days, audit kept, a 12-hour OIDC login, no claim required).
+ * The operator's retention, OIDC session, required claims and sign-in page settings, only where set: unset keeps IAM's
+ * defaults (30 days, audit kept, a 12-hour OIDC login, no claim required, the provider unnamed under the password form).
  */
 const settingVars = (source: EnvironmentSource): Record<string, string> => {
 	const authLog = source['FABRIKA_IAM_AUTH_LOG_RETENTION_DAYS']
 	const audit = source['FABRIKA_IAM_AUDIT_RETENTION_DAYS']
 	const oidcSession = source['FABRIKA_IAM_OIDC_SESSION_HOURS']
 	const requiredClaims = source['FABRIKA_IAM_OIDC_REQUIRED_CLAIMS']
+	const oidcFirst = source['FABRIKA_IAM_OIDC_FIRST']
+	const oidcDisplayName = source['FABRIKA_IAM_OIDC_DISPLAY_NAME']
 	return {
 		...(authLog === undefined || authLog === '' ? {} : { AUTH_LOG_RETENTION_DAYS: authLog }),
 		...(audit === undefined || audit === '' ? {} : { AUDIT_RETENTION_DAYS: audit }),
 		...(oidcSession === undefined || oidcSession === '' ? {} : { OIDC_SESSION_HOURS: oidcSession }),
 		...(requiredClaims === undefined || requiredClaims === '' ? {} : { OIDC_REQUIRED_CLAIMS: requiredClaims }),
+		...(oidcFirst === undefined || oidcFirst === '' ? {} : { OIDC_FIRST: oidcFirst }),
+		...(oidcDisplayName === undefined || oidcDisplayName === '' ? {} : { OIDC_DISPLAY_NAME: oidcDisplayName }),
 	}
 }
 
@@ -331,6 +340,8 @@ export const iamPipelineVars = (source: EnvironmentSource): string[] => {
 		'FABRIKA_IAM_AUDIT_RETENTION_DAYS',
 		'FABRIKA_IAM_OIDC_SESSION_HOURS',
 		'FABRIKA_IAM_OIDC_REQUIRED_CLAIMS',
+		'FABRIKA_IAM_OIDC_FIRST',
+		'FABRIKA_IAM_OIDC_DISPLAY_NAME',
 		'FABRIKA_IAM_OIDC_ENABLED',
 		'FABRIKA_IAM_PASSWORD_ENABLED',
 		'FABRIKA_IAM_EMAIL_SIGN_IN_ENABLED',

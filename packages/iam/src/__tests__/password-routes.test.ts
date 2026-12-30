@@ -104,6 +104,66 @@ describe('password login modes and CSRF', () => {
 		expect(await hybridResponse.text()).toContain('Continue with single sign-on')
 	})
 
+	describe('with the identity provider first', () => {
+		const providerFirst = (displayName: string | null, email = false) =>
+			createHarness().makeServices({
+				issuer: ISSUER,
+				authentication: { oidc: true, password: true, email: { enabled: email } },
+				oidcPresentation: { first: true, displayName },
+				passwordHasher: new FastPasswordHasher(),
+			})
+		const page = async (services: Services, language: string) => {
+			const request = new Request(`${ISSUER}/auth/login`, { headers: { 'Accept-Language': language } })
+			return (await handleAuth(request, services, AUTH_ENV, new TestContext())).text()
+		}
+
+		test('names the provider on the first button and folds the password form under it', async () => {
+			const words = [
+				{ language: 'cs', provider: 'Přihlásit se přes Microsoft', password: 'Přihlásit se heslem' },
+				{ language: 'en', provider: 'Sign in with Microsoft', password: 'Sign in with a password' },
+			]
+			for (const { language, provider, password } of words) {
+				const html = await page(providerFirst('Microsoft'), language)
+				const button = html.indexOf(`>${provider}</a>`)
+				const fold = html.indexOf(`<details><summary>${password}</summary>`)
+				expect(button).toBeGreaterThan(0)
+				expect(fold).toBeGreaterThan(button)
+				expect(html.indexOf('type="password"')).toBeGreaterThan(fold)
+			}
+			expect(await page(providerFirst(null), 'en')).toContain('>Continue with single sign-on</a>')
+		})
+
+		test('keeps signing in by mail in sight between the two', async () => {
+			const html = await page(providerFirst('Microsoft', true), 'en')
+			const mail = html.indexOf('action="/auth/email/start')
+			expect(mail).toBeGreaterThan(html.indexOf('>Sign in with Microsoft</a>'))
+			expect(html.indexOf('<details>')).toBeGreaterThan(mail)
+		})
+
+		test('comes back unfolded after a refused password, with what was wrong over the form', async () => {
+			const refused = await handleAuth(
+				post('/auth/login', { email: 'person@example.test', password: 'a wrong long password' }),
+				providerFirst('Microsoft'),
+				AUTH_ENV,
+				new TestContext(),
+			)
+			expect(refused.status).toBe(401)
+			expect(await refused.text()).toMatch(/<details open><summary>[^<]*<\/summary><p role="alert" class="error">[^<]+<\/p><form/)
+		})
+
+		test('an installation that sets nothing folds nothing, and a name alone only names the button', async () => {
+			expect(await page(passwordServices({ oidc: true }).services, 'en')).not.toContain('<details')
+			const named = createHarness().makeServices({
+				issuer: ISSUER,
+				authentication: { oidc: true, password: true },
+				oidcPresentation: { first: false, displayName: 'Microsoft' },
+			})
+			const html = await page(named, 'en')
+			expect(html).not.toContain('<details')
+			expect(html.indexOf('>Sign in with Microsoft</a>')).toBeGreaterThan(html.indexOf('type="password"'))
+		})
+	})
+
 	test('fails OIDC start and callback closed when OIDC is disabled', async () => {
 		const { services } = passwordServices()
 		expect((await handleAuth(new Request(`${ISSUER}/auth/oidc/start`), services, AUTH_ENV, new TestContext())).status).toBe(404)

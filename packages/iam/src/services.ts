@@ -1,4 +1,12 @@
-import { LOCAL_ENVIRONMENT, type OidcRequiredClaims, parseJsonStringArray, parseOidcRequiredClaims, readEnvironmentName } from '@fabrika/auth-core'
+import {
+	LOCAL_ENVIRONMENT,
+	type OidcPresentation,
+	type OidcRequiredClaims,
+	parseJsonStringArray,
+	parseOidcPresentation,
+	parseOidcRequiredClaims,
+	readEnvironmentName,
+} from '@fabrika/auth-core'
 import { type EmailSender, emailSenderFromEnv, readEmailTransportConfig } from '@fabrika/email'
 import { PASSWORD_MIN_LENGTH_FLOOR } from '@fabrika/iam-contract'
 import { uuidv7 } from '@fabrika/platform'
@@ -56,7 +64,7 @@ export interface Config {
 	/** Create a real local admin session without contacting an external OIDC provider. */
 	readonly localDevLogin: boolean
 	readonly authentication: {
-		readonly oidc: {
+		readonly oidc: OidcPresentation & {
 			readonly enabled: boolean
 			/** How long after its sign-in an OIDC login is usable (`OIDC_SESSION_HOURS`); then the provider is asked again. */
 			readonly sessionCapSeconds: number
@@ -161,7 +169,11 @@ export function buildServices(env: Env): Services {
 			environment,
 			localDevLogin: environment === LOCAL_ENVIRONMENT && env.LOCAL_DEV_LOGIN === 'true',
 			authentication: {
-				oidc: { enabled: oidcEnabled, sessionCapSeconds: parseOidcSessionSeconds(env.OIDC_SESSION_HOURS) },
+				oidc: {
+					enabled: oidcEnabled,
+					sessionCapSeconds: parseOidcSessionSeconds(env.OIDC_SESSION_HOURS),
+					...parseOidcPresentation({ first: env.OIDC_FIRST, displayName: env.OIDC_DISPLAY_NAME }, oidcEnabled),
+				},
 				password: { enabled: passwordEnabled, minLengthFloor: PASSWORD_MIN_LENGTH_FLOOR },
 				email: emailSignIn,
 			},
