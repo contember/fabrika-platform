@@ -74,10 +74,13 @@ Where they are set, under the same names everywhere:
 - **Zerops:** variables of the `iam` service; restart it.
 - **AWS:** parameters under `/fabrika/platform/iam/`, then `platform upgrade`.
 - **Azure:** among the values of `iam` in the record's `bringUp`, then `platform upgrade`.
-- **Google Cloud:** in the environment of `platform install`, run again with every choice named. A release from before
-  them does not read an installation that has them.
+- **Google Cloud:** in the environment of `platform install`, run again with every choice named.
 
-`platform install` on Zerops, AWS, Azure and Google Cloud takes them from its environment too.
+`platform install` on Zerops, AWS and Azure takes them from its environment too.
+
+To go back to a release from before them, take them out first on Azure (from the record) and Google Cloud (by an `install`
+without them), whose older releases refuse a name they do not know. Elsewhere the older release ignores them and shows
+the page as it was. They change nothing in the database.
 
 ## Admitting one organization's accounts
 
