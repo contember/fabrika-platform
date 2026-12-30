@@ -68,6 +68,14 @@ the SPA to `dist/web`. `--isolate` gives each test file fresh
 modules; `bun test --parallel=4 --no-isolate` runs the files in shared processes, faster, where a later kit of the
 application takes its data layer over from the previous file's.
 
+To click through the application before a deploy, build the SPA and serve it on `http://127.0.0.1:3000`, over a
+throwaway schema of the same database:
+
+```bash
+bun run build:web
+FABRIKA_TEST_POSTGRES_URL=postgres://… bunx fabrika app dev   # /__fabrika/dev picks who you are
+```
+
 After a change to the contract or the table policies:
 
 ```bash

@@ -24,7 +24,7 @@ bun run browser:up    # the separate browser-test stack; browser:reset, browser:
 bun run test:browser  # the opice suites in tests/browser/
 ```
 
-`bun run local:up` needs Docker with Compose v2 and `cpu-lease` (the console build is CPU-heavy).
+`bun run local:up` needs Docker with Compose v2. The console build is CPU-heavy: on a machine with `cpu-lease`, run it through that.
 
 ## Invariants
 
