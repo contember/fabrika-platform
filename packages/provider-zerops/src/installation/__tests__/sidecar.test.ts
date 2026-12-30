@@ -4,13 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { installationCli } from '..'
-import {
-	materializeSidecarScaffold,
-	readPinnedTag,
-	readSidecarWorkflowInstallation,
-	SIDECAR_FILES,
-	SIDECAR_WORKFLOW_PATH,
-} from '../sidecar'
+import { materializeSidecarScaffold, readPinnedTag, readSidecarWorkflowInstallation, SIDECAR_FILES, SIDECAR_WORKFLOW_PATH } from '../sidecar'
 
 const VALUES = { installation: 'test', repo: 'contember/fabrika-zerops-test', fabrikaRef: 'v0.1.0' }
 
