@@ -781,6 +781,12 @@ describe('access-log redaction', () => {
 		expect('/videos?quality=hd&uhd=1'.replace(pattern, 'REDACTED')).toBe('/videos?quality=hd&uhd=1')
 	})
 
+	test("a provider's words on a refused sign-in are redacted, its error code is not", () => {
+		const pattern = new RegExp(uriRedactionPattern(), 'g')
+		expect('/auth/callback?error=access_denied&error_description=ada%40org.example+declined&state=S'.replace(pattern, 'REDACTED'))
+			.toBe('/auth/callback?error=access_deniedREDACTEDREDACTED')
+	})
+
 	test('a Location is filtered with the same pattern, and covers the login bounce', () => {
 		const fields = buildCaddyConfig(MANIFEST, OPTIONS).logging.logs['default']?.encoder.fields ?? {}
 		// `resp_headers`, NOT `response>headers`: that is the log record's own field path (verified

@@ -1,13 +1,17 @@
 import { describe, expect, test } from 'bun:test'
 import { INSTALLATION_PRESENTATION as presentation } from '../app-presentation'
-import { invalidActionPage, loginPage, wrongAccountPage } from '../password-pages'
+import { invalidActionPage, loginPage, singleSignOnFailedPage, wrongAccountPage } from '../password-pages'
 
 const login = (invalidCredentials: boolean): Response =>
 	loginPage({ presentation, redirect: null, passwordEnabled: true, oidc: null, forgotEnabled: false, invalidCredentials })
 
 describe("the door on IAM's pages", () => {
 	test('closes on a refusal', async () => {
-		const refusals = [wrongAccountPage({ presentation, redirect: null }), invalidActionPage(presentation)]
+		const refusals = [
+			wrongAccountPage({ presentation, redirect: null, otherMethods: true }),
+			singleSignOnFailedPage({ presentation, redirect: null }, { kind: 'oidc_provider_unavailable' }, 503),
+			invalidActionPage(presentation),
+		]
 		for (const page of refusals) {
 			expect(page.status).toBeGreaterThanOrEqual(400)
 			expect(await page.text()).toContain('class="door door-closes"')

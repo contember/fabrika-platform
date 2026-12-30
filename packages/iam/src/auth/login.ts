@@ -96,7 +96,7 @@ export async function handleLogin(
 			...await loginDestinationFields(services, handoff, redirect),
 		})
 	}
-	return startOidc(request, services, env, redirect, handoff, selectsAccount(url))
+	return startOidc(request, services, env, requestId, redirect, handoff, selectsAccount(url))
 }
 
 /**

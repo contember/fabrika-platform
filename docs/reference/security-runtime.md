@@ -163,7 +163,8 @@ not admit, in this order ([`dispatch.ts`](../../packages/app/src/implement/dispa
   [ADR-0022 rule 6](../decisions/0022-the-proxy-is-the-only-enforcement-point.md#6-an-application-token-is-minted-for-one-application-in-one-environment)).
   A removed member or revoked link keeps access until its cached token expires.
 - **The proxy's logs do not carry credentials.** Caddy's access log drops the token, delegation, proxy secret,
-  `Cookie` and `Authorization` headers and redacts the handoff code and the `hd` parameter of a provider's sign-in; Cloudflare proxy invocation logs are off
+  `Cookie` and `Authorization` headers and redacts the handoff code and, of a provider's sign-in, the `hd` and
+  `error_description` parameters; Cloudflare proxy invocation logs are off
   ([`caddy.ts`](../../packages/proxy/src/caddy.ts), [`proxy.ts`](../../packages/provider-cloudflare/src/proxy.ts)).
   This is the proxy's guarantee, not every service's: three service log lines print a provider's error text without
   redaction ([backlog 207](../backlog/207-three-service-log-lines-skip-redaction.md)).
@@ -277,9 +278,6 @@ What the audit records prove, and what they do not:
   writes to the audit log groups and the audit bucket; the operator's own
   administrator is held only by the service control policy the AWS guide recommends. While a sink is configured, retention deletes only rows the sink holds. Cloudflare and Zerops name no sink: an
   organization that needs a copy there exports the rows (`audit.list`) to storage it controls.
-- **"Always on" has one known exception:** an OIDC discovery or token request that throws skips the refusal path, so
-  that failed sign-in may answer 500 without an `auth_log` row
-  ([backlog 206](../backlog/206-iam-token-and-oidc-hardening.md)).
 
 Known gaps: on Zerops a caller-supplied `cf-ray` can become an SDK audit event's request id
 ([backlog 92](../backlog/92-an-app-audit-event-takes-its-correlation-id-from-a-caller-cf-ray-on-zerops.md)), and a

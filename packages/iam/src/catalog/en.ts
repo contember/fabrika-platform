@@ -103,6 +103,7 @@ export const en: Catalog = {
 		},
 		failure: {
 			title: 'Authentication error',
+			singleSignOnTitle: 'Single sign-on did not work',
 			text: (failure) => {
 				switch (failure.kind) {
 					case 'no_return_address':
@@ -127,6 +128,10 @@ export const en: Catalog = {
 						return 'Sign-out is unavailable. Try again later.'
 					case 'oidc_invalid_state':
 						return 'The single sign-on attempt is invalid or expired. Sign in again.'
+					case 'oidc_provider_refused':
+						return 'The sign-in was cancelled or refused at the identity provider.'
+					case 'oidc_provider_unavailable':
+						return 'The identity provider is not answering now. Try again later.'
 					case 'oidc_exchange_failed':
 						return 'The identity provider did not complete the sign-in.'
 					case 'oidc_invalid_id_token':

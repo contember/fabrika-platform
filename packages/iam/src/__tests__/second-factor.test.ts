@@ -83,7 +83,7 @@ class AdminOidc extends OidcClient {
 			},
 		)
 	}
-	override async exchangeCode(): Promise<string | null> {
+	override async exchangeCode(): Promise<string> {
 		return 'id-token'
 	}
 	override async verifyIdToken(): Promise<IdTokenVerification> {

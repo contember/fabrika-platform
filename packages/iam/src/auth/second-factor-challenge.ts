@@ -13,7 +13,6 @@ import type { Services } from '../services'
 import { getSigner, verifyInternal } from '../signing'
 import { clearCookie, readCookie, serializeCookie } from './cookies'
 import type { Handoff } from './handoff'
-import { endingFlightCookies } from './oidc-flight'
 import type { AuthEnv } from './oidc-flight'
 
 /** Host-only on IAM's host, outside the `__Host-px_` prefix the proxy strips upstream, so no application receives it. */
@@ -150,9 +149,6 @@ export async function challengeSecondFactor(
 			path: '/',
 		}),
 	)
-	if (pending.authenticationMethod === 'oidc') {
-		for (const cookie of endingFlightCookies()) response.headers.append('Set-Cookie', cookie)
-	}
 	return response
 }
 

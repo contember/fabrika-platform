@@ -46,7 +46,7 @@ class Provider extends OidcClient {
 		)
 	}
 
-	override exchangeCode(): Promise<string | null> {
+	override exchangeCode(): Promise<string> {
 		return new SignJWT({ email_verified: true, ...this.claims })
 			.setProtectedHeader({ alg: 'RS256', kid: 'idp' })
 			.setIssuer(IDP.issuer)
@@ -253,6 +253,12 @@ describe('a sign-in under OIDC_REQUIRED_CLAIMS', () => {
 		expect(page).toContain('Přihlaste se firemním účtem')
 		const link = /<a class="button" href="([^"]+)">Vybrat jiný účet<\/a>/.exec(page)?.[1]?.replaceAll('&amp;', '&') ?? ''
 		expect(link.startsWith('/auth/oidc/start?')).toBe(true)
+
+		// Single sign-on is the only method here, so the sign-in page would lead where this link does.
+		expect(page).not.toContain('/auth/login')
+		const withPassword = start(HD, { authentication: { oidc: true, password: true } })
+		const back = await (await withPassword.signIn(person(), '/auth/oidc/start')).callback.text()
+		expect(back).toContain('<a href="/auth/login?redirect=&amp;prompt=select_account">Zpět na přihlášení</a>')
 
 		const again = await app.signIn(person({ hd: 'example.com' }), link)
 		expect(again.authorize.searchParams.get('prompt')).toBe('select_account')

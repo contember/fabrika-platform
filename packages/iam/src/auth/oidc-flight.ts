@@ -1,11 +1,8 @@
 import { z } from 'zod'
-import type { AppPresentation } from '../app-presentation'
 import { type Env } from '../env'
-import { authFailurePage } from '../password-pages'
 import { getSigner, verifyInternal } from '../signing'
 
 import { clearCookie } from './cookies'
-import type { AuthFailure } from './failure'
 
 /**
  * In-flight OIDC cookie: a SIGNED token carrying state + PKCE verifier + redirect; `__Host-`, 10 min.
@@ -31,6 +28,8 @@ interface Flight {
 	app?: string
 	handoffState?: string
 	handoffChallenge?: string
+	/** The person was to choose the account at the provider, so another try asks again. */
+	selectAccount?: boolean
 }
 
 /** Audience of the flight token — never an app id, so a flight can never pass as an access token. */
@@ -58,13 +57,14 @@ const flightSchema = z.object({
 	app: z.string().optional().catch(undefined),
 	handoffState: z.string().optional().catch(undefined),
 	handoffChallenge: z.string().optional().catch(undefined),
-}).transform(({ state, verifier, redirect, app, handoffState, handoffChallenge }, ctx) => {
-	if (app === undefined || app === '') return { state, verifier, redirect }
+	selectAccount: z.boolean().optional().catch(undefined),
+}).transform(({ state, verifier, redirect, app, handoffState, handoffChallenge, selectAccount }, ctx) => {
+	if (app === undefined || app === '') return { state, verifier, redirect, selectAccount }
 	if (handoffState === undefined || handoffChallenge === undefined) {
 		ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Incomplete handoff' })
 		return z.NEVER
 	}
-	return { state, verifier, redirect, app, handoffState, handoffChallenge }
+	return { state, verifier, redirect, app, handoffState, handoffChallenge, selectAccount }
 })
 
 export async function decodeFlight(env: AuthEnv, raw: string | null): Promise<Flight | null> {
@@ -77,16 +77,11 @@ export async function decodeFlight(env: AuthEnv, raw: string | null): Promise<Fl
 }
 
 /** The `Set-Cookie` values that spend the flight, the legacy `/auth` one included. */
-export function endingFlightCookies(): string[] {
+function endingFlightCookies(): string[] {
 	return [clearCookie(OIDC_COOKIE), clearCookie(LEGACY_OIDC_COOKIE, { path: '/auth' })]
 }
 
-/** A refusal page that also spends the OIDC flight — every terminal callback outcome goes through here. */
-export function authFailureEndingFlight(presentation: AppPresentation, failure: AuthFailure, status: number): Response {
-	return endingFlight(authFailurePage(presentation, failure, status))
-}
-
-/** The same page, spending the OIDC flight. */
+/** The same answer, spending the OIDC flight. */
 export function endingFlight(response: Response): Response {
 	for (const cookie of endingFlightCookies()) {
 		response.headers.append('set-cookie', cookie)
