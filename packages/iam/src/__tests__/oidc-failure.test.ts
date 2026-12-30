@@ -5,7 +5,7 @@ import { type Locale } from '@fabrika/auth-core'
 import { afterAll, afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { handleAuth } from '../auth/routes'
 import { type IdTokenVerification, OidcClient, OidcProviderError, pkceChallenge } from '../oidc'
-import { createHarness, type MakeServicesOptions } from './helpers/harness'
+import { createHarness, type MakeServicesOptions, seedUser } from './helpers/harness'
 
 const ISSUER = 'http://localhost:18191'
 const APP_ORIGIN = 'https://app.test'
@@ -65,6 +65,7 @@ function start(options: MakeServicesOptions = {}) {
 			'req-1',
 		)
 	return {
+		harness,
 		provider,
 		services,
 		visit,
@@ -166,7 +167,7 @@ describe('a sign-in the identity provider ends', () => {
 		const page = await (await app.comeBack({ error: 'access_denied' }, { from: `/auth/oidc/start?${new URLSearchParams(HANDOFF)}` })).text()
 		const link = new URL(wayBack(page), ISSUER)
 		expect(link.origin).toBe(ISSUER)
-		expect(Object.fromEntries(link.searchParams)).toEqual(HANDOFF)
+		expect(Object.fromEntries(link.searchParams)).toEqual({ ...HANDOFF, prompt: 'select_account' })
 		expect((await app.visit(wayBack(page), 'en')).status).toBe(200)
 
 		await app.services.repositories.handoff.setReturnOrigins('notes', ['https://moved.test'])
@@ -175,7 +176,39 @@ describe('a sign-in the identity provider ends', () => {
 
 	test('a return address outside IAM never reaches the link', async () => {
 		const page = await (await start().comeBack({ error: 'access_denied' }, { from: '/auth/oidc/start?redirect=https://evil.example/x' })).text()
-		expect(wayBack(page)).toBe('/auth/login?redirect=')
+		expect(wayBack(page)).toBe('/auth/login?redirect=&prompt=select_account')
+	})
+
+	test('a sign-in that asked for the account asks again on the way back, and one that did not does not', async () => {
+		const back = async (from: string) => wayBack(await (await start().comeBack({ error: 'server_error' }, { from })).text())
+		expect(await back('/auth/oidc/start?prompt=select_account')).toBe('/auth/login?redirect=&prompt=select_account')
+		expect(await back('/auth/oidc/start')).toBe('/auth/login?redirect=')
+	})
+
+	test('a disabled person reads the same words as anybody who may not sign in, and auth_log the reason', async () => {
+		const app = start()
+		seedUser(app.harness.sqlite, { sub: 's-1', email: 'ada@contember.com', disabled: true })
+		const response = await app.comeBack({ code: 'the-code' })
+		const page = await response.text()
+		expect(response.status).toBe(403)
+		expect(page).toContain('This account may not sign in here.')
+		expect(page).not.toContain('disabled')
+		expect(await app.lastRefusal()).toBe('oidc_disabled')
+	})
+
+	test("the flight is spent when IAM's own database fails", async () => {
+		const failing = () => Promise.reject(new Error('the database is gone'))
+		const refusal = start()
+		spyOn(refusal.services.repositories.audit, 'writeAuthLog').mockImplementation(failing)
+		const factor = start()
+		spyOn(factor.services.repositories.secondFactors, 'isConfirmed').mockImplementation(failing)
+		const session = start()
+		spyOn(session.services.repositories.sessions, 'createSession').mockImplementation(failing)
+		for (const [app, returned] of [[refusal, { error: 'access_denied' }], [factor, { code: 'the-code' }], [session, { code: 'the-code' }]] as const) {
+			const response = await app.comeBack(returned)
+			expect(response.status).toBe(503)
+			expect(spendsFlight(response)).toBe(true)
+		}
 	})
 
 	test('an account that may not sign in here gets a way back that lets it choose another', async () => {

@@ -267,6 +267,17 @@ describe('discovery', () => {
 		expect(await failureOf(`${origin}/refused`)).toMatchObject({ unavailable: true })
 	})
 
+	test('why a token is refused quotes nothing of it', async () => {
+		const critical = await new SignJWT({ sub: 's', email: 'a@b.cz', email_verified: true })
+			.setProtectedHeader({ alg: 'RS256', kid: 'idp-test', crit: ['ada-lovelace'], 'ada-lovelace': true })
+			.setIssuer(ISSUER)
+			.setAudience(CONFIG.clientId)
+			.sign(privateKey, { crit: { 'ada-lovelace': true } })
+		expect(await oidc().verifyIdToken(critical)).toEqual({ ok: false, reason: 'invalid', detail: 'ERR_JOSE_NOT_SUPPORTED' })
+		const foreign = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: true }, { audience: 'other' })
+		expect(await oidc().verifyIdToken(foreign)).toEqual({ ok: false, reason: 'invalid', detail: 'ERR_JWT_CLAIM_VALIDATION_FAILED (aud)' })
+	})
+
 	test('keys that cannot be read are the provider out of reach, not a wrong token', async () => {
 		const token = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: true })
 		const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response(null, { status: 503 }) })
@@ -275,6 +286,16 @@ describe('discovery', () => {
 			expect(await client.verifyIdToken(token)).toMatchObject({ ok: false, reason: 'unavailable' })
 		} finally {
 			await server.stop(true)
+		}
+		const silent = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Promise<Response>(() => {}) })
+		try {
+			const client = new OidcClient(CONFIG, { metadata: { ...METADATA, jwksUri: `${silent.url.origin}/jwks` }, timeoutMs: 100 })
+			const from = performance.now()
+			expect(await client.verifyIdToken(token)).toMatchObject({ ok: false, reason: 'unavailable' })
+			// Under jose's own limit of 5 s, so the client's is the one that applies.
+			expect(performance.now() - from).toBeLessThan(4000)
+		} finally {
+			await silent.stop(true)
 		}
 		const others = createLocalJWKSet({ keys: [{ ...jwk, kid: 'another' }] })
 		expect(await new OidcClient(CONFIG, { metadata: METADATA, jwks: others }).verifyIdToken(token)).toMatchObject(INVALID)

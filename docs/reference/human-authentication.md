@@ -88,9 +88,10 @@ the page as it was. They change nothing in the database.
 
 ## When the identity provider ends a sign-in or does not answer
 
-The person gets a page that says single sign-on did not work, with a link to the sign-in page of the same sign-in: the
-application they came from is kept, and a password or a sign-in by mail is there where it is on. The page never repeats
-what the provider said. The reason is in IAM's log under the request's id, without a code, a token or the provider's
+The person gets a page that says single sign-on did not work, with a link to the sign-in page, where a password or
+a sign-in by mail is if it is on. The link keeps the application they came from; after an expired attempt (10 minutes)
+nothing says which one that was, so it opens the plain sign-in page. The page never repeats what the provider said, nor
+why IAM refuses an account. The reason is in IAM's log under the request's id, without a code, a token or the provider's
 `error_description`, and a sign-in that came back is also a row in `auth_log`:
 
 | What happened                                                                  | Status | Reason in `auth_log`                          |

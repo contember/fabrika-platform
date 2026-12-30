@@ -26,7 +26,7 @@ import { redirectHeaders, safeRedirect, sameOrigin } from './http'
 import { acceptAfterSignIn } from './invitation-acceptance'
 import { EMAIL_KNOWN_DEVICE_TTL_SECONDS, knownDeviceCookie } from './known-device'
 import { endingLoginArrivalCookie, loginArrivalCookie } from './login-arrival'
-import { type AuthEnv, endingFlightCookies } from './oidc-flight'
+import type { AuthEnv } from './oidc-flight'
 import { challengeSecondFactor, endingChallengeCookie } from './second-factor-challenge'
 import { TERMINAL_COOKIE } from './terminals'
 
@@ -85,7 +85,6 @@ export interface LoginInput {
 	requestId: string
 	/** Where the request came from (`src/client-address.ts`), for the login's `auth_log` row. */
 	client: RequestClient
-	clearOidc?: boolean
 	/** When set, land on the app's callback with a code instead of on `redirect` (ADR-0022). */
 	handoff?: Handoff | null
 	/** Set the known-device cookie once the login is recorded: a password or an e-mail login's (`auth/known-device.ts`). */
@@ -242,11 +241,6 @@ export async function issueSession(
 	)
 	if (locale !== null) {
 		headers.append('Set-Cookie', locale)
-	}
-	if (input.clearOidc === true) {
-		for (const cookie of endingFlightCookies()) {
-			headers.append('Set-Cookie', cookie)
-		}
 	}
 	if (input.secondFactor === 'verified') {
 		headers.append('Set-Cookie', endingChallengeCookie())

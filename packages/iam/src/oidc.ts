@@ -89,7 +89,10 @@ const invalid = (detail: string): IdTokenVerification => ({ ok: false, reason: '
 /** How long the provider may take over one answer. Without a bound a person would watch a blank page until the runtime gave up. */
 const PROVIDER_TIMEOUT_MS = 10_000
 
-/** The provider did not do its part. The message is safe to log: no code, token, secret or text of the provider's own is in it. */
+/**
+ * The provider did not do its part. The message is safe to log: no code, token or secret is in it, and of the provider's
+ * own answer only the issuer its discovery document names, which tells an operator what to configure.
+ */
 export class OidcProviderError extends Error {
 	override readonly name = 'OidcProviderError'
 
@@ -238,7 +241,7 @@ export class OidcClient {
 		let response: Response
 		let body: string
 		try {
-			response = await fetch(url, { ...init, signal: AbortSignal.timeout(this.deps.timeoutMs ?? PROVIDER_TIMEOUT_MS) })
+			response = await fetch(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) })
 			body = await response.text()
 		} catch (error) {
 			throw new OidcProviderError(`the ${what} did not answer: ${describeError(error)}`, true)
@@ -279,7 +282,7 @@ export class OidcClient {
 		} catch (error) {
 			return error instanceof OidcProviderError
 				? { ok: false, reason: 'unavailable', detail: error.message }
-				: invalid(describeError(error))
+				: invalid(tokenProblem(error))
 		}
 		const identity = identitySchema.safeParse(payload)
 		if (!identity.success) {
@@ -294,6 +297,10 @@ export class OidcClient {
 			return { ok: false, reason: 'claim_mismatch' }
 		}
 		return { ok: true, identity: { sub, email } }
+	}
+
+	private get timeoutMs(): number {
+		return this.deps.timeoutMs ?? PROVIDER_TIMEOUT_MS
 	}
 
 	private scopes(): string {
@@ -335,7 +342,7 @@ export class OidcClient {
 		}
 		let resolver = jwksResolvers.get(meta.jwksUri)
 		if (!resolver) {
-			resolver = createRemoteJWKSet(new URL(meta.jwksUri))
+			resolver = createRemoteJWKSet(new URL(meta.jwksUri), { timeoutDuration: this.timeoutMs })
 			jwksResolvers.set(meta.jwksUri, resolver)
 		}
 		return resolver
@@ -353,6 +360,12 @@ function parseJson(body: string): unknown {
 	} catch {
 		return null
 	}
+}
+
+/** Why a token did not verify: jose's fixed code and the claim it checked. Its message may quote a name out of the token's header. */
+function tokenProblem(error: unknown): string {
+	if (error instanceof errors.JWTClaimValidationFailed) return `${error.code} (${error.claim})`
+	return error instanceof errors.JOSEError ? error.code : 'the id_token could not be verified'
 }
 
 /**

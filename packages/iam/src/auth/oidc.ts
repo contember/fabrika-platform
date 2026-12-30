@@ -13,7 +13,7 @@ import { readCookie, serializeCookie } from './cookies'
 import type { AuthFailure } from './failure'
 import { type Handoff, handoffOf, handoffRedirectOr, readHandoff } from './handoff'
 import { redirectHeaders, safeRedirect } from './http'
-import { type AuthEnv, authFailureEndingFlight, decodeFlight, encodeFlight, endingFlight, OIDC_COOKIE, OIDC_TTL_SECONDS } from './oidc-flight'
+import { type AuthEnv, decodeFlight, encodeFlight, endingFlight, OIDC_COOKIE, OIDC_TTL_SECONDS } from './oidc-flight'
 import { issueSession, type LoginRefusal, refuseLogin, selectsAccount } from './sessions'
 
 /** A sign-in the provider ended: what `auth_log` records, what the page says and its status. */
@@ -98,6 +98,7 @@ export async function startOidc(
 		verifier,
 		...(redirect === null ? {} : { redirect }),
 		...application,
+		...(selectAccount ? { selectAccount } : {}),
 	})
 	const headers = redirectHeaders(location)
 	// The in-flight cookie is single-use, `__Host-` and SIGNED — see `encodeFlight`.
@@ -105,7 +106,23 @@ export async function startOidc(
 	return new Response(null, { status: 302, headers })
 }
 
+/**
+ * The provider's answer. EVERY answer from here consumes the flight, a 503 about our own database included, so it is spent
+ * here and nowhere deeper. The cookie holds a live PKCE verifier and the state nonce; leaving it behind on a failure kept
+ * both replayable for the rest of their 600s.
+ */
 export async function handleCallback(
+	request: Request,
+	services: Services,
+	env: AuthEnv,
+	ctx: RequestContext,
+	requestId: string,
+	client: RequestClient,
+): Promise<Response> {
+	return endingFlight(await answerCallback(request, services, env, ctx, requestId, client))
+}
+
+async function answerCallback(
 	request: Request,
 	services: Services,
 	env: AuthEnv,
@@ -120,10 +137,8 @@ export async function handleCallback(
 	// The flight we signed names the application the login started from; its refusals speak that language.
 	const presentation = await presentationFor(services, flight?.app ?? null, { request })
 	if (!services.config.authentication.oidc.enabled || services.oidc === null) {
-		return authFailureEndingFlight(presentation, { kind: 'oidc_disabled' }, 404)
+		return authFailurePage(presentation, { kind: 'oidc_disabled' }, 404)
 	}
-	// EVERY terminal outcome below consumes the flight. The cookie holds a live PKCE verifier and the
-	// state nonce; leaving it behind on a failure kept both replayable for the rest of their 600s.
 	// Every refusal is a refused login, logged before the answer.
 	const refuseWith = (reason: LoginRefusal, answer: () => Response): Promise<Response> =>
 		refuseLogin(services, request, { requestId, client, principalId: null, reason }, answer)
@@ -132,12 +147,13 @@ export async function handleCallback(
 		presentation,
 		redirect: flight?.redirect ?? null,
 		...(flight?.app === undefined ? {} : { app: flight.app, handoffState: flight.handoffState, handoffChallenge: flight.handoffChallenge }),
+		selectAccount: flight?.selectAccount === true,
 	}
 	const refuse = ({ reason, failure, status }: ProviderFailure): Promise<Response> =>
-		refuseWith(reason, () => endingFlight(singleSignOnFailedPage(destination, failure, status)))
-	/** The account is the problem, so the way back lets the person choose another one at the provider. */
-	const refuseAccount = (reason: LoginRefusal, failure: AuthFailure): Promise<Response> =>
-		refuseWith(reason, () => endingFlight(singleSignOnFailedPage({ ...destination, selectAccount: true }, failure, 403)))
+		refuseWith(reason, () => singleSignOnFailedPage(destination, failure, status))
+	/** The account may be the problem, so the way back lets the person choose another one at the provider. */
+	const refuseAccount = ({ reason, failure, status }: ProviderFailure): Promise<Response> =>
+		refuseWith(reason, () => singleSignOnFailedPage({ ...destination, selectAccount: true }, failure, status))
 
 	// CSRF: the state echoed by the IdP must match the one in the flight WE signed.
 	if (!state || !flight || flight.state !== state) {
@@ -147,7 +163,8 @@ export async function handleCallback(
 	if (returnedError !== null) {
 		// The code alone, and only a standard one: `error_description` is the provider's text and may name the person.
 		console.warn(`request '${requestId}': the identity provider ended a sign-in: ${providerErrorCode(returnedError)}`)
-		return refuse(RETURNED_ERRORS.get(returnedError) ?? EXCHANGE_FAILED)
+		const ended = RETURNED_ERRORS.get(returnedError) ?? EXCHANGE_FAILED
+		return ended === PROVIDER_REFUSED ? refuseAccount(ended) : refuse(ended)
 	}
 	if (!code) {
 		return refuse({ reason: 'oidc_invalid_state', failure: { kind: 'oidc_invalid_state' }, status: 400 })
@@ -166,7 +183,7 @@ export async function handleCallback(
 			// An account of another organization (`OIDC_REQUIRED_CLAIMS`): refused before anything asks who it is, so a known
 			// person and a bootstrap admin are too. The page offers the same sign-in with another account.
 			const { password, email } = services.config.authentication
-			return refuseWith('oidc_claim_mismatch', () => endingFlight(wrongAccountPage({ ...destination, otherMethods: password.enabled || email.enabled })))
+			return refuseWith('oidc_claim_mismatch', () => wrongAccountPage({ ...destination, otherMethods: password.enabled || email.enabled }))
 		}
 		console.error(`request '${requestId}': an id_token was refused: ${verified.detail}`)
 		return refuse(
@@ -186,7 +203,7 @@ export async function handleCallback(
 		const known = (await services.repositories.principals.getUserByExternalId(identity.sub))
 			?? (await services.repositories.principals.getUserByEmail(identity.email))
 		if (!known || known.affiliation === 'external') {
-			return refuseAccount('oidc_not_admitted', { kind: 'not_admitted' })
+			return refuseAccount({ reason: 'oidc_not_admitted', failure: { kind: 'not_admitted' }, status: 403 })
 		}
 	}
 
@@ -195,11 +212,8 @@ export async function handleCallback(
 	const { principals } = services.repositories
 	const resolved = await resolveUserPrincipal(principals, identity.sub, identity.email, requestId, client, services.config.bootstrapAdmins)
 	if (!resolved.ok) {
-		// The answer does not say an external principal holds the address.
-		const failure: AuthFailure = resolved.reason === 'external_principal'
-			? { kind: 'not_admitted' }
-			: { kind: 'login_refused', reason: resolved.reason }
-		return refuseAccount(`oidc_${resolved.reason}`, failure)
+		// The answer does not say what IAM knows of the address: a disabled person, an external one, another subject's.
+		return refuseAccount({ reason: `oidc_${resolved.reason}`, failure: { kind: 'not_admitted' }, status: 403 })
 	}
 
 	// Re-validate the handoff on the way back: the flight is ours (signature-checked), but the registry
@@ -215,7 +229,7 @@ export async function handleCallback(
 		)
 	if (reading.kind === 'refused') {
 		// The provider did its part; the application's address is what is refused, so no link repeats it.
-		return refuseWith('handoff_refused', () => authFailureEndingFlight(presentation, reading.failure, 400))
+		return refuseWith('handoff_refused', () => authFailurePage(presentation, reading.failure, 400))
 	}
 
 	return issueSession(request, services, env, ctx, {
@@ -227,7 +241,6 @@ export async function handleCallback(
 		reason: 'login',
 		requestId,
 		client,
-		clearOidc: true,
 		handoff: handoffOf(reading),
 	})
 }
