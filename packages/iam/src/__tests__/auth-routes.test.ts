@@ -48,11 +48,11 @@ class FakeOidc extends OidcClient {
 			{ metadata: IDP_METADATA },
 		)
 	}
-	override async exchangeCode(): Promise<string | null> {
+	override async exchangeCode(): Promise<string> {
 		return 'fake-id-token'
 	}
 	override async verifyIdToken(): Promise<IdTokenVerification> {
-		return this.identity === null ? { ok: false, reason: 'invalid' } : { ok: true, identity: this.identity }
+		return this.identity === null ? { ok: false, reason: 'invalid', detail: 'unverified' } : { ok: true, identity: this.identity }
 	}
 }
 

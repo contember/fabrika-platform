@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { createLocalJWKSet, exportJWK, generateKeyPair, type JSONWebKeySet, type JWTPayload, SignJWT } from 'jose'
-import { generatePkce, type IdTokenVerification, OidcClient, type OidcConfig, type OidcMetadata, randomToken } from '../oidc'
+import { generatePkce, OidcClient, type OidcConfig, type OidcMetadata, OidcProviderError, randomToken } from '../oidc'
 
 const ISSUER = 'https://idp.test'
 const METADATA: OidcMetadata = {
@@ -19,7 +19,7 @@ const CONFIG: OidcConfig = {
 	requiredClaims: new Map(),
 }
 /** What the client answers for a token it refuses on its signature, issuer, audience or e-mail. */
-const INVALID: IdTokenVerification = { ok: false, reason: 'invalid' }
+const INVALID = { ok: false, reason: 'invalid' }
 
 // A local key + JWKS so verifyIdToken runs the real jose verification without network.
 const { publicKey, privateKey } = await generateKeyPair('RS256')
@@ -145,12 +145,12 @@ describe('verifyIdToken', () => {
 		for (const email_verified of [null, 1, 'TRUE', {}]) {
 			const token = await signIdToken({ sub: '', email: '', email_verified, extra: true })
 			expect(await oidc({ requireVerifiedEmail: false }).verifyIdToken(token)).toEqual({ ok: true, identity: { sub: '', email: '' } })
-			expect(await oidc().verifyIdToken(token)).toEqual(INVALID)
+			expect(await oidc().verifyIdToken(token)).toMatchObject(INVALID)
 		}
 		const explicitFalse = await signIdToken({ sub: 's', email: 'e', email_verified: 'false' })
-		expect(await oidc({ requireVerifiedEmail: false }).verifyIdToken(explicitFalse)).toEqual(INVALID)
+		expect(await oidc({ requireVerifiedEmail: false }).verifyIdToken(explicitFalse)).toMatchObject(INVALID)
 		const malformedEmail = await signIdToken({ sub: 's', email: 42, email_verified: true })
-		expect(await oidc().verifyIdToken(malformedEmail)).toEqual(INVALID)
+		expect(await oidc().verifyIdToken(malformedEmail)).toMatchObject(INVALID)
 	})
 
 	test('accepts a valid, email-verified token', async () => {
@@ -165,7 +165,7 @@ describe('verifyIdToken', () => {
 
 	test('rejects an unverified email when verification is required', async () => {
 		const token = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: false })
-		expect(await oidc().verifyIdToken(token)).toEqual(INVALID)
+		expect(await oidc().verifyIdToken(token)).toMatchObject(INVALID)
 	})
 
 	test('with requireVerifiedEmail=false, a MISSING claim is accepted but an explicit false is still rejected', async () => {
@@ -173,26 +173,26 @@ describe('verifyIdToken', () => {
 		const missing = await signIdToken({ sub: 's', email: 'a@b.cz' })
 		expect(await lenient.verifyIdToken(missing)).toEqual({ ok: true, identity: { sub: 's', email: 'a@b.cz' } })
 		const explicitFalse = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: false })
-		expect(await lenient.verifyIdToken(explicitFalse)).toEqual(INVALID)
+		expect(await lenient.verifyIdToken(explicitFalse)).toMatchObject(INVALID)
 	})
 
 	test('rejects a wrong audience', async () => {
 		const token = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: true }, { audience: 'other' })
-		expect(await oidc().verifyIdToken(token)).toEqual(INVALID)
+		expect(await oidc().verifyIdToken(token)).toMatchObject(INVALID)
 	})
 
 	test('rejects a wrong issuer (must match the discovered issuer)', async () => {
 		const token = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: true }, { issuer: 'https://evil.example' })
-		expect(await oidc().verifyIdToken(token)).toEqual(INVALID)
+		expect(await oidc().verifyIdToken(token)).toMatchObject(INVALID)
 	})
 
 	test('rejects a missing email', async () => {
 		const token = await signIdToken({ sub: 's', email_verified: true })
-		expect(await oidc().verifyIdToken(token)).toEqual(INVALID)
+		expect(await oidc().verifyIdToken(token)).toMatchObject(INVALID)
 	})
 
 	test('rejects garbage', async () => {
-		expect(await oidc().verifyIdToken('not.a.jwt')).toEqual(INVALID)
+		expect(await oidc().verifyIdToken('not.a.jwt')).toMatchObject(INVALID)
 	})
 })
 
@@ -210,9 +210,9 @@ describe('discovery', () => {
 			responseBody = { id_token: '', access_token: 'unused', extension: true }
 			expect(await client.exchangeCode('code', 'verifier')).toBe('')
 			responseBody = { id_token: 42 }
-			expect(await client.exchangeCode('code', 'verifier')).toBeNull()
+			await expect(client.exchangeCode('code', 'verifier')).rejects.toThrow('without an id_token')
 			responseBody = [{ id_token: 'not-an-object' }]
-			expect(await client.exchangeCode('code', 'verifier')).toBeNull()
+			await expect(client.exchangeCode('code', 'verifier')).rejects.toThrow('without an id_token')
 		} finally {
 			await server.stop(true)
 		}
@@ -222,11 +222,62 @@ describe('discovery', () => {
 		const idp = crossOriginRedirect(status, () => Response.json({ id_token: 'stolen' }))
 		try {
 			const client = new OidcClient(CONFIG, { metadata: { ...METADATA, tokenEndpoint: `${idp.origin}/token` } })
-			expect(await client.exchangeCode('code', 'verifier')).toBeNull()
+			await expect(client.exchangeCode('code', 'verifier')).rejects.toThrow(`the token endpoint answered ${status}`)
 			expect(idp.arrivals).toEqual([])
 		} finally {
 			await idp.stop()
 		}
+	})
+
+	test('a provider that fails says why in words safe to log, and whether trying again may help', async () => {
+		const answers: Record<string, () => Response | Promise<Response>> = {
+			'/refused': () => Response.json({ error: 'invalid_client', error_description: 'secret-xyz of ada@example.com' }, { status: 401 }),
+			'/invented': () => Response.json({ error: 'code-of-ada' }, { status: 400 }),
+			'/down': () => new Response('<h1>maintenance</h1>', { status: 503 }),
+			'/silent': () => new Promise<Response>(() => {}),
+		}
+		const server = Bun.serve({
+			port: 0,
+			hostname: '127.0.0.1',
+			fetch: (request) => answers[new URL(request.url).pathname]?.() ?? new Response(null, { status: 404 }),
+		})
+		const failureOf = async (tokenEndpoint: string) => {
+			const client = new OidcClient(CONFIG, { metadata: { ...METADATA, tokenEndpoint }, timeoutMs: 100 })
+			const error = await client.exchangeCode('the-code', 'the-verifier').catch((reason: unknown) => reason)
+			if (!(error instanceof OidcProviderError)) throw new Error('expected an OidcProviderError')
+			expect(error.message).not.toMatch(/the-code|the-verifier|secret-xyz|ada|maintenance/)
+			return { message: error.message, unavailable: error.unavailable }
+		}
+		const origin = server.url.origin
+		try {
+			expect(await failureOf(`${origin}/refused`)).toEqual({ message: 'the token endpoint answered 401: invalid_client', unavailable: false })
+			expect(await failureOf(`${origin}/invented`)).toEqual({
+				message: 'the token endpoint answered 400: a code no standard defines',
+				unavailable: false,
+			})
+			expect(await failureOf(`${origin}/down`)).toEqual({ message: 'the token endpoint answered 503', unavailable: true })
+			expect((await failureOf(`${origin}/silent`)).message).toStartWith('the token endpoint did not answer: ')
+			const silent = new OidcClient({ ...CONFIG, issuer: `${origin}/silent` }, { timeoutMs: 100 })
+			answers['/silent/.well-known/openid-configuration'] = () => new Promise<Response>(() => {})
+			await expect(silent.metadata()).rejects.toThrow('the discovery document did not answer: ')
+		} finally {
+			await server.stop(true)
+		}
+		// Nobody listens there any more.
+		expect(await failureOf(`${origin}/refused`)).toMatchObject({ unavailable: true })
+	})
+
+	test('keys that cannot be read are the provider out of reach, not a wrong token', async () => {
+		const token = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: true })
+		const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response(null, { status: 503 }) })
+		try {
+			const client = new OidcClient(CONFIG, { metadata: { ...METADATA, jwksUri: `${server.url.origin}/jwks` } })
+			expect(await client.verifyIdToken(token)).toMatchObject({ ok: false, reason: 'unavailable' })
+		} finally {
+			await server.stop(true)
+		}
+		const others = createLocalJWKSet({ keys: [{ ...jwk, kid: 'another' }] })
+		expect(await new OidcClient(CONFIG, { metadata: METADATA, jwks: others }).verifyIdToken(token)).toMatchObject(INVALID)
 	})
 
 	test('reads the published prompt values, and a malformed list as none', async () => {
@@ -278,7 +329,7 @@ describe('discovery', () => {
 			// jose's remote JWKS fetch sends `redirect: 'manual'` itself; this pins that across upgrades.
 			const client = new OidcClient(CONFIG, { metadata: { ...METADATA, jwksUri: `${idp.origin}/jwks` } })
 			const token = await signIdToken({ sub: 's', email: 'a@b.cz', email_verified: true })
-			expect(await client.verifyIdToken(token)).toEqual(INVALID)
+			expect(await client.verifyIdToken(token)).toMatchObject({ ok: false, reason: 'unavailable' })
 			expect(idp.arrivals).toEqual([])
 		} finally {
 			await idp.stop()

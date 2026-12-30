@@ -111,6 +111,8 @@ export interface PageText {
 	}
 	readonly failure: {
 		readonly title: string
+		/** The heading where signing in through the identity provider did not work. */
+		readonly singleSignOnTitle: string
 		readonly text: (failure: AuthFailure) => string
 	}
 	/** An account of another organization than the installation admits. */

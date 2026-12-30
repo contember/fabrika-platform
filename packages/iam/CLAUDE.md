@@ -1090,6 +1090,11 @@ fails if that stops being true — it is the guard, not documentation of one.
   of the rule the token met (`claimRule`), and a changed rule ends the held sign-in as expired, so the five minutes of the
   code form do not go around a rule set meanwhile. The deploy var is `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` on
   Cloudflare; the Bun runtime reads the unprefixed name and refuses to start with the prefixed one.
+- **A PROVIDER THAT FAILS ENDS ON `singleSignOnFailedPage`, NEVER ON `internal error`.** `OidcClient` throws
+  `OidcProviderError`, whose message is safe to log and whose `unavailable` picks 503 or 502; every request to the provider
+  has a time limit. The page links to `/auth/login` with the destination of the signed flight, never of the callback's URL,
+  and is a link, not a redirect: with OIDC alone the sign-in page goes to the provider again. Of the callback's `error` only
+  a standard code reaches the log, and `error_description` nothing.
 - **`OIDC_FIRST` AND `OIDC_DISPLAY_NAME` ARE PRESENTATION.** Only `loginPage` reads them: the provider's button first, the
   password form in a `<details>` under it (open again after a refused password). No route accepts or refuses anything by
   them. `parseOidcPresentation` in `@fabrika/auth-core` refuses the first with OIDC off, at boot, deploy and install.

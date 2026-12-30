@@ -41,7 +41,7 @@ class Provider extends OidcClient {
 			{ metadata: HARNESS_OIDC_METADATA },
 		)
 	}
-	override async exchangeCode(): Promise<string | null> {
+	override async exchangeCode(): Promise<string> {
 		return 'id-token'
 	}
 	override async verifyIdToken(): Promise<IdTokenVerification> {

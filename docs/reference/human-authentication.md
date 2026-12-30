@@ -86,6 +86,25 @@ To go back to a release from before them, take them out first on Azure (from the
 without them), whose older releases refuse a name they do not know. Elsewhere the older release ignores them and shows
 the page as it was. They change nothing in the database.
 
+## When the identity provider ends a sign-in or does not answer
+
+The person gets a page that says single sign-on did not work, with a link to the sign-in page of the same sign-in: the
+application they came from is kept, and a password or a sign-in by mail is there where it is on. The page never repeats
+what the provider said. The reason is in IAM's log under the request's id, without a code, a token or the provider's
+`error_description`, and a sign-in that came back is also a row in `auth_log`:
+
+| What happened                                                                  | Status | Reason in `auth_log`                          |
+| ------------------------------------------------------------------------------ | ------ | --------------------------------------------- |
+| The person cancelled, or the provider refused them (`access_denied`)           | 403    | `oidc_provider_refused`                       |
+| The attempt expired, or began in another browser                               | 400    | `oidc_invalid_state`                          |
+| The provider does not answer within 10 seconds, or answers 5xx or 429          | 503    | `oidc_provider_unavailable`                   |
+| The provider refuses IAM itself, such as an expired client secret              | 502    | `oidc_code_exchange_failed`                   |
+| The provider's identity does not verify, or its address is not marked verified | 401    | `oidc_invalid_id_token`                       |
+| The account may not sign in here                                               | 403    | `oidc_not_admitted`, `oidc_unknown_principal` |
+
+A provider that fails before the browser leaves for it (its discovery document) has no row in `auth_log`: nobody tried to
+sign in yet.
+
 ## Admitting one organization's accounts
 
 The allowlist above reads the address only, and only for a person IAM does not know yet. An address does not say which
@@ -107,7 +126,8 @@ value, or to a list of 1 to 20:
   string equal to an allowed value, case included. Every claim named must match.
 - It holds for **every** OIDC sign-in: a new person, one IAM knows, an invited one and a bootstrap administrator. The
   allowlist still decides who may self-provision.
-- An account without the claim, or with another value, gets a 403 that offers the same sign-in with another account.
+- An account without the claim, or with another value, gets a 403 that offers the same sign-in with another account, and
+  the sign-in page where another method is on.
   `auth_log` records the reason `oidc_claim_mismatch`, without the claim's value, and the proxy's access log redacts the
   `hd` parameter of the URLs on the way to the provider and back.
 - With `hd` required to be one value, IAM also sends it to the provider, which then offers that organization's accounts

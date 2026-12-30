@@ -23,7 +23,7 @@ export interface LoginPageEmail {
 }
 
 /** Where a sign-in continues, whichever way the person proves who they are. */
-interface SignInDestination {
+export interface SignInDestination {
 	readonly presentation: AppPresentation
 	/** An address on IAM's own origin, or a handoff's destination; null lands on the installation's landing. */
 	readonly redirect: string | null
@@ -50,7 +50,16 @@ function destinationQuery(input: SignInDestination): string {
  * a link is never trusted.
  */
 function oidcStartUrl(input: SignInDestination): string {
-	return `/auth/oidc/start?${destinationQuery(input)}${localeQuery(input.presentation).replace('?', '&')}${
+	return `/auth/oidc/start?${signInQuery(input)}`
+}
+
+/** The sign-in page of the same sign-in, with every way to sign in. A path on IAM's own origin, re-validated like the link above. */
+function signInUrl(input: SignInDestination): string {
+	return `/auth/login?${signInQuery(input)}`
+}
+
+function signInQuery(input: SignInDestination): string {
+	return `${destinationQuery(input)}${localeQuery(input.presentation).replace('?', '&')}${
 		input.selectAccount === true ? `&prompt=${SELECT_ACCOUNT_PROMPT}` : ''
 	}`
 }
@@ -357,16 +366,40 @@ export function authFailurePage(presentation: AppPresentation, failure: AuthFail
 	})
 }
 
-/** An account the installation's required claims refuse (`OIDC_REQUIRED_CLAIMS`): the same sign-in, with another account. */
-export function wrongAccountPage(input: Omit<SignInDestination, 'selectAccount'>): Response {
-	const text = catalogFor(input.presentation.locale).pages.wrongAccount
+/**
+ * Signing in through the identity provider did not work. The page says so in IAM's own words, never the provider's, and
+ * its link opens the sign-in page of the same sign-in, where any other method is. A link and no redirect: with single
+ * sign-on alone that page goes to the provider again, and a redirect would loop.
+ */
+export function singleSignOnFailedPage(input: SignInDestination, failure: AuthFailure, status: number): Response {
+	const { failure: text, forgot } = catalogFor(input.presentation.locale).pages
+	return htmlPage({
+		locale: input.presentation.locale,
+		brand: input.presentation.brand,
+		title: text.singleSignOnTitle,
+		content: `<h1>${escapeHtml(text.singleSignOnTitle)}</h1><p>${escapeHtml(text.text(failure))}</p><p class="actions"><a class="button" href="${
+			escapeHtml(signInUrl(input))
+		}">${escapeHtml(forgot.back)}</a></p>`,
+		status,
+	})
+}
+
+/**
+ * An account the installation's required claims refuse (`OIDC_REQUIRED_CLAIMS`): the same sign-in, with another account.
+ * `otherMethods` adds the way back to the sign-in page; with single sign-on alone it would lead where the first link does.
+ */
+export function wrongAccountPage(input: Omit<SignInDestination, 'selectAccount'> & { readonly otherMethods: boolean }): Response {
+	const { wrongAccount: text, forgot } = catalogFor(input.presentation.locale).pages
+	const back = input.otherMethods
+		? `<p><a href="${escapeHtml(signInUrl({ ...input, selectAccount: true }))}">${escapeHtml(forgot.back)}</a></p>`
+		: ''
 	return htmlPage({
 		locale: input.presentation.locale,
 		brand: input.presentation.brand,
 		title: text.title,
 		content: `<h1>${escapeHtml(text.title)}</h1><p>${escapeHtml(text.text)}</p><p><a class="button" href="${
 			escapeHtml(oidcStartUrl({ ...input, selectAccount: true }))
-		}">${escapeHtml(text.another)}</a></p>`,
+		}">${escapeHtml(text.another)}</a></p>${back}`,
 		status: 403,
 	})
 }

@@ -284,6 +284,8 @@ export type LoginRefusal =
 	| 'handoff_refused'
 	| 'login_cross_origin'
 	| 'oidc_invalid_state'
+	| 'oidc_provider_refused'
+	| 'oidc_provider_unavailable'
 	| 'oidc_code_exchange_failed'
 	| 'oidc_invalid_id_token'
 	| 'oidc_claim_mismatch'

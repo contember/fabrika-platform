@@ -15,6 +15,10 @@ export type AuthFailure =
 	| { readonly kind: 'login_not_received' }
 	| { readonly kind: 'logout_unavailable' }
 	| { readonly kind: 'oidc_invalid_state' }
+	/** The provider sent the person back without a sign-in: they cancelled, or it refused them. */
+	| { readonly kind: 'oidc_provider_refused' }
+	/** The provider does not answer, or says that it cannot now. */
+	| { readonly kind: 'oidc_provider_unavailable' }
 	| { readonly kind: 'oidc_exchange_failed' }
 	| { readonly kind: 'oidc_invalid_id_token' }
 	| { readonly kind: 'not_admitted' }

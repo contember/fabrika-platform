@@ -1,13 +1,14 @@
 import { AUTH_HANDOFF_CHALLENGE_PARAM, AUTH_HANDOFF_STATE_PARAM } from '@fabrika/auth-core'
 import { type RequestContext } from '../env'
 import { admitted } from '../human-admission'
-import { generatePkce, randomToken } from '../oidc'
+import { logError } from '../log'
+import { generatePkce, OidcProviderError, providerErrorCode, randomToken } from '../oidc'
 import type { RequestClient } from '../repositories/audit'
 import { resolveUserPrincipal } from '../resolve'
 import { type Services } from '../services'
 
 import { presentationFor } from '../app-presentation'
-import { authFailurePage, wrongAccountPage } from '../password-pages'
+import { authFailurePage, type SignInDestination, singleSignOnFailedPage, wrongAccountPage } from '../password-pages'
 import { readCookie, serializeCookie } from './cookies'
 import type { AuthFailure } from './failure'
 import { type Handoff, handoffOf, handoffRedirectOr, readHandoff } from './handoff'
@@ -15,7 +16,34 @@ import { redirectHeaders, safeRedirect } from './http'
 import { type AuthEnv, authFailureEndingFlight, decodeFlight, encodeFlight, endingFlight, OIDC_COOKIE, OIDC_TTL_SECONDS } from './oidc-flight'
 import { issueSession, type LoginRefusal, refuseLogin, selectsAccount } from './sessions'
 
-export async function handleOidcStart(request: Request, services: Services, env: AuthEnv): Promise<Response> {
+/** A sign-in the provider ended: what `auth_log` records, what the page says and its status. */
+interface ProviderFailure {
+	readonly reason: LoginRefusal
+	readonly failure: AuthFailure
+	readonly status: number
+}
+
+const PROVIDER_REFUSED: ProviderFailure = { reason: 'oidc_provider_refused', failure: { kind: 'oidc_provider_refused' }, status: 403 }
+const PROVIDER_UNAVAILABLE: ProviderFailure = { reason: 'oidc_provider_unavailable', failure: { kind: 'oidc_provider_unavailable' }, status: 503 }
+const EXCHANGE_FAILED: ProviderFailure = { reason: 'oidc_code_exchange_failed', failure: { kind: 'oidc_exchange_failed' }, status: 502 }
+
+/** The `error` the provider sends the browser back with. Every other code says that the provider or its registration is set wrong. */
+const RETURNED_ERRORS: ReadonlyMap<string, ProviderFailure> = new Map([
+	['access_denied', PROVIDER_REFUSED],
+	['account_selection_required', PROVIDER_REFUSED],
+	['consent_required', PROVIDER_REFUSED],
+	['interaction_required', PROVIDER_REFUSED],
+	['login_required', PROVIDER_REFUSED],
+	['server_error', PROVIDER_UNAVAILABLE],
+	['temporarily_unavailable', PROVIDER_UNAVAILABLE],
+])
+
+/** What a request to the provider that threw amounts to. */
+function thrownFailure(error: unknown): ProviderFailure {
+	return error instanceof OidcProviderError && error.unavailable ? PROVIDER_UNAVAILABLE : EXCHANGE_FAILED
+}
+
+export async function handleOidcStart(request: Request, services: Services, env: AuthEnv, requestId: string): Promise<Response> {
 	const url = new URL(request.url)
 	const linked = await presentationFor(services, url.searchParams.get('app'), { request })
 	if (!services.config.authentication.oidc.enabled) return authFailurePage(linked, { kind: 'oidc_disabled' }, 404)
@@ -30,13 +58,15 @@ export async function handleOidcStart(request: Request, services: Services, env:
 		return authFailurePage(linked, reading.failure, 400)
 	}
 	const handoff = handoffOf(reading)
-	return startOidc(request, services, env, handoffRedirectOr(handoff, url.searchParams.get('redirect'), services), handoff, selectsAccount(url))
+	const redirect = handoffRedirectOr(handoff, url.searchParams.get('redirect'), services)
+	return startOidc(request, services, env, requestId, redirect, handoff, selectsAccount(url))
 }
 
 export async function startOidc(
 	request: Request,
 	services: Services,
 	env: AuthEnv,
+	requestId: string,
 	redirect: string | null,
 	handoff: Handoff | null = null,
 	/** After a sign-out: the IdP asks which account, instead of signing its current one in again. */
@@ -47,19 +77,27 @@ export async function startOidc(
 	}
 	const { verifier, challenge } = await generatePkce()
 	const state = randomToken(16)
-	const location = await services.oidc.authorizationUrl({
-		state,
-		codeChallenge: challenge,
-		chooseAccount: selectAccount,
-	})
+	const application = handoff === null ? {} : { app: handoff.app, handoffState: handoff.state, handoffChallenge: handoff.challenge }
+	let location: string
+	try {
+		location = await services.oidc.authorizationUrl({
+			state,
+			codeChallenge: challenge,
+			chooseAccount: selectAccount,
+		})
+	} catch (error) {
+		// Nobody tried to sign in yet, so this is no row of `auth_log`.
+		logError(`request '${requestId}': single sign-on could not start`, error)
+		const { failure, status } = thrownFailure(error)
+		const presentation = await presentationFor(services, handoff?.app ?? null, { request })
+		return singleSignOnFailedPage({ presentation, redirect, selectAccount, ...application }, failure, status)
+	}
 
 	const flight = await encodeFlight(env, {
 		state,
 		verifier,
 		...(redirect === null ? {} : { redirect }),
-		...(handoff === null
-			? {}
-			: { app: handoff.app, handoffState: handoff.state, handoffChallenge: handoff.challenge }),
+		...application,
 	})
 	const headers = redirectHeaders(location)
 	// The in-flight cookie is single-use, `__Host-` and SIGNED — see `encodeFlight`.
@@ -89,29 +127,53 @@ export async function handleCallback(
 	// Every refusal is a refused login, logged before the answer.
 	const refuseWith = (reason: LoginRefusal, answer: () => Response): Promise<Response> =>
 		refuseLogin(services, request, { requestId, client, principalId: null, reason }, answer)
-	const refuse = (reason: LoginRefusal, failure: AuthFailure, status: number): Promise<Response> =>
-		refuseWith(reason, () => authFailureEndingFlight(presentation, failure, status))
+	// Where the login began, for the way back to the sign-in page. Read from the flight we signed, never from this URL.
+	const destination: SignInDestination = {
+		presentation,
+		redirect: flight?.redirect ?? null,
+		...(flight?.app === undefined ? {} : { app: flight.app, handoffState: flight.handoffState, handoffChallenge: flight.handoffChallenge }),
+	}
+	const refuse = ({ reason, failure, status }: ProviderFailure): Promise<Response> =>
+		refuseWith(reason, () => endingFlight(singleSignOnFailedPage(destination, failure, status)))
+	/** The account is the problem, so the way back lets the person choose another one at the provider. */
+	const refuseAccount = (reason: LoginRefusal, failure: AuthFailure): Promise<Response> =>
+		refuseWith(reason, () => endingFlight(singleSignOnFailedPage({ ...destination, selectAccount: true }, failure, 403)))
 
 	// CSRF: the state echoed by the IdP must match the one in the flight WE signed.
-	if (!code || !state || !flight || flight.state !== state) {
-		return refuse('oidc_invalid_state', { kind: 'oidc_invalid_state' }, 400)
+	if (!state || !flight || flight.state !== state) {
+		return refuse({ reason: 'oidc_invalid_state', failure: { kind: 'oidc_invalid_state' }, status: 400 })
+	}
+	const returnedError = url.searchParams.get('error')
+	if (returnedError !== null) {
+		// The code alone, and only a standard one: `error_description` is the provider's text and may name the person.
+		console.warn(`request '${requestId}': the identity provider ended a sign-in: ${providerErrorCode(returnedError)}`)
+		return refuse(RETURNED_ERRORS.get(returnedError) ?? EXCHANGE_FAILED)
+	}
+	if (!code) {
+		return refuse({ reason: 'oidc_invalid_state', failure: { kind: 'oidc_invalid_state' }, status: 400 })
 	}
 
-	const idToken = await services.oidc.exchangeCode(code, flight.verifier)
-	if (!idToken) {
-		return refuse('oidc_code_exchange_failed', { kind: 'oidc_exchange_failed' }, 502)
+	let idToken: string
+	try {
+		idToken = await services.oidc.exchangeCode(code, flight.verifier)
+	} catch (error) {
+		logError(`request '${requestId}': the identity provider did not complete a sign-in`, error)
+		return refuse(thrownFailure(error))
 	}
 	const verified = await services.oidc.verifyIdToken(idToken)
 	if (!verified.ok) {
-		if (verified.reason === 'invalid') return refuse('oidc_invalid_id_token', { kind: 'oidc_invalid_id_token' }, 401)
-		// An account of another organization (`OIDC_REQUIRED_CLAIMS`): refused before anything asks who it is, so a known
-		// person and a bootstrap admin are too. The page offers the same sign-in with another account.
-		return refuseWith('oidc_claim_mismatch', () =>
-			endingFlight(wrongAccountPage({
-				presentation,
-				redirect: flight.redirect ?? null,
-				...(flight.app === undefined ? {} : { app: flight.app, handoffState: flight.handoffState, handoffChallenge: flight.handoffChallenge }),
-			})))
+		if (verified.reason === 'claim_mismatch') {
+			// An account of another organization (`OIDC_REQUIRED_CLAIMS`): refused before anything asks who it is, so a known
+			// person and a bootstrap admin are too. The page offers the same sign-in with another account.
+			const { password, email } = services.config.authentication
+			return refuseWith('oidc_claim_mismatch', () => endingFlight(wrongAccountPage({ ...destination, otherMethods: password.enabled || email.enabled })))
+		}
+		console.error(`request '${requestId}': an id_token was refused: ${verified.detail}`)
+		return refuse(
+			verified.reason === 'unavailable'
+				? PROVIDER_UNAVAILABLE
+				: { reason: 'oidc_invalid_id_token', failure: { kind: 'oidc_invalid_id_token' }, status: 401 },
+		)
 	}
 	const { identity } = verified
 
@@ -124,7 +186,7 @@ export async function handleCallback(
 		const known = (await services.repositories.principals.getUserByExternalId(identity.sub))
 			?? (await services.repositories.principals.getUserByEmail(identity.email))
 		if (!known || known.affiliation === 'external') {
-			return refuse('oidc_not_admitted', { kind: 'not_admitted' }, 403)
+			return refuseAccount('oidc_not_admitted', { kind: 'not_admitted' })
 		}
 	}
 
@@ -137,7 +199,7 @@ export async function handleCallback(
 		const failure: AuthFailure = resolved.reason === 'external_principal'
 			? { kind: 'not_admitted' }
 			: { kind: 'login_refused', reason: resolved.reason }
-		return refuse(`oidc_${resolved.reason}`, failure, 403)
+		return refuseAccount(`oidc_${resolved.reason}`, failure)
 	}
 
 	// Re-validate the handoff on the way back: the flight is ours (signature-checked), but the registry
@@ -152,7 +214,8 @@ export async function handleCallback(
 			flight.handoffChallenge ?? null,
 		)
 	if (reading.kind === 'refused') {
-		return refuse('handoff_refused', reading.failure, 400)
+		// The provider did its part; the application's address is what is refused, so no link repeats it.
+		return refuseWith('handoff_refused', () => authFailureEndingFlight(presentation, reading.failure, 400))
 	}
 
 	return issueSession(request, services, env, ctx, {
