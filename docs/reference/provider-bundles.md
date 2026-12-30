@@ -772,7 +772,7 @@ checkpointed lifecycle.
 fabrika platform init --provider=cloudflare <account> --console-host=<host> --operations-host=<host> --iam-host=<host> --auth-methods=<oidc|password|oidc,password[,email]> --email-provider=<none|ahasend|brevo|cloudflare|lettermint|postmark|resend|ses|smartemailing> [--email-from=<address>] [--email-from-name=<name>] [--yes]
 fabrika platform plan --provider=cloudflare (--runner-config=<path> --worker-config=<path> | --component-config=<path>)
 fabrika platform deploy --provider=cloudflare (--runner-config=<path> --worker-config=<path> | --component-config=<path>)
-fabrika platform init --provider=zerops <installation> --tag=<tag> --project-id=<id> [--repo=<owner>/<name>] [--checkout=<dir>] [--yes]
+fabrika platform init --provider=zerops <installation> --repo=<owner>/<name> --tag=<tag> --project-id=<id> [--checkout=<dir>] [--yes]
 fabrika platform plan --provider=zerops
 fabrika platform install --provider=zerops --client-id=<id> --env=<name> [--project-id=<id> | --create-project [--project-name=<name>]] [--email-provider=<none|ahasend|brevo|cloudflare|lettermint|postmark|resend|ses|smartemailing> --email-from=<address> [--email-from-name=<name>]]
 fabrika platform deploy --provider=zerops [options]

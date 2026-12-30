@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { installationCli } from '..'
 import {
-	defaultSidecarRepo,
 	materializeSidecarScaffold,
 	readPinnedTag,
 	readSidecarWorkflowInstallation,
@@ -224,9 +223,5 @@ describe('the generated Zerops sidecar repository', () => {
 		await withTempDir(async (dir) => {
 			await expect(readSidecarWorkflowInstallation(dir)).rejects.toThrow(`has no ${SIDECAR_WORKFLOW_PATH}`)
 		})
-	})
-
-	test('the default repository follows the installation it deploys', () => {
-		expect(defaultSidecarRepo('test')).toBe('contember/fabrika-zerops-test')
 	})
 })

@@ -27,6 +27,7 @@ import {
 	readInstallationEmail,
 	readRequiredClaims,
 	refuseFlags,
+	requiredCredential,
 	requiredSetting,
 	requireMailForEmailSignIn,
 	setting,
@@ -166,15 +167,6 @@ export const parseInitAccount = (argv: readonly string[]): string => {
 	return account
 }
 
-/** A credential, with the one message that says why there is no flag for it. */
-const credential = (env: CommandEnv, variable: string, what: string): string => {
-	const value = readEnv(env, variable)
-	if (value === undefined) {
-		throw new Error(`${variable} is required: ${what}. It has no flag — a credential on a command line lands in logs and shell history`)
-	}
-	return value
-}
-
 /** A bare hostname: no scheme, path, port or credentials. */
 export const checkedHost = (value: string, flag: string, variable: string): string => {
 	const host = value.toLowerCase()
@@ -223,7 +215,7 @@ const readOidc = (argv: readonly string[], env: CommandEnv): OidcInput => {
 			humanEmailDomains,
 		}
 	}
-	const clientSecret = credential(env, OIDC_CLIENT_SECRET_INPUT, `the OIDC client secret for client ${clientId}`)
+	const clientSecret = requiredCredential(env, OIDC_CLIENT_SECRET_INPUT, `the OIDC client secret for client ${clientId}`)
 	if (clientSecret === PLACEHOLDER_OIDC_CLIENT_SECRET) {
 		throw new Error(
 			`${OIDC_CLIENT_SECRET_INPUT} still holds the placeholder secret, but client ${clientId} is a real one. `
@@ -281,7 +273,7 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 	const exceptionsUntil = readExceptionsUntil(argv)
 	return {
 		account,
-		apiToken: credential(env, 'CLOUDFLARE_API_TOKEN', "the Cloudflare account API token; it also becomes the control plane's runtime token"),
+		apiToken: requiredCredential(env, 'CLOUDFLARE_API_TOKEN', "the Cloudflare account API token; it also becomes the control plane's runtime token"),
 		repo: readRepo(argv, account),
 		checkout: sidecarCheckoutDir(readFlag(argv, CHECKOUT_FLAG), `fabrika-platform-${account}`, cwd),
 		hosts: {

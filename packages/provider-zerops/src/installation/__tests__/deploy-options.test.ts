@@ -25,10 +25,12 @@ describe('credentials', () => {
 		expect(() => parsePlatformDeployArgs(['--project-id=p1', '--env=stage', '--admin-key=abc'], ENV)).toThrow('unexpected argument')
 	})
 
-	test('a missing one names the variable that supplies it', () => {
-		expect(() => parsePlatformDeployArgs(['--project-id=p1', '--env=stage'], {})).toThrow('FABRIKA_ZEROPS_ACCESS_TOKEN')
+	test('a missing one names the variable that supplies it, and offers no flag', () => {
+		expect(() => parsePlatformDeployArgs(['--project-id=p1', '--env=stage'], {})).toThrow(
+			/^FABRIKA_ZEROPS_ACCESS_TOKEN is required: .+ It has no flag: set it in the environment/,
+		)
 		expect(() => parsePlatformDeployArgs(['--project-id=p1', '--env=stage'], { FABRIKA_ZEROPS_ACCESS_TOKEN: 't' })).toThrow(
-			'FABRIKA_IAM_PROVISIONING_KEY',
+			/^FABRIKA_IAM_PROVISIONING_KEY is required: .+ It has no flag: set it in the environment/,
 		)
 	})
 

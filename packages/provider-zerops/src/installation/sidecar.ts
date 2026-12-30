@@ -126,13 +126,6 @@ export const readPinnedTag = async (dir: string): Promise<string> => {
 	return (await file.exists()) ? (await file.text()).trim() : ''
 }
 
-/**
- * The default sidecar repository for an installation, following the predecessor's `vozka-platform-<account>`
- * precedent: named so its relation to the installation is obvious. A parameter, never a constant — one
- * operator's installations are not another's.
- */
-export const defaultSidecarRepo = (installation: string): string => `contember/fabrika-zerops-${installation}`
-
 /** Where the sidecar is checked out locally: `./fabrika-zerops-<installation>` under the cwd. */
 /** The sidecar checkout's directory name when `--checkout` is not given; `init` creates it and `upgrade` reads it. */
 export const defaultCheckoutName = (installation: string): string => `fabrika-zerops-${installation}`

@@ -22,6 +22,7 @@ import {
 	readFlag,
 	readInstallationAuthentication,
 	readInstallationEmail,
+	requiredCredential,
 	requiredSetting,
 	SECRETS_FILE_FLAG,
 	SECRETS_FILE_VARIABLE,
@@ -179,7 +180,7 @@ export const parsePlatformInstallArgs = (
 		// Named even when the project id is known: `POST /client/{id}/integration-token` is addressed by
 		// CLIENT, and the project read does not hand one back.
 		clientId: requiredSetting(setting(argv, env, '--client-id', 'FABRIKA_ZEROPS_CLIENT_ID'), '--client-id', 'FABRIKA_ZEROPS_CLIENT_ID'),
-		accessToken: requiredSetting(readEnv(env, 'FABRIKA_ZEROPS_ACCESS_TOKEN'), '(no flag)', 'FABRIKA_ZEROPS_ACCESS_TOKEN'),
+		accessToken: requiredCredential(env, 'FABRIKA_ZEROPS_ACCESS_TOKEN', 'a PERSONAL Zerops access token of a client owner'),
 		environment: readEnvironment(argv, env),
 		scheme: readScheme(argv, env),
 		sourceDir,
