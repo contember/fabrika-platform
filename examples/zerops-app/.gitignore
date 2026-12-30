@@ -4,6 +4,7 @@ fabrika.manifest.json
 *.local
 # A key for `fabrika control` belongs outside the repository; this only catches a misplaced one.
 control.key
+dump.key
 # The platform build writes the entrypoint; the local stack writes it before it starts Notes.
 /fabrika/entry.generated.ts
 # The SPA build writes it (`bun run build:web`).

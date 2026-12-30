@@ -269,6 +269,8 @@ The secrets file supplies `FABRIKA_IAM_RPC_KEY` and `FABRIKA_IAM_PROVISIONING_KE
 - `FABRIKA_IAM_RPC_URL` is IAM's PUBLIC `https://` origin. The private `http://iam:3000` answers only inside
   the Zerops project.
 - A key expires after at most 30 days. Mint a new one when it does.
+- This key cannot set an application's secrets. If your application declares any, a person sets their values in the
+  console, or you add `secret.manage` to `--permissions` for `control apps secrets put`.
 
 For every `fabrika control` command from here on:
 
@@ -433,12 +435,14 @@ read the lockfile and name the one to use. A deploy checks the committed `bun.lo
 5. **Invite the other people.** Also in the console, by the administrator:
 
    - Access → Users → Invite user. Enter the e-mail address, tick "Also grant a role now", and pick the
-     application and the role as above. A role held in one workspace or team asks for its values. A person from
-     outside the organization can hold only a role the application declares `external`.
+     application and the role as above. A role held in one workspace or team asks for its values. For a person from
+     outside the organization tick "External person, from outside the organization" too: they can hold only a role
+     the application declares `external`, and they never sign in with the organization's single sign-on. They need
+     passwords or sign-in by e-mail turned on.
    - With passwords, open the person's Sign-in tab and create a setup link. With a mail provider the console
      e-mails it. Without one it shows the link ONCE, with its expiry: the link is a credential, so hand it to
-     that person only, over a channel you trust. With single sign-on alone there is no link: the person signs in
-     with the invited address.
+     that person only, over a channel you trust. With single sign-on alone there is no link: a person of the
+     organization signs in with the invited address.
 
 **Check.** The run ends `succeeded`. `https://<host>/healthz` answers 200, and `/` redirects to the IAM
 sign-in. A green run proves only that Zerops accepted the build: have the human sign in and use the app, and
@@ -463,9 +467,19 @@ console decides. The step 2 administrator holds it. Do this once the application
    ```
 
    It prints the approval request's link and exits 75. Nothing exists yet: hand the link to the person, who approves
-   it in the console.
-3. **Deploy** with `--env=prod` (step 5.3). The run stops at `awaiting_approval` and prints a link again, because a
-   deploy that a key starts is itself a request. The first deploy waits for a person whoever starts it: its health
+   it in the console. A request expires after 24 hours unless the environment sets another time; then run the
+   command again.
+3. **Deploy one commit.** On a protected environment a key must name the commit by its full SHA. The commit must be
+   merged into the environment's trigger ref, or into the repository's default branch when it has none, and pushed.
+   On that branch:
+
+   ```bash
+   git rev-parse HEAD                                           # the 40-character SHA
+   FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/control.key)" bunx fabrika control deploy --app=<id> --env=prod --ref=<SHA>
+   ```
+
+   The run stops at `awaiting_approval` and the command prints a link again, because a deploy that a key starts is
+   itself a request. Without `--ref`, or with a branch name, it is refused with 400. The first deploy waits for a person whoever starts it: its health
    endpoint answers anyone, and opening something to anyone needs approval on a protected environment. Later deploys
    that a push starts wait only when they change access in a way the environment holds for a person.
 4. **Give people their roles again**, for `<id>@prod` (steps 5.4 and 5.5). A role on `stage` gives nothing on `prod`.
@@ -543,8 +557,8 @@ this procedure does not copy it.
 **1. Mint a key that can do nothing else.** Run it like Step 4, with only `data.dump`:
 
 ```bash
-( umask 077 && set -a && . <secrets file> && set +a && FABRIKA_IAM_RPC_URL=https://<IAM host> \
-  fabrika control key issue --label=off-account-copy --permissions=data.dump --expires-in=2592000 > dump.key )
+( umask 077 && mkdir -p ~/.fabrika && set -a && . <secrets file> && set +a && FABRIKA_IAM_RPC_URL=https://<IAM host> \
+  fabrika control key issue --label=off-account-copy --permissions=data.dump --expires-in=2592000 > ~/.fabrika/dump.key )
 ```
 
 `data.dump` is granted on the whole installation: a key holding it downloads every database, IAM's users and
@@ -552,13 +566,14 @@ Control's vault rows included. It reads nothing else, and changes nothing but th
 log as `data.dump`. A key expires after 30 days, so mint the next one before then. No `auth device` preset carries
 the action.
 
-**2. Download.** One file per database, never overwritten, mode `0600`:
+**2. Download**, in a directory outside every repository: the files land where you run it. One file per database, never
+overwritten, mode `0600`:
 
 ```bash
 export FABRIKA_CONTROL_URL=https://<console host>
-FABRIKA_CONTROL_KEY="$(cat dump.key)" fabrika control dump --store=db --out=db-<date>.zip
-FABRIKA_CONTROL_KEY="$(cat dump.key)" fabrika control dump --store=operationsdb --out=operationsdb-<date>.zip
-FABRIKA_CONTROL_KEY="$(cat dump.key)" fabrika control dump --app=<id> --env=<env> --out=<id>-<env>-<date>.zip
+FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/dump.key)" fabrika control dump --store=db --out=db-<date>.zip
+FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/dump.key)" fabrika control dump --store=operationsdb --out=operationsdb-<date>.zip
+FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/dump.key)" fabrika control dump --app=<id> --env=<env> --out=<id>-<env>-<date>.zip
 ```
 
 - Without `--fresh` it downloads the newest backup Zerops stored. `--fresh` takes a new one first, which is right
@@ -580,7 +595,7 @@ scheduled workflow in a repository of its own (not the sidecar, whose Environmen
 set -eu
 umask 077
 export FABRIKA_CONTROL_URL=https://<console host>
-FABRIKA_CONTROL_KEY="$(cat dump.key)"
+FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/dump.key)"
 export FABRIKA_CONTROL_KEY
 day=$(date -u +%Y-%m-%d)
 dir=$(mktemp -d)

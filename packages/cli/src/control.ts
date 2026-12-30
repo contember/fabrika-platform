@@ -211,9 +211,10 @@ environment of an app needs its own trigger ref. Branches named \`fabrika/…\` 
 workspaces and are never a trigger ref.
 
 \`deploy\` of a protected environment with \`FABRIKA_CONTROL_KEY\` or a device grant is a request a person approves:
-\`--ref\` names a 40-character commit SHA, by default one merged into the environment's trigger ref (or the default
-branch), and stderr prints the console link the person opens. \`--wait\` follows the run until it succeeds or
-fails, approval being one step on the way, and prints its final row; a refusal or an expiry says so on stderr.
+it needs \`--ref=<40-character commit SHA>\`, which has no default there, of a commit merged into the environment's
+trigger ref (or the default branch when it has none), and stderr prints the console link the person opens.
+\`--wait\` follows the run until it succeeds or fails, approval being one step on the way, and prints its final
+row; a refusal or an expiry says so on stderr.
 
 \`requests get\` reads one approval request: a change an agent or a key asked a person to approve, by the id its
 creation answered. stderr prints the console link while it waits, and why it did not run once it failed, went stale or

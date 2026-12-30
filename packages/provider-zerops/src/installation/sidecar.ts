@@ -71,7 +71,7 @@ const sidecarWorkflowSchema = z.object({ jobs: z.object({ deploy: z.object({ env
  * Environment deploys with no credentials.
  */
 export const readSidecarWorkflowInstallation = async (dir: string): Promise<string> => {
-	const regenerate = 'run `fabrika platform init --provider=zerops <installation>` to regenerate it'
+	const regenerate = 'run `fabrika platform init --provider=zerops <installation>` with its --repo, --tag and --project-id to regenerate it'
 	const file = Bun.file(resolve(dir, SIDECAR_WORKFLOW_PATH))
 	if (!(await file.exists())) {
 		throw new Error(`${dir} has no ${SIDECAR_WORKFLOW_PATH} — ${regenerate}`)
