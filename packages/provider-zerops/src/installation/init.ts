@@ -4,7 +4,7 @@
 // ── What this does, and the one thing it does not ─────────────────────────────────────────────────
 //
 // It reads the installation's `control` and `proxy` configuration, creates
-// `<owner>/fabrika-zerops-<installation>`, pushes the pipeline that calls
+// the repository `--repo` names, pushes the pipeline that calls
 // `fabrika platform deploy --provider=zerops`, writes the GitHub Environment that pipeline reads, and
 // triggers it. It does NOT create the installation: `platform install` owns the first bring-up.
 //

@@ -8,7 +8,6 @@ boundaries. It does not validate Zerops infrastructure behavior.
 
 - Bun with the repository dependencies installed
 - Docker with Compose v2
-- `cpu-lease`, used to build the unified console
 
 ## Commands
 
@@ -417,7 +416,7 @@ decision and is answered with an IAM-minted token. With the bypass off, the suit
 unauthenticated browser and observe the proxy's `302` to IAM.
 
 `bun run test:browser` uses the configured critical tier. For every browser
-scenario, run `OPICE_TIER=extended cpu-lease run -n 4 -- bun run test:browser`.
+scenario, run `OPICE_TIER=extended bun run test:browser`.
 Entries named `skipped (tier)` did not execute their walkthroughs, even when the
 test runner displays them as passing.
 

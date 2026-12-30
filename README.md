@@ -71,8 +71,13 @@ dispatch through the selected provider's `/installation` subpath.
 
 ## Install
 
-Installing fabrika means bringing the platform up in your own cloud account. On Zerops, the procedure
-ships with the CLI. Read it first, from a clone at the release tag you install:
+Installing fabrika means bringing the platform up in your own cloud account. **A first installation starts on
+Zerops.** Its guide goes from an empty account to an application with invited people. Cloudflare has no guide yet: only
+each command's `--help` and the README that its `init` writes into your repository.
+
+Install the release marked **Latest** on the [releases page](https://github.com/contember/fabrika-platform/releases),
+not a prerelease (`-dev.N`) and not `main`, whose documentation may describe what is not released yet. The procedure
+ships with the CLI. Read it first, from a clone at that tag:
 
 ```bash
 git clone --depth 1 --branch <tag> https://github.com/contember/fabrika-platform.git

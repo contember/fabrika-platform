@@ -28,6 +28,18 @@ export const requiredSetting = (value: string | undefined, flag: string, variabl
 	return value
 }
 
+/** A credential, with the one message that says why there is no flag for it. `what` says which one it is and where it comes from. */
+export const requiredCredential = (env: CommandEnv, variable: string, what: string): string => {
+	const value = readEnv(env, variable)
+	if (value === undefined) {
+		throw new Error(
+			`${variable} is required: ${what}. It has no flag: set it in the environment, because a credential on a command line lands in `
+				+ 'logs and shell history',
+		)
+	}
+	return value
+}
+
 /** How a refusal names an argument: a flag by its name only, never its value, which may be a pasted credential. */
 export const describeArgument = (arg: string): string => arg.startsWith('-') ? `\`${arg.split('=')[0]}\`` : 'a positional argument'
 

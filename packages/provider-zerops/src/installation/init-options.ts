@@ -12,20 +12,21 @@ import {
 	describeArgument,
 	readEnv,
 	readFlag,
+	requiredCredential,
 	requiredSetting,
 	setting,
 	sidecarCheckoutDir,
 	UNATTENDED_FLAG,
 } from '@fabrika/installation-init'
 import { parsePlatformHosts } from './placement-options'
-import { defaultCheckoutName, defaultSidecarRepo } from './sidecar'
+import { defaultCheckoutName } from './sidecar'
 
 /** The name every bypass in this platform is gated on, and therefore the one name an installation cannot take. */
 const LOCAL_ENVIRONMENT = 'local'
 
 /** Every input `runInit` takes from the operator. */
 export interface InitInput {
-	/** Names the GitHub Environment, the default repository and the local checkout directory. */
+	/** Names the GitHub Environment and the local checkout directory. */
 	readonly installation: string
 	readonly repo: string
 	/** The sidecar's local checkout: `--checkout`, or `fabrika-zerops-<installation>` in the working directory. */
@@ -99,24 +100,16 @@ const readInstallation = (argv: readonly string[]): string => {
 	return installation
 }
 
-const readRepo = (argv: readonly string[], installation: string): string => {
+/** Required, with no default: only the operator knows which GitHub owner holds the pipeline. */
+const readRepo = (argv: readonly string[]): string => {
 	const repo = readFlag(argv, '--repo')
 	if (repo === undefined) {
-		return defaultSidecarRepo(installation)
+		throw new Error("--repo=<owner>/<name> is required: the GitHub repository that holds this installation's pipeline")
 	}
 	if (!REPO_PATTERN.test(repo)) {
 		throw new Error(`\`${repo}\` is not a <owner>/<name> repository`)
 	}
 	return repo
-}
-
-/** A credential, with the one message that says why there is no flag for it. */
-const credential = (env: CommandEnv, variable: string, what: string): string => {
-	const value = readEnv(env, variable)
-	if (value === undefined) {
-		throw new Error(`${variable} is required: ${what}. It has no flag — a credential on a command line lands in logs and shell history`)
-	}
-	return value
 }
 
 /** Parse the command's arguments and environment into the one input `runInit` takes. */
@@ -131,17 +124,17 @@ export const parseInitArgs = (argv: readonly string[], env: CommandEnv, cwd: str
 	const apiBaseUrl = readEnv(env, 'FABRIKA_ZEROPS_API_URL')
 	return {
 		installation,
-		repo: readRepo(argv, installation),
+		repo: readRepo(argv),
 		checkoutDir: sidecarCheckoutDir(readFlag(argv, CHECKOUT_FLAG), defaultCheckoutName(installation), cwd),
 		fabrikaRef: assertPinnedTag(requiredSetting(setting(argv, env, '--tag', 'FABRIKA_PLATFORM_TAG'), '--tag', 'FABRIKA_PLATFORM_TAG')),
 		projectId: requiredSetting(setting(argv, env, '--project-id', 'FABRIKA_ZEROPS_PROJECT_ID'), '--project-id', 'FABRIKA_ZEROPS_PROJECT_ID'),
 		environmentName: checkedEnvironmentName(setting(argv, env, '--env', 'FABRIKA_PLATFORM_ENVIRONMENT') ?? installation),
-		accessToken: credential(
+		accessToken: requiredCredential(
 			env,
 			'FABRIKA_ZEROPS_ACCESS_TOKEN',
 			'the Zerops INTEGRATION token `platform install` minted, from its secrets file',
 		),
-		provisioningKey: credential(env, 'FABRIKA_IAM_PROVISIONING_KEY', 'the px_ key from the secrets file `platform install` wrote'),
+		provisioningKey: requiredCredential(env, 'FABRIKA_IAM_PROVISIONING_KEY', 'the px_ key from the secrets file `platform install` wrote'),
 		unattended: argv.includes(UNATTENDED_FLAG),
 		...(hosts === undefined ? {} : { hosts }),
 		...(apiBaseUrl === undefined ? {} : { apiBaseUrl }),

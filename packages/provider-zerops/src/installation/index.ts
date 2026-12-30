@@ -54,18 +54,19 @@ what to ask the human for, and the traps this text cannot show.
 Commands:
   fabrika platform guide   --provider=zerops
   fabrika platform install --provider=zerops [options]
-  fabrika platform init    --provider=zerops <installation> --tag=<tag> --project-id=<id> [options]
-  fabrika platform plan    --provider=zerops
-  fabrika platform deploy  --provider=zerops [options]
   fabrika platform admin   --provider=zerops --email=<address> --iam-host=<host> [--scheme=<http|https>] [${REISSUE_FLAG}]
+  fabrika platform init    --provider=zerops <installation> --repo=<owner>/<name> --tag=<tag> --project-id=<id> [options]
+  fabrika platform deploy  --provider=zerops [options]
   fabrika platform upgrade --provider=zerops --to=<tag> [<installation>] [--sidecar=<path>|<owner>/<name>] [${UPGRADE_DRY_RUN_FLAG}]
+  fabrika platform plan    --provider=zerops
 
-\`install\` CREATES an installation in a project you created empty; \`init\` and \`deploy\` UPDATE AN
-INSTALLATION THAT ALREADY EXISTS. Run them in that order: install generates the provisioning key that
-init then writes into the operator's GitHub Environment. \`admin\` comes LAST, once the installation is
-serving: it admits the first human, and nothing before it can sign in. \`upgrade\` is the one you run
-again and again afterwards: it moves the sidecar's pin to a newer published release and follows the
-deploy that push triggers.
+A first bring-up runs \`install\`, \`admin\`, \`init\`, in that order.
+\`install\` CREATES an installation in a project you created empty (or in one it creates, with
+\`--create-project\`) and generates its credentials. \`admin\` needs the installation serving and admits the
+first human: nobody can sign in before it. \`init\` creates the repository whose workflow runs \`deploy\`, and copies the installation's credentials
+into its GitHub Environment. \`init\` and \`deploy\` UPDATE AN
+INSTALLATION THAT ALREADY EXISTS. \`upgrade\` is the one you run again and again afterwards: it moves the
+sidecar's pin to a newer published release and follows the deploy that push triggers.
 
 ── platform install ──────────────────────────────────────────────────────────────────────────────
 
@@ -172,13 +173,13 @@ If an older init left an owner-only local recovery file, this release does not o
 ADR-0029 there is nothing left to adopt it into: connect a new source in Control and delete the old
 file afterwards.
 
-  <installation>                    names this installation: the GitHub Environment, the default
-                                    repository \`contember/fabrika-zerops-<installation>\`, and the
-                                    local checkout directory
+  <installation>                    names this installation: the GitHub Environment and the local
+                                    checkout directory
 
 Options (a flag beats the environment variable beside it):
 
-  --repo=<owner>/<name>                                             a different sidecar repository
+  --repo=<owner>/<name>                                             required; the sidecar's GitHub repository, created
+                                                                    private when it does not exist
   --checkout=<dir>                                                  the sidecar's local checkout, default
                                                                     ./fabrika-zerops-<installation>; refused
                                                                     inside another git repository

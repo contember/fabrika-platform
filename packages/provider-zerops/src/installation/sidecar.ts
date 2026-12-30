@@ -71,7 +71,7 @@ const sidecarWorkflowSchema = z.object({ jobs: z.object({ deploy: z.object({ env
  * Environment deploys with no credentials.
  */
 export const readSidecarWorkflowInstallation = async (dir: string): Promise<string> => {
-	const regenerate = 'run `fabrika platform init --provider=zerops <installation>` to regenerate it'
+	const regenerate = 'run `fabrika platform init --provider=zerops <installation>` with its --repo, --tag and --project-id to regenerate it'
 	const file = Bun.file(resolve(dir, SIDECAR_WORKFLOW_PATH))
 	if (!(await file.exists())) {
 		throw new Error(`${dir} has no ${SIDECAR_WORKFLOW_PATH} — ${regenerate}`)
@@ -125,13 +125,6 @@ export const readPinnedTag = async (dir: string): Promise<string> => {
 	const file = Bun.file(resolve(dir, FABRIKA_REF_FILE))
 	return (await file.exists()) ? (await file.text()).trim() : ''
 }
-
-/**
- * The default sidecar repository for an installation, following the predecessor's `vozka-platform-<account>`
- * precedent: named so its relation to the installation is obvious. A parameter, never a constant — one
- * operator's installations are not another's.
- */
-export const defaultSidecarRepo = (installation: string): string => `contember/fabrika-zerops-${installation}`
 
 /** Where the sidecar is checked out locally: `./fabrika-zerops-<installation>` under the cwd. */
 /** The sidecar checkout's directory name when `--checkout` is not given; `init` creates it and `upgrade` reads it. */

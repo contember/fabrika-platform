@@ -20,6 +20,7 @@ import {
 	readEnv,
 	readFlag,
 	refuseMcpClientsVariable,
+	requiredCredential,
 	requiredSetting,
 	setting,
 } from '@fabrika/installation-init'
@@ -147,12 +148,12 @@ export const parsePlatformDeployArgs = (
 	return {
 		project: readProject(argv, env),
 		// A dry run reads, and reading still needs a token; it is the one credential it cannot do without.
-		accessToken: requiredSetting(readEnv(env, 'FABRIKA_ZEROPS_ACCESS_TOKEN'), '(no flag)', 'FABRIKA_ZEROPS_ACCESS_TOKEN'),
+		accessToken: requiredCredential(env, 'FABRIKA_ZEROPS_ACCESS_TOKEN', 'a Zerops access token that can deploy this project'),
 		environment: requiredSetting(setting(argv, env, '--env', 'FABRIKA_PLATFORM_ENVIRONMENT'), '--env', 'FABRIKA_PLATFORM_ENVIRONMENT'),
 		// Not required for a dry run: it authenticates a write this mode never makes.
 		iamAdminKey: dryRun
 			? readEnv(env, 'FABRIKA_IAM_PROVISIONING_KEY') ?? ''
-			: requiredSetting(readEnv(env, 'FABRIKA_IAM_PROVISIONING_KEY'), '(no flag)', 'FABRIKA_IAM_PROVISIONING_KEY'),
+			: requiredCredential(env, 'FABRIKA_IAM_PROVISIONING_KEY', 'the px_ key from the secrets file `platform install` wrote'),
 		scheme,
 		plainVariables: parsePlainVariables(setting(argv, env, '--plain-variables', 'FABRIKA_PLATFORM_PLAIN_VARIABLES'), PLATFORM_DEPLOY_ORDER),
 		dryRun,

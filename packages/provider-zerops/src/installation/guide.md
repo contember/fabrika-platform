@@ -1,6 +1,6 @@
 # Installing fabrika on Zerops — the operator's guide
 
-From an empty Zerops account to a serving application. This guide ships with the CLI, so it matches the
+From an empty Zerops account to a serving application with invited people. This guide ships with the CLI, so it matches the
 release you run. It gives the order and the traps. Each command's flags are in its own help, and that text
 is authoritative:
 
@@ -23,15 +23,21 @@ message that names the flag or the variable to set. Read the message: it names t
 | A `gh` login allowed to create a repository in the organization that owns it             | step 3     |
 | The administrator's e-mail address, and the human to open the enrollment URL             | step 2     |
 | For a PRIVATE application repository: the GitHub App connected in the console            | step 5     |
-| The fabrika release tag to install, for example `v0.4.3` (a branch is refused)           | steps 1, 3 |
+| The fabrika release tag to install: the newest release (step 0); a branch is refused     | steps 0, 3 |
 | The five decisions below                                                                 | steps 1, 5 |
 | Single sign-on only: the identity provider's issuer, client id and secret, and its admin | steps 1, 2 |
 
 The identity provider's admin is whoever can register the redirect URI that step 1 prints at its end; single sign-on
 fails until it is registered.
 
+The personal token comes from the Zerops GUI, Settings → Access Tokens Management
+([app.zerops.io/settings/token-management](https://app.zerops.io/settings/token-management)). It has the person's full
+access and is shown once: the human saves it into a `0600` file.
+
 Every namespace is a Zerops project of its own, so the first one fails with `clientProjectCountLimitExceededTopUp`
-on an unverified account (observed 2026-10-15).
+on an unverified account (observed 2026-10-15). Zerops' documentation allows such an account two projects; count one for
+the installation and one for each namespace, so `stage` and `prod` make three. Only a real top-up lifts the limit, not a
+promotional credit. Its smallest amount is in [Zerops' billing docs](https://docs.zerops.io/billing/overview).
 
 Also needed on the machine: [Bun](https://bun.sh) ≥ 1.3, `git`, `gh`, `curl` and `jq`.
 
@@ -134,7 +140,10 @@ cd fabrika-platform && bun install --frozen-lockfile
 In this guide, `fabrika` means `bun <clone>/packages/cli/src/index.ts`. Do not edit the clone: a dirty
 checkout is refused, and a local commit is not on GitHub, so namespaces cannot fetch it.
 
-Install a released tag, not a branch. Every application build fetches `@fabrika/check` at the version of the
+Install a released tag, not a branch: the one marked Latest at
+[github.com/contember/fabrika-platform/releases](https://github.com/contember/fabrika-platform/releases), unless you
+were given another. A tag with a suffix, such as `-dev.7`, is a prerelease. Read this guide from the clone at that tag:
+the one on `main` may describe what is not released yet. Every application build fetches `@fabrika/check` at the version of the
 checkout, so `install` and `deploy` refuse a checkout whose version npm does not have yet: `this checkout is
 version X, which is not published yet`. A `main` between a release's version bump and its publish is such a
 checkout.
@@ -145,7 +154,7 @@ checkout.
 export FABRIKA_ZEROPS_ACCESS_TOKEN="$(cat <personal token file>)"
 curl -s -H "Authorization: Bearer $FABRIKA_ZEROPS_ACCESS_TOKEN" \
   https://api.app-prg1.zerops.io/api/rest/public/user/info | jq '{email, clients: [.clientUserList[] | {clientId, name: .client.accountName, role: .roleCode}]}'
-fabrika platform install --provider=zerops --create-project --client-id=<clientId> --env=<name> --tier=<light|standard> \
+fabrika platform install --provider=zerops --create-project --client-id=<clientId> --env=<installation env> --tier=<light|standard> \
   --secrets-file=<path outside the clone> --source-dir=. --yes > install.log 2>&1
 ```
 
@@ -156,7 +165,10 @@ fabrika platform install --provider=zerops --create-project --client-id=<clientI
 - Run it from the clone root. It runs for many minutes: it imports the tier's services, builds the proxy
   once to learn the public hosts, then deploys everything.
 - `--yes` is required when stdin is not a terminal.
-- `--secrets-file` names a NEW file outside the clone, for example `~/fabrika-<env>.secrets.env`. An existing
+- `--env` names the INSTALLATION, for example after your organization. Its Zerops project is
+  `fabrika-<installation env>`, and step 3 takes the same name. It is not an environment of your applications:
+  those get their own names in step 5, and one installation serves both `stage` and `prod`. `local` is refused.
+- `--secrets-file` names a NEW file outside the clone, for example `~/fabrika-<installation env>.secrets.env`. An existing
   file is refused. The log prints no credential.
 - The project id is printed BEFORE the long wait. If the run is interrupted, re-run with
   `--project-id=<id>` instead of `--create-project`.
@@ -218,11 +230,13 @@ one too. Otherwise pass `--checkout=<dir>` outside one:
 ```bash
 ( set -a && . <secrets file> && set +a && \
   fabrika platform init --provider=zerops <installation> --repo=<owner>/<name> --tag=<tag> \
-  --project-id=<project id> --env=<name from step 1> --yes < /dev/null )
+  --project-id=<project id> --env=<installation env> --yes < /dev/null )
 ```
 
-- Without `--repo` the repository is `contember/fabrika-zerops-<installation>`. Pass `--repo` for any
-  other organization.
+- `<installation>` names the installation on GitHub's side: the repository's GitHub Environment and the local
+  checkout, `fabrika-zerops-<installation>`. The installation env from step 1 is a good name for it.
+- `--repo` is required: the repository in your own organization or account that `init` creates, private, when it does
+  not exist. `<owner>/fabrika-zerops-<installation>` is the usual name.
 - Keep the local checkout path. `platform upgrade` needs it later (`--sidecar=<dir>`).
 - `--tag` is written only into a NEW sidecar. An existing one keeps its `fabrika.ref`. When that pins another
   tag, `init` writes the GitHub Environment and then refuses to trigger the run, which would deploy the other
@@ -238,10 +252,10 @@ gh run watch <run id> --repo <owner>/<name> --exit-status              # returns
 ## Step 4. Mint a machine key for `fabrika control`
 
 ```bash
-( umask 077 && set -a && . <secrets file> && set +a && FABRIKA_IAM_RPC_URL=https://<IAM host> \
+( umask 077 && mkdir -p ~/.fabrika && set -a && . <secrets file> && set +a && FABRIKA_IAM_RPC_URL=https://<IAM host> \
   fabrika control key issue --label=<name> --permissions=app.manage,namespace.manage,deploy.trigger,deploy.read \
-  --expires-in=2592000 > control.key )
-wc -c control.key && ls -l control.key
+  --expires-in=2592000 > ~/.fabrika/control.key )
+wc -c ~/.fabrika/control.key && ls -l ~/.fabrika/control.key
 ```
 
 The secrets file supplies `FABRIKA_IAM_RPC_KEY` and `FABRIKA_IAM_PROVISIONING_KEY`.
@@ -249,15 +263,20 @@ The secrets file supplies `FABRIKA_IAM_RPC_KEY` and `FABRIKA_IAM_PROVISIONING_KE
 - stdout carries the key and nothing else; the credential id goes to stderr. Keep the redirect inside the
   `umask 077` subshell: `control.key` is then created with mode `0600` (`-rw-------`). Outside it, the file
   is readable by other users.
+- Keep the key at this fixed path, outside every repository. The commands of step 5 run in the application's
+  repository, and a key file there is one `git add` away from GitHub. If your home directory is itself under version
+  control, make sure `~/.fabrika` is ignored there.
 - `FABRIKA_IAM_RPC_URL` is IAM's PUBLIC `https://` origin. The private `http://iam:3000` answers only inside
   the Zerops project.
 - A key expires after at most 30 days. Mint a new one when it does.
+- This key cannot set an application's secrets. If your application declares any, a person sets their values in the
+  console, or you add `secret.manage` to `--permissions` for `control apps secrets put`.
 
 For every `fabrika control` command from here on:
 
 ```bash
 export FABRIKA_CONTROL_URL=https://<console host>
-FABRIKA_CONTROL_KEY="$(cat control.key)" fabrika control apps list
+FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/control.key)" fabrika control apps list
 ```
 
 **Check.** On a fresh installation `apps list` prints `no applications registered yet` (on stderr) and
@@ -269,6 +288,17 @@ The example is [`contember/fabrika-example-zerops`](https://github.com/contember
 Its `fabrika.config.ts` places the app with its own database (`mid` preset), and `fabrika.cheap.config.ts`
 places it on the namespace's shared PostgreSQL (`cheap` preset). Use the config that matches the preset.
 
+**An application of your own** starts from that example, or from nothing with `packages/app/skill/references/start.md`
+in the fabrika clone; `app-setup.md` beside it lists the files a repository needs. To see it before any deploy, run
+`bun run build:web` when it has a web part, then `bunx fabrika app dev`: it serves the application on
+`http://127.0.0.1:3000`, and `/__fabrika/dev` picks who you are. An application with a database needs a local PostgreSQL,
+named in `FABRIKA_TEST_POSTGRES_URL`.
+
+**Start on `stage`.** `<env>` below is the APPLICATION's environment, a name of its own: it need not be the
+installation's from step 1, but the namespace and the application must use the same one. Use `stage` for the first
+deploy. On an environment named `prod` a key can neither register an application nor deploy one without a person's
+approval, so production comes last, in "Go to production" below.
+
 **Repository access decides how you register** (step 5.2). Check it first:
 `curl -s -o /dev/null -w '%{http_code}\n' https://api.github.com/repos/<owner>/<name>`.
 
@@ -279,8 +309,8 @@ places it on the namespace's shared PostgreSQL (`cheap` preset). Use the config 
   Source, a browser flow), then register without `--installation-id`.
 
 **Use the installation's release in the application.** The application's `@fabrika/*` packages, the CLI
-among them, must be exactly the version of the tag you installed: for `v0.4.3`, `0.4.3`, not a range such as
-`^0.4.3`, which resolves a later patch. Another version can build a manifest this installation's control
+among them, must be exactly the version of the tag you installed: for `v1.2.3`, `1.2.3`, not a range such as
+`^1.2.3`, which resolves a later patch. Another version can build a manifest this installation's control
 refuses or reads differently. The example's `main` pins the latest release; for an older installation, from
 the fabrika clone of step 0, run `bun scripts/release.ts example-pin <application checkout> --tag=<tag>`. It
 pins every `@fabrika/*` package exactly and commits nothing. Run `bun install` in the application repository,
@@ -302,16 +332,17 @@ read the lockfile and name the one to use. A deploy checks the committed `bun.lo
 
 1. **Create a namespace** with the preset and core package the human chose (see Decisions). Without a
    custom domain bound to its proxy, pass `--public-access=zerops-subdomain`; the default is
-   `custom-domain`, which serves no host until you bind one.
+   `custom-domain`, which serves no host until you bind one ("Bind a custom domain to an application" below).
+   The access mode is fixed once the namespace exists.
 
    ```bash
-   fabrika control namespaces plan   --namespace=<id> --env=<name> --preset=<cheap|mid|full> --public-access=zerops-subdomain
-   fabrika control namespaces create --namespace=<id> --env=<name> --preset=<cheap|mid|full> --public-access=zerops-subdomain
+   fabrika control namespaces plan   --namespace=<id> --env=<env> --preset=<cheap|mid|full> --public-access=zerops-subdomain
+   fabrika control namespaces create --namespace=<id> --env=<env> --preset=<cheap|mid|full> --public-access=zerops-subdomain
    fabrika control namespaces get    --namespace=<id>
    ```
 
    The namespace's Zerops project is `fabrika-<env>-<namespace id>`, beside the installation's
-   `fabrika-<env>`. Pass `--project=<name>` for another name; it cannot change after `create`.
+   `fabrika-<installation env>`. Pass `--project=<name>` for another name; it cannot change after `create`.
 
    `create` returns while the state is `pending`. Provisioning takes several minutes. Poll `get` every
    30 seconds until it is `ready`.
@@ -334,9 +365,9 @@ read the lockfile and name the one to use. A deploy checks the committed `bun.lo
 
    ```bash
    bun install
-   bunx fabrika app build --env=<name>                          # cheap: add --config=fabrika.cheap.config.ts
-   FABRIKA_CONTROL_KEY="$(cat control.key)" bunx fabrika control register --provider=zerops --app=<id> \
-     --repo=https://github.com/<owner>/<name> --env=<name> --manifest=fabrika.manifest.json \
+   bunx fabrika app build --env=<env>                           # cheap: add --config=fabrika.cheap.config.ts
+   FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/control.key)" bunx fabrika control register --provider=zerops --app=<id> \
+     --repo=https://github.com/<owner>/<name> --env=<env> --manifest=fabrika.manifest.json \
      --namespace=<namespace id> --domain=<free host> --installation-id=none
    ```
 
@@ -352,11 +383,11 @@ read the lockfile and name the one to use. A deploy checks the committed `bun.lo
      `control apps environments put` with the same placement flags. `put` derives no public origin.
    - `prod` is protected from the start, and so is an environment that was protected when it was deleted. There a
      key is not a person: `register` with a domain, a trigger ref or a public origin (a namespace host sets one)
-     answers 403, so a person registers that environment in the console. Once it exists, a key's
-     `control apps environments put` or `control apps secrets put` that changes something is not made: the command
-     prints the approval request's link (and a secret's fingerprint) and exits 75. Hand the link to a person, who
-     approves it in the console or makes the change there; `--wait` follows the request until it is decided. A put
-     that changes nothing applies at once.
+     answers 403, and an application on Zerops always needs a domain. So register `stage` first and add `prod` as in
+     "Go to production" below. A key's `control apps environments put` or `control apps secrets put` that changes
+     something in a protected environment is not made: the command prints the approval request's link (and a
+     secret's fingerprint) and exits 75. Hand the link to a person, who approves it in the console or makes the
+     change there; `--wait` follows the request until it is decided. A put that changes nothing applies at once.
    - Without `--trigger-ref` the environment deploys only on `control deploy`. With it, a push deploys it:
      `--trigger-ref=deploy/prod` is a branch, stored as `refs/heads/deploy/prod`. A tag needs the full form,
      `--trigger-ref=refs/tags/v1.2.0`, or a glob, `--trigger-ref='refs/tags/v*'` (quote it for the shell). A push
@@ -366,9 +397,9 @@ read the lockfile and name the one to use. A deploy checks the committed `bun.lo
 3. **Deploy and follow it.**
 
    ```bash
-   FABRIKA_CONTROL_KEY="$(cat control.key)" bunx fabrika control deploy --app=<id> --env=<name>
-   FABRIKA_CONTROL_KEY="$(cat control.key)" bunx fabrika control runs list --app=<id>
-   FABRIKA_CONTROL_KEY="$(cat control.key)" bunx fabrika control runs log --run=<run id>
+   FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/control.key)" bunx fabrika control deploy --app=<id> --env=<env>
+   FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/control.key)" bunx fabrika control runs list --app=<id>
+   FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/control.key)" bunx fabrika control runs log --run=<run id>
    ```
 
    A failed run's log ends with `deploy failed: <reason>`. For example, `source resolve failed
@@ -387,25 +418,71 @@ read the lockfile and name the one to use. A deploy checks the committed `bun.lo
      deploy the ref that has it), and deploy again. Do not rebuild the manifest from the older commit: that
      drops the change, and the next deploy succeeds without it.
    - The commit is newer: `zerops.yaml` changed (its `build.base`, say) after the manifest was built. From a
-     checkout of that commit, rebuild the manifest (`fabrika app build --env=<name>`, plus `--config` if the
+     checkout of that commit, rebuild the manifest (`fabrika app build --env=<env>`, plus `--config` if the
      app uses another config), send it with `control apps environments put`, and deploy again.
 
    The log line prints the `put` command with the environment's stored domain and trigger ref: `put` clears
    either one when the flag is left out. On a protected environment that `put` with a key exits 75 with the
    approval request's link (step 2); deploy again once a person has approved it.
 
-   On an environment named `prod`, a change that widens access waits for a person to approve it in the
-   console before it deploys.
-
 4. **Give the administrator a role in the application.** The step 2 grant administers the installation; it
    holds none of the application's actions, so the application answers `forbidden` to the administrator.
    No `fabrika` command grants an application role. The human does it in the console: Access → Users → the
-   administrator → Add grant. Pick the application `<id>@<env>` (the example: `notes@<env>`), Named role / policy,
-   a role the application declares (the example's `editor` reads, writes and deletes notes), the global scope,
-   and Add grant. It takes effect at the next sign-in.
+   administrator → Add access. Pick the application `<id>@<env>` (the example: `notes@<env>`) and a role it
+   declares (the example's `editor` reads, writes and deletes notes). The scope is global unless "Advanced
+   options" narrows it. It takes effect at the next sign-in.
+
+5. **Invite the other people.** Also in the console, by the administrator:
+
+   - Access → Users → Invite user. Enter the e-mail address, tick "Also grant a role now", and pick the
+     application and the role as above. A role held in one workspace or team asks for its values. For a person from
+     outside the organization tick "External person, from outside the organization" too: they can hold only a role
+     the application declares `external`, and they never sign in with the organization's single sign-on. They need
+     passwords or sign-in by e-mail turned on.
+   - With passwords, open the person's Sign-in tab and create a setup link. With a mail provider the console
+     e-mails it. Without one it shows the link ONCE, with its expiry: the link is a credential, so hand it to
+     that person only, over a channel you trust. With single sign-on alone there is no link: a person of the
+     organization signs in with the invited address.
 
 **Check.** The run ends `succeeded`. `https://<host>/healthz` answers 200, and `/` redirects to the IAM
-sign-in. A green run proves only that Zerops accepted the build: have the human sign in and use the app.
+sign-in. A green run proves only that Zerops accepted the build: have the human sign in and use the app, and
+have one invited person do the same.
+
+### Go to production
+
+An environment named `prod` is protected from the start: a key asks, and a person holding `access.approve` in the
+console decides. The step 2 administrator holds it. Do this once the application runs on `stage`:
+
+1. **Create a second namespace** with `--env=prod` (step 5.1). A namespace serves one environment name, so `prod`
+   cannot share the one of `stage`. For a domain of its own, create it with `--public-access=custom-domain` and
+   bind the domain first ("Bind a custom domain to an application" below).
+2. **Ask for the environment.** The application exists, so this is `put`, not `register`, which answers a key 403
+   for `prod`. `put` derives no public origin, so name it:
+
+   ```bash
+   bunx fabrika app build --env=prod                            # cheap: add --config=fabrika.cheap.config.ts
+   FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/control.key)" bunx fabrika control apps environments put --provider=zerops \
+     --app=<id> --env=prod --manifest=fabrika.manifest.json --namespace=<prod namespace id> \
+     --domain=<host> --public-origin=https://<host>
+   ```
+
+   It prints the approval request's link and exits 75. Nothing exists yet: hand the link to the person, who approves
+   it in the console. A request expires after 24 hours unless the environment sets another time; then run the
+   command again.
+3. **Deploy one commit.** On a protected environment a key must name the commit by its full SHA. The commit must be
+   merged into the environment's trigger ref, or into the repository's default branch when it has none, and pushed.
+   On that branch:
+
+   ```bash
+   git rev-parse HEAD                                           # the 40-character SHA
+   FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/control.key)" bunx fabrika control deploy --app=<id> --env=prod --ref=<SHA>
+   ```
+
+   The run stops at `awaiting_approval` and the command prints a link again, because a deploy that a key starts is
+   itself a request. Without `--ref`, or with a branch name, it is refused with 400. The first deploy waits for a person whoever starts it: its health
+   endpoint answers anyone, and opening something to anyone needs approval on a protected environment. Later deploys
+   that a push starts wait only when they change access in a way the environment holds for a person.
+4. **Give people their roles again**, for `<id>@prod` (steps 5.4 and 5.5). A role on `stage` gives nothing on `prod`.
 
 ## Step 6. Upgrade later
 
@@ -443,6 +520,33 @@ Invalidate build cache); the next deploy of each builds clean. The platform `pro
 deploy no `node_modules`, so only their build cache would shrink; invalidating it is optional and costs one full
 build of Caddy.
 
+## Bind a custom domain to an application
+
+A `*.zerops.app` host is for evaluation: Zerops calls its subdomains unsuitable for production. A production
+application gets a domain of its own. Fabrika does not bind it. The human does, in the Zerops GUI and at the DNS
+provider. Zerops describes the screens in
+[its public access guide](https://docs.zerops.io/references/networking/public-access).
+
+1. **Create the namespace with `--public-access=custom-domain`** (the default). The access mode cannot change after
+   `create`, so an application on a `zerops-subdomain` namespace moves by registering an environment in a new
+   namespace.
+2. **Bind the domain** in the NAMESPACE's Zerops project (`fabrika-<env>-<namespace id>`), under the project's public
+   access settings: a new domain access through the HTTP balancer, with SSL on, path `/`, to the service `proxy` on
+   port `8080`. Bind it to no other service: the proxy is the only one that enforces who may call what. 8081 is its
+   health port and is never published.
+3. **Point DNS at it**, with no CDN or proxy in front. On the shared IPv4 the domain needs BOTH records, or routing
+   fails without an error: `A` to the shared address the GUI shows and `AAAA` to the project's IPv6. Zerops advises a
+   dedicated IPv4 for production, which it bills separately. The certificate issues over HTTP, so only once DNS leads
+   there.
+4. **Tell fabrika.** Register the environment with `--domain=<domain> --public-origin=https://<domain>` (step 5.2, or
+   "Go to production" for `prod`). The namespace cannot list such a domain, so without `--public-origin` sign-in fails.
+   Then deploy.
+
+**Check.** `https://<domain>/healthz` answers 200 with a valid certificate, and signing in returns to `https://<domain>`.
+
+One application domain on a namespace's proxy is confirmed on a production installation. Not confirmed yet: a second
+custom domain on the same proxy, and custom domains for the platform's own hosts (IAM, console, Operations).
+
 ## Copy the databases outside the account
 
 Zerops keeps every backup inside the installation's own Zerops account: losing the account, or a mistake in it, loses
@@ -453,8 +557,8 @@ this procedure does not copy it.
 **1. Mint a key that can do nothing else.** Run it like Step 4, with only `data.dump`:
 
 ```bash
-( umask 077 && set -a && . <secrets file> && set +a && FABRIKA_IAM_RPC_URL=https://<IAM host> \
-  fabrika control key issue --label=off-account-copy --permissions=data.dump --expires-in=2592000 > dump.key )
+( umask 077 && mkdir -p ~/.fabrika && set -a && . <secrets file> && set +a && FABRIKA_IAM_RPC_URL=https://<IAM host> \
+  fabrika control key issue --label=off-account-copy --permissions=data.dump --expires-in=2592000 > ~/.fabrika/dump.key )
 ```
 
 `data.dump` is granted on the whole installation: a key holding it downloads every database, IAM's users and
@@ -462,13 +566,14 @@ Control's vault rows included. It reads nothing else, and changes nothing but th
 log as `data.dump`. A key expires after 30 days, so mint the next one before then. No `auth device` preset carries
 the action.
 
-**2. Download.** One file per database, never overwritten, mode `0600`:
+**2. Download**, in a directory outside every repository: the files land where you run it. One file per database, never
+overwritten, mode `0600`:
 
 ```bash
 export FABRIKA_CONTROL_URL=https://<console host>
-FABRIKA_CONTROL_KEY="$(cat dump.key)" fabrika control dump --store=db --out=db-<date>.zip
-FABRIKA_CONTROL_KEY="$(cat dump.key)" fabrika control dump --store=operationsdb --out=operationsdb-<date>.zip
-FABRIKA_CONTROL_KEY="$(cat dump.key)" fabrika control dump --app=<id> --env=<env> --out=<id>-<env>-<date>.zip
+FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/dump.key)" fabrika control dump --store=db --out=db-<date>.zip
+FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/dump.key)" fabrika control dump --store=operationsdb --out=operationsdb-<date>.zip
+FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/dump.key)" fabrika control dump --app=<id> --env=<env> --out=<id>-<env>-<date>.zip
 ```
 
 - Without `--fresh` it downloads the newest backup Zerops stored. `--fresh` takes a new one first, which is right
@@ -490,7 +595,7 @@ scheduled workflow in a repository of its own (not the sidecar, whose Environmen
 set -eu
 umask 077
 export FABRIKA_CONTROL_URL=https://<console host>
-FABRIKA_CONTROL_KEY="$(cat dump.key)"
+FABRIKA_CONTROL_KEY="$(cat ~/.fabrika/dump.key)"
 export FABRIKA_CONTROL_KEY
 day=$(date -u +%Y-%m-%d)
 dir=$(mktemp -d)

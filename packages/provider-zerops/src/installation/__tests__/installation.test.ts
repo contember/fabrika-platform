@@ -4,6 +4,8 @@ import { installationCli } from '..'
 describe('Zerops installation capability', () => {
 	test('offers install, init, plan, deploy, admin, upgrade and guide — and only ONE of them creates an installation', () => {
 		expect(installationCli.commands).toEqual(['install', 'init', 'plan', 'deploy', 'admin', 'upgrade', 'guide'])
+		// The order of the guide's steps 1 to 3.
+		expect(installationCli.usage).toContain('A first bring-up runs `install`, `admin`, `init`, in that order.')
 		expect(installationCli.usage).toContain('UPDATE AN\nINSTALLATION THAT ALREADY EXISTS')
 		expect(installationCli.usage).toContain('`install` CREATES an installation in a project you created empty')
 	})
