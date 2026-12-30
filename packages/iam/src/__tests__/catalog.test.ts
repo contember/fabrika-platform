@@ -20,6 +20,8 @@ const FAILURES: readonly AuthFailure[] = [
 	{ kind: 'login_not_received' },
 	{ kind: 'logout_unavailable' },
 	{ kind: 'oidc_invalid_state' },
+	{ kind: 'oidc_provider_refused' },
+	{ kind: 'oidc_provider_unavailable' },
 	{ kind: 'oidc_exchange_failed' },
 	{ kind: 'oidc_invalid_id_token' },
 	{ kind: 'not_admitted' },

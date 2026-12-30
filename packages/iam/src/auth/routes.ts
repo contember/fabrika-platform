@@ -64,7 +64,7 @@ export async function handleAuth(
 		return request.method === 'POST' ? handleAccountChoice(request, services, requestId, client) : methodNotAllowed()
 	}
 	if (url.pathname === '/auth/oidc/start') {
-		return request.method === 'GET' ? handleOidcStart(request, services, env) : methodNotAllowed()
+		return request.method === 'GET' ? handleOidcStart(request, services, env, requestId) : methodNotAllowed()
 	}
 	const emailSignIn = handleEmailSignIn(url.pathname, { request, services, env, ctx, clientAddress, requestId, client })
 	if (emailSignIn !== null) return emailSignIn
