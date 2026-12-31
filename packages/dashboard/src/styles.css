@@ -5671,10 +5671,12 @@ span.agent-text::after {
 	color: var(--ink-3);
 }
 
+/* Its spaces and line breaks show as they are: a person approves a value only as they see it. */
 .agent-text {
 	padding: 0 3px;
 	border-radius: var(--r-0);
 	background: var(--wash-run);
+	white-space: break-spaces;
 	overflow-wrap: anywhere;
 	box-decoration-break: clone;
 	-webkit-box-decoration-break: clone;

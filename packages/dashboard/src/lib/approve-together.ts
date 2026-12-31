@@ -58,7 +58,7 @@ export function whyNotTicked(request: ApprovalRequestDto, view: TogetherView): s
 }
 
 /** Whether a newer request of the same target waits, a delete included, or was carried out from this page. */
-function replaced(request: ApprovalRequestDto, view: TogetherView): boolean {
+export function replaced(request: ApprovalRequestDto, view: Pick<TogetherView, 'pending' | 'results' | 'now'>): boolean {
 	const waits = view.pending.some((other) => other.deadline > view.now && replaces(other, request))
 	return waits || [...view.results.values()].some((result) => result.request.state === 'executed' && replaces(result.request, request))
 }
@@ -79,8 +79,35 @@ export type Ticks = ReadonlyMap<string, ApprovalRequestDto>
 /** The ticked requests that may still be ticked and are the ones shown when they were; what a press sends. */
 export function tickedRequests(ticks: Ticks, view: TogetherView): ApprovalRequestDto[] {
 	return view.pending
-		.filter((request) => ticks.get(request.id)?.inputDigest === request.inputDigest && whyNotTicked(request, view) === null)
+		.filter((request) => {
+			const shown = ticks.get(request.id)
+			return shown?.inputDigest === request.inputDigest && sameApproval(shown, request) && whyNotTicked(request, view) === null
+		})
 		.sort(byAge)
+}
+
+/**
+ * The ticked requests another person approved since. An approval that would have been the first of two now carries the
+ * change out, so the tick no longer counts until the person ticks it again.
+ */
+export function approvedSinceTicked(ticks: Ticks, view: TogetherView): ApprovalRequestDto[] {
+	return view.pending.filter((request) => {
+		const shown = ticks.get(request.id)
+		return shown !== undefined && !sameApproval(shown, request) && whyNotTicked(request, view) === null
+	})
+}
+
+function sameApproval(a: ApprovalRequestDto, b: ApprovalRequestDto): boolean {
+	return a.partialApproval?.principalId === b.partialApproval?.principalId
+}
+
+/**
+ * A listed request as Control last answered it: a press may have read a first approval that the list does not hold yet.
+ * While a request waits, a first approval is only ever added, so the copy that has one is the newer.
+ */
+export function latest(listed: ApprovalRequestDto, result: ItemResult | undefined): ApprovalRequestDto {
+	const read = result?.request
+	return read?.state === 'pending' && read.partialApproval !== undefined && listed.partialApproval === undefined ? read : listed
 }
 
 /** How one request of a press ended, as Control last answered it. */
@@ -94,16 +121,17 @@ export interface ItemResult {
 
 /**
  * Where a request stands after a press, read from its state: a call that succeeds may still have changed nothing
- * (`stale`), or have recorded only the first of two approvals.
+ * (`stale`), or have recorded only the first of two approvals. `second` is the reader's own first approval; after another
+ * person's it still `waits` for the reader, `me`.
  */
 export type Standing = 'done' | 'waits' | 'second' | 'following' | 'closed'
 
-export function standing({ request }: ItemResult): Standing {
+export function standing({ request }: ItemResult, me: string | null): Standing {
 	switch (request.state) {
 		case 'executed':
 			return 'done'
 		case 'pending':
-			return request.partialApproval === undefined ? 'waits' : 'second'
+			return me !== null && request.partialApproval?.principalId === me ? 'second' : 'waits'
 		case 'approved':
 		case 'executing':
 		case 'unknown':
@@ -138,7 +166,7 @@ export async function approveInTurn(
 			const refused = cause instanceof RpcError && cause.httpStatus !== undefined && cause.httpStatus >= 400 && cause.httpStatus < 500
 			report(await readBack(request, port, refused ? cause.message : 'No answer came, so it may not have been approved.'))
 			if (refused && cause.httpStatus !== 401) continue
-			for (const unsent of requests.slice(index + 1)) report({ request: unsent, problem: 'It was not sent, because the one before it got no answer.' })
+			for (const unsent of requests.slice(index + 1)) report({ request: unsent, problem: 'It was not sent, because the press stopped before it.' })
 			return
 		}
 	}
@@ -157,10 +185,19 @@ async function readBack(request: ApprovalRequestDto, port: DecisionPort, problem
 /**
  * What keeps the page from leading on to the deploy, one sentence each; empty when nothing does. A deploy that publishes
  * puts every request still waiting out of date, so each one ticked has to be carried out first. One that is closed is
- * made up for by a newer request for the same thing.
+ * made up for by a newer request for the same thing. One in `approvedSince` lost its tick to another person's approval
+ * (`approvedSinceTicked`), not to the reader's choice, so it holds the deploy back too.
  */
-export function deployHolds(ticked: readonly ApprovalRequestDto[], { pending, results }: Pick<TogetherView, 'pending' | 'results'>): string[] {
+export function deployHolds(
+	ticked: readonly ApprovalRequestDto[],
+	approvedSince: readonly ApprovalRequestDto[],
+	{ pending, results, me }: Pick<TogetherView, 'pending' | 'results' | 'me'>,
+): string[] {
 	const holds: string[] = []
+	if (approvedSince.length > 0) {
+		const [them, carries] = approvedSince.length === 1 ? ['it', 'carries it'] : ['them', 'carries them']
+		holds.push(`Another person approved ${names(approvedSince)} since you ticked ${them}, so your approval now ${carries} out. Tick again, or refuse.`)
+	}
 	const isTicked = (request: ApprovalRequestDto) => ticked.some((other) => other.id === request.id)
 	const tried = ticked.filter((request) => results.has(request.id))
 	const fresh = ticked.length - tried.length
@@ -168,11 +205,11 @@ export function deployHolds(ticked: readonly ApprovalRequestDto[], { pending, re
 		holds.push(`${count(fresh, 'ticked request is', 'ticked requests are')} not approved yet. Approve or untick ${fresh === 1 ? 'it' : 'them'}.`)
 	}
 	if (tried.length > 0) holds.push(`${names(tried)} still ${tried.length === 1 ? 'waits' : 'wait'}. Approve again, or untick.`)
-	const executed = [...results.values()].filter((result) => standing(result) === 'done')
+	const executed = [...results.values()].filter((result) => standing(result, me) === 'done')
 	const open = [...results.values()].filter((result) =>
 		result.refusedHere !== true && !executed.some((done) => done === result || replaces(done.request, result.request))
 	)
-	const at = (where: Standing) => open.filter((result) => standing(result) === where).map((result) => result.request)
+	const at = (where: Standing) => open.filter((result) => standing(result, me) === where).map((result) => result.request)
 	const second = at('second').filter((request) => !isTicked(request))
 	if (second.length > 0) holds.push(`${names(second)} ${second.length === 1 ? 'waits' : 'wait'} for a second person's approval.`)
 	// One no longer on Control's list was decided elsewhere, and the page has not read how.

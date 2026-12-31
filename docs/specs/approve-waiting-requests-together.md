@@ -83,8 +83,9 @@ deadline. **Nothing on the page is folded.** What cannot be ticked is one line e
 no checkbox, and a link to its page. The deploy's changes are not on this page, neither folded nor summed up.
 
 Nothing is ticked when the page opens, whatever link led there, and there is no "select all". A request that arrives later
-appears unticked. One that can no longer be ticked loses its tick for good. The button says what it does: "Approve 3:
-2 secrets, 1 variable".
+appears unticked. One that can no longer be ticked loses its tick for good. One that takes two approvals loses its tick
+when another person gives the first, because the press would now carry it out; it holds the deploy back until the person
+ticks it again or refuses it. The button says what it does: "Approve 3: 2 secrets, 1 variable".
 
 **What one press does.** The page posts the existing decision of each ticked request, one after another, each with the
 digest it showed. They do not depend on each other, so one that fails does not stop the rest. When an answer does not
@@ -103,7 +104,8 @@ remembers this while it is open. Opened again, it knows only what still waits, a
 deploy stays on the Approvals page throughout: the page guides the order and does not enforce it.
 
 **What was not ticked.** Before the link, the page names every request that still waits at this environment and in the
-all-environments layer, and says that a deploy that publishes puts waiting secrets and variables out of date. This is a
+all-environments layer, but not one a newer request replaces, and says that a deploy that publishes puts waiting secrets
+and variables out of date. This is a
 warning: the person may mean to leave them. The page of `*` ends with links to the environments where something waits.
 
 **Refusing** stays per request, with its confirmation. There is no "refuse all ticked".

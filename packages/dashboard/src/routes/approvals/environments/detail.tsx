@@ -8,11 +8,14 @@ import { Chip, Status } from '../../../components/Status'
 import { Words } from '../../../components/Words'
 import { api, type ApprovalDto, type ApprovalRequestDto, type ConsoleAccessDto, quietControl } from '../../../lib/api'
 import {
+	approvedSinceTicked,
 	approveInTurn,
 	byAge,
 	count,
 	deployHolds,
 	type ItemResult,
+	latest,
+	replaced,
 	standing,
 	tickedRequests,
 	type Ticks,
@@ -72,14 +75,21 @@ function TogetherPage({ app, env, requests, approvals, access, me, refresh }: {
 
 	const now = Math.floor(Date.now() / 1000)
 	const pending = requests.filter((request) => request.appId === app && request.env === env)
+		.map((request) => latest(request, results.get(request.id)))
 	const view: TogetherView = { pending, results, access, me, now }
 	const ticked = tickedRequests(ticks, view)
+	const approvedSince = approvedSinceTicked(ticks, view)
+	/** Whether nothing was decided about the request here: it was not pressed, or the press left it as it was. */
+	const undecided = ({ id }: ApprovalRequestDto) => {
+		const result = results.get(id)
+		return result === undefined || standing(result, me) === 'waits'
+	}
 
 	const report = useCallback((result: ItemResult) => {
 		setResults((current) => new Map(current).set(result.request.id, result))
 		// Only a request that still waits for this person keeps its tick: pressing again is the retry.
-		if (standing(result) !== 'waits') setTicks((current) => without(current, result.request.id))
-	}, [])
+		if (standing(result, me) !== 'waits') setTicks((current) => without(current, result.request.id))
+	}, [me])
 
 	/** Read again what became of a request, and report it once its state moved. */
 	const reread = useCallback(async (known: ApprovalRequestDto) => {
@@ -89,17 +99,17 @@ function TogetherPage({ app, env, requests, approvals, access, me, refresh }: {
 
 	/** Read again every request of a press whose end the page does not know. */
 	const follow = useCallback(async () => {
-		const open = [...results.values()].filter((result) => result.refusedHere !== true && standing(result) !== 'done' && standing(result) !== 'closed')
+		const open = [...results.values()].filter((result) => result.refusedHere !== true && !['done', 'closed'].includes(standing(result, me)))
 		await Promise.all(open.map((result) => reread(result.request)))
-	}, [results, reread])
+	}, [results, reread, me])
 
 	// Runs when Control's lists were read again, on what the page held then. A tick is given up for good once its request
-	// can no longer be ticked. A ticked or pressed one that left the list was decided elsewhere: the page reads how, since
-	// the deploy depends on it.
+	// can no longer be ticked; one another person approved since stays known, unticked, until the reader decides. A ticked
+	// or pressed one that left the list was decided elsewhere: the page reads how, since the deploy depends on it.
 	useEffect(() => {
 		if (pressing.current) return
 		const waiting = new Set(pending.map((request) => request.id))
-		const kept = new Set(ticked.map((request) => request.id))
+		const kept = new Set([...ticked, ...approvedSince].map((request) => request.id))
 		const lost = [...ticks.values()].filter((request) => !kept.has(request.id))
 		if (lost.length > 0) setTicks((current) => lost.reduce((next, request) => without(next, request.id), current))
 		for (const request of lost) {
@@ -177,9 +187,10 @@ function TogetherPage({ app, env, requests, approvals, access, me, refresh }: {
 					{open.map((request) => (
 						<TogetherItem
 							key={request.id}
-							request={results.get(request.id)?.request ?? request}
+							request={atHand(request, results.get(request.id))}
 							result={results.get(request.id)}
-							waits={pending.includes(request) && undecided(results.get(request.id))}
+							me={me}
+							waits={pending.includes(request) && undecided(request)}
 							why={whyNotTicked(request, view)}
 							ticked={ticked.some((other) => other.id === request.id)}
 							busy={busy}
@@ -191,8 +202,9 @@ function TogetherPage({ app, env, requests, approvals, access, me, refresh }: {
 				{open.length > 0 && (
 					<ApprovePlate
 						ticked={ticked}
-						left={pending.some((request) => undecided(results.get(request.id)) && whyNotTicked(request, view) === null)}
+						left={pending.some((request) => undecided(request) && whyNotTicked(request, view) === null)}
 						results={results}
+						me={me}
 						busy={busy}
 						onApprove={() => void approve()}
 					/>
@@ -225,9 +237,9 @@ function TogetherPage({ app, env, requests, approvals, access, me, refresh }: {
 					<DeployNext
 						env={env}
 						deploys={approvals.filter(({ run }) => run.appId === app && run.env === env && run.status === 'awaiting_approval')}
-						holds={deployHolds(ticked, view)}
-						left={[...pending.filter((request) => !ticked.includes(request) && undecided(results.get(request.id))), ...layer]
-							.filter((request) => request.deadline > now)}
+						holds={deployHolds(ticked, approvedSince, view)}
+						left={[...pending.filter((request) => !ticked.includes(request) && undecided(request)), ...layer]
+							.filter((request) => request.deadline > now && !replaced(request, { pending: requests, results, now }))}
 						busy={busy}
 						onCheck={() => {
 							void follow()
@@ -252,9 +264,9 @@ function TogetherPage({ app, env, requests, approvals, access, me, refresh }: {
 	)
 }
 
-/** Whether nothing was decided about the request here: it was not pressed, or the press left it as it was. */
-function undecided(result: ItemResult | undefined): boolean {
-	return result === undefined || standing(result) === 'waits'
+/** The copy a card shows: the listed one while the request waits, since a result's may be older, then what it became. */
+function atHand(listed: ApprovalRequestDto, result: ItemResult | undefined): ApprovalRequestDto {
+	return result === undefined || result.request.state === 'pending' ? listed : result.request
 }
 
 function without<T>(map: ReadonlyMap<string, T>, id: string): ReadonlyMap<string, T> {
@@ -265,9 +277,10 @@ function without<T>(map: ReadonlyMap<string, T>, id: string): ReadonlyMap<string
 }
 
 /** One request in full: its checkbox while it may be ticked, what became of it once a press sent it, and its refusal. */
-function TogetherItem({ request, result, waits, why, ticked, busy, onTick, onRefuse }: {
+function TogetherItem({ request, result, me, waits, why, ticked, busy, onTick, onRefuse }: {
 	request: ApprovalRequestDto
 	result: ItemResult | undefined
+	me: string | null
 	/** Whether it still waits for a decision this page can make. */
 	waits: boolean
 	why: string | null
@@ -281,8 +294,9 @@ function TogetherItem({ request, result, waits, why, ticked, busy, onTick, onRef
 			{request.target?.type === 'variable' ? 'Variable' : 'Secret'} <span className="agent-text">{request.target?.name}</span>
 		</>
 	)
+	const target = `${request.target?.type ?? 'request'} ${request.target?.name ?? ''}`
 	return (
-		<article className="card together-item" aria-label={`${request.target?.type ?? 'request'} ${request.target?.name ?? ''}`}>
+		<article className="card together-item" aria-label={target}>
 			<div className="card-body">
 				<div className="together-item-head">
 					{waits && why === null
@@ -295,11 +309,11 @@ function TogetherItem({ request, result, waits, why, ticked, busy, onTick, onRef
 						: <strong>{name}</strong>}
 					{result !== undefined && (
 						<Status lamp={requestLamp(request.state)}>
-							{standing(result) === 'second' ? 'First approval recorded, a second person decides' : REQUEST_STATE_TEXT[request.state]}
+							{standing({ request }, me) === 'second' ? 'First approval recorded, a second person decides' : REQUEST_STATE_TEXT[request.state]}
 						</Status>
 					)}
 					<span className="spacer" />
-					{waits && <button type="button" className="danger small" disabled={busy} onClick={onRefuse}>Refuse</button>}
+					{waits && <button type="button" className="danger small" aria-label={`Refuse ${target}`} disabled={busy} onClick={onRefuse}>Refuse</button>}
 				</div>
 				{result?.problem !== undefined && <p className="error-text">{result.problem}</p>}
 				{result !== undefined && request.error !== undefined && <p className="error-text">{request.error}</p>}
@@ -313,6 +327,7 @@ function TogetherItem({ request, result, waits, why, ticked, busy, onTick, onRef
 						{request.partialApproval === undefined
 							? 'Two different people approve it: yours is the first.'
 							: `1 of 2 approvals given, by ${request.partialApproval.label} ${fmtAgo(request.partialApproval.at)}.`}
+						{request.partialApproval !== undefined && why === null && ' Yours carries it out.'}
 					</p>
 				)}
 				<ApprovalRequestBody request={request} />
@@ -322,31 +337,44 @@ function TogetherItem({ request, result, waits, why, ticked, busy, onTick, onRef
 }
 
 /** The one press: what it approves, and what the last one did. */
-function ApprovePlate({ ticked, left, results, busy, onApprove }: {
+function ApprovePlate({ ticked, left, results, me, busy, onApprove }: {
 	ticked: readonly ApprovalRequestDto[]
 	/** Whether a request may still be ticked. */
 	left: boolean
 	results: ReadonlyMap<string, ItemResult>
+	me: string | null
 	busy: boolean
 	onApprove: () => void
 }) {
 	const pressed = [...results.values()].filter((result) => result.refusedHere !== true)
-	const done = pressed.filter((result) => standing(result) === 'done').length
+	const done = pressed.filter((result) => standing(result, me) === 'done').length
+	const firsts = ticked.filter((request) => request.approvers === 2 && request.partialApproval === undefined).length
+	const button = useRef<HTMLButtonElement>(null)
+	const status = useRef<HTMLParagraphElement>(null)
+	const wasBusy = useRef(false)
+	// The press disables its own button, which drops the focus; it goes on to what the press did, unless it moved elsewhere.
+	useEffect(() => {
+		const ended = wasBusy.current && !busy
+		wasBusy.current = busy
+		const focused = document.activeElement
+		if (ended && (focused === null || focused === document.body || focused === button.current)) status.current?.focus({ preventScroll: true })
+	}, [busy])
 	return (
 		<section className="card decision-plate together-plate" aria-label="Approve">
 			<div className="card-body">
 				<p className="hint">
 					Approving carries each one out now, as you, with the requester recorded beside you. One that fails does not stop the others.
+					{firsts > 0 && ` ${count(firsts, 'ticked request takes', 'ticked requests take')} a second person after you, who carries it out.`}
 				</p>
 				<div className="decision-plate-actions">
-					<button type="button" className="primary" disabled={busy || ticked.length === 0} onClick={onApprove}>
+					<button ref={button} type="button" className="primary" disabled={busy || ticked.length === 0} onClick={onApprove}>
 						{busy ? 'Approving…' : ticked.length === 0 ? 'Approve' : `Approve ${ticked.length}: ${valueCounts(ticked)}`}
 					</button>
 					{ticked.length === 0 && !busy && (
 						<span className="muted decision-note">{left ? 'Tick what you have read and agree with.' : 'Nothing is left to approve here.'}</span>
 					)}
 				</div>
-				<p role="status" className="small together-status">
+				<p ref={status} tabIndex={-1} role="status" className="small together-status">
 					{!busy && pressed.length > 0 && `${done} of ${pressed.length} done${done < pressed.length ? '; the others say above what happened' : ''}.`}
 				</p>
 			</div>

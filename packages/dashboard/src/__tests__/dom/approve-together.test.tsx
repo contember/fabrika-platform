@@ -52,6 +52,8 @@ const deploy = {
 let requests: ApprovalRequestDto[] = []
 /** What approving a request leaves it as; `executed` when it names none. */
 let outcome: Record<string, Partial<ApprovalRequestDto>> = {}
+/** Why Control answers 409 to a decision on a request, which is left as `outcome` says or as it was. */
+let conflicts: Record<string, string> = {}
 let decided: { id: string; decision: string; inputDigest: string }[] = []
 let mounted: Mounted | undefined
 
@@ -73,6 +75,11 @@ const fetching = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init
 		case 'approvals.requests.decide': {
 			if (found === undefined || call.input === undefined) return Response.json({ error: { type: 'not_found', message: 'no' } }, { status: 404 })
 			decided.push(call.input)
+			const conflict = conflicts[found.id]
+			if (conflict !== undefined) {
+				requests = requests.map((request) => request.id === found.id ? { ...request, ...outcome[found.id] } : request)
+				return Response.json({ error: { type: 'conflict', message: conflict } }, { status: 409 })
+			}
 			const next: ApprovalRequestDto = {
 				...found,
 				...(call.input.decision === 'reject' ? { state: 'rejected' as const } : { state: 'executed' as const, ...outcome[found.id] }),
@@ -87,6 +94,7 @@ const fetching = spyOn(globalThis, 'fetch').mockImplementation(async (_url, init
 
 beforeEach(() => {
 	outcome = {}
+	conflicts = {}
 	decided = []
 })
 afterEach(async () => {
@@ -195,12 +203,6 @@ test('a request that arrives later is not ticked, and one it replaces loses its 
 	await click(boxOf(root, 'TWO'))
 	const first = requests
 	requests = [...first, secret('ONE', { id: 'r-newer', inputDigest: 'sha256:newer', createdAt: NOW })]
-	const comeBack = async () => {
-		await act(async () => {
-			window.dispatchEvent(new Event('focus'))
-		})
-		await settle()
-	}
 	await comeBack()
 	expect(approveButton(root).textContent).toBe('Approve 1: 1 secret')
 	requests = first
@@ -208,6 +210,76 @@ test('a request that arrives later is not ticked, and one it replaces loses its 
 	expect(boxOf(root, 'ONE').checked).toBe(false)
 	await press(root)
 	expect(decided.map(({ id }) => id)).toEqual(['r-TWO'])
+})
+
+const comeBack = async () => {
+	await act(async () => {
+		window.dispatchEvent(new Event('focus'))
+	})
+	await settle()
+}
+const byCy = { principalId: 'p-cy', label: 'cy', at: NOW }
+const card = (root: HTMLElement, name: string) => query(root, `[aria-label="secret ${name}"]`, HTMLElement)
+
+test('another person giving the first approval during the press leaves this reader the second, once they tick again', async () => {
+	requests = [secret('ONE', { approvers: 2 })]
+	conflicts = { 'r-ONE': 'another decision landed first' }
+	outcome = { 'r-ONE': { partialApproval: byCy } }
+	const root = await open()
+	await click(boxOf(root, 'ONE'))
+	expect(card(root, 'ONE').textContent).toContain('yours is the first')
+	expect(query(root, '.together-plate', HTMLElement).textContent).toContain('a second person after you')
+	await press(root)
+
+	expect(card(root, 'ONE').textContent).toContain('1 of 2 approvals given, by cy')
+	expect(card(root, 'ONE').textContent).toContain('Yours carries it out')
+	expect(card(root, 'ONE').textContent).not.toContain('First approval recorded')
+	expect(query(root, '[aria-label="Refuse secret ONE"]', HTMLButtonElement).disabled).toBe(false)
+	expect(boxOf(root, 'ONE').checked).toBe(false)
+	expect(approveButton(root).disabled).toBe(true)
+	expect(root.textContent).toContain('Another person approved ONE since you ticked it')
+	expect(deployLink(root)).toBeUndefined()
+
+	conflicts = {}
+	outcome = {}
+	await click(boxOf(root, 'ONE'))
+	await press(root)
+	expect(decided).toHaveLength(2)
+	expect(deployLink(root)).toBeDefined()
+})
+
+test('a first approval by another person after a press that changed nothing shows on the card and takes the tick', async () => {
+	requests = [secret('ONE', { approvers: 2 })]
+	conflicts = { 'r-ONE': 'the environment is deploying' }
+	const root = await open()
+	await click(boxOf(root, 'ONE'))
+	await press(root)
+	expect(card(root, 'ONE').textContent).toContain('the environment is deploying')
+	expect(boxOf(root, 'ONE').checked).toBe(true)
+
+	requests = requests.map((request) => ({ ...request, partialApproval: byCy }))
+	await comeBack()
+	expect(card(root, 'ONE').textContent).not.toContain('yours is the first')
+	expect(card(root, 'ONE').textContent).toContain('1 of 2 approvals given, by cy')
+	expect(boxOf(root, 'ONE').checked).toBe(false)
+	await press(root)
+	expect(decided).toHaveLength(1)
+	expect(deployLink(root)).toBeUndefined()
+})
+
+test('the warning before the deploy leaves out a request a newer one replaces', async () => {
+	requests = [secret('ONE'), secret('ONE', { id: 'r-newer', createdAt: NOW })]
+	const root = await open()
+	expect(query(root, '.together-deploy .notice', HTMLElement).textContent).toContain('1 request still waits')
+})
+
+test('after a press the focus goes to what it did', async () => {
+	requests = [secret('ONE')]
+	const root = await open()
+	await click(boxOf(root, 'ONE'))
+	approveButton(root).focus()
+	await press(root)
+	expect(document.activeElement?.textContent).toBe('1 of 1 done.')
 })
 
 test('a ticked request refused by somebody else keeps the deploy back; one refused here does not', async () => {

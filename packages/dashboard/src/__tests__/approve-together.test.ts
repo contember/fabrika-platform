@@ -5,7 +5,18 @@ import { RpcError } from '@fabrika/app'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
 import { describe, expect, test } from 'bun:test'
 import type { ApprovalRequestDto, ConsoleAccessDto } from '../lib/api'
-import { approveInTurn, deployHolds, type ItemResult, tickedRequests, togetherGroups, type TogetherView, whyNotTicked } from '../lib/approve-together'
+import {
+	approvedSinceTicked,
+	approveInTurn,
+	deployHolds,
+	type ItemResult,
+	latest,
+	standing,
+	tickedRequests,
+	togetherGroups,
+	type TogetherView,
+	whyNotTicked,
+} from '../lib/approve-together'
 
 const NOW = 1_800_000_000
 const ME = 'p-bob'
@@ -177,7 +188,7 @@ describe('one press', () => {
 
 describe('what holds the deploy back', () => {
 	const a = request('a')
-	const holds = (ticked: ApprovalRequestDto[], ...items: ItemResult[]) => deployHolds(ticked, { pending: [a], results: results(...items) })
+	const holds = (ticked: ApprovalRequestDto[], ...items: ItemResult[]) => deployHolds(ticked, [], { pending: [a], results: results(...items), me: ME })
 
 	test('nothing before anything is ticked, and nothing once every one was carried out', () => {
 		expect(holds([])).toEqual([])
@@ -193,7 +204,22 @@ describe('what holds the deploy back', () => {
 			expect(holds([], { request: { ...a, state } })[0]).toContain('not carried out')
 		}
 		// Decided elsewhere, and the page could not read how.
-		expect(deployHolds([], { pending: [], results: results({ request: a }) })[0]).toContain('not known yet')
+		expect(deployHolds([], [], { pending: [], results: results({ request: a }), me: ME })[0]).toContain('not known yet')
+	})
+
+	test('a tick another person approved since, whose approval is not taken for the one of the reader', () => {
+		const shown = request('a', { approvers: 2 })
+		const byCy = { ...shown, partialApproval: { principalId: 'p-cy', label: 'cy', at: NOW } }
+		const after = view([byCy], { results: results({ request: byCy, problem: 'another decision landed first' }) })
+		expect(standing({ request: byCy }, ME)).toBe('waits')
+		expect(tickedRequests(new Map([['a', shown]]), after)).toEqual([])
+		expect(approvedSinceTicked(new Map([['a', shown]]), after)).toEqual([byCy])
+		expect(deployHolds([], [byCy], after)).toHaveLength(1)
+		expect(deployHolds([], [byCy], after)[0]).toContain('Another person approved A')
+		// Ticked again as it stands now, it counts; a list read before that approval does not hide it.
+		expect(tickedRequests(new Map([['a', byCy]]), after)).toEqual([byCy])
+		expect(latest(shown, { request: byCy })).toBe(byCy)
+		expect(latest(byCy, { request: shown })).toBe(byCy)
 	})
 
 	test('not one unticked or refused here, nor one a newer request for the same thing made up for', () => {
