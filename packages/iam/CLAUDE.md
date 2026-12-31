@@ -1289,6 +1289,8 @@ fails if that stops being true — it is the guard, not documentation of one.
   the batch would only add statements, so there the mints read the credential or session alone and the rest as the
   decision asks, as before. The batch is `MintReadRepository`'s own SQL: a composition root that replaces a capability
   it reads (principals, grants, credentials, sessions, workloads, terminals, app schema) replaces `mintReads` too.
+  `resolveAdmin` reads a session token's principal and its authority at IAM the same way (`forPrincipal`), one round trip
+  where it made four: after every check of the token, live at each request, and never kept for the next one.
 - Human authentication methods compose (ADR-0020); password support is `src/password-*.ts` and its
   transient rows are pruned by the same cron as `auth_log`.
 - Every admin list is a PAGE: `before` (a keyset cursor over the UUIDv7 id) + `limit`, one query for
