@@ -386,7 +386,7 @@ function DeployNext({ env, deploys, holds, left, busy, onCheck }: {
 				<div className="card">
 					<div className="card-body together-deploy">
 						<p>
-							Deploy <code>{shortSha(newest.run.commitSha)}</code> to <strong>{env}</strong> waits since {fmtAgo(newest.run.startedAt ?? newest.run.createdAt)}
+							Deploy <code>{shortSha(newest.run.commitSha)}</code> to <strong>{env}</strong> waits for approval, started {fmtAgo(newest.run.createdAt)}
 							{deploys.length > 1 && `. It is the newest of ${deploys.length}: approving it drops the older ones`}.
 						</p>
 						{left.length > 0 && (
@@ -398,9 +398,7 @@ function DeployNext({ env, deploys, holds, left, busy, onCheck }: {
 									<ul>
 										{left.map((request) => (
 											<li key={request.id}>
-												<RequestSummary request={request} />
-												{request.env === ALL_ENVIRONMENTS && ' (every environment)'}
-											</li>
+												<RequestSummary request={request} />											</li>
 										))}
 									</ul>
 								</div>

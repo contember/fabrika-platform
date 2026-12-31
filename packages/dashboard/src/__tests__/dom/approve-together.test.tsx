@@ -147,7 +147,6 @@ test('nothing starts ticked; a press sends exactly what is ticked, and the deplo
 	expect(warning).toContain('2 requests still wait')
 	expect(warning).toContain('LEFT')
 	expect(warning).toContain('LAYER')
-	expect(warning).toContain('every environment')
 })
 
 test.each<[string, Partial<ApprovalRequestDto>, string]>([

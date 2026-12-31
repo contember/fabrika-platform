@@ -5729,6 +5729,7 @@ pre.request-result {
 }
 
 .together-item-head > .checkbox {
+	display: flex;
 	min-height: 2.25rem;
 	color: var(--ink);
 	font-size: inherit;
