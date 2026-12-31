@@ -37,6 +37,9 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   best-effort; the Access routes use the same contract (`src/access/lib/api.ts`) with normal auth bounce.
   Operations uses `OperationsRpcContract` through control's `/operations/api/rpc` gateway
   (`src/operations/client.ts`). Every client is a plain `createRpcClient`, with no positional adapters.
+- **The first page's code loads beside the session, not after it** (`main.tsx`, `lib/first-page.ts`). The root layout
+  renders no page until `consoleSession()` answers, and the router preloads only later navigations, so `main.tsx` starts
+  both before it renders. Only code is loaded early: a page's data waits for the gate.
 - **Sign-out is IAM's, not the console's** (`src/lib/session.ts`). The account menu at the foot of the rail links to IAM's `GET /auth/logout`
   confirmation, whose same-origin POST revokes the IAM login and so every app session derived from it; IAM refuses a
   cross-site POST, so never post it from the console. IAM's origin comes from `/.well-known/fabrika-builder`. The
