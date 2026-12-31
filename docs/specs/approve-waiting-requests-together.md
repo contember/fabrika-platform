@@ -1,13 +1,14 @@
 # Approve waiting requests together
 
-**Summary.** A person opens one page for an application environment, reads every secret, variable and deploy that waits
-there, ticks the ones they agree with and approves them with one press. Each item is still decided on its own: its own
-digest, its own conditional write, its own audit record, its own outcome.
+**Summary.** A person opens one page for an application environment, reads every secret and variable that waits there,
+ticks the ones they agree with and approves them with one press. The deploy that needs them stays on its own page, linked
+at the end. Each item is still decided on its own: its own digest, its own conditional write, its own audit record, its
+own outcome.
 
-**Size.** Step 1 M (one PR, dashboard only), step 2 S to M (one PR), step 3 L and only on demand.
+**Size.** Step 1 M, step 2 S to M, step 3 L and only on demand.
 
 **Depends on.** Nothing. **Changes when it ships.** [ADR-0083](../decisions/0083-an-environment-chooses-what-waits-for-approval.md)
-§5 and §8, and [ADR-0050](../decisions/0050-approved-access.md) §7.
+§5 and §8.
 
 ## Problem
 
@@ -16,87 +17,96 @@ with a page of its own ([ADR-0083](../decisions/0083-an-environment-chooses-what
 and the deploy that needs them are three links, three pages and three approvals. A person who approves one release in
 many small pieces starts to press Approve without reading, which is the fatigue ADR-0050 set out to avoid.
 
+With step 1 it is two confirmations, however many secrets and variables there are: one for the values, one for the deploy.
+
 ## What the code does today
 
 - A request's decision posts its id and input digest (`approvals.requests.decide`,
-  `packages/control/src/approval/requests/api.ts:360`). A deploy's posts the candidate and the baseline digest
-  (`approvals.complete`, `packages/control/src/approval/api.ts:181`). Each is one conditional write and one audit record.
+  `packages/control/src/approval/requests/api.ts`). It is one conditional write and one audit record.
 - An approved request executes in the same call, under the environment's lease. Before it acts, Control reads the
-  before-state again and closes the request `stale` when it moved (`requests/execute.ts:106`). That call **succeeds**
-  and answers the request in state `stale`, so a caller must read the state, not only the absence of an error.
+  before-state again and closes the request `stale` when it moved (`requests/execute.ts`). That call **succeeds** and
+  answers the request in the state it reached: `executed`, but also `stale`, `failed` or `unknown`, or `pending` still
+  when it recorded the first of two approvals. A caller must read the state, not only the absence of an error.
 - A secret or a variable request binds the environment's `generation` and the stored value or its version. Writing a
   secret or a variable does not advance `generation`, so approving one leaves the others valid. A publication, an
   `apps.environments.put` and a protection change do advance it, so each puts every waiting secret and variable request
-  of the environment out of date.
-- An approved deploy is only queued. When it starts it takes the environment's lease, and a request decided meanwhile is
-  refused (409) and keeps waiting.
-- `approvals.requests.list` already answers each request in full, fingerprint included, to a reader who may carry it
-  out. `approvals.list` leaves out a deploy's endpoints, access map, plan coverage and cross-origin list; only
-  `approvals.get` has them.
+  of the environment out of date, those of the all-environments layer (`*`) included.
+- Two requests for the same secret both bind the value stored now. Approving either puts the other out of date.
+- `approvals.requests.list` answers each request in full, fingerprint included, to a reader who may carry it out. To a
+  reader with `access.approve` alone it hides the value and the fingerprint, and approving answers 403.
+- `approvals.requests.list` answers only what the caller may decide. A request of `*` takes `access.approve` at every
+  protected environment, so an approver of one environment does not see it.
 
 ### Do waiting deploys collapse into the newest?
 
 Partly, and only at the decision. While several deploys of one environment wait, **all of them stay in the list**.
-Approving one fails every older one in the same write, with `superseded_by` (`packages/control/src/db/runs.ts:496`); a
+Approving one fails every older one in the same write, with `superseded_by` (`packages/control/src/db/runs.ts`); a
 success does the same. Refusing one, or giving the first of two approvals, retires nothing. This is right and stays:
 if a newer deploy retired the older ones just by waiting, refusing it would leave nothing to approve.
 
 The newest deploy's page holds the whole change, because each deploy is compared with what the environment publishes,
-not with the deploy before it. So approving the newest alone is enough. The page says that older waiting deploys will
-be dropped (`packages/dashboard/src/routes/approvals/detail.tsx:914`). A retired one reads "Superseded: a newer run was
-approved or published first, so this one did not deploy".
-
-What is missing is the other direction: **the page of an older deploy does not say that a newer one waits**. A person
-who goes through the list from the oldest may pay for it. When the older one publishes a different access, the baseline
-moves, and an approval of the newer one on the old baseline no longer counts (`approves`,
-`packages/control/src/approval/publish.ts:663`): a deploy an agent asked for parks again and needs another approval.
+not with the deploy before it. So approving the newest alone is enough, and step 1 links only to that one.
 
 ## Design
 
-### Step 1: one page per environment
+### Step 1: secrets and variables of one environment on one page
 
-`/approvals/environments/:app/:env` in the console lists what waits at exactly those coordinates. The Approvals page
-links to it wherever an environment has two or more waiting items. Requests for the all-environments layer have a page
-of their own (`*`), since they reach other environments too.
+`/approvals/environments/:app/:env` in the console. The Approvals page links to it wherever a secret or a variable waits
+together with something else, and a secret or variable request's own page links to it too, since that is the link an agent
+hands over. Requests of the all-environments layer have a page of their own (`*`), since they reach other environments.
 
-**What may be ticked.** Writes of secrets and variables, and the newest waiting deploy. Everything else that waits there
-is listed with a link to its own page and no checkbox:
+**What may be ticked.** Chosen by the request's `kind`, never by its category: `apps.secrets.put`, `vault.set`,
+`vault.rotate` and `apps.variables.put`. The category would not do: rotating the token signing key has the category
+`secrets` too. A kind this list does not name can never be ticked, so a kind added later stays on its own page until
+somebody adds it here. Even one of these four has no checkbox when:
 
-- **A registry write, a data operation, a token key rotation, a grant or a key.** A registry write puts the other items
-  out of date, a data operation may hold the environment for long, and a grant or a key is decided by other people.
-- **An older deploy.** It stands under the newest one: "approving the deploy above drops this one".
-- **An item that takes a passkey.** An assertion is bound to one decision (ADR-0050 §5). Step 3 is about these.
-- **An item this person may not approve**: they asked and may not approve their own, they gave the first of two
-  approvals, or this Control cannot describe it. The page says which.
-- **A second request for the same secret or variable.** Only the newest can be ticked, since approving it puts the other
-  out of date.
+- **the person does not see all of it.** Approving a secret takes `secret.manage` at the application and a variable
+  `app.manage`; without it the value is hidden and Control refuses the approval. When the console could not read what the
+  person may use, it offers no checkbox either;
+- **a newer request for the same secret or variable waits**, a delete included. The older one would write the older value
+  and put the newer one out of date;
+- **it takes a passkey**: an assertion is bound to one decision (ADR-0050 §5). Step 3 is about these;
+- **this person may not approve it**: they asked and may not approve their own, nobody may (a service key asked), or they
+  gave the first of two approvals;
+- **Control cannot describe it**, or its deadline has passed.
 
-**What is shown.** Each item stands open, in the same components as its own page, never as a summary with "show more":
+The page says which of these it is and links to the request's own page.
 
-- a request: who asked, through what, the name, the value's length and fingerprint, or before → after for a variable,
-  its warnings and its deadline;
-- the deploy: who asked, the commit and the compare link, the change summary with **every closer-review line and its
-  reason**, and the groups below it, as its own page shows them (read with `approvals.get`). One difference: the deploy's
-  own page folds the lines an approved plan already covers, while here those that need closer review stand open too.
+**What the request names.** A request gains one optional field, `target: { type, name }`, which its kind sets: the secret
+or the variable it writes or deletes. Today the name stands only in the description, which is text for people, partly the
+agent's own. Matching the label of a fact would tie a safety rule to wording: one reworded label and two requests for one
+secret would both look like the newest. With a field, a request without it cannot be ticked.
 
-Nothing is ticked when the page opens, whatever link led there, and there is no "select all". An item that arrives later
-appears unticked. An item whose digest changed loses its tick. The button says what it will do: "Approve 3: 2 secrets
-and 1 deploy with 2 lines for closer review".
+**What is shown.** Every request that can be ticked stands open, in the same component as its own page: who asked and
+through what, the name, the value's length and fingerprint (or before → after for a variable), its warnings and its
+deadline. **Nothing on the page is folded.** What cannot be ticked is one line each: its one-sentence summary, why it has
+no checkbox, and a link to its page. The deploy's changes are not on this page, neither folded nor summed up.
 
-**What one press does.** The page posts the existing decision of each ticked item, one after another, each with the
-digests it showed: secrets and variables first, oldest first, the deploy last. That order keeps the deploy's lease and
-its publication from getting in the way of the writes, and lets the deploy start with the values just approved.
+Nothing is ticked when the page opens, whatever link led there, and there is no "select all". A request that arrives later
+appears unticked. One that can no longer be ticked loses its tick for good. The button says what it does: "Approve 3:
+2 secrets, 1 variable".
 
-**What the person reads afterwards.** Every item shows its own result in place: done; first approval recorded, a second
-person decides; not done, with Control's reason (out of date, expired, decided by somebody else, the environment is
-deploying); or not sent. An item that fails does not stop the others. When an answer does not arrive, the page stops
-sending, reads that item again, and marks the rest as not sent; they still wait.
+**What one press does.** The page posts the existing decision of each ticked request, one after another, each with the
+digest it showed. They do not depend on each other, so one that fails does not stop the rest. When an answer does not
+arrive, the page stops sending, reads that request again, and says of the rest that they were not sent.
 
-**Refusing** stays per item, with its confirmation. There is no "refuse all ticked".
+**What the person reads afterwards.** Each request shows its own result in place, read from its state: done; first
+approval recorded, a second person decides; still waiting, with Control's reason; out of date, failed, or the outcome not
+known yet; or not sent. Those that still wait keep their tick, so pressing Approve again is the retry. One that ended out
+of date or failed is closed for good: the agent has to ask again, and the page says so.
 
-An older deploy's own page gains one line: "A newer deploy of this environment waits. Approving that one drops this one."
+**The deploy.** The last section links to the newest waiting deploy's own page. The link stands there only while no tick is
+outstanding and **every request approved on this page came back `executed`**. A deploy that publishes puts what still waits
+out of date, so before that the section says what holds it back and what to do: retry, wait for the second person, or have
+the agent ask again. A later request for the same secret that was executed takes the place of one that failed.
 
-Step 1 adds no Control procedure, no column and no permission.
+**What was not ticked.** Before the link, the page names every request that still waits at this environment and in the
+all-environments layer, and says that a deploy that publishes puts waiting secrets and variables out of date. This is a
+warning: the person may mean to leave them. The page of `*` ends with links to the environments where something waits.
+
+**Refusing** stays per request, with its confirmation. There is no "refuse all ticked".
+
+Step 1 adds no procedure, no column and no permission: one optional field in an answer, and a page.
 
 ### Step 2: the command line asks for several values at once
 
@@ -124,70 +134,67 @@ keeps the secrets, each is a separate write there, so one state could not say th
 ### Step 3, only on demand: one passkey for several items
 
 By default only `credentials` (and `agent-write`, which has no waiting item) takes a passkey, so steps 1 and 2 cover the
-default settings. A team that sets `stepUp: webauthn` on `secrets`, `variables` or `deploy-request` keeps one
-confirmation per item. To change that, Control needs a call that takes the whole list: it issues one challenge bound to
-the digest of the exact list (kind, id, decision and digests of each item), verifies it once, and then decides each item
-as today. This is a new way to decide, so it needs its own security review.
+default settings. A team that sets `stepUp: webauthn` on `secrets` or `variables` keeps one confirmation per item. To
+change that, Control needs a call that takes the whole list: it issues one challenge bound to the digest of the exact list
+(kind, id, decision and digest of each item), verifies it once, and then decides each item as today. This is a new way to
+decide, so it needs its own security review.
+
+### Later, if two confirmations are still too many
+
+The newest deploy could be ticked on the same page, decided last. Its whole change would then have to stand open there,
+every closer-review line with its reason, and the page would have to read it with `approvals.get`.
+
+An older deploy's own page could say that a newer one waits: today only the newer one's page says that it drops the older.
 
 ## Security
 
-- **Every item in full.** The page renders each item open, with the components of its own page.
-- **Closer-review lines are never hidden.** They stand open in the deploy's block, and the button counts them.
+- **Every item in full.** A request that can be ticked stands open, in the component of its own page.
+- **Nobody ticks what they cannot see whole.** The page asks what Control asks, and Control asks again.
 - **An audit record per item.** Each decision is the existing call, which writes its own records under the person.
-- **The approval binds what was shown.** Each call posts the digests shown. Control compares them, and compares a
-  request's before-state and a deploy's classification again before anything changes.
-- **One failure stays alone.** There is no shared transaction; each item answers its own state.
-- **No new power for a key or a device grant.** Both decision calls refuse anything but a person in the console, and
-  they do not change.
-- **No standing or future approval.** Only ids and digests on the page can be sent; a later item is never ticked.
+- **The approval binds what was shown.** Each call posts the digest shown. Control compares it, and compares the
+  before-state again before anything changes.
+- **One failure stays alone.** There is no shared transaction; each request answers its own state.
+- **No new power for a key or a device grant.** The decision call refuses anything but a person in the console, and it does
+  not change.
+- **No standing or future approval.** Only ids and digests on the page can be sent; a later request is never ticked.
+- **Closer-review lines** are a deploy's, and a deploy is decided on its own page, which does not change.
 
 The new risk is attention: one press now approves several things. Hence nothing starts ticked, there is no "select all",
-the page holds one environment, and the kinds with the widest effect keep their own page. An agent can still place a
-request among others the person expects. The page names who asked for each item and marks the agent's text.
+the page holds one environment, and everything but values keeps its own page. An agent can still place a request among
+others the person expects. The page names who asked for each one and marks the agent's text.
 
 ## Rollout
 
 No migration, environment variable, generated file or provider state changes. An existing installation gets the page and
-the new field with its upgrade, and requests that already wait appear on the page.
+the field with its upgrade. The field is read from the stored input, so requests that already wait have it too.
 
 ## Tests
 
-- **Which items can be ticked**, a table over every kind and state above, with an unknown kind not tickable.
-- **The press**, against a fake Control: order; a `stale` answer reported as not done though the call succeeded; a 409,
-  a 410 and a lost answer; a changed digest clears the tick; an item that arrives later is not sent.
-- **Control**, on both databases: two secrets of one environment approved in a row both execute; a secret changed between
-  asking and approving goes `stale` alone; each approval leaves its own audit records.
-- **Rendering**: every closer-review line of a deploy is visible with nothing expanded.
-- **Browser** (`tests/browser/`): two secrets and a deploy approved with one press, at phone and desktop width.
-- **Command line**: a refused object sends nothing; a partial failure names both halves; an older Control's answer.
+- **Which requests can be ticked**, a table over the kinds and reasons above, with an unknown kind, a token key rotation, a
+  delete and a request without `target` never tickable.
+- **The press**, against a fake Control: only what is ticked is sent, with the digest shown; a `stale` answer is not done
+  though the call succeeded; a refusal does not stop the rest; a lost answer does.
+- **The deploy's link**: withheld for each state but `executed`, and the warning about what was not ticked, `*` included.
+- **Control**, on both databases: every kind names its target the same way; two secrets approved in a row both execute; a
+  secret changed between asking and approving goes `stale` alone.
+- **Command line** (step 2): a refused object sends nothing; a partial failure names both halves; an older Control's answer.
 
-## Order
+## Decided
 
-1. **Step 1.** The smallest useful step: it turns the three approvals into one for whatever already waits, whoever asked
-   and with whatever client, and Control does not change. It includes the line on an older deploy's page.
-2. **Step 2.** Its link needs the page of step 1. Alone it would only save typing.
-3. **Step 3** when a team that asks for a passkey on these categories needs it.
-
-Collapsing deploys needs no step of its own.
-
-## Open questions
-
-1. **Should the deploy go ahead when a ticked secret before it was not done?** Recommended: no. The page does not send
-   the deploy, says why, and it keeps waiting; the person can approve it alone. Secrets and variables never hold each
-   other back.
-2. **Is it right to leave registry writes and data operations out?** Recommended: yes for step 1. Add a kind later
-   when it turns out to wait together with others often.
-3. **Should a secret or variable request survive a publication?** Today a deploy that publishes while the request waits
-   puts it out of date through `generation`, and the agent asks again, though neither the value nor the protection
-   changed. Binding the protection revision instead would avoid that. Recommended: decide it separately, since it changes
-   what an approval binds.
+1. **A deploy waits for the secrets ticked before it.** In the wide sense: "not done" is every state but `executed`.
+2. **Registry writes, data operations and deletes are left out** of what can be ticked. Add a kind when it turns out to
+   wait together with others often.
+3. **Whether a secret or variable request should survive a publication is decided separately.** Today `generation` puts it
+   out of date, though neither the value nor the protection changed. Binding the protection revision alone is too weak:
+   `generation` also covers the environment's provider and its target, so an approved secret could go elsewhere. Whatever
+   replaces it has to bind the target.
 
 ## Alternatives considered
 
 - **One Control call that decides a list.** Not for step 1: the writes reach a provider, so the list could not be atomic
-  anyway, and the call would be a second way to decide beside the two that exist. Step 3 is the reason to add it.
+  anyway, and the call would be a second way to decide. Step 3 is the reason to add it.
 - **Tick rows in the Approvals list.** Rejected: a row shows one sentence, so a person would approve without the
-  fingerprint or the closer-review lines in view.
+  fingerprint in view.
 - **Approve everything one agent asks for in the next hour.** Rejected in ADR-0083 already: it approves what nobody has
   seen.
 - **Retire an older deploy as soon as a newer one waits.** Rejected: see above, a refusal of the newer one would leave
