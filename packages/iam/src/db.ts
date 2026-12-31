@@ -145,8 +145,8 @@ export interface IamRepositories {
 /**
  * The portable repository bundle. A composition root may replace one complete capability. `dialect` picks how a
  * guarded change writes its record (`AuditWriter`), whether a mint prefetches its reads (`MintReadRepository`) and which
- * rows a write locks; everything else is the same SQL on both engines. On D1 `mintToken` and `mintFromKey` read through
- * `MintReadRepository`'s own SQL, so a replaced principals, grants, credentials, sessions, workloads, terminals or
+ * rows a write locks; everything else is the same SQL on both engines. On D1 `mintToken`, `mintFromKey` and
+ * `resolveAdmin` read through `MintReadRepository`'s own SQL, so a replaced principals, grants, credentials, sessions, workloads, terminals or
  * app-schema capability is not consulted for what that batch carries: a root that replaces one replaces `mintReads` too.
  */
 export function createIamRepositories(

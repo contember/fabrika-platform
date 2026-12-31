@@ -108,9 +108,9 @@ type MintTag = keyof MintRowTypes
 type MintRow = { [K in MintTag]: MintRowTypes[K] & { readonly mint_read: K } }[MintTag]
 
 /**
- * Every read a mint may need, in ONE batch: on D1 one round trip, where reads one after another cost one each. A read
- * that depends on another's row is keyed on the mint's input through a subquery, so the batch carries it whether the
- * decision looks at it or not; each is a key or an application lookup. D1 runs a batch as one transaction, so every row
+ * Every read a mint, or the admission of an administrator's token, may need, in ONE batch: on D1 one round trip, where
+ * reads one after another cost one each. A read that depends on another's row is keyed on the mint's input through a
+ * subquery, so the batch carries it whether the decision looks at it or not; each is a key or an application lookup. D1 runs a batch as one transaction, so every row
  * comes from one state of the database.
  *
  * On Postgres the port sends a batch's statements one by one, so a batch saves nothing there and its speculative reads
@@ -242,6 +242,28 @@ export class MintReadRepository {
 		snapshot.identifyPaths.set(app, terminalIdentifyPathOf(rows.find((row) => row.mint_read === 'identify') ?? null))
 		fileApp(snapshot, app, rows)
 		return { session, stored, snapshot }
+	}
+
+	/**
+	 * The authority of a principal a verified token names (`resolveAdmin`): the principal as it is now, disabled or not,
+	 * its grants at `app`, and `app`'s roles, contract mark and contract admin actions. A missing principal is held as
+	 * null, so its refusal reads nothing more. It decides nothing: the caller checks the token before and the row after.
+	 */
+	async forPrincipal(principalId: string, app: string, crossAppAt: CrossAppAt): Promise<MintSnapshot> {
+		const snapshot = new MintSnapshot()
+		if (this.dialect === 'postgres') return snapshot
+		const principal = boundKey(principalId)
+		const rows = await this.read({ sql: 'SELECT 1 FROM principals WHERE id = ?', binds: [principalId] }, [
+			tagged('principal', principalQuery(principal)),
+			tagged('principal_grant', activeGrantsQuery(principal, app, crossAppAt(app), unixNow())),
+			...appQueries(app),
+		])
+		const row = rows.find((candidate) => candidate.mint_read === 'principal') ?? null
+		snapshot.principals.set(principalId, row)
+		if (row === null) return snapshot
+		snapshot.grants.set(grantsKey(principalId, app, crossAppAt(app)), rows.filter((candidate) => candidate.mint_read === 'principal_grant'))
+		fileApp(snapshot, app, rows)
+		return snapshot
 	}
 
 	/**
