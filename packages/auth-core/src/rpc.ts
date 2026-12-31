@@ -28,8 +28,11 @@ export interface MintTokenInput {
 }
 
 export type MintTokenResult =
-	/** `expiresAt` (unix seconds) lets the SDK refresh ahead of expiry. */
-	| { ok: true; token: string; expiresAt: number }
+	/**
+	 * `expiresAt` (unix seconds) lets the SDK refresh ahead of expiry. `databaseMs` is how long the mint read IAM's
+	 * database, in whole milliseconds, for the proxy's `Server-Timing`; an IAM from before it leaves it out.
+	 */
+	| { ok: true; token: string; expiresAt: number; databaseMs?: number }
 	/** `token_too_large`: the principal holds more than fits in one header; a decided refusal, never a login bounce. */
 	| { ok: false; reason: 'no_session' | 'invalid_session' | 'unknown_principal' | 'disabled' | 'token_too_large' }
 

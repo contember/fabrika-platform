@@ -159,6 +159,11 @@ export type Decision =
 		 * that forwards it unless it carries a platform key. Every other anonymous request loses it (ADR-0022 rule 3).
 		 */
 		forwardsAuthorization: boolean
+		/**
+		 * Set when the session cookie is what admitted the request, and never for a key, an agent or an anonymous endpoint:
+		 * how long IAM read its database for the mint, null for a cached token or an IAM that does not say. It only measures.
+		 */
+		session?: { readonly databaseMs: number | null }
 	}
 	| {
 		outcome: 'deny'
@@ -291,7 +296,8 @@ interface PresentedGrant {
 
 /** Who is behind a request to a credentialed endpoint, or the decision that ends it (a denial or the login bounce). */
 type EndpointCaller =
-	| { ok: true; token: string; claims: AccessTokenClaims; session: boolean }
+	| { ok: true; token: string; claims: AccessTokenClaims; session: false }
+	| { ok: true; token: string; claims: AccessTokenClaims; session: true; databaseMs: number | null }
 	| { ok: false; decision: Extract<Decision, { outcome: 'deny' | 'login' }> }
 
 /**
@@ -301,7 +307,7 @@ type EndpointCaller =
  * incident.
  */
 type SessionAttempt =
-	| { ok: true; token: string; claims: AccessTokenClaims }
+	| { ok: true; token: string; claims: AccessTokenClaims; databaseMs: number | null }
 	| { ok: false; status: 'miss'; reason: SessionFailureReason }
 	| { ok: false; status: 'refused'; reason: 'token_too_large' }
 	| { ok: false; status: 'unavailable' }
@@ -458,6 +464,7 @@ export class Authorizer {
 			delegation: delegation?.grant ?? null,
 			crossOrigin,
 			forwardsAuthorization: false,
+			...(caller.session ? { session: { databaseMs: caller.databaseMs } } : {}),
 		}
 	}
 
@@ -554,7 +561,7 @@ export class Authorizer {
 		}
 		const session = await this.authorizeSession(app, request, needsLiveSession)
 		if (session.ok) {
-			return { ok: true, token: session.token, claims: session.claims, session: true }
+			return { ok: true, token: session.token, claims: session.claims, session: true, databaseMs: session.databaseMs }
 		}
 		if (session.status === 'unavailable') {
 			return { ok: false, decision: { outcome: 'deny', status: 503, reason: 'iam_unavailable' } }
@@ -768,7 +775,7 @@ export class Authorizer {
 			const verified = await this.verifier.verify(cached.token, audienceOf(app))
 			if (verified.ok && verified.claims.ptype === 'user' && await this.revocations.admits(verified.claims.sub, verified.claims.iat)) {
 				if (!needsLiveSession || verified.claims.sid !== undefined) {
-					return { ok: true, token: cached.token, claims: verified.claims }
+					return { ok: true, token: cached.token, claims: verified.claims, databaseMs: null }
 				}
 			} else if (!verified.ok && verified.reason === 'unavailable') {
 				// Nothing is wrong with the entry — we simply cannot check it. Keep it and say so.
@@ -798,7 +805,7 @@ export class Authorizer {
 			return { ok: false, status: 'miss', reason: 'invalid_session' }
 		}
 		this.cache?.set(key, { token: minted.token, expiresAt: minted.expiresAt })
-		return { ok: true, token: minted.token, claims: verified.claims }
+		return { ok: true, token: minted.token, claims: verified.claims, databaseMs: minted.databaseMs ?? null }
 	}
 
 	/**

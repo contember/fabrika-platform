@@ -276,6 +276,11 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 		const minted = await w.fromSession(value)
 		expect(claimsOf(minted.value.result)).toMatchObject({ sub: person, session: true })
 		w.expectReads(minted)
+		// How long the reads took goes to the proxy beside the token, as a whole number, and never into the token.
+		const databaseMs = minted.value.result.ok ? minted.value.result.databaseMs : undefined
+		expect(Number.isInteger(databaseMs)).toBe(true)
+		expect(databaseMs).toBeGreaterThanOrEqual(0)
+		expect(claimsOf(minted.value.result)).not.toHaveProperty('databaseMs')
 
 		await w.repositories.sessions.revokeSessionByHash(await hashToken(value))
 		const refused = await w.fromSession(value)

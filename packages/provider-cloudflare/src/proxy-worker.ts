@@ -30,6 +30,8 @@ import {
 	OAUTH_METADATA_VERIFY_PATH,
 	PREFLIGHT_HEADER,
 	REQUEST_ID_HEADER,
+	SERVER_TIMING_HEADER,
+	serverTiming,
 	servesMcp,
 	stripClientAsserted,
 	upstreamHeaders,
@@ -214,6 +216,9 @@ function proxyHandler(env: CloudflareProxyEnv, manifest: ProxyManifest, verify: 
 		// Built from the ORIGINAL headers: the strips above were applied to the verify subrequest, not to this one.
 		const forwarded = upstreamHeaders(request.headers, { decision: verification.headers, clientAddress, application: isApplicationEntry(app) })
 
+		// The decision measured itself only for a person signed in by the session, and only their answer says how long the wait was.
+		const timing = verification.headers.get(SERVER_TIMING_HEADER)
+		const started = performance.now()
 		let answer: Response
 		try {
 			// `manual`, as an incoming request already is: the application's own redirect is the answer, passed to the caller.
@@ -222,12 +227,20 @@ function proxyHandler(env: CloudflareProxyEnv, manifest: ProxyManifest, verify: 
 			// Nothing of the error is answered or logged: it can carry the upstream request, a token header included.
 			answer = failure(502, 'bad gateway', request, download, manifest)
 		}
-		if (treatment === undefined) return answer
+		const waited = serverTiming('app', performance.now() - started)
+		// Appended, so an upstream's own metrics stay. A WebSocket's handshake keeps its headers as they are.
+		const timed = (headers: Headers): void => {
+			if (timing === null || answer.status === 101) return
+			headers.append(SERVER_TIMING_HEADER, timing)
+			if (waited !== null) headers.append(SERVER_TIMING_HEADER, waited)
+		}
+		if (treatment === undefined) return timing === null ? answer : withResponseHeaders(answer, timed)
 		// The treatment deleted the application's own `Access-Control-*`; only the origin the decision admitted is set.
 		const allowOrigin = verification.headers.get(ALLOW_ORIGIN_HEADER)
 		return withResponseHeaders(answer, (headers) => {
 			treatment(endpoint, answer.status)(headers)
 			if (allowOrigin !== null) applyCrossOriginHeaders(headers, crossOriginHeaders(allowOrigin))
+			timed(headers)
 		})
 	}
 }

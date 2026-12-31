@@ -71,8 +71,11 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 		return { result: { ok: false, reason: 'no_session' }, principalId: null, terminal: null }
 	}
 
+	const tokenHash = await hashToken(input.session)
+	// Everything the mint reads happens before it signs; on Workers the clock moves only across such a wait.
+	const readsStarted = performance.now()
 	const { session, stored, snapshot } = await services.repositories.mintReads.forSession(
-		await hashToken(input.session),
+		tokenHash,
 		input.app,
 		(app) => reachesCrossAppAuthority(services.config, app),
 	)
@@ -140,6 +143,7 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 		(onTerminal === null ? null : authorityDeadline(onTerminal.authority, onTerminal.additions, now)) ?? Number.POSITIVE_INFINITY,
 	)
 	const bound = await proxyMintedBound(reads, input.app)
+	const databaseMs = Math.round(performance.now() - readsStarted)
 	const token = await boundedToken(
 		signAccessToken({ repositories: reads.repositories, config: services.config }, env, {
 			app: input.app,
@@ -162,7 +166,7 @@ export async function mintToken(services: Services, env: MintEnv, input: MintTok
 		return refused('token_too_large', principal.id)
 	}
 	const visit = recordVisit(services, session, now)
-	return { result: { ok: true, token, expiresAt }, principalId: principal.id, terminal, ...(visit === null ? {} : { visit }) }
+	return { result: { ok: true, token, expiresAt, databaseMs }, principalId: principal.id, terminal, ...(visit === null ? {} : { visit }) }
 }
 
 /**

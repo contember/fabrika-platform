@@ -167,6 +167,14 @@ through it. The Cloudflare runtime does not hand a Worker a `1xx` answer. When t
 fails, the Worker answers a fixed `502` with the same treatment, never the error; Caddy's own failures
 (an upstream it cannot dial) get it through the server's error routes.
 
+**`Server-Timing`** is the one header the Cloudflare proxy adds to an installation service's answer too: how long the
+decision, IAM's database and the upstream took, as whole milliseconds under fixed names (`fabrika-auth`, `fabrika-db`,
+`fabrika-app`). Only the answer to a person whose session cookie admitted the request carries it. A sign-in bounce, a
+refusal, a key's request and an anonymous endpoint do not, because to somebody who is not signed in the split would tell
+a cached session from a new one and show how busy IAM is. It is measured beside the decision and never read by it.
+Another origin's page reads it only where the application itself sends `Timing-Allow-Origin`: the proxy sends none, and
+deletes `Access-Control-Expose-Headers`. An application's own `Server-Timing` passes as before.
+
 **HSTS** follows the manifest scheme: every answer of an `https` application host, downloads, redirects and
 the proxy's own failures included, carries `Strict-Transport-Security: max-age=31536000`, and an `http` host
 (the local stack) none. Only the proxy knows the public scheme, so the framework's in-process policy has no

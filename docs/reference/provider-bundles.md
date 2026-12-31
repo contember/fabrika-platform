@@ -971,6 +971,13 @@ refusal, nor an admitted preflight it answers itself), and the application Worke
 records it. Each invocation is sampled on its own, the object's too: at a rate `r`, the proxy's and the application's
 halves of one request are both kept about `r²` of the time.
 
+Without traces, the Cloudflare proxy says where one request's time went in `Server-Timing`, which a browser's developer
+tools show on the request (Network, Timing). It carries at most three durations in whole milliseconds, under fixed names:
+`fabrika-auth`, the whole decision at the proxy; `fabrika-db`, the part of it IAM spent reading its database, only when
+IAM was asked for a token (a cached one asks nothing); and `fabrika-app`, the wait for the application's response headers,
+its own start and database included. A Worker's clock moves only across a wait, so CPU time inside one Worker is not
+counted there. Only an answer to a person whose session admitted the request carries them (ADR-0022, "Response headers").
+
 An application Worker's Workers logs are sampled at 0.1 (`DEFAULT_LOG_SAMPLING`) unless its config names a rate of its
 own in `observability.head_sampling_rate` or `observability.logs.head_sampling_rate`; a Worker that authors no
 `observability` gets none. Sampling keeps one invocation in ten whole, its `console.error` lines included; errors reach

@@ -78,6 +78,7 @@ import { formatOAuthBearerChallenge, isApplicationEntry, type ManifestEndpointRo
 import { createMcpService, type ForwardToUpstream, MCP_SERVICE_PATH, servesMcp } from './mcp'
 import { admitsAgent, AGENT_METADATA_PATH, findOAuthMetadata, OAUTH_METADATA_VERIFY_PATH, oauthMetadataResponse } from './oauth'
 import { accountRefusalPage, errorAnswer, isPageNavigation, type PageContent, pageResponse, renderPage } from './pages'
+import { SERVER_TIMING_HEADER, serverTiming } from './server-timing'
 
 export interface VerifyServiceConfig {
 	manifest: ProxyManifest
@@ -231,6 +232,7 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 			const isCallback = forwarded.url.pathname === AUTH_CALLBACK_PATH
 			// Before anything is asked: a decision holds from when it began.
 			const decidedAt = Date.now()
+			const started = performance.now()
 			const decision = isCallback
 				? await authorizer.authorizeCallback(resolved, forwarded)
 				: forwarded.url.pathname === AUTH_SIGNOUT_PATH
@@ -244,6 +246,12 @@ export function createVerifyService(config: VerifyServiceConfig): VerifyService 
 				const headers = allowHeaders(decision, requestId)
 				if (isLivePath(forwarded.url.pathname)) {
 					headers.set(DECIDED_AT_HEADER, String(decidedAt))
+				}
+				// Only for a person signed in by the session: a refusal, a key or an anonymous endpoint says nothing of how long it took.
+				if (decision.session !== undefined) {
+					for (const timing of [serverTiming('auth', performance.now() - started), serverTiming('db', decision.session.databaseMs)]) {
+						if (timing !== null) headers.append(SERVER_TIMING_HEADER, timing)
+					}
 				}
 				return new Response(null, { status: 204, headers })
 			}
