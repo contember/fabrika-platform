@@ -6,6 +6,7 @@ import type { AuthContext } from '@fabrika/auth'
 import {
 	type ActionCategory,
 	ALL_ENVIRONMENTS,
+	APPROVAL_REQUEST_LIST_LIMIT,
 	type ApprovalRequestChallengeInput,
 	type ApprovalRequestDeliveryDto,
 	type ApprovalRequestDescription,
@@ -83,8 +84,6 @@ export interface ApprovalRequestContext extends ApprovalRequestReadContext, Requ
 	/** Unix seconds; the repositories' own clock in a test. */
 	readonly now?: () => number
 }
-
-const LIST_LIMIT = 100
 
 /** The link a person decides a request at; a parked run keeps `<console>/approvals/<run id>`. */
 export function approvalRequestUrl(consoleOrigin: string, id: string): string {
@@ -267,10 +266,10 @@ export async function listApprovalRequestsUseCase(c: ApprovalRequestReadContext)
 	const rows: ApprovalRequestRow[] = []
 	let iamUnreachable = false
 	let beforeId: string | undefined
-	while (rows.length < LIST_LIMIT) {
-		const page = await c.repositories.approvalRequests.listPending(LIST_LIMIT, beforeId)
+	while (rows.length < APPROVAL_REQUEST_LIST_LIMIT) {
+		const page = await c.repositories.approvalRequests.listPending(APPROVAL_REQUEST_LIST_LIMIT, beforeId)
 		for (const row of page) {
-			if (rows.length >= LIST_LIMIT) break
+			if (rows.length >= APPROVAL_REQUEST_LIST_LIMIT) break
 			try {
 				if (await mayDecide(c, row)) rows.push(row)
 			} catch (cause) {
@@ -279,7 +278,7 @@ export async function listApprovalRequestsUseCase(c: ApprovalRequestReadContext)
 			}
 		}
 		const last = page.at(-1)
-		if (page.length < LIST_LIMIT || last === undefined) break
+		if (page.length < APPROVAL_REQUEST_LIST_LIMIT || last === undefined) break
 		beforeId = last.id
 	}
 	const items = await Promise.all(rows.map((row) => toApprovalRequestDto(c, row)))
@@ -590,6 +589,7 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	const full = requester !== undefined && (await mayExecute(approverOf(c), requester, coordinates).catch(unlessIamUnreachable))
 	const result = full || (requester !== undefined && holdsKindAction(c.auth, requester, coordinates)) ? storedResult(row.result_json) : undefined
 	const description = describe(c, row, kind, full)
+	const target = description === null || typeof action === 'string' ? null : action.target()
 	const reached = row.env === ALL_ENVIRONMENTS ? await reachFact(c, row) : null
 	const delivery = row.state === 'executed' ? await deliveryOf(c, row) : null
 	const raw = full && typeof action !== 'string' ? action.raw() : null
@@ -614,6 +614,7 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 			? (description ?? undescribed(row, full))
 			: { ...description, facts: [...description.facts, reached] },
 		described: description !== null,
+		...(target === null ? {} : { target }),
 		inputDigest: row.input_digest,
 		approvers: who.approvers,
 		requesterMayApprove: who.requesterMayApprove,

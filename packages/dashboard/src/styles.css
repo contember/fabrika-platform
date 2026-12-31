@@ -5671,10 +5671,12 @@ span.agent-text::after {
 	color: var(--ink-3);
 }
 
+/* Its spaces and line breaks show as they are: a person approves a value only as they see it. */
 .agent-text {
 	padding: 0 3px;
 	border-radius: var(--r-0);
 	background: var(--wash-run);
+	white-space: break-spaces;
 	overflow-wrap: anywhere;
 	box-decoration-break: clone;
 	-webkit-box-decoration-break: clone;
@@ -5711,6 +5713,82 @@ pre.request-result {
 	overflow-wrap: anywhere;
 	max-height: 16rem;
 	overflow: auto;
+}
+
+/* The secrets and variables of one environment approved together: each stands open in a card of its own, its checkbox in
+   the card's first line, and the one button comes after the last of them. */
+.together-items {
+	display: grid;
+	gap: var(--card-gap);
+}
+
+.together-item-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--s-2) var(--s-4);
+	margin-bottom: var(--s-3);
+}
+
+.together-item-head > .checkbox {
+	display: flex;
+	min-height: 2.25rem;
+	color: var(--ink);
+	font-size: inherit;
+	cursor: pointer;
+}
+
+.together-item-head > .spacer {
+	flex: 1;
+}
+
+.together-item p {
+	overflow-wrap: anywhere;
+}
+
+.together-item .error-text {
+	margin: 0 0 var(--s-2);
+}
+
+.together-plate {
+	margin-top: var(--card-gap);
+}
+
+.together-status {
+	margin: 0;
+}
+
+.together-status:empty {
+	display: none;
+}
+
+.together-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.together-list > li {
+	padding-block: var(--s-3);
+	overflow-wrap: anywhere;
+}
+
+.together-list > li + li {
+	border-top: 1px solid var(--rule);
+}
+
+.together-deploy ul {
+	margin: var(--s-1) 0 0;
+	padding-left: 1.25rem;
+	overflow-wrap: anywhere;
+}
+
+.together-deploy > * {
+	margin-block: 0;
+}
+
+.together-deploy > * + * {
+	margin-top: var(--s-3);
 }
 
 /* An application's environment row: under its name, the one thing that asks a person to act, with its link, and the

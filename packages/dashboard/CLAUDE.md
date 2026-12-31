@@ -104,6 +104,12 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   one to revoke. `components/app-detail/PlanSettings.tsx` edits `planBinding`, `planTtlDays` and `planEvidence`. A parked run's page
   reads only the lines no approved plan covers (`planCoverageSplit` over `ApprovalDto.planCoverage`, which Control
   computes when it reads the run); the covered lines sit folded under the plans that cover them (`PlanCovered`).
+- **An environment's waiting secrets and variables are approved together at `/approvals/environments/:app/:env`**
+  (`routes/approvals/environments/detail.tsx`, `lib/approve-together.ts`; ADR-0083 §5). `VALUE_KINDS` names the kinds that
+  may be ticked: a new kind stays on its own page until it is added there, never by its category. Unknown access offers no
+  checkbox, unlike a control elsewhere. A press posts each request's own decision, and its end is read from the
+  request's state, never from the call having succeeded (`stale` is a successful answer). The deploy's link waits until
+  every ticked request is `executed` (`deployHolds`). Never start one ticked, add a "select all" or fold a request.
 - **An application's page is one tab per task** (`components/app/AppFrame.tsx`, `routes/apps/*`): Overview, Deploys,
   Data, Secrets and variables, Access, Approvals, Settings. The frame reads the application and its environments
   (`app.manage` at the app, so `workspaceGate` opens `/apps/:id/*` to a manager of that one application), and each

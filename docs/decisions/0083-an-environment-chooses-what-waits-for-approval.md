@@ -329,6 +329,16 @@ link, mobile-first: who asked (the person and the client), exactly what, against
 wrote escaped and marked as the agent's. The link is a read-only GET; only the page's POST decides. A grant form that
 gets `pending` says the change waits for another administrator.
 
+**The waiting secrets and variables of one environment are approved together**, on
+`<console>/approvals/environments/<app>/<env>` (`*` for the all-environments layer). It is several decisions, not one:
+each ticked request is posted on its own with the digest it showed, and ends on its own. Only the kinds that write a
+value can be ticked, named one by one and never taken from the category, since a token key rotation is `secrets` too. A
+person ticks only what they see whole, and of several requests for one secret or variable only the newest, which the
+request's `target` tells (§8). Each stands open, nothing starts ticked and nothing ticks them all: one press on many
+things must not become one press on things nobody read. A deploy keeps its own page. The link to it appears once every
+ticked request is `executed`, with a warning that names what still waits, because a deploy that publishes puts waiting
+secrets and variables out of date.
+
 ### 6. Who is a non-person
 
 The gate counts as a person only a user principal without OAuth or link claims (`isPerson`) acting in a console
@@ -365,6 +375,8 @@ checks the approver as it does today.
   object list); the state, the decision, the result and an absolute deadline. Rows are never edited: a different
   action is a new request. A secret value is sealed in the vault under the request's own purpose, and the page shows
   its name, length and fingerprint (the first 8 hex characters of its SHA-256), which the agent prints beside the link.
+  A kind that writes or deletes a secret or a variable also answers it as `target` (`{ type, name }`), so two requests
+  for the same one are told apart without reading the description, which is text for people.
 - **The requester's right to ask** is checked when the request is created, from the requester's own token: the action
   itself, or `access.request` at the application for a grant or a key (a key holding it, or the device grant's `request`
   preset), which the agent cannot execute itself.

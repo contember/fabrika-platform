@@ -10,6 +10,7 @@ import { EmptyState, Table } from '../../components/Table'
 import { effectCounts } from '../../lib/access-changes'
 import { api, type ApprovalDto, type ApprovalPlanDto, type ApprovalRequestDto, quietControl } from '../../lib/api'
 import { deployTurn, planTurn, requestTurn } from '../../lib/approval-turn'
+import { count, type TogetherGroup, togetherGroups, valueCounts } from '../../lib/approve-together'
 import { fmtAgo, fmtDate, fmtStamp, shortSha } from '../../lib/format'
 import { quietIamClient } from '../../lib/iam'
 import { consoleSession } from '../../lib/session'
@@ -110,8 +111,42 @@ function ApprovalsPage({ approvals, requests, plans, requestsIamUnreachable, gra
 				<p className="hint">Changes that wait for a person to read them and decide.</p>
 				<p className="page-tally">{waitingTally(approvals, plans, requests, grantRequests, me)}</p>
 			</div>
+			<WaitingTogether groups={togetherGroups(requests, approvals)} />
 			{ordered.map((section) => <Fragment key={section.key}>{section.node}</Fragment>)}
 		</>
+	)
+}
+
+/** Where a secret or a variable waits with something else: one page approves the values together and leads on to the deploy. */
+function WaitingTogether({ groups }: { groups: readonly TogetherGroup[] }) {
+	if (groups.length === 0) return null
+	return (
+		<section>
+			<div className="section-head">
+				<h2>Waiting together</h2>
+			</div>
+			<p className="section-note">
+				Approve secrets and variables before the deploy that needs them: a deploy that publishes puts the ones still waiting out of date.
+			</p>
+			<ul className="sheet together-list">
+				{groups.map((group) => (
+					<li key={`${group.appId} ${group.env}`}>
+						<div>
+							<Link to="approvals/environments/detail" params={{ app: group.appId, env: group.env }}>
+								{group.appId} · {requestEnvLabel(group.env)}
+							</Link>
+							<div className="small muted">
+								{[
+									valueCounts(group.values),
+									group.others > 0 ? count(group.others, 'other request', 'other requests') : '',
+									group.deploys > 0 ? count(group.deploys, 'deploy', 'deploys') : '',
+								].filter((part) => part !== '').join(' · ')}
+							</div>
+						</div>
+					</li>
+				))}
+			</ul>
+		</section>
 	)
 }
 

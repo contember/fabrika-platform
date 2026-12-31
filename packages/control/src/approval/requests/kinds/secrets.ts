@@ -253,6 +253,7 @@ function secretValueKind<Asked>(options: ValueKindOptions<Asked>): RequestKind {
 			return await followProviderPut(c, input, before, result)
 		},
 		discard: (c, input) => discardSealed(c, input),
+		target: (input) => ({ type: 'secret', name: input.name }),
 		describe: (input, before) => ({
 			summary: [
 				ownText(`${options.verb} secret `),
@@ -349,6 +350,7 @@ function deleteSecretKind(kind: 'apps.secrets.delete' | 'vault.delete'): Request
 			}
 			return observed(false, { name: secret.name, env: secret.env })
 		},
+		target: (input) => ({ type: 'secret', name: input.name }),
 		describe: (input) => ({
 			summary: [ownText('Delete secret '), agentText(input.name), ownText(` of ${layerName(input.appId, input.env ?? null)}`)],
 			facts: [{ label: 'Secret', value: agentText(input.name) }],
