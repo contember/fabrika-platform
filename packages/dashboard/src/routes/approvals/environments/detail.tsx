@@ -187,7 +187,15 @@ function TogetherPage({ app, env, requests, approvals, access, me, refresh }: {
 						/>
 					))}
 				</div>
-				{open.length > 0 && <ApprovePlate ticked={ticked} results={results} busy={busy} onApprove={() => void approve()} />}
+				{open.length > 0 && (
+					<ApprovePlate
+						ticked={ticked}
+						left={pending.some((request) => undecided(results.get(request.id)) && whyNotTicked(request, view) === null)}
+						results={results}
+						busy={busy}
+						onApprove={() => void approve()}
+					/>
+				)}
 			</section>
 			{elsewhere.length > 0 && (
 				<section>
@@ -314,8 +322,10 @@ function TogetherItem({ request, result, waits, why, ticked, busy, onTick, onRef
 }
 
 /** The one press: what it approves, and what the last one did. */
-function ApprovePlate({ ticked, results, busy, onApprove }: {
+function ApprovePlate({ ticked, left, results, busy, onApprove }: {
 	ticked: readonly ApprovalRequestDto[]
+	/** Whether a request may still be ticked. */
+	left: boolean
 	results: ReadonlyMap<string, ItemResult>
 	busy: boolean
 	onApprove: () => void
@@ -332,7 +342,9 @@ function ApprovePlate({ ticked, results, busy, onApprove }: {
 					<button type="button" className="primary" disabled={busy || ticked.length === 0} onClick={onApprove}>
 						{busy ? 'Approving…' : ticked.length === 0 ? 'Approve' : `Approve ${ticked.length}: ${valueCounts(ticked)}`}
 					</button>
-					{ticked.length === 0 && !busy && <span className="muted decision-note">Tick what you have read and agree with.</span>}
+					{ticked.length === 0 && !busy && (
+						<span className="muted decision-note">{left ? 'Tick what you have read and agree with.' : 'Nothing is left to approve here.'}</span>
+					)}
 				</div>
 				<p role="status" className="small together-status">
 					{!busy && pressed.length > 0 && `${done} of ${pressed.length} done${done < pressed.length ? '; the others say above what happened' : ''}.`}
@@ -413,7 +425,7 @@ function DeployNext({ env, deploys, holds, left, busy, onCheck }: {
 							: (
 								<>
 									<p>
-										<strong>Not yet.</strong> The deploy would put what still waits out of date.
+										<strong>Not yet.</strong> Everything you ticked has to be carried out first.
 									</p>
 									<ul>
 										{holds.map((hold) => <li key={hold}>{hold}</li>)}

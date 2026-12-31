@@ -5744,6 +5744,10 @@ pre.request-result {
 	overflow-wrap: anywhere;
 }
 
+.together-item .error-text {
+	margin: 0 0 var(--s-2);
+}
+
 .together-plate {
 	margin-top: var(--card-gap);
 }
