@@ -423,6 +423,35 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 			}
 		})
 
+		test('IAM marked as a contract application gives exact actions alone, as reads one after another do', async () => {
+			const a = await admission()
+			const { db, repositories } = a.w
+			const administrator = await a.w.user('admin', IAM_APP_ID)
+			const installation = await a.w.user('admin', null)
+			const reader = await a.w.user(null)
+			await repositories.grants.createGrant({ principalId: reader, permissions: ['iam.audit.read', 'iam.users.own', 'iam.*'], app: IAM_APP_ID })
+			// The Postgres half shares one database, so the mark goes away with the test.
+			await db.prepare('INSERT INTO contract_apps (app, created_at) VALUES (?, ?)').bind(IAM_APP_ID, now()).run()
+			await db.prepare("INSERT INTO app_actions (app, action) VALUES (?, 'iam.audit.read')").bind(IAM_APP_ID).run()
+			await db.prepare("INSERT INTO app_actions (app, action, held) VALUES (?, 'iam.users.own', 'relation')").bind(IAM_APP_ID).run()
+			try {
+				const cases: { principalId: string; expected: string[]; serialCalls: number }[] = [
+					{ principalId: administrator, expected: ['iam.audit.read:*:grant'], serialCalls: 6 },
+					{ principalId: installation, expected: [], serialCalls: 5 },
+					{ principalId: reader, expected: ['iam.audit.read:*:grant'], serialCalls: 5 },
+				]
+				for (const { principalId, expected, serialCalls } of cases) {
+					const resolved = await a.resolve(await a.token(principalId))
+					expect(permissionsOf(resolved.value)).toEqual(expected)
+					a.w.expectReads(resolved.batched)
+					expect(resolved.serial).toMatchObject({ calls: serialCalls, batches: 0 })
+				}
+			} finally {
+				await db.prepare("DELETE FROM app_actions WHERE app = ? AND action IN ('iam.audit.read', 'iam.users.own')").bind(IAM_APP_ID).run()
+				await db.prepare('DELETE FROM contract_apps WHERE app = ?').bind(IAM_APP_ID).run()
+			}
+		})
+
 		test('a removed grant and a disabled person count at the next request with the same token', async () => {
 			const a = await admission()
 			const person = await a.w.user(null)

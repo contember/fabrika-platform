@@ -110,8 +110,8 @@ type MintRow = { [K in MintTag]: MintRowTypes[K] & { readonly mint_read: K } }[M
 /**
  * Every read a mint, or the admission of an administrator's token, may need, in ONE batch: on D1 one round trip, where
  * reads one after another cost one each. A read that depends on another's row is keyed on the mint's input through a
- * subquery, so the batch carries it whether the decision looks at it or not; each is a key or an application lookup. D1 runs a batch as one transaction, so every row
- * comes from one state of the database.
+ * subquery, so the batch carries it whether the decision looks at it or not; each is a key or an application lookup. D1
+ * runs a batch as one transaction, so every row comes from one state of the database.
  *
  * On Postgres the port sends a batch's statements one by one, so a batch saves nothing there and its speculative reads
  * only add statements: it reads the credential or session alone and answers an empty snapshot, so the decision reads
