@@ -65,6 +65,7 @@ export const putAppVariableKind = requestKind<PutVariableInput, VariableBefore>(
 		const env = input.variable.env ?? null
 		return observed((await storedVariable(c, input.appId, env, name)) === value, { name, env, value })
 	},
+	target: (input) => ({ type: 'variable', name: input.variable.name }),
 	describe: (input, before) => ({
 		summary: [
 			ownText('Set variable '),
@@ -105,6 +106,7 @@ export const deleteAppVariableKind = requestKind<VariableNameInput, VariableBefo
 		}),
 	follow: async (c, input) =>
 		observed((await storedVariable(c, input.appId, input.env ?? null, input.name)) === null, { name: input.name, env: input.env ?? null }),
+	target: (input) => ({ type: 'variable', name: input.name }),
 	describe: (input, before) => ({
 		summary: [ownText('Delete variable '), agentText(input.name), ownText(` of ${layerName(input.appId, input.env ?? null)}`)],
 		facts: [{ label: 'Variable', value: agentText(input.name) }, ...(before === null ? [] : [{ label: 'Now', value: agentText(shown(before.value)) }])],

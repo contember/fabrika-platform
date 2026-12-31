@@ -461,6 +461,45 @@ for (const backend of backends) {
 				expect(await secretValue(w, null, 'API_KEY')).toBe(SECRET)
 			})
 
+			test('every kind that writes a secret or a variable names it the same way, a token key rotation names nothing', async () => {
+				const w = await world()
+				await setDirectly(w, 'prod', 'API_KEY', OTHER)
+				await w.db.registry.upsertAppVar({ appId: 'notes', env: 'prod', name: 'GREETING', value: 'hello' })
+				const value = { appId: 'notes', name: 'API_KEY', env: 'prod', value: SECRET }
+				const secret = { type: 'secret', name: 'API_KEY' }
+				const variable = { type: 'variable', name: 'GREETING' }
+				const cases: readonly (readonly [string, JsonValue, object | undefined])[] = [
+					['apps.secrets.put', putSecret('prod'), secret],
+					['vault.set', value, secret],
+					['vault.rotate', value, secret],
+					['apps.secrets.delete', { appId: 'notes', name: 'API_KEY', env: 'prod' }, secret],
+					['vault.delete', { appId: 'notes', name: 'API_KEY', env: 'prod' }, secret],
+					['apps.variables.put', { appId: 'notes', variable: { name: 'GREETING', value: 'hi', env: 'prod' } }, variable],
+					['apps.variables.delete', { appId: 'notes', name: 'GREETING', env: 'prod' }, variable],
+					['apps.environments.rotateTokenKey', { appId: 'notes', env: 'prod' }, undefined],
+				]
+				for (const [kind, input, target] of cases) {
+					const { id } = await ask(w, kind, input)
+					expect((await getApprovalRequestUseCase(context(w, BOB), id)).target).toEqual(target)
+				}
+				expect((await listApprovalRequestsUseCase(context(w, BOB))).items.filter((item) => item.target?.name === 'API_KEY')).toHaveLength(5)
+			})
+
+			test('secrets and variables approved one after another all execute; of two for one secret, the second goes stale alone', async () => {
+				const w = await world()
+				const older = await ask(w, 'apps.secrets.put', putSecret('prod', OTHER))
+				const newer = await ask(w, 'vault.set', { appId: 'notes', name: 'API_KEY', env: 'prod', value: SECRET })
+				const other = await ask(w, 'vault.set', { appId: 'notes', name: 'MAIL_KEY', env: 'prod', value: OTHER })
+				const variable = await ask(w, 'apps.variables.put', { appId: 'notes', variable: { name: 'GREETING', value: 'hello', env: 'prod' } })
+				expect((await decide(w, newer.id, 'approve')).state).toBe('executed')
+				expect((await decide(w, older.id, 'approve')).state).toBe('stale')
+				expect((await decide(w, other.id, 'approve')).state).toBe('executed')
+				expect((await decide(w, variable.id, 'approve')).state).toBe('executed')
+				expect(await secretValue(w, 'prod', 'API_KEY')).toBe(SECRET)
+				const decisions = w.audits.filter((event) => event.action === 'access.approve').map((event) => event.resourceId)
+				expect(decisions).toEqual([newer.id, older.id, other.id, variable.id])
+			})
+
 			test('an environment that refuses the category refuses the layer, and a new environment closes it stale', async () => {
 				const w = await world()
 				await protect(w, 'stage', { ...STRICT_POLICY, variables: 'refuse' })
