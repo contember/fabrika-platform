@@ -5713,6 +5713,77 @@ pre.request-result {
 	overflow: auto;
 }
 
+/* The secrets and variables of one environment approved together: each stands open in a card of its own, its checkbox in
+   the card's first line, and the one button comes after the last of them. */
+.together-items {
+	display: grid;
+	gap: var(--card-gap);
+}
+
+.together-item-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--s-2) var(--s-4);
+	margin-bottom: var(--s-3);
+}
+
+.together-item-head > .checkbox {
+	min-height: 2.25rem;
+	color: var(--ink);
+	font-size: inherit;
+	cursor: pointer;
+}
+
+.together-item-head > .spacer {
+	flex: 1;
+}
+
+.together-item p {
+	overflow-wrap: anywhere;
+}
+
+.together-plate {
+	margin-top: var(--card-gap);
+}
+
+.together-status {
+	margin: 0;
+}
+
+.together-status:empty {
+	display: none;
+}
+
+.together-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.together-list > li {
+	padding-block: var(--s-3);
+	overflow-wrap: anywhere;
+}
+
+.together-list > li + li {
+	border-top: 1px solid var(--rule);
+}
+
+.together-deploy ul {
+	margin: var(--s-1) 0 0;
+	padding-left: 1.25rem;
+	overflow-wrap: anywhere;
+}
+
+.together-deploy > * {
+	margin-block: 0;
+}
+
+.together-deploy > * + * {
+	margin-top: var(--s-3);
+}
+
 /* An application's environment row: under its name, the one thing that asks a person to act, with its link, and the
    rest folded behind a count, so the State cell keeps one lamp and one word. */
 .env-issue {

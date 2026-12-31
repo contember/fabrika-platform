@@ -9,6 +9,7 @@ import { type DomainEvent, permits, type Scope, sha256Hex } from '@fabrika/auth-
 import {
 	ALL_ENVIRONMENTS,
 	type ApprovalPolicy,
+	type ApprovalRequestTarget,
 	type ApprovalSettings,
 	CONTROL_ACTIONS,
 	STRICT_POLICY,
@@ -466,9 +467,9 @@ for (const backend of backends) {
 				await setDirectly(w, 'prod', 'API_KEY', OTHER)
 				await w.db.registry.upsertAppVar({ appId: 'notes', env: 'prod', name: 'GREETING', value: 'hello' })
 				const value = { appId: 'notes', name: 'API_KEY', env: 'prod', value: SECRET }
-				const secret = { type: 'secret', name: 'API_KEY' }
-				const variable = { type: 'variable', name: 'GREETING' }
-				const cases: readonly (readonly [string, JsonValue, object | undefined])[] = [
+				const secret: ApprovalRequestTarget = { type: 'secret', name: 'API_KEY' }
+				const variable: ApprovalRequestTarget = { type: 'variable', name: 'GREETING' }
+				const cases: readonly (readonly [string, JsonValue, ApprovalRequestTarget | undefined])[] = [
 					['apps.secrets.put', putSecret('prod'), secret],
 					['vault.set', value, secret],
 					['vault.rotate', value, secret],

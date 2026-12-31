@@ -98,7 +98,9 @@ of date or failed is closed for good: the agent has to ask again, and the page s
 **The deploy.** The last section links to the newest waiting deploy's own page. The link stands there only while no tick is
 outstanding and **every request approved on this page came back `executed`**. A deploy that publishes puts what still waits
 out of date, so before that the section says what holds it back and what to do: retry, wait for the second person, or have
-the agent ask again. A later request for the same secret that was executed takes the place of one that failed.
+the agent ask again. A later request for the same secret that was executed takes the place of one that failed. The page
+remembers this while it is open. Opened again, it knows only what still waits, and the warning below covers that. The
+deploy stays on the Approvals page throughout: the page guides the order and does not enforce it.
 
 **What was not ticked.** Before the link, the page names every request that still waits at this environment and in the
 all-environments layer, and says that a deploy that publishes puts waiting secrets and variables out of date. This is a
