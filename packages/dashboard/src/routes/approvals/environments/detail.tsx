@@ -42,9 +42,10 @@ export default createPage()
 		return { requests, approvals, access: session.access, me: session.principal?.id ?? null }
 	})
 	.route('/approvals/environments/:app/:env')
-	.render(reloadable(({ data, params, invalidate }) => (
-		<TogetherPage key={`${params.app} ${params.env}`} app={params.app} env={params.env} {...data} refresh={invalidate} />
-	)))
+	.render(reloadable(({ data, params, invalidate }) => {
+		const { app, env } = params
+		return <TogetherPage key={`${app} ${env}`} app={app} env={env} {...data} refresh={invalidate} />
+	}))
 
 /** What the page was read from, so a change elsewhere is told apart from the page as it stands. */
 function snapshot(requests: readonly ApprovalRequestDto[], approvals: readonly ApprovalDto[], app: string): string {
@@ -213,8 +214,7 @@ function TogetherPage({ app, env, requests, approvals, access, me, refresh }: {
 						<span className="section-count">{layer.length}</span>
 					</div>
 					<p className="section-note">
-						These reach {env} too.{' '}
-						<Link to="approvals/environments/detail" params={{ app, env: ALL_ENVIRONMENTS }}>Review them on their own page</Link>.
+						These reach {env} too. <Link to="approvals/environments/detail" params={{ app, env: ALL_ENVIRONMENTS }}>Review them on their own page</Link>.
 					</p>
 					<RequestLines requests={layer} />
 				</section>
@@ -410,7 +410,8 @@ function DeployNext({ env, deploys, holds, left, busy, onCheck }: {
 									<ul>
 										{left.map((request) => (
 											<li key={request.id}>
-												<RequestSummary request={request} />											</li>
+												<RequestSummary request={request} />
+											</li>
 										))}
 									</ul>
 								</div>
@@ -443,7 +444,9 @@ function DeployNext({ env, deploys, holds, left, busy, onCheck }: {
 }
 
 /** From the all-environments page on to each environment where something still waits. */
-function OtherEnvironments({ app, requests, approvals }: { app: string; requests: readonly ApprovalRequestDto[]; approvals: readonly ApprovalDto[] }) {
+function OtherEnvironments(
+	{ app, requests, approvals }: { app: string; requests: readonly ApprovalRequestDto[]; approvals: readonly ApprovalDto[] },
+) {
 	const waiting = approvals.filter(({ run }) => run.appId === app && run.status === 'awaiting_approval').map(({ run }) => run.env)
 	const asked = requests.filter((request) => request.appId === app && request.env !== ALL_ENVIRONMENTS).map((request) => request.env)
 	const envs = [...new Set([...waiting, ...asked])].sort()

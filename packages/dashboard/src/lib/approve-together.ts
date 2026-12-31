@@ -126,7 +126,11 @@ export interface DecisionPort {
  * Approve the requests one after another, each with the digest the page showed. They do not depend on each other, so one
  * Control refuses does not stop the rest; an answer that never came does, since the next may not arrive either.
  */
-export async function approveInTurn(requests: readonly ApprovalRequestDto[], port: DecisionPort, report: (result: ItemResult) => void): Promise<void> {
+export async function approveInTurn(
+	requests: readonly ApprovalRequestDto[],
+	port: DecisionPort,
+	report: (result: ItemResult) => void,
+): Promise<void> {
 	for (const [index, request] of requests.entries()) {
 		try {
 			report({ request: await port.approve(request) })
@@ -160,7 +164,9 @@ export function deployHolds(ticked: readonly ApprovalRequestDto[], { pending, re
 	const isTicked = (request: ApprovalRequestDto) => ticked.some((other) => other.id === request.id)
 	const tried = ticked.filter((request) => results.has(request.id))
 	const fresh = ticked.length - tried.length
-	if (fresh > 0) holds.push(`${count(fresh, 'ticked request is', 'ticked requests are')} not approved yet. Approve or untick ${fresh === 1 ? 'it' : 'them'}.`)
+	if (fresh > 0) {
+		holds.push(`${count(fresh, 'ticked request is', 'ticked requests are')} not approved yet. Approve or untick ${fresh === 1 ? 'it' : 'them'}.`)
+	}
 	if (tried.length > 0) holds.push(`${names(tried)} still ${tried.length === 1 ? 'waits' : 'wait'}. Approve again, or untick.`)
 	const executed = [...results.values()].filter((result) => standing(result) === 'done')
 	const open = [...results.values()].filter((result) =>

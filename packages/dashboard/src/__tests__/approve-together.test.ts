@@ -57,7 +57,14 @@ describe('what may be ticked', () => {
 	})
 
 	test('no other kind, whatever its category, and none without its target', () => {
-		const others = ['apps.environments.rotateTokenKey', 'apps.secrets.delete', 'vault.delete', 'apps.variables.delete', 'apps.environments.put', 'vault.future']
+		const others = [
+			'apps.environments.rotateTokenKey',
+			'apps.secrets.delete',
+			'vault.delete',
+			'apps.variables.delete',
+			'apps.environments.put',
+			'vault.future',
+		]
 		for (const kind of others) expect(why(request('a', { kind }))).not.toBeNull()
 		const { target: _, ...unnamed } = request('a')
 		expect(why(unnamed)).not.toBeNull()
@@ -113,7 +120,11 @@ describe('what may be ticked', () => {
 describe('one press', () => {
 	const refusal = (httpStatus: number, message: string) => new RpcError({ type: 'conflict', message, httpStatus })
 
-	async function press(items: ApprovalRequestDto[], answers: Record<string, ApprovalRequestDto | Error>, now: Record<string, ApprovalRequestDto> = {}) {
+	async function press(
+		items: ApprovalRequestDto[],
+		answers: Record<string, ApprovalRequestDto | Error>,
+		now: Record<string, ApprovalRequestDto> = {},
+	) {
 		const sent: string[] = []
 		const reported: ItemResult[] = []
 		await approveInTurn(items, {
@@ -178,7 +189,9 @@ describe('what holds the deploy back', () => {
 		expect(holds([a], { request: a, problem: 'deploying' })[0]).toContain('A still waits')
 		expect(holds([], { request: { ...a, approvers: 2, partialApproval: { principalId: ME, label: 'bob', at: NOW } } })[0]).toContain('second person')
 		for (const state of ['approved', 'executing', 'unknown'] as const) expect(holds([], { request: { ...a, state } })[0]).toContain('not known yet')
-		for (const state of ['rejected', 'expired', 'failed', 'stale'] as const) expect(holds([], { request: { ...a, state } })[0]).toContain('not carried out')
+		for (const state of ['rejected', 'expired', 'failed', 'stale'] as const) {
+			expect(holds([], { request: { ...a, state } })[0]).toContain('not carried out')
+		}
 		// Decided elsewhere, and the page could not read how.
 		expect(deployHolds([], { pending: [], results: results({ request: a }) })[0]).toContain('not known yet')
 	})

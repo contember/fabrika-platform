@@ -38,7 +38,15 @@ function secret(name: string, over: Partial<ApprovalRequestDto> = {}): ApprovalR
 }
 
 const deploy = {
-	run: { id: 'run-1', appId: 'notes', env: 'prod', commitSha: 'abcdef1'.padEnd(40, '0'), status: 'awaiting_approval', createdAt: NOW - 30, startedAt: null },
+	run: {
+		id: 'run-1',
+		appId: 'notes',
+		env: 'prod',
+		commitSha: 'abcdef1'.padEnd(40, '0'),
+		status: 'awaiting_approval',
+		createdAt: NOW - 30,
+		startedAt: null,
+	},
 }
 
 let requests: ApprovalRequestDto[] = []
@@ -153,7 +161,11 @@ test.each<[string, Partial<ApprovalRequestDto>, string]>([
 	['goes out of date', { state: 'stale', error: 'the secret changed since' }, 'TWO was not carried out'],
 	['fails', { state: 'failed', error: 'the provider refused it' }, 'TWO was not carried out'],
 	['ends unknown', { state: 'unknown' }, 'How TWO ended is not known yet'],
-	['takes a second person', { state: 'pending', approvers: 2, partialApproval: { principalId: 'p-bob', label: 'bob', at: NOW } }, "a second person's approval"],
+	[
+		'takes a second person',
+		{ state: 'pending', approvers: 2, partialApproval: { principalId: 'p-bob', label: 'bob', at: NOW } },
+		"a second person's approval",
+	],
 ])('a ticked request that %s keeps the deploy back though its call succeeded', async (_how, after, says) => {
 	requests = [secret('ONE'), secret('TWO')]
 	outcome = { 'r-TWO': after }
@@ -167,7 +179,9 @@ test.each<[string, Partial<ApprovalRequestDto>, string]>([
 	expect(boxes(root)).toHaveLength(0)
 
 	// Nothing is left to press again, but the end may be read: once Control says it is done, the deploy follows.
-	requests = requests.map((request) => request.id === 'r-TWO' && ['pending', 'unknown'].includes(request.state) ? { ...request, state: 'executed' } : request)
+	requests = requests.map((request) =>
+		request.id === 'r-TWO' && ['pending', 'unknown'].includes(request.state) ? { ...request, state: 'executed' } : request
+	)
 	const followed = requests.every((request) => request.state === 'executed')
 	await click(byText(root, 'button', 'Check again', HTMLButtonElement))
 	await settle()
