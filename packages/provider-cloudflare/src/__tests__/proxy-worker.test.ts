@@ -1076,6 +1076,86 @@ describe('Cloudflare proxy Worker — a contract app', () => {
 		expect(seen[0]?.headers.get('Authorization')).toBeNull()
 	})
 
+	describe('Server-Timing', () => {
+		const SIGNED_IN = { Cookie: '__Host-px_session=s1', 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin' }
+		const callMe = (headers: Record<string, string>) => new Request(`https://${HOST}/api/me`, { method: 'POST', body: '{}', headers })
+		const sessionIam = async (databaseMs?: number) =>
+			new FakeIam({
+				mintToken: {
+					ok: true,
+					token: await signUserToken(),
+					expiresAt: Math.floor(Date.now() / 1000) + 300,
+					...(databaseMs === undefined ? {} : { databaseMs }),
+				},
+			})
+		const withAnswer = (env: CloudflareProxyEnv, headers: Record<string, string>): CloudflareProxyEnv => ({
+			...env,
+			APP: { fetch: () => Promise.resolve(new Response('ok', { headers })) },
+		})
+
+		test("a signed-in person's answer names three fixed metrics in whole milliseconds, the database only when IAM was asked", async () => {
+			const seen: Request[] = []
+			const handler = createCloudflareProxyHandler(contractEnvironment(await sessionIam(12), seen))
+			const minted = await handler(callMe(SIGNED_IN))
+			expect(minted.headers.get('Server-Timing')).toMatch(/^fabrika-auth;dur=\d+, fabrika-db;dur=12, fabrika-app;dur=\d+$/)
+			const cached = await handler(callMe(SIGNED_IN))
+			expect(cached.headers.get('Server-Timing')).toMatch(/^fabrika-auth;dur=\d+, fabrika-app;dur=\d+$/)
+			// The application is told nothing of it.
+			expect(seen.map((request) => request.headers.get('Server-Timing'))).toEqual([null, null])
+		})
+
+		test('an IAM that does not say, or says no usable number, leaves the database out', async () => {
+			for (const databaseMs of [undefined, Number.NaN, -1, Number.POSITIVE_INFINITY]) {
+				const response = await createCloudflareProxyHandler(contractEnvironment(await sessionIam(databaseMs), []))(callMe(SIGNED_IN))
+				expect(response.headers.get('Server-Timing')).toMatch(/^fabrika-auth;dur=\d+, fabrika-app;dur=\d+$/)
+			}
+		})
+
+		test('nobody else reads one: no session, a refused session, a refused request, a key, a public endpoint', async () => {
+			const refusedSession = new FakeIam({ mintToken: { ok: false, reason: 'invalid_session' } })
+			const answers = [
+				await createCloudflareProxyHandler(contractEnvironment(new FakeIam(), []))(callMe({ 'Content-Type': 'application/json' })),
+				await createCloudflareProxyHandler(contractEnvironment(refusedSession, []))(callMe(SIGNED_IN)),
+				await createCloudflareProxyHandler(contractEnvironment(await sessionIam(12), []))(callMe({ ...SIGNED_IN, 'Sec-Fetch-Site': 'cross-site' })),
+				await createCloudflareProxyHandler(contractEnvironment(await keyIam(), []))(
+					callMe({ Authorization: 'Bearer px_key', 'Content-Type': 'application/json' }),
+				),
+				// Signed in or not, a public endpoint reads no credential, so it does not know who asks.
+				await createCloudflareProxyHandler(contractEnvironment(await sessionIam(12), []))(
+					new Request(`https://${HOST}/api/catalog.products`, { headers: { Cookie: '__Host-px_session=s1' } }),
+				),
+			]
+			expect(answers.map((answer) => answer.status)).toEqual([302, 302, 403, 200, 200])
+			expect(answers.map((answer) => answer.headers.get('Server-Timing'))).toEqual([null, null, null, null, null])
+		})
+
+		test("an application's own metrics stay, for everyone as before", async () => {
+			const own = { 'Server-Timing': 'render;dur=3' }
+			const signedIn = await createCloudflareProxyHandler(withAnswer(contractEnvironment(await sessionIam(12), []), own))(callMe(SIGNED_IN))
+			expect(signedIn.headers.get('Server-Timing')).toMatch(/^render;dur=3, fabrika-auth;dur=\d+, fabrika-db;dur=12, fabrika-app;dur=\d+$/)
+			const anonymous = await createCloudflareProxyHandler(withAnswer(contractEnvironment(new FakeIam(), []), own))(
+				new Request(`https://${HOST}/api/catalog.products`),
+			)
+			expect(anonymous.headers.get('Server-Timing')).toBe('render;dur=3')
+		})
+
+		test("an installation service's answer to a signed-in person gains the header and changes in nothing else", async () => {
+			const env = environment([serviceRow('/console', ['human'])], {
+				fetch: () => Promise.resolve(new Response('ok', { status: 201, headers: { 'Content-Security-Policy': "script-src 'self'", 'X-Own': 'kept' } })),
+			})
+			const response = await createCloudflareProxyHandler({ ...env, IAM: await sessionIam(12) })(
+				new Request(`https://${HOST}/console`, { headers: { Cookie: '__Host-px_session=s1' } }),
+			)
+			expect(response.headers.get('Server-Timing')).toMatch(/^fabrika-auth;dur=\d+, fabrika-db;dur=12, fabrika-app;dur=\d+$/)
+			response.headers.delete('Server-Timing')
+			expect([response.status, await response.text(), Object.fromEntries(response.headers)]).toEqual([
+				201,
+				'ok',
+				{ 'content-security-policy': "script-src 'self'", 'x-own': 'kept' },
+			])
+		})
+	})
+
 	test("a membership endpoint gets its grant from the IAM binding's requestDelegation and forwards it", async () => {
 		class DelegatingIam extends FakeIam {
 			readonly delegations: DelegationRequest[] = []

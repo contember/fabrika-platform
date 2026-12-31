@@ -50,6 +50,10 @@ bun test   # deny-matrix (fail-closed), endpoint-matrix (application tables) and
   directive — the same bound the contract build applies. The entry's `csp` may also carry `camera: true` and
   `wasm: true`, only when its contract declares them: `Permissions-Policy` then has `camera=(self)` (never another
   origin) and `script-src` `'wasm-unsafe-eval'`; every other feature stays `=()` and nothing else changes (ADR-0022).
+- **`Server-Timing` goes to a person signed in by the session, and to nobody else** (`src/server-timing.ts`, ADR-0022).
+  The allow carries `session` only when the cookie admitted the request, and the service then writes `fabrika-auth` and
+  `fabrika-db` on its 2xx, which the Cloudflare Worker completes with `fabrika-app`; Caddy copies neither. The metric
+  names are fixed and the values whole milliseconds: never put an id, a path or a reason there. No decision reads it.
 - **A host is a NAME, never a pattern.** `isProxyHost` accepts a literal lower-cased LDH hostname
   (labels 1–63 chars, ≤ 253 total), and `proxyAppSchema` rejects the whole manifest when a host fails
   it. The manifest is the authority on hosts (ADR-0022), and Caddy's `host` matcher reads `*` as a
