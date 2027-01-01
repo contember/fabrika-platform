@@ -322,6 +322,12 @@ describe('the data jurisdiction the deploy baked in', () => {
 			await cache.put(hex, 'text')
 		}
 		await use(workerRunDocumentCache(bindings, () => {}, storage, '{"jurisdiction":"eu"}'), 'stated')
+		Object.defineProperty(globalThis, '__FABRIKA_DATA_JURISDICTION__', { value: '{"jurisdiction":"eu"}', configurable: true })
+		try {
+			await use(workerRunDocumentCache(bindings, () => {}, storage), 'baked in')
+		} finally {
+			Reflect.deleteProperty(globalThis, '__FABRIKA_DATA_JURISDICTION__')
+		}
 		await use(workerRunDocumentCache({}, () => {}, storage, undefined), 'without a vault key')
 		expect(opened).toEqual([])
 		await use(workerRunDocumentCache(bindings, () => {}, storage, undefined), 'unstated')

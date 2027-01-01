@@ -81,6 +81,9 @@ describe('the cache of run documents', () => {
 		await memory.put('b', '12345')
 		await memory.get('a')
 		await memory.put('c', '1')
+		// Put again, a document counts once.
+		await memory.put('c', '1')
+		await memory.put('a', '12345')
 		expect([await memory.get('a'), await memory.get('b'), await memory.get('c')]).toEqual(['12345', null, '1'])
 		await memory.put('d', '12345678901')
 		expect([await memory.get('a'), await memory.get('d')]).toEqual(['12345', null])
