@@ -136,6 +136,7 @@ export {
 	RestoreRepository,
 	type RestoreRow,
 } from './db/restores'
+export type { RunDocumentCache } from './db/run-documents'
 export {
 	type HandedWorkloadSlot,
 	parseHandedWorkloadVariables,

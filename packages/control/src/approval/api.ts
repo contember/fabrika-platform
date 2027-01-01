@@ -480,9 +480,13 @@ async function toApprovalDto(
 ): Promise<ApprovalDto> {
 	const runs = repositories.runs
 	if (run.classification_json === null) throw new Error(`run ${run.id} has no classification`)
-	const classification = parseClassification(await runs.document(run.classification_json))
+	const [storedClassification, storedSnapshot] = await Promise.all([
+		runs.document(run.classification_json),
+		view === 'list' || run.snapshot_json === null ? null : runs.document(run.snapshot_json),
+	])
+	const classification = parseClassification(storedClassification)
 	const approval = run.approval_json === null ? null : parseApproval(run.approval_json)
-	const snapshot = view === 'list' || run.snapshot_json === null ? null : parseSnapshot(await runs.document(run.snapshot_json))
+	const snapshot = storedSnapshot === null ? null : parseSnapshot(storedSnapshot)
 	const waiting = run.status === 'awaiting_approval'
 	const partial = waiting ? heldPartialApproval(run, classification) : null
 	const request = await toDeployRequestDto(repositories, run)

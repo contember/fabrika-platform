@@ -1072,7 +1072,9 @@ other environment, before the provider prepares anything, and the write maps a r
   refuses a snapshot whose stored form still exceeds the ceiling as `contract-too-large` (`storedSnapshotFits`). On the Worker
   a run's snapshot and classification are objects in `RUN_LOGS` under `access/<sha256>.json` and the row holds
   `sha256:<hex>` (`RunRepository` with `runDocuments`); on Postgres the row holds the text. Read a run's
-  `snapshot_json` or `classification_json` only through `runs.document`, never parse the column. Every deploy reads
+  `snapshot_json` or `classification_json` only through `runs.document`, never parse the column. The Worker keeps copies by digest
+  (`run-document-cache.ts`: the isolate's memory, then the data center's cache): a digest comes only from a row, so check the
+  caller before `runs.document`, as every use case does; the cache decides nothing. Every deploy reads
   the last succeeded run's object, and a missing one fails it: never expire or delete `access/` in `RUN_LOGS`. Snapshot log lines are codes and counts only. A new write path must take it the same way; reading access
   from the provider artifact is a bug. An approval names both digests and holds only for them.
 - **A Cloudflare application on Postgres through Hyperdrive is read from its root `fabrika.config.ts` (`read.ts`, `readStorage`).**
