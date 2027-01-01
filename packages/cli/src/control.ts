@@ -442,6 +442,7 @@ export const parseControlFlags = (argv: readonly string[]): Flags => {
 			}
 			const name = arg.slice(2, eq)
 			const value = arg.slice(eq + 1)
+			if (name === 'secrets-stdin') throw new Error('Option --secrets-stdin takes no value: the secrets are read from stdin')
 			values.set(name, value)
 			repeated.set(name, [...(repeated.get(name) ?? []), value])
 		} else {
@@ -914,7 +915,9 @@ const sendRegistration = async (
 			},
 		})
 	} catch (error) {
-		throw new Error(secrets.reduce((message, { name, value }) => message.replaceAll(value, `[value of ${name}]`), messageOf(error)))
+		// The longest first: a value that holds another would otherwise leave its rest in the message.
+		const longestFirst = [...secrets].sort((a, b) => b.value.length - a.value.length)
+		throw new Error(longestFirst.reduce((message, { name, value }) => message.replaceAll(value, `[value of ${name}]`), messageOf(error)))
 	}
 	for (const { name, value } of secrets) {
 		console.warn(`${name}: fingerprint ${fingerprintOf(value)}, which the person sees beside the value's length on the page`)

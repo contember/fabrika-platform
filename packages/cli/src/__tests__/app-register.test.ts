@@ -300,6 +300,7 @@ describe('app register', () => {
 				['a secret that is no text', ['--secrets-stdin'], piped('{"SESSION_KEY":1}'), 'nothing was sent'],
 				['an empty secret', ['--secrets-stdin'], piped('{"SESSION_KEY":""}'), 'nothing was sent'],
 				['no secret', ['--secrets-stdin'], piped('{}'), 'nothing was sent'],
+				['secrets in an option', ['--secrets-stdin={"SESSION_KEY":"x"}'], piped(''), 'takes no value'],
 				['a terminal', ['--secrets-stdin'], { isTerminal: () => true, text: async () => '' }, 'stdin is a terminal'],
 			] as const
 		) {
