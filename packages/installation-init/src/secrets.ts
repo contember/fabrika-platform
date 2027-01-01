@@ -3,7 +3,7 @@
 // The shapes are not free choices. Each one is what the consuming code already parses:
 //
 //   • `FABRIKA_IAM_SIGNING_KEYS` is a JSON array of PRIVATE JWKs, index 0 the active signer
-//     (`@fabrika/iam`'s `Signer.fromPrivateJwks`). ES256 / P-256, RFC 7638 thumbprint `kid`.
+//     (`@fabrika/iam`'s `Signer.fromPrivateJwks`). ES256 / P-256 unless RS256 is asked for, RFC 7638 thumbprint `kid`.
 //   • A `px_` key is IAM's own credential spelling, and every shared secret must be at least 32
 //     characters or the service refuses to boot — 32 random bytes at base64url is 43.
 //   • The vault KEK is 32 RAW BYTES at base64, not base64url: `@fabrika/control` imports it as an
@@ -11,6 +11,7 @@
 //
 // Nothing here re-reads an existing value: whether a run generates or reuses one is the provider's flow.
 
+import { MIN_TOKEN_RSA_BITS, TOKEN_ALG, type TokenAlg } from '@fabrika/auth-core'
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto'
 
 /**
@@ -36,20 +37,28 @@ export const randomPxKey = (): string => `px_${randomSecret()}`
 /** The control plane's vault KEK. base64, NOT base64url: the vault imports these bytes as an AES key. */
 export const generateVaultKey = (): string => randomBytes(32).toString('base64')
 
-/**
- * One ES256 (EC P-256) private JWK with an RFC 7638 thumbprint `kid`, shaped exactly as IAM's
- * `Signer.fromPrivateJwks` loads it.
- */
-const generateEs256Jwk = (): JsonWebKey & { kid: string; alg: string; use: string } => {
-	const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
-	const jwk = privateKey.export({ format: 'jwk' })
-	// RFC 7638 thumbprint over the canonical EC members, in lexicographic order (crv, kty, x, y).
-	const thumbprint = createHash('sha256').update(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })).digest('base64url')
-	return { ...jwk, kid: thumbprint, alg: 'ES256', use: 'sig' }
+type SigningJwk = JsonWebKey & { kid: string; alg: TokenAlg; use: string }
+
+/** RFC 7638 thumbprint; `members` are the key type's required ones in lexicographic order. */
+const thumbprint = (members: Record<string, string | undefined>): string => createHash('sha256').update(JSON.stringify(members)).digest('base64url')
+
+/** One EC P-256 private JWK, shaped exactly as IAM's `Signer.fromPrivateJwks` loads it. */
+const generateEs256Jwk = (): SigningJwk => {
+	const jwk = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' })
+	return { ...jwk, kid: thumbprint({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y }), alg: 'ES256', use: 'sig' }
 }
 
-/** IAM's token-signing material: a JSON array with one ES256 private JWK, index 0 the active signer. */
-export const generateSigningKeys = (): string => JSON.stringify([generateEs256Jwk()])
+/** One RSA private JWK, shaped the same way. */
+const generateRs256Jwk = (): SigningJwk => {
+	const jwk = generateKeyPairSync('rsa', { modulusLength: MIN_TOKEN_RSA_BITS, publicExponent: 65537 }).privateKey.export({ format: 'jwk' })
+	return { ...jwk, kid: thumbprint({ e: jwk.e, kty: jwk.kty, n: jwk.n }), alg: 'RS256', use: 'sig' }
+}
+
+/**
+ * IAM's token-signing material: a JSON array with one private JWK, index 0 the active signer. An installation is seeded
+ * with ES256; RS256 is for a rotation, once everything that verifies tokens accepts it (docs/reference/key-rotation.md).
+ */
+export const generateSigningKeys = (alg: TokenAlg = TOKEN_ALG): string => JSON.stringify([alg === 'RS256' ? generateRs256Jwk() : generateEs256Jwk()])
 
 /** Everything a container installation is seeded with. Several of these are shared by more than one service. */
 export interface InstallationSecrets {
