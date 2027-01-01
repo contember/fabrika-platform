@@ -31,6 +31,7 @@ import {
 import {
 	base64url,
 	calculateJwkThumbprint,
+	CompactSign,
 	createLocalJWKSet,
 	exportJWK,
 	generateKeyPair,
@@ -91,9 +92,14 @@ async function deriveHmacKey(d: string | undefined, info: string): Promise<Crypt
 	)
 }
 
+/** Whether the key can sign: the import takes an RSA key whose members do not match, and only its first signature fails. */
+async function signs(key: SignKey, alg: TokenAlg): Promise<boolean> {
+	return new CompactSign(new Uint8Array(1)).setProtectedHeader({ alg }).sign(key).then(() => true, () => false)
+}
+
 /**
- * Whether `d` inverts `e` modulo `p - 1` and `q - 1`. WebCrypto checks an RSA key's primes but not its `d`, which signing
- * never uses; the derived HMAC keys come from it, and a truncated one would make them guessable.
+ * Whether `d` inverts `e` modulo `p - 1` and `q - 1`. Neither the import nor a signature checks it, and the derived HMAC
+ * keys come from it: a truncated one would make them guessable.
  */
 function isRsaPrivateExponent({ d, e, p, q }: JWK): boolean {
 	if (d === undefined || e === undefined || p === undefined || q === undefined) return false
@@ -193,8 +199,8 @@ export class Signer {
 				throw new Error('A signing key is of a type, size or algorithm tokens are not signed with')
 			}
 			const key = await importJWK(jwk, alg)
-			if (alg === 'RS256' && !isRsaPrivateExponent(jwk)) {
-				throw new Error('The private exponent of an RSA signing key does not belong to its primes')
+			if (alg === 'RS256' && !(isRsaPrivateExponent(jwk) && await signs(key, alg))) {
+				throw new Error('The members of an RSA signing key do not belong together')
 			}
 			const kid = jwk.kid ?? (await calculateJwkThumbprint(jwk))
 			keys.push({ kid, alg, key, publicJwk: toPublicJwk(jwk, kid, alg), ...await derivedKeys(jwk.d) })

@@ -198,6 +198,13 @@ describe('an RSA signing key', () => {
 		}
 	})
 
+	test('an RSA key with one damaged member is refused when it loads, not at its first token', async () => {
+		const damaged = (value = '') => value.slice(0, 40) + (value[40] === 'A' ? 'B' : 'A') + value.slice(41)
+		for (const member of ['n', 'p', 'q', 'dp', 'dq', 'qi'] as const) {
+			await expect(Signer.fromPrivateJwks([{ ...rsaJwk, [member]: damaged(rsaJwk[member]) }])).rejects.toThrow()
+		}
+	})
+
 	test('the cookies and mail codes stay HMAC under it, as short as under an EC key', async () => {
 		const jwk = { ...rsaJwk, kid: 'same-kid' }
 		const signer = await Signer.fromPrivateJwks([jwk])

@@ -75,8 +75,8 @@ removed and created again gets a new one.
 `FABRIKA_IAM_SIGNING_KEYS` is a JSON array of private JWKs: EC P-256, which signs ES256 and is what every installation
 starts with, or RSA of at least 3072 bits with the exponent 65537, which signs RS256
 ([Changing to an RSA key](#changing-to-an-rsa-key)). The algorithm follows from the key (`tokenKeyAlg` in
-[`token.ts`](../../packages/auth-core/src/token.ts)); IAM refuses to start with a key of another type, curve, size or
-exponent, and a verifier ignores one. IAM signs with the first and publishes every key at
+[`token.ts`](../../packages/auth-core/src/token.ts)); IAM refuses a key of another type, curve, size or exponent: it
+starts, but answers every request that needs a key, the key set included, with an error. A verifier ignores such a key. IAM signs with the first and publishes every key at
 `<IAM origin>/.well-known/jwks.json` ([`signing.ts`](../../packages/iam/src/signing.ts)). Every verifier (the proxies,
 Control, Operations, the applications) caches that set for up to 600 s (610 s for an application object on Cloudflare,
 whose cold start may read it up to 10 s before its first verification) and refetches it at most every 30 s when it meets
@@ -186,7 +186,7 @@ expires.
   ```
 
   Or edit the secret variable of `iam` in the Zerops GUI and restart the service. Each restart interrupts sign-in and
-  token minting while IAM's containers are replaced. IAM refuses to start without a key, so a restart between the two
+  token minting while IAM's containers are replaced. IAM without a key answers no sign-in, so a restart between the two
   commands leaves sign-in down until the second one runs.
 - **Cloudflare:** write the GitHub Environment secret and run the platform workflow, which deploys IAM, Operations and
   Control at the pinned release:

@@ -966,7 +966,7 @@ fails if that stops being true — it is the guard, not documentation of one.
 - **Signing keys come from `FABRIKA_IAM_SIGNING_KEYS`** (a JSON array of private JWKs). Index 0 is
   the active signer; every key is published in the JWKS so a rotation key verifies before it is
   promoted. A key is EC P-256 (ES256) or RSA of at least 3072 bits with the exponent 65537 (RS256), and its algorithm follows
-  from it (`tokenKeyAlg`, `@fabrika/auth-core`), never from a token's header or an EC key's own `alg`; any other key stops IAM. Every installation
+  from it (`tokenKeyAlg`, `@fabrika/auth-core`), never from a token's header or an EC key's own `alg`; any other key fails every request that needs one, not the boot (`getSigner` reads them lazily). Every installation
   starts with ES256, and a verifier up to v0.9.0-dev.121 takes no RSA key (`docs/reference/key-rotation.md`).
   With no keys configured an EPHEMERAL key is generated per isolate — fine for dev, refused on stage/prod.
 - **IAM'S OWN COOKIES ARE HMAC, NEVER SIGNED WITH THE SIGNING KEY** (`signInternal`/`verifyInternal`): the OIDC flight, the second-factor
