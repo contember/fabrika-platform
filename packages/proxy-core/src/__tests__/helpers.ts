@@ -87,6 +87,12 @@ export const PUBLIC_JWKS: Jwks = await jwksOf(primary.publicKey, 'k1')
 /** What IAM serves AFTER a rotation: `k1` is gone and `rotatedPrivateKey` signs as `k2`. */
 export const ROTATED_JWKS: Jwks = await jwksOf(rotated.publicKey, 'k2')
 
+const rsa = await generateKeyPair('RS256', { modulusLength: 3072 })
+const rsaJwk = await exportJWK(rsa.publicKey)
+export const rsaPrivateKey = rsa.privateKey
+/** What IAM serves while it rotates to an RSA key: `k1` signs, `r1` is published. */
+export const MIXED_JWKS: Jwks = { keys: [...PUBLIC_JWKS.keys, { kty: 'RSA', n: rsaJwk.n, e: rsaJwk.e, kid: 'r1', alg: 'RS256', use: 'sig' }] }
+
 export interface SignOptions {
 	ttlSeconds?: number
 	subject?: string
@@ -98,6 +104,7 @@ export interface SignOptions {
 	issuer?: string
 	key?: KeyLike
 	kid?: string
+	alg?: 'ES256' | 'RS256'
 	permissions?: PermissionEntry[]
 	/** The agent claim of a person's token IAM exchanged an agent's grant for (ADR-0090). */
 	act?: AgentActClaims
@@ -124,7 +131,7 @@ export async function signToken(options: SignOptions = {}): Promise<string> {
 		...(options.sessionId === undefined ? {} : { session: true, sessionId: options.sessionId }),
 	})
 	return new SignJWT({ ...accessTokenPayload(claims, 'entries') })
-		.setProtectedHeader({ alg: 'ES256', kid: options.kid ?? 'k1' })
+		.setProtectedHeader({ alg: options.alg ?? 'ES256', kid: options.kid ?? 'k1' })
 		.sign(options.key ?? primary.privateKey)
 }
 

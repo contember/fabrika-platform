@@ -1,9 +1,16 @@
-import { accessTokenPayload, buildAccessClaims, parseAccessClaims, type PermissionEntry, TOKEN_ALG } from '@fabrika/auth-core'
+import {
+	accessTokenPayload,
+	buildAccessClaims,
+	buildResourceAccessClaims,
+	parseAccessClaims,
+	type PermissionEntry,
+	TOKEN_ALG,
+} from '@fabrika/auth-core'
 import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { createLocalJWKSet, decodeProtectedHeader, exportJWK, generateKeyPair, importJWK, type JWK, jwtVerify, SignJWT } from 'jose'
 import { knownDeviceCookie } from '../auth/known-device'
 import { encodeFlight } from '../auth/oidc-flight'
-import { ES256_INTERNAL_ACCEPTED_UNTIL, parseSigningKeys, Signer, verifyInternal } from '../signing'
+import { ES256_INTERNAL_ACCEPTED_UNTIL, parseSigningKeys, Signer, verifyAccessToken, verifyInternal, verifyResourceAccessToken } from '../signing'
 
 const ISS = 'https://iam.test'
 const perms: PermissionEntry[] = [{ action: 'project.read', scope: { type: 'project', value: 'demo' }, source: 'grant' }]
@@ -17,6 +24,14 @@ async function privateJwk(kid?: string) {
 	}
 	return jwk
 }
+
+/** The same for RSA: a private jwk with its CRT members, without `alg` and `use`. */
+async function generateRsaJwk(modulusLength: number): Promise<JWK> {
+	return exportJWK((await generateKeyPair('RS256', { extractable: true, modulusLength })).privateKey)
+}
+
+const rsaJwk = await generateRsaJwk(3072)
+const shortRsaJwk = await generateRsaJwk(2048)
 
 function principalClaims() {
 	return buildAccessClaims({
@@ -91,6 +106,122 @@ describe('Signer.fromPrivateJwks', () => {
 	test('a kid is derived from the JWK thumbprint when absent', async () => {
 		const signer = await Signer.fromPrivateJwks([await privateJwk()])
 		expect(signer.jwks().keys[0]?.kid).toBeTruthy()
+	})
+})
+
+describe('an RSA signing key', () => {
+	const accepts = (signer: Signer, token: string) => verifyAccessToken(signer, token, { issuer: ISS, audience: 'example-app' })
+
+	test('published beside the active EC key, it changes nothing IAM signs', async () => {
+		const [ec, rsa] = [await privateJwk('ec'), { ...rsaJwk, kid: 'rsa' }]
+		const signer = await Signer.fromPrivateJwks(parseSigningKeys(JSON.stringify([ec, rsa])))
+		const token = await signer.sign(accessTokenPayload(principalClaims(), 'entries'))
+		expect(decodeProtectedHeader(token)).toEqual({ alg: 'ES256', kid: 'ec' })
+		expect(await accepts(signer, token)).not.toBeNull()
+		expect(signer.jwks()).toStrictEqual({
+			keys: [
+				{ kty: 'EC', crv: 'P-256', x: ec.x, y: ec.y, kid: 'ec', alg: 'ES256', use: 'sig' },
+				{ kty: 'RSA', n: rsa.n, e: 'AQAB', kid: 'rsa', alg: 'RS256', use: 'sig' },
+			],
+		})
+	})
+
+	test('a rotation from EC to RSA and back: each step verifies what the steps beside it signed', async () => {
+		const [ec, rsa] = [await privateJwk('ec'), { ...rsaJwk, kid: 'rsa' }]
+		const steps = await Promise.all([[ec], [ec, rsa], [rsa, ec], [rsa], [rsa, ec], [ec, rsa], [ec]].map((keys) => Signer.fromPrivateJwks(keys)))
+		const tokens = await Promise.all(steps.map((signer) => signer.sign(accessTokenPayload(principalClaims(), 'entries'))))
+		expect(tokens.map((token) => decodeProtectedHeader(token).alg)).toEqual(['ES256', 'ES256', 'RS256', 'RS256', 'RS256', 'ES256', 'ES256'])
+		for (const [index, signer] of steps.entries()) {
+			for (const token of tokens.slice(Math.max(0, index - 1), index + 1)) expect(await accepts(signer, token)).not.toBeNull()
+		}
+		const [onlyEc, , , onlyRsa] = steps
+		if (onlyEc === undefined || onlyRsa === undefined) throw new Error('no such step')
+		expect(await accepts(onlyRsa, tokens[0] ?? '')).toBeNull()
+		expect(await accepts(onlyEc, tokens[3] ?? '')).toBeNull()
+	})
+
+	test('a resource token carries the algorithm of the active key and stays no native token', async () => {
+		const signer = await Signer.fromPrivateJwks([{ ...rsaJwk, kid: 'rsa' }])
+		const now = Math.floor(Date.now() / 1000)
+		const token = await signer.signResourceToken(buildResourceAccessClaims({
+			iss: ISS,
+			app: 'example-app',
+			resource: 'https://example.test/mcp',
+			subject: 'user-1',
+			label: 'a@b.cz',
+			permissions: perms,
+			issuedAt: now,
+			expiresAt: now + 300,
+			clientId: 'https://client.test/metadata.json',
+			scopes: ['project.read'],
+			grantId: 'grant-1',
+			tokenId: 'token-1',
+		}))
+		expect(decodeProtectedHeader(token)).toEqual({ alg: 'RS256', kid: 'rsa', typ: 'at+jwt' })
+		expect(await verifyResourceAccessToken(signer, token, { issuer: ISS })).not.toBeNull()
+		expect(await verifyAccessToken(signer, token, { issuer: ISS })).toBeNull()
+	})
+
+	test('a token grows by 426 bytes, the longer signature alone', async () => {
+		const payload = accessTokenPayload(principalClaims(), 'entries')
+		const ec = await (await Signer.fromPrivateJwks([await privateJwk('key')])).sign(payload)
+		const rsa = await (await Signer.fromPrivateJwks([{ ...rsaJwk, kid: 'key' }])).sign(payload)
+		expect(rsa.length - ec.length).toBe(426)
+	})
+
+	test('a key under 3072 bits, of another exponent or for another algorithm stops IAM, and the message quotes no key', async () => {
+		const ec = await privateJwk('ec')
+		const { d = '', ...rest } = rsaJwk
+		const refused = [
+			shortRsaJwk,
+			{ ...rest, d, e: 'Aw' },
+			{ ...rest, d, alg: 'PS256' },
+			{ ...rest, d, use: 'enc' },
+			{ ...rest },
+			{ kty: 'RSA', n: rest.n, e: rest.e, d },
+		]
+		for (const key of refused) {
+			const parse = () => parseSigningKeys(JSON.stringify([ec, key]))
+			expect(parse).toThrow(/FABRIKA_IAM_SIGNING_KEYS\[1\] must be .* RSA private JWK/)
+			try {
+				parse()
+			} catch (error) {
+				expect(String(error)).not.toContain(d)
+			}
+		}
+		await expect(Signer.fromPrivateJwks([shortRsaJwk])).rejects.toThrow()
+	})
+
+	test('a private exponent that does not belong to the key stops IAM, because its cookies are derived from it', async () => {
+		for (const d of ['AQ', shortRsaJwk.d ?? '', (rsaJwk.d ?? '').slice(0, 64), '']) {
+			await expect(Signer.fromPrivateJwks([{ ...rsaJwk, d }])).rejects.toThrow()
+		}
+	})
+
+	test('an RSA key with one damaged member is refused when it loads, not at its first token', async () => {
+		const damaged = (value = '') => value.slice(0, 40) + (value[40] === 'A' ? 'B' : 'A') + value.slice(41)
+		for (const member of ['n', 'p', 'q', 'dp', 'dq', 'qi'] as const) {
+			await expect(Signer.fromPrivateJwks([{ ...rsaJwk, [member]: damaged(rsaJwk[member]) }])).rejects.toThrow()
+		}
+	})
+
+	test('the cookies and mail codes stay HMAC under it, as short as under an EC key', async () => {
+		const jwk = { ...rsaJwk, kid: 'same-kid' }
+		const signer = await Signer.fromPrivateJwks([jwk])
+		const cookie = await signer.signInternal({ sub: 'user-1' }, 'fabrika:iam:known-device', 60)
+		expect(decodeProtectedHeader(cookie)).toEqual({ alg: 'HS256', kid: 'same-kid' })
+		expect(cookie.length).toBe(
+			(await (await Signer.fromPrivateJwks([await privateJwk('same-kid')])).signInternal({ sub: 'user-1' }, 'fabrika:iam:known-device', 60)).length,
+		)
+		expect(await verifyInternal(signer, cookie, 'fabrika:iam:known-device')).not.toBeNull()
+		expect(await signer.emailCode('attempt-1')).toMatch(/^[0-9]{8}$/)
+		// No release ever signed a cookie RS256, so the transition for ES256 cookies does not cover it.
+		const rs256 = await new SignJWT({ sub: 'user-1' })
+			.setProtectedHeader({ alg: 'RS256', kid: 'same-kid' })
+			.setAudience('fabrika:iam:known-device')
+			.setExpirationTime('60s')
+			.sign(await importJWK(jwk, 'RS256'))
+		expect(await verifyInternal(signer, rs256, 'fabrika:iam:known-device')).toBeNull()
 	})
 })
 

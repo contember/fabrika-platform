@@ -112,7 +112,7 @@ export interface Env {
 	 */
 	ISSUER: string
 	/**
-	 * **Secret.** JSON array of ES256 (EC P-256) PRIVATE JWKs. Index 0 is the active signer; all are
+	 * **Secret.** JSON array of PRIVATE JWKs, EC P-256 or RSA (3072 bits or more). Index 0 is the active signer; all are
 	 * published in the JWKS so a rotation key verifies before it signs. Empty locally → an ephemeral
 	 * key is generated per isolate (dev only). Never placed in `vars` — provisioned as a Worker secret
 	 * (uploaded with the Worker's version remote / `.dev.vars` local).

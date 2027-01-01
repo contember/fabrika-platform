@@ -21,7 +21,17 @@ import { TokenVerifier as AuthTokenVerifier } from '@fabrika/auth'
 import { TokenVerifier as ProxyTokenVerifier } from '@fabrika/proxy-core'
 import { describe, expect, test } from 'bun:test'
 import { IamRpcStub } from '../../auth/src/__tests__/stub'
-import { APP, foreignPrivateKey, ISSUER, PUBLIC_JWKS, ROTATED_JWKS, rotatedPrivateKey, signToken } from '../../proxy-core/src/__tests__/helpers'
+import {
+	APP,
+	foreignPrivateKey,
+	ISSUER,
+	MIXED_JWKS,
+	PUBLIC_JWKS,
+	ROTATED_JWKS,
+	rotatedPrivateKey,
+	rsaPrivateKey,
+	signToken,
+} from '../../proxy-core/src/__tests__/helpers'
 
 /** The three states, flattened to one word so two different result types compare directly. */
 type Verdict = 'valid' | 'invalid' | 'unavailable'
@@ -102,6 +112,22 @@ const SCENARIOS: Scenario[] = [
 		name: 'a known kid whose signature is from an unpublished key',
 		expected: 'invalid',
 		run: (verify) => signToken({ key: foreignPrivateKey }).then(verify),
+	},
+	{
+		name: 'a token of the EC key while an RSA key is published beside it',
+		expected: 'valid',
+		run(verify, keys) {
+			keys.jwks = MIXED_JWKS
+			return signToken({}).then(verify)
+		},
+	},
+	{
+		name: 'a token signed by a published RSA key',
+		expected: 'valid',
+		run(verify, keys) {
+			keys.jwks = MIXED_JWKS
+			return signToken({ alg: 'RS256', kid: 'r1', key: rsaPrivateKey }).then(verify)
+		},
 	},
 	{
 		name: 'an unknown kid: exactly ONE refetch, and the rotated-in key then verifies',
