@@ -17,7 +17,6 @@ import {
 } from '@fabrika/iam-contract'
 import type { HttpService } from '@fabrika/platform'
 import { z } from 'zod'
-import { fail } from '../../api/domain'
 import { consoleIamClients } from '../console-iam'
 
 /** A grant a principal holds at one application, as a request binds it. */
@@ -47,7 +46,6 @@ export interface IamPerson {
 
 const personListSchema = z.object({
 	items: z.array(z.object({ id: z.string(), email: z.string().nullable(), status: z.string(), affiliation: z.string() })),
-	nextCursor: z.string().nullable(),
 })
 
 const principalSchema = z.object({
@@ -88,8 +86,6 @@ export interface IamGrantsReader {
 	openGrantRequests(app: string): Promise<readonly OpenGrantRequest[]>
 }
 
-/** IAM searches addresses and labels for the whole address, so a person is on the first page; past these it is an error. */
-const MAX_PERSON_PAGES = 10
 const NO_PRINCIPAL = 'nobody'
 
 export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): IamGrantsReader {
@@ -118,17 +114,10 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 		},
 		async personByEmail(email, app) {
 			const mailbox = normalizeEmailIdentity(email)
-			let before: string | null = null
-			let found: z.infer<typeof personListSchema>['items'][number] | undefined
-			for (let pages = 0; found === undefined; pages++) {
-				if (pages === MAX_PERSON_PAGES) fail(503, 'Control cannot read from IAM whom the request gives a role; nothing was asked or granted')
-				const page: z.infer<typeof personListSchema> = personListSchema.parse(
-					await client.principals.list({ type: 'user', q: mailbox, ...(before === null ? {} : { before }) }),
-				)
-				found = page.items.find((item) => item.email === mailbox)
-				if (page.nextCursor === null) break
-				before = page.nextCursor
-			}
+			const { items } = personListSchema.parse(await client.principals.list({ type: 'user', email: mailbox }))
+			// An IAM released before the filter answers with anybody, which says nothing of this address.
+			if (items.some((item) => item.email !== mailbox)) throw new Error('IAM does not look a person up by address')
+			const [found] = items
 			// An unknown address is asked about too, so that how long the answer takes does not tell it from a known one.
 			const principal = await reader.principalAt(found?.id ?? NO_PRINCIPAL, app)
 			if (found === undefined || principal === null) return null

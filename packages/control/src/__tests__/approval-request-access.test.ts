@@ -405,6 +405,43 @@ for (const backend of iamAndControl) {
 			expect(w.state.queued).toEqual([])
 		})
 
+		test('a person is found by the whole address alone, and an IAM that cannot look one up says nothing of the address', async () => {
+			const w = await world()
+			for (let index = 0; index < 60; index++) await w.people.person(`x${index}cy`)
+			expect((await w.iamGrants.personByEmail('CY@example.test', APP))?.id).toBe(w.cy.id)
+			for (const pattern of ['_y@example.test', '%@example.test', 'y@example.test']) expect(await w.iamGrants.personByEmail(pattern, APP)).toBeNull()
+			// It drops the filter it does not know, as IAM does with any unknown field.
+			const earlier = iamGrantsReader({
+				...w.iamAdmin,
+				principals: { ...w.iamAdmin.principals, list: () => w.iamAdmin.principals.list({ type: 'user' }) },
+			})
+			const asked = createApprovalRequestUseCase({ ...w.agent, iamGrants: earlier }, { kind: 'setup', input: SETUP(GRANTS) })
+			const failure = await asked.then(() => null, (cause: unknown) => cause)
+			expect(failure).toBeInstanceOf(Error)
+			expect(failure).not.toBeInstanceOf(ControlApiError)
+		})
+
+		test('a held role whose end passed meanwhile is no role given', async () => {
+			const w = await world()
+			await w.iamSchema.apply({ app: APP, schema: schemaOf(['notes.read', 'notes.write']), signal: AbortSignal.timeout(5000) })
+			const expiresAt = Math.floor(Date.now() / 1000) + 3600
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'staff', expiresAt })
+			const request = await w.ask([{ email: 'cy@example.test', role: 'staff', expiresAt }])
+			const ada = await w.person(w.ada)
+			let clock: { mockRestore(): void } | null = null
+			const iamSchema: IamSchemaPort = {
+				apply: async (input) => {
+					await w.iamSchema.apply(input)
+					const passed = expiresAt * 1000
+					clock = spyOn(Date, 'now').mockImplementation(() => passed)
+				},
+			}
+			const decided = await w.decide(request.id, w.ada, { ...ada, iamSchema }).finally(() => clock?.mockRestore())
+			expect(decided.state).toBe('failed')
+			expect((await getApprovalRequestUseCase(ada, request.id)).error).toContain('would already have ended')
+			expect(w.state.queued).toEqual([])
+		})
+
 		test("a change of the person's access, or of a role, since it was asked closes it with nothing done", async () => {
 			const w = await world()
 			const first = await w.ask(GRANTS)
@@ -425,7 +462,6 @@ for (const backend of iamAndControl) {
 				[[{ email: 'cy@example.test', role: 'staff', expiresAt: 1 }], 400],
 				[[{ email: 'cy@example.test', role: 'staff' }, { email: 'CY@example.test', role: 'staff' }], 400],
 				[[{ email: 'cy', role: 'staff' }], 400],
-				[[{ email: '%@%', role: 'staff' }], 400],
 				[[{ email: 'cy@example.test', role: 'staff', expiresAt: 2_147_483_648 }], 400],
 			]
 			for (const [grants, expected] of refused) expect({ grants, status: (await status(w.ask(grants))).status }).toEqual({ grants, status: expected })

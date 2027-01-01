@@ -93,6 +93,7 @@ export const adminRpcRouter: RpcRouterFor<IamAppContext, IamAdminRpcContract> = 
 					type: z.enum(['user', 'service']).optional(),
 					status: z.enum(['invited', 'active', 'disabled']).optional(),
 					q: z.string().optional(),
+					email: z.string().optional(),
 					...pageInput,
 				}).default({}),
 			)

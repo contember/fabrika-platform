@@ -55,6 +55,7 @@ export async function listPrincipalsUseCase(c: AdminContext, input: ListPrincipa
 		...(input.type !== undefined ? { type: input.type } : {}),
 		...(input.status !== undefined ? { status: input.status } : {}),
 		...(input.q ? { q: input.q } : {}),
+		...(input.email === undefined ? {} : { email: input.email }),
 		...(input.before ? { before: input.before } : {}),
 		limit,
 	})

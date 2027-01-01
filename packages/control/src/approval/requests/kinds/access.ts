@@ -22,7 +22,7 @@ const SCHEMA_WRITE_TIMEOUT_MS = 30_000
 const MAX_EXPIRY = 2_147_483_647
 
 const firstGrant = z.object({
-	email: z.string().max(320).regex(/^[^\s@%]+@[^\s@%]+$/, 'a person is named by their address'),
+	email: z.string().max(320).regex(/^[^\s@]+@[^\s@]+$/, 'a person is named by their address'),
 	role: z.string().min(1).max(200),
 	/** The value of the role's dimension a membership role is granted in; absent for an application-wide role. */
 	scope: z.object({ type: z.string().min(1).max(200), value: z.string().min(1).max(200) }).optional(),
@@ -180,13 +180,13 @@ export async function giveRole(
 	const iam = c.iamApprover ?? fail(409, 'Control cannot reach IAM with your console session')
 	const row = await c.repositories.approvalRequests.get(execution.requestId)
 	if (row === null || person === null) fail(409, 'IAM knows no such person')
+	if (grant.expiresAt !== undefined && grant.expiresAt <= nowSeconds()) fail(409, 'the role would already have ended')
 	const isHeld = (held: CurrentGrant | HeldGrant): boolean => isAskedGrant(asAsked(grant), held) && holdsAsAsked(grant, held)
 	if (person.grants.some(isHeld)) {
 		// Read again: what the person held when it was approved may have been taken since.
 		if ((await c.iamGrants?.principalAt(person.id, app))?.grants.some(isHeld) === true) return
 		fail(409, 'the person no longer holds the role they held when it was approved')
 	}
-	if (grant.expiresAt !== undefined && grant.expiresAt <= nowSeconds()) fail(409, 'the role would already have ended')
 	execution.lease.assertHeld()
 	try {
 		const outcome = await iam.createGrant({
