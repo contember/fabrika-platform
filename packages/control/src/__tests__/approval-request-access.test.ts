@@ -106,7 +106,14 @@ for (const backend of iamAndControl) {
 				fetch: (input, init) => transport.fetch(new Request(input, init)),
 			})
 			const iamGrants = iamGrantsReader(iamAdmin)
-			const state = { writesBeforeDeploy: 0, contract: CONTRACT, queued: new Array<string>(), deploys: 0, schemaWrites: new Array<readonly string[]>() }
+			const state = {
+				onSchemaWrite: (): Promise<unknown> => Promise.resolve(),
+				writesBeforeDeploy: 0,
+				contract: CONTRACT,
+				queued: new Array<string>(),
+				deploys: 0,
+				schemaWrites: new Array<readonly string[]>(),
+			}
 			const iamSchema: IamSchemaPort = {
 				apply: async ({ app, schema, signal }) => {
 					const response = await transport.fetch(
@@ -119,6 +126,7 @@ for (const backend of iamAndControl) {
 					)
 					if (!response.ok) throw new ReconcileSchemaError(`schema: ${await response.text()}`, response.status)
 					state.schemaWrites.push(schema.roles?.['staff']?.permissions ?? [])
+					await state.onSchemaWrite()
 				},
 			}
 			const provider: ControlProvider = {
@@ -244,6 +252,12 @@ for (const backend of iamAndControl) {
 			}
 		}
 
+		/** A schema another application of the name, or another tool, gave IAM. */
+		const schemaOf = (permissions: string[]) => ({
+			scopes: [],
+			actions: permissions.map((action) => ({ action })),
+			roles: { staff: { name: 'Staff', permissions } },
+		})
 		const GRANTS: JsonValue[] = [
 			{ email: 'Cy@Example.test', role: 'staff' },
 			{ email: 'cy@example.test', role: 'editor', scope: { type: 'workspace', value: 'ws-1' } },
@@ -301,6 +315,9 @@ for (const backend of iamAndControl) {
 				iamApprover: consoleIamApprover({ fetch: () => Promise.reject(new Error('down')) }, ada.admission.request) ?? ada.iamApprover,
 			}
 			expect((await status(w.decide(request.id, w.ada, silent))).status).toBe(503)
+			const shown = await getApprovalRequestUseCase(silent, request.id)
+			expect(shown.approveRefusal).toContain('cannot reach IAM')
+			expect(JSON.stringify(shown)).not.toContain('holds nothing at')
 			await w.nothingDone()
 		})
 
@@ -319,6 +336,32 @@ for (const backend of iamAndControl) {
 			expect(decided.error).toContain('nothing was done')
 			expect(JSON.stringify(await getApprovalRequestUseCase(w.agent, request.id))).not.toContain('IAM knows no')
 			await w.nothingDone()
+		})
+
+		test('whoever may not approve it reads nothing of whom IAM knows, whatever they may do in Control', async () => {
+			const w = await world()
+			const everything = { ...w.agent, auth: { ...w.agent.auth, can: () => true } }
+			const grants = [...GRANTS, { email: 'nobody@example.test', role: 'staff' }]
+			const { id } = await createApprovalRequestUseCase(everything, { kind: 'setup', input: SETUP(grants) })
+			for (const reader of [everything, await w.person(w.eve)]) {
+				const shown = JSON.stringify(await getApprovalRequestUseCase(reader, id))
+				for (const hidden of ['IAM knows no', 'holds nothing at', w.cy.id, 'notes.write']) expect(shown).not.toContain(hidden)
+			}
+		})
+
+		test('what IAM holds of a person changed while the steps before ran gives nobody a role, and deploys nothing', async () => {
+			const w = await world()
+			const request = await w.ask(GRANTS)
+			w.state.onSchemaWrite = () => w.iamAdmin.principals.update({ principalId: w.cy.id, disabled: true })
+			const decided = await w.decide(request.id, w.ada)
+			expect(decided.state).toBe('failed')
+			expect(stepsSchema.parse(decided.result).steps).toEqual([
+				{ step: 'register', outcome: 'done' },
+				{ step: 'access', outcome: 'failed', set: [] },
+				{ step: 'deploy', outcome: 'not-started' },
+			])
+			expect(await w.rolesAt(w.cy)).toEqual([])
+			expect(w.state.queued).toEqual([])
 		})
 
 		test("a change of the person's access, or of a role, since it was asked closes it with nothing done", async () => {
@@ -341,6 +384,8 @@ for (const backend of iamAndControl) {
 				[[{ email: 'cy@example.test', role: 'staff', expiresAt: 1 }], 400],
 				[[{ email: 'cy@example.test', role: 'staff' }, { email: 'CY@example.test', role: 'staff' }], 400],
 				[[{ email: 'cy', role: 'staff' }], 400],
+				[[{ email: '%@%', role: 'staff' }], 400],
+				[[{ email: 'cy@example.test', role: 'staff', expiresAt: 2_147_483_648 }], 400],
 			]
 			for (const [grants, expected] of refused) expect({ grants, status: (await status(w.ask(grants))).status }).toEqual({ grants, status: expected })
 			expect(
@@ -397,6 +442,49 @@ for (const backend of iamAndControl) {
 			])
 			expect(await w.rolesAt(w.cy)).toHaveLength(1)
 			expect(w.state.queued).toEqual([])
+		})
+
+		test('an execution cut off before it gave a role never claims one an earlier application of the name left', async () => {
+			const w = await world()
+			await w.iamSchema.apply({
+				app: APP,
+				schema: schemaOf(['notes.read']),
+				signal: AbortSignal.timeout(5000),
+			})
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'staff' })
+			const request = await w.ask(GRANTS)
+			const ada = await w.person(w.ada)
+			const registry = new Proxy(w.db.registry, {
+				get: (target, name, receiver) =>
+					name === 'recordAppEnvIamDigest' ? () => Promise.reject(new Error('Control went away')) : Reflect.get(target, name, receiver),
+			})
+			expect((await w.decide(request.id, w.ada, { ...ada, repositories: { ...w.db, registry } })).state).toBe('unknown')
+			await sweepApprovalRequests({
+				repositories: w.db,
+				lock: w.locks,
+				iamGrants: w.iamGrants,
+				provider: w.provider,
+				now: () => Math.floor(Date.now() / 1000) + 3600,
+			})
+			const row = await w.db.approvalRequests.get(request.id)
+			expect(stepsSchema.parse(JSON.parse(row?.result_json ?? 'null')).steps).toEqual([
+				{ step: 'register', outcome: 'done' },
+				{ step: 'access', outcome: 'failed', set: [] },
+				{ step: 'deploy', outcome: 'not-started' },
+			])
+		})
+
+		test('a schema IAM took from elsewhere since the roles were given is written over before the first version serves', async () => {
+			const w = await world()
+			await w.decide((await w.ask(GRANTS)).id, w.ada)
+			await w.iamSchema.apply({
+				app: APP,
+				schema: schemaOf(['notes.read', 'notes.write', 'notes.delete']),
+				signal: AbortSignal.timeout(5000),
+			})
+			expect((await w.deploy(w.state.queued[0] ?? ''))?.status).toBe('succeeded')
+			expect(w.state.schemaWrites.slice(2)).toEqual([['notes.read', 'notes.write'], ['notes.read', 'notes.write']])
+			expect(w.state.writesBeforeDeploy).toBe(3)
 		})
 
 		test('a first version with narrower roles than the ones people were given reaches IAM before it serves', async () => {

@@ -5,7 +5,7 @@
 // approval of exactly that access, so a commit that reads differently by then parks for a person as any other.
 // A step that fails stops the rest and takes nothing back: the request says what was done.
 
-import { appEnvironmentId } from '@fabrika/auth-core'
+import { appEnvironmentId, canonicalJson } from '@fabrika/auth-core'
 import {
 	type AccessChangeDto,
 	type AccessMapRoleDto,
@@ -52,6 +52,7 @@ import {
 	givenRoles,
 	giveRole,
 	grantName,
+	peopleIn,
 	refuseNonAdministrator,
 	rolesOf,
 	writeFirstSchema,
@@ -345,6 +346,11 @@ async function carryOut(
 			const refused = await writeFirstSchema(c, execution, { appId, env }, candidate)
 			if (refused !== null) return { done: false, error: refused, set: [] }
 			const app = appEnvironmentId(appId, env)
+			// The steps before took their time, and nothing holds IAM's people still meanwhile.
+			const now = await accessBeforeOf(c, app, grantsOf(input), access.map(({ role }) => role))
+			if (canonicalJson(now) !== canonicalJson(access)) {
+				return { done: false, error: 'what IAM holds of the people changed since it was approved, so nobody gained a role', set: [] }
+			}
 			return writeEach(grantsOf(input).map((grant, index) => ({ name: grantName(grant), grant, bound: access[index] })), async ({ grant, bound }) => {
 				if (bound === undefined) fail(409, 'the grant has no before-state')
 				await giveRole(c, execution, app, grant, bound)
@@ -477,6 +483,10 @@ async function observe(
 		}
 		case 'access': {
 			if (before.access === undefined) return { done: false, error: 'there is no role to give' }
+			// Without the schema nothing was given, whatever a person held at an earlier application of this name.
+			if ((await c.repositories.registry.getAppEnv(appId, env))?.iam_digest == null) {
+				return { done: false, error: 'Control stopped before it gave anyone a role', set: [] }
+			}
 			const given = await givenRoles(c, execution.requestId, appEnvironmentId(appId, env), grantsOf(input), before.access)
 			return given === null ? null : split(grantsOf(input).map(grantName), given)
 		}
@@ -549,7 +559,7 @@ function describeSteps(input: SetupInput, before: SetupBefore | null, result: Se
 				const grants = grantsOf(input)
 				const access = known?.access ?? null
 				return {
-					summary: [ownText(`Give ${count(new Set(grants.map(({ email }) => email)).size, 'address')} a role at ${where}`)],
+					summary: [ownText(`Give ${peopleIn(grants) === 1 ? '1 person' : `${peopleIn(grants)} people`} a role at ${where}`)],
 					...(access === null
 						? {}
 						: { warnings: accessProblems(grants, access).map((problem) => agentText(`${problem}. Approved as it is, nothing is done`)) }),
@@ -658,6 +668,8 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 	createsEnvironment: true,
 	createsApplication: true,
 	categories: categoriesOfSetup,
+	// Whom IAM knows and what they hold is its administrators' to read, whatever Control lets the reader do.
+	shownToApprover: true,
 	refuseApprover: (approver, input) =>
 		grantsOf(input).length === 0 ? null : refuseNonAdministrator(approver, appEnvironmentId(input.application.id, input.application.env)),
 	asked: {
@@ -714,7 +726,10 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 	execute: async (c, input, execution, before) => {
 		if ('exists' in before) return { state: 'failed', error: 'an app with this id already exists' }
 		const problems = accessProblems(grantsOf(input), before.access ?? [])
-		if (problems.length > 0) return { state: 'failed', error: `nothing was done: ${problems.join('; ')}` }
+		if (problems.length > 0) {
+			const steps = stepsOf(input).map((step) => ({ step, outcome: step === 'access' ? 'failed' : 'not-started' }))
+			return { state: 'failed', error: `nothing was done: ${problems.join('; ')}`, result: { steps } }
+		}
 		const outcome = await walk(input, (step) => {
 			execution.lease.assertHeld()
 			return carryOut(c, input, execution, before, step)

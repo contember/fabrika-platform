@@ -178,6 +178,8 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 * `IamUnreachableError` when it asks IAM and IAM cannot say.
 	 */
 	readonly refuseApprover?: (approver: RequestApprover, input: Input) => string | null | Promise<string | null>
+	/** Set when the before-state is shown only to one `refuseApprover` admits, not to everyone who holds the actions. */
+	readonly shownToApprover?: true
 	/**
 	 * Whether a person may decide it. Absent: `access.approve` at the coordinates, Control's own kinds. An IAM kind names
 	 * the application's IAM administration here, and throws `IamUnreachableError` when IAM cannot say.
@@ -300,6 +302,8 @@ export interface RequestKind {
 	readonly requesterAction: string
 	/** The strictest scope any input of the kind takes; an action names the one its input does. */
 	readonly requesterAt?: RequesterAt
+	/** Whether only one `refuseApprover` admits is shown the before-state (`RequestKindDefinition.shownToApprover`). */
+	readonly shownToApprover?: true
 	readonly approverMayDecide?: (approver: RequestApprover, coordinates: RequestCoordinates) => Promise<boolean>
 	/** A request of the kind may create the environment it acts at (`RequestKindDefinition.createsEnvironment`). */
 	readonly createsEnvironment?: true
@@ -355,6 +359,7 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		requesterAction: definition.requesterAction,
 		...(strictest === undefined ? {} : { requesterAt: strictest }),
 		...(definition.approverMayDecide === undefined ? {} : { approverMayDecide: definition.approverMayDecide }),
+		...(definition.shownToApprover === undefined ? {} : { shownToApprover: definition.shownToApprover }),
 		...(definition.createsEnvironment === undefined ? {} : { createsEnvironment: definition.createsEnvironment }),
 		...(definition.createsApplication === undefined ? {} : { createsApplication: definition.createsApplication }),
 		...(definition.carriedOutBy === undefined ? {} : { carriedOutBy: definition.carriedOutBy }),

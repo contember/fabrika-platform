@@ -1989,8 +1989,9 @@ async function takeDirectHolds(
  * old version serves. The running version's schema is compiled from the snapshot of the environment's last succeeded run,
  * the one IAM was last given; without one, or when it cannot be read, nothing is narrowed ahead.
  *
- * Before any version may have served, IAM may hold the schema a setup request gave roles from (`writeFirstSchema`). Another
- * one is then written whole: nothing runs that a removal or an addition could reach early.
+ * Before any version may have served, IAM may hold the schema a setup request gave roles from (`writeFirstSchema`), or what
+ * a later attempt wrote over it. This version's is then written whole, whatever the recorded digest says: nothing runs that
+ * a removal or an addition could reach early.
  */
 async function applyNarrowing(
 	deps: Pick<RunDeps, 'repositories' | 'iamSchema'>,
@@ -2016,10 +2017,13 @@ async function applyNarrowing(
 		}
 	}
 	if (before === undefined) {
-		if (running !== null || appEnv.iam_digest === null || appEnv.iam_digest === access.contractDigest) return
-		if (await deps.repositories.runs.mayHaveServed(appEnv)) return
+		if (running !== null || appEnv.iam_digest === null) return
+		if (await deps.repositories.runs.mayHaveServed(appEnv)) {
+			await log(['access: an earlier deploy may serve with roles Control holds no record of, so IAM takes the roles of this version once it is live'])
+			return
+		}
 		await write(access.schema, 'the roles of the first version')
-		await log(['access: IAM took the roles of this version in place of the ones it was given ahead of a first deploy'])
+		await log(['access: IAM took the roles of this version before it is published, since people were given roles ahead of a first deploy'])
 		return
 	}
 	// A grant `takeDirectHolds` could not take would count again under a schema that no longer holds its action so.

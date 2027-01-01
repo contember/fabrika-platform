@@ -11,21 +11,23 @@ import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { isIamUnavailable, writeIamSchema } from '../../../iam-schema'
 import { type AccessSnapshot, approvedAccess } from '../../snapshot'
-import { administers, type CurrentGrant, type HeldGrant, heldGrantSchema } from '../iam'
+import { administers, type CurrentGrant, type HeldGrant, heldGrantSchema, type IamPerson } from '../iam'
 import type { RequestActionContext, RequestApprover, RequestExecution, RequestExecutionContext, RequestKindContext } from '../kind'
 import { heldGrants, heldText, isAskedGrant, roleSchema, scopeText } from './grants'
 import { agentText, approvalRequestOf, ownText } from './shared'
 
 const MAX_GRANTS = 50
 const SCHEMA_WRITE_TIMEOUT_MS = 30_000
+/** The latest end IAM stores. */
+const MAX_EXPIRY = 2_147_483_647
 
 const firstGrant = z.object({
-	email: z.string().max(320).regex(/^[^\s@]+@[^\s@]+$/, 'a person is named by their address'),
+	email: z.string().max(320).regex(/^[^\s@%]+@[^\s@%]+$/, 'a person is named by their address'),
 	role: z.string().min(1).max(200),
 	/** The value of the role's dimension a membership role is granted in; absent for an application-wide role. */
 	scope: z.object({ type: z.string().min(1).max(200), value: z.string().min(1).max(200) }).optional(),
 	/** Unix seconds: the grant ends then; absent, it has no end. */
-	expiresAt: z.number().int().optional(),
+	expiresAt: z.number().int().max(MAX_EXPIRY).optional(),
 })
 export type FirstGrant = z.infer<typeof firstGrant>
 
@@ -79,10 +81,14 @@ export async function accessBeforeOf(
 ): Promise<AccessBefore> {
 	const reader = c.iamGrants ?? fail(503, 'Control cannot reach IAM to read whom the request gives a role; nothing was asked or granted')
 	const before: AccessBefore = []
+	const people = new Map<string, IamPerson | null>()
 	for (const [index, grant] of grants.entries()) {
 		const role = roles[index]
 		if (role === undefined) throw new Error('a grant without its role')
-		const person = await reader.personByEmail(grant.email, app)
+		const mailbox = normalizeEmailIdentity(grant.email)
+		const known = people.get(mailbox)
+		const person = known === undefined ? await reader.personByEmail(mailbox, app) : known
+		people.set(mailbox, person)
 		before.push({
 			role,
 			person: person === null ? null : {
@@ -158,7 +164,7 @@ export async function writeFirstSchema(
 		const why = isIamUnavailable(cause) || !(cause instanceof Error) ? 'it did not answer' : cause.message
 		return `IAM did not take the roles of the application, so nobody gained one: ${why}`
 	}
-	// What the first deploy's narrowing is compared with (`applyNarrowing`).
+	// That the schema is there: what an interrupted step is told by (`observe`).
 	await c.repositories.registry.recordAppEnvIamDigest(coordinates.appId, coordinates.env, access.contractDigest)
 	return null
 }
@@ -175,6 +181,7 @@ export async function giveRole(
 	const row = await c.repositories.approvalRequests.get(execution.requestId)
 	if (row === null || person === null) fail(409, 'IAM knows no such person')
 	if (person.grants.some((held) => isAskedGrant(asAsked(grant), held) && holdsAsAsked(grant, held))) return
+	if (grant.expiresAt !== undefined && grant.expiresAt <= nowSeconds()) fail(409, 'the role would already have ended')
 	execution.lease.assertHeld()
 	try {
 		const outcome = await iam.createGrant({
@@ -200,17 +207,18 @@ export async function givenRoles(
 	requestId: string,
 	app: string,
 	grants: readonly FirstGrant[],
-	before: AccessBefore,
+	bound: AccessBefore,
 ): Promise<string[] | null> {
 	const row = await c.repositories.approvalRequests.get(requestId)
 	if (c.iamGrants === undefined || row === null) return null
 	const given: string[] = []
 	for (const [index, grant] of grants.entries()) {
-		const person = before[index]?.person ?? null
+		const person = bound[index]?.person ?? null
 		if (person === null) continue
-		const heldBefore = new Set(person.grants.map(({ id }) => id))
+		// One held before counts where it was this role then; the approver's own new one otherwise. Another person's is neither.
+		const before = new Map(person.grants.map((held) => [held.id, isAskedGrant(asAsked(grant), held) && holdsAsAsked(grant, held)]))
 		const made = (held: CurrentGrant): boolean =>
-			isAskedGrant(asAsked(grant), held) && holdsAsAsked(grant, held) && (heldBefore.has(held.id) || held.grantedBy === row.decided_by_id)
+			isAskedGrant(asAsked(grant), held) && holdsAsAsked(grant, held) && (before.get(held.id) ?? held.grantedBy === row.decided_by_id)
 		if ((await c.iamGrants.principalAt(person.id, app))?.grants.some(made) === true) given.push(grantName(grant))
 	}
 	return given
@@ -218,6 +226,9 @@ export async function givenRoles(
 
 const endText = (expiresAt: number | undefined): string =>
 	expiresAt === undefined ? 'without an end' : `until ${new Date(expiresAt * 1000).toISOString()}`
+
+/** How many people the grants name: two spellings of one mailbox are one. */
+export const peopleIn = (grants: readonly FirstGrant[]): number => new Set(grants.map(({ email }) => normalizeEmailIdentity(email))).size
 
 /** Who gains which role, where and until when; with `before`, also what each role may do and who the person is in IAM. */
 export function accessFacts(grants: readonly FirstGrant[], before: AccessBefore | null, app: string): ApprovalRequestStep['facts'] {

@@ -87,6 +87,10 @@ export interface IamGrantsReader {
 	openGrantRequests(app: string): Promise<readonly OpenGrantRequest[]>
 }
 
+/** An address is searched for whole, so more pages of people whose addresses contain it are not followed. */
+const MAX_PERSON_PAGES = 10
+const NO_PRINCIPAL = 'nobody'
+
 export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): IamGrantsReader {
 	const reader: IamGrantsReader = {
 		async principalAt(principalId, app) {
@@ -114,20 +118,19 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 		async personByEmail(email, app) {
 			const mailbox = normalizeEmailIdentity(email)
 			let before: string | null = null
-			do {
+			let found: z.infer<typeof personListSchema>['items'][number] | undefined
+			for (let pages = 0; pages < MAX_PERSON_PAGES && found === undefined; pages++) {
 				const page: z.infer<typeof personListSchema> = personListSchema.parse(
 					await client.principals.list({ type: 'user', q: mailbox, ...(before === null ? {} : { before }) }),
 				)
-				const found = page.items.find((item) => item.email === mailbox)
-				if (found !== undefined) {
-					const principal = await reader.principalAt(found.id, app)
-					return principal === null
-						? null
-						: { ...principal, id: found.id, disabled: found.status === 'disabled', external: found.affiliation !== 'internal' }
-				}
+				found = page.items.find((item) => item.email === mailbox)
+				if (page.nextCursor === null) break
 				before = page.nextCursor
-			} while (before !== null)
-			return null
+			}
+			// An unknown address is asked about too, so that how long the answer takes does not tell it from a known one.
+			const principal = await reader.principalAt(found?.id ?? NO_PRINCIPAL, app)
+			if (found === undefined || principal === null) return null
+			return { ...principal, id: found.id, disabled: found.status === 'disabled', external: found.affiliation !== 'internal' }
 		},
 		async openGrantRequests(app) {
 			return grantRequestListSchema.parse(await client.grantRequests.list({ app })).items

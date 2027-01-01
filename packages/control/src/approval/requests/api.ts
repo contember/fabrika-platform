@@ -532,6 +532,16 @@ async function approverRefusal(
 	}; another person decides it`
 }
 
+/** `approverRefusal` as the page says it, where IAM not answering is a reason too, never a permission. */
+async function saidRefusal(c: ApprovalRequestReadContext, kind: RequestKind, action: RequestAction, row: ApprovalRequestRow): Promise<string | null> {
+	try {
+		return await approverRefusal(c, kind, action, row)
+	} catch (cause) {
+		if (cause instanceof IamUnreachableError) return 'Control cannot reach IAM to ask what you administer; try again in a moment'
+		throw cause
+	}
+}
+
 /** Why the person may neither approve nor refuse the request, as the page says it, or null for one who may. */
 async function decideRefusal(c: ApprovalRequestReadContext, kind: RequestKind | undefined, row: ApprovalRequestRow): Promise<string | null> {
 	try {
@@ -604,6 +614,7 @@ function describe(
 	row: ApprovalRequestRow,
 	kind: RequestKind | undefined,
 	full: boolean,
+	unshown: string | null,
 ): ApprovalRequestDescription | null {
 	let description: ApprovalRequestDescription
 	try {
@@ -614,7 +625,9 @@ function describe(
 		return null
 	}
 	if (full || kind === undefined) return description
-	const hidden = kind.approverMayDecide === undefined
+	const hidden = unshown !== null
+		? `what it acts on now, its values and any fingerprint: ${unshown}`
+		: kind.approverMayDecide === undefined
 		? `you do not hold ${
 			carriedOutWith(kind)
 		}, so what it acts on now, its value and any fingerprint are not shown to you; approving it takes that right`
@@ -653,9 +666,12 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	// one who holds its action where this input takes it. A kind with a decider bound what Control read with its own key
 	// (IAM), which the requester may not read. The result repeats what was asked and set, so one who may ask for it reads
 	// it too.
-	const full = requester !== undefined && (await mayExecute(approverOf(c), requester, coordinates).catch(unlessIamUnreachable))
+	const permitted = requester !== undefined && (await mayExecute(approverOf(c), requester, coordinates).catch(unlessIamUnreachable))
+	// Why one who holds the actions is still not shown it, where the kind keeps it to those who may approve it.
+	const unshown = permitted && kind?.shownToApprover === true && typeof action !== 'string' ? await saidRefusal(c, kind, action, row) : null
+	const full = permitted && unshown === null
 	const result = full || (requester !== undefined && holdsKindAction(c.auth, requester, coordinates)) ? storedResult(row.result_json) : undefined
-	const description = describe(c, row, kind, full)
+	const description = describe(c, row, kind, full, unshown)
 	const target = description === null || typeof action === 'string' ? null : action.target()
 	const reached = row.env === ALL_ENVIRONMENTS ? await reachFact(c, row) : null
 	const delivery = row.state === 'executed' ? await deliveryOf(c, row) : null
@@ -663,7 +679,7 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	const decidesHere = row.state === 'pending' && isConsolePerson(c.auth, c.admission)
 	const undecidable = decidesHere ? await decideRefusal(c, kind, row) : null
 	const refusal = decidesHere && undecidable === null && kind !== undefined && typeof action !== 'string'
-		? await approverRefusal(c, kind, action, row).catch(unlessIamUnreachable)
+		? await saidRefusal(c, kind, action, row)
 		: null
 	const rawShown = raw !== null && isConsolePerson(c.auth, c.admission) && (await mayDecide(c, row).catch(unlessIamUnreachable))
 	return {
@@ -687,7 +703,7 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 			: { ...description, facts: [...description.facts, reached] },
 		described: description !== null,
 		...(undecidable === null ? {} : { decideRefusal: undecidable }),
-		...(refusal === null || refusal === false ? {} : { approveRefusal: refusal }),
+		...(refusal === null ? {} : { approveRefusal: refusal }),
 		...(target === null ? {} : { target }),
 		inputDigest: row.input_digest,
 		approvers: who.approvers,
