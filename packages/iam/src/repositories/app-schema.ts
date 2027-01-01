@@ -11,7 +11,7 @@ import { type SqlDatabase, type SqlStatement } from '@fabrika/platform'
 import { type AuditedChange, type AuditEventInput, auditEventStatement, AuditWriter, type SqlChange } from './audit'
 import { byPrincipal, grantRemovalStatement } from './grants'
 import { ordinaryActionsGuard, relationOnlyRefusal } from './ordinary-actions'
-import { queryStatement, type SqlQuery, unixNow } from './sql'
+import { boundKey, queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** A role/policy bundle row (the `roles` table). `permissions` is a JSON array string. */
 export interface RoleRow {
@@ -220,12 +220,15 @@ export interface ContractAdminActionRow {
 	value: string
 }
 
-/** The read behind `AppSchemaRepository.listContractAdminActions`; its `relation` rows answer `listRelationActions` too. */
-export function contractAdminActionsQuery(app: string): SqlQuery {
+/**
+ * The read behind `AppSchemaRepository.listContractAdminActions`, for every application `apps` yields; its `relation`
+ * rows answer `listRelationActions` too.
+ */
+export function contractAdminActionsQuery(apps: SqlQuery): SqlQuery {
 	return {
-		sql: `SELECT CASE WHEN held = 'relation' THEN 'relation' ELSE 'action' END AS kind, action AS value FROM app_actions WHERE app = ?
-			UNION ALL SELECT 'public' AS kind, actions AS value FROM app_workloads WHERE app = ? AND kind = 'public'`,
-		binds: [app, app],
+		sql: `SELECT app, CASE WHEN held = 'relation' THEN 'relation' ELSE 'action' END AS kind, action AS value FROM app_actions WHERE app IN (${apps.sql})
+			UNION ALL SELECT app, 'public' AS kind, actions AS value FROM app_workloads WHERE app IN (${apps.sql}) AND kind = 'public'`,
+		binds: [...apps.binds, ...apps.binds],
 	}
 }
 
@@ -465,7 +468,7 @@ export class AppSchemaRepository {
 	 * nothing at all.
 	 */
 	async listContractAdminActions(app: string): Promise<string[]> {
-		const { results } = await queryStatement(this.db, contractAdminActionsQuery(app)).all<ContractAdminActionRow>()
+		const { results } = await queryStatement(this.db, contractAdminActionsQuery(boundKey(app))).all<ContractAdminActionRow>()
 		return contractAdminActionsOf(results)
 	}
 

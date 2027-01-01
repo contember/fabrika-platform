@@ -55,7 +55,15 @@ export const byPrincipal = (left: string, right: string): number => (left < righ
 
 /** The read behind `GrantRepository.getActiveGrantsForApp`, for the principal `principal` yields at `now`. */
 export function activeGrantsQuery(principal: SqlQuery, app: string, includeCrossApp: boolean, now: number): SqlQuery {
-	const appFilter = includeCrossApp ? '(app = ? OR app IS NULL)' : 'app = ?'
+	const everywhere = activeGrantsEverywhereQuery(principal, now)
+	return {
+		sql: `${everywhere.sql} AND ${includeCrossApp ? '(app = ? OR app IS NULL)' : 'app = ?'}`,
+		binds: [...everywhere.binds, app],
+	}
+}
+
+/** `activeGrantsQuery` at every application at once; `grantsAt` picks the rows that count at one. */
+export function activeGrantsEverywhereQuery(principal: SqlQuery, now: number): SqlQuery {
 	// A workload principal resolves no grant on any path: its authority is its declared actions (ADR-0022).
 	return {
 		sql: `SELECT * FROM grants
@@ -65,6 +73,11 @@ export function activeGrantsQuery(principal: SqlQuery, app: string, includeCross
 				AND NOT EXISTS (SELECT 1 FROM workload_principals w WHERE w.principal_id = grants.principal_id)`,
 		binds: [...principal.binds, app, now],
 	}
+}
+
+/** The rows of `activeGrantsEverywhereQuery` that `activeGrantsQuery` answers at `app`. */
+export function grantsAt(rows: readonly GrantRow[], app: string, includeCrossApp: boolean): GrantRow[] {
+	return rows.filter((row) => row.app === app || (includeCrossApp && row.app === null))
 }
 
 export function eligibleGrantBinds(input: { principalId: string; app?: string | null; roleKey?: string | null }): (string | null)[] {
