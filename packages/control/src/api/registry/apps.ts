@@ -1,6 +1,7 @@
 import type { AuthContext } from '@fabrika/auth'
 import type { AppDto, AppOptionalFields, CreateAppRequest, DeleteAppResponse, ListResponse, UpdateAppRequest } from '@fabrika/control-contract'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
+import type { ProviderSourceBinding } from '@fabrika/provider-contract'
 import { gatePasses, isConsolePerson, requireHumanForProtectedDelete, requirePersonToRedirect } from '../../approval/human'
 import { absentStartingProtected } from '../../approval/requests/rules'
 import {
@@ -307,12 +308,16 @@ export async function sourceBindingFields(
 
 /**
  * A provider that refuses anonymous reads takes a repository without a binding only when its owner has a connection to
- * read it through (ADR-0029).
+ * read it through (ADR-0029), which it answers; null where the repository is read through its own binding or as public.
  */
-export async function assertSourceReadable(c: SourceReadContext, repoUrl: string, githubConnectionId: string | null): Promise<void> {
-	if (githubConnectionId !== null || c.provider.source?.anonymous !== 'refused') return
+export async function assertSourceReadable(
+	c: SourceReadContext,
+	repoUrl: string,
+	githubConnectionId: string | null,
+): Promise<ProviderSourceBinding | null> {
+	if (githubConnectionId !== null || c.provider.source?.anonymous !== 'refused') return null
 	if (parseGitHubRepo(repoUrl) === null) fail(400, "this installation reads only GitHub repositories, each through its owner's GitHub App connection")
-	if ((await ownerConnectionBinding(c.repositories.githubConnections, repoUrl)) === null) fail(409, anonymousSourceRefusal(repoUrl))
+	return (await ownerConnectionBinding(c.repositories.githubConnections, repoUrl)) ?? fail(409, anonymousSourceRefusal(repoUrl))
 }
 
 /**

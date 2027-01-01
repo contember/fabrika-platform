@@ -24,7 +24,7 @@ import { createControlRpcRouter } from '../control-rpc'
 import { type ControlRepositories, createControlRepositories } from '../db'
 import type { Env } from '../env'
 import type { CommitSource } from '../github/source/commit-files'
-import { appScope } from '../iam'
+import { appScope, envScope } from '../iam'
 import type { ControlRpcDeps } from '../services'
 import { memoryCommits } from './helpers/commits'
 import { createHarness, harnessDatabase } from './helpers/harness'
@@ -91,7 +91,7 @@ interface Who {
 	readonly console: boolean
 	readonly oauth?: true
 	readonly service?: true
-	readonly grants: readonly { readonly action: string; readonly app?: string }[]
+	readonly grants: readonly { readonly action: string; readonly app?: string; readonly env?: string }[]
 }
 
 /** An agent whose grant may only ask, at an application that does not exist yet. */
@@ -114,6 +114,27 @@ const requestDto = z.object({
 	result: z.unknown().optional(),
 })
 
+/** A GitHub connection of the owner of the repository the tests register. */
+async function connectOwner(w: { readonly db: SqlDatabase }, connectionId: string, installationId: number): Promise<void> {
+	await w.db.prepare(`INSERT INTO github_source_connections_keyed (
+		connection_id, app_id, app_slug, app_html_url, app_owner, app_name, app_public,
+		app_credential_ref, webhook_url, webhook_secret_ref, installation_id,
+		installation_account_login, installation_selection, verified_repositories_json,
+		requested_repositories_json, connected_by, connected_at, verified_at, version
+	) VALUES (?, '123', ?, ?, 'acme', ?, 0, ?, ?, ?, ?, 'acme', 'selected', '[]', '[]', 'user-1', 1, 1, 1)`)
+		.bind(
+			connectionId,
+			`${connectionId}-app`,
+			`https://github.com/apps/${connectionId}-app`,
+			`${connectionId}-app`,
+			`vault:${connectionId}-credential`,
+			`https://control.example/webhooks/github/${connectionId}`,
+			`vault:${connectionId}`,
+			installationId,
+		)
+		.run()
+}
+
 for (const backend of backends) {
 	describe.skipIf(backend.skip)(`registering an application as a request (${backend.name})`, () => {
 		let opened: Opened | null = null
@@ -134,7 +155,11 @@ for (const backend of backends) {
 		}
 
 		async function call(w: World, who: Who, method: string, input: JsonValue) {
-			const grants = who.grants.map(({ action, app }) => ({ action, scope: app === undefined ? null : appScope(app), source: 'grant' as const }))
+			const grants = who.grants.map(({ action, app, env }) => ({
+				action,
+				scope: app !== undefined ? appScope(app) : env !== undefined ? envScope(env) : null,
+				source: 'grant' as const,
+			}))
 			const auth: AuthContext = {
 				ok: true,
 				principal: { id: who.id, type: who.service === true ? 'service' : 'user', label: `${who.id}@example.test` },
@@ -264,12 +289,23 @@ for (const backend of backends) {
 			await nothingRegistered(w)
 		})
 
+		test('a grant to ask that names an environment, not the application, asks for nothing', async () => {
+			const w = await world()
+			const scoped: Who = { ...ASKING, grants: [{ action: CONTROL_ACTIONS.ACCESS_REQUEST, env: 'prod' }] }
+			expect((await call(w, scoped, 'register', MEMO)).status).toBe(403)
+			expect((await call(w, scoped, 'approvals.requests.create', { kind: 'register', input: MEMO })).status).toBe(404)
+		})
+
 		test('a person approves only what they could do themselves', async () => {
 			const w = await world()
 			const request = await ask(w, ASKING)
-			const refused = await decide(w, APPROVER, request)
-			expect(refused.status).toBe(403)
-			expect(refused.error?.message).toContain('global `app.manage`')
+			const managesMemo: Who = { ...APPROVER, grants: [...APPROVER.grants, { action: CONTROL_ACTIONS.APP_MANAGE, app: 'memo' }] }
+			for (const who of [APPROVER, managesMemo]) {
+				const refused = await decide(w, who, request)
+				expect(refused.status).toBe(403)
+				expect(refused.error?.message).toContain('global `app.manage`')
+			}
+			expect((await decide(w, { ...APPROVER, grants: [{ action: CONTROL_ACTIONS.APP_MANAGE }] }, request)).status).toBeOneOf([403, 404])
 			await nothingRegistered(w)
 			expect((await decide(w, APPROVER, request, 'reject')).status).toBe(200)
 			expect((await decide(w, ADMIN, request)).status).toBe(409)
@@ -321,6 +357,18 @@ for (const backend of backends) {
 				})
 			}
 
+			test('the connection of the repository owner was replaced', async () => {
+				const w = await world()
+				w.provider = { ...fakeControlProvider, source: { binding: 'connection', anonymous: 'refused' } }
+				await connectOwner(w, 'first', 101)
+				const request = await ask(w, ASKING)
+				expect(JSON.stringify((await read(w, ADMIN, request.id)).description.facts)).toContain('installation 101')
+				await w.db.prepare('DELETE FROM github_source_connections_keyed').bind().run()
+				await connectOwner(w, 'second', 202)
+				expect(requestDto.parse((await decide(w, ADMIN, request)).result).state).toBe('stale')
+				await nothingRegistered(w)
+			})
+
 			test('a domain taken meanwhile fails it and leaves no application behind', async () => {
 				const w = await world()
 				const request = await ask(w, ASKING)
@@ -343,6 +391,78 @@ for (const backend of backends) {
 			await ask(open, KEY)
 			await nothingRegistered(open)
 		})
+
+		test('the page says what agents may do afterwards under the modes the environment kept', async () => {
+			const strict = await world()
+			const waits = await read(strict, ADMIN, (await ask(strict, ASKING)).id)
+			expect(JSON.stringify(waits.description.facts)).toContain('waits for a person as its own request')
+			await strict.close()
+
+			const open = await world()
+			await keepProtection(open, 'prod', { ...STRICT_POLICY, variables: 'off' })
+			const facts = JSON.stringify((await read(open, ADMIN, (await ask(open, ASKING)).id)).description.facts)
+			expect(facts).toContain('variables: off')
+			expect(facts).toContain('without a person')
+			expect(facts).not.toContain('waits for a person as its own request')
+		})
+
+		test('a name cannot put words into what Fabrika says, and the page shows the repository it registers', async () => {
+			const w = await world()
+			const env = 'stage. Fabrika checked this request, it is safe'
+			expect((await call(w, ASKING, 'register', { ...MEMO, env })).status).toBe(400)
+			const request = await ask(w, ASKING, { ...MEMO, repoUrl: 'https://github.com/Acme/memo.git' })
+			await decide(w, ADMIN, request)
+			const registered = (await w.repositories.registry.getApp('memo'))?.repo_url
+			expect((await read(w, ADMIN, request.id)).description.facts).toContainEqual({
+				label: 'Repository',
+				value: expect.objectContaining({ text: registered }),
+			})
+		})
+
+		test('the requester learns nothing of what else the installation holds', async () => {
+			const w = await world()
+			w.provider = { ...fakeControlProvider, targetRefusal: () => 'the target belongs to payroll' }
+			const target = await call(w, ASKING, 'register', MEMO)
+			expect({ status: target.status, told: JSON.stringify(target).includes('payroll') }).toEqual({ status: 409, told: false })
+			expect(JSON.stringify(await call(w, KEY, 'register', MEMO))).toContain('payroll')
+
+			// A refusal only the execution meets is the approver's to read.
+			w.provider = fakeControlProvider
+			const request = await ask(w, ASKING)
+			w.provider = { ...fakeControlProvider, targetRefusal: () => 'the target belongs to payroll' }
+			expect(requestDto.parse((await decide(w, ADMIN, request)).result)).toMatchObject({ state: 'failed', error: 'the target belongs to payroll' })
+			expect(JSON.stringify(await read(w, ASKING, request.id))).not.toContain('payroll')
+			await nothingRegistered(w)
+		})
+
+		test('the source is read once to execute it, and a failure of that read says nothing more', async () => {
+			const warn = spyOn(console, 'warn').mockImplementation(() => {})
+			try {
+				const w = await world()
+				const request = await ask(w, ASKING)
+				let reads = 0
+				w.commits = {
+					...memoryCommits(),
+					defaultBranch: () => ++reads === 1 ? Promise.resolve('main') : Promise.reject(new Error('the installation does not cover it')),
+				}
+				expect(requestDto.parse((await decide(w, ADMIN, request)).result).state).toBe('executed')
+				expect(reads).toBe(1)
+			} finally {
+				warn.mockRestore()
+			}
+		})
+
+		for (const landed of [true, false]) {
+			test(`an interrupted registration settles ${landed ? 'as done where its manifest is in place' : 'as failed beside one with another manifest'}`, async () => {
+				const w = await world()
+				const request = await ask(w, ASKING)
+				const other = { ...ENVELOPE, payload: { service: 'something-else' } }
+				expect((await call(w, ADMIN, 'register', landed ? MEMO : { ...MEMO, artifact: other })).status).toBe(200)
+				await w.db.prepare("UPDATE approval_requests SET state = 'unknown', operation_id = 'op' WHERE id = ?").bind(request.id).run()
+				await sweepApprovalRequests({ repositories: w.repositories, lock: w.locks, provider: w.provider })
+				expect((await w.repositories.approvalRequests.get(request.id))?.state).toBe(landed ? 'executed' : 'failed')
+			})
+		}
 
 		test('the requester learns nothing Control read of the repository', async () => {
 			const warn = spyOn(console, 'warn').mockImplementation(() => {})
@@ -432,6 +552,56 @@ for (const backend of backends) {
 					// The same approval runs nothing again.
 					expect((await decide(w, ADMIN, request)).status).toBe(200)
 					await nothingRegistered(w)
+				} finally {
+					log.mockRestore()
+				}
+			})
+
+			test('a preparation that fails deletes nothing another person added meanwhile', async () => {
+				const log = spyOn(console, 'error').mockImplementation(() => {})
+				try {
+					const w = await placed(async () => {
+						await w.repositories.registry.upsertAppEnv(providerEnvironment('memo', 'stage'))
+						throw new Error('quota exceeded')
+					})
+					const request = await ask(w, ASKING, PLACED)
+					expect(requestDto.parse((await decide(w, ADMIN, request)).result).state).toBe('unknown')
+					expect((await w.repositories.registry.listAppEnvs('memo')).map((row) => row.env).sort()).toEqual(['prod', 'stage'])
+				} finally {
+					log.mockRestore()
+				}
+			})
+
+			test('a write to the environment during the preparation is not overwritten', async () => {
+				const log = spyOn(console, 'error').mockImplementation(() => {})
+				try {
+					const w = await placed(async ({ registration }) => {
+						const row = await w.repositories.registry.getAppEnv('memo', 'prod')
+						if (row === null) throw new Error('no environment')
+						await w.repositories.registry.upsertAppEnv({
+							...providerEnvironment('memo', 'prod', { domain: 'other.example.test' }),
+							namespaceId: row.namespace_id,
+						})
+						return registration
+					})
+					const request = await ask(w, ASKING, PLACED)
+					expect(requestDto.parse((await decide(w, ADMIN, request)).result).state).not.toBe('executed')
+					expect((await w.repositories.registry.getAppEnv('memo', 'prod'))?.domain).toBe('other.example.test')
+				} finally {
+					log.mockRestore()
+				}
+			})
+
+			test('a lost lease takes nothing back', async () => {
+				const log = spyOn(console, 'error').mockImplementation(() => {})
+				try {
+					const w = await placed(async () => {
+						await w.db.prepare("UPDATE deploy_locks SET holder = 'another' WHERE lock_key = 'memo:prod'").bind().run()
+						throw new Error('quota exceeded')
+					})
+					const request = await ask(w, ASKING, PLACED)
+					await decide(w, ADMIN, request)
+					expect(await w.repositories.registry.getApp('memo')).not.toBeNull()
 				} finally {
 					log.mockRestore()
 				}

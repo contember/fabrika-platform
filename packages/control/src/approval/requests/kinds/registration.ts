@@ -7,29 +7,34 @@
 
 import type { AuthContext } from '@fabrika/auth'
 import { type ApprovalRequestDescription, CONTROL_ACTIONS, type RegisterAppRequest } from '@fabrika/control-contract'
+import type { ControlProvider, ProviderEnvelope } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { ControlApiError, fail } from '../../../api/domain'
-import { providerEnvelopeSchema } from '../../../api/provider-envelope'
+import { parseStoredEnvelope, providerEnvelopeSchema } from '../../../api/provider-envelope'
+import { toProviderApp } from '../../../api/registry/environments'
 import {
 	assertNewApplication,
+	normalizeRegistration,
 	planRegistration,
 	registerAppUseCase,
 	type RegistrationSource,
+	resolveRegistrationNamespace,
 	resolveRegistrationSource,
 } from '../../../api/registry/registration'
 import { canonicalOrigin, triggerRefInput } from '../../../api/registry/validation'
-import { appEnvCrossOrigins } from '../../../db'
+import { appEnvCrossOrigins, type AppEnvRow, type AppRow } from '../../../db'
+import { normalizeRepoUrl } from '../../../github/triggers/push-event'
 import { type RequestActionContext, requestKind } from '../kind'
-import { absentBefore, absentBeforeOf, envelopeDigest, environmentFacts, environmentRaw, fieldsOf } from './registry'
-import { agentText, appIdField, envField, observed, outcomeOf, ownText, registryContext, shown } from './shared'
+import { absentBefore, absentBeforeOf, afterCreation, envelopeDigest, environmentFacts, environmentRaw, fieldsOf } from './registry'
+import { agentText, envField, newName, observed, outcomeOf, ownText, registryContext, shown } from './shared'
 
 const SOURCE_READ_TIMEOUT_MS = 30_000
 
 /** The procedure's body (`control-rpc.ts`), read without `.strict()` so a stored row parses again. */
 const registrationInput = z.object({
-	id: appIdField,
+	id: newName,
 	repoUrl: z.string().min(1),
-	env: envField,
+	env: envField.pipe(newName),
 	domain: z.string().nullable().optional(),
 	publicOrigin: z.string().nullable().optional(),
 	crossOrigins: z.array(z.string()).optional(),
@@ -54,6 +59,7 @@ const registrationBefore = z.union([
 			defaultBranch: z.string(),
 			githubConnectionId: z.string().nullable(),
 			githubInstallationId: z.number().nullable(),
+			ownerConnection: z.object({ connectionId: z.string(), installationId: z.number() }).nullable(),
 		}),
 	}),
 	z.object({ exists: z.literal(true) }),
@@ -83,6 +89,33 @@ async function sourceOf(c: RequestActionContext, input: RegisterAppRequest, requ
 	}
 }
 
+/**
+ * Whether the environment holds the artifact the request names, and the target where the provider stores it as sent
+ * rather than preparing one; both as the provider normalizes them.
+ */
+async function storesEnvelopesOf(
+	repositories: RequestActionContext['repositories'],
+	provider: ControlProvider,
+	app: AppRow,
+	appEnv: AppEnvRow,
+	input: RegistrationInput,
+): Promise<boolean> {
+	const namespace = await resolveRegistrationNamespace({ repositories, provider }, appEnv.namespace_id, app.id, appEnv.env, appEnv)
+	const where = `app env ${app.id}/${appEnv.env}`
+	const normalized = (target: ProviderEnvelope, artifact: ProviderEnvelope) =>
+		normalizeRegistration(provider, toProviderApp(app), {
+			appId: app.id,
+			env: appEnv.env,
+			...(namespace === undefined ? {} : { namespace }),
+			target,
+			artifact,
+		}).environment
+	const storedTarget = parseStoredEnvelope(appEnv.provider_target_json, `${where} target`)
+	const stored = normalized(storedTarget, parseStoredEnvelope(appEnv.provider_artifact_json, `${where} artifact`))
+	const asked = normalized(provider.namespaces?.prepareRegistration === undefined ? input.target : storedTarget, input.artifact)
+	return envelopeDigest(stored.artifact) === envelopeDigest(asked.artifact) && envelopeDigest(stored.target) === envelopeDigest(asked.target)
+}
+
 export const registerAppKind = requestKind<RegistrationInput, RegistrationBefore>({
 	kind: 'register',
 	category: 'registry',
@@ -90,12 +123,24 @@ export const registerAppKind = requestKind<RegistrationInput, RegistrationBefore
 	before: registrationBefore,
 	coordinates: (input) => ({ appId: input.id, env: input.env }),
 	requesterAction: CONTROL_ACTIONS.ACCESS_REQUEST,
+	requesterAt: 'app',
 	carriedOutBy: { action: CONTROL_ACTIONS.APP_MANAGE, at: 'global' },
 	createsEnvironment: true,
 	createsApplication: true,
 	admit: async (c, input, requester) => {
 		await assertNewApplication(c, input)
-		await planRegistration(c, input, await sourceOf(c, input, requester))
+		const source = await sourceOf(c, input, requester)
+		try {
+			await planRegistration(c, input, source)
+		} catch (cause) {
+			if (requester.can(CONTROL_ACTIONS.APP_MANAGE) || !(cause instanceof ControlApiError) || cause.httpStatus === 400) throw cause
+			// Each of these refusals tells what else the installation holds: an application, a namespace, a domain.
+			fail(
+				409,
+				'this installation cannot register it as asked: its domain or target is taken, or it cannot use the deployment namespace it names; '
+					+ 'a person who administers applications can tell which',
+			)
+		}
 	},
 	captureBefore: async (c, input) => {
 		if ((await c.repositories.registry.getApp(input.id)) !== null) return { exists: true }
@@ -119,10 +164,18 @@ export const registerAppKind = requestKind<RegistrationInput, RegistrationBefore
 	follow: async (c, input, _execution, before) => {
 		const app = await c.repositories.registry.getApp(input.id)
 		const appEnv = await c.repositories.registry.getAppEnv(input.id, input.env)
+		if (app !== null && appEnv === null) {
+			return {
+				state: 'failed',
+				error: `the application ${input.id} is registered without its environment ${input.env}: ask for the environment (apps.environments.put)`,
+			}
+		}
 		if (app === null || appEnv === null || 'exists' in before) return observed(false, null)
+		if (c.provider === undefined) return { state: 'unknown' }
 		const registered = app.repo_url === before.source.repoUrl
 			&& app.default_branch === before.source.defaultBranch
 			&& app.github_connection_id === before.source.githubConnectionId
+			&& app.github_installation_id === before.source.githubInstallationId
 			&& (app.worker_dir ?? null) === (input.workerDir ?? null)
 			&& (app.build_cmd ?? null) === (input.buildCmd ?? null)
 			&& (app.config_path ?? null) === (input.configPath ?? null)
@@ -131,8 +184,9 @@ export const registerAppKind = requestKind<RegistrationInput, RegistrationBefore
 			&& appEnv.public_origin === canonicalOrigin(input.publicOrigin, null)
 			&& appEnv.namespace_id === (input.namespaceId ?? null)
 			&& JSON.stringify(appEnvCrossOrigins(appEnv)) === JSON.stringify(input.crossOrigins ?? [])
+			&& await storesEnvelopesOf(c.repositories, c.provider, app, appEnv, input)
 		if (!registered) return { state: 'failed', error: `another registration of ${input.id} came first; this one is not in effect` }
-		if (c.provider?.namespaces?.prepareRegistration !== undefined && fieldsOf(appEnv).target === envelopeDigest(input.target)) {
+		if (c.provider.namespaces?.prepareRegistration !== undefined && fieldsOf(appEnv).target === envelopeDigest(input.target)) {
 			return {
 				state: 'failed',
 				error: 'the application is registered, but the provider may not have created its services: '
@@ -145,7 +199,7 @@ export const registerAppKind = requestKind<RegistrationInput, RegistrationBefore
 	describe: (input, before): ApprovalRequestDescription => {
 		const summary = [ownText(`Register the application ${input.id} with its environment ${input.env}`)]
 		const built = [
-			{ label: 'Repository', value: agentText(input.repoUrl) },
+			{ label: 'Repository', value: agentText(normalizeRepoUrl(input.repoUrl)) },
 			...(input.workerDir === undefined || input.workerDir === null ? [] : [{ label: 'Worker directory', value: agentText(input.workerDir) }]),
 			...(input.buildCmd === undefined || input.buildCmd === null ? [] : [{ label: 'Build command', value: agentText(input.buildCmd) }]),
 			...(input.configPath === undefined || input.configPath === null ? [] : [{ label: 'Config path', value: agentText(input.configPath) }]),
@@ -159,9 +213,11 @@ export const registerAppKind = requestKind<RegistrationInput, RegistrationBefore
 				{
 					label: 'Read through',
 					value: ownText(
-						source.githubConnectionId === null
-							? "no connection of its own: as a public repository, or through its owner's connection"
-							: `the GitHub connection of its owner, installation ${source.githubInstallationId ?? 'unknown'}`,
+						source.githubConnectionId !== null
+							? `the GitHub connection of its owner, installation ${source.githubInstallationId ?? 'unknown'}`
+							: source.ownerConnection !== null
+							? `no connection of its own: each deploy uses its owner's GitHub connection, now installation ${source.ownerConnection.installationId}`
+							: 'no connection: as a public repository',
 					),
 				},
 				{
@@ -174,7 +230,7 @@ export const registerAppKind = requestKind<RegistrationInput, RegistrationBefore
 					input,
 					before,
 					'Control registers the application and the environment, sets its approval gates in IAM, and the provider creates its services. '
-						+ 'Nothing is deployed and nobody gains access: a deploy, a secret value and a grant are each asked for afterwards.',
+						+ `Nothing is deployed and nobody gains access. ${afterCreation(before.starting)}`,
 				),
 			],
 		}

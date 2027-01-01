@@ -1,5 +1,4 @@
 import { isStructuralError } from '@fabrika/app'
-import { canonicalJson } from '@fabrika/auth-core'
 import { type AppEnvDto, type RegisterAppRequest, type RegisterAppResponse, waitingCategories } from '@fabrika/control-contract'
 import type {
 	ControlProvider,
@@ -8,6 +7,7 @@ import type {
 	ProviderEnvelope,
 	ProviderEnvironment,
 	ProviderRegistration,
+	ProviderSourceBinding,
 } from '@fabrika/provider-contract'
 import { snapshotAccessMap } from '../../approval/access-map'
 import { appEnvPolicy, appEnvSettings } from '../../approval/categories'
@@ -42,6 +42,8 @@ export interface RegistrationSource {
 	/** The GitHub connection and installation it is read through; null for a source read without one of its own. */
 	readonly githubConnectionId: string | null
 	readonly githubInstallationId: number | null
+	/** The owner's connection a deploy reads it through instead, where the provider refuses an anonymous read. */
+	readonly ownerConnection: ProviderSourceBinding | null
 }
 
 type RegistrationContext = Pick<RegistryUseCaseContext, 'repositories' | 'provider' | 'reservedHosts'>
@@ -62,13 +64,14 @@ export async function resolveRegistrationSource(c: SourceReadContext, input: Reg
 	const repoUrl = normalizeRepoUrl(input.repoUrl)
 	const binding = await sourceBindingFields(c, input, repoUrl)
 	const githubConnectionId = binding.githubConnectionId ?? null
-	await assertSourceReadable(c, repoUrl, githubConnectionId)
+	const ownerConnection = await assertSourceReadable(c, repoUrl, githubConnectionId)
 	if (githubConnectionId === null) await assertAnonymouslyReadable(c, repoUrl)
 	return {
 		repoUrl,
 		defaultBranch: await newAppDefaultBranch(c, input.defaultBranch, repoUrl, binding),
 		githubConnectionId,
 		githubInstallationId: binding.githubInstallationId ?? null,
+		ownerConnection,
 	}
 }
 
@@ -129,23 +132,21 @@ export interface ApprovedRegistration {
 	readonly lease: Lease
 }
 
-/** With `approved`, only a source that still resolves to what the person who approved the registration saw. */
+/** With `approved`, from the source its execution just read and found as the approver saw it, while it holds its lease. */
 export async function registerAppUseCase(
 	c: RegistryUseCaseContext,
 	input: RegisterAppRequest,
 	approved?: ApprovedRegistration,
 ): Promise<RegisterAppResponse> {
-	const { id, repoUrl, env } = input
+	const { id, env } = input
 	await assertNewApplication(c, input)
 	assertProxyDomain(input.domain)
 	const triggerRef = triggerRefInput(input.triggerRef)
 	await requirePersonToPointTriggerRef(c, { appId: id, env, existing: null, triggerRef })
 	await requirePersonToPointDomain(c, { appId: id, env, existing: null, domain: input.domain ?? null })
 	await requirePersonToPointPublicOrigin(c, { appId: id, env, existing: null, publicOrigin: canonicalOrigin(input.publicOrigin, null) })
-	const resolved = await resolveRegistrationSource(c, input)
-	if (approved !== undefined && canonicalJson({ ...resolved }) !== canonicalJson({ ...approved.source })) {
-		fail(409, `where ${repoUrl} is read from changed after the request was judged; ask again`)
-	}
+	// Never read again: a second read could answer differently, and its failure would reach the requester.
+	const resolved = approved?.source ?? await resolveRegistrationSource(c, input)
 	const planned = await planRegistration(c, input, resolved)
 	const { namespace, resourceClaims } = planned
 	let registration = planned.registration
@@ -175,7 +176,9 @@ export async function registerAppUseCase(
 		providerTargetJson: JSON.stringify(registration.environment.target),
 		providerArtifactJson: JSON.stringify(registration.environment.artifact),
 	}
+	approved?.lease.signal.throwIfAborted()
 	await writeNewEnvironmentGates(c, registration.app.id, registration.environment.env)
+	approved?.lease.signal.throwIfAborted()
 	let app: AppRow
 	let appEnv: AppEnvRow
 	try {
@@ -199,22 +202,28 @@ export async function registerAppUseCase(
 		throw cause
 	}
 	if (preparation !== undefined) {
+		const registered = appEnv.generation
 		try {
 			registration = await prepareRegistration(c, preparation, registration)
-			appEnv = (await c.repositories.registry.upsertAppEnvWithNamespaceResourceClaims({
-				...environmentInput,
-				domain: registration.environment.domain ?? null,
-				publicOrigin: registration.environment.publicOrigin ?? null,
-				namespaceId: registration.environment.namespace?.id ?? null,
-				providerTargetJson: JSON.stringify(registration.environment.target),
-				providerArtifactJson: JSON.stringify(registration.environment.artifact),
-			}, resourceClaims)).appEnv
+			approved?.lease.signal.throwIfAborted()
+			appEnv = (await c.repositories.registry.upsertAppEnvWithNamespaceResourceClaims(
+				{
+					...environmentInput,
+					domain: registration.environment.domain ?? null,
+					publicOrigin: registration.environment.publicOrigin ?? null,
+					namespaceId: registration.environment.namespace?.id ?? null,
+					providerTargetJson: JSON.stringify(registration.environment.target),
+					providerArtifactJson: JSON.stringify(registration.environment.artifact),
+				},
+				resourceClaims,
+				approved === undefined ? undefined : { generation: registered },
+			)).appEnv
 		} catch (cause) {
 			if (approved === undefined) {
 				if (namespace !== undefined) await c.repositories.registry.deleteNamespaceResourceClaimsForOwner(namespace.id, id, env)
 				await c.repositories.registry.deleteApp(id)
 			} else {
-				await c.repositories.registry.undoRegistration(id, env, runLeaseFence([approved.lease]))
+				await c.repositories.registry.undoRegistration(id, { env, generation: registered }, runLeaseFence([approved.lease]))
 			}
 			fail(502, preparationFailure(cause))
 		}
@@ -223,7 +232,7 @@ export async function registerAppUseCase(
 		action: 'app.create',
 		resourceType: 'app',
 		resourceId: id,
-		metadata: { repoUrl, env, namespaceId: appEnv.namespace_id, onboarding: true },
+		metadata: { repoUrl: input.repoUrl, env, namespaceId: appEnv.namespace_id, onboarding: true },
 	})
 	notifyCatalogChanged(c)
 	return { app: toAppDto(app), env: toAppEnvDto(appEnv) }

@@ -1353,7 +1353,8 @@ other environment, before the provider prepares anything, and the write maps a r
   and a caller with only `access.request` at the id has every registration stored as a request. Asking and carrying it out take
   different rights (`carriedOutBy`: global `app.manage`, the approver's). It binds the source `resolveRegistrationSource` read, which the
   execution hands `registerAppUseCase` with its lease; a failed preparation then goes back through `undoRegistration`, because
-  `deleteApp` refuses under a held lease. Never put what Control read of the repository into what the requester reads. An
+  `deleteApp` refuses under a held lease. Never put what Control read of the repository, or a refusal that tells what else the
+  installation holds, into what the requester reads. An
   all-environments write is also a write to each such absent environment (`absentStartingProtected`), which would
   inherit the layer: where its starting protection holds the category back, the write is a 403 unless it changes nothing;
   `requestReachOf` adds them to an explicit request of the layer, so its creation, deciders and execution judge them. The put's

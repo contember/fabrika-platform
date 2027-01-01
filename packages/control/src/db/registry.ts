@@ -369,10 +369,16 @@ export class ControlRegistryRepository {
 	/**
 	 * Take back a registration whose provider preparation failed, under the run lease of its environment the caller holds
 	 * and keeps: an approved request records its outcome under the same lease, which a deletion would consume. Nothing of
-	 * the environment ran, so no key waits for a revocation. False when a lease was lost, and then nothing is deleted.
+	 * the environment ran, so no key waits for a revocation. False when a lease was lost, or the application got another
+	 * environment or a write to this one since `registered`, and then nothing is deleted.
 	 */
-	async undoRegistration(id: string, env: string, fence: ClaimReleaseFence): Promise<boolean> {
-		const held = fenceHeld(fence)
+	async undoRegistration(id: string, registered: { readonly env: string; readonly generation: number }, fence: ClaimReleaseFence): Promise<boolean> {
+		const { env, generation } = registered
+		const lease = fenceHeld(fence)
+		const held = {
+			sql: `${lease.sql} AND NOT EXISTS (SELECT 1 FROM app_envs WHERE app_id = ? AND NOT (env = ? AND generation = ?))`,
+			values: [...lease.values, id, env, generation],
+		}
 		const results = await this.d1.batch<{ id: string }>([
 			leaseRowLockStatement(this.d1, fence),
 			...appCoordinateLockStatements(this.d1, id),

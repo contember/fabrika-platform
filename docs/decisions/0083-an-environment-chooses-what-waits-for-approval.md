@@ -386,7 +386,8 @@ checks the approver as it does today.
   absent, the protection the environment starts with, what the provider says the registration creates, and where the
   source is read from: the repository, its GitHub connection and its default branch. Approving it takes `access.approve`
   there and global `app.manage`, the right the change is carried out with. What Control read of the repository is shown
-  to that person only; a requester without `app.manage` is told that the repository cannot be read, never why.
+  to that person only; a requester without `app.manage` is told that the repository cannot be read, or that
+  the domain, target or namespace cannot be used, never why, and the same of a registration that failed.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`
   under a fresh decision id, checked against the deadline in the same write; a second tap changes nothing. The
   approver's right to execute is checked at decision time, and the action executes with the approver's authority and

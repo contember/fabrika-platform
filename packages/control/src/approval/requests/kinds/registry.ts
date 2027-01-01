@@ -10,7 +10,14 @@
 // repository or its GitHub binding takes global `app.manage`, of the requester and of the approver alike.
 
 import { canonicalJson, sha256Hex } from '@fabrika/auth-core'
-import { ALL_ENVIRONMENTS, APP_ENV_KINDS, type ApprovalRequestDescription, CONTROL_ACTIONS } from '@fabrika/control-contract'
+import {
+	ALL_ENVIRONMENTS,
+	APP_ENV_KINDS,
+	type ApprovalRequestDescription,
+	CONTROL_ACTIONS,
+	POLICY_CATEGORIES,
+	STRICT_POLICY,
+} from '@fabrika/control-contract'
 import type { ProviderEnvelope } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
@@ -21,8 +28,9 @@ import { assertTargetFree } from '../../../api/registry/registration'
 import { assertCrossOrigins, assertProxyDomain, canonicalOrigin, triggerRefInput } from '../../../api/registry/validation'
 import { appEnvCrossOrigins, type AppEnvRow, type AppRow } from '../../../db'
 import { normalizeRepoUrl } from '../../../github/triggers/push-event'
+import { appEnvPolicy } from '../../categories'
 import { type RequestActionContext, requestKind, type RequestKindContext, type RequestRaw } from '../kind'
-import { agentText, appIdField, envField, observed, outcomeOf, ownText, registryContext, shown } from './shared'
+import { agentText, appIdField, envField, newName, observed, outcomeOf, ownText, registryContext, shown } from './shared'
 
 /** The put's body as its procedure takes it (`control-rpc.ts`), read without `.strict()` so a stored row parses again. */
 const environmentBody = z.object({
@@ -163,6 +171,8 @@ export async function admitEnvironmentPut(c: RequestActionContext, input: PutEnv
 	const appEnv = await c.repositories.registry.getAppEnv(input.appId, input.env)
 	const body = input.environment
 	if (appEnv === null) {
+		const named = newName.safeParse(input.env)
+		if (!named.success) fail(400, named.error.issues[0]?.message ?? 'invalid environment name')
 		await admitNewAppEnvPut(c, app, input.env, body)
 		return
 	}
@@ -320,10 +330,27 @@ function describeCreation(input: PutEnvironmentInput, before: AbsentBefore): App
 			input.env,
 			input.environment,
 			before,
-			'Control registers the environment, sets its approval gates in IAM, and the provider creates its services. Nothing is deployed: '
-				+ 'a deploy an agent asks for waits for a person as its own request, and secret values are set afterwards, each on its own.',
+			'Control registers the environment, sets its approval gates in IAM, and the provider creates its services. Nothing is deployed. '
+				+ afterCreation(before.starting),
 		),
 	}
+}
+
+/** The modes of a kept policy that are not the defaults: what agents may then change without a person, or not ask for. */
+function keptModes(starting: AbsentBefore['starting']): readonly string[] {
+	if (starting.protected !== 1) return []
+	const policy = appEnvPolicy({ approval_categories: starting.categories, approval_policy: starting.policy })
+	return [
+		...POLICY_CATEGORIES.flatMap((category) => policy[category] === STRICT_POLICY[category] ? [] : [`${category}: ${policy[category]}`]),
+		...(starting.settings === null ? [] : [`settings ${starting.settings}`]),
+	]
+}
+
+/** What agents and keys may do to a new environment once it exists. */
+export function afterCreation(starting: AbsentBefore['starting']): string {
+	return starting.protected === 1 && keptModes(starting).length === 0
+		? 'A deploy an agent asks for waits for a person as its own request, and so does each secret value and each grant.'
+		: 'Agents and keys that hold the right then deploy and change it without a person wherever its protection, shown above, does not ask for one.'
 }
 
 /** What a new environment is, for a creation's page and a registration's alike. */
@@ -335,6 +362,8 @@ export function environmentFacts(
 ): ApprovalRequestDescription['facts'] {
 	const triggerRef = triggerRefInput(body.triggerRef)
 	const crossOrigins = body.crossOrigins ?? []
+	const publicOrigin = canonicalOrigin(body.publicOrigin, null)
+	const kept = keptModes(before.starting)
 	const names = (list: readonly string[] | null) => list === null ? [] : [list.length === 0 ? ownText('none') : agentText(list.join(', '))]
 	const declared = (label: string, list: readonly string[] | null) => names(list).map((value) => ({ label, value }))
 	const created = before.created
@@ -342,8 +371,9 @@ export function environmentFacts(
 		before.starting.protected === 1
 			? { label: 'Starts protected', value: ownText(env === 'prod' ? 'it is prod, which starts protected' : 'it was protected when it was deleted') }
 			: { label: 'Protection', value: ownText('none: agents and keys change and deploy it without a person until somebody protects it') },
+		...(kept.length === 0 ? [] : [{ label: 'Approval modes it keeps', value: ownText(`${kept.join(', ')}; every other one is the default`) }]),
 		{ label: 'Domain', value: body.domain === undefined || body.domain === null ? ownText('none') : agentText(body.domain) },
-		...(body.publicOrigin === undefined || body.publicOrigin === null ? [] : [{ label: 'Public origin', value: agentText(body.publicOrigin) }]),
+		...(publicOrigin === null ? [] : [{ label: 'Public origin', value: agentText(publicOrigin) }]),
 		...(crossOrigins.length === 0 ? [] : [{ label: 'Cross origins', value: agentText(crossOrigins.join(', ')) }]),
 		{ label: 'Trigger ref', value: triggerRef === null ? ownText('none: it deploys only when a deploy is asked for') : agentText(triggerRef) },
 		...(body.namespaceId === undefined || body.namespaceId === null ? [] : [{ label: 'Deployment namespace', value: agentText(body.namespaceId) }]),

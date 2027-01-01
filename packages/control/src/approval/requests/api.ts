@@ -590,6 +590,9 @@ function storedResult(text: string | null): JsonValue | undefined {
 	return parsed.success ? parsed.data : undefined
 }
 
+/** What one who may only ask for a change reads of its failure, whose reason may tell what else the installation holds. */
+const FAILED_UNSEEN = 'it failed; a person who may carry it out sees why on the request'
+
 export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<ApprovalRequestDto> {
 	const who = await requestDeciders(c, row)
 	const kind = kindsOf(c).get(row.kind)
@@ -645,7 +648,7 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 		updatedAt: row.updated_at,
 		...(row.operation_id === null ? {} : { operationId: row.operation_id }),
 		...(result === undefined ? {} : { result }),
-		...(row.error === null ? {} : { error: row.error }),
+		...(row.error === null ? {} : { error: kind?.carriedOutBy === undefined || full || row.state !== 'failed' ? row.error : FAILED_UNSEEN }),
 		...(delivery === null ? {} : { delivery }),
 		...(raw === null || !rawShown ? {} : { raw: { label: raw.label, bytes: new TextEncoder().encode(raw.text).length } }),
 	}
