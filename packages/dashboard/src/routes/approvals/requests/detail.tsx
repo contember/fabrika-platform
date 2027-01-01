@@ -508,6 +508,8 @@ export function RequestDecision({ request, me, now, onDone }: {
 						<div className="decision-plate-actions">
 							{!request.described
 								? <span className="muted decision-note">This Control cannot show what the request does, so it cannot be approved here.</span>
+								: request.approveRefusal !== undefined
+								? <span className="muted decision-note">You may refuse it, not approve it: {request.approveRefusal}</span>
 								: approvedByMe
 								? <span className="muted decision-note">Waiting for a second person</span>
 								: blocked !== null

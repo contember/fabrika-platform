@@ -12,13 +12,13 @@ import { fail } from '../../../api/domain'
 import { assertAppVarWritable, putAppVarUseCase } from '../../../api/registry/configuration'
 import { assertNoFrameworkReference, assertUnmanagedName, triggerRefInput } from '../../../api/registry/validation'
 import { createManualRun } from '../../../api/runs'
-import { findAppSecretRef, putAppSecretUseCase, requireVault } from '../../../api/vault'
+import { putAppSecretUseCase, requireVault } from '../../../api/vault'
 import { SourceFailure, SourceRateLimited } from '../../../github/source/failure'
 import { VaultSecretNotFoundError } from '../../../vault'
 import { classifyAccess } from '../../diff'
 import { MAX_CHANGES_BYTES } from '../../plans/api'
 import { readCommitSnapshot } from '../../plans/read'
-import { changeSchema, unpublishable } from '../../publish'
+import { changeSchema, deployedWith, unpublishable } from '../../publish'
 import { AppliedMigrationsChanged, ContractMissing, SnapshotRefused } from '../../read'
 import { FrameworkReleaseRefused } from '../../readers'
 import { MAX_REQUEST_MESSAGE_CHARS, mergeTarget } from '../../request'
@@ -41,7 +41,7 @@ import {
 	registrationInput,
 } from './registration'
 import { afterCreation, environmentRaw } from './registry'
-import { requestSecretPurpose, secretFingerprint } from './secrets'
+import { holdsNewSecret, requestSecretPurpose, requireFollowableNewSecrets, secretFingerprint } from './secrets'
 import { agentText, outcomeOf, ownText, registryContext } from './shared'
 
 /** The values one request may set; an application that needs more asks for the rest once it is registered. */
@@ -155,15 +155,14 @@ async function deployBeforeOf(
 	registration: z.infer<typeof newRegistration>,
 ): Promise<DeployBefore> {
 	const { application } = input
-	const { source, starting } = registration
+	const { source } = registration
 	try {
 		if (c.commits === undefined) throw new CommitRefused('Control has no source to read the commit from')
 		const binding = source.githubConnectionId === null || source.githubInstallationId === null
 			? source.ownerConnection
 			: { connectionId: source.githubConnectionId, installationId: source.githubInstallationId }
-		const target = starting.protected === 1
-			? mergeTarget({ trigger_ref: triggerRefInput(application.triggerRef) }, { default_branch: source.defaultBranch })
-			: null
+		// Whatever the protection: a source may answer a commit no branch of the repository holds, a fork's.
+		const target = mergeTarget({ trigger_ref: triggerRefInput(application.triggerRef) }, { default_branch: source.defaultBranch })
 		const requested = await c.commits.requestedCommit({
 			repoUrl: source.repoUrl,
 			commitSha: commit,
@@ -171,7 +170,7 @@ async function deployBeforeOf(
 			mergedInto: target,
 			signal: AbortSignal.timeout(COMMIT_READ_TIMEOUT_MS),
 		})
-		if (target !== null && requested.merged !== true) throw new CommitRefused(`the commit is not merged into ${target}`)
+		if (requested.merged !== true) throw new CommitRefused(`the commit is not merged into ${target}`)
 		const candidate = await readCommitSnapshot(
 			{ provider: c.provider, commits: c.commits },
 			{
@@ -185,7 +184,7 @@ async function deployBeforeOf(
 			commit,
 			{ settled: [], applied: [] },
 		)
-		const refusal = unpublishable(candidate, { protected: starting.protected, servesServices: c.provider.servesServices === true })
+		const refusal = unpublishable(candidate, { protected: registration.starting.protected, servesServices: c.provider.servesServices === true })
 		if (refusal !== null) throw new CommitRefused(refusal)
 		const changes = [...classifyAccess(EMPTY_SNAPSHOT, candidate).changes]
 		if (new TextEncoder().encode(JSON.stringify(changes)).length > MAX_CHANGES_BYTES) throw new CommitRefused('its access is too large for one request')
@@ -201,7 +200,7 @@ async function deployBeforeOf(
 		fail(
 			409,
 			`commit ${commit} cannot be the first deploy of ${application.id}: Control could not read it, its contract does not build, or it is not merged `
-				+ 'into the branch a protected environment deploys; run `fabrika-check` at that commit and check that it is pushed and merged. '
+				+ 'into the branch the environment deploys; run `fabrika-check` at that commit and check that it is pushed and merged. '
 				+ "Control's log says which",
 		)
 	}
@@ -279,11 +278,15 @@ async function carryOut(
 		case 'deploy': {
 			const { deploy } = input
 			const appEnv = await c.repositories.registry.getAppEnv(appId, env)
+			const app = await c.repositories.registry.getApp(appId)
+			const row = await c.repositories.approvalRequests.get(execution.requestId)
 			const approver = c.auth.principal
-			if (deploy === undefined || before.deploy === null || appEnv === null || approver === null || c.queue === undefined) {
+			if (
+				deploy === undefined || before.deploy === null || app === null || appEnv === null || row === null || approver === null || c.queue === undefined
+			) {
 				return { done: false, error: 'there is nothing to deploy to' }
 			}
-			const { candidateDigest, baselineDigest } = before.deploy
+			const { candidateDigest, baselineDigest, message } = before.deploy
 			const queue = c.queue
 			const outcome = await outcomeOf(async () =>
 				(await createManualRun(
@@ -292,13 +295,25 @@ async function carryOut(
 						appEnv,
 						ref: deploy.commit,
 						commitSha: deploy.commit,
-						id: execution.operationId,
-						approval: {
-							principalId: approver.id,
-							label: approver.label,
-							approvedAt: Math.floor(Date.now() / 1000),
-							candidateDigest,
-							baselineDigest,
+						prepared: {
+							id: execution.operationId,
+							request: {
+								principal: { id: row.requester_id, type: row.requester_type, label: row.requester_label },
+								credential: row.requester_credential,
+								...(row.requester_client_id === null ? {} : { clientId: row.requester_client_id }),
+								commitMessage: message,
+							},
+							approval: {
+								principalId: approver.id,
+								label: approver.label,
+								approvedAt: Math.floor(Date.now() / 1000),
+								candidateDigest,
+								baselineDigest,
+								deployedWith: deployedWith(app, appEnv),
+								...(row.decided_step_up_credential_id === null || row.decided_step_up_at === null
+									? {}
+									: { stepUp: { credentialId: row.decided_step_up_credential_id, at: row.decided_step_up_at } }),
+							},
 						},
 					},
 				)).id
@@ -372,16 +387,21 @@ async function observe(
 			return split(variables.map(({ name }) => name), set.map(({ name }) => name))
 		}
 		case 'secrets': {
-			// The application is new, and a secret's row is written once its value is stored.
-			const names = (input.secrets?.values ?? []).map(({ name }) => name)
+			if (input.secrets === undefined) return { done: true }
+			// The sealed copy is deleted only once the request is closed, so a lost one leaves nothing to compare.
+			const values = await openValues(c, input.secrets.ref, execution.requestId)
+			if (values === null) return null
 			const set: string[] = []
-			for (const name of names) if ((await findAppSecretRef(c.repositories, appId, env, name)) !== null) set.push(name)
-			return split(names, set)
+			for (const secret of values) if (await holdsNewSecret(c, { appId, env, ...secret })) set.push(secret.name)
+			return split(values.map(({ name }) => name), set)
 		}
-		case 'deploy':
-			return (await c.repositories.runs.getRun(execution.operationId)) === null
-				? { done: false, error: 'Control stopped before it' }
-				: { done: true, runId: execution.operationId }
+		case 'deploy': {
+			const run = await c.repositories.runs.getRun(execution.operationId)
+			if (run === null) return { done: false, error: 'Control stopped before it' }
+			if (run.started_at !== null) return { done: true, runId: run.id }
+			// Recorded, and perhaps never queued: it starts, or the sweep of stale runs fails it.
+			return run.status === 'pending' ? null : { done: false, error: `its run ${run.id} ended before it started` }
+		}
 	}
 }
 
@@ -450,12 +470,22 @@ function describeSteps(input: SetupInput, before: SetupBefore | null, result: Se
 						...(deploy === null ? [] : [{ label: 'Its message', value: agentText(deploy.message) }]),
 						{
 							label: 'Who gains access',
-							value: ownText('nobody: this request gives no role to anyone. The lines below say what each role may do once a person holds it'),
+							value: ownText(
+								'this request gives no role to anyone. The lines below say what each role may do once a person holds it; a person who held one '
+									+ `of them at ${where} in an earlier application of this name holds it again`,
+							),
 						},
+						...(deploy === null || !deploy.changes.some((change) => changeCategories(change).includes('public')) ? [] : [{
+							label: 'Open to anyone',
+							value: ownText('the application answers somebody who is not signed in; the lines below name where'),
+						}]),
 						{
 							label: 'What you approve',
 							value: ownText(
-								'this commit and the access below. If the commit reads differently when the deploy publishes it, the deploy waits for another approval',
+								known?.starting.protected === 1
+									? 'this commit and the access below. The deploy waits for another approval if the commit reads differently when it publishes, or if '
+										+ 'the registration or the protection changed by then'
+									: 'this commit and the access below. The environment is not protected, so a later deploy takes no approval',
 							),
 						},
 					],
@@ -522,6 +552,7 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 			}
 			await admitRegistration(c, asked.application, requester)
 			assertValues(c, asked)
+			if (secrets.length > 0) requireFollowableNewSecrets(c, `${asked.application.id}@${asked.application.env}`)
 			for (const variable of asked.variables ?? []) {
 				await assertAppVarWritable(c, asked.application.id, { ...variable, env: asked.application.env })
 			}

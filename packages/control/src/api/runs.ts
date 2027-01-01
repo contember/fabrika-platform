@@ -14,7 +14,7 @@ import {
 import { type BlobStore, type JobQueue, uuidv7 } from '@fabrika/platform'
 import { type ConsoleAdmission, protectedDeployOf } from '../approval/human'
 import type { StoredApproval } from '../approval/publish'
-import { deployRequestOf } from '../approval/request'
+import { deployRequestOf, type StoredDeployRequest } from '../approval/request'
 import type { AppEnvRow, ControlRepositories, RunRow } from '../db'
 import { DEV_RUN_NEEDS_WORKSPACE } from '../dev/sandbox-keys'
 import type { CommitSource } from '../github/source/commit-files'
@@ -228,27 +228,35 @@ export async function triggerDeployUseCase(c: RunsUseCaseContext, input: Trigger
 	return createManualRun(c, { appEnv, ref })
 }
 
+/** The run of an approved request: its id, recorded with the request before, who asked, and what its approver approved. */
+export interface PreparedRun {
+	readonly id: string
+	readonly request: StoredDeployRequest
+	readonly approval: StoredApproval
+}
+
 /**
  * Write a `pending` manual run, then enqueue it, then audit. The caller has already authorized
  * `deploy.trigger` at the coordinates, so a protected environment's refusal names nothing it cannot see.
  * A `commitSha` pins the run to that exact commit of `ref`. A non-person's run of a protected environment is a request
  * (ADR-0050 §4): it records who asked and the commit's message, pins the commit it names, and parks for a person once
- * classified. An approved request that deploys names the run (`id`) and carries its approver's approval of the access it
- * showed (`approval`), which the publication holds to the digests it names.
+ * classified. An approved request that deploys (`prepared`) names the run and carries who asked, as such a request does,
+ * and its approver's approval of the access it showed, outside which the run parks for a person.
  */
 export async function createManualRun(
 	c: RunTriggerContext,
-	input: { appEnv: AppEnvRow; ref: string; commitSha?: string; lane?: string; id?: string; approval?: StoredApproval },
+	input: { appEnv: AppEnvRow; ref: string; commitSha?: string; lane?: string; prepared?: PreparedRun },
 ): Promise<RunDto> {
 	const { appEnv, ref } = input
 	const { byPerson, decision } = protectedDeployOf(c.auth, c.admission, appEnv, ref)
 	const request = decision.kind === 'request' ? await deployRequestOf(c, appEnv, ref) : null
+	const { prepared } = input
 	// A request's ref is the SHA the merged check passed; pinning it makes the deploy refuse any other commit the source resolves.
 	const commitSha = request === null ? input.commitSha : ref
 	const appId = appEnv.app_id
 	const env = appEnv.env
 	const run = await c.repositories.runs.createRun({
-		id: input.id ?? uuidv7(),
+		id: prepared?.id ?? uuidv7(),
 		appId,
 		env,
 		ref,
@@ -257,8 +265,8 @@ export async function createManualRun(
 		actor: runActor(c.auth),
 		lane: input.lane ?? null,
 		byPerson,
-		requestJson: request === null ? null : JSON.stringify(request),
-		approvalJson: input.approval === undefined ? null : JSON.stringify(input.approval),
+		requestJson: request !== null ? JSON.stringify(request) : prepared === undefined ? null : JSON.stringify(prepared.request),
+		approvalJson: request !== null || prepared === undefined ? null : JSON.stringify(prepared.approval),
 	})
 	await c.queue.send({ runId: run.id })
 	await c.auth.audit({

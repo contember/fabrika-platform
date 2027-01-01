@@ -33,6 +33,7 @@ import { issueStepUpChallenge, type PasskeyStepUpPort, requestStepUpBinding, req
 import { acquireRequestLease, actionOf, categoriesOf, discardRequest, executeApprovedRequest } from './execute'
 import { type IamApprover, type IamRequestedKeys, IamUnreachableError } from './iam'
 import type {
+	RequestAction,
 	RequestActionContext,
 	RequestApprover,
 	RequestCoordinates,
@@ -294,8 +295,15 @@ export async function listApprovalRequestsUseCase(c: ApprovalRequestReadContext)
 		if (page.length < APPROVAL_REQUEST_LIST_LIMIT || last === undefined) break
 		beforeId = last.id
 	}
-	const items = await Promise.all(rows.map((row) => toApprovalRequestDto(c, row)))
+	const items = await Promise.all(rows.map(async (row) => withoutAccessLines(await toApprovalRequestDto(c, row))))
 	return iamUnreachable ? { items, iamUnreachable: true } : { items }
+}
+
+/** A listed request: the access lines its steps publish are on its own page, since a page of them may be megabytes. */
+function withoutAccessLines(request: ApprovalRequestDto): ApprovalRequestDto {
+	const { steps } = request.description
+	if (steps === undefined) return request
+	return { ...request, description: { ...request.description, steps: steps.map(({ access: _, ...step }) => step) } }
 }
 
 /** A request as a decision reads it: still pending, the one the page showed, before its deadline. */
@@ -339,8 +347,7 @@ async function approvableKind(c: ApprovalRequestContext, pending: PendingRequest
 	if (kind === undefined || typeof action === 'string') {
 		fail(409, 'this Control cannot show what the request does, so it cannot approve it; refuse it or let it expire')
 	}
-	await requireApproverMayExecute(c, requesterOfKind(kind, action.requesterAt), row)
-	const refused = action.refuseApprover(c.auth)
+	const refused = await approverRefusal(c, kind, action, row)
 	if (refused !== null) fail(403, refused)
 	if (!pending.deciders.requesterMayApprove) requireOtherThanRequester(pending.approver, requesterOf(row), 'request')
 	return kind
@@ -500,11 +507,23 @@ async function decides(c: ApprovalRequestReadContext, row: ApprovalRequestRow): 
 	}
 }
 
-/** An approval executes as the approver, so they hold the action itself where the request acts, as its use case would ask. */
-async function requireApproverMayExecute(c: ApprovalRequestReadContext, kind: KindRequester, row: ApprovalRequestRow): Promise<void> {
-	if (!(await mayExecute(approverOf(c), kind, { appId: row.app_id, env: row.env }))) {
-		fail(403, `approving carries the change out as you, and you do not hold ${carriedOutWith(kind)}; another person decides it`)
-	}
+/**
+ * Why the caller may not approve the request, or null: an approval executes as the approver, so they hold the action
+ * itself where the request acts, as its use case would ask, and what its kind asks of them beyond that.
+ */
+async function approverRefusal(
+	c: ApprovalRequestReadContext,
+	kind: RequestKind,
+	action: RequestAction,
+	row: ApprovalRequestRow,
+): Promise<string | null> {
+	const requester = requesterOfKind(kind, action.requesterAt)
+	const coordinates = { appId: row.app_id, env: row.env }
+	if (await mayExecute(approverOf(c), requester, coordinates)) return action.refuseApprover(c.auth)
+	const missing = kind.carriedOutBy?.filter((by) => !carriesOut(c.auth, { ...requester, carriedOutBy: [by] }, coordinates))
+	return `approving carries the change out as you, and you do not hold ${
+		carriedOutWith(missing === undefined ? requester : { ...requester, carriedOutBy: missing })
+	}; another person decides it`
 }
 
 async function requestDeciders(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<RequestDeciders> {
@@ -618,6 +637,8 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	const reached = row.env === ALL_ENVIRONMENTS ? await reachFact(c, row) : null
 	const delivery = row.state === 'executed' ? await deliveryOf(c, row) : null
 	const raw = full && typeof action !== 'string' ? action.raw() : null
+	const decidesHere = row.state === 'pending' && kind !== undefined && typeof action !== 'string' && isConsolePerson(c.auth, c.admission)
+	const refusal = decidesHere ? await approverRefusal(c, kind, action, row).catch(unlessIamUnreachable) : null
 	const rawShown = raw !== null && isConsolePerson(c.auth, c.admission) && (await mayDecide(c, row).catch(unlessIamUnreachable))
 	return {
 		id: row.id,
@@ -639,6 +660,7 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 			? (description ?? undescribed(row, full))
 			: { ...description, facts: [...description.facts, reached] },
 		described: description !== null,
+		...(refusal === null || refusal === false ? {} : { approveRefusal: refusal }),
 		...(target === null ? {} : { target }),
 		inputDigest: row.input_digest,
 		approvers: who.approvers,

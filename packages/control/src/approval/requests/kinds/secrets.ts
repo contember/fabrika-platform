@@ -8,7 +8,7 @@
 
 import { sha256Hex } from '@fabrika/auth-core'
 import { CONTROL_ACTIONS } from '@fabrika/control-contract'
-import type { JsonValue } from '@fabrika/provider-contract'
+import type { ControlProvider, JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { rotateTokenKeyUseCase } from '../../../api/registry/environments'
@@ -24,7 +24,7 @@ import {
 	type VaultUseCaseContext,
 } from '../../../api/vault'
 import { providerEnvironment } from '../../../run-lifecycle'
-import { appSecretPurpose } from '../../../secret-resolver'
+import { appSecretPurpose, secretValuesKeptBy } from '../../../secret-resolver'
 import { parseVaultRef, type Vault, VaultSecretNotFoundError, type VaultSecretPurpose } from '../../../vault'
 import {
 	type RequestActionContext,
@@ -68,13 +68,21 @@ export function secretFingerprint(value: string): string {
  */
 async function requireFollowableSecret(c: RequestActionContext, appId: string, env: string | null): Promise<void> {
 	const target = await secretTarget(c, appId, env)
-	if (target.kind === 'provider' && target.secrets.version === undefined) {
-		fail(
-			400,
-			`a secret of ${appId}@${target.appEnv.env} cannot be requested: the ${c.provider.id} provider keeps this environment's values and reports `
-				+ 'no version of them, so an interrupted execution could not be followed',
-		)
-	}
+	if (target.kind === 'provider') assertFollowableProvider(c, target.secrets, `${appId}@${target.appEnv.env}`)
+}
+
+/** As `requireFollowableSecret`, for an environment that does not exist yet, whose values the provider will keep. */
+export function requireFollowableNewSecrets(c: RequestActionContext, where: string): void {
+	if (secretValuesKeptBy(c.provider) === 'provider' && c.provider.secrets !== undefined) assertFollowableProvider(c, c.provider.secrets, where)
+}
+
+function assertFollowableProvider(c: RequestActionContext, secrets: NonNullable<ControlProvider['secrets']>, where: string): void {
+	if (secrets.version !== undefined) return
+	fail(
+		400,
+		`a secret of ${where} cannot be requested: the ${c.provider.id} provider keeps this environment's values and reports `
+			+ 'no version of them, so an interrupted execution could not be followed',
+	)
 }
 
 /** The provider's version of the value it keeps for the secret, or undefined where Control's vault keeps the value. */
@@ -138,6 +146,16 @@ async function storedValue(c: RequestKindContext, vault: Vault, secret: SecretNa
 	const purpose = appSecretPurpose(secret.appId, secret.env, secret.name)
 	if ((await vault.sealedVersion(ref, purpose)) === null) return null
 	return vault.getSecretForPurpose(ref, purpose)
+}
+
+/**
+ * Whether the secret of an environment the same request created holds `value`: the vault's compared with it, one the
+ * provider keeps known only by being there, since the environment held none before.
+ */
+export async function holdsNewSecret(c: RequestKindContext, secret: SecretValue): Promise<boolean> {
+	const version = await providerVersion(c, secret)
+	if (version === undefined) return (await storedValue(c, await requireVault(c), secret)) === secret.value
+	return version !== null && (await findAppSecretRef(c.repositories, secret.appId, secret.env, secret.name)) !== null
 }
 
 /** The sealed value, or null once it is gone. */

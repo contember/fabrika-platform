@@ -120,8 +120,10 @@ deadline, one decision.
   (`planCommitReader`), classifies its access against an empty baseline and stores the candidate and baseline digests.
   The page shows that access in the components of the approval page, every closer-review line open.
 - On approval, Control creates the run with the approval for exactly these two digests (`runs.approval_json`).
-  Publication already compares them (`approves`, `approval/publish.ts`). If they differ, the run parks as today: the
-  person is asked again, and nothing unseen is published.
+  Publication compares them (`approves`, `approval/publish.ts`). If they differ, or the registration or the protection
+  changed since, the run parks on a protected environment whatever its modes: the person is asked again, and nothing
+  unseen is published. An unprotected environment deploys without an approval, as it does for any deploy, and the page
+  says so.
 - The commit must be reachable from the trigger ref or the default branch, checked when asked and again by the run.
 - **Declared secrets must be in the request or already set.** A provider whose artifact declares them fails the deploy
   when one is missing (`assertDeclaredSecretsSet`), so the request is refused when asked and names them. Where the

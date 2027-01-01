@@ -6,7 +6,14 @@
 import { dispatchRpcRequest } from '@fabrika/app/service'
 import type { AuthContext } from '@fabrika/auth'
 import { permits } from '@fabrika/auth-core'
-import { type ApprovalPolicy, type ApprovalSettings, CONTROL_ACTIONS, STRICT_POLICY, STRICT_SETTINGS } from '@fabrika/control-contract'
+import {
+	type ApprovalPolicy,
+	type ApprovalSettings,
+	CONTROL_ACTIONS,
+	PERMISSIVE_POLICY,
+	STRICT_POLICY,
+	STRICT_SETTINGS,
+} from '@fabrika/control-contract'
 import { type DeployLocks, type SqlDatabase, SqlDeployLocks } from '@fabrika/platform'
 import type { ControlProvider, JsonValue } from '@fabrika/provider-contract'
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
@@ -120,6 +127,7 @@ const fact = z.object({ label: z.string(), value: text })
 const requestDto = z.object({
 	state: z.string(),
 	error: z.string().optional(),
+	approveRefusal: z.string().optional(),
 	result: z.unknown().optional(),
 	description: z.object({
 		facts: z.array(fact),
@@ -360,10 +368,78 @@ for (const backend of backends) {
 			expect(w.deploys).toBe(0)
 		})
 
+		test('an environment that starts unprotected takes a commit of its branch only, and its page promises no second approval', async () => {
+			const w = await world()
+			const staging = { ...SETUP, application: { ...APPLICATION, env: 'staging' } }
+			w.merged = false
+			expect((await create(w, staging)).status).toBe(409)
+			w.merged = true
+			const request = await ask(w, staging)
+			expect(w.requested.map(({ mergedInto }) => mergedInto)).toEqual(['refs/heads/deploy/prod', 'refs/heads/deploy/prod'])
+			const approved = (await read(w, ADMIN, request.id)).description.steps.at(-1)?.facts.find(({ label }) => label === 'What you approve')
+			expect(approved?.value.text).toContain('not protected')
+			// Protected by the time it deploys: the confirmation was given for another environment.
+			await approve(w, ADMIN, request)
+			await fixtureProtect(w.repositories.registry, w.locks, { appId: 'notes', env: 'staging' }, true)
+			expect(await deploy(w, w.queued[0] ?? '')).toMatchObject({ status: 'awaiting_approval' })
+		})
+
+		const WIDER = (contract: string) => edited("'notes.read', 'notes.write'], member", "'notes.read', 'notes.write', 'notes.delete'], member", contract)
+
+		test('it waits even where the environment lets a person deploy such a change', async () => {
+			const w = await world()
+			await keepProtection(w, PERMISSIVE_POLICY)
+			await approve(w, ADMIN, await ask(w))
+			w.contract = WIDER(w.contract)
+			expect(await deploy(w, w.queued[0] ?? '')).toMatchObject({ status: 'awaiting_approval', park_reason: 'requested' })
+			expect(w.deploys).toBe(0)
+		})
+
+		test('a protection or a registration changed after the confirmation takes another approval of the same commit', async () => {
+			const changes: readonly ((w: World) => Promise<unknown>)[] = [
+				(w) => fixtureProtect(w.repositories.registry, w.locks, { appId: 'notes', env: 'prod' }, true),
+				(w) => w.repositories.registry.updateApp('notes', { workerDir: 'apps/other' }),
+				(w) => w.repositories.registry.updateApp('notes', { repoUrl: 'https://github.com/acme/other' }),
+			]
+			for (const change of changes) {
+				const w = await world()
+				await keepProtection(w, PERMISSIVE_POLICY)
+				await approve(w, ADMIN, await ask(w))
+				await change(w)
+				expect(await deploy(w, w.queued[0] ?? '')).toMatchObject({ status: 'awaiting_approval' })
+				expect(w.deploys).toBe(0)
+				await opened?.close()
+				opened = null
+			}
+		})
+
+		test("its parked deploy is still the requester's: their person does not approve it where that is barred", async () => {
+			const w = await world()
+			const barred = { ...STRICT_SETTINGS, requesterMayApprove: { ...STRICT_SETTINGS.requesterMayApprove, 'deploy-request': false } }
+			await keepProtection(w, STRICT_POLICY, barred)
+			const request = await ask(w)
+			expect((await approve(w, ADMIN, request)).status).toBe(403)
+			expect((await approve(w, SECOND_ADMIN, request)).status).toBe(200)
+			w.contract = WIDER(w.contract)
+			const run = await deploy(w, w.queued[0] ?? '')
+			expect(run).toMatchObject({ status: 'awaiting_approval', actor: 'user:p-bob' })
+			const shown = z.object({
+				candidateDigest: z.string(),
+				baselineDigest: z.string(),
+				approval: z.object({ holds: z.literal(false) }),
+				request: z.object({ principal: z.object({ id: z.string() }) }),
+			}).parse((await call(w, ADMIN, 'approvals.get', { runId: run?.id ?? '' })).result)
+			expect(shown.request.principal.id).toBe('p-ada')
+			const decision = { runId: run?.id ?? '', candidateDigest: shown.candidateDigest, baselineDigest: shown.baselineDigest, decision: 'approve' }
+			expect((await call(w, ADMIN, 'approvals.complete', decision)).status).toBe(403)
+			expect((await call(w, SECOND_ADMIN, 'approvals.complete', decision)).status).toBe(200)
+			expect(await deploy(w, run?.id ?? '')).toMatchObject({ status: 'succeeded' })
+		})
+
 		test('a commit that reads differently before the confirmation makes the request stale, and nothing is done', async () => {
 			const w = await world()
 			const request = await ask(w)
-			w.contract = edited("'notes.read', 'notes.write'], member", "'notes.read', 'notes.write', 'notes.delete'], member", w.contract)
+			w.contract = WIDER(w.contract)
 			expect(requestDto.parse((await approve(w, ADMIN, request)).result).state).toBe('stale')
 			await nothingDone(w)
 			expect(await sealed(w)).toBe(0)
@@ -412,6 +488,12 @@ for (const backend of backends) {
 			const scoped = holds.map((grant) => grant.action === CONTROL_ACTIONS.APP_MANAGE ? { ...grant, app: 'notes' } : grant)
 			expect((await approve(w, { id: 'p-bob', console: true, grants: scoped }, request)).status).toBe(403)
 			await nothingDone(w)
+			// The page says what is missing before anybody tries.
+			const without: Who = { id: 'p-bob', console: true, grants: holds.filter(({ action }) => action !== CONTROL_ACTIONS.SECRET_MANAGE) }
+			const refusal = (await read(w, without, request.id)).approveRefusal
+			expect(refusal).toContain(CONTROL_ACTIONS.SECRET_MANAGE)
+			expect(refusal).not.toContain(CONTROL_ACTIONS.DEPLOY_TRIGGER)
+			expect((await read(w, { id: 'p-bob', console: true, grants: holds }, request.id)).approveRefusal).toBeUndefined()
 			expect(requestDto.parse((await approve(w, { id: 'p-bob', console: true, grants: holds }, request)).result).state).toBe('executed')
 		})
 
@@ -519,7 +601,12 @@ for (const backend of backends) {
 			}
 			const deployStep = person.description.steps.at(-1)
 			expect(deployStep?.access?.length).toBeGreaterThan(3)
-			expect(deployStep?.facts.find(({ label }) => label === 'Who gains access')?.value.text).toContain('nobody')
+			const factOf = (label: string) => deployStep?.facts.find((fact) => fact.label === label)?.value.text
+			expect(factOf('Who gains access')).toContain('gives no role to anyone')
+			expect(factOf('Open to anyone')).toBeDefined()
+			// The queue of requests leaves the lines to the request's own page.
+			const listed = z.object({ items: z.array(requestDto) }).parse((await call(w, ADMIN, 'approvals.requests.list', null)).result)
+			expect(listed.items.map((item) => item.description.steps.at(-1)?.access)).toEqual([undefined])
 			expect((await read(w, ASKING, id)).description.steps.at(-1)?.access).toBeUndefined()
 		})
 
@@ -575,7 +662,18 @@ for (const backend of backends) {
 			expect(await sealed(w)).toBe(0)
 		})
 
-		test('an execution cut off after its deploy was recorded is settled as done, with that one run', async () => {
+		test('a secret somebody else set after an execution was cut off is not taken for the approved one', async () => {
+			const w = await world()
+			const request = await ask(w)
+			w.openVault = () => Promise.reject(new Error('the vault is down'))
+			expect(requestDto.parse((await approve(w, ADMIN, request)).result).state).toBe('unknown')
+			w.openVault = () => Promise.resolve(w.vault)
+			expect((await call(w, SECOND_ADMIN, 'vault.set', { appId: 'notes', env: 'prod', name: 'MAIL_KEY', value: 'another value' })).status).toBe(200)
+			await sweep(w)
+			expect(await read(w, ADMIN, request.id)).toMatchObject({ state: 'failed', result: { steps: [{}, {}, { outcome: 'failed', set: [] }, {}] } })
+		})
+
+		test('a deploy that was recorded but never queued is not reported as started', async () => {
 			const w = await world()
 			const request = await ask(w)
 			w.queue = { send: () => Promise.reject(new Error('the queue is down')) }
@@ -583,7 +681,26 @@ for (const backend of backends) {
 			await sweep(w)
 			const runs = await w.repositories.runs.listRuns({ limit: 10 })
 			expect(runs.length).toBe(1)
-			expect(await read(w, ADMIN, request.id)).toMatchObject({ state: 'executed', result: { runId: runs[0]?.id } })
+			expect((await read(w, ADMIN, request.id)).state).toBe('unknown')
+			await w.db.prepare("UPDATE runs SET status = 'failed' WHERE id = ?").bind(runs[0]?.id ?? '').run()
+			await sweep(w)
+			expect(await read(w, ADMIN, request.id)).toMatchObject({ state: 'failed', result: { steps: [{}, {}, {}, { step: 'deploy', outcome: 'failed' }] } })
+		})
+
+		test('an execution cut off after its deploy started is settled as done, with that one run', async () => {
+			const w = await world()
+			const request = await ask(w)
+			w.queue = {
+				send: (message) => {
+					if (message.kind === undefined) w.queued.push(message.runId)
+					return Promise.reject(new Error('the answer was lost'))
+				},
+			}
+			expect(requestDto.parse((await approve(w, ADMIN, request)).result).state).toBe('unknown')
+			const [runId] = w.queued
+			await deploy(w, runId ?? '')
+			await sweep(w)
+			expect(await read(w, ADMIN, request.id)).toMatchObject({ state: 'executed', result: { runId } })
 		})
 	})
 }

@@ -52,7 +52,7 @@ import {
 } from './api/namespaces'
 import { lifecycleEnvelopeSchema } from './api/provider-envelope'
 import { dataLossBeyond } from './approval/diff'
-import { protectedRunDecision, startedByPerson } from './approval/human'
+import { protectedRunDecision, startedByPerson, startedForRequester } from './approval/human'
 import type { ImportGitHubReviews } from './approval/plans/github'
 import {
 	appliedMigrations,
@@ -1192,7 +1192,7 @@ async function deployUnder(
 				}),
 				...(deps.provider.servesServices === true ? { servesServices: true } : {}),
 				log: (line) => runLogs.log(line),
-				requested: decision?.kind === 'request',
+				requested: decision?.kind === 'request' || startedForRequester(run),
 				...(reverting === null ? {} : await rollbackReturn(deps.repositories.runs, run, reverting)),
 			}
 			const publication = await publishRunSnapshot({
