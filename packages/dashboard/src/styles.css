@@ -5754,6 +5754,31 @@ pre.agent-text {
 	overflow-wrap: anywhere;
 }
 
+/* A request of several steps: each stands open under its number, parted by a rule. */
+.request-steps {
+	margin: var(--s-4) 0;
+	padding-left: 1.5rem;
+}
+
+.request-steps > li {
+	padding: var(--s-4) 0;
+	border-top: 1px solid var(--rule);
+}
+
+.request-steps h2 {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: var(--s-1) var(--s-3);
+	margin: 0 0 var(--s-2);
+	font-size: inherit;
+}
+
+.request-steps h3 {
+	margin: var(--s-3) 0 var(--s-2);
+	font-size: inherit;
+}
+
 pre.request-result {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;

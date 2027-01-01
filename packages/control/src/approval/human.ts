@@ -222,6 +222,14 @@ export function startedByPerson(run: Pick<RunRow, 'by_person' | 'actor'>): boole
 }
 
 /**
+ * Whether the run carries out a request an agent or a key prepared and a person approved (`createManualRun`): a person
+ * started it for a recorded requester. What that approval does not cover waits for a person, whatever its lines.
+ */
+export function startedForRequester(run: Pick<RunRow, 'by_person' | 'request_json'>): boolean {
+	return run.by_person === 1 && run.request_json !== null
+}
+
+/**
  * Changing what a deploy of a protected environment runs (its trigger ref, its application's source and build) takes a
  * person too, or a key would redirect the environment it cannot deploy by hand. `protectedEnv` names the protected
  * environment the change reaches, null when none.

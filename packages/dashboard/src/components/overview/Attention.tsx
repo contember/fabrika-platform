@@ -19,7 +19,7 @@ import {
 	overviewViewer,
 } from '../../lib/overview'
 import { mayDecideDeploy, mayDecideGrant, mayDecideItem } from '../../lib/waiting-decisions'
-import { requestCategoryLabel, requestEnvLabel } from '../../routes/approvals/requests/detail'
+import { requestEnvLabel, requestTitle } from '../../routes/approvals/requests/detail'
 import { environmentStateOf } from '../app/AppFrame'
 import { FilterGroup } from '../FilterGroup'
 import { grantRequestChange } from '../GrantRequests'
@@ -224,7 +224,7 @@ export function attentionItems(data: OverviewData, states: ReadonlyMap<string, E
 			id: `request:${request.id}`,
 			kind: 'delivery',
 			lamp: 'run',
-			title: mine ? `A request needs your approval: ${requestCategoryLabel(request.category)}` : 'A request waits for another approver',
+			title: mine ? `A request needs your approval: ${requestTitle(request)}` : 'A request waits for another approver',
 			context: `${request.appId} / ${requestEnvLabel(request.env)} · asked by ${request.requester.principal.label}`,
 			time: request.createdAt,
 			action: 'Review request',

@@ -77,7 +77,12 @@ export function createFixtureTransports(
 				if (url === prefix) return Response.json({ default_branch: FIXTURE_BRANCH })
 				if (!url.startsWith(`${prefix}/`)) continue
 				if (refsOf(source).some((ref) => url === `${prefix}/commits/${ref}`)) {
-					return Response.json({ sha: fixture.commitSha, commit: { tree: { sha: fixture.treeSha } } })
+					return Response.json({ sha: fixture.commitSha, commit: { message: 'Local fixture commit', tree: { sha: fixture.treeSha } } })
+				}
+				// Only the commit the branch points at is known to be on it; the fixtures hold no history.
+				const head = options.branchHead?.(repository) ?? sources.find((first) => first.repository === repository)?.fixture.commitSha
+				if (url === `${prefix}/compare/refs/heads/${FIXTURE_BRANCH}...${fixture.commitSha}?per_page=1` && head === fixture.commitSha) {
+					return Response.json({ status: 'identical', merge_base_commit: { sha: fixture.commitSha } })
 				}
 				if (url === `${prefix}/git/trees/${fixture.treeSha}?recursive=1`) {
 					return Response.json({ sha: fixture.treeSha, truncated: false, tree: fixture.tree })

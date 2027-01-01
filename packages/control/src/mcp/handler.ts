@@ -411,7 +411,9 @@ function controlMcpServer(c: DevUseCaseContext, approvals: () => ApprovalRequest
 			+ '8 hex characters of its SHA-256, which the person sees on the page; Control seals the value and never shows it. '
 			+ `kind is one of ${[...PRODUCTION_REQUEST_KINDS.keys()].join(', ')}, and input is that procedure's input as the `
 			+ 'fabrika control RPC takes it, e.g. apps.secrets.put { appId, secret: { env, name, value } } or apps.variables.put '
-			+ '{ appId, variable: { env, name, value } }; env null is every environment of the app. A refusal names why. '
+			+ '{ appId, variable: { env, name, value } }; env null is every environment of the app. setup is no procedure: '
+			+ '{ application: <the input of register>, variables?, secrets?, deploy?: { commit } } asks for a new application with its '
+			+ 'values and its first deploy in one request. A refusal names why. '
 			+ 'Never loosen a protection, a policy, a role or a test to get around a request or a refusal: tell the person what you need.',
 		inputSchema: toolInput(toolInputs.requestChange),
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },

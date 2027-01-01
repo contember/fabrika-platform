@@ -10,6 +10,7 @@ import {
 	type ApprovalSettings,
 	gate,
 	PERMISSIVE_POLICY,
+	type PolicyCategory,
 	REQUEST_TTL_HOURS,
 	requesterMayApprove,
 	requesterPersonId,
@@ -56,6 +57,12 @@ export function requestCategory(row: Pick<ApprovalRequestRow, 'category'>): Acti
 	return ACTION_CATEGORIES.find((category) => category === row.category) ?? null
 }
 
+/**
+ * Every category that judges a request, the strictest of which decides: its kind's, or those of its steps. Null where
+ * this release does not know one, which takes the strictest reading.
+ */
+export type JudgedCategories = readonly PolicyCategory[] | null
+
 /** Who decides a request, and what deciding it takes. */
 export interface RequestDeciders {
 	readonly approvers: 1 | 2
@@ -67,14 +74,12 @@ export interface RequestDeciders {
  * Who decides a request under its environment's settings now: how many people, whether the requester's person may, and
  * whether deciding takes a passkey.
  */
-export function deciders(settings: ApprovalSettings, row: Pick<ApprovalRequestRow, 'category'>): RequestDeciders {
-	const category = requestCategory(row)
-	// A category this release does not know takes the strictest reading.
-	if (category === null) return { approvers: 2, requesterMayApprove: false, stepUp: 'webauthn' }
+export function deciders(settings: ApprovalSettings, categories: JudgedCategories): RequestDeciders {
+	if (categories === null) return { approvers: 2, requesterMayApprove: false, stepUp: 'webauthn' }
 	return {
-		approvers: requiredApprovers(settings, [category]),
-		requesterMayApprove: requesterMayApprove(settings, [category]),
-		stepUp: requiredStepUp(settings, [category]),
+		approvers: requiredApprovers(settings, categories),
+		requesterMayApprove: requesterMayApprove(settings, categories),
+		stepUp: requiredStepUp(settings, categories),
 	}
 }
 
@@ -137,18 +142,27 @@ export function judging<T extends JudgedEnvironment>(reach: readonly T[]): reado
 	return reach.filter((appEnv) => appEnv.protected === 1)
 }
 
-/** The first environment the request reaches that refuses its category to a non-person, or null when none does. */
-export function refusingEnvironment<T extends JudgedEnvironment>(reach: readonly T[], category: ActionCategory): T | null {
-	return judging(reach).find((appEnv) => gate({ lines: [], actions: [category] }, policyOf(appEnv)).kind === 'refuse') ?? null
+/** The first environment the request reaches that refuses one of its categories to a non-person, and which; null when none does. */
+export function refusingEnvironment<T extends JudgedEnvironment>(
+	reach: readonly T[],
+	categories: readonly PolicyCategory[],
+): { readonly env: string; readonly category: ActionCategory } | null {
+	const actions = ACTION_CATEGORIES.filter((category) => categories.includes(category))
+	for (const appEnv of judging(reach)) {
+		const outcome = gate({ lines: [], actions }, policyOf(appEnv))
+		const category = outcome.kind === 'refuse' ? outcome.categories[0] : undefined
+		if (category !== undefined) return { env: appEnv.env, category }
+	}
+	return null
 }
 
 /**
  * Who decides a request among the environments it reaches: the most approvers any asks for, the requester's person only
  * where every one allows it, and a passkey where any asks for one. With none protected, the defaults.
  */
-export function decidersOf(reach: readonly JudgedEnvironment[], row: Pick<ApprovalRequestRow, 'category'>): RequestDeciders {
-	const each = judging(reach).map((appEnv) => deciders(settingsOf(appEnv), row))
-	if (each.length === 0) return deciders(STRICT_SETTINGS, row)
+export function decidersOf(reach: readonly JudgedEnvironment[], categories: JudgedCategories): RequestDeciders {
+	const each = judging(reach).map((appEnv) => deciders(settingsOf(appEnv), categories))
+	if (each.length === 0) return deciders(STRICT_SETTINGS, categories)
 	return {
 		approvers: each.some((who) => who.approvers === 2) ? 2 : 1,
 		requesterMayApprove: each.every((who) => who.requesterMayApprove),
@@ -190,14 +204,14 @@ export async function mayExecute(
 	return carriesOut(approver.auth, kind, coordinates)
 }
 
-/** Whether the caller holds the action a kind's change is carried out with, where it takes it. */
+/** Whether the caller holds every action a kind's change is carried out with, where it takes it. */
 export function carriesOut(
 	auth: AuthContext,
 	kind: Pick<RequestKind, 'requesterAction' | 'requesterAt' | 'carriedOutBy'>,
 	coordinates: RequestCoordinates,
 ): boolean {
-	const by = kind.carriedOutBy
-	return holdsKindAction(auth, by === undefined ? kind : { requesterAction: by.action, requesterAt: by.at }, coordinates)
+	if (kind.carriedOutBy === undefined) return holdsKindAction(auth, kind, coordinates)
+	return kind.carriedOutBy.every((by) => holdsKindAction(auth, { requesterAction: by.action, requesterAt: by.at }, coordinates))
 }
 
 /**

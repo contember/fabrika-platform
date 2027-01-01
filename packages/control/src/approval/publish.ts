@@ -3,6 +3,7 @@
 // on the generation.
 
 import { incompatibleMountChanges } from '@fabrika/app/contract'
+import { canonicalJson, sha256Hex } from '@fabrika/auth-core'
 import {
 	type AccessChangeDto,
 	APPROVAL_CATEGORIES,
@@ -22,7 +23,7 @@ import type { MigrationDataLoss, MigrationDialect } from '@fabrika/platform-node
 import type { ProviderApprovedAccess } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { consumerEdgeProblems, ownerEdgeProblems } from '../connectors'
-import type { AppEnvRow, ControlRepositories, RunRow } from '../db'
+import type { AppEnvRow, AppRow, ControlRepositories, RunRow } from '../db'
 import { devLauncherRefusal } from '../dev/deploy'
 import type { CommitSource } from '../github/source/commit-files'
 import { SourceFailure, SourceRateLimited } from '../github/source/failure'
@@ -89,7 +90,38 @@ export interface StoredApproval {
 	readonly baselineDigest: string
 	/** The passkey assertion the approval carried, when deciding the run took one (ADR-0050 §5). */
 	readonly stepUp?: StepUpRecord
+	/**
+	 * Set on every approval of a run a setup request started, the one given before the run existed included: what the run
+	 * deploys with, as it stood then (`deployedWith`). Once the protection or the registration changed, the run fails.
+	 */
+	readonly deployedWith?: string
 }
+
+/** What a run of the environment deploys with besides its commit: the registration and the protection, as one digest. */
+export function deployedWith(app: PublishedApp, appEnv: Pick<AppEnvRow, 'generation' | 'protection_revision'>): string {
+	return `sha256:${
+		sha256Hex(canonicalJson({
+			repoUrl: app.repo_url,
+			defaultBranch: app.default_branch,
+			workerDir: app.worker_dir,
+			buildCmd: app.build_cmd,
+			configPath: app.config_path,
+			githubConnectionId: app.github_connection_id,
+			githubInstallationId: app.github_installation_id,
+			generation: appEnv.generation,
+			protectionRevision: appEnv.protection_revision,
+		}))
+	}`
+}
+
+/** Whether the run still deploys with what the approval was given for; true for one that binds only the access digests. */
+export const deploysAsApproved = (approval: StoredApproval, app: PublishedApp, appEnv: AppEnvRow): boolean =>
+	approval.deployedWith === undefined || approval.deployedWith === deployedWith(app, appEnv)
+
+type PublishedApp = Pick<
+	AppRow,
+	'id' | 'repo_url' | 'default_branch' | 'worker_dir' | 'build_cmd' | 'config_path' | 'github_connection_id' | 'github_installation_id'
+>
 
 const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/)
 
@@ -164,6 +196,7 @@ const approvalSchema = z.object({
 	candidateDigest: digest,
 	baselineDigest: digest,
 	stepUp: z.object({ credentialId: z.string().min(1), at: z.number().int() }).optional(),
+	deployedWith: digest.optional(),
 }) satisfies z.ZodType<StoredApproval>
 
 export const parseClassification = (raw: string): StoredClassification => classificationSchema.parse(JSON.parse(raw))
@@ -181,7 +214,7 @@ export interface PublicationInvocation {
 
 export interface PublicationInput {
 	readonly run: RunRow
-	readonly app: { readonly id: string; readonly repo_url: string }
+	readonly app: PublishedApp
 	/** The repository-relative application root the provider executes from (`ControlProvider.applicationRoot`); null is invalid. */
 	readonly root: string | null
 	/**
@@ -206,7 +239,8 @@ export interface PublicationInput {
 	log(line: string): void
 	/**
 	 * A non-person asked for the run on a protected environment under `deploy-request: person` (ADR-0050 §4): it parks
-	 * whatever its lines, with the reason `requested`, unless a person's approval covers its digests.
+	 * whatever its lines, with the reason `requested`, unless a person's approval covers its digests. So does the run of
+	 * an approved setup request, which a person confirmed for what it showed and nothing else.
 	 */
 	readonly requested?: boolean
 	/**
@@ -280,7 +314,7 @@ export async function publishRunSnapshot(
 		const serialized = JSON.stringify(classification)
 		const requested = classification.protected && input.requested === true
 		const returning = input.returnTo !== undefined && classification.candidateDigest === input.returnTo
-		const approved = approves(run, classification)
+		const approved = approves(run, classification, input.app, appEnv, active)
 		// A plan counts only where nothing else lets the run through, so a run a person approved consumes no entry.
 		const planned = classification.protected && !returning && !requested && !approved
 		let coverage = planned ? (await activeCoverage(deps.repositories, appEnv, active.snapshot, candidate))?.coverage ?? null : null
@@ -302,6 +336,10 @@ export async function publishRunSnapshot(
 			&& (requested || gate({ lines: classification.changes }, appEnvPolicy(appEnv), coverage ?? undefined).kind !== 'pass')
 			&& !approved
 		) {
+			// Never a second wait for it: nobody who reads the run is told what changed, and a page opened before could approve it.
+			if (run.approval_json !== null && !deploysAsApproved(parseApproval(run.approval_json), input.app, appEnv)) {
+				throw new Error(`the registration or the protection of \`${appEnv.env}\` changed since this deploy was approved; deploy the commit again`)
+			}
 			// Each park waits afresh: a run classified again with other digests is a new item for the person (ADR-0050 §4).
 			const park: { readonly reason: 'requested' | null; readonly ttlSeconds: number } = {
 				reason: requested ? 'requested' : null,
@@ -499,6 +537,17 @@ export class OwnedDatabaseProtected extends Error {
 	}
 }
 
+/** Why no environment of this protection may publish the candidate whoever approves it, as far as the candidate alone says; or null. */
+export function unpublishable(
+	candidate: AccessSnapshot,
+	environment: { readonly protected: number; readonly servesServices: boolean },
+): string | null {
+	if (environment.protected === 1 && candidate.contract?.database === 'owned') return OWNED_DATABASE_PROTECTED
+	const services = Object.keys(candidate.contract?.services ?? {})
+	if (services.length > 0 && !environment.servesServices) return new ServicesUnsupported(services).message
+	return enforcementRefusal(candidate.contract, candidate.framework)
+}
+
 /** Read with the environment's row of this attempt, so a protection that landed since the read refuses it too. */
 function assertOwnedDatabaseUnprotected(candidate: AccessSnapshot, appEnv: AppEnvRow, log: (line: string) => void): void {
 	if (appEnv.protected !== 1 || candidate.contract?.database !== 'owned') return
@@ -659,10 +708,19 @@ function assertMountCompatibility(candidate: AccessSnapshot, active: ActiveSnaps
 	throw new MountCompatibilityRefused(problems)
 }
 
-/** The approval on the run counts only for the candidate and baseline it was given for. */
-function approves(run: RunRow, classification: StoredClassification): boolean {
+/**
+ * The approval on the run counts only for the candidate and baseline it was given for, and one of a setup request's run
+ * only while the run deploys with what stood then. A run that already published the candidate under it keeps it.
+ */
+function approves(run: RunRow, classification: StoredClassification, app: PublishedApp, appEnv: AppEnvRow, active: ActiveSnapshot): boolean {
 	if (run.approval_json === null) return false
 	const approval = parseApproval(run.approval_json)
+	if (approval.deployedWith !== undefined) {
+		if (active.runId === run.id && classification.baselineDigest === approval.candidateDigest) {
+			return classification.candidateDigest === approval.candidateDigest
+		}
+		if (!deploysAsApproved(approval, app, appEnv)) return false
+	}
 	return approval.candidateDigest === classification.candidateDigest && approval.baselineDigest === classification.baselineDigest
 }
 

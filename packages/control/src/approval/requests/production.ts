@@ -16,6 +16,7 @@ import {
 	rotateVaultSecretKind,
 	setVaultSecretKind,
 } from './kinds/secrets'
+import { setupAppKind } from './kinds/setup'
 import { deleteAppVariableKind, putAppVariableKind } from './kinds/variables'
 
 export const PRODUCTION_REQUEST_KINDS: RequestKindRegistry = new Map(
@@ -29,6 +30,7 @@ export const PRODUCTION_REQUEST_KINDS: RequestKindRegistry = new Map(
 		putAppVariableKind,
 		deleteAppVariableKind,
 		registerAppKind,
+		setupAppKind,
 		putEnvironmentKind,
 		updateAppKind,
 		setBackupScheduleKind,

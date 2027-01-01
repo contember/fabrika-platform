@@ -349,7 +349,7 @@ function keptModes(starting: AbsentBefore['starting']): readonly string[] {
 /** What agents and keys may do to a new environment once it exists. */
 export function afterCreation(starting: AbsentBefore['starting']): string {
 	return starting.protected === 1 && keptModes(starting).length === 0
-		? 'A deploy an agent asks for waits for a person as its own request, and so does each secret value and each grant.'
+		? 'Afterwards a deploy an agent asks for waits for a person as its own request, and so does each secret value and each grant.'
 		: 'Agents and keys that hold the right then deploy and change it without a person wherever its protection, shown above, does not ask for one.'
 }
 

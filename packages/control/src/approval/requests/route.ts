@@ -51,8 +51,8 @@ export async function gateDirectWrite<T>(c: ApprovalRequestContext, write: Direc
 		}
 		return apply()
 	}
-	const refusing = refusingEnvironment(reach, write.category)
-	if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, write.category))
+	const refusing = refusingEnvironment(reach, [write.category])
+	if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, refusing.category))
 	// The layer an all-environments write sets is inherited by an environment created later, which may start protected.
 	const absent = write.coordinates.env === ALL_ENVIRONMENTS
 		? (await absentStartingProtected(c.repositories.registry, write.coordinates.appId, reach)).find((appEnv) => holds(appEnv, write.category))

@@ -34,6 +34,7 @@ Usage:
   fabrika app register [--provider=zerops] --env=<env> --app=<id> --repo=<url> [--config=<path>]
                        [--domain=<host>] [--public-origin=<url>] [--trigger-ref=<ref>]
                        [--namespace=<id>] [--installation-id=<n|none>] [--url=<origin>] [--json]
+                       [--variable=<name>=<value> ...] [--secrets-stdin] [--deploy=<commit sha>] [--wait]
   fabrika namespace <plan|create|adopt|reconcile> --provider=zerops [provider options]
   fabrika control <key|apps|namespaces|register|deploy|runs|access|external-apps|oauth-clients> [options]
   fabrika env <inspect|maintenance|operations|recover|backups|restore|relocate-files|move-into-jurisdiction|import> <app> <env> [arguments] [--json]
@@ -63,6 +64,8 @@ Run \`fabrika app dev --help\` for its surface.
 \`control register --manifest=<path>\` sends for it. It writes no file, CREATES only, and takes the control
 credential as every \`control\` command does: FABRIKA_CONTROL_KEY, or the grant FABRIKA_CONTROL_CREDENTIAL_HELPER
 holds after \`fabrika control auth device\`. A changed manifest is \`control apps environments put\`.
+With \`--variable\`, \`--secrets-stdin\` or \`--deploy\` the application, its values and its first deploy are ONE request a
+person decides once; \`fabrika control --help\` says how.
 A bare \`--trigger-ref\` is a branch (\`deploy/prod\` deploys on a push to \`refs/heads/deploy/prod\`); a tag needs
 \`refs/tags/<tag>\` or a glob such as \`refs/tags/v*\`. \`fabrika control --help\` lists every form.
 

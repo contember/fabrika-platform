@@ -64,16 +64,19 @@ export async function assertManualCommitReachable(
 		readonly appEnv: AppEnvRow
 		/** The run parks for a person (`protectedRunDecision` answered `request`). */
 		readonly request: boolean
+		/** The run carries out a request a person approved before it existed (`startedForRequester`), checked unprotected too. */
+		readonly prepared: boolean
 		readonly commitSha: string
 		readonly sourceBinding?: ProviderSourceBinding
 		readonly signal: AbortSignal
 	},
 ): Promise<void> {
 	const { app, appEnv, commitSha } = input
-	if (appEnv.protected !== 1) return
+	if (appEnv.protected !== 1 && !input.prepared) return
 	if (input.request && appEnvSettings(appEnv).deployRequestCommits === 'any') return
 	const target = mergeTarget(appEnv, app)
-	const refused = `environment \`${appEnv.env}\` is protected: a manual deploy must be a commit reachable from \`${target}\``
+	const why = appEnv.protected === 1 ? `environment \`${appEnv.env}\` is protected` : 'an agent or a key asked for this deploy'
+	const refused = `${why}: a manual deploy must be a commit reachable from \`${target}\``
 	if (commits === undefined) throw new Error(`${refused}, and Control has no source to ask whether commit ${commitSha} is`)
 	let merged: boolean | null
 	try {

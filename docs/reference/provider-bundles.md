@@ -754,6 +754,17 @@ command prints its link and exits 75, or follows it with `--wait`. An agent need
 `access.request` at the new application's id (`fabrika login --scope=request:<app>`); it
 then names `--public-origin` itself, since it cannot read the namespace.
 
+With `--variable=<name>=<value>` (repeatable), `--secrets-stdin` (a JSON object of names and values on stdin) or
+`--deploy=<commit sha>` the command asks for the whole new application at once: one link, one page with the
+registration, the values and the access the commit publishes, one decision (ADR-0083 §8). The page shows a secret's
+name, length and fingerprint, and the command prints the same fingerprints:
+
+```bash
+jq -n '{ SESSION_KEY: env.SESSION_KEY }' | fabrika app register --env=prod --app=notes \
+  --repo=https://github.com/acme/notes --domain=notes.example --public-origin=https://notes.example \
+  --variable=REGION=eu --secrets-stdin --deploy="$(git rev-parse HEAD)" --wait
+```
+
 The same public command exposes the provider-owned namespace operator:
 
 ```text

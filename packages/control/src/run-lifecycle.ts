@@ -52,7 +52,7 @@ import {
 } from './api/namespaces'
 import { lifecycleEnvelopeSchema } from './api/provider-envelope'
 import { dataLossBeyond } from './approval/diff'
-import { protectedRunDecision, startedByPerson } from './approval/human'
+import { protectedRunDecision, startedByPerson, startedForRequester } from './approval/human'
 import type { ImportGitHubReviews } from './approval/plans/github'
 import {
 	appliedMigrations,
@@ -1158,6 +1158,7 @@ async function deployUnder(
 					app,
 					appEnv,
 					request: decision.kind === 'request',
+					prepared: startedForRequester(run),
 					commitSha,
 					...(sourceBinding === undefined ? {} : { sourceBinding }),
 					signal: invocation.work.signal,
@@ -1192,7 +1193,7 @@ async function deployUnder(
 				}),
 				...(deps.provider.servesServices === true ? { servesServices: true } : {}),
 				log: (line) => runLogs.log(line),
-				requested: decision?.kind === 'request',
+				requested: decision?.kind === 'request' || startedForRequester(run),
 				...(reverting === null ? {} : await rollbackReturn(deps.repositories.runs, run, reverting)),
 			}
 			const publication = await publishRunSnapshot({
@@ -1817,6 +1818,8 @@ async function reregisterSourceDescriptor(
 	// A dev sandbox shares its environment's registration with every other workspace, and a workspace branch reaches an
 	// environment's registration only once it is merged into a ref outside the workspaces.
 	if (withSourceDescriptor === undefined || input.sandbox !== null || isWorkspaceRef(input.run.ref)) return null
+	// The person approved this run together with the manifest its request registered, not with another build.
+	if (startedForRequester(input.run)) return null
 	const commits = deps.commits
 	if (commits === undefined) throw new Error('no commit source is configured to read the build descriptor')
 	const { detail } = input

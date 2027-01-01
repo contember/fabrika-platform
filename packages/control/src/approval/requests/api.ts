@@ -19,6 +19,7 @@ import {
 	CONTROL_ACTIONS,
 	type CreateApprovalRequestResponse,
 	type DecideApprovalRequestInput,
+	type PolicyCategory,
 } from '@fabrika/control-contract'
 import type { IamAdministrationScope } from '@fabrika/iam-contract'
 import { type DeployLocks, uuidv7, type WaitUntil } from '@fabrika/platform'
@@ -29,9 +30,10 @@ import { jsonValueSchema } from '../../json-value'
 import type { LeaseClock } from '../../lease'
 import { type ConsoleAdmission, isConsolePerson, requireHumanApprover, requireOtherThanRequester } from '../human'
 import { issueStepUpChallenge, type PasskeyStepUpPort, requestStepUpBinding, requireStepUp } from '../step-up'
-import { acquireRequestLease, actionOf, discardRequest, executeApprovedRequest } from './execute'
+import { acquireRequestLease, actionOf, categoriesOf, discardRequest, executeApprovedRequest } from './execute'
 import { type IamApprover, type IamRequestedKeys, IamUnreachableError } from './iam'
 import type {
+	RequestAction,
 	RequestActionContext,
 	RequestApprover,
 	RequestCoordinates,
@@ -158,8 +160,11 @@ export async function createApprovalRequestUseCase(
 	}
 	const reach = await requestReachOf(c.repositories.registry, asked.coordinates, kind)
 	if (reach === null) fail(404, env === ALL_ENVIRONMENTS ? 'app not found' : 'app env not found')
-	const refusing = refusingEnvironment(reach, kind.category)
-	if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, kind.category))
+	const refuseRefused = (categories: readonly PolicyCategory[]): void => {
+		const refusing = refusingEnvironment(reach, categories)
+		if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, refusing.category))
+	}
+	refuseRefused([kind.category])
 	if (c.consoleOrigin === undefined) fail(503, 'Control knows no console origin, so a request would have no link a person could open')
 	if ((await c.repositories.approvalRequests.countPending(principal.id)) >= OPEN_REQUESTS_PER_REQUESTER) {
 		fail(409, `${OPEN_REQUESTS_PER_REQUESTER} requests of yours already wait for a person; ask again once some are decided or expire`)
@@ -170,6 +175,7 @@ export async function createApprovalRequestUseCase(
 	try {
 		const action = held.action
 		const beforeJson = await action.captureBefore(c)
+		refuseRefused(action.categories(beforeJson))
 		row = await c.repositories.approvalRequests.create({
 			id,
 			kind: kind.kind,
@@ -289,8 +295,15 @@ export async function listApprovalRequestsUseCase(c: ApprovalRequestReadContext)
 		if (page.length < APPROVAL_REQUEST_LIST_LIMIT || last === undefined) break
 		beforeId = last.id
 	}
-	const items = await Promise.all(rows.map((row) => toApprovalRequestDto(c, row)))
+	const items = await Promise.all(rows.map(async (row) => withoutAccessLines(await toApprovalRequestDto(c, row))))
 	return iamUnreachable ? { items, iamUnreachable: true } : { items }
+}
+
+/** A listed request: the access lines its steps publish are on its own page, since a page of them may be megabytes. */
+function withoutAccessLines(request: ApprovalRequestDto): ApprovalRequestDto {
+	const { steps } = request.description
+	if (steps === undefined) return request
+	return { ...request, description: { ...request.description, steps: steps.map(({ access: _, ...step }) => step) } }
 }
 
 /** A request as a decision reads it: still pending, the one the page showed, before its deadline. */
@@ -334,8 +347,7 @@ async function approvableKind(c: ApprovalRequestContext, pending: PendingRequest
 	if (kind === undefined || typeof action === 'string') {
 		fail(409, 'this Control cannot show what the request does, so it cannot approve it; refuse it or let it expire')
 	}
-	await requireApproverMayExecute(c, requesterOfKind(kind, action.requesterAt), row)
-	const refused = action.refuseApprover(c.auth)
+	const refused = await approverRefusal(c, kind, action, row)
 	if (refused !== null) fail(403, refused)
 	if (!pending.deciders.requesterMayApprove) requireOtherThanRequester(pending.approver, requesterOf(row), 'request')
 	return kind
@@ -444,13 +456,14 @@ function executionContext(c: ApprovalRequestContext): RequestExecutionContext {
 		...(c.deploys === undefined ? {} : { deploys: c.deploys }),
 		...(c.grantApproval === undefined ? {} : { grantApproval: c.grantApproval }),
 		...(c.commits === undefined ? {} : { commits: c.commits }),
+		...(c.queue === undefined ? {} : { queue: c.queue }),
 	}
 }
 
 /** The right an approver carries a request of `kind` out with, as a refusal names it. */
 function carriedOutWith(kind: Pick<RequestKind, 'requesterAction' | 'carriedOutBy'>): string {
-	const by = kind.carriedOutBy
-	return by === undefined ? `\`${kind.requesterAction}\` where it acts` : `${by.at === 'global' ? 'global ' : ''}\`${by.action}\``
+	if (kind.carriedOutBy === undefined) return `\`${kind.requesterAction}\` where it acts`
+	return kind.carriedOutBy.map((by) => `${by.at === 'global' ? 'global ' : ''}\`${by.action}\``).join(', ')
 }
 
 /** Who may ask for, and carry out, a request of `kind` with an input that takes the kind's action at `requesterAt`. */
@@ -494,15 +507,44 @@ async function decides(c: ApprovalRequestReadContext, row: ApprovalRequestRow): 
 	}
 }
 
-/** An approval executes as the approver, so they hold the action itself where the request acts, as its use case would ask. */
-async function requireApproverMayExecute(c: ApprovalRequestReadContext, kind: KindRequester, row: ApprovalRequestRow): Promise<void> {
-	if (!(await mayExecute(approverOf(c), kind, { appId: row.app_id, env: row.env }))) {
-		fail(403, `approving carries the change out as you, and you do not hold ${carriedOutWith(kind)}; another person decides it`)
+/**
+ * Why the caller may not approve the request, or null: an approval executes as the approver, so they hold the action
+ * itself where the request acts, as its use case would ask, and what its kind asks of them beyond that.
+ */
+async function approverRefusal(
+	c: ApprovalRequestReadContext,
+	kind: RequestKind,
+	action: RequestAction,
+	row: ApprovalRequestRow,
+): Promise<string | null> {
+	const requester = requesterOfKind(kind, action.requesterAt)
+	const coordinates = { appId: row.app_id, env: row.env }
+	if (await mayExecute(approverOf(c), requester, coordinates)) return action.refuseApprover(c.auth)
+	const missing = kind.carriedOutBy?.filter((by) => !carriesOut(c.auth, { ...requester, carriedOutBy: [by] }, coordinates))
+	return `approving carries the change out as you, and you do not hold ${
+		carriedOutWith(missing === undefined ? requester : { ...requester, carriedOutBy: missing })
+	}; another person decides it`
+}
+
+/** Why the person may neither approve nor refuse the request, as the page says it, or null for one who may. */
+async function decideRefusal(c: ApprovalRequestReadContext, kind: RequestKind | undefined, row: ApprovalRequestRow): Promise<string | null> {
+	try {
+		if (await mayDecide(c, row)) return null
+	} catch (cause) {
+		if (cause instanceof IamUnreachableError) return 'Control cannot reach IAM to ask whether you may; try again in a moment'
+		throw cause
 	}
+	const right = kind?.approverMayDecide === undefined
+		? `do not hold ${CONTROL_ACTIONS.ACCESS_APPROVE} at ${
+			row.env === ALL_ENVIRONMENTS ? `every protected environment of ${row.app_id}` : `${row.app_id}@${row.env}`
+		}`
+		: 'are not an administrator in IAM of what it changes'
+	return `you ${right}, so another person decides it`
 }
 
 async function requestDeciders(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<RequestDeciders> {
-	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kindsOf(c).get(row.kind))) ?? [], row)
+	const kind = kindsOf(c).get(row.kind)
+	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kind)) ?? [], categoriesOf(kind, row))
 }
 
 async function auditDecision(
@@ -561,14 +603,15 @@ function describe(
 	try {
 		const action = actionOf(kind, row)
 		if (typeof action === 'string') return null
-		description = action.describe(row.before_json, full)
+		description = action.describe(row.before_json, full, storedResult(row.result_json) ?? null)
 	} catch {
 		return null
 	}
 	if (full || kind === undefined) return description
 	const hidden = kind.approverMayDecide === undefined
-		? `you do not hold ${carriedOutWith(kind)}, so what it acts on now, its value and any fingerprint are not shown to you; `
-			+ 'you may refuse it, and approving it takes that right'
+		? `you do not hold ${
+			carriedOutWith(kind)
+		}, so what it acts on now, its value and any fingerprint are not shown to you; approving it takes that right`
 		: 'what it acts on now is shown only to a person who may decide it'
 	return { ...description, facts: [...description.facts, { label: 'Not shown', value: { text: hidden, agent: false } }] }
 }
@@ -611,6 +654,11 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	const reached = row.env === ALL_ENVIRONMENTS ? await reachFact(c, row) : null
 	const delivery = row.state === 'executed' ? await deliveryOf(c, row) : null
 	const raw = full && typeof action !== 'string' ? action.raw() : null
+	const decidesHere = row.state === 'pending' && isConsolePerson(c.auth, c.admission)
+	const undecidable = decidesHere ? await decideRefusal(c, kind, row) : null
+	const refusal = decidesHere && undecidable === null && kind !== undefined && typeof action !== 'string'
+		? await approverRefusal(c, kind, action, row).catch(unlessIamUnreachable)
+		: null
 	const rawShown = raw !== null && isConsolePerson(c.auth, c.admission) && (await mayDecide(c, row).catch(unlessIamUnreachable))
 	return {
 		id: row.id,
@@ -632,6 +680,8 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 			? (description ?? undescribed(row, full))
 			: { ...description, facts: [...description.facts, reached] },
 		described: description !== null,
+		...(undecidable === null ? {} : { decideRefusal: undecidable }),
+		...(refusal === null || refusal === false ? {} : { approveRefusal: refusal }),
 		...(target === null ? {} : { target }),
 		inputDigest: row.input_digest,
 		approvers: who.approvers,
