@@ -1357,7 +1357,11 @@ other environment, before the provider prepares anything, and the write maps a r
   installation holds, into what the requester reads. `setup` (`kinds/setup.ts`) is that registration with its variables, secrets
   and first deploy: one input of fixed parts, never a list of kinds, walked by `carryOut`, and by `observe` after an interruption,
   which writes nothing. Its run takes the request's `operationId` as its id and the approval of the two digests the page
-  showed; `categoriesOfSetup` counts every access line, so the strictest decides; why a commit was refused goes to the log only. An
+  showed; `categoriesOfSetup` counts every access line, so the strictest decides; why a commit was refused goes to the log only.
+  Its `grants` (`kinds/access.ts`) write the approved commit's schema through `iamSchema` and then make each grant with the
+  approver's console token (`iamApprover`), so the approver must administer `<app>@<env>` in IAM; whether IAM knows an
+  address is never told to the requester. `shownToApprover` keeps what IAM holds from everyone who may not approve. While no
+  version may have served, `applyNarrowing` then writes the whole schema before it publishes. An
   all-environments write is also a write to each such absent environment (`absentStartingProtected`), which would
   inherit the layer: where its starting protection holds the category back, the write is a 403 unless it changes nothing;
   `requestReachOf` adds them to an explicit request of the layer, so its creation, deciders and execution judge them. The put's

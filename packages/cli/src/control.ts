@@ -124,7 +124,8 @@ Usage:
                            [--domain=<host>] [--public-origin=<url>] [--trigger-ref=<ref>]
                            [--namespace=<id>] [--installation-id=<n|none>] [--cross-origin=<origin> ...]
                            [--worker-dir=<path>]
-                           [--variable=<name>=<value> ...] [--secrets-stdin] [--deploy=<commit sha>] [--wait]
+                           [--variable=<name>=<value> ...] [--secrets-stdin] [--deploy=<commit sha>]
+                           [--grant=<email>:<role>[:<dimension>=<value>] ...] [--wait]
   fabrika control namespaces list
   fabrika control namespaces get     --namespace=<id>
   fabrika control namespaces plan   --namespace=<id> --env=<name> --preset=<cheap|mid|full> [placement]
@@ -160,7 +161,9 @@ yourself. \`--variable=<name>=<value>\` repeats. \`--secrets-stdin\`
 reads one JSON object, \`{"<name>": "<value>"}\`, from STDIN, never from a flag; stderr prints each value's
 fingerprint, computed here, which the page shows beside its length. \`--deploy\` takes a full 40-character commit SHA,
 merged into the trigger ref (or the default branch) where the environment starts protected, and then every secret the
-manifest declares must be in the request. stdout prints the request and the command exits 75; \`--wait\` follows it and
+manifest declares must be in the request. \`--grant\` repeats and goes with \`--deploy\`: on approval the person IAM knows
+by that address gains a role that commit's contract declares, in one value of its dimension for a membership role, as
+given by the approver, who must administer the application in IAM. stdout prints the request and the command exits 75; \`--wait\` follows it and
 succeeds only when every step was done, the deploy started, not finished: \`runs list --app=<id>\` follows that. A step
 that fails stops the rest and undoes nothing; \`requests get\` says what was done.
 
@@ -859,6 +862,14 @@ interface SetupSteps {
 	readonly variables: readonly { readonly name: string; readonly value: string }[]
 	readonly secrets: readonly { readonly name: string; readonly value: string }[]
 	readonly deploy: string | undefined
+	readonly grants: readonly FirstGrant[]
+}
+
+/** A role a person gains with the first version, as the request names both. */
+interface FirstGrant {
+	readonly email: string
+	readonly role: string
+	readonly scope?: { readonly type: string; readonly value: string }
 }
 
 const secretValuesSchema = z.record(z.string().min(1))
@@ -878,6 +889,15 @@ const readSecretValues = async (input: SecretValueInput): Promise<SetupSteps['se
 	return Object.entries(values.data).map(([name, value]) => ({ name, value }))
 }
 
+const firstGrant = (raw: string): FirstGrant => {
+	const match = /^([^\s:@]+@[^\s:@]+):([^\s:=]+)(?::([^\s:=]+)=(\S+))?$/.exec(raw)
+	const [, email, role, type, value] = match ?? []
+	if (email === undefined || role === undefined) {
+		throw new Error('--grant takes an address and a role, and for a membership role its place: --grant=<email>:<role>[:<dimension>=<value>]')
+	}
+	return { email, role, ...(type === undefined || value === undefined ? {} : { scope: { type, value } }) }
+}
+
 const setupSteps = async (flags: Flags, input: SecretValueInput): Promise<SetupSteps | null> => {
 	const variables = (flags.repeated.get('variable') ?? []).map((raw) => {
 		const separator = raw.indexOf('=')
@@ -887,8 +907,10 @@ const setupSteps = async (flags: Flags, input: SecretValueInput): Promise<SetupS
 	// Read raw, not through `optional`: an empty `--deploy=` (an unset shell variable) is refused, not dropped.
 	const deploy = flags.values.get('deploy')
 	if (deploy !== undefined && !/^[0-9a-f]{40}$/.test(deploy)) throw new Error('--deploy names one commit by its full SHA, 40 hex characters')
+	const grants = (flags.repeated.get('grant') ?? []).map(firstGrant)
+	if (grants.length > 0 && deploy === undefined) throw new Error("--grant goes with --deploy: the roles are the ones that commit's contract declares")
 	const secrets = flags.secretsStdin ? await readSecretValues(input) : []
-	return variables.length === 0 && secrets.length === 0 && deploy === undefined ? null : { variables, secrets, deploy }
+	return variables.length === 0 && secrets.length === 0 && deploy === undefined ? null : { variables, secrets, deploy, grants }
 }
 
 /** The first 8 hex characters of a value's SHA-256, as the page shows them: the CLI's own, not an echo of Control's. */
@@ -902,7 +924,7 @@ const sendRegistration = async (
 	steps: SetupSteps | null,
 ): Promise<RegisterAppResponse | null> => {
 	if (steps === null) return directWrite(client, flags, () => client.register(application))
-	const { variables, secrets, deploy } = steps
+	const { variables, secrets, deploy, grants } = steps
 	let created: CreateApprovalRequestResponse
 	try {
 		created = await client.approvals.requests.create({
@@ -912,6 +934,9 @@ const sendRegistration = async (
 				...(variables.length === 0 ? {} : { variables: variables.map((variable) => ({ ...variable })) }),
 				...(secrets.length === 0 ? {} : { secrets: secrets.map((value) => ({ ...value })) }),
 				...(deploy === undefined ? {} : { deploy: { commit: deploy } }),
+				...(grants.length === 0
+					? {}
+					: { grants: grants.map(({ email, role, scope }) => ({ email, role, ...(scope === undefined ? {} : { scope: { ...scope } }) })) }),
 			},
 		})
 	} catch (error) {

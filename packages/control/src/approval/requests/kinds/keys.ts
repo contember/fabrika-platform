@@ -21,12 +21,12 @@ import { recipientKeyThumbprint, type RecipientPublicKey } from '@fabrika/iam-co
 import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
-import type { AppEnvRow, ApprovalRequestRow } from '../../../db'
+import type { AppEnvRow } from '../../../db'
 import { appScope } from '../../../iam'
 import { KEY_REQUEST_KIND, keyDeliveryDeadline } from '../deliveries'
 import { requestKind, type RequestKindContext, type RequestOutcome } from '../kind'
 import { judging, policyOf, reachOf, settingsOf } from '../rules'
-import { agentText, appIdField, ownText, timeText } from './shared'
+import { agentText, appIdField, approvalRequestOf, ownText, timeText } from './shared'
 
 /** Why a key an agent asks for never holds an action of Control, by the action. */
 const REFUSED_KEY_ACTIONS: ReadonlyMap<string, string> = new Map([
@@ -134,13 +134,6 @@ function resultOf(input: KeyInput, principalId: string): JsonValue {
 	}
 }
 
-function approvalRequestOf(row: ApprovalRequestRow) {
-	return {
-		id: row.id,
-		requester: { id: row.requester_id, label: row.requester_label, ...(row.requester_client_id === null ? {} : { clientId: row.requester_client_id }) },
-	}
-}
-
 function actionsText(input: KeyInput): ApprovalRequestText {
 	const beyond = new Set(input.beyondRequester)
 	return ownText(input.actions.map((action) => (beyond.has(action) ? `${action} (beyond the requester)` : action)).join(', '))
@@ -203,7 +196,7 @@ export const provisionKeyKind = requestKind<KeyInput, KeyBefore, AskedKey>({
 	},
 	// IAM issues a key only to its installation administrators (`iam.admin`), so they alone decide.
 	approverMayDecide: async (approver) => (await approver.iamAdministration())?.kind === 'installation',
-	refuseApprover: (approver, input) => {
+	refuseApprover: ({ auth: approver }, input) => {
 		const missing = notHeld(approver, input.appId, input.actions)
 		return missing.length === 0
 			? null

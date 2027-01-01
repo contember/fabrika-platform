@@ -389,10 +389,14 @@ checks the approver as it does today.
   to that person only; a requester without `app.manage` is told that the repository cannot be read, or that
   the domain, target or namespace cannot be used, never why, and the same of a registration that failed.
 - **A new application with what it needs to run** (`setup`) is one request: the registration, the variables and secrets
-  of its environment, and the first deploy of one commit, done in that order under one approval. It always waits. The
+  of its environment, the first roles people gain in it, and the first deploy of one commit, done in that order under one
+  approval. It always waits. The
   strictest of its categories decides, those of every access line the commit publishes included, and a category under
   `refuse` refuses it when asked. The approver needs the right to every step. Control reads the commit when it is asked
-  for, over an empty publication, and the page shows that access and that nobody gains a role by it. The commit must be
+  for, over an empty publication, and the page shows that access and who gains which role by it. A
+  role is given as the approver's own console grant, so only a person who administers the application in IAM approves a
+  request that gives one: the step writes the commit's schema to IAM first, since IAM knows no role before it. It is
+  refused when asked where grants wait for a second administrator (`grants: person`). The commit must be
   in the environment's trigger ref or the default branch, protected or not. The run it starts carries the approval of
   exactly those two digests, the registration and the protection (`deployedWith`), and who asked: on a protected
   environment other access parks for a person whatever its modes, another registration or protection fails the run, and the

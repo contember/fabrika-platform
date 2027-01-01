@@ -203,3 +203,4 @@ rest of custom domains, a client address on a dedicated IPv4, a release and reco
 - [348](348-loose-ends-of-the-data-jurisdiction.md): an exception by object id does nothing, and the console and the CLI leave out two limits on Cloudflare.
 - [349](349-a-rate-limited-read-is-refused-while-an-environment-is-read-only.md): a public query with a rate limit answers 503 while its environment is read-only, because its counter is a write.
 - [350](350-a-request-step-checks-its-lease-but-does-not-fence-its-writes.md): an approved request checks its lease before each write, not in it, so a process stalled past the lease can land one late write.
+- [351](351-the-page-does-not-name-the-earlier-holders-of-a-role.md): grants an earlier application of a name left take effect again with its role, and the request page says so without names.

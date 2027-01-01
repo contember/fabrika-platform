@@ -7,6 +7,7 @@ import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { ControlApiError } from '../../../api/domain'
 import type { RegistryUseCaseContext } from '../../../api/registry/context'
+import type { ApprovalRequestRow } from '../../../db'
 import type { RequestCoordinates, RequestExecution, RequestExecutionContext, RequestKindContext, RequestOutcome } from '../kind'
 
 export const appIdField = z.string().min(1)
@@ -106,4 +107,12 @@ export function timeText(seconds: number): { readonly text: string; readonly age
 /** A stored value as the page shows it: `none` when absent. */
 export function shown(value: string | null): string {
 	return value ?? 'none'
+}
+
+/** The approval request a grant or a key in IAM carries out, and who asked for it, as IAM records it. */
+export function approvalRequestOf(row: ApprovalRequestRow) {
+	return {
+		id: row.id,
+		requester: { id: row.requester_id, label: row.requester_label, ...(row.requester_client_id === null ? {} : { clientId: row.requester_client_id }) },
+	}
 }

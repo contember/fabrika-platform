@@ -412,7 +412,9 @@ for (const backend of backends) {
 				await change(w)
 				expect(await deploy(w, w.queued[0] ?? '')).toMatchObject({ status: 'failed' })
 				expect(w.deploys).toBe(0)
-				expect([...w.logs.values()].join('')).toContain('the registration or the protection of `prod` changed since this deploy was approved')
+				expect([...w.logs.values()].join('')).toContain(
+					'the registration, the protection or the published access of `prod` changed since this deploy was approved',
+				)
 				await opened?.close()
 				opened = null
 			}

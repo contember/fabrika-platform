@@ -163,7 +163,7 @@ async function requireApprovedRegistration(c: ApprovalUseCaseContext, run: RunRo
 	const appEnv = await c.repositories.registry.getAppEnv(run.app_id, run.env)
 	if (app === null || appEnv === null) fail(404, 'app env not found')
 	if (!deploysAsApproved(parseApproval(run.approval_json), app, appEnv)) {
-		fail(409, 'the registration or the protection changed since this deploy was approved; refuse it and deploy the commit again')
+		fail(409, 'the registration, the protection or the published access changed since this deploy was approved; refuse it and deploy the commit again')
 	}
 	return { deployedWith: deployedWith(app, appEnv) }
 }

@@ -14,20 +14,15 @@ import {
 	STRICT_POLICY,
 	STRICT_SETTINGS,
 } from '@fabrika/control-contract'
-import { type DeployLocks, type HttpService, type SqlDatabase, SqlDeployLocks } from '@fabrika/platform'
-import { unusedDatabase } from '@fabrika/platform/testing'
+import type { HttpService } from '@fabrika/platform'
 import type { JsonValue } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { PEOPLE_SCHEMA } from '../../../iam/src/__tests__/helpers/app-people'
-import { adminTokenFor, CONSOLE_APP, createHarness as createIamHarness, TEST_SIGNING_KEYS } from '../../../iam/src/__tests__/helpers/harness'
+import { adminTokenFor, CONSOLE_APP } from '../../../iam/src/__tests__/helpers/harness'
 import { APP, membershipFixture, ORIGIN as IAM_ORIGIN, type Person } from '../../../iam/src/__tests__/helpers/membership'
 import { answerTestStepUp, registerTestPasskey } from '../../../iam/src/__tests__/helpers/passkey-pages'
-import { createPostgres as createIamPostgres, hasPostgres as hasIamPostgres } from '../../../iam/src/__tests__/helpers/postgres'
 import { TestAuthenticator } from '../../../iam/src/__tests__/helpers/webauthn'
-import { createIamApp } from '../../../iam/src/app'
-import { createPostgresIamRepositories, type IamRepositories } from '../../../iam/src/db'
-import { BUN_PASSWORD_HASHING } from '../../../iam/src/node/password-hashing'
 import { ControlApiError } from '../api/domain'
 import { storedPolicy, storedSettings } from '../approval/categories'
 import {
@@ -42,19 +37,17 @@ import { sweepApprovalRequests } from '../approval/requests/execute'
 import { consoleIamApprover, iamGrantsReader } from '../approval/requests/iam'
 import { PRODUCTION_REQUEST_KINDS } from '../approval/requests/production'
 import { iamPasskeyStepUp } from '../approval/step-up'
-import { type ControlRepositories, createControlRepositories } from '../db'
 import { appScope } from '../iam'
 import { iamProvisioningClient } from '../iam-provisioning'
-import { createHarness, harnessDatabase } from './helpers/harness'
+import { iamAndControl, iamTransport, PROVISIONING_KEY } from './helpers/iam-and-control'
 import { fixtureProtect } from './helpers/lock'
-import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
+import { hasPostgres, skipReason } from './helpers/postgres'
 import { fakeControlProvider } from './helpers/provider'
 
 if (!hasPostgres) console.warn(`approval-agent-grants.test.ts Postgres half ${skipReason}`)
 
 const KIND = 'iam.grants.create'
 const CONSOLE = 'https://console.example.test'
-const PROVISIONING_KEY = 'px_provisioning-key-of-the-agent-grants-suite'
 const ENVELOPE = JSON.stringify({ provider: 'harbor', version: 1, payload: {} })
 const DAY = 24 * 3600
 const AGENT_CLIENT = 'https://agent.example.test/client.json'
@@ -63,79 +56,6 @@ const AGENT_CLIENT = 'https://agent.example.test/client.json'
 const CONTRACT: ContractArtifact = {
 	...notesArtifact,
 	roles: { ...notesArtifact.roles, staff: { grants: ['notes.read', 'notes.write', 'notes.share', 'notes.admin'], member: null } },
-}
-
-interface Backends {
-	readonly name: string
-	readonly skip: boolean
-	open(
-		now: () => number,
-	): Promise<{ iam: IamRepositories; control: ControlRepositories; controlDb: SqlDatabase; locks: DeployLocks; close(): Promise<void> }>
-}
-
-const backends: readonly Backends[] = [
-	{
-		name: 'sqlite',
-		skip: false,
-		open: (now) => {
-			const iam = createIamHarness()
-			const control = createHarness(now)
-			const controlDb = harnessDatabase(control.repositories)
-			return Promise.resolve({
-				iam: iam.repositories,
-				control: control.repositories,
-				controlDb,
-				locks: new SqlDeployLocks(controlDb),
-				close: () => {
-					iam.sqlite.close()
-					control.sqlite.close()
-					return Promise.resolve()
-				},
-			})
-		},
-	},
-	{
-		name: 'postgres',
-		skip: !hasPostgres || !hasIamPostgres,
-		open: async (now) => {
-			const iam = await createIamPostgres('iam_agent_grants')
-			const control = await createPostgres('control_agent_grants')
-			return {
-				iam: createPostgresIamRepositories(iam.db),
-				control: createControlRepositories(control.db, { now }),
-				controlDb: control.db,
-				locks: new SqlDeployLocks(control.db),
-				close: async () => {
-					await iam.close()
-					await control.close()
-				},
-			}
-		},
-	},
-]
-
-/** IAM's own app behind the transport Control's IAM gateway and its provisioning client use. */
-function iamTransport(repositories: IamRepositories): HttpService {
-	return {
-		fetch: (request) =>
-			createIamApp().fetch(request, {
-				DB: unusedDatabase,
-				REPOSITORIES: repositories,
-				PASSWORD_HASHING: BUN_PASSWORD_HASHING,
-				HUMAN_EMAIL_DOMAINS: '[]',
-				HUMAN_EMAILS: '[]',
-				IAM_BOOTSTRAP_ADMINS: '[]',
-				ENVIRONMENT: 'stage',
-				ISSUER: IAM_ORIGIN,
-				FABRIKA_IAM_SIGNING_KEYS: TEST_SIGNING_KEYS,
-				FABRIKA_IAM_PROVISIONING_KEY: PROVISIONING_KEY,
-				OIDC_ISSUER: 'https://idp.test',
-				OIDC_CLIENT_ID: 'client',
-				OIDC_CLIENT_SECRET: 'secret',
-				OIDC_SCOPES: '',
-				OIDC_REQUIRE_VERIFIED_EMAIL: 'true',
-			}, { waitUntil() {} }),
-	}
 }
 
 const status = async (promise: Promise<unknown>): Promise<{ status: number; message: string }> => {
@@ -148,7 +68,7 @@ const status = async (promise: Promise<unknown>): Promise<{ status: number; mess
 	}
 }
 
-for (const backend of backends) {
+for (const backend of iamAndControl) {
 	describe.skipIf(backend.skip)(`an agent's grant as an approval request (${backend.name})`, () => {
 		let closing: (() => Promise<void>) | null = null
 		afterEach(async () => {
@@ -160,7 +80,7 @@ for (const backend of backends) {
 		async function world() {
 			const clock = { offset: 0 }
 			const now = () => Math.floor(Date.now() / 1000) + clock.offset
-			const opened = await backend.open(now)
+			const opened = await backend.open(now, 'agent_grants')
 			closing = opened.close
 			const { control: db, locks } = opened
 			const transport = iamTransport(opened.iam)
@@ -432,7 +352,7 @@ for (const backend of backends) {
 			const ada = await w.person(w.ada, 'ada')
 			const read = await getApprovalRequestUseCase(ada, created.id)
 			const down = () => Promise.reject(new Error('IAM is down'))
-			const blind = { ...ada, iamGrants: { principalAt: down, openGrantRequests: down } }
+			const blind = { ...ada, iamGrants: { principalAt: down, personByEmail: down, openGrantRequests: down } }
 			const decided = await decideApprovalRequestUseCase(blind, { id: created.id, decision: 'approve', inputDigest: read.inputDigest })
 			expect(decided.state).toBe('failed')
 			expect(decided.error).toContain('could not read what the request acts on now')

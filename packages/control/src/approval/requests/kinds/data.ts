@@ -456,7 +456,7 @@ export const startDataOperationKind = requestKind<StartInput, OperationBefore>({
 	},
 	// An import writes rows no agent or key wrote unseen: its approver holds the content grant no preset carries. One that
 	// copies stored files moves another environment's content too, so its approver may read content as well.
-	refuseApprover: (approver, input) => {
+	refuseApprover: ({ auth: approver }, input) => {
 		if (input.kind !== 'import') return null
 		if (!approver.can(CONTROL_ACTIONS.DATA_CONTENT_WRITE)) {
 			return `approving runs the import as you, and you do not hold global ${CONTROL_ACTIONS.DATA_CONTENT_WRITE}; another person decides it`

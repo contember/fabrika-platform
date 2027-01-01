@@ -311,6 +311,8 @@ export class PrincipalRepository {
 		type?: 'user' | 'service'
 		status?: PrincipalStatus
 		q?: string
+		/** The whole mailbox, normalized here as in `getUserByEmail`. */
+		email?: string
 		before?: string
 		limit: number
 		/** Leave out workload principals: a job's or a webhook's key is not an API key. */
@@ -343,6 +345,10 @@ export class PrincipalRepository {
 			// the port. (`ILIKE` is Postgres-only, so it is not an option.)
 			where.push('(LOWER(label) LIKE LOWER(?) OR LOWER(email) LIKE LOWER(?))')
 			binds.push(`%${filter.q}%`, `%${filter.q}%`)
+		}
+		if (filter.email !== undefined) {
+			where.push('email = ?')
+			binds.push(normalizeEmailIdentity(filter.email))
 		}
 		if (filter.before !== undefined) {
 			where.push('id < ?')

@@ -338,7 +338,9 @@ export async function publishRunSnapshot(
 		) {
 			// Never a second wait for it: nobody who reads the run is told what changed, and a page opened before could approve it.
 			if (run.approval_json !== null && !deploysAsApproved(parseApproval(run.approval_json), input.app, appEnv)) {
-				throw new Error(`the registration or the protection of \`${appEnv.env}\` changed since this deploy was approved; deploy the commit again`)
+				throw new Error(
+					`the registration, the protection or the published access of \`${appEnv.env}\` changed since this deploy was approved; deploy the commit again`,
+				)
 			}
 			// Each park waits afresh: a run classified again with other digests is a new item for the person (ADR-0050 §4).
 			const park: { readonly reason: 'requested' | null; readonly ttlSeconds: number } = {

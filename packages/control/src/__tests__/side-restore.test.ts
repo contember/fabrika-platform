@@ -2318,11 +2318,11 @@ for (const backend of backends) {
 					const refusal = (body: unknown, permissions: { action: string; scope: null }[]) => {
 						const action = startDataOperationKind.action(body)
 						if (!action.ok) throw new Error(action.error)
-						return action.action.refuseApprover(authWithPermissions(permissions))
+						return action.action.refuseApprover({ auth: authWithPermissions(permissions), iamAdministration: () => Promise.resolve(null) })
 					}
-					expect(refusal(input, [write])).toContain('data.content.read')
-					expect(refusal(input, [write, { action: 'data.content.read', scope: null }])).toBeNull()
-					expect(refusal({ ...TARGET, kind: 'import', dump, digest: opsImportDigest(manifest) }, [write])).toBeNull()
+					expect(await refusal(input, [write])).toContain('data.content.read')
+					expect(await refusal(input, [write, { action: 'data.content.read', scope: null }])).toBeNull()
+					expect(await refusal({ ...TARGET, kind: 'import', dump, digest: opsImportDigest(manifest) }, [write])).toBeNull()
 					const action = startDataOperationKind.action(input)
 					if (!action.ok) throw new Error(action.error)
 					expect(JSON.stringify(action.action.describe('null', false, null))).toContain(`${APP}@${SOURCE}`)
@@ -2801,12 +2801,12 @@ for (const backend of backends) {
 				const refusal = (input: unknown, permissions: { action: string; scope: null }[]) => {
 					const action = startDataOperationKind.action(input)
 					if (!action.ok) throw new Error(action.error)
-					return action.action.refuseApprover(authWithPermissions(permissions))
+					return action.action.refuseApprover({ auth: authWithPermissions(permissions), iamAdministration: () => Promise.resolve(null) })
 				}
 				const asApprover = { ...TARGET, kind: 'import', dump, digest: 'a'.repeat(64) }
-				expect(refusal(asApprover, [{ action: 'access.approve', scope: null }])).toContain('data.content.write')
-				expect(refusal(asApprover, [{ action: 'data.content.write', scope: null }])).toBeNull()
-				expect(refusal({ ...TARGET, kind: 'relocate' }, [])).toBeNull()
+				expect(await refusal(asApprover, [{ action: 'access.approve', scope: null }])).toContain('data.content.write')
+				expect(await refusal(asApprover, [{ action: 'data.content.write', scope: null }])).toBeNull()
+				expect(await refusal({ ...TARGET, kind: 'relocate' }, [])).toBeNull()
 				// A person holding it starts it, and the maintenance pass drives it.
 				const person = await call([grant('data.manage'), { action: 'data.content.write', scope: null }], false)
 				expect(person).toMatchObject({ status: 200, body: { kind: 'import', state: 'running', step: 'list', importDump: { dump } } })

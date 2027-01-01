@@ -121,7 +121,7 @@ deadline, one decision.
   The page shows that access in the components of the approval page, every closer-review line open.
 - On approval, Control creates the run with the approval for exactly these two digests (`runs.approval_json`).
   Publication compares them (`approves`, `approval/publish.ts`). If they differ, the run parks on a protected environment whatever its modes:
-  the person is asked again, and nothing unseen is published. If the registration or the protection changed since, the
+  the person is asked again, and nothing unseen is published. If the registration, the protection or the published access changed since, the
   run fails there, and the commit is deployed again as any other. An unprotected environment deploys without an approval, as it does for any deploy, and the page
   says so.
 - So a run that waits has the registration and the protection the request was approved with. Once either changes, it can
@@ -149,10 +149,21 @@ deploy succeeds. The page says this. What IAM does with them, pinned by tests (`
   written again by the deploy.
 - A later commit that drops the role leaves the grant giving nothing. It works again if the role comes back.
 - A later commit that turns the granted role into a membership role is refused by IAM, which names the grant.
-- Before the first successful deploy Control narrows nothing ahead, since it has no running schema to compare with. So
-  the step also has to hand the written schema on as what a later, narrower commit is compared with.
+- Before the first successful deploy Control has no running schema to compare a narrower commit with. So once IAM has
+  the roles of this request, and while no version may have served, each deploy writes its whole schema before it
+  publishes, since nothing runs yet that the write could reach early. After a first deploy that failed once the
+  provider had it, IAM takes the schema once the next version is live, as today: until then people may hold more than
+  that version gives their role.
+- A grant an earlier application of the same name left takes effect again when its role comes back, as with any deploy.
+  The page says so, without names: IAM has no list of such grants yet.
 - Where grants of the environment wait for approval (its `grants` mode, kept from an earlier life), the approver's own
   grant would become a second request that they may not approve. Such a request is refused when asked, naming the mode.
+
+A person is named by their address, since IAM's ids are not the requester's to know. Whether IAM knows the address is
+told only to a person who administers the application in IAM and may carry the request out, on the page; approving such a request fails before its first step,
+with nothing done. The requester never reads the reason. That the access step failed, or that it was done, they do read,
+as of every step: it takes a person's approval each time. A role the commit's contract does not declare is refused when
+asked, in the same sentence as a commit that cannot be read.
 
 ### Execution and its outcome
 
