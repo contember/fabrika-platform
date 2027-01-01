@@ -49,7 +49,9 @@ export default createPage()
 		// Kept as soon as IAM answered: another plane's read that hangs must not make the next timed refresh ask IAM again.
 		load.subscribe(() => {
 			const { access } = load.current()
-			if (answered(access.keys, access.audit, access.grantRequests)) lastAccess = access
+			// A load that hung since an earlier visit may end after a newer one.
+			const newest = lastAccess === null || access.readAt >= lastAccess.readAt
+			if (newest && answered(access.keys, access.audit, access.grantRequests)) lastAccess = access
 		})
 		if (!opening) await load.done
 		return { load, opening }
@@ -90,6 +92,8 @@ export function Overview({ data, opening = false, refresh }: { data: OverviewDat
 	const fresh = apps.data?.items.length === 0
 	// The foot is the last to hold a link: everything above it moves it.
 	const settled = answered(apps, fleet, data.runs, data.activeRuns, data.issues, data.health, data.access.audit)
+		// The welcome above it waits for the namespaces.
+		&& (!fresh || answered(data.namespaces))
 	return (
 		<div className="overview">
 			<header className="ov-page-head">
@@ -133,7 +137,7 @@ export function Overview({ data, opening = false, refresh }: { data: OverviewDat
 				</div>
 			</header>
 			{fresh
-				? <FreshInstallation data={data} states={states} />
+				? <FreshInstallation data={data} states={states} opening={opening} />
 				: (
 					<>
 						<Readings data={data} />
@@ -170,11 +174,15 @@ export function Overview({ data, opening = false, refresh }: { data: OverviewDat
  * An installation with no application: the getting-started path, and only the panels that hold something. Zero tiles,
  * an empty attention list and an empty in-flight list say nothing yet; a failed namespace or a running deploy still shows.
  */
-function FreshInstallation({ data, states }: { data: OverviewData; states: ReadonlyMap<string, EnvironmentState> }) {
+function FreshInstallation({ data, states, opening }: {
+	data: OverviewData
+	states: ReadonlyMap<string, EnvironmentState>
+	opening: boolean
+}) {
 	return (
 		<>
 			{answered(data.namespaces) && <Welcome namespaces={data.namespaces.data} />}
-			{attentionItems(data, states).length > 0 && <Attention data={data} states={states} />}
+			{attentionItems(data, states).length > 0 && <Attention data={data} states={states} opening={opening} />}
 			{(data.activeRuns.data?.items.length ?? 0) > 0 && <InFlight data={data} />}
 		</>
 	)
@@ -205,6 +213,8 @@ export function Readings({ data }: { data: OverviewData }) {
 	// Decisions lead: they are the one reading that only this person can move. A caller who may decide nothing has no tile.
 	const decides = mayOpen(data.caller, 'approvals')
 	const waiting = overviewWaiting(data)
+	// Without IAM's grant requests the count is a lower bound.
+	const grantsFailed = data.access.grantRequests.problem === 'unavailable'
 	const waitingRead = missingRead([
 		data.approvals,
 		data.approvalRequests,
@@ -220,9 +230,11 @@ export function Readings({ data }: { data: OverviewData }) {
 						label="Waiting for you"
 						value={waiting === null
 							? unavailableValue(waitingRead)
-							: waiting.total}
+							: boundedCount(waiting.total, grantsFailed)}
 						note={waiting === null
 							? unavailableNote(waitingRead, 'Approvals not readable')
+							: grantsFailed
+							? 'Access requests not readable'
 							: waiting.total === 0
 							? 'Nothing waits for your decision'
 							: waitingBreakdown(waiting)}
@@ -328,6 +340,7 @@ function readNotices(data: OverviewData): string[] {
 		['Failed mail', data.mailFailed],
 		['Credentials', data.access.keys],
 		['Access audit', data.access.audit],
+		['Access requests', data.access.grantRequests],
 	]
 	return reads.filter(([, read]) => read.problem === 'unavailable').map(([label]) => `${label} unavailable`)
 }

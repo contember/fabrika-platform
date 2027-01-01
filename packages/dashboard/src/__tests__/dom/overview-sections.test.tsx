@@ -158,12 +158,19 @@ function section(page: HTMLElement, title: string): HTMLElement {
 	return found
 }
 
+const unavailable = (): Response => Response.json({ error: { type: 'error', message: 'down' } }, { status: 503 })
+
+/** The feet whose links are still held back. */
+const heldFeet = (page: HTMLElement): number =>
+	page.querySelectorAll('.ov-changes-foot.ov-room, .ov-panel-foot.ov-room, .ov-page-foot.ov-room').length
+
 const tile = (page: HTMLElement, label: string): string =>
 	[...page.querySelectorAll('.instrument')].find((candidate) => candidate.textContent.includes(label))?.textContent ?? ''
 
 describe('the console overview while its reads arrive', () => {
 	test('a section shows as soon as its own reads answered, and the states are read before the slow ones', async () => {
 		const page = await open()
+		expect(heldFeet(page)).toBe(4)
 		expect(tile(page, 'Open errors')).toContain('Reading…')
 		await answer('issues')
 		expect(tile(page, 'Open errors')).toContain('7')
@@ -187,11 +194,56 @@ describe('the console overview while its reads arrive', () => {
 		await answerAllBut()
 		expect(tile(page, 'Waiting for you')).toContain('Nothing waits')
 		expect(page.querySelectorAll('[aria-busy="true"]')).toHaveLength(0)
+		expect(heldFeet(page)).toBe(0)
+	})
+
+	test('the deploys in flight wait for the applications above them', async () => {
+		const page = await open()
+		await answerAllBut('apps.list')
+		expect(section(page, 'In flight').textContent).toContain('Reading deploys…')
+		await answerAllBut()
+		expect(section(page, 'In flight').textContent).toContain('No deploys are running')
+	})
+
+	test('access requests that could not be read are not counted as none, and history that failed is named', async () => {
+		const page = await open()
+		await answer('grantRequests.list', unavailable())
+		await answer('audit.list', unavailable())
+		await answer('runs.latestFailures', { items: [failedRun], nextCursor: null })
+		await answerAllBut()
+		expect(tile(page, 'Waiting for you')).toContain('0+')
+		expect(tile(page, 'Waiting for you')).toContain('Access requests not readable')
+		expect(page.querySelector('.ov-read-notices')?.textContent).toContain('Access requests unavailable')
+		expect(section(page, 'Recent changes').textContent).toContain('Some of the history could not be read')
+		expect(section(page, 'Needs attention').textContent).toContain('crm failed to deploy')
+		expect(section(page, 'Needs attention').textContent).toContain('Some checks could not be read')
+	})
+
+	test("the rows are remembered only once the environments' states are in the list", async () => {
+		await open()
+		await answerAllBut('fleet.list')
+		await answer('fleet.list')
+		expect(pending.has('data.view')).toBe(true)
+		expect(localStorage.getItem('fabrika:overview-attention-rows')).toBeNull()
+		await answer('data.view', { maintenance: { mode: 'open' }, bootFailure: { at: '2026-10-24T12:00:00Z' } })
+		await answerAllBut()
+		expect(localStorage.getItem('fabrika:overview-attention-rows')).toBe('1')
+	})
+
+	test('an installation with no application shows its list as being read, and its foot after the welcome', async () => {
+		const page = await open()
+		await answer('apps.list', { items: [] })
+		await answer('runs.latestFailures', { items: [failedRun], nextCursor: null })
+		expect(section(page, 'Needs attention').querySelector('[aria-busy="true"]')).not.toBeNull()
+		await answerAllBut('namespaces.list')
+		expect(page.querySelector('.ov-page-foot.ov-room')).not.toBeNull()
+		await answerAllBut()
+		expect(page.querySelector('.ov-page-foot.ov-room')).toBeNull()
 	})
 
 	test('a read that fails says so in its own sections, and leaves the others', async () => {
 		const page = await open()
-		await answer('health', Response.json({ error: { type: 'error', message: 'down' } }, { status: 503 }))
+		await answer('health', unavailable())
 		expect(tile(page, 'Production incidents')).toContain('Unknown')
 		expect(page.textContent).toContain('Health unavailable')
 		await answerAllBut()
@@ -232,45 +284,105 @@ describe('the console overview while its reads arrive', () => {
 })
 
 describe('a refresh of the open overview', () => {
-	test('keeps what it shows until every read answered, and asks IAM again only when IAM itself has not answered', async () => {
-		let tick = (): void => {}
+	let tick = (): void => {}
+	let timers: { mockRestore(): void }
+
+	beforeEach(() => {
 		const setIntervalOfWindow = window.setInterval.bind(window)
-		const timers = spyOn(window, 'setInterval').mockImplementation((callback, delay, ...rest) => {
+		timers = spyOn(window, 'setInterval').mockImplementation((callback, delay, ...rest) => {
 			if (typeof callback === 'function' && delay === 60_000) tick = () => callback(...rest)
 			return setIntervalOfWindow(() => {}, 1_000_000)
 		})
-		try {
-			const router = new Router({
-				routes: buildRouteTree([{ path: '/', component: overviewPage.component, isIndex: true }]),
-				adapter: createMemoryNavigationAdapter(),
-				pageRegistry,
-			})
-			mounted = await mount(
-				<BuzolaProvider router={router}>
-					<Outlet />
-				</BuzolaProvider>,
-			)
-			const page = mounted.container
-			// A session no service answers hides nothing.
-			for (const method of [...pending.keys()]) {
-				await answer(method, Response.json({ error: { type: 'error', message: 'down' } }, { status: 503 }))
-			}
-			await answerAllBut('health')
-			expect(tile(page, 'Open errors')).toContain('7')
-			expect(tile(page, 'Production incidents')).toContain('Reading…')
+	})
+	afterEach(() => timers.mockRestore())
 
-			// Operations still hangs: the refresh shows the old numbers and leaves IAM alone.
-			await act(async () => tick())
-			await act(async () => void await Bun.sleep(1))
-			expect(pending.has('apps.list')).toBe(true)
-			expect([...pending.keys()].filter((method) => ['apiKeys.list', 'audit.list', 'grantRequests.list'].includes(method))).toEqual([])
-			expect(tile(page, 'Open errors')).toContain('7')
-			await answer('issues', { ...empty, summary: { total: 0, open: 9, resolved: 0, ignored: 0 } })
-			expect(tile(page, 'Open errors')).toContain('7')
-			await answerAllBut()
-			expect(tile(page, 'Open errors')).toContain('9')
-		} finally {
-			timers.mockRestore()
+	/** Opens the routed page, its loader included, up to the reads of its data. */
+	async function visit(): Promise<HTMLElement> {
+		const router = new Router({
+			routes: buildRouteTree([{ path: '/', component: overviewPage.component, isIndex: true }]),
+			adapter: createMemoryNavigationAdapter(),
+			pageRegistry,
+		})
+		mounted = await mount(
+			<BuzolaProvider router={router}>
+				<Outlet />
+			</BuzolaProvider>,
+		)
+		// A session no service answers hides nothing.
+		if (!pending.has('apps.list')) {
+			for (const method of [...pending.keys()]) await answer(method, unavailable())
 		}
+		expect(pending.has('apps.list')).toBe(true)
+		return mounted.container
+	}
+
+	/** What the minute timer does; the reads it starts are then in `pending`. */
+	async function timedRefresh(): Promise<void> {
+		await act(async () => {
+			tick()
+			await Bun.sleep(1)
+		})
+		expect(pending.has('apps.list')).toBe(true)
+	}
+
+	const askedOfAccess = () => [...pending.keys()].filter((method) => ['apiKeys.list', 'audit.list'].includes(method))
+
+	test('keeps what it shows until every read answered, and asks IAM again only when IAM itself has not answered', async () => {
+		const page = await visit()
+		await answerAllBut('health')
+		expect(tile(page, 'Open errors')).toContain('7')
+		expect(tile(page, 'Production incidents')).toContain('Reading…')
+
+		// Operations still hangs: the refresh shows the old numbers and leaves IAM alone.
+		await timedRefresh()
+		expect(askedOfAccess()).toEqual([])
+		expect(tile(page, 'Open errors')).toContain('7')
+		await answer('issues', { ...empty, summary: { total: 0, open: 9, resolved: 0, ignored: 0 } })
+		expect(tile(page, 'Open errors')).toContain('7')
+		await answerAllBut()
+		expect(tile(page, 'Open errors')).toContain('9')
+	})
+
+	test('the list keeps to the room it opened with', async () => {
+		const failures = { items: Array.from({ length: 6 }, (_, index) => ({ ...failedRun, id: `run-${index}` })), nextCursor: null }
+		const page = await visit()
+		await answer('runs.latestFailures', failures)
+		await answerAllBut()
+		const rows = () => section(page, 'Needs attention').querySelectorAll('.ov-attention-row')
+		expect(rows()).toHaveLength(3)
+		await timedRefresh()
+		await answer('runs.latestFailures', failures)
+		await answerAllBut()
+		expect(rows()).toHaveLength(3)
+		expect(section(page, 'Needs attention').textContent).toContain('Show all 6 items')
+	})
+
+	test('a refresh while IAM still hangs does not keep its unanswered part', async () => {
+		const page = await visit()
+		await answerAllBut('audit.list')
+		await timedRefresh()
+		await answerAllBut()
+		expect(page.querySelectorAll('[aria-busy="true"]')).toHaveLength(0)
+	})
+
+	test('an earlier visit whose IAM read ends late does not replace what a newer one read', async () => {
+		await visit()
+		await answerAllBut('audit.list')
+		const late = pending.get('audit.list') ?? []
+		pending.delete('audit.list')
+		expect(late).toHaveLength(1)
+		await mounted?.unmount()
+		await Bun.sleep(2)
+
+		const page = await visit()
+		await answerAllBut()
+		await act(async () => {
+			for (const resolve of late) resolve(unavailable())
+			await Bun.sleep(1)
+		})
+		await timedRefresh()
+		expect(askedOfAccess()).toEqual([])
+		await answerAllBut()
+		expect(section(page, 'Recent changes').textContent).not.toContain('Some of the history could not be read')
 	})
 })

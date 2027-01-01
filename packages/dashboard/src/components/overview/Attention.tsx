@@ -332,8 +332,8 @@ function EmptyRow({ blank }: { blank: boolean }) {
 
 /**
  * `states` holds each environment's data state, keyed by `environmentKey` (`useEnvironmentStatesAcross`). On the `opening`
- * load the list shows no more rows than it had at the last visit, and it keeps their room while the page is open, so the
- * sections under it stay where they are.
+ * load the list shows no more rows than it had at the last visit, and it keeps to their room while the page is open, its
+ * refreshes included, so the sections under it stay where they are.
  */
 export function Attention({ data, states, opening = false }: {
 	data: OverviewData
@@ -359,7 +359,7 @@ export function Attention({ data, states, opening = false }: {
 		if (!reading && !checking) rememberAttentionRows(Math.min(current.items.length, ATTENTION_ROWS))
 	}, [reading, checking, current])
 	const matching = reading ? [] : items.filter((item) => filter === 'all' || item.kind === filter)
-	const visible = expanded ? matching : matching.slice(0, opening ? room : ATTENTION_ROWS)
+	const visible = expanded ? matching : matching.slice(0, room > 0 ? room : ATTENTION_ROWS)
 	const unavailable = [...all, ...(data.secrets?.values() ?? [])].some((read) => read.problem === 'unavailable')
 		|| [...states.values()].some((state) => state.kind === 'unknown' && state.reason === 'unavailable')
 	// The empty list's own line takes one row's room.

@@ -2283,9 +2283,12 @@ a.instrument:hover .instrument-value {
 	font-size: var(--t-sm);
 }
 
+/* As high as the hint it stands in for. */
 .ov-read-notices {
+	margin: var(--s-1) 0 0;
 	color: var(--ink-2);
-	margin-bottom: 16px;
+	font-size: var(--t-sm);
+	line-height: 1.55;
 }
 @media (max-width: 1200px) {
 	.ov-head-actions .ov-updated,
