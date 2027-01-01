@@ -545,21 +545,15 @@ export class RunRepository {
 	async parkRunForApproval(
 		id: string,
 		classificationJson: string,
-		park: { readonly reason: 'requested' | null; readonly ttlSeconds: number; readonly requestJson?: string },
+		park: { readonly reason: 'requested' | null; readonly ttlSeconds: number },
 		fence: LeaseFence,
 	): Promise<boolean> {
 		return this.mutateRun(
 			id,
 			`UPDATE runs SET status = 'awaiting_approval', classification_json = ?, park_reason = ?, approval_deadline = ?,
-				partial_approval_json = NULL${park.requestJson === undefined ? '' : ', request_json = ?'}
+				partial_approval_json = NULL
 			WHERE id = ? AND status = 'running' AND cancel_requested_at IS NULL`,
-			[
-				await this.storedDocument(classificationJson),
-				park.reason,
-				this.now() + park.ttlSeconds,
-				...(park.requestJson === undefined ? [] : [park.requestJson]),
-				id,
-			],
+			[await this.storedDocument(classificationJson), park.reason, this.now() + park.ttlSeconds, id],
 			fence,
 		)
 	}

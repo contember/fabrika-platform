@@ -395,7 +395,8 @@ checks the approver as it does today.
   for, over an empty publication, and the page shows that access and that nobody gains a role by it. The commit must be
   in the environment's trigger ref or the default branch, protected or not. The run it starts carries the approval of
   exactly those two digests, the registration and the protection (`deployedWith`), and who asked: on a protected
-  environment anything else parks for a person whatever its modes, and the requester's person stays barred from approving
+  environment other access parks for a person whatever its modes, another registration or protection fails the run, and the
+  requester's person stays barred from approving
   it where the settings say so. An unprotected environment deploys without an approval, and the page says it. A
   commit that cannot be the first deploy is refused in one sentence that never says why, since the requester may not be
   one who may read the repository; Control's log says it. A step that fails stops the rest and takes nothing back; the

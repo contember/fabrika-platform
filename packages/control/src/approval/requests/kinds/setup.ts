@@ -502,7 +502,7 @@ function describeSteps(input: SetupInput, before: SetupBefore | null, result: Se
 function approvedByDeploy(known: z.infer<typeof newRegistration> | null): string {
 	if (known === null) return 'this commit and the access it publishes, which a person who may carry the request out sees here'
 	return known.starting.protected === 1
-		? 'this commit and the access below. The deploy waits for another approval if the commit reads differently when it publishes, or if the '
+		? 'this commit and the access below. The deploy waits for another approval if the commit reads differently when it publishes, and fails if the '
 			+ 'registration or the protection changed by then, unless a person took the protection off'
 		: 'this commit and the access below. The environment is not protected, so no deploy waits for an approval: this one publishes what the commit '
 			+ 'reads as when it deploys, built as the application is registered by then, and so does every later one'

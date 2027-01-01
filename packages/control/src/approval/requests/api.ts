@@ -527,14 +527,14 @@ async function approverRefusal(
 }
 
 /** Why the person may neither approve nor refuse the request, as the page says it, or null for one who may. */
-async function decideRefusal(c: ApprovalRequestReadContext, kind: RequestKind, row: ApprovalRequestRow): Promise<string | null> {
+async function decideRefusal(c: ApprovalRequestReadContext, kind: RequestKind | undefined, row: ApprovalRequestRow): Promise<string | null> {
 	try {
 		if (await mayDecide(c, row)) return null
 	} catch (cause) {
 		if (cause instanceof IamUnreachableError) return 'Control cannot reach IAM to ask whether you may; try again in a moment'
 		throw cause
 	}
-	const right = kind.approverMayDecide === undefined
+	const right = kind?.approverMayDecide === undefined
 		? `do not hold ${CONTROL_ACTIONS.ACCESS_APPROVE} at ${
 			row.env === ALL_ENVIRONMENTS ? `every protected environment of ${row.app_id}` : `${row.app_id}@${row.env}`
 		}`
@@ -654,9 +654,11 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	const reached = row.env === ALL_ENVIRONMENTS ? await reachFact(c, row) : null
 	const delivery = row.state === 'executed' ? await deliveryOf(c, row) : null
 	const raw = full && typeof action !== 'string' ? action.raw() : null
-	const decidesHere = row.state === 'pending' && kind !== undefined && typeof action !== 'string' && isConsolePerson(c.auth, c.admission)
+	const decidesHere = row.state === 'pending' && isConsolePerson(c.auth, c.admission)
 	const undecidable = decidesHere ? await decideRefusal(c, kind, row) : null
-	const refusal = decidesHere && undecidable === null ? await approverRefusal(c, kind, action, row).catch(unlessIamUnreachable) : null
+	const refusal = decidesHere && undecidable === null && kind !== undefined && typeof action !== 'string'
+		? await approverRefusal(c, kind, action, row).catch(unlessIamUnreachable)
+		: null
 	const rawShown = raw !== null && isConsolePerson(c.auth, c.admission) && (await mayDecide(c, row).catch(unlessIamUnreachable))
 	return {
 		id: row.id,

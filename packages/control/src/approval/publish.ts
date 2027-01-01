@@ -32,12 +32,10 @@ import { mailCustodyRefusal } from '../mail-transport'
 import { appEnvPolicy, appEnvSettings, countsGitHubReviews, isDefaultCategories } from './categories'
 import { type AccessEffect, type AccessOutcome, classifyAccess, isJobStartLine } from './diff'
 import { enforcementRefusal } from './enforcement'
-import { startedForRequester } from './human'
 import type { ImportGitHubReviews } from './plans/github'
 import { activeCoverage } from './plans/parked'
 import { AppliedMigrationsChanged, ContractMissing, readAccessSnapshot, readLockfile, snapshotReads, SnapshotRefused } from './read'
 import { FrameworkReleaseRefused } from './readers'
-import { parseDeployRequest } from './request'
 import {
 	type AccessSnapshot,
 	type ActiveSnapshot,
@@ -94,7 +92,7 @@ export interface StoredApproval {
 	readonly stepUp?: StepUpRecord
 	/**
 	 * Set on every approval of a run a setup request started, the one given before the run existed included: what the run
-	 * deploys with, as it stood then (`deployedWith`). A change of the protection or of the registration since voids it.
+	 * deploys with, as it stood then (`deployedWith`). Once the protection or the registration changed, the run fails.
 	 */
 	readonly deployedWith?: string
 }
@@ -115,6 +113,10 @@ export function deployedWith(app: PublishedApp, appEnv: Pick<AppEnvRow, 'generat
 		}))
 	}`
 }
+
+/** Whether the run still deploys with what the approval was given for; true for one that binds only the access digests. */
+export const deploysAsApproved = (approval: StoredApproval, app: PublishedApp, appEnv: AppEnvRow): boolean =>
+	approval.deployedWith === undefined || approval.deployedWith === deployedWith(app, appEnv)
 
 type PublishedApp = Pick<
 	AppRow,
@@ -334,19 +336,16 @@ export async function publishRunSnapshot(
 			&& (requested || gate({ lines: classification.changes }, appEnvPolicy(appEnv), coverage ?? undefined).kind !== 'pass')
 			&& !approved
 		) {
+			// Never a second wait for it: nobody who reads the run is told what changed, and a page opened before could approve it.
+			if (run.approval_json !== null && !deploysAsApproved(parseApproval(run.approval_json), input.app, appEnv)) {
+				throw new Error(`the registration or the protection of \`${appEnv.env}\` changed since this deploy was approved; deploy the commit again`)
+			}
 			// Each park waits afresh: a run classified again with other digests is a new item for the person (ADR-0050 §4).
-			const park: { readonly reason: 'requested' | null; readonly ttlSeconds: number; readonly requestJson?: string } = {
+			const park: { readonly reason: 'requested' | null; readonly ttlSeconds: number } = {
 				reason: requested ? 'requested' : null,
 				ttlSeconds: appEnvSettings(appEnv).requestTtlHours * 3600,
-				...(startedForRequester(run) && run.request_json !== null
-					? { requestJson: JSON.stringify({ ...parseDeployRequest(run.request_json), parkedWith: deployedWith(input.app, appEnv) }) }
-					: {}),
 			}
 			await invocation.write((fence) => runs.parkRunForApproval(run.id, serialized, park, fence))
-			const earlier = run.approval_json === null ? undefined : parseApproval(run.approval_json).deployedWith
-			if (earlier !== undefined && earlier !== deployedWith(input.app, appEnv)) {
-				input.log('access: the registration or the protection changed since this deploy was approved, so it waits again')
-			}
 			input.log(
 				requested
 					? `access: an agent or a key asked for this deploy; waiting for a person with access.approve to approve it on \`${appEnv.env}\``
@@ -720,7 +719,7 @@ function approves(run: RunRow, classification: StoredClassification, app: Publis
 		if (active.runId === run.id && classification.baselineDigest === approval.candidateDigest) {
 			return classification.candidateDigest === approval.candidateDigest
 		}
-		if (approval.deployedWith !== deployedWith(app, appEnv)) return false
+		if (!deploysAsApproved(approval, app, appEnv)) return false
 	}
 	return approval.candidateDigest === classification.candidateDigest && approval.baselineDigest === classification.baselineDigest
 }

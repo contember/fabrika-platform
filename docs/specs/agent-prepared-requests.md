@@ -120,16 +120,15 @@ deadline, one decision.
   (`planCommitReader`), classifies its access against an empty baseline and stores the candidate and baseline digests.
   The page shows that access in the components of the approval page, every closer-review line open.
 - On approval, Control creates the run with the approval for exactly these two digests (`runs.approval_json`).
-  Publication compares them (`approves`, `approval/publish.ts`). If they differ, or the registration or the protection
-  changed since, the run parks on a protected environment whatever its modes: the person is asked again, and nothing
-  unseen is published. An unprotected environment deploys without an approval, as it does for any deploy, and the page
+  Publication compares them (`approves`, `approval/publish.ts`). If they differ, the run parks on a protected environment whatever its modes:
+  the person is asked again, and nothing unseen is published. If the registration or the protection changed since, the
+  run fails there, and the commit is deployed again as any other. An unprotected environment deploys without an approval, as it does for any deploy, and the page
   says so.
-- The parked run keeps the registration and the protection it parked with, and its approval is bound to them. Once either
-  changes, the run can only be refused, and the commit is deployed again.
+- So a run that waits has the registration and the protection the request was approved with. Once either changes, it can
+  only be refused. Variables and secrets changed meanwhile pass their own categories, as before any other deploy.
 - The commit must be reachable from the trigger ref or the default branch, checked when asked and again by the run, on an
   unprotected environment too.
-- The run builds with the registered manifest: the request's own, unless a person changed it since, which a protected
-  environment asks about again. A commit whose build descriptor is another one fails the run;
+- The run builds with the registered manifest: the request's own, or the run of a protected environment fails. A commit whose build descriptor is another one fails the run;
   it is not registered on the way as an ordinary deploy does (ADR-0043).
 - **Declared secrets must be in the request or already set.** A provider whose artifact declares them fails the deploy
   when one is missing (`assertDeclaredSecretsSet`), so the request is refused when asked and names them. Where the

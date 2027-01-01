@@ -53,6 +53,7 @@ import {
 	classificationCategories,
 	classificationPolicy,
 	deployedWith,
+	deploysAsApproved,
 	parseApproval,
 	parseClassification,
 	type StoredApproval,
@@ -148,24 +149,23 @@ async function pendingRunDecision(c: ApprovalUseCaseContext, input: ApprovalChal
 	const now = (c.now ?? (() => Math.floor(Date.now() / 1000)))()
 	if (run.approval_deadline !== null && run.approval_deadline <= now) fail(410, expiredMessage(run))
 	const deciders = await runDeciders(c.repositories, run, classification)
-	if (input.decision === 'approve') await requireParkedRegistration(c, run)
+	if (input.decision === 'approve') await requireApprovedRegistration(c, run)
 	return { approver, run, storedClassification, classification, now, deciders, partial: heldPartialApproval(run, classification) }
 }
 
 /**
- * The registration and the protection an approval of the run is for. A setup request's run keeps what they were when it
- * parked: a change since is one nobody who reads the run was asked about, so it is refused and deployed again.
+ * The registration and the protection an approval of the run is for. A setup request's run waits only with the ones its
+ * confirmation was given for; a change since is refused here, as the run itself refuses it, and the commit deployed again.
  */
-async function requireParkedRegistration(c: ApprovalUseCaseContext, run: RunRow): Promise<{ readonly deployedWith?: string }> {
-	if (!startedForRequester(run) || run.request_json === null) return {}
+async function requireApprovedRegistration(c: ApprovalUseCaseContext, run: RunRow): Promise<Pick<StoredApproval, 'deployedWith'>> {
+	if (!startedForRequester(run) || run.approval_json === null) return {}
 	const app = await c.repositories.registry.getApp(run.app_id)
 	const appEnv = await c.repositories.registry.getAppEnv(run.app_id, run.env)
 	if (app === null || appEnv === null) fail(404, 'app env not found')
-	const now = deployedWith(app, appEnv)
-	if (parseDeployRequest(run.request_json).parkedWith !== now) {
-		fail(409, 'the registration or the protection changed since this run began to wait; refuse it and deploy the commit again')
+	if (!deploysAsApproved(parseApproval(run.approval_json), app, appEnv)) {
+		fail(409, 'the registration or the protection changed since this deploy was approved; refuse it and deploy the commit again')
 	}
-	return { deployedWith: now }
+	return { deployedWith: deployedWith(app, appEnv) }
 }
 
 /** What a decision of a run is bound to when it takes a step-up: the run, the decision and the digests it was read on. */
@@ -214,7 +214,7 @@ export async function completeApprovalUseCase(c: ApprovalUseCaseContext, input: 
 	try {
 		const fence = lease.fence()
 		// Read again under the lease: what is compared is what the approval records.
-		const bound = input.decision === 'approve' ? await requireParkedRegistration(c, run) : {}
+		const bound = input.decision === 'approve' ? await requireApprovedRegistration(c, run) : {}
 		const approval: StoredApproval = {
 			principalId: approver.id,
 			label: approver.label,

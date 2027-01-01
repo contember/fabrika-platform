@@ -383,7 +383,8 @@ for (const backend of backends) {
 			// Protected by the time it deploys: the confirmation was given for another environment.
 			await approve(w, ADMIN, request)
 			await fixtureProtect(w.repositories.registry, w.locks, { appId: 'notes', env: 'staging' }, true)
-			expect(await deploy(w, w.queued[0] ?? '')).toMatchObject({ status: 'awaiting_approval' })
+			expect(await deploy(w, w.queued[0] ?? '')).toMatchObject({ status: 'failed' })
+			expect(w.deploys).toBe(0)
 		})
 
 		const WIDER = (contract: string) => edited("'notes.read', 'notes.write'], member", "'notes.read', 'notes.write', 'notes.delete'], member", contract)
@@ -397,7 +398,7 @@ for (const backend of backends) {
 			expect(w.deploys).toBe(0)
 		})
 
-		test('a protection or a registration changed after the confirmation takes another approval of the same commit', async () => {
+		test('a protection or a registration changed after the confirmation fails the deploy', async () => {
 			const changes: readonly ((w: World) => Promise<unknown>)[] = [
 				(w) => fixtureProtect(w.repositories.registry, w.locks, { appId: 'notes', env: 'prod' }, true),
 				(w) => w.repositories.registry.updateApp('notes', { workerDir: 'apps/other' }),
@@ -409,9 +410,9 @@ for (const backend of backends) {
 				await keepProtection(w, PERMISSIVE_POLICY)
 				await approve(w, ADMIN, await ask(w))
 				await change(w)
-				expect(await deploy(w, w.queued[0] ?? '')).toMatchObject({ status: 'awaiting_approval' })
+				expect(await deploy(w, w.queued[0] ?? '')).toMatchObject({ status: 'failed' })
 				expect(w.deploys).toBe(0)
-				expect([...w.logs.values()].join('')).toContain('the registration or the protection changed since this deploy was approved')
+				expect([...w.logs.values()].join('')).toContain('the registration or the protection of `prod` changed since this deploy was approved')
 				await opened?.close()
 				opened = null
 			}
@@ -437,11 +438,11 @@ for (const backend of backends) {
 			const decision = { runId: run?.id ?? '', candidateDigest: shown.candidateDigest, baselineDigest: shown.baselineDigest, decision: 'approve' }
 			expect((await call(w, ADMIN, 'approvals.complete', decision)).status).toBe(403)
 			expect((await call(w, SECOND_ADMIN, 'approvals.complete', decision)).status).toBe(200)
-			// The second approval is bound as the first was: a registration changed since asks again.
+			// The second approval is bound as the first was, and a page left open approves nothing after the change.
 			await w.repositories.registry.updateApp('notes', { workerDir: 'apps/other' })
-			expect(await deploy(w, run?.id ?? '')).toMatchObject({ status: 'awaiting_approval' })
-			expect((await call(w, SECOND_ADMIN, 'approvals.complete', decision)).status).toBe(200)
-			expect(await deploy(w, run?.id ?? '')).toMatchObject({ status: 'succeeded' })
+			expect(await deploy(w, run?.id ?? '')).toMatchObject({ status: 'failed' })
+			expect((await call(w, SECOND_ADMIN, 'approvals.complete', decision)).status).toBe(409)
+			expect(w.deploys).toBe(0)
 		})
 
 		test('a registration or a protection changed while its parked deploy waits can no longer be approved, only refused', async () => {
@@ -467,7 +468,7 @@ for (const backend of backends) {
 				await change(w)
 				const refused = await call(w, SECOND_ADMIN, 'approvals.complete', { ...decision, decision: 'approve' })
 				expect(refused.status).toBe(409)
-				expect(refused.error?.message).toContain('changed since this run began to wait')
+				expect(refused.error?.message).toContain('changed since this deploy was approved')
 				expect((await w.repositories.runs.getRun(decision.runId))?.status).toBe('awaiting_approval')
 				expect((await call(w, SECOND_ADMIN, 'approvals.complete', { ...decision, decision: 'reject' })).status).toBe(200)
 				expect(w.deploys).toBe(0)

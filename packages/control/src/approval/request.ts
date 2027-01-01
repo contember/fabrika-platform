@@ -25,8 +25,6 @@ const storedRequestSchema = z.object({
 	credential: z.enum(['oauth', 'key']),
 	clientId: z.string().optional(),
 	commitMessage: z.string().nullable(),
-	/** What the parked run of a setup request would deploy with when it parked (`deployedWith`, `publish.ts`). */
-	parkedWith: z.string().optional(),
 })
 
 /** What `runs.request_json` holds: who asked, through which credential, and the commit's message. */
