@@ -1,6 +1,6 @@
 /**
  * Token signing key custody for IAM-issued tokens. The Worker is now an ISSUER: it signs
- * per-app permission tokens (and capability tokens) with its own ES256 (EC P-256) key, and
+ * per-app permission tokens (and capability tokens) with its own key, EC P-256 (ES256) or RSA (RS256), and
  * publishes the public half so the SDK verifies locally — no per-request round-trip.
  *
  * Keys come from the `FABRIKA_IAM_SIGNING_KEYS` secret (a JSON array of private JWKs). Index 0 is the
@@ -10,7 +10,7 @@
  * refused on stage/prod (a real deploy must provision durable keys).
  *
  * IAM's own cookies (the OIDC flight, the second-factor challenge, the known-device cookie) are HS256 under a key
- * derived from each signing key, never ES256: only IAM reads them back.
+ * derived from each signing key, never signed with it: only IAM reads them back.
  *
  * One Signer per isolate, memoised like the `JwtValidator` (jose imports the key once).
  */
@@ -19,10 +19,14 @@ import {
 	type AccessTokenClaims,
 	type AccessTokenPayload,
 	type Jwks,
+	MIN_TOKEN_RSA_BITS,
 	parseAccessClaims,
 	type PublicJwk,
 	RESOURCE_ACCESS_TOKEN_TYP,
 	TOKEN_ALG,
+	TOKEN_ALGS,
+	type TokenAlg,
+	tokenKeyAlg,
 } from '@fabrika/auth-core'
 import {
 	base64url,
@@ -46,6 +50,8 @@ type SignKey = KeyLike | Uint8Array
 
 interface LoadedKey {
 	kid: string
+	/** The one algorithm this key signs with (`tokenKeyAlg`). */
+	alg: TokenAlg
 	/** Private key material, for signing. */
 	key: SignKey
 	/** Public half, for the JWKS. */
@@ -71,7 +77,7 @@ const EMAIL_CODE_KEY_INFO = 'fabrika:iam:email-code'
 
 /**
  * HKDF-SHA-256 over the signing key's private scalar, one key per `info`, so no installation needs a new secret and a
- * derived key rotates with the signing key it came from. HKDF output reveals nothing of its input, so the ES256 key stays as strong.
+ * derived key rotates with the signing key it came from. HKDF output reveals nothing of its input, so the signing key stays as strong.
  */
 async function deriveHmacKey(d: string | undefined, info: string): Promise<CryptoKey> {
 	if (d === undefined) throw new Error('A signing key has no private scalar')
@@ -102,7 +108,7 @@ export class Signer {
 			throw new Error('Signer has no keys')
 		}
 		return new SignJWT({ ...payload })
-			.setProtectedHeader({ alg: TOKEN_ALG, kid: active.kid })
+			.setProtectedHeader({ alg: active.alg, kid: active.kid })
 			.sign(active.key)
 	}
 
@@ -116,7 +122,7 @@ export class Signer {
 			throw new Error('Signer has no keys')
 		}
 		return new SignJWT(claims)
-			.setProtectedHeader({ alg: TOKEN_ALG, kid: active.kid, typ: RESOURCE_ACCESS_TOKEN_TYP })
+			.setProtectedHeader({ alg: active.alg, kid: active.kid, typ: RESOURCE_ACCESS_TOKEN_TYP })
 			.sign(active.key)
 	}
 
@@ -168,9 +174,13 @@ export class Signer {
 	static async fromPrivateJwks(jwks: JWK[]): Promise<Signer> {
 		const keys: LoadedKey[] = []
 		for (const jwk of jwks) {
-			const key = await importJWK(jwk, TOKEN_ALG)
+			const alg = tokenKeyAlg(jwk)
+			if (alg === null) {
+				throw new Error('A signing key is of a type, size or algorithm tokens are not signed with')
+			}
+			const key = await importJWK(jwk, alg)
 			const kid = jwk.kid ?? (await calculateJwkThumbprint(jwk))
-			keys.push({ kid, key, publicJwk: toPublicJwk(jwk, kid), ...await derivedKeys(jwk.d) })
+			keys.push({ kid, alg, key, publicJwk: toPublicJwk(jwk, kid, alg), ...await derivedKeys(jwk.d) })
 		}
 		if (keys.length === 0) {
 			throw new Error('No signing keys configured')
@@ -183,7 +193,8 @@ export class Signer {
 		const { publicKey, privateKey } = await generateKeyPair(TOKEN_ALG, { extractable: true })
 		const publicJwk = await exportJWK(publicKey)
 		const kid = await calculateJwkThumbprint(publicJwk)
-		return new Signer([{ kid, key: privateKey, publicJwk: toPublicJwk(publicJwk, kid), ...await derivedKeys((await exportJWK(privateKey)).d) }])
+		const derived = await derivedKeys((await exportJWK(privateKey)).d)
+		return new Signer([{ kid, alg: TOKEN_ALG, key: privateKey, publicJwk: toPublicJwk(publicJwk, kid, TOKEN_ALG), ...derived }])
 	}
 }
 
@@ -226,7 +237,7 @@ async function verifySigned(
 ): Promise<{ claims: AccessTokenClaims; typ: string | undefined } | null> {
 	try {
 		const { payload, protectedHeader } = await jwtVerify(token, createLocalJWKSet(signer.jwks()), {
-			algorithms: [TOKEN_ALG],
+			algorithms: [...TOKEN_ALGS],
 			issuer: opts.issuer,
 			...(opts.audience === undefined ? {} : { audience: opts.audience }),
 			...(opts.expiryGraceSeconds === undefined ? {} : { clockTolerance: opts.expiryGraceSeconds }),
@@ -250,24 +261,18 @@ export async function verifyInternal(signer: Signer, token: string, audience: st
 	// jose refuses an `alg` outside `algorithms` before it asks for a key, and a key of the wrong type for the `alg`.
 	const key: JWTVerifyGetKey = (header, token) => header.alg === INTERNAL_ALG ? signer.internalKey(header.kid) : publicKeys(header, token)
 	try {
-		const { payload } = await jwtVerify(token, key, { audience, algorithms: legacy ? [INTERNAL_ALG, TOKEN_ALG] : [INTERNAL_ALG] })
+		const { payload } = await jwtVerify(token, key, { audience, algorithms: legacy ? [INTERNAL_ALG, 'ES256'] : [INTERNAL_ALG] })
 		return payload
 	} catch {
 		return null
 	}
 }
 
-/** Pick the public members of a JWK (drop the private `d`); stamp our alg/use/kid. */
-function toPublicJwk(jwk: JWK, kid: string): PublicJwk {
-	return {
-		kty: jwk.kty ?? 'EC',
-		crv: jwk.crv,
-		x: jwk.x,
-		y: jwk.y,
-		kid,
-		alg: TOKEN_ALG,
-		use: 'sig',
-	}
+/** Name the public members of a JWK one by one, so no private one is published; stamp our alg/use/kid. */
+function toPublicJwk(jwk: JWK, kid: string, alg: TokenAlg): PublicJwk {
+	return alg === 'RS256'
+		? { kty: 'RSA', n: jwk.n, e: jwk.e, kid, alg, use: 'sig' }
+		: { kty: 'EC', crv: jwk.crv, x: jwk.x, y: jwk.y, kid, alg, use: 'sig' }
 }
 
 /** Parse `FABRIKA_IAM_SIGNING_KEYS` into private JWKs. Throws loudly on malformed config (fail the deploy). */
@@ -285,20 +290,46 @@ export function parseSigningKeys(raw: string): JWK[] {
 	if (!keys.success) {
 		const index = keys.error.issues[0]?.path[0]
 		if (typeof index !== 'number') throw new Error('FABRIKA_IAM_SIGNING_KEYS must be a JSON array of private JWKs')
-		throw new Error(`FABRIKA_IAM_SIGNING_KEYS[${index}] must be an EC P-256 private JWK (kty=EC, crv=P-256, x, y, d)`)
+		throw new Error(
+			`FABRIKA_IAM_SIGNING_KEYS[${index}] must be an EC P-256 private JWK (kty=EC, crv=P-256, x, y, d) or an RSA private JWK (kty=RSA, n of at least ${MIN_TOKEN_RSA_BITS} bits, e=AQAB, d, p, q, dp, dq, qi; alg, when present, RS256)`,
+		)
 	}
 	return keys.data
 }
 
-/** Build a typed EC P-256 private JWK from an untrusted object (no `as`); reject anything else. */
-const privateJwkSchema = z.object({
+const ecPrivateJwkSchema = z.object({
 	kty: z.literal('EC'),
 	crv: z.literal('P-256'),
 	x: z.string(),
 	y: z.string(),
 	d: z.string(),
 	kid: z.string().optional().catch(undefined),
-}).transform(({ kid, ...key }) => ({ ...key, alg: TOKEN_ALG, use: 'sig', ...(kid === undefined ? {} : { kid }) }))
+})
+
+const rsaPrivateJwkSchema = z.object({
+	kty: z.literal('RSA'),
+	n: z.string(),
+	e: z.string(),
+	d: z.string(),
+	p: z.string(),
+	q: z.string(),
+	dp: z.string(),
+	dq: z.string(),
+	qi: z.string(),
+	alg: z.literal('RS256').optional(),
+	use: z.literal('sig').optional(),
+	kid: z.string().optional().catch(undefined),
+})
+
+/** Build a typed private JWK from an untrusted object (no `as`), its `alg` the one its type signs with; reject anything else. */
+const privateJwkSchema = z.discriminatedUnion('kty', [ecPrivateJwkSchema, rsaPrivateJwkSchema]).transform(({ kid, ...key }, ctx) => {
+	const alg = tokenKeyAlg(key)
+	if (alg === null) {
+		ctx.addIssue({ code: 'custom', message: 'Not a key tokens are signed with' })
+		return z.NEVER
+	}
+	return { ...key, alg, use: 'sig', ...(kid === undefined ? {} : { kid }) }
+})
 
 const signingKeysSchema = z.array(privateJwkSchema)
 
@@ -332,5 +363,5 @@ async function buildSigner(environment: string, raw: string): Promise<Signer> {
 	if (environment === 'local') {
 		return Signer.ephemeral()
 	}
-	throw new Error('FABRIKA_IAM_SIGNING_KEYS is empty — provide an ES256 private JWK array for stage/prod.')
+	throw new Error('FABRIKA_IAM_SIGNING_KEYS is empty — provide a private JWK array for stage/prod.')
 }

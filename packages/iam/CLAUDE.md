@@ -965,9 +965,11 @@ fails if that stops being true — it is the guard, not documentation of one.
   would pass its readiness probe.
 - **Signing keys come from `FABRIKA_IAM_SIGNING_KEYS`** (a JSON array of private JWKs). Index 0 is
   the active signer; every key is published in the JWKS so a rotation key verifies before it is
-  promoted. With no keys configured an EPHEMERAL key is generated per isolate — fine for dev,
-  refused on stage/prod.
-- **IAM'S OWN COOKIES ARE HMAC, NOT ES256** (`signInternal`/`verifyInternal`): the OIDC flight, the second-factor
+  promoted. A key is EC P-256 (ES256) or RSA of at least 3072 bits with the exponent 65537 (RS256), and its algorithm follows
+  from it (`tokenKeyAlg`, `@fabrika/auth-core`), never from a token's header; any other key stops IAM. Every installation
+  starts with ES256, and a verifier up to v0.9.0-dev.121 takes no RSA key (`docs/reference/key-rotation.md`).
+  With no keys configured an EPHEMERAL key is generated per isolate — fine for dev, refused on stage/prod.
+- **IAM'S OWN COOKIES ARE HMAC, NEVER SIGNED WITH THE SIGNING KEY** (`signInternal`/`verifyInternal`): the OIDC flight, the second-factor
   challenge and the known-device cookie are HS256 under a key HKDF derives from each signing key's private scalar,
   selected by its `kid`, so they need no secret of their own and rotate with the signing keys. Nobody but IAM reads
   them, and an ML-DSA signature would not fit a 4 kB cookie. `verifyInternal` still accepts the ES256 form an earlier

@@ -72,7 +72,11 @@ removed and created again gets a new one.
 
 ## IAM's signing keys
 
-`FABRIKA_IAM_SIGNING_KEYS` is a JSON array of ES256 private JWKs. IAM signs with the first and publishes every key at
+`FABRIKA_IAM_SIGNING_KEYS` is a JSON array of private JWKs: EC P-256, which signs ES256 and is what every installation
+starts with, or RSA of at least 3072 bits with the exponent 65537, which signs RS256
+([Changing to an RSA key](#changing-to-an-rsa-key)). The algorithm follows from the key (`tokenKeyAlg` in
+[`token.ts`](../../packages/auth-core/src/token.ts)); IAM refuses to start with any other key, and a verifier ignores
+one. IAM signs with the first and publishes every key at
 `<IAM origin>/.well-known/jwks.json` ([`signing.ts`](../../packages/iam/src/signing.ts)). Every verifier (the proxies,
 Control, Operations, the applications) caches that set for up to 600 s (610 s for an application object on Cloudflare,
 whose cold start may read it up to 10 s before its first verification) and refetches it at most every 30 s when it meets
@@ -135,6 +139,32 @@ Where the value lives:
 
 7. **Retire:** set the variable to `retire.json` and restart IAM. Check: the JWKS lists the new key id alone. Delete
    the scratch directory.
+
+### Changing to an RSA key
+
+The steps are those of a planned rotation, with `generateSigningKeys('RS256')` in step 2. What differs is who can verify
+the result, so check it before step 3:
+
+- **Everything that verifies tokens must run a release later than v0.9.0-dev.121:** the platform services, every
+  namespace proxy (on Zerops each stays on its pinned release until
+  `namespaces update --proxy-source=current`), and the `@fabrika/*` release every deployed application pins. An
+  application or proxy on an older release does not recover by itself; it has to be upgraded and deployed, or the
+  rotation taken back:
+
+  | Release                         | An RSA key is published, the EC key signs | The RSA key signs      |
+  | ------------------------------- | ----------------------------------------- | ---------------------- |
+  | up to v0.9.0-dev.81             | every request is refused with 503         | the same               |
+  | v0.9.0-dev.82 to v0.9.0-dev.121 | works                                     | every token is refused |
+  | later                           | works                                     | works                  |
+
+- **An outside verifier** (an identity client) must accept RS256 and read the key set again.
+- **A token grows by 426 bytes.** A caller whose token was that close to its bound (8 KiB, or 24 KiB at a contract
+  application) is refused with `token_too_large`. IAM's cookies do not grow.
+- **The value grows** from about 0.3 KB to 2.7 KB while both keys are listed. Cloudflare allows 5 KB per Worker secret: two
+  RSA keys (4.9 KB) fit, three do not.
+
+To take it back before step 7, set the variable to `publish.json` again: the EC key signs and the RSA key still verifies
+what it signed. After step 7 it is a new planned rotation.
 
 ### A leaked key
 
