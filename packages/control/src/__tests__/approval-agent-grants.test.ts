@@ -550,6 +550,13 @@ for (const backend of backends) {
 					inputDigest: (await getApprovalRequestUseCase(await w.person(w.ada, 'ada'), created.id)).inputDigest,
 				}
 				expect((await status(decideApprovalRequestUseCase(await unreachable(outage), decision))).status).toBe(503)
+				// Asked with their own key, they still read it in the console, which offers no decision while IAM is silent.
+				const asked = w.agent(w.ada.id)
+				const { oauth: _oauth, ...byOwnKey } = asked.auth
+				const byKey = await w.ask(w.grantInput(), { ...asked, auth: byOwnKey })
+				expect((await getApprovalRequestUseCase(await unreachable(outage), byKey.id)).decideRefusal).toContain('cannot reach IAM')
+				expect((await getApprovalRequestUseCase(await w.person(w.ada, 'ada'), byKey.id)).decideRefusal).toBeUndefined()
+				await w.decide(byKey.id, 'reject', w.ada, 'ada')
 				// The list leaves the request out, and says why.
 				expect(await listApprovalRequestsUseCase(await unreachable(outage))).toEqual({ items: [], iamUnreachable: true })
 				// The requester reads its own request still, shown no more than without IAM.

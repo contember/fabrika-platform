@@ -148,7 +148,24 @@ async function pendingRunDecision(c: ApprovalUseCaseContext, input: ApprovalChal
 	const now = (c.now ?? (() => Math.floor(Date.now() / 1000)))()
 	if (run.approval_deadline !== null && run.approval_deadline <= now) fail(410, expiredMessage(run))
 	const deciders = await runDeciders(c.repositories, run, classification)
+	if (input.decision === 'approve') await requireParkedRegistration(c, run)
 	return { approver, run, storedClassification, classification, now, deciders, partial: heldPartialApproval(run, classification) }
+}
+
+/**
+ * The registration and the protection an approval of the run is for. A setup request's run keeps what they were when it
+ * parked: a change since is one nobody who reads the run was asked about, so it is refused and deployed again.
+ */
+async function requireParkedRegistration(c: ApprovalUseCaseContext, run: RunRow): Promise<{ readonly deployedWith?: string }> {
+	if (!startedForRequester(run) || run.request_json === null) return {}
+	const app = await c.repositories.registry.getApp(run.app_id)
+	const appEnv = await c.repositories.registry.getAppEnv(run.app_id, run.env)
+	if (app === null || appEnv === null) fail(404, 'app env not found')
+	const now = deployedWith(app, appEnv)
+	if (parseDeployRequest(run.request_json).parkedWith !== now) {
+		fail(409, 'the registration or the protection changed since this run began to wait; refuse it and deploy the commit again')
+	}
+	return { deployedWith: now }
 }
 
 /** What a decision of a run is bound to when it takes a step-up: the run, the decision and the digests it was read on. */
@@ -196,9 +213,8 @@ export async function completeApprovalUseCase(c: ApprovalUseCaseContext, input: 
 	const superseded: SupersededRun[] = []
 	try {
 		const fence = lease.fence()
-		const app = await c.repositories.registry.getApp(run.app_id)
-		const appEnv = await c.repositories.registry.getAppEnv(run.app_id, run.env)
-		if (app === null || appEnv === null) fail(404, 'app env not found')
+		// Read again under the lease: what is compared is what the approval records.
+		const bound = input.decision === 'approve' ? await requireParkedRegistration(c, run) : {}
 		const approval: StoredApproval = {
 			principalId: approver.id,
 			label: approver.label,
@@ -206,7 +222,7 @@ export async function completeApprovalUseCase(c: ApprovalUseCaseContext, input: 
 			candidateDigest: classification.candidateDigest,
 			baselineDigest: classification.baselineDigest,
 			...(stepUp === null ? {} : { stepUp }),
-			...(startedForRequester(run) ? { deployedWith: deployedWith(app, appEnv) } : {}),
+			...bound,
 		}
 		const expected = { classification: storedClassification, partial: run.partial_approval_json }
 		const changed = input.decision === 'reject'

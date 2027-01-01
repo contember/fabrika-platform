@@ -32,10 +32,12 @@ import { mailCustodyRefusal } from '../mail-transport'
 import { appEnvPolicy, appEnvSettings, countsGitHubReviews, isDefaultCategories } from './categories'
 import { type AccessEffect, type AccessOutcome, classifyAccess, isJobStartLine } from './diff'
 import { enforcementRefusal } from './enforcement'
+import { startedForRequester } from './human'
 import type { ImportGitHubReviews } from './plans/github'
 import { activeCoverage } from './plans/parked'
 import { AppliedMigrationsChanged, ContractMissing, readAccessSnapshot, readLockfile, snapshotReads, SnapshotRefused } from './read'
 import { FrameworkReleaseRefused } from './readers'
+import { parseDeployRequest } from './request'
 import {
 	type AccessSnapshot,
 	type ActiveSnapshot,
@@ -333,11 +335,18 @@ export async function publishRunSnapshot(
 			&& !approved
 		) {
 			// Each park waits afresh: a run classified again with other digests is a new item for the person (ADR-0050 §4).
-			const park: { readonly reason: 'requested' | null; readonly ttlSeconds: number } = {
+			const park: { readonly reason: 'requested' | null; readonly ttlSeconds: number; readonly requestJson?: string } = {
 				reason: requested ? 'requested' : null,
 				ttlSeconds: appEnvSettings(appEnv).requestTtlHours * 3600,
+				...(startedForRequester(run) && run.request_json !== null
+					? { requestJson: JSON.stringify({ ...parseDeployRequest(run.request_json), parkedWith: deployedWith(input.app, appEnv) }) }
+					: {}),
 			}
 			await invocation.write((fence) => runs.parkRunForApproval(run.id, serialized, park, fence))
+			const earlier = run.approval_json === null ? undefined : parseApproval(run.approval_json).deployedWith
+			if (earlier !== undefined && earlier !== deployedWith(input.app, appEnv)) {
+				input.log('access: the registration or the protection changed since this deploy was approved, so it waits again')
+			}
 			input.log(
 				requested
 					? `access: an agent or a key asked for this deploy; waiting for a person with access.approve to approve it on \`${appEnv.env}\``

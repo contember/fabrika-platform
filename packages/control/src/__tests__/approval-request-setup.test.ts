@@ -411,6 +411,7 @@ for (const backend of backends) {
 				await change(w)
 				expect(await deploy(w, w.queued[0] ?? '')).toMatchObject({ status: 'awaiting_approval' })
 				expect(w.deploys).toBe(0)
+				expect([...w.logs.values()].join('')).toContain('the registration or the protection changed since this deploy was approved')
 				await opened?.close()
 				opened = null
 			}
@@ -441,6 +442,38 @@ for (const backend of backends) {
 			expect(await deploy(w, run?.id ?? '')).toMatchObject({ status: 'awaiting_approval' })
 			expect((await call(w, SECOND_ADMIN, 'approvals.complete', decision)).status).toBe(200)
 			expect(await deploy(w, run?.id ?? '')).toMatchObject({ status: 'succeeded' })
+		})
+
+		test('a registration or a protection changed while its parked deploy waits can no longer be approved, only refused', async () => {
+			const two = { ...STRICT_SETTINGS, approvers: { ...STRICT_SETTINGS.approvers, 'deploy-request': 2 as const } }
+			const changes: readonly ((w: World) => Promise<unknown>)[] = [
+				(w) => w.repositories.registry.updateApp('notes', { buildCmd: 'bun run other' }),
+				(w) => fixtureProtect(w.repositories.registry, w.locks, { appId: 'notes', env: 'prod' }, true, Date.now, storedPolicy(STRICT_POLICY)),
+			]
+			for (const [settings, change] of [STRICT_SETTINGS, two].flatMap((settings) => changes.map((change) => [settings, change] as const))) {
+				const w = await world()
+				await keepProtection(w, STRICT_POLICY, settings)
+				const request = await ask(w)
+				await approve(w, ADMIN, request)
+				if (settings === two) await approve(w, SECOND_ADMIN, request)
+				w.contract = WIDER(w.contract)
+				const run = await deploy(w, w.queued[0] ?? '')
+				expect(run?.status).toBe('awaiting_approval')
+				const { candidateDigest, baselineDigest } = z.object({ candidateDigest: z.string(), baselineDigest: z.string() })
+					.parse((await call(w, ADMIN, 'approvals.get', { runId: run?.id ?? '' })).result)
+				const decision = { runId: run?.id ?? '', candidateDigest, baselineDigest }
+				// The first of two approved what stood before the change; the second may not complete it with what stands now.
+				if (settings === two) expect((await call(w, ADMIN, 'approvals.complete', { ...decision, decision: 'approve' })).status).toBe(200)
+				await change(w)
+				const refused = await call(w, SECOND_ADMIN, 'approvals.complete', { ...decision, decision: 'approve' })
+				expect(refused.status).toBe(409)
+				expect(refused.error?.message).toContain('changed since this run began to wait')
+				expect((await w.repositories.runs.getRun(decision.runId))?.status).toBe('awaiting_approval')
+				expect((await call(w, SECOND_ADMIN, 'approvals.complete', { ...decision, decision: 'reject' })).status).toBe(200)
+				expect(w.deploys).toBe(0)
+				await opened?.close()
+				opened = null
+			}
 		})
 
 		test('a registration changed while the steps run stops the deploy', async () => {
@@ -564,6 +597,7 @@ for (const backend of backends) {
 			const shown = await read(w, { id: 'p-ada', console: true, grants }, id)
 			expect(shown.decideRefusal).toContain(CONTROL_ACTIONS.ACCESS_APPROVE)
 			expect(shown.approveRefusal).toBeUndefined()
+			expect(JSON.stringify(shown)).not.toContain('you may refuse')
 			const approves = shown.description.steps.at(-1)?.facts.find(({ label }) => label === 'What you approve')?.value.text
 			expect(approves).toBeDefined()
 			expect(approves).not.toContain('protected')

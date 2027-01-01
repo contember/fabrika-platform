@@ -179,6 +179,30 @@ export async function executeRegistration(
 	}
 }
 
+/** Whether the rows are the registration this request makes, field by field. */
+export async function isRegisteredAs(
+	c: RequestKindContext,
+	input: RegistrationInput,
+	before: z.infer<typeof newRegistration>,
+	app: AppRow,
+	appEnv: AppEnvRow,
+): Promise<boolean> {
+	if (c.provider === undefined) return false
+	return app.repo_url === before.source.repoUrl
+		&& app.default_branch === before.source.defaultBranch
+		&& app.github_connection_id === before.source.githubConnectionId
+		&& app.github_installation_id === before.source.githubInstallationId
+		&& (app.worker_dir ?? null) === (input.workerDir ?? null)
+		&& (app.build_cmd ?? null) === (input.buildCmd ?? null)
+		&& (app.config_path ?? null) === (input.configPath ?? null)
+		&& appEnv.domain === (input.domain ?? null)
+		&& appEnv.trigger_ref === triggerRefInput(input.triggerRef)
+		&& appEnv.public_origin === canonicalOrigin(input.publicOrigin, null)
+		&& appEnv.namespace_id === (input.namespaceId ?? null)
+		&& JSON.stringify(appEnvCrossOrigins(appEnv)) === JSON.stringify(input.crossOrigins ?? [])
+		&& await storesEnvelopesOf(c.repositories, c.provider, app, appEnv, input)
+}
+
 /**
  * The application's id is unique, so what stands under it is this registration or another that came first. A failed
  * preparation takes its rows back; one cut off in the middle leaves them as they were asked.
@@ -198,20 +222,9 @@ export async function followRegistration(
 	}
 	if (app === null || appEnv === null || 'exists' in before) return observed(false, null)
 	if (c.provider === undefined) return { state: 'unknown' }
-	const registered = app.repo_url === before.source.repoUrl
-		&& app.default_branch === before.source.defaultBranch
-		&& app.github_connection_id === before.source.githubConnectionId
-		&& app.github_installation_id === before.source.githubInstallationId
-		&& (app.worker_dir ?? null) === (input.workerDir ?? null)
-		&& (app.build_cmd ?? null) === (input.buildCmd ?? null)
-		&& (app.config_path ?? null) === (input.configPath ?? null)
-		&& appEnv.domain === (input.domain ?? null)
-		&& appEnv.trigger_ref === triggerRefInput(input.triggerRef)
-		&& appEnv.public_origin === canonicalOrigin(input.publicOrigin, null)
-		&& appEnv.namespace_id === (input.namespaceId ?? null)
-		&& JSON.stringify(appEnvCrossOrigins(appEnv)) === JSON.stringify(input.crossOrigins ?? [])
-		&& await storesEnvelopesOf(c.repositories, c.provider, app, appEnv, input)
-	if (!registered) return { state: 'failed', error: `another registration of ${input.id} came first; this one is not in effect` }
+	if (!(await isRegisteredAs(c, input, before, app, appEnv))) {
+		return { state: 'failed', error: `another registration of ${input.id} came first; this one is not in effect` }
+	}
 	if (awaitsPreparation(c.provider, appEnv, input)) {
 		return {
 			state: 'failed',

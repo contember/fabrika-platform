@@ -35,6 +35,7 @@ import {
 	admitRegistration,
 	executeRegistration,
 	followRegistration,
+	isRegisteredAs,
 	newRegistration,
 	registrationBeforeOf,
 	registrationFacts,
@@ -286,9 +287,8 @@ async function carryOut(
 			) {
 				return { done: false, error: 'there is nothing to deploy to' }
 			}
-			// An application's own fields change without the lease: read after `app`, so a later change misses its digest.
-			const registered = await followRegistration(c, input.application, before)
-			if (registered.state !== 'executed') {
+			// An application's own fields change without the lease; the run is held to the digest of the rows compared here.
+			if (!(await isRegisteredAs(c, input.application, before, app, appEnv))) {
 				return { done: false, error: 'the registration is no longer the one this request made' }
 			}
 			const { candidateDigest, baselineDigest, message } = before.deploy
@@ -505,7 +505,7 @@ function approvedByDeploy(known: z.infer<typeof newRegistration> | null): string
 		? 'this commit and the access below. The deploy waits for another approval if the commit reads differently when it publishes, or if the '
 			+ 'registration or the protection changed by then, unless a person took the protection off'
 		: 'this commit and the access below. The environment is not protected, so no deploy waits for an approval: this one publishes what the commit '
-			+ 'reads as when it deploys, and so does every later one'
+			+ 'reads as when it deploys, built as the application is registered by then, and so does every later one'
 }
 
 function describeMissing(input: SetupInput, before: SetupBefore | null): ApprovalRequestStep['facts'] {

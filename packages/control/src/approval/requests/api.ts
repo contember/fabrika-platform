@@ -526,9 +526,15 @@ async function approverRefusal(
 	}; another person decides it`
 }
 
-/** What the page says to a person who may neither approve nor refuse the request. */
-function decideRefusal(kind: RequestKind | undefined, row: ApprovalRequestRow): string {
-	const right = kind?.approverMayDecide === undefined
+/** Why the person may neither approve nor refuse the request, as the page says it, or null for one who may. */
+async function decideRefusal(c: ApprovalRequestReadContext, kind: RequestKind, row: ApprovalRequestRow): Promise<string | null> {
+	try {
+		if (await mayDecide(c, row)) return null
+	} catch (cause) {
+		if (cause instanceof IamUnreachableError) return 'Control cannot reach IAM to ask whether you may; try again in a moment'
+		throw cause
+	}
+	const right = kind.approverMayDecide === undefined
 		? `do not hold ${CONTROL_ACTIONS.ACCESS_APPROVE} at ${
 			row.env === ALL_ENVIRONMENTS ? `every protected environment of ${row.app_id}` : `${row.app_id}@${row.env}`
 		}`
@@ -603,8 +609,9 @@ function describe(
 	}
 	if (full || kind === undefined) return description
 	const hidden = kind.approverMayDecide === undefined
-		? `you do not hold ${carriedOutWith(kind)}, so what it acts on now, its value and any fingerprint are not shown to you; `
-			+ 'you may refuse it, and approving it takes that right'
+		? `you do not hold ${
+			carriedOutWith(kind)
+		}, so what it acts on now, its value and any fingerprint are not shown to you; approving it takes that right`
 		: 'what it acts on now is shown only to a person who may decide it'
 	return { ...description, facts: [...description.facts, { label: 'Not shown', value: { text: hidden, agent: false } }] }
 }
@@ -648,8 +655,8 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	const delivery = row.state === 'executed' ? await deliveryOf(c, row) : null
 	const raw = full && typeof action !== 'string' ? action.raw() : null
 	const decidesHere = row.state === 'pending' && kind !== undefined && typeof action !== 'string' && isConsolePerson(c.auth, c.admission)
-	const decider = decidesHere ? await mayDecide(c, row).then((may) => ({ may })).catch(unlessIamUnreachable) : false
-	const refusal = decidesHere && decider !== false && decider.may ? await approverRefusal(c, kind, action, row).catch(unlessIamUnreachable) : null
+	const undecidable = decidesHere ? await decideRefusal(c, kind, row) : null
+	const refusal = decidesHere && undecidable === null ? await approverRefusal(c, kind, action, row).catch(unlessIamUnreachable) : null
 	const rawShown = raw !== null && isConsolePerson(c.auth, c.admission) && (await mayDecide(c, row).catch(unlessIamUnreachable))
 	return {
 		id: row.id,
@@ -671,7 +678,7 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 			? (description ?? undescribed(row, full))
 			: { ...description, facts: [...description.facts, reached] },
 		described: description !== null,
-		...(decider === false || decider.may ? {} : { decideRefusal: decideRefusal(kind, row) }),
+		...(undecidable === null ? {} : { decideRefusal: undecidable }),
 		...(refusal === null || refusal === false ? {} : { approveRefusal: refusal }),
 		...(target === null ? {} : { target }),
 		inputDigest: row.input_digest,
