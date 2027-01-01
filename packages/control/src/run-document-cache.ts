@@ -2,7 +2,7 @@
 
 import type { RunDocumentCache } from './db'
 
-/** What one isolate keeps, of the 128 MB it may use. A document holds at most 2,000,000 bytes. */
+/** What one isolate keeps, at most two bytes each, of the 128 MB it may use. A document holds at most 2,000,000 bytes. */
 export const ISOLATE_DOCUMENT_CHARS = 8_000_000
 
 /** Documents in memory, up to `maxChars` in all; the one read longest ago goes first. */
@@ -21,7 +21,10 @@ export class MemoryDocuments implements RunDocumentCache {
 	}
 
 	put(hex: string, text: string): Promise<void> {
-		if (this.#texts.has(hex) || text.length > this.maxChars) return Promise.resolve()
+		// Replaces what is held: the data center's copy is checked only after it was put here.
+		this.#chars -= this.#texts.get(hex)?.length ?? 0
+		this.#texts.delete(hex)
+		if (text.length > this.maxChars) return Promise.resolve()
 		this.#texts.set(hex, text)
 		this.#chars += text.length
 		for (const [oldest, { length }] of this.#texts) {

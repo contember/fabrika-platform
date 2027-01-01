@@ -23,6 +23,7 @@ import {
 	recoverRunOnRunner,
 	startRunOnRunner,
 	type WorkerBindings,
+	workerRunDocumentCache,
 } from '../platform-cf'
 import { buildRunDeps } from '../services'
 import { createHarness } from './helpers/harness'
@@ -307,6 +308,26 @@ describe("the installation's deploy settings", () => {
 })
 
 describe('the data jurisdiction the deploy baked in', () => {
+	test("keeps a run's documents out of the data center's cache, which no jurisdiction holds", async () => {
+		const opened: string[] = []
+		const storage = {
+			open: (name: string) => {
+				opened.push(name)
+				return Promise.resolve({ match: () => Promise.resolve(undefined), put: () => Promise.resolve() })
+			},
+		}
+		const bindings = { FABRIKA_CONTROL_VAULT_KEY: 'vault-key' }
+		const use = async (cache: ReturnType<typeof workerRunDocumentCache>, hex: string): Promise<void> => {
+			await cache.get(hex)
+			await cache.put(hex, 'text')
+		}
+		await use(workerRunDocumentCache(bindings, () => {}, storage, '{"jurisdiction":"eu"}'), 'stated')
+		await use(workerRunDocumentCache({}, () => {}, storage, undefined), 'without a vault key')
+		expect(opened).toEqual([])
+		await use(workerRunDocumentCache(bindings, () => {}, storage, undefined), 'unstated')
+		expect(opened).toEqual(['fabrika-run-documents', 'fabrika-run-documents'])
+	})
+
 	test('reaches the provider with its exceptions; none is a Control that never heard of one, and null an ended one', () => {
 		const harness = createHarness()
 		try {

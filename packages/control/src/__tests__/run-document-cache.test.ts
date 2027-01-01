@@ -63,6 +63,7 @@ describe('the cache of run documents', () => {
 		store.objects.set(`access/${sha256Hex(other)}.json`, other)
 		await cache.put(sha256Hex(other), 'something else')
 		expect(await runs.document(`sha256:${sha256Hex(other)}`)).toBe(other)
+		expect(await cache.get(sha256Hex(other))).toBe(other)
 	})
 
 	test('an object that does not match its digest is refused and never kept', async () => {

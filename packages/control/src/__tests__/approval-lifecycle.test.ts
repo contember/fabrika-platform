@@ -2636,8 +2636,13 @@ describe('a large application on D1', () => {
 		w.files = DELETES_NOTES
 		const { runId } = await deploy(w, 'prod')
 		await getApprovalUseCase(approvals(w, auth()), runId)
-		// Held: the objects are gone and the approver still reads the page.
-		for (const hex of new Set(cache.asked)) await documents.delete(`access/${hex}.json`)
+		// Held: the objects of both documents are gone and the approver still reads the page.
+		const { snapshot_json, classification_json } = await run(w, runId)
+		for (const reference of [snapshot_json, classification_json]) {
+			const hex = (reference ?? '').slice('sha256:'.length)
+			expect(cache.asked).toContain(hex)
+			await documents.delete(`access/${hex}.json`)
+		}
 		expect((await getApprovalUseCase(approvals(w, auth()), runId)).changes.map((change) => change.line)).toContain(DELETES_NOTES_LINE)
 
 		cache.asked.length = 0

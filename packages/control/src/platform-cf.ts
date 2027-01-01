@@ -193,11 +193,16 @@ export function controlEnv(bindings: WorkerBindings, waitUntil: Env['WAIT_UNTIL'
  * out where the installation states a data jurisdiction, which nothing holds that cache to (ADR-0113), and without the
  * vault key, which its addresses are derived from.
  */
-function workerRunDocumentCache(bindings: WorkerBindings, waitUntil: Env['WAIT_UNTIL']): RunDocumentCache {
+export function workerRunDocumentCache(
+	bindings: Pick<WorkerBindings, 'FABRIKA_CONTROL_VAULT_KEY'>,
+	waitUntil: Env['WAIT_UNTIL'],
+	storage: { open(name: string): Promise<Pick<Cache, 'match' | 'put'>> } | undefined = typeof caches === 'undefined' ? undefined : caches,
+	dataJurisdiction: string | undefined = bakedDataJurisdiction(),
+): RunDocumentCache {
 	const key = bindings.FABRIKA_CONTROL_VAULT_KEY
-	const shared = typeof caches === 'undefined' || key === undefined || bakedDataJurisdiction() !== undefined
+	const shared = storage === undefined || key === undefined || dataJurisdiction !== undefined
 		? null
-		: dataCenterDocuments(() => caches.open('fabrika-run-documents'), key, waitUntil)
+		: dataCenterDocuments(() => storage.open('fabrika-run-documents'), key, waitUntil)
 	return layeredDocuments(isolateDocuments, shared)
 }
 
