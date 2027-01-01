@@ -2023,7 +2023,7 @@ async function applyNarrowing(
 			return
 		}
 		await write(access.schema, 'the roles of the first version')
-		await log(['access: IAM took the roles of this version before it is published, since people were given roles ahead of a first deploy'])
+		await log(['access: IAM took the roles of this version before it is published, since a setup request wrote roles ahead of a first deploy'])
 		return
 	}
 	// A grant `takeDirectHolds` could not take would count again under a schema that no longer holds its action so.

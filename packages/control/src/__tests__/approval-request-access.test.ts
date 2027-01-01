@@ -19,6 +19,7 @@ import {
 	createApprovalRequestUseCase,
 	decideApprovalRequestUseCase,
 	getApprovalRequestUseCase,
+	toApprovalRequestDto,
 } from '../approval/requests/api'
 import { sweepApprovalRequests } from '../approval/requests/execute'
 import { consoleIamApprover, iamGrantsReader } from '../approval/requests/iam'
@@ -107,7 +108,6 @@ for (const backend of iamAndControl) {
 			})
 			const iamGrants = iamGrantsReader(iamAdmin)
 			const state = {
-				onSchemaWrite: (): Promise<unknown> => Promise.resolve(),
 				writesBeforeDeploy: 0,
 				contract: CONTRACT,
 				queued: new Array<string>(),
@@ -126,7 +126,6 @@ for (const backend of iamAndControl) {
 					)
 					if (!response.ok) throw new ReconcileSchemaError(`schema: ${await response.text()}`, response.status)
 					state.schemaWrites.push(schema.roles?.['staff']?.permissions ?? [])
-					await state.onSchemaWrite()
 				},
 			}
 			const provider: ControlProvider = {
@@ -352,8 +351,17 @@ for (const backend of iamAndControl) {
 		test('what IAM holds of a person changed while the steps before ran gives nobody a role, and deploys nothing', async () => {
 			const w = await world()
 			const request = await w.ask(GRANTS)
-			w.state.onSchemaWrite = () => w.iamAdmin.principals.update({ principalId: w.cy.id, disabled: true })
-			const decided = await w.decide(request.id, w.ada)
+			const ada = await w.person(w.ada)
+			const registry = new Proxy(w.db.registry, {
+				get: (target, name, receiver) =>
+					name === 'createApp'
+						? async (input: Parameters<typeof target.createApp>[0]) => {
+							await w.iamAdmin.principals.update({ principalId: w.cy.id, disabled: true })
+							return target.createApp(input)
+						}
+						: Reflect.get(target, name, receiver),
+			})
+			const decided = await w.decide(request.id, w.ada, { ...ada, repositories: { ...w.db, registry } })
 			expect(decided.state).toBe('failed')
 			expect(stepsSchema.parse(decided.result).steps).toEqual([
 				{ step: 'register', outcome: 'done' },
@@ -361,7 +369,19 @@ for (const backend of iamAndControl) {
 				{ step: 'deploy', outcome: 'not-started' },
 			])
 			expect(await w.rolesAt(w.cy)).toEqual([])
-			expect(w.state.queued).toEqual([])
+			expect(w.state).toMatchObject({ queued: [], schemaWrites: [] })
+			// A Control that cannot read the input tells the reason to nobody, whatever they may do in Control.
+			const everything = { ...w.agent, auth: { ...w.agent.auth, can: () => true } }
+			const reason = 'what IAM holds of the people'
+			expect((await getApprovalRequestUseCase(ada, request.id)).error).toContain(reason)
+			for (const reader of [everything, await w.person(w.eve)]) {
+				expect((await getApprovalRequestUseCase(reader, request.id)).error).not.toContain(reason)
+			}
+			const row = await w.db.approvalRequests.get(request.id)
+			if (row === null) throw new Error('no request')
+			for (const unread of [{ ...row, input_json: '{}' }, { ...row, kind: 'later' }]) {
+				expect((await toApprovalRequestDto(everything, unread)).error).not.toContain(reason)
+			}
 		})
 
 		test("a change of the person's access, or of a role, since it was asked closes it with nothing done", async () => {

@@ -178,7 +178,7 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 * `IamUnreachableError` when it asks IAM and IAM cannot say.
 	 */
 	readonly refuseApprover?: (approver: RequestApprover, input: Input) => string | null | Promise<string | null>
-	/** Set when the before-state is shown only to one `refuseApprover` admits, not to everyone who holds the actions. */
+	/** Set when the before-state is shown only to one `refuseApprover` admits, its own requester included, not to everyone who holds the actions. */
 	readonly shownToApprover?: true
 	/**
 	 * Whether a person may decide it. Absent: `access.approve` at the coordinates, Control's own kinds. An IAM kind names

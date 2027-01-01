@@ -121,7 +121,7 @@ deadline, one decision.
   The page shows that access in the components of the approval page, every closer-review line open.
 - On approval, Control creates the run with the approval for exactly these two digests (`runs.approval_json`).
   Publication compares them (`approves`, `approval/publish.ts`). If they differ, the run parks on a protected environment whatever its modes:
-  the person is asked again, and nothing unseen is published. If the registration or the protection changed since, the
+  the person is asked again, and nothing unseen is published. If the registration, the protection or the published access changed since, the
   run fails there, and the commit is deployed again as any other. An unprotected environment deploys without an approval, as it does for any deploy, and the page
   says so.
 - So a run that waits has the registration and the protection the request was approved with. Once either changes, it can
@@ -160,7 +160,7 @@ deploy succeeds. The page says this. What IAM does with them, pinned by tests (`
   grant would become a second request that they may not approve. Such a request is refused when asked, naming the mode.
 
 A person is named by their address, since IAM's ids are not the requester's to know. Whether IAM knows the address is
-told only to a person who may approve the request, on the page; approving such a request fails before its first step,
+told only to a person who administers the application in IAM and may carry the request out, on the page; approving such a request fails before its first step,
 with nothing done. The requester never reads the reason. That the access step failed, or that it was done, they do read,
 as of every step: it takes a person's approval each time. A role the commit's contract does not declare is refused when
 asked, in the same sentence as a commit that cannot be read.

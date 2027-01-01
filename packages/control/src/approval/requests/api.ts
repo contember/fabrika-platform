@@ -668,7 +668,11 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	// it too.
 	const permitted = requester !== undefined && (await mayExecute(approverOf(c), requester, coordinates).catch(unlessIamUnreachable))
 	// Why one who holds the actions is still not shown it, where the kind keeps it to those who may approve it.
-	const unshown = permitted && kind?.shownToApprover === true && typeof action !== 'string' ? await saidRefusal(c, kind, action, row) : null
+	const unshown = !permitted || kind?.shownToApprover !== true
+		? null
+		: typeof action === 'string'
+		? 'this Control cannot read what it asks for'
+		: await saidRefusal(c, kind, action, row)
 	const full = permitted && unshown === null
 	const result = full || (requester !== undefined && holdsKindAction(c.auth, requester, coordinates)) ? storedResult(row.result_json) : undefined
 	const description = describe(c, row, kind, full, unshown)
@@ -720,7 +724,9 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 		updatedAt: row.updated_at,
 		...(row.operation_id === null ? {} : { operationId: row.operation_id }),
 		...(result === undefined ? {} : { result }),
-		...(row.error === null ? {} : { error: kind?.carriedOutBy === undefined || full || row.state !== 'failed' ? row.error : FAILED_UNSEEN }),
+		...(row.error === null
+			? {}
+			: { error: (kind !== undefined && kind.carriedOutBy === undefined) || full || row.state !== 'failed' ? row.error : FAILED_UNSEEN }),
 		...(delivery === null ? {} : { delivery }),
 		...(raw === null || !rawShown ? {} : { raw: { label: raw.label, bytes: new TextEncoder().encode(raw.text).length } }),
 	}

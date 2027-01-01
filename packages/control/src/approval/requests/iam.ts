@@ -17,6 +17,7 @@ import {
 } from '@fabrika/iam-contract'
 import type { HttpService } from '@fabrika/platform'
 import { z } from 'zod'
+import { fail } from '../../api/domain'
 import { consoleIamClients } from '../console-iam'
 
 /** A grant a principal holds at one application, as a request binds it. */
@@ -87,7 +88,7 @@ export interface IamGrantsReader {
 	openGrantRequests(app: string): Promise<readonly OpenGrantRequest[]>
 }
 
-/** An address is searched for whole, so more pages of people whose addresses contain it are not followed. */
+/** IAM searches addresses and labels for the whole address, so a person is on the first page; past these it is an error. */
 const MAX_PERSON_PAGES = 10
 const NO_PRINCIPAL = 'nobody'
 
@@ -119,7 +120,8 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 			const mailbox = normalizeEmailIdentity(email)
 			let before: string | null = null
 			let found: z.infer<typeof personListSchema>['items'][number] | undefined
-			for (let pages = 0; pages < MAX_PERSON_PAGES && found === undefined; pages++) {
+			for (let pages = 0; found === undefined; pages++) {
+				if (pages === MAX_PERSON_PAGES) fail(503, 'Control cannot find a person in IAM by this address: too many others contain it')
 				const page: z.infer<typeof personListSchema> = personListSchema.parse(
 					await client.principals.list({ type: 'user', q: mailbox, ...(before === null ? {} : { before }) }),
 				)

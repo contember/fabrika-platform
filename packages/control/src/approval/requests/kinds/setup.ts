@@ -343,14 +343,15 @@ async function carryOut(
 			}
 			// Checked again although the before-state was: this read, and no other, is what IAM is given.
 			if (snapshotDigest(candidate) !== deploy.candidateDigest) return { done: false, error: 'the commit reads differently than when it was approved' }
-			const refused = await writeFirstSchema(c, execution, { appId, env }, candidate)
-			if (refused !== null) return { done: false, error: refused, set: [] }
 			const app = appEnvironmentId(appId, env)
-			// The steps before took their time, and nothing holds IAM's people still meanwhile.
+			// The steps before took their time, and nothing holds IAM's people still meanwhile. Before the schema,
+			// whose write may itself take an action from a grant.
 			const now = await accessBeforeOf(c, app, grantsOf(input), access.map(({ role }) => role))
 			if (canonicalJson(now) !== canonicalJson(access)) {
 				return { done: false, error: 'what IAM holds of the people changed since it was approved, so nobody gained a role', set: [] }
 			}
+			const refused = await writeFirstSchema(c, execution, { appId, env }, candidate)
+			if (refused !== null) return { done: false, error: refused, set: [] }
 			return writeEach(grantsOf(input).map((grant, index) => ({ name: grantName(grant), grant, bound: access[index] })), async ({ grant, bound }) => {
 				if (bound === undefined) fail(409, 'the grant has no before-state')
 				await giveRole(c, execution, app, grant, bound)
