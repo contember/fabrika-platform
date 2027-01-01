@@ -5,7 +5,7 @@ import type {
 	OperationsSourceHealthDto,
 } from '@fabrika/operations-contract/operator-api'
 import { uuidv7 } from '@fabrika/platform'
-import type { HealthCheckRow } from '../health-repository.js'
+import type { HealthCheckOverview, SourceHealthOverview } from '../health-repository.js'
 import { visibleHealthState } from '../health.js'
 import type { SourceRow } from '../repositories.js'
 import { authorizedSources, visibleSource } from './access.js'
@@ -14,16 +14,18 @@ import { notFoundError } from './errors.js'
 import { sourceDto } from './sources.js'
 import { now, numeric } from './values.js'
 
+/** How many observations of a check the console shows. */
+const HISTORY_LENGTH = 20
+
 export async function healthOverview(options: OperationsOperatorOptions): Promise<OperationsHealthResponseDto> {
 	const sources = await authorizedSources(options, 'operations.read')
-	return {
-		sources: await Promise.all(sources.map((source) => healthForSource(source, options))),
-	}
+	const overviews = await options.health.overview(sources.map((source) => source.id), HISTORY_LENGTH)
+	return { sources: sources.map((source) => sourceHealthDto(source, overviews.get(source.id), options)) }
 }
 
 export async function sourceHealth(sourceId: string, options: OperationsOperatorOptions): Promise<OperationsSourceHealthDto> {
 	const source = await visibleSource(sourceId, 'operations.read', options)
-	return healthForSource(source, options)
+	return sourceHealthDto(source, (await options.health.overview([source.id], HISTORY_LENGTH)).get(source.id), options)
 }
 
 export async function createHealthCheck(
@@ -61,21 +63,19 @@ export async function deleteHealthCheck(sourceId: string, checkId: string, optio
 	return null
 }
 
-async function healthForSource(source: SourceRow, options: OperationsOperatorOptions): Promise<OperationsSourceHealthDto> {
-	const checks = await options.health.listChecks(source.id)
-	const telemetryState = await options.health.getTelemetryState(source.id)
+function sourceHealthDto(
+	source: SourceRow,
+	overview: SourceHealthOverview | undefined,
+	options: OperationsOperatorOptions,
+): OperationsSourceHealthDto {
 	return {
 		source: sourceDto(source),
-		httpChecks: await Promise.all(checks.map((check) => healthCheckDto(check, options))),
-		telemetryState: telemetryState ?? 'unavailable',
+		httpChecks: (overview?.checks ?? []).map((check) => healthCheckDto(check, options)),
+		telemetryState: overview?.telemetryState ?? 'unavailable',
 	}
 }
 
-async function healthCheckDto(check: HealthCheckRow, options: OperationsOperatorOptions): Promise<OperationsHealthCheckDto> {
-	const [current, history] = await Promise.all([
-		options.health.getCurrent(check.id),
-		options.health.history(check.id, 20),
-	])
+function healthCheckDto({ check, current, history }: HealthCheckOverview, options: OperationsOperatorOptions): OperationsHealthCheckDto {
 	const currentDto = current === null
 		? null
 		: {

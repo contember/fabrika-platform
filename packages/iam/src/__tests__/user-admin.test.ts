@@ -4,11 +4,11 @@
 
 import type { AppSchema } from '@fabrika/auth-core'
 import { IAM_APP_ID, IAM_APP_SCHEMA, USER_ADMIN_ROLE } from '@fabrika/iam-contract'
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import type { AdminContext } from '../admin/context'
 import { adminUseCases } from '../admin/handlers'
 import { adminRpcRouter } from '../admin/rpc'
-import { administrationOf } from '../admin/user-admin'
+import { administrationOf, requireActableTarget } from '../admin/user-admin'
 import { issueSession } from '../auth/sessions'
 import { createPostgresIamRepositories, type IamRepositories, type PrincipalRow } from '../db'
 import { prop } from '../json'
@@ -130,6 +130,25 @@ function userAdministrationSuite(label: string, repositories: () => IamRepositor
 			const me = await consoleRpc(i.f, admin.id, 'me', null)
 			expect(me.status).toBe(200)
 			expect(prop(result(me.body), 'permissions')).toEqual([{ action: 'iam.users.manage', scope: null, source: 'grant' }])
+		})
+
+		test('an ended grant outside the scope protects nobody, and one the database returned as active does, whatever the clock says since', async () => {
+			const db = repositories()
+			const i = await installation(db)
+			const admin = await i.direct(await i.userAdmin([CRM]))
+			const target = await i.person('once-a-deployer')
+			const ended = Math.floor(Date.now() / 1000) - 60
+			await db.grants.createRoleGrantUnlessHeld({ principalId: target.id, app: CONSOLE_APP, roleKey: 'deployer', expiresAt: ended })
+			expect(await refusal(() => requireActableTarget(admin, target))).toBeNull()
+
+			const rows = await db.grants.listGrantsFor([target.id])
+			expect(rows.map((row) => row.expires_at)).toEqual([ended])
+			const active = spyOn(admin.services.repositories.grants, 'getActiveGrants').mockResolvedValue(rows)
+			try {
+				expect(await refusal(() => requireActableTarget(admin, target))).toMatchObject({ status: 403 })
+			} finally {
+				active.mockRestore()
+			}
 		})
 
 		test("grants any role, the app's own `admin` and inline permissions at an application, holding none of them", async () => {

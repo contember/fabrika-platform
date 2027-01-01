@@ -19,10 +19,12 @@ import type { IamAppContext } from '../app'
 import { contractGrantProblem } from '../contract-rules'
 import {
 	type AppMembersRow,
+	type AppSchemaRepository,
 	type AuditEventInput,
 	auditLabelOf,
 	type DelegatedAuthority,
 	ExternalGrantError,
+	prefetchedRepositories,
 	type PrincipalRow,
 	principalStatus,
 	type RequestClient,
@@ -30,7 +32,7 @@ import {
 } from '../db'
 import { appMemberPage } from '../membership'
 import { unixNow } from '../repositories/sql'
-import { authorityDeadline, type HeldEntry, resolveAuthorityAt } from '../resolve'
+import { authorityDeadline, type AuthorityServices, type HeldEntry, reachesCrossAppAuthority, resolveAuthorityAt } from '../resolve'
 import { BUILTIN_ROLES } from '../roles'
 import type { Services } from '../services'
 import { delegatedActions, parseStoredPermissions } from '../stored-permissions'
@@ -77,12 +79,18 @@ async function administrator(ctx: IamAppContext): Promise<PeopleAdministrator> {
 	return { services: ctx.services, principal, requestId: ctx.requestId, client: ctx.client, resolved: admin }
 }
 
+/** What `administeredApp` reads for `app`, or for every application that declares its people (null): one batch on D1. */
+async function peopleReads({ services, principal }: PeopleAdministrator, app: string | null): Promise<AuthorityServices> {
+	const snapshot = await services.repositories.mintReads.forAppPeople(principal.id, app, (at) => reachesCrossAppAuthority(services.config, at))
+	return { repositories: prefetchedRepositories(snapshot, services.repositories), config: services.config }
+}
+
 /** The application, when it declares its people and the administrator holds its `members.manage` globally there. */
-async function administeredApp(admin: PeopleAdministrator, app: string): Promise<AdministeredApp | null> {
-	const schemaRevision = await admin.services.repositories.appSchema.getSchemaRevision(app)
-	const people = await admin.services.repositories.appSchema.getAppMembers(app)
+async function administeredApp(admin: PeopleAdministrator, reads: AuthorityServices, app: string): Promise<AdministeredApp | null> {
+	const schemaRevision = await reads.repositories.appSchema.getSchemaRevision(app)
+	const people = await reads.repositories.appSchema.getAppMembers(app)
 	if (people === null) return null
-	const live = await resolveAuthorityAt(admin.services, admin.principal, app)
+	const live = await resolveAuthorityAt(reads, admin.principal, app)
 	const permissions = live.permissions
 	const authority = { administratorId: admin.principal.id, app, grantRevision: admin.principal.grant_revision, schemaRevision }
 	return permits(permissions, people.manage) ? { app, people, permissions, supports: live.supports, authority } : null
@@ -97,7 +105,7 @@ async function refuseIfStale(admin: PeopleAdministrator, administered: Administe
 
 /** One answer for an unknown application and one the caller does not administer, so neither is told apart. */
 async function requireAdministered(admin: PeopleAdministrator, app: string): Promise<AdministeredApp> {
-	return (await administeredApp(admin, app)) ?? fail(404, 'no application whose people you administer')
+	return (await administeredApp(admin, await peopleReads(admin, app), app)) ?? fail(404, 'no application whose people you administer')
 }
 
 /**
@@ -105,18 +113,21 @@ async function requireAdministered(admin: PeopleAdministrator, app: string): Pro
  * policy or a built-in), not a membership role, and granting nothing the administrator lacks globally there, but the
  * actions held through a relation only, which the role alone gives nobody (`delegatedActions`).
  */
-async function grantableRoles(admin: PeopleAdministrator, administered: AdministeredApp): Promise<RoleRow[]> {
-	const { appSchema } = admin.services.repositories
-	const roles = await appSchema.listRolesByOrigin(administered.app, 'app')
+async function grantableRoles(
+	administered: AdministeredApp,
+	appSchema: Pick<AppSchemaRepository, 'listRoles' | 'listRelationActions'>,
+): Promise<RoleRow[]> {
+	const roles = await appSchema.listRoles(administered.app)
 	const relationActions = await appSchema.listRelationActions(administered.app)
 	return roles.filter((role) =>
-		role.member_scope === null && !Object.hasOwn(BUILTIN_ROLES, role.role_key)
+		role.origin === 'app' && role.member_scope === null && !Object.hasOwn(BUILTIN_ROLES, role.role_key)
 		&& delegatedActions(role, relationActions).every((action) => permits(administered.permissions, action))
 	)
 }
 
+/** The role a change names, read live: a change that waits for approval has no revision guard at its write. */
 async function grantableRole(admin: PeopleAdministrator, administered: AdministeredApp, roleKey: string): Promise<RoleRow> {
-	const role = (await grantableRoles(admin, administered)).find((candidate) => candidate.role_key === roleKey)
+	const role = (await grantableRoles(administered, admin.services.repositories.appSchema)).find((candidate) => candidate.role_key === roleKey)
 	if (role === undefined) {
 		return fail(403, `'${roleKey}' is not a global role of the application whose every action you hold`)
 	}
@@ -143,14 +154,15 @@ function peopleEvent(
 export async function listAdministeredApps(ctx: IamAppContext): Promise<{ items: AdministeredAppDto[] }> {
 	const admin = await administrator(ctx)
 	const items: AdministeredAppDto[] = []
-	for (const row of await admin.services.repositories.appSchema.listAppMembers()) {
-		const administered = await administeredApp(admin, row.app)
+	const [declaring, reads] = await Promise.all([admin.services.repositories.appSchema.listAppMembers(), peopleReads(admin, null)])
+	for (const row of declaring) {
+		const administered = await administeredApp(admin, reads, row.app)
 		if (administered === null) continue
-		const presentation = await admin.services.repositories.appSchema.getPresentation(row.app)
+		const presentation = await reads.repositories.appSchema.getPresentation(row.app)
 		items.push({
 			app: row.app,
 			displayName: presentation?.display_name ?? null,
-			roles: (await grantableRoles(admin, administered)).map((role) => ({
+			roles: (await grantableRoles(administered, reads.repositories.appSchema)).map((role) => ({
 				key: role.role_key,
 				name: role.name,
 				permissions: parseStoredPermissions(role.permissions),

@@ -1,5 +1,5 @@
 import type { IssueStatus } from '@fabrika/operations-contract'
-import { ID_SET, idSet, type SqlDatabase, uuidv7 } from '@fabrika/platform'
+import { ID_SET, idSet, type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import type { ReleaseRow } from './artifacts.js'
 import type { IssueRow } from './issue-row.js'
 import { issueRow } from './issue-row.js'
@@ -83,38 +83,97 @@ export interface OperatorReleaseRow extends ReleaseRow {
 	regression_count: number | string
 }
 
+/** What narrows the issues of a page and its counts alike. */
+export interface OperatorIssueFilter {
+	sourceIds: readonly string[]
+	level?: string
+	since?: number
+	query?: string
+	assignee?: { kind: 'principal'; id: string } | { kind: 'none' }
+}
+
+export interface OperatorIssueListInput extends OperatorIssueFilter {
+	status?: IssueStatus
+	sort: OperatorIssueSort
+	after?: OperatorIssueCursor
+	limit: number
+}
+
+export interface OperatorIssueStatusCount {
+	status: IssueStatus
+	count: number
+}
+
+interface UnidentifiedIssueRow {
+	source_id: string
+	fingerprint: string
+}
+
+type ListedIssueRow = OperatorIssueRow & { part: 'issue' }
+
+/** A row of the batch behind `issuePage`, tagged with the statement it came from. */
+type IssuePagePart =
+	| (UnidentifiedIssueRow & { part: 'unidentified' })
+	| ListedIssueRow
+	| { part: 'count'; status: IssueStatus; count: number | string }
+
 export class OperatorRepository {
 	constructor(protected readonly db: SqlDatabase, protected readonly now: () => number = Date.now) {}
 
 	async ensureIssueIds(sourceIds: readonly string[]): Promise<void> {
 		if (sourceIds.length === 0) return
-		const { results } = await this.db
-			.prepare(`SELECT source_id, fingerprint FROM issues
+		const { results } = await this.unidentifiedStatement(sourceIds).all<UnidentifiedIssueRow>()
+		await this.assignIssueIds(results)
+	}
+
+	private unidentifiedStatement(sourceIds: readonly string[]): SqlStatement {
+		return this.db
+			.prepare(`SELECT 'unidentified' AS part, source_id, fingerprint FROM issues
 				WHERE id IS NULL AND source_id IN (${ID_SET})`)
 			.bind(idSet(sourceIds))
-			.all<{ source_id: string; fingerprint: string }>()
-		if (results.length === 0) return
+	}
+
+	private async assignIssueIds(rows: readonly UnidentifiedIssueRow[]): Promise<void> {
+		if (rows.length === 0) return
 		await this.db.batch(
-			results.map((row) =>
+			rows.map((row) =>
 				this.db.prepare('UPDATE issues SET id = ? WHERE source_id = ? AND fingerprint = ? AND id IS NULL')
 					.bind(uuidv7(this.now()), row.source_id, row.fingerprint)
 			),
 		)
 	}
 
-	async listIssues(input: {
-		sourceIds: readonly string[]
-		status?: IssueStatus
-		level?: string
-		since?: number
-		query?: string
-		assignee?: { kind: 'principal'; id: string } | { kind: 'none' }
-		sort: OperatorIssueSort
-		after?: OperatorIssueCursor
-		limit: number
-	}): Promise<IdentifiedOperatorIssueRow[]> {
+	/** `listIssues` and the `issueStatusCounts` of every status under the same filter: one batch. */
+	async issuePage(input: OperatorIssueListInput): Promise<{ issues: IdentifiedOperatorIssueRow[]; counts: OperatorIssueStatusCount[] }> {
+		if (input.sourceIds.length === 0) return { issues: [], counts: [] }
+		const read = async (): Promise<IssuePagePart[]> => {
+			const results = await this.db.batch<IssuePagePart>([
+				this.unidentifiedStatement(input.sourceIds),
+				this.listIssuesStatement(input),
+				this.issueStatusCountsStatement(input),
+			])
+			return results.flatMap((result) => result.results)
+		}
+		let parts = await read()
+		const unidentified = parts.filter((part) => part.part === 'unidentified')
+		if (unidentified.length > 0) {
+			await this.assignIssueIds(unidentified)
+			parts = await read()
+		}
+		return {
+			issues: parts.filter((part) => part.part === 'issue').map(listedIssueRow),
+			counts: parts.filter((part) => part.part === 'count').map(issueStatusCount),
+		}
+	}
+
+	async listIssues(input: OperatorIssueListInput): Promise<IdentifiedOperatorIssueRow[]> {
 		if (input.sourceIds.length === 0) return []
 		await this.ensureIssueIds(input.sourceIds)
+		const { results } = await this.listIssuesStatement(input).all<ListedIssueRow>()
+		return results.map(listedIssueRow)
+	}
+
+	private listIssuesStatement(input: OperatorIssueListInput): SqlStatement {
 		const conditions = [`issue.source_id IN (${ID_SET})`, 'issue.id IS NOT NULL', 'issue.merged_into IS NULL']
 		const values: SqlBindValue[] = []
 		const countConditions = [
@@ -155,8 +214,8 @@ export class OperatorRepository {
 			? ''
 			: `WHERE (ranked.${sortColumn} < ? OR (ranked.${sortColumn} = ? AND ranked.id < ?))`
 		if (input.after !== undefined) values.push(input.after.value, input.after.value, input.after.id)
-		const { results } = await this.db
-			.prepare(`SELECT ranked.* FROM (SELECT
+		return this.db
+			.prepare(`SELECT 'issue' AS part, ranked.* FROM (SELECT
 					issue.*,
 					source.app_id AS source_app_id,
 					source.environment AS source_environment,
@@ -176,8 +235,6 @@ export class OperatorRepository {
 				ORDER BY ranked.${sortColumn} DESC, ranked.id DESC
 				LIMIT ?`)
 			.bind(...values, input.limit)
-			.all<OperatorIssueRow>()
-		return results.map(operatorIssueRow)
 	}
 
 	async issueTrends(input: {
@@ -212,14 +269,13 @@ export class OperatorRepository {
 		}))
 	}
 
-	async issueStatusCounts(input: {
-		sourceIds: readonly string[]
-		level?: string
-		since?: number
-		query?: string
-		assignee?: { kind: 'principal'; id: string } | { kind: 'none' }
-	}): Promise<{ status: IssueStatus; count: number }[]> {
+	async issueStatusCounts(input: OperatorIssueFilter): Promise<OperatorIssueStatusCount[]> {
 		if (input.sourceIds.length === 0) return []
+		const { results } = await this.issueStatusCountsStatement(input).all<{ status: IssueStatus; count: number | string }>()
+		return results.map(issueStatusCount)
+	}
+
+	private issueStatusCountsStatement(input: OperatorIssueFilter): SqlStatement {
 		const conditions = [`source_id IN (${ID_SET})`, 'id IS NOT NULL', 'merged_into IS NULL']
 		const values: SqlBindValue[] = [idSet(input.sourceIds)]
 		if (input.level !== undefined) {
@@ -241,13 +297,11 @@ export class OperatorRepository {
 		} else if (input.assignee?.kind === 'none') {
 			conditions.push('assigned_to IS NULL')
 		}
-		const { results } = await this.db
-			.prepare(`SELECT status, COUNT(*) AS count FROM issues
+		return this.db
+			.prepare(`SELECT 'count' AS part, status, COUNT(*) AS count FROM issues
 				WHERE ${conditions.join(' AND ')}
 				GROUP BY status`)
 			.bind(...values)
-			.all<{ status: IssueStatus; count: number | string }>()
-		return results.map((row) => ({ status: row.status, count: number(row.count, 'issues.count') }))
 	}
 
 	/**
@@ -528,6 +582,14 @@ export class OperatorRepository {
 			JOIN sources source ON source.id = release.source_id
 			WHERE ${condition}`
 	}
+}
+
+function issueStatusCount(row: { status: IssueStatus; count: number | string }): OperatorIssueStatusCount {
+	return { status: row.status, count: number(row.count, 'issues.count') }
+}
+
+function listedIssueRow({ part: _part, ...row }: ListedIssueRow): IdentifiedOperatorIssueRow {
+	return operatorIssueRow(row)
 }
 
 function operatorIssueRow(row: OperatorIssueRow): IdentifiedOperatorIssueRow {

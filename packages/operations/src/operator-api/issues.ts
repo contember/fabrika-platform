@@ -35,27 +35,17 @@ export async function listIssues(queryInput: OperationsIssueQuery, options: Oper
 	if (queryInput.assignee === 'me') assignee = { kind: 'principal', id: options.auth.principal?.id ?? '' }
 	const limit = boundedLimit(queryInput.limit)
 	const sourceIds = sources.map((source) => source.id)
-	await options.repositories.operator.ensureIssueIds(sourceIds)
-	const [rows, counts] = await Promise.all([
-		options.repositories.operator.listIssues({
-			sourceIds,
-			...(status === undefined ? {} : { status }),
-			...(level === undefined ? {} : { level }),
-			...(since === undefined ? {} : { since }),
-			...(query ? { query } : {}),
-			...(assignee === undefined ? {} : { assignee }),
-			sort,
-			...(after === undefined ? {} : { after }),
-			limit: limit + 1,
-		}),
-		options.repositories.operator.issueStatusCounts({
-			sourceIds,
-			...(level === undefined ? {} : { level }),
-			...(since === undefined ? {} : { since }),
-			...(query ? { query } : {}),
-			...(assignee === undefined ? {} : { assignee }),
-		}),
-	])
+	const { issues: rows, counts } = await options.repositories.operator.issuePage({
+		sourceIds,
+		...(status === undefined ? {} : { status }),
+		...(level === undefined ? {} : { level }),
+		...(since === undefined ? {} : { since }),
+		...(query ? { query } : {}),
+		...(assignee === undefined ? {} : { assignee }),
+		sort,
+		...(after === undefined ? {} : { after }),
+		limit: limit + 1,
+	})
 	const hasMore = rows.length > limit
 	const page = hasMore ? rows.slice(0, limit) : rows
 	const trendRows = await options.repositories.operator.issueTrends({

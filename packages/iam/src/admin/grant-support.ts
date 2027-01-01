@@ -1,6 +1,6 @@
 import { isActionAllowed, isReservedScopeType, parseJsonStringArray, type RoleDef } from '@fabrika/auth-core'
 import { type CreateGrantRequest, type GrantDto, MAX_GRANT_SCOPE_VALUES } from '@fabrika/iam-contract'
-import { type GrantRow, type RoleRow } from '../db'
+import { type GrantRow, type ListedGrantRow, type RoleRow } from '../db'
 import { BUILTIN_ROLES, isKnownRole, makeRoleSource } from '../roles'
 import { type Services } from '../services'
 import { parseStoredPermissions } from '../stored-permissions'
@@ -14,12 +14,16 @@ export function rolePermissions(json: string): string[] {
 /**
  * Loads (and memoizes) an app's role_key set on demand so DTO mappers can flag
  * dangling role grants without re-querying per row. A grant/mapping with `app = null`
- * (cross-app) is checked against the built-ins only — there is no per-app row set.
+ * (cross-app) is checked against the built-ins only — there is no per-app row set. The `listed` rows already say
+ * whether their role is declared, so a page of them loads nothing.
  */
 export class RoleKnownCache {
 	private readonly perApp = new Map<string, Set<string>>()
+	private readonly listed: ReadonlyMap<string, boolean>
 
-	constructor(private readonly services: Services) {}
+	constructor(private readonly services: Services, listed: readonly ListedGrantRow[] = []) {
+		this.listed = new Map(listed.map((row) => [JSON.stringify([row.app, row.role_key]), row.role_declared === 1]))
+	}
 
 	private async appRoleKeys(app: string): Promise<Set<string>> {
 		const cached = this.perApp.get(app)
@@ -40,7 +44,7 @@ export class RoleKnownCache {
 		if (app === null) {
 			return false
 		}
-		return (await this.appRoleKeys(app)).has(roleKey)
+		return this.listed.get(JSON.stringify([app, roleKey])) ?? (await this.appRoleKeys(app)).has(roleKey)
 	}
 }
 
@@ -87,8 +91,9 @@ export async function toGrantDto(rows: readonly [GrantRow, ...GrantRow[]], roleC
 	}
 }
 
-/** Map grant rows to one DTO per grant, sharing one role-known cache (one query per app). */
-export async function toGrantDtos(rows: GrantRow[], services: Services, cache: RoleKnownCache = new RoleKnownCache(services)): Promise<GrantDto[]> {
+/** Map listed grant rows to one DTO per grant, without a read. */
+export async function toGrantDtos(rows: readonly ListedGrantRow[], services: Services): Promise<GrantDto[]> {
+	const cache = new RoleKnownCache(services, rows)
 	const out: GrantDto[] = []
 	for (const set of grantSets(rows)) {
 		const [first, ...rest] = set
@@ -98,13 +103,8 @@ export async function toGrantDtos(rows: GrantRow[], services: Services, cache: R
 }
 
 /** The label of each principal who granted one of `rows`; an author no longer known reads as its id. */
-export async function grantAuthorLabels(rows: GrantRow[], services: Services): Promise<Map<string, string>> {
-	const authors = [...new Set(rows.flatMap((row) => row.granted_by === null ? [] : [row.granted_by]))]
-	return new Map(
-		await Promise.all(
-			authors.map(async (author) => [author, (await services.repositories.principals.getPrincipalById(author))?.label ?? author] as const),
-		),
-	)
+export function grantAuthorLabels(rows: readonly ListedGrantRow[]): Map<string, string> {
+	return new Map(rows.flatMap((row) => row.granted_by === null ? [] : [[row.granted_by, row.granted_by_label ?? row.granted_by] as const]))
 }
 
 /** The set of app ids IAM knows about — the live registry derived from the schema tables. */

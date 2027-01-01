@@ -44,16 +44,18 @@ function toSessionDto(c: AdminContext, row: ListedSessionRow, now: number, princ
 
 /** Page by sign-in when requested, keeping all of that page's application sessions with their parent. */
 export async function listSessionsUseCase(c: AdminContext, input: ListSessionsInput): Promise<SessionList> {
-	const principal = await c.services.repositories.principals.getPrincipalById(input.principalId)
+	const limit = normalizeLimit(input.limit)
+	const [principal, rows] = await Promise.all([
+		c.services.repositories.principals.getPrincipalById(input.principalId),
+		c.services.repositories.sessions.listSessionsForPrincipal(input.principalId, {
+			...(input.before ? { before: input.before } : {}),
+			limit,
+			signInsOnly: input.signInsOnly,
+		}),
+	])
 	if (!principal) {
 		return fail(404, 'principal not found')
 	}
-	const limit = normalizeLimit(input.limit)
-	const rows = await c.services.repositories.sessions.listSessionsForPrincipal(input.principalId, {
-		...(input.before ? { before: input.before } : {}),
-		limit,
-		signInsOnly: input.signInsOnly,
-	})
 	const now = Math.floor(Date.now() / 1000)
 	const items = rows.map((row) => toSessionDto(c, row, now, principal))
 	const children = input.signInsOnly ? await c.services.repositories.sessions.listChildren(rows.map((row) => row.id)) : []

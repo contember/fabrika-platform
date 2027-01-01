@@ -49,7 +49,7 @@ import { MIGRATION_GUIDE } from '../approval/readers'
 import { type AccessSnapshot, approvedSnapshot, parseSnapshot, serializeSnapshot } from '../approval/snapshot'
 import { iamPasskeyStepUp } from '../approval/step-up'
 import { LIST_FAILED_CODE } from '../data-operations'
-import type { AppEnvRow, ControlRepositories, RunRow } from '../db'
+import type { AppEnvRow, ControlRepositories, RunDocumentCache, RunRow } from '../db'
 import { SourceDescriptorMismatch } from '../github/source/failure'
 import type { IamSchemaPort } from '../iam-schema'
 import { acquireLease, LEASE_TTL_MS, type LeaseFence, runLeaseKey } from '../lease'
@@ -57,6 +57,7 @@ import { type InstallationMail, NO_INSTALLATION_MAIL } from '../mail-transport'
 import { type MembershipKeyIssuer, VaultMembershipTransport } from '../membership-transport'
 import { VaultPlatformTransport } from '../platform-transport'
 import { type ProviderReconcileDeps, reconcileProviderRuns } from '../provider-reconcile'
+import { MemoryDocuments } from '../run-document-cache'
 import type { ControlJobMessage } from '../run-lifecycle'
 import { cancelDeploy, executeDeploy, executeDeployUnderLease, providerEnvironment, type RunDeps } from '../run-lifecycle'
 import { VaultSecretResolver } from '../secret-resolver'
@@ -99,8 +100,11 @@ interface World {
  * `documents` is the Worker's composition: a run's snapshot and classification are objects, and the harness's SQLite
  * refuses a `runs` row over D1's 2,000,000 bytes, as D1 does.
  */
-function world(options: { readonly documents?: BlobStore } = {}): World {
-	const { db, sqlite } = createHarness(undefined, options.documents === undefined ? {} : { runDocuments: options.documents })
+function world(options: { readonly documents?: BlobStore; readonly cache?: RunDocumentCache } = {}): World {
+	const { db, sqlite } = createHarness(undefined, {
+		...(options.documents === undefined ? {} : { runDocuments: options.documents }),
+		...(options.cache === undefined ? {} : { runDocumentCache: options.cache }),
+	})
 	if (options.documents !== undefined) withD1RunRowLimit(sqlite)
 	return { db, sqlite, deploys: [], republished: [], queued: [], logs: new Map(), contract: BASE, files: {}, passkeys: fakePasskeyIam(['p-ada']) }
 }
@@ -2613,6 +2617,45 @@ describe('a large application on D1', () => {
 		const reference = (await run(w, parked.runId)).classification_json ?? ''
 		await documents.put(`access/${reference.slice('sha256:'.length)}.json`, '{}')
 		expect(await status(getApprovalUseCase(approvals(w, auth()), parked.runId))).toBe(500)
+	})
+
+	/** A cache that records what it is asked. */
+	class WatchedCache extends MemoryDocuments {
+		readonly asked: string[] = []
+		override get(hex: string): Promise<string | null> {
+			this.asked.push(hex)
+			return super.get(hex)
+		}
+	}
+
+	test('a person without access gets nothing from a document the cache holds, and the cache is not asked', async () => {
+		const documents = new MemoryBlobs()
+		const cache = new WatchedCache(1_000_000)
+		const w = world({ documents, cache })
+		await seed(w)
+		w.files = DELETES_NOTES
+		const { runId } = await deploy(w, 'prod')
+		await getApprovalUseCase(approvals(w, auth()), runId)
+		// Held: the objects of both documents are gone and the approver still reads the page.
+		const { snapshot_json, classification_json } = await run(w, runId)
+		for (const reference of [snapshot_json, classification_json]) {
+			const hex = (reference ?? '').slice('sha256:'.length)
+			expect(cache.asked).toContain(hex)
+			await documents.delete(`access/${hex}.json`)
+		}
+		expect((await getApprovalUseCase(approvals(w, auth()), runId)).changes.map((change) => change.line)).toContain(DELETES_NOTES_LINE)
+
+		cache.asked.length = 0
+		const outsiders = [
+			auth({ permissions: [] }),
+			auth({ permissions: [{ action: 'deploy.read', scope: null }] }),
+			auth({ permissions: [{ action: 'access.approve', scope: { type: 'app', value: 'other' } }] }),
+		]
+		for (const outsider of outsiders) {
+			expect(await status(getApprovalUseCase(approvals(w, outsider), runId))).toBe(404)
+			expect((await listApprovalsUseCase(approvals(w, outsider))).items).toEqual([])
+		}
+		expect(cache.asked).toEqual([])
 	})
 })
 

@@ -977,7 +977,8 @@ other environment, before the provider prepares anything, and the write maps a r
 - **MCP authoring is a protocol adapter both compositions mount (ADR-0049).** The `mcp` row routes
   `POST|GET|DELETE /mcp` to `src/mcp/handler.ts` through `controlMcpRoute` (`src/mcp/route.ts`, runtime-neutral). The
   Bun process builds the route once, with `processAppRules()` (`src/bun/app-rules.ts`: the installed `@fabrika/app`
-  skill and Bun's semver). The Worker composes it per request (`src/mcp/worker.ts`) over the skill the deploy embedded
+  skill and Bun's semver). The Worker loads it with the first `/mcp` request
+  (its library would be about a third of every isolate's startup) and composes it per request (`src/mcp/worker.ts`) over the skill the deploy embedded
   through the wrangler `define` `__FABRIKA_APP_AGENT_SKILL__` (only with the MCP table), and judges only an exact
   `@fabrika/app` pin; it never imports `@fabrika/app/agent-skill` or `bun/app-rules.ts` (`entrypoint-isolation.test.ts`).
   A provider's `authoring.stageDeployRefusal` makes `deploy_stage` a 409 after the workspace check, every other tool
@@ -1072,8 +1073,10 @@ other environment, before the provider prepares anything, and the write maps a r
   refuses a snapshot whose stored form still exceeds the ceiling as `contract-too-large` (`storedSnapshotFits`). On the Worker
   a run's snapshot and classification are objects in `RUN_LOGS` under `access/<sha256>.json` and the row holds
   `sha256:<hex>` (`RunRepository` with `runDocuments`); on Postgres the row holds the text. Read a run's
-  `snapshot_json` or `classification_json` only through `runs.document`, never parse the column. Every deploy reads
-  the last succeeded run's object, and a missing one fails it: never expire or delete `access/` in `RUN_LOGS`. Snapshot log lines are codes and counts only. A new write path must take it the same way; reading access
+  `snapshot_json` or `classification_json` only through `runs.document`, never parse the column. The Worker keeps copies by digest
+  (`run-document-cache.ts`: the isolate's memory, then the data center's cache): a digest comes only from a row, so check the
+  caller before `runs.document`, as every use case does; the cache decides nothing. Every deploy reads
+  the last succeeded run's object, and a missing one fails it once no cached copy is left (`src/run-document-cache.ts`): never expire or delete `access/` in `RUN_LOGS`. Snapshot log lines are codes and counts only. A new write path must take it the same way; reading access
   from the provider artifact is a bug. An approval names both digests and holds only for them.
 - **A Cloudflare application on Postgres through Hyperdrive is read from its root `fabrika.config.ts` (`read.ts`, `readStorage`).**
   On a provider whose default dialect is SQLite, `readAccessSnapshot` reads that file statically with `@fabrika/check`'s

@@ -25,7 +25,7 @@ import { contractGrantProblem } from '../contract-rules'
 import type { KeyReach } from '../credentials-gate'
 import {
 	type CredentialRow,
-	type GrantRow,
+	type ListedGrantRow,
 	type PrincipalRow,
 	principalStatus,
 	RefusedWriteError,
@@ -36,7 +36,7 @@ import { futureExpiryProblem, keyExpiryProblem } from '../issue'
 import { encryptToRecipient } from '../key-delivery'
 import { generateToken, hashToken } from '../secret'
 import { type AdminContext, adminEvent, adminIssuer, fail, requireCredentialsMode } from './context'
-import { appField, grantAuthorLabels, parseRoleOrInline, parseScope, RoleKnownCache, toGrantDtos } from './grant-support'
+import { appField, grantAuthorLabels, parseRoleOrInline, parseScope, toGrantDtos } from './grant-support'
 import { cursorOf, groupBy, normalizeLimit } from './pagination'
 
 /**
@@ -63,10 +63,9 @@ export async function listApiKeysUseCase(c: AdminContext, input: ListApiKeysInpu
 	for (const row of credentialRows) {
 		if (row.principal_id !== null && !live.has(row.principal_id)) live.set(row.principal_id, row)
 	}
-	const cache = new RoleKnownCache(c.services)
 	const items: ApiKeyDetail[] = []
 	for (const principal of principals) {
-		const dto = await toApiKeyDto(c, principal, grants.get(principal.id) ?? [], cache)
+		const dto = await toApiKeyDto(c, principal, grants.get(principal.id) ?? [])
 		items.push({ ...dto, credential: credentialDto(live.get(principal.id)) })
 	}
 	return { items, nextCursor: cursorOf(items, limit, (item) => item.principalId) }
@@ -76,28 +75,27 @@ export async function listApiKeysUseCase(c: AdminContext, input: ListApiKeysInpu
  * The service principal behind an API key, or null. A workload's key and a terminal are service principals too, and
  * neither is an API key: a terminal holds no key at all, and rotating one would hand it a `px_` credential.
  */
-async function apiKeyPrincipal(c: AdminContext, principalId: string): Promise<PrincipalRow | null> {
-	const { principals, grants, terminals } = c.services.repositories
-	const principal = await principals.getPrincipalById(principalId)
-	if (principal?.type !== 'service' || (await grants.isWorkloadPrincipal(principalId)) || (await terminals.getById(principalId)) !== null) {
-		return null
-	}
-	return principal
+function apiKeyPrincipal(c: AdminContext, principalId: string): Promise<PrincipalRow | null> {
+	return c.services.repositories.principals.getApiKeyPrincipal(principalId)
 }
 
 /** One key with its grants, each naming who granted it, and its live credential, for the console's key page. */
 export async function getApiKeyUseCase(c: AdminContext, input: ApiKeyIdInput): Promise<GetApiKeyResponse> {
 	const { principalId } = input
 	const { grants, credentials } = c.services.repositories
-	const principal = await apiKeyPrincipal(c, principalId)
+	// Read together; for a principal that is no API key the other two are dropped.
+	const [principal, keys, rows] = await Promise.all([
+		apiKeyPrincipal(c, principalId),
+		credentials.listCredentialsForPrincipal(principalId),
+		grants.listGrantsFor([principalId]),
+	])
 	if (principal === null) {
 		return fail(404, 'service principal not found')
 	}
 	// `listCredentialsForPrincipal` is newest-first and rotation revokes every older key, so this is the live one.
-	const live = (await credentials.listCredentialsForPrincipal(principalId)).find((row) => row.revoked_at === null)
-	const rows = await grants.listGrants(principalId)
-	const dto = await toApiKeyDto(c, principal, rows, new RoleKnownCache(c.services))
-	const authors = await grantAuthorLabels(rows, c.services)
+	const live = keys.find((row) => row.revoked_at === null)
+	const dto = await toApiKeyDto(c, principal, rows)
+	const authors = grantAuthorLabels(rows)
 	return {
 		...dto,
 		grants: dto.grants.map((grant) => ({
@@ -112,12 +110,12 @@ function credentialDto(live: CredentialRow | undefined): ApiKeyDetail['credentia
 	return live === undefined ? null : { app: live.app, expiresAt: live.expires_at }
 }
 
-async function toApiKeyDto(c: AdminContext, principal: PrincipalRow, grants: GrantRow[], cache: RoleKnownCache): Promise<ApiKeyDto> {
+async function toApiKeyDto(c: AdminContext, principal: PrincipalRow, grants: ListedGrantRow[]): Promise<ApiKeyDto> {
 	return {
 		principalId: principal.id,
 		label: principal.label,
 		status: principalStatus(principal),
-		grants: await toGrantDtos(grants, c.services, cache),
+		grants: await toGrantDtos(grants, c.services),
 		createdAt: principal.created_at,
 	}
 }

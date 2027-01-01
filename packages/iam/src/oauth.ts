@@ -31,7 +31,7 @@ import { uuidv7 } from '@fabrika/platform'
 import { agentScopeDeclared, applicationResource } from './agent-resource'
 import { sessionAllowed, sessionEndsAt, sessionUsable } from './auth'
 import { grantConsentRule } from './consent-boxes'
-import { type AuditEventInput, type OAuthGrantRow, type PrincipalRow, principalStatus, type SessionRow } from './db'
+import { type AuditEventInput, type AuthorityRepositories, type OAuthGrantRow, type PrincipalRow, principalStatus, type SessionRow } from './db'
 import type { Env } from './env'
 import { parseJsonOrNull } from './json'
 import { clientMetadata } from './oauth-client'
@@ -341,24 +341,26 @@ export interface GrantAuthority {
 /**
  * Everything a grant needs to still mean something, checked at every code exchange and refresh: the
  * grant live, its client and resource still configured, the IAM session it was given under live and
- * usable, the principal an active user. The permissions are resolved live, never from the consent.
+ * usable, the principal an active user. The permissions are resolved live, never from the consent. `reads` answers the
+ * login, the person and a scoped grant's authority: the database, or one batch read for this decision.
  */
 export async function grantAuthority(
 	services: Services,
 	grant: OAuthGrantRow,
 	now: number,
 	resourceUri: string = grant.resource,
+	reads: AuthorityRepositories = services.repositories,
 ): Promise<GrantAuthority | null> {
 	const config = services.config.oauth
 	if (config === null || grant.revoked_at !== null || grant.expires_at <= now || !grantResources(grant).includes(resourceUri)) return null
 	const scopes = parseOAuthScopes(parseJsonOrNull(grant.scopes))
 	const ceiling = scopes === null ? null : await grantCeiling(services, config, grant, resourceUri, scopes)
 	if (scopes === null || ceiling === null) return null
-	const session = await services.repositories.sessions.getActiveSessionById(grant.session_id)
+	const session = await reads.sessions.getActiveSessionById(grant.session_id)
 	if (session === null || session.app !== null || session.principal_id !== grant.principal_id || !sessionUsable(session, services.config, now)) {
 		return null
 	}
-	const principal = await services.repositories.principals.getPrincipalById(grant.principal_id)
+	const principal = await reads.principals.getPrincipalById(grant.principal_id)
 	if (principal === null || principal.type !== 'user' || principalStatus(principal) !== 'active') return null
 	if (!sessionAllowed(session, principal, services.config)) return null
 	if (ceiling.kind === 'application') {
@@ -374,8 +376,8 @@ export async function grantAuthority(
 		const expiresAt = Math.min(held.until ?? Number.POSITIVE_INFINITY, sessionEnd)
 		return { principal, scopes, permissions: [], expiresAt, identity: { roles: held.keys } }
 	}
-	const live = await resolveAuthorityAt(services, principal, grant.app)
-	const permissions = narrowToClientGrant(live.permissions, ceiling.permissions, await grantConsentRule(services, grant))
+	const live = await resolveAuthorityAt({ repositories: reads, config: services.config }, principal, grant.app)
+	const permissions = narrowToClientGrant(live.permissions, ceiling.permissions, await grantConsentRule({ repositories: reads }, grant))
 	// A refreshed token ends with its login too: an OIDC login issued before the cap stores a later expiry than its end.
 	const expiresAt = Math.min(authorityDeadline(live, permissions, now) ?? Number.POSITIVE_INFINITY, sessionEndsAt(session, services.config))
 	return { principal, scopes, permissions, expiresAt }
