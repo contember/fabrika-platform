@@ -142,6 +142,15 @@ export class ApprovalRequestRepository {
 		return this.db.prepare('SELECT * FROM approval_requests WHERE id = ?').bind(id).first<ApprovalRequestRow>()
 	}
 
+	/** How many requests of one requester still wait for a decision before their deadline. */
+	async countPending(requesterId: string): Promise<number> {
+		const row = await this.db
+			.prepare("SELECT COUNT(*) AS open FROM approval_requests WHERE state = 'pending' AND deadline > ? AND requester_id = ?")
+			.bind(this.now(), requesterId)
+			.first<{ open: number }>()
+		return Number(row?.open ?? 0)
+	}
+
 	/** Requests still waiting for a decision before their deadline, newest first; older than `beforeId` when given. */
 	async listPending(limit: number, beforeId?: string): Promise<ApprovalRequestRow[]> {
 		const statement = beforeId === undefined

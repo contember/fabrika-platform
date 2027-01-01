@@ -21,7 +21,7 @@ import { assertTargetFree } from '../../../api/registry/registration'
 import { assertCrossOrigins, assertProxyDomain, canonicalOrigin, triggerRefInput } from '../../../api/registry/validation'
 import { appEnvCrossOrigins, type AppEnvRow, type AppRow } from '../../../db'
 import { normalizeRepoUrl } from '../../../github/triggers/push-event'
-import { type RequestActionContext, requestKind, type RequestKindContext } from '../kind'
+import { type RequestActionContext, requestKind, type RequestKindContext, type RequestRaw } from '../kind'
 import { agentText, appIdField, envField, observed, outcomeOf, ownText, registryContext, shown } from './shared'
 
 /** The put's body as its procedure takes it (`control-rpc.ts`), read without `.strict()` so a stored row parses again. */
@@ -37,6 +37,8 @@ const environmentBody = z.object({
 	artifact: providerEnvelopeSchema,
 })
 type EnvironmentBody = z.infer<typeof environmentBody>
+/** What a creation's page reads of the environment asked for. */
+type NewEnvironmentBody = Omit<EnvironmentBody, 'authoring' | 'kind'>
 
 const putEnvironmentInput = z.object({ appId: appIdField, env: envField, environment: environmentBody })
 type PutEnvironmentInput = z.infer<typeof putEnvironmentInput>
@@ -62,7 +64,7 @@ const existingBefore = z.object({ generation: z.number(), fields: environmentFie
  * (`getStartingProtection`), and what the provider says the registration creates, which the page shows. Each is read
  * from the input and the registry, so it holds until the environment, its tombstone or the provider's release changes.
  */
-const absentBefore = z.object({
+export const absentBefore = z.object({
 	absent: z.literal(true),
 	starting: z.object({
 		protected: z.number(),
@@ -78,7 +80,7 @@ const absentBefore = z.object({
 	secrets: z.array(z.string()).nullable(),
 	variables: z.array(z.string()).nullable(),
 })
-type AbsentBefore = z.infer<typeof absentBefore>
+export type AbsentBefore = z.infer<typeof absentBefore>
 
 const environmentBefore = z.union([existingBefore, absentBefore])
 type EnvironmentBefore = z.infer<typeof environmentBefore>
@@ -108,11 +110,11 @@ const ENVIRONMENT_FIELD_LABELS: Readonly<Record<EnvironmentField, string>> = {
 }
 
 /** An envelope as the page shows it and the before-state binds it: its provider, version and digest. */
-function envelopeDigest(envelope: ProviderEnvelope): string {
+export function envelopeDigest(envelope: ProviderEnvelope): string {
 	return `${envelope.provider} v${envelope.version}, sha256:${sha256Hex(canonicalJson(envelope)).slice(0, 12)}`
 }
 
-function fieldsOf(appEnv: AppEnvRow): EnvironmentFields {
+export function fieldsOf(appEnv: AppEnvRow): EnvironmentFields {
 	const where = `app env ${appEnv.app_id}/${appEnv.env}`
 	return {
 		triggerRef: appEnv.trigger_ref,
@@ -188,9 +190,12 @@ function changedFields(now: EnvironmentFields, after: EnvironmentFields): readon
 }
 
 /** What a creation binds, read now: the environment's absence, its starting protection and the provider's summary. */
-async function absentBeforeOf(c: RequestActionContext, input: PutEnvironmentInput): Promise<AbsentBefore> {
+export async function absentBeforeOf(
+	c: RequestActionContext,
+	input: { readonly appId: string; readonly env: string; readonly artifact: ProviderEnvelope },
+): Promise<AbsentBefore> {
 	const starting = await c.repositories.registry.getStartingProtection(input.appId, input.env)
-	const artifact = { artifact: input.environment.artifact }
+	const artifact = { artifact: input.artifact }
 	const created = c.provider.describeArtifact?.(artifact)
 	return {
 		absent: true,
@@ -224,7 +229,7 @@ export const putEnvironmentKind = requestKind<PutEnvironmentInput, EnvironmentBe
 	admit: admitEnvironmentPut,
 	captureBefore: async (c, input) => {
 		const appEnv = await c.repositories.registry.getAppEnv(input.appId, input.env)
-		if (appEnv === null) return absentBeforeOf(c, input)
+		if (appEnv === null) return absentBeforeOf(c, { appId: input.appId, env: input.env, artifact: input.environment.artifact })
 		return { generation: appEnv.generation, fields: fieldsOf(appEnv) }
 	},
 	unchanged: (input, before) => 'fields' in before && changedFields(before.fields, writtenBy(input.environment, before.fields)).length === 0,
@@ -259,7 +264,7 @@ export const putEnvironmentKind = requestKind<PutEnvironmentInput, EnvironmentBe
 		const compared: readonly EnvironmentField[] = ['triggerRef', 'domain', 'publicOrigin', 'crossOrigins', 'namespaceId', 'authoring']
 		return observed(compared.every((field) => sameFields(now, wanted, field)), { appId: input.appId, env: input.env })
 	},
-	raw: (input) => ({ label: 'Target and manifest', text: rawText(input.environment) }),
+	raw: (input) => environmentRaw(input.environment),
 	describe: (input, before) => {
 		const body = input.environment
 		if (before === null) {
@@ -309,50 +314,63 @@ export const putEnvironmentKind = requestKind<PutEnvironmentInput, EnvironmentBe
  * provider creates, the secret and variable names it declares, and that approving deploys nothing.
  */
 function describeCreation(input: PutEnvironmentInput, before: AbsentBefore): ApprovalRequestDescription {
-	const body = input.environment
+	return {
+		summary: [ownText(`Create the protected environment ${input.appId}@${input.env}`)],
+		facts: environmentFacts(
+			input.env,
+			input.environment,
+			before,
+			'Control registers the environment, sets its approval gates in IAM, and the provider creates its services. Nothing is deployed: '
+				+ 'a deploy an agent asks for waits for a person as its own request, and secret values are set afterwards, each on its own.',
+		),
+	}
+}
+
+/** What a new environment is, for a creation's page and a registration's alike. */
+export function environmentFacts(
+	env: string,
+	body: NewEnvironmentBody,
+	before: AbsentBefore,
+	onApproval: string,
+): ApprovalRequestDescription['facts'] {
 	const triggerRef = triggerRefInput(body.triggerRef)
 	const crossOrigins = body.crossOrigins ?? []
 	const names = (list: readonly string[] | null) => list === null ? [] : [list.length === 0 ? ownText('none') : agentText(list.join(', '))]
 	const declared = (label: string, list: readonly string[] | null) => names(list).map((value) => ({ label, value }))
 	const created = before.created
-	return {
-		summary: [ownText(`Create the protected environment ${input.appId}@${input.env}`)],
-		facts: [
-			{
-				label: 'Starts protected',
-				value: ownText(input.env === 'prod' ? 'it is prod, which starts protected' : 'it was protected when it was deleted'),
-			},
-			{ label: 'Domain', value: body.domain === undefined || body.domain === null ? ownText('none') : agentText(body.domain) },
-			...(body.publicOrigin === undefined || body.publicOrigin === null ? [] : [{ label: 'Public origin', value: agentText(body.publicOrigin) }]),
-			...(crossOrigins.length === 0 ? [] : [{ label: 'Cross origins', value: agentText(crossOrigins.join(', ')) }]),
-			{ label: 'Trigger ref', value: triggerRef === null ? ownText('none: it deploys only when a deploy is asked for') : agentText(triggerRef) },
-			...(body.namespaceId === undefined || body.namespaceId === null ? [] : [{ label: 'Deployment namespace', value: agentText(body.namespaceId) }]),
-			{ label: 'Target', value: agentText(targetText(body.target)) },
-			{
-				label: 'Services it creates or adopts',
-				value: created === null
-					? ownText('the provider does not say; the manifest below names them')
-					: created.services.length === 0
-					? ownText('none')
-					: agentText(created.services.map((service) => `${service.name} (${service.type})`).join(', ')),
-			},
-			...declared('Secrets it declares', before.secrets),
-			...declared('Variables it declares', before.variables),
-			...(created?.contractDigest === undefined ? [] : [{ label: 'Contract', value: agentText(created.contractDigest) }]),
-			{
-				label: 'On approval',
-				value: ownText(
-					'Control registers the environment, sets its approval gates in IAM, and the provider creates its services. Nothing is deployed: '
-						+ 'a deploy an agent asks for waits for a person as its own request, and secret values are set afterwards, each on its own.',
-				),
-			},
-			{ label: 'Manifest', value: ownText(`${envelopeDigest(body.artifact)}, ${new TextEncoder().encode(rawText(body)).length} bytes as shown`) },
-		],
-	}
+	return [
+		before.starting.protected === 1
+			? { label: 'Starts protected', value: ownText(env === 'prod' ? 'it is prod, which starts protected' : 'it was protected when it was deleted') }
+			: { label: 'Protection', value: ownText('none: agents and keys change and deploy it without a person until somebody protects it') },
+		{ label: 'Domain', value: body.domain === undefined || body.domain === null ? ownText('none') : agentText(body.domain) },
+		...(body.publicOrigin === undefined || body.publicOrigin === null ? [] : [{ label: 'Public origin', value: agentText(body.publicOrigin) }]),
+		...(crossOrigins.length === 0 ? [] : [{ label: 'Cross origins', value: agentText(crossOrigins.join(', ')) }]),
+		{ label: 'Trigger ref', value: triggerRef === null ? ownText('none: it deploys only when a deploy is asked for') : agentText(triggerRef) },
+		...(body.namespaceId === undefined || body.namespaceId === null ? [] : [{ label: 'Deployment namespace', value: agentText(body.namespaceId) }]),
+		{ label: 'Target', value: agentText(targetText(body.target)) },
+		{
+			label: 'Services it creates or adopts',
+			value: created === null
+				? ownText('the provider does not say; the manifest below names them')
+				: created.services.length === 0
+				? ownText('none')
+				: agentText(created.services.map((service) => `${service.name} (${service.type})`).join(', ')),
+		},
+		...declared('Secrets it declares', before.secrets),
+		...declared('Variables it declares', before.variables),
+		...(created?.contractDigest === undefined ? [] : [{ label: 'Contract', value: agentText(created.contractDigest) }]),
+		{ label: 'On approval', value: ownText(onApproval) },
+		{ label: 'Manifest', value: ownText(`${envelopeDigest(body.artifact)}, ${new TextEncoder().encode(rawText(body)).length} bytes as shown`) },
+	]
+}
+
+/** The target and artifact as the agent sent them, which the page shows on demand. */
+export function environmentRaw(body: Pick<EnvironmentBody, 'target' | 'artifact'>): RequestRaw {
+	return { label: 'Target and manifest', text: rawText(body) }
 }
 
 /** The target and artifact as the agent sent them, which the page shows on demand; the target only some providers replace. */
-function rawText(body: EnvironmentBody): string {
+function rawText(body: Pick<EnvironmentBody, 'target' | 'artifact'>): string {
 	return JSON.stringify({ target: body.target, artifact: body.artifact }, null, 2)
 }
 

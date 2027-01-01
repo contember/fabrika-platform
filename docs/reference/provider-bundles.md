@@ -748,7 +748,11 @@ fields.
 `fabrika app register --env=<env> --app=<id> --repo=<url> [control register options]`
 builds the same artifact in memory and immediately sends the create-only
 `control register` request for it. It writes no file, and Control still never
-runs application code.
+runs application code. When the environment starts protected (a new `prod`) and the
+caller is an agent or a key, the registration is stored as an approval request: the
+command prints its link and exits 75, or follows it with `--wait`. An agent needs only
+`access.request` at the new application's id (`fabrika login --scope=request:<app>`); it
+then names `--public-origin` itself, since it cannot read the namespace.
 
 The same public command exposes the provider-owned namespace operator:
 

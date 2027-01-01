@@ -6,6 +6,7 @@ import type { RequestKindRegistry } from './kind'
 import { recoverDataOperationKind, resumeAppEnvKind, setBackupScheduleKind, startDataOperationKind, suspendAppEnvKind } from './kinds/data'
 import { createGrantKind } from './kinds/grants'
 import { provisionKeyKind } from './kinds/keys'
+import { registerAppKind } from './kinds/registration'
 import { putEnvironmentKind, updateAppKind } from './kinds/registry'
 import {
 	deleteAppSecretKind,
@@ -27,6 +28,7 @@ export const PRODUCTION_REQUEST_KINDS: RequestKindRegistry = new Map(
 		rotateTokenKeyKind,
 		putAppVariableKind,
 		deleteAppVariableKind,
+		registerAppKind,
 		putEnvironmentKind,
 		updateAppKind,
 		setBackupScheduleKind,

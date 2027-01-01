@@ -267,8 +267,11 @@ function appFields(input: AppOptionalFields): {
 	}
 }
 
+/** What resolving an application's source reads: the connections, the provider and GitHub, never the caller. */
+export type SourceReadContext = Pick<RegistryUseCaseContext, 'repositories' | 'provider' | 'commits' | 'signal'>
+
 export async function sourceBindingFields(
-	c: RegistryUseCaseContext,
+	c: SourceReadContext,
 	input: AppOptionalFields,
 	repoUrl: string,
 	existing?: AppRow,
@@ -306,7 +309,7 @@ export async function sourceBindingFields(
  * A provider that refuses anonymous reads takes a repository without a binding only when its owner has a connection to
  * read it through (ADR-0029).
  */
-export async function assertSourceReadable(c: RegistryUseCaseContext, repoUrl: string, githubConnectionId: string | null): Promise<void> {
+export async function assertSourceReadable(c: SourceReadContext, repoUrl: string, githubConnectionId: string | null): Promise<void> {
 	if (githubConnectionId !== null || c.provider.source?.anonymous !== 'refused') return
 	if (parseGitHubRepo(repoUrl) === null) fail(400, "this installation reads only GitHub repositories, each through its owner's GitHub App connection")
 	if ((await ownerConnectionBinding(c.repositories.githubConnections, repoUrl)) === null) fail(409, anonymousSourceRefusal(repoUrl))
@@ -318,7 +321,7 @@ export async function assertSourceReadable(c: RegistryUseCaseContext, repoUrl: s
  * reader for keeps `main`.
  */
 export async function newAppDefaultBranch(
-	c: RegistryUseCaseContext,
+	c: SourceReadContext,
 	requested: string | undefined,
 	repoUrl: string,
 	binding: { readonly githubConnectionId?: string | null; readonly githubInstallationId?: number | null },

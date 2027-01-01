@@ -4,8 +4,7 @@
 its first access, deploy it) as one approval request. A person reads one page and confirms once. The actions that still
 need a form in the console become requests too, except the few that must stay a person's own act.
 
-**Status.** Proposed. The open choices at the end are not decided; nothing that changes who may do what is built before
-they are.
+**Status.** Accepted; the decisions are at the end. Built in the pull requests listed below.
 
 **Depends on.** Nothing. **Changes when it ships.** [ADR-0083](../decisions/0083-an-environment-chooses-what-waits-for-approval.md)
 §8 and §9, [ADR-0050](../decisions/0050-approved-access.md) §4, and [ADR-0109](../decisions/0109-declared-procedures-are-mcp-tools-the-proxy-serves.md)
@@ -88,7 +87,7 @@ flow above.
 A new kind, `bundle`, in the existing `approval_requests` table. Its input is an ordered list of steps, each the input of
 a step kind, validated by that kind's own schema. It has one link, one digest, one deadline, one decision.
 
-- **What may be a step is a closed list**: `apps.register` (first, at most one), `apps.secrets.put`,
+- **What may be a step is a closed list**: `register` (first, at most one), `apps.secrets.put`,
   `apps.variables.put`, `iam.grants.create` and `deploy` (last, at most one). All of one environment. A kind added later
   is not a step until somebody adds it. Nothing destructive, no approval configuration and no key issuance is ever one.
 - **Sealed values.** A secret's value is sealed when the request is stored, as today, and the digest covers its
@@ -133,9 +132,17 @@ snapshot's schema is written to IAM before the grants, then each grant is made w
 Nothing stores the approver's authority for later.
 
 The roles and grants then exist before the application runs. If the deploy fails, they remain and reach nothing until a
-deploy succeeds. The page says this. **To verify in the pull request:** that IAM keeps such grants when the next commit
-declares the same roles, and what it does with a grant of a role the next commit drops. If this fails, the grants leave
-the bundle and become a second request the agent makes after the deploy.
+deploy succeeds. The page says this. What IAM does with them, pinned by tests (`schema-before-deploy.test.ts` in IAM,
+`iam-narrowing.test.ts` in Control):
+
+- Writing the schema of an application IAM does not know, and then granting, works. The grant survives the same schema
+  written again by the deploy.
+- A later commit that drops the role leaves the grant giving nothing. It works again if the role comes back.
+- A later commit that turns the granted role into a membership role is refused by IAM, which names the grant.
+- Before the first successful deploy Control narrows nothing ahead, since it has no running schema to compare with. So
+  the step also has to hand the written schema on as what a later, narrower commit is compared with.
+- Where grants of the environment wait for approval (its `grants` mode, kept from an earlier life), the approver's own
+  grant would become a second request that they may not approve. Such a bundle is refused when asked, naming the mode.
 
 ### Execution and its outcome
 
@@ -155,14 +162,24 @@ id, which a grant can name before the application exists (`request:<app>`). The 
 
 Asking makes Control read a repository. So the requester gets back only the request's id, link and state, and refusals
 that name what it sent itself: never the contract, the access lines or the reason a repository could not be read beyond
-"not readable". Nothing bounds how many requests one requester keeps open today; the first
-pull request adds a bound, since the right to ask gets wider.
+"not readable". One requester keeps at most 100 requests open. A registration asked with only this right is a request
+also where the environment starts unprotected, since the requester may not register anything itself.
+
+### What an approver may approve
+
+Approving carries the change out as the approver, so nobody can approve more than they could do themselves. Each step's
+right is checked before the decision is recorded: global `app.manage` for a registration, administration of the
+application for its grants. For a change of people, roles or policies, the approver must hold every action the change
+gives, in the place it gives it, unless they administer the installation. A request that gives more offers them no
+Approve and names what they do not hold.
 
 ### The page
 
 First one sentence in the platform's words: what will exist afterwards. Then who asked and through what, the steps in
 order with their real effect, the access of the first version, and warnings. The agent's own text is marked as the
-agent's. Nothing that widens access is folded. The raw target and manifest are behind a link, as for a new environment
+agent's. Nothing that widens access is folded. Where a request gives
+access, the page lists **who gains which access**: each person or service, the role, the actions it holds now, where, and
+until when. The raw target and manifest are behind a link, as for a new environment
 today. The button says what it does: "Approve: register, set 2 secrets, give 1 grant, deploy".
 
 ### Audit
@@ -203,23 +220,25 @@ Then the whole case on a test installation: one link, one confirmation, a runnin
 
 ## Pull requests
 
-1. Registration as a request of its own, with the direct `register` becoming it.
+1. Registration as a request of its own, with the direct `register` becoming it, and a bound on open requests.
 2. The bundle: registration, variables, secrets and the first deploy, with its page.
 3. First access as a step.
-4. Deleting a protected environment or its application, and the MCP audience.
-5. Administration, one plane per pull request.
+4. People and roles: grants to people, their edit and removal, invitations, enabling and promoting, named policies.
+   Started right after 3, without waiting for its trial.
+5. Deleting a protected environment or its application, and the MCP audience.
+6. Namespaces, mail rules, Operations alerts and checks, and the rest of IAM's administration, one plane per pull request.
 
 Each gets an independent security review.
 
-## Open choices
+## Decisions
 
-1. **Secrets inside the bundle.** Recommended: yes. Without them the first deploy of an application that declares
-   secrets fails, and one confirmation is not enough.
-2. **Passkey.** Recommended: follow the strictest step's setting for a bundle, and always require one for a deletion.
-3. **How far to go.** Recommended: pull requests 1 to 4 now; administration only after the register case has run for real.
-4. **Who may ask.** Recommended: the existing `request:<app>` preset, which changes nothing by itself. Grants of that
-   preset a person approved earlier then also cover asking for a bundle.
-5. **The approval configuration.** Recommended: stays a person's direct act.
+1. **Scope: everything in the two tables of proposed requests**, people, roles, invitations, namespaces, mail rules and
+   alerts included. The case of a new application comes first.
+2. **Secrets may be steps.** The page shows the name, the length and the fingerprint.
+3. **Passkey.** A bundle follows its strictest step. A deletion always takes one.
+4. **Who may ask.** The existing `request:<app>` preset. Grants of it a person approved earlier cover the new requests too.
+5. **The approval settings stay a person's direct act.**
+6. **The page shows who gains which access, and an approver cannot approve more than they hold.**
 
 ## Alternatives considered
 

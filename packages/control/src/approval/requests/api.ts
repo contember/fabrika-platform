@@ -45,6 +45,7 @@ import { provisionKeyKind } from './kinds/keys'
 import { PRODUCTION_REQUEST_KINDS } from './production'
 import { refusedKindReason } from './refused'
 import {
+	carriesOut,
 	decidersOf,
 	holdsAtReach,
 	holdsKindAction,
@@ -84,6 +85,9 @@ export interface ApprovalRequestContext extends ApprovalRequestReadContext, Requ
 	/** Unix seconds; the repositories' own clock in a test. */
 	readonly now?: () => number
 }
+
+/** How many undecided requests one requester may hold, so the right to ask cannot bury what a person has to decide. */
+export const OPEN_REQUESTS_PER_REQUESTER = 100
 
 /** The link a person decides a request at; a parked run keeps `<console>/approvals/<run id>`. */
 export function approvalRequestUrl(consoleOrigin: string, id: string): string {
@@ -144,7 +148,8 @@ export async function createApprovalRequestUseCase(
 	const asked = checked.asked
 	const { appId, env } = asked.coordinates
 	const requester = requesterOfKind(kind, asked.requesterAt)
-	if (!holdsKindAction(c.auth, requester, asked.coordinates)) {
+	// One who may make the change may ask for it, though a grant to ask alone suffices.
+	if (!holdsKindAction(c.auth, requester, asked.coordinates) && !carriesOut(c.auth, requester, asked.coordinates)) {
 		// One who holds the action at the application sees it exist; only this input takes it unscoped.
 		if (requester.requesterAt === 'global' && holdsKindAction(c.auth, { ...requester, requesterAt: 'app' }, asked.coordinates)) {
 			fail(403, `not authorized: this change needs global ${kind.requesterAction}, which the person who approves it must hold too`)
@@ -156,6 +161,9 @@ export async function createApprovalRequestUseCase(
 	const refusing = refusingEnvironment(reach, kind.category)
 	if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, kind.category))
 	if (c.consoleOrigin === undefined) fail(503, 'Control knows no console origin, so a request would have no link a person could open')
+	if ((await c.repositories.approvalRequests.countPending(principal.id)) >= OPEN_REQUESTS_PER_REQUESTER) {
+		fail(409, `${OPEN_REQUESTS_PER_REQUESTER} requests of yours already wait for a person; ask again once some are decided or expire`)
+	}
 	const id = uuidv7()
 	const held = await asked.hold(c, id, c.auth)
 	let row: ApprovalRequestRow
@@ -439,14 +447,21 @@ function executionContext(c: ApprovalRequestContext): RequestExecutionContext {
 	}
 }
 
+/** The right an approver carries a request of `kind` out with, as a refusal names it. */
+function carriedOutWith(kind: Pick<RequestKind, 'requesterAction' | 'carriedOutBy'>): string {
+	const by = kind.carriedOutBy
+	return by === undefined ? `\`${kind.requesterAction}\` where it acts` : `${by.at === 'global' ? 'global ' : ''}\`${by.action}\``
+}
+
 /** Who may ask for, and carry out, a request of `kind` with an input that takes the kind's action at `requesterAt`. */
-type KindRequester = Pick<RequestKind, 'requesterAction' | 'requesterAt' | 'approverMayDecide'>
+type KindRequester = Pick<RequestKind, 'requesterAction' | 'requesterAt' | 'approverMayDecide' | 'carriedOutBy'>
 
 function requesterOfKind(kind: RequestKind, requesterAt: RequesterAt | undefined): KindRequester {
 	return {
 		requesterAction: kind.requesterAction,
 		...(requesterAt === undefined ? {} : { requesterAt }),
 		...(kind.approverMayDecide === undefined ? {} : { approverMayDecide: kind.approverMayDecide }),
+		...(kind.carriedOutBy === undefined ? {} : { carriedOutBy: kind.carriedOutBy }),
 	}
 }
 
@@ -482,7 +497,7 @@ async function decides(c: ApprovalRequestReadContext, row: ApprovalRequestRow): 
 /** An approval executes as the approver, so they hold the action itself where the request acts, as its use case would ask. */
 async function requireApproverMayExecute(c: ApprovalRequestReadContext, kind: KindRequester, row: ApprovalRequestRow): Promise<void> {
 	if (!(await mayExecute(approverOf(c), kind, { appId: row.app_id, env: row.env }))) {
-		fail(403, `approving carries the change out as you, and you do not hold \`${kind.requesterAction}\` where it acts; another person decides it`)
+		fail(403, `approving carries the change out as you, and you do not hold ${carriedOutWith(kind)}; another person decides it`)
 	}
 }
 
@@ -552,7 +567,7 @@ function describe(
 	}
 	if (full || kind === undefined) return description
 	const hidden = kind.approverMayDecide === undefined
-		? `you do not hold \`${kind.requesterAction}\` where it acts, so what it acts on now, its value and any fingerprint are not shown to you; `
+		? `you do not hold ${carriedOutWith(kind)}, so what it acts on now, its value and any fingerprint are not shown to you; `
 			+ 'you may refuse it, and approving it takes that right'
 		: 'what it acts on now is shown only to a person who may decide it'
 	return { ...description, facts: [...description.facts, { label: 'Not shown', value: { text: hidden, agent: false } }] }

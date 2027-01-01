@@ -98,19 +98,22 @@ export async function reachOf(
  * The environments a request of `kind` reaches (`reachOf`). Under `ALL_ENVIRONMENTS` also each absent one that starts
  * protected (`absentStartingProtected`), which inherits the layer once created. For a kind that creates its environment
  * (`createsEnvironment`) an absent one that starts protected: its starting protection, the tombstone's or `prod`'s
- * (`getStartingProtection`), judges the request until the environment exists. Null otherwise when absent.
+ * (`getStartingProtection`), judges the request until the environment exists. One that creates its application too
+ * (`createsApplication`) reaches the absent environment of an absent application, protected or not. Null otherwise when
+ * absent.
  */
 export async function requestReachOf(
 	registry: Pick<ControlRegistryRepository, 'getApp' | 'getAppEnv' | 'listAppEnvs' | 'getStartingProtection' | 'listKeptProtectedEnvs'>,
 	coordinates: RequestCoordinates,
-	kind: Pick<RequestKind, 'createsEnvironment'> | undefined,
+	kind: Pick<RequestKind, 'createsEnvironment' | 'createsApplication'> | undefined,
 ): Promise<readonly JudgedEnvironment[] | null> {
 	const reach = await reachOf(registry, coordinates)
 	if (reach !== null && coordinates.env === ALL_ENVIRONMENTS) return [...reach, ...(await absentStartingProtected(registry, coordinates.appId, reach))]
 	if (reach !== null || kind?.createsEnvironment !== true || coordinates.env === ALL_ENVIRONMENTS) return reach
-	if ((await registry.getApp(coordinates.appId)) === null) return null
+	const newApplication = (await registry.getApp(coordinates.appId)) === null
+	if (newApplication && kind.createsApplication !== true) return null
 	const starting = await registry.getStartingProtection(coordinates.appId, coordinates.env)
-	if (starting.protected !== 1) return null
+	if (starting.protected !== 1 && !newApplication) return null
 	return [{ ...starting, app_id: coordinates.appId, env: coordinates.env }]
 }
 
@@ -174,14 +177,27 @@ export function holdsKindAction(
 	return canAtCoordinates(auth, kind.requesterAction, coordinates.appId, coordinates.env)
 }
 
-/** Whether the caller may carry the request out, as approving does: the decider its kind names, or else the kind's action where it acts. */
+/**
+ * Whether the caller may carry the request out, as approving does: the decider its kind names, or else the action
+ * carrying it out takes (`carriedOutBy`, or the kind's own) where it acts.
+ */
 export async function mayExecute(
 	approver: RequestApprover,
-	kind: Pick<RequestKind, 'requesterAction' | 'requesterAt' | 'approverMayDecide'>,
+	kind: Pick<RequestKind, 'requesterAction' | 'requesterAt' | 'approverMayDecide' | 'carriedOutBy'>,
 	coordinates: RequestCoordinates,
 ): Promise<boolean> {
 	if (kind.approverMayDecide !== undefined) return kind.approverMayDecide(approver, coordinates)
-	return holdsKindAction(approver.auth, kind, coordinates)
+	return carriesOut(approver.auth, kind, coordinates)
+}
+
+/** Whether the caller holds the action a kind's change is carried out with, where it takes it. */
+export function carriesOut(
+	auth: AuthContext,
+	kind: Pick<RequestKind, 'requesterAction' | 'requesterAt' | 'carriedOutBy'>,
+	coordinates: RequestCoordinates,
+): boolean {
+	const by = kind.carriedOutBy
+	return holdsKindAction(auth, by === undefined ? kind : { requesterAction: by.action, requesterAt: by.at }, coordinates)
 }
 
 /**

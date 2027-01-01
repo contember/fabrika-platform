@@ -809,6 +809,11 @@ describe('a write that waits for a person', () => {
 				['apps', ['variables', 'delete', '--app=notes', '--name=REGION'], undefined],
 				['apps', ['secrets', 'delete', '--app=notes', '--env=prod', '--name=API_KEY'], undefined],
 				['apps', ['environments', 'put', '--app=notes', '--env=prod', `--manifest=${manifest}`], 'zerops'],
+				[
+					'register',
+					['--app=notes', '--env=prod', '--repo=acme/notes', '--public-origin=https://notes.example.test', `--manifest=${manifest}`],
+					'zerops',
+				],
 				['apps', ['environments', 'suspend', '--app=notes', '--env=prod'], undefined],
 				['apps', ['environments', 'resume', '--app=notes', '--env=prod'], undefined],
 			] as const

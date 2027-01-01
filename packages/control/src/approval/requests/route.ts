@@ -43,7 +43,9 @@ export async function gateDirectWrite<T>(c: ApprovalRequestContext, write: Direc
 	if (reach === null) {
 		const { appId, env } = write.coordinates
 		const registry = c.repositories.registry
-		if (env !== ALL_ENVIRONMENTS && (await registry.getApp(appId)) !== null && (await startsProtected(registry, appId, env, null))) {
+		// A registration names an application that does not exist; every other write of an absent one is its use case's 404.
+		const reached = kindsOf(c).get(write.kind)?.createsApplication === true || (await registry.getApp(appId)) !== null
+		if (env !== ALL_ENVIRONMENTS && reached && (await startsProtected(registry, appId, env, null))) {
 			if (kindsOf(c).get(write.kind)?.createsEnvironment !== true) fail(403, startsProtectedRefusal(env, write.category))
 			throw approvalRequested(await createApprovalRequestUseCase(c, { kind: write.kind, input: write.input }))
 		}

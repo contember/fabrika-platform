@@ -104,6 +104,7 @@ import {
 	listApprovalsUseCase,
 	setEnvironmentProtectionUseCase,
 } from './approval/api'
+import { isConsolePerson } from './approval/human'
 import {
 	type ApprovalPlanContext,
 	challengeApprovalPlanUseCase,
@@ -702,8 +703,24 @@ export function createControlRpcRouter(
 			}),
 		}),
 		deploy: rpc.procedure.input(deployInput).mutation(({ ctx, input }) => controlCall(() => triggerDeployUseCase(runsContext(ctx), input))),
-		register: rpc.procedure.input(registerInput).require(CONTROL_ACTIONS.APP_MANAGE).mutation(({ ctx, input }) =>
-			controlCall(() => registerAppUseCase(registryContext(ctx), input))
+		// A caller who may only ask for it (`access.request` at the id) has every registration stored as a request.
+		register: rpc.procedure.input(registerInput).mutation(({ ctx, input }) =>
+			controlCall(() => {
+				const registers = ctx.auth.can(CONTROL_ACTIONS.APP_MANAGE)
+				const asks = !isConsolePerson(ctx.auth, { request: ctx.request }) && ctx.auth.can(CONTROL_ACTIONS.ACCESS_REQUEST, appScope(input.id))
+				if (!registers && !asks) fail(403, `not authorized: registering an application needs global \`${CONTROL_ACTIONS.APP_MANAGE}\``)
+				return gated(
+					ctx,
+					{
+						kind: 'register',
+						category: 'registry',
+						coordinates: { appId: input.id, env: input.env },
+						input,
+						...(registers ? {} : { alwaysWaits: true }),
+					},
+					() => registerAppUseCase(registryContext(ctx), input),
+				)
+			})
 		),
 		connectors: rpc.router({
 			describe: rpc.procedure.input(describeConnectorInput).require(CONTROL_ACTIONS.DEPLOY_READ, ({ consumer }) => appScope(consumer)).query((

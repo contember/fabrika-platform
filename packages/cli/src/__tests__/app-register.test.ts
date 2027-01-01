@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runCli } from '..'
-import { type CompiledManifest, MISSING_CONTROL_CREDENTIAL, registerCompiledManifest, runControlCli } from '../control.js'
+import { ApprovalPendingError, type CompiledManifest, MISSING_CONTROL_CREDENTIAL, registerCompiledManifest, runControlCli } from '../control.js'
 
 const CONTROL_ENV = { FABRIKA_CONTROL_URL: 'https://control.example', FABRIKA_CONTROL_KEY: 'px_test' } as const
 const REGISTERED = { result: { app: { id: 'notes' }, env: { env: 'prod', provider: 'zerops' } } }
@@ -206,5 +206,17 @@ describe('app register', () => {
 			/^Compile phase failed; nothing was registered\. compile stopped here$/,
 		)
 		expect(compiled).toBe(1)
+	})
+
+	test('a registration that waits for a person keeps the exit code of a pending change, not a failed register phase', async () => {
+		silenceStdout()
+		const url = 'https://control.example/approvals/requests/q1'
+		const bodies = captureRawBodies({
+			error: { type: 'approval_requested', message: `waits for a person: ${url}`, data: { id: 'q1', url, state: 'pending' } },
+		})
+		const compile = async (): Promise<CompiledManifest> => ({ provider: 'zerops', text: '{"manifestVersion":2}\n' })
+		const flags = ['--app=notes', '--repo=https://github.com/acme/notes', '--env=prod', '--public-origin=https://notes.example']
+		await expect(registerCompiledManifest(flags, compile, CONTROL_ENV)).rejects.toBeInstanceOf(ApprovalPendingError)
+		expect(bodies).toHaveLength(1)
 	})
 })

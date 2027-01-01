@@ -113,6 +113,12 @@ export type RequestOutcome = { readonly state: 'executed'; readonly result: Json
  */
 export type RequesterAt = 'app' | 'global'
 
+/** The Control action a change is carried out with, and where it is held. */
+export interface CarriedOutBy {
+	readonly action: string
+	readonly at: RequesterAt
+}
+
 export interface RequestKindDefinition<Input, Before, Asked = never> {
 	/** The name an agent asks by: the Control procedure the request stands for, or `iam.<procedure>` for IAM's. */
 	readonly kind: string
@@ -133,6 +139,11 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 * who decides, the approver must hold it too, since the change executes as them.
 	 */
 	readonly requesterAction: string
+	/**
+	 * The Control action carrying the change out takes, and where, when asking for it takes less (`requesterAction`): the
+	 * approver must hold it, and one who holds it may ask too. Absent, `requesterAction` is both.
+	 */
+	readonly carriedOutBy?: CarriedOutBy
 	/**
 	 * Where `requesterAction` must be held: at the application, as the procedure's own route requires it, unscoped where
 	 * its use case requires that, or at the coordinates (the application or the environment) when absent. A request of
@@ -208,6 +219,11 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 * judged by its starting protection (`requestReachOf`) instead of refusing the request as absent.
 	 */
 	readonly createsEnvironment?: true
+	/**
+	 * Set when a request of the kind creates the application too: it is then judged by the environment's starting
+	 * protection while neither exists, whether or not that protection is on, since the kind always waits for a person.
+	 */
+	readonly createsApplication?: true
 	/** The part of the input a decider may read as it was sent (a manifest), or null when the input holds none. */
 	readonly raw?: (input: Input) => RequestRaw | null
 }
@@ -269,6 +285,10 @@ export interface RequestKind {
 	readonly approverMayDecide?: (approver: RequestApprover, coordinates: RequestCoordinates) => Promise<boolean>
 	/** A request of the kind may create the environment it acts at (`RequestKindDefinition.createsEnvironment`). */
 	readonly createsEnvironment?: true
+	/** A request of the kind creates the application it acts at (`RequestKindDefinition.createsApplication`). */
+	readonly createsApplication?: true
+	/** What carrying a request out takes, when asking takes less (`RequestKindDefinition.carriedOutBy`). */
+	readonly carriedOutBy?: CarriedOutBy
 	/** Release what a stored request held; a throw is the caller's to log. */
 	readonly discard?: (c: RequestKindContext, request: ApprovalRequestRow) => Promise<void>
 	/**
@@ -317,6 +337,8 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		...(strictest === undefined ? {} : { requesterAt: strictest }),
 		...(definition.approverMayDecide === undefined ? {} : { approverMayDecide: definition.approverMayDecide }),
 		...(definition.createsEnvironment === undefined ? {} : { createsEnvironment: definition.createsEnvironment }),
+		...(definition.createsApplication === undefined ? {} : { createsApplication: definition.createsApplication }),
+		...(definition.carriedOutBy === undefined ? {} : { carriedOutBy: definition.carriedOutBy }),
 		...(unchanged === undefined || asked !== undefined ? {} : {
 			changesNothing: async (c, raw) => {
 				const parsed = read(definition.input, raw)

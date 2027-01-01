@@ -1,4 +1,5 @@
 import { isStructuralError } from '@fabrika/app'
+import { canonicalJson } from '@fabrika/auth-core'
 import { type AppEnvDto, type RegisterAppRequest, type RegisterAppResponse, waitingCategories } from '@fabrika/control-contract'
 import type {
 	ControlProvider,
@@ -17,11 +18,13 @@ import { approvedSnapshot } from '../../approval/snapshot'
 import { snapshotSurface } from '../../approval/surface'
 import { appEnvCrossOrigins, AppEnvDomainConflictError, appEnvMcp, type AppEnvRow, type AppRow, NamespaceResourceClaimConflictError } from '../../db'
 import { normalizeRepoUrl } from '../../github/triggers/push-event'
+import type { Lease } from '../../lease'
 import { fail } from '../domain'
 import { parseStoredEnvelope } from '../provider-envelope'
-import { assertSourceReadable, firstOwner, newAppDefaultBranch, sourceBindingFields, toAppDto } from './apps'
+import { assertSourceReadable, firstOwner, newAppDefaultBranch, sourceBindingFields, type SourceReadContext, toAppDto } from './apps'
 import { notifyCatalogChanged, type RegistryUseCaseContext } from './context'
 import { assertDomainAvailable } from './domain-ownership'
+import { runLeaseFence } from './provider-removal'
 import {
 	assertAppEnvironmentPart,
 	assertCrossOrigins,
@@ -31,40 +34,77 @@ import {
 	triggerRefInput,
 } from './validation'
 
-export async function registerAppUseCase(c: RegistryUseCaseContext, input: RegisterAppRequest): Promise<RegisterAppResponse> {
-	const { id, repoUrl, env } = input
-	assertAppEnvironmentPart('app id', id)
-	assertAppEnvironmentPart('environment', env)
-	assertNewEnvironmentName(env)
-	if (await c.repositories.registry.getApp(id)) fail(409, 'an app with this id already exists')
+/** Where a registration's source is read from, resolved once: what an approval of it binds. */
+export interface RegistrationSource {
+	/** The repository, normalized as the application stores it. */
+	readonly repoUrl: string
+	readonly defaultBranch: string
+	/** The GitHub connection and installation it is read through; null for a source read without one of its own. */
+	readonly githubConnectionId: string | null
+	readonly githubInstallationId: number | null
+}
+
+type RegistrationContext = Pick<RegistryUseCaseContext, 'repositories' | 'provider' | 'reservedHosts'>
+
+/** Refuse names a registration cannot take, and an application that exists. */
+export async function assertNewApplication(
+	c: Pick<RegistryUseCaseContext, 'repositories'>,
+	input: { readonly id: string; readonly env: string },
+): Promise<void> {
+	assertAppEnvironmentPart('app id', input.id)
+	assertAppEnvironmentPart('environment', input.env)
+	assertNewEnvironmentName(input.env)
+	if (await c.repositories.registry.getApp(input.id)) fail(409, 'an app with this id already exists')
+}
+
+/** Read where the source comes from: its connection, that it is readable, and its default branch. It writes nothing. */
+export async function resolveRegistrationSource(c: SourceReadContext, input: RegisterAppRequest): Promise<RegistrationSource> {
+	const repoUrl = normalizeRepoUrl(input.repoUrl)
+	const binding = await sourceBindingFields(c, input, repoUrl)
+	const githubConnectionId = binding.githubConnectionId ?? null
+	await assertSourceReadable(c, repoUrl, githubConnectionId)
+	if (githubConnectionId === null) await assertAnonymouslyReadable(c, repoUrl)
+	return {
+		repoUrl,
+		defaultBranch: await newAppDefaultBranch(c, input.defaultBranch, repoUrl, binding),
+		githubConnectionId,
+		githubInstallationId: binding.githubInstallationId ?? null,
+	}
+}
+
+/**
+ * The registration a source and a request make, checked against the registry and the provider: it writes nothing and
+ * calls no provider effect, and asks nothing about the caller. An approval request of a registration runs it when it is
+ * asked for, and the registration runs it again as its approver.
+ */
+export async function planRegistration(
+	c: RegistrationContext,
+	input: RegisterAppRequest,
+	source: Pick<RegistrationSource, 'repoUrl' | 'defaultBranch'>,
+): Promise<{
+	readonly registration: ProviderRegistration
+	readonly namespace: ProviderDeploymentNamespace | undefined
+	readonly resourceClaims: readonly string[]
+}> {
+	const { id, env } = input
 	assertProxyDomain(input.domain)
-	const triggerRef = triggerRefInput(input.triggerRef)
-	await requirePersonToPointTriggerRef(c, { appId: id, env, existing: null, triggerRef })
-	await requirePersonToPointDomain(c, { appId: id, env, existing: null, domain: input.domain ?? null })
+	triggerRefInput(input.triggerRef)
 	await assertDomainAvailable(c, { appId: id, env, kind: 'standard' }, input.domain)
-	const crossOrigins = input.crossOrigins ?? []
-	assertCrossOrigins(crossOrigins, input.domain ?? null)
-	const normalized = normalizeRepoUrl(repoUrl)
-	const sourceBinding = await sourceBindingFields(c, input, normalized)
-	await assertSourceReadable(c, normalized, sourceBinding.githubConnectionId ?? null)
-	if ((sourceBinding.githubConnectionId ?? null) === null) await assertAnonymouslyReadable(c, normalized)
+	assertCrossOrigins(input.crossOrigins ?? [], input.domain ?? null)
 	const publicOrigin = canonicalOrigin(input.publicOrigin, null)
-	await requirePersonToPointPublicOrigin(c, { appId: id, env, existing: null, publicOrigin })
-	const defaultBranch = await newAppDefaultBranch(c, input.defaultBranch, normalized, sourceBinding)
-	const providerApp: ProviderApp = {
+	const app: ProviderApp = {
 		id,
 		source: {
-			repoUrl: normalized,
-			ref: defaultBranch,
+			repoUrl: source.repoUrl,
+			ref: source.defaultBranch,
 			...(input.workerDir === undefined || input.workerDir === null ? {} : { workerDir: input.workerDir }),
 			...(input.buildCmd === undefined || input.buildCmd === null ? {} : { buildCommand: input.buildCmd }),
 			...(input.configPath === undefined || input.configPath === null ? {} : { configPath: input.configPath }),
 		},
 	}
 	const namespace = await resolveRegistrationNamespace(c, input.namespaceId, id, env, null)
-	const preparation = c.provider.namespaces?.prepareRegistration
-	let registration: ProviderRegistration = {
-		app: providerApp,
+	const requested: ProviderRegistration = {
+		app,
 		environment: {
 			appId: id,
 			env,
@@ -75,8 +115,42 @@ export async function registerAppUseCase(c: RegistryUseCaseContext, input: Regis
 			artifact: input.artifact,
 		},
 	}
-	if (preparation === undefined) registration = normalizeRegistration(c.provider, providerApp, registration.environment)
+	const registration = c.provider.namespaces?.prepareRegistration === undefined
+		? normalizeRegistration(c.provider, app, requested.environment)
+		: requested
 	const resourceClaims = registrationResourceClaims(c.provider, registration)
+	await assertTargetFree(c, app, env, input)
+	return { registration, namespace, resourceClaims }
+}
+
+/** The execution of an approved request: the source its approver saw, and the environment's lease it holds. */
+export interface ApprovedRegistration {
+	readonly source: RegistrationSource
+	readonly lease: Lease
+}
+
+/** With `approved`, only a source that still resolves to what the person who approved the registration saw. */
+export async function registerAppUseCase(
+	c: RegistryUseCaseContext,
+	input: RegisterAppRequest,
+	approved?: ApprovedRegistration,
+): Promise<RegisterAppResponse> {
+	const { id, repoUrl, env } = input
+	await assertNewApplication(c, input)
+	assertProxyDomain(input.domain)
+	const triggerRef = triggerRefInput(input.triggerRef)
+	await requirePersonToPointTriggerRef(c, { appId: id, env, existing: null, triggerRef })
+	await requirePersonToPointDomain(c, { appId: id, env, existing: null, domain: input.domain ?? null })
+	await requirePersonToPointPublicOrigin(c, { appId: id, env, existing: null, publicOrigin: canonicalOrigin(input.publicOrigin, null) })
+	const resolved = await resolveRegistrationSource(c, input)
+	if (approved !== undefined && canonicalJson({ ...resolved }) !== canonicalJson({ ...approved.source })) {
+		fail(409, `where ${repoUrl} is read from changed after the request was judged; ask again`)
+	}
+	const planned = await planRegistration(c, input, resolved)
+	const { namespace, resourceClaims } = planned
+	let registration = planned.registration
+	const crossOrigins = input.crossOrigins ?? []
+	const preparation = c.provider.namespaces?.prepareRegistration
 	const source = registration.app.source
 	const appInput = {
 		id: registration.app.id,
@@ -85,8 +159,8 @@ export async function registerAppUseCase(c: RegistryUseCaseContext, input: Regis
 		workerDir: source.workerDir ?? null,
 		buildCmd: source.buildCommand ?? null,
 		configPath: source.configPath ?? null,
-		githubConnectionId: sourceBinding.githubConnectionId ?? null,
-		githubInstallationId: sourceBinding.githubInstallationId ?? null,
+		githubConnectionId: resolved.githubConnectionId,
+		githubInstallationId: resolved.githubInstallationId,
 		ownerId: firstOwner(c.auth),
 	}
 	const environmentInput = {
@@ -101,7 +175,6 @@ export async function registerAppUseCase(c: RegistryUseCaseContext, input: Regis
 		providerTargetJson: JSON.stringify(registration.environment.target),
 		providerArtifactJson: JSON.stringify(registration.environment.artifact),
 	}
-	await assertTargetFree(c, providerApp, env, input)
 	await writeNewEnvironmentGates(c, registration.app.id, registration.environment.env)
 	let app: AppRow
 	let appEnv: AppEnvRow
@@ -137,8 +210,12 @@ export async function registerAppUseCase(c: RegistryUseCaseContext, input: Regis
 				providerArtifactJson: JSON.stringify(registration.environment.artifact),
 			}, resourceClaims)).appEnv
 		} catch (cause) {
-			if (namespace !== undefined) await c.repositories.registry.deleteNamespaceResourceClaimsForOwner(namespace.id, id, env)
-			await c.repositories.registry.deleteApp(id)
+			if (approved === undefined) {
+				if (namespace !== undefined) await c.repositories.registry.deleteNamespaceResourceClaimsForOwner(namespace.id, id, env)
+				await c.repositories.registry.deleteApp(id)
+			} else {
+				await c.repositories.registry.undoRegistration(id, env, runLeaseFence([approved.lease]))
+			}
 			fail(502, preparationFailure(cause))
 		}
 	}
@@ -157,7 +234,7 @@ export async function registerAppUseCase(c: RegistryUseCaseContext, input: Regis
  * deploy would only fail later as `ref_not_found`, so a repository GitHub hides from an anonymous caller is refused
  * here. A probe that could not answer leaves the registration to the deploy.
  */
-async function assertAnonymouslyReadable(c: RegistryUseCaseContext, repoUrl: string): Promise<void> {
+async function assertAnonymouslyReadable(c: SourceReadContext, repoUrl: string): Promise<void> {
 	// A provider that refuses anonymous reads reads the repository through its owner's connection instead.
 	if (c.commits === undefined || c.provider.source?.anonymous === 'refused') return
 	if ((await c.commits.anonymousReadability({ repoUrl, signal: c.signal })) !== 'unreadable') return
