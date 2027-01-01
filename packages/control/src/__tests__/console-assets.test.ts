@@ -28,7 +28,7 @@ describe("a Worker's console files", () => {
 	})
 
 	test('a missing hashed file is an uncached 404, never the document', async () => {
-		for (const path of ['/assets/main-deadbeef.js', '/assets/main-deadbeef.css', '/assets/gone']) {
+		for (const path of ['/assets/main-deadbeef.js', '/assets/main-deadbeef.css', '/assets/gone', '/%61ssets/main-deadbeef.js']) {
 			const response = await get(path)
 			expect(response.status).toBe(404)
 			expect(response.headers.get('cache-control')).toBe('no-store')

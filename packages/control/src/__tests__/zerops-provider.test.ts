@@ -64,6 +64,9 @@ describe('the Zerops namespace process configuration', () => {
 		})
 		expect(runtime.sourceConnection).toMatchObject({ provider: 'zerops' })
 		expect(runtime.provider.source).toEqual({ binding: 'connection' })
+		// A navigation, which gets the document elsewhere: a missing hashed file never does, nor is its answer kept.
+		const missing = await runtime.env.ASSETS.fetch(new Request('https://console.test/assets/gone.js', { headers: { accept: 'text/html' } }))
+		expect([missing.status, missing.headers.get('cache-control')]).toEqual([404, 'no-store'])
 		await runtime.shutdown()
 	})
 

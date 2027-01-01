@@ -107,6 +107,25 @@ function relayBindings() {
 	}
 }
 
+describe("the Cloudflare composition's console files", () => {
+	test('a missing hashed file is an uncached 404, and a page gets the document', async () => {
+		const bindings = {
+			...workerBindings(createHarness()),
+			ASSETS: {
+				fetch: (input: RequestInfo | URL) =>
+					Promise.resolve(new URL(new Request(input).url).pathname === '/' ? new Response('document') : new Response(null, { status: 404 })),
+				connect: (): never => {
+					throw new Error('unexpected binding access')
+				},
+			},
+		}
+		const { ASSETS } = controlEnv(bindings, () => {})
+		const missing = await ASSETS.fetch(new Request('https://console.test/assets/gone.js'))
+		expect([missing.status, missing.headers.get('cache-control')]).toEqual([404, 'no-store'])
+		expect(await (await ASSETS.fetch(new Request('https://console.test/apps/notes'))).text()).toBe('document')
+	})
+})
+
 describe("the Cloudflare composition's mail transport", () => {
 	test('runs the relay only with both its queue and its content bucket', () => {
 		const harness = createHarness()

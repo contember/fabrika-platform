@@ -15,10 +15,19 @@ export function workerConsoleAssets(assets: AssetServer): AssetServer {
 			if (response.status !== 404) return response
 			await response.body?.cancel()
 			const url = new URL(request.url)
-			if (url.pathname.startsWith(HASHED_ASSETS_PREFIX)) {
+			if (decoded(url.pathname).startsWith(HASHED_ASSETS_PREFIX)) {
 				return new Response('not found', { status: 404, headers: { 'cache-control': 'no-store' } })
 			}
 			return await assets.fetch(new Request(new URL('/', url), request))
 		},
+	}
+}
+
+/** A path as Workers Assets looks a file up by; one it cannot decode names none. */
+function decoded(pathname: string): string {
+	try {
+		return decodeURIComponent(pathname)
+	} catch {
+		return pathname
 	}
 }
