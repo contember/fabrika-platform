@@ -428,6 +428,16 @@ for (const backend of iamAndControl) {
 			expect(failure).not.toBeInstanceOf(ControlApiError)
 		})
 
+		test('of two people whose addresses look alike, a role goes to the one the request names', async () => {
+			const w = await world()
+			const named = await w.people.person('J\u030cx')
+			const lookalike = await w.people.person('\u01f0x')
+			const request = await w.ask([{ email: 'J\u030cx@example.test', role: 'staff' }])
+			expect((await w.decide(request.id, w.ada)).state).toBe('executed')
+			expect((await w.rolesAt(named)).map(({ role }) => role)).toEqual(['staff'])
+			expect(await w.rolesAt(lookalike)).toEqual([])
+		})
+
 		test('a held role whose end passed meanwhile is no role given', async () => {
 			const w = await world()
 			await w.iamSchema.apply({ app: APP, schema: schemaOf(['notes.read', 'notes.write']), signal: AbortSignal.timeout(5000) })
