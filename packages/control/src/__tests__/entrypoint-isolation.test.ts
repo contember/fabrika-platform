@@ -39,6 +39,11 @@ function specifiersOf(source: string): string[] {
 	return found
 }
 
+/** What loads with the module itself: neither a type-only import nor one a request asks for. */
+function startupSpecifiersOf(source: string): string[] {
+	return specifiersOf(source.replace(/\b(?:import|export)\s+type\b[^'"]*['"][^'"]+['"]/g, '').replace(/\bimport\s*\([^)]*\)/g, ''))
+}
+
 /** Resolve a relative specifier to a real file under `src/`, or null when it does not name one. */
 function resolveLocal(fromFile: string, specifier: string): string | null {
 	if (!specifier.startsWith('.')) {
@@ -63,7 +68,7 @@ interface Graph {
 	externals: Set<string>
 }
 
-function walk(entry: string): Graph {
+function walk(entry: string, specifiers = specifiersOf): Graph {
 	const seen = new Set<string>()
 	const externals = new Set<string>()
 	const queue = [resolve(SRC, entry)]
@@ -73,7 +78,7 @@ function walk(entry: string): Graph {
 			continue
 		}
 		seen.add(file)
-		for (const specifier of specifiersOf(readFileSync(file, 'utf8'))) {
+		for (const specifier of specifiers(readFileSync(file, 'utf8'))) {
 			const local = resolveLocal(file, specifier)
 			if (local === null) {
 				externals.add(specifier)
@@ -138,6 +143,15 @@ describe('entrypoint isolation', () => {
 		expect(packagesOf(graph)).not.toContain('@fabrika/provider-aws')
 		expect(packagesOf(graph)).not.toContain('@fabrika/provider-azure')
 		expect(packagesOf(graph)).not.toContain('@fabrika/provider-gcp')
+	})
+
+	test('a new isolate of the Worker starts without the MCP library, which only `/mcp` needs', () => {
+		const startup = walk('index.ts', startupSpecifiersOf)
+		expect(packagesOf(startup).filter((name) => name.startsWith('@modelcontextprotocol/'))).toEqual([])
+		expect(startup.files).not.toContain('mcp/handler.ts')
+		// Not vacuous: the startup graph is walked, and the library is in the Worker.
+		expect(startup.files).toContain('mcp/worker.ts')
+		expect(packagesOf(walk('index.ts')).filter((name) => name.startsWith('@modelcontextprotocol/'))).not.toEqual([])
 	})
 
 	test('no module of the Worker graph reaches for the Bun global, which workerd does not define', () => {

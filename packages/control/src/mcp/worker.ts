@@ -6,7 +6,6 @@ import type { Env } from '../env'
 import { githubWorkspaceSource } from '../github/workspace'
 import type { WorkspaceSourcePort } from '../workspace-source-port'
 import { type AppRules, exactPinSatisfies, parseAppAgentSkill } from './app-rules'
-import { controlMcpRoute } from './route'
 
 /**
  * The route over the skill the deploy embedded (`fabrika.config.ts` writes it only with the MCP table), or null without
@@ -19,8 +18,10 @@ export function workerMcpRoute(
 ): McpRoute | null {
 	if (embeddedSkill === undefined) return null
 	let rules: AppRules | undefined
-	return (request, ctx) => {
+	return async (request, ctx) => {
 		rules ??= { skill: parseAppAgentSkill(embeddedSkill), satisfies: exactPinSatisfies }
+		// Loaded by the first `/mcp` request: the protocol library builds its schemas as it loads, in every new isolate.
+		const { controlMcpRoute } = await import('./route')
 		return controlMcpRoute(ctx.env, workspaceSource(ctx.env), ctx.provider, rules)(request)
 	}
 }
