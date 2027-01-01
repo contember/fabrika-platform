@@ -216,6 +216,7 @@ function removalChange(app: string, { kind, id, left, stored }: RelationOnlyRemo
  * actions of a public procedure.
  */
 export interface ContractAdminActionRow {
+	app: string
 	kind: string
 	value: string
 }
@@ -259,6 +260,11 @@ export function terminalIdentifyPathOf(row: { identify: string } | null): string
 	return row === null || terminalIdentifyProblem(row.identify) !== null ? null : row.identify
 }
 
+const KNOWN_APPS = `SELECT app FROM app_actions
+	UNION SELECT app FROM app_scopes
+	UNION SELECT app FROM roles
+	UNION SELECT app FROM app_schema_revisions`
+
 export class AppSchemaRepository {
 	constructor(
 		protected readonly db: SqlDatabase,
@@ -273,13 +279,21 @@ export class AppSchemaRepository {
 	 */
 	async listKnownApps(): Promise<string[]> {
 		const { results } = await this.db
-			.prepare(`SELECT app FROM app_actions
-				UNION SELECT app FROM app_scopes
-				UNION SELECT app FROM roles
-				UNION SELECT app FROM app_schema_revisions
-				ORDER BY app`)
+			.prepare(`${KNOWN_APPS} ORDER BY app`)
 			.all<{ app: string }>()
 		return results.map((r) => r.app)
+	}
+
+	/** Every known app with its declared name and whether it is an external application, in one statement. */
+	async listDirectory(): Promise<(AppPresentationRow & { external: 0 | 1 })[]> {
+		const { results } = await this.db
+			.prepare(`SELECT known.app, p.locale, p.display_name, CASE WHEN e.app IS NULL THEN 0 ELSE 1 END AS external
+				FROM (${KNOWN_APPS}) known
+				LEFT JOIN app_presentation p ON p.app = known.app
+				LEFT JOIN external_apps e ON e.app = known.app
+				ORDER BY known.app`)
+			.all<AppPresentationRow & { external: 0 | 1 }>()
+		return results
 	}
 
 	/** The app's declared locale and display name, or null when it declares neither. */

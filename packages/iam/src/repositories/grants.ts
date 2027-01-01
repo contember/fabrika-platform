@@ -68,10 +68,9 @@ export function activeGrantsEverywhereQuery(principal: SqlQuery, now: number): S
 	return {
 		sql: `SELECT * FROM grants
 			WHERE principal_id = (${principal.sql})
-				AND ${appFilter}
 				AND (expires_at IS NULL OR expires_at > ?)
 				AND NOT EXISTS (SELECT 1 FROM workload_principals w WHERE w.principal_id = grants.principal_id)`,
-		binds: [...principal.binds, app, now],
+		binds: [...principal.binds, now],
 	}
 }
 
@@ -115,6 +114,14 @@ export interface GrantRow {
 	granted_by: string | null
 	expires_at: number | null
 	created_at: number
+}
+
+/** A grant as the console lists it. */
+export interface ListedGrantRow extends GrantRow {
+	/** The label of `granted_by`; null when nobody is named. */
+	granted_by_label: string | null
+	/** 1 when `app` has a role row under `role_key`. A built-in role has none. */
+	role_declared: 0 | 1
 }
 
 export interface CreateGrantInput {
@@ -203,16 +210,20 @@ export class GrantRepository {
 
 	/**
 	 * All grants for a PAGE of principals, in one statement — the api-keys list used to run one query
-	 * per row over an unbounded roster (SEC-22). The page is bounded, so the `IN` list is too.
+	 * per row over an unbounded roster (SEC-22). The page is bounded, so the `IN` list is too. Each row says who granted
+	 * it and whether its role is declared, which would otherwise cost a read per author and per application.
 	 */
-	async listGrantsFor(principalIds: readonly string[]): Promise<GrantRow[]> {
+	async listGrantsFor(principalIds: readonly string[]): Promise<ListedGrantRow[]> {
 		if (principalIds.length === 0) {
 			return []
 		}
 		const { results } = await this.db
-			.prepare(`SELECT * FROM grants WHERE principal_id IN (${ID_SET}) ORDER BY created_at DESC, id DESC`)
+			.prepare(`SELECT g.*, author.label AS granted_by_label,
+					CASE WHEN EXISTS (SELECT 1 FROM roles r WHERE r.app = g.app AND r.role_key = g.role_key) THEN 1 ELSE 0 END AS role_declared
+				FROM grants g LEFT JOIN principals author ON author.id = g.granted_by
+				WHERE g.principal_id IN (${ID_SET}) ORDER BY g.created_at DESC, g.id DESC`)
 			.bind(idSet(principalIds))
-			.all<GrantRow>()
+			.all<ListedGrantRow>()
 		return results
 	}
 

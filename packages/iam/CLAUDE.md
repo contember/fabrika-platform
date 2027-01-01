@@ -1291,6 +1291,11 @@ fails if that stops being true — it is the guard, not documentation of one.
   it reads (principals, grants, credentials, sessions, workloads, terminals, app schema) replaces `mintReads` too.
   `resolveAdmin` reads a session token's principal and its authority at IAM the same way (`forPrincipal`), one round trip
   where it made four: after every check of the token, live at each request, and never kept for the next one.
+  A call the console makes follows: the command-line client's grant (`forGrant`), one person's page
+  (`forPrincipalEverywhere`) and the applications whose people a person administers (`forAppPeople`, whose batch also
+  reads the schema revision a delegated change is checked against, so the revision is the one of the rows beside it).
+  `admin-reads.test.ts` pins the round trips of each such call. Read per row of a list with a join or a set
+  (`listGrantsFor`, `grantRequests.listOpen`, `listDirectory`), never with a statement for each.
 - Human authentication methods compose (ADR-0020); password support is `src/password-*.ts` and its
   transient rows are pruned by the same cron as `auth_log`.
 - Every admin list is a PAGE: `before` (a keyset cursor over the UUIDv7 id) + `limit`, one query for

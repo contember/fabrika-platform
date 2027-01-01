@@ -21,6 +21,7 @@ import {
 	type CreateGrantRequestInput,
 	type GrantRequestRow,
 	type GrantSetRead,
+	type LabelledGrantRequestRow,
 	RefusedWriteError,
 	type RequestClient,
 } from '../db'
@@ -78,7 +79,7 @@ export async function listGrantRequestsUseCase(c: AdminContext, input: ListGrant
 	const rows = (await c.services.repositories.grantRequests.listOpen(now)).filter((row) =>
 		(input.app === undefined || row.app === input.app) && managesApp(c.services, c.administration, row.app)
 	)
-	return { items: await Promise.all(rows.map((row) => toGrantRequestDto(c.services, row, now))) }
+	return { items: rows.map((row) => grantRequestDto(row, now)) }
 }
 
 /**
@@ -161,7 +162,7 @@ export async function listOwnGrantRequestsUseCase(c: GrantRequester, input: List
 	const rows = (await c.services.repositories.grantRequests.listOpen(now)).filter((row) =>
 		(input.app === undefined || row.app === input.app) && row.requested_by === c.admin.id
 	)
-	return { items: await Promise.all(rows.map((row) => toGrantRequestDto(c.services, row, now))) }
+	return { items: rows.map((row) => grantRequestDto(row, now)) }
 }
 
 /**
@@ -285,12 +286,17 @@ export async function setGrantApprovalUseCase(c: AdminContext, input: SetGrantAp
 
 async function toGrantRequestDto(services: Services, row: GrantRequestRow, now: number): Promise<GrantRequestDto> {
 	const { principals } = services.repositories
+	const [holder, requester] = await Promise.all([principals.getPrincipalById(row.principal_id), principals.getPrincipalById(row.requested_by)])
+	return grantRequestDto({ ...row, principal_label: holder?.label ?? null, requested_by_label: requester?.label ?? null }, now)
+}
+
+function grantRequestDto(row: LabelledGrantRequestRow, now: number): GrantRequestDto {
 	return {
 		id: row.id,
 		app: row.app,
 		kind: row.kind,
 		principalId: row.principal_id,
-		principalLabel: (await principals.getPrincipalById(row.principal_id))?.label ?? null,
+		principalLabel: row.principal_label,
 		grantId: row.grant_id,
 		roleKey: row.role_key,
 		permissions: row.permissions === null ? null : parseStoredPermissions(row.permissions),
@@ -299,7 +305,7 @@ async function toGrantRequestDto(services: Services, row: GrantRequestRow, now: 
 		scopeValues: requestScopeValues(row),
 		grantExpiresAt: row.grant_expires_at,
 		requestedBy: row.requested_by,
-		requestedByLabel: (await principals.getPrincipalById(row.requested_by))?.label ?? null,
+		requestedByLabel: row.requested_by_label,
 		requestedAt: row.requested_at,
 		expiresAt: row.expires_at,
 		status: row.status === 'pending' && row.expires_at <= now ? 'expired' : row.status,

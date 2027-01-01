@@ -22,6 +22,7 @@ import { PROVISIONING_ADMIN_ID } from '../auth'
 import {
 	type AuditEventInput,
 	type AuthoringClientWrite,
+	type ExternalAppDetails,
 	ExternalAppResourceTaken,
 	type ExternalAppRevocation,
 	type ExternalAppWrite,
@@ -33,8 +34,7 @@ import { type ManagedOAuthClient, type OAuthConfig, parseManagedClientEntry } fr
 import { type AdminContext, adminEvent, fail } from './context'
 
 export async function listExternalAppsUseCase(c: AdminContext): Promise<ListResponse<ExternalAppDto>> {
-	const rows = await c.services.repositories.oauthRegistry.listExternalApps()
-	return { items: await Promise.all(rows.map((row) => externalAppDto(c, row.app))) }
+	return { items: (await c.services.repositories.oauthRegistry.listExternalAppDetails(null)).map(toExternalAppDto) }
 }
 
 export async function getExternalAppUseCase(c: AdminContext, input: ExternalAppInput): Promise<ExternalAppDto> {
@@ -199,16 +199,17 @@ async function checkExternalApp(
 }
 
 async function externalAppDto(c: AdminContext, app: string): Promise<ExternalAppDto> {
-	const { oauthRegistry, appSchema } = c.services.repositories
-	const row = await oauthRegistry.externalApp(app)
-	if (row === null) return fail(404, 'unknown external application')
-	const roles = (await appSchema.listRolesByOrigin(app, 'app')).map((role) => ({ key: role.role_key, name: role.name }))
+	const [details] = await c.services.repositories.oauthRegistry.listExternalAppDetails(app)
+	return details === undefined ? fail(404, 'unknown external application') : toExternalAppDto(details)
+}
+
+function toExternalAppDto({ row, roles, presentation, clients }: ExternalAppDetails): ExternalAppDto {
 	return {
 		app: row.app,
-		name: parsePresentation(await appSchema.getPresentation(app)).displayName,
+		name: parsePresentation(presentation).displayName,
 		resource: row.resource,
-		roles: roles.length === 0 ? null : roles,
-		clients: (await oauthRegistry.clientsOf(app)).map((client) => ({
+		roles: roles.length === 0 ? null : roles.map((role) => ({ key: role.role_key, name: role.name })),
+		clients: clients.map((client) => ({
 			clientId: client.client_id,
 			redirectUris: storedRedirectUris(client),
 			metadataUrl: client.metadata_url,

@@ -2,8 +2,9 @@
 // authority stops. Every rule here applies only to a caller without `iam.admin`.
 
 import { IAM_APP_ID, type IamAdministrationScope, iamAdministrationScope } from '@fabrika/iam-contract'
-import { type PrincipalRow } from '../db'
+import { type GrantRow, type PrincipalRow } from '../db'
 import { normalizeEmailIdentity } from '../email-identity'
+import { unixNow } from '../repositories/sql'
 import type { Services } from '../services'
 import { type AdminContext, fail } from './context'
 import type { ResolvedAdmin } from './router'
@@ -49,7 +50,9 @@ export function requireGrantablePrincipal(c: AdminContext, principal: Pick<Princ
  * administrator, a deployer, a console admin, a bootstrap mailbox and every other user administrator out of reach.
  */
 export async function requireActableTarget(c: AdminContext, principal: PrincipalRow): Promise<void> {
-	if (!(await canManagePrincipal(c, principal))) {
+	// An installation administrator, and a service, are decided without the principal's grants.
+	const judged = c.administration.kind !== 'installation' && principal.type === 'user'
+	if (!managesPrincipal(c, principal, judged ? await c.services.repositories.grants.getActiveGrants(principal.id) : [])) {
 		return fail(403, 'this person holds access outside the applications you administer; only an installation administrator acts on them')
 	}
 }
@@ -63,14 +66,11 @@ export function requireInvitableMailbox(c: AdminContext, mailbox: string): void 
 	return fail(403, "this mailbox is one of the installation's bootstrap administrators; only an installation administrator invites it")
 }
 
-/** The same rule serves UI capabilities and the write guard. */
-export function canManagePrincipal(c: AdminContext, principal: PrincipalRow): Promise<boolean> {
-	return c.administration.kind === 'installation' ? Promise.resolve(true) : isActable(c.services, c.administration, principal)
-}
-
-async function isActable(services: Services, administration: Administration, principal: PrincipalRow): Promise<boolean> {
+/** The same rule serves UI capabilities and the write guard. `grants` are all the principal holds; an expired one counts for nothing. */
+export function managesPrincipal(c: AdminContext, principal: PrincipalRow, grants: readonly GrantRow[]): boolean {
+	if (c.administration.kind === 'installation') return true
 	if (principal.type !== 'user') return false
-	if (principal.email !== null && services.config.bootstrapAdmins.has(normalizeEmailIdentity(principal.email))) return false
-	const grants = await services.repositories.grants.getActiveGrants(principal.id)
-	return grants.every((grant) => managesApp(services, administration, grant.app))
+	if (principal.email !== null && c.services.config.bootstrapAdmins.has(normalizeEmailIdentity(principal.email))) return false
+	const now = unixNow()
+	return grants.every((grant) => (grant.expires_at !== null && grant.expires_at <= now) || managesApp(c.services, c.administration, grant.app))
 }
