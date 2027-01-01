@@ -298,6 +298,23 @@ describe('a deploy that narrows access', () => {
 		expect(w.iam.held).toEqual(w.deploys[0]?.environment.access?.schema ?? null)
 	})
 
+	test('before any deploy succeeded nothing is narrowed ahead, whatever schema IAM already holds', async () => {
+		const held = world()
+		const wider = await running(held)
+		const w = world()
+		await seed(w)
+		w.iam.held = wider
+		w.contract = OWNER_NARROWED
+
+		expect((await deploy(w)).status).toBe('succeeded')
+
+		// The running schema is read from the last succeeded run, so a wider one that reached IAM another way counts until
+		// the version is live.
+		expect(w.iam.writes).toHaveLength(1)
+		expect(w.iam.writes[0]).toMatchObject({ deploysBefore: 1, republishedBefore: 1 })
+		expect(grantsOf(w.iam.held, 'owner')).not.toContain('notes.delete')
+	})
+
 	test('an IAM that does not know actions an agent holds only by name stops the deploy before the publish', async () => {
 		const w = world()
 		const before = await running(w)
