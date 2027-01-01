@@ -65,8 +65,13 @@ export const API_KEY_PREFIX = 'px_'
  */
 export const WORKLOAD_TOKEN_PATH = '/auth/workload/token'
 
-/** Signing algorithm IAM issues with and the SDK verifies (ECDSA P-256 — compact, ubiquitous). */
+/** The signing algorithm of a key a fresh installation generates (ECDSA P-256 — compact, ubiquitous). */
 export const TOKEN_ALG = 'ES256'
+/** Every algorithm a token may be signed with. Which one applies follows from the key (`tokenKeyAlg`). */
+export const TOKEN_ALGS = ['ES256', 'RS256'] as const
+export type TokenAlg = (typeof TOKEN_ALGS)[number]
+/** The shortest RSA modulus a token key may have. */
+export const MIN_TOKEN_RSA_BITS = 3072
 /** JWT `typ` of an OAuth resource access token (RFC 9068). Native app tokens carry no `typ`. */
 export const RESOURCE_ACCESS_TOKEN_TYP = 'at+jwt'
 
@@ -260,12 +265,14 @@ export type TokenAudienceProfile = { kind: 'app'; app: string } | { kind: 'resou
 // even while IAM's own hostname is still gated by Cloudflare Access. The Worker also
 // serves the standard `/.well-known/jwks.json`, for when Access is gone. Both emit this shape.
 
-/** A published public signing key (EC P-256 / ES256). A jose-compatible JWK subset. */
+/** A published public signing key: EC P-256 (`crv`, `x`, `y`) or RSA (`n`, `e`). A jose-compatible JWK subset. */
 export interface PublicJwk {
 	kty: string
 	crv?: string
 	x?: string
 	y?: string
+	n?: string
+	e?: string
 	kid?: string
 	alg?: string
 	use?: string
@@ -274,6 +281,30 @@ export interface PublicJwk {
 /** The public key set the SDK feeds to a local JWKS verifier. */
 export interface Jwks {
 	keys: PublicJwk[]
+}
+
+/**
+ * The one algorithm a key signs and verifies tokens with, or null for a key tokens never use: another type or curve,
+ * an RSA modulus under `MIN_TOKEN_RSA_BITS`, an exponent other than 65537, or a declared `alg` that is not this one.
+ */
+export function tokenKeyAlg(key: Partial<Pick<PublicJwk, 'kty' | 'crv' | 'n' | 'e' | 'alg'>>): TokenAlg | null {
+	const alg = algOfKeyType(key)
+	return key.alg === undefined || key.alg === alg ? alg : null
+}
+
+function algOfKeyType({ kty, crv, n, e }: Partial<Pick<PublicJwk, 'kty' | 'crv' | 'n' | 'e'>>): TokenAlg | null {
+	if (kty === 'EC') return crv === 'P-256' ? 'ES256' : null
+	if (kty === 'RSA') return e === 'AQAB' && n !== undefined && base64urlUIntBits(n) >= MIN_TOKEN_RSA_BITS ? 'RS256' : null
+	return null
+}
+
+const BASE64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+
+/** The bit length of a Base64urlUInt (RFC 7518 section 2); 0 for a string that is none, a leading zero byte included. */
+function base64urlUIntBits(value: string): number {
+	if (!/^[A-Za-z0-9_-]{2,}$/.test(value) || value.length % 4 === 1) return 0
+	const firstByte = (BASE64URL_ALPHABET.indexOf(value.charAt(0)) << 2) | (BASE64URL_ALPHABET.indexOf(value.charAt(1)) >> 4)
+	return firstByte === 0 ? 0 : Math.floor((value.length * 3) / 4) * 8 - (Math.clz32(firstByte) - 24)
 }
 
 // ── Build (Worker side, pre-sign) ──────────────────────────────────────────────
