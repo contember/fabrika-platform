@@ -1792,6 +1792,22 @@ a.instrument:hover .instrument-value {
 	white-space: normal;
 }
 
+.ov-readings .instrument-value {
+	/* One line of a figure, also while it holds a smaller word. */
+	min-height: 1.25em;
+}
+
+/* A note may take two lines; the room is kept so a tile that answers later does not push the page down. */
+.ov-readings .instrument-note {
+	align-items: flex-start;
+	min-height: 2.8em;
+}
+
+/* Wide enough for the usual answers, so the columns stay when they arrive. */
+.ov-app-table th:is(:nth-child(2), :nth-child(3)) {
+	min-width: 10rem;
+}
+
 .ov-readings .instrument-value small {
 	color: var(--ink-3);
 }
@@ -1806,15 +1822,13 @@ a.instrument:hover .instrument-value {
 }
 
 /* A quiet button under a list is its words only, on the outer edge. */
-.ov-panel > button.ghost {
-	align-self: flex-start;
+.ov-attention-foot > button.ghost {
 	min-height: 1.5rem;
-	margin-top: var(--s-2);
 	padding: 0;
 	border: none;
 }
 
-.ov-panel > button.ghost:hover:not(:disabled) {
+.ov-attention-foot > button.ghost:hover:not(:disabled) {
 	background: none;
 	color: var(--blueprint);
 }
@@ -2233,6 +2247,35 @@ a.instrument:hover .instrument-value {
 	gap: 8px 16px;
 }
 
+/* Keeps its room without being seen or used. */
+.ov-room {
+	visibility: hidden;
+}
+
+.ov-blank {
+	display: inline-block;
+	max-width: 100%;
+	vertical-align: top;
+	background: linear-gradient(var(--rule-soft) 0 0) center / 100% 0.8em no-repeat;
+}
+
+.ov-attention-foot {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0 var(--s-4);
+	min-height: 1.5rem;
+	margin-top: var(--s-2);
+	font-size: var(--t-sm);
+	color: var(--ink-3);
+}
+
+/* Counts arrive after the buttons: wide enough for two digits from the start, so no button moves. */
+.ov-section-head .filter-option-count {
+	min-width: 2ch;
+	font-variant-numeric: tabular-nums;
+}
+
 .ov-empty {
 	margin: 0;
 	padding-block: var(--s-2);
@@ -2240,9 +2283,12 @@ a.instrument:hover .instrument-value {
 	font-size: var(--t-sm);
 }
 
+/* As high as the hint it stands in for. */
 .ov-read-notices {
+	margin: var(--s-1) 0 0;
 	color: var(--ink-2);
-	margin-bottom: 16px;
+	font-size: var(--t-sm);
+	line-height: 1.55;
 }
 @media (max-width: 1200px) {
 	.ov-head-actions .ov-updated,
