@@ -160,7 +160,7 @@ import { jsonValueSchema } from './json-value'
 import { isInstallationSender, type MailRelay, mayRequeueMail, releaseMailMessage, requeueMailMessage } from './mail-relay/queue'
 import { operationDeploys } from './run-lifecycle'
 import { secretValuesKeptBy } from './secret-resolver'
-import { buildControlRpcDeps, type ControlRpcDeps, githubAccountLinksDeps, iamGrantsDeps, vault } from './services'
+import { buildControlRpcDeps, type ControlRpcDeps, githubAccountLinksDeps, iamGrantsDeps, iamSchemaDeps, vault } from './services'
 
 export interface ControlRpcContext {
 	readonly env: Env
@@ -999,6 +999,7 @@ export function controlApprovalRequestContext(
 ): ApprovalRequestContext {
 	const runDeps = deps.runDeps
 	const consoleOrigin = controlPublicOrigin(ctx.env)
+	const { iamSchema } = iamSchemaDeps(ctx.env)
 	return {
 		repositories: deps.repositories,
 		provider: deps.provider,
@@ -1017,6 +1018,7 @@ export function controlApprovalRequestContext(
 		...(consoleOrigin === undefined ? {} : { consoleOrigin }),
 		...passkeyStepUp(ctx),
 		...iamGrantsDeps(ctx.env),
+		...(iamSchema === undefined ? {} : { iamSchema }),
 		...approverIam(ctx),
 	}
 }

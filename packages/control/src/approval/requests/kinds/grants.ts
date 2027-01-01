@@ -12,10 +12,18 @@ import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import { accessMap } from '../../access-map'
 import { approvedSnapshot } from '../../snapshot'
-import { administers, type GrantOutcome, type HeldGrant, heldGrantSchema, type IamGrantsReader, type OpenGrantRequest } from '../iam'
+import {
+	administers,
+	type CurrentGrant,
+	type GrantOutcome,
+	type HeldGrant,
+	heldGrantSchema,
+	type IamGrantsReader,
+	type OpenGrantRequest,
+} from '../iam'
 import { requestKind, type RequestKindContext, type RequestOutcome } from '../kind'
 import { policyOf } from '../rules'
-import { agentText, appIdField, envField, ownText, timeText } from './shared'
+import { agentText, appIdField, approvalRequestOf, envField, ownText, timeText } from './shared'
 
 /** How far ahead an agent may ask a grant to last: as long as a key an agent asks for at most. */
 export const AGENT_GRANT_MAX_SECONDS = 30 * 24 * 3600
@@ -34,7 +42,7 @@ const grantInput = z.object({
 type GrantInput = z.infer<typeof grantInput>
 
 /** The role as the environment's approved contract declares it, in the shape the approval pages show it. */
-const roleSchema = z.object({
+export const roleSchema = z.object({
 	role: z.string(),
 	scope: z.string().nullable(),
 	assignableBy: z.array(z.string()),
@@ -68,20 +76,26 @@ function readerOf(c: RequestKindContext): IamGrantsReader {
 async function principalOf(c: RequestKindContext, input: GrantInput): Promise<GrantBefore['principal']> {
 	const principal = await readerOf(c).principalAt(input.principalId, appEnvironmentId(input.appId, input.env))
 	if (principal === null) return null
-	// What the request binds, without who made each grant, which `follow` alone reads.
-	const grants: HeldGrant[] = principal.grants.map(({ id, roleKey, permissions, scopeType, scopeValues, expiresAt }) => ({
+	return { label: principal.label, grants: heldGrants(principal.grants) }
+}
+
+/** What a request binds of held grants, in one order, without who made each, which `follow` alone reads. */
+export function heldGrants(grants: readonly CurrentGrant[]): HeldGrant[] {
+	return grants.map(({ id, roleKey, permissions, scopeType, scopeValues, expiresAt }) => ({
 		id,
 		roleKey,
 		permissions,
 		scopeType,
 		scopeValues,
 		expiresAt,
-	}))
-	return { label: principal.label, grants: grants.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) }
+	})).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 }
 
 /** Whether a held grant, or an open grant request, is the one asked for: the role in the same scope value. */
-function isAskedGrant(input: GrantInput, grant: Pick<HeldGrant | OpenGrantRequest, 'roleKey' | 'scopeType' | 'scopeValues'>): boolean {
+export function isAskedGrant(
+	input: Pick<GrantInput, 'role' | 'scope'>,
+	grant: Pick<HeldGrant | OpenGrantRequest, 'roleKey' | 'scopeType' | 'scopeValues'>,
+): boolean {
 	if (grant.roleKey !== input.role || grant.scopeType !== (input.scope?.type ?? null)) return false
 	return input.scope === null ? grant.scopeValues === null : grant.scopeValues?.includes(input.scope.value) === true
 }
@@ -93,11 +107,11 @@ function resultOf(input: GrantInput, outcome: GrantOutcome): JsonValue {
 		: { grantRequest: { id: outcome.grantRequestId, status: outcome.status, ...asked } }
 }
 
-function scopeText(scope: GrantInput['scope']): string {
+export function scopeText(scope: GrantInput['scope']): string {
 	return scope === null ? 'application-wide' : `in ${scope.type} ${scope.value}`
 }
 
-function heldText(grant: HeldGrant): string {
+export function heldText(grant: HeldGrant): string {
 	const what = grant.roleKey ?? `actions ${(grant.permissions ?? []).join(', ')}`
 	const where = grant.scopeType === null ? '' : ` in ${grant.scopeType} ${(grant.scopeValues ?? []).join(', ')}`
 	const until = grant.expiresAt === null ? '' : ` until ${new Date(grant.expiresAt * 1000).toISOString()}`
@@ -158,14 +172,7 @@ export const createGrantKind = requestKind<GrantInput, GrantBefore>({
 				app: appEnvironmentId(input.appId, input.env),
 				...(input.scope === null ? {} : { scopeType: input.scope.type, scopeValue: input.scope.value }),
 				expiresAt: input.expiresAt,
-				approvalRequest: {
-					id: row.id,
-					requester: {
-						id: row.requester_id,
-						label: row.requester_label,
-						...(row.requester_client_id === null ? {} : { clientId: row.requester_client_id }),
-					},
-				},
+				approvalRequest: approvalRequestOf(row),
 			})
 			return { state: 'executed', result: resultOf(input, outcome) }
 		} catch (cause) {

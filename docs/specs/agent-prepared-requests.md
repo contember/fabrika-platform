@@ -149,10 +149,15 @@ deploy succeeds. The page says this. What IAM does with them, pinned by tests (`
   written again by the deploy.
 - A later commit that drops the role leaves the grant giving nothing. It works again if the role comes back.
 - A later commit that turns the granted role into a membership role is refused by IAM, which names the grant.
-- Before the first successful deploy Control narrows nothing ahead, since it has no running schema to compare with. So
-  the step also has to hand the written schema on as what a later, narrower commit is compared with.
+- Before the first successful deploy Control has no running schema to compare a narrower commit with. So the step records
+  the digest of the contract whose roles it wrote (`app_envs.iam_digest`), and a first version with another contract has
+  its whole schema written before it is published, since nothing runs yet that the write could reach early.
 - Where grants of the environment wait for approval (its `grants` mode, kept from an earlier life), the approver's own
   grant would become a second request that they may not approve. Such a request is refused when asked, naming the mode.
+
+A person is named by their address, since IAM's ids are not the requester's to know. Whether IAM knows the address is
+told only to a person who may carry the request out, on the page; approving such a request fails before its first step,
+with nothing done. The requester's own answer never says it.
 
 ### Execution and its outcome
 

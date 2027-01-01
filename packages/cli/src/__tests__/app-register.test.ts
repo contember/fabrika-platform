@@ -282,6 +282,16 @@ describe('app register', () => {
 			expect(JSON.parse(bodies[0] ?? '')).toMatchObject({ input: { kind: 'setup', input: { deploy: { commit: COMMIT } } } })
 		})
 
+		test('names who gains which role with the first version, and where', async () => {
+			const bodies = captureRawBodies(created)
+			const all = [...flags, `--deploy=${COMMIT}`, '--grant=ada@example.test:staff', '--grant=cy@example.test:editor:workspace=ws-1']
+			expect(await failureOf(registerCompiledManifest(all, compile, CONTROL_ENV, piped('')))).toBeInstanceOf(ApprovalPendingError)
+			expect(JSON.parse(bodies[0] ?? '').input.input.grants).toEqual([
+				{ email: 'ada@example.test', role: 'staff' },
+				{ email: 'cy@example.test', role: 'editor', scope: { type: 'workspace', value: 'ws-1' } },
+			])
+		})
+
 		test('a refusal that quotes a secret reaches nobody with it', async () => {
 			captureRawBodies({ error: { type: 'validation', message: `bad value ${SECRET}` } }, 400)
 			const failure = await failureOf(
@@ -295,6 +305,9 @@ describe('app register', () => {
 			const [label, extra, input, message] of [
 				['a short commit', ['--deploy=abc1234'], piped(''), 'full SHA'],
 				['an empty commit', ['--deploy='], piped(''), 'full SHA'],
+				['a grant without a role', [`--deploy=${COMMIT}`, '--grant=ada@example.test'], piped(''), '--grant=<email>:<role>'],
+				['a grant with half a scope', [`--deploy=${COMMIT}`, '--grant=ada@example.test:editor:workspace'], piped(''), '--grant=<email>:<role>'],
+				['a grant without a commit', ['--grant=ada@example.test:staff'], piped(''), 'goes with --deploy'],
 				['a variable with no value', ['--variable=REGION'], piped(''), '--variable=<name>=<value>'],
 				['secrets that are not JSON', ['--secrets-stdin'], piped(SECRET), 'not JSON'],
 				['a secret that is no text', ['--secrets-stdin'], piped('{"SESSION_KEY":1}'), 'nothing was sent'],

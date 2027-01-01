@@ -14,6 +14,7 @@ import type { DeployQueue } from '../../api/runs'
 import type { OperationDeploys, OpsTransport } from '../../data-operations'
 import type { ApprovalRequestRow, ControlRepositories } from '../../db'
 import type { CommitSource } from '../../github/source/commit-files'
+import type { IamSchemaPort } from '../../iam-schema'
 import type { Lease } from '../../lease'
 import type { Vault } from '../../vault'
 import type { GrantApprovalPort } from '../api'
@@ -48,6 +49,8 @@ export interface RequestActionContext extends RequestKindContext {
 	readonly reservedHosts: readonly string[]
 	/** The repository reads a registry write makes: a moved app's default branch (`newAppDefaultBranch`). */
 	readonly commits?: CommitSource
+	/** IAM's schema of an application, written before its first deploy gives a role; absent where Control reaches no IAM. */
+	readonly iamSchema?: IamSchemaPort
 	/** Where a run is queued; absent, a request that deploys is refused. */
 	readonly queue?: DeployQueue
 }
@@ -171,9 +174,10 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	readonly admit?: (c: RequestActionContext, input: Input, requester: AuthContext) => Promise<void>
 	/**
 	 * Why the approver may not approve it beyond `approverMayDecide`, or null: a key holds only actions its approver holds
-	 * in Control. Checked before the approval is recorded or a passkey challenge spent on it.
+	 * in Control. Checked before the approval is recorded or a passkey challenge spent on it. It throws
+	 * `IamUnreachableError` when it asks IAM and IAM cannot say.
 	 */
-	readonly refuseApprover?: (approver: AuthContext, input: Input) => string | null
+	readonly refuseApprover?: (approver: RequestApprover, input: Input) => string | null | Promise<string | null>
 	/**
 	 * Whether a person may decide it. Absent: `access.approve` at the coordinates, Control's own kinds. An IAM kind names
 	 * the application's IAM administration here, and throws `IamUnreachableError` when IAM cannot say.
@@ -267,7 +271,7 @@ export interface RequestAction {
 	/** `beforeJson` is the stored before-state, which held when the execution started. */
 	follow(c: RequestKindContext, execution: RequestExecution, beforeJson: string): Promise<RequestOutcome | { readonly state: 'unknown' }>
 	/** Why `approver` may not approve it, or null (`RequestKindDefinition.refuseApprover`). */
-	refuseApprover(approver: AuthContext): string | null
+	refuseApprover(approver: RequestApprover): Promise<string | null>
 	/** The part of the input shown as it was sent (`RequestKindDefinition.raw`), or null. */
 	raw(): RequestRaw | null
 }
@@ -338,7 +342,7 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		target: () => definition.target?.(input) ?? null,
 		execute: (c, execution, beforeJson) => definition.execute(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
 		follow: (c, execution, beforeJson) => definition.follow(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
-		refuseApprover: (approver) => definition.refuseApprover?.(approver, input) ?? null,
+		refuseApprover: async (approver) => (await definition.refuseApprover?.(approver, input)) ?? null,
 		raw: () => definition.raw?.(input) ?? null,
 	})
 	const strictest = typeof requesterAt === 'function' ? 'global' : requesterAt

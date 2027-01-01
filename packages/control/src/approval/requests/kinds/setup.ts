@@ -1,11 +1,19 @@
 // A new application from its registration to its first deploy as ONE request (ADR-0083 §8): the registration, the
-// variables and secrets of its one environment, and a deploy of one commit, in that order, under the approver's
+// variables and secrets of its one environment, the people who gain a role, and a deploy of one commit, in that order, under the approver's
 // authority. A person decides the whole of it once. The values are sealed together under the request's own purpose. The
 // access the commit publishes is read when it is asked for and again before it executes, and the run carries the
 // approval of exactly that access, so a commit that reads differently by then parks for a person as any other.
 // A step that fails stops the rest and takes nothing back: the request says what was done.
 
-import { type AccessChangeDto, type ApprovalRequestStep, changeCategories, CONTROL_ACTIONS, type PolicyCategory } from '@fabrika/control-contract'
+import { appEnvironmentId } from '@fabrika/auth-core'
+import {
+	type AccessChangeDto,
+	type AccessMapRoleDto,
+	type ApprovalRequestStep,
+	changeCategories,
+	CONTROL_ACTIONS,
+	type PolicyCategory,
+} from '@fabrika/control-contract'
 import type { JsonValue } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
@@ -15,6 +23,8 @@ import { createManualRun } from '../../../api/runs'
 import { putAppSecretUseCase, requireVault } from '../../../api/vault'
 import { SourceFailure, SourceRateLimited } from '../../../github/source/failure'
 import { VaultSecretNotFoundError } from '../../../vault'
+import { snapshotAccessMap } from '../../access-map'
+import { grantsWait } from '../../categories'
 import { classifyAccess } from '../../diff'
 import { MAX_CHANGES_BYTES } from '../../plans/api'
 import { readCommitSnapshot } from '../../plans/read'
@@ -22,7 +32,7 @@ import { changeSchema, deployedWith, unpublishable } from '../../publish'
 import { AppliedMigrationsChanged, ContractMissing, SnapshotRefused } from '../../read'
 import { FrameworkReleaseRefused } from '../../readers'
 import { MAX_REQUEST_MESSAGE_CHARS, mergeTarget } from '../../request'
-import { EMPTY_SNAPSHOT, snapshotDigest } from '../../snapshot'
+import { type AccessSnapshot, EMPTY_SNAPSHOT, snapshotDigest } from '../../snapshot'
 import {
 	type RequestActionContext,
 	type RequestExecution,
@@ -31,6 +41,21 @@ import {
 	type RequestKindContext,
 	type RequestOutcome,
 } from '../kind'
+import {
+	accessBefore,
+	accessBeforeOf,
+	accessFacts,
+	accessProblems,
+	assertFirstGrants,
+	type FirstGrant,
+	firstGrantsField,
+	givenRoles,
+	giveRole,
+	grantName,
+	refuseNonAdministrator,
+	rolesOf,
+	writeFirstSchema,
+} from './access'
 import {
 	admitRegistration,
 	executeRegistration,
@@ -58,6 +83,7 @@ const setupAsked = z.object({
 	application: registrationInput,
 	variables: variablesField,
 	secrets: z.array(z.object({ name: valueName, value: z.string() })).max(MAX_VALUES).optional(),
+	grants: firstGrantsField,
 	deploy: deployField,
 })
 type SetupAsked = z.infer<typeof setupAsked>
@@ -70,6 +96,7 @@ const setupInput = z.object({
 		ref: z.string().min(1),
 		values: z.array(z.object({ name: z.string(), length: z.number().int().nonnegative(), fingerprint: z.string().regex(/^[0-9a-f]{8}$/) })),
 	}).optional(),
+	grants: firstGrantsField,
 	deploy: deployField,
 })
 type SetupInput = z.infer<typeof setupInput>
@@ -83,10 +110,14 @@ const deployBefore = z.object({
 })
 type DeployBefore = z.infer<typeof deployBefore>
 
-const setupBefore = z.union([newRegistration.extend({ deploy: deployBefore.nullable() }), z.object({ exists: z.literal(true) })])
+const setupBefore = z.union([
+	newRegistration.extend({ deploy: deployBefore.nullable(), access: accessBefore.optional() }),
+	z.object({ exists: z.literal(true) }),
+])
 type SetupBefore = z.infer<typeof setupBefore>
+type NewBefore = Exclude<SetupBefore, { exists: true }>
 
-const STEP_NAMES = ['register', 'variables', 'secrets', 'deploy'] as const
+const STEP_NAMES = ['register', 'variables', 'secrets', 'access', 'deploy'] as const
 type StepName = (typeof STEP_NAMES)[number]
 
 /** What became of each step; `set` names what a step that stopped in the middle had written. */
@@ -106,9 +137,12 @@ function stepsOf(input: SetupInput): readonly StepName[] {
 		'register',
 		...(input.variables === undefined || input.variables.length === 0 ? [] : ['variables' as const]),
 		...(input.secrets === undefined ? [] : ['secrets' as const]),
+		...(grantsOf(input).length === 0 ? [] : ['access' as const]),
 		...(input.deploy === undefined ? [] : ['deploy' as const]),
 	]
 }
+
+const grantsOf = (input: Pick<SetupInput, 'grants'>): readonly FirstGrant[] => input.grants ?? []
 
 function assertValues(c: RequestActionContext, asked: SetupAsked): void {
 	const variables = (asked.variables ?? []).map(({ name }) => name)
@@ -148,20 +182,46 @@ function readFailure(cause: unknown): string {
 		: 'internal'
 }
 
-/** How the commit is read: as a deploy of the application reads it, for the fields and the source this request registers. */
+/** The commit as a deploy of the application reads it, for the fields and the source this request registers. */
+function readSetupCommit(
+	c: RequestActionContext,
+	application: SetupInput['application'],
+	source: z.infer<typeof newRegistration>['source'],
+	commit: string,
+): Promise<AccessSnapshot> {
+	if (c.commits === undefined) throw new CommitRefused('Control has no source to read the commit from')
+	return readCommitSnapshot(
+		{ provider: c.provider, commits: c.commits },
+		{
+			id: application.id,
+			repo_url: source.repoUrl,
+			worker_dir: application.workerDir ?? null,
+			build_cmd: application.buildCmd ?? null,
+			config_path: application.configPath ?? null,
+		},
+		bindingOf(source),
+		commit,
+		{ settled: [], applied: [] },
+	)
+}
+
+const bindingOf = (source: z.infer<typeof newRegistration>['source']) =>
+	source.githubConnectionId === null || source.githubInstallationId === null
+		? source.ownerConnection
+		: { connectionId: source.githubConnectionId, installationId: source.githubInstallationId }
+
+/** What the deploy of the commit publishes, and the role each asked grant gives as that commit declares it. */
 async function deployBeforeOf(
 	c: RequestActionContext,
 	input: SetupInput,
 	commit: string,
 	registration: z.infer<typeof newRegistration>,
-): Promise<DeployBefore> {
+): Promise<{ readonly deploy: DeployBefore; readonly roles: AccessMapRoleDto[] }> {
 	const { application } = input
 	const { source } = registration
 	try {
 		if (c.commits === undefined) throw new CommitRefused('Control has no source to read the commit from')
-		const binding = source.githubConnectionId === null || source.githubInstallationId === null
-			? source.ownerConnection
-			: { connectionId: source.githubConnectionId, installationId: source.githubInstallationId }
+		const binding = bindingOf(source)
 		// Whatever the protection: a source may answer a commit no branch of the repository holds, a fork's.
 		const target = mergeTarget({ trigger_ref: triggerRefInput(application.triggerRef) }, { default_branch: source.defaultBranch })
 		const requested = await c.commits.requestedCommit({
@@ -172,36 +232,27 @@ async function deployBeforeOf(
 			signal: AbortSignal.timeout(COMMIT_READ_TIMEOUT_MS),
 		})
 		if (requested.merged !== true) throw new CommitRefused(`the commit is not merged into ${target}`)
-		const candidate = await readCommitSnapshot(
-			{ provider: c.provider, commits: c.commits },
-			{
-				id: application.id,
-				repo_url: source.repoUrl,
-				worker_dir: application.workerDir ?? null,
-				build_cmd: application.buildCmd ?? null,
-				config_path: application.configPath ?? null,
-			},
-			binding,
-			commit,
-			{ settled: [], applied: [] },
-		)
+		const candidate = await readSetupCommit(c, application, source, commit)
 		const refusal = unpublishable(candidate, { protected: registration.starting.protected, servesServices: c.provider.servesServices === true })
 		if (refusal !== null) throw new CommitRefused(refusal)
 		const changes = [...classifyAccess(EMPTY_SNAPSHOT, candidate).changes]
 		if (new TextEncoder().encode(JSON.stringify(changes)).length > MAX_CHANGES_BYTES) throw new CommitRefused('its access is too large for one request')
 		return {
-			candidateDigest: snapshotDigest(candidate),
-			baselineDigest: snapshotDigest(EMPTY_SNAPSHOT),
-			message: requested.message.slice(0, MAX_REQUEST_MESSAGE_CHARS),
-			changes,
+			deploy: {
+				candidateDigest: snapshotDigest(candidate),
+				baselineDigest: snapshotDigest(EMPTY_SNAPSHOT),
+				message: requested.message.slice(0, MAX_REQUEST_MESSAGE_CHARS),
+				changes,
+			},
+			roles: rolesOf(grantsOf(input), snapshotAccessMap(candidate), (reason) => new CommitRefused(reason)),
 		}
 	} catch (cause) {
 		// The reason tells what the repository holds, which the requester may not read through Control: the log keeps it.
 		console.warn(`setup request of ${application.id}: commit ${commit} could not be read for a deploy (${readFailure(cause)})`)
 		fail(
 			409,
-			`commit ${commit} cannot be the first deploy of ${application.id}: Control could not read it, its contract does not build, or it is not merged `
-				+ 'into the branch the environment deploys; run `fabrika-check` at that commit and check that it is pushed and merged. '
+			`commit ${commit} cannot be the first deploy of ${application.id}: Control could not read it, its contract does not build or does not declare `
+				+ 'a role the request gives, or it is not merged into the branch the environment deploys; run `fabrika-check` at that commit and check that it is pushed and merged. '
 				+ "Control's log says which",
 		)
 	}
@@ -210,7 +261,11 @@ async function deployBeforeOf(
 async function setupBeforeOf(c: RequestActionContext, input: SetupInput): Promise<SetupBefore> {
 	const registration = await registrationBeforeOf(c, input.application)
 	if ('exists' in registration) return registration
-	return { ...registration, deploy: input.deploy === undefined ? null : await deployBeforeOf(c, input, input.deploy.commit, registration) }
+	if (input.deploy === undefined) return { ...registration, deploy: null }
+	const { deploy, roles } = await deployBeforeOf(c, input, input.deploy.commit, registration)
+	if (grantsOf(input).length === 0) return { ...registration, deploy }
+	const app = appEnvironmentId(input.application.id, input.application.env)
+	return { ...registration, deploy, access: await accessBeforeOf(c, app, grantsOf(input), roles) }
 }
 
 const sealedValues = z.array(z.object({ name: z.string(), value: z.string() }))
@@ -252,7 +307,7 @@ async function carryOut(
 	c: RequestExecutionContext,
 	input: SetupInput,
 	execution: RequestExecution,
-	before: z.infer<typeof newRegistration> & { readonly deploy: DeployBefore | null },
+	before: NewBefore,
 	step: StepName,
 ): Promise<StepOutcome> {
 	const { id: appId, env } = input.application
@@ -274,6 +329,25 @@ async function carryOut(
 			return writeEach(values, ({ name, value }) => {
 				execution.lease.assertHeld()
 				return putAppSecretUseCase(c, appId, { name, value, env })
+			})
+		}
+		case 'access': {
+			const { access, deploy } = before
+			if (access === undefined || deploy === null || input.deploy === undefined) return { done: false, error: 'there is no role to give' }
+			let candidate: AccessSnapshot
+			try {
+				candidate = await readSetupCommit(c, input.application, before.source, input.deploy.commit)
+			} catch (cause) {
+				return { done: false, error: `the commit could not be read again (${readFailure(cause)})`, set: [] }
+			}
+			// Checked again although the before-state was: this read, and no other, is what IAM is given.
+			if (snapshotDigest(candidate) !== deploy.candidateDigest) return { done: false, error: 'the commit reads differently than when it was approved' }
+			const refused = await writeFirstSchema(c, execution, { appId, env }, candidate)
+			if (refused !== null) return { done: false, error: refused, set: [] }
+			const app = appEnvironmentId(appId, env)
+			return writeEach(grantsOf(input).map((grant, index) => ({ name: grantName(grant), grant, bound: access[index] })), async ({ grant, bound }) => {
+				if (bound === undefined) fail(409, 'the grant has no before-state')
+				await giveRole(c, execution, app, grant, bound)
 			})
 		}
 		case 'deploy': {
@@ -366,6 +440,7 @@ const STEP_FAILED: Readonly<Record<StepName, string>> = {
 	register: 'the registration failed',
 	variables: 'setting the variables failed',
 	secrets: 'setting the secrets failed',
+	access: 'giving people their roles failed',
 	deploy: 'the deploy was not started',
 }
 
@@ -374,7 +449,7 @@ async function observe(
 	c: RequestKindContext,
 	input: SetupInput,
 	execution: RequestExecution,
-	before: z.infer<typeof newRegistration>,
+	before: NewBefore,
 	step: StepName,
 ): Promise<StepOutcome | null> {
 	const { id: appId, env } = input.application
@@ -399,6 +474,11 @@ async function observe(
 			const set: string[] = []
 			for (const secret of values) if (await holdsNewSecret(c, { appId, env, ...secret })) set.push(secret.name)
 			return split(values.map(({ name }) => name), set)
+		}
+		case 'access': {
+			if (before.access === undefined) return { done: false, error: 'there is no role to give' }
+			const given = await givenRoles(c, execution.requestId, appEnvironmentId(appId, env), grantsOf(input), before.access)
+			return given === null ? null : split(grantsOf(input).map(grantName), given)
 		}
 		case 'deploy': {
 			const run = await c.repositories.runs.getRun(execution.operationId)
@@ -465,6 +545,28 @@ function describeSteps(input: SetupInput, before: SetupBefore | null, result: Se
 					...outcome,
 				}
 			}
+			case 'access': {
+				const grants = grantsOf(input)
+				const access = known?.access ?? null
+				return {
+					summary: [ownText(`Give ${count(new Set(grants.map(({ email }) => email)).size, 'address')} a role at ${where}`)],
+					...(access === null
+						? {}
+						: { warnings: accessProblems(grants, access).map((problem) => agentText(`${problem}. Approved as it is, nothing is done`)) }),
+					facts: [
+						...accessFacts(grants, access, where),
+						{
+							label: 'On approval',
+							value: ownText(
+								'IAM learns the roles of this commit and gives them as you, before the application runs. If its deploy fails, the roles stay and reach '
+									+ 'nothing until a deploy succeeds',
+							),
+						},
+						...set,
+					],
+					...outcome,
+				}
+			}
 			case 'deploy': {
 				const commit = input.deploy?.commit ?? ''
 				const deploy = known?.deploy ?? null
@@ -476,8 +578,11 @@ function describeSteps(input: SetupInput, before: SetupBefore | null, result: Se
 						{
 							label: 'Who gains access',
 							value: ownText(
-								'this request gives no role to anyone. The lines below say what each role may do once a person holds it; a person who held one '
-									+ `of them at ${where} in an earlier application of this name holds it again`,
+								`${
+									grantsOf(input).length === 0 ? 'this request gives no role to anyone' : 'the addresses above, with the roles named there'
+								}. The lines below say `
+									+ `what each role may do once a person holds it; a person who held one of them at ${where} in an earlier application of this name holds `
+									+ 'it again',
 							),
 						},
 						...(deploy === null || !deploy.changes.some((change) => changeCategories(change).includes('public')) ? [] : [{
@@ -529,6 +634,7 @@ function categoriesOfSetup(input: SetupInput, before: SetupBefore): readonly Pol
 			'registry',
 			...(input.variables === undefined || input.variables.length === 0 ? [] : ['variables' as const]),
 			...(input.secrets === undefined ? [] : ['secrets' as const]),
+			...(grantsOf(input).length === 0 ? [] : ['agent-grants' as const]),
 			...(input.deploy === undefined ? [] : ['deploy-request' as const]),
 			...lines.flatMap(changeCategories),
 		]),
@@ -552,16 +658,29 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 	createsEnvironment: true,
 	createsApplication: true,
 	categories: categoriesOfSetup,
+	refuseApprover: (approver, input) =>
+		grantsOf(input).length === 0 ? null : refuseNonAdministrator(approver, appEnvironmentId(input.application.id, input.application.env)),
 	asked: {
 		schema: setupAsked,
 		coordinates: ({ application }) => ({ appId: application.id, env: application.env }),
 		hold: async (c, asked, requestId, requester) => {
 			const secrets = asked.secrets ?? []
-			if ((asked.variables ?? []).length === 0 && secrets.length === 0 && asked.deploy === undefined) {
+			if ((asked.variables ?? []).length === 0 && secrets.length === 0 && asked.deploy === undefined && grantsOf(asked).length === 0) {
 				fail(400, 'a request of a registration alone is `register`; this one sets a variable or a secret too, or deploys a commit')
+			}
+			if (grantsOf(asked).length > 0) {
+				if (asked.deploy === undefined) fail(400, 'a role comes from the contract of a commit: name the one to deploy too')
+				assertFirstGrants(c, grantsOf(asked))
 			}
 			await admitRegistration(c, asked.application, requester)
 			assertValues(c, asked)
+			if (grantsOf(asked).length > 0) {
+				const { id, env } = asked.application
+				// The approver's grant would wait in IAM for a second administrator, and the deploy would not wait for them.
+				if (grantsWait(await c.repositories.registry.getStartingProtection(id, env))) {
+					fail(409, `the grants of ${id}@${env} wait for a second administrator (grants: person), so one request cannot give a role; ask without it`)
+				}
+			}
 			if (secrets.length > 0) requireFollowableNewSecrets(c, `${asked.application.id}@${asked.application.env}`)
 			for (const variable of asked.variables ?? []) {
 				await assertAppVarWritable(c, asked.application.id, { ...variable, env: asked.application.env })
@@ -569,8 +688,13 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 			if (asked.deploy !== undefined && (c.queue === undefined || c.commits === undefined)) {
 				fail(503, 'this Control cannot start a deploy from a request')
 			}
-			const { application, variables, deploy } = asked
-			const rest = { application, ...(variables === undefined ? {} : { variables }), ...(deploy === undefined ? {} : { deploy }) }
+			const { application, variables, grants, deploy } = asked
+			const rest = {
+				application,
+				...(variables === undefined ? {} : { variables }),
+				...(grants === undefined ? {} : { grants }),
+				...(deploy === undefined ? {} : { deploy }),
+			}
 			if (secrets.length === 0) return { input: rest }
 			const vault = await requireVault(c)
 			const purpose = requestSecretPurpose(requestId)
@@ -589,6 +713,8 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 	captureBefore: setupBeforeOf,
 	execute: async (c, input, execution, before) => {
 		if ('exists' in before) return { state: 'failed', error: 'an app with this id already exists' }
+		const problems = accessProblems(grantsOf(input), before.access ?? [])
+		if (problems.length > 0) return { state: 'failed', error: `nothing was done: ${problems.join('; ')}` }
 		const outcome = await walk(input, (step) => {
 			execution.lease.assertHeld()
 			return carryOut(c, input, execution, before, step)
@@ -619,7 +745,7 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 				ownText(
 					`Set up the new application ${application.id} with its environment ${application.env}: register it${
 						does.length === 0 ? '' : `, set ${does.join(' and ')}`
-					}${input.deploy === undefined ? '' : ', and deploy its first version'}`,
+					}${grantsOf(input).length === 0 ? '' : ', give people their roles'}${input.deploy === undefined ? '' : ', and deploy its first version'}`,
 				),
 			],
 			facts: [

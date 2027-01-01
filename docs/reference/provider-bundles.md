@@ -765,6 +765,10 @@ jq -n '{ SESSION_KEY: env.SESSION_KEY }' | fabrika app register --env=prod --app
   --variable=REGION=eu --secrets-stdin --deploy="$(git rev-parse HEAD)" --wait
 ```
 
+`--grant=<email>:<role>[:<dimension>=<value>]` (repeatable, with `--deploy`) also gives a person a role the commit's
+contract declares. The page lists who gains what. Only a person who administers the application in IAM can approve such
+a request, and the person who gains the role must already be known to IAM.
+
 The same public command exposes the provider-owned namespace operator:
 
 ```text

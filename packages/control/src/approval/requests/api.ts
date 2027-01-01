@@ -347,7 +347,7 @@ async function approvableKind(c: ApprovalRequestContext, pending: PendingRequest
 	if (kind === undefined || typeof action === 'string') {
 		fail(409, 'this Control cannot show what the request does, so it cannot approve it; refuse it or let it expire')
 	}
-	const refused = await approverRefusal(c, kind, action, row)
+	const refused = await approverRefusal(c, kind, action, row).catch(unavailableIam)
 	if (refused !== null) fail(403, refused)
 	if (!pending.deciders.requesterMayApprove) requireOtherThanRequester(pending.approver, requesterOf(row), 'request')
 	return kind
@@ -452,6 +452,7 @@ function executionContext(c: ApprovalRequestContext): RequestExecutionContext {
 		...(c.iamGrants === undefined ? {} : { iamGrants: c.iamGrants }),
 		...(c.iamKeys === undefined ? {} : { iamKeys: c.iamKeys }),
 		...(c.iamApprover === undefined ? {} : { iamApprover: c.iamApprover }),
+		...(c.iamSchema === undefined ? {} : { iamSchema: c.iamSchema }),
 		...(c.maintenance === undefined ? {} : { maintenance: c.maintenance }),
 		...(c.deploys === undefined ? {} : { deploys: c.deploys }),
 		...(c.grantApproval === undefined ? {} : { grantApproval: c.grantApproval }),
@@ -495,15 +496,20 @@ function unlessIamUnreachable(cause: unknown): false {
 	throw cause
 }
 
+/** A 503 for IAM not answering; any other failure rethrown. */
+function unavailableIam(cause: unknown): never {
+	if (cause instanceof IamUnreachableError) {
+		fail(503, 'Control cannot reach IAM to ask whether you administer the application this request acts at; try again in a moment')
+	}
+	throw cause
+}
+
 /** `mayDecide`, where IAM not answering is a 503 rather than a request the caller may not see. */
 async function decides(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<boolean> {
 	try {
 		return await mayDecide(c, row)
 	} catch (cause) {
-		if (cause instanceof IamUnreachableError) {
-			fail(503, 'Control cannot reach IAM to ask whether you administer the application this request acts at; try again in a moment')
-		}
-		throw cause
+		return unavailableIam(cause)
 	}
 }
 
@@ -519,7 +525,7 @@ async function approverRefusal(
 ): Promise<string | null> {
 	const requester = requesterOfKind(kind, action.requesterAt)
 	const coordinates = { appId: row.app_id, env: row.env }
-	if (await mayExecute(approverOf(c), requester, coordinates)) return action.refuseApprover(c.auth)
+	if (await mayExecute(approverOf(c), requester, coordinates)) return action.refuseApprover(approverOf(c))
 	const missing = kind.carriedOutBy?.filter((by) => !carriesOut(c.auth, { ...requester, carriedOutBy: [by] }, coordinates))
 	return `approving carries the change out as you, and you do not hold ${
 		carriedOutWith(missing === undefined ? requester : { ...requester, carriedOutBy: missing })

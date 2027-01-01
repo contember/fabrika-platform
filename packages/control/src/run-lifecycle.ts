@@ -1471,7 +1471,7 @@ async function deployUnder(
 				// Before the republish or the provider puts the new endpoint table before anyone. A dev
 				// bootstrap is skipped: the environment's last succeeded run may be another workspace's.
 				if (!dryRun && sandbox === null) {
-					await applyNarrowing(deps, startedRun, registration.environment.access, invocation.work.signal, (lines) => runLogs.persist(lines))
+					await applyNarrowing(deps, startedRun, appEnv, registration.environment.access, invocation.work.signal, (lines) => runLogs.persist(lines))
 					await invocation.boundary()
 				}
 				if (namespaceLease !== null && namespaceId !== null) {
@@ -1988,10 +1988,14 @@ async function takeDirectHolds(
  * publishes the new version. A failure, an unavailable IAM included, throws, so the run fails while the
  * old version serves. The running version's schema is compiled from the snapshot of the environment's last succeeded run,
  * the one IAM was last given; without one, or when it cannot be read, nothing is narrowed ahead.
+ *
+ * Before any version may have served, IAM may hold the schema a setup request gave roles from (`writeFirstSchema`). Another
+ * one is then written whole: nothing runs that a removal or an addition could reach early.
  */
 async function applyNarrowing(
 	deps: Pick<RunDeps, 'repositories' | 'iamSchema'>,
 	run: RunRow,
+	appEnv: AppEnvRow,
 	access: ProviderApprovedAccess | undefined,
 	signal: AbortSignal,
 	log: (lines: readonly string[]) => Promise<void>,
@@ -1999,7 +2003,6 @@ async function applyNarrowing(
 	if (access === undefined || deps.iamSchema === undefined) return
 	const running = await runningSnapshot(deps.repositories.runs, run)
 	const before = running === null ? undefined : approvedAccess(running)?.schema
-	if (before === undefined) return
 	const { iamSchema } = deps
 	// An IAM too old for a mark of the new version refuses this write, not the one after the publish.
 	const needsConsent = (access.schema.consentActions ?? []).length > 0
@@ -2011,6 +2014,13 @@ async function applyNarrowing(
 			signal.throwIfAborted()
 			throw new Error(`IAM did not take ${what}, so the version is not published: ${failureReason(error)}`)
 		}
+	}
+	if (before === undefined) {
+		if (running !== null || appEnv.iam_digest === null || appEnv.iam_digest === access.contractDigest) return
+		if (await deps.repositories.runs.mayHaveServed(appEnv)) return
+		await write(access.schema, 'the roles of the first version')
+		await log(['access: IAM took the roles of this version in place of the ones it was given ahead of a first deploy'])
+		return
 	}
 	// A grant `takeDirectHolds` could not take would count again under a schema that no longer holds its action so.
 	const stillHeld = new Set(relationOnlyActions(access.schema))
