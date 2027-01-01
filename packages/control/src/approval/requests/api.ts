@@ -19,6 +19,7 @@ import {
 	CONTROL_ACTIONS,
 	type CreateApprovalRequestResponse,
 	type DecideApprovalRequestInput,
+	type PolicyCategory,
 } from '@fabrika/control-contract'
 import type { IamAdministrationScope } from '@fabrika/iam-contract'
 import { type DeployLocks, uuidv7, type WaitUntil } from '@fabrika/platform'
@@ -29,7 +30,7 @@ import { jsonValueSchema } from '../../json-value'
 import type { LeaseClock } from '../../lease'
 import { type ConsoleAdmission, isConsolePerson, requireHumanApprover, requireOtherThanRequester } from '../human'
 import { issueStepUpChallenge, type PasskeyStepUpPort, requestStepUpBinding, requireStepUp } from '../step-up'
-import { acquireRequestLease, actionOf, discardRequest, executeApprovedRequest } from './execute'
+import { acquireRequestLease, actionOf, categoriesOf, discardRequest, executeApprovedRequest } from './execute'
 import { type IamApprover, type IamRequestedKeys, IamUnreachableError } from './iam'
 import type {
 	RequestActionContext,
@@ -158,8 +159,11 @@ export async function createApprovalRequestUseCase(
 	}
 	const reach = await requestReachOf(c.repositories.registry, asked.coordinates, kind)
 	if (reach === null) fail(404, env === ALL_ENVIRONMENTS ? 'app not found' : 'app env not found')
-	const refusing = refusingEnvironment(reach, kind.category)
-	if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, kind.category))
+	const refuseRefused = (categories: readonly PolicyCategory[]): void => {
+		const refusing = refusingEnvironment(reach, categories)
+		if (refusing !== null) fail(403, refusedToNonPerson(refusing.env, refusing.category))
+	}
+	refuseRefused([kind.category])
 	if (c.consoleOrigin === undefined) fail(503, 'Control knows no console origin, so a request would have no link a person could open')
 	if ((await c.repositories.approvalRequests.countPending(principal.id)) >= OPEN_REQUESTS_PER_REQUESTER) {
 		fail(409, `${OPEN_REQUESTS_PER_REQUESTER} requests of yours already wait for a person; ask again once some are decided or expire`)
@@ -170,6 +174,7 @@ export async function createApprovalRequestUseCase(
 	try {
 		const action = held.action
 		const beforeJson = await action.captureBefore(c)
+		refuseRefused(action.categories(beforeJson))
 		row = await c.repositories.approvalRequests.create({
 			id,
 			kind: kind.kind,
@@ -444,13 +449,14 @@ function executionContext(c: ApprovalRequestContext): RequestExecutionContext {
 		...(c.deploys === undefined ? {} : { deploys: c.deploys }),
 		...(c.grantApproval === undefined ? {} : { grantApproval: c.grantApproval }),
 		...(c.commits === undefined ? {} : { commits: c.commits }),
+		...(c.queue === undefined ? {} : { queue: c.queue }),
 	}
 }
 
 /** The right an approver carries a request of `kind` out with, as a refusal names it. */
 function carriedOutWith(kind: Pick<RequestKind, 'requesterAction' | 'carriedOutBy'>): string {
-	const by = kind.carriedOutBy
-	return by === undefined ? `\`${kind.requesterAction}\` where it acts` : `${by.at === 'global' ? 'global ' : ''}\`${by.action}\``
+	if (kind.carriedOutBy === undefined) return `\`${kind.requesterAction}\` where it acts`
+	return kind.carriedOutBy.map((by) => `${by.at === 'global' ? 'global ' : ''}\`${by.action}\``).join(', ')
 }
 
 /** Who may ask for, and carry out, a request of `kind` with an input that takes the kind's action at `requesterAt`. */
@@ -502,7 +508,8 @@ async function requireApproverMayExecute(c: ApprovalRequestReadContext, kind: Ki
 }
 
 async function requestDeciders(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<RequestDeciders> {
-	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kindsOf(c).get(row.kind))) ?? [], row)
+	const kind = kindsOf(c).get(row.kind)
+	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kind)) ?? [], categoriesOf(kind, row))
 }
 
 async function auditDecision(
@@ -561,7 +568,7 @@ function describe(
 	try {
 		const action = actionOf(kind, row)
 		if (typeof action === 'string') return null
-		description = action.describe(row.before_json, full)
+		description = action.describe(row.before_json, full, storedResult(row.result_json) ?? null)
 	} catch {
 		return null
 	}

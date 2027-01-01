@@ -84,12 +84,15 @@ flow above.
 
 ### One request with steps
 
-A new kind, `bundle`, in the existing `approval_requests` table. Its input is an ordered list of steps, each the input of
-a step kind, validated by that kind's own schema. It has one link, one digest, one deadline, one decision.
+A new kind, `setup`, in the existing `approval_requests` table. Its input names one new application and what it needs to
+run: `application` (the input of `register`), `variables`, `secrets` and `deploy`. It has one link, one digest, one
+deadline, one decision.
 
-- **What may be a step is a closed list**: `register` (first, at most one), `apps.secrets.put`,
-  `apps.variables.put`, `iam.grants.create` and `deploy` (last, at most one). All of one environment. A kind added later
-  is not a step until somebody adds it. Nothing destructive, no approval configuration and no key issuance is ever one.
+- **What may be a step is fixed by the input's shape**: the registration, the variables, the secrets, the deploy of one
+  commit, in that order, all of the one environment the registration creates. Nothing else can be written in it: nothing
+  destructive, no approval configuration, no key. A list of arbitrary steps was left out, because this case is the only
+  one where a later step cannot be asked before an earlier one is done. A later need gets its own kind.
+- **At least one thing beside the application.** A registration alone is the `register` request.
 - **Sealed values.** A secret's value is sealed when the request is stored, as today, and the digest covers its
   fingerprint. The page shows the name, the length and the fingerprint.
 - **The digest covers every step and every before-state.** Changing anything means a new request. An approval posts the
@@ -97,7 +100,7 @@ a step kind, validated by that kind's own schema. It has one link, one digest, o
 - **The strictest rule of all steps decides**: two approvers if any step takes two, no self-approval if any step forbids
   it, a passkey if any step asks for one. `refuse` on any step's category refuses the request when it is asked.
 - **The approver must hold the right to every step**, or the page offers no Approve and says which right is missing.
-- **It always waits.** A mode `off` lets a key's single write through today; it never lets a bundle through. There is no
+- **It always waits.** A mode `off` lets a key's single write through today; it never lets a setup through. There is no
   setting for this.
 
 ### Registration as a step
@@ -142,7 +145,7 @@ deploy succeeds. The page says this. What IAM does with them, pinned by tests (`
 - Before the first successful deploy Control narrows nothing ahead, since it has no running schema to compare with. So
   the step also has to hand the written schema on as what a later, narrower commit is compared with.
 - Where grants of the environment wait for approval (its `grants` mode, kept from an earlier life), the approver's own
-  grant would become a second request that they may not approve. Such a bundle is refused when asked, naming the mode.
+  grant would become a second request that they may not approve. Such a request is refused when asked, naming the mode.
 
 ### Execution and its outcome
 
@@ -156,7 +159,7 @@ step is recorded before the next one starts. No step is ever run a second time.
 
 ### Who may ask
 
-The right to ask stays separate from the right to do. Asking for a bundle takes `access.request` at the application's
+The right to ask stays separate from the right to do. Asking for a setup takes `access.request` at the application's
 id, which a grant can name before the application exists (`request:<app>`). The agent then needs neither the global
 `create` preset, which can delete every application its person may, nor `deploy` and `operate`.
 
@@ -196,8 +199,8 @@ The request's own rows keep the digest, the decision and each step's outcome.
 
 ## Rollout
 
-The bundle needs no column: `kind`, `input_json`, `before_json` and `result_json` hold it. `category` holds the one of
-the strictest step, for lists only; the rules are computed from the steps. A rolled-back Control does not know the kind,
+The kind needs no column: `kind`, `input_json`, `before_json` and `result_json` hold it. `category` holds
+`registry`, for lists only; the rules are computed from the steps and from every access line the deploy publishes. A rolled-back Control does not know the kind,
 shows it as unknown and cannot execute it.
 
 A key that registers a protected environment today without a domain gets the request answer (409 `approval_requested`,
@@ -211,7 +214,7 @@ Refusals first, on both databases, through the real router:
 - a changed digest, an expired request, an application or domain that appeared meanwhile and a changed starting
   protection each execute nothing;
 - a commit whose access differs at publication parks; an unreachable commit is refused;
-- a step outside the closed list, two environments, or a step under `refuse` is refused when asked;
+- a category of any step under `refuse` is refused when asked;
 - `off` on every category still waits;
 - a failure in the middle runs nothing after it, and a second approval runs nothing again;
 - the requester's answer holds nothing read from the repository.
@@ -221,7 +224,7 @@ Then the whole case on a test installation: one link, one confirmation, a runnin
 ## Pull requests
 
 1. Registration as a request of its own, with the direct `register` becoming it, and a bound on open requests.
-2. The bundle: registration, variables, secrets and the first deploy, with its page.
+2. The `setup` request: registration, variables, secrets and the first deploy, with its page.
 3. First access as a step.
 4. People and roles: grants to people, their edit and removal, invitations, enabling and promoting, named policies.
    Started right after 3, without waiting for its trial.
@@ -235,7 +238,7 @@ Each gets an independent security review.
 1. **Scope: everything in the two tables of proposed requests**, people, roles, invitations, namespaces, mail rules and
    alerts included. The case of a new application comes first.
 2. **Secrets may be steps.** The page shows the name, the length and the fingerprint.
-3. **Passkey.** A bundle follows its strictest step. A deletion always takes one.
+3. **Passkey.** A setup follows its strictest step. A deletion always takes one.
 4. **Who may ask.** The existing `request:<app>` preset. Grants of it a person approved earlier cover the new requests too.
 5. **The approval settings stay a person's direct act.**
 6. **The page shows who gains which access, and an approver cannot approve more than they hold.**

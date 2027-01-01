@@ -1354,7 +1354,10 @@ other environment, before the provider prepares anything, and the write maps a r
   different rights (`carriedOutBy`: global `app.manage`, the approver's). It binds the source `resolveRegistrationSource` read, which the
   execution hands `registerAppUseCase` with its lease; a failed preparation then goes back through `undoRegistration`, because
   `deleteApp` refuses under a held lease. Never put what Control read of the repository, or a refusal that tells what else the
-  installation holds, into what the requester reads. An
+  installation holds, into what the requester reads. `setup` (`kinds/setup.ts`) is that registration with its variables, secrets
+  and first deploy: one input of fixed parts, never a list of kinds, walked by `carryOut`, and by `observe` after an interruption,
+  which writes nothing. Its run takes the request's `operationId` as its id and the approval of the two digests the page
+  showed; `categoriesOfSetup` counts every access line, so the strictest decides; why a commit was refused goes to the log only. An
   all-environments write is also a write to each such absent environment (`absentStartingProtected`), which would
   inherit the layer: where its starting protection holds the category back, the write is a 403 unless it changes nothing;
   `requestReachOf` adds them to an explicit request of the layer, so its creation, deciders and execution judge them. The put's

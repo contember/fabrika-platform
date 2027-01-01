@@ -388,6 +388,15 @@ checks the approver as it does today.
   there and global `app.manage`, the right the change is carried out with. What Control read of the repository is shown
   to that person only; a requester without `app.manage` is told that the repository cannot be read, or that
   the domain, target or namespace cannot be used, never why, and the same of a registration that failed.
+- **A new application with what it needs to run** (`setup`) is one request: the registration, the variables and secrets
+  of its environment, and the first deploy of one commit, done in that order under one approval. It always waits. The
+  strictest of its categories decides, those of every access line the commit publishes included, and a category under
+  `refuse` refuses it when asked. The approver needs the right to every step. Control reads the commit when it is asked
+  for, over an empty publication, and the page shows that access and that nobody gains a role by it. The run it starts
+  carries the approval of exactly those two digests, so a commit that reads differently by then parks for a person. A
+  commit that cannot be the first deploy is refused in one sentence that never says why, since the requester may not be
+  one who may read the repository; Control's log says it. A step that fails stops the rest and takes nothing back; the
+  result names each step as done, failed or not started, and the agent asks for the rest one by one.
 - **The decision** posts the request id and the digest it showed. It is one conditional update, `pending` → `approved`
   under a fresh decision id, checked against the deadline in the same write; a second tap changes nothing. The
   approver's right to execute is checked at decision time, and the action executes with the approver's authority and

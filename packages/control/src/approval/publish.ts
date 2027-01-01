@@ -499,6 +499,17 @@ export class OwnedDatabaseProtected extends Error {
 	}
 }
 
+/** Why no environment of this protection may publish the candidate whoever approves it, as far as the candidate alone says; or null. */
+export function unpublishable(
+	candidate: AccessSnapshot,
+	environment: { readonly protected: number; readonly servesServices: boolean },
+): string | null {
+	if (environment.protected === 1 && candidate.contract?.database === 'owned') return OWNED_DATABASE_PROTECTED
+	const services = Object.keys(candidate.contract?.services ?? {})
+	if (services.length > 0 && !environment.servesServices) return new ServicesUnsupported(services).message
+	return enforcementRefusal(candidate.contract, candidate.framework)
+}
+
 /** Read with the environment's row of this attempt, so a protection that landed since the read refuses it too. */
 function assertOwnedDatabaseUnprotected(candidate: AccessSnapshot, appEnv: AppEnvRow, log: (line: string) => void): void {
 	if (appEnv.protected !== 1 || candidate.contract?.database !== 'owned') return

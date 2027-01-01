@@ -48,6 +48,11 @@ export interface ApprovalRequestRow {
 	updated_at: number
 }
 
+/** How an execution ended, as the row stores it; a failed one may say what of it was done. */
+export type StoredRequestOutcome =
+	| { readonly state: 'executed'; readonly resultJson: string }
+	| { readonly state: 'failed'; readonly error: string; readonly resultJson?: string }
+
 export interface ApprovalRequestInput {
 	id: string
 	kind: string
@@ -236,7 +241,7 @@ export class ApprovalRequestRepository {
 	async finish(
 		id: string,
 		operationId: string,
-		outcome: { readonly state: 'executed'; readonly resultJson: string } | { readonly state: 'failed'; readonly error: string },
+		outcome: StoredRequestOutcome,
 		fence: LeaseFence,
 	): Promise<boolean> {
 		return this.fenced(
@@ -245,7 +250,7 @@ export class ApprovalRequestRepository {
 			WHERE id = ? AND state IN ('executing', 'unknown') AND operation_id = ?`,
 			[
 				outcome.state,
-				outcome.state === 'executed' ? outcome.resultJson : null,
+				outcome.resultJson ?? null,
 				outcome.state === 'failed' ? outcome.error : null,
 				this.now(),
 				id,

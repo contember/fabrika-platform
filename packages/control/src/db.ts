@@ -23,6 +23,7 @@ export {
 	type ApprovalRequestRow,
 	type ApprovalRequestRowState,
 	type ApprovalRequestStepUp,
+	type StoredRequestOutcome,
 } from './db/approval-requests'
 export {
 	type BackupCheckpoint,

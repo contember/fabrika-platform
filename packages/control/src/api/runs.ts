@@ -13,6 +13,7 @@ import {
 } from '@fabrika/control-contract'
 import { type BlobStore, type JobQueue, uuidv7 } from '@fabrika/platform'
 import { type ConsoleAdmission, protectedDeployOf } from '../approval/human'
+import type { StoredApproval } from '../approval/publish'
 import { deployRequestOf } from '../approval/request'
 import type { AppEnvRow, ControlRepositories, RunRow } from '../db'
 import { DEV_RUN_NEEDS_WORKSPACE } from '../dev/sandbox-keys'
@@ -232,11 +233,12 @@ export async function triggerDeployUseCase(c: RunsUseCaseContext, input: Trigger
  * `deploy.trigger` at the coordinates, so a protected environment's refusal names nothing it cannot see.
  * A `commitSha` pins the run to that exact commit of `ref`. A non-person's run of a protected environment is a request
  * (ADR-0050 §4): it records who asked and the commit's message, pins the commit it names, and parks for a person once
- * classified.
+ * classified. An approved request that deploys names the run (`id`) and carries its approver's approval of the access it
+ * showed (`approval`), which the publication holds to the digests it names.
  */
 export async function createManualRun(
 	c: RunTriggerContext,
-	input: { appEnv: AppEnvRow; ref: string; commitSha?: string; lane?: string },
+	input: { appEnv: AppEnvRow; ref: string; commitSha?: string; lane?: string; id?: string; approval?: StoredApproval },
 ): Promise<RunDto> {
 	const { appEnv, ref } = input
 	const { byPerson, decision } = protectedDeployOf(c.auth, c.admission, appEnv, ref)
@@ -246,7 +248,7 @@ export async function createManualRun(
 	const appId = appEnv.app_id
 	const env = appEnv.env
 	const run = await c.repositories.runs.createRun({
-		id: uuidv7(),
+		id: input.id ?? uuidv7(),
 		appId,
 		env,
 		ref,
@@ -256,6 +258,7 @@ export async function createManualRun(
 		lane: input.lane ?? null,
 		byPerson,
 		requestJson: request === null ? null : JSON.stringify(request),
+		approvalJson: input.approval === undefined ? null : JSON.stringify(input.approval),
 	})
 	await c.queue.send({ runId: run.id })
 	await c.auth.audit({

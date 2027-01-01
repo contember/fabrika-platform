@@ -4,12 +4,13 @@
 
 import type { AuthContext } from '@fabrika/auth'
 import { canonicalJson } from '@fabrika/auth-core'
-import type { ActionCategory, ApprovalRequestDescription, ApprovalRequestTarget } from '@fabrika/control-contract'
+import type { ActionCategory, ApprovalRequestDescription, ApprovalRequestTarget, PolicyCategory } from '@fabrika/control-contract'
 import type { IamAdministrationScope } from '@fabrika/iam-contract'
 import type { DeployLocks } from '@fabrika/platform'
 import type { ControlProvider, JsonValue } from '@fabrika/provider-contract'
 import type { z } from 'zod'
 import type { NamespaceProxyChanged } from '../../api/namespaces'
+import type { DeployQueue } from '../../api/runs'
 import type { OperationDeploys, OpsTransport } from '../../data-operations'
 import type { ApprovalRequestRow, ControlRepositories } from '../../db'
 import type { CommitSource } from '../../github/source/commit-files'
@@ -47,6 +48,8 @@ export interface RequestActionContext extends RequestKindContext {
 	readonly reservedHosts: readonly string[]
 	/** The repository reads a registry write makes: a moved app's default branch (`newAppDefaultBranch`). */
 	readonly commits?: CommitSource
+	/** Where a run is queued; absent, a request that deploys is refused. */
+	readonly queue?: DeployQueue
 }
 
 /** An execution acts as the approver, a person in the console, under the environment's lease (`RequestExecution.signal`). */
@@ -105,7 +108,10 @@ export interface RequestExecution {
 }
 
 /** What an execution observed. A throw is neither: the outcome is unknown, and the sweep follows it. */
-export type RequestOutcome = { readonly state: 'executed'; readonly result: JsonValue } | { readonly state: 'failed'; readonly error: string }
+export type RequestOutcome =
+	| { readonly state: 'executed'; readonly result: JsonValue }
+	/** With `result`, what of it was done before it failed, which the requester reads too. */
+	| { readonly state: 'failed'; readonly error: string; readonly result?: JsonValue }
 
 /**
  * Where a requester holds `requesterAction`: at the application, as the procedure's route requires it, or unscoped
@@ -140,10 +146,15 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 */
 	readonly requesterAction: string
 	/**
-	 * The Control action carrying the change out takes, and where, when asking for it takes less (`requesterAction`): the
-	 * approver must hold it, and one who holds it may ask too. Absent, `requesterAction` is both.
+	 * The Control actions carrying the change out takes, and where, when asking for it takes less (`requesterAction`): the
+	 * approver must hold every one, and one who does may ask too. Absent, `requesterAction` is both.
 	 */
-	readonly carriedOutBy?: CarriedOutBy
+	readonly carriedOutBy?: readonly CarriedOutBy[]
+	/**
+	 * Every category of a request that does several things, the access lines its deploy publishes included: the strictest
+	 * of them decides, and one an environment refuses to a non-person refuses the whole. Absent, `category` alone.
+	 */
+	readonly categories?: (input: Input, before: Before) => readonly PolicyCategory[]
 	/**
 	 * Where `requesterAction` must be held: at the application, as the procedure's own route requires it, unscoped where
 	 * its use case requires that, or at the coordinates (the application or the environment) when absent. A request of
@@ -201,8 +212,9 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	/**
 	 * What the page shows: plain data, with the text the agent wrote marked as such. `before` is null for a reader who may
 	 * not execute the request (`mayExecute`): it shows what changes, never what is there now, a value or a fingerprint.
+	 * `result` is what an execution that ended recorded, null before.
 	 */
-	describe(input: Input, before: Before | null): ApprovalRequestDescription
+	describe(input: Input, before: Before | null, result: JsonValue | null): ApprovalRequestDescription
 	/**
 	 * The one secret or variable the request writes or deletes. Every kind that writes the same thing names it the same way:
 	 * the console offers only the newest request of a target, and would otherwise let a person approve an older value.
@@ -245,7 +257,9 @@ export interface RequestAction {
 	/** The before-state now, in canonical JSON. */
 	captureBefore(c: RequestActionContext): Promise<string>
 	/** `full` for a reader who may execute the request; any other sees no before-state, value or fingerprint. */
-	describe(beforeJson: string, full: boolean): ApprovalRequestDescription
+	describe(beforeJson: string, full: boolean, result: JsonValue | null): ApprovalRequestDescription
+	/** Every category that judges it (`RequestKindDefinition.categories`). */
+	categories(beforeJson: string): readonly PolicyCategory[]
 	/** The secret or variable it writes or deletes (`RequestKindDefinition.target`), or null. */
 	target(): ApprovalRequestTarget | null
 	/** `beforeJson` is the before-state read for this execution, which matched the stored digest. */
@@ -288,7 +302,7 @@ export interface RequestKind {
 	/** A request of the kind creates the application it acts at (`RequestKindDefinition.createsApplication`). */
 	readonly createsApplication?: true
 	/** What carrying a request out takes, when asking takes less (`RequestKindDefinition.carriedOutBy`). */
-	readonly carriedOutBy?: CarriedOutBy
+	readonly carriedOutBy?: readonly CarriedOutBy[]
 	/** Release what a stored request held; a throw is the caller's to log. */
 	readonly discard?: (c: RequestKindContext, request: ApprovalRequestRow) => Promise<void>
 	/**
@@ -319,7 +333,8 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		inputJson: canonicalJson(input),
 		...requesterAtOf(input),
 		captureBefore: async (c) => canonicalJson(await definition.captureBefore(c, input)),
-		describe: (beforeJson, full) => definition.describe(input, full ? definition.before.parse(JSON.parse(beforeJson)) : null),
+		describe: (beforeJson, full, result) => definition.describe(input, full ? definition.before.parse(JSON.parse(beforeJson)) : null, result),
+		categories: (beforeJson) => definition.categories?.(input, definition.before.parse(JSON.parse(beforeJson))) ?? [definition.category],
 		target: () => definition.target?.(input) ?? null,
 		execute: (c, execution, beforeJson) => definition.execute(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
 		follow: (c, execution, beforeJson) => definition.follow(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),

@@ -2325,8 +2325,8 @@ for (const backend of backends) {
 					expect(refusal({ ...TARGET, kind: 'import', dump, digest: opsImportDigest(manifest) }, [write])).toBeNull()
 					const action = startDataOperationKind.action(input)
 					if (!action.ok) throw new Error(action.error)
-					expect(JSON.stringify(action.action.describe('null', false))).toContain(`${APP}@${SOURCE}`)
-					expect(JSON.stringify(action.action.describe('null', false))).toContain('1, by the keys file')
+					expect(JSON.stringify(action.action.describe('null', false, null))).toContain(`${APP}@${SOURCE}`)
+					expect(JSON.stringify(action.action.describe('null', false, null))).toContain('1, by the keys file')
 
 					const readSource = { action: 'data.read', scope: { type: 'environment', value: SOURCE } }
 					const readContent = { action: 'data.content.read', scope: null }
@@ -3125,7 +3125,7 @@ for (const backend of backends) {
 				expect(await f.operations()).toEqual(recorded)
 				const action = startDataOperationKind.action(input)
 				if (!action.ok) throw new Error(action.error)
-				expect(JSON.stringify(action.action.describe('null', false))).toContain(rewound.id)
+				expect(JSON.stringify(action.action.describe('null', false, null))).toContain(rewound.id)
 				expect(audited).toEqual([])
 
 				const person = await call([grant('data.manage')], false, input)

@@ -9,7 +9,7 @@ import { PasskeyCheckPrompt } from '../../../components/PasskeyCheckPrompt'
 import { reloadable } from '../../../components/Reloadable'
 import { Chip, type Lamp, Status } from '../../../components/Status'
 import { Words } from '../../../components/Words'
-import { type AccessMapRoleDto, api, ApiError, type ApprovalRequestDto, type ApprovalRequestText } from '../../../lib/api'
+import { type AccessChangeDto, type AccessMapRoleDto, api, ApiError, type ApprovalRequestDto, type ApprovalRequestText } from '../../../lib/api'
 import { type DecidedOutcome, decidedOutcome, DECISION_PLATE_ID, requestPageTurn } from '../../../lib/approval-turn'
 import { writesValue } from '../../../lib/approve-together'
 import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision } from '../../../lib/decision-step-up'
@@ -17,6 +17,7 @@ import { categoryLabel, requesterBlocks, requesterBlockText } from '../../../lib
 import { fmtAgo, fmtBytes, fmtDate } from '../../../lib/format'
 import { consoleSession } from '../../../lib/session'
 import { announceDecision } from '../../../lib/waiting-decisions'
+import { ChangeLines } from '../detail'
 
 // One approval request (ADR-0083 §8), mobile-first: who asks, through which client or key, exactly what its kind says
 // it does, where and by when, and the decision. Text the agent wrote is escaped (React renders it as text) and marked
@@ -57,7 +58,7 @@ function RequestPage({ request, me, onDecided }: { request: ApprovalRequestDto; 
 				<div className="page-head-row">
 					<div>
 						<h1>
-							{requestCategoryLabel(request.category)} · <Link to="apps/detail" params={{ id: request.appId }}>{request.appId}</Link>
+							{requestTitle(request)} · <Link to="apps/detail" params={{ id: request.appId }}>{request.appId}</Link>
 						</h1>
 						<div className="subtitle">
 							<Chip>{requestEnvLabel(request.env)}</Chip>
@@ -175,8 +176,9 @@ export function requestEnvLabel(env: string): string {
 	return env === ALL_ENVIRONMENTS ? 'every environment' : env
 }
 
-/** A category's label in the console's words; a category a later release added reads as its name. */
-export function requestCategoryLabel(category: string): string {
+/** What a request is about: a new application by its kind, else its category; one a later release added reads as its name. */
+export function requestTitle({ kind, category }: Pick<ApprovalRequestDto, 'kind' | 'category'>): string {
+	if (kind === 'register' || kind === 'setup') return 'A new application'
 	const known = ACTION_CATEGORIES.find((action) => action === category)
 	return known === undefined ? category : categoryLabel(known)
 }
@@ -225,18 +227,8 @@ export function ApprovalRequestBody({ request }: { request: ApprovalRequestDto }
 				</p>
 			))}
 			{description.role !== undefined && <RequestedRole role={description.role} />}
-			{description.facts.length > 0 && (
-				<dl className="request-facts">
-					{description.facts.map((fact, index) => (
-						<div key={index}>
-							<dt className="muted small">{fact.label}</dt>
-							<dd>
-								<Text part={fact.value} />
-							</dd>
-						</div>
-					))}
-				</dl>
-			)}
+			<RequestFacts facts={description.facts} />
+			{description.steps !== undefined && <RequestSteps steps={description.steps} />}
 			<p className="small">
 				<strong>{request.appId}</strong> · <strong>{requestEnvLabel(request.env)}</strong> · asked {fmtDate(request.createdAt)}
 			</p>
@@ -250,6 +242,71 @@ export function ApprovalRequestBody({ request }: { request: ApprovalRequestDto }
 			)}
 		</>
 	)
+}
+
+function RequestFacts({ facts }: { facts: ApprovalRequestDto['description']['facts'] }) {
+	if (facts.length === 0) return null
+	return (
+		<dl className="request-facts">
+			{facts.map((fact, index) => (
+				<div key={index}>
+					<dt className="muted small">{fact.label}</dt>
+					<dd>
+						<Text part={fact.value} />
+					</dd>
+				</div>
+			))}
+		</dl>
+	)
+}
+
+type RequestStep = NonNullable<ApprovalRequestDto['description']['steps']>[number]
+
+const STEP_OUTCOME: Readonly<Record<NonNullable<RequestStep['outcome']>, { lamp: Lamp; text: string }>> = {
+	done: { lamp: 'ok', text: 'Done' },
+	failed: { lamp: 'stop', text: 'Failed' },
+	'not-started': { lamp: 'idle', text: 'Not started' },
+}
+
+/** The steps one approval carries out, in order. Nothing of them is folded: the person approves all of it at once. */
+function RequestSteps({ steps }: { steps: readonly RequestStep[] }) {
+	return (
+		<ol className="request-steps">
+			{steps.map((step, index) => (
+				<li key={index}>
+					<h2>
+						{step.summary.map((part, at) => <Text key={at} part={part} />)}
+						{step.outcome !== undefined && (
+							<Status lamp={STEP_OUTCOME[step.outcome].lamp}>{step.runId === undefined ? STEP_OUTCOME[step.outcome].text : 'Started'}</Status>
+						)}
+					</h2>
+					{step.runId !== undefined && (
+						<p className="small">
+							<Link to="runs/detail" params={{ id: step.runId }}>Follow the deploy</Link>
+						</p>
+					)}
+					{step.warnings?.map((warning, at) => (
+						<p key={at} className="notice notice-bad">
+							<Text part={warning} />
+						</p>
+					))}
+					{step.role !== undefined && <RequestedRole role={step.role} />}
+					<RequestFacts facts={step.facts} />
+					{step.access !== undefined && step.access.length > 0 && (
+						<>
+							<h3>Access this version publishes</h3>
+							<ChangeLines changes={closerFirst(step.access)} crossOrigins={undefined} inRow={false} />
+						</>
+					)}
+				</li>
+			))}
+		</ol>
+	)
+}
+
+/** The lines that need closer review lead; the rest keep their order. */
+function closerFirst(changes: readonly AccessChangeDto[]): AccessChangeDto[] {
+	return [...changes.filter((change) => change.review === 'closer'), ...changes.filter((change) => change.review !== 'closer')]
 }
 
 /**
@@ -389,6 +446,7 @@ export function RequestDecision({ request, me, now, onDone }: {
 	const approvedByMe = request.partialApproval !== undefined && request.partialApproval.principalId === me
 	const blocked = requesterBlocks(request.requesterMayApprove, request.requester.personId, me)
 	const turn = requestPageTurn(request, me)
+	const steps = request.description.steps?.length ?? 1
 
 	async function decide(decision: 'approve' | 'reject') {
 		setBusy(true)
@@ -456,7 +514,7 @@ export function RequestDecision({ request, me, now, onDone }: {
 								? <span className="muted decision-note">{requesterBlockText(blocked, 'request')}</span>
 								: (
 									<button type="button" className="primary" disabled={busy} onClick={() => void decide('approve')}>
-										{busy && pending === 'approve' ? 'Recording…' : 'Approve'}
+										{busy && pending === 'approve' ? 'Recording…' : steps > 1 ? `Approve all ${steps} steps` : 'Approve'}
 									</button>
 								)}
 							<button type="button" className="danger" disabled={busy} onClick={() => setRejecting(true)}>
