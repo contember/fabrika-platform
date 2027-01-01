@@ -192,7 +192,7 @@ const WORKSPACE_INSTALL = "bun install --frozen-lockfile --filter './packages/*'
  * sensitive. OIDC-enabled installations also set `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_SCOPES`,
  * `OIDC_REQUIRE_VERIFIED_EMAIL`, and `OIDC_REQUIRED_CLAIMS` where only one organization's accounts may sign in.
  *
- * Secrets (`envSecrets`): `FABRIKA_IAM_SIGNING_KEYS` (ES256 private JWKs — an empty value is refused at
+ * Secrets (`envSecrets`): `FABRIKA_IAM_SIGNING_KEYS` (private JWKs — an empty value is refused at
  * boot rather than silently issuing ephemeral tokens), `OIDC_CLIENT_SECRET` when OIDC is enabled,
  * `FABRIKA_IAM_RPC_KEY` (authenticates
  * the management `/rpc/*` surface; unset 404s it, which is the fail-closed default), `FABRIKA_IAM_PROXY_KEY`

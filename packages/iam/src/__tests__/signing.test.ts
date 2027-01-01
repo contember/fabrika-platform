@@ -192,6 +192,12 @@ describe('an RSA signing key', () => {
 		await expect(Signer.fromPrivateJwks([shortRsaJwk])).rejects.toThrow()
 	})
 
+	test('a private exponent that does not belong to the key stops IAM, because its cookies are derived from it', async () => {
+		for (const d of ['AQ', shortRsaJwk.d ?? '', (rsaJwk.d ?? '').slice(0, 64), '']) {
+			await expect(Signer.fromPrivateJwks([{ ...rsaJwk, d }])).rejects.toThrow()
+		}
+	})
+
 	test('the cookies and mail codes stay HMAC under it, as short as under an EC key', async () => {
 		const jwk = { ...rsaJwk, kid: 'same-kid' }
 		const signer = await Signer.fromPrivateJwks([jwk])

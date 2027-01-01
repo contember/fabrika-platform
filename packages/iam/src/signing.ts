@@ -91,6 +91,20 @@ async function deriveHmacKey(d: string | undefined, info: string): Promise<Crypt
 	)
 }
 
+/**
+ * Whether `d` inverts `e` modulo `p - 1` and `q - 1`. WebCrypto checks an RSA key's primes but not its `d`, which signing
+ * never uses; the derived HMAC keys come from it, and a truncated one would make them guessable.
+ */
+function isRsaPrivateExponent({ d, e, p, q }: JWK): boolean {
+	if (d === undefined || e === undefined || p === undefined || q === undefined) return false
+	const product = base64urlUInt(d) * base64urlUInt(e)
+	return product % (base64urlUInt(p) - 1n) === 1n && product % (base64urlUInt(q) - 1n) === 1n
+}
+
+function base64urlUInt(value: string): bigint {
+	return base64url.decode(value).reduce((sum, byte) => (sum << 8n) | BigInt(byte), 0n)
+}
+
 async function derivedKeys(d: string | undefined): Promise<Pick<LoadedKey, 'internalKey' | 'emailCodeKey'>> {
 	return { internalKey: await deriveHmacKey(d, INTERNAL_KEY_INFO), emailCodeKey: await deriveHmacKey(d, EMAIL_CODE_KEY_INFO) }
 }
@@ -179,6 +193,9 @@ export class Signer {
 				throw new Error('A signing key is of a type, size or algorithm tokens are not signed with')
 			}
 			const key = await importJWK(jwk, alg)
+			if (alg === 'RS256' && !isRsaPrivateExponent(jwk)) {
+				throw new Error('The private exponent of an RSA signing key does not belong to its primes')
+			}
 			const kid = jwk.kid ?? (await calculateJwkThumbprint(jwk))
 			keys.push({ kid, alg, key, publicJwk: toPublicJwk(jwk, kid, alg), ...await derivedKeys(jwk.d) })
 		}
@@ -321,7 +338,10 @@ const rsaPrivateJwkSchema = z.object({
 	kid: z.string().optional().catch(undefined),
 })
 
-/** Build a typed private JWK from an untrusted object (no `as`), its `alg` the one its type signs with; reject anything else. */
+/**
+ * Build a typed private JWK from an untrusted object (no `as`), its `alg` the one its type signs with; reject anything else.
+ * An EC key's own `alg` and `use` are ignored, as they always were, so an upgrade never stops an IAM over a label.
+ */
 const privateJwkSchema = z.discriminatedUnion('kty', [ecPrivateJwkSchema, rsaPrivateJwkSchema]).transform(({ kid, ...key }, ctx) => {
 	const alg = tokenKeyAlg(key)
 	if (alg === null) {
