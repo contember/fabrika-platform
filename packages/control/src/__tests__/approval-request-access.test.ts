@@ -410,14 +410,21 @@ for (const backend of iamAndControl) {
 			for (let index = 0; index < 60; index++) await w.people.person(`x${index}cy`)
 			expect((await w.iamGrants.personByEmail('CY@example.test', APP))?.id).toBe(w.cy.id)
 			for (const pattern of ['_y@example.test', '%@example.test', 'y@example.test']) expect(await w.iamGrants.personByEmail(pattern, APP)).toBeNull()
+			// Two mailboxes that look alike: the second spelling is what normalizing the first one twice gives.
+			const decomposed = await w.people.person('J\u030cx')
+			const composed = await w.people.person('\u01f0x')
+			expect((await w.iamGrants.personByEmail('J\u030cx@example.test', APP))?.id).toBe(decomposed.id)
+			expect((await w.iamGrants.personByEmail('\u01f0x@example.test', APP))?.id).toBe(composed.id)
 			// It drops the filter it does not know, as IAM does with any unknown field.
 			const earlier = iamGrantsReader({
 				...w.iamAdmin,
-				principals: { ...w.iamAdmin.principals, list: () => w.iamAdmin.principals.list({ type: 'user' }) },
+				principals: new Proxy(w.iamAdmin.principals, {
+					get: (target, name, receiver) => name === 'list' ? () => target.list({ type: 'user' }) : Reflect.get(target, name, receiver),
+				}),
 			})
 			const asked = createApprovalRequestUseCase({ ...w.agent, iamGrants: earlier }, { kind: 'setup', input: SETUP(GRANTS) })
 			const failure = await asked.then(() => null, (cause: unknown) => cause)
-			expect(failure).toBeInstanceOf(Error)
+			expect(failure).toMatchObject({ message: 'IAM does not look a person up by address' })
 			expect(failure).not.toBeInstanceOf(ControlApiError)
 		})
 

@@ -114,7 +114,8 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 		},
 		async personByEmail(email, app) {
 			const mailbox = normalizeEmailIdentity(email)
-			const { items } = personListSchema.parse(await client.principals.list({ type: 'user', email: mailbox }))
+			// IAM normalizes it itself, and twice is not the same as once (`normalizeEmailIdentity`).
+			const { items } = personListSchema.parse(await client.principals.list({ type: 'user', email }))
 			// An IAM released before the filter answers with anybody, which says nothing of this address.
 			if (items.some((item) => item.email !== mailbox)) throw new Error('IAM does not look a person up by address')
 			const [found] = items

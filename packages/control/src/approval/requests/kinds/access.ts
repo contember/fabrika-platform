@@ -87,7 +87,7 @@ export async function accessBeforeOf(
 		if (role === undefined) throw new Error('a grant without its role')
 		const mailbox = normalizeEmailIdentity(grant.email)
 		const known = people.get(mailbox)
-		const person = known === undefined ? await reader.personByEmail(mailbox, app) : known
+		const person = known === undefined ? await reader.personByEmail(grant.email, app) : known
 		people.set(mailbox, person)
 		before.push({
 			role,
