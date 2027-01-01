@@ -1,5 +1,5 @@
-import { type BlobStore, ID_SET, idSet, type SqlDatabase } from '@fabrika/platform'
-import { readAccessDocument, storeAccessDocument } from './runs'
+import { ID_SET, idSet, type SqlDatabase } from '@fabrika/platform'
+import { readAccessDocument, type RunDocuments } from './run-documents'
 
 /** The access check posted on one pull request head for one environment and baseline. */
 export interface PullRequestAccessCheckRow {
@@ -38,7 +38,7 @@ export class PullRequestAccessCheckRepository {
 	constructor(
 		private readonly d1: SqlDatabase,
 		private readonly now: () => number = () => Math.floor(Date.now() / 1000),
-		private readonly documents: BlobStore | null = null,
+		private readonly documents: RunDocuments | null = null,
 	) {}
 
 	/** The rows of one head and environment, the newest first: the one for the current baseline, and older ones. */
@@ -68,7 +68,7 @@ export class PullRequestAccessCheckRepository {
 			)
 			.bind(row.app_id, row.env, row.head_sha, row.baseline_digest, this.now() - STALE_CLAIM_SECONDS)
 			.run()
-		const result = await storeAccessDocument(this.documents, row.result)
+		const result = await this.storeResult(row.result)
 		const inserted = await this.d1
 			.prepare(
 				`INSERT INTO pull_request_access_checks
@@ -148,8 +148,8 @@ export class PullRequestAccessCheckRepository {
 	}
 
 	/** Store a re-run's result before its post (`recordRerun` takes the stored form), so the record after the post is one write. */
-	storeResult(result: string): Promise<string> {
-		return storeAccessDocument(this.documents, result)
+	async storeResult(result: string): Promise<string> {
+		return this.documents === null ? result : this.documents.store(result)
 	}
 
 	/** Give up a claim whose check could not be posted, so a retry of the job claims it again. */

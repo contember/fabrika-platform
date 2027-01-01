@@ -24,6 +24,7 @@ import { PushKeyRepository } from './push-keys'
 import { ControlRegistryRepository } from './registry'
 import { RelocationRepository } from './relocations'
 import { ApplicationObjectsRepository, RestoreRepository } from './restores'
+import { type RunDocumentCache, RunDocuments } from './run-documents'
 import { RunRepository } from './runs'
 import { TokenKeyRepository } from './token-keys'
 import { WorkloadCredentialRepository } from './workload-credentials'
@@ -69,18 +70,21 @@ export interface ControlRepositoryOptions {
 	mailContent?: BlobStore
 	/** Where a run keeps its snapshot and classification, which its row cannot hold (D1); without it, the row holds them (Postgres). */
 	runDocuments?: BlobStore
+	/** Copies of those objects that are quicker to read, asked before `runDocuments`. */
+	runDocumentCache?: RunDocumentCache
 }
 
 /** The portable repository bundle. */
 export function createControlRepositories(db: SqlDatabase, options: ControlRepositoryOptions = {}): ControlRepositories {
 	const now = options.now ?? (() => Math.floor(Date.now() / 1000))
+	const runDocuments = options.runDocuments === undefined ? null : new RunDocuments(options.runDocuments, options.runDocumentCache ?? null)
 	return {
 		approvalPlans: new ApprovalPlanRepository(db, now),
 		approvalRequests: new ApprovalRequestRepository(db, now),
 		approvalRequestDeliveries: new ApprovalRequestDeliveryRepository(db, now),
 		builderConnections: new BuilderConnectionRepository(db, now),
 		registry: new ControlRegistryRepository(db, now),
-		runs: new RunRepository(db, now, options.runDocuments ?? null),
+		runs: new RunRepository(db, now, runDocuments),
 		polling: new RepoPollingRepository(db),
 		operationsCatalog: new OperationsCatalogRepository(db, now),
 		operationsReleases: new OperationsReleaseRepository(db, now),
@@ -94,7 +98,7 @@ export function createControlRepositories(db: SqlDatabase, options: ControlRepos
 		tokenKeys: new TokenKeyRepository(db),
 		pushKeys: new PushKeyRepository(db),
 		liveKeys: new LiveKeyRepository(db),
-		pullRequestAccessChecks: new PullRequestAccessCheckRepository(db, now, options.runDocuments ?? null),
+		pullRequestAccessChecks: new PullRequestAccessCheckRepository(db, now, runDocuments),
 		openPullRequests: new OpenPullRequestRepository(db, now),
 		opsKeys: new OpsKeyRepository(db),
 		platformTransportKeys: new PlatformTransportKeyRepository(db),

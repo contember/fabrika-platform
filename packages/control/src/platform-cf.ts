@@ -39,7 +39,7 @@ import { z } from 'zod'
 import { redactNamespaceErrorText } from './api/namespaces'
 import { parseStoredEnvelope } from './api/provider-envelope'
 import { workerConsoleAssets } from './console-assets'
-import { type ControlRepositories, createControlRepositories } from './db'
+import { type ControlRepositories, createControlRepositories, type RunDocumentCache } from './db'
 import type { Env } from './env'
 import { gitHubAppClientFactory, vaultGitHubCredentials } from './github/connections/credentials'
 import { gitHubCommitSource } from './github/source/commit-files'
@@ -49,6 +49,7 @@ import type { SourceRepository } from './github/source/types'
 import { controlPublicOrigin } from './iam'
 import { iamMailKeyHash, type MailDispatchMessage, type MailRelay } from './mail-relay/queue'
 import { CLOUDFLARE_MAIL_REMEDY, type InstallationMail, readInstallationMail } from './mail-transport'
+import { dataCenterDocuments, ISOLATE_DOCUMENT_CHARS, layeredDocuments, MemoryDocuments } from './run-document-cache'
 import type { ControlJobMessage } from './run-lifecycle'
 
 /** The control-plane Worker's raw Cloudflare bindings + vars/secrets — what `WorkerEntrypoint` fills `this.env` with. */
@@ -168,6 +169,7 @@ export function controlEnv(bindings: WorkerBindings, waitUntil: Env['WAIT_UNTIL'
 		REPOSITORIES: createControlRepositories(bindings.DB, {
 			// A run's snapshot and classification share the run-log bucket under `access/`, keyed by their SHA-256.
 			runDocuments: runLogs,
+			runDocumentCache: workerRunDocumentCache(bindings, waitUntil),
 			...(bindings.MAIL_CONTENT === undefined ? {} : { mailContent: r2BlobStore(bindings.MAIL_CONTENT) }),
 		}),
 		ASSETS: workerConsoleAssets(bindings.ASSETS),
@@ -185,6 +187,26 @@ export function controlEnv(bindings: WorkerBindings, waitUntil: Env['WAIT_UNTIL'
 	})
 	return { ...env, COMMITS: gitHubCommitSource(new GitHubMetadataClient({}), credentials) }
 }
+
+/**
+ * Copies of run documents for this Worker: its isolate's memory, then the data center's cache. The data center's is left
+ * out where the installation states a data jurisdiction, which nothing holds that cache to (ADR-0113), and without the
+ * vault key, which its addresses are derived from.
+ */
+export function workerRunDocumentCache(
+	bindings: Pick<WorkerBindings, 'FABRIKA_CONTROL_VAULT_KEY'>,
+	waitUntil: Env['WAIT_UNTIL'],
+	storage: { open(name: string): Promise<Pick<Cache, 'match' | 'put'>> } | undefined = typeof caches === 'undefined' ? undefined : caches,
+	dataJurisdiction: string | undefined = bakedDataJurisdiction(),
+): RunDocumentCache {
+	const key = bindings.FABRIKA_CONTROL_VAULT_KEY
+	const shared = storage === undefined || key === undefined || dataJurisdiction !== undefined
+		? null
+		: dataCenterDocuments(() => storage.open('fabrika-run-documents'), key, waitUntil)
+	return layeredDocuments(isolateDocuments, shared)
+}
+
+const isolateDocuments = new MemoryDocuments(ISOLATE_DOCUMENT_CHARS)
 
 /** Present an R2 bucket as a `BlobStore` (the control plane reads run logs; the runner Worker writes them). */
 export function r2BlobStore(bucket: R2Bucket): BlobStore {
