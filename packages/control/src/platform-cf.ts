@@ -38,6 +38,7 @@ import { type RelayResult, type RunnerStatus, runnerStatusSchema, type VozkaRunn
 import { z } from 'zod'
 import { redactNamespaceErrorText } from './api/namespaces'
 import { parseStoredEnvelope } from './api/provider-envelope'
+import { workerConsoleAssets } from './console-assets'
 import { type ControlRepositories, createControlRepositories } from './db'
 import type { Env } from './env'
 import { gitHubAppClientFactory, vaultGitHubCredentials } from './github/connections/credentials'
@@ -169,7 +170,7 @@ export function controlEnv(bindings: WorkerBindings, waitUntil: Env['WAIT_UNTIL'
 			runDocuments: runLogs,
 			...(bindings.MAIL_CONTENT === undefined ? {} : { mailContent: r2BlobStore(bindings.MAIL_CONTENT) }),
 		}),
-		ASSETS: bindings.ASSETS,
+		ASSETS: workerConsoleAssets(bindings.ASSETS),
 		RUN_LOGS: runLogs,
 		DEPLOY_QUEUE: cfJobQueue(bindings.DEPLOY_QUEUE),
 		WAIT_UNTIL: waitUntil,
