@@ -978,7 +978,7 @@ other environment, before the provider prepares anything, and the write maps a r
   `POST|GET|DELETE /mcp` to `src/mcp/handler.ts` through `controlMcpRoute` (`src/mcp/route.ts`, runtime-neutral). The
   Bun process builds the route once, with `processAppRules()` (`src/bun/app-rules.ts`: the installed `@fabrika/app`
   skill and Bun's semver). The Worker loads it with the first `/mcp` request
-  (its library would be over a third of every isolate's startup) and composes it per request (`src/mcp/worker.ts`) over the skill the deploy embedded
+  (its library would be about a third of every isolate's startup) and composes it per request (`src/mcp/worker.ts`) over the skill the deploy embedded
   through the wrangler `define` `__FABRIKA_APP_AGENT_SKILL__` (only with the MCP table), and judges only an exact
   `@fabrika/app` pin; it never imports `@fabrika/app/agent-skill` or `bun/app-rules.ts` (`entrypoint-isolation.test.ts`).
   A provider's `authoring.stageDeployRefusal` makes `deploy_stage` a 409 after the workspace check, every other tool

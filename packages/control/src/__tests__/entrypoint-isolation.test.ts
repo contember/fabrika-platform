@@ -41,7 +41,7 @@ function specifiersOf(source: string): string[] {
 
 /** What loads with the module itself: neither a type-only import nor one a request asks for. */
 function startupSpecifiersOf(source: string): string[] {
-	return specifiersOf(source.replace(/\b(?:import|export)\s+type\b[^'"]*['"][^'"]+['"]/g, '').replace(/\bimport\s*\([^)]*\)/g, ''))
+	return specifiersOf(source.replace(/\b(?:import|export)\s+type\b[^'"=;]*\bfrom\s*['"][^'"]+['"]/g, '').replace(/\bimport\s*\([^)]*\)/g, ''))
 }
 
 /** Resolve a relative specifier to a real file under `src/`, or null when it does not name one. */
