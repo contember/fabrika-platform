@@ -6,11 +6,20 @@ import { mayDo, mayOpen } from '../../lib/console-access'
 import { type EnvironmentState, stateLabel, stateLamp, stateNote } from '../../lib/environment-state'
 import { fmtAgo, shortSha } from '../../lib/format'
 import { openErrors, runtimeHealth } from '../../lib/health'
-import { boundedCount, environmentSources, isProduction, OVERVIEW_APP_LIMIT, type OverviewData, overviewEnvironments } from '../../lib/overview'
+import {
+	answered,
+	boundedCount,
+	environmentSources,
+	isProduction,
+	OVERVIEW_APP_LIMIT,
+	type OverviewData,
+	overviewEnvironments,
+} from '../../lib/overview'
 import { tableFrame } from '../../lib/table-frame'
 import { environmentStateOf } from '../app/AppFrame'
 import { FilterGroup } from '../FilterGroup'
 import { Chip, Status } from '../Status'
+import { Blank } from './Blank'
 import { Panel } from './Panel'
 
 /** `states` holds each environment's data state, keyed by `environmentKey` (`useEnvironmentStatesAcross`). */
@@ -19,6 +28,7 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 	states: ReadonlyMap<string, EnvironmentState>
 	initialFilter?: 'all' | 'production'
 }) {
+	const reading = !answered(data.apps, data.fleet)
 	const [productionOnly, setProductionOnly] = useState(initialFilter === 'production')
 	const allApps = data.apps.data?.items ?? []
 	const apps = allApps.slice(0, OVERVIEW_APP_LIMIT)
@@ -31,7 +41,7 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 			title="Applications & environments"
 			meta={
 				<span className="ov-section-note">
-					{allApps.length} applications{allEnvs !== null && ` · ${allEnvs.length} environments`}
+					{reading ? 'Reading…' : `${allApps.length} applications${allEnvs === null ? '' : ` · ${allEnvs.length} environments`}`}
 				</span>
 			}
 			aside={
@@ -44,7 +54,7 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 			}
 		>
 			<div className="ov-table-scroll sheet" ref={tableFrame}>
-				<table className="ov-app-table" aria-label="Applications and environments">
+				<table className="ov-app-table" aria-label="Applications and environments" aria-busy={reading}>
 					<thead>
 						<tr>
 							<th className="grow">Application / environment</th>
@@ -55,7 +65,8 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 						</tr>
 					</thead>
 					<tbody>
-						{apps.map((app) => {
+						{reading && Array.from({ length: BLANK_ROWS }, (_, index) => <BlankEnvironment key={index} />)}
+						{!reading && apps.map((app) => {
 							const envs = shownEnvs.filter((env) => env.appId === app.id)
 							if (envs.length === 0) {
 								// No environment to show is not a production one either; one that was not read may be.
@@ -78,15 +89,17 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 					</tbody>
 				</table>
 			</div>
-			{data.apps.problem !== null && (
+			{!reading && data.apps.problem !== null && (
 				<p className="ov-empty">Applications {data.apps.problem === 'forbidden' ? 'are not available with your access' : 'could not be loaded'}.</p>
 			)}
-			{productionOnly && allEnvs !== null && shownEnvs.every((env) => !isProduction(env.env)) && (
+			{!reading && productionOnly && allEnvs !== null && shownEnvs.every((env) => !isProduction(env.env)) && (
 				<p className="ov-empty">No visible environments named prod or production.</p>
 			)}
 			<div className="ov-panel-foot">
 				<span>
-					{data.health.data === null || allEnvs === null
+					{reading || data.health.problem === 'reading'
+						? 'Reading monitoring coverage…'
+						: data.health.data === null || allEnvs === null
 						? 'Monitoring coverage is unknown'
 						: `HTTP checks cover ${monitored} of ${allEnvs.length} environments`}
 				</span>
@@ -95,6 +108,39 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 				{mayOpen(data.caller, 'operations/health') && <Link to="operations/health">View monitoring →</Link>}
 			</div>
 		</Panel>
+	)
+}
+
+/** Rows shown while the applications are read; the sections under the table hold no link until then, so they may move. */
+const BLANK_ROWS = 4
+
+function BlankEnvironment() {
+	return (
+		<tr aria-hidden="true">
+			<td>
+				<div className="ov-app-name">
+					<Blank width={18} />
+				</div>
+				<span className="ov-domain">
+					<Blank width={28} />
+				</span>
+			</td>
+			{[12, 12, 8, 7].map((width, index) => (
+				<td key={index}>
+					<Blank width={width} />
+				</td>
+			))}
+		</tr>
+	)
+}
+
+/** A cell whose plane has not answered: as tall as its answer, a value over a note. */
+function ReadingCell() {
+	return (
+		<>
+			<span className="muted">Reading…</span>
+			<small className="ov-cell-note">&nbsp;</small>
+		</>
 	)
 }
 
@@ -131,8 +177,12 @@ function Environment({ env, data, state }: { env: FleetEnvironmentDto; data: Ove
 				{note !== null && <small className="ov-cell-note">{note}</small>}
 			</td>
 			<td>
-				<Status lamp={health.lamp}>{health.label}</Status>
-				<small className="ov-cell-note">{health.note}</small>
+				{data.health.problem === 'reading' ? <ReadingCell /> : (
+					<>
+						<Status lamp={health.lamp}>{health.label}</Status>
+						<small className="ov-cell-note">{health.note}</small>
+					</>
+				)}
 			</td>
 			<td>
 				{published === null ? <span className="muted">Not published</span> : (
@@ -145,15 +195,17 @@ function Environment({ env, data, state }: { env: FleetEnvironmentDto; data: Ove
 				)}
 			</td>
 			<td>
-				{errors.kind === 'unknown'
+				{!answered(data.health, data.issues)
+					? <span className="muted">Reading…</span>
+					: errors.kind === 'unknown'
 					? <span className="muted">Unknown</span>
 					: errorFilter === null
 					? <span>{boundedCount(errors.open, limited)} open</span>
 					: <Link to="operations/errors" params={errorFilter}>{boundedCount(errors.open, limited)} open</Link>}
-				{errors.kind === 'count' && regressions > 0 && (
+				{answered(data.health, data.issues) && errors.kind === 'count' && regressions > 0 && (
 					<small className="ov-cell-note">{regressions} {regressions === 1 ? 'regression' : 'regressions'}</small>
 				)}
-				{errors.note !== null && <small className="ov-cell-note">{errors.note}</small>}
+				{answered(data.health, data.issues) && errors.note !== null && <small className="ov-cell-note">{errors.note}</small>}
 			</td>
 		</tr>
 	)

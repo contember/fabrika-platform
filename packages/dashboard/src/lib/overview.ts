@@ -17,6 +17,16 @@ import { type WaitingDecisions, waitingDecisions } from './waiting-decisions'
 
 export type OverviewRead<T> = { data: T; problem: null } | { data: null; problem: 'unavailable' | 'forbidden' }
 
+/** A part of the overview: what its read answered, or that it has not answered yet. */
+export type OverviewPart<T> = OverviewRead<T> | { data: null; problem: 'reading' }
+
+const READING = { data: null, problem: 'reading' } as const
+
+/** Whether every one of these reads answered, with data or with a problem: what a section waits for. */
+export function answered(...parts: readonly OverviewPart<unknown>[]): boolean {
+	return parts.every((part) => part.problem !== 'reading')
+}
+
 /** Independent planes may refuse or fail without taking the whole overview down or looking empty. */
 export async function overviewRead<T>(allowed: boolean, read: () => Promise<T>): Promise<OverviewRead<T>> {
 	if (!allowed) return { data: null, problem: 'forbidden' }
@@ -44,136 +54,181 @@ export const OVERVIEW_ACCESS_REFRESH_MS = 10 * 60_000
 /** A grant-request read this young, the rail's own one included, answers the overview's read of Access too. */
 const OVERVIEW_GRANTS_SHARED_MS = 15_000
 
+/** The Access half of the overview: everything it reads from IAM, and when its reads began. */
+export interface OverviewAccess {
+	keys: OverviewPart<{ items: ApiKeyDetail[]; limited: boolean }>
+	audit: OverviewPart<Awaited<ReturnType<typeof recentAuditChangePage>>>
+	auditActors: Awaited<ReturnType<typeof resolveActors>>
+	grantRequests: OverviewPart<Awaited<ReturnType<typeof sharedGrantRequests>>>
+	appNames: AppNames
+	readAt: number
+}
+
 /**
- * The Access half of the overview: everything it reads from IAM, and when. `readsGrants` asks for the grant requests
- * the caller administers or made, which the Approvals page lists; IAM answers them to more callers than its Access pages.
+ * Reads the Access half and gives each part to `publish` as it answers. `readsGrants` asks for the grant requests the
+ * caller administers or made, which the Approvals page lists; IAM answers them to more callers than its Access pages.
  */
-async function readAccess(allowed: boolean, readsGrants: boolean, viewer: string | null, fetcher: RpcFetch) {
+async function readAccess(
+	allowed: boolean,
+	readsGrants: boolean,
+	viewer: string | null,
+	fetcher: RpcFetch,
+	publish: (part: Partial<OverviewAccess>) => void,
+): Promise<void> {
 	// IAM's 401 starts no sign-in: Control and Operations answer the same expired session, and their clients do.
 	const iam = createRpcClient<IamAdminRpcContract>({ baseUrl: '/iam/admin/rpc', fetch: fetcher, bounceOnAuth: false })
-	const auditPromise = overviewRead(allowed, () => recentAuditChangePage(OVERVIEW_CHANGE_LIMIT, fetcher))
-	const [keys, audit, auditActors, grantRequests, appNames] = await Promise.all([
+	const audit = async (): Promise<void> => {
+		const read = await overviewRead(allowed, () => recentAuditChangePage(OVERVIEW_CHANGE_LIMIT, fetcher))
+		const items = read.data?.items ?? []
+		// The actors and the holders of the grants the feed names: one audited read per distinct person. The names of its
+		// applications, as the Access pages show them, are one more, and none when the feed is empty; failing, each keeps its id.
+		const [auditActors, appNames] = await Promise.all([
+			resolveActors([...new Set([...actorIdsToResolve(items), ...grantHolderIds(items)])], (principalId) => iam.principals.get({ principalId })),
+			items.length === 0 ? new Map() : iam.apps.list().then((apps): AppNames => appNamesOf(apps.items), (): AppNames => new Map()),
+		])
+		publish({ audit: read, auditActors, appNames })
+	}
+	await Promise.all([
 		overviewRead(allowed, async () => {
 			// Each row carries its live credential, so expiry costs no read per key: every IAM read is an audited one.
 			const page = await iam.apiKeys.list({ limit: OVERVIEW_KEY_LIMIT })
 			return { items: page.items.filter((key) => key.status === 'active'), limited: page.nextCursor !== null }
-		}),
-		auditPromise,
-		auditPromise.then((read) => {
-			// The actors and the holders of the grants the feed names: one audited read per distinct person.
-			const items = read.data?.items ?? []
-			const ids = [...new Set([...actorIdsToResolve(items), ...grantHolderIds(items)])]
-			return resolveActors(ids, (principalId) => iam.principals.get({ principalId }))
-		}),
+		}).then((keys) => publish({ keys })),
+		audit(),
 		overviewRead(
 			readsGrants,
 			() => sharedGrantRequests(viewer, fetcher, OVERVIEW_GRANTS_SHARED_MS, () => iam.grantRequests.list({}).then((list) => list.items)),
-		),
-		auditPromise.then(async (read): Promise<AppNames> => {
-			// The names of the applications the feed names, as the Access pages show them: one more audited read, and none
-			// when the feed is empty. Failing, every application keeps its id.
-			if ((read.data?.items.length ?? 0) === 0) return new Map()
-			try {
-				return appNamesOf((await iam.apps.list()).items)
-			} catch {
-				return new Map()
-			}
-		}),
+		).then((grantRequests) => publish({ grantRequests })),
 	])
-	return { keys, audit, auditActors, grantRequests, appNames, readAt: Date.now() }
 }
 
-export type OverviewAccess = Awaited<ReturnType<typeof readAccess>>
+type ControlClient = ReturnType<typeof createControlClient>
+type OperationsClient = ReturnType<typeof createOperationsClient>
+type Answer<T extends (...args: never[]) => Promise<unknown>> = OverviewPart<Awaited<ReturnType<T>>>
+
+export interface OverviewData {
+	caller: ConsoleCaller
+	apps: Answer<ControlClient['apps']['list']>
+	fleet: Answer<ControlClient['fleet']['list']>
+	/** By application, once every one's read answered. */
+	secrets: ReadonlyMap<string, OverviewRead<AppSecretDto[]>> | null
+	namespaces: Answer<ControlClient['namespaces']['list']>
+	runs: Answer<ControlClient['runs']['list']>
+	activeRuns: Answer<ControlClient['runs']['list']>
+	failures: Answer<ControlClient['runs']['latestFailures']>
+	approvals: Answer<ControlClient['approvals']['list']>
+	approvalRequests: OverviewPart<Awaited<ReturnType<ControlClient['approvals']['requests']['list']>>['items']>
+	approvalPlans: OverviewPart<Awaited<ReturnType<ControlClient['approvals']['plans']['list']>>['items']>
+	health: Answer<OperationsClient['health']>
+	issues: Answer<OperationsClient['issues']>
+	mailHeld: Answer<ControlClient['mail']['messages']['list']>
+	mailFailed: Answer<ControlClient['mail']['messages']['list']>
+	access: OverviewAccess
+	/** When the newest of these answers arrived, in epoch milliseconds. */
+	loadedAt: number
+}
+
+/** A running load of the overview: what it holds now, and `done` once every read answered. */
+export interface OverviewLoad {
+	current(): OverviewData
+	/** Calls `listener` whenever a read answers, until the returned function is called. */
+	subscribe(listener: () => void): () => void
+	readonly done: Promise<OverviewData>
+}
 
 /**
- * Every plane's reads for the overview. `previous` is the Access half of the last load, which a timed refresh passes:
- * it is kept while younger than `OVERVIEW_ACCESS_REFRESH_MS`.
+ * Starts every plane's reads for the overview; each part is there as soon as its own read answers. `previous` is the
+ * Access half of the last load, which a timed refresh passes: it is kept while younger than `OVERVIEW_ACCESS_REFRESH_MS`.
  */
-export async function loadOverview(caller: ConsoleCaller, fetcher: RpcFetch = fetch, previous: OverviewAccess | null = null) {
+export function startOverview(caller: ConsoleCaller, fetcher: RpcFetch = fetch, previous: OverviewAccess | null = null): OverviewLoad {
 	// The shared clients: a session that expired while the page stayed open signs in again rather than reading as an outage.
 	const control = createControlClient(fetcher)
 	const operations = createOperationsClient(fetcher)
 	const readsOperations = mayOpen(caller, 'operations')
-	const readsAccess = mayOpen(caller, 'access')
 	const readsMail = caller.access === null || holdsGlobally(caller.access, CONTROL_ACTIONS.MAIL_READ)
 	// The installation-wide run lists need `deploy.read` held globally, which the page itself requires.
 	const readsRuns = caller.access === null || holdsGlobally(caller.access, CONTROL_ACTIONS.DEPLOY_READ)
 	const readsApprovals = mayOpen(caller, 'approvals')
-	const accessPromise = previous !== null && Date.now() - previous.readAt < OVERVIEW_ACCESS_REFRESH_MS
-		? Promise.resolve(previous)
-		: readAccess(readsAccess, readsApprovals, caller.access?.principal?.id ?? null, fetcher)
-	const appsPromise = overviewRead(mayOpen(caller, 'apps'), () => control.apps.list())
-	// Secrets need `secret.manage` at the application; an application the caller may not manage them on is not read.
-	const secretsPromise = appsPromise.then(async (apps) => {
-		const secrets = new Map<string, OverviewRead<AppSecretDto[]>>()
-		await Promise.all(
-			(apps.data?.items ?? []).slice(0, OVERVIEW_APP_LIMIT).map(async (app) => {
+	const kept = previous !== null && Date.now() - previous.readAt < OVERVIEW_ACCESS_REFRESH_MS ? previous : null
+
+	let data: OverviewData = {
+		caller,
+		apps: READING,
+		fleet: READING,
+		secrets: null,
+		namespaces: READING,
+		runs: READING,
+		activeRuns: READING,
+		failures: READING,
+		approvals: READING,
+		approvalRequests: READING,
+		approvalPlans: READING,
+		health: READING,
+		issues: READING,
+		mailHeld: READING,
+		mailFailed: READING,
+		access: kept ?? { keys: READING, audit: READING, auditActors: new Map(), grantRequests: READING, appNames: new Map(), readAt: Date.now() },
+		loadedAt: Date.now(),
+	}
+	const listeners = new Set<() => void>()
+	const publish = (part: Partial<OverviewData>): void => {
+		data = { ...data, ...part, loadedAt: Date.now() }
+		for (const listener of listeners) listener()
+	}
+
+	const readApps = async (): Promise<void> => {
+		const apps = await overviewRead(mayOpen(caller, 'apps'), () => control.apps.list())
+		publish({ apps })
+		// Secrets need `secret.manage` at the application; an application the caller may not manage them on is not read.
+		const secrets = await Promise.all(
+			(apps.data?.items ?? []).slice(0, OVERVIEW_APP_LIMIT).map(async (app): Promise<[string, OverviewRead<AppSecretDto[]>]> => {
 				const allowed = caller.access === null || holdsAtApp(caller.access, CONTROL_ACTIONS.SECRET_MANAGE, app.id)
-				secrets.set(app.id, await overviewRead(allowed, () => control.apps.secrets.list({ appId: app.id }).then((list) => list.items)))
+				return [app.id, await overviewRead(allowed, () => control.apps.secrets.list({ appId: app.id }).then((list) => list.items))]
 			}),
 		)
-		return secrets
-	})
-	const [
-		apps,
-		fleet,
-		namespaces,
-		runs,
-		activeRuns,
-		failures,
-		approvals,
-		approvalRequests,
-		approvalPlans,
-		health,
-		issues,
-		mailHeld,
-		mailFailed,
-		access,
-	] = await Promise.all(
-		[
-			appsPromise,
-			overviewRead(mayOpen(caller, 'fleet'), () => control.fleet.list()),
-			overviewRead(mayOpen(caller, 'namespaces'), () => control.namespaces.list()),
-			overviewRead(readsRuns, () => control.runs.list({ limit: OVERVIEW_RUN_LIMIT })),
-			overviewRead(readsRuns, () => control.runs.list({ statuses: ['pending', 'running'], limit: OVERVIEW_RUN_LIMIT })),
-			overviewRead(readsRuns, () => control.runs.latestFailures()),
-			overviewRead(readsApprovals, () => control.approvals.list()),
-			overviewRead(readsApprovals, () => control.approvals.requests.list().then((list) => list.items)),
-			overviewRead(readsApprovals, () => control.approvals.plans.list().then((list) => list.items)),
-			overviewRead(readsOperations, () => operations.health()),
-			overviewRead(readsOperations, () => operations.issues({ status: 'open', window: 'all', sort: 'recent', limit: OVERVIEW_ISSUE_LIMIT })),
-			overviewRead(readsMail, () => control.mail.messages.list({ state: 'held' })),
-			overviewRead(readsMail, () => control.mail.messages.list({ state: 'failed' })),
-			accessPromise,
-		],
-	)
-	const secrets = await secretsPromise
+		publish({ secrets: new Map(secrets) })
+	}
+	const done = Promise.all([
+		readApps(),
+		overviewRead(mayOpen(caller, 'fleet'), () => control.fleet.list()).then((fleet) => publish({ fleet })),
+		overviewRead(mayOpen(caller, 'namespaces'), () => control.namespaces.list()).then((namespaces) => publish({ namespaces })),
+		overviewRead(readsRuns, () => control.runs.list({ limit: OVERVIEW_RUN_LIMIT })).then((runs) => publish({ runs })),
+		overviewRead(readsRuns, () => control.runs.list({ statuses: ['pending', 'running'], limit: OVERVIEW_RUN_LIMIT }))
+			.then((activeRuns) => publish({ activeRuns })),
+		overviewRead(readsRuns, () => control.runs.latestFailures()).then((failures) => publish({ failures })),
+		overviewRead(readsApprovals, () => control.approvals.list()).then((approvals) => publish({ approvals })),
+		overviewRead(readsApprovals, () => control.approvals.requests.list().then((list) => list.items))
+			.then((approvalRequests) => publish({ approvalRequests })),
+		overviewRead(readsApprovals, () => control.approvals.plans.list().then((list) => list.items)).then((approvalPlans) => publish({ approvalPlans })),
+		overviewRead(readsOperations, () => operations.health()).then((health) => publish({ health })),
+		overviewRead(readsOperations, () => operations.issues({ status: 'open', window: 'all', sort: 'recent', limit: OVERVIEW_ISSUE_LIMIT }))
+			.then((issues) => publish({ issues })),
+		overviewRead(readsMail, () => control.mail.messages.list({ state: 'held' })).then((mailHeld) => publish({ mailHeld })),
+		overviewRead(readsMail, () => control.mail.messages.list({ state: 'failed' })).then((mailFailed) => publish({ mailFailed })),
+		kept === null
+			? readAccess(
+				mayOpen(caller, 'access'),
+				readsApprovals,
+				caller.access?.principal?.id ?? null,
+				fetcher,
+				(part) => publish({ access: { ...data.access, ...part } }),
+			)
+			: undefined,
+	]).then(() => data)
 	return {
-		caller,
-		apps,
-		fleet,
-		secrets,
-		namespaces,
-		runs,
-		activeRuns,
-		failures,
-		approvals,
-		approvalRequests,
-		approvalPlans,
-		grantRequests: access.grantRequests,
-		health,
-		issues,
-		mailHeld,
-		mailFailed,
-		keys: access.keys,
-		audit: access.audit,
-		auditActors: access.auditActors,
-		access,
-		loadedAt: Date.now(),
+		current: () => data,
+		subscribe(listener) {
+			listeners.add(listener)
+			return () => void listeners.delete(listener)
+		},
+		done,
 	}
 }
 
-export type OverviewData = Awaited<ReturnType<typeof loadOverview>>
+/** The whole overview, once every read answered: what a refresh of the open page waits for. */
+export function loadOverview(caller: ConsoleCaller, fetcher: RpcFetch = fetch, previous: OverviewAccess | null = null): Promise<OverviewData> {
+	return startOverview(caller, fetcher, previous).done
+}
 
 /** Who the overview reads for, as Control names them; null for a credential bound to no principal, or Control unknown. */
 export function overviewViewer(data: Pick<OverviewData, 'caller'>): string | null {
@@ -185,11 +240,16 @@ export function overviewViewer(data: Pick<OverviewData, 'caller'>): string | nul
  * partial count would claim fewer than wait. IAM's grant requests are counted when IAM answered them.
  */
 export function overviewWaiting(
-	data: Pick<OverviewData, 'caller' | 'approvals' | 'approvalRequests' | 'approvalPlans' | 'grantRequests' | 'loadedAt'>,
+	data: Pick<OverviewData, 'caller' | 'approvals' | 'approvalRequests' | 'approvalPlans' | 'access' | 'loadedAt'>,
 ): WaitingDecisions | null {
 	if (data.approvals.data === null || data.approvalRequests.data === null || data.approvalPlans.data === null) return null
 	return waitingDecisions(
-		{ approvals: data.approvals.data.items, requests: data.approvalRequests.data, plans: data.approvalPlans.data, grants: data.grantRequests.data },
+		{
+			approvals: data.approvals.data.items,
+			requests: data.approvalRequests.data,
+			plans: data.approvalPlans.data,
+			grants: data.access.grantRequests.data,
+		},
 		overviewViewer(data),
 		data.loadedAt / 1000,
 	)
@@ -210,7 +270,7 @@ export function missingSecrets(data: Pick<OverviewData, 'apps' | 'fleet' | 'secr
 	const gaps: { env: FleetEnvironmentDto; names: string[] }[] = []
 	const envs = overviewEnvironments(data)
 	for (const env of envs) {
-		const secrets = data.secrets.get(env.appId)?.data
+		const secrets = data.secrets?.get(env.appId)?.data
 		if (secrets === undefined || secrets === null) continue
 		const names = secretGaps(envs.filter((other) => other.appId === env.appId), secrets).get(env.env)
 		if (names !== undefined) gaps.push({ env, names })

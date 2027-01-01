@@ -1,10 +1,11 @@
 import { createPage, Link } from '@buzola/router'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useEnvironmentStatesAcross } from '../components/app/AppFrame'
 import { Icon } from '../components/Icon'
 import { InFlight, RecentChanges } from '../components/overview/Activity'
 import { Applications } from '../components/overview/Applications'
 import { Attention, attentionItems } from '../components/overview/Attention'
+import { Blank } from '../components/overview/Blank'
 import { Trends } from '../components/overview/Trends'
 import { Welcome } from '../components/overview/Welcome'
 import { Reading } from '../components/Reading'
@@ -14,15 +15,17 @@ import { Status } from '../components/Status'
 import { mayOpen } from '../lib/console-access'
 import type { EnvironmentState } from '../lib/environment-state'
 import {
+	answered,
 	boundedCount,
-	loadOverview,
 	OVERVIEW_ACCESS_REFRESH_MS,
 	type OverviewAccess,
 	type OverviewData,
 	overviewEnvironments,
-	type OverviewRead,
+	type OverviewLoad,
+	type OverviewPart,
 	overviewWaiting,
 	productionHealth,
+	startOverview,
 } from '../lib/overview'
 import { consoleSession } from '../lib/session'
 import { waitingBreakdown } from '../lib/waiting-decisions'
@@ -33,19 +36,37 @@ import { waitingBreakdown } from '../lib/waiting-decisions'
  */
 let timedRefresh = false
 let lastAccess: OverviewAccess | null = null
+/** Whether the page is on screen: its reload then keeps what it shows until every read answered, instead of emptying it. */
+let onScreen = false
 
 export default createPage()
 	.loader(async () => {
 		const previous = timedRefresh ? lastAccess : null
 		timedRefresh = false
-		const data = await loadOverview(await consoleSession(), fetch, previous)
-		lastAccess = data.access
-		return data
+		const opening = !onScreen
+		const load = startOverview(await consoleSession(), fetch, previous)
+		const done = load.done.then((data) => {
+			lastAccess = data.access
+		})
+		if (!opening) await done
+		return { load, opening }
 	})
 	.route('/')
-	.render(reloadable(({ data, invalidate }) => <Overview data={data} refresh={invalidate} />))
+	.render(reloadable(({ data, invalidate }) => <OverviewPage {...data} refresh={invalidate} />))
 
-export function Overview({ data, refresh }: { data: OverviewData; refresh: () => void | Promise<unknown> }) {
+/** The overview as its reads answer. */
+export function OverviewPage({ load, opening, refresh }: { load: OverviewLoad; opening: boolean; refresh: () => void | Promise<unknown> }) {
+	useEffect(() => {
+		onScreen = true
+		return () => {
+			onScreen = false
+		}
+	}, [])
+	return <Overview data={useSyncExternalStore(load.subscribe, load.current)} opening={opening} refresh={refresh} />
+}
+
+/** `opening` is the first load of this visit, whose parts arrive one by one. */
+export function Overview({ data, opening = false, refresh }: { data: OverviewData; opening?: boolean; refresh: () => void | Promise<unknown> }) {
 	useEffect(() => {
 		const timer = window.setInterval(() => {
 			if (document.visibilityState !== 'visible') return
@@ -55,19 +76,33 @@ export function Overview({ data, refresh }: { data: OverviewData; refresh: () =>
 		return () => window.clearInterval(timer)
 	}, [data.loadedAt, refresh])
 	const notices = readNotices(data)
-	// Each environment's data state is read after the page, on its own, and shared with the application's page.
-	const envs = useMemo(() => overviewEnvironments(data).map((env) => ({ ...env, publishedRunId: env.published?.runId ?? null })), [data])
+	// Each environment's data state is read on its own as soon as the environments are known, and shared with the application's page.
+	const { apps, fleet } = data
+	const envs = useMemo(
+		() => overviewEnvironments({ apps, fleet }).map((env) => ({ ...env, publishedRunId: env.published?.runId ?? null })),
+		[apps, fleet],
+	)
 	const states = useEnvironmentStatesAcross(envs)
 	// An installation with no application yet leads with its getting-started path; a refused or failed list does not.
-	const fresh = data.apps.data?.items.length === 0
+	const fresh = apps.data?.items.length === 0
 	return (
 		<div className="overview">
 			<header className="ov-page-head">
 				<div>
 					<h1>Overview</h1>
-					<p className="hint">
-						{fresh ? 'Set up this installation and put your first application live.' : 'The state of your applications, and what needs you next.'}
-					</p>
+					{/* In the hint's place, so a read that fails moves nothing under it. */}
+					{notices.length > 0
+						? (
+							<p className="ov-read-notices" role="status">
+								{notices.slice(0, SHOWN_NOTICES).join(' · ')}
+								{notices.length > SHOWN_NOTICES && ` and ${notices.length - SHOWN_NOTICES} more`}. Other sections show their available data.
+							</p>
+						)
+						: (
+							<p className="hint">
+								{fresh ? 'Set up this installation and put your first application live.' : 'The state of your applications, and what needs you next.'}
+							</p>
+						)}
 				</div>
 				<div className="ov-head-actions">
 					<Snapshot
@@ -80,20 +115,24 @@ export function Overview({ data, refresh }: { data: OverviewData; refresh: () =>
 						}}
 					/>
 					{/* An empty installation gets the welcome's own step; a refused or failed list shows none. */}
-					{(data.apps.data?.items.length ?? 0) > 0 && (
+					{apps.problem === 'reading' && (
+						<span className="btn primary ov-room" aria-hidden="true">
+							<Icon name="plus" size={15} />New application
+						</span>
+					)}
+					{(apps.data?.items.length ?? 0) > 0 && (
 						<Link to="apps/new" className="btn primary">
 							<Icon name="plus" size={15} />New application
 						</Link>
 					)}
 				</div>
 			</header>
-			{notices.length > 0 && <p className="ov-read-notices" role="status">{notices.join(' · ')}. Other sections show their available data.</p>}
 			{fresh
 				? <FreshInstallation data={data} states={states} />
 				: (
 					<>
 						<Readings data={data} />
-						<Attention data={data} states={states} />
+						<Attention data={data} states={states} opening={opening} />
 						<Applications data={data} states={states} />
 						<div className="ov-pair">
 							<InFlight data={data} />
@@ -106,7 +145,7 @@ export function Overview({ data, refresh }: { data: OverviewData; refresh: () =>
 				<span className="ov-foot-links">
 					<Link to="namespaces">
 						{data.namespaces.data === null
-							? 'Namespaces not readable'
+							? data.namespaces.problem === 'reading' ? 'Reading namespaces…' : 'Namespaces not readable'
 							: `${
 								data.namespaces.data.items.filter((namespace) => namespace.state === 'ready').length
 							} of ${data.namespaces.data.items.length} namespaces ready`}
@@ -129,15 +168,25 @@ export function Overview({ data, refresh }: { data: OverviewData; refresh: () =>
 function FreshInstallation({ data, states }: { data: OverviewData; states: ReadonlyMap<string, EnvironmentState> }) {
 	return (
 		<>
-			<Welcome namespaces={data.namespaces.data} />
+			{answered(data.namespaces) && <Welcome namespaces={data.namespaces.data} />}
 			{attentionItems(data, states).length > 0 && <Attention data={data} states={states} />}
 			{(data.activeRuns.data?.items.length ?? 0) > 0 && <InFlight data={data} />}
 		</>
 	)
 }
 
-function unavailableValue(read: OverviewRead<unknown>) {
-	return <small>{read.problem === 'forbidden' ? 'No access' : 'Unknown'}</small>
+function unavailableValue(read: OverviewPart<unknown>) {
+	return <small>{read.problem === 'reading' ? 'Reading…' : read.problem === 'forbidden' ? 'No access' : 'Unknown'}</small>
+}
+
+/** What a tile says under a value it does not have: a blank line while it is being read, else `problem`. */
+function unavailableNote(read: OverviewPart<unknown>, problem: string) {
+	return read.problem === 'reading' ? <Blank width={20} /> : problem
+}
+
+/** Of reads a tile needs together, the one that says why it has no value: one still being read, then one that failed. */
+function missingRead(reads: readonly [OverviewPart<unknown>, ...OverviewPart<unknown>[]]): OverviewPart<unknown> {
+	return reads.find((read) => read.problem === 'reading') ?? reads.find((read) => read.data === null) ?? reads[0]
 }
 
 export function Readings({ data }: { data: OverviewData }) {
@@ -151,6 +200,8 @@ export function Readings({ data }: { data: OverviewData }) {
 	// Decisions lead: they are the one reading that only this person can move. A caller who may decide nothing has no tile.
 	const decides = mayOpen(data.caller, 'approvals')
 	const waiting = overviewWaiting(data)
+	const waitingRead = missingRead([data.approvals, data.approvalRequests, data.approvalPlans])
+	const mailRead = missingRead([data.mailHeld, data.mailFailed])
 	return (
 		<section className={`instrument-cluster readings ov-readings${decides ? ' ov-readings-five' : ''}`} aria-label="Installation at a glance">
 			{decides && (
@@ -158,10 +209,10 @@ export function Readings({ data }: { data: OverviewData }) {
 					<Reading
 						label="Waiting for you"
 						value={waiting === null
-							? unavailableValue([data.approvals, data.approvalRequests, data.approvalPlans].find((read) => read.data === null) ?? data.approvals)
+							? unavailableValue(waitingRead)
 							: waiting.total}
 						note={waiting === null
-							? 'Approvals not readable'
+							? unavailableNote(waitingRead, 'Approvals not readable')
 							: waiting.total === 0
 							? 'Nothing waits for your decision'
 							: waitingBreakdown(waiting)}
@@ -171,7 +222,7 @@ export function Readings({ data }: { data: OverviewData }) {
 			{data.health.data === null
 				? (
 					<div className="instrument">
-						<Reading label="Production incidents" value={unavailableValue(data.health)} note="HTTP health not readable" />
+						<Reading label="Production incidents" value={unavailableValue(data.health)} note={unavailableNote(data.health, 'HTTP health not readable')} />
 					</div>
 				)
 				: (
@@ -188,7 +239,7 @@ export function Readings({ data }: { data: OverviewData }) {
 			{issues === null
 				? (
 					<div className="instrument">
-						<Reading label="Open errors" value={unavailableValue(data.issues)} note="Error data not readable" />
+						<Reading label="Open errors" value={unavailableValue(data.issues)} note={unavailableNote(data.issues, 'Error data not readable')} />
 					</div>
 				)
 				: (
@@ -210,7 +261,7 @@ export function Readings({ data }: { data: OverviewData }) {
 					label="In flight"
 					value={data.activeRuns.data === null ? unavailableValue(data.activeRuns) : boundedCount(inFlight, data.activeRuns.data.nextCursor !== null)}
 					note={data.activeRuns.data === null
-						? 'Deploys not readable'
+						? unavailableNote(data.activeRuns, 'Deploys not readable')
 						: inFlight === 0
 						? 'No deploy queued or running'
 						: 'Deploys queued or running'}
@@ -223,8 +274,10 @@ export function Readings({ data }: { data: OverviewData }) {
 							label="Mail to review"
 							value={data.mailHeld.problem === 'forbidden' && mayOpen(data.caller, 'mail')
 								? <small>Scoped access</small>
-								: unavailableValue(data.mailHeld.data === null ? data.mailHeld : data.mailFailed)}
-							note={data.mailHeld.problem === 'forbidden' || data.mailFailed.problem === 'forbidden'
+								: unavailableValue(mailRead)}
+							note={mailRead.problem === 'reading'
+								? unavailableNote(mailRead, '')
+								: data.mailHeld.problem === 'forbidden' || data.mailFailed.problem === 'forbidden'
 								? mayOpen(data.caller, 'mail') ? <Link to="mail">Choose a sender in Mail</Link> : 'Needs mail access'
 								: 'Mail data could not be loaded'}
 						/>
@@ -245,8 +298,11 @@ export function Readings({ data }: { data: OverviewData }) {
 	)
 }
 
+/** Failed reads named in the header; each section also says its own. */
+const SHOWN_NOTICES = 3
+
 function readNotices(data: OverviewData): string[] {
-	const reads: [string, OverviewRead<unknown>][] = [
+	const reads: [string, OverviewPart<unknown>][] = [
 		['Applications', data.apps],
 		['Environments', data.fleet],
 		['Namespaces', data.namespaces],
@@ -260,8 +316,8 @@ function readNotices(data: OverviewData): string[] {
 		['Errors', data.issues],
 		['Held mail', data.mailHeld],
 		['Failed mail', data.mailFailed],
-		['Credentials', data.keys],
-		['Access audit', data.audit],
+		['Credentials', data.access.keys],
+		['Access audit', data.access.audit],
 	]
 	return reads.filter(([, read]) => read.problem === 'unavailable').map(([label]) => `${label} unavailable`)
 }

@@ -182,6 +182,10 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
   24 hours, the series Operations actually returns. Refresh runs once a minute while the page is visible; IAM audits every admin read,
   so the timed refresh reads Access again only every `OVERVIEW_ACCESS_REFRESH_MS` (navigation and the refresh button
   always do), asks for changes only (`changesOnly`) and lists keys with their credentials, never one read per key.
+- **The Overview shows each section once its own reads answered; a refresh of the open page waits for all of them**
+  (`startOverview`, `routes/index.tsx`). A read that has not answered is `problem: 'reading'`, never an empty list. Nothing
+  with a link may move while the page fills: a new section either keeps its room from the start or stays without links until
+  what stands above it is known. "Needs attention" keeps the rows of its last visit (`lib/attention-room.ts`).
 - **The Operations layout keeps its own outage screen** ("Operations is unavailable" / "Retry
   connection"), not `RouteError`: an Operations outage must read as bounded to its plane
   (`tests/browser/operations-outage-isolation.test.ts`). A failed code chunk is no outage: both screens reload the

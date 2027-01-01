@@ -1,10 +1,12 @@
 import { Link } from '@buzola/router'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { waitingDeploySummary } from '../../lib/access-changes'
+import { ATTENTION_ROWS, attentionRoom, rememberAttentionRows } from '../../lib/attention-room'
 import { type EnvironmentState, needsDataAttention, stateLabel, stateLamp } from '../../lib/environment-state'
 import { fmtAgo, fmtDate, fmtStamp, shortSha } from '../../lib/format'
 import { runtimeHealth, unhealthyTelemetry } from '../../lib/health'
 import {
+	answered,
 	boundedCount,
 	expiringKey,
 	isProduction,
@@ -23,6 +25,7 @@ import { FilterGroup } from '../FilterGroup'
 import { grantRequestChange } from '../GrantRequests'
 import { Icon } from '../Icon'
 import { type Lamp, StatusLamp } from '../Status'
+import { Blank } from './Blank'
 import { Panel } from './Panel'
 
 type Destination =
@@ -229,7 +232,7 @@ export function attentionItems(data: OverviewData, states: ReadonlyMap<string, E
 			priority: decisionPriority(mine),
 		})
 	}
-	for (const request of data.grantRequests.data ?? []) {
+	for (const request of data.access.grantRequests.data ?? []) {
 		// The viewer's own request waits for another administrator; it is theirs to withdraw on the Approvals page, not news.
 		if (!mayDecideGrant(request, viewer, data.loadedAt / 1000)) continue
 		items.push({
@@ -288,7 +291,7 @@ export function attentionItems(data: OverviewData, states: ReadonlyMap<string, E
 			priority: 3,
 		})
 	}
-	for (const key of data.keys.data?.items ?? []) {
+	for (const key of data.access.keys.data?.items ?? []) {
 		const expiry = expiringKey(key, data.loadedAt / 1000)
 		if (expiry === null) continue
 		items.push({
@@ -306,18 +309,69 @@ export function attentionItems(data: OverviewData, states: ReadonlyMap<string, E
 	return items.sort((left, right) => left.priority - right.priority || (right.time ?? 0) - (left.time ?? 0))
 }
 
-/** `states` holds each environment's data state, keyed by `environmentKey` (`useEnvironmentStatesAcross`). */
-export function Attention({ data, states }: { data: OverviewData; states: ReadonlyMap<string, EnvironmentState> }) {
+/** A row without its content, in the room one takes; `blank` shows the bars of a row still being read. */
+function EmptyRow({ blank }: { blank: boolean }) {
+	return (
+		<div className={`ov-attention-row${blank ? '' : ' ov-room'}`} aria-hidden="true">
+			<div className="ov-row-lamp" />
+			<div>
+				<div className="ov-attention-title">
+					<Blank width={32} />
+				</div>
+				<div className="ov-row-context">
+					<Blank width={48} />
+				</div>
+			</div>
+			<span className="ov-time" />
+			<span className="ov-row-action">
+				<Blank width={10} />
+			</span>
+		</div>
+	)
+}
+
+/**
+ * `states` holds each environment's data state, keyed by `environmentKey` (`useEnvironmentStatesAcross`). On the `opening`
+ * load the list keeps the room of its last visit, whatever it holds, so the sections under it stay where they are.
+ */
+export function Attention({ data, states, opening = false }: {
+	data: OverviewData
+	states: ReadonlyMap<string, EnvironmentState>
+	opening?: boolean
+}) {
 	const [filter, setFilter] = useState<'all' | Kind>('all')
 	const [expanded, setExpanded] = useState(false)
-	const items = attentionItems(data, states)
-	const matching = items.filter((item) => filter === 'all' || item.kind === filter)
-	const visible = expanded ? matching : matching.slice(0, 8)
-	const decisions = [data.approvals, data.approvalRequests, data.approvalPlans, data.grantRequests]
+	const [room] = useState(attentionRoom)
+	const decisions = [data.approvals, data.approvalRequests, data.approvalPlans, data.access.grantRequests]
 	const reads = [data.health, data.issues, ...decisions, data.failures, data.namespaces]
-	const unavailable = [...reads, data.mailHeld, data.mailFailed, data.keys, ...data.secrets.values()].some((read) => read.problem === 'unavailable')
-		|| [...states.values()].some((state) => state.kind === 'unknown' && state.reason === 'unavailable')
+	const all = [...reads, data.mailHeld, data.mailFailed, data.access.keys]
+	// The list is ordered by impact across its reads, so it waits for all of them rather than reorder as each arrives.
+	const reading = !answered(data.apps, data.fleet, ...all) || data.secrets === null
 	const checking = [...states.values()].some((state) => state.kind === 'reading')
+	const current = useMemo(() => ({ reading, items: attentionItems(data, states) }), [reading, data, states])
+	// While the page opens, an environment's state that arrives with the pointer on the list waits for it to leave.
+	const [pointed, setPointed] = useState(false)
+	const [shown, setShown] = useState(current)
+	if (shown !== current && !(opening && pointed && !shown.reading)) setShown(current)
+	const items = shown.items
+	useEffect(() => {
+		if (!reading && !checking) rememberAttentionRows(Math.min(current.items.length, ATTENTION_ROWS))
+	}, [reading, checking, current])
+	const matching = reading ? [] : items.filter((item) => filter === 'all' || item.kind === filter)
+	const visible = expanded ? matching : matching.slice(0, opening ? room : ATTENTION_ROWS)
+	const unavailable = [...all, ...(data.secrets?.values() ?? [])].some((read) => read.problem === 'unavailable')
+		|| [...states.values()].some((state) => state.kind === 'unknown' && state.reason === 'unavailable')
+	// The empty list's own line takes one row's room.
+	const emptyRows = reading || opening ? Math.max(0, room - Math.max(visible.length, reading ? 0 : 1)) : 0
+	const none = (
+		<p className="ov-empty">
+			{checking
+				? 'Checking environment states…'
+				: unavailable
+				? 'No items in the available data. Some checks could not be read.'
+				: 'No attention items in the visible data.'}
+		</p>
+	)
 	return (
 		<Panel
 			title="Needs attention"
@@ -327,7 +381,7 @@ export function Attention({ data, states }: { data: OverviewData; states: Readon
 					label="Filter attention items"
 					options={FILTERS.map((option) => ({
 						...option,
-						count: items.filter((item) => option.value === 'all' || item.kind === option.value).length,
+						count: reading ? '–' : items.filter((item) => option.value === 'all' || item.kind === option.value).length,
 					}))}
 					value={filter}
 					onChange={(value) => {
@@ -337,8 +391,15 @@ export function Attention({ data, states }: { data: OverviewData; states: Readon
 				/>
 			}
 		>
-			{visible.length > 0 && (
-				<div className="ov-attention-list sheet">
+			{(visible.length > 0 || emptyRows > 0) && (
+				<div
+					className="ov-attention-list sheet"
+					aria-busy={reading}
+					onPointerEnter={() => setPointed(true)}
+					onPointerLeave={() => setPointed(false)}
+				>
+					{reading && <span className="sr-only">Reading what needs attention…</span>}
+					{!reading && visible.length === 0 && <div className="ov-attention-row ov-attention-none">{none}</div>}
 					{visible.map((item) => (
 						<div className="ov-attention-row" key={item.id}>
 							<div className="ov-row-lamp">
@@ -359,17 +420,10 @@ export function Attention({ data, states }: { data: OverviewData; states: Readon
 							</TargetLink>
 						</div>
 					))}
+					{Array.from({ length: emptyRows }, (_, index) => <EmptyRow key={`empty-${index}`} blank={reading} />)}
 				</div>
 			)}
-			{visible.length === 0 && (
-				<p className="ov-empty">
-					{checking
-						? 'Checking environment states…'
-						: unavailable
-						? 'No items in the available data. Some checks could not be read.'
-						: 'No attention items in the visible data.'}
-				</p>
-			)}
+			{visible.length === 0 && emptyRows === 0 && none}
 			{matching.length > visible.length && (
 				<button type="button" className="btn ghost" onClick={() => setExpanded(true)}>Show all {matching.length} items</button>
 			)}
@@ -383,7 +437,7 @@ export function Attention({ data, states }: { data: OverviewData; states: Readon
 					Data state and missing secret checks cover the first {OVERVIEW_APP_LIMIT} applications. <Link to="apps">View all applications</Link>
 				</p>
 			)}
-			{data.keys.data?.limited && (
+			{data.access.keys.data?.limited && (
 				<p className="ov-section-note">
 					Expiry checks cover the latest {OVERVIEW_KEY_LIMIT} API keys. <Link to="access/credentials">View all credentials</Link>
 				</p>

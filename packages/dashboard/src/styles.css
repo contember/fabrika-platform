@@ -1792,6 +1792,22 @@ a.instrument:hover .instrument-value {
 	white-space: normal;
 }
 
+.ov-readings .instrument-value {
+	/* One line of a figure, also while it holds a smaller word. */
+	min-height: 1.25em;
+}
+
+/* A note may take two lines; the room is kept so a tile that answers later does not push the page down. */
+.ov-readings .instrument-note {
+	align-items: flex-start;
+	min-height: 2.8em;
+}
+
+/* Wide enough for the usual answers, so the columns stay when they arrive. */
+.ov-app-table th:is(:nth-child(2), :nth-child(3)) {
+	min-width: 10rem;
+}
+
 .ov-readings .instrument-value small {
 	color: var(--ink-3);
 }
@@ -2231,6 +2247,32 @@ a.instrument:hover .instrument-value {
 	display: flex;
 	flex-wrap: wrap;
 	gap: 8px 16px;
+}
+
+/* Keeps its room without being seen or used. */
+.ov-room {
+	visibility: hidden;
+}
+
+.ov-blank {
+	display: inline-block;
+	max-width: 100%;
+	vertical-align: top;
+	background: linear-gradient(var(--rule-soft) 0 0) center / 100% 0.8em no-repeat;
+}
+
+.ov-attention-none {
+	display: block;
+}
+
+.ov-attention-none .ov-empty {
+	padding: 0;
+}
+
+/* Counts arrive after the buttons: wide enough for two digits from the start, so no button moves. */
+.ov-section-head .filter-option-count {
+	min-width: 2ch;
+	font-variant-numeric: tabular-nums;
 }
 
 .ov-empty {
