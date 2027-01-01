@@ -180,7 +180,12 @@ export async function giveRole(
 	const iam = c.iamApprover ?? fail(409, 'Control cannot reach IAM with your console session')
 	const row = await c.repositories.approvalRequests.get(execution.requestId)
 	if (row === null || person === null) fail(409, 'IAM knows no such person')
-	if (person.grants.some((held) => isAskedGrant(asAsked(grant), held) && holdsAsAsked(grant, held))) return
+	const isHeld = (held: CurrentGrant | HeldGrant): boolean => isAskedGrant(asAsked(grant), held) && holdsAsAsked(grant, held)
+	if (person.grants.some(isHeld)) {
+		// Read again: what the person held when it was approved may have been taken since.
+		if ((await c.iamGrants?.principalAt(person.id, app))?.grants.some(isHeld) === true) return
+		fail(409, 'the person no longer holds the role they held when it was approved')
+	}
 	if (grant.expiresAt !== undefined && grant.expiresAt <= nowSeconds()) fail(409, 'the role would already have ended')
 	execution.lease.assertHeld()
 	try {

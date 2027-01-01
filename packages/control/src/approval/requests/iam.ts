@@ -121,7 +121,7 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 			let before: string | null = null
 			let found: z.infer<typeof personListSchema>['items'][number] | undefined
 			for (let pages = 0; found === undefined; pages++) {
-				if (pages === MAX_PERSON_PAGES) fail(503, 'Control cannot find a person in IAM by this address: too many others contain it')
+				if (pages === MAX_PERSON_PAGES) fail(503, 'Control cannot read from IAM whom the request gives a role; nothing was asked or granted')
 				const page: z.infer<typeof personListSchema> = personListSchema.parse(
 					await client.principals.list({ type: 'user', q: mailbox, ...(before === null ? {} : { before }) }),
 				)

@@ -384,6 +384,27 @@ for (const backend of iamAndControl) {
 			}
 		})
 
+		test('a role the person held when it was approved, and lost before it was given, is no role given', async () => {
+			const w = await world()
+			await w.iamSchema.apply({ app: APP, schema: schemaOf(['notes.read', 'notes.write']), signal: AbortSignal.timeout(5000) })
+			await w.iam.grants.createGrant({ principalId: w.cy.id, app: APP, roleKey: 'staff' })
+			const [held] = (await w.iam.grants.listGrants(w.cy.id)).filter(({ app }) => app === APP)
+			if (held === undefined) throw new Error('no grant')
+			const request = await w.ask([GRANTS[0] ?? null])
+			const ada = await w.person(w.ada)
+			const iamSchema: IamSchemaPort = {
+				apply: async (input) => {
+					await w.iamSchema.apply(input)
+					await w.iamAdmin.grants.delete({ id: held.id })
+				},
+			}
+			const decided = await w.decide(request.id, w.ada, { ...ada, iamSchema })
+			expect(decided.state).toBe('failed')
+			expect((await getApprovalRequestUseCase(ada, request.id)).error).toContain('no longer holds the role')
+			expect(stepsSchema.parse(decided.result).steps[1]).toEqual({ step: 'access', outcome: 'failed', set: [] })
+			expect(w.state.queued).toEqual([])
+		})
+
 		test("a change of the person's access, or of a role, since it was asked closes it with nothing done", async () => {
 			const w = await world()
 			const first = await w.ask(GRANTS)
