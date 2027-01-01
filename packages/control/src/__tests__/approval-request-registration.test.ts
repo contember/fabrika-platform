@@ -4,7 +4,7 @@
 
 import { dispatchRpcRequest } from '@fabrika/app/service'
 import type { AuthContext } from '@fabrika/auth'
-import { permits } from '@fabrika/auth-core'
+import { canonicalJson, permits } from '@fabrika/auth-core'
 import {
 	type ApprovalPolicy,
 	approvalRequestedSchema,
@@ -17,6 +17,7 @@ import { type DeployLocks, type SqlDatabase, SqlDeployLocks } from '@fabrika/pla
 import type { ControlProvider, JsonValue } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { z } from 'zod'
+import { registerAppUseCase } from '../api/registry/registration'
 import { storedPolicy, storedSettings } from '../approval/categories'
 import { OPEN_REQUESTS_PER_REQUESTER } from '../approval/requests/api'
 import { sweepApprovalRequests } from '../approval/requests/execute'
@@ -25,6 +26,7 @@ import { type ControlRepositories, createControlRepositories } from '../db'
 import type { Env } from '../env'
 import type { CommitSource } from '../github/source/commit-files'
 import { appScope, envScope } from '../iam'
+import { acquireLease } from '../lease'
 import type { ControlRpcDeps } from '../services'
 import { memoryCommits } from './helpers/commits'
 import { createHarness, harnessDatabase } from './helpers/harness'
@@ -605,6 +607,74 @@ for (const backend of backends) {
 				} finally {
 					log.mockRestore()
 				}
+			})
+
+			/** As a provider whose target is a service it creates itself: what the client sends names none, and its codec says so. */
+			const UNPREPARED = { ...PLACED, target: { ...ENVELOPE, payload: {} } }
+			const refusingEmptyTarget = (provider: ControlProvider): ControlProvider => ({
+				...provider,
+				normalizeRegistration: (registration) => {
+					if (canonicalJson(registration.environment.target.payload) === '{}') throw new Error('service must be a non-empty string')
+					return registration
+				},
+			})
+
+			test('a failed preparation that could not be undone is settled, naming what to ask for', async () => {
+				const log = spyOn(console, 'error').mockImplementation(() => {})
+				try {
+					const w = await placed(async () => {
+						await w.repositories.registry.upsertAppEnv(providerEnvironment('memo', 'stage'))
+						throw new Error('quota exceeded')
+					})
+					w.provider = refusingEmptyTarget(w.provider)
+					const request = await ask(w, ASKING, UNPREPARED)
+					expect(requestDto.parse((await decide(w, ADMIN, request)).result).state).toBe('unknown')
+					await sweepApprovalRequests({ repositories: w.repositories, lock: w.locks, provider: w.provider })
+					expect(await w.repositories.approvalRequests.get(request.id)).toMatchObject({
+						state: 'failed',
+						error: expect.stringContaining('the provider may not have created its services'),
+					})
+				} finally {
+					log.mockRestore()
+				}
+			})
+
+			test('a lease that ran out while the process stood still registers nothing', async () => {
+				const w = await placed(({ registration }) => Promise.resolve(registration))
+				let now = 1_000_000
+				const clock = { now: () => now, wait: () => new Promise<void>(() => {}) }
+				const lease = await acquireLease(new SqlDeployLocks(w.db, { now: () => now }), 'memo:prod', clock)
+				if (lease === null) throw new Error('no lease')
+				const auth: AuthContext = {
+					ok: true,
+					principal: { id: ADMIN.id, type: 'user', label: 'ada' },
+					can: () => true,
+					scopedTo: () => null,
+					audit: () => Promise.resolve(),
+				}
+				const source = {
+					repoUrl: 'github.com/acme/memo',
+					defaultBranch: 'main',
+					githubConnectionId: null,
+					githubInstallationId: null,
+					ownerConnection: null,
+				}
+				now += 600_000
+				expect(lease.signal.aborted).toBe(false)
+				const registering = registerAppUseCase(
+					{
+						repositories: w.repositories,
+						provider: w.provider,
+						auth,
+						signal: new AbortController().signal,
+						admission: { request: new Request(ORIGIN) },
+						reservedHosts: [],
+					},
+					PLACED,
+					{ source, lease },
+				)
+				await expect(registering).rejects.toThrow('lost its lease')
+				await nothingRegistered(w)
 			})
 
 			test('a registration cut off before its services were prepared is settled as such, not as done', async () => {

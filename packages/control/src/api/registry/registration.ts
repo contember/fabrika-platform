@@ -176,9 +176,9 @@ export async function registerAppUseCase(
 		providerTargetJson: JSON.stringify(registration.environment.target),
 		providerArtifactJson: JSON.stringify(registration.environment.artifact),
 	}
-	approved?.lease.signal.throwIfAborted()
+	approved?.lease.assertHeld()
 	await writeNewEnvironmentGates(c, registration.app.id, registration.environment.env)
-	approved?.lease.signal.throwIfAborted()
+	approved?.lease.assertHeld()
 	let app: AppRow
 	let appEnv: AppEnvRow
 	try {
@@ -205,7 +205,7 @@ export async function registerAppUseCase(
 		const registered = appEnv.generation
 		try {
 			registration = await prepareRegistration(c, preparation, registration)
-			approved?.lease.signal.throwIfAborted()
+			approved?.lease.assertHeld()
 			appEnv = (await c.repositories.registry.upsertAppEnvWithNamespaceResourceClaims(
 				{
 					...environmentInput,

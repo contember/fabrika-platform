@@ -89,6 +89,11 @@ async function sourceOf(c: RequestActionContext, input: RegisterAppRequest, requ
 	}
 }
 
+/** A provider that prepares stores both as they were sent until it has: its own normalization may refuse such a target. */
+function awaitsPreparation(provider: ControlProvider, appEnv: AppEnvRow, input: RegistrationInput): boolean {
+	return provider.namespaces?.prepareRegistration !== undefined && fieldsOf(appEnv).target === envelopeDigest(input.target)
+}
+
 /**
  * Whether the environment holds the artifact the request names, and the target where the provider stores it as sent
  * rather than preparing one; both as the provider normalizes them.
@@ -100,6 +105,7 @@ async function storesEnvelopesOf(
 	appEnv: AppEnvRow,
 	input: RegistrationInput,
 ): Promise<boolean> {
+	if (awaitsPreparation(provider, appEnv, input)) return fieldsOf(appEnv).artifact === envelopeDigest(input.artifact)
 	const namespace = await resolveRegistrationNamespace({ repositories, provider }, appEnv.namespace_id, app.id, appEnv.env, appEnv)
 	const where = `app env ${app.id}/${appEnv.env}`
 	const normalized = (target: ProviderEnvelope, artifact: ProviderEnvelope) =>
@@ -186,7 +192,7 @@ export const registerAppKind = requestKind<RegistrationInput, RegistrationBefore
 			&& JSON.stringify(appEnvCrossOrigins(appEnv)) === JSON.stringify(input.crossOrigins ?? [])
 			&& await storesEnvelopesOf(c.repositories, c.provider, app, appEnv, input)
 		if (!registered) return { state: 'failed', error: `another registration of ${input.id} came first; this one is not in effect` }
-		if (c.provider.namespaces?.prepareRegistration !== undefined && fieldsOf(appEnv).target === envelopeDigest(input.target)) {
+		if (awaitsPreparation(c.provider, appEnv, input)) {
 			return {
 				state: 'failed',
 				error: 'the application is registered, but the provider may not have created its services: '
