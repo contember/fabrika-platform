@@ -4,7 +4,6 @@
 import { IAM_APP_ID, type IamAdministrationScope, iamAdministrationScope } from '@fabrika/iam-contract'
 import { type GrantRow, type PrincipalRow } from '../db'
 import { normalizeEmailIdentity } from '../email-identity'
-import { unixNow } from '../repositories/sql'
 import type { Services } from '../services'
 import { type AdminContext, fail } from './context'
 import type { ResolvedAdmin } from './router'
@@ -66,11 +65,10 @@ export function requireInvitableMailbox(c: AdminContext, mailbox: string): void 
 	return fail(403, "this mailbox is one of the installation's bootstrap administrators; only an installation administrator invites it")
 }
 
-/** The same rule serves UI capabilities and the write guard. `grants` are all the principal holds; an expired one counts for nothing. */
+/** The same rule serves UI capabilities and the write guard. `grants` are the principal's active ones. */
 export function managesPrincipal(c: AdminContext, principal: PrincipalRow, grants: readonly GrantRow[]): boolean {
 	if (c.administration.kind === 'installation') return true
 	if (principal.type !== 'user') return false
 	if (principal.email !== null && c.services.config.bootstrapAdmins.has(normalizeEmailIdentity(principal.email))) return false
-	const now = unixNow()
-	return grants.every((grant) => (grant.expires_at !== null && grant.expires_at <= now) || managesApp(c.services, c.administration, grant.app))
+	return grants.every((grant) => managesApp(c.services, c.administration, grant.app))
 }

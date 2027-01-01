@@ -3,13 +3,15 @@
 // admission (one batch) and, for a caller who administers, the access record. The suite runs on SQLite, which stands in
 // for D1, and, when FABRIKA_TEST_POSTGRES_URL is set, on Postgres, where `MintReadRepository` sends no batch.
 
+import { IAM_APP_ID } from '@fabrika/iam-contract'
 import type { SqlDatabase } from '@fabrika/platform'
 import { RoundTripDatabase } from '@fabrika/platform/testing'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createIamApp } from '../app'
 import { createIamRepositories, type IamRepositories, MintReadRepository, type SqlDialect } from '../db'
+import { prop } from '../json'
 import { adminReadsEnv, type AdminReadsWorld, adminReadsWorld, adminRpcRequest, cliGrant, consoleToken } from './helpers/admin-reads'
-import { createHarness, TestSqlDatabase } from './helpers/harness'
+import { CONSOLE_APP, createHarness, TestSqlDatabase } from './helpers/harness'
 import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './helpers/postgres'
 
 if (!hasPostgres) console.warn(`admin-reads.test.ts: the Postgres half ${skipReason}`)
@@ -33,6 +35,17 @@ async function setUp(inner: SqlDatabase, dialect: SqlDialect): Promise<Setup> {
 	const repositories = createIamRepositories(db, {}, dialect)
 	return { db, dialect, repositories, world: await adminReadsWorld(repositories, db) }
 }
+
+function items(value: unknown): unknown[] {
+	if (!Array.isArray(value)) throw new Error('expected a list')
+	return value
+}
+
+const actions = (permissions: unknown): unknown[] => items(permissions).map((entry) => prop(entry, 'action')).sort()
+
+/** The role keys `appPeople.apps` offers at its first application. */
+const offeredRoles = (body: unknown): unknown[] =>
+	items(prop(items(prop(prop(body, 'result'), 'items'))[0], 'roles')).map((role) => prop(role, 'key')).sort()
 
 function adminReadsSuite(setup: () => Setup): void {
 	const send = async (repositories: IamRepositories, bearer: string, method: string, input: unknown) => {
@@ -69,21 +82,21 @@ function adminReadsSuite(setup: () => Setup): void {
 	test('the applications whose people a person administers', async () => {
 		const { apps } = setup().world
 		const administered = async (person: Person, cost: Cost) => (await call(person, 'appPeople.apps', null, cost)).body
-		const roleKeys = (...keys: string[]) => keys.map((key) => expect.objectContaining({ key }))
-		expect(await administered('administrator', { trips: 4, chain: 3 })).toMatchObject({
-			// `publisher` grants what the administrator lacks, `guest` is a membership role, `custom` a policy.
-			result: {
-				items: [{ app: apps.alpha, displayName: 'Alpha', roles: expect.arrayContaining(roleKeys('Reader', 'administrator', 'owner', 'staff')) }],
-			},
-		})
+		const own = await administered('administrator', { trips: 4, chain: 3 })
+		expect(own).toMatchObject({ result: { items: [{ app: apps.alpha, displayName: 'Alpha' }] } })
+		// `publisher` grants what the administrator lacks, `guest` is a membership role; `held-policy` grants only what the
+		// administrator holds, and is a policy, which the application did not declare.
+		expect(offeredRoles(own)).toEqual(['Reader', 'administrator', 'owner', 'staff'])
 		expect(await administered('everywhere', { trips: 4, chain: 3 })).toMatchObject({
 			result: { items: [{ app: apps.alpha }, { app: apps.beta, displayName: null }, { app: apps.gamma, displayName: null }] },
 		})
 		for (const person of ['stranger', 'external'] as const) {
 			expect(await administered(person, { trips: 4, chain: 3 })).toMatchObject({ result: { items: [] } })
 		}
-		// An installation administrator holds IAM's own authority, which reaches no application's people.
 		expect(await administered('root', { trips: 5, chain: 4 })).toMatchObject({ result: { items: [] } })
+		// A grant of every application counts at the platform's audiences only, so it administers no application's people.
+		expect(await administered('crossActions', { trips: 4, chain: 3 })).toMatchObject({ result: { items: [] } })
+		expect((await call('crossActions', 'appPeople.list', { app: apps.alpha }, { trips: 3, chain: 3 })).status).toBe(404)
 		expect((await call('disabled', 'appPeople.apps', null, { trips: 1, chain: 1 })).status).toBe(403)
 	})
 
@@ -114,6 +127,7 @@ function adminReadsSuite(setup: () => Setup): void {
 				grants: expect.arrayContaining([
 					grant(apps.alpha, 'staff', { dangling: false, roleName: 'Staff', grantedByLabel: await labelOf('root') }),
 					grant(apps.alpha, 'removed-since', { dangling: true, roleName: null, grantedByLabel: await labelOf('bootstrap') }),
+					grant(apps.alpha, 'beta-only', { dangling: true, roleName: null }),
 					grant(apps.beta, 'Reader', { dangling: false, roleName: 'Reader' }),
 					grant(apps.gamma, 'admin', { dangling: false, grantedByLabel: null }),
 				]),
@@ -126,10 +140,27 @@ function adminReadsSuite(setup: () => Setup): void {
 		expect((await call('stranger', 'principals.get', { principalId: people.holder }, { trips: 1, chain: 1 })).status).toBe(403)
 	})
 
+	test('a grant of every application counts at the platform audiences, and at no application', async () => {
+		const { apps, people } = setup().world
+		const access = async (principalId: string) => {
+			const { body } = await call('root', 'principals.get', { principalId }, { trips: 7, chain: 3 })
+			return new Map(items(prop(prop(body, 'result'), 'access')).map((entry) => [prop(entry, 'app'), actions(prop(entry, 'permissions'))]))
+		}
+		const named = await access(people.crossActions)
+		expect(named.get(apps.alpha)).toEqual(['notes.read'])
+		expect(named.get(CONSOLE_APP)).toEqual(['people.list', 'people.manage'])
+		const admin = await access(people.crossApp)
+		expect(admin.get(apps.alpha)).toEqual(['notes.own', 'notes.read', 'notes.write'])
+		expect(admin.get(IAM_APP_ID)).toEqual(['*'])
+	})
+
 	test('a user administrator manages the person whose every live grant is theirs to give, and nobody else', async () => {
 		const { people, keys } = setup().world
 		const canManage = async (principalId: string) => (await call('manager', 'principals.get', { principalId }, { trips: 7, chain: 3 })).body
-		expect(await canManage(people.ordinary)).toMatchObject({ result: { management: { account: true } } })
+		// `lapsed` held a grant elsewhere, which has ended.
+		for (const principalId of [people.ordinary, people.lapsed]) {
+			expect(await canManage(principalId)).toMatchObject({ result: { management: { account: true } } })
+		}
 		for (const principalId of [people.holder, people.crossApp, people.root, people.bootstrap, keys[0] ?? '']) {
 			expect(await canManage(principalId)).toMatchObject({ result: { management: { account: false } } })
 		}
@@ -138,17 +169,25 @@ function adminReadsSuite(setup: () => Setup): void {
 	test('the API keys, with the grants whose role is gone', async () => {
 		const { keys, people, workload } = setup().world
 		const list = await call('root', 'apiKeys.list', {}, { trips: 5, chain: 4 })
-		const grants = expect.arrayContaining([
+		const marked = [
 			expect.objectContaining({ roleKey: 'staff', dangling: false }),
 			expect.objectContaining({ roleKey: 'removed-since', dangling: true }),
-		])
+		]
+		// Another application's role of that name does not make it known here.
+		const elsewhere = expect.objectContaining({ roleKey: 'beta-only', dangling: true })
 		expect(list.body).toMatchObject({
-			result: { items: expect.arrayContaining(keys.slice(0, 4).map((principalId) => expect.objectContaining({ principalId, grants }))) },
+			result: {
+				items: expect.arrayContaining(
+					keys.slice(0, 4).map((principalId, index) =>
+						expect.objectContaining({ principalId, grants: expect.arrayContaining(index === 0 ? [...marked, elsewhere] : marked) })
+					),
+				),
+			},
 		})
 		const cost = { trips: 5, chain: 3 }
 		const one = await call('root', 'apiKeys.get', { principalId: keys[0] }, cost)
 		expect(one.body).toMatchObject({
-			result: { grants: expect.arrayContaining([expect.objectContaining({ roleKey: 'staff', grantedByLabel: await labelOf('root') })]) },
+			result: { grants: expect.arrayContaining([expect.objectContaining({ roleKey: 'staff', grantedByLabel: await labelOf('root') }), elsewhere]) },
 		})
 		// A workload and a person are no API key.
 		for (const principalId of [workload, people.holder, 'nobody']) {
@@ -234,6 +273,11 @@ function adminReadsSuite(setup: () => Setup): void {
 			expect((await callWith(bearer, 'me', null, refused)).status).toBe(401)
 			await set(table, id, null)
 		}
+		// A password login has no end of its own to check, so its row's `expires_at` alone ends the grant with it.
+		const expire = (at: number) => db.prepare('UPDATE sessions SET expires_at = ? WHERE id = ?').bind(at, sessionId).run()
+		await expire(Math.floor(Date.now() / 1000) - 1)
+		expect((await callWith(bearer, 'me', null, refused)).status).toBe(401)
+		await expire(Math.floor(Date.now() / 1000) + 3600)
 		expect((await callWith(bearer, 'me', null, { trips: 2, chain: 2 })).status).toBe(200)
 		await repositories.principals.disablePrincipal(world.people.root)
 		expect((await callWith(bearer, 'me', null, refused)).status).toBe(401)

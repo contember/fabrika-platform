@@ -109,10 +109,12 @@ interface UnidentifiedIssueRow {
 	fingerprint: string
 }
 
+type ListedIssueRow = OperatorIssueRow & { part: 'issue' }
+
 /** A row of the batch behind `issuePage`, tagged with the statement it came from. */
 type IssuePagePart =
 	| (UnidentifiedIssueRow & { part: 'unidentified' })
-	| (OperatorIssueRow & { part: 'issue' })
+	| ListedIssueRow
 	| { part: 'count'; status: IssueStatus; count: number | string }
 
 export class OperatorRepository {
@@ -159,7 +161,7 @@ export class OperatorRepository {
 			parts = await read()
 		}
 		return {
-			issues: parts.filter((part) => part.part === 'issue').map(operatorIssueRow),
+			issues: parts.filter((part) => part.part === 'issue').map(listedIssueRow),
 			counts: parts.filter((part) => part.part === 'count').map(issueStatusCount),
 		}
 	}
@@ -167,8 +169,8 @@ export class OperatorRepository {
 	async listIssues(input: OperatorIssueListInput): Promise<IdentifiedOperatorIssueRow[]> {
 		if (input.sourceIds.length === 0) return []
 		await this.ensureIssueIds(input.sourceIds)
-		const { results } = await this.listIssuesStatement(input).all<OperatorIssueRow>()
-		return results.map(operatorIssueRow)
+		const { results } = await this.listIssuesStatement(input).all<ListedIssueRow>()
+		return results.map(listedIssueRow)
 	}
 
 	private listIssuesStatement(input: OperatorIssueListInput): SqlStatement {
@@ -584,6 +586,10 @@ export class OperatorRepository {
 
 function issueStatusCount(row: { status: IssueStatus; count: number | string }): OperatorIssueStatusCount {
 	return { status: row.status, count: number(row.count, 'issues.count') }
+}
+
+function listedIssueRow({ part: _part, ...row }: ListedIssueRow): IdentifiedOperatorIssueRow {
+	return operatorIssueRow(row)
 }
 
 function operatorIssueRow(row: OperatorIssueRow): IdentifiedOperatorIssueRow {

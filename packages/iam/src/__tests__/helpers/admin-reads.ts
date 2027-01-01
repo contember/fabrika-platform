@@ -54,7 +54,9 @@ export async function adminReadsWorld(repositories: IamRepositories, db: SqlData
 			...(id === apps.gamma ? {} : { presentation: { locale: 'en', displayName: id === apps.alpha ? 'Alpha' : null } }),
 		})
 		await appSchema.upsertRole({ app: id, roleKey: 'custom', name: 'Custom', permissions: ['notes.publish'], origin: 'custom' })
+		await appSchema.upsertRole({ app: id, roleKey: 'held-policy', name: 'Held policy', permissions: ['notes.read'], origin: 'custom' })
 	}
+	await appSchema.upsertRole({ app: apps.beta, roleKey: 'beta-only', name: 'Beta only', permissions: ['notes.read'], origin: 'custom' })
 	await appSchema.reconcileAppSchema({
 		app: apps.legacy,
 		scopes: [],
@@ -98,6 +100,7 @@ export async function adminReadsWorld(repositories: IamRepositories, db: SqlData
 	await grants.createGrant({ principalId: holder.id, app: apps.alpha, roleKey: 'staff', grantedBy: root.id })
 	await grants.createGrant({ principalId: holder.id, app: apps.alpha, permissions: ['notes.publish'], scopeType: 'workspace', scopeValue: 'w1' })
 	await grants.createGrant({ principalId: holder.id, app: apps.alpha, roleKey: 'removed-since', grantedBy: bootstrap.id })
+	await grants.createGrant({ principalId: holder.id, app: apps.alpha, roleKey: 'beta-only' })
 	await grants.createGrant({ principalId: holder.id, app: apps.beta, roleKey: 'Reader', grantedBy: root.id, expiresAt: now() - 10 })
 	await grants.createGrant({ principalId: holder.id, app: apps.gamma, roleKey: 'admin' })
 	await grants.createGrant({ principalId: holder.id, app: apps.legacy, roleKey: 'staff' })
@@ -112,9 +115,17 @@ export async function adminReadsWorld(repositories: IamRepositories, db: SqlData
 	/** A person whose every grant `manager` could have made. */
 	const ordinary = await person('ordinary')
 	await grants.createGrant({ principalId: ordinary.id, app: apps.alpha, roleKey: 'staff' })
+	/** As `ordinary`, and a grant out of `manager`'s reach that has ended. */
+	const lapsed = await person('lapsed')
+	await grants.createGrant({ principalId: lapsed.id, app: apps.alpha, roleKey: 'staff' })
+	await grants.createGrant({ principalId: lapsed.id, app: apps.gamma, roleKey: 'staff', expiresAt: now() - 10 })
 	const crossApp = await person('cross-app')
 	await grants.createGrant({ principalId: crossApp.id, roleKey: 'admin' })
 	await grants.createGrant({ principalId: crossApp.id, app: apps.alpha, roleKey: 'staff' })
+	/** Names what administers people at every application, where a contract application would ignore the `*` of `admin`. */
+	const crossActions = await person('cross-actions')
+	await grants.createGrant({ principalId: crossActions.id, permissions: ['people.manage', 'people.list'] })
+	await grants.createGrant({ principalId: crossActions.id, app: apps.alpha, roleKey: 'Reader' })
 	const disabled = await person('disabled')
 	await grants.createGrant({ principalId: disabled.id, app: apps.alpha, roleKey: 'staff' })
 	await principals.disablePrincipal(disabled.id)
@@ -126,6 +137,7 @@ export async function adminReadsWorld(repositories: IamRepositories, db: SqlData
 		const key = await principals.createService(`key-${id}`)
 		await grants.createGrant({ principalId: key.id, app: id, roleKey: 'staff', grantedBy: root.id })
 		await grants.createGrant({ principalId: key.id, app: id, roleKey: 'removed-since' })
+		if (id === apps.alpha) await grants.createGrant({ principalId: key.id, app: id, roleKey: 'beta-only' })
 		await credentials.createCredential({ tokenHash: uuidv7(), principalId: key.id, issuedBy: root.id, app: id, grants: [] })
 		keys.push(key.id)
 	}
@@ -174,7 +186,9 @@ export async function adminReadsWorld(repositories: IamRepositories, db: SqlData
 			manager: manager.id,
 			holder: holder.id,
 			ordinary: ordinary.id,
+			lapsed: lapsed.id,
 			crossApp: crossApp.id,
+			crossActions: crossActions.id,
 			disabled: disabled.id,
 			external: external.id,
 		},

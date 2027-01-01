@@ -19,6 +19,7 @@ import type { IamAppContext } from '../app'
 import { contractGrantProblem } from '../contract-rules'
 import {
 	type AppMembersRow,
+	type AppSchemaRepository,
 	type AuditEventInput,
 	auditLabelOf,
 	type DelegatedAuthority,
@@ -60,8 +61,6 @@ interface AdministeredApp {
 	readonly permissions: PermissionEntry[]
 	readonly supports: readonly HeldEntry[]
 	readonly authority: DelegatedAuthority
-	/** What the check read, which the questions after it ask too. */
-	readonly reads: AuthorityServices
 }
 
 /**
@@ -94,7 +93,7 @@ async function administeredApp(admin: PeopleAdministrator, reads: AuthorityServi
 	const live = await resolveAuthorityAt(reads, admin.principal, app)
 	const permissions = live.permissions
 	const authority = { administratorId: admin.principal.id, app, grantRevision: admin.principal.grant_revision, schemaRevision }
-	return permits(permissions, people.manage) ? { app, people, permissions, supports: live.supports, authority, reads } : null
+	return permits(permissions, people.manage) ? { app, people, permissions, supports: live.supports, authority } : null
 }
 
 /** A delegated change that wrote nothing because the authority its check read changed meanwhile. */
@@ -114,8 +113,10 @@ async function requireAdministered(admin: PeopleAdministrator, app: string): Pro
  * policy or a built-in), not a membership role, and granting nothing the administrator lacks globally there, but the
  * actions held through a relation only, which the role alone gives nobody (`delegatedActions`).
  */
-async function grantableRoles(administered: AdministeredApp): Promise<RoleRow[]> {
-	const { appSchema } = administered.reads.repositories
+async function grantableRoles(
+	administered: AdministeredApp,
+	appSchema: Pick<AppSchemaRepository, 'listRoles' | 'listRelationActions'>,
+): Promise<RoleRow[]> {
 	const roles = await appSchema.listRoles(administered.app)
 	const relationActions = await appSchema.listRelationActions(administered.app)
 	return roles.filter((role) =>
@@ -124,8 +125,9 @@ async function grantableRoles(administered: AdministeredApp): Promise<RoleRow[]>
 	)
 }
 
-async function grantableRole(administered: AdministeredApp, roleKey: string): Promise<RoleRow> {
-	const role = (await grantableRoles(administered)).find((candidate) => candidate.role_key === roleKey)
+/** The role a change names, read live: a change that waits for approval has no revision guard at its write. */
+async function grantableRole(admin: PeopleAdministrator, administered: AdministeredApp, roleKey: string): Promise<RoleRow> {
+	const role = (await grantableRoles(administered, admin.services.repositories.appSchema)).find((candidate) => candidate.role_key === roleKey)
 	if (role === undefined) {
 		return fail(403, `'${roleKey}' is not a global role of the application whose every action you hold`)
 	}
@@ -160,7 +162,7 @@ export async function listAdministeredApps(ctx: IamAppContext): Promise<{ items:
 		items.push({
 			app: row.app,
 			displayName: presentation?.display_name ?? null,
-			roles: (await grantableRoles(administered)).map((role) => ({
+			roles: (await grantableRoles(administered, reads.repositories.appSchema)).map((role) => ({
 				key: role.role_key,
 				name: role.name,
 				permissions: parseStoredPermissions(role.permissions),
@@ -200,7 +202,7 @@ export async function listRoleHolders(ctx: IamAppContext, input: AppInput): Prom
 export async function grantAppRole(ctx: IamAppContext, input: GrantAppRoleRequest): Promise<GrantAppRoleResponse> {
 	const admin = await administrator(ctx)
 	const administered = await requireAdministered(admin, input.app)
-	const role = await grantableRole(administered, input.role)
+	const role = await grantableRole(admin, administered, input.role)
 	const { principals, grants, appSchema } = admin.services.repositories
 	const target = await principals.getUserByEmail(normalizeEmailIdentity(input.email))
 	if (target === null || target.type !== 'user') {
@@ -262,7 +264,7 @@ export async function grantAppRole(ctx: IamAppContext, input: GrantAppRoleReques
 export async function revokeAppRole(ctx: IamAppContext, input: RevokeAppRoleRequest): Promise<RevokeAppRoleResponse> {
 	const admin = await administrator(ctx)
 	const administered = await requireAdministered(admin, input.app)
-	const role = await grantableRole(administered, input.role)
+	const role = await grantableRole(admin, administered, input.role)
 	const { grants } = admin.services.repositories
 	const held = (await grants.listGrants(input.principalId)).find((grant) =>
 		grant.app === administered.app && grant.role_key === role.role_key && grant.scope_type === null && grant.scope_value === null

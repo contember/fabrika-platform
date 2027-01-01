@@ -5,7 +5,7 @@
 import type { AppSchema } from '@fabrika/auth-core'
 import { IAM_APP_ID } from '@fabrika/iam-contract'
 import { describe, expect, test } from 'bun:test'
-import { AuditWriter } from '../db'
+import { AuditWriter, MintReadRepository, type MintSnapshot } from '../db'
 import { prop } from '../json'
 import { listAppMembers } from '../membership'
 import { resolvePermissionsAt } from '../resolve'
@@ -31,6 +31,19 @@ async function racing(): Promise<{ f: MembershipFixture; grants: DelegatedBetwee
 	const f = await membershipFixture({ ...h.repositories, grants })
 	expect((await f.putSchema(PEOPLE_SCHEMA)).status).toBe(200)
 	return { f, grants }
+}
+
+/** The authority batch of `appPeople.*`, with `after` run once after it, as a concurrent writer would. */
+class PeopleReadsRacing extends MintReadRepository {
+	after: (() => Promise<void>) | null = null
+
+	override async forAppPeople(...input: Parameters<MintReadRepository['forAppPeople']>): Promise<MintSnapshot> {
+		const snapshot = await super.forAppPeople(...input)
+		const after = this.after
+		this.after = null
+		await after?.()
+		return snapshot
+	}
 }
 
 async function holding(f: MembershipFixture, name: string, roleKey: string): Promise<Person> {
@@ -327,6 +340,39 @@ describe("the application's administrator grants and revokes its global roles in
 		expect([refused.status, errorType(refused.body)]).toEqual([409, 'conflict'])
 		expect(await f.repositories.grants.listGrants(target.id)).toEqual([])
 		expect(await f.repositories.audit.listAuditEvents({ action: 'iam.grant.create', limit: 10 })).toEqual([])
+	})
+
+	test('a reconcile widening the role between the authority read and the role check: nothing waits for approval', async () => {
+		const h = createHarness()
+		const db = new TestSqlDatabase(h.sqlite)
+		const mintReads = new PeopleReadsRacing(db, 'sqlite')
+		const f = await membershipFixture({ ...h.repositories, mintReads })
+		const administrator = await holding(f, 'administrator', 'administrator')
+		const target = await f.person('target')
+		const staff = await holding(f, 'staff', 'staff')
+		for (
+			const [method, input] of [
+				['appPeople.grant', { app: APP, role: 'staff', email: 'target@example.test' }],
+				['appPeople.revoke', { app: APP, role: 'staff', principalId: staff.id }],
+			] as const
+		) {
+			expect((await f.putSchema(PEOPLE_SCHEMA)).status).toBe(200)
+			await db.prepare('INSERT INTO app_grant_approvals (app, required, revision, updated_at) VALUES (?, 1, 1, 1) ON CONFLICT DO NOTHING').bind(APP)
+				.run()
+			let widened = false
+			mintReads.after = async () => {
+				expect((await f.putSchema(WIDENED_STAFF_SCHEMA)).status).toBe(200)
+				widened = true
+			}
+			const refused = await consoleRpc(f, administrator.id, method, input)
+			expect([method, widened, refused.status, errorType(refused.body)]).toEqual([method, true, 403, 'forbidden'])
+		}
+		expect(await f.repositories.grantRequests.listOpen(0)).toEqual([])
+		expect(await f.repositories.grants.listGrants(target.id)).toEqual([])
+		expect((await f.repositories.grants.listGrants(staff.id)).map((grant) => grant.role_key)).toEqual(['staff'])
+		for (const action of ['iam.grant.request', 'iam.grant.create', 'iam.grant.revoke']) {
+			expect(await f.repositories.audit.listAuditEvents({ action, limit: 10 })).toEqual([])
+		}
 	})
 
 	test("the administrator's role removed between the check and the write: neither a grant nor a revoke lands", async () => {

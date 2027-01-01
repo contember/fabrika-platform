@@ -15,6 +15,7 @@ import { openMailSignIns } from '../auth'
 import { issuedKeysReach } from '../credentials-gate'
 import { prefetchedRepositories, type PrincipalRow, principalStatus } from '../db'
 import { normalizeEmailIdentity } from '../email-identity'
+import { unixNow } from '../repositories/sql'
 import { type AuthorityServices, reachesCrossAppAuthority, resolvePermissionsAt } from '../resolve'
 import { heldReach } from './api-keys'
 import { grantableRoles } from './app-schema'
@@ -80,7 +81,8 @@ export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInp
 	}
 
 	const permissions = row.disabled_at === null ? await resolvePermissionsAt(reads, row, c.app) : []
-	const canManage = managesPrincipal(c, row, grants)
+	const now = unixNow()
+	const canManage = managesPrincipal(c, row, grants.filter((grant) => grant.expires_at === null || grant.expires_at > now))
 	const apps = new Set([...grants.flatMap((grant) => grant.app === null ? [] : [grant.app]), ...lastSignIns.map((login) => login.app)])
 	if (grants.some((grant) => grant.app === null) || (bootstrapMailbox(c, row) && row.affiliation === 'internal')) {
 		for (const app of c.services.config.platformAudiences) apps.add(app)

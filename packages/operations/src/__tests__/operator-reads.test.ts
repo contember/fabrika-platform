@@ -135,6 +135,9 @@ function operatorReadsSuite(backend: () => Backend): void {
 		const page = await db.measure(() => calls().issues({ status: 'open', limit: 4 }))
 		expect({ trips: page.trips, chain: page.chain }).toEqual({ trips: 3, chain: 3 })
 		const listed = await repositories.operator.listIssues({ sourceIds, status: 'open', sort: 'recent', limit: 4 })
+		const filter = { sourceIds, status: 'open', sort: 'recent', limit: 4 } as const
+		expect((await repositories.operator.issuePage(filter)).issues).toEqual(listed)
+		for (const row of listed) expect(row).not.toHaveProperty('part')
 		expect(page.value.items.map((issue) => [issue.id, issue.count])).toEqual(
 			listed.map((row) => [row.id, Number(row.occurrence_count)]),
 		)
