@@ -6,7 +6,8 @@
 
 import { type AppSchema, parseAccessClaims, type Scope } from '@fabrika/auth-core'
 import { IAM_APP_ID } from '@fabrika/iam-contract'
-import { type SqlDatabase, type SqlQueryResult, type SqlRunResult, type SqlStatement, uuidv7 } from '@fabrika/platform'
+import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
+import { RoundTripDatabase } from '@fabrika/platform/testing'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { decodeJwt } from 'jose'
 import { type AdminResolution, resolveAdmin } from '../admin/router'
@@ -31,50 +32,6 @@ if (!hasPostgres) {
 	console.warn(`mint-reads.test.ts: the Postgres half ${skipReason}`)
 }
 
-/** Counts every call that reaches the database, a statement run alone or a batch, and the batches among them. */
-class RecordingDatabase implements SqlDatabase {
-	calls = 0
-	batches = 0
-
-	constructor(private readonly inner: SqlDatabase) {}
-
-	prepare(sql: string): SqlStatement {
-		return new RecordingStatement(this, this.inner.prepare(sql))
-	}
-
-	batch<T = Record<string, unknown>>(statements: SqlStatement[]): Promise<SqlQueryResult<T>[]> {
-		this.calls += 1
-		this.batches += 1
-		return this.inner.batch<T>(statements.map((statement) => {
-			if (!(statement instanceof RecordingStatement)) throw new Error('a statement of another database')
-			return statement.inner
-		}))
-	}
-}
-
-class RecordingStatement implements SqlStatement {
-	constructor(private readonly db: RecordingDatabase, readonly inner: SqlStatement) {}
-
-	bind(...values: unknown[]): SqlStatement {
-		return new RecordingStatement(this.db, this.inner.bind(...values))
-	}
-
-	first<T = Record<string, unknown>>(): Promise<T | null> {
-		this.db.calls += 1
-		return this.inner.first<T>()
-	}
-
-	all<T = Record<string, unknown>>(): Promise<SqlQueryResult<T>> {
-		this.db.calls += 1
-		return this.inner.all<T>()
-	}
-
-	run(): Promise<SqlRunResult> {
-		this.db.calls += 1
-		return this.inner.run()
-	}
-}
-
 const SCHEMA: AppSchema = {
 	...NOTES_SCHEMA,
 	workloads: [{ kind: 'job', name: 'intake', actions: ['notes.read', 'notes.share'], issues: 'shared' }],
@@ -89,7 +46,7 @@ function now(): number {
 function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect }): void {
 	async function world() {
 		const { db, dialect } = backend()
-		const recording = new RecordingDatabase(db)
+		const recording = new RoundTripDatabase(db)
 		const repositories = createIamRepositories(recording, {}, dialect)
 		const f = await membershipFixture(repositories)
 		const reconciled = await f.putSchema(SCHEMA)
@@ -125,10 +82,8 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 		}
 		/** What `work` answers, and the database calls it made. */
 		const counted = async <T>(work: () => Promise<T>): Promise<{ value: T; calls: number; batches: number }> => {
-			recording.calls = 0
-			recording.batches = 0
-			const value = await work()
-			return { value, calls: recording.calls, batches: recording.batches }
+			const { value, trips, batches } = await recording.measure(work)
+			return { value, calls: trips, batches }
 		}
 		/** One batch and nothing else on D1; no batch on Postgres, which gains nothing from one. */
 		const expectReads = (counted: { calls: number; batches: number }): void => {
@@ -505,7 +460,7 @@ describe('MintReadRepository on Postgres', () => {
 	// A Postgres batch is its statements one by one, so the prefetch would only add statements there.
 	test('reads the credential or the session alone, and the stored session only for a refusal', async () => {
 		const h = createHarness()
-		const recording = new RecordingDatabase(new TestSqlDatabase(h.sqlite))
+		const recording = new RoundTripDatabase(new TestSqlDatabase(h.sqlite))
 		const reads = new MintReadRepository(recording, 'postgres')
 		const person = await h.repositories.principals.createUser(uuidv7(), `${uuidv7()}@example.test`)
 		const key = `px_${randomToken()}`
@@ -530,12 +485,12 @@ describe('MintReadRepository on Postgres', () => {
 		expect(forKey.snapshot).toEqual(new MintSnapshot())
 		const forSession = await reads.forSession(await hashToken(cookie), APP, crossAppAt)
 		expect([forSession.session?.principal_id, forSession.stored]).toEqual([person.id, null])
-		expect(recording).toMatchObject({ calls: 2, batches: 0 })
+		expect(recording).toMatchObject({ trips: 2, batches: 0 })
 
 		await h.repositories.sessions.revokeSessionByHash(await hashToken(cookie))
 		const refused = await reads.forSession(await hashToken(cookie), APP, crossAppAt)
 		expect([refused.session, refused.stored?.principal_id]).toEqual([null, person.id])
-		expect(recording).toMatchObject({ calls: 4, batches: 0 })
+		expect(recording).toMatchObject({ trips: 4, batches: 0 })
 	})
 })
 
