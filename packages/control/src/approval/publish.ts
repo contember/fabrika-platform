@@ -91,8 +91,8 @@ export interface StoredApproval {
 	/** The passkey assertion the approval carried, when deciding the run took one (ADR-0050 §5). */
 	readonly stepUp?: StepUpRecord
 	/**
-	 * Set on an approval given before the run existed (a setup request's): what the run deploys with, as it stood then
-	 * (`deployedWith`). A change of the protection or of the registration since leaves the run without an approval.
+	 * Set on every approval of a run a setup request started, the one given before the run existed included: what the run
+	 * deploys with, as it stood then (`deployedWith`). A change of the protection or of the registration since voids it.
 	 */
 	readonly deployedWith?: string
 }
@@ -102,6 +102,7 @@ export function deployedWith(app: PublishedApp, appEnv: Pick<AppEnvRow, 'generat
 	return `sha256:${
 		sha256Hex(canonicalJson({
 			repoUrl: app.repo_url,
+			defaultBranch: app.default_branch,
 			workerDir: app.worker_dir,
 			buildCmd: app.build_cmd,
 			configPath: app.config_path,
@@ -113,7 +114,10 @@ export function deployedWith(app: PublishedApp, appEnv: Pick<AppEnvRow, 'generat
 	}`
 }
 
-type PublishedApp = Pick<AppRow, 'id' | 'repo_url' | 'worker_dir' | 'build_cmd' | 'config_path' | 'github_connection_id' | 'github_installation_id'>
+type PublishedApp = Pick<
+	AppRow,
+	'id' | 'repo_url' | 'default_branch' | 'worker_dir' | 'build_cmd' | 'config_path' | 'github_connection_id' | 'github_installation_id'
+>
 
 const digest = z.string().regex(/^sha256:[0-9a-f]{64}$/)
 
@@ -697,8 +701,8 @@ function assertMountCompatibility(candidate: AccessSnapshot, active: ActiveSnaps
 }
 
 /**
- * The approval on the run counts only for the candidate and baseline it was given for, and one given before the run
- * existed only while the run deploys with what stood then. A run that already published the candidate under it keeps it.
+ * The approval on the run counts only for the candidate and baseline it was given for, and one of a setup request's run
+ * only while the run deploys with what stood then. A run that already published the candidate under it keeps it.
  */
 function approves(run: RunRow, classification: StoredClassification, app: PublishedApp, appEnv: AppEnvRow, active: ActiveSnapshot): boolean {
 	if (run.approval_json === null) return false

@@ -286,6 +286,11 @@ async function carryOut(
 			) {
 				return { done: false, error: 'there is nothing to deploy to' }
 			}
+			// An application's own fields change without the lease: read after `app`, so a later change misses its digest.
+			const registered = await followRegistration(c, input.application, before)
+			if (registered.state !== 'executed') {
+				return { done: false, error: 'the registration is no longer the one this request made' }
+			}
 			const { candidateDigest, baselineDigest, message } = before.deploy
 			const queue = c.queue
 			const outcome = await outcomeOf(async () =>

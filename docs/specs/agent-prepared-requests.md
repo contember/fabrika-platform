@@ -124,7 +124,11 @@ deadline, one decision.
   changed since, the run parks on a protected environment whatever its modes: the person is asked again, and nothing
   unseen is published. An unprotected environment deploys without an approval, as it does for any deploy, and the page
   says so.
-- The commit must be reachable from the trigger ref or the default branch, checked when asked and again by the run.
+- An approval of the parked run is bound to the registration and the protection the same way.
+- The commit must be reachable from the trigger ref or the default branch, checked when asked and again by the run, on an
+  unprotected environment too.
+- The run builds with the manifest the request registered. A commit whose build descriptor is another one fails the run;
+  it is not registered on the way as an ordinary deploy does (ADR-0043).
 - **Declared secrets must be in the request or already set.** A provider whose artifact declares them fails the deploy
   when one is missing (`assertDeclaredSecretsSet`), so the request is refused when asked and names them. Where the
   provider checks them only at deploy, the page cannot promise this and says so.

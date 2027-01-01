@@ -24,6 +24,7 @@ import { createControlRpcRouter } from '../control-rpc'
 import { type ControlRepositories, createControlRepositories } from '../db'
 import type { Env } from '../env'
 import type { RequestedCommitInput } from '../github/source/commit-files'
+import { SourceDescriptorMismatch } from '../github/source/failure'
 import { appScope } from '../iam'
 import { type ControlJobMessage, executeDeploy } from '../run-lifecycle'
 import { appSecretPurpose, VaultSecretResolver } from '../secret-resolver'
@@ -400,6 +401,7 @@ for (const backend of backends) {
 				(w) => fixtureProtect(w.repositories.registry, w.locks, { appId: 'notes', env: 'prod' }, true),
 				(w) => w.repositories.registry.updateApp('notes', { workerDir: 'apps/other' }),
 				(w) => w.repositories.registry.updateApp('notes', { repoUrl: 'https://github.com/acme/other' }),
+				(w) => w.repositories.registry.updateApp('notes', { defaultBranch: 'other' }),
 			]
 			for (const change of changes) {
 				const w = await world()
@@ -433,7 +435,63 @@ for (const backend of backends) {
 			const decision = { runId: run?.id ?? '', candidateDigest: shown.candidateDigest, baselineDigest: shown.baselineDigest, decision: 'approve' }
 			expect((await call(w, ADMIN, 'approvals.complete', decision)).status).toBe(403)
 			expect((await call(w, SECOND_ADMIN, 'approvals.complete', decision)).status).toBe(200)
+			// The second approval is bound as the first was: a registration changed since asks again.
+			await w.repositories.registry.updateApp('notes', { workerDir: 'apps/other' })
+			expect(await deploy(w, run?.id ?? '')).toMatchObject({ status: 'awaiting_approval' })
+			expect((await call(w, SECOND_ADMIN, 'approvals.complete', decision)).status).toBe(200)
 			expect(await deploy(w, run?.id ?? '')).toMatchObject({ status: 'succeeded' })
+		})
+
+		test('a registration changed while the steps run stops the deploy', async () => {
+			const w = await world()
+			const request = await ask(w)
+			w.openVault = async () => {
+				await w.repositories.registry.updateApp('notes', { workerDir: 'apps/other' })
+				return w.vault
+			}
+			const decided = requestDto.parse((await approve(w, ADMIN, request)).result)
+			expect(decided.state).toBe('failed')
+			expect(decided.error).toContain('no longer the one this request made')
+			expect(await w.repositories.runs.listRuns({ limit: 10 })).toEqual([])
+		})
+
+		test('a commit its branch no longer holds is not deployed, unprotected or not', async () => {
+			for (const env of ['prod', 'staging']) {
+				const w = await world()
+				await approve(w, ADMIN, await ask(w, { ...SETUP, application: { ...APPLICATION, env } }))
+				w.merged = false
+				expect(await deploy(w, w.queued[0] ?? '')).toMatchObject({ status: 'failed' })
+				expect(w.deploys).toBe(0)
+				expect([...w.logs.values()].join('\n')).toContain('reachable from `refs/heads/deploy/prod`')
+				await opened?.close()
+				opened = null
+			}
+		})
+
+		test('a commit that builds with another descriptor than the approved manifest is not deployed', async () => {
+			const w = await world()
+			await approve(w, ADMIN, await ask(w))
+			const artifact = (await w.repositories.registry.getAppEnv('notes', 'prod'))?.provider_artifact_json
+			let asked = 0
+			w.provider = {
+				...w.provider,
+				resolveSource: () =>
+					Promise.reject(
+						new SourceDescriptorMismatch('resolve', {
+							path: 'build.yaml',
+							commitSha: COMMIT,
+							expectedSha256: 'e'.repeat(64),
+							actualSha256: 'a'.repeat(64),
+						}),
+					),
+				withSourceDescriptor: () => {
+					asked++
+					return Promise.resolve(ENVELOPE)
+				},
+			}
+			expect(await deploy(w, w.queued[0] ?? '')).toMatchObject({ status: 'failed' })
+			expect({ asked, deploys: w.deploys }).toEqual({ asked: 0, deploys: 0 })
+			expect((await w.repositories.registry.getAppEnv('notes', 'prod'))?.provider_artifact_json).toBe(artifact ?? '')
 		})
 
 		test('a commit that reads differently before the confirmation makes the request stale, and nothing is done', async () => {

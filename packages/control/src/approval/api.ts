@@ -47,11 +47,12 @@ import {
 	storedSettings,
 	stricterGates,
 } from './categories'
-import { type ConsoleAdmission, requireHumanApprover, requireOtherThanRequester } from './human'
+import { type ConsoleAdmission, requireHumanApprover, requireOtherThanRequester, startedForRequester } from './human'
 import { parkedRunCoverage } from './plans/parked'
 import {
 	classificationCategories,
 	classificationPolicy,
+	deployedWith,
 	parseApproval,
 	parseClassification,
 	type StoredApproval,
@@ -195,6 +196,9 @@ export async function completeApprovalUseCase(c: ApprovalUseCaseContext, input: 
 	const superseded: SupersededRun[] = []
 	try {
 		const fence = lease.fence()
+		const app = await c.repositories.registry.getApp(run.app_id)
+		const appEnv = await c.repositories.registry.getAppEnv(run.app_id, run.env)
+		if (app === null || appEnv === null) fail(404, 'app env not found')
 		const approval: StoredApproval = {
 			principalId: approver.id,
 			label: approver.label,
@@ -202,6 +206,7 @@ export async function completeApprovalUseCase(c: ApprovalUseCaseContext, input: 
 			candidateDigest: classification.candidateDigest,
 			baselineDigest: classification.baselineDigest,
 			...(stepUp === null ? {} : { stepUp }),
+			...(startedForRequester(run) ? { deployedWith: deployedWith(app, appEnv) } : {}),
 		}
 		const expected = { classification: storedClassification, partial: run.partial_approval_json }
 		const changed = input.decision === 'reject'
