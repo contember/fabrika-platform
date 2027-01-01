@@ -90,6 +90,10 @@ label the envelope a registration carries.
   area — provider inference included — and hands over only the provider and the compiled text; the
   `control` area still loads no app code. That code can read the environment, so either phase's
   message has `FABRIKA_CONTROL_KEY`'s value cut out before it is reported.
+- `register` and `app register` with `--variable`, `--secrets-stdin` or `--deploy` create ONE `setup` request
+  (`sendRegistration`) instead of calling `register`, and answer as a waiting write does (exit 75, or `--wait`). Secrets
+  come as a JSON object on stdin, read before the compile; no refusal quotes the input, and a Control refusal has every
+  value cut out. The fingerprints on stderr are the CLI's own.
 - `control dump` (`src/dump.ts`) is one `data.dump` call and a download of the link it answers: into a new `0600` file
   (refused before the link is spent when the path exists), under `<file>.partial` until the body is whole, with no
   redirect followed. The link reaches no output and no error; a transport error is reported as the fact only.

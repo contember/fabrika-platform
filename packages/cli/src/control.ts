@@ -124,6 +124,7 @@ Usage:
                            [--domain=<host>] [--public-origin=<url>] [--trigger-ref=<ref>]
                            [--namespace=<id>] [--installation-id=<n|none>] [--cross-origin=<origin> ...]
                            [--worker-dir=<path>]
+                           [--variable=<name>=<value> ...] [--secrets-stdin] [--deploy=<commit sha>] [--wait]
   fabrika control namespaces list
   fabrika control namespaces get     --namespace=<id>
   fabrika control namespaces plan   --namespace=<id> --env=<name> --preset=<cheap|mid|full> [placement]
@@ -149,6 +150,19 @@ Usage:
 manifest — a new import document, or a new \`zerops.yaml\` of an app without a contract — is
 \`apps environments put\`, which replaces one environment's envelopes and leaves the app row alone. A
 contract app's deploy registers the \`zerops.yaml\` of its commit itself.
+
+\`register\` with \`--variable\`, \`--secrets-stdin\` or \`--deploy\` asks a person for a new application in ONE request:
+the registration, the variables and secrets of its environment, and the first deploy, in that order. They read the whole
+of it on one page, the access that commit publishes included, and decide it once. It always waits for a person, whoever
+asks and wherever, and needs \`access.request\` at the new application's id (\`auth device --preset=request --app=<id>\`);
+the person who approves carries it out with their own rights. That right reads no namespace, so name \`--public-origin\`
+yourself. \`--variable=<name>=<value>\` repeats. \`--secrets-stdin\`
+reads one JSON object, \`{"<name>": "<value>"}\`, from STDIN, never from a flag; stderr prints each value's
+fingerprint, computed here, which the page shows beside its length. \`--deploy\` takes a full 40-character commit SHA,
+merged into the trigger ref (or the default branch) where the environment starts protected, and then every secret the
+manifest declares must be in the request. stdout prints the request and the command exits 75; \`--wait\` follows it and
+succeeds only when every step was done, the deploy started, not finished: \`runs list --app=<id>\` follows that. A step
+that fails stops the rest and undoes nothing; \`requests get\` says what was done.
 
 A manifest that publishes the app through the namespace proxy is routed by HOST, so \`--domain\` is
 REQUIRED for it — on \`register\` and on \`apps environments put\` alike — and a registration without one is
@@ -381,6 +395,7 @@ interface Flags {
 	readonly json: boolean
 	/** `--not-secret`: `apps variables put` stores a value that looks like a credential. */
 	readonly notSecret: boolean
+	readonly secretsStdin: boolean
 	/**
 	 * `--wait`: `deploy` follows the run until it succeeds or fails; `requests get`, `--request` and a write Control stores as
 	 * a request follow the request until it settles.
@@ -403,6 +418,7 @@ export const parseControlFlags = (argv: readonly string[]): Flags => {
 	const positional: string[] = []
 	let json = false
 	let notSecret = false
+	let secretsStdin = false
 	let wait = false
 	let request = false
 	let fresh = false
@@ -411,6 +427,8 @@ export const parseControlFlags = (argv: readonly string[]): Flags => {
 			json = true
 		} else if (arg === '--not-secret') {
 			notSecret = true
+		} else if (arg === '--secrets-stdin') {
+			secretsStdin = true
 		} else if (arg === '--wait') {
 			wait = true
 		} else if (arg === '--request') {
@@ -430,7 +448,7 @@ export const parseControlFlags = (argv: readonly string[]): Flags => {
 			positional.push(arg)
 		}
 	}
-	return { values, repeated, json, notSecret, wait, request, fresh, positional }
+	return { values, repeated, json, notSecret, secretsStdin, wait, request, fresh, positional }
 }
 
 const required = (flags: Flags, name: string): string => {
@@ -835,15 +853,91 @@ const withNamespacePublicOrigin = async (body: RegisterAppRequest, client: Contr
 	return { ...body, publicOrigin }
 }
 
-const runRegister = async (flags: Flags, provider: string | undefined, env: Readonly<Record<string, string | undefined>>): Promise<void> => {
+/** What a registration asks for beside the application: with any of it, the whole is one request a person decides. */
+interface SetupSteps {
+	readonly variables: readonly { readonly name: string; readonly value: string }[]
+	readonly secrets: readonly { readonly name: string; readonly value: string }[]
+	readonly deploy: string | undefined
+}
+
+const secretValuesSchema = z.record(z.string().min(1))
+
+/** The secrets piped in as one JSON object. A refusal never quotes the input: it is the values. */
+const readSecretValues = async (input: SecretValueInput): Promise<SetupSteps['secrets']> => {
+	const shape = '`--secrets-stdin` reads one JSON object from stdin, a non-empty string value by each secret name: {"NAME": "value"}'
+	if (input.isTerminal()) throw new Error(`${shape}. stdin is a terminal; pipe it in`)
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(await input.text())
+	} catch {
+		throw new Error(`${shape}. What came in is not JSON; nothing was sent`)
+	}
+	const values = secretValuesSchema.safeParse(parsed)
+	if (!values.success || Object.keys(values.data).length === 0) throw new Error(`${shape}. What came in is not that; nothing was sent`)
+	return Object.entries(values.data).map(([name, value]) => ({ name, value }))
+}
+
+const setupSteps = async (flags: Flags, input: SecretValueInput): Promise<SetupSteps | null> => {
+	const variables = (flags.repeated.get('variable') ?? []).map((raw) => {
+		const separator = raw.indexOf('=')
+		if (separator <= 0 || separator === raw.length - 1) throw new Error('--variable takes a name and a value: --variable=<name>=<value>')
+		return { name: raw.slice(0, separator), value: raw.slice(separator + 1) }
+	})
+	// Read raw, not through `optional`: an empty `--deploy=` (an unset shell variable) is refused, not dropped.
+	const deploy = flags.values.get('deploy')
+	if (deploy !== undefined && !/^[0-9a-f]{40}$/.test(deploy)) throw new Error('--deploy names one commit by its full SHA, 40 hex characters')
+	const secrets = flags.secretsStdin ? await readSecretValues(input) : []
+	return variables.length === 0 && secrets.length === 0 && deploy === undefined ? null : { variables, secrets, deploy }
+}
+
+/** The first 8 hex characters of a value's SHA-256, as the page shows them: the CLI's own, not an echo of Control's. */
+const fingerprintOf = (value: string): string => sha256Hex(value).slice(0, 8)
+
+/** Register the application, or with `steps` ask a person for all of it at once; null when the answer is a request. */
+const sendRegistration = async (
+	client: ControlClient,
+	flags: Flags,
+	application: RegisterAppRequest,
+	steps: SetupSteps | null,
+): Promise<RegisterAppResponse | null> => {
+	if (steps === null) return directWrite(client, flags, () => client.register(application))
+	const { variables, secrets, deploy } = steps
+	let created: CreateApprovalRequestResponse
+	try {
+		created = await client.approvals.requests.create({
+			kind: 'setup',
+			input: {
+				application: jsonValueSchema.parse(JSON.parse(JSON.stringify(application))),
+				...(variables.length === 0 ? {} : { variables: variables.map((variable) => ({ ...variable })) }),
+				...(secrets.length === 0 ? {} : { secrets: secrets.map((value) => ({ ...value })) }),
+				...(deploy === undefined ? {} : { deploy: { commit: deploy } }),
+			},
+		})
+	} catch (error) {
+		throw new Error(secrets.reduce((message, { name, value }) => message.replaceAll(value, `[value of ${name}]`), messageOf(error)))
+	}
+	for (const { name, value } of secrets) {
+		console.warn(`${name}: fingerprint ${fingerprintOf(value)}, which the person sees beside the value's length on the page`)
+	}
+	await handRequest(client, flags, created, { routed: true })
+	return null
+}
+
+const runRegister = async (
+	flags: Flags,
+	provider: string | undefined,
+	env: Readonly<Record<string, string | undefined>>,
+	input: SecretValueInput,
+): Promise<void> => {
 	if (provider === undefined || provider === '') {
 		throw new Error('--provider=<name> is required: it labels the envelope this registration carries.')
 	}
 	const manifestPath = required(flags, 'manifest')
 	const manifest = await readJsonFile(manifestPath)
 	const client = controlClient(flags, env)
-	const body = await withNamespacePublicOrigin(registrationRequest(registrationInputs(flags), provider, manifest, manifestPath), client)
-	const result = await directWrite(client, flags, () => client.register(body))
+	const request = registrationRequest(registrationInputs(flags), provider, manifest, manifestPath)
+	const steps = await setupSteps(flags, input)
+	const result = await sendRegistration(client, flags, await withNamespacePublicOrigin(request, client), steps)
 	if (result === null) return
 	emit(flags, result, () => registrationLine(result))
 }
@@ -878,6 +972,7 @@ export const registerCompiledManifest = async (
 	argv: readonly string[],
 	compile: ManifestTextCompiler,
 	env: Readonly<Record<string, string | undefined>> = process.env,
+	input: SecretValueInput = processStdin,
 ): Promise<void> => {
 	const flags = parseControlFlags(argv)
 	// Only a Cloudflare deploy reads `workerDir`, and Cloudflare app tooling has no `app register`.
@@ -895,6 +990,7 @@ export const registerCompiledManifest = async (
 	// The client checks the credential: the key, or a grant the credential helper holds. The key, when set, is what a
 	// failure could quote (`withoutControlKey` cuts it out); a grant's tokens never reach a compile or a refusal.
 	const client = controlClient(flags, env)
+	const steps = await setupSteps(flags, input)
 	let body: RegisterAppRequest
 	try {
 		const compiled = await compile(inputs.env)
@@ -906,7 +1002,7 @@ export const registerCompiledManifest = async (
 	let result: RegisterAppResponse | null
 	try {
 		const registered = await withNamespacePublicOrigin(body, client)
-		result = await directWrite(client, flags, () => client.register(registered))
+		result = await sendRegistration(client, flags, registered, steps)
 	} catch (error) {
 		if (error instanceof ApprovalPendingError) throw error
 		throw new Error(
@@ -1766,8 +1862,7 @@ const handRequest = async (
 	options: { readonly routed: boolean; readonly secretValue?: string },
 ): Promise<void> => {
 	if (options.secretValue !== undefined) {
-		// The first 8 hex characters of the value's SHA-256, as the page shows them: the CLI's own, not an echo of Control's.
-		const fingerprint = sha256Hex(options.secretValue).slice(0, 8)
+		const fingerprint = fingerprintOf(options.secretValue)
 		if (created.fingerprint !== fingerprint) {
 			throw new Error(
 				`Control answered the fingerprint ${created.fingerprint ?? '(none)'}, but the value sent has ${fingerprint}: `
@@ -2014,7 +2109,7 @@ export const runControlCli = async (
 				await runAccess(verb, flags, env)
 				return
 			case 'register':
-				await runRegister(flags, provider, env)
+				await runRegister(flags, provider, env, input)
 				return
 			case 'deploy':
 				await runDeploy(flags, env)

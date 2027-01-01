@@ -1,10 +1,17 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runCli } from '..'
-import { ApprovalPendingError, type CompiledManifest, MISSING_CONTROL_CREDENTIAL, registerCompiledManifest, runControlCli } from '../control.js'
+import {
+	ApprovalPendingError,
+	type CompiledManifest,
+	MISSING_CONTROL_CREDENTIAL,
+	registerCompiledManifest,
+	runControlCli,
+	type SecretValueInput,
+} from '../control.js'
 
 const CONTROL_ENV = { FABRIKA_CONTROL_URL: 'https://control.example', FABRIKA_CONTROL_KEY: 'px_test' } as const
 const REGISTERED = { result: { app: { id: 'notes' }, env: { env: 'prod', provider: 'zerops' } } }
@@ -218,5 +225,97 @@ describe('app register', () => {
 		const flags = ['--app=notes', '--repo=https://github.com/acme/notes', '--env=prod', '--public-origin=https://notes.example']
 		await expect(registerCompiledManifest(flags, compile, CONTROL_ENV)).rejects.toBeInstanceOf(ApprovalPendingError)
 		expect(bodies).toHaveLength(1)
+	})
+
+	describe('with its values and its first deploy, one request', () => {
+		const COMMIT = 'a'.repeat(40)
+		const SECRET = 'correct horse battery staple'
+		const url = 'https://control.example/approvals/requests/q1'
+		const created = { result: { id: 'q1', url, state: 'pending' } }
+		const flags = ['--app=notes', '--repo=https://github.com/acme/notes', '--env=prod', '--public-origin=https://notes.example']
+		const compile = async (): Promise<CompiledManifest> => ({ provider: 'zerops', text: '{"manifestVersion":2}\n' })
+		const piped = (text: string): SecretValueInput => ({ isTerminal: () => false, text: async () => text })
+		const failureOf = (run: Promise<void>): Promise<unknown> => run.then(() => undefined, (error: unknown) => error)
+		const realWarn = console.warn
+		let warned: string[] = []
+		beforeEach(() => {
+			warned = []
+			silenceStdout()
+			console.warn = (...values: unknown[]) => void warned.push(values.join(' '))
+		})
+		afterEach(() => {
+			console.warn = realWarn
+		})
+
+		test('sends the registration, the values and the commit together, prints its own fingerprints, and exits as pending', async () => {
+			const bodies = captureRawBodies(created)
+			const all = [...flags, '--variable=REGION=eu', '--variable=QUERY=a=b', '--secrets-stdin', `--deploy=${COMMIT}`]
+			const failure = await failureOf(registerCompiledManifest(all, compile, CONTROL_ENV, piped(JSON.stringify({ SESSION_KEY: SECRET }))))
+
+			expect(failure).toBeInstanceOf(ApprovalPendingError)
+			expect(bodies).toHaveLength(1)
+			expect(JSON.parse(bodies[0] ?? '')).toMatchObject({
+				method: 'approvals.requests.create',
+				input: {
+					kind: 'setup',
+					input: {
+						application: { id: 'notes', env: 'prod', publicOrigin: 'https://notes.example', artifact: { provider: 'zerops', version: 2 } },
+						variables: [{ name: 'REGION', value: 'eu' }, { name: 'QUERY', value: 'a=b' }],
+						secrets: [{ name: 'SESSION_KEY', value: SECRET }],
+						deploy: { commit: COMMIT },
+					},
+				},
+			})
+			const fingerprint = new Bun.CryptoHasher('sha256').update(SECRET).digest('hex').slice(0, 8)
+			expect(warned.join('\n')).toContain(`SESSION_KEY: fingerprint ${fingerprint}`)
+			expect(warned.join('\n')).not.toContain(SECRET)
+		})
+
+		test('`control register` asks the same way for a built manifest', async () => {
+			const root = await mkdtemp(join(tmpdir(), 'fabrika-register-setup-'))
+			roots.push(root)
+			const manifest = join(root, 'manifest.json')
+			await writeFile(manifest, '{"manifestVersion":2}')
+			const bodies = captureRawBodies(created)
+			const run = runControlCli('register', [...flags, `--manifest=${manifest}`, `--deploy=${COMMIT}`], 'zerops', CONTROL_ENV)
+			expect(await failureOf(run)).toBeInstanceOf(ApprovalPendingError)
+			expect(JSON.parse(bodies[0] ?? '')).toMatchObject({ input: { kind: 'setup', input: { deploy: { commit: COMMIT } } } })
+		})
+
+		test('a refusal that quotes a secret reaches nobody with it', async () => {
+			captureRawBodies({ error: { type: 'validation', message: `bad value ${SECRET}` } }, 400)
+			const failure = await failureOf(
+				registerCompiledManifest([...flags, '--secrets-stdin'], compile, CONTROL_ENV, piped(JSON.stringify({ SESSION_KEY: SECRET }))),
+			)
+			expect(String(failure)).toContain('bad value [value of SESSION_KEY]')
+			expect(String(failure)).not.toContain(SECRET)
+		})
+
+		for (
+			const [label, extra, input, message] of [
+				['a short commit', ['--deploy=abc1234'], piped(''), 'full SHA'],
+				['an empty commit', ['--deploy='], piped(''), 'full SHA'],
+				['a variable with no value', ['--variable=REGION'], piped(''), '--variable=<name>=<value>'],
+				['secrets that are not JSON', ['--secrets-stdin'], piped(SECRET), 'not JSON'],
+				['a secret that is no text', ['--secrets-stdin'], piped('{"SESSION_KEY":1}'), 'nothing was sent'],
+				['an empty secret', ['--secrets-stdin'], piped('{"SESSION_KEY":""}'), 'nothing was sent'],
+				['no secret', ['--secrets-stdin'], piped('{}'), 'nothing was sent'],
+				['a terminal', ['--secrets-stdin'], { isTerminal: () => true, text: async () => '' }, 'stdin is a terminal'],
+			] as const
+		) {
+			test(`refuses ${label} before the compile, and sends nothing`, async () => {
+				const bodies = captureRawBodies(created)
+				let compiled = 0
+				const counted = (): Promise<CompiledManifest> => {
+					compiled += 1
+					return compile()
+				}
+				const failure = String(await failureOf(registerCompiledManifest([...flags, ...extra], counted, CONTROL_ENV, input)))
+				expect(failure).toContain(message)
+				expect(failure).not.toContain(SECRET)
+				expect(bodies).toEqual([])
+				expect(compiled).toBe(0)
+			})
+		}
 	})
 })
