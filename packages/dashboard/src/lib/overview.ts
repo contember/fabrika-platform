@@ -20,7 +20,7 @@ export type OverviewRead<T> = { data: T; problem: null } | { data: null; problem
 /** A part of the overview: what its read answered, or that it has not answered yet. */
 export type OverviewPart<T> = OverviewRead<T> | { data: null; problem: 'reading' }
 
-const READING = { data: null, problem: 'reading' } as const
+export const READING = { data: null, problem: 'reading' } as const
 
 /** Whether every one of these reads answered, with data or with a problem: what a section waits for. */
 export function answered(...parts: readonly OverviewPart<unknown>[]): boolean {
@@ -237,11 +237,13 @@ export function overviewViewer(data: Pick<OverviewData, 'caller'>): string | nul
 
 /**
  * What waits for the viewer's decision, for the first tile. Null when one of Control's three lists was not read: a
- * partial count would claim fewer than wait. IAM's grant requests are counted when IAM answered them.
+ * partial count would claim fewer than wait; so would one before IAM answered its grant requests. Refused or failed, those
+ * are left out.
  */
 export function overviewWaiting(
 	data: Pick<OverviewData, 'caller' | 'approvals' | 'approvalRequests' | 'approvalPlans' | 'access' | 'loadedAt'>,
 ): WaitingDecisions | null {
+	if (!answered(data.access.grantRequests)) return null
 	if (data.approvals.data === null || data.approvalRequests.data === null || data.approvalPlans.data === null) return null
 	return waitingDecisions(
 		{

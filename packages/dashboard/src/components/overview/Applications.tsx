@@ -95,9 +95,9 @@ export function Applications({ data, states, initialFilter = 'all' }: {
 			{!reading && productionOnly && allEnvs !== null && shownEnvs.every((env) => !isProduction(env.env)) && (
 				<p className="ov-empty">No visible environments named prod or production.</p>
 			)}
-			<div className="ov-panel-foot">
+			<div className={`ov-panel-foot${reading ? ' ov-room' : ''}`}>
 				<span>
-					{reading || data.health.problem === 'reading'
+					{data.health.problem === 'reading'
 						? 'Reading monitoring coverage…'
 						: data.health.data === null || allEnvs === null
 						? 'Monitoring coverage is unknown'

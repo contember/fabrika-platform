@@ -62,7 +62,7 @@ export function InFlight({ data }: { data: OverviewData }) {
 				</p>
 			)}
 			{/* Under the list, as the panel beside it: in the heading it would run into that panel's title. */}
-			<div className="ov-changes-foot">
+			<div className={`ov-changes-foot${reading ? ' ov-room' : ''}`}>
 				<Link to="runs">All deploys →</Link>
 			</div>
 		</Panel>
@@ -142,8 +142,13 @@ export function RecentChanges({ data }: { data: OverviewData }) {
 				</div>
 			)}
 			{!reading && changes.length === 0 && <p className="ov-empty">No changes in the available history.</p>}
-			{data.access.audit.data?.limited && <p className="ov-section-note">The audit scan reached its limit; older access changes may be missing.</p>}
-			<div className="ov-changes-foot">
+			{!reading && data.access.audit.data?.limited && (
+				<p className="ov-section-note">The audit scan reached its limit; older access changes may be missing.</p>
+			)}
+			{!reading && [data.runs, data.issues, data.access.audit].some((read) => read.problem === 'unavailable') && (
+				<p className="ov-section-note">Some of the history could not be read.</p>
+			)}
+			<div className={`ov-changes-foot${reading ? ' ov-room' : ''}`}>
 				<Link to="runs">Deploy history →</Link>
 				{mayOpen(data.caller, 'access/audit') && <Link to="access/audit">Access audit →</Link>}
 			</div>

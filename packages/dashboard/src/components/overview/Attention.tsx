@@ -332,7 +332,8 @@ function EmptyRow({ blank }: { blank: boolean }) {
 
 /**
  * `states` holds each environment's data state, keyed by `environmentKey` (`useEnvironmentStatesAcross`). On the `opening`
- * load the list keeps the room of its last visit, whatever it holds, so the sections under it stay where they are.
+ * load the list shows no more rows than it had at the last visit, and it keeps their room while the page is open, so the
+ * sections under it stay where they are.
  */
 export function Attention({ data, states, opening = false }: {
 	data: OverviewData
@@ -341,7 +342,7 @@ export function Attention({ data, states, opening = false }: {
 }) {
 	const [filter, setFilter] = useState<'all' | Kind>('all')
 	const [expanded, setExpanded] = useState(false)
-	const [room] = useState(attentionRoom)
+	const [room] = useState(() => opening ? attentionRoom() : 0)
 	const decisions = [data.approvals, data.approvalRequests, data.approvalPlans, data.access.grantRequests]
 	const reads = [data.health, data.issues, ...decisions, data.failures, data.namespaces]
 	const all = [...reads, data.mailHeld, data.mailFailed, data.access.keys]
@@ -362,16 +363,12 @@ export function Attention({ data, states, opening = false }: {
 	const unavailable = [...all, ...(data.secrets?.values() ?? [])].some((read) => read.problem === 'unavailable')
 		|| [...states.values()].some((state) => state.kind === 'unknown' && state.reason === 'unavailable')
 	// The empty list's own line takes one row's room.
-	const emptyRows = reading || opening ? Math.max(0, room - Math.max(visible.length, reading ? 0 : 1)) : 0
-	const none = (
-		<p className="ov-empty">
-			{checking
-				? 'Checking environment states…'
-				: unavailable
-				? 'No items in the available data. Some checks could not be read.'
-				: 'No attention items in the visible data.'}
-		</p>
-	)
+	const emptyRows = Math.max(0, room - Math.max(visible.length, reading ? 0 : 1))
+	const none = checking
+		? 'Checking environment states…'
+		: unavailable
+		? 'No items in the available data. Some checks could not be read.'
+		: 'No attention items in the visible data.'
 	return (
 		<Panel
 			title="Needs attention"
@@ -398,8 +395,17 @@ export function Attention({ data, states, opening = false }: {
 					onPointerEnter={() => setPointed(true)}
 					onPointerLeave={() => setPointed(false)}
 				>
-					{reading && <span className="sr-only">Reading what needs attention…</span>}
-					{!reading && visible.length === 0 && <div className="ov-attention-row ov-attention-none">{none}</div>}
+					{!reading && visible.length === 0 && (
+						<div className="ov-attention-row">
+							<div className="ov-row-lamp" />
+							<div>
+								<div className="ov-attention-title">
+									<span className="ov-section-note">{none}</span>
+								</div>
+								<div className="ov-row-context">&nbsp;</div>
+							</div>
+						</div>
+					)}
 					{visible.map((item) => (
 						<div className="ov-attention-row" key={item.id}>
 							<div className="ov-row-lamp">
@@ -421,27 +427,32 @@ export function Attention({ data, states, opening = false }: {
 						</div>
 					))}
 					{Array.from({ length: emptyRows }, (_, index) => <EmptyRow key={`empty-${index}`} blank={reading} />)}
+					{reading && <span className="sr-only">Reading what needs attention…</span>}
 				</div>
 			)}
-			{visible.length === 0 && emptyRows === 0 && none}
-			{matching.length > visible.length && (
-				<button type="button" className="btn ghost" onClick={() => setExpanded(true)}>Show all {matching.length} items</button>
-			)}
-			{data.issues.data?.nextCursor != null && (
-				<p className="ov-section-note">
-					Showing the {OVERVIEW_ISSUE_LIMIT} most recently seen open errors. <Link to="operations/errors" params={{ window: 'all' }}>View all errors</Link>
-				</p>
-			)}
-			{(data.apps.data?.items.length ?? 0) > OVERVIEW_APP_LIMIT && (
-				<p className="ov-section-note">
-					Data state and missing secret checks cover the first {OVERVIEW_APP_LIMIT} applications. <Link to="apps">View all applications</Link>
-				</p>
-			)}
-			{data.access.keys.data?.limited && (
-				<p className="ov-section-note">
-					Expiry checks cover the latest {OVERVIEW_KEY_LIMIT} API keys. <Link to="access/credentials">View all credentials</Link>
-				</p>
-			)}
+			{visible.length === 0 && emptyRows === 0 && !reading && <p className="ov-empty">{none}</p>}
+			{/* Always there, one line high: what it holds is known only with the list, and the applications stand under it. */}
+			<div className="ov-attention-foot">
+				{!reading && matching.length > visible.length && (
+					<button type="button" className="btn ghost" onClick={() => setExpanded(true)}>Show all {matching.length} items</button>
+				)}
+				{!reading && visible.length > 0 && unavailable && <span>Some checks could not be read.</span>}
+				{!reading && data.issues.data?.nextCursor != null && (
+					<span>
+						<Link to="operations/errors" params={{ window: 'all' }}>Open errors</Link>: the latest {OVERVIEW_ISSUE_LIMIT}
+					</span>
+				)}
+				{!reading && (data.apps.data?.items.length ?? 0) > OVERVIEW_APP_LIMIT && (
+					<span>
+						Data states and secrets: the first {OVERVIEW_APP_LIMIT} <Link to="apps">applications</Link>
+					</span>
+				)}
+				{!reading && data.access.keys.data?.limited && (
+					<span>
+						Expiry: the latest {OVERVIEW_KEY_LIMIT} <Link to="access/credentials">API keys</Link>
+					</span>
+				)}
+			</div>
 		</Panel>
 	)
 }

@@ -108,7 +108,11 @@ export function useEnvironmentStatesAcross(envs: readonly EnvironmentFacts[]): R
 			live = false
 		}
 	}, [envs, access])
-	return states
+	// Environments that have just arrived are `reading` in this very render, before the effect above holds them.
+	return useMemo(
+		() => envs.every((env) => states.has(environmentKey(env.appId, env.env))) ? states : shownStates(access, envs, states),
+		[envs, access, states],
+	)
 }
 
 /** An environment's state from `useEnvironmentStatesAcross`; `reading` until it is in the map. */

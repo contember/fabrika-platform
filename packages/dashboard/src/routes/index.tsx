@@ -25,6 +25,7 @@ import {
 	type OverviewPart,
 	overviewWaiting,
 	productionHealth,
+	READING,
 	startOverview,
 } from '../lib/overview'
 import { consoleSession } from '../lib/session'
@@ -45,10 +46,12 @@ export default createPage()
 		timedRefresh = false
 		const opening = !onScreen
 		const load = startOverview(await consoleSession(), fetch, previous)
-		const done = load.done.then((data) => {
-			lastAccess = data.access
+		// Kept as soon as IAM answered: another plane's read that hangs must not make the next timed refresh ask IAM again.
+		load.subscribe(() => {
+			const { access } = load.current()
+			if (answered(access.keys, access.audit, access.grantRequests)) lastAccess = access
 		})
-		if (!opening) await done
+		if (!opening) await load.done
 		return { load, opening }
 	})
 	.route('/')
@@ -85,6 +88,8 @@ export function Overview({ data, opening = false, refresh }: { data: OverviewDat
 	const states = useEnvironmentStatesAcross(envs)
 	// An installation with no application yet leads with its getting-started path; a refused or failed list does not.
 	const fresh = apps.data?.items.length === 0
+	// The foot is the last to hold a link: everything above it moves it.
+	const settled = answered(apps, fleet, data.runs, data.activeRuns, data.issues, data.health, data.access.audit)
 	return (
 		<div className="overview">
 			<header className="ov-page-head">
@@ -141,7 +146,7 @@ export function Overview({ data, opening = false, refresh }: { data: OverviewDat
 						<Trends data={data} />
 					</>
 				)}
-			<footer className="ov-page-foot">
+			<footer className={`ov-page-foot${settled ? '' : ' ov-room'}`}>
 				<span className="ov-foot-links">
 					<Link to="namespaces">
 						{data.namespaces.data === null
@@ -200,7 +205,12 @@ export function Readings({ data }: { data: OverviewData }) {
 	// Decisions lead: they are the one reading that only this person can move. A caller who may decide nothing has no tile.
 	const decides = mayOpen(data.caller, 'approvals')
 	const waiting = overviewWaiting(data)
-	const waitingRead = missingRead([data.approvals, data.approvalRequests, data.approvalPlans])
+	const waitingRead = missingRead([
+		data.approvals,
+		data.approvalRequests,
+		data.approvalPlans,
+		...(answered(data.access.grantRequests) ? [] : [READING]),
+	])
 	const mailRead = missingRead([data.mailHeld, data.mailFailed])
 	return (
 		<section className={`instrument-cluster readings ov-readings${decides ? ' ov-readings-five' : ''}`} aria-label="Installation at a glance">
@@ -298,7 +308,7 @@ export function Readings({ data }: { data: OverviewData }) {
 	)
 }
 
-/** Failed reads named in the header; each section also says its own. */
+/** Failed reads the header names, so that it stays one line; each section also says that something of its own is missing. */
 const SHOWN_NOTICES = 3
 
 function readNotices(data: OverviewData): string[] {

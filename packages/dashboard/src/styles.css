@@ -1822,15 +1822,13 @@ a.instrument:hover .instrument-value {
 }
 
 /* A quiet button under a list is its words only, on the outer edge. */
-.ov-panel > button.ghost {
-	align-self: flex-start;
+.ov-attention-foot > button.ghost {
 	min-height: 1.5rem;
-	margin-top: var(--s-2);
 	padding: 0;
 	border: none;
 }
 
-.ov-panel > button.ghost:hover:not(:disabled) {
+.ov-attention-foot > button.ghost:hover:not(:disabled) {
 	background: none;
 	color: var(--blueprint);
 }
@@ -2261,12 +2259,15 @@ a.instrument:hover .instrument-value {
 	background: linear-gradient(var(--rule-soft) 0 0) center / 100% 0.8em no-repeat;
 }
 
-.ov-attention-none {
-	display: block;
-}
-
-.ov-attention-none .ov-empty {
-	padding: 0;
+.ov-attention-foot {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0 var(--s-4);
+	min-height: 1.5rem;
+	margin-top: var(--s-2);
+	font-size: var(--t-sm);
+	color: var(--ink-3);
 }
 
 /* Counts arrive after the buttons: wide enough for two digits from the start, so no button moves. */

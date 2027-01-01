@@ -185,7 +185,7 @@ brief): its personas and tasks are approved by a person, and a screen is judged 
 - **The Overview shows each section once its own reads answered; a refresh of the open page waits for all of them**
   (`startOverview`, `routes/index.tsx`). A read that has not answered is `problem: 'reading'`, never an empty list. Nothing
   with a link may move while the page fills: a new section either keeps its room from the start or stays without links until
-  what stands above it is known. "Needs attention" keeps the rows of its last visit (`lib/attention-room.ts`).
+  what stands above it is known. "Needs attention" keeps the rows of its last visit (`lib/attention-room.ts`), and its notes stand in a line that is always there.
 - **The Operations layout keeps its own outage screen** ("Operations is unavailable" / "Retry
   connection"), not `RouteError`: an Operations outage must read as bounded to its plane
   (`tests/browser/operations-outage-isolation.test.ts`). A failed code chunk is no outage: both screens reload the
