@@ -843,7 +843,8 @@ const runRegister = async (flags: Flags, provider: string | undefined, env: Read
 	const manifest = await readJsonFile(manifestPath)
 	const client = controlClient(flags, env)
 	const body = await withNamespacePublicOrigin(registrationRequest(registrationInputs(flags), provider, manifest, manifestPath), client)
-	const result = await client.register(body)
+	const result = await directWrite(client, flags, () => client.register(body))
+	if (result === null) return
 	emit(flags, result, () => registrationLine(result))
 }
 
@@ -902,14 +903,17 @@ export const registerCompiledManifest = async (
 	} catch (error) {
 		throw new Error(`Compile phase failed; nothing was registered. ${withoutControlKey(messageOf(error), env)}`)
 	}
-	let result: RegisterAppResponse
+	let result: RegisterAppResponse | null
 	try {
-		result = await client.register(await withNamespacePublicOrigin(body, client))
+		const registered = await withNamespacePublicOrigin(body, client)
+		result = await directWrite(client, flags, () => client.register(registered))
 	} catch (error) {
+		if (error instanceof ApprovalPendingError) throw error
 		throw new Error(
 			`Register phase failed after a successful compile; no manifest file was written. ${withoutControlKey(messageOf(error), env)}`,
 		)
 	}
+	if (result === null) return
 	emit(flags, result, () => registrationLine(result))
 }
 

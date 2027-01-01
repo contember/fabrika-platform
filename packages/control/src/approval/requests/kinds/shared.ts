@@ -11,6 +11,12 @@ import type { RequestCoordinates, RequestExecution, RequestExecutionContext, Req
 
 export const appIdField = z.string().min(1)
 
+/** A name a request gives to something new. The page writes it into Fabrika's own sentences, so it can hold no sentence. */
+export const newName = z.string().max(64).regex(
+	/^[A-Za-z0-9][A-Za-z0-9._-]*$/,
+	'a new name takes letters, digits, `.`, `_` and `-`, at most 64 of them, and starts with a letter or a digit',
+)
+
 /** One environment by name; `*` names the all-environments layer, which a request asks for with `env: null`. */
 export const envField = z.string().refine(
 	(env) => isAppEnvironmentPart(env) && env !== ALL_ENVIRONMENTS,

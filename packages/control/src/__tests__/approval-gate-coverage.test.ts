@@ -134,9 +134,8 @@ describe('every Control mutation is judged by an approval category or exempt wit
 
 /**
  * A valid input of each mutation the table judges by a category a non-person's write meets, against `notes@prod`. The
- * gate runs before the use case, so each is refused under `refuse` whatever it would do. `register` creates its
- * environment, which no request can wait in: a new one that starts protected keeps the person rule
- * (`protected-redirect.test.ts`).
+ * gate runs before the use case, so each is refused under `refuse` whatever it would do. `register` acts at an
+ * application that does not exist, so its own file refuses it (`approval-request-registration.test.ts`).
  */
 const ENVELOPE = { provider: 'harbor', version: 1, payload: {} }
 const GATED_INPUTS: Readonly<Record<string, JsonValue>> = {
@@ -164,9 +163,11 @@ describe("every mutation judged by a category meets the gate on a non-person's w
 		expect(Object.keys(GATED_INPUTS).sort()).toEqual(judged.sort())
 	})
 
-	test('every judged mutation but register and deploy becomes a request kind this release serves', () => {
-		// A deploy waits as a parked run (`deploy-request`); register creates its environment, which no request can wait in.
-		const unserved = Object.keys(GATED_INPUTS).filter((method) => method !== 'deploy' && PRODUCTION_REQUEST_KINDS.get(method) === undefined)
+	test('every judged mutation but deploy becomes a request kind this release serves', () => {
+		// A deploy waits as a parked run (`deploy-request`).
+		const unserved = ['register', ...Object.keys(GATED_INPUTS)].filter((method) =>
+			method !== 'deploy' && PRODUCTION_REQUEST_KINDS.get(method) === undefined
+		)
 		expect(unserved).toEqual([])
 	})
 
