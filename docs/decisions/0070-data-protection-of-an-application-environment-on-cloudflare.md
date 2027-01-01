@@ -295,7 +295,7 @@ refuses another format.
   deletion. T is at most 30 days back and the backup is kept 30 days after the restore, so the default 60 covers the
   backup's whole retention; a shorter one loses such files before the backup expires, once the shorter window from
   their deletion has passed. The floor is the point-in-time recovery window: an in-place rewind reaches 30 days back
-  and must find every file its rows reference. No flow takes a key out of the queue (`cancelDeletions` is unused).
+  and must find every file its rows reference.
 - **Access** follows ADR-0069 §2: `data.read` lists backups. Downloading a backup's dump is `data.dump` naming the
   backup (a global grant only, in no device preset, audited before the links leave, as for a provider's backup):
   Control hands two short-lived presigned links, the data and the manifest, and `fabrika control dump --backup`

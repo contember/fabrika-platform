@@ -28,13 +28,13 @@ import type { RequestClient } from '../db'
 import { API_KEY_PREFIX, isWorkloadKind, OAUTH_CLI_CLIENT_ID, type PermissionEntry, permits, type PrincipalType } from '@fabrika/auth-core'
 import { IAM_ACTIONS, IAM_ADMIN_RPC_PATH, IAM_APP_ID } from '@fabrika/iam-contract'
 import { resolveCaller } from '../auth'
-import { principalStatus } from '../db'
+import { prefetchedRepositories, principalStatus } from '../db'
 import type { Env, RequestContext } from '../env'
 import { logError } from '../log'
 import { grantAuthority } from '../oauth'
 import { unixNow } from '../repositories/sql'
 import { generateRequestId } from '../request-id'
-import { resolvePermissionsAt } from '../resolve'
+import { type AuthorityServices, reachesCrossAppAuthority, resolvePermissionsAt } from '../resolve'
 import type { Services } from '../services'
 import { getSigner, type Signer, verifyAccessToken, verifyResourceAccessToken } from '../signing'
 import { recordAdminAccess } from './access'
@@ -128,14 +128,22 @@ export async function resolveAdmin(
 		if (claims.terminal !== undefined) {
 			return { ok: false, status: 403, reason: 'not_allowed' }
 		}
-		const principal = await services.repositories.principals.getPrincipalById(claims.sub)
+		// Read live at every request and kept for this one decision only. The reads below come from this batch; one it did
+		// not carry goes to the database.
+		const snapshot = await services.repositories.mintReads.forPrincipal(
+			claims.sub,
+			IAM_APP,
+			(app) => reachesCrossAppAuthority(services.config, app),
+		)
+		const reads: AuthorityServices = { repositories: prefetchedRepositories(snapshot, services.repositories), config: services.config }
+		const principal = await reads.repositories.principals.getPrincipalById(claims.sub)
 		if (principal === null) {
 			return { ok: false, status: 401, reason: 'invalid_token' }
 		}
 		if (principalStatus(principal) === 'disabled') {
 			return { ok: false, status: 403, reason: 'disabled' }
 		}
-		const permissions = await resolvePermissionsAt(services, principal, IAM_APP)
+		const permissions = await resolvePermissionsAt(reads, principal, IAM_APP)
 		return {
 			ok: true,
 			admin: { id: principal.id, type: principal.type, label: principal.label, permissions, audience: claims.aud, session: true },
@@ -183,9 +191,13 @@ async function resolveAdminGrant(services: Services, signer: Signer, bearer: str
 	if (claims?.oauth === undefined || claims.aud !== resource || claims.oauth.app !== IAM_APP || claims.oauth.clientId !== OAUTH_CLI_CLIENT_ID) {
 		return invalid
 	}
-	const grant = await services.repositories.oauth.grant(claims.oauth.grantId)
+	// Live at every request and after the token's own checks: one batch on D1, and null on Postgres, which reads as it goes.
+	const { grantId } = claims.oauth
+	const batch = await services.repositories.mintReads.forGrant(grantId, IAM_APP, (app) => reachesCrossAppAuthority(services.config, app))
+	const grant = batch === null ? await services.repositories.oauth.grant(grantId) : batch.grant
 	if (grant === null || grant.client_id !== OAUTH_CLI_CLIENT_ID || grant.principal_id !== claims.sub) return invalid
-	const authority = await grantAuthority(services, grant, unixNow(), resource)
+	const reads = batch === null ? services.repositories : prefetchedRepositories(batch.snapshot, services.repositories)
+	const authority = await grantAuthority(services, grant, unixNow(), resource, reads)
 	if (authority === null) return invalid
 	// The grant exists only to administer: one that carries no `iam.admin` reaches no procedure at all.
 	if (!permits(authority.permissions, ADMIN_ACTION)) return { ok: false, status: 403, reason: 'not_allowed' }

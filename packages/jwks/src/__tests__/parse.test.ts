@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parseJwks } from '../index'
 import { TokenVerifier } from '../verifier'
-import { APP, ISSUER, PUBLIC_JWKS, signToken } from './helpers'
+import { APP, ISSUER, MIXED_JWKS, PUBLIC_JWKS, RSA_JWK, SHORT_RSA_JWK, signToken } from './helpers'
 
 /** An ML-DSA public key as `draft-ietf-cose-dilithium` publishes it: `kty` `AKP`, no `crv`, `x` or `y`. */
 const ML_DSA_KEY = { kty: 'AKP', alg: 'ML-DSA-44', pub: 'cHVibGlj', kid: 'pq-1', use: 'sig' }
@@ -31,6 +31,17 @@ describe('parseJwks', () => {
 		const foreign = [ML_DSA_KEY, { kty: 'RSA', n: 'modulus', e: 'AQAB' }, { kty: 'OKP', crv: 'Ed25519', x: 'x' }, { kty: 'oct', k: 'secret' }]
 		expect(parseJwks({ keys: [foreign[0], ...PUBLIC_JWKS.keys, ...foreign.slice(1)] })).toStrictEqual(PUBLIC_JWKS)
 		expect(parseJwks({ keys: foreign })).toBeNull()
+	})
+
+	test('keeps an RSA key beside the EC keys or alone, its public members only', () => {
+		expect(parseJwks({ keys: MIXED_JWKS.keys.map(key => ({ ...key, d: 'private', p: 'private' })) })).toStrictEqual(MIXED_JWKS)
+		expect(parseJwks({ keys: [RSA_JWK] })).toStrictEqual({ keys: [RSA_JWK] })
+	})
+
+	test('skips an RSA key no token may be signed with, and refuses a set of nothing else', () => {
+		const unusable = [SHORT_RSA_JWK, { ...RSA_JWK, e: 'Aw' }, { ...RSA_JWK, alg: 'PS256' }, { kty: 'RSA' }]
+		expect(parseJwks({ keys: [...unusable, ...PUBLIC_JWKS.keys] })).toStrictEqual(PUBLIC_JWKS)
+		for (const key of unusable) expect(parseJwks({ keys: [key] })).toBeNull()
 	})
 
 	test('a token signed with a published EC key verifies while the set also carries an ML-DSA key', async () => {
@@ -75,6 +86,14 @@ describe('parseJwks', () => {
 		test(`rejects a present non-string ${field} rather than dropping it`, () => {
 			for (const value of [null, 42, false, {}, [], undefined]) {
 				expect(parseJwks({ keys: [...PUBLIC_JWKS.keys, { kty: 'EC', [field]: value }] })).toBeNull()
+			}
+		})
+	}
+
+	for (const field of ['n', 'e', 'kid', 'alg', 'use']) {
+		test(`rejects a present non-string ${field} of an RSA key`, () => {
+			for (const value of [null, 42, {}, undefined]) {
+				expect(parseJwks({ keys: [...PUBLIC_JWKS.keys, { ...RSA_JWK, [field]: value }] })).toBeNull()
 			}
 		})
 	}

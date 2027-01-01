@@ -16,7 +16,7 @@ The application Worker's generated config sets `run_worker_first: true` (`SPA_AS
 `packages/provider-cloudflare/src/spa-assets.ts`), so the Worker answers every file itself (`answerStatic`,
 ADR-0065 §9). Measured with Workers traces on a production installation, a cold first load's small static requests
 (the browser config, an icon) took about 410 ms, mostly a ~315 ms gap before the Worker's handler started in new
-isolates. Control's own console avoids it with `run_worker_first: ['/*', '!/assets/*']` (`packages/control/fabrika.config.ts`).
+isolates. Control's own console avoids it: Workers Assets answers every file that exists, and the Worker the rest (`packages/control/fabrika.config.ts`).
 
 ## Approach / acceptance
 

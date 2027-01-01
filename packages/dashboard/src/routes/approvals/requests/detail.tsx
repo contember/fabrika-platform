@@ -11,6 +11,7 @@ import { Chip, type Lamp, Status } from '../../../components/Status'
 import { Words } from '../../../components/Words'
 import { type AccessMapRoleDto, api, ApiError, type ApprovalRequestDto, type ApprovalRequestText } from '../../../lib/api'
 import { type DecidedOutcome, decidedOutcome, DECISION_PLATE_ID, requestPageTurn } from '../../../lib/approval-turn'
+import { writesValue } from '../../../lib/approve-together'
 import { type DecisionFailure, decisionFailure, type PasskeyCheck, startDecision } from '../../../lib/decision-step-up'
 import { categoryLabel, requesterBlocks, requesterBlockText } from '../../../lib/environment-protection'
 import { fmtAgo, fmtBytes, fmtDate } from '../../../lib/format'
@@ -105,6 +106,14 @@ function RequestPage({ request, me, onDecided }: { request: ApprovalRequestDto; 
 					}}
 				/>
 			)}
+			{waiting && writesValue(request) && (
+				<p className="hint">
+					<Link to="approvals/environments/detail" params={{ app: request.appId, env: request.env }}>
+						Everything that waits in {requestEnvLabel(request.env)} of {request.appId}
+					</Link>{' '}
+					is on one page, where several secrets and variables can be approved together.
+				</p>
+			)}
 			<ApprovalRequestView request={request} />
 			{request.raw !== undefined && <RequestRaw id={request.id} raw={request.raw} />}
 			<RequestOutcome request={request} />
@@ -143,7 +152,7 @@ export const REQUEST_STATE_TEXT: Readonly<Record<ApprovalRequestState, string>> 
 	stale: 'Out of date',
 }
 
-function requestLamp(state: ApprovalRequestState): Lamp {
+export function requestLamp(state: ApprovalRequestState): Lamp {
 	switch (state) {
 		case 'executed':
 			return 'ok'
@@ -187,50 +196,59 @@ export function RequestSummary({ request }: { request: ApprovalRequestDto }) {
 
 /** Who asks, through what, for what, where and by when. */
 export function ApprovalRequestView({ request }: { request: ApprovalRequestDto }) {
-	const { requester, description } = request
-	const via = requester.credential === 'oauth' ? 'through an agent' : requester.principal.type === 'service' ? 'with a service key' : 'with a key'
 	return (
 		<section className="card deploy-request">
 			<div className="card-body">
-				<p className="deploy-request-lead">
-					<strong>{requester.principal.label}</strong> asks {via}: <RequestSummary request={request} />
-				</p>
-				{requester.clientId !== undefined && (
-					<p className="small">
-						Agent <span className="agent-text" title="Written by the agent, not by Fabrika">{requester.clientId}</span>
-					</p>
-				)}
-				{description.warnings?.map((warning, index) => (
-					<p key={index} className="notice notice-bad">
-						<Text part={warning} />
-					</p>
-				))}
-				{description.role !== undefined && <RequestedRole role={description.role} />}
-				{description.facts.length > 0 && (
-					<dl className="request-facts">
-						{description.facts.map((fact, index) => (
-							<div key={index}>
-								<dt className="muted small">{fact.label}</dt>
-								<dd>
-									<Text part={fact.value} />
-								</dd>
-							</div>
-						))}
-					</dl>
-				)}
-				<p className="small">
-					<strong>{request.appId}</strong> · <strong>{requestEnvLabel(request.env)}</strong> · asked {fmtDate(request.createdAt)}
-				</p>
-				{request.state === 'pending' && (
-					<p className="muted small">Decide by {fmtDate(request.deadline)}; after that the request expires and changes nothing.</p>
-				)}
-				{request.decision !== undefined && (
-					<p className="small">
-						{request.state === 'rejected' ? 'Refused' : 'Approved'} by {request.decision.label} · {fmtDate(request.decision.at)}
-					</p>
-				)}
+				<ApprovalRequestBody request={request} />
 			</div>
 		</section>
+	)
+}
+
+/** The whole of a request as a person reads it before deciding: on its own page, and in a list that is ticked. */
+export function ApprovalRequestBody({ request }: { request: ApprovalRequestDto }) {
+	const { requester, description } = request
+	const via = requester.credential === 'oauth' ? 'through an agent' : requester.principal.type === 'service' ? 'with a service key' : 'with a key'
+	return (
+		<>
+			<p className="deploy-request-lead">
+				<strong>{requester.principal.label}</strong> asks {via}: <RequestSummary request={request} />
+			</p>
+			{requester.clientId !== undefined && (
+				<p className="small">
+					Agent <span className="agent-text" title="Written by the agent, not by Fabrika">{requester.clientId}</span>
+				</p>
+			)}
+			{description.warnings?.map((warning, index) => (
+				<p key={index} className="notice notice-bad">
+					<Text part={warning} />
+				</p>
+			))}
+			{description.role !== undefined && <RequestedRole role={description.role} />}
+			{description.facts.length > 0 && (
+				<dl className="request-facts">
+					{description.facts.map((fact, index) => (
+						<div key={index}>
+							<dt className="muted small">{fact.label}</dt>
+							<dd>
+								<Text part={fact.value} />
+							</dd>
+						</div>
+					))}
+				</dl>
+			)}
+			<p className="small">
+				<strong>{request.appId}</strong> · <strong>{requestEnvLabel(request.env)}</strong> · asked {fmtDate(request.createdAt)}
+			</p>
+			{request.state === 'pending' && (
+				<p className="muted small">Decide by {fmtDate(request.deadline)}; after that the request expires and changes nothing.</p>
+			)}
+			{request.decision !== undefined && (
+				<p className="small">
+					{request.state === 'rejected' ? 'Refused' : 'Approved'} by {request.decision.label} · {fmtDate(request.decision.at)}
+				</p>
+			)}
+		</>
 	)
 }
 

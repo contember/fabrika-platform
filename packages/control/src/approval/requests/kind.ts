@@ -4,7 +4,7 @@
 
 import type { AuthContext } from '@fabrika/auth'
 import { canonicalJson } from '@fabrika/auth-core'
-import type { ActionCategory, ApprovalRequestDescription } from '@fabrika/control-contract'
+import type { ActionCategory, ApprovalRequestDescription, ApprovalRequestTarget } from '@fabrika/control-contract'
 import type { IamAdministrationScope } from '@fabrika/iam-contract'
 import type { DeployLocks } from '@fabrika/platform'
 import type { ControlProvider, JsonValue } from '@fabrika/provider-contract'
@@ -193,6 +193,11 @@ export interface RequestKindDefinition<Input, Before, Asked = never> {
 	 */
 	describe(input: Input, before: Before | null): ApprovalRequestDescription
 	/**
+	 * The one secret or variable the request writes or deletes. Every kind that writes the same thing names it the same way:
+	 * the console offers only the newest request of a target, and would otherwise let a person approve an older value.
+	 */
+	readonly target?: (input: Input) => ApprovalRequestTarget
+	/**
 	 * Release what the request held while it waited (a sealed secret) once it is closed: refused, expired, stale, failed or
 	 * executed (the use case moved the value), never while its outcome is unknown. Called once, after that conditional
 	 * write; a throw is logged and never retried, and a Control that does not serve the kind skips it.
@@ -225,6 +230,8 @@ export interface RequestAction {
 	captureBefore(c: RequestActionContext): Promise<string>
 	/** `full` for a reader who may execute the request; any other sees no before-state, value or fingerprint. */
 	describe(beforeJson: string, full: boolean): ApprovalRequestDescription
+	/** The secret or variable it writes or deletes (`RequestKindDefinition.target`), or null. */
+	target(): ApprovalRequestTarget | null
 	/** `beforeJson` is the before-state read for this execution, which matched the stored digest. */
 	execute(c: RequestExecutionContext, execution: RequestExecution, beforeJson: string): Promise<RequestOutcome>
 	/** `beforeJson` is the stored before-state, which held when the execution started. */
@@ -293,6 +300,7 @@ export function requestKind<Input, Before, Asked = never>(definition: RequestKin
 		...requesterAtOf(input),
 		captureBefore: async (c) => canonicalJson(await definition.captureBefore(c, input)),
 		describe: (beforeJson, full) => definition.describe(input, full ? definition.before.parse(JSON.parse(beforeJson)) : null),
+		target: () => definition.target?.(input) ?? null,
 		execute: (c, execution, beforeJson) => definition.execute(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
 		follow: (c, execution, beforeJson) => definition.follow(c, input, execution, definition.before.parse(JSON.parse(beforeJson))),
 		refuseApprover: (approver) => definition.refuseApprover?.(approver, input) ?? null,

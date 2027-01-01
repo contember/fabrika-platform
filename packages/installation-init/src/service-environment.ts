@@ -10,7 +10,7 @@
 
 import { FABRIKA_SERVICE_TABLE_DIGEST, IAM_PROXY_SECRET_VARIABLE } from '@fabrika/auth-core'
 import { createHmac } from 'node:crypto'
-import { type EmailSignInSettings, emailSignInVariables, type OidcClient } from './auth-methods'
+import { type EmailSignInSettings, emailSignInVariables, OIDC_DISPLAY_NAME_VARIABLE, OIDC_FIRST_VARIABLE, type OidcClient } from './auth-methods'
 import type { InstallationEmail } from './email'
 import type { IamOAuthConfig } from './mcp'
 import { type PlatformHosts, platformOrigin } from './proxy-manifest'
@@ -101,6 +101,8 @@ const iamAuthentication = ({ passwordEnabled, oidc, emailSignIn }: InstallationA
 		[IAM_OIDC_CLIENT_SECRET_VARIABLE, oidc.clientSecret],
 	]
 	if (oidc.requiredClaims !== undefined) client.push([IAM_OIDC_REQUIRED_CLAIMS_VARIABLE, oidc.requiredClaims])
+	if (oidc.first === true) client.push([OIDC_FIRST_VARIABLE, 'true'])
+	if (oidc.displayName !== undefined) client.push([OIDC_DISPLAY_NAME_VARIABLE, oidc.displayName])
 	return [...switches, ...client]
 }
 

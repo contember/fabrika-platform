@@ -15,10 +15,12 @@
  */
 
 import type { OidcRequiredClaims } from '@fabrika/auth-core'
-import { createRemoteJWKSet, type JWTPayload, jwtVerify, type JWTVerifyGetKey } from 'jose'
+import { createRemoteJWKSet, errors, type JWTPayload, jwtVerify, type JWTVerifyGetKey } from 'jose'
 import { z } from 'zod'
+import { describeError } from './log'
 
 const tokenResponseSchema = z.object({ id_token: z.string() })
+const tokenErrorSchema = z.object({ error: z.string() })
 const identitySchema = z.object({
 	sub: z.string(),
 	email: z.string(),
@@ -72,12 +74,59 @@ export interface OidcIdentity {
 	email: string
 }
 
-/** What an id_token proved: an identity, or why it is refused. `claim_mismatch` is a valid token of another organization. */
+/**
+ * What an id_token proved: an identity, or why it is refused. `claim_mismatch` is a valid token of another organization;
+ * `unavailable` a token nobody could check, because the provider's keys did not come. `detail` is for the log only and
+ * quotes nothing of the token.
+ */
 export type IdTokenVerification =
 	| { readonly ok: true; readonly identity: OidcIdentity }
-	| { readonly ok: false; readonly reason: 'invalid' | 'claim_mismatch' }
+	| { readonly ok: false; readonly reason: 'claim_mismatch' }
+	| { readonly ok: false; readonly reason: 'invalid' | 'unavailable'; readonly detail: string }
 
-const INVALID: IdTokenVerification = { ok: false, reason: 'invalid' }
+const invalid = (detail: string): IdTokenVerification => ({ ok: false, reason: 'invalid', detail })
+
+/** How long the provider may take over one answer. Without a bound a person would watch a blank page until the runtime gave up. */
+const PROVIDER_TIMEOUT_MS = 10_000
+
+/**
+ * The provider did not do its part. The message is safe to log: no code, token or secret is in it, and of the provider's
+ * own answer only the issuer its discovery document names, which tells an operator what to configure.
+ */
+export class OidcProviderError extends Error {
+	override readonly name = 'OidcProviderError'
+
+	constructor(
+		message: string,
+		/** It did not answer, or answered that it cannot now: trying again may help. Otherwise it answered, and wrongly. */
+		readonly unavailable: boolean,
+	) {
+		super(message)
+	}
+}
+
+/** The error codes of OAuth 2.0 and OpenID Connect. Whoever writes the callback's URL writes its `error`, so only these reach a log. */
+const PROVIDER_ERROR_CODES: ReadonlySet<string> = new Set([
+	'access_denied',
+	'account_selection_required',
+	'consent_required',
+	'interaction_required',
+	'invalid_client',
+	'invalid_grant',
+	'invalid_request',
+	'invalid_scope',
+	'login_required',
+	'server_error',
+	'temporarily_unavailable',
+	'unauthorized_client',
+	'unsupported_grant_type',
+	'unsupported_response_type',
+])
+
+/** `code` when it is one the standards define, else words that quote nothing. */
+export function providerErrorCode(code: string): string {
+	return PROVIDER_ERROR_CODES.has(code) ? code : 'a code no standard defines'
+}
 
 /** The subset of the OIDC discovery document IAM needs. */
 export interface OidcMetadata {
@@ -93,6 +142,7 @@ export interface OidcMetadata {
 export interface OidcDeps {
 	metadata?: OidcMetadata
 	jwks?: JWTVerifyGetKey
+	timeoutMs?: number
 }
 
 // ── PKCE ────────────────────────────────────────────────────────────────────────
@@ -140,7 +190,7 @@ export class OidcClient {
 
 	/**
 	 * Where to send the browser to log in. `state` is the CSRF token; `codeChallenge` is the PKCE S256; `chooseAccount`
-	 * asks the provider which account, not to sign its current session in again.
+	 * asks the provider which account, not to sign its current session in again. Throws `OidcProviderError` when discovery fails.
 	 */
 	async authorizationUrl(params: { state: string; codeChallenge: string; chooseAccount?: boolean }): Promise<string> {
 		const meta = await this.metadata()
@@ -163,11 +213,11 @@ export class OidcClient {
 
 	/**
 	 * Exchange an authorization `code` (+ the PKCE `verifier`) for an id_token at the provider's
-	 * token endpoint. Returns the raw id_token, or null on any failure (caller treats as auth failure).
+	 * token endpoint. Returns the raw id_token; any failure throws `OidcProviderError`.
 	 */
-	async exchangeCode(code: string, codeVerifier: string): Promise<string | null> {
+	async exchangeCode(code: string, codeVerifier: string): Promise<string> {
 		const meta = await this.metadata()
-		const response = await fetch(meta.tokenEndpoint, {
+		const { response, json } = await this.ask('token endpoint', meta.tokenEndpoint, {
 			method: 'POST',
 			headers: { 'content-type': 'application/x-www-form-urlencoded' },
 			body: this.tokenRequestBody(code, codeVerifier).toString(),
@@ -175,11 +225,28 @@ export class OidcClient {
 			redirect: 'manual',
 		})
 		if (!response.ok) {
-			return null
+			const refusal = tokenErrorSchema.safeParse(json)
+			throw new OidcProviderError(
+				`the token endpoint answered ${response.status}${refusal.success ? `: ${providerErrorCode(refusal.data.error)}` : ''}`,
+				answersLater(response.status),
+			)
 		}
-		const json: unknown = await response.json().catch(() => null)
 		const parsed = tokenResponseSchema.safeParse(json)
-		return parsed.success ? parsed.data.id_token : null
+		if (!parsed.success) throw new OidcProviderError('the token endpoint answered without an id_token', false)
+		return parsed.data.id_token
+	}
+
+	/** One request to the provider, whole answer included, within the time limit. A body that is not JSON reads as null. */
+	private async ask(what: string, url: string, init: RequestInit): Promise<{ response: Response; json: unknown }> {
+		let response: Response
+		let body: string
+		try {
+			response = await fetch(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) })
+			body = await response.text()
+		} catch (error) {
+			throw new OidcProviderError(`the ${what} did not answer: ${describeError(error)}`, true)
+		}
+		return { response, json: parseJson(body) }
 	}
 
 	/** The x-www-form-urlencoded body for the code→token exchange (separated so it's unit-testable). */
@@ -202,32 +269,38 @@ export class OidcClient {
 		let meta: OidcMetadata
 		try {
 			meta = await this.metadata()
-		} catch {
-			return INVALID
+		} catch (error) {
+			return { ok: false, reason: 'unavailable', detail: describeError(error) }
 		}
 		let payload: JWTPayload
 		try {
-			const result = await jwtVerify(idToken, this.jwksResolver(meta), {
+			const result = await jwtVerify(idToken, reachableKeys(this.jwksResolver(meta)), {
 				issuer: meta.issuer,
 				audience: this.config.clientId,
 			})
 			payload = result.payload
-		} catch {
-			return INVALID
+		} catch (error) {
+			return error instanceof OidcProviderError
+				? { ok: false, reason: 'unavailable', detail: error.message }
+				: invalid(tokenProblem(error))
 		}
 		const identity = identitySchema.safeParse(payload)
 		if (!identity.success) {
-			return INVALID
+			return invalid('the id_token carries no "sub" or no "email"')
 		}
 		const { sub, email, email_verified: verified } = identity.data
 		// require=true → must be explicitly verified; require=false → only an EXPLICIT false is refused.
 		if (this.config.requireVerifiedEmail ? verified !== true : verified === false) {
-			return INVALID
+			return invalid('the id_token does not say that the e-mail address is verified')
 		}
 		if (!carriesClaims(payload, this.config.requiredClaims)) {
 			return { ok: false, reason: 'claim_mismatch' }
 		}
 		return { ok: true, identity: { sub, email } }
+	}
+
+	private get timeoutMs(): number {
+		return this.deps.timeoutMs ?? PROVIDER_TIMEOUT_MS
 	}
 
 	private scopes(): string {
@@ -247,17 +320,17 @@ export class OidcClient {
 		const url = `${this.config.issuer.replace(/\/+$/, '')}/.well-known/openid-configuration`
 		// Never follow a redirect: the document picks the endpoint that receives the client secret and the
 		// keys that vouch for identities, and the issuer check below cannot tell an echoed issuer apart.
-		const response = await fetch(url, { redirect: 'manual' })
+		const { response, json } = await this.ask('discovery document', url, { redirect: 'manual' })
 		if (!response.ok) {
-			throw new Error(discoveryFailure(this.config.issuer, url, response))
+			throw new OidcProviderError(discoveryFailure(this.config.issuer, url, response), answersLater(response.status))
 		}
-		const metadata = parseMetadata(await response.json().catch(() => null))
+		const metadata = parseMetadata(json)
 		if (!metadata) {
-			throw new Error(`OIDC discovery document at ${url} is missing required fields`)
+			throw new OidcProviderError(`OIDC discovery document at ${url} is missing required fields`, false)
 		}
 		// Per the OIDC spec the document's issuer MUST equal the issuer used to fetch it (anti-spoofing).
 		if (metadata.issuer !== this.config.issuer) {
-			throw new Error(`OIDC issuer mismatch: configured ${this.config.issuer}, discovered ${metadata.issuer}`)
+			throw new OidcProviderError(`OIDC issuer mismatch: configured ${this.config.issuer}, discovered ${metadata.issuer}`, false)
 		}
 		metadataCache.set(this.config.issuer, { metadata, expiresAt: now + METADATA_TTL_SECONDS })
 		return metadata
@@ -269,10 +342,46 @@ export class OidcClient {
 		}
 		let resolver = jwksResolvers.get(meta.jwksUri)
 		if (!resolver) {
-			resolver = createRemoteJWKSet(new URL(meta.jwksUri))
+			resolver = createRemoteJWKSet(new URL(meta.jwksUri), { timeoutDuration: this.timeoutMs })
 			jwksResolvers.set(meta.jwksUri, resolver)
 		}
 		return resolver
+	}
+}
+
+/** Whether a status says "not now" rather than "no". */
+function answersLater(status: number): boolean {
+	return status >= 500 || status === 429
+}
+
+function parseJson(body: string): unknown {
+	try {
+		return JSON.parse(body)
+	} catch {
+		return null
+	}
+}
+
+/** Why a token did not verify: jose's fixed code and the claim it checked. Its message may quote a name out of the token's header. */
+function tokenProblem(error: unknown): string {
+	if (error instanceof errors.JWTClaimValidationFailed) return `${error.code} (${error.claim})`
+	return error instanceof errors.JOSEError ? error.code : 'the id_token could not be verified'
+}
+
+/**
+ * The same keys, telling a token that names none of them (the token is wrong) from a key set that could not be read (the
+ * provider is out of reach), which `jwtVerify` alone reports alike.
+ */
+function reachableKeys(keys: JWTVerifyGetKey): JWTVerifyGetKey {
+	return async (header, token) => {
+		try {
+			return await keys(header, token)
+		} catch (error) {
+			const wrongToken = error instanceof errors.JWKSNoMatchingKey || error instanceof errors.JWKSMultipleMatchingKeys
+				|| error instanceof errors.JOSENotSupported
+			if (wrongToken) throw error
+			throw new OidcProviderError(`the provider's keys could not be read: ${describeError(error)}`, true)
+		}
 	}
 }
 

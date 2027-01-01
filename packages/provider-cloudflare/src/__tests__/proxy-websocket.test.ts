@@ -145,6 +145,10 @@ describe('a WebSocket through the proxy Worker', () => {
 		expect(answer.headers['cache-control']).toBe('no-store')
 		expect(answer.headers['x-content-type-options']).toBe('nosniff')
 		expect(answer.headers['x-app']).toBe('1')
+		// The same person's page carries the metrics; a socket has no answer a browser would show them on.
+		expect(answer.headers['server-timing']).toBeUndefined()
+		const page = await fetch(`http://${authority()}/page`, { headers: { Cookie: '__Host-px_session=good' } })
+		expect(page.headers.get('server-timing')).toContain('fabrika-auth;dur=')
 	})
 
 	test('carries messages both ways and the close code of the application', async () => {

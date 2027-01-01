@@ -980,9 +980,11 @@ fails if that stops being true — it is the guard, not documentation of one.
   would pass its readiness probe.
 - **Signing keys come from `FABRIKA_IAM_SIGNING_KEYS`** (a JSON array of private JWKs). Index 0 is
   the active signer; every key is published in the JWKS so a rotation key verifies before it is
-  promoted. With no keys configured an EPHEMERAL key is generated per isolate — fine for dev,
-  refused on stage/prod.
-- **IAM'S OWN COOKIES ARE HMAC, NOT ES256** (`signInternal`/`verifyInternal`): the OIDC flight, the second-factor
+  promoted. A key is EC P-256 (ES256) or RSA of at least 3072 bits with the exponent 65537 (RS256), and its algorithm follows
+  from it (`tokenKeyAlg`, `@fabrika/auth-core`), never from a token's header or an EC key's own `alg`; any other key fails every request that needs one, not the boot (`getSigner` reads them lazily). Every installation
+  starts with ES256, and a verifier up to v0.9.0-dev.121 takes no RSA key (`docs/reference/key-rotation.md`).
+  With no keys configured an EPHEMERAL key is generated per isolate — fine for dev, refused on stage/prod.
+- **IAM'S OWN COOKIES ARE HMAC, NEVER SIGNED WITH THE SIGNING KEY** (`signInternal`/`verifyInternal`): the OIDC flight, the second-factor
   challenge and the known-device cookie are HS256 under a key HKDF derives from each signing key's private scalar,
   selected by its `kid`, so they need no secret of their own and rotate with the signing keys. Nobody but IAM reads
   them, and an ML-DSA signature would not fit a 4 kB cookie. `verifyInternal` still accepts the ES256 form an earlier
@@ -1105,6 +1107,15 @@ fails if that stops being true — it is the guard, not documentation of one.
   of the rule the token met (`claimRule`), and a changed rule ends the held sign-in as expired, so the five minutes of the
   code form do not go around a rule set meanwhile. The deploy var is `FABRIKA_IAM_OIDC_REQUIRED_CLAIMS` on
   Cloudflare; the Bun runtime reads the unprefixed name and refuses to start with the prefixed one.
+- **A PROVIDER THAT FAILS ENDS ON `singleSignOnFailedPage`, NEVER ON `internal error`.** `OidcClient` throws
+  `OidcProviderError`, whose message is safe to log and whose `unavailable` picks 503 or 502; every request to the provider
+  has a time limit. The page links to `/auth/login` with the destination of the signed flight, never of the callback's URL,
+  and is a link, not a redirect: with OIDC alone the sign-in page goes to the provider again. Of the callback's `error` only
+  a standard code reaches the log, and `error_description` nothing. `handleCallback` alone spends the flight, on every
+  answer it returns, so a page made deeper (a 503 of `refuseLogin` or `issueSession`) spends it too.
+- **`OIDC_FIRST` AND `OIDC_DISPLAY_NAME` ARE PRESENTATION.** Only `loginPage` reads them: the provider's button first, the
+  password form in a `<details>` under it (open again after a refused password). No route accepts or refuses anything by
+  them. `parseOidcPresentation` in `@fabrika/auth-core` refuses the first with OIDC off, at boot, deploy and install.
 - **IAM IS THE OAUTH 2.1 AUTHORIZATION SERVER FOR MCP CLIENTS, AND ONLY FOR REGISTERED ONES (ADR-0049).**
   `OAUTH_CONFIG` (on Bun the deploy var `FABRIKA_IAM_OAUTH_CONFIG`; on Cloudflare computed by `fabrika.config.ts` from
   the console's origin and hosts, with the console's `/mcp` while `FABRIKA_PLATFORM_MCP_AUTHORING` is on, checked with `parseOAuthConfig` at deploy; unset = every OAuth path 404s, malformed
@@ -1295,6 +1306,15 @@ fails if that stops being true — it is the guard, not documentation of one.
   the batch would only add statements, so there the mints read the credential or session alone and the rest as the
   decision asks, as before. The batch is `MintReadRepository`'s own SQL: a composition root that replaces a capability
   it reads (principals, grants, credentials, sessions, workloads, terminals, app schema) replaces `mintReads` too.
+  `resolveAdmin` reads a session token's principal and its authority at IAM the same way (`forPrincipal`), one round trip
+  where it made four: after every check of the token, live at each request, and never kept for the next one.
+  A call the console makes follows: the command-line client's grant (`forGrant`), one person's page
+  (`forPrincipalEverywhere`) and the applications whose people a person administers (`forAppPeople`, whose batch also
+  reads the schema revision a delegated change is checked against, so the revision is the one of the rows beside it).
+  `appPeople.grant` and `.revoke` read the role they give or take live after it: a change that waits for approval has no
+  revision guard at its write.
+  `admin-reads.test.ts` pins the round trips of each such call. Read per row of a list with a join or a set
+  (`listGrantsFor`, `grantRequests.listOpen`, `listDirectory`), never with a statement for each.
 - Human authentication methods compose (ADR-0020); password support is `src/password-*.ts` and its
   transient rows are pruned by the same cron as `auth_log`.
 - Every admin list is a PAGE: `before` (a keyset cursor over the UUIDv7 id) + `limit`, one query for

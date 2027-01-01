@@ -53,6 +53,12 @@ The cache and the cooldown travel together in one injectable slot, because the
 SDK caches per `IamRpc` binding — `@fabrika/app` builds a verifier per request,
 so cooldown state held per instance would reset every request and bound nothing.
 
+The verifier accepts ES256 and RS256 and nothing else, and **the key decides which**: a P-256 key verifies ES256, an
+RSA key of at least 3072 bits with the exponent 65537 verifies RS256, and any other key verifies nothing (`tokenKeyAlg`
+in `auth-core`, which IAM's signer uses as well). The verifier applies it itself, not only `parseJwks`, because a service
+binding hands the key set over unparsed. RS256 rather than PS256, because outside verifiers of an identity resource
+support it more widely.
+
 `token-verifier-conformance.test.ts` **stays**. Two wrappers over one core can
 still disagree, and the table is what proves they do not.
 

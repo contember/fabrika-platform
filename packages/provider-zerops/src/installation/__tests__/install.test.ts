@@ -948,7 +948,7 @@ describe('the argument surface', () => {
 		expect(() => parsePlatformInstallArgs(['--token=nope'], {})).toThrow('unexpected argument')
 		expect(() => parsePlatformInstallArgs([], { FABRIKA_ZEROPS_ACCESS_TOKEN: 'token' })).toThrow('FABRIKA_ZEROPS_PROJECT_ID is required')
 		expect(() => parsePlatformInstallArgs(['--project-id=p1', '--client-id=c1', '--env=stage'], {})).toThrow(
-			'FABRIKA_ZEROPS_ACCESS_TOKEN is required',
+			/^FABRIKA_ZEROPS_ACCESS_TOKEN is required: .+ It has no flag: set it in the environment/,
 		)
 	})
 

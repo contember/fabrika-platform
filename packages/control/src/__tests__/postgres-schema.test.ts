@@ -840,11 +840,14 @@ describe.skipIf(!hasPostgres)('src/db.ts — the whole query surface, unmodified
 		try {
 			const held = hold(createControlRepositories(lanes.held))
 			await lanes.heldReady()
-			const contended = contend(createControlRepositories(lanes.contender))
+			// Settled from the start: `held` goes on after its commit (it releases its lease), and a contender that is refused
+			// meanwhile would otherwise be an unhandled rejection, which fails the test.
+			const contended = Promise.allSettled([contend(createControlRepositories(lanes.contender))])
 			await lanes.contenderBlocked()
 			await lanes.commit()
 			await held
-			return await Promise.allSettled([contended]).then(([outcome]) => outcome)
+			const [outcome] = await contended
+			return outcome
 		} finally {
 			await lanes.close()
 		}

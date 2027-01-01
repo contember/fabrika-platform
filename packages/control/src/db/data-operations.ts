@@ -627,6 +627,16 @@ export class DataOperationRepository {
 		return results
 	}
 
+	/** The environment's maintenances older than `id` whose record still runs, oldest first. */
+	async runningMaintenancesBefore(appId: string, env: string, id: string): Promise<DataOperationRow[]> {
+		const { results } = await this.d1
+			.prepare(`SELECT * FROM app_env_data_operations WHERE app_id = ? AND env = ? AND id < ? AND kind = 'maintenance' AND state = 'running'
+				ORDER BY id`)
+			.bind(appId, env, id)
+			.all<DataOperationRow>()
+		return results
+	}
+
 	/** The provider deployed a running bookmark migration's run. `false` once it finished, or off the lease. */
 	async recordDeployed(id: string, fence: LeaseFence): Promise<boolean> {
 		return await this.mutate(

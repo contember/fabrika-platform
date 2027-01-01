@@ -89,14 +89,14 @@ export async function handleLogin(
 			presentation,
 			redirect,
 			passwordEnabled: password.enabled,
-			oidcEnabled: oidc.enabled,
+			oidc: oidc.enabled ? oidc : null,
 			forgotEnabled: services.email !== null,
 			email: await loginPageEmail(request, services, env),
 			selectAccount: selectsAccount(url),
 			...await loginDestinationFields(services, handoff, redirect),
 		})
 	}
-	return startOidc(request, services, env, redirect, handoff, selectsAccount(url))
+	return startOidc(request, services, env, requestId, redirect, handoff, selectsAccount(url))
 }
 
 /**

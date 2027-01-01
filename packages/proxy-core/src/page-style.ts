@@ -626,6 +626,108 @@ form > button:first-of-type:hover,
 	min-width: 6.5rem;
 }
 
+/* The sign-in page with the identity provider first: its button is the one filled, and the other ways stand quietly under it. */
+h1 + .actions:has(+ .otherwise) {
+	margin-top: 1.75rem;
+}
+
+/*
+ * "Sign in with Microsoft" as Microsoft's branding guidelines measure and colour it. They allow a light and a dark button:
+ * beside another first step it takes the page's scheme, and as the page's first step the one that stands out from it.
+ */
+.button.microsoft {
+	--ms-ink: #5e5e5e;
+	--ms-fill: #ffffff;
+	--ms-fill-hover: #f3f3f3;
+	--ms-edge: #8c8c8c;
+	gap: 12px;
+	min-height: 41px;
+	padding: 0 12px;
+	font-family: 'Segoe UI', var(--font-ui);
+	font-size: 15px;
+	font-weight: 600;
+}
+
+.button.microsoft > svg {
+	flex: none;
+}
+
+.actions > .button.microsoft {
+	--ms-ink: #ffffff;
+	--ms-fill: #2f2f2f;
+	--ms-fill-hover: #454545;
+	--ms-edge: #2f2f2f;
+}
+
+@media (prefers-color-scheme: dark) {
+	.button.microsoft {
+		--ms-ink: #ffffff;
+		--ms-fill: #2f2f2f;
+		--ms-fill-hover: #454545;
+		--ms-edge: #2f2f2f;
+	}
+
+	.actions > .button.microsoft {
+		--ms-ink: #5e5e5e;
+		--ms-fill: #ffffff;
+		--ms-fill-hover: #f3f3f3;
+		--ms-edge: #8c8c8c;
+	}
+}
+
+.button.microsoft,
+.actions > a.button.microsoft:first-child {
+	color: var(--ms-ink);
+	background: var(--ms-fill);
+	border-color: var(--ms-edge);
+}
+
+.button.microsoft:hover,
+.actions > a.button.microsoft:first-child:hover {
+	color: var(--ms-ink);
+	background: var(--ms-fill-hover);
+	border-color: var(--ms-edge);
+}
+
+.otherwise form > button:first-of-type {
+	color: var(--ink);
+	background: var(--control);
+	border-color: var(--control-rule);
+}
+
+.otherwise form > button:first-of-type:hover {
+	color: var(--ink);
+	background: var(--control-hover);
+	border-color: var(--rule-strong);
+}
+
+/* A disclosure that reads as a link. */
+.otherwise summary {
+	width: fit-content;
+	margin: 1rem 0 0;
+	padding: 0.25rem 0;
+	color: var(--blueprint);
+	font-size: 0.9375rem;
+	list-style: none;
+	border-radius: 2px;
+	cursor: pointer;
+}
+
+.otherwise summary::-webkit-details-marker {
+	display: none;
+}
+
+.otherwise summary:hover {
+	color: var(--blueprint-hover);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	text-decoration-thickness: 1px;
+}
+
+.otherwise .error {
+	margin: 0.75rem 0 0;
+}
+
 .password {
 	display: flex;
 	background: var(--control);

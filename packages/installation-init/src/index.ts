@@ -95,7 +95,7 @@ export {
 	type VariableCondition,
 	variableKey,
 } from './model'
-export { type CommandEnv, describeArgument, readEnv, readFlag, requiredSetting, setting, shellWord } from './options'
+export { type CommandEnv, describeArgument, readEnv, readFlag, requiredCredential, requiredSetting, setting, shellWord } from './options'
 export { assertPinnedTag } from './pin'
 export {
 	IamUnreachableError,

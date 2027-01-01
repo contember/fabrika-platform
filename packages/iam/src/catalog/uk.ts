@@ -12,7 +12,8 @@ export const uk: Catalog = {
 			password: 'Пароль',
 			submit: 'Увійти',
 			forgot: 'Забули пароль?',
-			singleSignOn: 'Продовжити через єдиний вхід',
+			singleSignOn: (provider) => (provider === null ? 'Продовжити через єдиний вхід' : `Увійти через ${provider}`),
+			withPassword: 'Увійти за допомогою пароля',
 			invalidCredentials: 'Неправильна електронна адреса або пароль.',
 		},
 		emailSignIn: {
@@ -103,6 +104,7 @@ export const uk: Catalog = {
 		},
 		failure: {
 			title: 'Помилка входу',
+			singleSignOnTitle: 'Єдиний вхід не вдався',
 			text: (failure) => {
 				switch (failure.kind) {
 					case 'no_return_address':
@@ -127,6 +129,10 @@ export const uk: Catalog = {
 						return 'Вихід зараз недоступний. Спробуйте пізніше.'
 					case 'oidc_invalid_state':
 						return 'Спроба єдиного входу недійсна або застаріла. Увійдіть ще раз.'
+					case 'oidc_provider_refused':
+						return 'Вхід скасовано або відхилено у постачальника ідентифікації.'
+					case 'oidc_provider_unavailable':
+						return 'Постачальник ідентифікації зараз не відповідає. Спробуйте пізніше.'
 					case 'oidc_exchange_failed':
 						return 'Постачальник ідентифікації не завершив вхід.'
 					case 'oidc_invalid_id_token':

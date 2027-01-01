@@ -15,6 +15,7 @@ import {
 	IAM_CLIENT_ADDRESS_HEADER_VARIABLE,
 	IAM_PROXY_SECRET_VARIABLE,
 	LOCAL_ENVIRONMENT,
+	parseOidcPresentation,
 	parseOidcRequiredClaims,
 	readEnvironmentName,
 } from '@fabrika/auth-core'
@@ -135,6 +136,8 @@ export async function createRuntime(source: Record<string, string | undefined> =
 	)
 	const oidcSessionHours = source['FABRIKA_IAM_OIDC_SESSION_HOURS']
 	parseOidcSessionSeconds(oidcSessionHours, 'FABRIKA_IAM_OIDC_SESSION_HOURS')
+	const oidcPresentation = { first: source['FABRIKA_IAM_OIDC_FIRST'], displayName: source['FABRIKA_IAM_OIDC_DISPLAY_NAME'] }
+	parseOidcPresentation(oidcPresentation, oidcEnabled, 'FABRIKA_IAM_')
 	const oidcRequiredClaims = source['OIDC_REQUIRED_CLAIMS']
 	parseOidcRequiredClaims(oidcRequiredClaims)
 	// The `OIDC_*` names carry no prefix here. A claim check under the deploy variable's name would be silently off.
@@ -171,6 +174,8 @@ export async function createRuntime(source: Record<string, string | undefined> =
 		AUTH_LOG_RETENTION_DAYS: authLogRetentionDays,
 		AUDIT_RETENTION_DAYS: auditRetentionDays,
 		OIDC_SESSION_HOURS: oidcSessionHours,
+		OIDC_FIRST: oidcPresentation.first,
+		OIDC_DISPLAY_NAME: oidcPresentation.displayName,
 		ENVIRONMENT: environment,
 		LOCAL_DEV_LOGIN: source['LOCAL_DEV_LOGIN'] ?? '',
 		ISSUER: issuer,

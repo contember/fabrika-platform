@@ -90,6 +90,9 @@ export function endWaitingSignIns(db: SqlDatabase, principalId: string, guard?: 
 		.bind(principalId, ...guard?.binds ?? [])
 }
 
+const NO_WORKLOAD = 'NOT EXISTS (SELECT 1 FROM workload_principals w WHERE w.principal_id = principals.id)'
+const NO_TERMINAL = 'NOT EXISTS (SELECT 1 FROM terminals t WHERE t.principal_id = principals.id)'
+
 export class PrincipalRepository {
 	constructor(
 		protected readonly db: SqlDatabase,
@@ -114,6 +117,17 @@ export class PrincipalRepository {
 
 	async getPrincipalById(id: string): Promise<PrincipalRow | null> {
 		return this.db.prepare('SELECT * FROM principals WHERE id = ?').bind(id).first<PrincipalRow>()
+	}
+
+	/**
+	 * The service principal behind an API key, or null. The one rule of `listPrincipals` with `withoutWorkloads` and
+	 * `withoutTerminals`, for one id.
+	 */
+	async getApiKeyPrincipal(id: string): Promise<PrincipalRow | null> {
+		return this.db
+			.prepare(`SELECT * FROM principals WHERE id = ? AND type = 'service' AND ${NO_WORKLOAD} AND ${NO_TERMINAL}`)
+			.bind(id)
+			.first<PrincipalRow>()
 	}
 
 	/**
@@ -312,10 +326,10 @@ export class PrincipalRepository {
 			binds.push(filter.type)
 		}
 		if (filter.withoutWorkloads === true) {
-			where.push('NOT EXISTS (SELECT 1 FROM workload_principals w WHERE w.principal_id = principals.id)')
+			where.push(NO_WORKLOAD)
 		}
 		if (filter.withoutTerminals === true) {
-			where.push('NOT EXISTS (SELECT 1 FROM terminals t WHERE t.principal_id = principals.id)')
+			where.push(NO_TERMINAL)
 		}
 		if (filter.status === 'disabled') {
 			where.push('disabled_at IS NOT NULL')

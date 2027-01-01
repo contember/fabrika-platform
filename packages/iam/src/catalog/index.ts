@@ -22,7 +22,10 @@ export interface PageText {
 		readonly password: string
 		readonly submit: string
 		readonly forgot: string
-		readonly singleSignOn: string
+		/** The identity provider's button; `provider` is its name, if the installation gives one. */
+		readonly singleSignOn: (provider: string | null) => string
+		/** Unfolds the password form where the provider comes first. */
+		readonly withPassword: string
 		readonly invalidCredentials: string
 	}
 	/** Signing in with an e-mailed link or code (ADR-0102). None of these words says whether an address is known. */
@@ -108,6 +111,8 @@ export interface PageText {
 	}
 	readonly failure: {
 		readonly title: string
+		/** The heading where signing in through the identity provider did not work. */
+		readonly singleSignOnTitle: string
 		readonly text: (failure: AuthFailure) => string
 	}
 	/** An account of another organization than the installation admits. */

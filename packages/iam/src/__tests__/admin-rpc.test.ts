@@ -174,23 +174,24 @@ describe('POST /admin/rpc typed operations', () => {
 		const h = createHarness()
 		const bearer = await admin(h)
 		const request = rpcRequest('principals.invite', { email: 'correlated@example.com' }, { bearer, requestId: 'first-id' })
-		const getPrincipal = h.repositories.principals.getPrincipalById.bind(h.repositories.principals)
-		h.repositories.principals.getPrincipalById = async (id) => {
+		const forPrincipal = h.repositories.mintReads.forPrincipal.bind(h.repositories.mintReads)
+		h.repositories.mintReads.forPrincipal = async (principalId, app, crossAppAt) => {
 			request.headers.set('x-request-id', 'changed-during-auth')
-			return getPrincipal(id)
+			return forPrincipal(principalId, app, crossAppAt)
 		}
 
 		const response = await createIamApp({ requestIdHeader: 'X-Request-Id' }).fetch(request, env(h), exec)
 		const row = h.sqlite.query<{ request_id: string }, []>("SELECT request_id FROM audit_events WHERE action = 'iam.principal.invite'").get()
 
 		expect(response.status).toBe(200)
+		expect(request.headers.get('x-request-id')).toBe('changed-during-auth')
 		expect(row?.request_id).toBe('first-id')
 	})
 
 	test('maps unexpected authentication repository failures to an opaque internal error', async () => {
 		const h = createHarness()
 		const bearer = await admin(h)
-		h.repositories.principals.getPrincipalById = () => Promise.reject(new Error('secret principal failure'))
+		h.repositories.mintReads.forPrincipal = () => Promise.reject(new Error('secret principal failure'))
 
 		const response = await call(h, 'me', null, { bearer })
 		const body: unknown = await response.json()

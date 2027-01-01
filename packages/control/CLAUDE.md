@@ -60,8 +60,9 @@ one connection's vault secret (ADR-0029); any other `/webhooks/*` path is a 404 
 `/iam/admin/*` → transport-only IAM gateway · `/operations/api/rpc` →
 transport-only Operations RPC gateway · `/api/rpc` → ACL-gated control RPC surface.
 Unmatched `/api` and `/operations/api` paths return 404; they never reach dashboard `ASSETS`.
-Other paths fall back to `ASSETS`: on Cloudflare every request but Vite's bundles under `/assets/` reaches the Worker first
-(`run_worker_first`), so the service table, not Workers Assets, decides which paths the SPA gets. `/healthz` is a liveness-only route on
+Other paths fall back to `ASSETS`: on Cloudflare every request Workers Assets has no file for, and the document at `/`, reaches the
+Worker (`not_found_handling: 'none'`), so the service table, not Workers Assets, decides which paths the SPA gets. Vite's
+hashed files under `/assets/` are cached for a year and a missing one is an uncached 404 (`src/console-assets.ts`). `/healthz` is a liveness-only route on
 the shared app and is exposed by both the Cloudflare and Bun compositions.
 Neither gateway changes service ownership;
 IAM and Operations authenticate, authorize, and audit their own requests. Both preserve the browser's
@@ -589,7 +590,10 @@ other environment, before the provider prepares anything, and the write maps a r
   repeats the same generation and mode. A successor (`advanceDataOperation`, or a recovery's resumed operation) first
   publishes a generation above every reserved one in the recorded mode. `advanceDataOperation` drives only the
   environment's newest running operation, and a succeeding recovery retires every operation still running in the chain
-  it recovers, so the newest record is the object's mode. A pass that finds a restore's recorded progress unchanged over
+  it recovers, so the newest record is the object's mode; one that leaves the environment open, by opening it or by
+  resuming an operation into `open`, also retires every older maintenance still running outside that chain as
+  `recovered_open` (`retireOpenedPast`), which nothing would drive on and whose record an interrupted suspension's
+  request follows; that request then fails naming the suspension to repeat, not a recovery. A pass that finds a restore's recorded progress unchanged over
   `NO_PROGRESS_PASSES` with the original frozen starts the `open` recovery itself (`stalled`), as one that finds a
   migration's read-only backup so does; at `check`, where the clone serves, it fails the restore `export_failed` instead,
   with no request to the original (`failRewoundBackup`). A 409 naming a higher generation is adopted once, behind a
@@ -975,7 +979,8 @@ other environment, before the provider prepares anything, and the write maps a r
 - **MCP authoring is a protocol adapter both compositions mount (ADR-0049).** The `mcp` row routes
   `POST|GET|DELETE /mcp` to `src/mcp/handler.ts` through `controlMcpRoute` (`src/mcp/route.ts`, runtime-neutral). The
   Bun process builds the route once, with `processAppRules()` (`src/bun/app-rules.ts`: the installed `@fabrika/app`
-  skill and Bun's semver). The Worker composes it per request (`src/mcp/worker.ts`) over the skill the deploy embedded
+  skill and Bun's semver). The Worker loads it with the first `/mcp` request
+  (its library would be about a third of every isolate's startup) and composes it per request (`src/mcp/worker.ts`) over the skill the deploy embedded
   through the wrangler `define` `__FABRIKA_APP_AGENT_SKILL__` (only with the MCP table), and judges only an exact
   `@fabrika/app` pin; it never imports `@fabrika/app/agent-skill` or `bun/app-rules.ts` (`entrypoint-isolation.test.ts`).
   A provider's `authoring.stageDeployRefusal` makes `deploy_stage` a 409 after the workspace check, every other tool
@@ -1070,8 +1075,10 @@ other environment, before the provider prepares anything, and the write maps a r
   refuses a snapshot whose stored form still exceeds the ceiling as `contract-too-large` (`storedSnapshotFits`). On the Worker
   a run's snapshot and classification are objects in `RUN_LOGS` under `access/<sha256>.json` and the row holds
   `sha256:<hex>` (`RunRepository` with `runDocuments`); on Postgres the row holds the text. Read a run's
-  `snapshot_json` or `classification_json` only through `runs.document`, never parse the column. Every deploy reads
-  the last succeeded run's object, and a missing one fails it: never expire or delete `access/` in `RUN_LOGS`. Snapshot log lines are codes and counts only. A new write path must take it the same way; reading access
+  `snapshot_json` or `classification_json` only through `runs.document`, never parse the column. The Worker keeps copies by digest
+  (`run-document-cache.ts`: the isolate's memory, then the data center's cache): a digest comes only from a row, so check the
+  caller before `runs.document`, as every use case does; the cache decides nothing. Every deploy reads
+  the last succeeded run's object, and a missing one fails it once no cached copy is left (`src/run-document-cache.ts`): never expire or delete `access/` in `RUN_LOGS`. Snapshot log lines are codes and counts only. A new write path must take it the same way; reading access
   from the provider artifact is a bug. An approval names both digests and holds only for them.
 - **A Cloudflare application on Postgres through Hyperdrive is read from its root `fabrika.config.ts` (`read.ts`, `readStorage`).**
   On a provider whose default dialect is SQLite, `readAccessSnapshot` reads that file statically with `@fabrika/check`'s

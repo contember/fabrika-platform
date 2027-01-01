@@ -18,7 +18,8 @@ const LIVE_RPC_KEY = 'rpc_live-value-that-must-never-be-printed'
 const LIVE_PROVISIONING_KEY = 'px_live-value-that-must-never-be-printed'
 
 const CREDENTIALS = { FABRIKA_ZEROPS_ACCESS_TOKEN: ACCESS_TOKEN, FABRIKA_IAM_PROVISIONING_KEY: PROVISIONING_KEY }
-const ARGV = ['test', '--tag=v0.1.0', '--project-id=project-id-1']
+const REPO_ARG = '--repo=contember/fabrika-zerops-test'
+const ARGV = ['test', REPO_ARG, '--tag=v0.1.0', '--project-id=project-id-1']
 /** Outside any repository, so the default sidecar checkout is accepted. */
 const CWD = realpathSync(mkdtempSync(join(tmpdir(), 'zerops-init-')))
 const CUSTOM_HOSTS = ['--iam-host=iam.example.com', '--console-host=console.example.com', '--operations-host=errors.example.com']
@@ -318,9 +319,9 @@ describe('fabrika platform init --provider=zerops', () => {
 
 describe('parseInitArgs', () => {
 	test('reads every value from a flag or the environment, flag first, and nothing from a prompt', () => {
-		expect(parseInitArgs([...ARGV, '--repo=acme/sidecar', '--yes'], CREDENTIALS, CWD)).toEqual({
+		expect(parseInitArgs([...ARGV, '--yes'], CREDENTIALS, CWD)).toEqual({
 			installation: 'test',
-			repo: 'acme/sidecar',
+			repo: 'contember/fabrika-zerops-test',
 			checkoutDir: join(CWD, 'fabrika-zerops-test'),
 			fabrikaRef: 'v0.1.0',
 			projectId: 'project-id-1',
@@ -329,14 +330,14 @@ describe('parseInitArgs', () => {
 			provisioningKey: PROVISIONING_KEY,
 			unattended: true,
 		})
-		const fromEnv = parseInitArgs(['test'], {
+		const fromEnv = parseInitArgs(['test', '--repo=acme/sidecar'], {
 			...CREDENTIALS,
 			FABRIKA_PLATFORM_TAG: 'v0.2.0',
 			FABRIKA_ZEROPS_PROJECT_ID: 'project-id-2',
 			FABRIKA_PLATFORM_ENVIRONMENT: 'prod',
 			FABRIKA_ZEROPS_API_URL: 'https://api.example.com',
 		}, CWD)
-		expect(fromEnv).toMatchObject({ repo: 'contember/fabrika-zerops-test', fabrikaRef: 'v0.2.0', projectId: 'project-id-2', environmentName: 'prod' })
+		expect(fromEnv).toMatchObject({ repo: 'acme/sidecar', fabrikaRef: 'v0.2.0', projectId: 'project-id-2', environmentName: 'prod' })
 		expect(fromEnv.apiBaseUrl).toBe('https://api.example.com')
 		expect(
 			parseInitArgs([...ARGV, '--tag=v0.3.0'].filter((arg) => arg !== '--tag=v0.1.0'), { ...CREDENTIALS, FABRIKA_PLATFORM_TAG: 'v0.1.0' }, CWD)
@@ -351,17 +352,20 @@ describe('parseInitArgs', () => {
 	})
 
 	test('refuses what is missing, malformed or a credential on the command line, naming the flag and the variable', () => {
-		expect(() => parseInitArgs(['test', '--project-id=p'], CREDENTIALS, CWD)).toThrow('--tag=<value> or FABRIKA_PLATFORM_TAG is required')
-		expect(() => parseInitArgs(['test', '--tag=v0.1.0'], CREDENTIALS, CWD)).toThrow('--project-id=<value> or FABRIKA_ZEROPS_PROJECT_ID is required')
-		expect(() => parseInitArgs(['test', '--tag=main', '--project-id=p'], CREDENTIALS, CWD)).toThrow('is not a published tag')
-		expect(() => parseInitArgs(ARGV, { FABRIKA_IAM_PROVISIONING_KEY: PROVISIONING_KEY }, CWD)).toThrow('FABRIKA_ZEROPS_ACCESS_TOKEN is required')
-		expect(() => parseInitArgs(ARGV, { FABRIKA_ZEROPS_ACCESS_TOKEN: ACCESS_TOKEN }, CWD)).toThrow('FABRIKA_IAM_PROVISIONING_KEY is required')
+		expect(() => parseInitArgs(['test', REPO_ARG, '--project-id=p'], CREDENTIALS, CWD)).toThrow('--tag=<value> or FABRIKA_PLATFORM_TAG is required')
+		expect(() => parseInitArgs(['test', REPO_ARG, '--tag=v0.1.0'], CREDENTIALS, CWD))
+			.toThrow('--project-id=<value> or FABRIKA_ZEROPS_PROJECT_ID is required')
+		expect(() => parseInitArgs(['test', REPO_ARG, '--tag=main', '--project-id=p'], CREDENTIALS, CWD)).toThrow('is not a published tag')
+		expect(() => parseInitArgs(ARGV, { FABRIKA_IAM_PROVISIONING_KEY: PROVISIONING_KEY }, CWD)).toThrow(/^FABRIKA_ZEROPS_ACCESS_TOKEN is required: /)
+		expect(() => parseInitArgs(ARGV, { FABRIKA_ZEROPS_ACCESS_TOKEN: ACCESS_TOKEN }, CWD)).toThrow(/^FABRIKA_IAM_PROVISIONING_KEY is required: /)
+		// No default owner: a guessed one would create the repository in, or be refused by, someone else's organization.
+		expect(() => parseInitArgs(ARGV.filter((arg) => arg !== REPO_ARG), CREDENTIALS, CWD)).toThrow('--repo=<owner>/<name> is required')
 		expect(() => parseInitArgs([...ARGV, '--env=local'], CREDENTIALS, CWD)).toThrow('is refused')
 		expect(() => checkedEnvironmentName('local')).toThrow('is refused')
 		expect(() => parseInitArgs([...ARGV, '--iam-host=iam.example.com'], CREDENTIALS, CWD)).toThrow('name every platform host or none')
 		expect(() => parseInitArgs([...ARGV, '--token=secret'], CREDENTIALS, CWD)).toThrow('unexpected argument')
 		expect(() => parseInitArgs([...ARGV, 'second'], CREDENTIALS, CWD)).toThrow('name ONE installation')
-		expect(() => parseInitArgs([...ARGV, '--repo=nope'], CREDENTIALS, CWD)).toThrow('is not a <owner>/<name> repository')
+		expect(() => parseInitArgs(['test', '--repo=nope'], CREDENTIALS, CWD)).toThrow('is not a <owner>/<name> repository')
 		expect(() => parseInitArgs(['--tag=v0.1.0'], CREDENTIALS, CWD)).toThrow('requires an installation name')
 		const repository = join(CWD, 'operator-repository')
 		mkdirSync(join(repository, '.git'), { recursive: true })

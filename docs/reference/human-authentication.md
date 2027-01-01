@@ -46,6 +46,66 @@ fail-closed. Password login never self-provisions, so it does not consult the li
 Enabling an email sender does not enable password login, and enabling password
 login does not provision a credential for any user.
 
+## Offering the identity provider first
+
+With both methods on, the sign-in page shows the password form and, under it, a button for single sign-on. Two optional
+settings change that:
+
+| Variable                        | Default | What it does                                                                                                 |
+| ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `FABRIKA_IAM_OIDC_FIRST`        | `false` | `true` puts the provider's button first and folds the password form behind "Sign in with a password".        |
+| `FABRIKA_IAM_OIDC_DISPLAY_NAME` | unset   | The provider's name on its button: `Microsoft` gives "Sign in with Microsoft". Unset, the words are generic. |
+
+- **This is presentation only.** Password sign-in stays allowed for everyone who has a password, and the form is in the
+  page, one press away and without JavaScript. To end password sign-in, turn the method off.
+- A refused password brings the page back with the form unfolded and the error over it. Signing in by e-mail, where it is
+  on, stays in sight under the provider's button.
+- The name works without the first setting too. It is 1 to 40 letters, digits, spaces and `. & + -`, and starts with a
+  letter or a digit.
+- Named exactly `Microsoft`, with an issuer on Microsoft's own host (such as `login.microsoftonline.com`), the button
+  carries Microsoft's mark and colours, after its
+  [branding guidelines](https://learn.microsoft.com/entra/identity-platform/howto-add-branding-in-apps). Every other
+  provider and name has a button without a mark.
+- `FABRIKA_IAM_OIDC_FIRST=true` with OIDC off is refused: IAM does not start (on Cloudflare the deploy fails), and an
+  installer stops before it writes anything. **Remove it before you turn OIDC off.**
+- Every way back to signing in (another account, an invitation, the console, a refused account) opens this same page.
+
+Where they are set, under the same names everywhere:
+
+- **Cloudflare:** variables of the account's GitHub Environment, which the workflow passes to IAM's deploy; `platform
+  init` does not write them. An installation from before them first raises `fabrika.ref` and re-runs `platform init`,
+  because its older workflow does not pass them.
+- **Zerops:** variables of the `iam` service; restart it.
+- **AWS:** parameters under `/fabrika/platform/iam/`, then `platform upgrade`.
+- **Azure:** among the values of `iam` in the record's `bringUp`, then `platform upgrade`.
+- **Google Cloud:** in the environment of `platform install`, run again with every choice named.
+
+`platform install` on Zerops, AWS and Azure takes them from its environment too.
+
+To go back to a release from before them, take them out first on Azure (from the record) and Google Cloud (by an `install`
+without them), whose older releases refuse a name they do not know. Elsewhere the older release ignores them and shows
+the page as it was. They change nothing in the database.
+
+## When the identity provider ends a sign-in or does not answer
+
+The person gets a page that says single sign-on did not work, with a link to the sign-in page, where a password or
+a sign-in by mail is if it is on. The link keeps the application they came from; after an expired attempt (10 minutes)
+nothing says which one that was, so it opens the plain sign-in page. The page never repeats what the provider said, nor
+why IAM refuses an account. The reason is in IAM's log under the request's id, without a code, a token or the provider's
+`error_description`, and a sign-in that came back is also a row in `auth_log`:
+
+| What happened                                                                  | Status | Reason in `auth_log`                          |
+| ------------------------------------------------------------------------------ | ------ | --------------------------------------------- |
+| The person cancelled, or the provider refused them (`access_denied`)           | 403    | `oidc_provider_refused`                       |
+| The attempt expired, or began in another browser                               | 400    | `oidc_invalid_state`                          |
+| The provider does not answer within 10 seconds, or answers 5xx or 429          | 503    | `oidc_provider_unavailable`                   |
+| The provider refuses IAM itself, such as an expired client secret              | 502    | `oidc_code_exchange_failed`                   |
+| The provider's identity does not verify, or its address is not marked verified | 401    | `oidc_invalid_id_token`                       |
+| The account may not sign in here                                               | 403    | `oidc_not_admitted`, `oidc_unknown_principal` |
+
+A provider that fails before the browser leaves for it (its discovery document) has no row in `auth_log`: nobody tried to
+sign in yet.
+
 ## Admitting one organization's accounts
 
 The allowlist above reads the address only, and only for a person IAM does not know yet. An address does not say which
@@ -67,7 +127,8 @@ value, or to a list of 1 to 20:
   string equal to an allowed value, case included. Every claim named must match.
 - It holds for **every** OIDC sign-in: a new person, one IAM knows, an invited one and a bootstrap administrator. The
   allowlist still decides who may self-provision.
-- An account without the claim, or with another value, gets a 403 that offers the same sign-in with another account.
+- An account without the claim, or with another value, gets a 403 that offers the same sign-in with another account, and
+  the sign-in page where another method is on.
   `auth_log` records the reason `oidc_claim_mismatch`, without the claim's value, and the proxy's access log redacts the
   `hd` parameter of the URLs on the way to the provider and back.
 - With `hd` required to be one value, IAM also sends it to the provider, which then offers that organization's accounts
@@ -221,7 +282,8 @@ An administrator of one application's people does this for the people they admin
 
 ### What the person sees
 
-1. The sign-in page asks for an address, above the password form and the single sign-on button where those are on. A
+1. The sign-in page asks for an address, above the password form and the single sign-on button where those are on (under
+   the button, where the installation [offers the provider first](#offering-the-identity-provider-first)). A
    browser the person signed in with before offers their address, masked, and "Use another address".
 2. The answer is always the same page: if IAM knows the address, a message is on its way. It has a field for the code.
 3. The message holds a link and a code. Both work once, for 15 minutes, and using one ends the other.

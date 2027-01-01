@@ -330,6 +330,34 @@ for (const backend of backends) {
 			await holder.release()
 		})
 
+		test('a recovery that resumes an operation into open also retires an older maintenance left running', async () => {
+			const { b, object, deps } = await open()
+			const clock = new ManualClock()
+			const operationDeps = deps(clock)
+			// Two maintenances left running by a dead holder: an older one closing the object, a newer one opening it.
+			const holder = await acquireLease(operationDeps.lock, KEY, clock)
+			if (holder === null) throw new Error('lease missing')
+			const record = async (step: 'restrict' | 'open', targetMode: 'closed' | 'open') => {
+				const id = uuidv7()
+				const generation = await b.repositories.dataOperations.allocateGeneration(APP, ENV)
+				const fields = { id, appId: APP, env: ENV, step, targetMode, generation, actor: 'user:test' } as const
+				expect(await b.repositories.dataOperations.create({ ...fields, kind: 'maintenance' }, holder.fence())).not.toBeNull()
+				return id
+			}
+			const older = await record('restrict', 'closed')
+			const newer = await record('open', 'open')
+			await clock.advance(LEASE_TTL_MS + 1)
+			const outcome = await startRecovery(operationDeps, { ...TARGET, operationId: newer, resolution: 'resume', actor: 'user:ops' })
+			expect(outcome).toMatchObject({ result: 'succeeded', operation: { kind: 'recovery', state: 'succeeded', target_mode: 'open' } })
+			expect(await b.repositories.dataOperations.get(newer)).toMatchObject({ state: 'succeeded' })
+			expect(await b.repositories.dataOperations.get(older)).toMatchObject({ state: 'failed', error_code: 'recovered_open' })
+			object.sent.length = 0
+			expect(await advanceDataOperation(operationDeps, older)).toEqual({ kind: 'refused', reason: 'superseded' })
+			expect(object.sent).toEqual([])
+			expect(object.published?.mode).toBe('open')
+			expect(await recordedMaintenance(b, TARGET)).toBe('open')
+		})
+
 		test('after a restart an operation resumes from its recorded step, not from the start', async () => {
 			const { b, object, deps } = await open()
 			const stuck = await stuckReadOnly(deps(), object)

@@ -244,7 +244,7 @@ const compiledReach = (artifact: ContractArtifact): CompiledReach => {
  * not accepted, nor an interpolated label a pattern does not cover) and, where a cron job declares `egress: 'public'`,
  * when public egress would refuse it: another scheme, or a host its URL alone refuses (an IP address, a local or
  * internal name, a port). A prefix that ends inside the host is then the runtime's to judge. Every one stands when the
- * contract does not compile. A `ctx.url` stands when the contract compiles and names no such procedure. The runtime
+ * contract does not compile even without its tables. A `ctx.url` stands when it compiles and names no such procedure. The runtime
  * guard on `fetch` still checks the site that runs.
  */
 const contractDependentFindings = (dependent: ContractDependent, reach: CompiledReach | null): Finding[] => [
@@ -381,7 +381,9 @@ export const checkApplication = async (input: CheckInput): Promise<Finding[]> =>
 	const read = contract !== undefined && literal.length === 0 && contractRead.length === 0 ? readContractModule(graph) : undefined
 	const declaredTables = tables !== undefined && literal.length === 0 ? readTablesValue(graph, tables, new ReaderProblems()) : null
 	const artifact = read?.ok === true ? compiledArtifact(read.contract, declaredTables) : null
-	findings.push(...contractDependentFindings(dependent, artifact === null ? null : compiledReach(artifact)))
+	// Procedures and origins are the contract's own: one refused only against its tables still declares them.
+	const reached = artifact ?? (read?.ok === true && declaredTables !== null ? compiledArtifact(read.contract, null) : null)
+	findings.push(...contractDependentFindings(dependent, reached === null ? null : compiledReach(reached)))
 	const dialect = target.dialect
 	if (artifact !== null) {
 		findings.push(...checkMigrationClassification(tree.files, artifact.app, declaredTables === null ? [] : accessTables(declaredTables), dialect))

@@ -60,8 +60,20 @@ export { type CredentialGrantRow, CredentialRepository, type CredentialRow, type
 export { DeviceAuthorizationRepository, type DeviceAuthorizationRow, type DeviceReceiptRow } from './repositories/device'
 export { type EmailSignInAttemptRow, type EmailSignInProof, EmailSignInRepository, type NewEmailSignInAttempt } from './repositories/email-sign-in'
 export { type GitHubAccountLinkRefusal, GitHubAccountRepository, type GitHubAccountRow } from './repositories/github-accounts'
-export { type CreateGrantRequestInput, GrantRequestRepository, type GrantRequestRow } from './repositories/grant-requests'
-export { type DelegatedAuthority, ExternalGrantError, GrantRepository, type GrantRow, type GrantSetRead } from './repositories/grants'
+export {
+	type CreateGrantRequestInput,
+	GrantRequestRepository,
+	type GrantRequestRow,
+	type LabelledGrantRequestRow,
+} from './repositories/grant-requests'
+export {
+	type DelegatedAuthority,
+	ExternalGrantError,
+	GrantRepository,
+	type GrantRow,
+	type GrantSetRead,
+	type ListedGrantRow,
+} from './repositories/grants'
 export { type AuthCodeRow, HandoffRepository } from './repositories/handoff'
 export {
 	type DelegationGrantRow,
@@ -79,6 +91,7 @@ export { type AuthorityRepositories, MintReadRepository, MintSnapshot, prefetche
 export { type OAuthCodeRow, type OAuthGrantRow, type OAuthRefreshTokenRow, OAuthRepository } from './repositories/oauth'
 export {
 	type AuthoringClientWrite,
+	type ExternalAppDetails,
 	ExternalAppResourceTaken,
 	type ExternalAppRevocation,
 	type ExternalAppRow,
@@ -148,9 +161,10 @@ export interface IamRepositories {
 /**
  * The portable repository bundle. A composition root may replace one complete capability. `dialect` picks how a
  * guarded change writes its record (`AuditWriter`), whether a mint prefetches its reads (`MintReadRepository`) and which
- * rows a write locks; everything else is the same SQL on both engines. On D1 `mintToken` and `mintFromKey` read through
- * `MintReadRepository`'s own SQL, so a replaced principals, grants, credentials, sessions, workloads, terminals or
- * app-schema capability is not consulted for what that batch carries: a root that replaces one replaces `mintReads` too.
+ * rows a write locks; everything else is the same SQL on both engines. On D1 `mintToken`, `mintFromKey`, `resolveAdmin`,
+ * `principals.get` and `appPeople.*` read through `MintReadRepository`'s own SQL, so a replaced principals, grants,
+ * credentials, sessions, workloads, terminals, OAuth or app-schema capability is not consulted for what that batch
+ * carries: a root that replaces one replaces `mintReads` too.
  */
 export function createIamRepositories(
 	db: SqlDatabase,

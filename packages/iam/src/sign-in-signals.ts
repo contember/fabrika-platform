@@ -19,6 +19,8 @@ export const COUNTED_LOGIN_REFUSALS: Readonly<Record<LoginRefusal, 'account' | '
 	handoff_refused: null,
 	login_cross_origin: null,
 	oidc_invalid_state: null,
+	oidc_provider_refused: null,
+	oidc_provider_unavailable: null,
 	oidc_code_exchange_failed: null,
 	oidc_invalid_id_token: null,
 	oidc_claim_mismatch: null,

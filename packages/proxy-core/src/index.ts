@@ -51,6 +51,7 @@ export { admitsAgent, AGENT_METADATA_PATH, agentResourceOf, findOAuthMetadata, O
 export { errorAnswer, errorPage, FETCH_MODE_HEADER, isPageNavigation, PAGE_CONTENT_TYPE, pageResponse, renderPage } from './pages'
 export type { ErrorPageStatus, PageAction, PageContent } from './pages'
 export { REVOCATION_FEED_INTERVAL_SECONDS, RevocationFeed } from './revocations'
+export { SERVER_TIMING_HEADER, serverTiming, type ServerTimingMetric } from './server-timing'
 export { createVerifyService } from './service'
 export type { VerifyService, VerifyServiceConfig } from './service'
 export { TokenVerifier } from './verifier'

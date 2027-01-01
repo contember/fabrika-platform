@@ -3,11 +3,11 @@
 // page has boxes of its own, where a person may leave one out.
 
 import { type ConsentRule, parseJsonStringArray, type PermissionEntry } from '@fabrika/auth-core'
+import type { AuthorityRepositories } from './db'
 import { escapeHtml } from './html'
 import type { AppActionRow } from './repositories/app-schema'
 import type { OAuthGrantRow, StoredConsent } from './repositories/oauth'
 import { hashToken } from './secret'
-import type { Services } from './services'
 
 export const ASKS_BY_NAME = 'The application asks you to allow these one by one'
 
@@ -49,7 +49,7 @@ export function consentRuleFor(rule: ConsentRule, named: readonly string[], with
  * The scopes of the grant say neither, because the installation's configuration decides which actions they name today.
  */
 export async function grantConsentRule(
-	services: Services,
+	services: { readonly repositories: Pick<AuthorityRepositories, 'appSchema'> },
 	grant: Pick<OAuthGrantRow, 'app' | 'named_actions' | 'withheld_actions'>,
 ): Promise<ConsentRule> {
 	const rule = await services.repositories.appSchema.getConsentRule(grant.app)

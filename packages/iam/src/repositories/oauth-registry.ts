@@ -1,6 +1,6 @@
 import type { OAuthClientProvider, OAuthIdentityRole } from '@fabrika/iam-contract'
 import type { SqlDatabase, SqlStatement } from '@fabrika/platform'
-import type { AppSchemaRepository, RoleRow } from './app-schema'
+import type { AppPresentationRow, AppSchemaRepository, RoleRow } from './app-schema'
 import { type AuditEventInput, AuditWriter, type SqlChange } from './audit'
 import { unixNow } from './sql'
 
@@ -65,6 +65,21 @@ export interface RegistryClientLookup {
 	roles: RoleRow[]
 }
 
+/** An external application with everything its registration says. */
+export interface ExternalAppDetails {
+	row: ExternalAppRow
+	roles: RoleRow[]
+	presentation: AppPresentationRow | null
+	clients: OAuthClientRow[]
+}
+
+/** A row of the batch behind `listExternalAppDetails`, tagged with the statement it came from. */
+type ExternalAppPart =
+	| (ExternalAppRow & { part: 'app' })
+	| (RoleRow & { part: 'role' })
+	| (AppPresentationRow & { part: 'presentation' })
+	| (OAuthClientRow & { part: 'client' })
+
 /** An MCP authoring client as a write stores it. */
 export type AuthoringClientWrite = OAuthClientWrite & { label: OAuthClientProvider }
 
@@ -102,10 +117,6 @@ export class OAuthRegistryRepository {
 		return (await this.db.prepare('SELECT * FROM oauth_clients ORDER BY client_id').all<OAuthClientRow>()).results
 	}
 
-	async clientsOf(app: string): Promise<OAuthClientRow[]> {
-		return (await this.db.prepare('SELECT * FROM oauth_clients WHERE external_app = ? ORDER BY client_id').bind(app).all<OAuthClientRow>()).results
-	}
-
 	async externalApp(app: string): Promise<ExternalAppRow | null> {
 		return this.db.prepare('SELECT * FROM external_apps WHERE app = ?').bind(app).first<ExternalAppRow>()
 	}
@@ -114,8 +125,24 @@ export class OAuthRegistryRepository {
 		return this.db.prepare('SELECT * FROM external_apps WHERE resource = ?').bind(resource).first<ExternalAppRow>()
 	}
 
-	async listExternalApps(): Promise<ExternalAppRow[]> {
-		return (await this.db.prepare('SELECT * FROM external_apps ORDER BY app').all<ExternalAppRow>()).results
+	/** The external application `app`, or every one (null), each with its roles, name and clients: one batch. */
+	async listExternalAppDetails(app: string | null): Promise<ExternalAppDetails[]> {
+		const named = app === null ? '' : ' WHERE app = ?'
+		const ofApps = `IN (SELECT app FROM external_apps${named})`
+		const statement = (sql: string): SqlStatement => this.db.prepare(sql).bind(...(app === null ? [] : [app]))
+		const results = await this.db.batch<ExternalAppPart>([
+			statement(`SELECT 'app' AS part, e.* FROM external_apps e${named} ORDER BY e.app`),
+			statement(`SELECT 'role' AS part, r.* FROM roles r WHERE r.app ${ofApps} AND r.origin = 'app' ORDER BY r.role_key`),
+			statement(`SELECT 'presentation' AS part, p.* FROM app_presentation p WHERE p.app ${ofApps}`),
+			statement(`SELECT 'client' AS part, c.* FROM oauth_clients c WHERE c.external_app ${ofApps} ORDER BY c.client_id`),
+		])
+		const parts = results.flatMap((result) => result.results)
+		return parts.filter((part) => part.part === 'app').map((row) => ({
+			row,
+			roles: parts.filter((part) => part.part === 'role').filter((role) => role.app === row.app),
+			presentation: parts.filter((part) => part.part === 'presentation').find((presentation) => presentation.app === row.app) ?? null,
+			clients: parts.filter((part) => part.part === 'client').filter((client) => client.external_app === row.app),
+		}))
 	}
 
 	/**

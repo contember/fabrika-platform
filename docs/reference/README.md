@@ -32,8 +32,8 @@ behaviour.
   Nothing on it is verified against a subscription yet; the first live installation settles it.
 - [`gcp-platform.md`](gcp-platform.md): what the Google Cloud provider (under construction) assumes of Google Cloud, what
   never ran there, and what the first installation must check, the isolation of a build first.
-- [`installing-on-zerops.md`](installing-on-zerops.md) — the operator's procedure from an empty
-  Zerops account to a serving application: prerequisites, the command order, and a check per step.
+- [`installing-on-zerops.md`](installing-on-zerops.md): how install and deploy work inside. The
+  operator's own procedure is [the guide the CLI prints](../../packages/provider-zerops/src/installation/guide.md).
 - [`application-runtime.md`](application-runtime.md) — the `@fabrika/app` serving
   surfaces (the staged kit and `serve`, `serveService`), typed RPC, and authorization boundary.
 - [`application-architecture.md`](application-architecture.md) — where an application's code goes: the layers, the

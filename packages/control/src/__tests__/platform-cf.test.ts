@@ -23,6 +23,7 @@ import {
 	recoverRunOnRunner,
 	startRunOnRunner,
 	type WorkerBindings,
+	workerRunDocumentCache,
 } from '../platform-cf'
 import { buildRunDeps } from '../services'
 import { createHarness } from './helpers/harness'
@@ -106,6 +107,25 @@ function relayBindings() {
 		},
 	}
 }
+
+describe("the Cloudflare composition's console files", () => {
+	test('a missing hashed file is an uncached 404, and a page gets the document', async () => {
+		const bindings = {
+			...workerBindings(createHarness()),
+			ASSETS: {
+				fetch: (input: RequestInfo | URL) =>
+					Promise.resolve(new URL(new Request(input).url).pathname === '/' ? new Response('document') : new Response(null, { status: 404 })),
+				connect: (): never => {
+					throw new Error('unexpected binding access')
+				},
+			},
+		}
+		const { ASSETS } = controlEnv(bindings, () => {})
+		const missing = await ASSETS.fetch(new Request('https://console.test/assets/gone.js'))
+		expect([missing.status, missing.headers.get('cache-control')]).toEqual([404, 'no-store'])
+		expect(await (await ASSETS.fetch(new Request('https://console.test/apps/notes'))).text()).toBe('document')
+	})
+})
 
 describe("the Cloudflare composition's mail transport", () => {
 	test('runs the relay only with both its queue and its content bucket', () => {
@@ -288,6 +308,32 @@ describe("the installation's deploy settings", () => {
 })
 
 describe('the data jurisdiction the deploy baked in', () => {
+	test("keeps a run's documents out of the data center's cache, which no jurisdiction holds", async () => {
+		const opened: string[] = []
+		const storage = {
+			open: (name: string) => {
+				opened.push(name)
+				return Promise.resolve({ match: () => Promise.resolve(undefined), put: () => Promise.resolve() })
+			},
+		}
+		const bindings = { FABRIKA_CONTROL_VAULT_KEY: 'vault-key' }
+		const use = async (cache: ReturnType<typeof workerRunDocumentCache>, hex: string): Promise<void> => {
+			await cache.get(hex)
+			await cache.put(hex, 'text')
+		}
+		await use(workerRunDocumentCache(bindings, () => {}, storage, '{"jurisdiction":"eu"}'), 'stated')
+		Object.defineProperty(globalThis, '__FABRIKA_DATA_JURISDICTION__', { value: '{"jurisdiction":"eu"}', configurable: true })
+		try {
+			await use(workerRunDocumentCache(bindings, () => {}, storage), 'baked in')
+		} finally {
+			Reflect.deleteProperty(globalThis, '__FABRIKA_DATA_JURISDICTION__')
+		}
+		await use(workerRunDocumentCache({}, () => {}, storage, undefined), 'without a vault key')
+		expect(opened).toEqual([])
+		await use(workerRunDocumentCache(bindings, () => {}, storage, undefined), 'unstated')
+		expect(opened).toEqual(['fabrika-run-documents', 'fabrika-run-documents'])
+	})
+
 	test('reaches the provider with its exceptions; none is a Control that never heard of one, and null an ended one', () => {
 		const harness = createHarness()
 		try {

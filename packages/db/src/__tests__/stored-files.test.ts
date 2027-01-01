@@ -452,6 +452,7 @@ describeDb('the sweep', () => {
 		expect(await files.dueDeletions(10, cutoff(end + 1))).toEqual([key])
 		expect(await files.claimDeletion(key, cutoff(end - 1))).toBe(false)
 		expect(await files.claimDeletion(key, cutoff(end))).toBe(true)
+		expect(await files.claimDeletion(key, cutoff(end))).toBe(false)
 		expect(await due(10, 0)).toEqual([])
 	})
 
@@ -471,18 +472,6 @@ describeDb('the sweep', () => {
 		}
 		expect(await files.dueDeletions(10, row.recorded_at)).toEqual([key])
 		expect(await files.claimDeletion(key, row.recorded_at)).toBe(true)
-	})
-
-	test('a cancelled tombstone is never due nor claimed, and the others stay queued', async () => {
-		const cancelled = await removed()
-		const other = await removed()
-		await backdateDeletion(cancelled, 31)
-		await backdateDeletion(other, 31)
-		expect(await files.cancelDeletions([cancelled, `attachments/${Bun.randomUUIDv7()}`])).toBe(1)
-		expect(await files.cancelDeletions([])).toBe(0)
-		expect(await due(10, RETENTION)).toEqual([other])
-		expect(await files.claimDeletion(cancelled, new Date())).toBe(false)
-		expect(await due(10, 0)).toEqual([other])
 	})
 
 	test('a key queued again does not fail and restarts its window', async () => {

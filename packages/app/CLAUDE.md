@@ -1290,8 +1290,7 @@ vocabulary (`packages/db/CLAUDE.md`).
   deletion record is a tombstone, and the object goes only once its key was queued longer than `fileRetentionMs`
   (`boot`'s option: zero on Bun; on Cloudflare the object reads `FABRIKA_FILE_RETENTION_DAYS` at boot with
   `parseFileRetentionDays`, absent the default 60, out of bounds a `BootError`), claimed before the delete.
-  `cancelDeletions` takes keys out of the queue; no flow calls it. A file kind named `__fabrika`
-  or starting with it is refused: the framework keeps its own objects under that prefix. Its name and schedule are in `files/job-names.ts`, which `contractRecipe` schedules: platform protocol, so change them only additively (ADR-0062).
+  A file kind named `__fabrika` or starting with it is refused: the framework keeps its own objects under that prefix. Its name and schedule are in `files/job-names.ts`, which `contractRecipe` schedules: platform protocol, so change them only additively (ADR-0062).
   `serveContract` opens the object storage from `FABRIKA_APP_STORAGE_*` (all or none). Never return a storage URL or
   presign one.
 - **Only a completed clean verdict promotes a file** (`scan.ts`). A file of a `scan: true` kind is

@@ -1,67 +1,35 @@
 // On D1 a mint reads the database in ONE call: every read its decision needs travels in one batch, one round trip where
 // reads one after another cost one each (`MintReadRepository`). Each case also pins the mint's outcome, so a batch that
-// answered the wrong rows fails here too. The suite runs on SQLite, which stands in for D1, and, when
+// answered the wrong rows fails here too. The admission of an administrator's token (`resolveAdmin`) reads the same way,
+// and is held to the answer of reads made one after another. The suite runs on SQLite, which stands in for D1, and, when
 // FABRIKA_TEST_POSTGRES_URL is set, on Postgres, where a mint sends no batch and reads as it goes.
 
 import { type AppSchema, parseAccessClaims, type Scope } from '@fabrika/auth-core'
-import { type SqlDatabase, type SqlQueryResult, type SqlRunResult, type SqlStatement, uuidv7 } from '@fabrika/platform'
+import { IAM_APP_ID } from '@fabrika/iam-contract'
+import { type SqlDatabase, uuidv7 } from '@fabrika/platform'
+import { RoundTripDatabase } from '@fabrika/platform/testing'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { decodeJwt } from 'jose'
+import { type AdminResolution, resolveAdmin } from '../admin/router'
 import { createIamRepositories, MintReadRepository, MintSnapshot, type SqlDialect } from '../db'
 import { issueLink } from '../membership'
 import { randomToken } from '../oidc'
 import { hashToken } from '../secret'
 import { mintFromKey, mintToken } from '../tokens'
-import { CONSOLE_APP, createHarness, TEST_SIGNING_ENV, TestSqlDatabase } from './helpers/harness'
-import { APP, CALLER_ENV, membershipFixture, NOTES_SCHEMA } from './helpers/membership'
+import {
+	adminTokenFor,
+	type AdminTokenOptions,
+	CONSOLE_APP,
+	createHarness,
+	makeServicesFor,
+	TEST_SIGNING_ENV,
+	TestSqlDatabase,
+} from './helpers/harness'
+import { APP, CALLER_ENV, membershipFixture, NOTES_SCHEMA, ORIGIN } from './helpers/membership'
 import { createPostgres, hasPostgres, type PostgresFixture, skipReason } from './helpers/postgres'
 
 if (!hasPostgres) {
 	console.warn(`mint-reads.test.ts: the Postgres half ${skipReason}`)
-}
-
-/** Counts every call that reaches the database, a statement run alone or a batch, and the batches among them. */
-class RecordingDatabase implements SqlDatabase {
-	calls = 0
-	batches = 0
-
-	constructor(private readonly inner: SqlDatabase) {}
-
-	prepare(sql: string): SqlStatement {
-		return new RecordingStatement(this, this.inner.prepare(sql))
-	}
-
-	batch<T = Record<string, unknown>>(statements: SqlStatement[]): Promise<SqlQueryResult<T>[]> {
-		this.calls += 1
-		this.batches += 1
-		return this.inner.batch<T>(statements.map((statement) => {
-			if (!(statement instanceof RecordingStatement)) throw new Error('a statement of another database')
-			return statement.inner
-		}))
-	}
-}
-
-class RecordingStatement implements SqlStatement {
-	constructor(private readonly db: RecordingDatabase, readonly inner: SqlStatement) {}
-
-	bind(...values: unknown[]): SqlStatement {
-		return new RecordingStatement(this.db, this.inner.bind(...values))
-	}
-
-	first<T = Record<string, unknown>>(): Promise<T | null> {
-		this.db.calls += 1
-		return this.inner.first<T>()
-	}
-
-	all<T = Record<string, unknown>>(): Promise<SqlQueryResult<T>> {
-		this.db.calls += 1
-		return this.inner.all<T>()
-	}
-
-	run(): Promise<SqlRunResult> {
-		this.db.calls += 1
-		return this.inner.run()
-	}
 }
 
 const SCHEMA: AppSchema = {
@@ -78,7 +46,7 @@ function now(): number {
 function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect }): void {
 	async function world() {
 		const { db, dialect } = backend()
-		const recording = new RecordingDatabase(db)
+		const recording = new RoundTripDatabase(db)
 		const repositories = createIamRepositories(recording, {}, dialect)
 		const f = await membershipFixture(repositories)
 		const reconciled = await f.putSchema(SCHEMA)
@@ -114,10 +82,8 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 		}
 		/** What `work` answers, and the database calls it made. */
 		const counted = async <T>(work: () => Promise<T>): Promise<{ value: T; calls: number; batches: number }> => {
-			recording.calls = 0
-			recording.batches = 0
-			const value = await work()
-			return { value, calls: recording.calls, batches: recording.batches }
+			const { value, trips, batches } = await recording.measure(work)
+			return { value, calls: trips, batches }
 		}
 		/** One batch and nothing else on D1; no batch on Postgres, which gains nothing from one. */
 		const expectReads = (counted: { calls: number; batches: number }): void => {
@@ -130,7 +96,7 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 		const fromKey = (value: string, app = APP) => counted(() => mintFromKey(f.services, TEST_SIGNING_ENV, { app, key: value, requestId: uuidv7() }))
 		const fromSession = (value: string, app = APP) =>
 			counted(() => mintToken(f.services, TEST_SIGNING_ENV, { app, session: value, requestId: uuidv7() }))
-		return { f, db, repositories, user, key, session, counted, fromKey, fromSession, expectReads }
+		return { f, db, recording, repositories, user, key, session, counted, fromKey, fromSession, expectReads }
 	}
 
 	function claimsOf(result: { ok: true; token: string } | { ok: false; reason: string }) {
@@ -265,6 +231,11 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 		const minted = await w.fromSession(value)
 		expect(claimsOf(minted.value.result)).toMatchObject({ sub: person, session: true })
 		w.expectReads(minted)
+		// How long the reads took goes to the proxy beside the token, as a whole number, and never into the token.
+		const databaseMs = minted.value.result.ok ? minted.value.result.databaseMs : undefined
+		expect(Number.isInteger(databaseMs)).toBe(true)
+		expect(databaseMs).toBeGreaterThanOrEqual(0)
+		expect(claimsOf(minted.value.result)).not.toHaveProperty('databaseMs')
 
 		await w.repositories.sessions.revokeSessionByHash(await hashToken(value))
 		const refused = await w.fromSession(value)
@@ -359,13 +330,137 @@ function mintReadsSuite(backend: () => { db: SqlDatabase; dialect: SqlDialect })
 		expect(claims?.perms.map((entry) => `${entry.action}:${entry.source}`).sort()).toEqual(['notes.publish:terminal', 'notes.read:grant'])
 		w.expectReads(minted)
 	})
+
+	describe("an administrator's token (`resolveAdmin`)", () => {
+		/** The admission through the batch and, over the same rows, through reads one after another. */
+		async function admission() {
+			const w = await world()
+			const bootstrap = `${uuidv7()}@example.test`
+			const services = makeServicesFor(w.repositories, { environment: 'stage', issuer: ORIGIN, bootstrapAdmins: new Set([bootstrap]) })
+			const oneByOne = { ...services, repositories: { ...w.repositories, mintReads: new MintReadRepository(w.recording, 'postgres') } }
+			const token = (principalId: string, options: AdminTokenOptions = {}) => adminTokenFor(w.repositories, principalId, { issuer: ORIGIN, ...options })
+			const resolve = async (bearer: string) => {
+				const input = { bearer, requestId: uuidv7() }
+				const batched = await w.counted(() => resolveAdmin(services, CALLER_ENV, input))
+				const serial = await w.counted(() => resolveAdmin(oneByOne, CALLER_ENV, input))
+				expect(batched.value).toEqual(serial.value)
+				return { value: batched.value, batched, serial }
+			}
+			return { w, bootstrap, token, resolve }
+		}
+
+		function permissionsOf(resolution: AdminResolution): string[] {
+			if (!resolution.ok) throw new Error(`refused: ${resolution.reason}`)
+			return resolution.admin.permissions.map((entry) => `${entry.action}:${entry.scope?.value ?? '*'}:${entry.source}`).sort()
+		}
+
+		test('every way to hold authority at IAM resolves as reads one after another do, in one D1 call instead of four', async () => {
+			const a = await admission()
+			const { principals, grants, appSchema } = a.w.repositories
+			const auditor = `auditor-${uuidv7()}`
+			await appSchema.upsertRole({ app: IAM_APP_ID, roleKey: auditor, name: 'Auditor', permissions: ['iam.audit.read'], origin: 'custom' })
+
+			const held = await a.w.user(null)
+			await grants.createGrant({ principalId: held, roleKey: auditor, app: IAM_APP_ID })
+			await grants.createGrant({ principalId: held, permissions: ['iam.users.manage'], app: IAM_APP_ID, scopeType: 'app', scopeValue: 'notes' })
+			await grants.createGrant({ principalId: held, permissions: ['iam.expired'], app: IAM_APP_ID, expiresAt: now() - 1 })
+			await grants.createGrant({ principalId: held, permissions: ['notes.read'], app: APP })
+
+			const cases: { principalId: string; expected: string[] }[] = [
+				{ principalId: await a.w.user('admin', null), expected: ['*:*:grant'] },
+				{ principalId: await a.w.user('admin', IAM_APP_ID), expected: ['*:*:grant'] },
+				{ principalId: (await principals.createUser(uuidv7(), a.bootstrap)).id, expected: ['*:*:bootstrap'] },
+				{ principalId: held, expected: ['iam.audit.read:*:grant', 'iam.users.manage:notes:grant'] },
+				{ principalId: await a.w.user('staff'), expected: [] },
+				{ principalId: await a.w.user(null), expected: [] },
+				{ principalId: (await principals.inviteUser(`${uuidv7()}@partner.test`, 'Partner', undefined, 'external')).id, expected: [] },
+			]
+			for (const { principalId, expected } of cases) {
+				const resolved = await a.resolve(await a.token(principalId))
+				expect(permissionsOf(resolved.value)).toEqual(expected)
+				a.w.expectReads(resolved.batched)
+				expect(resolved.serial).toMatchObject({ calls: 4, batches: 0 })
+			}
+		})
+
+		test('IAM marked as a contract application gives exact actions alone, as reads one after another do', async () => {
+			const a = await admission()
+			const { db, repositories } = a.w
+			const administrator = await a.w.user('admin', IAM_APP_ID)
+			const installation = await a.w.user('admin', null)
+			const reader = await a.w.user(null)
+			await repositories.grants.createGrant({ principalId: reader, permissions: ['iam.audit.read', 'iam.users.own', 'iam.*'], app: IAM_APP_ID })
+			// The Postgres half shares one database, so the mark goes away with the test.
+			await db.prepare('INSERT INTO contract_apps (app, created_at) VALUES (?, ?)').bind(IAM_APP_ID, now()).run()
+			await db.prepare("INSERT INTO app_actions (app, action) VALUES (?, 'iam.audit.read')").bind(IAM_APP_ID).run()
+			await db.prepare("INSERT INTO app_actions (app, action, held) VALUES (?, 'iam.users.own', 'relation')").bind(IAM_APP_ID).run()
+			try {
+				const cases: { principalId: string; expected: string[]; serialCalls: number }[] = [
+					{ principalId: administrator, expected: ['iam.audit.read:*:grant'], serialCalls: 6 },
+					{ principalId: installation, expected: [], serialCalls: 5 },
+					{ principalId: reader, expected: ['iam.audit.read:*:grant'], serialCalls: 5 },
+				]
+				for (const { principalId, expected, serialCalls } of cases) {
+					const resolved = await a.resolve(await a.token(principalId))
+					expect(permissionsOf(resolved.value)).toEqual(expected)
+					a.w.expectReads(resolved.batched)
+					expect(resolved.serial).toMatchObject({ calls: serialCalls, batches: 0 })
+				}
+			} finally {
+				await db.prepare("DELETE FROM app_actions WHERE app = ? AND action IN ('iam.audit.read', 'iam.users.own')").bind(IAM_APP_ID).run()
+				await db.prepare('DELETE FROM contract_apps WHERE app = ?').bind(IAM_APP_ID).run()
+			}
+		})
+
+		test('a removed grant and a disabled person count at the next request with the same token', async () => {
+			const a = await admission()
+			const person = await a.w.user(null)
+			const grant = await a.w.repositories.grants.createGrant({ principalId: person, roleKey: 'admin' })
+			const bearer = await a.token(person)
+			expect(permissionsOf((await a.resolve(bearer)).value)).toEqual(['*:*:grant'])
+
+			await a.w.repositories.grants.deleteGrant(grant.id)
+			expect(permissionsOf((await a.resolve(bearer)).value)).toEqual([])
+
+			await a.w.repositories.principals.disablePrincipal(person)
+			const disabled = await a.resolve(bearer)
+			expect(disabled.value).toEqual({ ok: false, status: 403, reason: 'disabled' })
+			a.w.expectReads(disabled.batched)
+		})
+
+		test('a person who no longer exists is refused in one D1 call', async () => {
+			const a = await admission()
+			const person = await a.w.user(null)
+			const bearer = await a.token(person)
+			await a.w.db.prepare('DELETE FROM principals WHERE id = ?').bind(person).run()
+			const gone = await a.resolve(bearer)
+			expect(gone.value).toEqual({ ok: false, status: 401, reason: 'invalid_token' })
+			a.w.expectReads(gone.batched)
+		})
+
+		test('a token that may not administer is refused before anything is read', async () => {
+			const a = await admission()
+			const administrator = await a.w.user('admin', null)
+			const refusals: { bearer: string; status: number; reason: string }[] = [
+				{ bearer: await a.token(administrator, { app: APP }), status: 403, reason: 'not_allowed' },
+				{ bearer: await a.token(administrator, { session: false }), status: 403, reason: 'not_allowed' },
+				{ bearer: await a.token(administrator, { issuer: 'https://elsewhere.example.com' }), status: 401, reason: 'invalid_token' },
+				{ bearer: 'not-a-token', status: 401, reason: 'invalid_token' },
+			]
+			for (const { bearer, status, reason } of refusals) {
+				const refused = await a.resolve(bearer)
+				expect(refused.value).toMatchObject({ ok: false, status, reason })
+				expect(refused.batched.calls).toBe(0)
+			}
+		})
+	})
 }
 
 describe('MintReadRepository on Postgres', () => {
 	// A Postgres batch is its statements one by one, so the prefetch would only add statements there.
 	test('reads the credential or the session alone, and the stored session only for a refusal', async () => {
 		const h = createHarness()
-		const recording = new RecordingDatabase(new TestSqlDatabase(h.sqlite))
+		const recording = new RoundTripDatabase(new TestSqlDatabase(h.sqlite))
 		const reads = new MintReadRepository(recording, 'postgres')
 		const person = await h.repositories.principals.createUser(uuidv7(), `${uuidv7()}@example.test`)
 		const key = `px_${randomToken()}`
@@ -390,12 +485,12 @@ describe('MintReadRepository on Postgres', () => {
 		expect(forKey.snapshot).toEqual(new MintSnapshot())
 		const forSession = await reads.forSession(await hashToken(cookie), APP, crossAppAt)
 		expect([forSession.session?.principal_id, forSession.stored]).toEqual([person.id, null])
-		expect(recording).toMatchObject({ calls: 2, batches: 0 })
+		expect(recording).toMatchObject({ trips: 2, batches: 0 })
 
 		await h.repositories.sessions.revokeSessionByHash(await hashToken(cookie))
 		const refused = await reads.forSession(await hashToken(cookie), APP, crossAppAt)
 		expect([refused.session, refused.stored?.principal_id]).toEqual([null, person.id])
-		expect(recording).toMatchObject({ calls: 4, batches: 0 })
+		expect(recording).toMatchObject({ trips: 4, batches: 0 })
 	})
 })
 

@@ -440,8 +440,9 @@ enforcement:
   composition marks `installation: true`; it may use five forms no application may
   declare (`protocol` and `service` rows, the method `*`, the caller `oauth`, the
   requirement `authenticated`), and its hop keeps `Authorization`, sets no proxy
-  secret and leaves the service's answers untouched. The console, Operations and IAM
-  are each fronted by theirs. Each service's table is a service contract
+  secret and leaves the service's answers untouched, except that the Cloudflare
+  proxy adds `Server-Timing` to the answer of a signed-in person (ADR-0022). The
+  console, Operations and IAM are each fronted by theirs. Each service's table is a service contract
   (`@fabrika/app/service`). `packages/proxy-core/src/__tests__/installation-matrix.test.ts`
   proves that the real installation tables refuse what no service may receive. The
   console's table has an MCP variant; Control reads which one its proxy publishes

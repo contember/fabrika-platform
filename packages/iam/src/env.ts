@@ -58,6 +58,13 @@ export interface Env {
 	 * Anything but a whole number of hours from 1 to 720 fails the boot.
 	 */
 	OIDC_SESSION_HOURS?: string
+	/**
+	 * `true` puts the identity provider first on the sign-in page, with the password form folded under it. Presentation
+	 * only. Deploy var `FABRIKA_IAM_OIDC_FIRST`; `true` with OIDC off fails the boot.
+	 */
+	OIDC_FIRST?: string
+	/** The identity provider's name on its button; unset keeps the generic words. Deploy var `FABRIKA_IAM_OIDC_DISPLAY_NAME`. */
+	OIDC_DISPLAY_NAME?: string
 	/** `local` / `stage` / `prod`. */
 	ENVIRONMENT: string
 	/** Explicit local-only human login bypass. Ignored unless `ENVIRONMENT=local`. */
@@ -105,7 +112,7 @@ export interface Env {
 	 */
 	ISSUER: string
 	/**
-	 * **Secret.** JSON array of ES256 (EC P-256) PRIVATE JWKs. Index 0 is the active signer; all are
+	 * **Secret.** JSON array of PRIVATE JWKs, EC P-256 or RSA (3072 bits or more). Index 0 is the active signer; all are
 	 * published in the JWKS so a rotation key verifies before it signs. Empty locally → an ephemeral
 	 * key is generated per isolate (dev only). Never placed in `vars` — provisioned as a Worker secret
 	 * (uploaded with the Worker's version remote / `.dev.vars` local).

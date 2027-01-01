@@ -1,5 +1,5 @@
 import { unhealthyTelemetry } from '../../lib/health'
-import { deployHistory, OVERVIEW_ISSUE_LIMIT, OVERVIEW_RUN_LIMIT, type OverviewData } from '../../lib/overview'
+import { answered, deployHistory, OVERVIEW_ISSUE_LIMIT, OVERVIEW_RUN_LIMIT, type OverviewData } from '../../lib/overview'
 import { Panel } from './Panel'
 
 const dayLabel = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
@@ -15,7 +15,25 @@ export function Trends({ data }: { data: OverviewData }) {
 	)
 }
 
+function ReadingChart({ label }: { label: string }) {
+	return (
+		<div className="ov-chart" aria-busy="true">
+			<div className="ov-chart-heading">
+				<div>
+					<span className="ov-eyebrow">{label}</span>
+					<div className="ov-chart-number">
+						<span>Reading…</span>
+					</div>
+				</div>
+			</div>
+			<div className="ov-bars" />
+			<div className="ov-axis">&nbsp;</div>
+		</div>
+	)
+}
+
 function DeployChart({ data }: { data: OverviewData }) {
+	if (!answered(data.runs)) return <ReadingChart label="Completed deploys · 14 days" />
 	if (data.runs.data === null) return <p className="ov-empty">Deploy history is unavailable.</p>
 	const { days, limited } = deployHistory(data.runs.data, data.loadedAt)
 	const total = days.reduce((sum, day) => sum + day.ok + day.failed, 0)
@@ -67,6 +85,7 @@ function DeployChart({ data }: { data: OverviewData }) {
 }
 
 function ErrorChart({ data }: { data: OverviewData }) {
+	if (!answered(data.issues, data.health)) return <ReadingChart label="Open-error occurrences · 24h" />
 	if (data.issues.data === null) return <p className="ov-empty">Error history is not readable.</p>
 	// The existing API gives 12 two-hour buckets for open issues, not an all-error 14-day series.
 	const values = Array.from({ length: 12 }, (_, index) => data.issues.data?.items.reduce((sum, issue) => sum + (issue.trend[index] ?? 0), 0) ?? 0)

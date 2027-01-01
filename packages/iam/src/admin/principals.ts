@@ -13,16 +13,17 @@ import {
 } from '@fabrika/iam-contract'
 import { openMailSignIns } from '../auth'
 import { issuedKeysReach } from '../credentials-gate'
-import { type PrincipalRow, principalStatus } from '../db'
+import { prefetchedRepositories, type PrincipalRow, principalStatus } from '../db'
 import { normalizeEmailIdentity } from '../email-identity'
-import { resolvePermissionsAt } from '../resolve'
+import { unixNow } from '../repositories/sql'
+import { type AuthorityServices, reachesCrossAppAuthority, resolvePermissionsAt } from '../resolve'
 import { heldReach } from './api-keys'
-import { listRolesUseCase } from './app-schema'
+import { grantableRoles } from './app-schema'
 import { type AdminContext, adminEvent, fail, requireCredentialsMode } from './context'
 import { emailSignInState, requireEmailSignInFor } from './email-sign-in'
 import { grantAuthorLabels, toGrantDtos } from './grant-support'
 import { cursorOf, normalizeLimit } from './pagination'
-import { canManagePrincipal, managesApp, requireActableTarget, requireInvitableMailbox } from './user-admin'
+import { managesApp, managesPrincipal, requireActableTarget, requireInvitableMailbox } from './user-admin'
 
 function toPrincipalListItem(row: PrincipalRow): PrincipalListItem {
 	return {
@@ -63,15 +64,25 @@ export async function listPrincipalsUseCase(c: AdminContext, input: ListPrincipa
 
 export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInput): Promise<PrincipalDetail> {
 	const id = input.principalId
-	const row = await c.services.repositories.principals.getPrincipalById(id)
+	const { config, repositories } = c.services
+	const passwordEnabled = config.authentication.password.enabled
+	// Read together, whether the principal exists or not; `authority` is one batch on D1 over every application below.
+	const [authority, grants, lastSignIns, latestAction, account] = await Promise.all([
+		repositories.mintReads.forPrincipalEverywhere(id, [c.app, ...config.platformAudiences], (app) => reachesCrossAppAuthority(config, app)),
+		repositories.grants.listGrantsFor([id]),
+		repositories.sessions.lastAppSignIns(id),
+		repositories.passwords.latestAction(id),
+		passwordEnabled ? repositories.passwords.getAccount(id) : null,
+	])
+	const reads: AuthorityServices = { repositories: prefetchedRepositories(authority, repositories), config }
+	const row = await reads.repositories.principals.getPrincipalById(id)
 	if (!row) {
 		return fail(404, 'principal not found')
 	}
-	const grants = await c.services.repositories.grants.listGrants(id)
 
-	const permissions = row.disabled_at === null ? await resolvePermissionsAt(c.services, row, c.app) : []
-	const canManage = await canManagePrincipal(c, row)
-	const lastSignIns = await c.services.repositories.sessions.lastAppSignIns(id)
+	const permissions = row.disabled_at === null ? await resolvePermissionsAt(reads, row, c.app) : []
+	const now = unixNow()
+	const canManage = managesPrincipal(c, row, grants.filter((grant) => grant.expires_at === null || grant.expires_at > now))
 	const apps = new Set([...grants.flatMap((grant) => grant.app === null ? [] : [grant.app]), ...lastSignIns.map((login) => login.app)])
 	if (grants.some((grant) => grant.app === null) || (bootstrapMailbox(c, row) && row.affiliation === 'internal')) {
 		for (const app of c.services.config.platformAudiences) apps.add(app)
@@ -79,14 +90,18 @@ export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInp
 	const access = await Promise.all(
 		[...apps].sort().map(async (app) => ({
 			app,
-			permissions: row.disabled_at === null ? await resolvePermissionsAt(c.services, row, app) : [],
+			permissions: row.disabled_at === null ? await resolvePermissionsAt(reads, row, app) : [],
 			lastSignInAt: lastSignIns.find((login) => login.app === app)?.signed_in_at ?? null,
 		})),
 	)
 	const roles = new Map(
-		await Promise.all([...new Set(grants.map((grant) => grant.app))].map(async (app) => [app, (await listRolesUseCase(c, { app })).items] as const)),
+		await Promise.all(
+			[...new Set(grants.map((grant) => grant.app))].map(async (app) =>
+				[app, grantableRoles(app === null ? [] : await reads.repositories.appSchema.listRoles(app))] as const
+			),
+		),
 	)
-	const authors = await grantAuthorLabels(grants, c.services)
+	const authors = grantAuthorLabels(grants)
 	const grantDetails: PrincipalGrantDto[] = (await toGrantDtos(grants, c.services)).map((grant) => {
 		const role = roles.get(grant.app)?.find((role) => role.key === grant.roleKey)
 		return {
@@ -97,10 +112,7 @@ export async function getPrincipalUseCase(c: AdminContext, input: PrincipalIdInp
 			canManage: (c.administration.kind === 'installation' || row.type === 'user') && managesApp(c.services, c.administration, grant.app),
 		}
 	})
-	const latestAction = await c.services.repositories.passwords.latestAction(id)
-	const passwordAccount = row.type === 'user' && c.services.config.authentication.password.enabled
-		? await c.services.repositories.passwords.getAccount(row.id)
-		: null
+	const passwordAccount = row.type === 'user' ? account : null
 
 	const detail: PrincipalDetail = {
 		...toPrincipalListItem(row),

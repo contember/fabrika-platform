@@ -345,7 +345,7 @@ describe('overview data boundaries', () => {
 		const again = await loadOverview(caller, fetchOverview({}, timed), data.access)
 		expect(timed.filter((call) => call.startsWith('/iam/'))).toEqual([])
 		expect(timed.filter((call) => call.startsWith('/api/'))).not.toEqual([])
-		expect(again.keys).toBe(data.keys)
+		expect(again.access.keys).toBe(data.access.keys)
 
 		const stale: string[] = []
 		await loadOverview(caller, fetchOverview({}, stale), { ...data.access, readAt: Date.now() - OVERVIEW_ACCESS_REFRESH_MS })
@@ -357,7 +357,7 @@ describe('overview data boundaries', () => {
 			caller,
 			fetchOverview({ '/iam/admin/rpc:audit.list': { items: [{ action: 'iam.admin.access' }], nextCursor: 'older' } }),
 		)
-		expect(data.audit.data).toEqual({ items: [], limited: true })
+		expect(data.access.audit.data).toEqual({ items: [], limited: true })
 	})
 
 	test('recent changes resolve audit actors once and open the exact request', async () => {
@@ -436,8 +436,8 @@ describe('overview data boundaries', () => {
 				['principals.get'],
 			),
 		)
-		expect(data.audit.data?.items).toEqual([event])
-		expect(data.auditActors.size).toBe(0)
+		expect(data.access.audit.data?.items).toEqual([event])
+		expect(data.access.auditActors.size).toBe(0)
 		expect(data.apps.data?.items).toEqual([app])
 	})
 })

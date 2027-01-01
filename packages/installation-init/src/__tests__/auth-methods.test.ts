@@ -83,6 +83,28 @@ describe('the claims an installer takes from the environment', () => {
 	})
 })
 
+describe('how the sign-in page offers the provider', () => {
+	const read = (methods: string, env: Record<string, string>) =>
+		readInstallationAuthentication([`--auth-methods=${methods}`, '--oidc-issuer=https://idp.example.com', '--oidc-client-id=id'], {
+			FABRIKA_IAM_OIDC_CLIENT_SECRET: 'secret',
+			...env,
+		}, MAIL)
+
+	test('is taken from the environment, and left out where nothing names it', () => {
+		const client = { issuer: 'https://idp.example.com', clientId: 'id', clientSecret: 'secret' }
+		expect(read('oidc,password', {}).oidc).toEqual(client)
+		expect(read('oidc,password', { FABRIKA_IAM_OIDC_FIRST: 'false' }).oidc).toEqual(client)
+		expect(read('oidc,password', { FABRIKA_IAM_OIDC_FIRST: 'true', FABRIKA_IAM_OIDC_DISPLAY_NAME: 'Microsoft' }).oidc)
+			.toEqual({ ...client, first: true, displayName: 'Microsoft' })
+	})
+
+	test('is refused with the provider first and OIDC off, before anything is written', () => {
+		expect(() => readInstallationAuthentication(['--auth-methods=password'], { FABRIKA_IAM_OIDC_FIRST: 'true' }, MAIL))
+			.toThrow('FABRIKA_IAM_OIDC_FIRST needs OIDC enabled')
+		expect(() => read('oidc', { FABRIKA_IAM_OIDC_DISPLAY_NAME: '<b>' })).toThrow('FABRIKA_IAM_OIDC_DISPLAY_NAME')
+	})
+})
+
 describe('an install over an earlier one that required claims', () => {
 	const claims = '{"hd":"example.com"}'
 	const client = { issuer: 'https://login.example.com', clientId: 'fabrika', clientSecret: 'the-oidc-secret' }

@@ -204,7 +204,8 @@ names none for is asked by the number its subject gives (`Merge pull request #N`
 when that pull request's merge commit is the commit. A pull request's review counts when it is its reviewer's latest
 that sets a state, approves, is not by a bot or by the pull request's author, and its reviewer's GitHub account is
 linked to a person who holds `access.approve` at the coordinates when the deploy runs (IAM's
-`githubAccounts.reviewers`). It approves the plan of the access check that the reviewed commit's check run showed for the
+`githubAccounts.reviewers`). An agent that holds its person's own GitHub token can still submit a review GitHub
+attributes to that person, and no GitHub signal tells the two apart: a team that turns GitHub reviews on accepts that. It approves the plan of the access check that the reviewed commit's check run showed for the
 environment when the review was submitted, and only when that check compared with the snapshot the environment publishes
 now. `pull_request_access_checks` records when GitHub accepted each check's post and when another post on the head
 replaced it (a new baseline, a re-run, an unreadable head), marked before that post goes out. One job at a time posts
@@ -328,6 +329,16 @@ link, mobile-first: who asked (the person and the client), exactly what, against
 wrote escaped and marked as the agent's. The link is a read-only GET; only the page's POST decides. A grant form that
 gets `pending` says the change waits for another administrator.
 
+**The waiting secrets and variables of one environment are approved together**, on
+`<console>/approvals/environments/<app>/<env>` (`*` for the all-environments layer). It is several decisions, not one:
+each ticked request is posted on its own with the digest it showed, and ends on its own. Only the kinds that write a
+value can be ticked, named one by one and never taken from the category, since a token key rotation is `secrets` too. A
+person ticks only what they see whole, and of several requests for one secret or variable only the newest, which the
+request's `target` tells (§8). Each stands open, nothing starts ticked and nothing ticks them all: one press on many
+things must not become one press on things nobody read. A deploy keeps its own page. The link to it appears once every
+ticked request is `executed`, with a warning that names what still waits, because a deploy that publishes puts waiting
+secrets and variables out of date.
+
 ### 6. Who is a non-person
 
 The gate counts as a person only a user principal without OAuth or link claims (`isPerson`) acting in a console
@@ -364,6 +375,8 @@ checks the approver as it does today.
   object list); the state, the decision, the result and an absolute deadline. Rows are never edited: a different
   action is a new request. A secret value is sealed in the vault under the request's own purpose, and the page shows
   its name, length and fingerprint (the first 8 hex characters of its SHA-256), which the agent prints beside the link.
+  A kind that writes or deletes a secret or a variable also answers it as `target` (`{ type, name }`), so two requests
+  for the same one are told apart without reading the description, which is text for people.
 - **The requester's right to ask** is checked when the request is created, from the requester's own token: the action
   itself, or `access.request` at the application for a grant or a key (a key holding it, or the device grant's `request`
   preset), which the agent cannot execute itself.
@@ -544,7 +557,19 @@ deploy IAM before Control, but IAM can still be older than Control: rolled back 
 Such an IAM refuses the `credentials` field as unknown; Control then writes the grant gates without it, logs one line
 per pass, and records nothing, so the pass writes the mode once IAM is upgraded (ADR-0062). After an IAM rollback and
 re-upgrade, a tightening made while IAM was older is missing from IAM, which reads the mode it held before, until the
-next pass writes it. An installation without the provisioning
+next pass writes it: an IAM without the mode answers none, so Control recorded nothing for it, and the pass writes every
+environment again once IAM takes the mode. The window is at most one pass after the upgrade.
+
+IAM does not guard the mode with the revision it was written at, as it guards the `agent-write` gate (ADR-0090 §5).
+That gate came with its stamp, but every release since the mode came writes it without one, so a stamp cannot tell a
+mode a rolled-back IAM left stale from one such a release kept current. A guard would read the current mode as `person`
+after a rollback to such a release, and Control, which recorded that mode as taken, would not write it again: the
+environment would stay at `person` until its next protection change. It would still miss a stale mode on a row such a
+release created, one a migration stamped while a rolled-back IAM was being upgraded, and one whose revision a retried
+protection change reused, so the window would stay open there. Closing it needs Control to write every environment
+again after IAM is upgraded, which nothing tells Control today.
+
+An installation without the provisioning
 key cannot write the mirror, and its IAM keeps reading `person`; an installation with IAM and no Control has the operator
 write it with the provisioning key ([`security-deployment.md`](../reference/security-deployment.md)). From then on, a machine caller's `apiKeys.provision` takes an
 expiry at most 30 days ahead; existing keys keep theirs.

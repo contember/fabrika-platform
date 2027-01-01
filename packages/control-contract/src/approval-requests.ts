@@ -44,6 +44,21 @@ export interface ApprovalRequestDescription {
 	warnings?: ApprovalRequestText[]
 }
 
+/**
+ * The one secret or variable a request writes or deletes at its coordinates, as its kind names it. Two requests with the
+ * same target there replace each other: approving either puts the other out of date. `name` is the agent's text.
+ */
+export interface ApprovalRequestTarget {
+	type: 'secret' | 'variable'
+	name: string
+}
+
+/**
+ * How many waiting requests `approvals.requests.list` answers at most, the newest first: a list this long may leave
+ * older ones out.
+ */
+export const APPROVAL_REQUEST_LIST_LIMIT = 100
+
 /** Who asked: the principal, through which credential, and the person behind it when known. */
 export interface ApprovalRequesterDto {
 	/** The person the credential acts for, or the service principal that holds it. */
@@ -84,6 +99,8 @@ export interface ApprovalRequestDto {
 	 * key it does not know), `description` names the kind and shows the raw input, and the request can only be refused.
 	 */
 	described: boolean
+	/** The secret or variable it writes or deletes; absent for a kind that names none, and where `described` is false. */
+	target?: ApprovalRequestTarget
 	/** `sha256:<hex>` of the canonical input: the decision posts it back, so it decides only what the page showed. */
 	inputDigest: string
 	/** How many people decide it, under the environment's settings now. */

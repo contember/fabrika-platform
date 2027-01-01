@@ -523,14 +523,12 @@ each keeps the `@fabrika/*` release it pins until it raises the pin and deploys
 
 ## Decided, not built
 
-| What                                                                                 | Where it is decided                                                                                        |
-| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| The access diff posted as a GitHub check on a pull request                           | [spec](../specs/access-diff-as-a-github-check.md)                                                          |
-| A release watch window after a deploy, with a manual rollback                        | [spec](../specs/release-watch-window-and-rollback.md)                                                      |
-| Automatic rollback of a suspect release                                              | [backlog 273](../backlog/273-automatic-rollback-of-a-suspect-release.md)                                   |
-| Browser journeys as a stage gate and production checks                               | [backlog 268](../backlog/268-opice-journeys-as-a-stage-gate-and-production-checks.md)                      |
-| Destructive-change rules for application migrations                                  | [backlog 98](../backlog/98-application-migrations-have-no-destructive-change-rules.md)                     |
-| A Cloudflare app that owns its resource names, and a token narrower than the account | [backlog 86](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md)     |
-| A redelivered push webhook that does not create a second run                         | [backlog 204](../backlog/204-a-redelivered-push-webhook-creates-a-second-run.md)                           |
-| An environment's default branch checked like a trigger ref                           | [backlog 297](../backlog/297-control-accepts-any-default-branch.md)                                        |
-| Requests for grants and keys                                                         | [ADR-0083 §8 and its rollout](../decisions/0083-an-environment-chooses-what-waits-for-approval.md#rollout) |
+| What                                                                                 | Where it is decided                                                                                    |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| A release watch window after a deploy, with a manual rollback                        | [spec](../specs/release-watch-window-and-rollback.md)                                                  |
+| Automatic rollback of a suspect release                                              | [backlog 273](../backlog/273-automatic-rollback-of-a-suspect-release.md)                               |
+| Browser journeys as a stage gate and production checks                               | [backlog 268](../backlog/268-opice-journeys-as-a-stage-gate-and-production-checks.md)                  |
+| Destructive-change rules for application migrations                                  | [backlog 98](../backlog/98-application-migrations-have-no-destructive-change-rules.md)                 |
+| A Cloudflare app that owns its resource names, and a token narrower than the account | [backlog 86](../backlog/86-a-cloudflare-deploy-holds-the-account-token-beside-the-repositorys-code.md) |
+| A redelivered push webhook that does not create a second run                         | [backlog 204](../backlog/204-a-redelivered-push-webhook-creates-a-second-run.md)                       |
+| An environment's default branch checked like a trigger ref                           | [backlog 297](../backlog/297-control-accepts-any-default-branch.md)                                    |

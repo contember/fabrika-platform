@@ -128,3 +128,35 @@ describe('url-endpoint', () => {
 		])
 	})
 })
+
+describe('a contract only its tables refuse', () => {
+	const TABLES = 'src/db/tables.ts'
+	/** The fixture with `clicks` naming a file kind the contract does not declare, and `edit` applied to its endpoints. */
+	const refusedByTables = async (edit: (text: string) => string): Promise<Map<RuleId, string[]>> => {
+		const files = readTree(ROOT)
+		const tables = files.get(TABLES) ?? ''
+		const undeclaredKind = tables.replace("insert: ['campaign'],", "insert: ['campaign'],\n\t\tfiles: { campaign: 'receipts' },")
+		expect(undeclaredKind).not.toBe(tables)
+		files.set(TABLES, undeclaredKind)
+		const endpoints = files.get(ENDPOINTS) ?? ''
+		files.set(ENDPOINTS, edit(endpoints))
+		const byRule = new Map<RuleId, string[]>()
+		for (const finding of await checkApplication({ root: '/application', files })) {
+			byRule.set(finding.rule, [...(byRule.get(finding.rule) ?? []), finding.message])
+		}
+		return byRule
+	}
+
+	test('still matches its declared egress and its procedures, beside the refusal', async () => {
+		// The fixture's own link stays beside a misspelled one, so an empty set of procedures would refuse both.
+		const found = await refusedByTables((text) =>
+			calling("'https://api.example.com'", 'https://api.example.com/v1/lists', 'https://other.example.com/x')(text).replace(
+				'await ctx.mail.send({',
+				"const typo = ctx.url('api.mail.unsubscrbe', { query: { t } })\n\t\tawait ctx.mail.send({",
+			)
+		)
+		expect(found.get('contract')).toEqual([expect.stringContaining("names the file kind 'receipts', which the contract does not declare")])
+		expect(found.get('cross-app-fetch')).toEqual([expect.stringContaining("'https://other.example.com/x'")])
+		expect(found.get('url-endpoint')).toEqual([expect.stringContaining("ctx.url names 'api.mail.unsubscrbe'")])
+	})
+})

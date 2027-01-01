@@ -772,7 +772,7 @@ checkpointed lifecycle.
 fabrika platform init --provider=cloudflare <account> --console-host=<host> --operations-host=<host> --iam-host=<host> --auth-methods=<oidc|password|oidc,password[,email]> --email-provider=<none|ahasend|brevo|cloudflare|lettermint|postmark|resend|ses|smartemailing> [--email-from=<address>] [--email-from-name=<name>] [--yes]
 fabrika platform plan --provider=cloudflare (--runner-config=<path> --worker-config=<path> | --component-config=<path>)
 fabrika platform deploy --provider=cloudflare (--runner-config=<path> --worker-config=<path> | --component-config=<path>)
-fabrika platform init --provider=zerops <installation> --tag=<tag> --project-id=<id> [--repo=<owner>/<name>] [--checkout=<dir>] [--yes]
+fabrika platform init --provider=zerops <installation> --repo=<owner>/<name> --tag=<tag> --project-id=<id> [--checkout=<dir>] [--yes]
 fabrika platform plan --provider=zerops
 fabrika platform install --provider=zerops --client-id=<id> --env=<name> [--project-id=<id> | --create-project [--project-name=<name>]] [--email-provider=<none|ahasend|brevo|cloudflare|lettermint|postmark|resend|ses|smartemailing> --email-from=<address> [--email-from-name=<name>]]
 fabrika platform deploy --provider=zerops [options]
@@ -970,6 +970,13 @@ that attribute finds both halves. The proxy records it only for a request it for
 refusal, nor an admitted preflight it answers itself), and the application Worker only from a framework release that
 records it. Each invocation is sampled on its own, the object's too: at a rate `r`, the proxy's and the application's
 halves of one request are both kept about `r²` of the time.
+
+Without traces, the Cloudflare proxy says where one request's time went in `Server-Timing`, which a browser's developer
+tools show on the request (Network, Timing). It carries at most three durations in whole milliseconds, under fixed names:
+`fabrika-auth`, the whole decision at the proxy; `fabrika-db`, the part of it IAM spent reading its database, only when
+IAM was asked for a token (a cached one asks nothing); and `fabrika-app`, the wait for the application's response headers,
+its own start and database included. A Worker's clock moves only across a wait, so CPU time inside one Worker is not
+counted there. Only an answer to a person whose session admitted the request carries them (ADR-0022, "Response headers").
 
 An application Worker's Workers logs are sampled at 0.1 (`DEFAULT_LOG_SAMPLING`) unless its config names a rate of its
 own in `observability.head_sampling_rate` or `observability.logs.head_sampling_rate`; a Worker that authors no

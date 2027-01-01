@@ -20,6 +20,8 @@ const FAILURES: readonly AuthFailure[] = [
 	{ kind: 'login_not_received' },
 	{ kind: 'logout_unavailable' },
 	{ kind: 'oidc_invalid_state' },
+	{ kind: 'oidc_provider_refused' },
+	{ kind: 'oidc_provider_unavailable' },
 	{ kind: 'oidc_exchange_failed' },
 	{ kind: 'oidc_invalid_id_token' },
 	{ kind: 'not_admitted' },
@@ -68,6 +70,7 @@ function rendered(catalog: Catalog): Map<string, string> {
 	for (const from of [null, 'Chrome, Windows']) {
 		for (const minutes of [0, 1, 2, 5, 11]) out.set(`pages.emailSignIn.requested(${from}, ${minutes})`, pages.emailSignIn.requested(from, minutes))
 	}
+	for (const provider of [null, 'Microsoft']) out.set(`pages.signIn.singleSignOn(${provider})`, pages.signIn.singleSignOn(provider))
 	out.set('pages.emailSignIn.endsLoginOf', pages.emailSignIn.endsLoginOf('person@example.test'))
 	out.set('pages.chooseAccount.continueAs', pages.chooseAccount.continueAs('person@example.test'))
 	for (const purpose of ['enrollment', 'reset'] as const) out.set(`pages.setPassword.title(${purpose})`, pages.setPassword.title(purpose))

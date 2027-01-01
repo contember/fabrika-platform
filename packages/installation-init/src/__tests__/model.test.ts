@@ -47,7 +47,14 @@ const installation = (on: boolean): InstallationServiceInput => ({
 	authentication: on
 		? {
 			passwordEnabled: true,
-			oidc: { issuer: 'https://idp.example.com', clientId: 'id', clientSecret: 'secret', requiredClaims: '{"hd":"example.com"}' },
+			oidc: {
+				issuer: 'https://idp.example.com',
+				clientId: 'id',
+				clientSecret: 'secret',
+				requiredClaims: '{"hd":"example.com"}',
+				first: true,
+				displayName: 'Example',
+			},
 			emailSignIn: { audience: 'everyone', sessionDays: 30 },
 		}
 		: { passwordEnabled: true },

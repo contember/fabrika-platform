@@ -39,6 +39,7 @@ import {
 	type OpsFencedAnswer,
 	type OpsInspection,
 	type OpsTransport,
+	startRecovery,
 } from '../data-operations'
 import { type ControlRepositories, createControlRepositories } from '../db'
 import { appScope } from '../iam'
@@ -786,6 +787,40 @@ for (const backend of backends) {
 				expect(await row(w, resumed.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('no operation') })
 				expect(w.object.published?.mode).toBe('closed')
 			})
+			test('an interrupted suspend whose operation a recovery opened past is settled failed, naming what to do', async () => {
+				const w = await world('object')
+				const landed = await ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' })
+				w.object.interruptState = 'after'
+				const decided = await decide(w, landed.id, 'approve')
+				expect(decided.state).toBe('unknown')
+				const operationId = decided.operationId ?? ''
+				const target = { appId: 'notes', env: 'prod', operationId, resolution: 'open', actor: 'user:ops' } as const
+				expect(await startRecovery({ repositories: w.db, lock: w.locks, ops: w.object }, target)).toMatchObject({ result: 'succeeded' })
+				expect(await w.db.dataOperations.get(operationId)).toMatchObject({ state: 'failed', error_code: 'recovered_open' })
+				expect(w.object.published?.mode).toBe('open')
+				expect((await sweep(w)).settled).toBe(1)
+				const settled = await row(w, landed.id)
+				expect(settled.state).toBe('failed')
+				expect(settled.error).toContain('a recovery opened the environment past')
+				expect(settled.error).toContain('suspend again')
+				expect(settled.error).not.toContain('recover it')
+
+				// A suspension that lands after the recovery, before the sweep, is what the advice follows.
+				const again = await ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' })
+				w.object.interruptState = 'after'
+				const retried = await decide(w, again.id, 'approve')
+				const retriedTarget = { ...target, operationId: retried.operationId ?? '' }
+				expect(await startRecovery({ repositories: w.db, lock: w.locks, ops: w.object }, retriedTarget)).toMatchObject({ result: 'succeeded' })
+				const later = await ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' })
+				expect((await decide(w, later.id, 'approve')).state).toBe('executed')
+				expect(w.object.published?.mode).toBe('closed')
+				expect((await sweep(w)).settled).toBe(1)
+				const overtaken = await row(w, again.id)
+				expect(overtaken.state).toBe('failed')
+				expect(overtaken.error).toContain('a later operation now records the object `closed`')
+				expect(overtaken.error).not.toContain('resume')
+			})
+
 			test("on Postgres the request sets the provider's switch, and resume clears it", async () => {
 				const w = await world('switch')
 				const suspended = await ask(w, 'apps.environments.suspend', { appId: 'notes', env: 'prod' })

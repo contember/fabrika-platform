@@ -237,13 +237,14 @@ export const buildControlApplicationWorker = (ctx: ResourceContext, options: Con
 			// The dashboard SPA (built by @fabrika/dashboard, M3b) served for non-API paths.
 			directory: '../dashboard/dist',
 			binding: 'ASSETS',
-			not_found_handling: 'single-page-application',
-			// Every request but a built file reaches the Worker first. Workers Assets would otherwise answer a browser
-			// navigation itself, and its SPA fallback hands `index.html` to every server path a browser opens (the GitHub
-			// manifest handoff, `/builder/connect`, `/healthz`). `controlApp` routes every path by `fabrika.service.ts`, and
-			// its `console` row hands the rest to `ASSETS`, which applies the SPA fallback: the table decides, as on the Bun
-			// process. Vite's hashed bundles under `/assets/` match no other row, so they skip the Worker.
-			run_worker_first: ['/*', '!/assets/*'],
+			// Workers Assets answers only a file that exists, and the Worker every other path: `controlApp` routes it by
+			// `fabrika.service.ts`, and its `console` row gives the SPA's document (`workerConsoleAssets`). The SPA fallback of
+			// Workers Assets would give that document to every server path a browser opens (the GitHub manifest handoff,
+			// `/builder/connect`, `/healthz`), and for a missing file under `/assets/` with the year of caching that
+			// `packages/dashboard/public/_headers` sets there: a browser would keep HTML as that script.
+			not_found_handling: 'none',
+			// The document reaches the Worker at `/` as at every other path. Vite's hashed files skip the Worker.
+			run_worker_first: ['/'],
 		},
 		vars: {
 			...controlEmailVars(isLocal),
