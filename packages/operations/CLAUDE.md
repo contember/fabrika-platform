@@ -64,6 +64,10 @@ holds raw bodies, while SQL indexes every event, source map, and dead event; the
 the Errors page counts it (`issueStatusCounts`), the time from `issues.last_seen`, merged issues included. Change what
 counts as open in both.
 
+On D1 a statement run alone is a round trip, so the health page (`HealthRepository.overview`) and a page of issues
+(`OperatorRepository.issuePage`) each read everything after the source filter in one batch, never once per source or
+check; `operator-reads.test.ts` pins their round trips.
+
 Issue triage uses an optimistic `revision` plus `last_mutation_id`; the guarded
 issue update and its activity insert must stay in one `SqlDatabase.batch`.
 Occurrence transitions are staged on the unapplied occurrence so duplicate
