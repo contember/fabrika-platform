@@ -13,6 +13,8 @@
 //     discriminator is "does this look like a document request": an explicit `text/html` in `Accept`
 //     (every browser navigation) or an extension-less path (curl, deep links). A request for
 //     `/assets/main-abc123.js` has an extension and does not accept HTML, so it 404s.
+//   * CACHING. Under `immutablePrefix` a name changes with its content, so a file is cached for a year and a missing one
+//     is always an uncached 404, never the shell: a browser would otherwise keep HTML as that file for the year.
 
 import type { AssetServer } from '@fabrika/platform'
 import { join, resolve, sep } from 'node:path'
@@ -22,7 +24,12 @@ export interface FileSystemAssetServerOptions {
 	indexFile?: string
 	/** Serve `indexFile` (200) for an unmatched document request. Off = everything unmatched 404s. */
 	spaFallback?: boolean
+	/** The path prefix (`/assets/`) whose files carry a hash of their content in their name. */
+	immutablePrefix?: string
 }
+
+/** `private`: the console's files are behind its sign-in. */
+const IMMUTABLE_CACHE_CONTROL = 'private, max-age=31536000, immutable'
 
 const DEFAULT_INDEX = 'index.html'
 /** A trailing `.ext` on the last path segment — the "this is an asset, not a route" signal. */
@@ -32,11 +39,14 @@ export class FileSystemAssetServer implements AssetServer {
 	private readonly root: string
 	private readonly indexFile: string
 	private readonly spaFallback: boolean
+	/** The directory `immutablePrefix` names, with its trailing separator. */
+	private readonly immutableDir: string | null
 
 	constructor(root: string, options: FileSystemAssetServerOptions = {}) {
 		this.root = resolve(root)
 		this.indexFile = options.indexFile ?? DEFAULT_INDEX
 		this.spaFallback = options.spaFallback ?? true
+		this.immutableDir = options.immutablePrefix === undefined ? null : resolve(this.root, `.${options.immutablePrefix}`) + sep
 	}
 
 	async fetch(request: Request): Promise<Response> {
@@ -49,10 +59,13 @@ export class FileSystemAssetServer implements AssetServer {
 			return new Response('bad request', { status: 400 })
 		}
 
+		// Of the resolved path, as the file is: an encoded `..` leaves the directory.
+		const immutable = this.immutableDir !== null && resolve(this.root, `.${pathname}`).startsWith(this.immutableDir)
 		const file = await this.locate(pathname)
 		if (file !== null) {
-			return serve(file, request.method)
+			return serve(file, request.method, immutable ? { 'cache-control': IMMUTABLE_CACHE_CONTROL } : {})
 		}
+		if (immutable) return new Response('not found', { status: 404, headers: { 'cache-control': 'no-store' } })
 
 		// Unmatched. A navigation gets the SPA shell; a missing asset gets an honest 404.
 		if (this.spaFallback && looksLikeDocument(request, pathname)) {
@@ -80,8 +93,9 @@ export class FileSystemAssetServer implements AssetServer {
 	}
 }
 
-function serve(file: Bun.BunFile, method: string): Response {
+function serve(file: Bun.BunFile, method: string, extra: Readonly<Record<string, string>> = {}): Response {
 	const headers = new Headers({
+		...extra,
 		'content-type': file.type === '' ? 'application/octet-stream' : file.type,
 		'content-length': String(file.size),
 	})

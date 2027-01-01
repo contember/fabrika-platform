@@ -147,6 +147,30 @@ describe('FileSystemAssetServer — SPA fallback', () => {
 	})
 })
 
+describe('FileSystemAssetServer — hashed files', () => {
+	const hashed = () => server({ immutablePrefix: '/assets/' })
+
+	test('a hashed file is cached for a year, and nothing else is', async () => {
+		expect((await hashed().fetch(asset('/assets/main-abc123.js'))).headers.get('cache-control')).toBe('private, max-age=31536000, immutable')
+		for (const path of ['/', '/apps/my-app', '/favicon.svg']) expect((await hashed().fetch(navigate(path))).headers.get('cache-control')).toBeNull()
+	})
+
+	test('a missing hashed file is an uncached 404, also for a navigation, which elsewhere gets the shell', async () => {
+		for (const request of [asset('/assets/main-deadbeef.js'), navigate('/assets/main-deadbeef.js'), navigate('/assets/gone')]) {
+			const response = await hashed().fetch(request)
+			expect(response.status).toBe(404)
+			expect(response.headers.get('cache-control')).toBe('no-store')
+			expect(await response.text()).not.toContain('shell')
+		}
+	})
+
+	test('a path that leaves the directory of hashed files is not cached', async () => {
+		const response = await hashed().fetch(asset('/assets/..%2Findex.html'))
+		expect(await response.text()).toContain('shell')
+		expect(response.headers.get('cache-control')).toBeNull()
+	})
+})
+
 describe('FileSystemAssetServer — path safety', () => {
 	test('a traversal out of the root is refused', async () => {
 		for (const path of ['/../secret.txt', '/assets/../../secret.txt', '/%2e%2e/secret.txt', '/..%2Fsecret.txt']) {

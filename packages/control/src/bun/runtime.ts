@@ -37,6 +37,7 @@ import type { ControlProvider } from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { controlTableSwitch } from '../../fabrika.service'
 import type { McpRoute } from '../app'
+import { HASHED_ASSETS_PREFIX } from '../console-assets'
 import { createControlRepositories } from '../db'
 import { DevSignals } from '../dev/signals'
 import type { Env } from '../env'
@@ -188,7 +189,7 @@ export function createRuntime(
 		DB: db,
 		REPOSITORIES: controlRepositories,
 		// SPA fallback on: the dashboard is client-routed, so `/apps/foo` must serve index.html.
-		ASSETS: new FileSystemAssetServer(config.assetsDir, { spaFallback: true }),
+		ASSETS: new FileSystemAssetServer(config.assetsDir, { spaFallback: true, immutablePrefix: HASHED_ASSETS_PREFIX }),
 		RUN_LOGS: blobStore(source),
 		DEPLOY_QUEUE: queue,
 		WAIT_UNTIL: tasks.waitUntil,

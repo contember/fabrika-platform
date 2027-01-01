@@ -134,9 +134,10 @@ describe('defineApp(control config)', () => {
 		}
 		expect(worker.options.assets?.binding).toBe('ASSETS')
 		expect(worker.options.assets?.directory).toBe('../dashboard/dist')
-		// A list of server paths here would drift from the service table: one it misses (`/builder/connect` did) gets the
-		// SPA. Only the built bundles skip the Worker, and no row of the table may live under them.
-		expect(worker.options.assets?.run_worker_first).toEqual(['/*', '!/assets/*'])
+		// Workers Assets must not answer a path it has no file for: its SPA fallback would win over the service table
+		// (`/builder/connect` did), and give a missing file under `/assets/` the HTML with a year of caching.
+		expect(worker.options.assets?.not_found_handling).toBe('none')
+		expect(worker.options.assets?.run_worker_first).toEqual(['/'])
 		for (const mcp of [false, true]) {
 			for (const endpoint of controlServiceContract({ mcp, cli: mcp }).endpoints) expect(endpoint.path.startsWith('/assets/')).toBe(false)
 		}
