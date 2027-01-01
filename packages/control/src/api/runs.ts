@@ -14,7 +14,7 @@ import {
 import { type BlobStore, type JobQueue, uuidv7 } from '@fabrika/platform'
 import { type ConsoleAdmission, protectedDeployOf } from '../approval/human'
 import { deployRequestOf } from '../approval/request'
-import type { AppEnvRow, ControlRepositories, RunRow } from '../db'
+import type { AppEnvRow, ControlRepositories, ListedRunRow, RunRow } from '../db'
 import { DEV_RUN_NEEDS_WORKSPACE } from '../dev/sandbox-keys'
 import type { CommitSource } from '../github/source/commit-files'
 import { appScope, envScope } from '../iam'
@@ -63,7 +63,7 @@ export function approvalUrl(consoleOrigin: string, runId: string): string {
  * A run as the API answers it. With the console's origin, a run that waits for a decision, or a non-person's request
  * that has not parked yet, carries its approval link (ADR-0050 §4).
  */
-export function toRunDto(row: RunRow, consoleOrigin?: string): RunDto {
+export function toRunDto(row: ListedRunRow, consoleOrigin?: string): RunDto {
 	const undecidedRequest = row.request_json !== null && row.approval_json === null && (row.status === 'pending' || row.status === 'running')
 	const waits = row.status === 'awaiting_approval'
 	return {
