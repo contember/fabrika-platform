@@ -191,9 +191,13 @@ async function resolveAdminGrant(services: Services, signer: Signer, bearer: str
 	if (claims?.oauth === undefined || claims.aud !== resource || claims.oauth.app !== IAM_APP || claims.oauth.clientId !== OAUTH_CLI_CLIENT_ID) {
 		return invalid
 	}
-	const grant = await services.repositories.oauth.grant(claims.oauth.grantId)
+	// Live at every request and after the token's own checks: one batch on D1, and null on Postgres, which reads as it goes.
+	const { grantId } = claims.oauth
+	const batch = await services.repositories.mintReads.forGrant(grantId, IAM_APP, (app) => reachesCrossAppAuthority(services.config, app))
+	const grant = batch === null ? await services.repositories.oauth.grant(grantId) : batch.grant
 	if (grant === null || grant.client_id !== OAUTH_CLI_CLIENT_ID || grant.principal_id !== claims.sub) return invalid
-	const authority = await grantAuthority(services, grant, unixNow(), resource)
+	const reads = batch === null ? services.repositories : prefetchedRepositories(batch.snapshot, services.repositories)
+	const authority = await grantAuthority(services, grant, unixNow(), resource, reads)
 	if (authority === null) return invalid
 	// The grant exists only to administer: one that carries no `iam.admin` reaches no procedure at all.
 	if (!permits(authority.permissions, ADMIN_ACTION)) return { ok: false, status: 403, reason: 'not_allowed' }

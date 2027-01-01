@@ -1,4 +1,4 @@
-import { type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
+import { ID_SET, idSet, type SqlDatabase, type SqlStatement, uuidv7 } from '@fabrika/platform'
 import { z } from 'zod'
 import {
 	DEFAULT_FAILURE_THRESHOLD,
@@ -77,6 +77,25 @@ export interface EnqueuedHealthAlerts {
 	deferredEmail: number
 }
 
+/** What an operator sees of one check: its definition, its state now and its latest observations, the newest first. */
+export interface HealthCheckOverview {
+	check: HealthCheckRow
+	current: CurrentHealthRow | null
+	history: HealthObservationRow[]
+}
+
+export interface SourceHealthOverview {
+	checks: HealthCheckOverview[]
+	telemetryState: HealthState | null
+}
+
+/** A row of the batch behind `overview`, tagged with the statement it came from. */
+type HealthOverviewPart =
+	| (HealthCheckRow & { part: 'check' })
+	| (CurrentHealthDatabaseRow & { part: 'current' })
+	| (HealthObservationDatabaseRow & { part: 'observation' })
+	| { part: 'telemetry'; source_id: string; state: string }
+
 interface ClaimedHealthCheckRow extends HealthCheckRow {
 	claim_token: string
 }
@@ -128,6 +147,43 @@ export abstract class HealthRepository {
 			.bind(sourceId)
 			.all<HealthCheckRow>()
 		return results.map(healthCheckRow)
+	}
+
+	/** The health of each of `sourceIds` with the latest `historyLimit` observations of every check: one batch. */
+	async overview(sourceIds: readonly string[], historyLimit: number): Promise<Map<string, SourceHealthOverview>> {
+		if (sourceIds.length === 0) return new Map()
+		const limit = positiveInteger(historyLimit, 'history limit')
+		const sources = idSet(sourceIds)
+		const ofSources = `IN (SELECT id FROM health_checks WHERE source_id IN (${ID_SET}))`
+		const results = await this.db.batch<HealthOverviewPart>([
+			this.db.prepare(`SELECT 'check' AS part, c.* FROM health_checks c WHERE c.source_id IN (${ID_SET}) ORDER BY c.path, c.id`).bind(sources),
+			this.db.prepare(`SELECT 'current' AS part, h.* FROM current_health h WHERE h.check_id ${ofSources}`).bind(sources),
+			this.db
+				.prepare(`SELECT 'observation' AS part, latest.* FROM (
+						SELECT o.*, ROW_NUMBER() OVER (PARTITION BY o.check_id ORDER BY o.observed_at DESC, o.id DESC) AS position
+						FROM health_observations o WHERE o.check_id ${ofSources}
+					) latest WHERE latest.position <= ? ORDER BY latest.check_id, latest.position`)
+				.bind(sources, limit),
+			this.db.prepare(`SELECT 'telemetry' AS part, t.source_id, t.state FROM current_telemetry_health t WHERE t.source_id IN (${ID_SET})`).bind(sources),
+		])
+		const overviews = new Map(sourceIds.map((id): [string, SourceHealthOverview] => [id, { checks: [], telemetryState: null }]))
+		const checks = new Map<string, HealthCheckOverview>()
+		for (const row of results.flatMap((result) => result.results)) {
+			if (row.part === 'check') {
+				const overview: HealthCheckOverview = { check: healthCheckRow(row), current: null, history: [] }
+				checks.set(row.id, overview)
+				overviews.get(row.source_id)?.checks.push(overview)
+			} else if (row.part === 'telemetry') {
+				const overview = overviews.get(row.source_id)
+				if (overview !== undefined) overview.telemetryState = healthState(row.state)
+			} else {
+				const overview = checks.get(row.check_id)
+				if (overview === undefined) continue
+				if (row.part === 'current') overview.current = currentHealthRow(row)
+				else overview.history.push(healthObservationRow(row))
+			}
+		}
+		return overviews
 	}
 
 	async getCheck(checkId: string): Promise<HealthCheckRow | null> {

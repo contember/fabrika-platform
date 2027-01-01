@@ -33,6 +33,12 @@ export interface GrantRequestRow {
 	decided_at: number | null
 }
 
+/** A request with the labels of its principal and its requester; null for one IAM no longer knows. */
+export interface LabelledGrantRequestRow extends GrantRequestRow {
+	principal_label: string | null
+	requested_by_label: string | null
+}
+
 export interface CreateGrantRequestInput {
 	app: string
 	kind: GrantRequestRow['kind']
@@ -189,12 +195,16 @@ export class GrantRequestRepository {
 		return await this.db.prepare('SELECT * FROM grant_requests WHERE id = ?').bind(id).first<GrantRequestRow>()
 	}
 
-	/** Every request still open at `now`, the oldest first. */
-	async listOpen(now: number): Promise<GrantRequestRow[]> {
+	/** Every request still open at `now`, the oldest first, with the labels of the people it names. */
+	async listOpen(now: number): Promise<LabelledGrantRequestRow[]> {
 		const { results } = await this.db
-			.prepare(`SELECT * FROM grant_requests WHERE status = 'pending' AND expires_at > ? ORDER BY requested_at, id`)
+			.prepare(`SELECT r.*, holder.label AS principal_label, requester.label AS requested_by_label
+				FROM grant_requests r
+				LEFT JOIN principals holder ON holder.id = r.principal_id
+				LEFT JOIN principals requester ON requester.id = r.requested_by
+				WHERE r.status = 'pending' AND r.expires_at > ? ORDER BY r.requested_at, r.id`)
 			.bind(now)
-			.all<GrantRequestRow>()
+			.all<LabelledGrantRequestRow>()
 		return results
 	}
 

@@ -4,7 +4,7 @@ import { ID_SET, idSet, type SqlDatabase, type SqlStatement, uuidv7 } from '@fab
 import { type AuditEventInput, AuditWriter, type AuthLogInput, authLogStatement, guardedInsert, type SqlChange, type SqlGuard } from './audit'
 import { standingAttempt } from './email-sign-in'
 import { endWaitingSignIns, principalLockStatements } from './principals'
-import { queryStatement, type SqlQuery, unixNow } from './sql'
+import { boundKey, queryStatement, type SqlQuery, unixNow } from './sql'
 
 /** The logout row of a session: its principal comes from the session itself. */
 export type LogoutLogInput = Pick<AuthLogInput, 'requestId' | 'app' | 'reason' | 'client'>
@@ -125,14 +125,23 @@ const LOGIN_TIMES = `COALESCE(p.created_at, s.created_at) AS signed_in_at,
 
 /** The read behind `SessionRepository.getActiveSessionByHash`: the session while it is valid at `now`. */
 export function activeSessionQuery(tokenHash: string, now: number): SqlQuery {
+	return activeSessionWhere('s.token_hash = ?', [tokenHash], now)
+}
+
+/** The read behind `SessionRepository.getActiveSessionById`, for the session `id` yields. */
+export function activeSessionByIdQuery(id: SqlQuery, now: number): SqlQuery {
+	return activeSessionWhere(`s.id = (${id.sql})`, id.binds, now)
+}
+
+function activeSessionWhere(named: string, binds: readonly unknown[], now: number): SqlQuery {
 	return {
 		sql: `SELECT s.*, ${LOGIN_TIMES} FROM sessions s
 			LEFT JOIN sessions p ON p.id = s.parent_session_id
 			LEFT JOIN terminals t ON t.principal_id = COALESCE(s.terminal_id, p.terminal_id)
-			WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?
+			WHERE ${named} AND s.revoked_at IS NULL AND s.expires_at > ?
 				AND (s.parent_session_id IS NULL OR (p.revoked_at IS NULL AND p.expires_at > ?))
 				${TERMINAL_ENROLLED}`,
-		binds: [tokenHash, now, now],
+		binds: [...binds, now, now],
 	}
 }
 
@@ -288,16 +297,7 @@ export class SessionRepository {
 	 * the login it was issued against, which it holds by id rather than by a hash it must not store.
 	 */
 	async getActiveSessionById(id: string): Promise<SignedInSessionRow | null> {
-		const now = unixNow()
-		return this.db
-			.prepare(`SELECT s.*, ${LOGIN_TIMES} FROM sessions s
-				LEFT JOIN sessions p ON p.id = s.parent_session_id
-				LEFT JOIN terminals t ON t.principal_id = COALESCE(s.terminal_id, p.terminal_id)
-				WHERE s.id = ? AND s.revoked_at IS NULL AND s.expires_at > ?
-					AND (s.parent_session_id IS NULL OR (p.revoked_at IS NULL AND p.expires_at > ?))
-					${TERMINAL_ENROLLED}`)
-			.bind(id, now, now)
-			.first<SignedInSessionRow>()
+		return queryStatement(this.db, activeSessionByIdQuery(boundKey(id), unixNow())).first<SignedInSessionRow>()
 	}
 
 	/**

@@ -8,7 +8,7 @@ import {
 	type ObjectWriteOptions,
 	type StoredObject,
 } from './ports'
-import type { SqlDatabase } from './sql'
+import type { SqlDatabase, SqlQueryResult, SqlRunResult, SqlStatement } from './sql'
 
 /** The most values D1 binds to one statement. */
 export const D1_MAX_BOUND_VALUES = 100
@@ -126,4 +126,75 @@ export const unusedDatabase: SqlDatabase = {
 	batch() {
 		return Promise.reject(new Error('database access was not expected'))
 	},
+}
+
+/**
+ * Counts what work on `inner` costs on D1, where every call is a round trip: `trips`, the calls, a batch being one;
+ * `batches` among them; and `chain`, how many of them followed one another. Calls made together wait for one turn of the
+ * event loop and count once in the chain.
+ */
+export class RoundTripDatabase implements SqlDatabase {
+	trips = 0
+	batches = 0
+	chain = 0
+	#turn: Promise<void> | null = null
+
+	constructor(private readonly inner: SqlDatabase) {}
+
+	prepare(sql: string): SqlStatement {
+		return new RoundTripStatement(this, this.inner.prepare(sql))
+	}
+
+	async batch<T = Record<string, unknown>>(statements: SqlStatement[]): Promise<SqlQueryResult<T>[]> {
+		this.batches += 1
+		await this.trip()
+		return this.inner.batch<T>(statements.map((statement) => {
+			if (!(statement instanceof RoundTripStatement)) throw new Error('a statement of another database')
+			return statement.inner
+		}))
+	}
+
+	/** What `work` answers, and what it cost. */
+	async measure<T>(work: () => Promise<T>): Promise<{ value: T; trips: number; batches: number; chain: number }> {
+		this.trips = 0
+		this.batches = 0
+		this.chain = 0
+		const value = await work()
+		return { value, trips: this.trips, batches: this.batches, chain: this.chain }
+	}
+
+	trip(): Promise<void> {
+		this.trips += 1
+		this.#turn ??= new Promise((resolve) => {
+			setTimeout(() => {
+				this.#turn = null
+				this.chain += 1
+				resolve()
+			}, 0)
+		})
+		return this.#turn
+	}
+}
+
+class RoundTripStatement implements SqlStatement {
+	constructor(private readonly db: RoundTripDatabase, readonly inner: SqlStatement) {}
+
+	bind(...values: unknown[]): SqlStatement {
+		return new RoundTripStatement(this.db, this.inner.bind(...values))
+	}
+
+	async first<T = Record<string, unknown>>(): Promise<T | null> {
+		await this.db.trip()
+		return this.inner.first<T>()
+	}
+
+	async all<T = Record<string, unknown>>(): Promise<SqlQueryResult<T>> {
+		await this.db.trip()
+		return this.inner.all<T>()
+	}
+
+	async run(): Promise<SqlRunResult> {
+		await this.db.trip()
+		return this.inner.run()
+	}
 }

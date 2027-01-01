@@ -24,7 +24,7 @@ import {
 import { z } from 'zod'
 import { parsePresentation } from '../app-presentation'
 import { normalizeOrigin } from '../handoff'
-import type { AppActionRow, DirectHolds, RelationOnlyRemoval } from '../repositories/app-schema'
+import type { AppActionRow, DirectHolds, RelationOnlyRemoval, RoleRow } from '../repositories/app-schema'
 import type { AuditEventInput } from '../repositories/audit'
 import { BUILTIN_ROLES } from '../roles'
 import { parseStoredPermissions, parseStoredValueList, parseStoredValueSource } from '../stored-permissions'
@@ -34,10 +34,11 @@ import { error, json, readJson } from './http'
 
 /** The app ids a grant can be scoped to — the apps that have registered a vocabulary — with their display names. */
 export async function listAppsUseCase(c: AdminContext): Promise<{ items: AppDto[] }> {
-	const external = new Set((await c.services.repositories.oauthRegistry.listExternalApps()).map((row) => row.app))
-	const items = await Promise.all((await knownApps(c)).map(async (id): Promise<AppDto> => {
-		const { displayName } = parsePresentation(await c.services.repositories.appSchema.getPresentation(id))
-		return { id, displayName, installation: c.services.config.platformAudiences.has(id), externalApplication: external.has(id) }
+	const items = (await c.services.repositories.appSchema.listDirectory()).map((row): AppDto => ({
+		id: row.app,
+		displayName: parsePresentation(row).displayName,
+		installation: c.services.config.platformAudiences.has(row.app),
+		externalApplication: row.external === 1,
 	}))
 	return { items }
 }
@@ -48,21 +49,24 @@ export async function listAppsUseCase(c: AdminContext): Promise<{ items: AppDto[
  * listed. Built-ins win on a key collision so an app cannot shadow the cross-app `admin`.
  */
 export async function listRolesUseCase(c: AdminContext, input: ListRolesInput): Promise<{ items: RoleDto[] }> {
+	// An application IAM does not know has no role row: a row is what makes it known.
+	const app = input.app ?? null
+	return { items: grantableRoles(app === null ? [] : await c.services.repositories.appSchema.listRoles(app)) }
+}
+
+/** The roles of an app's `rows`, then the built-ins. */
+export function grantableRoles(rows: readonly RoleRow[]): RoleDto[] {
 	const items: RoleDto[] = []
-	const appParam = input.app ?? null
-	const app = appParam !== null && (await knownApps(c)).includes(appParam) ? appParam : null
 	const builtinKeys = new Set(Object.keys(BUILTIN_ROLES))
-	if (app !== null) {
-		for (const row of await c.services.repositories.appSchema.listRoles(app)) {
-			if (builtinKeys.has(row.role_key)) {
-				continue // a built-in shadows any same-key DB row in the grantable list
-			}
-			items.push({
-				key: row.role_key,
-				...dbRoleToDef(row),
-				origin: row.origin,
-			})
+	for (const row of rows) {
+		if (builtinKeys.has(row.role_key)) {
+			continue // a built-in shadows any same-key DB row in the grantable list
 		}
+		items.push({
+			key: row.role_key,
+			...dbRoleToDef(row),
+			origin: row.origin,
+		})
 	}
 	for (const [key, role] of Object.entries(BUILTIN_ROLES)) {
 		items.push({
@@ -73,7 +77,7 @@ export async function listRolesUseCase(c: AdminContext, input: ListRolesInput): 
 			origin: 'builtin',
 		})
 	}
-	return { items }
+	return items
 }
 
 /** The 400 message for a refused vocabulary, naming the envelope field or the role at fault. */
@@ -317,24 +321,30 @@ function relationOnlyEvent(c: AdminContext, app: string, hold: RelationOnlyRemov
 
 /** Read the app's scopes, actions, and origin='app' roles into a DTO (no auth gate). */
 async function readAppSchemaDto(c: AdminContext, app: string): Promise<AppSchemaDto> {
-	const scopeRows = await c.services.repositories.appSchema.listAppScopes(app)
-	const actionRows = await c.services.repositories.appSchema.listAppActions(app)
-	const roleRows = await c.services.repositories.appSchema.listRolesByOrigin(app, 'app')
+	const { appSchema } = c.services.repositories
+	const [scopeRows, actionRows, roleRows, mountRows, endpointRows, presentationRow, members, identify] = await Promise.all([
+		appSchema.listAppScopes(app),
+		appSchema.listAppActions(app),
+		appSchema.listRolesByOrigin(app, 'app'),
+		appSchema.listLinkMounts(app),
+		appSchema.listDelegatedEndpoints(app),
+		appSchema.getPresentation(app),
+		appSchema.getAppMembers(app),
+		appSchema.getTerminalIdentifyPath(app),
+	])
 	const roles: Record<string, RoleDef> = {}
 	for (const row of roleRows) {
 		roles[row.role_key] = dbRoleToDef(row)
 	}
 	const links: Record<string, AppLinkMountDef> = {}
-	for (const row of await c.services.repositories.appSchema.listLinkMounts(app)) {
+	for (const row of mountRows) {
 		links[row.mount] = { dimension: row.dimension, grants: parseStoredPermissions(row.grants), issuedBy: row.issued_by, maxDays: row.max_days }
 	}
 	const delegations: Record<string, AppDelegationDef> = {}
-	for (const row of await c.services.repositories.appSchema.listDelegatedEndpoints(app)) {
+	for (const row of endpointRows) {
 		delegations[row.endpoint] = { action: row.action, dimension: row.dimension, purpose: row.purpose }
 	}
-	const presentation = parsePresentation(await c.services.repositories.appSchema.getPresentation(app))
-	const members = await c.services.repositories.appSchema.getAppMembers(app)
-	const identify = await c.services.repositories.appSchema.getTerminalIdentifyPath(app)
+	const presentation = parsePresentation(presentationRow)
 	return {
 		app,
 		scopes: scopeRows.map((r) => ({
