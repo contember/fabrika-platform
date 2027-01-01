@@ -504,6 +504,12 @@ export function RequestDecision({ request, me, now, onDone }: {
 							onCancel={() => setCheck(null)}
 						/>
 					)
+					: request.decideRefusal !== undefined
+					? (
+						<div className="decision-plate-actions">
+							<span className="muted decision-note">You may not decide this request: {request.decideRefusal}</span>
+						</div>
+					)
 					: (
 						<div className="decision-plate-actions">
 							{!request.described

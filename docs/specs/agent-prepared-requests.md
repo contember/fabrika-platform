@@ -169,9 +169,9 @@ The right to ask stays separate from the right to do. Asking for a setup takes `
 id, which a grant can name before the application exists (`request:<app>`). The agent then needs neither the global
 `create` preset, which can delete every application its person may, nor `deploy` and `operate`.
 
-Asking makes Control read a repository. So the requester gets back only the request's id, link and state, and refusals
-that name what it sent itself: never the contract, the access lines or the reason a repository could not be read beyond
-"not readable". One requester keeps at most 100 requests open. A registration asked with only this right is a request
+Asking makes Control read a repository. So the requester gets back what it sent itself, with the request's id, link,
+state and the outcome of each step, and refusals that name only what it sent: never the contract, the access lines, what
+else the installation holds, or why a repository could not be read. One requester keeps at most 100 requests open. A registration asked with only this right is a request
 also where the environment starts unprotected, since the requester may not register anything itself.
 
 ### What an approver may approve

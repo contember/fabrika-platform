@@ -486,12 +486,7 @@ function describeSteps(input: SetupInput, before: SetupBefore | null, result: Se
 						}]),
 						{
 							label: 'What you approve',
-							value: ownText(
-								known?.starting.protected === 1
-									? 'this commit and the access below. The deploy waits for another approval if the commit reads differently when it publishes, or if '
-										+ 'the registration or the protection changed by then'
-									: 'this commit and the access below. The environment is not protected, so a later deploy takes no approval',
-							),
+							value: ownText(approvedByDeploy(known)),
 						},
 					],
 					...(deploy === null ? {} : { access: deploy.changes }),
@@ -501,6 +496,16 @@ function describeSteps(input: SetupInput, before: SetupBefore | null, result: Se
 			}
 		}
 	})
+}
+
+/** What confirming the deploy step covers, and when its run would still ask: only a protected environment holds a run back. */
+function approvedByDeploy(known: z.infer<typeof newRegistration> | null): string {
+	if (known === null) return 'this commit and the access it publishes, which a person who may carry the request out sees here'
+	return known.starting.protected === 1
+		? 'this commit and the access below. The deploy waits for another approval if the commit reads differently when it publishes, or if the '
+			+ 'registration or the protection changed by then, unless a person took the protection off'
+		: 'this commit and the access below. The environment is not protected, so no deploy waits for an approval: this one publishes what the commit '
+			+ 'reads as when it deploys, and so does every later one'
 }
 
 function describeMissing(input: SetupInput, before: SetupBefore | null): ApprovalRequestStep['facts'] {
@@ -591,10 +596,12 @@ export const setupAppKind = requestKind<SetupInput, SetupBefore, SetupAsked>({
 		if (outcome.state === 'unknown') throw new Error('a step of the setup reported no outcome')
 		return outcome
 	},
-	follow: (c, input, execution, before) =>
-		'exists' in before
-			? Promise.resolve({ state: 'failed', error: 'an app with this id already exists' })
-			: walk(input, (step) => observe(c, input, execution, before, step)),
+	follow: async (c, input, execution, before) => {
+		if ('exists' in before) return { state: 'failed', error: 'an app with this id already exists' }
+		// The run is recorded only once every step before it is done, and what those wrote may have changed since.
+		const deployed = input.deploy !== undefined && (await c.repositories.runs.getRun(execution.operationId)) !== null
+		return walk(input, (step) => deployed && step !== 'deploy' ? Promise.resolve({ done: true }) : observe(c, input, execution, before, step))
+	},
 	discard: async (c, input) => {
 		if (input.secrets === undefined) return
 		await (await requireVault(c)).delete(input.secrets.ref)

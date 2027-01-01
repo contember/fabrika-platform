@@ -129,6 +129,7 @@ const requestDto = z.object({
 	state: z.string(),
 	error: z.string().optional(),
 	approveRefusal: z.string().optional(),
+	decideRefusal: z.string().optional(),
 	result: z.unknown().optional(),
 	description: z.object({
 		facts: z.array(fact),
@@ -555,6 +556,21 @@ for (const backend of backends) {
 			expect(requestDto.parse((await approve(w, { id: 'p-bob', console: true, grants: holds }, request)).result).state).toBe('executed')
 		})
 
+		test('the person behind a key that asked, without the right to decide, is offered neither button', async () => {
+			const w = await world()
+			const grants = [{ action: CONTROL_ACTIONS.ACCESS_REQUEST, app: 'notes' }]
+			const created = await call(w, { id: 'p-ada', console: false, grants }, 'approvals.requests.create', { kind: 'setup', input: SETUP })
+			const { id } = z.object({ id: z.string() }).parse(created.result)
+			const shown = await read(w, { id: 'p-ada', console: true, grants }, id)
+			expect(shown.decideRefusal).toContain(CONTROL_ACTIONS.ACCESS_APPROVE)
+			expect(shown.approveRefusal).toBeUndefined()
+			const approves = shown.description.steps.at(-1)?.facts.find(({ label }) => label === 'What you approve')?.value.text
+			expect(approves).toBeDefined()
+			expect(approves).not.toContain('protected')
+			expect(approves).not.toContain('below')
+			expect((await read(w, ADMIN, id)).decideRefusal).toBeUndefined()
+		})
+
 		test('one category the environment refuses to agents refuses the whole, whichever step it judges', async () => {
 			for (const category of ['secrets', 'variables', 'deploy-request', 'registry'] as const) {
 				const w = await world()
@@ -757,8 +773,14 @@ for (const backend of backends) {
 			expect(requestDto.parse((await approve(w, ADMIN, request)).result).state).toBe('unknown')
 			const [runId] = w.queued
 			await deploy(w, runId ?? '')
+			// What an earlier step wrote may have changed by the time the sweep looks; the run proves it was done.
+			expect((await call(w, SECOND_ADMIN, 'vault.set', { appId: 'notes', env: 'prod', name: 'MAIL_KEY', value: 'rotated since' })).status).toBe(200)
+			await w.repositories.registry.updateApp('notes', { workerDir: 'apps/other' })
 			await sweep(w)
-			expect(await read(w, ADMIN, request.id)).toMatchObject({ state: 'executed', result: { runId } })
+			expect(await read(w, ADMIN, request.id)).toMatchObject({
+				state: 'executed',
+				result: { runId, steps: [{ outcome: 'done' }, { outcome: 'done' }, { outcome: 'done' }, { outcome: 'done' }] },
+			})
 		})
 	})
 }

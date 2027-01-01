@@ -233,7 +233,7 @@ row; a refusal or an expiry says so on stderr.
 \`requests get\` reads one approval request: a change an agent or a key asked a person to approve, by the id its
 creation answered. stderr prints the console link while it waits, and why it did not run once it failed, went stale or
 expired. \`--wait\` reads it again until it is refused, expired, executed, failed or stale, and prints its final row;
-once a person decided it, it stops with an error after 15 minutes without an outcome.
+once a person decided it, it stops with an error after 40 minutes without an outcome.
 
 \`--request\` on \`apps secrets put|delete\` and \`apps variables put|delete\` does not make the change: it asks a person
 to approve it. Every other verb refuses it. Control stores the request, inert, and stderr prints the console link the person opens; for a secret it
@@ -2003,9 +2003,10 @@ export const requestHint = (request: ApprovalRequestDto): string | null => {
 
 /**
  * How long `requests get --wait` follows a request once a person decided it. Waiting is bounded by the request's deadline,
- * but an `unknown` outcome lasts until Control settles it, which a Control without the request's kind never does.
+ * but an `unknown` outcome lasts until Control settles it, which a Control without the request's kind never does. Longer than
+ * Control takes to fail a deploy it recorded and never queued: 30 minutes, found by a pass every five.
  */
-const REQUEST_SETTLE_TIMEOUT_MS = 15 * 60_000
+const REQUEST_SETTLE_TIMEOUT_MS = 40 * 60_000
 
 /** A failed read worth repeating: the request never arrived, or Control or a hop before it failed (5xx). */
 const transientFailure = (error: unknown): string | null => {

@@ -526,6 +526,16 @@ async function approverRefusal(
 	}; another person decides it`
 }
 
+/** What the page says to a person who may neither approve nor refuse the request. */
+function decideRefusal(kind: RequestKind | undefined, row: ApprovalRequestRow): string {
+	const right = kind?.approverMayDecide === undefined
+		? `do not hold ${CONTROL_ACTIONS.ACCESS_APPROVE} at ${
+			row.env === ALL_ENVIRONMENTS ? `every protected environment of ${row.app_id}` : `${row.app_id}@${row.env}`
+		}`
+		: 'are not an administrator in IAM of what it changes'
+	return `you ${right}, so another person decides it`
+}
+
 async function requestDeciders(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<RequestDeciders> {
 	const kind = kindsOf(c).get(row.kind)
 	return decidersOf((await requestReachOf(c.repositories.registry, { appId: row.app_id, env: row.env }, kind)) ?? [], categoriesOf(kind, row))
@@ -638,7 +648,8 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 	const delivery = row.state === 'executed' ? await deliveryOf(c, row) : null
 	const raw = full && typeof action !== 'string' ? action.raw() : null
 	const decidesHere = row.state === 'pending' && kind !== undefined && typeof action !== 'string' && isConsolePerson(c.auth, c.admission)
-	const refusal = decidesHere ? await approverRefusal(c, kind, action, row).catch(unlessIamUnreachable) : null
+	const decider = decidesHere ? await mayDecide(c, row).then((may) => ({ may })).catch(unlessIamUnreachable) : false
+	const refusal = decidesHere && decider !== false && decider.may ? await approverRefusal(c, kind, action, row).catch(unlessIamUnreachable) : null
 	const rawShown = raw !== null && isConsolePerson(c.auth, c.admission) && (await mayDecide(c, row).catch(unlessIamUnreachable))
 	return {
 		id: row.id,
@@ -660,6 +671,7 @@ export async function toApprovalRequestDto(c: ApprovalRequestReadContext, row: A
 			? (description ?? undescribed(row, full))
 			: { ...description, facts: [...description.facts, reached] },
 		described: description !== null,
+		...(decider === false || decider.may ? {} : { decideRefusal: decideRefusal(kind, row) }),
 		...(refusal === null || refusal === false ? {} : { approveRefusal: refusal }),
 		...(target === null ? {} : { target }),
 		inputDigest: row.input_digest,

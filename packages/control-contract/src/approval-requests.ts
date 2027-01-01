@@ -115,6 +115,8 @@ export interface ApprovalRequestDto {
 	 * key it does not know), `description` names the kind and shows the raw input, and the request can only be refused.
 	 */
 	described: boolean
+	/** Why the person reading it in the console may neither approve nor refuse it; absent for one who may decide it. */
+	decideRefusal?: string
 	/** Why the person reading it in the console may not approve it, though they may refuse it; absent for one who may. */
 	approveRefusal?: string
 	/** The secret or variable it writes or deletes; absent for a kind that names none, and where `described` is false. */
