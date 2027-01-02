@@ -44,9 +44,10 @@ import {
 } from '../approval/api'
 import { appEnvCategories, appEnvPolicy, type IamGates, storedCategories } from '../approval/categories'
 import { convergeIamGates } from '../approval/iam-mirror'
+import { PACKED_ENCODING } from '../approval/packed-contract'
 import { OWNED_DATABASE_PROTECTED, parseClassification } from '../approval/publish'
 import { MIGRATION_GUIDE } from '../approval/readers'
-import { type AccessSnapshot, approvedSnapshot, parseSnapshot, serializeSnapshot } from '../approval/snapshot'
+import { type AccessSnapshot, approvedSnapshot, parseSnapshot, serializeSnapshot, snapshotDigest, STORED_SNAPSHOT_BYTES } from '../approval/snapshot'
 import { iamPasskeyStepUp } from '../approval/step-up'
 import { LIST_FAILED_CODE } from '../data-operations'
 import type { AppEnvRow, ControlRepositories, RunDocumentCache, RunRow } from '../db'
@@ -2573,6 +2574,47 @@ describe('a large application on D1', () => {
 		expect(w.logs.get(`runs/${edit.runId}/control.ndjson`)).toContain('0001_purge.sql: an applied migration changed')
 		expect(w.deploys).toHaveLength(1)
 	}, 60_000)
+
+	test('a contract that fits its row only packed is approved, compared with the next release and returned to', async () => {
+		const wide = largeContract(1400, 12)
+		const [first] = wide.contract.match(/^\t\tq0_n*: .*\n/m) ?? []
+		if (first === undefined) throw new Error('the large contract has no q0')
+		const w = world({ documents: new MemoryBlobs() })
+		await seed(w)
+		const activeText = async (): Promise<string> => (await w.db.registry.getAppEnv('notes', 'prod'))?.published_snapshot_json ?? ''
+		const digests = async (runId: string) => parseClassification(await w.db.runs.document((await run(w, runId)).classification_json ?? ''))
+
+		// Approval: the approver reads the whole contract, and what they approve is published packed.
+		w.contract = wide.contract
+		w.files = { ...wide.files, ...DELETES_NOTES }
+		const release = await deploy(w, 'prod')
+		expect(release.status).toBe('awaiting_approval')
+		const detail = await getApprovalUseCase(approvals(w, auth()), release.runId)
+		expect(detail.changes.filter((change) => change.rule === 'endpoint.added')).toHaveLength(1401)
+		await approve(w, release.runId)
+		expect((await executeDeploy(deps(w), { runId: release.runId })).status).toBe('succeeded')
+		const text = await activeText()
+		expect(JSON.parse(text).contract.encoding).toBe(PACKED_ENCODING)
+		expect(bytes(text)).toBeLessThan(STORED_SNAPSHOT_BYTES)
+		expect(snapshotDigest(parseSnapshot(text))).toBe((await digests(release.runId)).candidateDigest)
+		expect(w.deploys[0]?.environment.access?.contract.endpoints).toHaveLength(1401)
+
+		// Comparison: the next release changes one procedure, and the diff against the packed baseline names that one.
+		w.contract = wide.contract.replace(first, '')
+		const next = await deploy(w, 'prod')
+		expect(next.status).toBe('succeeded')
+		const compared = await digests(next.runId)
+		expect(compared.baselineDigest).toBe((await digests(release.runId)).candidateDigest)
+		expect(compared.changes.map((change) => change.rule)).toEqual(['endpoint.removed'])
+
+		// Return: the older commit deployed again publishes what it published before, to the digest.
+		w.contract = wide.contract
+		const back = await deploy(w, 'prod')
+		expect(back.status).toBe('succeeded')
+		expect((await digests(back.runId)).candidateDigest).toBe((await digests(release.runId)).candidateDigest)
+		expect(await activeText()).toBe(text)
+		expect(w.deploys.map((input) => input.environment.access?.contract.endpoints.length)).toEqual([1401, 1400, 1401])
+	}, 120_000)
 
 	test('without the objects the same run fails: D1 refuses its row', async () => {
 		const w = world()

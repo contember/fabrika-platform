@@ -15,6 +15,7 @@ import {
 import type { ContractArtifact as ContractArtifact06 } from '@fabrika/auth-core-0.6'
 import type { ContractArtifact as ContractArtifact07 } from '@fabrika/auth-core-0.7'
 import type { ContractArtifact as ContractArtifact08 } from '@fabrika/auth-core-0.8'
+import { isPackedContract, unpackContract } from './packed-contract'
 
 /** An artifact of a format older than this release's, as its own release's reader produced it. */
 export type OlderArtifact = ContractArtifact05
@@ -33,9 +34,11 @@ const isFormat05 = (value: unknown): boolean => typeof value === 'object' && val
 
 /**
  * Parse a stored artifact of any format in the window by its own schema, and upcast it. This release's artifact may be
- * stored in the shared encoding (`serializeSnapshot`), which decodes to the same artifact.
+ * stored in the shared encoding, or packed when that does not fit either (`serializeSnapshot`); each decodes to the same
+ * artifact.
  */
 export function parseStoredArtifact(value: unknown): SnapshotContract {
+	if (isPackedContract(value)) return { contract: parseEncodedArtifact(unpackContract(value)) }
 	if (isEncodedArtifact(value)) return { contract: parseEncodedArtifact(value) }
 	if (isFormat05(value)) return fromOlder(parseContractArtifact05(value))
 	return { contract: parseContractArtifact(value) }

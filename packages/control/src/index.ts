@@ -34,7 +34,8 @@ import {
  * functions the Bun entrypoint calls. This composition root selects Cloudflare once.
  * This file's whole job is to bind `cloudflare:workers` to them, and it is the ONLY file in the
  * package that imports it: the Bun process must never load this module, and it must never load
- * `bun:*`/`node:*`. `src/__tests__/entrypoint-isolation.test.ts` walks both graphs and enforces that.
+ * `bun:*`/`node:*`, except `node:zlib`, which workerd serves too. `src/__tests__/entrypoint-isolation.test.ts` walks both
+ * graphs and enforces that.
  *
  * `controlEnv` is what makes one `Env` serve both: it presents the raw bindings (`this.env`) as the
  * ports everything downstream is written against. Two of the five need no adapter at all.

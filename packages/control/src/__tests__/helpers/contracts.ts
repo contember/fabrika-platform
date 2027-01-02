@@ -70,16 +70,18 @@ export function snapshot05(
 /**
  * A contract of `endpoints` query procedures with 160-character names, each with its own output schema, in modules of
  * 100 schemas (one module may hold 512 KiB). At 1400 the stored snapshot is about 1.4 MB and its classification against
- * the empty baseline about 1.36 MB: together over a D1 row, each within the snapshot's own ceiling.
+ * the empty baseline about 1.36 MB: together over a D1 row, each within the snapshot's own ceiling. Each schema has
+ * `fields` fields of distinct names, which cost their length in every form but the packed one.
  */
-export function largeContract(endpoints: number): { readonly contract: string; readonly files: Record<string, string> } {
+export function largeContract(endpoints: number, fields = 1): { readonly contract: string; readonly files: Record<string, string> } {
 	const perModule = 100
 	const name = (index: number): string => `q${index}_`.padEnd(160, 'n')
 	const files: Record<string, string> = {}
 	for (let module = 0; module * perModule < endpoints; module++) {
 		const schemas = Array.from({ length: Math.min(perModule, endpoints - module * perModule) }, (_, offset) => {
 			const index = module * perModule + offset
-			return `export const S${index} = z.strictObject({ ${`f${index}_`.padEnd(40, 'x')}: z.string() })`
+			const shape = Array.from({ length: fields }, (_, field) => `${`f${index}_${field === 0 ? '' : field}`.padEnd(40, 'x')}: z.string()`)
+			return `export const S${index} = z.strictObject({ ${shape.join(', ')} })`
 		})
 		files[`src/large/s${module}.ts`] = `import { z } from 'zod/v4'\n${schemas.join('\n')}\n`
 	}
