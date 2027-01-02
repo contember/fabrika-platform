@@ -156,7 +156,8 @@ deploy succeeds. The page says this. What IAM does with them, pinned by tests (`
   that version gives their role.
 - A grant an earlier application of the same name left takes effect again when its role comes back, as with any deploy.
   So does a grant of a named policy IAM kept. The page names who holds it, the request binds them, and only who administers the application in IAM approves it. IAM
-  reads at most 500 such grants; with more, the request fails before its first step.
+  reads at most 500 such grants, one of several places counted for each; with more, the request fails before its first
+  step.
 - Where grants of the environment wait for approval (its `grants` mode, kept from an earlier life), the approver's own
   grant would become a second request that they may not approve. Such a request is refused when asked, naming the mode.
 
@@ -176,8 +177,9 @@ changed and removed, in that order, each entry one person by their address. It a
   reaches every application. An end of the approver's own role is not compared. Both are checked before the
   approval is recorded and again before each write.
 - A grant of several places changes only whole, in the console, or goes with everything the person holds.
-- A role that gives more in IAM than the approved contract says, as after a deploy IAM refused, is not given. Only the
-  actions of the role itself are compared, not those it gives through a relation.
+- A role that gives more in IAM than the approved contract says, as after a deploy IAM refused, is not given.
+- Keys and share links a person issued for others hold no more than the person does, so they gain when the person does.
+  The page says where they are, not what each holds.
 - An environment whose grants wait for a second administrator refuses it.
 - Erasing a person stays a person's act.
 

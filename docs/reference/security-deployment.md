@@ -362,7 +362,7 @@ their reason. Beside them, an agent's grant and a key an agent asks for, which I
   account. The request binds each person's account and grants and each role as the approved contract declares it: a change of
   any closes it `stale`. A role IAM holds wider than that contract (a deploy IAM refused, a named policy of the same key) is
   not given. The page warns of an invited or enabled address that `IAM_BOOTSTRAP_ADMINS` makes an installation administrator, and
-  names where keys the enabled person issued for others work again. Each change is made with the approver's console token, and IAM's record
+  says where keys and share links that a person who gains access issued for others gain with them. Each change is made with the approver's console token, and IAM's record
   (`iam.grant.create`, `iam.grant.update`, `iam.grant.revoke`, `iam.principal.invite`, `.enable`, `.disable`, `.promote`) names the request and its requester. The first failure
   stops the rest, and what was done stays. Each finished entry is recorded, so an interrupted execution is settled by that
   record and by reading IAM of the next entry, and nothing is written again. An agent never reads what IAM holds, even one that could carry the change out.

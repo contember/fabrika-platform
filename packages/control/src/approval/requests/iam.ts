@@ -60,13 +60,22 @@ export interface IamPerson {
 export const accountReachSchema = z.object({
 	/** Named an administrator of the installation by its configuration, which holds once the person is internal and enabled. */
 	bootstrap: z.boolean(),
-	/** Where the keys they issued for others act again once they are enabled; null for everywhere. */
+	/** Where the keys they issued for others act, which hold no more than they do; null for everywhere. */
 	issuedKeysAt: z.array(z.string().nullable()),
+	/** The applications of the share links they issued. */
+	issuedLinksAt: z.array(z.string()),
+	/** Whom an invitation may let sign in by e-mail. */
+	emailSignInFor: z.array(z.enum(['internal', 'external'])),
 })
 export type AccountReach = z.infer<typeof accountReachSchema>
 
 /** A role as IAM holds it at an application, which is what a grant of its key gives. */
-export const iamRoleSchema = z.object({ key: z.string(), origin: z.enum(['builtin', 'app', 'custom']), permissions: z.array(z.string()) })
+export const iamRoleSchema = z.object({
+	key: z.string(),
+	origin: z.enum(['builtin', 'app', 'custom']),
+	permissions: z.array(z.string()),
+	via: z.record(z.array(z.string())).optional(),
+})
 export type IamRole = z.infer<typeof iamRoleSchema>
 
 export const grantElsewhereSchema = heldGrantSchema.extend({ app: z.string().nullable() })

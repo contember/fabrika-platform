@@ -157,8 +157,15 @@ export function earlierFacts(earlier: EarlierHolders | undefined, app: string): 
 			),
 		})),
 		...policies,
+		issuedByThem(app),
 	]
 }
+
+/** IAM answers no list of these before the application's schema is there; they hold no more than their issuer does. */
+const issuedByThem = (app: string): ApprovalRequestStep['facts'][number] => ({
+	label: 'Keys and share links',
+	value: ownText(`any that these people issued for others at ${app} in an earlier application of this name act again, as far as their issuer may`),
+})
 
 export const holdsAsAsked = (grant: FirstGrant, held: Pick<HeldGrant, 'scopeValues' | 'expiresAt' | 'valueExpiresAt'>): boolean =>
 	endAt(held, grant.scope ?? null) === (grant.expiresAt ?? null)
@@ -310,6 +317,7 @@ export function accessFacts(grants: readonly FirstGrant[], before: AccessBefore 
 		if (bound === undefined || bound.person === null) continue
 		facts.push(personFact(bound.person, app))
 	}
+	if (before !== null && before.length > 0) facts.push(issuedByThem(app))
 	return [...facts, ...roleFacts((before ?? []).map(({ role }) => role))]
 }
 

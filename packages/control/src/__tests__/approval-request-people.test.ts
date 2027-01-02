@@ -13,7 +13,7 @@ import { z } from 'zod'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
 import { PEOPLE_SCHEMA } from '../../../iam/src/__tests__/helpers/app-people'
 import { adminTokenFor, CONSOLE_APP } from '../../../iam/src/__tests__/helpers/harness'
-import { APP, membershipFixture, ORIGIN as IAM_ORIGIN, type Person } from '../../../iam/src/__tests__/helpers/membership'
+import { APP, membershipFixture, ONBOARDING_SCHEMA, ORIGIN as IAM_ORIGIN, type Person } from '../../../iam/src/__tests__/helpers/membership'
 import { ControlApiError } from '../api/domain'
 import { storedPolicy } from '../approval/categories'
 import {
@@ -149,6 +149,7 @@ for (const backend of iamAndControl) {
 			const sweep = () => sweepApprovalRequests({ repositories: db, lock: locks, iamGrants, provider: fakeControlProvider, now: () => now() + 3600 })
 			return {
 				db,
+				iamGrants,
 				locks,
 				iam,
 				provisioning,
@@ -399,8 +400,20 @@ for (const backend of iamAndControl) {
 			await w.publish({ ...CONTRACT, roles: { ...CONTRACT.roles, ops: { grants: ['notes.read'], member: null } } })
 			const policy = await w.ask({ give: [{ email: 'cy@example.test', role: 'ops' }] })
 			expect((await w.decide(policy.id, w.ada)).state).toBe('failed')
-			const waiting = await w.ask({ give: [{ email: 'cy@example.test', role: 'support' }] })
-			expect((await w.decide(waiting.id, w.ada)).state).toBe('executed')
+			const same = await w.ask({ give: [{ email: 'cy@example.test', role: 'support' }] })
+			expect((await w.decide(same.id, w.ada)).state).toBe('executed')
+
+			// An action given through a relation counts too.
+			const iamGrants = {
+				...w.iamGrants,
+				rolesAt: async (app: string) =>
+					(await w.iamGrants.rolesAt(app)).map((role) => role.key === 'support' ? { ...role, via: { author: ['notes.write'] } } : role),
+			}
+			const related = await createApprovalRequestUseCase({ ...w.agent, iamGrants }, {
+				kind: 'people',
+				input: { appId: 'notes', env: 'prod', give: [{ email: 'eve@example.test', role: 'support' }] },
+			})
+			expect((await w.decide(related.id, w.ada, { ...await w.person(w.ada), iamGrants })).state).toBe('failed')
 		})
 
 		test('an approver whose own role is taken while the request runs gives nothing more', async () => {
@@ -443,7 +456,55 @@ for (const backend of iamAndControl) {
 			expect(await warnings({ invite: [{ email: 'boss@example.test', affiliation: 'external' }] })).toContain('once they are internal too')
 			expect(await warnings({ invite: [{ email: 'new@example.test', affiliation: 'internal' }] })).not.toContain('whole installation')
 			const enabled = await warnings({ accounts: [{ email: 'dan@example.test', to: 'enabled' }] })
-			for (const part of [becomes, 'issued for others, at notes@prod', 'no role; they hold none']) expect(enabled).toContain(part)
+			for (const part of [becomes, 'what dan@example.test issued for others', 'keys at notes@prod', 'no role; they hold none']) {
+				expect(enabled).toContain(part)
+			}
+		})
+
+		test('the page says which keys and share links gain with a person who gets a role', async () => {
+			const w = await world()
+			const dan = await w.fixture.person('dan')
+			await w.give(w.eve, 'staff')
+			await w.iam.credentials.createCredential({ tokenHash: 'dan-for-eve', label: 'k', principalId: w.eve.id, app: APP, issuedBy: dan.id, grants: [] })
+			const shown = async (changes: Record<string, JsonValue>) => JSON.stringify((await w.shownTo(w.ada, (await w.ask(changes)).id)).description)
+			const give = { give: [{ email: 'dan@example.test', role: 'staff' }] }
+			const keys = 'what dan@example.test issued for others, as far as they may now do it themselves: keys at notes@prod'
+			expect(await shown(give)).toContain(keys)
+			expect(await shown({ give: [{ email: 'cy@example.test', role: 'staff' }] })).not.toContain('issued for others')
+			await w.give(dan, 'support')
+			expect(await shown({ change: [{ email: 'dan@example.test', role: 'support', to: { role: 'staff' } }] })).toContain(keys)
+			const reach = { bootstrap: false, issuedKeysAt: [], issuedLinksAt: [APP, 'other@prod'], emailSignInFor: [] }
+			const links = { ...w.agent, iamGrants: { ...w.iamGrants, accountReach: () => Promise.resolve(reach) } }
+			const request = await createApprovalRequestUseCase(links, { kind: 'people', input: { appId: 'notes', env: 'prod', ...give } })
+			const page = JSON.stringify((await w.shownTo(w.ada, request.id)).description)
+			expect(page).toContain('share links at notes@prod')
+			expect(page).not.toContain('other@prod')
+		})
+
+		test('what cannot be done is refused before anything is: a configured administrator invited by another, e-mail sign-in that is off', async () => {
+			const w = await world(STRICT_POLICY, true, ['boss@example.test'])
+			const invite = ['new@example.test', 'boss@example.test'].map((email) => ({ email, affiliation: 'internal' }))
+			const boss = await w.ask({ invite })
+			expect((await status(w.decide(boss.id, w.uma))).status).toBe(403)
+			expect(await w.byEmail('new@example.test')).toBeNull()
+			const mail = await w.ask({
+				invite: [
+					{ email: 'new@example.test', affiliation: 'internal' },
+					{ email: 'by-mail@example.test', affiliation: 'internal', emailSignIn: true },
+				],
+			})
+			expect(JSON.stringify(await w.shownTo(w.ada, mail.id))).toContain('does not let by-mail@example.test sign in by e-mail')
+			expect((await w.decide(mail.id, w.ada)).state).toBe('failed')
+			expect(await w.byEmail('new@example.test')).toBeNull()
+		})
+
+		test('the page names what a person from outside holds elsewhere before they are made one of the organization', async () => {
+			const w = await world()
+			expect((await w.fixture.putSchema(ONBOARDING_SCHEMA, 'other@prod')).status).toBe(200)
+			const pat = await w.iam.principals.inviteUser('pat@partner.test', 'pat@partner.test', undefined, 'external')
+			await w.iam.grants.createGrant({ principalId: pat.id, app: 'other@prod', roleKey: 'partner', scopeType: 'workspace', scopeValue: 'ws-9' })
+			const request = await w.ask({ accounts: [{ email: 'pat@partner.test', to: 'internal' }] })
+			expect(JSON.stringify(await w.shownTo(w.ada, request.id))).toContain('partner in workspace ws-9 at other@prod')
 		})
 
 		test('a role, a grant or a mode that changed since it was asked executes nothing', async () => {
@@ -604,6 +665,46 @@ for (const backend of iamAndControl) {
 			const unknown = await w.ask({ accounts: [{ email: 'nobody@example.test', to: 'disabled' }] })
 			await w.decide(unknown.id, w.ada)
 			expect((await settled(w, unknown.id)).result).toEqual({ steps: [{ step: 'accounts', outcome: 'not-started' }] })
+		})
+
+		test('one write without its record settles that entry alone, and nothing after it is claimed or told', async () => {
+			for (const held of [false, true]) {
+				const w = await world()
+				if (held) await w.give(w.cy, 'staff')
+				const request = await w.ask({
+					invite: [{ email: 'new@example.test', affiliation: 'internal' }],
+					give: [{ email: 'cy@example.test', role: 'staff' }],
+				})
+				const ada = await w.person(w.ada)
+				const { iamApprover } = ada
+				if (iamApprover === undefined) throw new Error('no approver')
+				const lost: ApprovalRequestContext = {
+					...ada,
+					iamApprover: {
+						...iamApprover,
+						invite: async (input) => {
+							await iamApprover.invite(input)
+							throw new Error('the answer was lost')
+						},
+					},
+				}
+				await w.decide(request.id, w.ada, lost)
+				expect(await settled(w, request.id)).toMatchObject({
+					state: 'failed',
+					result: { steps: [{ step: 'invite', outcome: 'done' }, { step: 'give', outcome: 'failed', set: [] }] },
+				})
+				await closing?.()
+				closing = null
+			}
+		})
+
+		test("another person's edit of a role is not taken for the one this request gives", async () => {
+			const w = await world()
+			await w.give(w.cy, 'support')
+			const request = await w.ask({ give: [{ email: 'cy@example.test', role: 'staff' }] })
+			await w.decide(request.id, w.ada, await cutFrom(w, w.ada, 0))
+			for (const { id } of await w.iam.grants.listGrants(w.cy.id)) await w.provisioning.grants.update({ id, roleKey: 'staff' })
+			expect((await settled(w, request.id)).state).toBe('failed')
 		})
 
 		test('a step that was done stays done, whatever another person changed before the sweep', async () => {
