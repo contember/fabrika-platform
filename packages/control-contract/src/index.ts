@@ -1336,7 +1336,6 @@ export {
 	type DataOriginalsPlan,
 	type EraseDataOriginalsInput,
 	eraseDataOriginalsInputSchema,
-	LISTED_MISSING_FILES,
 	ORIGINALS_DIGEST_PATTERN,
 } from './data-originals.js'
 export * from './requested-keys.js'

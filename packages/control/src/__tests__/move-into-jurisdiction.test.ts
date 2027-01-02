@@ -89,6 +89,7 @@ class Buckets implements ProviderFilesRelocation {
 	readonly held = new Map<string, Set<string>>([[OUTSIDE, new Set(['a.txt', 'b.txt', 'c.txt'])]])
 	bound_: string = OUTSIDE
 	corrupt = false
+	pageSize = 2
 	/** Unix milliseconds by `<bucket>/<key>`; every other object was written long ago. */
 	readonly modified = new Map<string, number>()
 	refusalOfMove: 'framework_without_jurisdiction' | 'no_way_back' | null = null
@@ -121,7 +122,7 @@ class Buckets implements ProviderFilesRelocation {
 	list(bucket: string, after: string | null): Promise<{ readonly objects: readonly ProviderFilesObject[]; readonly truncated: boolean }> {
 		this.at(`list ${bucket}`)
 		const keys = [...this.keys(bucket)].sort().filter((name) => after === null || name > after)
-		return Promise.resolve({ objects: keys.slice(0, 2).map((name) => this.object(bucket, name)), truncated: keys.length > 2 })
+		return Promise.resolve({ objects: keys.slice(0, this.pageSize).map((name) => this.object(bucket, name)), truncated: keys.length > this.pageSize })
 	}
 
 	copy(source: string, target: string, name: string): Promise<void> {
@@ -815,6 +816,7 @@ for (const backend of backends) {
 			f.state.timeline.length = 0
 			/** More files than one step deletes, in both buckets. */
 			const manyFiles = () => {
+				f.files.pageSize = 50
 				const names = Array.from({ length: ERASURE_STEP_FILES + 20 }, (_, index) => `many/${String(index).padStart(3, '0')}`)
 				for (const bucket of [OUTSIDE, INSIDE]) for (const name of names) f.files.held.get(bucket)?.add(name)
 				return names
@@ -1058,7 +1060,8 @@ for (const backend of backends) {
 
 		test('the files without another copy are approved by name, up to what a record holds', async () => {
 			const m = await moved()
-			for (let index = 0; index < 320; index++) m.f.files.held.get(OUTSIDE)?.add(`${index}/${'k'.repeat(5_000)}`)
+			m.f.files.pageSize = 50
+			for (let index = 0; index < 160; index++) m.f.files.held.get(OUTSIDE)?.add(`${index}/${'k'.repeat(10_000)}`)
 			expect(await m.plan()).toEqual(refusal('too_many_missing'))
 		})
 
@@ -1274,6 +1277,23 @@ for (const backend of backends) {
 			expect((await m.approve(id)).state).toBe('failed')
 			expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toBeNull()
 			expect(m.deletions()).toEqual([])
+		})
+
+		test('the page names the fullest tables, and no name of the application can pass for its words or reorder them', async () => {
+			const m = await approvals()
+			const held = m.f.outside.heldOutside('application')
+			const odd = `a\u202e, nothing 0)`
+			m.f.outside.outside.set('rehearsal', {
+				...held,
+				tables: [...Array.from({ length: 60 }, (_, index) => ({ name: `small${index}`, rows: 1 })), { name: odd, rows: 7 }],
+			})
+			const { id } = await m.ask(await m.digest())
+			const text = (await m.read(id)).description.facts[1]?.value.text
+			expect(text).toContain('67 rows in 61 tables ("a\\u{202e}, nothing 0)" 7, small0 1')
+			expect(text).toContain('11 more, which the dry run names')
+			// A size SQLite changed alone is no other plan.
+			m.f.outside.outside.set('application', { ...held, sizeBytes: held.sizeBytes + 4096 })
+			expect((await m.approve(id)).state).toBe('executed')
 		})
 
 		test('no request is made whose page would show another plan than its digest, or none', async () => {

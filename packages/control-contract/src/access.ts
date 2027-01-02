@@ -53,7 +53,7 @@ export const CONTROL_ACTIONS = Object.freeze({
 	MAIL_MANAGE: 'mail.manage',
 	/**
 	 * Read an application environment's data as a metadata projection: sizes, counts, state and the backup list
-	 * (ADR-0069 §2). Scoped by app/environment.
+	 * (ADR-0069 §2), and the keys of the files an erasure would delete for good without another copy (ADR-0113 §5). Scoped by app/environment.
 	 */
 	DATA_READ: 'data.read',
 	/**

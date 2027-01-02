@@ -297,8 +297,9 @@ upload, the old backups included. Alone it is a dry run; `--confirm=<digest>` st
   compared every table's hash when it loaded that dump, and the old object is in `inspect` since. A check that fails
   deletes nothing: the erasure waits, says why, and goes on once it holds.
 - **Both buckets are compared before every pass**, before the rows are touched too: each file by key and size, not by
-  content, which the move compared by hash. The person approved which files the new bucket lacks, by name. Any other one
-  that it lacks later ends the erasure (`files_missing`), because the old file may be the last copy. The application
+  content, which the move compared by hash. The approval covers by name which files the new bucket lacks: the dry run
+  lists all of them, the page the first 50. Any other one that it lacks later ends the erasure (`files_missing`), because
+  the old file may be the last copy. The application
   deleting a file of its own ends it the same way, since Control cannot tell the two apart; a new plan then asks again.
   The platform's own objects (`__fabrika/`, the backups among them) are not compared. The pass deletes exactly the files
   it just listed. A file put into the old bucket after the approval ends the erasure (`bucket_changed`) and stays.
@@ -315,7 +316,7 @@ upload, the old backups included. Alone it is a dry run; `--confirm=<digest>` st
 - **It belongs to its environment.** Deleting the environment deletes the erasure's record, so an approval never reaches a
   later environment of the same name.
 - **Not covered:** the clone and the bucket of a move that failed, a bucket an earlier relocation to a location hint left,
-  an environment that is no longer registered or was registered again since the move, a bucket of more than 200,000
+  an environment that is no longer registered or was registered again since the move, a bucket of more than 50,000
   files (`too_many_files`), one with more files missing in the new bucket than a record can name, 1.5 MB of keys
   (`too_many_missing`), and the old objects of the platform's own classes: the live hub's may hold
   fingerprints of topics and ids of people, the private service's a time; neither holds a row of the application.

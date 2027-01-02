@@ -15,7 +15,10 @@ import { appIdField, envField, outcomeOf, ownText } from './shared'
 const eraseInput = z.object({ appId: appIdField, env: envField, digest: z.string().regex(ORIGINALS_DIGEST_PATTERN) })
 type EraseInput = z.infer<typeof eraseInput>
 
-/** What the page shows of the plan. Not the newest backup's id: a new one each day would close every request `stale`. */
+/**
+ * What the page shows of the plan. Not the newest backup's id, nor an object's size, which SQLite changes alone: either
+ * would close a request `stale` though nothing it deletes changed.
+ */
 const eraseBefore = z.object({
 	digest: z.string(),
 	jurisdiction: z.string(),
@@ -26,7 +29,6 @@ const eraseBefore = z.object({
 		tables: z.array(z.object({ name: z.string(), rows: z.number() })),
 		entries: z.number(),
 		rows: z.number(),
-		sizeBytes: z.number(),
 	})),
 	bucket: z.object({
 		name: z.string(),
@@ -45,8 +47,8 @@ type EraseBefore = z.infer<typeof eraseBefore>
 /** How long reading the plan may take: two whole bucket listings and a few object reads. */
 const PLAN_TIMEOUT_MS = 120_000
 
-/** Tables named on the page for one object; the rest are counted. */
-const SHOWN_TABLES = 40
+/** Names on the page for one object's tables, the fullest first, and for the files without another copy; the dry run has all. */
+const SHOWN_NAMES = 50
 
 /**
  * The plan the input names, or a refusal: whatever the page shows is what its digest carries out. Never a before-state
@@ -69,14 +71,13 @@ async function planNow(c: RequestActionContext, input: EraseInput): Promise<Eras
 	return {
 		digest,
 		jurisdiction,
-		objects: objects.map(({ name, copied, empty, tables, entries, rows, sizeBytes }) => ({
+		objects: objects.map(({ name, copied, empty, tables, entries, rows }) => ({
 			name,
 			copied,
 			empty,
 			tables: tables.map((table) => ({ name: table.name, rows: table.rows })),
 			entries,
 			rows,
-			sizeBytes,
 		})),
 		bucket: bucket === null
 			? null
@@ -86,22 +87,25 @@ async function planNow(c: RequestActionContext, input: EraseInput): Promise<Eras
 				files: bucket.files,
 				bytes: bucket.bytes,
 				missing: bucket.missing,
-				missingKeys: [...bucket.missingKeys],
+				missingKeys: bucket.missingKeys.slice(0, SHOWN_NAMES),
 			},
 		serving: { object: serving.object, bucket: serving.bucket, fewerRows: serving.rows === null || serving.rows < copiedRows },
 	}
 }
 
-/** A name the application chose: one that could read as Fabrika's own words stands quoted. */
-const nameText = (name: string): string => /^[\w./-]+$/.test(name) ? name : JSON.stringify(name)
+/** A name the application chose: one that could read as Fabrika's own words, or reorder them, stands quoted and escaped. */
+const nameText = (name: string): string =>
+	/^[\w./-]+$/.test(name)
+		? name
+		: JSON.stringify(name).replace(/[\p{C}\u2028\u2029]/gu, (character) => `\\u{${(character.codePointAt(0) ?? 0).toString(16)}}`)
 
 /** What an object holds: its tables by name, and what it keeps beside them. */
-function contentsText({ empty, rows, tables, entries, sizeBytes }: EraseBefore['objects'][number]): string {
+function contentsText({ empty, rows, tables, entries }: EraseBefore['objects'][number]): string {
 	if (empty) return 'already empty'
-	const shown = tables.slice(0, SHOWN_TABLES).map(({ name, rows: held }) => `${nameText(name)} ${held}`)
-	const more = tables.length > SHOWN_TABLES ? [`${tables.length - SHOWN_TABLES} more`] : []
+	const shown = [...tables].sort((a, b) => b.rows - a.rows).slice(0, SHOWN_NAMES).map(({ name, rows: held }) => `${nameText(name)} ${held}`)
+	const more = tables.length > SHOWN_NAMES ? [`${tables.length - SHOWN_NAMES} more, which the dry run names`] : []
 	const named = tables.length === 0 ? '' : ` (${[...shown, ...more].join(', ')})`
-	return `${rows} rows in ${tables.length} tables${named}, ${entries} entries beside them, ${sizeBytes} bytes`
+	return `${rows} rows in ${tables.length} tables${named}, ${entries} entries beside them`
 }
 
 function describe(input: EraseInput, before: EraseBefore | null): ApprovalRequestDescription {
@@ -118,7 +122,8 @@ function describe(input: EraseInput, before: EraseBefore | null): ApprovalReques
 				value: ownText(
 					before.bucket === null
 						? 'already deleted'
-						: `${before.bucket.name} in ${before.bucket.location}: ${before.bucket.files} files, ${before.bucket.bytes} bytes, and any unfinished upload`,
+						: `${before.bucket.name} in ${before.bucket.location}: ${before.bucket.files} files, ${before.bucket.bytes} bytes, and any unfinished upload`
+							+ '. Compared with the new bucket by name and size; the objects Fabrika keeps there, old backups among them, are not compared',
 				),
 			},
 			{ label: 'Kept', value: ownText(`object ${before.serving.object} and bucket ${before.serving.bucket} in ${before.jurisdiction}, which serve`) },
@@ -137,12 +142,16 @@ function describe(input: EraseInput, before: EraseBefore | null): ApprovalReques
 				ownText(
 					`${before.bucket.missing} files of the old bucket are not in the new one, so this deletes their last copy: `
 						+ `check that the application deleted or replaced them since the move (${before.bucket.missingKeys.map(nameText).join(', ')}${
-							before.bucket.missing > before.bucket.missingKeys.length ? ', …' : ''
+							before.bucket.missing > before.bucket.missingKeys.length ? ', and more, which the dry run names' : ''
 						})`,
 				),
 			]),
 			...(before.serving.fewerRows
-				? [ownText('the newest backup of the moved copy holds fewer rows than the old object: check that the application deleted them')]
+				? [
+					ownText(
+						'the newest backup of the moved copy holds fewer rows than the old object, or recorded no count: check that the application deleted them',
+					),
+				]
 				: []),
 		],
 	}

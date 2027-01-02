@@ -14,9 +14,6 @@ export const eraseDataOriginalsInputSchema = z.object({
 
 export type EraseDataOriginalsInput = z.infer<typeof eraseDataOriginalsInputSchema>
 
-/** Files named one by one in a plan; the rest are counted. */
-export const LISTED_MISSING_FILES = 50
-
 /** One object outside the jurisdiction: its tables with every row counted. */
 export interface DataOriginalObject {
 	readonly name: string
@@ -39,7 +36,7 @@ export interface DataOriginalBucket {
 	readonly bytes: number
 	/** Application files the bucket in the jurisdiction does not hold in the same size: deleted there since the move. */
 	readonly missing: number
-	/** The first `LISTED_MISSING_FILES` of them. */
+	/** Every one of them by key. */
 	readonly missingKeys: readonly string[]
 }
 

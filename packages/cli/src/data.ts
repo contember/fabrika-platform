@@ -131,7 +131,7 @@ An old copy that changed, or a file the new bucket lost since the plan, ends it:
 \`--stop\` ends a running one before its next step, an object or up to 100 files: what is deleted stays deleted, what is left stays. The dry run
 needs \`data.read\`, the other two \`data.manage\`. It prints one row per fact:
 object <name> <rows> <tables> <other entries> <bytes> <copied|not-copied|empty> · table <object> <name> <rows> ·
-bucket <name> <location> <files> <bytes> <files the new bucket lacks> · missing <one such file, the first 50> · kept <object> <bucket> <jurisdiction> ·
+bucket <name> <location> <files> <bytes> <files the new bucket lacks> · missing <one such file> · kept <object> <bucket> <jurisdiction> ·
 backup <id> <created at> <rows> · digest <digest> · refused <code> ·
 erasure <id> <state> <step> <files deleted> <error code> <waiting code> <created at> <finished at>.
 
@@ -706,7 +706,7 @@ const erasureLine = (erasure: DataOriginalsErasureDto): string =>
 	].join('\t')
 
 /** A name the application chose, on one field of one line. */
-const field = (text: string): string => text.replace(/\p{Cc}+/gu, ' ')
+const field = (text: string): string => text.replace(/[\p{C}\u2028\u2029]+/gu, ' ')
 
 const originalsLines = ({ plan, refusal, erasure }: DataOriginalsDto): string =>
 	[

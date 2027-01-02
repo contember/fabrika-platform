@@ -11,7 +11,7 @@ import {
 	type OpsMigration,
 	sha256Hex,
 } from '@fabrika/auth-core'
-import { type DataOriginalObject, type DataOriginalsErasureDto, type DataOriginalsPlan, LISTED_MISSING_FILES } from '@fabrika/control-contract'
+import type { DataOriginalObject, DataOriginalsErasureDto, DataOriginalsPlan } from '@fabrika/control-contract'
 import { type DeployLocks, uuidv7 } from '@fabrika/platform'
 import { isLeaseLoss, type ProviderFilesObject, ProviderFilesRefusedError, type ProviderFilesRelocation } from '@fabrika/provider-contract'
 import { z } from 'zod'
@@ -34,7 +34,7 @@ import { type BackupRow, type ControlRepositories, type OriginalErasureRow, read
 import { acquireLease, type Lease, type LeaseClock, runLeaseKey } from './lease'
 
 /** A bucket of more pages than this is no erasure's: its listing is read whole at every check. */
-export const ERASURE_LIST_PAGES = 200
+export const ERASURE_LIST_PAGES = 50
 /** One pass deletes at most this long in an environment, counted from its first deletion, so a long check never starves it. */
 export const ERASURE_PASS_MS = 60 * 1000
 export const ERASURE_PASS_ENVIRONMENTS = 4
@@ -209,7 +209,9 @@ export async function runOriginalErasures(deps: OriginalErasureDeps & { readonly
 		} catch (error) {
 			// The message only: an error object may carry a request, and so a key.
 			console.warn(`original erasure: ${name} failed: ${error instanceof Error ? error.message : 'unknown error'}`)
-			await deps.repositories.originalErasures.attempted(row.id, PASS_FAILED_CODE)
+			await deps.repositories.originalErasures.attempted(row.id, PASS_FAILED_CODE).catch(() => {
+				console.warn(`original erasure: ${name}: its failure was not recorded`)
+			})
 		}
 	}
 }
@@ -446,7 +448,7 @@ async function plan(access: Access): Promise<Held<Planned>> {
 			files: source.files,
 			bytes: source.bytes,
 			missing: missing.length,
-			missingKeys: missing.slice(0, LISTED_MISSING_FILES),
+			missingKeys: missing,
 		}
 		erasedBucket = { name: relocation.source_bucket, listing: source.digest, missing }
 	}
