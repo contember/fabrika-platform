@@ -943,6 +943,8 @@ function relationActionSuite(backend: () => Backend): void {
 			expect(await w.events('test.policy')).toHaveLength(2)
 			const gone = { app: APP, key: 'ops', policy: { name: 'Ops', permissions: ['notes.read'] }, expected: { name: 'Ops', permissions: ['notes.read'] } }
 			const approvalRequest = { id: 'r-1', requester: { id: 'p-1', label: 'agent' } }
+			// A Control older than `updateRequested` sends what it read to `update`, which still compares it.
+			expect((await consoleRpc(w.f, w.administrator.id, 'policies.update', { ...gone, approvalRequest })).status).toBe(409)
 			for (const procedure of ['policies.updateRequested', 'policies.deleteRequested']) {
 				expect((await consoleRpc(w.f, w.administrator.id, procedure, { ...gone, approvalRequest })).status).toBe(409)
 				// Neither runs without what the caller read.

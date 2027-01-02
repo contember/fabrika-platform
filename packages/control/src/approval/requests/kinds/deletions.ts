@@ -21,8 +21,8 @@ const environmentBefore = z.object({
 	createdAt: z.number(),
 	protected: z.boolean(),
 	domain: z.string().nullable(),
-	/** Whether the platform's proxy routes to it, which ends with the deletion. */
-	routed: z.boolean(),
+	/** The deployment namespace whose proxy routes to it, which ends with the deletion; null where none does. */
+	routedBy: z.string().nullable(),
 	/** Whether a deploy of it ever published: it may serve. */
 	deployed: z.boolean(),
 	secrets: z.array(z.string()),
@@ -56,7 +56,7 @@ async function environmentBeforeOf(c: RequestKindContext, row: AppEnvRow): Promi
 		createdAt: row.created_at,
 		protected: row.protected === 1,
 		domain: row.domain,
-		routed: row.namespace_id !== null,
+		routedBy: row.namespace_id,
 		deployed: row.published_run_id !== null,
 		secrets: own(secrets),
 		variables: own(variables),
@@ -81,7 +81,7 @@ function environmentFacts(appId: string, before: EnvironmentBefore, named: boole
 					+ `${before.domain === null ? 'without a domain of its own' : `at ${before.domain}`}`,
 			),
 		},
-		...(before.routed
+		...(before.routedBy !== null
 			? [{
 				label: label('Stops being served'),
 				value: ownText(
@@ -115,6 +115,17 @@ const GOES = 'its settings, the keys and credentials the platform handed it and 
 
 /** An audit entry the committed deletion could not record: the person who approved it hears of it. */
 const warned = (warning: string | undefined): Record<string, string> => (warning === undefined ? {} : { warning })
+
+/** What the person is told of a deletion that committed while its end, the publication of the proxies included, was lost. */
+function unseenEnd(environments: readonly EnvironmentBefore[]): Record<string, string> {
+	const namespaces = [...new Set(environments.flatMap(({ routedBy }) => (routedBy === null ? [] : [routedBy])))].sort()
+	return warned(
+		namespaces.length === 0
+			? undefined
+			: 'It was deleted, but Control did not see the proxy stop routing to it. '
+				+ `Reconcile the deployment namespace ${namespaces.join(', ')} to be sure`,
+	)
+}
 
 const IRREVERSIBLE = ownText('This cannot be undone')
 
@@ -192,7 +203,7 @@ export const deleteAppEnvKind = requestKind<z.infer<typeof deleteEnvInput>, Envi
 		const row = await c.repositories.registry.getAppEnv(appId, env)
 		return row !== null && row.created_at === before.createdAt
 			? { state: 'failed', error: NOT_DELETED }
-			: { state: 'executed', result: { appId, env } }
+			: { state: 'executed', result: { appId, env, ...unseenEnd([before]) } }
 	},
 	describe: ({ appId, env }, before) => ({
 		summary: [ownText(`Delete the environment ${appId}@${env}`)],
@@ -269,7 +280,7 @@ export const deleteAppKind = requestKind<z.infer<typeof deleteAppInput>, z.infer
 		const app = await c.repositories.registry.getApp(appId)
 		return app !== null && app.created_at === before.createdAt
 			? { state: 'failed', error: NOT_DELETED }
-			: { state: 'executed', result: { appId } }
+			: { state: 'executed', result: { appId, ...unseenEnd(before.environments) } }
 	},
 	describe: ({ appId }, before) => ({
 		summary: [ownText(`Delete the application ${appId} with every environment it has`)],
@@ -281,6 +292,10 @@ export const deleteAppKind = requestKind<z.infer<typeof deleteAppInput>, z.infer
 			...before.environments.flatMap((environment) => environmentFacts(appId, environment, true)),
 			STAYS,
 			accessStays(appId),
+			...(before.environments.length === 0 ? [] : [{
+				label: 'If it comes back',
+				value: ownText('an environment of one of these names starts with the protection and approval modes it has now'),
+			}]),
 		],
 		warnings: [IRREVERSIBLE, ...(before === null ? [] : before.environments.flatMap((environment) => environmentWarnings(appId, environment)))],
 	}),

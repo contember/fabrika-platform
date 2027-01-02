@@ -648,11 +648,11 @@ function describe(
 	return { ...description, facts: [...description.facts, { label: 'Not shown', value: { text: hidden, agent: false } }] }
 }
 
-/** Which environments a request of `ALL_ENVIRONMENTS` reaches now, and which of them are protected and judge it. */
 /** Whether the caller may know the application's environments: one who may only ask does not. */
 const readsReach = (c: Pick<ApprovalRequestReadContext, 'auth'>, kind: Pick<RequestKind, 'requesterAction'> | undefined, appId: string): boolean =>
 	(kind !== undefined && kind.requesterAction !== CONTROL_ACTIONS.ACCESS_REQUEST) || c.auth.can(CONTROL_ACTIONS.DEPLOY_READ, appScope(appId))
 
+/** Which environments a request of `ALL_ENVIRONMENTS` reaches now, and which of them are protected and judge it. */
 async function reachFact(c: ApprovalRequestReadContext, row: ApprovalRequestRow): Promise<ApprovalRequestDescription['facts'][number] | null> {
 	const reach = await reachOf(c.repositories.registry, { appId: row.app_id, env: row.env })
 	if (reach === null) return null

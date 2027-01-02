@@ -629,10 +629,13 @@ for (const backend of iamAndControl) {
 			test('one with more grants than the page can name is not deleted', async () => {
 				const w = await seeded()
 				const iamGrants = { ...w.iamGrants, grantsAt: () => Promise.resolve({ items: [], more: true }) }
-				const input = { appId: 'notes', env: 'prod', key: 'ops' }
-				const { id } = await createApprovalRequestUseCase({ ...w.agent, iamGrants }, { kind: 'policy.delete', input })
+				const asked = async (key: string) =>
+					(await createApprovalRequestUseCase({ ...w.agent, iamGrants }, { kind: 'policy.delete', input: { appId: 'notes', env: 'prod', key } })).id
+				const id = await asked('ops')
 				expect((await w.shownTo(w.ada, id)).description.warnings?.map(({ text }) => text).join()).toContain('cannot name everyone who loses')
 				expect((await w.confirm(id, w.ada, { iamGrants })).state).toBe('failed')
+				// Whoever asked cannot tell from the end whether the policy was there.
+				expect((await w.confirm(await asked('absent'), w.ada, { iamGrants })).state).toBe('failed')
 				expect(await keys(w)).toEqual(['kept', 'ops'])
 			})
 

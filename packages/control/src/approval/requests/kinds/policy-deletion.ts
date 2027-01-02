@@ -53,9 +53,9 @@ export const deletePolicyKind = requestKind<DeletePolicyInput, DeletePolicyBefor
 	},
 	execute: async (c, input, execution, before) => {
 		const { policy } = before
-		// Not a failure, which would tell whoever asked that there was none.
-		if (policy === null) return { state: 'executed', result: { key: input.key, deleted: false } }
+		// Before anything that depends on the policy: whoever asked reads the state, which must not tell whether it is there.
 		if (before.more) return { state: 'failed', error: `nothing was done: ${tooMany(input)}` }
+		if (policy === null) return { state: 'executed', result: { key: input.key, deleted: false } }
 		const row = await c.repositories.approvalRequests.get(execution.requestId)
 		if (row === null) throw new Error('the request is gone')
 		const { key, app: _app, ...expected } = { app: appOf(input), ...policy }

@@ -917,6 +917,9 @@ export interface UpdatePolicyInput {
 	app: string
 	key: string
 	policy: UpdatePolicyRequest
+	/** The policy as the caller read it: one that is not stored so is not overwritten (409). A Control older than `updateRequested` sends both here. */
+	expected?: UpdatePolicyRequest
+	approvalRequest?: GrantApprovalRequestRef
 }
 
 export interface PolicyIdInput {

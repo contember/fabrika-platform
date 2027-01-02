@@ -119,7 +119,7 @@ const isStoredAs = (row: RoleRow, expected: UpdatePolicyRequest): boolean =>
 	&& JSON.stringify(rolePermissions(row.permissions)) === JSON.stringify(expected.permissions)
 
 /** Update a custom policy. Rejects if the key is missing or is an origin='app' role. */
-export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyInput & Partial<RequestedPolicyChange>): Promise<PolicyDto> {
+export async function updatePolicyUseCase(c: AdminContext, input: UpdatePolicyInput): Promise<PolicyDto> {
 	const { app, key, policy: body } = input
 	if (!(await knownApps(c)).includes(app)) {
 		return fail(404, 'unknown app')

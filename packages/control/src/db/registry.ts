@@ -129,10 +129,12 @@ const leasePairs = (leases: readonly HeldLeaseFence[]): SqlPart => ({
 	values: leases.flatMap((lease) => [lease.key, lease.holder]),
 })
 
-const fenceLeases = (fence: ClaimReleaseFence): HeldLeaseFence[] => [...fence.runLeases, ...fence.namespaceLeases]
+const fenceLeases = (
+	fence: Pick<ClaimReleaseFence, 'runLeases' | 'namespaceLeases'>,
+): HeldLeaseFence[] => [...fence.runLeases, ...fence.namespaceLeases]
 
 /** Locks every lease row of the fence (the portable row lock), so no takeover lands inside the write's transaction. */
-const leaseRowLockStatement = (d1: SqlDatabase, fence: ClaimReleaseFence): SqlStatement => {
+const leaseRowLockStatement = (d1: SqlDatabase, fence: Omit<ClaimReleaseFence, 'claims'>): SqlStatement => {
 	const pairs = leasePairs(fenceLeases(fence))
 	return d1.prepare(`UPDATE deploy_locks SET holder = holder WHERE (${pairs.sql}) AND expires_at > ?`).bind(...pairs.values, fence.nowMs)
 }
@@ -437,6 +439,7 @@ export class ControlRegistryRepository {
 		let releasing: SqlStatement[] = []
 		if (release === undefined) {
 			leading = [
+				...(approved === undefined ? [] : [leaseRowLockStatement(this.d1, { runLeases: [approved.lease], namespaceLeases: [], nowMs })]),
 				this.d1
 					.prepare(`INSERT INTO deploy_locks (lock_key, holder, expires_at) SELECT app_id || ':' || env, ?, ? FROM app_envs WHERE app_id = ?
 						ON CONFLICT (lock_key) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at
@@ -451,7 +454,7 @@ export class ControlRegistryRepository {
 			const fenced = fenceHeld(release)
 			const claims = fenceClaims(release)
 			leading = [
-				leaseRowLockStatement(this.d1, release),
+				leaseRowLockStatement(this.d1, approved === undefined ? release : { ...release, runLeases: [...release.runLeases, approved.lease] }),
 				...lock,
 				this.d1
 					.prepare(`UPDATE deploy_locks SET holder = ? WHERE (${runs.sql}) AND ${fenced.sql}${unchanged.sql}

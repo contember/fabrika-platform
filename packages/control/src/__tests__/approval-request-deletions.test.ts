@@ -6,6 +6,7 @@ import type { AuthContext } from '@fabrika/auth'
 import { type DomainEvent, permits } from '@fabrika/auth-core'
 import { type ApprovalSettings, CONTROL_ACTIONS, STRICT_POLICY, STRICT_SETTINGS } from '@fabrika/control-contract'
 import { type DeployLocks, SqlDeployLocks, uuidv7 } from '@fabrika/platform'
+import { PostgresDatabase } from '@fabrika/platform-node'
 import type { ControlProvider, JsonValue, ProviderEnvironmentRemoval } from '@fabrika/provider-contract'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { ControlApiError } from '../api/domain'
@@ -26,7 +27,7 @@ import { LEASE_TTL_MS, runLeaseKey } from '../lease'
 import { createHarness, harnessDatabase } from './helpers/harness'
 import { fixtureProtect } from './helpers/lock'
 import { answerChallenge, consoleTokenHeaders, type FakePasskeyIam, fakePasskeyIam } from './helpers/passkeys'
-import { createPostgres, hasPostgres, skipReason } from './helpers/postgres'
+import { createPostgres, hasPostgres, postgresUrl, skipReason } from './helpers/postgres'
 import { fakeControlProvider, TEST_PROVIDER_ID } from './helpers/provider'
 
 if (!hasPostgres) console.warn(`approval-request-deletions.test.ts Postgres half ${skipReason}`)
@@ -46,6 +47,8 @@ interface Backend {
 		locks: DeployLocks
 		run(sql: string, ...values: unknown[]): Promise<void>
 		leases(): Promise<string[]>
+		/** `run` on a connection of its own; null where the database has one writer, so nothing comes between a batch's statements. */
+		readonly elsewhere: ((sql: string, ...values: unknown[]) => Promise<void>) | null
 		close(): Promise<void>
 	}>
 }
@@ -62,6 +65,7 @@ const backends: readonly Backend[] = [
 				locks: new SqlDeployLocks(db),
 				run: async (sql, ...values) => void (await db.prepare(sql).bind(...values).run()),
 				leases: async () => (await db.prepare(LEASES).all<{ lock_key: string }>()).results.map((row) => row.lock_key),
+				elsewhere: null,
 				close: () => {
 					harness.sqlite.close()
 					return Promise.resolve()
@@ -73,12 +77,22 @@ const backends: readonly Backend[] = [
 		name: 'postgres',
 		skip: !hasPostgres,
 		open: async (now) => {
+			if (postgresUrl === null) throw new Error(skipReason)
+			const url = postgresUrl
 			const fixture = await createPostgres('control_request_deletions')
 			return {
 				repositories: createControlRepositories(fixture.db, { now }),
 				locks: new SqlDeployLocks(fixture.db),
 				run: async (sql, ...values) => void (await fixture.db.prepare(sql).bind(...values).run()),
 				leases: async () => (await fixture.db.prepare(LEASES).all<{ lock_key: string }>()).results.map((row) => row.lock_key),
+				elsewhere: async (sql, ...values) => {
+					const other = PostgresDatabase.connect(url, { connection: { search_path: fixture.schema }, max: 1 })
+					try {
+						await other.prepare(sql).bind(...values).run()
+					} finally {
+						await other.close()
+					}
+				},
 				close: () => fixture.close(),
 			}
 		},
@@ -119,6 +133,7 @@ for (const backend of backends) {
 			readonly run: (sql: string, ...values: unknown[]) => Promise<void>
 			/** The keys of every lease still held. */
 			readonly leases: () => Promise<string[]>
+			readonly elsewhere: ((sql: string, ...values: unknown[]) => Promise<void>) | null
 			readonly audits: DomainEvent[]
 			readonly iam: FakePasskeyIam
 			/** Every question to the provider, in order. */
@@ -166,6 +181,7 @@ for (const backend of backends) {
 				locks: opened.locks,
 				run: opened.run,
 				leases: opened.leases,
+				elsewhere: opened.elsewhere,
 				audits: [],
 				iam: fakePasskeyIam(['p-ada', 'p-bob']),
 				asked,
@@ -416,6 +432,38 @@ for (const backend of backends) {
 				}
 			})
 
+			test.skipIf(backend.name === 'sqlite')('an execution lease taken over while the deletion waits leaves all of the application', async () => {
+				for (const holder of ['mine', 'other']) {
+					const w = await world(['prod'])
+					const app = await w.db.registry.getApp('notes')
+					const row = await w.db.registry.getAppEnv('notes', 'prod')
+					if (app === null || row === null) throw new Error('not registered')
+					const until = Date.now() + 60_000
+					for (const key of ['notes:*', 'notes:prod', 'namespace:apps-prod']) {
+						await w.run('INSERT INTO deploy_locks (lock_key, holder, expires_at) VALUES (?, ?, ?)', key, 'mine', until)
+					}
+					// Holds the row lock for a second after the takeover, then commits it.
+					if (w.elsewhere === null) throw new Error('one writer')
+					const takeover = w.elsewhere(
+						`WITH taken AS (UPDATE deploy_locks SET holder = ? WHERE lock_key = 'notes:*' RETURNING 1) SELECT pg_sleep(1) FROM taken`,
+						holder,
+					)
+					await Bun.sleep(300)
+					const released = await w.db.registry.deleteAppReleasingClaims('notes', [{ env: 'prod', generation: row.generation }], {
+						runLeases: [{ key: 'notes:prod', holder: 'mine' }],
+						namespaceLeases: [{ key: 'namespace:apps-prod', holder: 'mine' }],
+						claims: [{ namespaceId: 'apps-prod', ownerAppId: 'notes', ownerEnv: 'prod', resourceKeys: ['service:notes-prod'] }],
+						nowMs: Date.now(),
+					}, { createdAt: app.created_at, repoUrl: app.repo_url, lease: { key: 'notes:*', holder: 'mine' } })
+					await takeover
+					expect(released === null).toBe(holder === 'other')
+					expect(await envs(w)).toEqual(holder === 'other' ? ['prod'] : [])
+					expect(await claims(w)).toEqual(holder === 'other' ? ['service:notes-prod'] : [])
+					await closing?.()
+					closing = null
+				}
+			})
+
 			test('an application goes with none, one or several environments', async () => {
 				for (const removes of [true, false]) {
 					for (const has of [[], ['prod'], ['dev', 'prod', 'stage']]) {
@@ -568,7 +616,10 @@ for (const backend of backends) {
 						await w.run(`UPDATE app_envs SET created_at = created_at + 60 WHERE env = 'prod'`)
 					}
 					await sweep(w)
-					expect((await read(w, one.id)).state).toBe('executed')
+					const settled = await read(w, one.id)
+					expect(settled.state).toBe('executed')
+					// The end was lost: whoever approved it is told which proxy may still route to it.
+					expect(settled.result).toMatchObject({ warning: expect.stringContaining('Reconcile the deployment namespace apps-prod') })
 
 					const all = await ask(w, APP, { appId: 'notes' })
 					w.failRepublish = true
