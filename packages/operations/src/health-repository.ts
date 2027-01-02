@@ -535,7 +535,7 @@ export abstract class HealthRepository {
 						claimed_until, claim_token, delivered_at, abandoned_at)
 					SELECT ?, ?, ?, ?, ?, ?, ?, 0, 6, ?, NULL, NULL, NULL, NULL
 					FROM notification_channels
-					WHERE id = ? AND source_id = ? AND enabled = 1
+					WHERE id = ? AND source_id = ? AND scope = ? AND enabled = 1
 					ON CONFLICT (dedup_key) DO NOTHING
 					RETURNING id`)
 				.bind(
@@ -557,6 +557,7 @@ export abstract class HealthRepository {
 					now,
 					channel.id,
 					transition.sourceId,
+					transition.kind,
 				)
 		)
 		return { statements, deferredEmail: channels.filter((channel) => channel.type === 'email').length }

@@ -117,6 +117,8 @@ An agent asks for an alert, a channel or a health check through Control ([ADR-00
 - `POST /private/settings/read`, under `OPERATIONS_SYNC_KEY` beside the catalog reconcile, answers the settings of one source by app, environment and service key, or null where there is no such source. A channel carries its host, whether the delivery history names it, and the SHA-256 of its target, never the target. It reads; nothing is changed under this key. The installation source is never answered.
 - `applySettingsChange` on the operator RPC applies one change as the signed-in person, with the same `operations.manage`, validation and audit as the console's procedures. The caller sends the setting it expects, and the write holds only over exactly that; otherwise it answers 409 and nothing changed.
 
+A message goes only to a channel that is on and serves the alert it was queued for. The claim of the outbox abandons one whose channel serves another alert now, whoever changed it. `applySettingsChange` also abandons, in the transaction of the change, whatever waits for a channel whose target or alert it changes; the console's procedure sends it to the new target. A channel that is off keeps its messages until it is on again, and a rule that is off does not hold back a message already queued.
+
 The console's procedures keep their rule: the last write wins. The page of a source shows the ids of its channels and checks, by which a request names them.
 
 ### Security alerts on the installation source

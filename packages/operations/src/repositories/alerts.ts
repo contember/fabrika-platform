@@ -150,14 +150,33 @@ export abstract class AlertsRepository {
 		return result.meta.changes === 1
 	}
 
-	/** Change a channel only while it is `current`; false when it is something else now. */
+	/**
+	 * Change a channel only while it is `current`; false when it is something else now. With its target or its alert
+	 * changed, what still waits for it is abandoned in the same transaction: it was meant for another receiver.
+	 */
 	async replaceChannel(current: NotificationChannelRow, next: { scope: string; target: string; enabled: boolean }): Promise<boolean> {
-		const result = await this.db
-			.prepare(`UPDATE notification_channels SET scope = ?, target = ?, enabled = ?
-				WHERE id = ? AND source_id = ? AND ${CHANNEL_HOLDS}`)
-			.bind(next.scope, next.target, next.enabled ? 1 : 0, current.id, current.source_id, ...channelValues(current))
-			.run()
-		return result.meta.changes === 1
+		const key = [current.id, current.source_id]
+		const held = [...key, ...channelValues(current)]
+		const moved = next.scope !== current.scope || next.target !== current.target
+		const results = await this.db.batch<{ id: string }>([
+			// Locks the row on Postgres, so the two statements below judge the same channel.
+			this.db.prepare('UPDATE notification_channels SET enabled = enabled WHERE id = ? AND source_id = ?').bind(...key),
+			...(moved
+				? [
+					// The claim stays, so a delivery under way still records how it ended.
+					this.db
+						.prepare(`UPDATE notification_outbox SET abandoned_at = ?
+							WHERE channel_id = ? AND delivered_at IS NULL AND abandoned_at IS NULL
+								AND EXISTS (SELECT 1 FROM notification_channels WHERE id = ? AND source_id = ? AND ${CHANNEL_HOLDS})`)
+						.bind(this.now(), current.id, ...held),
+				]
+				: []),
+			this.db
+				.prepare(`UPDATE notification_channels SET scope = ?, target = ?, enabled = ?
+					WHERE id = ? AND source_id = ? AND ${CHANNEL_HOLDS} RETURNING id`)
+				.bind(next.scope, next.target, next.enabled ? 1 : 0, ...held),
+		])
+		return results.at(-1)?.results.length === 1
 	}
 
 	/** The channels of a source the delivery history names, which `deleteChannel` keeps. */
@@ -250,6 +269,7 @@ export abstract class AlertsRepository {
 		return row !== null
 	}
 
+	/** Queue a message for a channel that is on and serves its alert; false when it does not, or has the message already. */
 	async enqueueNotification(input: {
 		dedupKey: string
 		sourceId: string
@@ -263,7 +283,7 @@ export abstract class AlertsRepository {
 					claimed_until, claim_token, delivered_at, abandoned_at)
 				SELECT ?, ?, ?, ?, ?, ?, ?, 0, 6, ?, NULL, NULL, NULL, NULL
 				FROM notification_channels
-				WHERE id = ? AND source_id = ? AND enabled = 1
+				WHERE id = ? AND source_id = ? AND scope = ? AND enabled = 1
 				ON CONFLICT (dedup_key) DO NOTHING`)
 			.bind(
 				uuidv7(this.now()),
@@ -276,6 +296,7 @@ export abstract class AlertsRepository {
 				this.now(),
 				input.channelId,
 				input.sourceId,
+				input.kind,
 			)
 			.run()
 		return result.meta.changes === 1
@@ -298,16 +319,27 @@ export abstract class AlertsRepository {
 						WHERE delivered_at IS NULL AND abandoned_at IS NULL
 							AND attempts >= max_attempts AND claimed_until IS NOT NULL AND claimed_until <= ?`)
 				.bind(now, now),
+			// Queued for an alert the channel no longer serves, by a change or beside one: it waits for no one.
+			this.db
+				.prepare(`UPDATE notification_outbox SET abandoned_at = ?
+						WHERE delivered_at IS NULL AND abandoned_at IS NULL AND (claimed_until IS NULL OR claimed_until <= ?)
+							AND EXISTS (SELECT 1 FROM notification_channels
+								WHERE notification_channels.id = notification_outbox.channel_id AND scope <> notification_outbox.kind)`)
+				.bind(now, now),
 			this.db.prepare(this.claimSql())
 				.bind(now + input.leaseMs, claimToken, now, now, input.limit),
 		])
-		const results = claimed[1]?.results ?? []
+		const results = claimed[2]?.results ?? []
 		const notifications: ClaimedNotification[] = []
 		for (const row of results) {
-			const channel = await this.db.prepare('SELECT type, target FROM notification_channels WHERE id = ?')
-				.bind(row.channel_id)
+			// The channel may have changed since the claim: read with the message's own state, its address is never another's.
+			const channel = await this.db
+				.prepare(`SELECT channel.type, channel.target FROM notification_outbox message
+					JOIN notification_channels channel ON channel.id = message.channel_id AND channel.scope = message.kind AND channel.enabled = 1
+					WHERE message.id = ? AND message.claim_token = ? AND message.abandoned_at IS NULL`)
+				.bind(row.id, row.claim_token)
 				.first<{ type: string; target: string }>()
-			if (!channel) throw new Error('notification channel disappeared')
+			if (!channel) continue
 			notifications.push({
 				id: row.id,
 				dedupKey: row.dedup_key,
@@ -368,7 +400,7 @@ export class SqliteAlertsRepository extends AlertsRepository {
 					AND attempts < max_attempts
 					AND EXISTS (
 						SELECT 1 FROM notification_channels
-						WHERE notification_channels.id = notification_outbox.channel_id AND enabled = 1
+						WHERE notification_channels.id = notification_outbox.channel_id AND enabled = 1 AND scope = notification_outbox.kind
 					)
 				ORDER BY ${CLAIM_ORDER} LIMIT ?
 			)
@@ -386,7 +418,7 @@ export class PostgresAlertsRepository extends AlertsRepository {
 					AND attempts < max_attempts
 					AND EXISTS (
 						SELECT 1 FROM notification_channels
-						WHERE notification_channels.id = notification_outbox.channel_id AND enabled = 1
+						WHERE notification_channels.id = notification_outbox.channel_id AND enabled = 1 AND scope = notification_outbox.kind
 					)
 				ORDER BY ${CLAIM_ORDER} LIMIT ?
 				FOR UPDATE SKIP LOCKED

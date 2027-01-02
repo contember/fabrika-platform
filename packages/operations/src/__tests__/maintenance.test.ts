@@ -86,7 +86,7 @@ describe('Operations notification maintenance', () => {
 			dedupKey: 'regression:source-a:fp-a',
 			sourceId: 'source-a',
 			channelId: 'channel-a',
-			kind: 'regression',
+			kind: 'new_issue',
 			payload: { fingerprint: 'fp-a' },
 		})
 		const logs: unknown[] = []

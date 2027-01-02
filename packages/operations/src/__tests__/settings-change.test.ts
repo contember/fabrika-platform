@@ -4,13 +4,14 @@
 import type { AuthContext, DomainEvent } from '@fabrika/auth'
 import type { OperationsSettings, OperationsSettingsChange } from '@fabrika/operations-contract/settings'
 import { operationsSettingsReadResponseSchema } from '@fabrika/operations-contract/settings'
+import type { SqlDatabase } from '@fabrika/platform'
 import { PostgresDatabase } from '@fabrika/platform-node'
 import { MemoryBlobs } from '@fabrika/platform/testing'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { type HealthRepository, PostgresHealthRepository, SqliteHealthRepository } from '../health-repository.js'
 import { applyMigrations } from '../node/migrate.js'
 import { OperationsOperatorUseCases } from '../operator-api.js'
-import { createPostgresOperationsRepositories, type OperationsRepositories } from '../repositories.js'
+import { createPostgresOperationsRepositories, createSqliteOperationsRepositories, type OperationsRepositories } from '../repositories.js'
 import { handleOperationsSettingsRequest } from '../settings-handler.js'
 import { createHarness } from './helpers/sqlite.js'
 
@@ -31,6 +32,19 @@ const CHECK = {
 interface Store {
 	repositories: OperationsRepositories
 	health: HealthRepository
+	/** The same alerts over a database on which `meanwhile` runs after every batch. */
+	alertsBeside(meanwhile: () => Promise<unknown>): OperationsRepositories['alerts']
+}
+
+function beside(db: SqlDatabase, meanwhile: () => Promise<unknown>): SqlDatabase {
+	return {
+		prepare: (sql) => db.prepare(sql),
+		batch: async <T>(statements: Parameters<SqlDatabase['batch']>[0]) => {
+			const results = await db.batch<T>(statements)
+			await meanwhile()
+			return results
+		},
+	}
 }
 
 const postgresUrl = process.env['FABRIKA_TEST_POSTGRES_URL'] ?? null
@@ -61,10 +75,16 @@ afterAll(async () => {
 function store(engine: 'sqlite' | 'postgres'): Store {
 	if (engine === 'sqlite') {
 		const { db, repositories } = createHarness(() => 10_000)
-		return { repositories, health: new SqliteHealthRepository(db, () => 10_000) }
+		return {
+			repositories,
+			health: new SqliteHealthRepository(db, () => 10_000),
+			alertsBeside: (meanwhile) => createSqliteOperationsRepositories(beside(db, meanwhile), { now: () => 10_000 }).alerts,
+		}
 	}
 	if (postgres === undefined) throw new Error('no Postgres')
+	const { db } = postgres
 	return {
+		alertsBeside: (meanwhile) => createPostgresOperationsRepositories(beside(db, meanwhile), { now: () => 10_000 }).alerts,
 		repositories: createPostgresOperationsRepositories(postgres.db, { now: () => 10_000 }),
 		health: new PostgresHealthRepository(postgres.db, () => 10_000),
 	}
@@ -72,7 +92,7 @@ function store(engine: 'sqlite' | 'postgres'): Store {
 
 /** One application's source of its own, so the engines' tests share one database. */
 async function world(engine: 'sqlite' | 'postgres' = 'sqlite') {
-	const { repositories, health } = store(engine)
+	const { repositories, health, alertsBeside } = store(engine)
 	const appId = `app-${Math.random().toString(36).slice(2, 10)}`
 	const sourceId = `source-${appId}`
 	await repositories.sources.upsert({
@@ -84,11 +104,11 @@ async function world(engine: 'sqlite' | 'postgres' = 'sqlite') {
 		publicOrigin: `https://${appId}.example.com`,
 	})
 	const audits: DomainEvent[] = []
-	const operations = (actions: readonly string[] = ['operations.manage']) => {
+	const operations = (actions: readonly string[] = ['operations.manage'], managed = appId) => {
 		const auth: AuthContext = {
 			ok: true,
 			principal: { id: 'p-ada', type: 'user', label: 'ada@example.com' },
-			can: (action, scope) => actions.includes(action) && scope?.type === 'app' && scope.value === appId,
+			can: (action, scope) => actions.includes(action) && scope?.type === 'app' && scope.value === managed,
 			scopedTo: (action) => (actions.includes(action) ? [appId] : []),
 			audit: (event) => {
 				audits.push(event)
@@ -116,6 +136,8 @@ async function world(engine: 'sqlite' | 'postgres' = 'sqlite') {
 	return {
 		repositories,
 		health,
+		alertsBeside,
+		operations,
 		appId,
 		sourceId,
 		audits,
@@ -131,8 +153,15 @@ async function world(engine: 'sqlite' | 'postgres' = 'sqlite') {
 				throw error
 			}
 		},
-		notify: (channelId: string) =>
-			repositories.alerts.enqueueNotification({ dedupKey: `${sourceId}:${channelId}`, sourceId, channelId, kind: 'new_issue', payload: {} }),
+		notify: (channelId: string, kind = 'new_issue', message = '1') =>
+			repositories.alerts.enqueueNotification({ dedupKey: `${sourceId}:${channelId}:${kind}:${message}`, sourceId, channelId, kind, payload: {} }),
+		/** What a delivery pass would send for this source, and where. */
+		claimed: async (alerts = repositories.alerts) =>
+			(await alerts.claimNotifications({ limit: 100, leaseMs: 1 }))
+				.filter((message) => message.dedupKey.startsWith(sourceId))
+				.map(({ dedupKey, target }) => `${dedupKey.slice(dedupKey.indexOf(':', sourceId.length + 1))} ${target}`),
+		deliveries: async () =>
+			(await repositories.operator.listNotificationDeliveries(sourceId)).map((delivery) => [delivery.kind, delivery.abandoned_at !== null]),
 	}
 }
 
@@ -182,7 +211,7 @@ describe('the settings read', () => {
 })
 
 describe('a settings change', () => {
-	test('is refused to one who does not manage the source, and where the source is the installation or gone', async () => {
+	test('is refused to one who does not manage the source, and where the source is gone', async () => {
 		const w = await world()
 		const change: OperationsSettingsChange = { kind: 'rule', alert: 'new_issue', expected: null, next: true }
 		expect(await w.apply(change, ['operations.read', 'operations.triage'])).toBe(404)
@@ -190,6 +219,27 @@ describe('a settings change', () => {
 		await w.repositories.sources.upsert({ id: w.sourceId, appId: w.appId, environment: 'prod', displayName: 'x', enabled: false })
 		expect(await w.apply(change)).toBe(409)
 		expect(await w.repositories.alerts.listRules(w.sourceId)).toEqual([])
+	})
+
+	test('never reaches the source of the installation, not even for one who manages it', async () => {
+		const w = await world()
+		const installation = await w.repositories.security.ensureInstallationSource()
+		if (installation === null) throw new Error('no installation source')
+		const asManager = w.operations(['operations.manage'], installation.app_id)
+		const changes: OperationsSettingsChange[] = [
+			{ kind: 'rule', alert: 'new_issue', expected: null, next: true },
+			{ kind: 'spike', expected: null, next: { threshold: 1, enabled: true } },
+			{ kind: 'channel', id: 'c', expected: null, next: { alert: 'new_issue', enabled: true, target: TARGET } },
+			{ kind: 'check', id: 'h', expected: null, next: CHECK },
+		]
+		for (const change of changes) {
+			await expect(asManager.applySettingsChange(installation.id, change)).rejects.toThrow('only the settings of an application')
+		}
+		expect([await w.repositories.alerts.listRules(installation.id), await w.repositories.alerts.listChannels(installation.id), w.audits]).toEqual([
+			[],
+			[],
+			[],
+		])
 	})
 
 	test('refuses what the console refuses: a private address, an endless timeout, a path of another host', async () => {
@@ -272,6 +322,8 @@ describe.each(['sqlite', 'postgres'] as const)('a guarded settings write on %s',
 			{ kind: 'channel', id, expected, next: { alert: 'new_issue', enabled: false, target: null } },
 			{ kind: 'channel_removal', id, expected },
 		]
+		changes.push({ kind: 'channel', id, expected, next: { alert: 'regression', enabled: true, target: null } })
+		await w.notify(id)
 		for (const change of changes) {
 			await w.repositories.alerts.upsertChannel(row)
 			w.repositories.alerts.listChannels = async (sourceId) => {
@@ -282,7 +334,73 @@ describe.each(['sqlite', 'postgres'] as const)('a guarded settings write on %s',
 			expect(await w.apply(change)).toBe(409)
 			w.repositories.alerts.listChannels = list
 			expect((await w.read())?.channels).toMatchObject([{ host: 'other.example.com', enabled: true }])
+			expect(await w.deliveries()).toEqual([['new_issue', false]])
 		}
+	})
+
+	on('what waits for a channel is dropped when its address or alert changes, and kept when it is only switched', async () => {
+		const w = await world(engine)
+		const id = `c-${w.appId}`
+		const seen = { alert: 'new_issue' as const, enabled: true, targetDigest: DIGEST }
+		await w.repositories.alerts.upsertChannel({ id, sourceId: w.sourceId, scope: 'new_issue', type: 'webhook', target: TARGET, enabled: true })
+		await w.notify(id)
+		expect(await w.apply({ kind: 'channel', id, expected: seen, next: { alert: 'new_issue', enabled: false, target: TARGET } })).toBe(200)
+		expect([await w.claimed(), await w.deliveries()]).toEqual([[], [['new_issue', false]]])
+		const off = { ...seen, enabled: false }
+		expect(await w.apply({ kind: 'channel', id, expected: off, next: { alert: 'new_issue', enabled: true, target: null } })).toBe(200)
+		expect(await w.claimed()).toEqual([`:new_issue:1 ${TARGET}`])
+
+		const moved = 'https://moved.example.com/'
+		const change: OperationsSettingsChange = { kind: 'channel', id, expected: seen, next: { alert: 'new_issue', enabled: true, target: moved } }
+		expect(await w.apply({ ...change, expected: off })).toBe(409)
+		expect(await w.deliveries()).toEqual([['new_issue', false]])
+		expect(await w.apply(change)).toBe(200)
+		expect([await w.claimed(), await w.deliveries()]).toEqual([[], [['new_issue', true]]])
+
+		await w.notify(id, 'new_issue', '2')
+		const now = { ...seen, targetDigest: new Bun.CryptoHasher('sha256').update(moved).digest('hex') }
+		expect(await w.apply({ kind: 'channel', id, expected: now, next: { alert: 'recovery', enabled: true, target: null } })).toBe(200)
+		expect([await w.claimed(), await w.deliveries()]).toEqual([[], [['new_issue', true], ['new_issue', true]]])
+	})
+
+	on('no message goes to a channel that serves another alert than it was queued for, whoever changed it', async () => {
+		const w = await world(engine)
+		const row = { id: `c-${w.appId}`, sourceId: w.sourceId, scope: 'new_issue', type: 'webhook', target: TARGET, enabled: true }
+		await w.repositories.alerts.upsertChannel(row)
+		// A producer that read the channel before its alert changed.
+		expect(await w.notify(row.id, 'regression')).toBe(false)
+		await w.notify(row.id)
+		await w.repositories.alerts.upsertChannel({ ...row, scope: 'recovery' })
+		expect(await w.claimed()).toEqual([])
+		await w.repositories.alerts.upsertChannel(row)
+		expect([await w.claimed(), await w.deliveries()]).toEqual([[], [['new_issue', true]]])
+	})
+
+	on('a channel changed while a delivery pass claims sends its old message nowhere else', async () => {
+		const w = await world(engine)
+		const id = `c-${w.appId}`
+		const expected = { alert: 'new_issue' as const, enabled: true, targetDigest: DIGEST }
+		await w.repositories.alerts.upsertChannel({ id, sourceId: w.sourceId, scope: 'new_issue', type: 'webhook', target: TARGET, enabled: true })
+		await w.notify(id)
+		const alerts = w.alertsBeside(() =>
+			w.apply({ kind: 'channel', id, expected, next: { alert: 'new_issue', enabled: true, target: 'https://moved.example.com/' } })
+		)
+		expect([await w.claimed(alerts), await w.deliveries()]).toEqual([[], [['new_issue', true]]])
+	})
+
+	on('a delivery under way when its message is dropped still records that it arrived', async () => {
+		const w = await world(engine)
+		const id = `c-${w.appId}`
+		await w.repositories.alerts.upsertChannel({ id, sourceId: w.sourceId, scope: 'new_issue', type: 'webhook', target: TARGET, enabled: true })
+		await w.notify(id)
+		const message = (await w.repositories.alerts.claimNotifications({ limit: 100, leaseMs: 60_000 })).find((item) =>
+			item.dedupKey.startsWith(w.sourceId)
+		)
+		if (message === undefined) throw new Error('nothing was claimed')
+		const expected = { alert: 'new_issue' as const, enabled: true, targetDigest: DIGEST }
+		expect(await w.apply({ kind: 'channel', id, expected, next: { alert: 'spike', enabled: true, target: null } })).toBe(200)
+		expect(await w.repositories.alerts.completeNotification({ id: message.id, claimToken: message.claimToken, delivered: true })).toBe(true)
+		expect((await w.repositories.operator.listNotificationDeliveries(w.sourceId)).map((row) => row.delivered_at !== null)).toEqual([true])
 	})
 
 	on('a check is created once, changed and removed with its history only as expected', async () => {
