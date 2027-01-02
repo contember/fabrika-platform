@@ -212,7 +212,7 @@ function facts(input: PolicyInput, before: PolicyBefore | null): ApprovalRequest
 				).join('; '),
 			),
 		})),
-		...(before.unlocks.length === 0
+		...(!before.unlocks.some(({ gives }) => gives.some(({ member }) => member === true))
 			? []
 			: [{ label: 'Open invitations', value: ownText('one that they sent to a role they may newly give can be accepted') }]),
 		...before.links.map(({ mount, dimension, grants }) => ({

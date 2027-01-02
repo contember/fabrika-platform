@@ -20,6 +20,8 @@ export const givenRole = z.object({
 	role: z.string(),
 	/** Where it may be given, in words. */
 	where: z.string(),
+	/** A role in a place, which an invitation may give too. */
+	member: z.literal(true).optional(),
 	/** Until when they may give it, and what they give lasts no longer; null for no end. */
 	until: z.number().nullable(),
 	/** They may give it now, and lose that sooner. */
@@ -120,6 +122,7 @@ export function newlyGivable(access: IamAppAccess, before: readonly CountedGrant
 			given: {
 				role,
 				where,
+				...(access.roles.get(role)?.member === undefined ? {} : { member: true as const }),
 				until,
 				...(was === undefined ? {} : { longer: true as const }),
 				may: [...permissions, ...through].sort(),
