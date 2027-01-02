@@ -643,6 +643,7 @@ carries no generation. It holds no row, but a stack may name the application's c
 | `import`  | `begin`, `part`, `link`, `verify`, `complete`, `discard` | every step                                                              |
 | `restore` | `prepare`, `arm`, `verify`                               | `prepare` and `arm`                                                     |
 | `timers`  | one                                                      | none                                                                    |
+| `erase`   | `look`, `erase`                                          | none; only an object outside the jurisdiction serves it (ADR-0113 §5)   |
 
 Every request names its `object`, as ADR-0069's do. Inside the prefix the uniform refusal and the stale refusal stay as
 ADR-0069 has them. A step the object refuses after authentication gets 422 with a reason and, where one is at fault,

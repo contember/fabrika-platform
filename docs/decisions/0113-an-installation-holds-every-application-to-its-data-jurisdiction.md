@@ -1,7 +1,7 @@
 ---
 id: 0113
 title: An installation holds every application to its data jurisdiction
-status: proposed
+status: accepted
 date: 2026-12-26
 ---
 
@@ -251,20 +251,20 @@ starts, described first. The rest of the table records how the platform's own st
   object crosses in recorded steps of 64 MiB, so no pass has to carry it whole.
 - A bucket left by a move that failed is deleted by a person before the next try.
 
-| What                                | How                                                                                                                                                                       | Outage                                                                                   | Way back                                                      | What stays behind                                          |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------- |
-| Application's files bucket          | The operation above. A copy inside R2 cannot be used, because the [`eu` S3 host reaches only `eu` buckets](https://developers.cloudflare.com/r2/reference/data-location/) | Read-only for the copy and its check, closed from the switch until the new object serves | By itself, until the new object may hold writes               | The old bucket, sealed, until a person deletes it          |
-| Application's object                | The operation above, in the same window                                                                                                                                   | The same                                                                                 | The same                                                      | The old object in `inspect`. Backups in the old bucket too |
-| Control's, IAM's and Operations' D1 | Export, import into a new database, compare, bind it                                                                                                                      | That plane is down. Without Control no deploys, without IAM no new sign-ins              | Bind the old database again. Writes since the switch are lost | The old database until a person deletes it                 |
-| Run logs, mail content, payloads    | A new bucket for new writes, a copy of the old one, reads from both until it is done                                                                                      | None                                                                                     | Bind the old bucket                                           | The old bucket until a person deletes it                   |
-| Queues                              | A new queue for producers. The old consumer stays until the old queue is empty                                                                                            | None                                                                                     | Point the producers back                                      | Nothing once it is empty                                   |
-| Runner's objects and containers     | Each run has its own object, so new runs start in `eu`. The constraint goes on the container application                                                                  | None                                                                                     | Remove the constraint                                         | Old objects hold a run's status only                       |
+| What                                | How                                                                                                                                                                       | Outage                                                                                   | Way back                                                      | What stays behind                                    |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------- |
+| Application's files bucket          | The operation above. A copy inside R2 cannot be used, because the [`eu` S3 host reaches only `eu` buckets](https://developers.cloudflare.com/r2/reference/data-location/) | Read-only for the copy and its check, closed from the switch until the new object serves | By itself, until the new object may hold writes               | The old bucket, sealed, until the erasure below      |
+| Application's object                | The operation above, in the same window                                                                                                                                   | The same                                                                                 | The same                                                      | The old object in `inspect`, until the erasure below |
+| Control's, IAM's and Operations' D1 | Export, import into a new database, compare, bind it                                                                                                                      | That plane is down. Without Control no deploys, without IAM no new sign-ins              | Bind the old database again. Writes since the switch are lost | The old database until a person deletes it           |
+| Run logs, mail content, payloads    | A new bucket for new writes, a copy of the old one, reads from both until it is done                                                                                      | None                                                                                     | Bind the old bucket                                           | The old bucket until a person deletes it             |
+| Queues                              | A new queue for producers. The old consumer stays until the old queue is empty                                                                                            | None                                                                                     | Point the producers back                                      | Nothing once it is empty                             |
+| Runner's objects and containers     | Each run has its own object, so new runs start in `eu`. The constraint goes on the container application                                                                  | None                                                                                     | Remove the constraint                                         | Old objects hold a run's status only                 |
 
 - **The files bucket and the object move in one window**, the bucket first, because the bucket holds the
   object's maintenance state and its dumps.
 - **The old copy is still a copy outside.** An environment counts as moved only once the old object, bucket and
-  database are gone. Until then the console shows what remains. Deleting is a separate, confirmed step. Emptying an old
-  object for good is new work: today a side restore leaves the original in `inspect` for ever.
+  database are gone. Until then the console shows what remains. Deleting is a separate, confirmed step, below. A side
+  restore inside the jurisdiction still leaves its original in `inspect` for ever.
 - A D1 database can be restored to any point of the past
   [30 days on the paid plan](https://developers.cloudflare.com/d1/reference/time-travel/). A deleted one can be
   [restored for 7 days](https://developers.cloudflare.com/api/d1/methods/undelete/).
@@ -273,12 +273,46 @@ starts, described first. The rest of the table records how the platform's own st
   Whether that history survives emptying the object is not documented and was not tried, so a move counts as finished
   30 days after the last deletion.
 
+**`fabrika env erase-originals <app> <env>`** deletes for good what a move left outside: every object the move found
+there, emptied (`deleteAlarm`, then `deleteAll`, which is atomic), then the old bucket with every file, the old backups
+included. Alone it is a dry run; `--confirm=<digest>` starts the erasure of exactly what it showed.
+
+- **What can never be undone.** Fabrika has no way to bring back an emptied object or a deleted bucket: R2 has no
+  undelete, and the backups of the time before the move lie in that bucket. The move's own way back ended earlier, when
+  the new object could hold writes; the erasure takes the last old copy with it. What stays is the moved copy and its
+  backups since the move.
+- **A person approves it, always.** A key, an agent and the command-line client get an approval request on every
+  environment, protected or not (`alwaysWaits`, as an import does). A person signed in to the console with `data.manage`
+  applies it directly. The digest covers the move, each object's ledger, tables, row counts and size, and the key, size
+  and etag of every object in the bucket; anything that changed since starts nothing.
+- **Proof before every pass, not only at the start.** The environment is open and no data operation holds it; the move
+  settled and Control's record names the jurisdiction for both the object and the bucket; the running version binds the
+  bucket the move filled; the serving object answers `open`; and a backup of that object succeeded after the move and has
+  not expired. The plan also compares the old object with the move's own record: its ledger lies within the serving
+  object's, and each table holds the count of rows the move's dump recorded. It compares counts and no content: the move
+  compared every table's hash when it loaded that dump, and the old object has taken no write since. A check that fails
+  deletes nothing: the erasure waits, says why, and goes on once it holds.
+- **The current store cannot be reached.** The object step is answered only by an object whose own id lies outside the
+  environment's jurisdiction; the ops channel of ordinary traffic refuses it. The bucket step takes only a name this
+  environment's files bucket can have outside, never the one the application binds, and speaks only to the host of
+  buckets in no jurisdiction, which does not serve one in `eu`.
+- **It can stop in the middle.** The maintenance pass deletes in bounded steps and records each; Control dying or an
+  answer lost leads to the same step again, and an emptied object or a deleted file reads as done. `--stop` ends it before the next
+  deletion. An erasure that failed or was stopped is followed by a new one of what is left, with its own approval.
+- **Shown, not refused:** an object the move never copied, because an earlier restore or import had set it aside, and files
+  the new bucket no longer holds, because the application deleted them since. Both are in the approval's warnings.
+- **Not covered:** the clone and the bucket of a move that failed, a bucket an earlier relocation to a location hint left,
+  an environment that is no longer registered, and the old objects of the platform's own classes: the live hub's may hold
+  fingerprints of topics and ids of people, the private service's a time; neither holds a row of the application.
+- It needs the application's framework to serve the operation `erase`: an older one answers the channel's uniform
+  refusal, and the plan says to raise the pin. On a real account nothing of it has been tried yet.
+
 ### 6. The first delivery
 
 Sections 1 to 3 on Cloudflare: the file, the refusal, the platform's own storage under the same file, the exceptions,
 and the list of every resource with where it lies. An installation without the file deploys exactly as before.
 
-Not in it: any move (section 5 came later), the check of objects from outside the application (section 3), and the checks of the other
+Not in it: any move and any erasure (section 5 came later), the check of objects from outside the application (section 3), and the checks of the other
 providers, which refuse the file until they have one. Everything old therefore stays where it is, under an exception, and so do the limits listed under "What `eu` does not promise".
 
 ## Consequences
