@@ -164,7 +164,8 @@ fingerprint, computed here, which the page shows beside its length. \`--deploy\`
 merged into the trigger ref (or the default branch) where the environment starts protected, and then every secret the
 manifest declares must be in the request. \`--grant\` repeats and goes with \`--deploy\`: on approval the person IAM knows
 by that address gains a role that commit's contract declares, in one value of its dimension for a membership role, as
-given by the approver, who must administer the application in IAM. stdout prints the request and the command exits 75; \`--wait\` follows it and
+given by the approver, who must administer the application in IAM. One request sets at most 10 variables, secrets and
+roles together. stdout prints the request and the command exits 75; \`--wait\` follows it and
 succeeds only when every step was done, the deploy started, not finished: \`runs list --app=<id>\` follows that. A step
 that fails stops the rest and undoes nothing; \`requests get\` says what was done.
 

@@ -360,7 +360,9 @@ function RequestedRole({ role }: { role: AccessMapRoleDto }) {
 			{held.length > 0 && <p className="muted small">{held.join(', ')}</p>}
 			{(role.mayGive ?? []).map((given) => (
 				<p key={given.role} className="small">
-					May give others {given.role}, {given.scope === null ? 'application-wide' : `in a ${given.scope}`}: {given.may.join(', ')}
+					May give others {given.role}, {given.scope === null ? 'application-wide' : `in a ${given.scope}${given.created === true ? ' they create' : ''}`}:
+					{' '}
+					{given.may.join(', ')}
 				</p>
 			))}
 		</div>

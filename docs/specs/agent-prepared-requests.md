@@ -174,7 +174,7 @@ changed and removed, in that order, each entry one person by their address. It a
 
 - One request carries at most 8 entries, or 5 removals; a removal of everything counts each role it takes away. On
   Cloudflare one request runs at most 32 Workers, and every call from Control to IAM is one: an entry takes a read and a
-  write. A setup sets at most 12 variables, secrets and roles together for the same reason. A list that is longer is
+  write. A setup sets at most 10 variables, secrets and roles together for the same reason. A list that is longer is
   refused when it is asked, never cut off in the middle.
 - Only a person who administers the application in IAM decides it, and an application's own people administrators do not.
 - An approver gives only what they hold in that place. Only an installation administrator changes an account, since it
@@ -190,8 +190,9 @@ changed and removed, in that order, each entry one person by their address. It a
 - Before each write that gives something, IAM is read again. Anything about the person that the page did not show, and
   this request did not do, stops it.
 - What an approver must hold is the role's actions. The page also names the roles that its holder may give others without
-  an approval, and what each of those may do. It counts the role alone: with another role of the person's it can reach
-  further. Of an account's roles at other applications and of an open invitation it says only what they may do.
+  an approval, and what each of those may do, those of a place the holder creates included. It counts the role alone:
+  with another role of the person's it can reach further, so a membership role is named once the role may assign it,
+  though its holder may lack an action IAM asks for too. An account that counts again says the same of its roles here. Of an account's roles at other applications and of an open invitation it says only what they may do.
 - An environment whose grants wait for a second administrator refuses it.
 - Erasing a person stays a person's act.
 

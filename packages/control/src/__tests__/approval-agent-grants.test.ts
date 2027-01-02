@@ -354,7 +354,7 @@ for (const backend of iamAndControl) {
 			const down = () => Promise.reject(new Error('IAM is down'))
 			const blind = {
 				...ada,
-				iamGrants: { principalAt: down, personByEmail: down, openGrantRequests: down, grantsAt: down, accounts: down, rolesAt: down },
+				iamGrants: { principalAt: down, personByEmail: down, openGrantRequests: down, grantsAt: down, accounts: down, rolesAt: down, accessAt: down },
 			}
 			const decided = await decideApprovalRequestUseCase(blind, { id: created.id, decision: 'approve', inputDigest: read.inputDigest })
 			expect(decided.state).toBe('failed')

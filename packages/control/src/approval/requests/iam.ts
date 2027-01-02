@@ -21,6 +21,7 @@ import {
 } from '@fabrika/iam-contract'
 import type { HttpService } from '@fabrika/platform'
 import { z } from 'zod'
+import type { Giving } from '../access-map'
 import { consoleIamClients } from '../console-iam'
 
 /** A grant a principal holds at one application, as a request binds it. */
@@ -100,6 +101,35 @@ export const iamRoleSchema = z.object({
 	external: z.boolean().optional(),
 })
 export type IamRole = z.infer<typeof iamRoleSchema>
+
+/** A role of the application's own as IAM's schema holds it. */
+export const iamAppRoleSchema = iamRoleSchema.omit({ origin: true })
+export type IamAppRole = z.infer<typeof iamAppRoleSchema>
+
+/** What IAM holds of an application's schema, as far as it decides who may give which role (`apps.getSchema`). */
+const iamAppSchema = z.object({
+	roles: z.record(iamAppRoleSchema.omit({ key: true })),
+	relationActions: z.array(z.object({ action: z.string() })).optional(),
+	members: z.object({ manage: z.string() }).optional(),
+	scopes: z.array(z.object({ type: z.string(), creator: z.string().optional() })),
+	delegations: z.record(z.object({ action: z.string(), dimension: z.string(), purpose: z.enum(['members', 'creates']) })).optional(),
+})
+
+export interface IamAppAccess extends Giving {
+	readonly roles: ReadonlyMap<string, IamAppRole>
+}
+
+function appAccessOf({ roles, relationActions = [], members, scopes, delegations = {} }: z.infer<typeof iamAppSchema>): IamAppAccess {
+	return {
+		roles: new Map(Object.entries(roles).map(([key, role]) => [key, { key, ...role }])),
+		manage: members?.manage ?? null,
+		relationOnly: relationActions.map(({ action }) => action),
+		creates: Object.values(delegations).flatMap(({ action, dimension, purpose }) => {
+			const role = purpose === 'creates' ? scopes.find(({ type }) => type === dimension)?.creator : undefined
+			return role === undefined ? [] : [{ action, role }]
+		}),
+	}
+}
 
 /** A grant wherever it is, `app` null for one at every platform service, with what its role gives there now. */
 export const grantAnywhereSchema = heldGrantSchema.extend({ app: z.string().nullable(), rolePermissions: z.array(z.string()), roleVia })
@@ -190,6 +220,8 @@ export interface IamGrantsReader {
 	accounts(emails: readonly string[], app: string, approverId?: string): Promise<IamAccounts>
 	/** The roles IAM holds at `app`, named policies and built-in ones included. */
 	rolesAt(app: string): Promise<readonly IamRole[]>
+	/** The roles of the application's own and who may give them, as IAM holds its schema; null for one IAM knows none of. */
+	accessAt(app: string): Promise<IamAppAccess | null>
 }
 
 const currentGrant = (grant: z.infer<typeof principalSchema>['grants'][number]): CurrentGrant => ({
@@ -268,6 +300,14 @@ export function iamGrantsReader(client: InferRpcClient<IamAdminRpcContract>): Ia
 		},
 		async rolesAt(app) {
 			return z.object({ items: z.array(iamRoleSchema) }).parse(await client.roles.list({ app })).items
+		},
+		async accessAt(app) {
+			try {
+				return appAccessOf(iamAppSchema.parse(await client.apps.getSchema({ app })))
+			} catch (cause) {
+				if (cause instanceof RpcError && cause.httpStatus === 404) return null
+				throw cause
+			}
 		},
 	}
 }

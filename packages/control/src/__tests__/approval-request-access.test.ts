@@ -14,7 +14,7 @@ import { z } from 'zod'
 import { adminTokenFor, CONSOLE_APP } from '../../../iam/src/__tests__/helpers/harness'
 import { membershipFixture, ORIGIN as IAM_ORIGIN, type Person } from '../../../iam/src/__tests__/helpers/membership'
 import { ControlApiError } from '../api/domain'
-import { completeApprovalUseCase } from '../approval/api'
+import { completeApprovalUseCase, type GrantApprovalPort } from '../approval/api'
 import { storedPolicy } from '../approval/categories'
 import {
 	type ApprovalRequestContext,
@@ -306,23 +306,30 @@ for (const backend of iamAndControl) {
 
 		test('the largest request stays within the calls to IAM a decision on Workers may make', async () => {
 			const w = await world()
-			const names = Array.from({ length: 6 }, (_, index) => `p${index}`)
+			const names = Array.from({ length: 5 }, (_, index) => `p${index}`)
 			for (const name of names) await w.people.person(name)
 			const grants = names.map((name) => ({ email: `${name}@example.test`, role: 'staff' }))
 			const variables = names.map((_, index) => ({ name: `V${index}`, value: 'v', notSecret: true }))
-			const setup = (input: Record<string, JsonValue>) => createApprovalRequestUseCase(w.agent, { kind: 'setup', input: { ...SETUP(grants), ...input } })
+			const grantApproval: GrantApprovalPort = {
+				set: (_app, { credentials, agentWrite }, revision) => {
+					w.calls.iam++
+					return Promise.resolve({ revision, credentials, agentWrite })
+				},
+			}
+			const setup = (input: Record<string, JsonValue>) =>
+				createApprovalRequestUseCase({ ...w.agent, grantApproval }, { kind: 'setup', input: { ...SETUP(grants), ...input } })
 			w.calls.iam = 0
 			const request = await setup({ variables })
 			const asked = w.calls.iam
-			const { inputDigest } = await getApprovalRequestUseCase(await w.person(w.ada), request.id)
+			const ada = { ...await w.person(w.ada), grantApproval }
+			const { inputDigest } = await getApprovalRequestUseCase(ada, request.id)
 			w.calls.iam = 0
-			const decided = await decideApprovalRequestUseCase(await w.person(w.ada), { id: request.id, decision: 'approve', inputDigest })
+			const decided = await decideApprovalRequestUseCase(ada, { id: request.id, decision: 'approve', inputDigest })
 			expect({ state: decided.state, error: decided.error }).toEqual({ state: 'executed', error: undefined })
-			// 32 Workers at most, of which the proxy, Control, their own calls and Operations' catalog take up to 8.
-			expect(Math.max(asked, w.calls.iam)).toBeLessThanOrEqual(22)
-			expect((await status(setup({ variables: [...variables, { name: 'V6', value: 'v' }] }))).message).toContain(
-				'at most 12 variables, secrets and roles',
-			)
+			// 32 Workers at most, of which the proxy, Control, their own calls, the passkey and Operations' catalog take up to 9.
+			expect(Math.max(asked, w.calls.iam)).toBeLessThanOrEqual(21)
+			const many = (length: number) => ({ variables: Array.from({ length }, (_, index) => ({ name: `V${index}`, value: 'v', notSecret: true })) })
+			for (const length of [6, 60]) expect((await status(setup(many(length)))).message).toContain('at most 10 variables, secrets and roles')
 		})
 
 		test('a person who administers nothing in IAM may not confirm it, whatever they hold in Control, and the page says so', async () => {

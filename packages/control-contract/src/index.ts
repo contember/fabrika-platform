@@ -559,6 +559,8 @@ export interface GivenOnRoleDto {
 	role: string
 	/** The dimension a membership role is granted in; null for an application-wide role. */
 	scope: string | null
+	/** Given only in places the giver creates, where they hold what such a place's creator gets; absent otherwise. */
+	created?: true
 	/** What it lets its holder do, one held through a relation with its relation. */
 	may: string[]
 }

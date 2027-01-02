@@ -22,7 +22,7 @@ import { createManualRun } from '../../../api/runs'
 import { putAppSecretUseCase, requireVault } from '../../../api/vault'
 import { SourceFailure, SourceRateLimited } from '../../../github/source/failure'
 import { VaultSecretNotFoundError } from '../../../vault'
-import { snapshotAccessMap } from '../../access-map'
+import { type Giving, givingOf, snapshotAccessMap } from '../../access-map'
 import { grantsWait } from '../../categories'
 import { classifyAccess } from '../../diff'
 import { MAX_CHANGES_BYTES } from '../../plans/api'
@@ -67,22 +67,20 @@ import {
 } from './registration'
 import { afterCreation, environmentRaw } from './registry'
 import { holdsNewSecret, requestSecretPurpose, requireFollowableNewSecrets, secretFingerprint } from './secrets'
-import { agentText, MAX_SETUP_CALLS, outcomeOf, ownText, registryContext } from './shared'
+import { agentText, MAX_LISTED, MAX_SETUP_CALLS, outcomeOf, ownText, registryContext } from './shared'
 import { splitStep, type StepOutcome, walkSteps, writeEach } from './steps'
 
-/** The values one request may set; an application that needs more asks for the rest once it is registered. */
-const MAX_VALUES = 50
 const COMMIT_READ_TIMEOUT_MS = 60_000
 
 const valueName = z.string().min(1).max(256)
-const variablesField = z.array(z.object({ name: valueName, value: z.string().min(1), notSecret: z.boolean().optional() })).max(MAX_VALUES).optional()
+const variablesField = z.array(z.object({ name: valueName, value: z.string().min(1), notSecret: z.boolean().optional() })).max(MAX_LISTED).optional()
 const deployField = z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/, 'a deploy names one commit by its full SHA, 40 hex characters') })
 	.optional()
 
 const setupAsked = z.object({
 	application: registrationInput,
 	variables: variablesField,
-	secrets: z.array(z.object({ name: valueName, value: z.string() })).max(MAX_VALUES).optional(),
+	secrets: z.array(z.object({ name: valueName, value: z.string() })).max(MAX_LISTED).optional(),
 	grants: firstGrantsField,
 	deploy: deployField,
 })
@@ -216,7 +214,7 @@ async function deployBeforeOf(
 	input: SetupInput,
 	commit: string,
 	registration: z.infer<typeof newRegistration>,
-): Promise<{ readonly deploy: DeployBefore; readonly roles: AccessMapRoleDto[]; readonly declared: readonly AccessMapRoleDto[] }> {
+): Promise<{ readonly deploy: DeployBefore; readonly roles: AccessMapRoleDto[]; readonly giving: Giving }> {
 	const { application } = input
 	const { source } = registration
 	try {
@@ -235,6 +233,7 @@ async function deployBeforeOf(
 		const candidate = await readSetupCommit(c, application, source, commit)
 		const refusal = unpublishable(candidate, { protected: registration.starting.protected, servesServices: c.provider.servesServices === true })
 		if (refusal !== null) throw new CommitRefused(refusal)
+		if (candidate.contract === null) throw new CommitRefused('it declares no contract')
 		const access = snapshotAccessMap(candidate)
 		const changes = [...classifyAccess(EMPTY_SNAPSHOT, candidate).changes]
 		if (new TextEncoder().encode(JSON.stringify(changes)).length > MAX_CHANGES_BYTES) throw new CommitRefused('its access is too large for one request')
@@ -246,7 +245,7 @@ async function deployBeforeOf(
 				changes,
 			},
 			roles: rolesOf(grantsOf(input), access, (reason) => new CommitRefused(reason)),
-			declared: access.roles,
+			giving: givingOf(candidate.contract),
 		}
 	} catch (cause) {
 		// The reason tells what the repository holds, which the requester may not read through Control: the log keeps it.
@@ -264,9 +263,9 @@ async function setupBeforeOf(c: RequestActionContext, input: SetupInput): Promis
 	const registration = await registrationBeforeOf(c, input.application)
 	if ('exists' in registration) return registration
 	if (input.deploy === undefined) return { ...registration, deploy: null }
-	const { deploy, roles, declared } = await deployBeforeOf(c, input, input.deploy.commit, registration)
+	const { deploy, roles, giving } = await deployBeforeOf(c, input, input.deploy.commit, registration)
 	const app = appEnvironmentId(input.application.id, input.application.env)
-	const earlier = await earlierHoldersOf(c, app, declared)
+	const earlier = await earlierHoldersOf(c, app, giving)
 	return {
 		...registration,
 		deploy,

@@ -23,7 +23,15 @@ import {
 	getApprovalRequestUseCase,
 } from '../approval/requests/api'
 import { sweepApprovalRequests } from '../approval/requests/execute'
-import { consoleIamApprover, type IamAccount, type IamGrantsReader, iamGrantsReader, IamUnreachableError } from '../approval/requests/iam'
+import {
+	consoleIamApprover,
+	type IamAccount,
+	type IamAppAccess,
+	type IamAppRole,
+	type IamGrantsReader,
+	iamGrantsReader,
+	IamUnreachableError,
+} from '../approval/requests/iam'
 import { appScope } from '../iam'
 import { iamProvisioningClient } from '../iam-provisioning'
 import { iamAndControl, iamTransport, PROVISIONING_KEY } from './helpers/iam-and-control'
@@ -37,6 +45,7 @@ const CONSOLE = 'https://console.example.test'
 /** The roles as `PEOPLE_SCHEMA` gives them to IAM: `staff` application-wide, `editor` in a workspace. */
 const CONTRACT: ContractArtifact = {
 	...notesArtifact,
+	...(PEOPLE_SCHEMA.members === undefined ? {} : { members: PEOPLE_SCHEMA.members }),
 	roles: Object.fromEntries(
 		Object.entries(PEOPLE_SCHEMA.roles).map(([role, { permissions, member, external }]): [string, RoleArtifact] => [role, {
 			grants: permissions,
@@ -65,6 +74,11 @@ const withAccounts = (reader: IamGrantsReader, change: (account: IamAccount, ema
 		return { people: people.map((account, index) => change(account, emails[index] ?? '')), approver }
 	},
 })
+/** What IAM holds of the application, with each of its roles as `change` leaves it. */
+async function changedRoles(reader: IamGrantsReader, app: string, change: (role: IamAppRole) => IamAppRole): Promise<IamAppAccess | null> {
+	const access = await reader.accessAt(app)
+	return access === null ? null : { ...access, roles: new Map([...access.roles].map(([key, role]) => [key, change(role)])) }
+}
 const WS = (value: string) => ({ type: 'workspace', value })
 
 for (const backend of iamAndControl) {
@@ -419,8 +433,8 @@ for (const backend of iamAndControl) {
 			// An action given through a relation counts too.
 			const iamGrants = {
 				...w.iamGrants,
-				rolesAt: async (app: string) =>
-					(await w.iamGrants.rolesAt(app)).map((role) => role.key === 'support' ? { ...role, via: { author: ['notes.write'] } } : role),
+				accessAt: (app: string) =>
+					changedRoles(w.iamGrants, app, (role) => role.key === 'support' ? { ...role, via: { author: ['notes.write'] } } : role),
 			}
 			const related = await createApprovalRequestUseCase({ ...w.agent, iamGrants }, {
 				kind: 'people',
@@ -486,6 +500,34 @@ for (const backend of iamAndControl) {
 			expect(JSON.stringify(await w.shownTo(w.ada, hidden.id))).toContain('or lets its holder give other roles')
 			expect((await w.decide(hidden.id, w.ada)).state).toBe('failed')
 			expect(await w.rolesOf(w.cy)).toEqual([])
+		})
+
+		test('a role is not given while IAM still lets its holder manage the people and the approved contract does not', async () => {
+			const w = await world()
+			const give = { give: [{ email: 'cy@example.test', role: 'administrator' }] }
+			const told = JSON.stringify((await w.shownTo(w.ada, (await w.ask(give)).id)).description)
+			expect(told).toContain('any other application-wide role whose every action they hold')
+			const { members: _members, ...without } = CONTRACT
+			await w.publish(without)
+			const hidden = await w.ask(give)
+			expect(JSON.stringify(await w.shownTo(w.ada, hidden.id))).toContain('or lets its holder give other roles')
+			expect((await w.decide(hidden.id, w.ada)).state).toBe('failed')
+			expect(await w.rolesOf(w.cy)).toEqual([])
+		})
+
+		test('the page says what an enabled person may give others again here, as IAM holds it, and nothing of a role that ended', async () => {
+			const w = await world()
+			await w.give(w.cy, 'staff')
+			await w.give(w.cy, 'administrator', undefined, 1)
+			await w.iam.principals.disablePrincipal(w.cy.id)
+			const request = await w.ask({ accounts: [{ email: 'cy@example.test', to: 'enabled' }] })
+			const { description } = await w.shownTo(w.ada, request.id)
+			expect(description.steps?.[0]?.facts.filter(({ label }) => label.includes('may give others'))).toEqual([{
+				label: 'Role staff may give others',
+				value: { text: 'editor, in a workspace (may notes.read, notes.share, notes.write)', agent: true },
+			}])
+			expect(JSON.stringify(await getApprovalRequestUseCase(w.agent, request.id))).not.toContain('may give others')
+			expect((await w.decide(request.id, w.ada)).state).toBe('executed')
 		})
 
 		test('an approver whose own role is taken while the request runs gives nothing more', async () => {
@@ -880,8 +922,8 @@ for (const backend of iamAndControl) {
 			expect(await w.byEmail('new@partner.test')).toBeNull()
 
 			await w.publish(CONTRACT)
-			const rolesAt = async (app: string) => (await w.iamGrants.rolesAt(app)).map((role) => ({ ...role, member: { scope: 'project' } }))
-			const iamGrants = { ...w.iamGrants, rolesAt }
+			const accessAt = (app: string) => changedRoles(w.iamGrants, app, (role) => ({ ...role, member: { scope: 'project' } }))
+			const iamGrants = { ...w.iamGrants, accessAt }
 			const inside = await createApprovalRequestUseCase({ ...w.agent, iamGrants }, {
 				kind: 'people',
 				input: {

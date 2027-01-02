@@ -4,7 +4,8 @@
 import type { ContractArtifact, EndpointRow, TablePolicyArtifact } from '@fabrika/auth-core'
 import { describe, expect, test } from 'bun:test'
 import { notesArtifact } from '../../../auth-core/src/__tests__/fixtures/notes-artifact'
-import { accessMap, snapshotAccessMap } from '../approval/access-map'
+import { accessMap, givingOf, snapshotAccessMap } from '../approval/access-map'
+import { givesByGrants } from '../approval/requests/kinds/access'
 import { EMPTY_SNAPSHOT } from '../approval/snapshot'
 
 const notes = notesArtifact.tables['notes']
@@ -58,6 +59,43 @@ describe('the access map', () => {
 			lead: [[helper, lead], undefined],
 			helper: [undefined, undefined],
 		})
+	})
+
+	test('a role that creates a place says what its creator gets and gives there, and one that gives that role says it too', () => {
+		const creator = ['editor', 'owner'].map((role) => expect.objectContaining({ role, scope: 'workspace', created: true }))
+		const starter = accessMap(notesArtifact).roles.find(({ role }) => role === 'starter')
+		expect(starter?.mayGive).toEqual(creator)
+		const boss = { grants: ['people.manage', 'workspaces.create'], member: null }
+		const contract = { ...notesArtifact, members: { manage: 'people.manage', list: 'people.manage' }, roles: { ...notesArtifact.roles, boss } }
+		const [editor, owner] = creator
+		expect(accessMap(contract).roles.find(({ role }) => role === 'boss')?.mayGive).toEqual([
+			expect.objectContaining({ role: 'boss', scope: null }),
+			editor,
+			owner,
+			expect.objectContaining({ role: 'starter', scope: null }),
+		])
+		// Held in one place only it creates none, and an owner's own places are not ones they create.
+		const inPlace = { ...notesArtifact.roles, editor: { grants: ['workspaces.create'], member: { scope: 'workspace', assignableBy: [] } } }
+		expect(accessMap({ ...notesArtifact, roles: inPlace }).roles.find(({ role }) => role === 'editor')?.mayGive).toBeUndefined()
+	})
+
+	test('access held through the built-in administrator, a named policy or single actions says what it lets its holder give', () => {
+		const giving = givingOf({ ...notesArtifact, members: { manage: 'notes.admin', list: 'notes.read' } })
+		const held = (roleKey: string | null, permissions: string[], scopeType: string | null = null) => ({ roleKey, permissions, scopeType })
+		const named = givesByGrants(giving, [
+			held('admin', ['*'], 'app'),
+			held('admin', ['*']),
+			held('ops', ['notes.admin']),
+			held(null, ['notes.admin', 'notes.read']),
+			held(null, ['notes.read']),
+			held('quiet', ['notes.admin'], 'workspace'),
+		])
+		expect(named.map((gives) => [gives.held, gives.managesPeople])).toEqual([
+			['Actions notes.admin, notes.read', true],
+			['Policy ops', true],
+			['Role admin', true],
+		])
+		expect(named[2]?.mayGive?.map(({ role }) => role)).toEqual(['editor', 'owner', 'starter', 'support'])
 	})
 
 	test('an action lists the endpoints that require it, where, and what it does in each table and to stored files', () => {

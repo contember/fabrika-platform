@@ -20,58 +20,96 @@ export function snapshotAccessMap(snapshot: AccessSnapshot): AccessMapDto {
 
 type GivingRole = Pick<RoleDef, 'permissions' | 'via' | 'member'>
 
-/** What of `role`'s actions manages the application's people, who then give each other its application-wide roles. */
-const manages = (role: GivingRole, contract: Pick<ContractArtifact, 'members'>): boolean => {
-	const manage = contract.members?.manage
-	return manage !== undefined && role.member === undefined && role.permissions.some((action) => matchAction(action, manage))
+/** What decides whom a holder of some access may give which role, of a contract or of the schema IAM holds. */
+export interface Giving {
+	readonly roles: ReadonlyMap<string, GivingRole>
+	/** The action whose holder gives the application's people its application-wide roles; null where none does. */
+	readonly manage: string | null
+	readonly relationOnly: readonly string[]
+	/** The actions that create a value of a dimension, each with the role its creator gets there. */
+	readonly creates: readonly { readonly action: string; readonly role: string }[]
 }
 
-/**
- * The roles a holder of `key` alone may give others, and those that whoever gets one may give in turn, as IAM decides it
- * (`roleAuthorityProblem`, `grantableRoles`). A membership role counts once its `assignableBy` names the giver, though IAM
- * also asks for its actions: another role of the person's may hold them.
- */
-export function rolesGivenOn(
-	roles: ReadonlyMap<string, GivingRole>,
-	contract: Pick<ContractArtifact, 'members' | 'relationActions'>,
-	key: string,
-): GivenOnRoleDto[] {
-	const relationOnly = contract.relationActions ?? []
-	const givenBy = (giver: string): string[] => {
-		const from = roles.get(giver)
-		if (from === undefined) return []
-		return [...roles].filter(([, { member, permissions, via }]) =>
-			member !== undefined
-				? member.assignableBy?.includes(giver) === true
-				: manages(from, contract) && [...permissions, ...Object.values(via ?? {}).flat()]
-					.every((action) => relationOnly.includes(action) || from.permissions.some((held) => matchAction(held, action)))
-		).map(([role]) => role)
+/** Access somebody holds: what it permits, and the role it is of, null for actions named one by one. */
+export interface Giver {
+	readonly role: string | null
+	readonly permissions: readonly string[]
+	/** Whether it counts application-wide, not in one place only. */
+	readonly global: boolean
+}
+
+export type Gives = Pick<AccessMapRoleDto, 'mayGive' | 'managesPeople'>
+
+export function givingOf(contract: ContractArtifact): Giving {
+	return {
+		roles: new Map(
+			Object.entries(contract.roles).map(([role, { grants, via, member }]): [string, GivingRole] => [role, {
+				permissions: [...grants],
+				via: Object.fromEntries(Object.entries(via ?? {}).map(([relation, actions]) => [relation, [...actions]])),
+				...(member === null ? {} : { member: { scope: member.scope, assignableBy: [...member.assignableBy] } }),
+			}]),
+		),
+		manage: contract.members?.manage ?? null,
+		relationOnly: contract.relationActions ?? [],
+		creates: contract.endpoints.flatMap(({ requirement }) => {
+			if (requirement?.kind !== 'action' || requirement.access.form !== 'creates') return []
+			const role = contract.dimensions[requirement.access.dimension]?.creator ?? null
+			return role === null ? [] : [{ action: requirement.action, role }]
+		}),
 	}
-	const reached = new Set(givenBy(key))
-	for (const role of reached) for (const next of givenBy(role)) reached.add(next)
-	return [...reached].sort(compareText).map((role) => {
-		const given = roles.get(role)
-		const through = Object.entries(given?.via ?? {}).flatMap(([relation, actions]) => actions.map((action) => `${action} through ${relation}`))
-		return { role, scope: given?.member?.scope ?? null, may: [...(given?.permissions ?? []), ...through].sort(compareText) }
+}
+
+const giverOf = (role: string, { permissions, member }: GivingRole): Giver => ({ role, permissions, global: member === undefined })
+
+/**
+ * The roles somebody may give others by this access alone, and those that whoever gets one may give in turn, as IAM
+ * decides it (`roleAuthorityProblem`, `grantableRoles`, `createScope`). A membership role counts once its `assignableBy`
+ * names the giver, though IAM also asks for its actions: another role of the person's may hold them.
+ */
+export function givesOf({ roles, manage, relationOnly, creates }: Giving, giver: Giver): Gives {
+	const may = (from: Giver, action: string): boolean => from.permissions.some((held) => matchAction(held, action))
+	const manages = (from: Giver): boolean => manage !== null && from.global && may(from, manage)
+	const givenBy = (from: Giver): string[] =>
+		[...roles].filter(([, { member, permissions, via }]) =>
+			member !== undefined
+				? from.role !== null && member.assignableBy?.includes(from.role) === true
+				: manages(from) && [...permissions, ...Object.values(via ?? {}).flat()].every((action) => relationOnly.includes(action) || may(from, action))
+		).map(([role]) => role)
+	const giversOf = (keys: Iterable<string>): Giver[] =>
+		[...keys].flatMap((key) => {
+			const role = roles.get(key)
+			return role === undefined ? [] : [giverOf(key, role)]
+		})
+	const closed = (first: Iterable<string>): Set<string> => {
+		const reached = new Set(first)
+		for (const role of reached) for (const from of giversOf([role])) for (const next of givenBy(from)) reached.add(next)
+		return reached
+	}
+	const given = closed(givenBy(giver))
+	// Who creates a place gets its creator's role there, and gives others what that role assigns.
+	const creating = [giver, ...giversOf(given)].filter(({ global }) => global)
+	const created = closed(creates.filter(({ action }) => creating.some((from) => may(from, action))).map(({ role }) => role))
+	const mayGive = [...new Set([...given, ...created])].sort(compareText).map((role): GivenOnRoleDto => {
+		const { permissions = [], via, member } = roles.get(role) ?? {}
+		const through = Object.entries(via ?? {}).flatMap(([relation, actions]) => actions.map((action) => `${action} through ${relation}`))
+		return {
+			role,
+			scope: member?.scope ?? null,
+			...(given.has(role) ? {} : { created: true }),
+			may: [...permissions, ...through].sort(compareText),
+		}
 	})
+	return { ...(mayGive.length === 0 ? {} : { mayGive }), ...(manages(giver) ? { managesPeople: true } : {}) }
+}
+
+/** What the role `key` lets its holder give; nothing for one that is not there. */
+export function roleGives(giving: Giving, key: string): Gives {
+	const role = giving.roles.get(key)
+	return role === undefined ? {} : givesOf(giving, giverOf(key, role))
 }
 
 export function accessMap(contract: ContractArtifact): AccessMapDto {
-	const giving = new Map(
-		Object.entries(contract.roles).map(([role, { grants, via, member }]): [string, GivingRole] => [role, {
-			permissions: [...grants],
-			via: Object.fromEntries(Object.entries(via ?? {}).map(([relation, actions]) => [relation, [...actions]])),
-			...(member === null ? {} : { member: { scope: member.scope, assignableBy: [...member.assignableBy] } }),
-		}]),
-	)
-	const givesOn = (role: string): Pick<AccessMapRoleDto, 'mayGive' | 'managesPeople'> => {
-		const mayGive = rolesGivenOn(giving, contract, role)
-		const own = giving.get(role)
-		return {
-			...(mayGive.length === 0 ? {} : { mayGive }),
-			...(own !== undefined && manages(own, contract) ? { managesPeople: true } : {}),
-		}
-	}
+	const giving = givingOf(contract)
 	const roles = Object.entries(contract.roles)
 		.sort(([left], [right]) => compareText(left, right))
 		.map(([role, artifact]): AccessMapRoleDto => ({
@@ -83,7 +121,7 @@ export function accessMap(contract: ContractArtifact): AccessMapDto {
 				.map(([dimension]) => dimension)
 				.sort(compareText),
 			external: artifact.external === true,
-			...givesOn(role),
+			...roleGives(giving, role),
 			actions: [...artifact.grants].sort(compareText),
 			via: Object.entries(artifact.via ?? {})
 				.sort(([left], [right]) => compareText(left, right))
