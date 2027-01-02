@@ -1271,7 +1271,25 @@ for (const backend of backends) {
 			const m = await approvals()
 			const { id } = await m.ask(await m.digest())
 			m.f.files.held.get(OUTSIDE)?.add('late.txt')
-			expect(await m.approve(id)).toMatchObject({ state: 'stale', error: expect.stringContaining('changed since it was asked for') })
+			expect((await m.approve(id)).state).toBe('failed')
+			expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toBeNull()
+			expect(m.deletions()).toEqual([])
+		})
+
+		test('no request is made whose page would show another plan than its digest, or none', async () => {
+			const m = await approvals()
+			m.f.files.held.get(INSIDE)?.delete('b.txt')
+			const digest = await m.digest()
+			// The file is back while the page is read, and gone again later: another plan, then the one the digest names.
+			m.f.files.held.get(INSIDE)?.add('b.txt')
+			await expect(m.ask(digest)).rejects.toThrow('not what that digest names')
+			m.f.files.held.get(INSIDE)?.delete('b.txt')
+			const { id } = await m.ask(digest)
+			expect((await m.read(id)).description.facts.at(-1)).toMatchObject({ label: 'Plan', value: { text: digest } })
+			m.f.state.fault = () => 'down'
+			await expect(m.ask(digest)).rejects.toThrow('gave no usable answer')
+			expect((await m.approve(id)).state).toBe('failed')
+			m.f.state.fault = () => undefined
 			expect(await m.f.b.repositories.originalErasures.latest(APP, ENV)).toBeNull()
 			expect(m.deletions()).toEqual([])
 		})

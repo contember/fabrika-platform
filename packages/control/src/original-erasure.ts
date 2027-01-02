@@ -573,9 +573,9 @@ class Pass {
 	/** Before each step: whether a person stopped the erasure, the pass is over or the lease is gone. */
 	private async halted(): Promise<'ended' | 'paused' | null> {
 		if (this.deps.passSpent?.() === true) return 'paused'
-		const state = (await this.erasures.get(this.row.id))?.state
+		const running = await this.erasures.isRunning(this.row.id)
 		this.lease.assertHeld()
-		return state === 'running' ? null : 'ended'
+		return running ? null : 'ended'
 	}
 
 	private async waits(code: OriginalErasureRefusal): Promise<OriginalErasureAdvance> {
@@ -593,7 +593,7 @@ class Pass {
 	/** One fenced write; `false` when a person stopped the erasure meanwhile. A lost lease throws instead. */
 	private async written(write: (fence: ReturnType<Lease['fence']>) => Promise<boolean>): Promise<boolean> {
 		if (await write(this.lease.fence())) return true
-		this.lease.assertWritten((await this.erasures.get(this.row.id))?.state !== 'running')
+		this.lease.assertWritten(!(await this.erasures.isRunning(this.row.id)))
 		return false
 	}
 }

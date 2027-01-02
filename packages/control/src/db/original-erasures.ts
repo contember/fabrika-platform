@@ -52,6 +52,12 @@ export class OriginalErasureRepository {
 			.first<OriginalErasureRow>()
 	}
 
+	/** The state alone: a pass asks before every step, and the plan may be large. */
+	async isRunning(id: string): Promise<boolean> {
+		const row = await this.d1.prepare('SELECT state FROM app_env_original_erasures WHERE id = ?').bind(id).first<Pick<OriginalErasureRow, 'state'>>()
+		return row?.state === 'running'
+	}
+
 	/** Every environment's running erasures, the one that waited longest first. */
 	async listRunning(limit: number): Promise<OriginalErasureRow[]> {
 		const { results } = await this.d1

@@ -127,6 +127,7 @@ moved copy, a backup of that copy succeeded since the move, and the old object s
 \`--confirm=<digest>\` asks for the erasure of exactly that plan: a key's or an agent's waits for a person on every
 environment, protected or not, and a plan that changed meanwhile deletes nothing. Control then deletes in passes and
 checks all of it again before each; an interrupted one goes on by itself, and one whose check fails waits and says why.
+An old copy that changed, or a file the new bucket lost since the plan, ends it: read the plan and ask again.
 \`--stop\` ends a running one before its next step, an object or up to 100 files: what is deleted stays deleted, what is left stays. The dry run
 needs \`data.read\`, the other two \`data.manage\`. It prints one row per fact:
 object <name> <rows> <tables> <other entries> <bytes> <copied|not-copied|empty> · table <object> <name> <rows> ·

@@ -16,7 +16,7 @@ const eraseInput = z.object({ appId: appIdField, env: envField, digest: z.string
 type EraseInput = z.infer<typeof eraseInput>
 
 /** What the page shows of the plan. Not the newest backup's id: a new one each day would close every request `stale`. */
-const erasePlan = z.object({
+const eraseBefore = z.object({
 	digest: z.string(),
 	jurisdiction: z.string(),
 	objects: z.array(z.object({
@@ -40,10 +40,6 @@ const erasePlan = z.object({
 	/** `fewerRows`: its newest backup holds fewer rows than the object the move copied. */
 	serving: z.object({ object: z.string(), bucket: z.string(), fewerRows: z.boolean() }),
 })
-type ErasePlan = z.infer<typeof erasePlan>
-
-/** A plan refused meanwhile is a state of its own, so a request that waited closes `stale` and not as unreadable. */
-const eraseBefore = z.union([erasePlan, z.object({ refused: z.string() })])
 type EraseBefore = z.infer<typeof eraseBefore>
 
 /** How long reading the plan may take: two whole bucket listings and a few object reads. */
@@ -52,8 +48,12 @@ const PLAN_TIMEOUT_MS = 120_000
 /** Tables named on the page for one object; the rest are counted. */
 const SHOWN_TABLES = 40
 
-const readPlan = (c: RequestActionContext, input: EraseInput) =>
-	planOriginalErasure(
+/**
+ * The plan the input names, or a refusal: whatever the page shows is what its digest carries out. Never a before-state
+ * for another plan or for none, which a person could approve while the named one comes back.
+ */
+async function planNow(c: RequestActionContext, input: EraseInput): Promise<EraseBefore> {
+	const planned = await planOriginalErasure(
 		erasureDeps({
 			repositories: c.repositories,
 			...c.maintenance,
@@ -62,11 +62,9 @@ const readPlan = (c: RequestActionContext, input: EraseInput) =>
 		input,
 		AbortSignal.timeout(PLAN_TIMEOUT_MS),
 	)
-
-async function planNow(c: RequestActionContext, input: EraseInput): Promise<EraseBefore> {
-	const planned = await readPlan(c, input)
-	if (planned.kind === 'refused') return { refused: planned.reason }
+	if (planned.kind === 'refused') fail(409, ERASURE_REFUSALS[planned.reason])
 	const { digest, jurisdiction, objects, bucket, serving } = planned.plan
+	if (digest !== input.digest) fail(409, ERASURE_REFUSALS.plan_changed)
 	const copiedRows = objects.reduce((sum, { copied, rows }) => copied ? sum + rows : sum, 0)
 	return {
 		digest,
@@ -98,7 +96,7 @@ async function planNow(c: RequestActionContext, input: EraseInput): Promise<Eras
 const nameText = (name: string): string => /^[\w./-]+$/.test(name) ? name : JSON.stringify(name)
 
 /** What an object holds: its tables by name, and what it keeps beside them. */
-function contentsText({ empty, rows, tables, entries, sizeBytes }: ErasePlan['objects'][number]): string {
+function contentsText({ empty, rows, tables, entries, sizeBytes }: EraseBefore['objects'][number]): string {
 	if (empty) return 'already empty'
 	const shown = tables.slice(0, SHOWN_TABLES).map(({ name, rows: held }) => `${nameText(name)} ${held}`)
 	const more = tables.length > SHOWN_TABLES ? [`${tables.length - SHOWN_TABLES} more`] : []
@@ -109,7 +107,7 @@ function contentsText({ empty, rows, tables, entries, sizeBytes }: ErasePlan['ob
 function describe(input: EraseInput, before: EraseBefore | null): ApprovalRequestDescription {
 	const summary = [ownText(`Delete for good what the move of ${input.appId}@${input.env} left outside the data jurisdiction`)]
 	const irreversible = ownText('nothing in Fabrika brings back what this deletes, and no later step undoes the move')
-	if (before === null || 'refused' in before) return { summary, facts: [], warnings: [irreversible] }
+	if (before === null) return { summary, facts: [], warnings: [irreversible] }
 	const uncopied = before.objects.filter(({ copied, empty }) => !copied && !empty)
 	return {
 		summary,
@@ -161,9 +159,6 @@ export const eraseDataOriginalsKind = requestKind<EraseInput, EraseBefore>({
 		if (c.maintenance === undefined) fail(503, 'data operations unavailable')
 		await refuseOperatorDatabase(c.repositories, input.appId, input.env)
 		if ((await c.repositories.originalErasures.latest(input.appId, input.env))?.state === 'running') fail(409, ERASURE_REFUSALS.erasure_running)
-		const planned = await readPlan(c, input)
-		if (planned.kind === 'refused') fail(409, ERASURE_REFUSALS[planned.reason])
-		if (planned.plan.digest !== input.digest) fail(409, ERASURE_REFUSALS.plan_changed)
 	},
 	captureBefore: planNow,
 	execute: (c, input, execution) =>
