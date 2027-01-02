@@ -411,12 +411,12 @@ describe('a creation that lost its id to another', () => {
 		const write = registry.createDeploymentNamespaceWithResourceClaims.bind(registry)
 		const second = await w.ask('namespaces.create', { ...CREATE, namespaceId: 'notes-two' })
 		const target = JSON.stringify({ provider: TEST_PROVIDER_ID, version: 1, payload: { proxySource: 'pin-other' } })
-		const third = await w.ask('namespaces.create', { ...CREATE, namespaceId: 'notes-three' })
+		const third = await w.ask('namespaces.create', { ...CREATE, namespaceId: 'notes-three', options: { name: 'notes (blue)' } })
 		// The same plan over a project of another name, which somebody took over.
 		const adopted = JSON.stringify({
 			provider: TEST_PROVIDER_ID,
 			version: 1,
-			payload: { proxySource: w.state.pin, name: 'different', projectId: 'project-99' },
+			payload: { proxySource: w.state.pin, name: 'notes (green)', projectId: 'project-99' },
 		})
 		const rivals = [
 			[id, { env: 'stage', exclusiveAppId: 'billing' }],

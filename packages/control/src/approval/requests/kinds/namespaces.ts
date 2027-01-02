@@ -5,13 +5,20 @@
 import type { AuthContext } from '@fabrika/auth'
 import { canonicalJson } from '@fabrika/auth-core'
 import { type ApprovalRequestDescription, CONTROL_ACTIONS, type PlanDeploymentNamespaceResponse } from '@fabrika/control-contract'
-import type { JsonValue, ProviderDeploymentNamespace, ProviderEnvelope, ProviderNamespacePlanInput } from '@fabrika/provider-contract'
+import type {
+	JsonValue,
+	ProviderDeploymentNamespace,
+	ProviderEnvelope,
+	ProviderNamespaceFact,
+	ProviderNamespacePlanInput,
+} from '@fabrika/provider-contract'
 import { z } from 'zod'
 import { fail } from '../../../api/domain'
 import {
 	adoptNamespaceUseCase,
 	createNamespaceUseCase,
 	holdsResource,
+	NAMESPACE_RESOURCE_LEASE,
 	namespaceAppIds,
 	type NamespaceUseCaseContext,
 	planNamespaceUseCase,
@@ -125,8 +132,9 @@ const started = (row: { readonly id: string; readonly env: string }): { [key: st
 	started: 'the provider prepares it now, which takes minutes; an application can be registered in it once it is ready',
 })
 
-/** A fact without what provisioning adds in brackets: the id of a live resource, or its state. */
-const nameIn = (value: string) => value.split(' (')[0]
+/** Whether a fact still says what the page said, the id or state that a live resource adds in brackets at its end aside. */
+const stillSays = (fact: ProviderNamespaceFact, said: string) =>
+	fact.value === said || (fact.resource === true && fact.value.slice(0, Math.max(0, fact.value.lastIndexOf(' ('))) === said)
 
 /** The id is unique, so what stands under it is this request's namespace, or one somebody created in the same moment. */
 async function followNew(c: RequestKindContext, input: CreateInput, before: PlannedBefore, resource?: string) {
@@ -137,7 +145,7 @@ async function followNew(c: RequestKindContext, input: CreateInput, before: Plan
 	const now = row === null || operator === undefined ? [] : operator.present(toProviderNamespace(row)).facts
 	const other = 'facts' in before && before.facts.some((was) => {
 		const same = now.filter((fact) => fact.label === was.label)
-		return same.length > 0 && !same.some((fact) => fact.resource === true ? nameIn(fact.value) === nameIn(was.value) : fact.value === was.value)
+		return same.length > 0 && !same.some((fact) => stillSays(fact, was.value))
 	})
 	if (
 		row === null || other || row.env !== input.env || row.exclusive_app_id !== (input.exclusive === undefined ? null : input.appId)
@@ -256,7 +264,7 @@ export const adoptNamespaceKind = requestKind<z.infer<typeof adoptInput>, Planne
 		outcomeOf(async () => {
 			const { namespace } = await planOf(c, input, input.resource)
 			// Two takeovers approved together hold different environments' leases, so this one decides between them.
-			const lease = await acquireLease(c.repositories.registry.namespaceLocks(), 'namespace-adoption')
+			const lease = await acquireLease(c.repositories.registry.namespaceLocks(), NAMESPACE_RESOURCE_LEASE)
 			if (lease === null) fail(409, 'another takeover is being carried out; ask again')
 			try {
 				if (await isTaken(c, input.resource)) fail(409, 'the resource is in use here already, so it was not taken over')

@@ -19,6 +19,7 @@ import type {
 } from '@fabrika/control-contract'
 import type { DeployLocks, JobQueue } from '@fabrika/platform'
 import {
+	abortableWait,
 	type ControlProvider,
 	isLeaseLoss,
 	PROVIDER_NAMESPACE_IMMUTABLE,
@@ -618,14 +619,19 @@ export async function runNamespaceJob(deps: NamespaceJobDeps, message: Namespace
  * Whether a stored namespace or environment of this provider lives in the resource. One broken record must not stop every
  * other namespace, so a target that cannot be read holds only what its text names.
  */
-export function holdsResource(provider: ControlProvider, row: { readonly provider_target_json: string }, resource: string): boolean {
+export function holdsResource(
+	provider: ControlProvider,
+	row: { readonly provider: string; readonly provider_target_json: string },
+	resource: string,
+): boolean {
+	if (row.provider !== provider.id) return false
 	let target: ProviderEnvelope
 	try {
 		target = parseStoredEnvelope(row.provider_target_json, 'a stored provider target')
 	} catch {
-		return row.provider_target_json.includes(resource)
+		return row.provider_target_json.includes(JSON.stringify(resource))
 	}
-	return target.provider === provider.id && provider.namespaces?.operator?.adoption?.resourceOf(target) === resource
+	return provider.namespaces?.operator?.adoption?.resourceOf(target) === resource
 }
 
 /**
@@ -657,6 +663,39 @@ async function assertResourceNotHeld(
 	)
 }
 
+/** Held from the check of who holds a provider resource to the write that records it, over every namespace. */
+export const NAMESPACE_RESOURCE_LEASE = 'namespace-resource'
+const RESOURCE_LEASE_TRIES = 60
+const RESOURCE_LEASE_WAIT_MS = 250
+
+/** Checks that no other namespace holds the resource `next` names, and runs `write` before another one can record it. */
+async function claimingResource(
+	deps: NamespaceJobDeps,
+	row: DeploymentNamespaceRow,
+	stored: ProviderDeploymentNamespace,
+	next: ProviderDeploymentNamespace,
+	signal: AbortSignal,
+	write: () => Promise<void>,
+): Promise<void> {
+	if (deps.provider.namespaces?.operator?.adoption?.resourceOf(next.target) === undefined) return write()
+	const locks = deps.repositories.registry.namespaceLocks()
+	let lease = await acquireLease(locks, NAMESPACE_RESOURCE_LEASE)
+	for (let tries = 1; lease === null && tries < RESOURCE_LEASE_TRIES; tries++) {
+		await abortableWait(RESOURCE_LEASE_WAIT_MS, signal)
+		lease = await acquireLease(locks, NAMESPACE_RESOURCE_LEASE)
+	}
+	if (lease === null) {
+		throw new ProviderNamespaceError('another deployment namespace is recording its resource; reconcile this one', 'resourceClaimBusy', false)
+	}
+	try {
+		await assertResourceNotHeld(deps, row, stored, next)
+		lease.assertHeld()
+		await write()
+	} finally {
+		await lease.release()
+	}
+}
+
 type NamespaceMutationStatus = 'ready' | 'failed' | 'skipped'
 
 /**
@@ -686,20 +725,33 @@ async function mutateNamespace(
 				if (!sameCoordinates(namespace, current, deps.provider.id)) {
 					throw namespaceCheckpointInvariant('provider checkpoint changed namespace coordinates')
 				}
-				await assertResourceNotHeld(deps, row, current, namespace)
 				// `current` is always the stored target: the failure write below records it again.
-				await writeNamespace(deps.repositories, lease, row, namespace, 'provisioning', { acquire: capabilities })
+				await claimingResource(
+					deps,
+					row,
+					current,
+					namespace,
+					lease.signal,
+					() => writeNamespace(deps.repositories, lease, row, namespace, 'provisioning', { acquire: capabilities }),
+				)
 				current = namespace
 			},
 			boundary: async () => lease.assertHeld(),
 		},
 	}
 	try {
-		await assertResourceNotHeld(deps, row, current, current)
+		await claimingResource(deps, row, current, current, lease.signal, async () => {})
 		const input = { ...providerInput, brand: await installationBrand(deps, row.id) }
 		const result = mutation === 'provision' ? await capabilities.provision(input) : await capabilities.reconcile(input)
 		if (!sameCoordinates(result, current, deps.provider.id)) throw new Error('provider result changed namespace coordinates')
-		await writeNamespace(deps.repositories, lease, row, result, 'ready', { acquire: capabilities })
+		await claimingResource(
+			deps,
+			row,
+			current,
+			result,
+			lease.signal,
+			() => writeNamespace(deps.repositories, lease, row, result, 'ready', { acquire: capabilities }),
+		)
 		current = result
 		return 'ready'
 	} catch (cause) {

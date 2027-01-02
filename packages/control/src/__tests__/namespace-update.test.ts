@@ -891,14 +891,60 @@ describe('one Zerops project serves one namespace', () => {
 	}
 })
 
+describe('a project taken over while another namespace records it', () => {
+	test('serves only one of them', async () => {
+		const harness = makeHarness(zeropsProvider(fakeZerops()))
+		const { registry } = harness.deps.repositories
+		const operator = harness.deps.provider.namespaces?.operator
+		const again = operator?.plan({ id: 'apps-prod', env: 'prod', preset: 'cheap' }).namespace
+		const plan = { id: 'apps-two', env: 'prod', preset: 'cheap', options: { projectName: 'fabrika-prod-apps-prod' } }
+		const adopted = operator?.adoption?.plan(plan, 'project-1').namespace
+		if (again === undefined || adopted === undefined) throw new Error('Zerops planned nothing')
+		expect((await rpcResult(rpcRequest('namespaces.create', again), harness.deps)).status).toBe(200)
+
+		// The other one comes right after the check found no holder, and its own job starts at once.
+		const list = registry.listDeploymentNamespaces.bind(registry)
+		let adopting: ReturnType<typeof runNamespaceJob> | undefined
+		registry.listDeploymentNamespaces = async () => {
+			const rows = await list()
+			if (adopting === undefined) {
+				registry.listDeploymentNamespaces = list
+				await registry.createDeploymentNamespace({
+					id: 'apps-two',
+					env: 'prod',
+					provider: 'zerops',
+					exclusiveAppId: null,
+					providerTargetJson: JSON.stringify(adopted.target),
+				})
+				adopting = runNamespaceJob({ ...harness.deps, lock: registry.namespaceLocks() }, {
+					kind: 'namespace',
+					namespaceId: 'apps-two',
+					mutation: 'provision',
+				})
+				await Bun.sleep(50)
+			}
+			return rows
+		}
+		expect(await harness.drain()).toEqual([{ namespaceId: 'apps-prod', status: 'ready' }])
+		expect(await adopting).toEqual({ namespaceId: 'apps-two', status: 'failed' })
+		expect((await registry.getDeploymentNamespace('apps-two'))?.last_error).toContain('deployment namespace apps-prod holds project-1 already')
+	})
+})
+
 describe('a namespace whose stored target cannot be read', () => {
 	test('does not stop another one, unless its text names the same project', async () => {
-		for (const [target, status] of [['{}', 'ready'], ['{"projectId":"project-1"}', 'failed']] as const) {
+		const broken = [
+			['zerops', '{}', 'ready'],
+			['zerops', '{"projectId":"project-10"}', 'ready'],
+			['gcp', '{"projectId":"project-1"}', 'ready'],
+			['zerops', '{"projectId":"project-1"}', 'failed'],
+		] as const
+		for (const [provider, target, status] of broken) {
 			const harness = makeHarness(zeropsProvider(fakeZerops()))
 			await harness.deps.repositories.registry.createDeploymentNamespace({
 				id: 'broken',
 				env: 'stage',
-				provider: 'zerops',
+				provider,
 				exclusiveAppId: null,
 				providerTargetJson: target,
 			})
