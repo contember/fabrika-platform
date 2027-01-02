@@ -1,0 +1,705 @@
+// The people of one application environment as ONE request (ADR-0083 §8): who is invited, whose account changes, and who
+// gains, changes or loses a role there, in that order, as the approver's own changes in IAM. It always waits. People are
+// named by their address: IAM's ids, and whether IAM knows an address, are never told to the requester. A role that is
+// given takes an approver who holds what it gives, and an account's change one who administers the installation.
+
+import { appEnvironmentId, normalizeEmailIdentity, permits } from '@fabrika/auth-core'
+import { type AccessMapRoleDto, type ApprovalRequestStep, CONTROL_ACTIONS } from '@fabrika/control-contract'
+import { z } from 'zod'
+import { fail } from '../../../api/domain'
+import { accessMap } from '../../access-map'
+import { grantsWait } from '../../categories'
+import { approvedSnapshot } from '../../snapshot'
+import { administers, grantElsewhereSchema, type HeldGrant, heldGrantSchema, type IamApprover, type IamPerson, type Standing } from '../iam'
+import { type RequestExecution, type RequestExecutionContext, requestKind, type RequestKindContext, type RequestOutcome } from '../kind'
+import {
+	asAsked,
+	type Bound,
+	endText,
+	type FirstGrant,
+	firstGrant,
+	giveRole,
+	grantName,
+	grantProblem,
+	holdsAsAsked,
+	nowSeconds,
+	personFact,
+	refusedByIam,
+	roleFacts,
+} from './access'
+import { heldGrants, heldText, isAskedGrant, roleSchema, scopeText } from './grants'
+import { agentText, appIdField, approvalRequestOf, envField, ownText } from './shared'
+import { splitStep, type StepOutcome, walkSteps, writeEach } from './steps'
+
+const MAX_ENTRIES = 50
+
+const email = firstGrant.shape.email
+/** A role a person holds: the grant of exactly this role in exactly this place. */
+const heldRole = firstGrant.omit({ expiresAt: true })
+type HeldRole = z.infer<typeof heldRole>
+const roleAfter = firstGrant.omit({ email: true })
+
+const ACCOUNT_STATES = ['enabled', 'disabled', 'internal'] as const
+
+const entries = <T extends z.ZodTypeAny>(entry: T) => z.array(entry).min(1).max(MAX_ENTRIES).optional()
+
+const peopleInput = z.object({
+	appId: appIdField,
+	env: envField,
+	/** People IAM does not know yet. One it knows already stays as they are. */
+	invite: entries(z.object({ email, affiliation: z.enum(['internal', 'external']), emailSignIn: z.boolean().optional() })),
+	/** The account itself, at every application: `internal` makes a person from outside one of the organization, for good. */
+	accounts: entries(z.object({ email, to: z.enum(ACCOUNT_STATES) })),
+	give: entries(firstGrant),
+	/** The role a person holds, and the whole of what it becomes: an end left out is no end. */
+	change: entries(heldRole.extend({ to: roleAfter })),
+	/** One role, or without one everything the person holds at the environment. */
+	remove: entries(heldRole.partial({ role: true })),
+})
+type PeopleInput = z.infer<typeof peopleInput>
+type Removal = NonNullable<PeopleInput['remove']>[number]
+type Change = NonNullable<PeopleInput['change']>[number]
+
+const boundPerson = z.object({
+	id: z.string(),
+	label: z.string(),
+	disabled: z.boolean(),
+	external: z.boolean(),
+	grants: z.array(heldGrantSchema),
+	/** Bound where the account changes, which reaches every application. */
+	account: z.object({ elsewhere: z.array(grantElsewhereSchema), bootstrap: z.boolean() }).optional(),
+})
+type BoundPerson = z.infer<typeof boundPerson>
+
+const peopleBefore = z.object({
+	/** By the mailbox an address names; null for one IAM knows nobody by. */
+	people: z.array(z.object({ mailbox: z.string(), person: boundPerson.nullable() })),
+	/** The roles the request gives, as the environment's approved contract declares them. */
+	roles: z.array(roleSchema),
+})
+type PeopleBefore = z.infer<typeof peopleBefore>
+
+const STEP_NAMES = ['invite', 'accounts', 'give', 'change', 'remove'] as const
+type StepName = (typeof STEP_NAMES)[number]
+
+const peopleResult = z.object({
+	steps: z.array(z.object({ step: z.enum(STEP_NAMES), outcome: z.enum(['done', 'failed', 'not-started']), set: z.array(z.string()).optional() })),
+})
+
+const stepsOf = (input: PeopleInput): readonly StepName[] => STEP_NAMES.filter((step) => input[step] !== undefined)
+
+const appOf = (input: PeopleInput): string => appEnvironmentId(input.appId, input.env)
+
+/** What a change gives: the role it becomes, for the same person. */
+const given = ({ email, to }: Change): FirstGrant => ({ email, ...to })
+
+const removalName = ({ email, role, scope }: Removal): string => role === undefined ? `${email} everything` : grantName({ email, role, scope })
+
+/** The names of a step's entries, in what the requester asked. */
+function namesOf(input: PeopleInput, step: StepName): string[] {
+	switch (step) {
+		case 'invite':
+			return (input.invite ?? []).map(({ email }) => email)
+		case 'accounts':
+			return (input.accounts ?? []).map(({ email, to }) => `${email} ${to}`)
+		case 'give':
+			return (input.give ?? []).map(grantName)
+		case 'change':
+			return (input.change ?? []).map(grantName)
+		case 'remove':
+			return (input.remove ?? []).map(removalName)
+	}
+}
+
+const repeatedIn = (names: readonly string[]): string | undefined => names.find((name, index) => names.indexOf(name) !== index)
+
+/** Refuse what contradicts itself: two entries on one role or one account, whose order nobody would read from the page. */
+function assertDistinct(input: PeopleInput): void {
+	const byMailbox = <T extends { readonly email: string }>(entry: T): T => ({ ...entry, email: normalizeEmailIdentity(entry.email) })
+	const accounts = repeatedIn([...(input.invite ?? []), ...(input.accounts ?? [])].map((entry) => byMailbox(entry).email))
+	if (accounts !== undefined) fail(400, `${accounts} is named twice among the invitations and the accounts`)
+	const roles = [
+		...(input.give ?? []).map((entry) => [grantName(byMailbox(entry))]),
+		...(input.change ?? []).map((entry) => [...new Set([grantName(byMailbox(entry)), grantName(byMailbox(given(entry)))])]),
+		...(input.remove ?? []).flatMap((entry) => {
+			const { email, role, scope } = byMailbox(entry)
+			return role === undefined ? [] : [[grantName({ email, role, scope })]]
+		}),
+	].flat()
+	const role = repeatedIn(roles)
+	if (role !== undefined) fail(400, `two entries name the same role of a person: ${role}`)
+	const cleared = (input.remove ?? []).filter((entry) => entry.role === undefined).map((entry) => byMailbox(entry).email)
+	const others = [...(input.give ?? []), ...(input.change ?? []), ...(input.remove ?? []).filter((entry) => entry.role !== undefined)]
+	const both = repeatedIn(cleared) ?? cleared.find((mailbox) => others.some((entry) => byMailbox(entry).email === mailbox))
+	if (both !== undefined) fail(400, `everything ${both} holds is taken away, so no other entry may name a role of theirs`)
+}
+
+const gives = (input: PeopleInput): FirstGrant[] => [...(input.give ?? []), ...(input.change ?? []).map(given)]
+
+async function declaredRoles(c: RequestKindContext, input: PeopleInput): Promise<AccessMapRoleDto[]> {
+	const appEnv = await c.repositories.registry.getAppEnv(input.appId, input.env)
+	const contract = appEnv === null ? null : approvedSnapshot(appEnv).snapshot.contract
+	return contract === null ? [] : accessMap(contract).roles
+}
+
+const mailboxesOf = (input: PeopleInput): Map<string, string> =>
+	new Map(STEP_NAMES.flatMap((step) => input[step] ?? []).map(({ email }) => [normalizeEmailIdentity(email), email]))
+
+function bind(person: IamPerson, account: boolean): BoundPerson {
+	return {
+		id: person.id,
+		label: person.label,
+		disabled: person.disabled,
+		external: person.external,
+		grants: heldGrants(person.grants),
+		...(account
+			? {
+				account: {
+					elsewhere: person.elsewhere.flatMap((grant) => heldGrants([grant]).map((held) => ({ ...held, app: grant.app })))
+						.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+					bootstrap: person.bootstrap,
+				},
+			}
+			: {}),
+	}
+}
+
+async function beforeOf(c: RequestKindContext, input: PeopleInput): Promise<PeopleBefore> {
+	const reader = c.iamGrants ?? fail(503, 'Control cannot reach IAM to read the people the request names; nothing was asked or changed')
+	const accounts = new Set((input.accounts ?? []).map(({ email }) => normalizeEmailIdentity(email)))
+	const people: PeopleBefore['people'] = []
+	for (const [mailbox, email] of mailboxesOf(input)) {
+		const person = await reader.personByEmail(email, appOf(input))
+		people.push({ mailbox, person: person === null ? null : bind(person, accounts.has(mailbox)) })
+	}
+	const named = new Set(gives(input).map(({ role }) => role))
+	return { people, roles: (await declaredRoles(c, input)).filter(({ role }) => named.has(role)) }
+}
+
+function personOf(before: PeopleBefore, email: string): BoundPerson | null {
+	const mailbox = normalizeEmailIdentity(email)
+	return before.people.find((known) => known.mailbox === mailbox)?.person ?? null
+}
+
+const inviteOf = (input: PeopleInput, email: string) => {
+	const mailbox = normalizeEmailIdentity(email)
+	return (input.invite ?? []).find((invited) => normalizeEmailIdentity(invited.email) === mailbox)
+}
+
+/** The person a role is given to as they are once the steps before are done: one the request invites, or whose account it changes. */
+function recipientOf(input: PeopleInput, before: PeopleBefore, email: string): BoundPerson | null {
+	const known = personOf(before, email)
+	if (known !== null) {
+		const promoted = (input.accounts ?? []).some((account) =>
+			account.to === 'internal' && normalizeEmailIdentity(account.email) === normalizeEmailIdentity(email)
+		)
+		return promoted ? { ...known, external: false } : known
+	}
+	const invited = inviteOf(input, email)
+	return invited === undefined
+		? null
+		: { id: '', label: email, disabled: false, external: invited.affiliation === 'external', grants: [] }
+}
+
+/** The one grant of exactly the role in exactly the place; a grant of several places is never it, since the rest would change too. */
+function heldExactly(person: BoundPerson, role: HeldRole): HeldGrant | undefined {
+	return person.grants.find((grant) => isAskedGrant(asAsked(role), grant) && (grant.scopeValues?.length ?? 1) === 1)
+}
+
+const severalPlaces = (person: BoundPerson, role: HeldRole): HeldGrant | undefined =>
+	person.grants.find((grant) => isAskedGrant(asAsked(role), grant) && (grant.scopeValues?.length ?? 1) > 1)
+
+/** What approving could not carry out: the page warns of it, and an execution refuses it before its first step. */
+function problemsOf(input: PeopleInput, before: PeopleBefore, step: StepName): string[] {
+	const several = (name: string, grant: HeldGrant) =>
+		`${name} holds ${heldText(grant)} as one grant; change it in the console, or take away everything they hold here`
+	const roleNamed = (grant: FirstGrant): AccessMapRoleDto | undefined => before.roles.find(({ role }) => role === grant.role)
+	const gainProblem = (grant: FirstGrant, without: HeldGrant | null): string[] => {
+		const role = roleNamed(grant)
+		if (role === undefined) return [`the approved contract no longer declares ${grant.role}`]
+		const person = recipientOf(input, before, grant.email)
+		const others = person === null || without === null ? person : { ...person, grants: person.grants.filter(({ id }) => id !== without.id) }
+		const problem = grantProblem(grant, { role, person: others })
+		return problem === null ? [] : [problem]
+	}
+	switch (step) {
+		case 'invite':
+			return []
+		case 'accounts':
+			return (input.accounts ?? []).flatMap(({ email }) => personOf(before, email) === null ? [`IAM knows no person with the address ${email}`] : [])
+		case 'give':
+			return (input.give ?? []).flatMap((grant) => gainProblem(grant, null))
+		case 'change':
+			return (input.change ?? []).flatMap((change) => {
+				const person = personOf(before, change.email)
+				if (person === null) return [`IAM knows no person with the address ${change.email}`]
+				const held = heldExactly(person, change)
+				if (held === undefined) {
+					const set = severalPlaces(person, change)
+					return [set === undefined ? `${change.email} does not hold ${change.role}, ${scopeText(change.scope ?? null)}` : several(change.email, set)]
+				}
+				const after = given(change)
+				const taken = person.grants.find((grant) => grant.id !== held.id && isAskedGrant(asAsked(after), grant))
+				return taken === undefined ? gainProblem(after, held) : [`${change.email} already holds ${heldText(taken)} beside it`]
+			})
+		case 'remove':
+			return (input.remove ?? []).flatMap((removal) => {
+				const { role } = removal
+				const person = personOf(before, removal.email)
+				if (role === undefined || person === null) return []
+				const set = severalPlaces(person, { ...removal, role })
+				return set === undefined ? [] : [several(removal.email, set)]
+			})
+	}
+}
+
+/** The grants a removal takes away; none where the person holds nothing of it. */
+function removedBy(before: PeopleBefore, removal: Removal): readonly HeldGrant[] {
+	const person = personOf(before, removal.email)
+	if (person === null) return []
+	const { role } = removal
+	if (role === undefined) return person.grants
+	const held = heldExactly(person, { ...removal, role })
+	return held === undefined ? [] : [held]
+}
+
+/** Whether a change leaves the person with no more than they hold: the same role in the same place, ending no later. */
+function onlyShortens(before: PeopleBefore, change: Change): boolean {
+	const person = personOf(before, change.email)
+	const held = person === null ? undefined : heldExactly(person, change)
+	if (held === undefined || !isAskedGrant(asAsked(given(change)), held)) return false
+	return held.expiresAt === null || (change.to.expiresAt !== undefined && change.to.expiresAt <= held.expiresAt)
+}
+
+/** What the role gives in the place it is given that the approver does not hold there themselves. */
+function notHeld(standing: Standing, role: AccessMapRoleDto, grant: FirstGrant): string[] {
+	const now = nowSeconds()
+	const holdsIt = standing.grants.some((held) => isAskedGrant(asAsked(grant), held) && (held.expiresAt === null || held.expiresAt > now))
+	if (holdsIt) return []
+	const held = [...standing.permissions]
+	return [
+		...role.actions.filter((action) => !permits(held, action, grant.scope)),
+		// Held only through a row that names the person, so an approver's own relation says nothing of another place.
+		...role.via.flatMap(({ relation, actions }) => actions.filter((action) => !permits(held, action)).map((action) => `${action} through ${relation}`)),
+	]
+}
+
+/** Carry out one change in IAM as the approver, whose console it stands for. */
+async function inIam(c: RequestExecutionContext, what: string, run: (iam: IamApprover) => Promise<unknown>): Promise<void> {
+	const iam = c.iamApprover ?? fail(409, 'Control cannot reach IAM with your console session')
+	try {
+		await run(iam)
+	} catch (cause) {
+		refusedByIam(cause, what)
+	}
+}
+
+async function carryOut(
+	c: RequestExecutionContext,
+	input: PeopleInput,
+	execution: RequestExecution,
+	before: PeopleBefore,
+	step: StepName,
+): Promise<StepOutcome> {
+	const app = appOf(input)
+	const row = await c.repositories.approvalRequests.get(execution.requestId)
+	if (row === null) throw new Error('the request is gone')
+	const approvalRequest = approvalRequestOf(row)
+	const reader = c.iamGrants ?? fail(503, 'Control cannot reach IAM')
+	const named = <T>(items: readonly T[]) => items.map((entry, index) => ({ name: namesOf(input, step)[index] ?? '', entry }))
+	/** The grant IAM holds now is the one the page showed: the writes before this one took their time. */
+	const assertUnchanged = async (person: BoundPerson, held: HeldGrant): Promise<void> => {
+		const now = heldGrants((await reader.principalAt(person.id, app))?.grants ?? []).find(({ id }) => id === held.id)
+		if (now === undefined || JSON.stringify(now) !== JSON.stringify(held)) fail(409, 'the role changed in IAM since it was approved')
+		execution.lease.assertHeld()
+	}
+	switch (step) {
+		case 'invite':
+			return writeEach(named(input.invite ?? []), async ({ entry }) => {
+				if (personOf(before, entry.email) !== null) return
+				execution.lease.assertHeld()
+				await inIam(c, 'the invitation', (iam) => iam.invite({ ...entry, approvalRequest }))
+			})
+		case 'accounts':
+			return writeEach(named(input.accounts ?? []), async ({ entry: { email, to } }) => {
+				const person = personOf(before, email) ?? fail(409, 'IAM knows no such person')
+				if (isAccount(person, to)) return
+				execution.lease.assertHeld()
+				await inIam(c, 'the change of the account', (iam) =>
+					to === 'internal'
+						? iam.promote({ principalId: person.id, approvalRequest })
+						: iam.setDisabled({ principalId: person.id, disabled: to === 'disabled', approvalRequest }))
+			})
+		case 'give':
+			return writeEach(named(input.give ?? []), async ({ entry }) => {
+				const role = before.roles.find(({ role }) => role === entry.role) ?? fail(409, 'the role is no longer declared')
+				await giveRole(c, execution, app, entry, { role, person: await recipientNow(c, input, before, entry) })
+			})
+		case 'change':
+			return writeEach(named(input.change ?? []), async ({ entry }) => {
+				const person = personOf(before, entry.email)
+				const held = person === null ? undefined : heldExactly(person, entry)
+				if (person === null || held === undefined) fail(409, 'the person does not hold the role')
+				const { role, scope, expiresAt } = entry.to
+				await assertUnchanged(person, held)
+				if (expiresAt !== undefined && expiresAt <= nowSeconds()) fail(409, 'the role would already have ended')
+				await inIam(c, 'the change of the role', async (iam) => {
+					const outcome = await iam.updateGrant({
+						id: held.id,
+						roleKey: role,
+						...(scope === undefined ? {} : { scopeType: scope.type, scopeValue: scope.value }),
+						expiresAt: expiresAt ?? null,
+						approvalRequest,
+					})
+					if (outcome.kind === 'requested') fail(409, `IAM waits for a second administrator (grant request ${outcome.grantRequestId})`)
+				})
+			})
+		case 'remove':
+			return writeEach(named(input.remove ?? []), async ({ entry }) => {
+				const person = personOf(before, entry.email)
+				if (person === null) return
+				for (const held of removedBy(before, entry)) {
+					await assertUnchanged(person, held)
+					await inIam(c, 'to take the role away', async (iam) => {
+						const waits = await iam.deleteGrant({ id: held.id, approvalRequest })
+						if (waits !== null) fail(409, `IAM waits for a second administrator (grant request ${waits.grantRequestId})`)
+					})
+				}
+			})
+	}
+}
+
+/** Who gets the role: the person the page showed, or the one this request invited, as IAM knows them now. */
+async function recipientNow(c: RequestKindContext, input: PeopleInput, before: PeopleBefore, grant: FirstGrant): Promise<Bound['person']> {
+	const known = personOf(before, grant.email)
+	if (known !== null) return known
+	const invited = inviteOf(input, grant.email)
+	const person = (await c.iamGrants?.personByEmail(grant.email, appOf(input))) ?? null
+	if (invited === undefined || person === null) return null
+	const affiliated = person.external === (invited.affiliation === 'external')
+	// A role this request gave them just before is its own; anything else is another person's doing since the page was shown.
+	const asked = (input.give ?? []).filter(({ email }) => normalizeEmailIdentity(email) === normalizeEmailIdentity(grant.email))
+	const expected = person.grants.every((held) => asked.some((one) => isAskedGrant(asAsked(one), held) && holdsAsAsked(one, held)))
+	if (!affiliated || person.disabled || !expected) fail(409, 'IAM knows the invited person differently than the request invited them')
+	return { ...bind(person, false), grants: [] }
+}
+
+const isAccount = (person: Pick<BoundPerson, 'disabled' | 'external'>, to: (typeof ACCOUNT_STATES)[number]): boolean =>
+	to === 'internal' ? !person.external : person.disabled === (to === 'disabled')
+
+/** What an interrupted execution left of one step, read from IAM; nothing is written again. Null when IAM cannot be asked. */
+async function observe(
+	c: RequestKindContext,
+	input: PeopleInput,
+	execution: RequestExecution,
+	before: PeopleBefore,
+	step: StepName,
+): Promise<StepOutcome | null> {
+	const reader = c.iamGrants
+	const row = await c.repositories.approvalRequests.get(execution.requestId)
+	if (reader === undefined || row === null) return null
+	const now = (email: string) => reader.personByEmail(email, appOf(input))
+	const done = async (entryAt: number): Promise<boolean> => {
+		switch (step) {
+			case 'invite': {
+				const entry = input.invite?.[entryAt]
+				return entry !== undefined && (await now(entry.email)) !== null
+			}
+			case 'accounts': {
+				const entry = input.accounts?.[entryAt]
+				const person = entry === undefined ? null : await now(entry.email)
+				return entry !== undefined && person !== null && isAccount(person, entry.to)
+			}
+			case 'give': {
+				const entry = input.give?.[entryAt]
+				if (entry === undefined) return false
+				const held = new Set((personOf(before, entry.email)?.grants ?? []).map(({ id }) => id))
+				return ((await now(entry.email))?.grants ?? []).some((grant) =>
+					isAskedGrant(asAsked(entry), grant) && holdsAsAsked(entry, grant) && (held.has(grant.id) || grant.grantedBy === row.decided_by_id)
+				)
+			}
+			case 'change': {
+				const entry = input.change?.[entryAt]
+				const person = entry === undefined ? null : personOf(before, entry.email)
+				const held = entry === undefined || person === null ? undefined : heldExactly(person, entry)
+				if (entry === undefined || held === undefined) return false
+				const after = ((await now(entry.email))?.grants ?? []).find(({ id }) => id === held.id)
+				return after !== undefined && isAskedGrant(asAsked(given(entry)), after) && holdsAsAsked(given(entry), after)
+			}
+			case 'remove': {
+				const entry = input.remove?.[entryAt]
+				if (entry === undefined) return false
+				const gone = new Set(removedBy(before, entry).map(({ id }) => id))
+				return !((await now(entry.email))?.grants ?? []).some(({ id }) => gone.has(id))
+			}
+		}
+	}
+	const names = namesOf(input, step)
+	const set: string[] = []
+	for (const [index, name] of names.entries()) if (await done(index)) set.push(name)
+	return splitStep(names, set)
+}
+
+const STEP_FAILED: Readonly<Record<StepName, string>> = {
+	invite: 'an invitation failed',
+	accounts: 'the change of an account failed',
+	give: 'giving a role failed',
+	change: 'changing a role failed',
+	remove: 'taking a role away failed',
+}
+
+const stepFailure = (step: StepName, error: string): string =>
+	`${STEP_FAILED[step]}: ${error}. What was done before it stays; ask again for the rest.`
+
+const people = (emails: readonly { readonly email: string }[]): string => {
+	const count = new Set(emails.map(({ email }) => normalizeEmailIdentity(email))).size
+	return count === 1 ? '1 person' : `${count} people`
+}
+
+function stepSummary(input: PeopleInput, step: StepName): string {
+	const who = people(input[step] ?? [])
+	const where = appOf(input)
+	switch (step) {
+		case 'invite':
+			return `Invite ${who} to this installation`
+		case 'accounts':
+			return `Change the account of ${who}, at every application`
+		case 'give':
+			return `Give ${who} a role at ${where}`
+		case 'change':
+			return `Change the role of ${who} at ${where}`
+		case 'remove':
+			return `Take access at ${where} away from ${who}`
+	}
+}
+
+const roleText = (grant: FirstGrant): string => `role ${grant.role}, ${scopeText(grant.scope ?? null)}, ${endText(grant.expiresAt)}`
+
+const ACCOUNT_TEXT: Readonly<Record<(typeof ACCOUNT_STATES)[number], string>> = {
+	enabled: 'may sign in again',
+	disabled: 'may no longer sign in anywhere',
+	internal: 'becomes a person of the organization, for good: they may then hold any role and sign in through the identity provider',
+}
+
+function accountFacts(person: BoundPerson, to: (typeof ACCOUNT_STATES)[number], app: string): ApprovalRequestStep['facts'] {
+	if (isAccount(person, to)) return [{ label: 'Already so', value: ownText(`${person.label}: nothing changes`) }]
+	if (to !== 'enabled') return []
+	const held = [
+		...person.grants.map((grant) => `${heldText(grant)} at ${app}`),
+		...(person.account?.elsewhere ?? []).map((grant) => `${heldText(grant)} at ${grant.app ?? 'every service of the installation'}`),
+	]
+	return [{ label: 'Gets back', value: ownText(`${person.label}: ${held.length === 0 ? 'no role; they hold none' : held.join('; ')}`) }]
+}
+
+function accountWarnings(person: BoundPerson, to: (typeof ACCOUNT_STATES)[number]): string[] {
+	if (person.account?.bootstrap !== true || to === 'disabled' || isAccount(person, to)) return []
+	const becomes = to === 'internal' ? !person.disabled : !person.external
+	return [
+		becomes
+			? `${person.label} becomes an administrator of the whole installation: its configuration names this address`
+			: `${person.label} is named an administrator of the whole installation by its configuration, which then holds once they are ${
+				to === 'internal' ? 'enabled' : 'internal'
+			} too`,
+	]
+}
+
+/** One step: who gains, changes or loses what; with `before` also who they are in IAM, and what each role may do. */
+function stepFacts(input: PeopleInput, before: PeopleBefore | null, step: StepName): ApprovalRequestStep['facts'] {
+	const app = appOf(input)
+	const inIamNow = (email: string): ApprovalRequestStep['facts'] => {
+		const person = before === null ? null : personOf(before, email)
+		return person === null ? [] : [personFact(person, app)]
+	}
+	const may = (grants: readonly FirstGrant[]) => roleFacts((before?.roles ?? []).filter(({ role }) => grants.some((grant) => grant.role === role)))
+	switch (step) {
+		case 'invite':
+			return (input.invite ?? []).flatMap(({ email, affiliation, emailSignIn }) => [
+				{
+					label: 'Invited',
+					value: agentText(
+						`${email}: ${affiliation === 'internal' ? 'a person of the organization' : 'a person from outside the organization'}${
+							emailSignIn === true ? ', who may sign in by a link in an e-mail' : ''
+						}`,
+					),
+				},
+				...(before !== null && personOf(before, email) !== null
+					? [
+						{ label: 'Known already', value: ownText('IAM knows this person, so nobody is invited and their account stays as it is') },
+						...inIamNow(email),
+					]
+					: []),
+			])
+		case 'accounts':
+			return (input.accounts ?? []).flatMap(({ email, to }) => {
+				const person = before === null ? null : personOf(before, email)
+				return [
+					{ label: 'Account', value: agentText(`${email}: ${ACCOUNT_TEXT[to]}`) },
+					...inIamNow(email),
+					...(person === null ? [] : accountFacts(person, to, app)),
+				]
+			})
+		case 'give':
+			return [
+				...(input.give ?? []).flatMap((grant) => [
+					{ label: 'Gains access', value: agentText(`${grant.email}: ${roleText(grant)}`) },
+					...inIamNow(grant.email),
+				]),
+				...may(input.give ?? []),
+			]
+		case 'change':
+			return [
+				...(input.change ?? []).flatMap((change) => {
+					const person = before === null ? null : personOf(before, change.email)
+					const held = person === null ? undefined : heldExactly(person, change)
+					return [
+						{
+							label: 'Changes access',
+							value: agentText(`${change.email}: from role ${change.role}, ${scopeText(change.scope ?? null)}, to ${roleText(given(change))}`),
+						},
+						...(held === undefined ? [] : [{ label: 'The role now', value: ownText(heldText(held)) }]),
+						...inIamNow(change.email),
+					]
+				}),
+				...may((input.change ?? []).map(given)),
+			]
+		case 'remove':
+			return (input.remove ?? []).flatMap((removal) => {
+				const { role } = removal
+				const removed = before === null ? null : removedBy(before, removal)
+				return [
+					{
+						label: 'Loses access',
+						value: agentText(
+							`${removal.email}: ${role === undefined ? `everything they hold at ${app}` : `role ${role}, ${scopeText(removal.scope ?? null)}`}`,
+						),
+					},
+					...(removed === null ? [] : [{
+						label: 'Taken away',
+						value: ownText(removed.length === 0 ? 'nothing: they hold none of it' : removed.map(heldText).join('; ')),
+					}]),
+					...inIamNow(removal.email),
+				]
+			})
+	}
+}
+
+export const peopleKind = requestKind<PeopleInput, PeopleBefore>({
+	kind: 'people',
+	category: 'agent-grants',
+	input: peopleInput,
+	before: peopleBefore,
+	coordinates: ({ appId, env }) => ({ appId, env }),
+	requesterAction: CONTROL_ACTIONS.ACCESS_REQUEST,
+	requesterAt: 'app',
+	shownToApprover: true,
+	approverMayDecide: async (approver, { appId, env }) => administers(await approver.iamAdministration(), appEnvironmentId(appId, env)),
+	refuseApprover: async (approver, input, stored) => {
+		if ((await approver.iamAdministration())?.kind === 'installation') return null
+		const before = stored()
+		if (input.accounts !== undefined) {
+			return 'an account reaches every application, so only an administrator of the installation in IAM changes one; another person decides it'
+		}
+		const gained = [...(input.give ?? []), ...(input.change ?? []).filter((change) => !onlyShortens(before, change)).map(given)]
+		if (gained.length === 0) return null
+		const standing = await approver.iamStandingAt(appOf(input))
+		for (const grant of gained) {
+			const role = before.roles.find(({ role }) => role === grant.role)
+			const missing = role === undefined ? ['what the contract no longer says'] : notHeld(standing, role, grant)
+			if (missing.length > 0) {
+				return `you cannot give more than you hold: role ${grant.role}, ${scopeText(grant.scope ?? null)}, also gives ${
+					missing.join(', ')
+				}, which you do not hold at ${appOf(input)}; another person decides it`
+			}
+		}
+		return null
+	},
+	admit: async (c, input) => {
+		if (c.iamGrants === undefined) fail(503, 'this Control cannot reach IAM, so a request cannot change people; nothing was asked')
+		if ((input.remove ?? []).some(({ role, scope }) => role === undefined && scope !== undefined)) {
+			fail(400, 'a place without a role takes nothing away: name the role, or leave both out to take away everything')
+		}
+		if (stepsOf(input).length === 0) fail(400, 'name at least one person to invite, or whose account or role changes')
+		assertDistinct(input)
+		const now = nowSeconds()
+		if (gives(input).some(({ expiresAt }) => expiresAt !== undefined && expiresAt <= now)) fail(400, 'expiresAt must be in the future')
+		const roles = await declaredRoles(c, input)
+		for (const grant of gives(input)) {
+			const role = roles.find(({ role }) => role === grant.role)
+			if (role === undefined) {
+				fail(400, `role \`${grant.role}\` is not one the approved contract of ${appOf(input)} declares; an agent asks only for a contract role`)
+			}
+			if (role.scope !== (grant.scope?.type ?? null)) {
+				fail(
+					400,
+					role.scope === null
+						? `role \`${role.role}\` is application-wide: ask for it without a scope`
+						: `role \`${role.role}\` is granted in a value of \`${role.scope}\``,
+				)
+			}
+		}
+		await refuseWaiting(c, input)
+	},
+	captureBefore: beforeOf,
+	execute: async (c, input, execution, before): Promise<RequestOutcome> => {
+		const problems = stepsOf(input).map((step) => ({ step, problems: problemsOf(input, before, step) }))
+		const first = problems.find((step) => step.problems.length > 0)
+		const waiting = await waitsInIam(c, input)
+		if (first !== undefined || waiting !== null) {
+			const why = first === undefined ? [waiting] : problems.flatMap((step) => step.problems)
+			const steps = stepsOf(input).map((step) => ({ step, outcome: step === first?.step ? 'failed' : 'not-started' }))
+			return { state: 'failed', error: `nothing was done: ${why.join('; ')}`, result: { steps } }
+		}
+		const outcome = await walkSteps(stepsOf(input), (step) => {
+			execution.lease.assertHeld()
+			return carryOut(c, input, execution, before, step)
+		}, stepFailure)
+		if (outcome.state === 'unknown') throw new Error('a step reported no outcome')
+		return outcome
+	},
+	follow: (c, input, execution, before) => walkSteps(stepsOf(input), (step) => observe(c, input, execution, before, step), stepFailure),
+	describe: (input, before, result) => {
+		const read = peopleResult.safeParse(result)
+		return {
+			summary: [ownText(`Change people of ${appOf(input)}: ${stepsOf(input).map((step) => stepSummary(input, step)).join('; ')}`)],
+			facts: [{
+				label: 'On approval',
+				value: ownText('the steps run in this order, as your own changes in IAM. One that fails stops the rest, and what was done before it stays'),
+			}],
+			steps: stepsOf(input).map((step): ApprovalRequestStep => {
+				const reported = read.success ? read.data.steps.find((item) => item.step === step) : undefined
+				const warnings = before === null ? [] : [
+					...problemsOf(input, before, step).map((problem) => agentText(`${problem}. Approved as it is, nothing is done`)),
+					...(step !== 'accounts' ? [] : (input.accounts ?? []).flatMap(({ email, to }) => {
+						const person = personOf(before, email)
+						return person === null ? [] : accountWarnings(person, to).map(ownText)
+					})),
+				]
+				return {
+					summary: [ownText(stepSummary(input, step))],
+					facts: [
+						...stepFacts(input, before, step),
+						...(reported?.set === undefined
+							? []
+							: [{ label: 'Done before it failed', value: reported.set.length === 0 ? ownText('none') : agentText(reported.set.join(', ')) }]),
+					],
+					...(warnings.length === 0 ? {} : { warnings }),
+					...(reported === undefined ? {} : { outcome: reported.outcome }),
+				}
+			}),
+		}
+	},
+})
+
+/** Why one approval cannot change roles there: IAM holds every change of a grant for a second administrator. */
+async function waitsInIam(c: RequestKindContext, input: PeopleInput): Promise<string | null> {
+	if (input.give === undefined && input.change === undefined && input.remove === undefined) return null
+	const appEnv = await c.repositories.registry.getAppEnv(input.appId, input.env)
+	return appEnv !== null && grantsWait(appEnv)
+		? `the grants of ${appOf(input)} wait for a second administrator (grants: person), so one request cannot change a role there`
+		: null
+}
+
+async function refuseWaiting(c: RequestKindContext, input: PeopleInput): Promise<void> {
+	const waiting = await waitsInIam(c, input)
+	if (waiting !== null) fail(409, waiting)
+}

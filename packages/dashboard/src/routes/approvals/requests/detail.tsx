@@ -179,6 +179,7 @@ export function requestEnvLabel(env: string): string {
 /** What a request is about: a new application by its kind, else its category; one a later release added reads as its name. */
 export function requestTitle({ kind, category }: Pick<ApprovalRequestDto, 'kind' | 'category'>): string {
 	if (kind === 'register' || kind === 'setup') return 'A new application'
+	if (kind === 'people') return 'People and their roles'
 	const known = ACTION_CATEGORIES.find((action) => action === category)
 	return known === undefined ? category : categoryLabel(known)
 }
