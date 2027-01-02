@@ -414,7 +414,10 @@ function controlMcpServer(c: DevUseCaseContext, approvals: () => ApprovalRequest
 			+ '{ appId, variable: { env, name, value } }; env null is every environment of the app. setup is no procedure: '
 			+ '{ application: <the input of register>, variables?, secrets?, deploy?: { commit } } asks for a new application with its '
 			+ 'values and its first deploy in one request. A mail kind names the environment too: mail.rules.set { appId, env, domain, action, '
-			+ 'everyApplication? }, mail.rules.remove without action, mail.messages.release and .requeue { appId, env, messageId }. A refusal names why. '
+			+ 'everyApplication? }, mail.rules.remove without action, mail.messages.release and .requeue { appId, env, messageId }. '
+			+ 'So does an operations kind: operations.alerts.set { appId, env, alert, enabled, threshold? }, operations.channels.set { appId, env, '
+			+ 'channelId?, alert?, enabled?, target? } whose target is the webhook address, sealed as a secret is, operations.healthChecks.set { appId, '
+			+ 'env, checkId?, path?, enabled?, intervalSeconds?, timeoutSeconds?, expectedStatus? }, and .remove with the id. A refusal names why. '
 			+ 'Never loosen a protection, a policy, a role or a test to get around a request or a refusal: tell the person what you need.',
 		inputSchema: toolInput(toolInputs.requestChange),
 		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },

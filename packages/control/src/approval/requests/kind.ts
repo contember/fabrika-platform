@@ -21,6 +21,7 @@ import type { Vault } from '../../vault'
 import type { GrantApprovalPort } from '../api'
 import type { ConsoleAdmission } from '../human'
 import type { IamApprover, IamGrantsReader, IamRequestedKeys, Standing } from './iam'
+import type { OperationsApprover, OperationsReader } from './operations'
 import type { JudgedEnvironment } from './rules'
 
 /** What a kind reads through in maintenance too: following an execution, or discarding what a request held. */
@@ -34,6 +35,8 @@ export interface RequestKindContext {
 	readonly provider?: ControlProvider
 	/** The keys approval requests issued in IAM, read and revoked with the provisioning key; absent where Control cannot reach IAM. */
 	readonly iamKeys?: IamRequestedKeys
+	/** Operations' alert and health settings, read under the sync key; absent where the installation has no Operations. */
+	readonly operations?: OperationsReader
 }
 
 /** What a kind acts through when a request is created or executed: the registry's use-case context, less the caller. */
@@ -65,6 +68,8 @@ export interface RequestExecutionContext extends RequestActionContext {
 	readonly admission: ConsoleAdmission
 	/** IAM as the approver, with their console token; absent where Control cannot reach IAM as them. */
 	readonly iamApprover?: IamApprover
+	/** Operations as the approver, with their console token; absent where Control cannot reach it as them. */
+	readonly operationsApprover?: OperationsApprover
 }
 
 /**

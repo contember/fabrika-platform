@@ -20,6 +20,7 @@ import type {
 	RequestOutcome,
 } from './kind'
 import { REQUEST_SECRET_LABEL_PREFIX } from './kinds/secrets'
+import type { OperationsReader } from './operations'
 import { PRODUCTION_REQUEST_KINDS } from './production'
 import { decidersOf, jsonDigest, type JudgedCategories, judging, refusingEnvironment, requestCategory, requesterOf, requestReachOf } from './rules'
 
@@ -266,6 +267,8 @@ export interface ApprovalRequestSweepDeps {
 	readonly provider?: ControlProvider
 	/** The keys approval requests issued in IAM, by which a key kind's unknown execution is followed. */
 	readonly iamKeys?: IamRequestedKeys
+	/** Operations' settings, by which a change of an alert or a health check is followed. */
+	readonly operations?: OperationsReader
 	readonly lock: DeployLocks
 	readonly leaseClock?: LeaseClock
 	readonly kinds?: RequestKindRegistry

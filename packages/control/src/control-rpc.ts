@@ -128,6 +128,7 @@ import {
 } from './approval/requests/api'
 import { consoleIamApprover, type IamApprover } from './approval/requests/iam'
 import { layerCoordinates } from './approval/requests/kinds/shared'
+import { type OperationsApprover, operationsApprover } from './approval/requests/operations'
 import { type DirectWrite, gateDirectWrite } from './approval/requests/route'
 import { iamPasskeyStepUp, type PasskeyStepUpPort, stepUpAssertionSchema } from './approval/step-up'
 import { listBackups, toBackupScheduleDto } from './backups'
@@ -161,7 +162,15 @@ import { isInstallationSender, type MailRelay, mayRequeueMail, releaseMailMessag
 import { changingMailRules } from './mail-relay/rules'
 import { operationDeploys } from './run-lifecycle'
 import { secretValuesKeptBy } from './secret-resolver'
-import { buildControlRpcDeps, type ControlRpcDeps, githubAccountLinksDeps, iamGrantsDeps, iamSchemaDeps, vault } from './services'
+import {
+	buildControlRpcDeps,
+	type ControlRpcDeps,
+	githubAccountLinksDeps,
+	iamGrantsDeps,
+	iamSchemaDeps,
+	operationsReaderDeps,
+	vault,
+} from './services'
 
 export interface ControlRpcContext {
 	readonly env: Env
@@ -1027,6 +1036,8 @@ export function controlApprovalRequestContext(
 		...iamGrantsDeps(ctx.env),
 		...(iamSchema === undefined ? {} : { iamSchema }),
 		...approverIam(ctx),
+		...operationsReaderDeps(ctx.env),
+		...approverOperations(ctx),
 	}
 }
 
@@ -1040,6 +1051,12 @@ function passkeyStepUp(ctx: Pick<ControlRpcContext, 'env' | 'request'>): { stepU
 function approverIam(ctx: Pick<ControlRpcContext, 'env' | 'request'>): { iamApprover?: IamApprover } {
 	const approver = ctx.env.IAM_ADMIN === undefined ? null : consoleIamApprover(ctx.env.IAM_ADMIN, ctx.request)
 	return approver === null ? {} : { iamApprover: approver }
+}
+
+/** Operations as the person in the console, over the transport of the console's Operations gateway. */
+function approverOperations(ctx: Pick<ControlRpcContext, 'env' | 'request'>): { operationsApprover?: OperationsApprover } {
+	const approver = ctx.env.OPERATIONS === undefined ? null : operationsApprover(ctx.env.OPERATIONS, ctx.request)
+	return approver === null ? {} : { operationsApprover: approver }
 }
 
 function sourceConnectionContext(ctx: ControlRpcContext) {

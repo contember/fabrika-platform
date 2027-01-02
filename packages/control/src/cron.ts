@@ -30,6 +30,7 @@ import {
 	iamGrantsDeps,
 	locks,
 	membershipTransportDeps,
+	operationsReaderDeps,
 	operationsReleaseDeps,
 	replayOperationsCatalogProjection,
 	repositories,
@@ -162,6 +163,7 @@ export async function runMaintenance(env: Env, options: MaintenanceOptions = {})
 		lock: locks(env),
 		vault: () => vault(env),
 		...iam,
+		...operationsReaderDeps(env),
 		...(options.provider === undefined ? {} : { provider: options.provider }),
 	})
 	if (requests.expired > 0 || requests.interrupted > 0 || requests.settled > 0 || requests.orphans > 0) {

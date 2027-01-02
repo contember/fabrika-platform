@@ -12,6 +12,7 @@ import type { GrantApprovalPort } from './approval/api'
 import { gitHubReviewImporter, type ImportGitHubReviews } from './approval/plans/github'
 import { planCommitReader } from './approval/plans/read'
 import { type IamGrantsReader, iamGrantsReader, type IamRequestedKeys, iamRequestedKeys } from './approval/requests/iam'
+import { type OperationsReader, operationsReader } from './approval/requests/operations'
 import { httpOpsTransport, type OpsTransport } from './data-operations'
 import type { ControlRepositories, RunRow } from './db'
 import type { Env } from './env'
@@ -345,6 +346,13 @@ export function iamGrantsDeps(env: Env): { iamGrants?: IamGrantsReader; iamKeys?
 	if (origin === '' || provisioningKey === '') return {}
 	const client = iamProvisioningClient({ origin, provisioningKey })
 	return { iamGrants: iamGrantsReader(client), iamKeys: iamRequestedKeys(client) }
+}
+
+/** Operations' settings as an approval request reads them; nothing without an Operations service and its sync key. */
+export function operationsReaderDeps(env: Env): { operations?: OperationsReader } {
+	if (env.OPERATIONS === undefined || env.OPERATIONS_SYNC_KEY === undefined) return {}
+	const reader = operationsReader(env.OPERATIONS, env.OPERATIONS_SYNC_KEY)
+	return reader === null ? {} : { operations: reader }
 }
 
 /**

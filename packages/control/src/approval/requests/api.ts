@@ -45,6 +45,7 @@ import type {
 	RequestKindRegistry,
 } from './kind'
 import { provisionKeyKind } from './kinds/keys'
+import type { OperationsApprover } from './operations'
 import { PRODUCTION_REQUEST_KINDS } from './production'
 import { refusedKindReason } from './refused'
 import {
@@ -86,6 +87,8 @@ export interface ApprovalRequestContext extends ApprovalRequestReadContext, Requ
 	readonly leaseClock?: LeaseClock
 	/** The approver's passkey step-up in IAM; absent, a decision that takes one is refused. */
 	readonly stepUp?: PasskeyStepUpPort
+	/** Operations as the caller, with their console token, for a change of its settings. */
+	readonly operationsApprover?: OperationsApprover
 	/** Unix seconds; the repositories' own clock in a test. */
 	readonly now?: () => number
 }
@@ -473,6 +476,8 @@ function executionContext(c: ApprovalRequestContext): RequestExecutionContext {
 		...(c.iamGrants === undefined ? {} : { iamGrants: c.iamGrants }),
 		...(c.iamKeys === undefined ? {} : { iamKeys: c.iamKeys }),
 		...(c.iamApprover === undefined ? {} : { iamApprover: c.iamApprover }),
+		...(c.operations === undefined ? {} : { operations: c.operations }),
+		...(c.operationsApprover === undefined ? {} : { operationsApprover: c.operationsApprover }),
 		...(c.iamSchema === undefined ? {} : { iamSchema: c.iamSchema }),
 		...(c.maintenance === undefined ? {} : { maintenance: c.maintenance }),
 		...(c.deploys === undefined ? {} : { deploys: c.deploys }),

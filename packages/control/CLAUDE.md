@@ -1383,6 +1383,10 @@ other environment, before the provider prepares anything, and the write maps a r
   `alsoReaches` adds the environments of other applications an update touches: every reader of a request's reach takes both.
 - **A mail request reaches the gate's rules and one message of the environment** (`kinds/mail.ts`), never an installation
   service's mail. Its page says what the gate does (`mail-relay/handler.ts`), so a change of the gate changes the page.
+- **An Operations request is read with the sync key and written with the approver's console token** (`requests/operations.ts`,
+  `kinds/operations.ts`): never give Control a key that writes there. Operations compares the setting in its write. The page says what
+  Operations sends and calls (`packages/operations/src/operator-api/`, `health.ts`, `maintenance.ts`), so a change there changes the page.
+  A webhook's address is sealed as a secret is and appears nowhere else. The sweep has no person, so `follow` only reads.
 - **Every other action of a non-person that waits is an `approval_requests` row (ADR-0083 §8, `src/approval/requests/`).**
   A kind (`kind.ts`, `requestKind`) owns its input and before-state schemas, its coordinates, the action the requester
   must hold to ask, its execution, its `follow` hook, and an optional `discard` hook that releases what a refused or

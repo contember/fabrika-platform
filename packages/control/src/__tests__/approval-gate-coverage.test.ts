@@ -14,6 +14,7 @@ import {
 } from '@fabrika/control-contract'
 import type { JsonValue } from '@fabrika/provider-contract'
 import { describe, expect, test } from 'bun:test'
+import { operationsRpcRouter } from '../../../operations/src/operator-rpc'
 import { storedPolicy } from '../approval/categories'
 import { PRODUCTION_REQUEST_KINDS } from '../approval/requests/production'
 import { type ControlRpcContext, controlRpcRouter } from '../control-rpc'
@@ -124,6 +125,25 @@ const CONTROL: Readonly<Record<string, Judged>> = {
 	},
 }
 
+/**
+ * Operations' mutations, which no mode judges: each keeps `operations.manage` or `operations.triage`. Each names the
+ * request an agent asks it with (ADR-0083 §8), or why none does.
+ */
+const OPERATIONS: Readonly<Record<string, { readonly request: string } | { readonly none: string }>> = {
+	mutateIssue: { none: 'triage, which the `operate` preset carries' },
+	bulkIssueStatus: { none: 'triage, which the `operate` preset carries' },
+	createHealthCheck: { request: 'operations.healthChecks.set' },
+	updateHealthCheck: { request: 'operations.healthChecks.set' },
+	deleteHealthCheck: { request: 'operations.healthChecks.remove' },
+	updateSpikeAlert: { request: 'operations.alerts.set' },
+	updateAlertRule: { request: 'operations.alerts.set' },
+	updateSecurityAlert: { none: "the installation's own sign-in alerts: a person's direct act" },
+	createAlertChannel: { request: 'operations.channels.set' },
+	updateAlertChannel: { request: 'operations.channels.set' },
+	deleteAlertChannel: { request: 'operations.channels.remove' },
+	applySettingsChange: { none: "how an approved request makes its change, with the approver's own console token" },
+}
+
 /** Every mutation of a shipped router, as `a.b.c`. */
 function mutations(node: unknown, path: readonly string[] = []): string[] {
 	if (node === null || typeof node !== 'object') return []
@@ -138,6 +158,12 @@ function mutations(node: unknown, path: readonly string[] = []): string[] {
 describe('every Control mutation is judged by an approval category or exempt with its reason', () => {
 	test("Control's router", () => {
 		expect(mutations(controlRpcRouter).sort()).toEqual(Object.keys(CONTROL).sort())
+	})
+
+	test("Operations' router, by the request that asks for each", () => {
+		expect(mutations(operationsRpcRouter).sort()).toEqual(Object.keys(OPERATIONS).sort())
+		const asked = new Set(Object.values(OPERATIONS).flatMap((entry) => 'request' in entry ? [entry.request] : []))
+		expect([...asked].sort()).toEqual([...PRODUCTION_REQUEST_KINDS.keys()].filter((kind) => kind.startsWith('operations.')).sort())
 	})
 
 	test("every action category but IAM's judges a Control mutation", () => {

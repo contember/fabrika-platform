@@ -4,10 +4,7 @@
 		"../../tsconfig.solution.json"
 	],
 	"compilerOptions": {
-		"outDir": "${configDir}/.tsbuild/test",
-		"composite": false,
-		"noEmit": true,
-		"emitDeclarationOnly": false
+		"outDir": "${configDir}/.tsbuild/test"
 	},
 	"include": [
 		"src/**/__tests__/**/*",
